@@ -1,5 +1,6 @@
 #pragma once
 
+#include <crucible/perf/GlobalId.h>
 #include <crucible/perf/LoadOptions.h>
 
 #include <fixy/Core.h>
@@ -24,7 +25,7 @@ namespace crucible::perf {
 struct TimelineLockEvent {
     uint64_t futex_addr;
     uint64_t wait_ns;
-    uint32_t tid;
+    GlobalThreadId tid;
     uint32_t _pad;
     uint64_t ts_ns;  // kernel monotonic clock
     uint64_t commit;  // the ticket of the write

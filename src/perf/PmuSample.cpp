@@ -188,7 +188,7 @@ attach_event(::fixy::InitLoadCtx const& ctx, detail::BpfObject<kEventLinks> cons
 // program of each event, and maps the sample ring.  False means that the
 // facade is unavailable, and the reason is already reported.
 [[nodiscard]] bool fill_state(detail::FacadeDoor::State<PmuSample>& loaded, ::fixy::InitLoadCtx const& ctx,
-                              detail::KernelRecords const& kernel, LoadOptions const& options) noexcept {
+                              detail::LoadFacts const& facts, LoadOptions const& options) noexcept {
     // A perf_event program needs no tracepoint probe.  The verifier does
     // not care whether the PMU exists, and the open of its event reports an
     // unavailable one.
@@ -200,13 +200,16 @@ attach_event(::fixy::InitLoadCtx const& ctx, detail::BpfObject<kEventLinks> cons
                          "blocks unprivileged use)",
         .reports = options.reports,
     };
-    if (!loaded.object.open_and_load(ctx, kernel, spec)) return false;
+    if (!loaded.object.open_and_load(ctx, facts, spec)) return false;
+
+    // perf_event_open reads the id in the pid namespace of the caller, so it takes
+    // the id of getpid and not the global id.
+    ::fixy::process::ProcessId const process = ::fixy::process::current_process(ctx);
 
     // A failure below is per event type rather than fatal.  A machine without
     // the IBS driver has no dynamic type, and a restrictive
     // perf_event_paranoid setting blocks the hardware events while still
     // permitting the software ones.
-    ::fixy::process::ProcessId const process = ::fixy::process::current_process(ctx);
     for (const PmuEventSpec& event : kEventSpecs) {
         ::fixy::Result<detail::AttachedProgram, ::foundation::os::Errno> outcome =
             attach_event(ctx, loaded.object, event, options.pmu_periods, process);
@@ -230,15 +233,15 @@ attach_event(::fixy::InitLoadCtx const& ctx, detail::BpfObject<kEventLinks> cons
 ::fixy::Option<PmuSample> load_pmu_sample(::fixy::InitLoadCtx const& ctx, LoadOptions const& options) noexcept {
     using State = detail::FacadeDoor::State<PmuSample>;
     return detail::FacadeDoor::load_alone<PmuSample>(
-        ctx, [&ctx, options](State& state, detail::KernelRecords const& kernel) noexcept {
-            return fill_state(state, ctx, kernel, options);
+        ctx, [&ctx, options](State& state, detail::LoadFacts const& facts) noexcept {
+            return fill_state(state, ctx, facts, options);
         });
 }
 
-::fixy::Option<PmuSample> detail::load_pmu_sample_against(::fixy::InitLoadCtx const& ctx, KernelRef kernel,
+::fixy::Option<PmuSample> detail::load_pmu_sample_against(::fixy::InitLoadCtx const& ctx, LoadFacts const& facts,
                                                           LoadOptions const& options) noexcept {
-    return FacadeDoor::load<PmuSample>(ctx, [&ctx, kernel, options](FacadeDoor::State<PmuSample>& state) noexcept {
-        return fill_state(state, ctx, *kernel, options);
+    return FacadeDoor::load<PmuSample>(ctx, [&ctx, &facts, options](FacadeDoor::State<PmuSample>& state) noexcept {
+        return fill_state(state, ctx, facts, options);
     });
 }
 

@@ -42,9 +42,9 @@ namespace {
     return detail::load_ring<SchedTpBtf>(ctx, ring_spec(options.reports));
 }
 
-::fixy::Option<SchedTpBtf> detail::load_sched_tp_btf_against(::fixy::InitLoadCtx const& ctx, KernelRef kernel,
+::fixy::Option<SchedTpBtf> detail::load_sched_tp_btf_against(::fixy::InitLoadCtx const& ctx, LoadFacts const& facts,
                                                              LoadOptions const& options) noexcept {
-    return load_ring<SchedTpBtf>(ctx, kernel, ring_spec(options.reports));
+    return load_ring<SchedTpBtf>(ctx, facts, ring_spec(options.reports));
 }
 
 uint64_t SchedTpBtf::context_switches() const noexcept { return detail::ring_count(state_); }

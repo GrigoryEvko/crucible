@@ -13,11 +13,16 @@
 // rights, and no argument names trace.  A run whose rights the process lacks
 // ends with the exit code of a skip (skipped_test.h).
 //
+// Each run reads the global ids of its thread first, as the load of a facade
+// does.  In the first pid namespace they are the ids of getpid and gettid, and
+// a child of a fork gets ids of its own.
+//
 // The run of the trace objects also reads the maps of sched_switch through
 // their typed borrows, and it gives a load the type records of another kernel,
 // whose refusal must carry its text in the log.  test_bpf_load_prepare.cpp has
 // the refusals of the prepare, which need no kernel.
 
+#include <crucible/perf/detail/BpfHub.h>
 #include <crucible/perf/detail/BpfLoad.h>
 #include <crucible/perf/detail/BpfObjects.h>
 #include <crucible/perf/detail/BpfModel.h>
@@ -27,6 +32,8 @@
 #include <fixy/os/Args.h>
 #include <fixy/os/Bpf.h>
 #include <fixy/os/Btf.h>
+#include <fixy/os/Fs.h>
+#include <fixy/os/Process.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/Hypervisor.h>
 
@@ -99,13 +106,6 @@ enum class LoadRights : std::uint8_t {
     return rights == LoadRights::trace || is_kvm_with_steal_time();
 }
 
-// The type records of the running kernel.  A process with the rights of a load
-// can read them.
-[[nodiscard]] perf::KernelRecords kernel_records() noexcept {
-    auto const caps = eff::testing::test();
-    return btf::read_kernel_target_records(caps.io, caps.block, caps.alloc).expect("the kernel gives its type records");
-}
-
 // The programs of an object that a load makes.
 enum class Programs : std::uint8_t {
     none,
@@ -114,11 +114,11 @@ enum class Programs : std::uint8_t {
 
 // The load of the maps of model and of the programs that wanted names.
 [[nodiscard]] ::fixy::Result<perf::LoadedObject, perf::ObjectLoadRefusal>
-load(::fixy::TextView name, perf::ObjectModel model, perf::KernelRecords const& kernel, Programs wanted,
-     LoadText& text) noexcept {
+load(::fixy::TextView name, perf::ObjectModel model, perf::KernelRecords const& kernel, perf::GlobalTaskRef task,
+     Programs wanted, LoadText& text) noexcept {
     auto const caps = eff::testing::test();
     IoBlockCtx const ctx{caps};
-    perf::ObjectLoadOptions const options{.name = name, .first_constant = ::fixy::some(std::uint32_t{1})};
+    perf::ObjectLoadOptions const options{.name = name, .watched = ::fixy::some(task)};
     return perf::load_object(
         ctx, caps.alloc, std::move(model), kernel, options,
         [wanted](perf::ProgramPlace, perf::ObjectProgram const&) noexcept { return wanted == Programs::all; }, text);
@@ -132,7 +132,7 @@ struct Counts {
 };
 
 // Loads each object whose load needs rights.
-void load_each_object(LoadRights rights, perf::KernelRecords const& kernel) noexcept {
+void load_each_object(LoadRights rights, perf::KernelRecords const& kernel, perf::GlobalTaskRef task) noexcept {
     Counts counts{};
     LoadText text{};
     auto const visit = [&](::fixy::TextView name, perf::ObjectBytes bytes) noexcept {
@@ -141,7 +141,7 @@ void load_each_object(LoadRights rights, perf::KernelRecords const& kernel) noex
         if (rights_of(model) != rights) return;
         std::size_t const programs = model.programs.size();
         ::fixy::Result<perf::LoadedObject, perf::ObjectLoadRefusal> loaded =
-            load(name, std::move(model), kernel, Programs::all, text);
+            load(name, std::move(model), kernel, task, Programs::all, text);
         for (perf::ObjectLoadRefusal const refusal : loaded.err())
             perf::report_load_refusal(name, refusal, text);
         CRUCIBLE_TEST_ASSERT(kTest, loaded.is_ok());
@@ -170,11 +170,11 @@ template <class Key, class Value>
 
 // A load with no program gives the maps alone.  A typed borrow of a map moves
 // whole values, and a map gives no borrow of another type.
-void test_reads_typed_maps(perf::KernelRecords const& kernel) noexcept {
+void test_reads_typed_maps(perf::KernelRecords const& kernel, perf::GlobalTaskRef task) noexcept {
     IoBlockCtx const ctx{eff::testing::test()};
     LoadText text{};
     perf::LoadedObject const object =
-        load("sched_switch", crucible::test::model_of("sched_switch", perf::sched_switch_bpf_object()), kernel,
+        load("sched_switch", crucible::test::model_of("sched_switch", perf::sched_switch_bpf_object()), kernel, task,
              Programs::none, text)
             .expect("the kernel took the maps");
     CRUCIBLE_TEST_ASSERT(kTest, object.programs().size() == 0 && object.maps().size() == 8);
@@ -208,13 +208,13 @@ void test_reads_typed_maps(perf::KernelRecords const& kernel) noexcept {
 // A load for the records of another kernel gives the step, the place and the
 // text of the refusal, and the maps that it made end with it.  The records of
 // the object itself hold no raw tracepoint.
-void test_explains_a_refusal() {
+void test_explains_a_refusal(perf::GlobalTaskRef task) {
     LoadText text{};
     perf::ObjectModel own = crucible::test::model_of("sched_tp_btf", perf::sched_tp_btf_bpf_object());
     perf::KernelRecords const other = btf::TargetRecords::order(eff::testing::test().alloc, std::move(own.types))
                                           .expect("the records of an object have few names");
     ::fixy::Result<perf::LoadedObject, perf::ObjectLoadRefusal> refused =
-        load("sched_tp_btf", crucible::test::model_of("sched_tp_btf", perf::sched_tp_btf_bpf_object()), other,
+        load("sched_tp_btf", crucible::test::model_of("sched_tp_btf", perf::sched_tp_btf_bpf_object()), other, task,
              Programs::all, text);
     CRUCIBLE_TEST_ASSERT(kTest, refused.is_err());
     perf::ObjectLoadRefusal const refusal = refused.err().expect("a refused load holds its refusal");
@@ -225,6 +225,44 @@ void test_explains_a_refusal() {
                          text.log.view() == "handle_sched_switch_btf: the kernel has no raw tracepoint sched_switch");
     perf::report_load_refusal("sched_tp_btf", refusal, text);
     ::fixy::check::pass(kTest, "  test_explains_a_refusal: PASSED\n");
+}
+
+// The inode number of the first pid namespace, PROC_PID_INIT_INO of
+// include/linux/proc_ns.h.
+constexpr ::fixy::process::PidNamespaceId kFirstPidNamespace{0xEFFFFFFCU};
+
+// The startup context of a load of a facade.
+constexpr ::fixy::InitLoadCtx kStartup{eff::testing::init()};
+
+// True when task holds the ids that the calling thread has in the first pid
+// namespace.  A process of another namespace cannot compare the two kinds of ids,
+// so the answer is true there.
+[[nodiscard]] bool names_the_calling_thread(perf::GlobalTaskRef task) noexcept {
+    ::foundation::os::RootSet const roots = ::fixy::fs::mint_root_set(kStartup, ::fixy::fs::RootPlan{});
+    auto const space = ::fixy::fs::read_pid_namespace(kStartup, roots.ref()).expect("/proc gives the namespace");
+    if (space != kFirstPidNamespace) return true;
+    return std::to_underlying(task->process()) == std::to_underlying(::fixy::process::current_process(kStartup))
+        && std::to_underlying(task->thread()) == std::to_underlying(::fixy::process::current_thread(kStartup));
+}
+
+// The ids are the ones of the thread that called the door.  A child of a fork that
+// calls the door gets the ids of the child, which are not the ids of its parent.
+void test_reads_the_ids_of_the_caller(perf::GlobalTaskRef task) {
+    CRUCIBLE_TEST_ASSERT(kTest, names_the_calling_thread(task));
+    auto child = ::fixy::process::spawn_child(kTest, [parent = task->process()]() noexcept {
+        bool const has_own_ids = perf::with_load_facts(kStartup, [parent](perf::LoadFacts const& facts) noexcept {
+            return perf::CallerTask{facts.caller}.match(
+                [parent](perf::GlobalTaskRef own) noexcept {
+                    return own->process() != parent && names_the_calling_thread(own);
+                },
+                [](perf::ObjectLoadRefusal) noexcept { return false; });
+        });
+        CRUCIBLE_TEST_ASSERT(kTest, has_own_ids);
+    });
+    ::fixy::process::ChildReport const report =
+        ::fixy::process::wait(std::move(child).expect("the child starts")).expect("the child ends");
+    CRUCIBLE_TEST_ASSERT(kTest, report.is_exit_with(0));
+    ::fixy::check::pass(kTest, "  test_reads_the_ids_of_the_caller: PASSED\n");
 }
 
 // The rights that the first argument names, trace with no argument, or no
@@ -252,12 +290,16 @@ int main() {
         ::fixy::report(::fixy::Sink::Out, "[skipped] the process or the host lacks the rights of the run\n");
         return crucible::test::kSkippedExit;
     }
-    perf::KernelRecords const kernel = kernel_records();
-    load_each_object(rights, kernel);
-    if (rights == LoadRights::trace) {
-        test_reads_typed_maps(kernel);
-        test_explains_a_refusal();
-    }
+    perf::with_load_facts(kStartup, [rights](perf::LoadFacts const& facts) noexcept {
+        perf::GlobalTaskRef const task =
+            perf::CallerTask{facts.caller}.expect("the kernel gives the ids of the thread");
+        load_each_object(rights, *facts.kernel, task);
+        if (rights == LoadRights::trace) {
+            test_reads_the_ids_of_the_caller(task);
+            test_reads_typed_maps(*facts.kernel, task);
+            test_explains_a_refusal(task);
+        }
+    });
     ::fixy::check::pass(kTest, "test_bpf_load: all PASSED\n");
     return 0;
 }

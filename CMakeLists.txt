@@ -744,6 +744,11 @@ target_link_libraries(dump_row_hashes PRIVATE fixy)
 # the .cpp to the crucible_perf source list below.
 include(${CMAKE_SOURCE_DIR}/cmake/CrucibleBpf.cmake)
 
+# The global ids of the thread that loads a facade: a syscall program that
+# attaches to nothing.  Each load runs it one time, because its programs compare
+# global ids (include/crucible/perf/detail/GlobalTask.h).
+crucible_bpf_program(caller_ids       include/crucible/perf/bpf/caller_ids.bpf.c)
+
 crucible_bpf_program(sense_hub        include/crucible/perf/bpf/sense_hub.bpf.c)
 crucible_bpf_program(sched_switch     include/crucible/perf/bpf/sched_switch.bpf.c)
 crucible_bpf_program(pmu_sample       include/crucible/perf/bpf/pmu_sample.bpf.c)

@@ -3,8 +3,9 @@
 // The BPF objects that each build with a BPF substrate embeds, for a test that
 // does the same check on each of them.
 //
-//   for_each_perf_object(visit)   visit(name, bytes) for each of the 8 objects
-//                       of the perf facades
+//   for_each_perf_object(visit)   visit(name, bytes) for each of the 9 objects
+//                       of the perf layer: the 8 facades and the program that
+//                       gives a load the global ids of its thread
 //   for_each_stub_object(visit)   visit(name, bytes) for each of the 27 stubs
 //                       of continuous monitoring, which have no facade
 //
@@ -19,12 +20,13 @@
 namespace crucible::test {
 
 // The count of the calls of each walk.
-inline constexpr std::size_t kPerfObjects = 8;
+inline constexpr std::size_t kPerfObjects = 9;
 inline constexpr std::size_t kStubObjects = 27;
 
 template <class Visit>
 void for_each_perf_object(Visit visit) noexcept {
     namespace perf = ::crucible::perf::detail;
+    visit(::fixy::TextView{"caller_ids"}, perf::caller_ids_bpf_object());
     visit(::fixy::TextView{"sense_hub"}, perf::sense_hub_bpf_object());
     visit(::fixy::TextView{"sched_switch"}, perf::sched_switch_bpf_object());
     visit(::fixy::TextView{"pmu_sample"}, perf::pmu_sample_bpf_object());

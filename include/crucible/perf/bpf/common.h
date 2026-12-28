@@ -8,7 +8,9 @@
 #include <bpf/bpf_core_read.h>
 #include "ring_ticket.h"
 
-/* Userspace rewrites this in .rodata before the program is loaded. */
+/* Userspace rewrites this in .rodata before the program is loaded.  It is the
+ * global id of the process, as each id of a helper and of a tracepoint record is.
+ * An id of getpid is not one in a container (GlobalId.h). */
 const volatile __u32 target_tgid = 0;
 
 #define MAX_STACK_DEPTH 127

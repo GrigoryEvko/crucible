@@ -88,8 +88,8 @@ reason src/foundation/ | The slices 4.5 and 4.8 of section 13.1 of the plan misc
 reason test/ | The units harness, tests and fixtures of section 14.1 of the plan misc/01_10_2026_quarantine.md move test/ onto the types of the base
 reason test/fuzz/ | The unit fuzz of section 14.1 of the plan misc/01_10_2026_quarantine.md moves test/fuzz/ onto the types of the base, and the entry of libFuzzer keeps a region
 reason vessel/ | The unit vessel of section 14.1 of the plan misc/01_10_2026_quarantine.md moves vessel/ onto the types of the base, and the ABI of PyTorch stays behind regions
-@build/ | opted-out | 35 | ABI[embedded-object-bytes] | #embed gives the bytes of a BPF object as a C array of its own size, and the unit hands them out as a View
-@build/ | region | 35 | ABI[embedded-object-bytes] | #embed gives the bytes of a BPF object as a C array of its own size, and the unit hands them out as a View
+@build/ | opted-out | 36 | ABI[embedded-object-bytes] | #embed gives the bytes of a BPF object as a C array of its own size, and the unit hands them out as a View
+@build/ | region | 36 | ABI[embedded-object-bytes] | #embed gives the bytes of a BPF object as a C array of its own size, and the unit hands them out as a View
 bench/ | opted-out | 13 | ABI[base-memory-rows] | bench_memory: its rows call the hidden memcpy, memmove, memset and memcmp of the program through raw addresses of the blocks, as a caller of a C library does, and its two door libraries call the four names of glibc and of the base in one call shape
 bench/ | opted-out | 13 | ABI[bench-calls-entries] | the row of crucible_dispatch_op_ex in bench_dispatch creates a Vigil and calls the C entry of crucible_mode.py with the records and the scalar arrays of a C caller, as ctypes does
 bench/ | opted-out | 12 | ABI[core-math-library] | the reference rows of bench_fp_elementary: the pinned CORE-MATH (utils/pins.txt) is a C library, and its door unit declares and calls its six functions

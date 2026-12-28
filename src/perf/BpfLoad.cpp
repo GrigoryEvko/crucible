@@ -278,6 +278,7 @@ ModelName name_refused_place(ObjectModel const& model, ObjectLoadRefusal refusal
         case LoadStep::type_records:
         case LoadStep::kernel_release:
         case LoadStep::kernel_records:
+        case LoadStep::caller_ids:
         default:
             return ModelName{};
     }

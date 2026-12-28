@@ -1,5 +1,6 @@
 #pragma once
 
+#include <crucible/perf/GlobalId.h>
 #include <crucible/perf/LoadOptions.h>
 
 #include <fixy/Core.h>
@@ -29,7 +30,7 @@ struct FacadeDoor;
 // no slot in the events array straddles two lines.
 struct TimelineSchedEvent {
     uint64_t off_cpu_ns;
-    uint32_t tid;
+    GlobalThreadId tid;
     uint32_t on_cpu;
     uint64_t ts_ns;  // kernel monotonic clock
     uint64_t commit;  // the ticket of the write

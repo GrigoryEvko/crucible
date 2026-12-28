@@ -54,22 +54,24 @@ Senses Senses::load_subset(::fixy::InitLoadCtx const& init, ::foundation::os::Ro
     State state{};
 
 #if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
-    // A mask of no facade reads no type records of the kernel.
+    // A mask of no facade reads no facts of a load.
     if (!which.any()) return Senses{::fixy::Option<State>::some(std::move(state))};
-    detail::KernelRecords const records = detail::read_kernel_records(init);
-    detail::KernelRef const kernel = ::fixy::erase_brand(::fixy::to(records));
-    if (which.sense_hub) state.sense_hub = detail::load_sense_hub_against(init, roots, kernel, options);
-    if (which.sched_switch) state.sched_switch = detail::load_sched_switch_against(init, roots, kernel, options);
-    if (which.pmu_sample) state.pmu_sample = detail::load_pmu_sample_against(init, kernel, options);
-    if (which.lock_contention) {
-        state.lock_contention = detail::load_lock_contention_against(init, roots, kernel, options);
-    }
-    if (which.syscall_latency) {
-        state.syscall_latency = detail::load_syscall_latency_against(init, roots, kernel, options);
-    }
-    if (which.sched_tp_btf) state.sched_tp_btf = detail::load_sched_tp_btf_against(init, kernel, options);
-    if (which.syscall_tp_btf) state.syscall_tp_btf = detail::load_syscall_tp_btf_against(init, kernel, options);
-    if (which.steal_clock) state.steal_clock = detail::load_steal_clock_against(init, kernel, options);
+    state = detail::with_load_facts(init, [&init, &roots, which, &options](detail::LoadFacts const& facts) noexcept {
+        State loaded{};
+        if (which.sense_hub) loaded.sense_hub = detail::load_sense_hub_against(init, roots, facts, options);
+        if (which.sched_switch) loaded.sched_switch = detail::load_sched_switch_against(init, roots, facts, options);
+        if (which.pmu_sample) loaded.pmu_sample = detail::load_pmu_sample_against(init, facts, options);
+        if (which.lock_contention) {
+            loaded.lock_contention = detail::load_lock_contention_against(init, roots, facts, options);
+        }
+        if (which.syscall_latency) {
+            loaded.syscall_latency = detail::load_syscall_latency_against(init, roots, facts, options);
+        }
+        if (which.sched_tp_btf) loaded.sched_tp_btf = detail::load_sched_tp_btf_against(init, facts, options);
+        if (which.syscall_tp_btf) loaded.syscall_tp_btf = detail::load_syscall_tp_btf_against(init, facts, options);
+        if (which.steal_clock) loaded.steal_clock = detail::load_steal_clock_against(init, facts, options);
+        return loaded;
+    });
 #else
     static_cast<void>(init);
     static_cast<void>(roots);

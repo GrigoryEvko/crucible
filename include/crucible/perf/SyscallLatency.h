@@ -1,5 +1,6 @@
 #pragma once
 
+#include <crucible/perf/GlobalId.h>
 #include <crucible/perf/LoadOptions.h>
 
 #include <fixy/Core.h>
@@ -24,7 +25,7 @@ namespace crucible::perf {
 // no slot in the events array straddles two lines.
 struct TimelineSyscallEvent {
     uint64_t duration_ns;
-    uint32_t tid;
+    GlobalThreadId tid;
     uint32_t syscall_nr;
     uint64_t ts_ns;  // kernel monotonic clock
     uint64_t commit;  // the ticket of the write

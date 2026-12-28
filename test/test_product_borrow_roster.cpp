@@ -37,7 +37,7 @@
 
 namespace {
 
-constexpr std::size_t kRosterRows = 93;
+constexpr std::size_t kRosterRows = 94;
 
 using ::borrow_roster::BorrowForm;
 using ::borrow_roster::forms_of;
@@ -246,7 +246,11 @@ constexpr ::fixy::FixedArray<RosterRow, kRosterRows> kBorrowRoster{
               "The records of the programs borrow the bytes of the BPF object that the caller of read_object_model "
               "gives.  Its maps and its programs have rows of their own."},
     RosterRow{"crucible::perf::detail::ObjectLoadOptions", forms_of(call_value),
-              "The name is a text of the caller of one load."},
+              "The name is a text of the caller of one load, and the watched task lives in the frame of the door that "
+              "read its ids."},
+    RosterRow{"crucible::perf::detail::LoadFacts", forms_of(call_value),
+              "The type records of the kernel and the ids of the calling thread, which live in the frame of "
+              "with_load_facts."},
     RosterRow{"crucible::perf::detail::SharedParts", forms_of(call_value),
               "The type records, the maps and the license of one load, which are locals of load_parts."},
 

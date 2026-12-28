@@ -31,7 +31,7 @@ namespace {
 // maps the counters.  False means that the facade is unavailable, and the reason
 // is already reported.
 [[nodiscard]] bool fill_state(detail::FacadeDoor::State<SenseHub>& state, ::fixy::InitLoadCtx const& ctx,
-                              ::foundation::os::RootSetRef const& roots, detail::KernelRecords const& kernel,
+                              ::foundation::os::RootSetRef const& roots, detail::LoadFacts const& facts,
                               LoadOptions const& options) noexcept {
     const detail::LoadSpec spec{
         .facade = "BPF sense hub",
@@ -40,7 +40,7 @@ namespace {
                          "every tracepoint, or lacking CAP_PERFMON or CAP_DAC_READ_SEARCH)",
         .reports = options.reports,
     };
-    if (!state.object.load(ctx, roots, kernel, spec)) return false;
+    if (!state.object.load(ctx, roots, facts, spec)) return false;
     state.counters = detail::map_array<SenseHubCountersTag>(ctx, state.object, spec, "counters",
                                                             ::fixy::ByteCount{NUM_COUNTERS * sizeof(uint64_t)});
     if (state.counters.is_none()) return false;
@@ -54,17 +54,17 @@ namespace {
                                         LoadOptions const& options) noexcept {
     using State = detail::FacadeDoor::State<SenseHub>;
     return detail::FacadeDoor::load_alone<SenseHub>(
-        ctx, [&ctx, &roots, options](State& state, detail::KernelRecords const& kernel) noexcept {
-            return fill_state(state, ctx, roots, kernel, options);
+        ctx, [&ctx, &roots, options](State& state, detail::LoadFacts const& facts) noexcept {
+            return fill_state(state, ctx, roots, facts, options);
         });
 }
 
 ::fixy::Option<SenseHub> detail::load_sense_hub_against(::fixy::InitLoadCtx const& ctx,
-                                                        ::foundation::os::RootSetRef const& roots, KernelRef kernel,
-                                                        LoadOptions const& options) noexcept {
+                                                        ::foundation::os::RootSetRef const& roots,
+                                                        LoadFacts const& facts, LoadOptions const& options) noexcept {
     return FacadeDoor::load<SenseHub>(ctx,
-                                      [&ctx, &roots, kernel, options](FacadeDoor::State<SenseHub>& state) noexcept {
-                                          return fill_state(state, ctx, roots, *kernel, options);
+                                      [&ctx, &roots, &facts, options](FacadeDoor::State<SenseHub>& state) noexcept {
+                                          return fill_state(state, ctx, roots, facts, options);
                                       });
 }
 

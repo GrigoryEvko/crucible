@@ -23,6 +23,10 @@ namespace crucible::perf::detail {
 // The bytes of one embedded object.
 using ObjectBytes = ::fixy::View<std::uint8_t const>;
 
+// The object that gives a load the global ids of its thread
+// (crucible/perf/detail/GlobalTask.h).
+[[nodiscard]] ObjectBytes caller_ids_bpf_object() noexcept;
+
 // The objects of the facades.
 [[nodiscard]] ObjectBytes sense_hub_bpf_object() noexcept;
 [[nodiscard]] ObjectBytes sched_switch_bpf_object() noexcept;

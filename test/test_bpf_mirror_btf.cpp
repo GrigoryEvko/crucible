@@ -176,6 +176,9 @@ inline constexpr ::fixy::TextView kStructName<facade::PmuSampleEvent>{"pmu_sampl
 // The context of the program of the steal clock, in steal_clock.bpf.c.
 template <>
 inline constexpr ::fixy::TextView kStructName<facade::StealClockArgs>{"steal_clock_args"};
+// The context of the program of the global ids, in caller_ids.bpf.c.
+template <>
+inline constexpr ::fixy::TextView kStructName<perf::CallerIdsArgs>{"caller_ids_args"};
 
 // The name of the C struct of the ring of each event.
 template <class Event>
@@ -318,7 +321,9 @@ void test_each_perf_object_agrees_with_its_facade() {
     // The steal clock has no ring.  Its program takes its context, whose
     // layout the facade fills and reads.
     CRUCIBLE_TEST_ASSERT(kTest, holds_struct_of<facade::StealClockArgs>(btf_types_of(perf::steal_clock_bpf_object())));
-    ::fixy::check::pass(kTest, "  test_each_perf_object_agrees_with_its_facade: 8 objects\n");
+    // The program of the global ids gives its word through its context too.
+    CRUCIBLE_TEST_ASSERT(kTest, holds_struct_of<perf::CallerIdsArgs>(btf_types_of(perf::caller_ids_bpf_object())));
+    ::fixy::check::pass(kTest, "  test_each_perf_object_agrees_with_its_facade: 9 objects\n");
 }
 
 }  // namespace

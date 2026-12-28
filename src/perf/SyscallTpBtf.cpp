@@ -46,9 +46,9 @@ namespace {
     return detail::load_ring<SyscallTpBtf>(ctx, ring_spec(options.reports));
 }
 
-::fixy::Option<SyscallTpBtf> detail::load_syscall_tp_btf_against(::fixy::InitLoadCtx const& ctx, KernelRef kernel,
+::fixy::Option<SyscallTpBtf> detail::load_syscall_tp_btf_against(::fixy::InitLoadCtx const& ctx, LoadFacts const& facts,
                                                                  LoadOptions const& options) noexcept {
-    return load_ring<SyscallTpBtf>(ctx, kernel, ring_spec(options.reports));
+    return load_ring<SyscallTpBtf>(ctx, facts, ring_spec(options.reports));
 }
 
 uint64_t SyscallTpBtf::total_syscalls() const noexcept { return detail::ring_count(state_); }

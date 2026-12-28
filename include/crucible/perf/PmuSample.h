@@ -1,5 +1,6 @@
 #pragma once
 
+#include <crucible/perf/GlobalId.h>
 #include <crucible/perf/LoadOptions.h>
 
 #include <fixy/Core.h>
@@ -44,7 +45,7 @@ enum class PmuEventType : uint8_t {
 // no slot in the ring straddles two lines.
 struct PmuSampleEvent {
     uint64_t ip;
-    uint32_t tid;
+    GlobalThreadId tid;
     uint8_t event_type;
     ::fixy::FixedArray<uint8_t, 3> _pad;
     uint64_t ts_ns;  // kernel monotonic clock

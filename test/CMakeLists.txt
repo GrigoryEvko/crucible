@@ -5655,6 +5655,22 @@ crucible_neg_compile_test(neg_federation_deserialize_wrong_org_permission
 crucible_neg_compile_test(neg_federation_key_digest_of_a_temporary
     "use of deleted function .void crucible::cipher::federation::FederationKey::digest\\(\\) const &&"
     "this getter lends a part of its object, and a temporary object ends at the end of the full expression: name the object first")
+# The two kinds of ids of crucible/perf/GlobalId.h.  The options of a load take no
+# id of getpid, and the ids of getpid and gettid make no GlobalTask.
+crucible_neg_compile_test(neg_perf_load_watches_a_local_process
+    "could not convert .foundation::core::some<fixy::process::ProcessId>"
+    "to .Option<foundation::core::Ref<const crucible::perf::detail::GlobalTask>>.")
+crucible_neg_compile_test(neg_perf_global_task_of_local_ids
+    "crucible::perf::detail::GlobalTask::GlobalTask\\(crucible::perf::detail::CallerIds\\). is private within this context"
+    "GlobalTask.h:[0-9]+:[0-9]+: note: declared private here")
+# The facts of a load stay in the frame of with_load_facts: no result of its body
+# and no capture carries them out.
+crucible_neg_compile_test(neg_perf_load_facts_as_a_result
+    "use of deleted function .void crucible::perf::detail::with_load_facts"
+    "the result of a frame door leaves the frame, so it holds no reference and no address")
+crucible_neg_compile_test(neg_perf_load_facts_in_a_capture
+    "use of deleted function .void crucible::perf::detail::with_load_facts"
+    "a body of a frame door stores no borrow outside the frame")
 crucible_neg_compile_test(neg_perf_senses_hub_of_a_temporary
     "use of deleted function .void crucible::perf::Senses::sense_hub\\(\\) const &&"
     "this getter lends a part of its object, and a temporary object ends at the end of the full expression: name the object first")

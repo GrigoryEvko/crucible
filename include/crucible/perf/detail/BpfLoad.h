@@ -43,6 +43,7 @@
 // the name and the numbers that a reader needs after the load.
 
 #include <crucible/perf/detail/BpfModel.h>
+#include <crucible/perf/detail/GlobalTask.h>
 
 #include <fixy/Core.h>
 #include <fixy/os/Bpf.h>
@@ -72,12 +73,16 @@ enum class LoadStep : std::uint8_t {
     program,
     kernel_release,
     kernel_records,
+    caller_ids,
 };
 
 // The refusal of a load: the step, the error of the kernel, the place of the
 // map or of the program in the model, and whether log holds the whole log of
 // the kernel.  A refusal of the step prepare holds einval, and one of the step
-// kernel_records the error of the read of the type records of the kernel.
+// kernel_records the error of the read of the type records of the kernel.  One of
+// the step caller_ids holds the error of the load or of the run of the program
+// that reads the global ids, esrch for the ids of the idle task, and erange for a
+// word past the limit of the ids.
 struct ObjectLoadRefusal final {
     LoadStep step = LoadStep::type_records;
     bool is_log_whole = true;
@@ -95,10 +100,10 @@ struct ObjectLoadOptions final {
     // The start of the name of the map of the constants in the kernel, of which
     // the load takes the first 8 characters.
     ::fixy::TextView name{};
-    // The first word of the constants, or no value for the word of the object.
-    // The perf objects hold the id of the process there, whose events a program
-    // counts.
-    ::fixy::Option<std::uint32_t> first_constant{};
+    // The task whose process the first word of the constants names, or no value for
+    // the word of the object.  The perf objects hold the global id of the process
+    // there, whose events a program counts.
+    ::fixy::Option<GlobalTaskRef> watched{};
 };
 
 // The reason that a program has no prepared form.
@@ -288,7 +293,9 @@ load_map(Ctx const& ctx, ::foundation::effects::Alloc alloc, ObjectMap const& ma
                            .map_err(refuse_at(LoadStep::map)));
     bpf::UntypedMap made = std::move(held).consume();
     if (map.constants.is_empty()) return made;
-    CRUCIBLE_LET_ELSE(value, copy_constants(alloc, map, options.first_constant),
+    ::fixy::Option<std::uint32_t> const first = ::fixy::Option<GlobalTaskRef>{options.watched}.map(
+        [](GlobalTaskRef task) noexcept { return std::to_underlying(task->process()); });
+    CRUCIBLE_LET_ELSE(value, copy_constants(alloc, map, first),
                       ::fixy::err(refuse_at(LoadStep::constants)(Errno::enomem)));
     ::fixy::FixedArray<std::uint8_t, sizeof(std::uint32_t)> const key{};
     CRUCIBLE_TRY(

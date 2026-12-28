@@ -124,6 +124,7 @@ int main() {
         const ::fixy::TestRunnerCtx sleep_ctx{::foundation::effects::testing::test()};
         const auto sleeper = ::fixy::time::mint_bounded_sleep<1000000>(sleep_ctx);
         const uint64_t before_sleeps = hub.preemptions();
+        const uint64_t before_records = hub.timeline_write_index();
         for (std::uint64_t sleep = 0; sleep < kSleeps; ++sleep) {
             if (sleeper.sleep_for(1000000).is_err()) {
                 ::fixy::report(::fixy::Sink::Err, "perf::SchedSwitch: a sleep of the test failed\n");
@@ -135,6 +136,16 @@ int main() {
             ::fixy::report(::fixy::Sink::Err,
                            "perf::SchedSwitch::preemptions() counted {} switches over {} voluntary sleeps\n",
                            slept_preemptions, kSleeps);
+            return 1;
+        }
+
+        // The return of the loading thread from a sleep gives a record.  A count
+        // of zero means that the program does not see the ids of this thread.
+        if (hub.timeline_write_index() == before_records) {
+            ::fixy::report(::fixy::Sink::Err,
+                           "perf::SchedSwitch recorded no return of the loading thread over {} sleeps. "
+                           "The program does not see its thread id\n",
+                           kSleeps);
             return 1;
         }
 

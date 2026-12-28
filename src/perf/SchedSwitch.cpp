@@ -43,8 +43,9 @@ namespace {
 
 ::fixy::Option<SchedSwitch> detail::load_sched_switch_against(::fixy::InitLoadCtx const& ctx,
                                                               ::foundation::os::RootSetRef const& roots,
-                                                              KernelRef kernel, LoadOptions const& options) noexcept {
-    return load_ring<SchedSwitch>(ctx, roots, kernel, ring_spec(options.reports));
+                                                              LoadFacts const& facts,
+                                                              LoadOptions const& options) noexcept {
+    return load_ring<SchedSwitch>(ctx, roots, facts, ring_spec(options.reports));
 }
 
 uint64_t SchedSwitch::preemptions() const noexcept { return detail::ring_count(state_); }

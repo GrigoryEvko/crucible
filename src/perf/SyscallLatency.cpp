@@ -49,9 +49,9 @@ namespace {
 
 ::fixy::Option<SyscallLatency> detail::load_syscall_latency_against(::fixy::InitLoadCtx const& ctx,
                                                                     ::foundation::os::RootSetRef const& roots,
-                                                                    KernelRef kernel,
+                                                                    LoadFacts const& facts,
                                                                     LoadOptions const& options) noexcept {
-    return load_ring<SyscallLatency>(ctx, roots, kernel, ring_spec(options.reports));
+    return load_ring<SyscallLatency>(ctx, roots, facts, ring_spec(options.reports));
 }
 
 uint64_t SyscallLatency::total_syscalls() const noexcept { return detail::ring_count(state_); }

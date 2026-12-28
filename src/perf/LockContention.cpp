@@ -48,9 +48,9 @@ namespace {
 
 ::fixy::Option<LockContention> detail::load_lock_contention_against(::fixy::InitLoadCtx const& ctx,
                                                                     ::foundation::os::RootSetRef const& roots,
-                                                                    KernelRef kernel,
+                                                                    LoadFacts const& facts,
                                                                     LoadOptions const& options) noexcept {
-    return load_ring<LockContention>(ctx, roots, kernel, ring_spec(options.reports));
+    return load_ring<LockContention>(ctx, roots, facts, ring_spec(options.reports));
 }
 
 uint64_t LockContention::wait_count() const noexcept { return detail::ring_count(state_); }

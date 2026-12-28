@@ -197,7 +197,7 @@ sum_tickets_newest(Events const& view, ::fixy::Side<bench::side::ReadingAfter, s
     for (auto const ring : view.template window<Capacity>(0)) {
         for (std::uint64_t i = 0; i < 64; ++i) {
             for (Event const event : ring.template read_ticket<&Event::commit>(RingTicket::mask(end.value() - 1 - i))) {
-                sum += event.off_cpu_ns + event.tid + event.on_cpu + event.ts_ns + event.commit;
+                sum += event.off_cpu_ns + std::to_underlying(event.tid) + event.on_cpu + event.ts_ns + event.commit;
             }
         }
     }
@@ -251,7 +251,7 @@ using SharedRing = ::fixy::atom::mmap::with_share<::fixy::mmap::share::Shared>;
 // of the events depends on each word.
 [[nodiscard]] constexpr RingEvent event_of_slot(std::uint64_t index) noexcept {
     return RingEvent{.off_cpu_ns = index * 3 + 1,
-                     .tid = static_cast<std::uint32_t>(index + 1),
+                     .tid = crucible::perf::GlobalThreadId{static_cast<std::uint32_t>(index + 1)},
                      .on_cpu = static_cast<std::uint32_t>(index % 8 + 1),
                      .ts_ns = index + 1,
                      .commit = index * 5 + 1};

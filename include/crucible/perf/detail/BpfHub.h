@@ -7,15 +7,17 @@
 //
 // The sequence of a load
 //   1. The model of the embedded object (crucible/perf/detail/BpfModel.h).
-//      The caller reads the type records of the kernel before it, one time for
-//      each load of one or more facades (read_kernel_records).
+//      The caller reads the facts of the load before it, one time for each load of
+//      one or more facades (with_load_facts): the type records of the kernel, and
+//      the global ids of the calling thread.
 //   2. The number of each tracepoint that a program of the model names
 //      (crucible/perf/detail/Tracepoint.h).  The load leaves out a program whose
 //      tracepoint the kernel lacks, because its fields have no record in the
 //      kernel and one refused program refuses the whole object.
 //   3. The load of the maps and the programs (crucible/perf/detail/BpfLoad.h).
-//      The id of the process is the first constant of each object, so a program
-//      counts the events of this process alone.
+//      The global id of the process is the first constant of each object, so a
+//      program counts the events of this process alone.  A load with no global ids
+//      stops here, because its programs would count a different process.
 //   4. The attach of each program: a tracepoint program to the event of its
 //      tracepoint, and a tracing program to its raw tracepoint.
 //   5. The mapping of the maps that the facade reads.  Each read of a facade is
@@ -33,6 +35,7 @@
 #include <crucible/perf/detail/BpfLoad.h>
 #include <crucible/perf/detail/BpfModel.h>
 #include <crucible/perf/detail/BpfObjects.h>
+#include <crucible/perf/detail/GlobalTask.h>
 #include <crucible/perf/detail/Tracepoint.h>
 
 #include <fixy/Core.h>
@@ -45,6 +48,7 @@
 #include <fixy/os/PerfEvent.h>
 #include <fixy/os/Process.h>
 #include <foundation/Lifetime.h>
+#include <foundation/NoObject.h>
 #include <foundation/Pinned.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/os/Auxiliary.h>
@@ -113,9 +117,8 @@ struct LoadSpec {
 using AttachedProgram =
     ::fixy::OneOf<::fixy::perf::TracepointEventHandle, ::fixy::perf::PerfEventHandle, ::fixy::bpf::LinkHandle>;
 
-// A load reads the numbers of the tracepoints, the id of the process and the id
-// of the calling thread, and it makes the objects of the bpf door and the events
-// of the perf event door.
+// A load reads the numbers of the tracepoints and the ids of the calling thread,
+// and it makes the objects of the bpf door and the events of the perf event door.
 template <class Ctx>
 concept CtxFitsFacadeLoad = CtxFitsTracepointRead<Ctx> && ::fixy::process::CtxFitsIdentityRead<Ctx>
                          && ::fixy::bpf::CtxFitsBpfCall<Ctx> && ::fixy::perf::CtxFitsPerfEventMint<Ctx>;
@@ -124,17 +127,122 @@ concept CtxFitsFacadeLoad = CtxFitsTracepointRead<Ctx> && ::fixy::process::CtxFi
 // kernel keeps the end of a longer log, which tells why it refused the program.
 inline constexpr std::size_t kLoadLogCharacters = 16384;
 
-// The borrow of the records that a load gives to each facade.  A Ref comes from
-// no temporary object, so a facade loads against records that a name holds.
-using KernelRef = ::fixy::Ref<KernelRecords const>;
+// The global ids of the thread that loads, or the refusal of the load of the
+// program that reads them.
+using CallerTask = ::fixy::Result<GlobalTaskRef, ObjectLoadRefusal>;
 
-// The type records of the running kernel, for each facade of one load.
-template <::foundation::effects::IsCtx Ctx>
-    requires CtxFitsFacadeLoad<Ctx>
-[[nodiscard]] KernelRecords read_kernel_records(Ctx const& ctx) noexcept {
+// What each facade of one load takes beside its own object: the type records of
+// the running kernel, and the global ids of the thread that loads.
+struct LoadFacts final {
+    ::fixy::Ref<KernelRecords const> kernel;
+    CallerTask caller;
+};
+
+// A body of with_load_facts: it takes the facts and throws nothing.
+template <class Body>
+concept TakesLoadFacts = ::foundation::linear::LentNothrowCall<Body&&, LoadFacts const&>;
+
+// The result of a body leaves the frame of the facts, so it holds no borrow.
+template <class Body>
+concept FactsResultLeaves =
+    ::foundation::core::HoldsNoBorrow<::foundation::linear::lent_result_t<Body&&, LoadFacts const&>>;
+
+// The bodies that the door takes.  The facts borrow the frame of the door with no
+// brand, so the gates of a frame door keep each borrow in it
+// (foundation/core/DoorGates.h): the body stores none outside, and its result holds
+// none.
+template <class Body>
+concept LoadFactsBody = ::foundation::core::FrameGates<Body> && TakesLoadFacts<Body> && FactsResultLeaves<Body>;
+
+// Declared here and defined below GlobalTaskDoor, because GlobalTaskDoor names it as
+// its friend.
+template <::foundation::effects::IsCtx Ctx, class Body>
+    requires CtxFitsFacadeLoad<Ctx> && LoadFactsBody<Body>
+[[nodiscard]] auto with_load_facts(Ctx const& ctx, Body&& body) noexcept;
+
+// The door to a GlobalTask (crucible/perf/detail/GlobalTask.h).  No object of
+// it exists.  Its members are private, and with_load_facts is its one friend.
+class GlobalTaskDoor final : ::foundation::NoObject<GlobalTaskDoor> {
+    template <::foundation::effects::IsCtx Ctx, class Body>
+        requires CtxFitsFacadeLoad<Ctx> && LoadFactsBody<Body>
+    friend auto with_load_facts(Ctx const& ctx, Body&& body) noexcept;
+
+    // body(facts) in the frame that holds the ids of the calling thread.  The
+    // door loads the program of caller_ids.bpf.c, runs it one time and closes it
+    // before it calls body.
+    template <::foundation::effects::IsCtx Ctx, class Body>
+    [[nodiscard]] static auto with_task_(Ctx const& ctx, KernelRecords const& kernel, Body&& body) noexcept {
+        return read_caller_ids_(ctx, kernel)
+            .match(
+                [&kernel, &body](CallerIds ids) noexcept {
+                    GlobalTask const task{ids};
+                    return call_body_(kernel, CallerTask{::fixy::erase_brand(::fixy::to(task))},
+                                      static_cast<Body&&>(body));
+                },
+                [&kernel, &body](ObjectLoadRefusal refusal) noexcept {
+                    return call_body_(kernel, CallerTask{::fixy::err(refusal)}, static_cast<Body&&>(body));
+                });
+    }
+
+    // body(facts) with the facts of kernel and of caller, both of the frame of the
+    // door.
+    template <class Body>
+    [[nodiscard]] static auto call_body_(KernelRecords const& kernel, CallerTask caller, Body&& body) noexcept {
+        LoadFacts const facts{.kernel = ::fixy::erase_brand(::fixy::to(kernel)), .caller = std::move(caller)};
+        return ::foundation::linear::call_lent(static_cast<Body&&>(body), facts);
+    }
+
+    // The judged ids of the calling thread, or a refusal of the step caller_ids
+    // with the error of the first call that failed.  Records of the kernel that did
+    // not read keep their own step, because each facade reports them.
+    template <::foundation::effects::IsCtx Ctx>
+    [[nodiscard]] static ::fixy::Result<CallerIds, ObjectLoadRefusal>
+    read_caller_ids_(Ctx const& ctx, KernelRecords const& kernel) noexcept {
+        using ::foundation::os::Errno;
+        auto const refuse = [](Errno error) noexcept {
+            return ObjectLoadRefusal{.step = LoadStep::caller_ids, .error = error};
+        };
+        CRUCIBLE_TRY(model,
+                     read_object_model(ctx.cap().alloc, caller_ids_bpf_object()).map_err([refuse](ModelError) noexcept {
+                         return refuse(Errno::einval);
+                     }));
+        LoadText<kLoadLogCharacters> text{};
+        CRUCIBLE_TRY(object, load_object(
+                                 ctx, ctx.cap().alloc, std::move(model), kernel, ObjectLoadOptions{.name = "crucible"},
+                                 [](ProgramPlace, ObjectProgram const&) noexcept { return true; }, text)
+                                 .map_err([refuse](ObjectLoadRefusal refusal) noexcept {
+                                     return refusal.step == LoadStep::kernel_records ? refusal : refuse(refusal.error);
+                                 }));
+        CRUCIBLE_LET_ELSE(program, object.programs().get(0), ::fixy::err(refuse(Errno::enoent)));
+        CallerIdsArgs args{};
+        CRUCIBLE_TRY(_, ::fixy::bpf::run_bpf_program(ctx, program->handle.ref(), args).map_err(refuse));
+        return judge_caller_word(args.pid_tgid).map_err([refuse](CallerWordRefusal refusal) noexcept {
+            return refuse(refusal == CallerWordRefusal::idle_task ? Errno::esrch : Errno::erange);
+        });
+    }
+};
+
+// body(facts) in the frame that holds the facts of one load.  One load of more
+// than one facade reads them one time.  The door gives the result of body.
+template <::foundation::effects::IsCtx Ctx, class Body>
+    requires CtxFitsFacadeLoad<Ctx> && LoadFactsBody<Body>
+[[nodiscard]] auto with_load_facts(Ctx const& ctx, Body&& body) noexcept {
     auto const caps = ctx.cap();
-    return ::fixy::btf::read_kernel_target_records(caps.io, caps.block, caps.alloc);
+    KernelRecords const kernel = ::fixy::btf::read_kernel_target_records(caps.io, caps.block, caps.alloc);
+    return GlobalTaskDoor::with_task_(ctx, kernel, static_cast<Body&&>(body));
 }
+
+// The bodies that the door refuses, each with one reason.
+template <::foundation::effects::IsCtx Ctx, class Body>
+    requires CtxFitsFacadeLoad<Ctx> && ::foundation::core::LinearBody<Body>
+void with_load_facts(Ctx const& ctx, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+template <::foundation::effects::IsCtx Ctx, class Body>
+    requires CtxFitsFacadeLoad<Ctx> && ::foundation::core::StoringBody<Body>
+void with_load_facts(Ctx const& ctx, Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+template <::foundation::effects::IsCtx Ctx, class Body>
+    requires CtxFitsFacadeLoad<Ctx> && ::foundation::core::FrameGates<Body> && TakesLoadFacts<Body>
+              && (!FactsResultLeaves<Body>)
+void with_load_facts(Ctx const& ctx, Body&& body) = delete(CRUCIBLE_FRAME_RESULT_REFUSAL);
 
 // A BPF object that a load made from embedded bytecode, with the attaches of
 // its programs.  The attaches end before the object.  Each program settles
@@ -156,18 +264,18 @@ public:
     // with roots probes the tracepoints, as the open_and_load with roots does.
     template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsFacadeLoad<Ctx>
-    [[nodiscard]] bool load(Ctx const& ctx, KernelRecords const& kernel, LoadSpec const& spec) noexcept {
-        return open_and_load(ctx, kernel, spec) && attach_all_(ctx, spec);
+    [[nodiscard]] bool load(Ctx const& ctx, LoadFacts const& facts, LoadSpec const& spec) noexcept {
+        return open_and_load(ctx, facts, spec) && attach_all_(ctx, spec);
     }
 
     template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsFacadeLoad<Ctx>
-    [[nodiscard]] bool load(Ctx const& ctx, ::foundation::os::RootSetRef const& roots, KernelRecords const& kernel,
+    [[nodiscard]] bool load(Ctx const& ctx, ::foundation::os::RootSetRef const& roots, LoadFacts const& facts,
                             LoadSpec const& spec) noexcept {
-        return open_and_load(ctx, roots, kernel, spec) && attach_all_(ctx, spec);
+        return open_and_load(ctx, roots, facts, spec) && attach_all_(ctx, spec);
     }
 
-    // Loads each map and each program, with the id of this process as the first
+    // Loads each map and each program, with the global id of this process as the first
     // constant, and adds the calling thread to our_tids.  A facade whose programs
     // need an attach target that the object cannot name, such as a perf event,
     // calls this and then settles each program itself.  This form probes no
@@ -175,9 +283,9 @@ public:
     // tracepoint in the type records of the kernel.
     template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsFacadeLoad<Ctx>
-    [[nodiscard]] bool open_and_load(Ctx const& ctx, KernelRecords const& kernel, LoadSpec const& spec) noexcept {
+    [[nodiscard]] bool open_and_load(Ctx const& ctx, LoadFacts const& facts, LoadSpec const& spec) noexcept {
         CRUCIBLE_LET_ELSE(model, read_model_(ctx, spec), false);
-        return load_model_(ctx, kernel, spec, std::move(model),
+        return load_model_(ctx, facts, spec, std::move(model),
                            [](ProgramPlace, ObjectProgram const&) noexcept { return true; });
     }
 
@@ -185,8 +293,8 @@ public:
     // probe reads beneath the sys root of roots.
     template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsFacadeLoad<Ctx>
-    [[nodiscard]] bool open_and_load(Ctx const& ctx, ::foundation::os::RootSetRef const& roots,
-                                     KernelRecords const& kernel, LoadSpec const& spec) noexcept {
+    [[nodiscard]] bool open_and_load(Ctx const& ctx, ::foundation::os::RootSetRef const& roots, LoadFacts const& facts,
+                                     LoadSpec const& spec) noexcept {
         CRUCIBLE_LET_ELSE(model, read_model_(ctx, spec), false);
         ::fixy::Option<EventsDirectory> const events = open_events_directory(ctx, roots);
         for (ObjectProgram const& program : model.programs) {
@@ -198,7 +306,7 @@ public:
                                     []() noexcept { return ::fixy::Option<::fixy::perf::TracepointId>{}; }));
         }
         return load_model_(
-            ctx, kernel, spec, std::move(model),
+            ctx, facts, spec, std::move(model),
             [&tracepoints = std::as_const(tracepoints_)](ProgramPlace place, ObjectProgram const& program) noexcept {
                 return program.type != ::fixy::bpf::ProgramType::tracepoint
                     || tracepoint_in_(tracepoints, place).is_some();
@@ -299,24 +407,26 @@ private:
     }
 
     // Loads the maps of model and each program that wants accepts against the
-    // records of kernel, and adds the calling thread to our_tids.  False means
+    // records of the kernel, and adds the calling thread to our_tids.  False means
     // that the facade is unavailable, and the reason is already reported.
     template <::foundation::effects::IsCtx Ctx, class Wants>
         requires CtxFitsFacadeLoad<Ctx>
-    [[nodiscard]] bool load_model_(Ctx const& ctx, KernelRecords const& kernel, LoadSpec const& spec, ObjectModel model,
+    [[nodiscard]] bool load_model_(Ctx const& ctx, LoadFacts const& facts, LoadSpec const& spec, ObjectModel model,
                                    Wants wants) noexcept {
-        // The kernel names the constants of each object "crucible.rodata".
-        ObjectLoadOptions const options{.name = "crucible",
-                                        .first_constant =
-                                            ::fixy::some(std::to_underlying(::fixy::process::current_process(ctx)))};
         LoadText<kLoadLogCharacters> text{};
+        for (ObjectLoadRefusal const refusal : facts.caller.err()) {
+            report_refusal_of_load_(spec, refusal, text);
+        }
+        CRUCIBLE_LET_ELSE(caller, CallerTask{facts.caller}.ok(), false);
+        // The kernel names the constants of each object "crucible.rodata".
+        ObjectLoadOptions const options{.name = "crucible", .watched = ::fixy::some(caller)};
         ::fixy::Result<LoadedObject, ObjectLoadRefusal> made =
-            load_object(ctx, ctx.cap().alloc, std::move(model), kernel, options, wants, text);
+            load_object(ctx, ctx.cap().alloc, std::move(model), *facts.kernel, options, wants, text);
         for (ObjectLoadRefusal const refusal : made.err()) {
             report_refusal_of_load_(spec, refusal, text);
         }
         object_ = std::move(made).ok();
-        return object_.is_some() && register_calling_thread_(ctx, spec);
+        return object_.is_some() && register_thread_(ctx, spec, caller);
     }
 
     // The two lines of a refused load: the place that failed with the error of
@@ -337,12 +447,12 @@ private:
     }
 
     // A sched_switch program runs in the context of the task that switches
-    // out, so it recognises one of our own threads switching in by its tid
-    // in our_tids.  An object without that map needs nothing here.
+    // out, so it recognises one of our own threads switching in by its global
+    // id in our_tids.  An object without that map needs nothing here.
     template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsFacadeLoad<Ctx>
-    [[nodiscard]] bool register_calling_thread_(Ctx const& ctx, LoadSpec const& spec) const noexcept {
-        std::uint32_t const thread = std::to_underlying(::fixy::process::current_thread(ctx));
+    [[nodiscard]] bool register_thread_(Ctx const& ctx, LoadSpec const& spec, GlobalTaskRef task) const noexcept {
+        std::uint32_t const thread = std::to_underlying(task->thread());
         return object_.match(
             [&ctx, &spec, thread](LoadedObject const& object) noexcept {
                 return object.template typed_map<std::uint32_t, std::uint8_t>("our_tids")
@@ -657,14 +767,12 @@ struct FacadeDoor {
         return ::fixy::Option<Facade>::some(Facade{std::move(state)});
     }
 
-    // The load of a facade alone: fill(state, kernel) gets the type records of
-    // the kernel, which end with the fill.  So the facade holds no borrow of
-    // them.
+    // The load of a facade alone: fill(state, facts) gets the facts of the load,
+    // which end with the fill.  So the facade holds no borrow of them.
     template <class Facade, ::foundation::effects::IsCtx Ctx, class Fill>
     [[nodiscard]] static ::fixy::Option<Facade> load_alone(Ctx const& ctx, Fill const& fill) noexcept {
         return load<Facade>(ctx, [&ctx, &fill](State<Facade>& held) noexcept {
-            KernelRecords const kernel = read_kernel_records(ctx);
-            return fill(held, kernel);
+            return with_load_facts(ctx, [&held, &fill](LoadFacts const& facts) noexcept { return fill(held, facts); });
         });
     }
 };
@@ -717,13 +825,13 @@ template <class State, ::foundation::effects::IsCtx Ctx>
 // unavailable, and the reason is already reported.  The form with no roots
 // probes no tracepoint, for a tp_btf object.  The form with roots leaves out
 // each program whose tracepoint the kernel lacks, with a probe beneath the
-// sys root of roots.  Each form reads the type records of the kernel itself.
+// sys root of roots.  Each form reads the facts of the load itself.
 template <class Facade, ::foundation::effects::IsCtx Ctx>
     requires CtxFitsMapArray<Ctx> && CtxFitsFacadeLoad<Ctx>
 [[nodiscard]] ::fixy::Option<Facade> load_ring(Ctx const& ctx, const RingSpec& spec) noexcept {
     using State = FacadeDoor::State<Facade>;
-    return FacadeDoor::load_alone<Facade>(ctx, [&ctx, &spec](State& state, KernelRecords const& kernel) noexcept {
-        return state.object.load(ctx, kernel, spec.load) && map_ring_(ctx, state, spec);
+    return FacadeDoor::load_alone<Facade>(ctx, [&ctx, &spec](State& state, LoadFacts const& facts) noexcept {
+        return state.object.load(ctx, facts, spec.load) && map_ring_(ctx, state, spec);
     });
 }
 
@@ -732,29 +840,28 @@ template <class Facade, ::foundation::effects::IsCtx Ctx>
 [[nodiscard]] ::fixy::Option<Facade> load_ring(Ctx const& ctx, ::foundation::os::RootSetRef const& roots,
                                                const RingSpec& spec) noexcept {
     using State = FacadeDoor::State<Facade>;
-    return FacadeDoor::load_alone<Facade>(
-        ctx, [&ctx, &roots, &spec](State& state, KernelRecords const& kernel) noexcept {
-            return state.object.load(ctx, roots, kernel, spec.load) && map_ring_(ctx, state, spec);
-        });
+    return FacadeDoor::load_alone<Facade>(ctx, [&ctx, &roots, &spec](State& state, LoadFacts const& facts) noexcept {
+        return state.object.load(ctx, roots, facts, spec.load) && map_ring_(ctx, state, spec);
+    });
 }
 
-// The two loads above against the type records that kernel names.
+// The two loads above with the facts of a load of more than one facade.
 template <class Facade, ::foundation::effects::IsCtx Ctx>
     requires CtxFitsMapArray<Ctx> && CtxFitsFacadeLoad<Ctx>
-[[nodiscard]] ::fixy::Option<Facade> load_ring(Ctx const& ctx, KernelRef kernel, const RingSpec& spec) noexcept {
+[[nodiscard]] ::fixy::Option<Facade> load_ring(Ctx const& ctx, LoadFacts const& facts, const RingSpec& spec) noexcept {
     using State = FacadeDoor::State<Facade>;
-    return FacadeDoor::load<Facade>(ctx, [&ctx, kernel, &spec](State& state) noexcept {
-        return state.object.load(ctx, *kernel, spec.load) && map_ring_(ctx, state, spec);
+    return FacadeDoor::load<Facade>(ctx, [&ctx, &facts, &spec](State& state) noexcept {
+        return state.object.load(ctx, facts, spec.load) && map_ring_(ctx, state, spec);
     });
 }
 
 template <class Facade, ::foundation::effects::IsCtx Ctx>
     requires CtxFitsMapArray<Ctx> && CtxFitsFacadeLoad<Ctx>
 [[nodiscard]] ::fixy::Option<Facade> load_ring(Ctx const& ctx, ::foundation::os::RootSetRef const& roots,
-                                               KernelRef kernel, const RingSpec& spec) noexcept {
+                                               LoadFacts const& facts, const RingSpec& spec) noexcept {
     using State = FacadeDoor::State<Facade>;
-    return FacadeDoor::load<Facade>(ctx, [&ctx, &roots, kernel, &spec](State& state) noexcept {
-        return state.object.load(ctx, roots, *kernel, spec.load) && map_ring_(ctx, state, spec);
+    return FacadeDoor::load<Facade>(ctx, [&ctx, &roots, &facts, &spec](State& state) noexcept {
+        return state.object.load(ctx, roots, facts, spec.load) && map_ring_(ctx, state, spec);
     });
 }
 
@@ -800,31 +907,33 @@ template <class State>
                      [](State const& state) noexcept { return state.object.attach_failures(); });
 }
 
-// The load of each facade against the type records that kernel names.  The
-// aggregate Senses reads the records one time for each facade that it loads.
-// The load of a facade alone, such as load_sense_hub, reads them itself.
+// The load of each facade with the facts of the caller.  The aggregate Senses
+// reads the facts one time for each facade that it loads.  The load of a facade
+// alone, such as load_sense_hub, reads them itself.
 [[nodiscard]] ::fixy::Option<SenseHub> load_sense_hub_against(::fixy::InitLoadCtx const& ctx,
                                                               ::foundation::os::RootSetRef const& roots,
-                                                              KernelRef kernel, LoadOptions const& options) noexcept;
+                                                              LoadFacts const& facts,
+                                                              LoadOptions const& options) noexcept;
 [[nodiscard]] ::fixy::Option<SchedSwitch> load_sched_switch_against(::fixy::InitLoadCtx const& ctx,
                                                                     ::foundation::os::RootSetRef const& roots,
-                                                                    KernelRef kernel,
+                                                                    LoadFacts const& facts,
                                                                     LoadOptions const& options) noexcept;
-[[nodiscard]] ::fixy::Option<PmuSample> load_pmu_sample_against(::fixy::InitLoadCtx const& ctx, KernelRef kernel,
+[[nodiscard]] ::fixy::Option<PmuSample> load_pmu_sample_against(::fixy::InitLoadCtx const& ctx, LoadFacts const& facts,
                                                                 LoadOptions const& options) noexcept;
 [[nodiscard]] ::fixy::Option<LockContention> load_lock_contention_against(::fixy::InitLoadCtx const& ctx,
                                                                           ::foundation::os::RootSetRef const& roots,
-                                                                          KernelRef kernel,
+                                                                          LoadFacts const& facts,
                                                                           LoadOptions const& options) noexcept;
 [[nodiscard]] ::fixy::Option<SyscallLatency> load_syscall_latency_against(::fixy::InitLoadCtx const& ctx,
                                                                           ::foundation::os::RootSetRef const& roots,
-                                                                          KernelRef kernel,
+                                                                          LoadFacts const& facts,
                                                                           LoadOptions const& options) noexcept;
-[[nodiscard]] ::fixy::Option<SchedTpBtf> load_sched_tp_btf_against(::fixy::InitLoadCtx const& ctx, KernelRef kernel,
-                                                                   LoadOptions const& options) noexcept;
-[[nodiscard]] ::fixy::Option<SyscallTpBtf> load_syscall_tp_btf_against(::fixy::InitLoadCtx const& ctx, KernelRef kernel,
+[[nodiscard]] ::fixy::Option<SchedTpBtf>
+load_sched_tp_btf_against(::fixy::InitLoadCtx const& ctx, LoadFacts const& facts, LoadOptions const& options) noexcept;
+[[nodiscard]] ::fixy::Option<SyscallTpBtf> load_syscall_tp_btf_against(::fixy::InitLoadCtx const& ctx,
+                                                                       LoadFacts const& facts,
                                                                        LoadOptions const& options) noexcept;
-[[nodiscard]] ::fixy::Option<StealClock> load_steal_clock_against(::fixy::InitLoadCtx const& ctx, KernelRef kernel,
-                                                                  LoadOptions const& options) noexcept;
+[[nodiscard]] ::fixy::Option<StealClock>
+load_steal_clock_against(::fixy::InitLoadCtx const& ctx, LoadFacts const& facts, LoadOptions const& options) noexcept;
 
 }  // namespace crucible::perf::detail
