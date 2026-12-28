@@ -1368,6 +1368,10 @@ std::unordered_set<unsigned> read_functions;
 // The deleted functions that a taking names.  A call of one is an error of its own,
 // so it runs no code.
 std::unordered_set<unsigned> deleted_functions;
+// The global operators delete that a taking names.  Such a function releases storage by
+// its address, so it lends no object to a closure (the borrows through a capture).  Two
+// owners that release a part of one object, as the two ends of one queue, both name it.
+std::unordered_set<unsigned> releasing_functions;
 std::vector<StaleUse> stale_uses;
 std::vector<AliasCall> alias_calls;
 std::vector<SiblingBorrow> sibling_borrows;
@@ -8062,7 +8066,7 @@ void collect_ends(const Taking& taking, TakingEnds& ends, std::set<std::pair<std
         if (owners != taken_owners.end()) {
             add_types(ends.unseen, owners->second);
         }
-        if (deleted_functions.count(taking.callee) == 0) {
+        if (deleted_functions.count(taking.callee) == 0 && releasing_functions.count(taking.callee) == 0) {
             ends.unseen_callees.insert(taking.callee);
         }
         return;
@@ -8811,6 +8815,9 @@ Taking taking_of_parameter(tree callee, std::size_t index, tree held) {
         taking.key = parameter_key(function, static_cast<int>(index));
         if (DECL_DELETED_FN(function)) {
             deleted_functions.insert(DECL_UID(function));
+        }
+        if (DECL_IS_OPERATOR_DELETE_P(function) && !DECL_CLASS_SCOPE_P(function)) {
+            releasing_functions.insert(DECL_UID(function));
         }
     }
     return taking;

@@ -439,6 +439,20 @@ compile siblings src/siblings.cpp
 flag siblings -freflection
 exit siblings pass
 
+# In the unit session_ends the two ends of one session hold the addresses of the same
+# two mailboxes.  One end stands in a closure, and the other end moves itself into a
+# local of its door and runs the closure.  Each end frees a node of a mailbox, so the
+# global operator delete gets a part of a mailbox from the door and from the closure.
+# It lends nothing to the closure, and the mailboxes outlive the ends.  The pointer
+# members and the pointer parameters are quarantine lines.
+compile session_ends src/session_ends.cpp
+flag session_ends -freflection
+exit session_ends pass
+finding session_ends quarantine raw-pointer-object src/session_ends.cpp:17:18 | out
+finding session_ends quarantine raw-pointer-object src/session_ends.cpp:17:32 | in
+finding session_ends quarantine raw-pointer-object src/session_ends.cpp:35:14 | out_
+finding session_ends quarantine raw-pointer-object src/session_ends.cpp:36:14 | in_
+
 # The unit cures holds each form that a note of the kinds stale-borrow, stored-borrow,
 # sibling-borrow and two-names tells a person to write.  A comment before each form
 # quotes its note.  A form that gets a finding makes the note wrong.

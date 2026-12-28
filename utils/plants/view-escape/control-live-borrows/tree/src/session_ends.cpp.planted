@@ -1,0 +1,53 @@
+// The two ends of one session hold the addresses of the same two mailboxes.  One end
+// stands in a closure, and the other end moves itself into a local of its door, takes
+// a word from its mailbox and runs the closure.  Each end frees a node of a mailbox, so
+// the global operator delete gets a part of a mailbox from the door and from the closure.
+// It lends nothing to the closure, and each mailbox outlives the two ends.
+#include <deque>
+#include <utility>
+
+namespace planted {
+
+struct Mailbox {
+    std::deque<int> words;
+};
+
+class End {
+public:
+    End(Mailbox* out, Mailbox* in) noexcept : out_{out}, in_{in} {}
+
+    void push(int word) noexcept { out_->words.push_back(word); }
+
+    int pop() noexcept {
+        int const word = in_->words.front();
+        in_->words.pop_front();
+        return word;
+    }
+
+    template <class Body>
+    void branch(Body body) && noexcept {
+        End held{std::move(*this)};
+        int const word = held.pop();
+        body(std::move(held), word);
+    }
+
+private:
+    Mailbox* out_;
+    Mailbox* in_;
+};
+
+int run_both_ends() noexcept {
+    Mailbox to_left{};
+    Mailbox to_right{};
+    End left{&to_right, &to_left};
+    End right{&to_left, &to_right};
+    left.push(1);
+    int answer = 0;
+    std::move(right).branch([left = std::move(left), &answer](End back, int word) mutable noexcept {
+        back.push(word + 1);
+        answer = left.pop();
+    });
+    return answer;
+}
+
+}  // namespace planted

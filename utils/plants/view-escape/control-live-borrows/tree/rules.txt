@@ -25,5 +25,6 @@ admit std::pair | the pair whose parts a door of std lends
 admit std::array | the array whose parts a door of std lends
 admit std::get | the door of std that lends a part
 admit std::construct_at | a construct at a pointer
+admit std::deque | the queue of a mailbox, which frees a node through the global operator delete
 
 quarantine src/
