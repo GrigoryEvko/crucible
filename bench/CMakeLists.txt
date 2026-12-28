@@ -775,8 +775,8 @@ set_tests_properties(bench_memory_check PROPERTIES
 # leaves it off.  The sweep is no bench: it measures no time, and `loop bench`
 # does not list it.  Its tests with the label fp_sweep are tests of the build
 # of the nightly preset bench, so the nightly entry runs them in its `loop
-# test` of that build, each time that an input of a test changes: eleven of
-# exp, log and erf, and on x86_64 two of fp::fma with no fused multiply-add
+# test` of that build, each time that an input of a test changes: those of
+# exp, log and erf, and on x86_64 those of fp::fma with no fused multiply-add
 # (bench/fp_sweep_fma.h).
 #
 # The sweep reads the library core_math_reference above.  GMP
@@ -880,6 +880,24 @@ if(_fp_sweep_ready)
   # The bounded recipe erf_bounded_v1 against the bound of its header.
   add_test(NAME fp_sweep_erf_bounded COMMAND bench_fp_sweep bounded erf)
   set_tests_properties(fp_sweep_erf_bounded PROPERTIES TIMEOUT 3600 LABELS "fp_sweep")
+  # The search for the input of each row of erf(double) that takes the largest
+  # share of the margin of its rounding test.
+  add_test(NAME fp_sweep_erf_margins COMMAND bench_fp_sweep margins erf)
+  set_tests_properties(fp_sweep_erf_margins PROPERTIES TIMEOUT 3600 LABELS "fp_sweep")
+  # The correct round of erf(double): each input of the list erf.wc through
+  # erf and its slow path, the errors of its two pairs against the bounds of
+  # its budget, the slow path alone on each of its rows, and the tiny path on
+  # the list scaled into each binade below 2^-61.
+  add_test(NAME fp_sweep_erf_hard
+           COMMAND sh -c "\"$<TARGET_FILE:bench_fp_sweep>\" hard erf < \"${_core_math_directory}/src/binary64/erf/erf.wc\"")
+  set_tests_properties(fp_sweep_erf_hard PROPERTIES TIMEOUT 3600 LABELS "fp_sweep")
+  add_test(NAME fp_sweep_erf_fast_bound COMMAND bench_fp_sweep fast-bound erf)
+  set_tests_properties(fp_sweep_erf_fast_bound PROPERTIES TIMEOUT 3600 LABELS "fp_sweep")
+  add_test(NAME fp_sweep_erf_slow COMMAND bench_fp_sweep slow erf)
+  set_tests_properties(fp_sweep_erf_slow PROPERTIES TIMEOUT 3600 LABELS "fp_sweep")
+  add_test(NAME fp_sweep_erf_tiny
+           COMMAND sh -c "\"$<TARGET_FILE:bench_fp_sweep>\" tiny erf < \"${_core_math_directory}/src/binary64/erf/erf.wc\"")
+  set_tests_properties(fp_sweep_erf_tiny PROPERTIES TIMEOUT 3600 LABELS "fp_sweep")
   # The baseline unit of the fma sweep compiles for x86-64, which has no fused
   # multiply-add, so its fp::fma is the form in doubles.  The other units
   # compile for the host, and their fp::fma is the instruction, the second

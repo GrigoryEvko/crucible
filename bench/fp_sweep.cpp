@@ -15,7 +15,14 @@
 //                                    erf_bounded_v1 against MPFR: the largest
 //                                    error must be at most the bound of
 //                                    fixy/fp/ErfBounded.h
-//   bench_fp_sweep hard exp|log      each input of the list on standard input,
+//   bench_fp_sweep margins erf       a search with a fixed seed for the input of
+//                                    each row of erf(double), and below 1/16,
+//                                    where the error of the fast path takes the
+//                                    largest share of the margin of its rounding
+//                                    test.  Each share must be at most 1.  The
+//                                    inputs are kErfWorstInputs of
+//                                    test/fixy/fp_erf_margins.h
+//   bench_fp_sweep hard exp|log|erf  each input of the list on standard input,
 //                                    a list .wc of CORE-MATH with one input in
 //                                    hexadecimal on each line, against
 //                                    CORE-MATH and the round of MPFR, through
@@ -42,6 +49,23 @@
 //                                    nearest midpoint, from the three doubles
 //                                    of the slow path: the sweep gives the
 //                                    closest input
+//   bench_fp_sweep fast-bound erf    on a sample, the relative errors of the
+//                                    pair near 0 and of the pair of the rows
+//                                    of erf(double) against MPFR: each must
+//                                    be at most its bound of the budget of
+//                                    fixy/fp/Erf.h, and the error of each pair
+//                                    must be at most the margin of its rounding
+//                                    test.  The sweep also gives the rates of
+//                                    the slow path
+//   bench_fp_sweep slow erf          the slow path of erf(double) alone on
+//                                    2^14 inputs of each of its rows and below
+//                                    1/8, against the round of MPFR
+//   bench_fp_sweep tiny erf          the tiny path of erf(double): the inputs
+//                                    of the list on standard input in
+//                                    [2^-61, 2^-60) scaled into each binade
+//                                    down to 2^-1022, the inputs of the list
+//                                    below 2^-1022, and 2^20 inputs below
+//                                    2^-61, against MPFR and CORE-MATH
 //
 //   bench_fp_sweep fma TYPE          the fma of a target with no fused
 //                                    multiply-add against the exact form and
@@ -74,6 +98,7 @@
 #include <foundation/effects/Effect.h>
 #include <foundation/os/Errno.h>
 
+#include "../test/fixy/fp_erf_margins.h"
 #include "fp_sweep_fma.h"
 #include "fp_sweep_oracles.h"
 
@@ -100,7 +125,7 @@ constexpr std::uint64_t kFmaRounds = std::uint64_t{1} << 24;
         case Function::Log:
             return 0.5;
         case Function::Erf:
-            return 0.8;
+            return 0.5;
         default:
             ::fixy::unreachable();
     }
@@ -109,7 +134,7 @@ constexpr std::uint64_t kFmaRounds = std::uint64_t{1} << 24;
 // A correctly rounded double function: each result of its sweep must be the
 // result of CORE-MATH.
 [[nodiscard]] constexpr bool is_correctly_rounded(Function function) noexcept {
-    return function == Function::Exp || function == Function::Log;
+    return function == Function::Exp || function == Function::Log || function == Function::Erf;
 }
 
 [[nodiscard]] ::fixy::TextView name_of(Function function) noexcept {
@@ -340,6 +365,54 @@ template <std::size_t Count, class Evaluate>
     return sweep_regions(form, kErfRegions, [](double input) noexcept { return ::fixy::fp::erf_bounded_v1(input); });
 }
 
+// The count of the inputs of the sweep margins on each row.
+constexpr std::uint64_t kMarginCount = std::uint64_t{1} << 20;
+
+// The input of the search on a row at an index, from the bits of the row.  A
+// step of splitmix64 gives the place.  The error of a pair is largest at the
+// edges of a row, so three of four inputs are in the last 2^-6 to 2^-19 of the
+// row at one of its edges.
+[[nodiscard]] double margin_input_of(std::uint32_t row, std::uint64_t index) noexcept {
+    double const low = row == 0 ? 0x1p-61 : static_cast<double>(row) * 0.0625;
+    double const next = static_cast<double>(row + 1) * 0.0625;
+    double const high = next < ::fixy::fp::detail::kErfOneFrom ? next : ::fixy::fp::detail::kErfOneFrom;
+    std::uint64_t const first = ::fixy::bit_cast<std::uint64_t>(low);
+    std::uint64_t const count = ::fixy::bit_cast<std::uint64_t>(high) - first;
+    std::uint64_t word = ((std::uint64_t{row} << 32) + index + 1) * 0x9E3779B97F4A7C15ULL;
+    word = (word ^ (word >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    word = (word ^ (word >> 27)) * 0x94D049BB133111EBULL;
+    word ^= word >> 31;
+    std::uint64_t const place = word % count;
+    if ((index & 3u) == 0) return ::fixy::bit_cast<double>(first + place);
+    std::uint64_t const depth = place >> (6 + (word >> 60) % 14);
+    return ::fixy::bit_cast<double>((index & 1u) != 0 ? first + depth : first + count - 1 - depth);
+}
+
+// The worst input of each row of erf(double), and below 1/16 (row 0).
+// O(95 * kMarginCount) slow values.
+[[nodiscard]] int sweep_margins_erf() noexcept {
+    double largest = 0.0;
+    for (std::uint32_t row = 0; row <= 94; ++row) {
+        double worst = 0.0;
+        double worst_input = 0.0;
+        for (std::uint64_t index = 0; index < kMarginCount; ++index) {
+            double const input = margin_input_of(row, index);
+            double const share = ::test_fp_erf::measure_pair(input).share;
+            if (share > worst) {
+                worst = share;
+                worst_input = input;
+            }
+        }
+        ::fixy::report(::fixy::Sink::Out, "  row {}: at most {} of the margin, at 0x{}\n", row, ::fixy::Fixed<4>{worst},
+                       ::fixy::Hex<16>{::fixy::bit_cast<std::uint64_t>(worst_input)});
+        if (worst > largest) largest = worst;
+    }
+    ::fixy::report(::fixy::Sink::Out,
+                   "bench_fp_sweep: the fast path of erf takes at most {} of a margin, on {} inputs of each row\n",
+                   ::fixy::Fixed<4>{largest}, kMarginCount);
+    return largest <= 1.0 ? 0 : 1;
+}
+
 // The bound of the sweep fast-bound: eps_fast = 2^-65.17 of the budget of
 // fixy/fp/Exp.h, rounded up to 2^-65.16.
 constexpr double kExpFastBound = 0x1.ca40b9e178b1cp-66;
@@ -489,6 +562,12 @@ constexpr double kLogSlowBound = 0x1.cd70b35cd634cp-138;
     if (function == Function::Exp) {
         if (!is_in_slow_domain(input)) return ::fixy::none;
         return ::fixy::some(::fixy::fp::detail::exp_accurate_(input));
+    }
+    if (function == Function::Erf) {
+        double const magnitude = input < 0.0 ? -input : input;
+        if (!(magnitude >= 0x1p-61 && magnitude < ::fixy::fp::detail::kErfOneFrom)) return ::fixy::none;
+        double const slow = ::fixy::fp::detail::erf_accurate_(magnitude);
+        return ::fixy::some(input < 0.0 ? -slow : slow);
     }
     if (!is_in_log_slow_domain(input)) return ::fixy::none;
     return ::fixy::some(::fixy::fp::detail::log_accurate_(input));
@@ -785,26 +864,200 @@ constexpr std::uint64_t kSubnormalCount = std::uint64_t{1} << 28;
     return log_wrong == 0 && slow_wrong == 0 ? 0 : 1;
 }
 
+// The regions of the sweep fast-bound of erf: each input of the pair near 0
+// and of the rows, over the bits and over the values.
+constexpr ::fixy::FixedArray<Region, 4> kErfFastRegions{
+    bits(0x3C20000000000000ULL, 0x3FAFFFFFFFFFFFFFULL),  // 2^-61 <= x < 1/16
+    bits(0x3FB0000000000000ULL, 0x4017AFB48DC96626ULL),  // 1/16 <= x < the edge to 1
+    values(0x1p-61, 0.0625),
+    values(0.0625, 5.9215871957945),
+};
+
+// The bounds of the sweep fast-bound of erf, from the budget of
+// fixy/fp/Erf.h: eps_near = 2^-70.59 rounded up to 2^-70.58, and eps_row =
+// 2^-69.96 rounded up to 2^-69.95.
+constexpr double kErfNearBound = 0x1.56826b94393e4p-71;
+constexpr double kErfRowBound = 0x1.09071f3e983a3p-70;
+
+// The pair near 0 and the pair of the rows on each input of the regions, the
+// share of the margin of the rounding test that the error of the pair takes,
+// and the rates of the slow path.  O(4 * kRegionCount).
+[[nodiscard]] int sweep_fast_bound_erf() noexcept {
+    LargestError near{};
+    LargestError row{};
+    LargestError share{};
+    std::uint64_t inputs = 0;
+    std::uint64_t near_slow_calls = 0;
+    std::uint64_t row_slow_calls = 0;
+    for (Region const& region : kErfFastRegions) {
+        for (std::uint64_t index = 0; index < kRegionCount; ++index) {
+            double const input = input_of(region, index);
+            if (!(input >= 0x1p-61 && input < ::fixy::fp::detail::kErfOneFrom)) continue;
+            ++inputs;
+            bool const is_near = input < 0.0625;
+            ::fixy::fp::detail::DoubleWord const pair =
+                is_near ? ::fixy::fp::detail::erf_near_pair_(input) : ::fixy::fp::detail::erf_row_pair_(input);
+            double const margin =
+                is_near ? pair.high * ::fixy::fp::detail::kErfMargin : ::fixy::fp::detail::erf_row_of_(input).margin;
+            double const upper = pair.high + (pair.low + margin);
+            double const lower = pair.high + (pair.low - margin);
+            if (::fixy::bit_cast<std::uint64_t>(upper) != ::fixy::bit_cast<std::uint64_t>(lower))
+                ++(is_near ? near_slow_calls : row_slow_calls);
+            double const error =
+                error_of_pair(Function::Erf, ::fixy::side_as<side::Input>(input), Pair{pair.high, pair.low});
+            take_error(is_near ? near : row, error, input);
+            take_error(share, error * pair.high / margin, input);
+        }
+    }
+    double const ln2 = 0x1.62e42fefa39efp-1;
+    ::fixy::report(::fixy::Sink::Out,
+                   "bench_fp_sweep: erf of {} inputs: the pair near 0, largest relative error 2^{} at {}, bound "
+                   "2^-70.58; the pair of the rows, largest relative error 2^{} at {}, bound 2^-69.95; the error "
+                   "takes at most {} of the margin, at {}; {} slow calls near 0 and {} on the rows\n",
+                   inputs, ::fixy::Fixed<3>{::fixy::fp::log(near.value) / ln2}, near.input,
+                   ::fixy::Fixed<3>{::fixy::fp::log(row.value) / ln2}, row.input, ::fixy::Fixed<3>{share.value},
+                   share.input, near_slow_calls, row_slow_calls);
+    return near.value <= kErfNearBound && row.value <= kErfRowBound && share.value <= 1.0 ? 0 : 1;
+}
+
+// The count of the inputs of each part of the sweep slow of erf.
+constexpr std::uint64_t kErfSlowCount = std::uint64_t{1} << 14;
+
+// The slow path of erf on its own against the round of MPFR: 2^14 inputs of
+// the walk of each of its 47 rows, and 2^14 over the bits below 1/8.  So the
+// path is right on its own, and not only on the inputs that the test of the
+// fast path sends to it.  O(48 * kErfSlowCount) slow calls.
+[[nodiscard]] int sweep_slow_erf() noexcept {
+    std::uint64_t inputs = 0;
+    std::uint64_t wrong = 0;
+    for (std::uint32_t part = 0; part <= 47; ++part) {
+        double const low = static_cast<double>(part) * 0.125;
+        double const high = part == 47 ? ::fixy::fp::detail::kErfOneFrom : static_cast<double>(part + 1) * 0.125;
+        Region const region = part == 0 ? bits(0x3C20000000000000ULL, 0x3FBFFFFFFFFFFFFFULL) : values(low, high);
+        for (std::uint64_t index = 0; index < kErfSlowCount; ++index) {
+            double const input = input_of(region, index);
+            if (!(input >= 0x1p-61 && input < ::fixy::fp::detail::kErfOneFrom)) continue;
+            ++inputs;
+            double const expected = rounded_by_mpfr(Function::Erf, ::fixy::side_as<side::Input>(input));
+            double const got = ::fixy::fp::detail::erf_accurate_(input);
+            if (agree(got, expected)) continue;
+            if (wrong < kShownMismatches) {
+                ::fixy::report(::fixy::Sink::Out, "  the slow path of {} gives {}, and the round of MPFR is {}\n",
+                               input, got, expected);
+            }
+            ++wrong;
+        }
+    }
+    ::fixy::report(::fixy::Sink::Out,
+                   "bench_fp_sweep: the slow path of erf alone on {} inputs of its rows and below 1/8: {} not the "
+                   "round of MPFR\n",
+                   inputs, wrong);
+    return inputs > 0 && wrong == 0 ? 0 : 1;
+}
+
+// The counts of the sweep tiny of erf.
+struct TinyCounts {
+    std::uint64_t inputs = 0;
+    std::uint64_t wrong = 0;
+};
+
+// erf of one tiny input and of its negation against the round of MPFR and
+// the result of CORE-MATH.
+void check_tiny_input(double input, TinyCounts& counts) noexcept {
+    ++counts.inputs;
+    double const expected = rounded_by_mpfr(Function::Erf, ::fixy::side_as<side::Input>(input));
+    double const got = ::fixy::fp::erf(input);
+    double const negated = ::fixy::fp::erf(-input);
+    bool const is_right =
+        agree(got, expected) && agree(got, correctly_rounded(Function::Erf, input)) && agree(negated, -expected);
+    if (is_right) return;
+    if (counts.wrong < kShownMismatches) {
+        ::fixy::report(::fixy::Sink::Out, "  erf of {} gives {}, and the round of MPFR is {}\n", input, got, expected);
+    }
+    ++counts.wrong;
+}
+
+// The count of the inputs over the bits of the sweep tiny of erf.
+constexpr std::uint64_t kErfTinyCount = std::uint64_t{1} << 20;
+
+// The tiny path of erf: each input of the list on standard input in
+// [2^-61, 2^-60) scaled by 2^-k into each binade down to 2^-1022, each input
+// of the list below 2^-1022, and 2^20 inputs over the bits below 2^-61, with
+// their negations.  O(961 times the count of the lines).
+[[nodiscard]] int sweep_tiny_erf() noexcept {
+    ::fixy::InitLoadCtx const ctx{::foundation::effects::host::InitOwner::mint_init_context()};
+    TinyCounts counts{};
+    std::uint64_t listed = 0;
+    // The reader of the list: a line of a list .wc holds far fewer than 256
+    // characters.  A local reader is out of the reach of each body.
+    ::fixy::os::LineReader<256> list_reader;
+    bool has_ended = false;
+    bool has_failed = false;
+    auto const check_listed = [&](double input) noexcept {
+        if (input >= 0x1p-61 && input < 0x1p-60) {
+            ++listed;
+            double scaled = input;
+            for (int binade = 0; binade < 961; ++binade) {
+                scaled *= 0.5;
+                check_tiny_input(scaled, counts);
+            }
+        } else if (input > 0.0 && input < 0x1p-1022) {
+            ++listed;
+            check_tiny_input(input, counts);
+        }
+    };
+    while (!has_ended && !has_failed) {
+        list_reader
+            .with_next_line(
+                ctx,
+                [&](::fixy::TextView text) noexcept { parse_hex_double(text).match(check_listed, []() noexcept {}); })
+            .match([&](::fixy::Option<::fixy::Unit> line) noexcept { has_ended = line.is_none(); },
+                   [&](::fixy::os::LineError) noexcept { has_failed = true; });
+    }
+    if (has_failed) {
+        ::fixy::report(::fixy::Sink::Err, "bench_fp_sweep: the read of the list on standard input failed\n");
+        return 2;
+    }
+    Region const region = bits(0x0000000000000001ULL, 0x3C1FFFFFFFFFFFFFULL);
+    for (std::uint64_t index = 0; index < kErfTinyCount; ++index)
+        check_tiny_input(input_of(region, index), counts);
+    ::fixy::report(::fixy::Sink::Out,
+                   "bench_fp_sweep: the tiny path of erf: {} inputs from {} inputs of the list, and the bits below "
+                   "2^-61, with their negations: {} not correctly rounded\n",
+                   counts.inputs, listed, counts.wrong);
+    return listed > 0 && counts.wrong == 0 ? 0 : 1;
+}
+
 [[nodiscard]] int run_sweep(::fixy::os::Args const& arguments) noexcept {
     ::fixy::Option<::fixy::CText> const kind = arguments.get(1);
     ::fixy::Option<::fixy::CText> const name = arguments.get(2);
     if (arguments.size() != 3 || kind.is_none() || name.is_none()) {
         ::fixy::report(::fixy::Sink::Err, "usage: bench_fp_sweep float|double exp|log|erf, bench_fp_sweep fma "
-                                          "float|double, bench_fp_sweep hard|fast-bound exp|log, bench_fp_sweep "
-                                          "subnormal log, or bench_fp_sweep bounded erf\n");
+                                          "float|double, bench_fp_sweep hard|fast-bound exp|log|erf, bench_fp_sweep "
+                                          "subnormal log, or bench_fp_sweep bounded|margins|slow|tiny erf\n");
         return 2;
     }
     ::fixy::TextView const kind_text = ::fixy::Option<::fixy::CText>{kind}.expect("the count is three").view();
     ::fixy::TextView const name_text = ::fixy::Option<::fixy::CText>{name}.expect("the count is three").view();
     if (kind_text == "hard" || kind_text == "fast-bound") {
-        bool const is_exp = name_text == "exp";
-        if (!is_exp && name_text != "log") {
-            ::fixy::report(::fixy::Sink::Err, "usage: bench_fp_sweep hard exp|log, or bench_fp_sweep fast-bound "
-                                              "exp|log\n");
+        ::fixy::Option<Function> const chosen = function_of(name_text);
+        if (chosen.is_none()) {
+            ::fixy::report(::fixy::Sink::Err, "usage: bench_fp_sweep hard exp|log|erf, or bench_fp_sweep "
+                                              "fast-bound exp|log|erf\n");
             return 2;
         }
-        if (kind_text == "hard") return sweep_hard(is_exp ? Function::Exp : Function::Log);
-        return is_exp ? sweep_fast_bound_exp() : sweep_fast_bound_log();
+        Function const function = ::fixy::Option<Function>{chosen}.expect("the name is a function");
+        if (kind_text == "hard") return sweep_hard(function);
+        if (function == Function::Exp) return sweep_fast_bound_exp();
+        if (function == Function::Log) return sweep_fast_bound_log();
+        return sweep_fast_bound_erf();
+    }
+    if (kind_text == "slow" || kind_text == "tiny") {
+        if (name_text != "erf") {
+            ::fixy::report(::fixy::Sink::Err, "usage: bench_fp_sweep slow erf, or bench_fp_sweep tiny erf\n");
+            return 2;
+        }
+        return kind_text == "slow" ? sweep_slow_erf() : sweep_tiny_erf();
     }
     if (kind_text == "subnormal") {
         if (name_text != "log") {
@@ -813,12 +1066,12 @@ constexpr std::uint64_t kSubnormalCount = std::uint64_t{1} << 28;
         }
         return sweep_subnormal_log();
     }
-    if (kind_text == "bounded") {
+    if (kind_text == "bounded" || kind_text == "margins") {
         if (name_text != "erf") {
-            ::fixy::report(::fixy::Sink::Err, "usage: bench_fp_sweep bounded erf\n");
+            ::fixy::report(::fixy::Sink::Err, "usage: bench_fp_sweep bounded erf, or bench_fp_sweep margins erf\n");
             return 2;
         }
-        return sweep_bounded_erf();
+        return kind_text == "bounded" ? sweep_bounded_erf() : sweep_margins_erf();
     }
     if (kind_text == "fma") {
         ::fixy::TextView const type_text = ::fixy::Option<::fixy::CText>{name}.expect("the count is three").view();
