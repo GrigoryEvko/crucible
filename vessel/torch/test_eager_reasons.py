@@ -11,7 +11,8 @@ crucible_native.py).  Each case runs a loop that some program could hold.
                does a loop that writes the state of its model from time to time,
                nor one that runs other ops between two calls, with a record of
                them or with none
-    pace       the verifies of a model that gets no plan become rarer
+    pace       the verifies of a model that gets no plan become rarer, also when
+               its sizes take turns, and one size alone replays again after them
                (VerifyPace), and a model whose cause goes away replays again
 """
 
@@ -31,8 +32,9 @@ from torch.nn import functional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from crucible_native import (CALLS_BETWEEN_VERIFIES, CALLS_TO_REASON, EAGER_REASONS, CrucibleNative, ReplayOutcome,
-                             VerifyPace)
+from crucible_native import (CALLS_BETWEEN_VERIFIES, CALLS_TO_REASON, EAGER_REASONS, REGIONS_WITH_A_PACE,
+                             CrucibleNative, ReplayOutcome, VerifyPace)
+from replay_pins import ForwardTrace
 
 WIDTH = 8
 SEED = 11
@@ -212,8 +214,68 @@ def judge_pace() -> list[str]:
     if gaps[CALLS_TO_REASON:CALLS_TO_REASON + len(doubled)] != doubled or max(gaps) != CALLS_BETWEEN_VERIFIES:
         problems.append(f"the later gaps between two verifies are {gaps[CALLS_TO_REASON:]}")
     if not pace.should_verify(second) or not pace.should_verify(second):
-        problems.append("a new region does not start the count again")
+        problems.append("a new region starts no count of its own")
+    pace.should_verify(first)
+    if [pace.should_verify(first) for _ in range(CALLS_TO_REASON)] == [True] * CALLS_TO_REASON:
+        problems.append("a region that comes back starts its count again")
+    pace.note_answered(second)
+    if [pace.should_verify(first) for _ in range(CALLS_TO_REASON)] == [True] * CALLS_TO_REASON:
+        problems.append("a plan of one region starts the count of another one again")
+    pace.note_answered(first)
+    if [pace.should_verify(first) for _ in range(CALLS_TO_REASON)] != [True] * CALLS_TO_REASON:
+        problems.append("a plan that answered calls does not start the count of its region again")
     return problems
+
+
+def judge_turns() -> list[str]:
+    """Count the verifies for regions that take turns, up to more regions than the counts."""
+    problems = []
+    for regions, calls in ((1, 4000), (2, 4000), (5, 4000), (REGIONS_WITH_A_PACE + 40, 40_000)):
+        pace = VerifyPace()
+        verifies = sum(pace.should_verify(1 + call % regions) for call in range(calls))
+        most = min(regions, REGIONS_WITH_A_PACE + 1) * (CALLS_TO_REASON + 10) + calls // CALLS_BETWEEN_VERIFIES
+        if not regions * CALLS_TO_REASON // 8 < verifies <= most:
+            problems.append(f"{regions} regions in turn give {verifies} verifies in {calls} calls, and the most is {most}")
+    return problems
+
+
+def judge_sizes_in_turn() -> list[str]:
+    """Count the traces of a model whose sizes take turns, and then wait for the replay of one size."""
+    torch.manual_seed(SEED)
+    model, traces, wrong = Net().eval(), [0], 0
+    plain = ForwardTrace.__enter__
+
+    def enter(trace: ForwardTrace) -> ForwardTrace:
+        """Count the trace, and start it."""
+        traces[0] += 1
+        return plain(trace)
+
+    ForwardTrace.__enter__ = enter
+    try:
+        with CrucibleNative() as ctx, torch.no_grad():
+            ctx.enable_region_replay(model)
+            for call in range(1000):
+                source = torch.rand(4 + call % 2, WIDTH)
+                result = model(source)
+                with ctx.unrecorded():
+                    wrong += int(not torch.equal(result, Net.forward(model, source)))
+                if call < 40:
+                    ctx.flush()
+            in_turn = traces[0]
+            first = next((call for call in range(1100) if run_one(ctx, model) > 0), None)
+    finally:
+        ForwardTrace.__enter__ = plain
+    problems = [] if wrong == 0 else [f"{wrong} calls give a wrong result"]
+    if not 20 < in_turn <= 2 * (CALLS_TO_REASON + 10) + 1:
+        problems.append(f"{in_turn} of 1000 calls run under a trace")
+    return problems if first is not None else [*problems, "no call of one size replays after the turns"]
+
+
+def run_one(ctx: CrucibleNative, model: Net) -> int:
+    """Call a model on one size, and give the count of the replays."""
+    model(torch.rand(4, WIDTH))
+    ctx.flush()
+    return ctx.replay_outcomes[ReplayOutcome.DONE]
 
 
 def judge_return() -> list[str]:
@@ -242,7 +304,8 @@ def main() -> int:
     torch.set_num_threads(1)
     has_problem = False
     judges = {name: functools.partial(judge_case, case) for name, case in CASES.items()}
-    judges |= {"pace of the verifies": judge_pace, "cause that goes away": judge_return}
+    judges |= {"pace of the verifies": judge_pace, "regions in turn": judge_turns, "sizes in turn": judge_sizes_in_turn,
+               "cause that goes away": judge_return}
     for name, judge in judges.items():
         for problem in judge():
             has_problem = True

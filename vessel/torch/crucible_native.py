@@ -774,6 +774,10 @@ MODELS_ARE_FULL = "which is the most, so end the wrap of one (disable_region_rep
 
 # The most calls from one verify to the next one (VerifyPace).
 CALLS_BETWEEN_VERIFIES = 1024
+# The regions of a model that have a count of their own there, and the key of the
+# count that the other ones share, which is the content hash of no region.
+REGIONS_WITH_A_PACE = 16
+OTHER_REGIONS = -1
 
 
 class EagerReason(NamedTuple):
@@ -906,34 +910,49 @@ class VerifyPace:
     A verify traces the forward and walks its state, which takes many times
     the time of a small forward.  So after CALLS_TO_REASON verifies in a row
     with no plan that answered a call, each further one waits two times as
-    many calls as the last one, up to CALLS_BETWEEN_VERIFIES.  A model whose
-    cause goes away thus replays again after at most as many calls as it ran
-    without a plan.  A new region starts the count again.
+    many calls as the last one, up to CALLS_BETWEEN_VERIFIES.
+
+    Each region has a count of its own.  The sizes of a model can take turns,
+    and then its regions come back in turn too.  So a region that comes back goes
+    on with its count, and a region that the model never had starts one.  The
+    regions past REGIONS_WITH_A_PACE share one count.
+
+    The most verifies: a count gives CALLS_TO_REASON + 10 verifies in its first
+    2,000 calls, and then one in CALLS_BETWEEN_VERIFIES calls.  So a model with N
+    sizes in turn and no plan verifies at most 26 * N + calls / 1024 times, and at
+    most 442 + calls / 1024 times for any count of sizes.
+
+    A model whose cause goes away replays again after at most as many calls of
+    its region as this region ran without a plan, and after at most
+    CALLS_BETWEEN_VERIFIES.  A plan that answers calls is no matter of this pace:
+    ReplayFollow bounds the calls up to the next check of it.
     """
 
     def __init__(self) -> None:
         """Let the first calls verify."""
-        self._verifies = 0
-        self._to_skip = 0
-        self._region = 0
+        # The verifies and the calls to skip of each region.
+        self._counts: dict[int, tuple[int, int]] = {}
+
+    def _key_of(self, region: int) -> int:
+        """The key of the count of a region, which is its own one while there is room."""
+        has_own = region in self._counts or len(self._counts) < REGIONS_WITH_A_PACE
+        return region if has_own else OTHER_REGIONS
 
     def should_verify(self, region: int) -> bool:
         """Count a call with no plan under the region with this content hash, and tell whether it verifies."""
-        if region != self._region:
-            self.note_answered()
-            self._region = region
-        if self._to_skip > 0:
-            self._to_skip -= 1
+        key = self._key_of(region)
+        verifies, to_skip = self._counts.get(key, (0, 0))
+        if to_skip > 0:
+            self._counts[key] = verifies, to_skip - 1
             return False
-        self._verifies += 1
-        if self._verifies > CALLS_TO_REASON:
-            self._to_skip = min(2 ** (self._verifies - CALLS_TO_REASON), CALLS_BETWEEN_VERIFIES) - 1
+        # The gap to the next verify: 1 for the first ones, then 2, 4 and so on.
+        doublings = min(max(verifies + 1 - CALLS_TO_REASON, 0), CALLS_BETWEEN_VERIFIES.bit_length() - 1)
+        self._counts[key] = verifies + 1, 2 ** doublings - 1
         return True
 
-    def note_answered(self) -> None:
-        """Let the next calls verify again, after a plan that answered calls."""
-        self._verifies = 0
-        self._to_skip = 0
+    def note_answered(self, region: int) -> None:
+        """Let the next calls under a region verify again, after a plan of it that answered calls."""
+        self._counts.pop(self._key_of(region), None)
 
 
 def reason_of_mode() -> str:
@@ -3590,6 +3609,8 @@ class CrucibleNative:
         prepares = self.prepare_outcomes
         reasons = EagerReasons(type(model).__name__, self.replay_refusals)
         pace = VerifyPace()
+        # The region of the last plan.
+        plan_region = [0]
         # The pace of the calls after a trace that missed a name, for each region together.
         pace_of_misses, has_missed = VerifyPace(), [False]
         done = ReplayOutcome.DONE
@@ -3743,7 +3764,7 @@ class CrucibleNative:
                 return run_refused(*args)
             if since_prepare[0] > follow.first + 1:
                 reasons.note_answered()
-                pace.note_answered()
+                pace.note_answered(plan_region[0])
             since_prepare[0] = 0
             before = vessel.status(self._handle)
             # The region of this model, or 0.  The Vigil can replay the region of
@@ -3798,7 +3819,7 @@ class CrucibleNative:
                 has_drawn = not has_generator_state(generator_before)
                 has_missed[0] = trace.missed_names
                 if not trace.missed_names:
-                    pace_of_misses.note_answered()
+                    pace_of_misses.note_answered(0)
                 if recorder is not None:
                     asked = frozenset(recorder.names)
                     asked_of_tensors = frozenset(recorder.tensor_names)
@@ -3884,6 +3905,7 @@ class CrucibleNative:
                         "(enable_region_replay)", type(model).__name__, follow.every - 1)
                 pins.plan = prepared.plan
                 planned[0] = pins
+                plan_region[0] = region
                 planned_region[0] = after.active_content_hash
                 can_draw[0] = prepared.can_draw
                 since_prepare[0] = 0
