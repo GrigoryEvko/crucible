@@ -84,6 +84,12 @@ AHEAD_FILES = 32
 # compiles that wait.
 AHEAD_S = 10.0
 LOOK_S = 0.1
+# The seconds between two looks of send_early() at the programs of the tests, the least age of a program that it sends,
+# and the most programs that it reads and sends at one time.  The far host reads its messages in sequence, so a compile
+# there waits for at most these programs.  Each one has about 1 MB, which takes some milliseconds.
+EARLY_S = 2.0
+EARLY_AGE_S = 1.0
+EARLY_FILES = 4
 # The most seconds that the far process can need for one answer other than a compile.  It answers in sequence, so the
 # first answer also waits for the first inputs.  Without an answer in this time, each compile runs on the near host.
 ANSWER_S = 60.0
@@ -240,6 +246,7 @@ class Near:
         self.ended: list[Compile] = []
         self.tests: list[tuple[str, bool]] = []
         self.facts: asyncio.Task[Head] | None = None
+        self.early: asyncio.Task[None] | None = None
         self.writer: asyncio.StreamWriter | None = None
         self.reader: asyncio.StreamReader | None = None
         self.child: asyncio.subprocess.Process | None = None
@@ -309,6 +316,7 @@ class Near:
         self.inputs.forget(str(name) for name in held["changed"])
         # The tree can still change after these scans, so the first compile of each build waits for one of its own.
         await asyncio.gather(*(self.scans.ask(build) for build in sorted({"", *self.inputs.listed})))
+        self.early = asyncio.create_task(self.send_early())
 
     async def close(self) -> None:
         """Keep the state of the inputs on the two hosts for the next session.
@@ -318,6 +326,8 @@ class Near:
         the turn of the single files.  Else a file that goes out after the question would get into the states, although
         the far host has no such file when the connection ends first.
         """
+        if self.early is not None:
+            self.early.cancel()
         token = os.urandom(16).hex()
         with contextlib.suppress(FarmError, OSError, TimeoutError):
             async with asyncio.timeout(ANSWER_S), self.scans.turn, self.send_turn:
@@ -678,6 +688,28 @@ class Near:
         with contextlib.suppress(TimeoutError):
             async with asyncio.timeout(AHEAD_S):
                 await asyncio.gather(*(send(path, is_lean) for path, is_lean in held))
+
+    async def send_early(self) -> None:
+        """Send each program of a test soon after its link, until the connection ends (the tests of assay.loop.farm).
+
+        The links of a build end one after the other, so the programs go over in small parts beside the compiles.  The
+        function knows only the programs that the far host got before.  A program that does not go over stays for the
+        next look, for the end of its build or for its test.
+
+        Complexity: at each look, one stat of each known program.
+        """
+        turn = asyncio.Semaphore(EARLY_FILES)
+
+        async def send(path: str) -> None:
+            """Send one program when fewer than EARLY_FILES are on their way."""
+            async with turn:
+                with contextlib.suppress(FarmError, OSError):
+                    await self.send_file(path, True)
+
+        while self.is_open:
+            paths = await asyncio.to_thread(self.inputs.changed_programs, EARLY_AGE_S)
+            await asyncio.gather(*(send(path) for path in paths))
+            await asyncio.sleep(EARLY_S)
 
     async def scan_for_test(self, build: str) -> None:
         """Wait for the last scan of a build, or for a new one when no scan of it counts."""

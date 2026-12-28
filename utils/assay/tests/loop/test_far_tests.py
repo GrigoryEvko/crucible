@@ -434,6 +434,9 @@ def ahead_cases(expect: testing.Expect) -> None:
         is_there = test.run(handed) is not None and gone.run(handed) is not None
         gone.program.unlink()
         test.program.write_text("a program of the next build\n", encoding="utf-8")
+        # A program with a later time counts as one that a link still writes, so it does not go over early.
+        later = time.time() + 3600
+        os.utime(test.program, (later, later))
         test.data.write_text("the next data\n", encoding="utf-8")
         source = tree / "build" / "made.h"
         source.write_text("int made;\n", encoding="utf-8")
@@ -464,6 +467,33 @@ def ahead_cases(expect: testing.Expect) -> None:
             except OSError as problem:
                 problems.append(str(problem))
     expect(f"the message gives no error with no farm and with a farm that ended: {problems}", not problems)
+
+
+def early_cases(expect: testing.Expect) -> None:
+    """Hold the programs that go over after their link, with no end of a build and no test that asks for them."""
+    with planted_tree() as (tree, work), open_session(tree, work, lambda _: None) as handed:
+        test = PlantedTest(tree, "test_early")
+        is_there = test.run(handed) is not None
+        test.program.write_text("a program of the next build\n", encoding="utf-8")
+        test.data.write_text("the next data\n", encoding="utf-8")
+        is_early = wait_until(lambda: test.far(test.program).read_bytes() == test.program.read_bytes())
+        expect("a program goes over soon after its link, while no build ended", is_there and is_early)
+        is_kept = test.far(test.data).read_bytes() != test.data.read_bytes()
+        expect("a file of data waits for the end of its build", is_kept)
+        inode = test.far(test.program).stat().st_ino
+        is_far = test.run(handed) is not None
+        expect("the next test takes the early program", is_far and test.far(test.program).stat().st_ino == inode)
+    with planted_tree() as (tree, _):
+        inputs = farm.Inputs(str(tree))
+        names = [str(tree / name) for name in ("old", "young", "same", "whole", "gone")]
+        for path in names[:-1]:
+            Path(path).write_text("a program\n", encoding="utf-8")
+        for path in (names[0], names[2], names[3]):
+            os.utime(path, (1, 1))
+        inputs.extra = {path: path != names[3] for path in names}
+        inputs.sent = {names[2]: farm.signature(os.lstat(names[2]))}
+        found = [os.path.basename(path) for path in inputs.changed_programs(60.0)]
+        expect(f"only a changed program that no link writes now is early: {found}", found == ["old"])
 
 
 async def files_ahead(tree: Path, work: Path, is_far_asked: bool) -> list[str]:
@@ -824,6 +854,7 @@ def main(argv: Sequence[str]) -> int:
         host_cases,
         made_cases,
         ahead_cases,
+        early_cases,
         pause_cases,
         process_cases,
         end_cases,

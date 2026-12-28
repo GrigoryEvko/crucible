@@ -111,8 +111,11 @@ Tests
         cmake/TestLauncher.cmake).
       * When the launcher of a test here ends, for example at the limit of ctest, the far process ends the test there.
     A build makes many programs again, and a test waits only a short time for its files (PREPARE_S of farm_near).  So
-    `loop test` tells the end of its build to the near process before it plans the tests (announce_build()).  The near
-    process then sends the inputs of that build, and each changed file that a test there read before.
+    the near process sends each program of a test soon after its link, while the builds still run (Near.send_early()).
+    `loop test` also tells the end of its build to the near process before it plans the tests (announce_build()).  The
+    near process then sends the inputs of that build, and each changed file that a test there read before.  On
+    2026-12-28, with that last send alone, 2,887 tests of a round with 12,853 compiles found no program there, and
+    they ran here.
 
     The first run of a test is here, because nobody knows its files yet.  The far host lacks a file that a new version
     of the test reads for the first time.  The list then has that file as missing, and the test runs again here.
@@ -568,6 +571,23 @@ class Inputs:
         self.extra[path] = is_lean
         self.sent_at[path] = number
         self.sent[path] = state
+
+    def changed_programs(self, age_s: float) -> list[str]:
+        """Return the programs of the tests whose state here is not the one of the far host, oldest first.
+
+        The function leaves out a program whose last write is not `age_s` seconds old, because its link can still run.
+        The event loop can add a file while a thread runs this function, so the function reads a copy of the names.
+
+        Complexity: one stat of each program that the far host got before.
+        """
+        newest_ns = time.time_ns() - int(age_s * 1e9)
+        found: list[tuple[int, str]] = []
+        for path in [path for path, is_lean in list(self.extra.items()) if is_lean]:
+            with contextlib.suppress(OSError):
+                state = os.lstat(path)
+                if self.sent.get(path) != signature(state) and state.st_mtime_ns < newest_ns:
+                    found.append((state.st_mtime_ns, path))
+        return [path for _, path in sorted(found)]
 
     def forget(self, names: Iterable[str]) -> None:
         """Forget the state of some files, each one a path below the tree, so the next scan or test sends each again."""
