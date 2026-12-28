@@ -1184,13 +1184,16 @@ private:
     }
 
     // True when one of the held forwards of the model of ended has the same
-    // keys, the newest one first.  O(FORWARDS_HELD) fingerprint compares, and
-    // O(length) for the equal one.
+    // keys, the newest one first.  The sum of the ended forward comes one time,
+    // and it rejects almost each other forward.  O(FORWARDS_HELD) compares of a
+    // sum, and O(length) for the equal one.
     [[nodiscard]] bool equals_held_forward_(ForwardTrack::Forward const& ended) const noexcept {
+        const uint64_t ended_sum = history_.window_sum(ended.begin, ended.begin + ended.length);
         for (uint32_t age = 0; age < forwards_.count(); ++age) {
             const ForwardTrack::Forward held = forwards_.at_age(age);
             if (held.begin < base_) return false;
             if (held.model == ended.model && held.length == ended.length
+                && history_.window_sum(held.begin, held.begin + held.length) == ended_sum
                 && history_.windows_equal(held.begin, ended.begin, ended.length))
                 return true;
         }
