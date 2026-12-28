@@ -96,6 +96,32 @@ TensorMeta make_synthetic_meta(uint8_t ndim) {
     return m;
 }
 
+// The sizes of the tensors of a plan: one size, or 64 sizes of 256 bytes to
+// 16 KiB.
+enum class PlanSizes : std::uint8_t {
+    One,
+    Mixed
+};
+
+// One internal slot for each op, in the order of the ops.
+[[nodiscard]] ::fixy::HeapArray<TensorSlot> make_plan_slots(uint32_t num_ops, PlanSizes sizes) noexcept {
+    bench_rng_state = 0x9999AAAABBBBCCCCULL;
+    return ::fixy::mint_heap_array_with<TensorSlot>(
+        ::foundation::effects::testing::test().alloc, ::fixy::HeapCount<TensorSlot>::of_width(num_ops),
+        [sizes](std::size_t position) noexcept {
+            const uint32_t birth = ::fixy::narrow<uint32_t>(position).expect("a plan has at most 20,000 ops");
+            TensorSlot slot{};
+            slot.slot_id = SlotId{birth};
+            slot.birth_op = OpIndex{birth};
+            slot.death_op = OpIndex{birth + ::fixy::wrapping_narrow<uint32_t>(1 + bench_rand() % 80)};
+            slot.nbytes = sizes == PlanSizes::One ? 4096 : 256 * (1 + bench_rand() % 64);
+            slot.dtype = ScalarType::Float;
+            slot.device_type = DeviceType::CUDA;
+            slot.device_idx = 0;
+            return slot;
+        });
+}
+
 // The ops of the build_trace row.
 constexpr uint32_t kTraceOps = 481;
 
@@ -203,12 +229,12 @@ int run_bench(::fixy::os::Args const& arguments) {
 
     bench::print("=== merkle_dag ===\n\n");
 
-    // The eight fixed rows, then one row for each trace file of argv.
+    // The 14 fixed rows, then one row for each trace file of argv.
     constexpr std::size_t kMaxTraceFiles = 56;
     if (arguments.size() > kMaxTraceFiles + 1) {
         ::fixy::fatal("bench_merkle_dag takes at most {} trace files", kMaxTraceFiles);
     }
-    ::fixy::FixedList<bench::Report, 8 + kMaxTraceFiles> reports{};
+    ::fixy::FixedList<bench::Report, 14 + kMaxTraceFiles> reports{};
 
     // ── compute_content_hash at three region sizes ───────────────────
     bench::add_report(reports, [] {
@@ -404,6 +430,38 @@ int run_bench(::fixy::os::Args const& arguments) {
                 });
         });
     }());
+
+    // ── compute_memory_plan of 200 to 20,000 ops ─────────────────────
+    // Each op makes one tensor, which lives for 1 to 80 ops.  The tensors have
+    // one size, as the states of the layers of a model, or 64 sizes.
+    const auto add_plan = [&reports](std::uint32_t num_ops, PlanSizes sizes, ::fixy::TextView name) {
+        bench::add_report(reports, [num_ops, sizes, name] {
+            auto test = ::foundation::effects::testing::test();
+            ::fixy::HeapArray<TensorSlot> const slots = make_plan_slots(num_ops, sizes);
+            PlanScratch plan_scratch{Bytes{size_t{1} << 24}};
+            return bench::run(name, [&] {
+                ::fixy::BumpArena<DagArena> slot_arena = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 22});
+                auto copy_run = slot_arena.array<TensorSlot>(test.alloc, num_ops, TensorSlot{});
+                const ::fixy::View<TensorSlot> copy = copy_run.view();
+                ::fixy::copy(copy, slots.view()).expect("the copy holds one entry for each slot");
+                const DagRef<MemoryPlan> plan_storage = slot_arena.make<MemoryPlan>(test.alloc);
+                plan_scratch.arena.with_epoch(
+                    [alloc = test.alloc, plan_storage, &copy_run](PlanScratch::Epoch& epoch) noexcept {
+                        const DagRef<MemoryPlan> plan =
+                            BackgroundThread::compute_memory_plan(alloc, BackgroundThread::PlanTarget{}, plan_storage,
+                                                                  epoch, copy_run)
+                                .expect("the slots of the bench fit in 64 bits");
+                        bench::do_not_optimize(plan);
+                    });
+            });
+        }());
+    };
+    add_plan(200, PlanSizes::One, "compute_memory_plan [200 ops, one size]");
+    add_plan(200, PlanSizes::Mixed, "compute_memory_plan [200 ops, mixed sizes]");
+    add_plan(2000, PlanSizes::One, "compute_memory_plan [2,000 ops, one size]");
+    add_plan(2000, PlanSizes::Mixed, "compute_memory_plan [2,000 ops, mixed sizes]");
+    add_plan(20000, PlanSizes::One, "compute_memory_plan [20,000 ops, one size]");
+    add_plan(20000, PlanSizes::Mixed, "compute_memory_plan [20,000 ops, mixed sizes]");
 
     // ── build_trace full pipeline (481 synthetic ops) ────────────────
     bench::add_report(reports, [] {
