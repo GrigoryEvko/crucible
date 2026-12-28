@@ -550,15 +550,22 @@ Programs
     no cmake and no ctest of PATH, because PATH can hold a ctest of another
     version.
 
-Kept measurements
+Hosts
+    A call runs on the least busy build host, and its verdict is the one that it has here (assay.loop.away).  Its records
+    come back into BUILD_DIR.  With `--on here`, the call runs on this host, and with `--on HOST` on a named one.
+
     Each call that is no part of a different step also keeps its measurements in a file of assay.loop.runs, which stays
-    when the build directory goes.
+    when the build directory goes.  A call on a second host gets --no-keep, because the near host keeps the file.
+
+    A call configures BUILD_DIR when it has no CMake cache and when a preset of the tree names it.  So a new tree needs
+    no configure by hand on either host.
 
 Usage:
-    loop test BUILD_DIR [-j N] [--no-build] [--all] [--own-passes] [--only FILE] [--build-only] [--labels REGEX]
-              [--parse-apart] [--no-keep] [--plan] [-- CTEST_ARGUMENT...]
+    loop test BUILD_DIR [-j N] [--on auto|here|HOST] [--no-build] [--all] [--own-passes] [--only FILE] [--build-only]
+              [--labels REGEX] [--parse-apart] [--no-keep] [--plan] [-- CTEST_ARGUMENT...]
     guard selftest loop.affected [--ctest CTEST]
 
+--on        Name the host of the call: auto for the least busy one, here, or the name of a build host.
 --no-build  Do not build first.  Then a stale executable can look unchanged.
 --all       Run each executable test, and record each pass.
 --own-passes  Skip a test only for a pass in this build directory (the shared store).
@@ -613,10 +620,11 @@ from assay.core import record as cost_record
 from assay.core import registry as rule_registry
 from assay.core import report as check_report
 from assay.core.paths import LOOP
-from assay.loop import farm, heavy, readset
+from assay.loop import away, farm, heavy, readset
 from assay.loop import history as loop_history
 from assay.loop import inputs as guard_inputs
 from assay.loop import teststep as test_launcher
+from assay.loop.away_far import AwayError
 from assay.readers import cmake
 from assay.readers import ctest as ctest_reader
 from assay.readers import elf as elf_file
@@ -2369,6 +2377,36 @@ def build(build_dir: Path, jobs: int) -> int:
         raise RunnerError(f"the lock of the build directory {build_dir} fails: {error}") from None
 
 
+def configure_preset(build_dir: Path) -> None:
+    """Configure a build directory with no CMake cache by the preset of its tree that names it (the hosts).
+
+    A directory that no preset names stays as it is, and the caller then reports it.
+
+    Raises:
+        RunnerError: If the configure fails
+    """
+    root = heavy.presets_root(build_dir)
+    if (build_dir / heavy.CACHE_FILE).is_file() or root is None:
+        return
+    try:
+        configure = [preset for found in cmake.presets(root) for preset in found.configure]
+        name = next((preset.name for preset in configure
+                     if cmake.build_directory(root, preset.name, configure).resolve() == build_dir), None)
+        if name is None:
+            return
+        program = cmake_pin.pinned_program("cmake")
+    except (cmake.CmakeError, cmake_pin.PinError) as problem:
+        raise RunnerError(f"{build_dir} has no configure: {problem}") from None
+    check_report.write_line(f"loop test: {build_dir} has no configure, so the call configures the preset {name}")
+    try:
+        status = proc.run(proc.Command([program, "--preset", name], timeout_s=proc.BUILD_S, cwd=root,
+                                       stdout=proc.Output.INHERIT, stderr=proc.Output.INHERIT)).exit
+    except proc.ToolFailed as problem:
+        raise RunnerError(str(problem)) from None
+    if status != 0:
+        raise RunnerError(f"the configure of the preset {name} gives exit code {status}")
+
+
 def needs_parse_builds(source_root: Path) -> bool:
     """Tell if the change of the tree makes the parse builds necessary (the change of an arm of assay.loop.syntax).
 
@@ -2558,6 +2596,8 @@ def run(build_dir: Path, jobs: int, should_build: bool, run_all: bool, plan_only
     test).  It then parses no parse build, and it removes the records of the fixtures of the build, so the build has no
     fixture run (assay.guard.engines.plugin.fixtures).
     """
+    if should_build and not plan_only:
+        configure_preset(build_dir)
     if not build_dir.is_dir():
         raise RunnerError(f"{build_dir} is not a directory.  Give the path of a configured build directory.")
     trees = read_trees(build_dir)
@@ -4089,6 +4129,42 @@ def missing_build_cases(expect: DetailedExpect) -> None:
     expect("a missing build directory gives exit code 2", status == 2, output)
 
 
+def configure_cases(expect: DetailedExpect) -> None:
+    """Check the configure of a build directory with no CMake cache: only one that a preset of its tree names."""
+    with tempfile.TemporaryDirectory(prefix="affected-configure-") as folder:
+        root = Path(folder).resolve()
+        preset = {"name": "planted", "binaryDir": "${sourceDir}/build-planted"}
+        (root / heavy.PRESETS_FILE).write_text(json.dumps({"version": 6, "configurePresets": [preset]}), encoding="utf-8")
+        program = testing.planted_program(
+            root, "cmake", "import os, sys; open('calls', 'a').write(' '.join(sys.argv[1:]) + '\\n'); "
+                           "sys.exit(os.path.exists('fail'))\n")
+        calls = root / "calls"
+
+        def configured(name: str) -> str:
+            """Configure a build directory with the planted cmake, and return the text of its error, or ""."""
+            try:
+                configure_preset(root / name)
+            except RunnerError as problem:
+                return str(problem)
+            return ""
+
+        with mock.patch.object(cmake_pin, "pinned_program", lambda _name: program):
+            is_quiet = configured("build-other") == "" and not calls.exists()
+            expect("a build directory that no preset names gets no configure", is_quiet, "")
+            text = configured("build-planted")
+            found = calls.read_text(encoding="utf-8") if calls.exists() else ""
+            expect("one that a preset names gets the configure of that preset", (text, found) == ("", "--preset planted\n"),
+                   f"{text} {found}")
+            (root / "build-planted").mkdir()
+            (root / "build-planted" / heavy.CACHE_FILE).write_text("", encoding="utf-8")
+            configured("build-planted")
+            expect("one with a cache gets none", calls.read_text(encoding="utf-8") == found, "")
+            (root / "build-planted" / heavy.CACHE_FILE).unlink()
+            (root / "fail").write_text("", encoding="utf-8")
+            text = configured("build-planted")
+            expect("a configure that fails stops the call", "exit code 1" in text, text)
+
+
 def keep_cases(expect: DetailedExpect) -> None:
     """Check the calls that keep a file of their measurements: a call of a person, and no planted one."""
     from assay.loop import runs
@@ -4138,6 +4214,7 @@ def self_test(ctest: str) -> int:
         """A build directory that is not there."""
         missing_build_cases(detailed(expect))
         keep_cases(detailed(expect))
+        configure_cases(detailed(expect))
 
     def parses(expect: testing.Expect) -> None:
         """The parse builds."""
@@ -4149,22 +4226,43 @@ def self_test(ctest: str) -> int:
 # ── Main ───────────────────────────────────────────────────────────────────
 
 
-def main(argv: list[str]) -> int:
-    """Parse the arguments and run the subcommand or the self-test.
+def away_call(options: argparse.Namespace, ctest_arguments: Sequence[str]) -> away.Call:
+    """Return the call for a second host: the words of this call with the paths of that host (the hosts).
 
-    Args:
-        argv: The words after `loop test`, or --self-test and its words
-
-    Returns:
-        The exit status of the run or of the self-test
+    Raises:
+        OSError: If the file of --only does not read
     """
-    arguments = argv
-    # Each argument after "--" goes to ctest unchanged.
-    separator = arguments.index("--") if "--" in arguments else len(arguments)
-    ctest_arguments = arguments[separator + 1:]
+    build_dir = options.build_dir.resolve()
+    # A build directory that is not there yet has no git, so its tree is that of the directory above it.
+    try:
+        tree = git.toplevel(build_dir if build_dir.is_dir() else build_dir.parent)
+        repo = git.common_dir(tree).parent
+    except git.GitError:
+        tree = repo = build_dir.parent
+    build = os.path.relpath(build_dir, tree)
+
+    def command(far_tree: str, given: str) -> list[str]:
+        """Return the words of the call on the far host."""
+        words = [sys.executable, os.path.join(far_tree, "utils", "bin", LOOP_MASTER), "test"]
+        words += [os.path.join(far_tree, build), "--on", away.HERE, "--no-keep", "--jobs", str(options.jobs)]
+        switches = {"--no-build": options.no_build, "--all": options.all, "--own-passes": options.own_passes,
+                    "--build-only": options.build_only, "--parse-apart": options.parse_apart}
+        words += [name for name, is_on in switches.items() if is_on]
+        words += ["--only", given] if options.only is not None else []
+        words += ["--labels", options.labels] if options.labels is not None else []
+        return [*words, "--", *ctest_arguments]
+
+    given = options.only.read_bytes() if options.only is not None else b""
+    return away.Call(str(repo), str(tree), build, options.jobs, command, given, not options.no_build)
+
+
+def option_parser() -> argparse.ArgumentParser:
+    """Return the parser of the words before "--"."""
     parser = argparse.ArgumentParser(prog="loop test", description="Build, then run each test whose inputs changed.")
     parser.add_argument("build_dir", type=Path, nargs="?")
     parser.add_argument("-j", "--jobs", type=int, default=proc.DEFAULT_JOBS)
+    parser.add_argument("--on", metavar="HOST", default=away.AUTO, help="the host of the call: auto for the least busy "
+                                                                         "one, here, or the name of a build host")
     parser.add_argument("--no-build", action="store_true")
     parser.add_argument("--all", action="store_true")
     parser.add_argument("--own-passes", action="store_true", help="skip a test only for a pass in this build "
@@ -4181,6 +4279,23 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--ctest", help="the ctest of the fake build tree of --self-test; the default is the ctest "
                                         "of PATH, when it gives the pinned version")
     parser.add_argument("--self-test", action="store_true")
+    return parser
+
+
+def main(argv: list[str]) -> int:
+    """Parse the arguments and run the subcommand or the self-test.
+
+    Args:
+        argv: The words after `loop test`, or --self-test and its words
+
+    Returns:
+        The exit status of the run or of the self-test
+    """
+    arguments = argv
+    # Each argument after "--" goes to ctest unchanged.
+    separator = arguments.index("--") if "--" in arguments else len(arguments)
+    ctest_arguments = arguments[separator + 1:]
+    parser = option_parser()
     options = parser.parse_args(arguments[:separator])
     if options.self_test:
         try:
@@ -4214,6 +4329,15 @@ def main(argv: list[str]) -> int:
         # A signal such as the SIGTERM of timeout(1) then stops the build and the tests as an interrupt of the
         # terminal does (the stop of a command of assay.loop.heavy).
         stack.enter_context(heavy.stop_signals_handled(signal.default_int_handler))
+        if not options.plan:
+            try:
+                call = away_call(options, ctest_arguments)
+                far_exit = stack.enter_context(away.called(call, options.on, ctest_arguments))
+            except (AwayError, OSError) as error:
+                print(f"loop test: {error}")
+                return 2
+            if far_exit is not None:
+                return far_exit
         is_own = jobserver.client_path(os.environ) is None
         if not options.plan and is_own:
             try:

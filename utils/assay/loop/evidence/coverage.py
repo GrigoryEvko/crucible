@@ -210,7 +210,8 @@ def run_build(build_dir: Path, jobs: int) -> None:
             words = ["cmake", "--preset", targets.MUTANT_PRESET, "-B", str(build_dir)]
             proc.require(proc.run(proc.Command(words, timeout_s=proc.TOOL_S, cwd=tree, stdout=proc.Output.INHERIT)))
         loop = tree / paths.LOOP.relative_to(paths.REPO_ROOT)
-        words = [sys.executable, "-S", str(loop), "test", str(build_dir), "-j", str(jobs)]
+        # The mutants use the programs of this build, so it stays on this host.
+        words = [sys.executable, "-S", str(loop), "test", str(build_dir), "-j", str(jobs), "--on", "here"]
         shown = proc.Output.INHERIT
         completed = proc.run(proc.Command(words, timeout_s=proc.BUILD_S, cwd=tree, stdout=shown, stderr=shown))
     except proc.ToolFailed as problem:

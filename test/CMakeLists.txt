@@ -6566,7 +6566,7 @@ endforeach()
 # The longest of these tests run in parts, so that ctest can run the parts at the same time (the parts of
 # assay.core.testing).  Part K runs each group of cases whose position modulo the count of parts is K.
 foreach(_assay_test loop.test_land loop.test_gate loop.test_farm loop.test_farm_failures loop.test_far_tests
-        core.test_proc)
+        loop.test_away core.test_proc)
   string(REPLACE "." "_" _assay_test_name "assay_${_assay_test}")
   # The two tests of the gate have more than fifty groups each.
   set(_assay_parts 6)
