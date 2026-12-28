@@ -139,15 +139,17 @@
 //   chunk of each slab heap of k units or more, takes the lowest of those
 //   chunks that holds k free units at such a start, and takes the lowest such
 //   run in its map.  With none, it takes a fresh chunk.  So the blocks pack
-//   toward the low chunks, as the slabs do.
+//   toward the low chunks, as the slabs do.  One word has a bit for each slab
+//   heap that holds a chunk, so the refill reads no empty one.
 //   A flush ends the process at each check of a slab flush: an address
 //   outside the window, a chunk of another heap, an address that is not the
 //   first byte of a unit, a unit that starts no run of the class, and a run
 //   that is free already (a second release).  A chunk with each unit free
 //   stays with the heap, in the slab heap of the runs of 32 units, until a tick
 //   finds a surplus of empty chunks.
-//   Complexity: a refill and a flush read 32 roots, and
-//   move one chunk between two slab heaps, O(log n) amortized for n chunks.
+//   Complexity: a refill reads one root for each length with a chunk, at most 32.
+//   A refill and a flush move one chunk between two slab heaps, O(log n) amortized
+//   for n chunks.
 //
 // Census
 //   census() walks the chunks of the window that the heap owns, and the
@@ -652,9 +654,9 @@ public:
     [[nodiscard]] constexpr ::foundation::core::ElementCount chunks_with_taken_slots() const noexcept {
         return chunks_with_taken_slots_;
     }
-    // The counts that the heap keeps of its chunks and of its empty chunks and that
-    // do not agree with the walk of the census: none in a sound heap (the empty
-    // chunks).
+    // The words that the heap keeps of its chunks, of its empty chunks and of the
+    // lengths of its free runs and that do not agree with the walk of the census: none
+    // in a sound heap (the empty chunks, the large runs).
     [[nodiscard]] constexpr ::foundation::core::ElementCount wrong_chunk_counts() const noexcept {
         return wrong_chunk_counts_;
     }
@@ -944,8 +946,8 @@ private:
     // One slice of the page step of the heap (PageStep.cpp, the page steps): the
     // first slice of a step when the epoch of the source is new and no step has a
     // rest, else the next slice of a rest, else nothing.  Then it sets the next
-    // event: the next whole count of the smallest gap that has a rest, or the next
-    // tick.  A flip in the middle of a step counts as a rest too.  So a flip of the
+    // event: the next whole count of the smallest gap that has a rest, or the next turn
+    // of the idle bins.  A flip in the middle of a step counts as a rest too.  So a flip of the
     // epoch moves no turn of a drain.  Complexity: the bound of the slice for the pace.
     [[gnu::cold, gnu::noinline]] void run_page_slice_(HeapPace pace) noexcept;
 
@@ -1162,6 +1164,13 @@ private:
     [[nodiscard, gnu::cold, gnu::noinline]] PageCursor step_pages_(PageCursor from, PageSliceBound bound,
                                                                    HostPage host) noexcept;
 
+    // Writes the bit of a length after a change of its slab heap of large_chunks_ (the large
+    // runs).  Complexity: O(1).
+    void note_free_length_(std::size_t units) noexcept {
+        std::uint32_t const bit = std::uint32_t{1} << (units - 1);
+        free_lengths_ = large_chunks_.heaps[units - 1].is_empty() ? free_lengths_ & ~bit : free_lengths_ | bit;
+    }
+
     // Moves the chunk of the record of its unit 0 from the slab heap of the
     // longest free run of the map before to the one of the map after.  A
     // map with no free unit is in no slab heap (Refill.cpp).
@@ -1252,8 +1261,9 @@ private:
     // of the thread that found a flip, or none before the first one (the page steps).
     HeapPace pace_ = HeapPace::busy;
     ::foundation::core::Option<std::uint32_t> look_tick_{};
-    // The bytes to the end of the last cache line.
-    std::uint8_t tail_spare_[4]{};
+    // The lengths of large_chunks_ with a chunk: bit k is set when its slab heap k holds one (the
+    // large runs).  The word ends the last cache line.
+    std::uint32_t free_lengths_ = 0;
 };
 
 namespace detail {

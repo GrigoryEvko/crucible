@@ -419,9 +419,9 @@ private:
         // the run and its step can start at a unit that is no whole count of
         // the step, so the map of the chunk decides.
         SlabLink lowest{};
-        for (std::uint32_t longest = units; longest <= kUnitsPerChunk; ++longest) {
-            SlabLink const candidate = heap.large_chunks_.heaps[longest - 1].min();
-            if (candidate.is_none()) continue;
+        std::uint32_t lengths = heap.free_lengths_ & ~std::uint32_t{0} << (units - 1);
+        for (; lengths != 0; lengths &= lengths - 1) {
+            SlabLink const candidate = heap.large_chunks_.heaps[core::countr_zero(lengths)].min();
             if (!lowest.is_none() && !(candidate < lowest)) continue;
             if (first_aligned_run(free_units_at(heap, candidate), units).is_some()) lowest = candidate;
         }
@@ -470,6 +470,7 @@ private:
                 .expect("the loop above built the record of each unit");
         heap.large_chunks_.heaps[kUnitsPerChunk - 1].insert(heap.slab_records_,
                                                             SlabHeap::prove_detached(heap.slab_records_, first_unit));
+        heap.note_free_length_(kUnitsPerChunk);
         return first_unit;
     }
 
@@ -578,11 +579,13 @@ void HeapState::file_large_chunk_(SlabBuilt chunk, UnitMap before, UnitMap after
     // full chunk detached at the give-back.
     DetachedSlab detached = longest_before != 0 ? large_chunks_.heaps[longest_before - 1].remove(slab_records_, chunk)
                                                 : SlabHeap::prove_detached(slab_records_, chunk);
+    if (longest_before != 0) note_free_length_(longest_before);
     if (longest_after == 0) {
         std::move(detached).end("a chunk with no free unit is in no slab heap");
         return;
     }
     large_chunks_.heaps[longest_after - 1].insert(slab_records_, std::move(detached));
+    note_free_length_(longest_after);
 }
 
 void HeapState::file_empty_slab_(DetachedSlab detached, SlabKind kind) noexcept {
@@ -613,6 +616,7 @@ void HeapState::detach_empty_chunk_(ChunkBuilt chunk) noexcept {
                                 .expect("an empty chunk holds the record of its unit 0");
     if (chunk_records_.at(chunk)->role() == ChunkRole::large_runs) {
         large_chunks_.heaps[kUnitsPerChunk - 1].remove(slab_records_, first).end(kReason);
+        note_free_length_(kUnitsPerChunk);
     } else if (slab_records_.at(first)->heap_mark() == empty_medium_.id()) {
         empty_medium_.remove(slab_records_, first).end(kReason);
     } else {
@@ -823,8 +827,11 @@ HeapCensus HeapState::census() const noexcept {
         partial_heaps += partial_.heaps[value].count(slab_records_).raw();
     }
     std::size_t large_heap_chunks = 0;
+    std::uint32_t lengths = 0;
     for (SlabHeap const& chunks_of_run : large_chunks_.heaps) {
-        large_heap_chunks += chunks_of_run.count(slab_records_).raw();
+        std::size_t const found = chunks_of_run.count(slab_records_).raw();
+        large_heap_chunks += found;
+        lengths = lengths >> 1 | (found != 0 ? std::uint32_t{1} << (kUnitsPerChunk - 1) : 0U);
     }
     counts.chunks_ = core::ElementCount{chunks};
     counts.slabs_ = core::ElementCount{slabs};
@@ -858,7 +865,8 @@ HeapCensus HeapState::census() const noexcept {
     counts.chunks_with_taken_slots_ = core::ElementCount{chunks_with_taken};
     std::size_t const wrong_owned = std::size_t{front_.owned_chunks_} == chunks ? 0 : 1;
     std::size_t const wrong_empty = std::size_t{empty_chunks_} == chunks - chunks_with_taken ? 0 : 1;
-    counts.wrong_chunk_counts_ = core::ElementCount{wrong_owned + wrong_empty};
+    std::size_t const wrong_lengths = free_lengths_ == lengths ? 0 : 1;
+    counts.wrong_chunk_counts_ = core::ElementCount{wrong_owned + wrong_empty + wrong_lengths};
     counts.slabs_with_wrong_bitmap_ = core::ElementCount{wrong_bitmaps};
     counts.large_chunks_ = core::ElementCount{large_chunks};
     counts.large_runs_ = core::ElementCount{large_runs};

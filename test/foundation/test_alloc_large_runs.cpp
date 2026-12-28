@@ -112,13 +112,13 @@ struct Held {
 
 // True when the census agrees with the blocks of the test and of the bins:
 // each taken slot is a live run, the runs and the unit map of each chunk of
-// large runs agree, and each chunk with a free unit is in a slab heap of the
-// large runs.
+// large runs agree, each chunk with a free unit is in a slab heap of the large
+// runs, and the heap names each such slab heap with a chunk.
 [[nodiscard]] bool is_census_sound(alloc::HeapState const& heap, core::ElementCount held) noexcept {
     alloc::HeapCensus const census = heap.census();
     std::size_t const taken = held.raw() + census.binned_blocks().raw();
     return census.taken_slots().raw() == taken && census.large_runs().raw() == taken
-        && census.large_chunks_with_wrong_map().raw() == 0
+        && census.large_chunks_with_wrong_map().raw() == 0 && census.wrong_chunk_counts().raw() == 0
         && census.large_heap_chunks().raw() == census.large_chunks_with_free_units().raw();
 }
 

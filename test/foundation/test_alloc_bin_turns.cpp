@@ -192,6 +192,7 @@ void bins_follow_the_model(TestRunnerCtx const& test, Beside beside) {
                 model.take(key);
             }
             CRUCIBLE_TEST_ASSERT(inner, heap.ticks().word() == model.slow_paths());
+            if (call % kCallsOfPhase == 0) CRUCIBLE_TEST_ASSERT(inner, heap.census().wrong_chunk_counts().raw() == 0);
             for (ClassKey const other : core::IndexRange<alloc::kSizeClassCount>{})
                 CRUCIBLE_TEST_ASSERT(inner,
                                      heap.bin_blocks(alloc::SizeClass::of_key(other)).raw() == model.blocks_of(other));

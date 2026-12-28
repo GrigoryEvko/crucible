@@ -18,8 +18,9 @@ namespace foundation::alloc {
 // views of the records, the active classes, the envelopes of the heap and the
 // fields of the life of a heap, the empty slab heaps, the slab heaps of the large
 // runs, the lists of the waiting envelopes, the epoch and the rest of the page
-// step, and the spare bytes to the end of line 91.  NamedBytes names each byte from
-// offset 0 to the end, and has_probe_shape gives the places of the design probe.
+// step, and the lengths of the free runs at the end of line 91.  NamedBytes names
+// each byte from offset 0 to the end, and has_probe_shape gives the places of the
+// design probe.
 static_assert(sizeof(HeapState) == 5824 && alignof(HeapState) == 64);
 static_assert(::foundation::reflect::NamedBytes<HeapState> && HeapState::has_probe_shape());
 // The slices of a page step come between two ticks.  Each slice looks at one chunk
