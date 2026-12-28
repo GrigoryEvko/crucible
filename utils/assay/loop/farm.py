@@ -148,6 +148,13 @@ Load
     of the compiles on its host to a file each LOAD_S, and other_tasks() takes them off the load.  On 2026-12-26, the
     tests of a round got few slots while the compiles filled the host, and 5,920 stored fixtures took 110 s.
 
+    The far host has a slot pool of its own, and the builds and the tests of other work trees run in it.  The jobs of
+    the farm take no slot there.  So while a job of the session runs there, the far process holds the marker of a
+    hungry lease of the gate in that pool (GateMark).  Each other lease of the far host then goes down to one job, as
+    beside a gate on its own host (the priority of the gate of assay.loop.heavy).  The marker goes MARK_REST_S after
+    the last job.  The kernel frees the lock of the marker when the far process ends, also after a signal, and a
+    marker with no lock counts for nobody.  So no end of a session leaves a marker that stops the other work.
+
 Balance
     The near process samples the load of each host each second (host_load()), also when no compile runs.  The samples
     go to a file, and the last line of the session gives their sums: the idle time of each host, and the CPU seconds
@@ -169,7 +176,7 @@ Messages
 
 Imports
     This module imports only the standard library at its top, because its text runs on the far host before the tree is
-    there.  The far process then takes the meter of the compiles from the tree.
+    there.  The far process then takes the meter of the compiles and the marker of a lease from the tree.
 
     Each compile that waits for its place imports this module too (placed()).  So the top has only the imports that
     such a compile needs, and each other function imports its modules itself.  On 2026-12-26, a waiting compile held
@@ -191,6 +198,8 @@ if TYPE_CHECKING:
     import subprocess
     from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
     from typing import IO, Any
+
+    from assay.loop import heavy
 
 # The JSON object of a message.  Its values have the types of JSON, and each reader gives a value its type.
 type Head = dict[str, Any]
@@ -277,6 +286,8 @@ FAR_SUFFIX = ".farm.py"
 # The seconds with no message after which the far process ends itself (the equal inputs).  The near process waits less
 # than this for an answer, and it sends a message each second.
 SILENT_S = 180
+# The seconds with no job after which the far process gives the marker in the slot pool of its host back (the load).
+MARK_REST_S = 10.0
 
 
 class FarmError(Exception):
@@ -1248,6 +1259,77 @@ class FarTests:
             os.killpg(test.pid, signal.SIGKILL)
 
 
+class GateMark:
+    """The marker of a hungry lease of the gate in the slot pool of this host, while a job of the session runs (the load).
+
+    The lease holds no slot.  Its marker comes from the module heavy of the tree, so each lease of the host reads it.  A
+    tree whose module does not load gives no marker, and the jobs then share the host with the other work.
+    """
+
+    def __init__(self, tree: str) -> None:
+        """Hold the tree and no marker."""
+        import threading
+
+        self.tree = tree
+        self.turn = threading.Lock()
+        self.running = 0
+        # The count of the jobs that started, so rest() sees a job that came and went.
+        self.started = 0
+        self.lease: heavy.Lease | None = None
+        self.can_mark = True
+
+    def take(self) -> None:
+        """Put the marker into the pool."""
+        try:
+            sys.path.append(os.path.join(self.tree, "utils"))
+            from assay.loop import heavy
+
+            lease = heavy.Lease(heavy.host_pool(), 1, True, gb_per_job=heavy.PLACED_GB_PER_JOB)
+            lease.register()
+            self.lease = lease
+        except Exception:  # noqa: BLE001
+            self.can_mark = False
+        finally:
+            sys.path.pop()
+
+    def drop(self) -> None:
+        """Remove the marker, if there is one."""
+        if self.lease is not None:
+            self.lease.close()
+            self.lease = None
+
+    @contextlib.contextmanager
+    def job(self) -> Iterator[None]:
+        """Hold the marker for one job."""
+        with self.turn:
+            self.running += 1
+            self.started += 1
+            if self.lease is None and self.can_mark:
+                self.take()
+        try:
+            yield
+        finally:
+            with self.turn:
+                self.running -= 1
+
+    def rest(self) -> None:
+        """Remove the marker when no job runs and none starts in MARK_REST_S.  The thread of a job that ended calls it."""
+        with self.turn:
+            started = self.started
+            if self.running:
+                return
+        time.sleep(MARK_REST_S)
+        with self.turn:
+            if self.started == started:
+                self.drop()
+
+    def end(self) -> None:
+        """Remove the marker, and give none to a later job."""
+        with self.turn:
+            self.can_mark = False
+            self.drop()
+
+
 def changed_input(tree: str, listed: bytes, stored: Mapping[str, State]) -> str:
     """Return the first file of the list of a test that has no longer the state in which a message put it, or "".
 
@@ -1355,6 +1437,7 @@ def run_far(tree: str, lock_path: str) -> int:
     turn = threading.Lock()
     scratch = scratch_folder(tree)
     tests = FarTests()
+    mark = GateMark(tree)
     # The state of each file that a message of this session or of the last ones held, by its path below the tree.
     stored: dict[str, State] = {}
 
@@ -1363,7 +1446,8 @@ def run_far(tree: str, lock_path: str) -> int:
         raise EOFError(f"no message came in {SILENT_S} s")
 
     def end_compiles() -> None:
-        """End each compile and each test of this process, and remove their temporary files."""
+        """End each compile and each test of this process, and remove its marker and their temporary files."""
+        mark.end()
         tests.stop_all()
         end_marked(SESSION_ENV, str(os.getpid()))
         end_children()
@@ -1377,10 +1461,12 @@ def run_far(tree: str, lock_path: str) -> int:
 
     def work(head: Head) -> None:
         """Run one compile and answer it.  An error of the farm gives an answer with no exit."""
-        try:
-            answer(*far_job(tree, head, lock, tests, stored))
-        except Exception as problem:  # noqa: BLE001
-            answer({"id": head["id"], "problem": f"{type(problem).__name__}: {problem}"})
+        with mark.job():
+            try:
+                answer(*far_job(tree, head, lock, tests, stored))
+            except Exception as problem:  # noqa: BLE001
+                answer({"id": head["id"], "problem": f"{type(problem).__name__}: {problem}"})
+        mark.rest()
 
     def compare(head: Head) -> None:
         """Answer with the digest of each named path.  A large file takes seconds, and the next message does not wait."""
