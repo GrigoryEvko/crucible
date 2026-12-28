@@ -10,12 +10,13 @@
 // The repair of a child also keeps the heap of one thread.  In each program of a child where only
 // the thread that forked has a heap, that heap is the kept one.
 //
-// The steps of a look are the ones of HeapState::look_ and run_look_, the ones of a repair and of
-// a flip are RootDoor::repair, tell_flip and purge_host of src/foundation/alloc/Root.cpp, and the
-// ones of the end of a thread are RootDoor::detach.  A change of one of these functions needs the
-// same change here.  The stack of the orphans is one word, because the stacks of
-// foundation/alloc/Orphans.h need a table in mapped memory.  Its push and its pop have the orders
-// of NodeStacks.
+// The steps of a look are the ones of HeapState::look_ and run_look_, and of the start of the
+// slice that the event of the slow path or the task boundary runs after them.  The steps of a
+// repair and of a flip are RootDoor::repair, tell_flip and purge_host of
+// src/foundation/alloc/Root.cpp, and the ones of the end of a thread are RootDoor::detach.  A
+// change of one of these functions needs the same change here.  The stack of the orphans is one
+// word, because the stacks of foundation/alloc/Orphans.h need a table in mapped memory.  Its push
+// and its pop have the orders of NodeStacks.
 //
 // The rule at the end of each program: after one more look, the last page step of the heap began
 // in the epoch of the source.

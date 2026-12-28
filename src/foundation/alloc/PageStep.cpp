@@ -93,6 +93,8 @@ struct PageStepDoor {
     // end.  Complexity: the bound of the slice.
     [[nodiscard]] static PageCursor run_slice(HeapState& heap, AddressWord base, PageCursor from, PageSliceBound bound,
                                               HostPage host) noexcept {
+        // A run of a whole chunk that fits no slice would stop each slice of the step.
+        CRUCIBLE_FATAL_INVARIANT(bound.pages >= kPagesPerChunk);
         ClaimedHeap const claimed = heap.claimed_();
         FreePages found{};
         PageCursor const rest = walk_chunks(heap, claimed, base, from, bound, host, found);
@@ -122,7 +124,7 @@ private:
                     if (record->can_hold_free_frames()) {
                         --bound.chunks;
                         if (unit == 0) record->forget_free_frames();
-                        unit = step_chunk(heap, claimed, chunk, unit, bound.runs, host, found);
+                        unit = step_chunk(heap, claimed, chunk, unit, bound, host, found);
                         if (unit < kUnitsPerChunk) {
                             record->note_free_frames();
                             return PageCursor{index, unit};
@@ -300,10 +302,10 @@ private:
     // The units of a chunk from the cursor on, in the order of the addresses.  A run begins and ends
     // with a page that is due, and it goes on over each slab and over the pages that are clean
     // already.  The result is the unit where the next slice goes on, or kUnitsPerChunk.  When the
-    // runs of the slice are out, the aged pages of that unit and of each later one stay as they were.
-    // Complexity: the census of the units.
+    // slice has no room for a run, the aged pages of that unit and of each later one stay as they
+    // were.  left is the rest of the bound of the slice.  Complexity: the census of the units.
     [[nodiscard]] static std::uint32_t step_chunk(HeapState& heap, ClaimedHeap const& claimed, OwnedChunk chunk,
-                                                  std::uint32_t from, std::uint32_t& runs_left, HostPage host,
+                                                  std::uint32_t from, PageSliceBound& left, HostPage host,
                                                   FreePages& found) noexcept {
         ChunkPages pages{heap, chunk};
         std::uint32_t free[kUnitsPerChunk]{};
@@ -314,17 +316,19 @@ private:
             for (; settled < unit; ++settled)
                 pages.write(PageSet::aged, unit_at(settled), kUnitPages, free[settled]);
         };
-        // False when the runs of the slice are out.  The next slice then begins with this run.
-        auto const end_run = [&heap, &claimed, chunk, &run, &runs_left, &found, &settle_below]() noexcept {
+        // False when the slice has no room for the run.  The next slice then begins with this run.
+        auto const end_run = [&heap, &claimed, chunk, &run, &left, &found, &settle_below]() noexcept {
             if (run.is_empty()) return true;
-            if (runs_left == 0) {
+            std::uint32_t const count = run.end - run.first;
+            if (left.runs == 0 || left.pages < count) {
                 settle_below(run.first / kPagesPerUnit);
                 return false;
             }
-            --runs_left;
+            --left.runs;
+            left.pages -= count;
             // Only a step of a test has more runs than one call takes.
             if (found.is_full_()) give_back(heap, claimed, found);
-            found.add_(FreeRun{.chunk = chunk, .first = ChunkPageIndex::mask(run.first), .count = run.end - run.first});
+            found.add_(FreeRun{.chunk = chunk, .first = ChunkPageIndex::mask(run.first), .count = count});
             run = PageRun{};
             return true;
         };
@@ -366,12 +370,12 @@ PageCursor HeapState::step_pages_(PageCursor from, PageSliceBound bound, HostPag
     return detail::PageStepDoor::run_slice(*this, front_.window_base_, from, bound, host);
 }
 
-void HeapState::run_page_slice_(PageSliceBound bound) noexcept {
+void HeapState::run_page_slice_() noexcept {
     std::uint32_t const epoch = alloc_root_.purge_epoch(claimed_());
     bool const is_start = !page_cursor_.has_rest() && epoch != page_epoch_;
     if (is_start) page_epoch_ = epoch;
     if (is_start || page_cursor_.has_rest()) {
-        page_cursor_ = step_pages_(page_cursor_, bound, HostPage{os::host_page_bytes()});
+        page_cursor_ = step_pages_(page_cursor_, kPageSlice, HostPage{os::host_page_bytes()});
     }
     // Each gap divides the next larger one, so an event of a small gap passes no turn of
     // a larger one.  The turns of a drain depend on the count of the slow paths alone,

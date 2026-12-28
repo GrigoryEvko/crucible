@@ -9,11 +9,12 @@
 //     with none.
 //   - Adjacent dirty chunks of one step go back in one run, also from two
 //     nodes, and a gap starts a new run.
-//   - A run at the start of an extent and a run at its end each go back in
-//     one call, and a run stops at the guard chunk of the extent.
+//   - A run at the start of an extent and a run at its end each go back, and a
+//     run stops at the guard chunk of the extent.
+//   - Two runs of one step go back in one call of the kernel.
 //   - A node with 200 dirty chunks goes back whole, in many steps, and the
 //     takes give each chunk again.
-//   - One step gives back at most 4 MiB and carries the rest, for one long
+//   - One step gives back at most 32 MiB and carries the rest, for one long
 //     run and for many short ones.  The step that ends the pass flips.
 //   - In a table of more chunks than one step reads, the next step goes on
 //     where the last one stopped.  A chunk that goes dirty in the middle of a
@@ -44,6 +45,7 @@
 #include <fixy/check/Check.h>
 #include <fixy/concurrent/EventCount.h>
 #include <fixy/os/ChunkSourceTesting.h>
+#include <fixy/os/Process.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Array.h>
@@ -51,9 +53,11 @@
 #include <foundation/core/Convert.h>
 #include <foundation/core/Fatal.h>
 #include <foundation/core/Immortal.h>
+#include <foundation/core/Report.h>
 #include <foundation/core/Text.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/Fork.h>
+#include <foundation/os/KernelFloor.h>
 #include <foundation/os/NumaNode.h>
 #include <foundation/os/PageSource.h>
 
@@ -61,10 +65,14 @@
 #include <cstdint>
 #include <utility>
 
+#include "../filtered_call.h"
+#include "limited_child.h"
+
 namespace {
 
 namespace alloc = ::foundation::alloc;
 namespace core = ::foundation::core;
+namespace fp = ::fixy::process;
 namespace os = ::foundation::os;
 
 using ::fixy::TestRunnerCtx;
@@ -237,6 +245,42 @@ void runs_at_each_end_of_an_extent(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, census.refused_runs.raw() == 0 && is_in_state_purged(source, at_end));
     CRUCIBLE_TEST_ASSERT(test, is_in_state_purged(source, chunk_of_start) && is_in_state_purged(source, next_extent));
     pass(test, "  runs_at_each_end_of_an_extent: PASSED\n");
+}
+
+// The exit code of a child on a host that refuses a filter of its system calls.
+constexpr std::uint8_t kNoFilter = 4;
+
+// A chunk with an owner lies between two runs.  A madvise of the bytes of one run ends the child.
+void runs_of_a_step_go_back_in_one_call(TestRunnerCtx const& test) {
+    bool const has_call_for_many =
+        CRUCIBLE_TEST_UNDER_EMULATOR == 0
+        && os::judge_flag(os::KernelFlag::advise_ranges, os::running_kernel()) == os::FlagVerdict::admitted;
+    if (!has_call_for_many) return;
+    auto const body = [test]() noexcept {
+        constexpr std::uint32_t kRun = 3;
+        static_assert(alloc::kPurgeBatch >= 2 * kRun);
+        alloc::ChunkSource source{reserve_test_window()};
+        for (std::uint32_t index = 0; index < 2 * kRun + 1; ++index) {
+            alloc::OwnedChunk const chunk = start_next_chunk(source, alloc::HeapId{3});
+            if (index != kRun) source.release_chunk(chunk, kNodeZero).expect("a new chunk holds no slab");
+        }
+        static_cast<void>(TestPurger::purge(source));
+        if (!::crucible::test::end_process_at({.call = ::crucible::test::FilteredSyscall::madvise,
+                                               .argument = ::crucible::test::CallArgument::second,
+                                               .value = kRun * std::uint32_t{alloc::kChunkBytes}})) {
+            fp::exit_now(test, kNoFilter);
+        }
+        alloc::PurgeCensus const census = TestPurger::purge(source);
+        CRUCIBLE_TEST_ASSERT(test, census.purged_chunks.raw() == 2 * kRun && census.runs.raw() == 2);
+    };
+    fp::ChildReport const report =
+        fp::wait(fp::spawn_child(test, body).expect("the test starts a child")).expect("the test waits for its child");
+    if (report.is_exit_with(kNoFilter)) {
+        core::report(core::Sink::Err, "[skipped] the host refuses a filter of the system calls of a child\n");
+        return;
+    }
+    ::crucible::test::require_clean_exit(test, report);
+    pass(test, "  runs_of_a_step_go_back_in_one_call: PASSED\n");
 }
 
 void node_with_many_chunks_purges_each(TestRunnerCtx const& test) {
@@ -595,6 +639,7 @@ int main() {
     chunk_starts_with_the_frames_that_it_has(test);
     adjacent_chunks_go_back_in_one_run(test);
     runs_at_each_end_of_an_extent(test);
+    runs_of_a_step_go_back_in_one_call(test);
     node_with_many_chunks_purges_each(test);
     step_bounds_its_bytes(test);
     pass_goes_on_where_a_step_stopped(test);

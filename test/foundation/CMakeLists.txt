@@ -4301,9 +4301,10 @@ target_link_libraries(test_alloc_dirty_chunks PRIVATE fixy)
 # of adjacent chunks at each end of an extent, a node with 200 chunks, a
 # refused decommit through the test door of fixy/os/ChunkSourceTesting.h,
 # and four threads beside a purger.  The tsan preset runs it with no
-# suppression.
+# suppression.  The user mode emulator gives a child no filter of its calls.
 foundation_test(test_alloc_chunk_purge)
 target_link_libraries(test_alloc_chunk_purge PRIVATE fixy)
+crucible_test_reads_emulator(test_alloc_chunk_purge)
 # The count of the held memory: a span from its take to the purge, a purged span
 # that a take counts again, a span past the largest class, and four threads
 # whose takes and returns leave no rest.
@@ -4653,6 +4654,7 @@ foreach(_door
     _ZN10foundation2os11Reservation19advise_wipe_on_forkERKNS0_13ReservedRangeE
     _ZN10foundation2os11Reservation9try_unmapEv
     _ZN10foundation2os11Reservation8decommitERKNS0_14CommittedRangeENS0_9PurgeKindE
+    _ZN10foundation2os11Reservation12decommit_allERKNS_4core9FixedListINS0_14CommittedRangeELm64EEE
     _ZN10foundation2os21monotonic_nanosecondsEv
     _ZN10foundation2os9sleep_forENS0_15RefusalSleepKeyENS_4core8QuantityINS2_4unit10NanosecondEmEE
     __cxa_thread_atexit_impl)

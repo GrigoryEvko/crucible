@@ -4,7 +4,6 @@
 
 #include <foundation/Transfer.h>
 #include <foundation/alloc/ChunkMap.h>
-#include <foundation/alloc/HeapState.h>
 #include <foundation/alloc/Metadata.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/Quantity.h>
@@ -21,7 +20,6 @@ namespace foundation::alloc {
 // step, on the thread of the heap (the proof).  One call of the page source takes a full list.
 static_assert(!std::is_default_constructible_v<FreePages> && !std::is_constructible_v<FreePages, FreeRun>);
 static_assert(kMaxFreeRuns == ::foundation::os::kMaxDecommitRanges);
-static_assert(kLookSlice.runs <= kMaxFreeRuns && kPageSlice.runs <= kMaxFreeRuns);
 static_assert(!std::is_copy_constructible_v<FreePages> && !std::is_move_constructible_v<FreePages>);
 static_assert(!std::is_copy_assignable_v<FreePages> && !std::is_move_assignable_v<FreePages>);
 static_assert(!std::is_trivially_copyable_v<FreePages> && !::foundation::transfer::Sendable<FreePages>);

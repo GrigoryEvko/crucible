@@ -201,18 +201,15 @@
 //   with few slow paths starts a step at its first one after a flip, and not at its
 //   next tick.  A look costs two loads and one compare.
 //   A step runs in slices of kPageSlice, and the next slice comes kPageSliceGap slow
-//   paths later.  A slow path that sees a flip runs the slice of its look, and it can
-//   have the turn of a later slice too.  So a refill waits for at most two decommits.
+//   paths later.  Each slice gives its runs back in one call of the kernel.  A thread that
+//   gives a block back and takes one 100 times in a second has about 20 slow paths between
+//   two flips, so a slice holds many runs, and few slices end the step.  A slow path that
+//   sees a flip is an event, and an event runs one slice.  So a refill waits for at most one
+//   call of the kernel.
 //   A step with a rest goes on through a flip, and the next step starts kPageSliceGap
 //   slow paths after its end.  A step reads the record of each chunk of the heap, and it
 //   walks only the chunks that can have a free page with a frame (the page sets of
 //   foundation/alloc/Metadata.h).  So a heap that gives no block back has nothing to walk.
-//   A slow heap has too few slow paths for these slices.  A thread that gives a block back
-//   and takes one 100 times in a second has about 20 slow paths in that time.  So the look
-//   of a slow heap runs one larger slice, kLookSlice: at most 16 runs and 32 MiB in one call
-//   of the kernel, one time for each flip.  A heap is slow when it had fewer than kSlowHeapPaths
-//   slow paths since its last look.  The first look of a thread knows no such count, so it
-//   runs a usual slice.
 //   The end of a thread runs one slice too, when an epoch is new or a step has a
 //   rest.  So a program of many threads that end before their first tick gives its
 //   free pages back, one slice for each thread.
@@ -341,26 +338,15 @@ inline constexpr bool kWordsPassTheBitmap = true;
 inline constexpr bool kWordsPassTheBitmap = false;
 #endif
 
-// The most work of one slice of a page step on a running thread, and the slow
-// paths from one slice to the next (the page steps).  One slice gives back one run of
-// pages, and a heap with many live objects has runs of some pages.  With this gap, a
-// thread of 27,000 slow paths a second gives about 130 MiB of such runs back in a
-// second.
-inline constexpr PageSliceBound kPageSlice{.map_entries = 512, .chunks = 1, .runs = 1};
+// The most work of one slice of a page step, and the slow paths from one slice to the next
+// (the page steps).  One slice gives back at most 16 MiB in one call of the kernel, for which
+// the thread waits.  Scattered free pages make short runs: with a live block on each second
+// page, one slice gives back 256 KiB.  The slice reads the bitmaps of at most 128 chunks.  A
+// chunk that got no block back since the last step costs one read of its entry in the chunk
+// map and one of its record, so an idle look costs about 2 ns for each chunk.
+inline constexpr PageSliceBound kPageSlice{
+    .map_entries = 8192, .chunks = 128, .runs = kMaxFreeRuns, .pages = std::uint32_t{16} << (20 - kPageShift)};
 inline constexpr std::uint64_t kPageSliceGap = 4;
-
-// The most work of the slice of a look of a slow heap (the page steps).  A run lies in
-// one chunk, so the slice gives back at most 32 MiB, in one call of the kernel.
-// This is the bound of one step of the purger (kChunkPurgeBytesPerStep of
-// foundation/alloc/Window.h).  Scattered free pages make short runs: with a live block on
-// each second page, one look gives back 64 KiB.  The slice reads the bitmaps of at most
-// 128 chunks.  A chunk that got no block back since the last step costs one read of its entry
-// in the chunk map and one of its record, so an idle look costs about 2 ns for each chunk.
-inline constexpr PageSliceBound kLookSlice{.map_entries = 8192, .chunks = 128, .runs = 16};
-
-// A heap is slow when it had fewer slow paths than this count between two looks.  Its other
-// slices give back fewer runs in that time than one slice of a look.
-inline constexpr std::uint32_t kSlowHeapPaths = kLookSlice.runs * std::uint32_t{kPageSliceGap};
 
 // The waiting envelopes that one slice of the drain of a tick gives home, the slow
 // paths from one slice to the next, and the value of the cursor of a drain when no
@@ -841,18 +827,18 @@ private:
 
     // Looks at the present word of the root for a fork and for a flip (the page steps).
     // Each slow path of a claimed heap calls it first, with look_word of
-    // foundation/alloc/Root.h.  It comes before the count, because the slice of a look
-    // sets the next event, and that event must lie after the last count.  Complexity:
-    // one load and one compare.
+    // foundation/alloc/Root.h, and then it counts itself.  Complexity: one load and one
+    // compare.
     [[gnu::always_inline]] void look_(LookWord now) noexcept {
         if (!has_seen(now, seen_look_)) [[unlikely]] {
             run_look_();
         }
     }
 
-    // The look that finds a different word (Remote.cpp): the repair of a child of a fork,
-    // and then one slice of a page step, whose start is due after a flip.  Complexity:
-    // the repair, and kPageSlice, or kLookSlice for a slow heap.
+    // The look that finds a different word (Remote.cpp): the repair of a child of a fork.
+    // Then it sets the next event to the count of the next slow path, which is the one that
+    // looks.  So that event runs the slice that starts a step after a flip, and no slow path
+    // runs two slices.  Complexity: the repair.
     [[gnu::cold, gnu::noinline]] void run_look_() noexcept;
 
     // Counts one slow path, and runs the event at its count: the tick at each
@@ -886,8 +872,8 @@ private:
     // rest, else the next slice of a rest, else nothing.  Then it sets the next
     // event: the next whole count of the smallest gap that has a rest, or the next
     // tick.  A flip in the middle of a step counts as a rest too.  So a flip of the
-    // epoch moves no turn of a drain.  Complexity: the bound.
-    [[gnu::cold, gnu::noinline]] void run_page_slice_(PageSliceBound bound) noexcept;
+    // epoch moves no turn of a drain.  Complexity: kPageSlice.
+    [[gnu::cold, gnu::noinline]] void run_page_slice_() noexcept;
 
     // Puts the class, when there is one, into the active classes of the
     // period, at its key.  Complexity: O(1).
@@ -1176,11 +1162,8 @@ private:
     // The class whose waiting envelopes the drain of a tick takes next, or kNoDrain
     // (the ticks).  Past kLastWaitingClass, only the list at the index 0 is left.
     std::uint32_t drain_class_ = kNoDrain;
-    // The low 32 bits of the count of the slow paths at the last look of the thread, or
-    // none before its first one (the page steps).
-    ::foundation::core::Option<std::uint32_t> look_tick_{};
     // The bytes to the end of the last cache line.
-    std::uint8_t tail_spare_[4]{};
+    std::uint8_t tail_spare_[12]{};
 };
 
 namespace detail {

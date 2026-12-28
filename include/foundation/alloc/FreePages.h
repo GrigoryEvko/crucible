@@ -52,12 +52,12 @@
 //   free part does not hold the mark of its chunk.  The give of that block sets the mark.
 //
 // Slice
-//   The kernel takes some microseconds for the frames of a run, so a running thread
-//   gives back a bounded count of runs in one slice, and the cursor keeps the place
-//   for the next one.  A slice walks its chunks first, and then it gives its runs back
-//   with one call of the kernel (decommit_all of foundation/os/PageSource.h).  A
-//   refused run leaves the aged set, so the step goes on past it, and a later step
-//   tries it again.
+//   A slice walks its chunks first, and then it gives its runs back with one call of the
+//   kernel (decommit_all of foundation/os/PageSource.h).  The thread waits for that call,
+//   and its time grows with the pages.  So a slice bounds the runs and the pages of its
+//   call, and the cursor keeps the place for the next one.  A slice that has no room for a
+//   whole run stops before that run.  A refused run leaves the aged set, so the step goes on
+//   past it, and a later step tries it again.
 //
 // Proof
 //   Only the page step of src/foundation/alloc/PageStep.cpp makes a FreePages, from
@@ -132,7 +132,7 @@ struct FreeRun final {
 
 // The most runs of one FreePages: the ranges that one call of the page source takes
 // (kMaxDecommitRanges of foundation/os/PageSource.h).
-inline constexpr std::size_t kMaxFreeRuns = 16;
+inline constexpr std::size_t kMaxFreeRuns = 64;
 
 // The runs of pages that no block uses, which one slice of a step found (the proof).
 class[[= ::foundation::transfer::not_sendable{}]] FreePages final {
@@ -189,15 +189,19 @@ private:
 
 // The most work of one slice of a step (the slice): the entries of the chunk map
 // that it reads, the chunks of the heap that it walks, and the runs that it gives
-// back.
+// back with their pages.  The pages are at least those of one chunk, so each run fits
+// an empty slice.
 struct PageSliceBound final {
     std::uint32_t map_entries = 0;
     std::uint32_t chunks = 0;
     std::uint32_t runs = 0;
+    std::uint32_t pages = 0;
 };
 
 // The slice with no bound, for a step in one call.
-inline constexpr PageSliceBound kWholePageStep{
-    .map_entries = ~std::uint32_t{0}, .chunks = ~std::uint32_t{0}, .runs = ~std::uint32_t{0}};
+inline constexpr PageSliceBound kWholePageStep{.map_entries = ~std::uint32_t{0},
+                                               .chunks = ~std::uint32_t{0},
+                                               .runs = ~std::uint32_t{0},
+                                               .pages = ~std::uint32_t{0}};
 
 }  // namespace foundation::alloc

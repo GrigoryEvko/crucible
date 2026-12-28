@@ -550,8 +550,8 @@ private:
     ReservedRange reserved_;
 };
 
-// The most ranges of one decommit_all.
-inline constexpr std::size_t kMaxDecommitRanges = 16;
+// The most ranges of one decommit_all.  Their list takes about 2.5 KiB of the stack.
+inline constexpr std::size_t kMaxDecommitRanges = 64;
 
 // The ranges of one decommit_all, and a set of them by their places in the list.
 using DecommitRanges = core::FixedList<CommittedRange, kMaxDecommitRanges>;

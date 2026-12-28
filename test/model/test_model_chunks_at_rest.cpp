@@ -253,20 +253,26 @@ private:
 
     void begin_step_() noexcept { run_.require(words_.try_begin_step(kProcess), "two steps of one process run"); }
 
-    // One step has all its chunks before the first decommit.
+    // One step has all its chunks before the first decommit, and it ends the first one after the last
+    // decommit.
     void purge_each_(std::uint32_t epoch) noexcept {
         std::uint32_t started = 0;
         for (std::uint32_t index = 0; index < kChunks; ++index)
             if (alloc::try_start_purge(cells_(index).entry, chunk_(index), epoch) == alloc::PurgeStart::started)
                 started |= std::uint32_t{1} << index;
+        std::uint32_t returned = 0;
         for (std::uint32_t index = 0; index < kChunks; ++index)
-            if ((started & (std::uint32_t{1} << index)) != 0) end_one_(index, epoch);
+            if ((started & (std::uint32_t{1} << index)) != 0 && run_.pick(2) == 0) {
+                cells_(index).pages = 0;
+                returned |= std::uint32_t{1} << index;
+            }
+        for (std::uint32_t index = 0; index < kChunks; ++index)
+            if ((started & (std::uint32_t{1} << index)) != 0)
+                end_one_(index, epoch, (returned & (std::uint32_t{1} << index)) != 0);
     }
 
-    void end_one_(std::uint32_t index, std::uint32_t epoch) noexcept {
+    void end_one_(std::uint32_t index, std::uint32_t epoch, bool is_returned) noexcept {
         ModelChunk const chunk = chunk_(index);
-        bool const is_returned = run_.pick(2) == 0;
-        if (is_returned) cells_(index).pages = 0;
         if constexpr (Rule == Missing::fields_before_entry) {
             if (!is_returned) {
                 cells_(index).entry.store_release(alloc::dirty_entry_of(epoch));

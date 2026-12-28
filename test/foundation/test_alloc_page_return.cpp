@@ -31,9 +31,9 @@
 //   - A heap runs one step of its own for each flip of the purge epoch, from its
 //     next slow path on, and none with no flip.  It needs no tick for it.  The end of a
 //     task starts the step too.
-//   - The look of a heap with few slow paths since the last one gives back each free page
-//     of 16 whole chunks, one run for each chunk.  With a live block on each second page, it
-//     gives back exactly the runs of its bound.  A heap with many slow paths gives one run.
+//   - One slice of a heap gives back at most 16 MiB of whole free chunks, one run for each
+//     chunk, and the next slices give the rest.  With a live block on each second page, a slow
+//     path gives back exactly the runs of one slice, also when a flip comes before each one.
 //   - Threads that each end before their first tick give the free pages of their
 //     heap back, one slice at the end of each thread.
 //   - A tick gives the empty chunks past the kept ones to the source, the highest
@@ -257,8 +257,10 @@ public:
     // True when a step on such a host walks a chunk that is not the last one.  The slice can walk one
     // chunk, and it stops after it.
     [[nodiscard]] bool walks_a_chunk_on(alloc::HostPage host) noexcept {
-        constexpr alloc::PageSliceBound kOneChunk{
-            .map_entries = alloc::kWholePageStep.map_entries, .chunks = 1, .runs = alloc::kWholePageStep.runs};
+        constexpr alloc::PageSliceBound kOneChunk{.map_entries = alloc::kWholePageStep.map_entries,
+                                                  .chunks = 1,
+                                                  .runs = alloc::kWholePageStep.runs,
+                                                  .pages = alloc::kWholePageStep.pages};
         return RawHeap::step_pages(::foundation::effects::testing::test(), heap_, alloc::PageCursor{}, kOneChunk, host)
             .has_rest();
     }
@@ -742,59 +744,73 @@ void first_slow_path_after_a_flip_starts_a_step(TestRunnerCtx const& test) {
     pass(test, "  first_slow_path_after_a_flip_starts_a_step: PASSED\n");
 }
 
-// A heap whose thread ran many slow paths since its last look gives one run back at a look.
-// After that it is slow, and its next look gives the runs of kLookSlice.  The free pages of a
-// whole chunk are one run.  The blocks are large, so no tick comes while the thread takes and
-// releases them, and the heap keeps each of its empty chunks.
-void look_of_a_slow_heap_gives_many_runs(TestRunnerCtx const& test) {
+// The most pages that one slice gives back, stated here apart from the constant of the heap.  The
+// thread waits for the call of a slice, so a larger one stops it for longer.
+constexpr std::size_t kMostPagesOfSlice = (std::size_t{16} << 20) / kPageBytes;
+
+// The first slow path after a flip gives the pages of one slice back, and the slices after it give
+// the rest.  The free pages of a whole chunk are one run.  The blocks are large, so no tick comes
+// while the thread takes and releases them, and the heap keeps each of its empty chunks.
+void slice_holds_its_bound_of_pages(TestRunnerCtx const& test) {
     run_with_notes([](TestHeap& heap, Notes& notes) noexcept {
         TestRunnerCtx const inner = test_ctx();
         constexpr std::size_t kBlockBytes = std::size_t{256} << 10;
-        constexpr std::size_t kPages = alloc::kLookSlice.runs * std::size_t{alloc::kPagesPerChunk};
+        constexpr std::size_t kPages = 2 * kMostPagesOfSlice;
         alloc::SizeClass const run_class =
             alloc::class_for(alloc::Layout::of<core::FixedArray<std::uint8_t, kBlockBytes>>())
                 .expect("a quarter of a mebibyte fits a run");
         heap.settle();
+        std::uint64_t const ticks = heap.count_ticks();
         take_write_and_release(heap, notes, run_class, kPages * kPageBytes / kBlockBytes);
         heap.step();
         CRUCIBLE_TEST_ASSERT(inner, count_used_frames(notes.uses) == kPages);
-        CRUCIBLE_TEST_ASSERT(inner, heap.count_empty_chunks() >= alloc::kLookSlice.runs);
+        CRUCIBLE_TEST_ASSERT(inner, heap.count_empty_chunks() >= kPages / alloc::kPagesPerChunk);
         TestPurger::flip();
         heap.run_one_slow_path();
-        // The one chunk of the first slice can be the one of the small blocks of the slow path.
-        CRUCIBLE_TEST_ASSERT(inner, kPages - count_used_frames(notes.uses) <= alloc::kPagesPerChunk);
-        TestPurger::flip();
-        heap.run_one_slow_path();
+        // One run of the slice can be a part of the chunk of the small blocks of the slow path.
+        std::size_t const given = kPages - count_used_frames(notes.uses);
+        CRUCIBLE_TEST_ASSERT(inner, given <= kMostPagesOfSlice);
+        CRUCIBLE_TEST_ASSERT(inner, given + alloc::kPagesPerChunk >= kMostPagesOfSlice);
+        // Two slices give the rest back, and a third one the chunk that the first one left out.
+        for (std::uint64_t path = 0; path < 2 * alloc::kPageSliceGap; ++path)
+            heap.run_one_slow_path();
         CRUCIBLE_TEST_ASSERT(inner, count_used_frames(notes.uses) == 0);
+        CRUCIBLE_TEST_ASSERT(inner, heap.count_ticks() == ticks);
         heap.release_kept();
     });
-    pass(test, "  look_of_a_slow_heap_gives_many_runs: PASSED\n");
+    pass(test, "  slice_holds_its_bound_of_pages: PASSED\n");
 }
 
-// Each second page stays live, so each free page is a run of its own.  The look of a slow heap
-// gives back the runs of its bound and no more.
-void look_of_a_slow_heap_holds_its_bound(TestRunnerCtx const& test) {
+// Each second page stays live, so each free page is a run of its own.  A flip comes before each slow
+// path, and the slow path gives back the runs of one slice and no more.  The slow paths of the case
+// have each place in the gap of the slices, so in one of them a slice of the rest is due too.
+void slow_path_runs_one_slice(TestRunnerCtx const& test) {
     run_with_notes([](TestHeap& heap, Notes& notes) noexcept {
         TestRunnerCtx const inner = test_ctx();
         constexpr std::size_t kLiveStep = 2;
-        constexpr std::size_t kCount = 512;
+        constexpr std::size_t kSlices = 1 + std::size_t{alloc::kPageSliceGap};
+        constexpr std::size_t kCount = (kSlices + 1) * alloc::kPageSlice.runs * kLiveStep;
         alloc::SizeClass const page_class = page_class_of_test();
         heap.settle();
         take_and_mark(heap, notes, page_class, kCount, kLiveStep);
         release_marked(heap, notes, page_class, kCount, kLiveStep, false);
         heap.step();
-        // The first look can be the one of a slow heap already.
+        // The first slice can also have the runs of the chunk of the small blocks.
         TestPurger::flip();
         heap.run_one_slow_path();
-        std::size_t const before = count_used_frames(notes.uses);
-        TestPurger::flip();
-        heap.run_one_slow_path();
-        CRUCIBLE_TEST_ASSERT(inner, before - count_used_frames(notes.uses) == alloc::kLookSlice.runs);
+        std::size_t before = count_used_frames(notes.uses);
+        for (std::uint64_t path = 0; path < alloc::kPageSliceGap; ++path) {
+            TestPurger::flip();
+            heap.run_one_slow_path();
+            std::size_t const left = count_used_frames(notes.uses);
+            CRUCIBLE_TEST_ASSERT(inner, before - left == alloc::kPageSlice.runs);
+            before = left;
+        }
         CRUCIBLE_TEST_ASSERT(inner, live_blocks_hold(heap, notes, page_class, kCount, kLiveStep));
         heap.release_kept();
         release_marked(heap, notes, page_class, kCount, kLiveStep, true);
     });
-    pass(test, "  look_of_a_slow_heap_holds_its_bound: PASSED\n");
+    pass(test, "  slow_path_runs_one_slice: PASSED\n");
 }
 
 // A block of one page that stays live after its thread, and the free ones behind it.
@@ -879,7 +895,7 @@ void short_threads_give_the_free_pages_back(TestRunnerCtx const& test) {
 }
 
 // The bound of a slice that gives back at most one run.
-constexpr alloc::PageSliceBound kOneRun{.map_entries = 64, .chunks = 1, .runs = 1};
+constexpr alloc::PageSliceBound kOneRun{.map_entries = 64, .chunks = 1, .runs = 1, .pages = alloc::kPagesPerChunk};
 
 // The slices of one step from its start to its end, each with at most one run.
 [[nodiscard]] std::size_t count_slices(TestHeap& heap) noexcept {
@@ -1083,8 +1099,10 @@ void stop_in_a_chunk_keeps_a_fresh_page(TestRunnerCtx const& test) {
 void flip_inside_a_step_starts_the_next_one(TestRunnerCtx const& test) {
     run_with_notes([](TestHeap& heap, Notes& notes) noexcept {
         TestRunnerCtx const inner = test_ctx();
-        constexpr std::size_t kEnd = 128;
-        constexpr std::size_t kLate = 300;
+        // A slow path runs one slice, and the runs are those of two.
+        constexpr std::size_t kEnd = 4 * std::size_t{alloc::kPageSlice.runs};
+        constexpr std::size_t kLate = kEnd + 100;
+        static_assert(kLate < alloc::kPagesPerChunk);
         FullChunk chunk{heap, notes};
         heap.settle();
         std::uint64_t const ticks = heap.count_ticks();
@@ -1093,13 +1111,15 @@ void flip_inside_a_step_starts_the_next_one(TestRunnerCtx const& test) {
         heap.run_slow_paths(alloc::kHeapTickPeriod / 8);
         chunk.release(kLate, kLate + 1);
         TestPurger::flip();
-        heap.run_slow_paths(1);
-        CRUCIBLE_TEST_ASSERT(inner, chunk.count_frames(0, kEnd, 2) > alloc::kLookSlice.runs);
+        heap.run_one_slow_path();
+        CRUCIBLE_TEST_ASSERT(inner, chunk.count_frames(0, kEnd, 2) != 0);
+        CRUCIBLE_TEST_ASSERT(inner, chunk.count_frames(0, kEnd, 2) < kEnd / 2);
         TestPurger::flip();
         heap.run_slow_paths(alloc::kHeapTickPeriod / 2);
         CRUCIBLE_TEST_ASSERT(inner, heap.count_ticks() == ticks);
         CRUCIBLE_TEST_ASSERT(inner, chunk.count_frames(0, kEnd, 2) == 0);
         CRUCIBLE_TEST_ASSERT(inner, chunk.count_frames(kLate, kLate + 1) == 0);
+        heap.release_kept();
         chunk.release_rest();
     });
     pass(test, "  flip_inside_a_step_starts_the_next_one: PASSED\n");
@@ -1471,7 +1491,7 @@ struct SequenceSteps final {
 // each block of the order.  Each tenth turn ends a task, where the heap reads the
 // epoch, so a flip lets the heap run its own steps too.
 [[nodiscard]] std::uint64_t run_sequence(TestHeap& heap, Notes& notes, SequenceSteps steps) noexcept {
-    constexpr alloc::PageSliceBound kSlice{.map_entries = 64, .chunks = 2, .runs = 3};
+    constexpr alloc::PageSliceBound kSlice{.map_entries = 64, .chunks = 2, .runs = 3, .pages = alloc::kPagesPerChunk};
     TraceHash hash{};
     alloc::PageCursor cursor{};
     std::size_t held = 0;
@@ -1585,8 +1605,8 @@ int main() {
     tick_steps_one_time_for_each_flip(test);
     end_of_a_task_starts_a_step(test);
     first_slow_path_after_a_flip_starts_a_step(test);
-    look_of_a_slow_heap_gives_many_runs(test);
-    look_of_a_slow_heap_holds_its_bound(test);
+    slice_holds_its_bound_of_pages(test);
+    slow_path_runs_one_slice(test);
     short_threads_give_the_free_pages_back(test);
     tick_gives_the_surplus_chunks_back(test);
     frames_of_the_last_owner_go_back(test);

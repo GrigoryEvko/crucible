@@ -254,8 +254,9 @@
 //   one.  A chunk that a claim takes in that time is at the end of the entries,
 //   and the pass reads it too.
 //
-//   The runs of adjacent chunks of a step go back with one madvise each.  The
-//   guard chunk of each extent is never dirty, so a run lies inside one extent,
+//   The chunks of a step go back with one call of the kernel (decommit_all of
+//   foundation/os/PageSource.h), and each run of adjacent ones is one range of it.
+//   The guard chunk of each extent is never dirty, so a run lies inside one extent,
 //   and the part of the range of that extent costs no call.  A purged chunk stays
 //   poisoned for AddressSanitizer until its take.  Each purge takes a
 //   ChunkPurgeWriter, the proof of the one purger of the source that only its
@@ -330,8 +331,8 @@ enum class ChunkRelease : std::uint8_t {
 
 // The most bytes of chunks that one step of a purge gives back (the purge).  The time of a
 // decommit grows with the bytes, and the thread of the purger does nothing else in that time:
-// about 4 ms for this bound.  A run of adjacent chunks costs one system call for each step, so a
-// smaller bound makes more calls and gives no byte back sooner.
+// about 4 ms for this bound.  A step costs one system call, so a smaller bound makes more calls
+// and gives no byte back sooner.
 inline constexpr ::foundation::core::ByteCount kChunkPurgeBytesPerStep{std::size_t{32} << 20};
 
 // The most chunks that one step of a purge has in the state purging (the chunks at rest).
@@ -630,20 +631,20 @@ public:
     take_dirty_chunk_of_other_node(::foundation::os::NumaNodeId node, ChunkOwner owner) noexcept;
 
     // One step of the purge of the aged chunks (the purge).  The step swaps the
-    // entries of at most kPurgeBatch aged chunks.  Each run of adjacent ones
-    // goes back with one madvise(MADV_DONTNEED) of a part of the range of its
-    // extent, which Reservation::part_of makes with no call.  Each chunk of a
-    // run that the kernel took goes from dirty to purged with the proof of the
-    // decommit.  A refused run, or a run whose extent holds no range yet, keeps
-    // each chunk dirty in the epoch, and the census counts it.  Each chunk of a
-    // refused run takes the epoch as its stamp and one more refusal
+    // entries of at most kPurgeBatch aged chunks.  Each run of adjacent ones is
+    // one range of the one call that gives them back (decommit_all of
+    // foundation/os/PageSource.h).  Reservation::part_of makes the range from the
+    // one of its extent with no call.  Each chunk of a run that the kernel took
+    // goes from dirty to purged with the proof of the decommit.  A refused run
+    // keeps each chunk dirty in the epoch, and the census counts it.  Each chunk
+    // of a refused run takes the epoch as its stamp and one more refusal
     // (PurgeRefusals of foundation/alloc/Metadata.h), and the source counts
     // the run in refused_decommits.  A later step leaves a chunk with r
     // refusals dirty in its epoch, with no call, until 2^(r - 1) flips passed
     // since its stamp, and the census counts it as deferred.  So a kernel that
-    // refuses each decommit, such as under mlockall, costs one call for each
-    // run in a doubling period, up to 32 periods.  A take and a purged chunk
-    // start with no refusal.
+    // refuses each decommit costs at most two calls for each run in a doubling
+    // period, up to 32 periods.  A take and a purged chunk start with no
+    // refusal.
     //   A step that stops before the last claimed chunk gives carried, and the
     // epoch stays.  The step that reaches it flips the epoch and gives flipped.
     //   A purge changes which pages are resident, and it changes no value that a
@@ -651,8 +652,8 @@ public:
     // life in each case.
     // One step runs at a time: the writer proves the one purger of the
     // source.  A second step at the same time still ends the process, as a
-    // check of the owner that made the proof.  Complexity: at most
-    // kPurgeBatch madvise calls and kPurgeScanPerStep loads.
+    // check of the owner that made the proof.  Complexity: one call of the kernel,
+    // or at most two for each run, and kPurgeScanPerStep loads.
     template <class Owner>
     [[nodiscard]] PurgeStep purge_step(ChunkPurgeWriter<Owner> const& /*writer*/) noexcept {
         return purge_step_();
@@ -756,8 +757,8 @@ private:
     // The chunks of one step in the state purging, in the order of their index.
     using PurgeBatch = ::foundation::core::FixedList<ChunkIndex, kPurgeBatch>;
 
-    // Gives the pages of the batch back, with one call for each run of adjacent
-    // chunks, and ends the state purging of each chunk (the purge).
+    // Gives the pages of the batch back in one call, and then ends the state purging of
+    // each chunk (the purge).
     void purge_batch_(PurgeBatch const& batch, std::uint32_t epoch, PurgeCensus& census) noexcept;
 
     // The range of the window that starts at the offset from the first byte of the

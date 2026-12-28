@@ -619,36 +619,52 @@ core::Option<os::CommittedRange> ChunkSource::committed_part_of_(ChunkIndex chun
 }
 
 void ChunkSource::purge_batch_(PurgeBatch const& batch, std::uint32_t epoch, PurgeCensus& census) noexcept {
-    std::size_t const count = batch.size();
-    auto const index_at = [&batch](std::size_t rank) noexcept {
-        return batch.get(rank).expect("a rank below the count holds a chunk")->raw();
+    // A run of adjacent chunks, which is one range of the call.
+    struct ChunkRun final {
+        std::uint32_t first = 0;
+        std::uint32_t count = 0;
     };
-    std::size_t start = 0;
-    while (start < count) {
-        std::uint32_t const first = index_at(start);
-        std::size_t length = 1;
-        while (start + length < count && index_at(start + length) == first + length) {
-            ++length;
+    core::FixedList<ChunkRun, kPurgeBatch> runs{};
+    ChunkRun open{};
+    auto const end_run = [&runs, &open]() noexcept {
+        if (open.count != 0) static_cast<void>(runs.append(open).expect("a batch has no more runs than chunks"));
+    };
+    for (ChunkIndex const chunk : batch) {
+        if (open.count != 0 && chunk.raw() == open.first + open.count) {
+            ++open.count;
+            continue;
         }
-        bool const is_returned =
-            committed_part_of_(ChunkIndex{first}, core::ByteCount{0}, core::ByteCount{length * kChunkBytes})
-                .is_some_and([this](os::CommittedRange const& range) noexcept {
-                    return window_.window_.decommit(range, os::PurgeKind::dont_need).is_ok();
-                });
+        end_run();
+        open = ChunkRun{.first = chunk.raw(), .count = 1};
+    }
+    end_run();
+
+    os::DecommitRanges ranges{};
+    for (ChunkRun const& run : runs) {
+        os::CommittedRange const range = committed_part_of_(ChunkIndex{run.first}, core::ByteCount{0},
+                                                            core::ByteCount{std::size_t{run.count} * kChunkBytes})
+                                             .expect("a dirty chunk had an owner, so it lies in a committed extent");
+        static_cast<void>(ranges.append(range).expect("one call takes the runs of a batch"));
+    }
+    os::DecommitRangeSet const refused = window_.window_.decommit_all(ranges);
+
+    std::size_t rank = 0;
+    for (ChunkRun const& run : runs) {
+        bool const is_returned = !refused.test(core::Index<os::kMaxDecommitRanges>::mask(rank));
+        ++rank;
         if (is_returned) {
-            process_held_memory.note_returned(core::ByteCount{length * kChunkBytes});
+            process_held_memory.note_returned(core::ByteCount{std::size_t{run.count} * kChunkBytes});
             census.runs = core::ElementCount{census.runs.raw() + 1};
-            census.purged_chunks = core::ElementCount{census.purged_chunks.raw() + length};
+            census.purged_chunks = core::ElementCount{census.purged_chunks.raw() + run.count};
         } else {
             census.refused_runs = core::ElementCount{census.refused_runs.raw() + 1};
-            census.refused_chunks = core::ElementCount{census.refused_chunks.raw() + length};
+            census.refused_chunks = core::ElementCount{census.refused_chunks.raw() + run.count};
             static_cast<void>(refused_decommits_.fetch_add_acq_rel(1));
         }
-        for (std::size_t rank = start; rank < start + length; ++rank) {
-            ChunkIndex const chunk{index_at(rank)};
+        for (std::uint32_t place = 0; place < run.count; ++place) {
+            ChunkIndex const chunk{run.first + place};
             end_purge(window_.entry_of_(chunk), ChunkAtRest{*this, chunk}, epoch, is_returned);
         }
-        start += length;
     }
 }
 

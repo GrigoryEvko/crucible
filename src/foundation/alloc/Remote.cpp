@@ -142,10 +142,16 @@ struct RemoteDoor {
     }
 
     // The look of a heap at a task boundary (the page steps of
-    // foundation/alloc/HeapState.h).  The sentinel heap has no source and no page.
-    // Complexity: the look.
+    // foundation/alloc/HeapState.h).  A boundary counts no slow path, so it runs the
+    // slice of the look itself.  The sentinel heap has no source and no page.
+    // Complexity: one load and one compare, and after a flip one slice.
     static void look_at_boundary(HeapState& heap) noexcept {
-        if (!is_sentinel(heap)) heap.look_(alloc_root_.look_word(heap.claimed_()));
+        if (is_sentinel(heap)) return;
+        if (has_seen(alloc_root_.look_word(heap.claimed_()), heap.seen_look_)) [[likely]] {
+            return;
+        }
+        heap.run_look_();
+        heap.run_page_slice_();
     }
 
     // Posts the open envelope of the slot of the heap to the inbox of its
@@ -385,12 +391,7 @@ void HeapState::run_look_() noexcept {
     // The word comes before the epoch that the slice reads, and the purger writes them
     // the other way round.  So the slice sees each flip whose word the heap keeps.
     seen_look_ = alloc_root_.live_look(claimed_());
-    std::uint32_t const now = core::wrapping_narrow<std::uint32_t>(front_.ticks_.word());
-    bool const is_slow = look_tick_.match(
-        [now](std::uint32_t before) noexcept { return core::wrapping_sub(now, before) < kSlowHeapPaths; },
-        []() noexcept { return false; });
-    look_tick_ = core::some(now);
-    run_page_slice_(is_slow ? kLookSlice : kPageSlice);
+    front_.next_event_ = core::wrapping_narrow<std::uint32_t>(front_.ticks_.word() + 1);
 }
 
 void HeapState::run_event_(core::Option<SizeClass> active) noexcept {
@@ -398,7 +399,7 @@ void HeapState::run_event_(core::Option<SizeClass> active) noexcept {
     // The drain gives its blocks home first, so the slice of the page step sees their
     // pages free.
     if (front_.ticks_.word() % kDrainSliceGap == 0) run_drain_slice_();
-    run_page_slice_(kPageSlice);
+    run_page_slice_();
 }
 
 void HeapState::run_drain_slice_() noexcept {
