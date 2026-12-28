@@ -14,6 +14,10 @@
 //       the process with the signal kFilterSignal, also when an earlier filter
 //       gives an error to it.  So a child that ends well made no such call.  False
 //       as for filter_call.
+//   refuse_ranges_of(bytes)
+//       true when the filter is in place.  From then on, the kernel refuses a decommit of a
+//       range of the bytes, alone and in a list, and it takes each other range.  False
+//       as for filter_call.
 //   refuse_moves(left)
 //       true when the filter is in place.  From then on, each mremap of the
 //       calling thread with MREMAP_FIXED gives enomem, and it leaves at its new
@@ -24,9 +28,9 @@
 //       true when the map that came to the place still holds its word.  The read
 //       faults when no map is there.
 //
-// A filter stays until the end of the process, and each thread and each child
-// that the thread starts later has it too.  So a test puts it into a child of
-// its own.  The filter compares the low 32 bits of the argument.
+// A filter stays until the end of its thread, and each thread and each child
+// that the thread starts later has it too.  So a test puts it into a child or into
+// a thread of its own.  The filter compares the low 32 bits of the argument.
 //
 // Before Linux 6.17, the kernel ends the map of the new place before it tests the
 // size of a move, and later kernels do so before the last allocations.  Another
@@ -177,6 +181,15 @@ namespace crucible::test {
 
 [[nodiscard]] inline bool end_process_at(FilteredCall const& call) noexcept {
     return answer_call(call, SECCOMP_RET_KILL_PROCESS);
+}
+
+// The call for many ranges stops with no range given back, so the page source asks for each range
+// alone, and the second filter refuses the ones of the bytes.
+[[nodiscard]] inline bool refuse_ranges_of(std::uint32_t bytes) noexcept {
+    auto const refused = ::fixy::some(::foundation::os::Errno::enomem);
+    return filter_call({.call = FilteredSyscall::process_madvise, .mask = 0, .error = refused})
+        && filter_call(
+               {.call = FilteredSyscall::madvise, .argument = CallArgument::second, .value = bytes, .error = refused});
 }
 
 // The place of a register in the record that the kernel gives a handler.

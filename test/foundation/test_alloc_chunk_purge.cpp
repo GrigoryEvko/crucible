@@ -11,7 +11,8 @@
 //     nodes, and a gap starts a new run.
 //   - A run at the start of an extent and a run at its end each go back, and a
 //     run stops at the guard chunk of the extent.
-//   - Two runs of one step go back in one call of the kernel.
+//   - Two runs of one step go back in one call of the kernel.  When the kernel refuses one run of a
+//     step and takes the others, only the chunks of that run stay dirty.
 //   - A node with 200 dirty chunks goes back whole, in many steps, and the
 //     takes give each chunk again.
 //   - One step gives back at most 32 MiB and carries the rest, for one long
@@ -250,6 +251,49 @@ void runs_at_each_end_of_an_extent(TestRunnerCtx const& test) {
 // The exit code of a child on a host that refuses a filter of its system calls.
 constexpr std::uint8_t kNoFilter = 4;
 
+// Runs a case in a child.  It gives false on a host that refuses a filter.
+template <class Case>
+[[nodiscard]] bool run_in_filtered_child(TestRunnerCtx const& test, Case const& body) {
+    fp::ChildReport const report =
+        fp::wait(fp::spawn_child(test, body).expect("the test starts a child")).expect("the test waits for its child");
+    if (report.is_exit_with(kNoFilter)) {
+        core::report(core::Sink::Err, "[skipped] the host refuses a filter of the system calls of a child\n");
+        return false;
+    }
+    ::crucible::test::require_clean_exit(test, report);
+    return true;
+}
+
+// The kernel refuses the first of three runs and takes the others.  Only the chunks of the refused run
+// stay dirty, and the census counts each run on its own side.
+void refused_run_keeps_only_its_chunks(TestRunnerCtx const& test) {
+    auto const body = [test]() noexcept {
+        constexpr std::size_t kChunks = 6;
+        alloc::ChunkSource source{reserve_test_window()};
+        core::FixedList<alloc::OwnedChunk, kChunks> chunks{};
+        for (std::size_t index = 0; index < kChunks; ++index) {
+            static_cast<void>(chunks.append(start_next_chunk(source, alloc::HeapId{3}))
+                                  .expect("the list holds each chunk of the case"));
+        }
+        // The runs are the chunks 0 and 1, the chunk 3, and the chunk 5.
+        auto const is_free = [](std::size_t index) noexcept { return index != 2 && index != 4; };
+        for (std::size_t index = 0; index < kChunks; ++index) {
+            alloc::OwnedChunk const chunk = *chunks.get(index).expect("a chunk of the case");
+            if (is_free(index)) source.release_chunk(chunk, kNodeZero).expect("a new chunk holds no slab");
+        }
+        static_cast<void>(TestPurger::purge(source));
+        if (!::crucible::test::refuse_ranges_of(2 * std::uint32_t{alloc::kChunkBytes})) fp::exit_now(test, kNoFilter);
+        alloc::PurgeCensus const census = TestPurger::purge(source);
+        CRUCIBLE_TEST_ASSERT(test, census.refused_runs.raw() == 1 && census.refused_chunks.raw() == 2);
+        CRUCIBLE_TEST_ASSERT(test, census.runs.raw() == 2 && census.purged_chunks.raw() == 2);
+        for (std::size_t index = 0; index < kChunks; ++index) {
+            alloc::OwnedChunk const chunk = *chunks.get(index).expect("a chunk of the case");
+            CRUCIBLE_TEST_ASSERT(test, !is_free(index) || is_in_state_dirty(source, chunk) == (index < 2));
+        }
+    };
+    if (run_in_filtered_child(test, body)) pass(test, "  refused_run_keeps_only_its_chunks: PASSED\n");
+}
+
 // A chunk with an owner lies between two runs.  A madvise of the bytes of one run ends the child.
 void runs_of_a_step_go_back_in_one_call(TestRunnerCtx const& test) {
     bool const has_call_for_many =
@@ -273,14 +317,7 @@ void runs_of_a_step_go_back_in_one_call(TestRunnerCtx const& test) {
         alloc::PurgeCensus const census = TestPurger::purge(source);
         CRUCIBLE_TEST_ASSERT(test, census.purged_chunks.raw() == 2 * kRun && census.runs.raw() == 2);
     };
-    fp::ChildReport const report =
-        fp::wait(fp::spawn_child(test, body).expect("the test starts a child")).expect("the test waits for its child");
-    if (report.is_exit_with(kNoFilter)) {
-        core::report(core::Sink::Err, "[skipped] the host refuses a filter of the system calls of a child\n");
-        return;
-    }
-    ::crucible::test::require_clean_exit(test, report);
-    pass(test, "  runs_of_a_step_go_back_in_one_call: PASSED\n");
+    if (run_in_filtered_child(test, body)) pass(test, "  runs_of_a_step_go_back_in_one_call: PASSED\n");
 }
 
 void node_with_many_chunks_purges_each(TestRunnerCtx const& test) {
@@ -640,6 +677,7 @@ int main() {
     adjacent_chunks_go_back_in_one_run(test);
     runs_at_each_end_of_an_extent(test);
     runs_of_a_step_go_back_in_one_call(test);
+    refused_run_keeps_only_its_chunks(test);
     node_with_many_chunks_purges_each(test);
     step_bounds_its_bytes(test);
     pass_goes_on_where_a_step_stopped(test);

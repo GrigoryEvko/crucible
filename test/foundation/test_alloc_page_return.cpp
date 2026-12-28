@@ -14,7 +14,8 @@
 //     goes full between the two steps, also when another thread gives each block of
 //     it back in one envelope.
 //   - A refused decommit keeps its page, and the step after the refusal gives it
-//     back.
+//     back.  When the kernel refuses some runs of a list, two later steps give these runs
+//     back and ask for no other one.
 //   - A slice gives back at most the runs of its bound, and the slices of one step
 //     end where one step with no bound ends, also while the kernel refuses.
 //   - A step that stops at the first unit of the first chunk goes on from there.
@@ -78,10 +79,12 @@
 #include <foundation/algebra/lattices/AffinityLattice.h>
 #include <foundation/core/Compare.h>
 #include <foundation/core/Philox.h>
+#include <foundation/core/Report.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/PageSource.h>
 
 #include "../door_keys.h"
+#include "../filtered_call.h"
 #include "../scratch_dir.h"
 #include "test_purger.h"
 #include "this_cpu.h"
@@ -1031,6 +1034,93 @@ void refused_page_goes_back_later(TestRunnerCtx const& test) {
     pass(test, "  refused_page_goes_back_later: PASSED\n");
 }
 
+// The pages of the next case.  Of each eight pages, the page 1 is a free run of its own, and the pages
+// 3 and 4 and the pages 6 and 7 are free runs of two.  The others stay live.
+struct RunsOfTwoSizes final {
+    static constexpr std::size_t kBlocks = 64;
+
+    [[nodiscard]] static std::uint64_t place_of(alloc::AddressWord block) noexcept {
+        return (TestHeap::offset_of(block) >> alloc::kPageShift) % 8;
+    }
+    [[nodiscard]] static bool is_live(alloc::AddressWord block) noexcept {
+        std::uint64_t const place = place_of(block);
+        return place == 0 || place == 2 || place == 5;
+    }
+    [[nodiscard]] static bool is_alone(alloc::AddressWord block) noexcept { return place_of(block) == 1; }
+    [[nodiscard]] static bool has_frame(alloc::AddressWord block) noexcept {
+        std::uint64_t const page = TestHeap::offset_of(block) >> alloc::kPageShift;
+        return ChunkFrames{page / alloc::kPagesPerChunk}.has_frame(alloc::ChunkPageIndex::mask(page));
+    }
+
+    template <class Visit>
+    static void visit_blocks(Notes const& notes, Visit const& visit) noexcept {
+        for (std::size_t index = 0; index < kBlocks; ++index)
+            visit(index, notes.blocks.at(block_at(index)));
+    }
+};
+
+// The kernel refuses each free run of one page in a list, and it takes the other runs.  The thread with
+// the filter ends then, and the next one adopts its heap.  Two later steps give the refused pages back.
+// They ask for no page that went back, so a new frame of such a page stays.
+void refused_run_of_a_list_goes_back_later(TestRunnerCtx const& test) {
+    using Runs = RunsOfTwoSizes;
+    ::fixy::thread::ThreadOptions const one_cpu = options_on_this_cpu();
+    core::Atomic<std::uint32_t> has_filter{0};
+    core::Box<Notes> held = core::mint_box<Notes>(::foundation::effects::testing::test().alloc);
+    held = core::with_mut(std::move(held), [&one_cpu, &has_filter](Notes& notes) noexcept {
+        auto const run_on_one_cpu = [&one_cpu, &notes](auto const& body) noexcept {
+            ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+            static_cast<void>(::fixy::thread::run_joined(bg, one_cpu, [&notes, &body]() noexcept {
+                                  TestHeap heap{};
+                                  body(heap, notes);
+                                  return true;
+                              }).expect("the host starts the thread of the test"));
+        };
+        run_on_one_cpu([&has_filter](TestHeap& heap, Notes& own) noexcept {
+            alloc::SizeClass const page_class = page_class_of_test();
+            heap.settle();
+            for (std::size_t index = 0; index < Runs::kBlocks; ++index) {
+                own.blocks.set(block_at(index), heap.take(page_class));
+                heap.write(page_class, own.blocks.at(block_at(index)), stamp_of(index));
+            }
+            Runs::visit_blocks(own, [&heap, page_class](std::size_t, alloc::AddressWord block) noexcept {
+                if (!Runs::is_live(block)) heap.release(page_class, block);
+            });
+            heap.flush();
+            heap.step();
+            if (!::crucible::test::refuse_ranges_of(kPageBytes)) return;
+            has_filter.store_release(1);
+            heap.step();
+            Runs::visit_blocks(own, [](std::size_t, alloc::AddressWord block) noexcept {
+                bool const stays = Runs::is_live(block) || Runs::is_alone(block);
+                CRUCIBLE_TEST_ASSERT(test_ctx(), Runs::has_frame(block) == stays);
+            });
+        });
+        run_on_one_cpu([&has_filter](TestHeap& heap, Notes& own) noexcept {
+            alloc::SizeClass const page_class = page_class_of_test();
+            Runs::visit_blocks(own, [&heap](std::size_t, alloc::AddressWord block) noexcept {
+                if (!Runs::is_live(block) && !Runs::is_alone(block)) heap.give_frame(block);
+            });
+            heap.step();
+            heap.step();
+            bool const is_filtered = has_filter.load_acquire() != 0;
+            auto const look = [&heap, page_class, is_filtered](std::size_t index, alloc::AddressWord block) noexcept {
+                TestRunnerCtx const inner = test_ctx();
+                CRUCIBLE_TEST_ASSERT(inner, !is_filtered || Runs::has_frame(block) != Runs::is_alone(block));
+                if (!Runs::is_live(block)) return;
+                CRUCIBLE_TEST_ASSERT(inner, heap.holds(page_class, block, stamp_of(index)));
+                heap.release(page_class, block);
+            };
+            Runs::visit_blocks(own, look);
+        });
+    });
+    if (has_filter.load_acquire() == 0) {
+        core::report(core::Sink::Err, "[skipped] the host refuses a filter of the system calls of a thread\n");
+        return;
+    }
+    pass(test, "  refused_run_of_a_list_goes_back_later: PASSED\n");
+}
+
 // Each second page of the class of one page is a free run of its own.
 void slices_of_a_step_give_one_run_each(TestRunnerCtx const& test) {
     run_with_notes([](TestHeap& heap, Notes& notes) noexcept {
@@ -1675,6 +1765,7 @@ int main() {
     used_page_waits_one_more_step(test);
     full_slab_forgets_its_pages(test);
     refused_page_goes_back_later(test);
+    refused_run_of_a_list_goes_back_later(test);
     slices_of_a_step_give_one_run_each(test);
     step_walks_only_chunks_with_a_give(test);
     stop_in_a_chunk_keeps_a_fresh_page(test);
