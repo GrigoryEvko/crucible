@@ -227,28 +227,52 @@ enum class InputSource : std::uint8_t {
     Parameter,  // a tensor that no op writes, at one address in each iteration
 };
 
+// What each op of a cycle holds: the source of its input, and the count of its
+// data scalars, which the replay of the op binds.
+struct OpLoad final {
+    InputSource source;
+    ScalarCount scalars = ::fixy::index<0>();
+
+    constexpr OpLoad(InputSource input) noexcept : source{input} {}
+    constexpr explicit OpLoad(ScalarCount count) noexcept : source{InputSource::PreviousOutput}, scalars{count} {}
+};
+
+// Gives the entry count data scalars, in its first slots.
+void put_data_scalars(TraceRing::Entry& built, ScalarCount count) noexcept {
+    DataSlots data{};
+    for (const auto slot : built.scalar_values.indices()) {
+        if (slot.raw() >= count.raw()) break;
+        built.scalar_values.set(slot, ::fixy::bit_cast<std::int64_t>(0.5));
+        built.set_scalar_type(::fixy::wrapping_narrow<uint32_t>(slot.raw()), ScalarType2::FLOAT);
+        data = data.with(ScalarSlot{slot}, ScalarRole::DATA);
+    }
+    built.num_scalar_args = ::fixy::wrapping_narrow<std::uint8_t>(count.raw());
+    built.set_data_slots(data);
+}
+
 // The iteration whose addresses the parameters have.  No iteration of the
 // bench has this number, so no op writes a parameter.
 constexpr IterationNumber kParameterIteration{200};
 
-OpData make_op(uint32_t iter, uint32_t op_idx, InputSource source = InputSource::PreviousOutput) noexcept {
+OpData make_op(uint32_t iter, uint32_t op_idx, OpLoad load = InputSource::PreviousOutput) noexcept {
     const OpSlot slot = OpSlot::check(op_idx).expect("the position of an op is below NUM_OPS");
     ::fixy::FixedList<TensorMeta, 2> records{};
     if (op_idx > 0)
         (void)records
-            .append(make_meta(source == InputSource::Parameter
+            .append(make_meta(load.source == InputSource::Parameter
                                   ? fake_address(kParameterIteration, OpPosition{op_idx})
                                   : fake_address(IterationNumber{iter}, OpPosition{op_idx - 1})))
             .expect("the list holds the two records of an op");
     (void)records.append(make_meta(fake_address(IterationNumber{iter}, OpPosition{op_idx})))
         .expect("the list holds the two records of an op");
     return OpData{.entry = TraceRing::SealedEntry{::fixy::build_sealed,
-                                                  [&slot, op_idx]() noexcept {
+                                                  [&slot, op_idx, load]() noexcept {
                                                       TraceRing::Entry built{};
                                                       built.schema_hash = SCHEMA.at(slot);
                                                       built.shape_hash = SHAPE.at(slot);
                                                       built.num_inputs = (op_idx == 0) ? 0 : 1;
                                                       built.num_outputs = 1;
+                                                      put_data_scalars(built, load.scalars);
                                                       return built;
                                                   }},
                   .records = SealedRecords<2>{std::move(records)}};
@@ -259,10 +283,10 @@ using Ops = ::fixy::HeapArray<OpData>;
 
 // The ops of the iteration 10, which the COMPILED rows dispatch after the
 // setup of setup_compiled_vigil.  Each op is built in its place.
-[[nodiscard]] Ops make_compiled_ops(InputSource source = InputSource::PreviousOutput) noexcept {
+[[nodiscard]] Ops make_compiled_ops(OpLoad load = InputSource::PreviousOutput) noexcept {
     return ::fixy::mint_heap_array_with<OpData>(
         ::foundation::effects::testing::test().alloc, ::fixy::HeapCount<OpData>::constant<NUM_OPS>(),
-        [source](std::size_t position) noexcept { return make_op(10, static_cast<uint32_t>(position), source); });
+        [load](std::size_t position) noexcept { return make_op(10, static_cast<uint32_t>(position), load); });
 }
 
 // The ops of a cycle as a View of the fixed extent NUM_OPS.  The state of a
@@ -275,16 +299,16 @@ using Cycle = ::fixy::View<OpData const, NUM_OPS>;
 }
 Cycle cycle_of(Ops const&&) = delete("the View points into the array, and a temporary array ends before the View");
 
-void feed_record(Vigil& vigil, uint32_t iter, InputSource source) {
+void feed_record(Vigil& vigil, uint32_t iter, OpLoad load) {
     for (uint32_t i = 0; i < NUM_OPS; i++) {
-        auto d = make_op(iter, i, source);
+        auto d = make_op(iter, i, load);
         (void)vigil.record_op(certify_synthetic_op(d.entry, d.records));
     }
 }
 
-void feed_trigger(Vigil& vigil, uint32_t iter, InputSource source) {
+void feed_trigger(Vigil& vigil, uint32_t iter, OpLoad load) {
     for (uint32_t i = 0; i < IterationDetector::K; i++) {
-        auto d = make_op(iter, i, source);
+        auto d = make_op(iter, i, load);
         (void)vigil.record_op(certify_synthetic_op(d.entry, d.records));
     }
 }
@@ -298,17 +322,17 @@ void wait_region_published(Vigil& vigil) {
 // iteration in COMPILED mode.  Returns the number of results that are not
 // the expected ones.  A timed body adds the count up, and a check after the
 // measurement reads it.
-[[nodiscard]] uint32_t align_and_activate(Vigil& vigil, uint32_t iter, InputSource source) {
+[[nodiscard]] uint32_t align_and_activate(Vigil& vigil, uint32_t iter, OpLoad load) {
     uint32_t unexpected_results = 0;
     for (uint32_t i = 0; i < K; i++) {
-        auto d = make_op(iter, i, source);
+        auto d = make_op(iter, i, load);
         const auto r = vigil.dispatch_op(certify_synthetic_op(d.entry, d.records));
         unexpected_results += static_cast<uint32_t>(r.is_compiled());
     }
     unexpected_results += static_cast<uint32_t>(!vigil.context().is_compiled());
 
     for (uint32_t i = K; i < NUM_OPS; i++) {
-        auto d = make_op(iter, i, source);
+        auto d = make_op(iter, i, load);
         const auto r = vigil.dispatch_op(certify_synthetic_op(d.entry, d.records));
         unexpected_results += static_cast<uint32_t>(r.is_record());
     }
@@ -318,14 +342,20 @@ void wait_region_published(Vigil& vigil) {
 // Build a Vigil in COMPILED mode ready for benchmarking. On return the
 // engine is at position 0 and the next dispatch_op is the first MATCH.
 // Returns the count of align_and_activate.
-[[nodiscard]] uint32_t setup_compiled_vigil(Vigil& vigil, InputSource source = InputSource::PreviousOutput) {
-    feed_record(vigil, 0, source);
-    feed_record(vigil, 1, source);
-    feed_trigger(vigil, 2, source);
+[[nodiscard]] uint32_t setup_compiled_vigil(Vigil& vigil, OpLoad load = InputSource::PreviousOutput) {
+    feed_record(vigil, 0, load);
+    feed_record(vigil, 1, load);
+    feed_trigger(vigil, 2, load);
     const ::fixy::TestRunnerCtx waiter{::foundation::effects::testing::test()};
     vigil.flush(waiter).expect("the pipeline of the bench runs");
     wait_region_published(vigil);
-    return align_and_activate(vigil, 3, source);
+    return align_and_activate(vigil, 3, load);
+}
+
+// The count of the data scalars that the replay of one iteration binds.
+[[nodiscard]] std::size_t count_bound_scalars(Vigil& vigil) {
+    return vigil.with_bound_scalars(vigil.mint_producer_context(),
+                                    [](::fixy::View<const Vigil::BoundScalar> bound) noexcept { return bound.size(); });
 }
 
 // The count of the external slots of the plan that the Vigil replays.
@@ -348,11 +378,21 @@ struct CompiledVigil {
     Ops const ops;
     Cycle cycle;
 
-    CompiledVigil(InputSource source, ::fixy::AffinityMask const& pipeline_cores) noexcept
+    CompiledVigil(OpLoad load, ::fixy::AffinityMask const& pipeline_cores) noexcept
         : vigil{make_vigil(pipeline_cores)},
-          unexpected_results{setup_compiled_vigil(vigil, source)},
-          ops{make_compiled_ops(source)},
+          unexpected_results{setup_compiled_vigil(vigil, load)},
+          ops{make_compiled_ops(load)},
           cycle{cycle_of(ops)} {}
+};
+
+// The body of a row of one iteration: a dispatch of each op of the cycle.  It is
+// a function of its own.  Inlined into the timed loop, it takes the large frame
+// of the harness, and the row then times that frame too.
+constexpr auto dispatch_cycle = [] [[gnu::noinline]] (CompiledVigil & row) noexcept {
+    for (const OpData& d : row.cycle) {
+        auto r = row.vigil.dispatch_op(certify_synthetic_op(d.entry, d.records));
+        bench::do_not_optimize(r);
+    }
 };
 
 // A COMPILED row that dispatches the op at a position of the cycle in each
@@ -495,8 +535,8 @@ int main() {
     bench::print("  sizeof(TraceRing::Entry) : {} B\n", sizeof(TraceRing::Entry));
     bench::print("  sizeof(TensorMeta)       : {} B\n\n", sizeof(TensorMeta));
 
-    // The 23 rows of this function.
-    ::fixy::FixedList<bench::Report, 23> reports{};
+    // The 25 rows of this function.
+    ::fixy::FixedList<bench::Report, 25> reports{};
 
     // ── Sub-component baselines ────────────────────────────────────
     bench::print("--- sub-component baselines ---\n");
@@ -945,15 +985,25 @@ int main() {
     bench::add_report(reports, [&] {
         auto home = bench::build_row_home(
             [&pipeline_cores]() noexcept { return CompiledVigil{InputSource::PreviousOutput, pipeline_cores}; },
-            [](CompiledVigil& row) noexcept {
-                for (const OpData& d : row.cycle) {
-                    auto r = row.vigil.dispatch_op(certify_synthetic_op(d.entry, d.records));
-                    bench::do_not_optimize(r);
-                }
-            });
+            dispatch_cycle);
         CRUCIBLE_BENCH_CHECK(home->state.unexpected_results == 0);
         return bench::run("dispatch_op [full 8-op iteration]", *home);
     }());
+
+    // The same cycle with data scalars: each op has one of them, or three, and
+    // the replay of the op binds the value of each.
+    const auto add_bound_scalars = [&reports, &pipeline_cores](ScalarCount count, ::fixy::TextView name) {
+        bench::add_report(reports, [&] {
+            auto home = bench::build_row_home(
+                [&pipeline_cores, count]() noexcept { return CompiledVigil{OpLoad{count}, pipeline_cores}; },
+                dispatch_cycle);
+            CRUCIBLE_BENCH_CHECK(home->state.unexpected_results == 0);
+            CRUCIBLE_BENCH_CHECK(count_bound_scalars(home->state.vigil) == NUM_OPS * count.raw());
+            return bench::run(name, *home);
+        }());
+    };
+    add_bound_scalars(::fixy::index<1>(), "dispatch_op [8-op iteration, one bound scalar]");
+    add_bound_scalars(::fixy::index<3>(), "dispatch_op [8-op iteration, three bound scalars]");
 
     // Each body dispatches the op after the matched position of the last
     // result, so each body waits for that position.  The row times the path
@@ -998,12 +1048,7 @@ int main() {
     bench::add_report(reports, [&] {
         auto home = bench::build_row_home(
             [&pipeline_cores]() noexcept { return CompiledVigil{InputSource::Parameter, pipeline_cores}; },
-            [](CompiledVigil& row) noexcept {
-                for (const OpData& d : row.cycle) {
-                    auto r = row.vigil.dispatch_op(certify_synthetic_op(d.entry, d.records));
-                    bench::do_not_optimize(r);
-                }
-            });
+            dispatch_cycle);
         CRUCIBLE_BENCH_CHECK(home->state.unexpected_results == 0);
         CRUCIBLE_BENCH_CHECK(count_external_slots(home->state.vigil) == NUM_OPS - 1);
         return bench::run("dispatch_op [8-op iteration, external reads]", *home);
