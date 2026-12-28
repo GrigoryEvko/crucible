@@ -13,6 +13,10 @@ replay_module.cpp).
     programs   two programs with the same ops in the same order, which read
                their tensors in two ways, give each result right and each
                replay, in one model that switches between them and in two models
+    places     two arguments change places between the calls, and an attribute
+               switches the end of the forward.  The region of such a call then
+               changes after the ops that read the arguments, so the Vigil holds
+               their addresses of the recording.  No plan binds one of these
     dropped    a model that the program drops goes at the next collection, with
                its weights and its plan: with a plan and with none, refused,
                attached, and in a cycle of the program
@@ -34,6 +38,7 @@ replay_module.cpp).
 from __future__ import annotations
 
 import gc
+import random
 import sys
 import threading
 import weakref
@@ -57,6 +62,8 @@ CALLS = 48
 TURN_CALLS = 12
 # The most plans of a process (kPlanPlaces of replay_api.h).
 PLACES = 256
+# The calls of judge_places.
+PLACE_CALLS = 400
 # The models that a session wraps one after the other, and the calls of each one.
 SERIAL_MODELS = 600
 SERIAL_CALLS = 10
@@ -346,6 +353,42 @@ def judge_programs(first: Callable[..., torch.Tensor], second: Callable[..., tor
     return problems
 
 
+class SwitchedNet(nn.Module):
+    """A net that reads two arguments, and whose end depends on a number."""
+
+    which = 0
+
+    def forward(self, first: torch.Tensor, second: torch.Tensor) -> torch.Tensor:
+        """Mix the arguments, and run the function of the number."""
+        mixed = first * 2.0 - second * 3.0
+        return torch.tanh(mixed) if self.which else functional.relu(mixed)
+
+
+def judge_places() -> list[str]:
+    """Give two tensors in each order while the end of the forward switches, and count the follows that differ.
+
+    A plan with the arguments in the wrong places gives another result.  The
+    first follow of the plan finds that, so the calls stay right and the count
+    tells of it.
+    """
+    model, pair, draw, wrong, switches = SwitchedNet(), INPUTS[:2], random.Random(3), 0, 0
+    with CrucibleNative() as ctx, torch.no_grad():
+        ctx.enable_region_replay(model)
+        for _ in range(PLACE_CALLS):
+            if draw.random() < 0.15:
+                model.which = 1 - model.which
+            arguments, before = draw.sample(pair, 2), ctx.diverged_count()
+            result = model(*arguments)
+            with ctx.unrecorded():
+                wrong += not torch.equal(result, SwitchedNet.forward(model, *arguments))
+            ctx.flush()
+            switches += ctx.diverged_count() > before
+        replays, divergences = ctx.replay_outcomes[ReplayOutcome.DONE], ctx.follow_counts["follow_divergences"]
+    problems = [f"{wrong} calls give a wrong result"] if wrong else []
+    problems += [f"{divergences} follows differ"] if divergences else []
+    return problems + ([] if replays and switches else [f"{replays} calls replay, and {switches} switch the region"])
+
+
 def judge_left_region() -> list[str]:
     """Replay a model after ten other models filled the cache of the Vigil with their regions."""
     model, twin = Net(1, 2), Net(1, 2)
@@ -622,6 +665,7 @@ CASES: dict[str, Callable[[], list[str]]] = {
     "two results of one op, read in two orders": lambda: judge_programs(scale_by_std, scale_by_mean),
     "one buffer or two buffers": lambda: judge_programs(read_one_buffer, read_two_buffers),
     "region that left the cache": judge_left_region,
+    "arguments that change places": judge_places,
     "dropped with a plan": lambda: judge_dropped(lambda: Net(1)),
     "dropped with no plan": lambda: judge_dropped(lambda: Net(1), calls=1),
     "dropped before a call": lambda: judge_dropped(lambda: Net(1), calls=0),

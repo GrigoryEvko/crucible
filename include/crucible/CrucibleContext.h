@@ -1096,7 +1096,17 @@ public:
     // outside the plan gives OutsidePlan, a slot that the plan does not mark
     // external gives PooledSlot, and the pool then keeps the slot as it was.
     // The replay of an op binds its external slots through
-    // bind_external_reads, which reads no plan.  Complexity: O(1).
+    // bind_external_reads, which reads no plan.
+    //
+    // The slot keeps the address after the storage behind it ended, and another
+    // storage can then get the same address.  So the address names a live tensor
+    // only when an op of the current iteration bound the slot.  Each op binds the
+    // slots that it reads, and an iteration that starts at its first op binds each
+    // of them.  An alignment and a switch of the region resume at a later op, so the
+    // slots of the ops before that one hold addresses of the recording.  A caller of
+    // read_external_data first makes sure that the whole iteration ran with no
+    // divergence.  A switch counts as one (is_one_iteration of
+    // vessel/torch/crucible_native.py).  Complexity: O(1).
     [[nodiscard, gnu::cold]] ::fixy::Result<::fixy::Unit, ExternalRefusal> register_external(SlotId sid,
                                                                                              TensorData data) & {
         using Registered = ::fixy::Result<::fixy::Unit, ExternalRefusal>;
