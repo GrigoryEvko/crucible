@@ -26,8 +26,9 @@ static_assert(::foundation::reflect::NamedBytes<HeapState> && HeapState::has_pro
 // or more, and it has room for a run of a whole chunk, so a step ends (the page steps).
 // One call of the page source takes the runs of a slice.  Each
 // gap divides the next larger one, so an event of a page slice passes no turn of a
-// drain, and an event of a drain passes no tick.
-static_assert(kDrainSliceGap % kPageSliceGap == 0 && kHeapTickPeriod % kDrainSliceGap == 0);
+// drain, an event of a drain passes no turn of the idle bins, and such a turn passes no tick.
+static_assert(kDrainSliceGap % kPageSliceGap == 0 && kIdleBinPeriod % kDrainSliceGap == 0);
+static_assert(kHeapTickPeriod % kIdleBinPeriod == 0 && kIdleBinPeriod < kHeapTickPeriod);
 static_assert(kDrainSliceGap < kHeapTickPeriod && kPageSlice.runs != 0 && kPageSlice.runs <= kMaxFreeRuns);
 static_assert(kPageSlice.chunks != 0 && kPageSlice.map_entries != 0 && kPageSlice.pages >= kPagesPerChunk);
 // The slice of a busy heap and the one with no call for many ranges walk one chunk each.

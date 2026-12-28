@@ -175,8 +175,32 @@ void HeapState::flush_bin_(SizeClass size_class, AddressWord word) noexcept {
     bin.head = __builtin_bit_cast(std::uint64_t, head);
 }
 
+void HeapState::run_idle_turn_(core::Option<SizeClass> active) noexcept {
+    using IdleWord = decltype(last_used_.bits());
+    IdleClasses const used = core::mint_bit_set_from_bits<kIdleClassCount>(
+                                 core::wrapping_narrow<IdleWord>(active_classes_.bits() >> (kFirstIdleClass - 1)))
+                                 .expect("the shift leaves one bit for each class of the set");
+    // At a tick, a bin whose last blocks came back with no flush goes home too.
+    bool const is_tick = front_.ticks().word() % kHeapTickPeriod == 0;
+    if (is_tick || !last_used_.is_subset_of(used)) give_idle_bins_(used);
+    last_used_ = used;
+    active_classes_.intersect(kClassesOfTicks);
+    note_active_(active);
+}
+
+void HeapState::give_idle_bins_(IdleClasses const& used) noexcept {
+    for (core::Index<kIdleClassCount> const place : core::IndexRange<kIdleClassCount>{}) {
+        HeapFront::Bin& bin = front_.bins_[kFirstIdleClass + place.raw()];
+        if (bin.head == bin.empty_end || used.test(place)) continue;
+        SizeClass const size_class = SizeClass::of_key(SizeClassKey::mask(kFirstIdleClass - 1 + place.raw()));
+        give_back_words_(size_class, __builtin_bit_cast(AddressWord const*, bin.head), front_.bin_blocks(size_class));
+        bin.head = bin.empty_end;
+    }
+}
+
 void HeapState::shrink_idle_bins_() noexcept {
-    for (SizeClassKey const key : core::IndexRange<kSizeClassCount>{}) {
+    for (core::Index<kFirstIdleClass - 1> const place : core::IndexRange<kFirstIdleClass - 1>{}) {
+        SizeClassKey const key = SizeClassKey::mask(place.raw());
         if (active_classes_.test(key)) continue;
         SizeClass const size_class = SizeClass::of_key(key);
         HeapFront::Bin& bin = front_.bins_[size_class.row().raw()];

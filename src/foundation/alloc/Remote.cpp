@@ -391,21 +391,24 @@ void HeapState::run_look_() noexcept {
     // The word comes before the epoch that the slice reads, and the purger writes them
     // the other way round.  So the slice sees each flip whose word the heap keeps.
     seen_look_ = alloc_root_.live_look(claimed_());
-    std::uint32_t const now = core::wrapping_narrow<std::uint32_t>(front_.ticks_.word());
+    HeapTick const count = front_.ticks();
+    std::uint32_t const now = core::wrapping_narrow<std::uint32_t>(count.word());
     pace_ = look_tick_.match(
         [now](std::uint32_t before) noexcept {
             return core::wrapping_sub(now, before) >= kBusyHeapPaths ? HeapPace::busy : HeapPace::slow;
         },
         []() noexcept { return HeapPace::busy; });
     look_tick_ = core::some(now);
-    front_.next_event_ = core::wrapping_add(now, std::uint32_t{1});
+    set_next_event_(count.advanced(std::uint64_t{1}));
 }
 
 void HeapState::run_event_(core::Option<SizeClass> active) noexcept {
-    if (front_.ticks_.word() % kHeapTickPeriod == 0) tick_(active);
+    std::uint64_t const count = front_.ticks().word();
+    if (count % kIdleBinPeriod == 0) run_idle_turn_(active);
+    if (count % kHeapTickPeriod == 0) tick_(active);
     // The drain gives its blocks home first, so the slice of the page step sees their
     // pages free.
-    if (front_.ticks_.word() % kDrainSliceGap == 0) run_drain_slice_();
+    if (count % kDrainSliceGap == 0) run_drain_slice_();
     run_page_slice_(pace_);
 }
 

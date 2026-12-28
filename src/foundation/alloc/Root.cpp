@@ -117,11 +117,12 @@ struct HeapStateDoor {
     // so with that count the scheduler would decide the turn of each tick.
     // Complexity: O(1).
     static void start_ticks(HeapState& heap) noexcept {
-        heap.front_.ticks_ = HeapTick{};
-        heap.front_.next_event_ = std::uint32_t{kHeapTickPeriod};
+        heap.front_.paths_left_ = std::uint32_t{kIdleBinPeriod};
+        heap.front_.event_tick_ = HeapTick{kIdleBinPeriod};
         heap.look_tick_ = core::none;
         heap.pace_ = HeapPace::busy;
         heap.active_classes_.clear();
+        heap.last_used_.clear();
     }
 
     // Takes the blocks that waited in the inbox of an adopted orphan, and

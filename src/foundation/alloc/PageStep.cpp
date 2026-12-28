@@ -384,11 +384,11 @@ void HeapState::run_page_slice_(HeapPace pace) noexcept {
     // Each gap divides the next larger one, so an event of a small gap passes no turn of
     // a larger one.  The turns of a drain depend on the count of the slow paths alone,
     // also when a flip starts a step in the middle of a drain (the ticks).
-    std::uint64_t const larger_gap = drain_class_ != kNoDrain ? kDrainSliceGap : kHeapTickPeriod;
+    std::uint64_t const larger_gap = drain_class_ != kNoDrain ? kDrainSliceGap : kIdleBinPeriod;
     // The heap saw the flip of a different epoch already, so no look starts its step.
     bool const has_more = page_cursor_.has_rest() || page_epoch_ != epoch;
     std::uint64_t const gap = has_more ? kPageSliceGap : larger_gap;
-    front_.next_event_ = core::wrapping_narrow<std::uint32_t>((front_.ticks_.word() / gap + 1) * gap);
+    set_next_event_(HeapTick{(front_.ticks().word() / gap + 1) * gap});
 }
 
 }  // namespace foundation::alloc

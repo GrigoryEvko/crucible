@@ -197,8 +197,8 @@ public:
     [[nodiscard]] constexpr ChunkOwner self() const noexcept { return self_; }
 
     // The slow paths of the heap since its first claim (the ticks).  Only the
-    // owner thread reads it.  Complexity: one load.
-    [[nodiscard]] constexpr HeapTick ticks() const noexcept { return ticks_; }
+    // owner thread reads it.  Complexity: two loads.
+    [[nodiscard]] constexpr HeapTick ticks() const noexcept { return HeapTick{event_tick_.word() - paths_left_}; }
 
     // The blocks in the bin of the class (the bins).  Only the owner thread
     // reads it.  Complexity: two loads and one subtraction.
@@ -341,11 +341,11 @@ private:
     // The slots of the outbox that hold an open envelope, so a flush of an
     // outbox with none open is one load (foundation/alloc/Outbox.h).
     std::uint32_t open_envelopes_ = 0;
-    // The low 32 bits of the count of the slow paths at the next event: the next
-    // tick, or the next slice of a page step when that comes first (the ticks).
-    std::uint32_t next_event_{kHeapTickPeriod};
-    // The slow paths of the heap since its claim (the ticks).
-    HeapTick ticks_{};
+    // The slow paths to the next event, at least one between two slow paths, and the
+    // count of the slow paths since the claim at that event: the next tick, or an
+    // event with a smaller gap when that comes first (the ticks).
+    std::uint32_t paths_left_{kHeapTickPeriod};
+    HeapTick event_tick_{kHeapTickPeriod};
     // The bin of each class, at the index of the class.  Index 0 names no
     // class.
     Bin bins_[kSizeClassCount + 1]{};

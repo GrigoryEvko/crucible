@@ -186,11 +186,27 @@
 //   The tick also gives back the blocks that a bin held for no use.  A class
 //   whose bin had no refill and no flush in the period of the tick is idle:
 //   its bin never ran empty or full, so its blocks sat between the two.  The
-//   tick gives the older half of each idle bin back to its slabs, and the half is
-//   rounded up.  So a class that a thread stops to use holds half as many blocks
-//   after each period, and none after eight.
+//   tick gives the older half of each idle bin of a class before kFirstIdleClass back
+//   to its slabs, and the half is rounded up.  So a class that a thread stops to use
+//   holds half as many blocks after each period, and none after eight.
 //   The slow paths record the active classes in active_classes_, and the
 //   fast paths record nothing, so they do not change.
+//
+// Idle bins of large blocks
+//   The bins of the classes from kFirstIdleClass on, 160 KiB, can hold 24 MiB of a thread.  So
+//   such a bin does not wait for a tick.  It goes home whole when its class had no refill and
+//   no flush in a period of kIdleBinPeriod slow paths, and the next page steps give its pages
+//   back.  A take that finds its bin ready runs no slow path, so it does not count as a use.
+//   A class with such takes alone pays one refill after each period.
+//   The bins of the classes before that one hold less than 3 MiB together, and a thread with
+//   many small sizes comes back to them after more slow paths than one period.
+//   Each whole count of kIdleBinPeriod is a turn.  A turn reads the bins only when a class of
+//   the period before had no slow path in this one.  So a thread that stays with its classes
+//   pays for one compare of two words.  Such a turn gives home each bin with no active class,
+//   also one whose blocks came back with no flush.  A block that comes back after the last such
+//   turn waits for the tick, which reads the bins too.
+//   The count of the slow paths decides, and not a clock, so the same calls give the same
+//   addresses (DetSafe).
 //
 // Page steps
 //   A heap gives its free pages back to the kernel once for each flip of the
@@ -388,7 +404,17 @@ enum class HeapPace : std::uint8_t {
 // one divides the period of a tick.
 inline constexpr DrainedEnvelopes kDrainSlice{std::uint32_t{16}};
 inline constexpr std::uint64_t kDrainSliceGap = 16;
-inline constexpr std::uint32_t kNoDrain = 0;
+inline constexpr std::uint8_t kNoDrain = 0;
+
+// The first class whose idle bin goes home whole, and the slow paths of the period in which a
+// refill or a flush keeps such a bin (the idle bins of large blocks).  The gap of the drain
+// divides this period, and it divides the period of a tick.
+inline constexpr std::uint32_t kFirstIdleClass = 49;
+inline constexpr std::uint64_t kIdleBinPeriod = 64;
+
+// A set of the classes from kFirstIdleClass on, at the place of the class after that one.
+inline constexpr std::size_t kIdleClassCount = kSizeClassCount + 1 - kFirstIdleClass;
+using IdleClasses = ::foundation::core::BitSet<kIdleClassCount>;
 
 // The empty chunks that a tick leaves with a heap (the empty chunks): at least
 // kLeastKeptChunks, and one for each kChunksPerKept chunks that the heap owns.
@@ -402,6 +428,11 @@ inline constexpr std::uint32_t kChunksPerKept = 8;
 // The classes of a heap with a refill or a flush in the period of a tick, at
 // the key of each class (the ticks).
 using ActiveClasses = ::foundation::core::BitSet<kSizeClassCount, SizeClassKey>;
+// The classes before kFirstIdleClass, whose idle bins a tick shrinks.
+inline constexpr ActiveClasses kClassesOfTicks =
+    ::foundation::core::mint_bit_set_from_bits<kSizeClassCount, SizeClassKey>(
+        ::foundation::core::low_mask<std::uint64_t>(kFirstIdleClass - 1))
+        .expect("the word of the set has a bit for each class");
 
 // The node of a heap: the index of a NUMA node, the index_type of NumaNodeId
 // of foundation/os/NumaNode.h, whose count kMaxNumaNodes the check file of
@@ -878,18 +909,23 @@ private:
 
     // Counts one slow path, and runs the event at its count: the tick at each
     // kHeapTickPeriod-th one, and the slices of a page step (the ticks, the page
-    // steps).  Each slow path calls it after the look.  The count grows by
-    // one, and the next event is at most kHeapTickPeriod ahead, so one compare of
-    // 32 bits meets each event.  Complexity: O(1) between two events.
+    // steps).  Each slow path calls it after the look.  It counts the paths to the
+    // next event down, so one word holds the count and its test.  Complexity: O(1)
+    // between two events.
     // The class of the slow path, a refill or a flush of its bin, is active
     // in the period of the tick.  A post names no class.
     void count_slow_path_(::foundation::core::Option<SizeClass> active) noexcept {
         note_active_(active);
-        front_.ticks_ = front_.ticks_.advanced(std::uint64_t{1});
-        std::uint32_t const count = ::foundation::core::wrapping_narrow<std::uint32_t>(front_.ticks_.word());
-        if (count == front_.next_event_) [[unlikely]] {
+        if (--front_.paths_left_ == 0) [[unlikely]] {
             run_event_(active);
         }
+    }
+
+    // Makes the slow path of a count the next event.  The count comes after the
+    // present one, at most kHeapTickPeriod later.  Complexity: O(1).
+    void set_next_event_(HeapTick next) noexcept {
+        front_.paths_left_ = ::foundation::core::wrapping_narrow<std::uint32_t>(next.word() - front_.ticks().word());
+        front_.event_tick_ = next;
     }
 
     // The event at the count of the slow paths (Remote.cpp): the tick when its
@@ -917,6 +953,14 @@ private:
             active_classes_.set(size_class.key());
         }
     }
+
+    // The turn of the idle bins (Flush.cpp, the idle bins of large blocks): when a class from
+    // kFirstIdleClass on was active in the period before this one and not in this one, it gives
+    // each block of each such bin with no active class back to its chunk.  Then a new period
+    // starts for these classes with the active class alone.  Complexity: O(1), and at such a
+    // turn one read of each bin and O(m) for m blocks.
+    void run_idle_turn_(::foundation::core::Option<SizeClass> active) noexcept;
+    [[gnu::cold, gnu::noinline]] void give_idle_bins_(IdleClasses const& used) noexcept;
 
     // The tick (Remote.cpp): posts each open envelope of the outbox, starts a drain
     // when none has a rest, gives half of each idle bin back to its slabs, gives the
@@ -1194,15 +1238,18 @@ private:
     // The chunks of the heap with no live block and no block in a bin (the empty
     // chunks).
     std::uint32_t empty_chunks_ = 0;
+    // The classes from kFirstIdleClass on that were active in the last period of an idle turn
+    // (the idle bins of large blocks).
+    IdleClasses last_used_{};
     // The class whose waiting envelopes the drain of a tick takes next, or kNoDrain
     // (the ticks).  Past kLastWaitingClass, only the list at the index 0 is left.
-    std::uint32_t drain_class_ = kNoDrain;
-    // The low 32 bits of the count of the slow paths at the last look of the thread that found
-    // a flip, or none before the first one, and the pace of the heap (the page steps).
-    ::foundation::core::Option<std::uint32_t> look_tick_{};
+    std::uint8_t drain_class_ = kNoDrain;
+    // The pace of the heap, and the low 32 bits of the count of the slow paths at the last look
+    // of the thread that found a flip, or none before the first one (the page steps).
     HeapPace pace_ = HeapPace::busy;
+    ::foundation::core::Option<std::uint32_t> look_tick_{};
     // The bytes to the end of the last cache line.
-    std::uint8_t tail_spare_[3]{};
+    std::uint8_t tail_spare_[4]{};
 };
 
 namespace detail {

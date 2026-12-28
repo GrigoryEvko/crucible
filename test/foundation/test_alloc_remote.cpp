@@ -37,6 +37,8 @@
 //     keyed slots of the outbox in each census.
 //   - A busy thread that never parks keeps its envelopes open until the
 //     tick of its slow paths, and the tick posts each one.
+//   - A tick gives half of an idle bin home.  An idle bin of large blocks goes home whole
+//     after kIdleBinPeriod slow paths with no refill and no flush of its class.
 //   - A tick gives many waiting envelopes home in slices of kDrainSlice.  A flip of the
 //     purge epoch between two slices moves no turn of a slice.  A thread
 //     that adopts a heap starts its first drain at the first class, also when the
@@ -991,6 +993,88 @@ void tick_halves_an_idle_bin(TestRunnerCtx const& test) {
     pass(test, "  tick_halves_an_idle_bin: PASSED\n");
 }
 
+// A bin of large blocks whose class had a refill in a period of kIdleBinPeriod slow paths keeps
+// its blocks at the end of that period.  At the end of the next one, each block goes home, and a
+// later take gets the same address again.  The bin of a class with a refill in that second period
+// stays.  A block that comes back after that waits for the tick.
+void idle_bin_of_large_blocks_goes_home_whole(TestRunnerCtx const& test) {
+    bool const is_sound = on_other_thread([] noexcept {
+        core::Box<Blocks> held = core::mint_box<Blocks>(::foundation::effects::testing::test().alloc);
+        [[maybe_unused]] auto [is_whole, scratch] = core::with_mut(std::move(held), [](Blocks& blocks) noexcept {
+            alloc::HeapState& own = alloc::claim_thread_heap(grant_alloc());
+            alloc::SizeClass const large = class_of(alloc::kFirstIdleClass);
+            alloc::SizeClass const smaller = class_of(alloc::kFirstIdleClass - 1);
+            alloc::SizeClass const used = class_of(alloc::kSizeClassCount);
+            BlockIndex const first = block_at(kOpenBlocks + kStepBlocks);
+            BlockIndex const second = block_at(kOpenBlocks + kStepBlocks + 1);
+            TickSteps steps{};
+            step_until_phase(own, blocks, steps, 1);
+            release_raw(own, smaller, allocate_raw(own, smaller));
+            std::size_t const in_smaller = own.bin_blocks(smaller).raw();
+            blocks.words.set(first, allocate_raw(own, large));
+            blocks.words.set(second, allocate_raw(own, large));
+            release_raw(own, large, blocks.words.at(second));
+            release_raw(own, large, blocks.words.at(first));
+            step_until_phase(own, blocks, steps, 2 * alloc::kIdleBinPeriod - 2);
+            release_raw(own, used, allocate_raw(own, used));
+            step_until_phase(own, blocks, steps, 2 * alloc::kIdleBinPeriod - 1);
+            bool const is_kept_while_active = own.bin_blocks(large).raw() == 2;
+            step_until_phase(own, blocks, steps, 2 * alloc::kIdleBinPeriod);
+            bool const is_home = own.bin_blocks(large).raw() == 0 && own.bin_blocks(smaller).raw() == in_smaller
+                              && own.bin_blocks(used).raw() == 1;
+            alloc::AddressWord const again = allocate_raw(own, large);
+            bool const is_same_address = again == blocks.words.at(first);
+            step_until_phase(own, blocks, steps, 8 * alloc::kIdleBinPeriod);
+            release_raw(own, large, again);
+            step_until_phase(own, blocks, steps, alloc::kHeapTickPeriod - 1);
+            bool const is_late = own.bin_blocks(large).raw() == 1;
+            step_until_phase(own, blocks, steps, 0);
+            bool const is_home_at_the_tick = own.bin_blocks(large).raw() == 0;
+            end_steps(own, blocks, steps);
+            return in_smaller != 0 && is_kept_while_active && is_home && is_same_address && is_late
+                && is_home_at_the_tick;
+        });
+        return is_whole;
+    });
+    CRUCIBLE_TEST_ASSERT(test, is_sound);
+    pass(test, "  idle_bin_of_large_blocks_goes_home_whole: PASSED\n");
+}
+
+// A thread ends when its last turn saw a large class in use, and a block of a second large class
+// stays live.  The next thread adopts the heap and frees that block.  The bin keeps it past the first
+// turn, as in a fresh heap.  With the classes of the ended thread, the turn would give the block home,
+// and the address of a later take would depend on the calls of that thread.
+void adopted_heap_forgets_the_used_classes(TestRunnerCtx const& test) {
+    ::fixy::thread::ThreadOptions const one_cpu = options_on_this_cpu();
+    core::Box<Blocks> held = core::mint_box<Blocks>(::foundation::effects::testing::test().alloc);
+    [[maybe_unused]] auto [is_sound, scratch] = core::with_mut(std::move(held), [&one_cpu](Blocks& blocks) noexcept {
+        BlockIndex const live = block_at(kOpenBlocks + kStepBlocks);
+        alloc::SizeClass const used = class_of(alloc::kSizeClassCount);
+        alloc::SizeClass const of_live = class_of(alloc::kFirstIdleClass);
+        alloc::ChunkOwner const ended = on_thread_with(one_cpu, [&blocks, live, used, of_live] noexcept {
+            alloc::HeapState& own = alloc::claim_thread_heap(grant_alloc());
+            TickSteps steps{};
+            step_until_phase(own, blocks, steps, 1);
+            blocks.words.set(live, allocate_raw(own, of_live));
+            release_raw(own, used, allocate_raw(own, used));
+            step_until_phase(own, blocks, steps, alloc::kIdleBinPeriod + 1);
+            end_steps(own, blocks, steps);
+            return own.self();
+        });
+        return on_thread_with(one_cpu, [&blocks, live, of_live, ended] noexcept {
+            alloc::HeapState& own = alloc::claim_thread_heap(grant_alloc());
+            TickSteps steps{};
+            release_raw(own, of_live, blocks.words.at(live));
+            step_until_phase(own, blocks, steps, alloc::kIdleBinPeriod + 1);
+            bool const is_kept = own.bin_blocks(of_live).raw() == 1;
+            end_steps(own, blocks, steps);
+            return own.self() == ended && is_kept;
+        });
+    });
+    CRUCIBLE_TEST_ASSERT(test, is_sound);
+    pass(test, "  adopted_heap_forgets_the_used_classes: PASSED\n");
+}
+
 // A seat of a sleep roster on the calling thread searches until the outbox of
 // the thread holds no open envelope.  Each search before the first park reads
 // the open envelopes of the frees of the caller, so the seat parks, and a
@@ -1327,6 +1411,8 @@ int main() {
     tick_drains_many_envelopes_in_slices(test, DrainFlips::between_slices);
     adopted_heap_starts_a_drain_of_its_own(test);
     tick_halves_an_idle_bin(test);
+    idle_bin_of_large_blocks_goes_home_whole(test);
+    adopted_heap_forgets_the_used_classes(test);
     parks_post_each_open_envelope(test);
     join_posts_each_open_envelope(test);
     pass(test, "test_alloc_remote: PASSED\n");
