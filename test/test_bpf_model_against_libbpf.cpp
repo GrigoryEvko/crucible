@@ -95,11 +95,13 @@ public:
 
     [[nodiscard]] bool is_open() const noexcept { return object_ != nullptr && libbpf_get_error(object_) == 0; }
 
-    // The type records after the corrections of libbpf.
-    [[nodiscard]] Bytes types() const noexcept {
+    // Gives read the type records after the corrections of libbpf.  The object
+    // holds the records, so they live for the length of the call.
+    template <class Read>
+    void read_types(Read read) const noexcept {
         __u32 size = 0;
         void const* const bytes = btf__raw_data(bpf_object__btf(object_), &size);
-        return ::fixy::mint_foreign_view(static_cast<std::uint8_t const*>(bytes), ::fixy::ElementCount{size});
+        read(::fixy::mint_foreign_view(static_cast<std::uint8_t const*>(bytes), ::fixy::ElementCount{size}));
     }
 
     // Calls visit(OracleMap) for each map, and visit(OracleProgram) for each
@@ -122,14 +124,15 @@ public:
     void for_each_program(Visit visit) const noexcept {
         bpf_program* program = nullptr;
         bpf_object__for_each_program(program, object_) {
-            void const* const first = bpf_program__insns(program);
             std::size_t const size = bpf_program__insn_cnt(program) * sizeof(bpf_insn);
-            visit(OracleProgram{.name = ::crucible::test::libbpf_name(bpf_program__name(program)),
-                                .section = ::crucible::test::libbpf_name(bpf_program__section_name(program)),
-                                .type = static_cast<std::uint32_t>(bpf_program__type(program)),
-                                .attach = static_cast<std::uint32_t>(bpf_program__expected_attach_type(program)),
-                                .instructions = ::fixy::mint_foreign_view(static_cast<std::uint8_t const*>(first),
-                                                                          ::fixy::ElementCount{size})});
+            visit(OracleProgram{
+                .name = ::crucible::test::libbpf_name(bpf_program__name(program)),
+                .section = ::crucible::test::libbpf_name(bpf_program__section_name(program)),
+                .type = static_cast<std::uint32_t>(bpf_program__type(program)),
+                .attach = static_cast<std::uint32_t>(bpf_program__expected_attach_type(program)),
+                .instructions = ::fixy::mint_foreign_view(
+                    static_cast<std::uint8_t const*>(static_cast<void const*>(bpf_program__insns(program))),
+                    ::fixy::ElementCount{size})});
         }
     }
 
@@ -233,11 +236,14 @@ void compare_object(::fixy::TextView name, perf::ObjectBytes bytes, Compared& co
     CRUCIBLE_TEST_ASSERT(kTest, programs == model.programs.size());
 
     Bytes const types = model.types.bytes();
-    if (!is_same_run(types, oracle.types())) {
-        ::fixy::report(::fixy::Sink::Err, "  {}: the type records differ at the byte {} of {}\n", name,
-                       first_difference(types, oracle.types()), types.size());
-    }
-    CRUCIBLE_TEST_ASSERT(kTest, is_same_run(types, oracle.types()));
+    oracle.read_types([name, types](Bytes const expected) noexcept {
+        bool const is_same = is_same_run(types, expected);
+        if (!is_same) {
+            ::fixy::report(::fixy::Sink::Err, "  {}: the type records differ at the byte {} of {}\n", name,
+                           first_difference(types, expected), types.size());
+        }
+        CRUCIBLE_TEST_ASSERT(kTest, is_same);
+    });
 
     ++counts.objects;
     counts.maps += maps;
