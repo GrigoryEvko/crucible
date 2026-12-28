@@ -416,6 +416,15 @@ public:
         return channel_->try_receive(key_{}, nondet);
     }
 
+    // As try_receive, and it calls freed with the index of each lane after it published the
+    // tail of that lane (the room of fixy/concurrent/MergeRing.h).  A producer of the lane then
+    // finds room.
+    template <class Freed>
+        requires MergeFreedCall<Freed, typename Channel::lane_index>
+    [[nodiscard]] CRUCIBLE_HOT Received<item_type> try_receive_freeing(nondet_ nondet, Freed&& freed) & noexcept {
+        return channel_->try_receive_freeing(key_{}, nondet, freed);
+    }
+
     // Lends the next items of one lane to body in their cells, and gives their count,
     // RingEmpty, or StreamEnded (the batches of fixy/concurrent/PermissionedChannel.h).  A
     // body can copy each cell that it reads, and a copy of the cell of a Box is a second
@@ -539,6 +548,7 @@ public:
     static constexpr std::size_t channel_capacity = ring_type::channel_capacity;
 
     // The ends, and what the body of the mint gets after the channel.
+    using lane_index = typename ring_type::lane_index;
     using lane_writer = typename ring_type::lane_writer;
     using ProducerEnd = std::conditional_t<ChannelBox<T>, MergeBoxProducer<MergeChannel>, MergeProducer<MergeChannel>>;
     using ConsumerEnd = MergeConsumer<MergeChannel>;
@@ -552,16 +562,28 @@ public:
 
     // The consumer, and the producer of each lane in the order of the lanes.  The scope
     // calls it one time for a channel.  Complexity: linear in the lanes.
-    [[nodiscard]] Rights rights_of_each_slot(detail::slot_scope::ScopeKey const& /*key*/) noexcept {
-        Producers producers{};
+    [[nodiscard]] Rights rights_of_each_slot(detail::slot_scope::ScopeKey const& key) noexcept {
+        return Rights{open_consumer(key),
+                      open_producers<Producers>(
+                          key, [](std::uint32_t /*lane*/, ProducerEnd producer) noexcept { return producer; })};
+    }
+
+    // The two parts of the ends, for a channel that holds this one.  Its scope calls each of
+    // them one time.  wrap makes the element of List from a lane and its producer.
+    [[nodiscard]] ConsumerEnd open_consumer(detail::slot_scope::ScopeKey const& /*key*/) noexcept {
+        return ConsumerEnd{*this, ::foundation::BindingKey<MergeChannel>{}};
+    }
+    template <class List, class Wrap>
+    [[nodiscard]] List open_producers(detail::slot_scope::ScopeKey const& /*key*/, Wrap const& wrap) noexcept {
+        List producers{};
         std::uint32_t const count = static_cast<std::uint32_t>(ends_->live_producers());
         for (std::uint32_t lane = 0; lane < count; ++lane) {
-            static_cast<void>(producers
-                                  .append(ProducerEnd{*this, ::foundation::BindingKey<MergeChannel>{},
-                                                      ring_.open_next_lane(typename ring_type::ConsumerProof{})})
+            ProducerEnd producer{*this, ::foundation::BindingKey<MergeChannel>{},
+                                 ring_.open_next_lane(typename ring_type::ConsumerProof{})};
+            static_cast<void>(producers.append(::foundation::linear::call_lent(wrap, lane, std::move(producer)))
                                   .expect("the count of the producers is at most the bound of the list"));
         }
-        return Rights{ConsumerEnd{*this, ::foundation::BindingKey<MergeChannel>{}}, std::move(producers)};
+        return producers;
     }
 
     // The end of a producer, and the end of the consumer.  Each one is the last touch of
@@ -593,6 +615,16 @@ public:
     try_receive(::foundation::algebra::grade_key<ConsumerEnd> const& /*key*/, nondet_ nondet) noexcept {
         return detail::merge::receive_from_<T>(
             [this, nondet] [[gnu::always_inline]] () noexcept { return pop_(nondet); },
+            [this] [[gnu::always_inline]] () noexcept { return has_ended(); });
+    }
+    template <class Freed>
+    [[nodiscard, gnu::always_inline]] Received<T>
+    try_receive_freeing(::foundation::algebra::grade_key<ConsumerEnd> const& /*key*/, nondet_ nondet,
+                        Freed& freed) noexcept {
+        return detail::merge::receive_from_<T>(
+            [this, nondet, &freed] [[gnu::always_inline]] () noexcept {
+                return item_of_(ring_.try_pop_freeing(typename ring_type::ConsumerProof{}, nondet, freed));
+            },
             [this] [[gnu::always_inline]] () noexcept { return has_ended(); });
     }
 
@@ -654,13 +686,16 @@ private:
     // The next item of the lanes, or no value when a walk finds none.  The ring gives each
     // cell to one pop, so the cell of a Box opens one time.
     [[nodiscard, gnu::always_inline]] ::foundation::core::Option<T> pop_(nondet_ nondet) noexcept {
+        return item_of_(ring_.try_pop(typename ring_type::ConsumerProof{}, nondet));
+    }
+    [[nodiscard, gnu::always_inline]] static ::foundation::core::Option<T>
+    item_of_(::foundation::core::Option<cell_type>&& popped) noexcept {
         if constexpr (ChannelBox<T>) {
-            return ring_.try_pop(typename ring_type::ConsumerProof{}, nondet)
-                .match(
-                    [](cell_type cell) noexcept { return ::foundation::core::Option<T>::some(open_(std::move(cell))); },
-                    []() noexcept { return ::foundation::core::Option<T>{::foundation::core::none}; });
+            return std::move(popped).match(
+                [](cell_type cell) noexcept { return ::foundation::core::Option<T>::some(open_(std::move(cell))); },
+                []() noexcept { return ::foundation::core::Option<T>{::foundation::core::none}; });
         } else {
-            return ring_.try_pop(typename ring_type::ConsumerProof{}, nondet);
+            return std::move(popped);
         }
     }
 

@@ -592,6 +592,11 @@
       "constructor": "(?<!~)\\bParkedConsumerHandle\\("
     },
     {
+      "name": "neg_witness_concurrent_parkedmergechannel_direct_construction",
+      "reason": "no matching function for call",
+      "constructor": "(?<!~)\\bParkedMergeChannel\\("
+    },
+    {
       "name": "neg_witness_concurrent_parkedproducerhandle_direct_construction",
       "reason": "no matching function for call",
       "constructor": "(?<!~)\\bParkedProducerHandle\\("
@@ -3466,6 +3471,10 @@
     {
       "type": "fixy::concurrent::MergeChannel<int, fixy::concurrent::LaneCells{8}, fixy::concurrent::LaneCount{2}, forge::brand>",
       "header": "fixy/concurrent/MergeChannel.h"
+    },
+    {
+      "type": "fixy::concurrent::ParkedMergeChannel<int, fixy::concurrent::LaneCells{8}, fixy::concurrent::LaneCount{2}, forge::brand>",
+      "header": "fixy/concurrent/ParkedMergeChannel.h"
     },
     {
       "type": "fixy::concurrent::BroadcastChannel<int, fixy::concurrent::LaneCells{8}, fixy::concurrent::LaneCount{2}, forge::brand>",
