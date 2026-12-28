@@ -269,41 +269,22 @@ void test_no_exception_traps_in_a_scope() {
 }
 
 // A thread that gives a job away gives the control of its innermost frame, also
-// after a scope starts or ends.  The job runs in that control, with an epoch of
-// its own when the taker holds another control, and the taker gets its control
-// and its epoch back.
-void test_a_job_runs_in_the_control_of_its_giver() {
+// after a scope starts or ends.  test_pool_fp_mode shows that the job runs in that
+// control, because only a pool gives a job to run_in_fp_control.
+void test_a_thread_gives_the_control_of_its_innermost_frame() {
     os::FpThreadControl giver{};
     os::FpControlWord const outside = giver.current();
     CRUCIBLE_FATAL_INVARIANT(outside.has_same_control(os::FpControlWord::at_process_start()));
     os::FpControlWord const upward =
         os::run_in_fp_mode<kUpward>([](os::FpThreadControl& control) noexcept { return control.current(); }, giver);
     CRUCIBLE_FATAL_INVARIANT(upward.mode() == kUpward && giver.current().has_same_control(outside));
-
-    os::with_fp_scope<core::kFpModeFlushToZero>([&upward](os::FpScope<core::kFpModeFlushToZero> const& scope) noexcept {
-        std::uint32_t sum = 0;
-        bool has_own_epoch = false;
-        std::uint64_t const epoch = scope.epoch();
-        auto const job = [](std::uint32_t& result, bool& is_apart, std::uint64_t const& of_taker) noexcept {
-            result = bits_of(add(1.0F, 0x1p-24F));
-            is_apart = !os::is_innermost_fp_scope(of_taker);
-        };
-        // The door takes only a closure of the base, so the test calls the run behind it.
-        os::detail::run_job_in_control_(upward, job, sum, has_own_epoch, epoch);
-        CRUCIBLE_FATAL_INVARIANT(sum == 0x3F800001u && has_own_epoch);
-        CRUCIBLE_FATAL_INVARIANT(os::FpControlWord::read().mode() == core::kFpModeFlushToZero);
-        CRUCIBLE_FATAL_INVARIANT(os::is_innermost_fp_scope(epoch));
-
-        os::detail::run_job_in_control_(os::FpControlWord::read_control(), job, sum, has_own_epoch, epoch);
-        CRUCIBLE_FATAL_INVARIANT(sum == 0x3F800000u && !has_own_epoch);
-    });
 }
 
 }  // namespace
 
 int main() {
     test_each_mode_comes_back();
-    test_a_job_runs_in_the_control_of_its_giver();
+    test_a_thread_gives_the_control_of_its_innermost_frame();
     test_the_kernel_gives_the_bits_of_each_mode();
     test_a_subnormal_input_reads_as_zero();
     test_the_rounding_of_each_direction();

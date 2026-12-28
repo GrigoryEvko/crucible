@@ -9,6 +9,8 @@
 //   Joins and grains  a half and a grain that another member runs have the
 //                     mode of the thread that gave them away, also in a run that a
 //                     job starts inside a scope of its own
+//   Waiting callers   a caller that takes a job of another giver runs it in the mode
+//                     of the giver, and it has its mode and its scope back
 //   Foreign writes    a run has the mode that foreign code set before it
 //   Started threads   a thread starts in the mode of its starter
 //   After a call      the caller has its mode back
@@ -17,6 +19,7 @@
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <fixy/concurrent/PoolHost.h>
+#include <fixy/concurrent/WorkerPlan.h>
 #include <fixy/concurrent/WorkerPool.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/core/Atomic.h>
@@ -145,6 +148,65 @@ void test_jobs_of_a_caller(Host const& host) {
     });
 }
 
+// A host of one seat and two caller slots.
+using Pair = cc::PoolHost<1, 2>;
+using PairWorker = cc::PoolWorker<1, 2>;
+
+// The bit of a job that runs with no epoch of its own, beside the bits of its mode.
+constexpr std::uint32_t kHasEpochOfTaker = 16;
+
+// The mode of a half that another member runs, and the bit kHasEpochOfTaker when the
+// scope of the epoch is the innermost one there.  The calling thread starts a run and
+// gives the half away.
+[[nodiscard]] std::uint32_t read_a_half_of_a_run(Pair const& pair, std::uint64_t epoch) noexcept {
+    return pair.run(RunCtx{eff::testing::bg()}, [epoch](PairWorker& giver) noexcept {
+        core::Atomic<std::uint32_t> seen{kNoMode};
+        giver.join(
+            [&seen](PairWorker& /*worker*/) noexcept {
+                wait_for("the half that the caller takes",
+                         [&seen]() noexcept { return seen.load_acquire() != kNoMode; });
+            },
+            [&seen, epoch](PairWorker& /*worker*/) noexcept {
+                seen.store_release(read_mode() | (os::is_innermost_fp_scope(epoch) ? kHasEpochOfTaker : 0));
+            });
+        return seen.load_acquire();
+    });
+}
+
+// A caller that waits for its half takes a job of another giver.  The one seat runs the
+// half of the caller and starts a run of its own there, so the waiting caller is the one
+// member that can take the half of that run.  The job runs in the control of its giver,
+// with an epoch of its own only when the caller holds another control.  The caller then
+// has its control and its epoch back.
+void test_a_waiting_caller_takes_a_job(Pair const& host) {
+    std::uint32_t const upward = os::run_in_fp_mode<kUpward>([]() noexcept { return read_mode(); });
+    os::with_fp_scope<core::kFpModeFlushToZero>(
+        [&host, upward](os::FpScope<core::kFpModeFlushToZero> const& scope) noexcept {
+            std::uint32_t const own = read_mode();
+            auto const body = [&host, own, upward, epoch = scope.epoch()](PairWorker& caller) noexcept {
+                core::Atomic<bool> has_started{false};
+                core::Atomic<std::uint32_t> of_upward{kNoMode};
+                core::Atomic<std::uint32_t> of_same{kNoMode};
+                caller.join(
+                    [&has_started](PairWorker& /*worker*/) noexcept {
+                        wait_for("the half that the seat runs",
+                                 [&has_started]() noexcept { return has_started.load_acquire(); });
+                    },
+                    [&host, &has_started, &of_upward, &of_same, epoch](PairWorker& /*worker*/) noexcept {
+                        has_started.store_release(true);
+                        of_upward.store_release(os::run_in_fp_mode<kUpward>(
+                            [epoch](Pair const& pair) noexcept { return read_a_half_of_a_run(pair, epoch); }, host));
+                        of_same.store_release(read_a_half_of_a_run(host, epoch));
+                    });
+                return of_upward.load_acquire() == upward && of_same.load_acquire() == (own | kHasEpochOfTaker)
+                    && read_mode() == own && os::is_innermost_fp_scope(epoch);
+            };
+            CRUCIBLE_TEST_ASSERT(kTest, own != upward && host.run(RunCtx{eff::testing::bg()}, body));
+        });
+    ::fixy::check::pass(kTest,
+                        "  a waiting caller: a job has the mode of its giver, and the caller gets its own back\n");
+}
+
 // Foreign code writes the register between two runs, with no frame of the base.
 // Each run reads the register at its start, so the jobs of the second run have
 // the mode after the write, and the jobs of the third one have the mode of
@@ -185,6 +247,13 @@ void test_a_host(Host const& host, ::fixy::TextView start) {
 int main() {
     ::fixy::check::pass(kTest, "test_pool_fp_mode:\n");
     test_a_thread_starts_in_the_mode_of_its_starter();
+    {
+        ::fixy::Box<Pair> const pair =
+            cc::mint_pool_host<1, 2>(::pool_host_rig::HostCtx{eff::testing::bg()}, ::fixy::thread::ThreadOptions{},
+                                     cc::WorkerPlan<1>::flat(cc::WorkerCount{1}))
+                .expect("the test starts the seat of its host");
+        test_a_waiting_caller_takes_a_job(*pair);
+    }
     {
         ::fixy::Box<Host> const host = ::pool_host_rig::mint_host();
         test_a_host(*host, "in the mode of the base");

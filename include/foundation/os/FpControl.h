@@ -595,20 +595,6 @@ template <class Body, class... Arguments>
     call_job_apart(body, arguments...);
 }
 
-// The run of the door run_in_fp_control below.  It asks nothing of the body, so only
-// the door and its test call it.
-template <class Body, class... Arguments>
-CRUCIBLE_INLINE void run_job_in_control_(FpControlWord control, Body const& body, Arguments&... arguments) noexcept {
-    if (!FpControlWord::read().has_same_control(control)) [[unlikely]] {
-        run_in_frame_of_control(control, body, arguments...);
-        return;
-    }
-    ::foundation::linear::call_lent(body, arguments...);
-    if constexpr (::foundation::has_test_oracles) {
-        CRUCIBLE_FATAL_INVARIANT(FpControlWord::read().has_same_control(control));
-    }
-}
-
 }  // namespace detail
 
 // Runs the body of a job with its arguments, in the control of the thread that
@@ -619,7 +605,14 @@ CRUCIBLE_INLINE void run_job_in_control_(FpControlWord control, Body const& body
 template <class Body, class... Arguments>
     requires FpJobBody<Body, Arguments...>
 CRUCIBLE_INLINE void run_in_fp_control(FpControlWord control, Body const& body, Arguments&... arguments) noexcept {
-    detail::run_job_in_control_(control, body, arguments...);
+    if (!FpControlWord::read().has_same_control(control)) [[unlikely]] {
+        detail::run_in_frame_of_control(control, body, arguments...);
+        return;
+    }
+    ::foundation::linear::call_lent(body, arguments...);
+    if constexpr (::foundation::has_test_oracles) {
+        CRUCIBLE_FATAL_INVARIANT(FpControlWord::read().has_same_control(control));
+    }
 }
 
 // A body that is no closure of the base binds to this overload, so the refusal gives
