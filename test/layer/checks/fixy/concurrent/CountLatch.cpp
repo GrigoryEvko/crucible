@@ -10,6 +10,7 @@
 #include <foundation/effects/Ctx.h>
 
 #include <concepts>
+#include <cstddef>
 #include <cstdint>
 #include <type_traits>
 #include <utility>
@@ -50,5 +51,11 @@ static_assert(!std::is_constructible_v<Latch, ::foundation::core::View<std::uint
 
 // The latch holds one line for the word of the groups and one for each group, and then its shape.
 static_assert(sizeof(count_latch::CountLine) == 64 && sizeof(Latch) == 5 * 64 + 64);
+
+// No latch has more slots than the scope admits (the count of the slots of
+// fixy/concurrent/SlotScope.h).
+template <std::size_t Slots>
+concept HasALatch = requires { typename CountLatch<Spin, Slots, CheckBrand>; };
+static_assert(HasALatch<1024> && !HasALatch<1025> && !HasALatch<0>);
 
 }  // namespace fixy::concurrent::detail::count_latch_checks

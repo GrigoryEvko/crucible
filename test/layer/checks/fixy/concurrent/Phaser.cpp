@@ -10,6 +10,7 @@
 #include <foundation/effects/Ctx.h>
 
 #include <concepts>
+#include <cstddef>
 #include <cstdint>
 #include <type_traits>
 #include <utility>
@@ -64,5 +65,12 @@ static_assert(!std::is_constructible_v<CheckPhaser, ::foundation::core::View<std
 static_assert(sizeof(phaser::CountLine) == 64 && sizeof(phaser::PhaseLine) == 64
               && sizeof(phaser::CompletionLine) == 64);
 static_assert(sizeof(CheckPhaser) == (4 + 1 + 1 + 4 + 4) * 64 + 64);
+
+// A phaser with the most first parties fits a frame, and no phaser has more (the count of the
+// slots of fixy/concurrent/SlotScope.h).
+template <std::size_t Parties>
+concept HasAPhaser = requires { typename Phaser<Spin, Parties, CheckBrand>; };
+static_assert(HasAPhaser<1024> && !HasAPhaser<1025> && !HasAPhaser<0>);
+static_assert(sizeof(Phaser<Spin, 1024, CheckBrand>) < std::size_t{256} << 10);
 
 }  // namespace fixy::concurrent::detail::phaser_checks

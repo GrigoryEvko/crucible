@@ -174,7 +174,7 @@ enum class Arrive : std::uint8_t {
 }  // namespace detail::phaser
 
 template <class Policy, std::size_t MaxParties, ::foundation::brand::IsBrand Brand>
-    requires WaitPolicy<Policy> && (MaxParties > 0) && (MaxParties <= 4096)
+    requires WaitPolicy<Policy> && detail::slot_scope::SlotCount<MaxParties>
 class[[= ::foundation::transfer::synchronized{}]] Phaser
     : public ::foundation::Pinned<Phaser<Policy, MaxParties, Brand>> {
 public:

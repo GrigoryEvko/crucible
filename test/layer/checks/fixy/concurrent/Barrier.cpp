@@ -10,6 +10,7 @@
 #include <foundation/effects/Ctx.h>
 
 #include <concepts>
+#include <cstddef>
 #include <cstdint>
 #include <type_traits>
 
@@ -57,5 +58,15 @@ static_assert(is_built_only_by_a_mint<Tree> && is_built_only_by_a_mint<Central>)
 static_assert(sizeof(barrier::ArrivalLine) == 64 && sizeof(barrier::ReleaseLine) == 64
               && sizeof(barrier::CountLine) == 64);
 static_assert(sizeof(Tree) == (4 + 5 + 5) * 64 + 128 && sizeof(Central) == 4 * 64);
+
+// A barrier with the most slots fits a frame, and no barrier has more (the count of the slots
+// of fixy/concurrent/SlotScope.h).
+template <std::size_t Slots>
+concept HasATree = requires { typename TreeBarrier<Spin, Slots, CheckBrand>; };
+template <std::size_t Slots>
+concept HasACentral = requires { typename CentralBarrier<Spin, Slots, CheckBrand>; };
+static_assert(HasATree<1024> && !HasATree<1025> && !HasATree<0>);
+static_assert(HasACentral<1024> && !HasACentral<1025> && !HasACentral<0>);
+static_assert(sizeof(TreeBarrier<Spin, 1024, CheckBrand>) < std::size_t{256} << 10);
 
 }  // namespace fixy::concurrent::detail::barrier_checks

@@ -102,7 +102,8 @@ struct alignas(64) CountLine {
 };
 
 // The bit of the word of the groups that a waiter sets before it sleeps (the
-// waits).  The count of the groups is at most 4096, so it never reaches the bit.
+// waits).  The count of the groups is at most max_slots of
+// fixy/concurrent/SlotScope.h, so it never reaches the bit.
 inline constexpr std::uint32_t parked_bit = std::uint32_t{1} << 31;
 
 }  // namespace detail::count_latch
@@ -143,7 +144,7 @@ public:
 };
 
 template <class Policy, std::size_t MaxArrivals, ::foundation::brand::IsBrand Brand>
-    requires WaitPolicy<Policy> && (MaxArrivals > 0) && (MaxArrivals <= 4096)
+    requires WaitPolicy<Policy> && detail::slot_scope::SlotCount<MaxArrivals>
 class[[= ::foundation::transfer::synchronized{}]] CountLatch
     : public ::foundation::Pinned<CountLatch<Policy, MaxArrivals, Brand>> {
 public:

@@ -377,7 +377,7 @@ template <class Barrier>
 }  // namespace detail::barrier
 
 template <class Policy, std::size_t MaxParticipants, ::foundation::brand::IsBrand Brand>
-    requires WaitPolicy<Policy> && (MaxParticipants > 0) && (MaxParticipants <= 4096)
+    requires WaitPolicy<Policy> && detail::slot_scope::SlotCount<MaxParticipants>
 class[[= ::foundation::transfer::synchronized{}]] TreeBarrier
     : public ::foundation::Pinned<TreeBarrier<Policy, MaxParticipants, Brand>> {
 public:
@@ -482,7 +482,7 @@ private:
 };
 
 template <class Policy, std::size_t MaxParticipants, ::foundation::brand::IsBrand Brand>
-    requires WaitPolicy<Policy> && (MaxParticipants > 0) && (MaxParticipants <= 4096)
+    requires WaitPolicy<Policy> && detail::slot_scope::SlotCount<MaxParticipants>
 class[[= ::foundation::transfer::synchronized{}]] CentralBarrier
     : public ::foundation::Pinned<CentralBarrier<Policy, MaxParticipants, Brand>> {
 public:

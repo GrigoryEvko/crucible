@@ -14,6 +14,12 @@
 //   (foundation/Brand.h).  The result of the body names no value of that
 //   brand, so no right leaves the scope.
 //
+// Count of the slots
+//   The object lives in the frame of the caller of the mint, and it has lines for
+//   each slot that its type admits.  So max_slots bounds the slots of each object.
+//   With 1024 slots, a tree barrier has 217 KB, a phaser 205 KB and a count latch
+//   74 KB.  The build refuses a frame of more than 512 KiB (-Wstack-usage).
+//
 // End of a right
 //   A right is linear and owes a consume (foundation/Linear.h).  Its one
 //   consumer gives the EndProof of the right (foundation/EndProof.h).
@@ -46,6 +52,13 @@
 #include <type_traits>
 
 namespace fixy::concurrent::detail::slot_scope {
+
+// The most slots of an object of a scope (the count of the slots).
+inline constexpr std::size_t max_slots = 1024;
+
+// A count of slots that an object of a scope admits.
+template <std::size_t Slots>
+concept SlotCount = (Slots > 0) && (Slots <= max_slots);
 
 // The groups of the slots of an object: the group of each slot, the size of
 // each group, and the counts of the slots and of the groups.  The slots of a
