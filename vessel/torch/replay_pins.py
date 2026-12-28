@@ -109,7 +109,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, Self
 import torch
 
 from tensor_names import (AUTOGRAD_CALLS, FACT_CALLS, FACT_FUNCTIONS, HOST_READS, TENSOR_FACTS, compared_names,
-                          known_functions, known_tensor_names, refused_names)
+                          known_functions, known_tensor_names, refused_names, silent_names)
 
 if TYPE_CHECKING:
     from torch import nn
@@ -1057,10 +1057,9 @@ class ForwardTrace:
     """
 
     __slots__ = ("is_active", "codes", "host_read", "refused_name", "attribute_names", "asked_tensors", "unheld_read",
-                 "reads_names",
-                 "hands_functions", "missed_names", "identity", "impure_call", "flag_read", "state_call", "hidden_ops",
-                 "namespaces", "_module", "_held", "_given", "_generation_at", "_first_new", "_storages", "_is_open",
-                 "_tool_name", "_thread", "_read_ops", "_lines")
+                 "reads_names", "hands_functions", "missed_names", "identity", "impure_call", "flag_read",
+                 "state_call", "hidden_ops", "namespaces", "_module", "_held", "_given", "_generation_at", "_first_new",
+                 "_storages", "_is_open", "_tool", "_codes_with_lines", "_tool_name", "_thread", "_read_ops", "_lines")
 
     # The traces that run.
     _running: set[Self] = set()
@@ -1097,6 +1096,9 @@ class ForwardTrace:
         self.hidden_ops: Seen | None = None
         self.namespaces: dict[types.CodeType, dict[str, Any]] = {}
         self._is_open = False
+        self._tool = 0
+        # The code objects of the program that ran, which have events of their own.
+        self._codes_with_lines: list[types.CodeType] = []
         # No other trace that runs has a tool with this name.
         self._tool_name = f"crucible replay {id(self)}"
         self._thread = 0
@@ -1106,7 +1108,7 @@ class ForwardTrace:
     def __enter__(self) -> Self:
         """Take a tool id and start the events, or stay inactive when each id is in use."""
         # The first call of each function fills its table, which must stay out of the trace.
-        silent = known_tensor_names() - compared_names()
+        silent = silent_names()
         known_functions()
         monitoring = sys.monitoring
         self._thread = threading.get_ident()
@@ -1126,9 +1128,12 @@ class ForwardTrace:
             self.end()
             return self
         self.is_active = True
+        self._tool = tool
         for event, callback in self._callbacks().items():
             monitoring.register_callback(tool, event, callback)
-        monitoring.set_events(tool, functools.reduce(operator.or_, self._callbacks()))
+        # The start of a function of the program turns on the events of its lines (_on_start).
+        events = monitoring.events
+        monitoring.set_events(tool, events.PY_START | events.CALL | events.RAISE)
         try:
             if self._module is not None and self._module.reads_names:
                 gc.callbacks.append(self._on_collect)
@@ -1180,6 +1185,9 @@ class ForwardTrace:
             if monitoring.get_tool(tool) != self._tool_name:
                 continue
             monitoring.set_events(tool, 0)
+            # CPython keeps the events of a code object after the tool gives its id back, up to the next run of it.
+            for code in self._codes_with_lines:
+                monitoring.set_local_events(tool, code, 0)
             for event in self._callbacks():
                 monitoring.register_callback(tool, event, None)
             monitoring.free_tool_id(tool)
@@ -1194,7 +1202,12 @@ class ForwardTrace:
 
     def _on_start(self, code: types.CodeType, _offset: int) -> None:
         """Keep the code object of a function that starts, and its globals, and the first hash of a tensor that a line
-        of the program asks for."""
+        of the program asks for.
+
+        Only the lines and the returns of the program count, so only its code
+        objects get these two events.  CPython then puts no line event into the
+        code of a library, which most of the code of a forward is.
+        """
         if threading.get_ident() != self._thread:
             return
         if code is _TENSOR_HASH and self.identity is None:
@@ -1205,26 +1218,24 @@ class ForwardTrace:
         if code in self.codes:
             return
         self.codes.add(code)
+        if not is_library_code(code):
+            events = sys.monitoring.events
+            self._codes_with_lines.append(code)
+            sys.monitoring.set_local_events(self._tool, code, events.LINE | events.PY_RETURN)
         if code.co_qualname == "CrucibleNative.unrecorded" and is_library_code(code):
             self.hidden_ops = self.hidden_ops or self._seen(code.co_qualname)
         # The caller of this function is the frame that starts.
         self.namespaces[code] = sys._getframe(1).f_globals
 
-    def _on_line(self, code: types.CodeType, line: int) -> Any:
-        """Keep a line of the program that starts.  A line of a library gives no event again."""
-        if is_library_code(code):
-            return sys.monitoring.DISABLE
+    def _on_line(self, code: types.CodeType, line: int) -> None:
+        """Keep a line of the program that starts."""
         self._keep_line(code, line)
-        return None
 
-    def _on_return(self, code: types.CodeType, _offset: int, _value: Any) -> Any:
+    def _on_return(self, _code: types.CodeType, _offset: int, _value: Any) -> None:
         """Keep the line that a function of the program returns to, because the rest of that line gives no event."""
-        if is_library_code(code):
-            return sys.monitoring.DISABLE
         frame = self._program_frame(sys._getframe(1).f_back)
         if frame is not None:
             self._keep_line(frame.f_code, frame.f_lineno)
-        return None
 
     def _on_raise(self, code: types.CodeType, offset: int, _error: BaseException) -> None:
         """Keep each held tensor when an instruction raises an error (_ERRORS_OF_NAMES).

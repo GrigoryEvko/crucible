@@ -205,6 +205,12 @@ def compared_names() -> frozenset[str]:
 
 
 @functools.cache
+def silent_names() -> frozenset[str]:
+    """Each known name whose answer needs no compare, so the reader of names tells nobody of it."""
+    return known_tensor_names() - compared_names()
+
+
+@functools.cache
 def known_functions() -> frozenset[str]:
     """The name of each function of C of torch that a forward can give a tensor to in a replay."""
     listed = (name for names in KNOWN_FUNCTIONS.values() for name in names.split())

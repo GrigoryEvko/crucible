@@ -14,6 +14,8 @@ known names.
                hash of its objects and of its classes, and no __torch_function__ of
                a class of tensors and of a mode, for a tensor that the pins hold,
                for one that they do not hold and for one that the forward makes
+    lines      only code of the program gives an event for its lines, also when code of
+               a library starts it, and the end of the trace leaves none behind
     modules    the trace knows the module of a function of each kind
     kept       a traced forward leaves no tensor alive in a cache
     pace       a forward that makes a class in each call and changes its sizes in turn
@@ -70,7 +72,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from case_runner import run_cases
 from crucible_native import CrucibleNative, ReplayOutcome, VerifyPace, _DispatchLib
-from replay_pins import ForwardTrace, NameRecorder, ReplayPins, _module_of
+from replay_pins import ForwardTrace, NameRecorder, ReplayPins, _module_of, is_library_code
 from test_name_reader import CALLS, CLASSES, WIDTH, fields_of, module, warm_classes
 
 
@@ -359,6 +361,37 @@ def judge_no_code() -> list[str]:
     more = [[name for name in set(row) if row.count(name) > rows[0].count(name)] for row in rows[1:]]
     if more != [[], []]:
         problems.append(f"a trace runs {more[0]} of the program, and with a recorder {more[1]}")
+    return problems
+
+
+def double(value: float) -> float:
+    """Give two times a value, on two lines."""
+    result = value * 2.0
+    return result
+
+
+def judge_lines() -> list[str]:
+    """Let code of torch call a function of the program back in two traces, and read the events of both code objects."""
+    pytree = torch.utils._pytree
+    problems = []
+    monitoring = sys.monitoring
+    of_program = monitoring.events.LINE | monitoring.events.PY_RETURN
+    for _ in range(2):
+        with ForwardTrace(lambda: 0, module()) as trace:
+            pytree.tree_map(double, [1.0, 2.0])
+            tool = next(tool for tool in (3, 4) if monitoring.get_tool(tool) is not None)
+            held = [monitoring.get_local_events(tool, code) for code in (double.__code__, pytree.tree_map.__code__)]
+            wrong = [code.co_qualname for code in list(trace.codes)
+                     if (monitoring.get_local_events(tool, code) == of_program) == is_library_code(code)]
+        lines = {(kept.code, kept.line - kept.code.co_firstlineno) for kept in trace._lines}
+        if held != [of_program, 0] or wrong or not lines or {code for code, _ in lines} - trace.codes:
+            problems.append(f"the events of the two code objects are {held}, the wrong ones are {wrong}, and the lines "
+                            f"are {lines}")
+        monitoring.use_tool_id(tool, "another tool")
+        left = [monitoring.get_local_events(tool, code) for code in trace.codes]
+        monitoring.free_tool_id(tool)
+        if any(left):
+            problems.append(f"the end of the trace leaves the events {left}")
     return problems
 
 
@@ -830,6 +863,7 @@ CASES: dict[str, Callable[[], list[str]]] = {
     "stopped": judge_stopped,
     "interrupted": judge_interrupted,
     "no code": judge_no_code,
+    "lines": judge_lines,
     "modules": judge_modules,
     "kept": judge_kept,
     "pace": judge_pace,

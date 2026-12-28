@@ -36,8 +36,9 @@ program that ran it.
     closure       a forward that reads a list from a closure cell refuses with
                   the name of the cell
     line of ...   a refusal names the line of an operator, of a call after
-                  another call on one line, of an op in a submodule, of a read
-                  that runs no op, of a list and of a write
+                  another call on one line, of an op in a submodule, of a function
+                  that code of torch calls back, of a read that runs no op, of a
+                  list and of a write
     foreign       a forward that branches on an attribute of an object that is
                   no module makes the next call STALE at each change of the
                   attribute, with the eager result of the new value
@@ -420,6 +421,10 @@ REFUSED_LINE = PRELUDE + """
 def double(x):
     y = x * 2.0
     return y
+
+def branch(x):
+    y = x + 1.0
+    return y * (3.0 if y.sum() > 0 else 2.0)
 
 class Inner(nn.Module):
     def forward(self, x):
@@ -1718,6 +1723,7 @@ CASES = {
     "line of an operator": refused_line("y = y * 2.0\nif y.sum() > 0:\n    y = y + 1.0", 3),
     "line after a call of the program": refused_line("y = double(y) + double(y).mean().item()", 2),
     "line of a submodule": refused_line("y = self.inner(y)", 2, "Inner.forward"),
+    "line of a callback of torch": refused_line("y = torch.utils._pytree.tree_map(branch, [y])[0]", 2, "branch"),
     "line of a read with no op": refused_line("z = y * 2.0\ny = z + y.tolist()[0][0]", 3),
     "line of a list": refused_line("z = y * 2.0\ny = z * self.sizes[0]", 3),
     "line of a write": refused_line("z = y * 2.0\nself.calls += 1\ny = z", 3),
