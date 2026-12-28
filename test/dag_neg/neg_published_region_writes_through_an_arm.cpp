@@ -9,11 +9,11 @@
 #include <crucible/MerkleDag.h>
 #include <fixy/handle/Published.h>
 
+#include "../fixy/publish_stage.h"
+
 namespace {
 
-struct PublishesRegions {
-    using published_type = crucible::RegionNode;
-};
+using PublishesRegions = ::crucible_test::PublishStage<crucible::RegionNode>;
 
 }  // namespace
 
@@ -25,7 +25,7 @@ int main() {
             return crucible::mint_dag_node<crucible::RegionNode>(::foundation::effects::testing::test().alloc, frame)
                 .weaken();
         });
-    const auto published = ::fixy::handle::mint_published(PublishesRegions{}, region);
+    const auto published = ::fixy::handle::mint_published(PublishesRegions::open(), region);
     for (const crucible::DagRef<crucible::TraceNode const> continuation : published.get().next) {
         for (const crucible::DagRef<crucible::BranchNode const> branch : continuation->as_branch()) {
             for (crucible::BranchNode::Arm const& arm : branch->arms()) {

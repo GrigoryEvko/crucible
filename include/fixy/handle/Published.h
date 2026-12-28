@@ -29,7 +29,17 @@
 // A proof names the type that its stage publishes with the member alias
 // published_type.  A Published owns nothing: the owner of the object keeps
 // it alive, and a Published dangles when the owner ends the object.
+//
+// The proof is a token of the thread of its stage (StageToken): a class of one
+// thread (ThreadProof of fixy/handle/ProofCell.h) that no caller builds with
+// braces.  So a class of a caller with the alias alone is no proof.
+//
+// Limits: the mint reads the form of the token.  It cannot tell the token of a
+// stage from a class of the same form that a caller writes with its own door.
+// The caller of the mint can also still hold a Ref that writes the object, and
+// the mint does not take that Ref away.
 
+#include <fixy/handle/ProofCell.h>
 #include <foundation/Brand.h>
 #include <foundation/Transfer.h>
 #include <foundation/core/Ref.h>
@@ -38,10 +48,15 @@
 
 namespace fixy::handle {
 
+// A proof that no caller builds with braces: a token of one thread with no public
+// default constructor, and no aggregate.
+template <class Proof>
+concept StageToken = ThreadProof<Proof> && !std::is_aggregate_v<Proof> && !std::is_default_constructible_v<Proof>;
+
 // The proof of the stage publishes objects of T, and two threads can read a
 // const T.
 template <class Proof, class T>
-concept CanPublish = requires { typename Proof::published_type; }
+concept CanPublish = StageToken<Proof> && requires { typename Proof::published_type; }
                   && std::is_same_v<typename Proof::published_type, T> && ::foundation::transfer::Shareable<T const>;
 
 template <class Const, ::foundation::brand::IsFreshBrand Brand>
@@ -108,5 +123,14 @@ mint_published(Proof const& /*proof*/, ::foundation::core::Ref<T, Brand> object)
     ::foundation::core::Ref<std::remove_const_t<T> const, Brand> const target = object;
     return Published<std::remove_const_t<T>, Brand>{published_key{}, target};
 }
+
+// A class that names the published type and that each caller can build binds to
+// this overload, so the refusal gives its reason.
+template <class Proof, class T, ::foundation::brand::IsFreshBrand Brand>
+    requires(!StageToken<Proof>) && requires { typename Proof::published_type; }
+void mint_published(Proof const& proof, ::foundation::core::Ref<T, Brand> object) =
+    delete("each caller can build this class, so it proves no last write of the object: give the proof that the stage "
+           "hands to its body, a token of one thread with no public constructor (StageToken of "
+           "fixy/handle/Published.h)");
 
 }  // namespace fixy::handle

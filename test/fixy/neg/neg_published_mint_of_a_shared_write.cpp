@@ -9,6 +9,8 @@
 
 #include <foundation/core/Ref.h>
 
+#include "../publish_stage.h"
+
 namespace {
 
 struct Store final {};
@@ -18,15 +20,13 @@ struct HoldsBorrow {
     int& target;
 };
 
-struct PublishesAddresses {
-    using published_type = HoldsBorrow;
-};
+using PublishesAddresses = ::crucible_test::PublishStage<HoldsBorrow>;
 
 }  // namespace
 
 int main() {
     int value = 0;
     HoldsBorrow const object{value};
-    const auto published = ::fixy::handle::mint_published(PublishesAddresses{}, ::foundation::core::to(object));
+    const auto published = ::fixy::handle::mint_published(PublishesAddresses::open(), ::foundation::core::to(object));
     return published.get().target;
 }

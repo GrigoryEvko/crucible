@@ -9,21 +9,21 @@
 
 #include <foundation/core/Ref.h>
 
+#include "../publish_stage.h"
+
 namespace {
 
 struct Plain {
     int value = 0;
 };
 
-struct PublishesPlain {
-    using published_type = Plain;
-};
+using PublishesPlain = ::crucible_test::PublishStage<Plain>;
 
 }  // namespace
 
 int main() {
     Plain const object{};
     const auto published = ::fixy::handle::mint_published(
-        PublishesPlain{}, ::foundation::core::erase_brand(::foundation::core::to(object)));
+        PublishesPlain::open(), ::foundation::core::erase_brand(::foundation::core::to(object)));
     return published.get().value;
 }

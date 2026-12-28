@@ -8335,6 +8335,14 @@ fixy_neg_compile_test(neg_handle_lazy_channel_mint_without_context
 fixy_neg_compile_test(neg_published_mint_without_a_proof
   "required for the satisfaction of .CanPublish<Proof, typename std::remove_const<T>::type>. \\[with Proof = <unnamed>::NamesNothing. T = const <unnamed>::Plain\\]"
   "no matching function for call to .mint_published")
+# A class that each caller can build is no proof of a stage, also with the marks of a
+# token of one thread.
+fixy_neg_compile_test(neg_published_mint_by_a_self_made_class
+  "use of deleted function .void fixy::handle::mint_published\\(const Proof&, foundation::core::Ref<T, Brand>\\) .with Proof = .*::SelfMade"
+  "each caller can build this class, so it proves no last write of the object")
+fixy_neg_compile_test(neg_published_mint_by_a_marked_class
+  "use of deleted function .void fixy::handle::mint_published\\(const Proof&, foundation::core::Ref<T, Brand>\\) .with Proof = .*::Marked"
+  "each caller can build this class, so it proves no last write of the object")
 fixy_neg_compile_test(neg_published_mint_of_a_shared_write
   "required for the satisfaction of .Shareable<const T>. \\[with T = <unnamed>::HoldsBorrow\\]"
   "no matching function for call to .mint_published")

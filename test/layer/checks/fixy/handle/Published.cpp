@@ -8,6 +8,8 @@
 
 #include <type_traits>
 
+#include "../../../../fixy/publish_stage.h"
+
 namespace fixy::handle {
 
 namespace detail::published_checks {
@@ -24,11 +26,15 @@ struct Plain {
 struct HoldsBorrow {
     int& target;
 };
-struct PublishesPlain {
+using PublishesPlain = ::crucible_test::PublishStage<Plain>;
+using PublishesAddresses = ::crucible_test::PublishStage<HoldsBorrow>;
+// Classes with the alias that each caller can build: a plain one, and one that states
+// the marks of a token.
+struct SelfMade {
     using published_type = Plain;
 };
-struct PublishesAddresses {
-    using published_type = HoldsBorrow;
+struct[[= ::foundation::transfer::thread_bound{}]][[= ::foundation::transfer::not_shareable{}]] MarkedSelfMade {
+    using published_type = Plain;
 };
 
 // The mint takes a proof that publishes the type, of a type whose const
@@ -36,6 +42,7 @@ struct PublishesAddresses {
 static_assert(CanPublish<PublishesPlain, Plain>);
 static_assert(!CanPublish<PublishesPlain, HoldsBorrow> && !CanPublish<Plain, Plain>);
 static_assert(!CanPublish<PublishesAddresses, HoldsBorrow>);
+static_assert(!CanPublish<SelfMade, Plain> && !CanPublish<MarkedSelfMade, Plain>);
 
 // A Published takes a fresh brand: the erased brand gives no Published.
 template <class Brand>
@@ -58,9 +65,9 @@ static_assert(!std::is_convertible_v<Published<Plain, Store>, Published<Plain, O
 consteval bool names_its_object() {
     Plain const first{.value = 3};
     Plain second{.value = 3};
-    const Published<Plain, Store> one = mint_published(PublishesPlain{}, ::foundation::core::to(first));
-    const Published<Plain, Store> again = mint_published(PublishesPlain{}, ::foundation::core::to(first));
-    const Published<Plain, Store> other = mint_published(PublishesPlain{}, ::foundation::core::to(second));
+    const Published<Plain, Store> one = mint_published(PublishesPlain::open(), ::foundation::core::to(first));
+    const Published<Plain, Store> again = mint_published(PublishesPlain::open(), ::foundation::core::to(first));
+    const Published<Plain, Store> other = mint_published(PublishesPlain::open(), ::foundation::core::to(second));
     return one.get().value == 3 && one == again && !(one == other);
 }
 static_assert(names_its_object());
