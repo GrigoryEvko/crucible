@@ -9,6 +9,10 @@
 // The replay refuses an op of a tail whose live op gives no tail, and a live
 // op with a tail whose region op binds none of it.  Each refusal ends the
 // process, in a child.
+//
+// The program also fills the tail ring, the trace ring and the metadata log of a
+// Vigil, because the pipeline that it holds back for that takes most of the time
+// of these tests.
 
 #include "vigil_dispatch.h"
 
@@ -704,3 +708,23 @@ void test_a_second_live_tail_is_refused(::fixy::TestRunnerCtx const& test) {
 }
 
 }  // namespace test_vigil_dispatch
+
+#include "test_vigil_dispatch_ops.cpp"
+
+int main() {
+    using namespace test_vigil_dispatch;
+    ::fixy::report(::fixy::Sink::Out, "test_vigil_dispatch_tails:\n");
+    ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
+    test_an_op_of_a_tail_with_no_live_tail_is_refused(test);
+    test_a_live_tail_that_the_region_does_not_bind_is_refused(test);
+    test_a_second_live_tail_is_refused(test);
+    test_dispatch_binds_each_scalar_of_a_tail();
+    test_a_data_scalar_past_the_tail_is_counted();
+    test_a_forward_with_more_tails_than_the_ring_gets_a_region();
+    test_steps_with_more_tails_than_the_ring_give_a_region();
+    test_a_refused_tail_counts_and_asks_the_drain_stage();
+    test_forwards_that_a_full_trace_ring_cut_get_no_region();
+    test_a_forward_with_refused_records_gets_no_region();
+    ::fixy::check::pass(kTest, "test_vigil_dispatch_tails: all tests passed\n");
+    return 0;
+}

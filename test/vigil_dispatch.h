@@ -1,10 +1,12 @@
 #pragma once
 
-// The shared part of test_vigil_dispatch: the context of the test, the
-// synthetic op stream, the helpers that feed it to a Vigil, and the tests of
-// each group.  The helpers, the compile-time checks and main are in
-// test_vigil_dispatch.cpp.  Each other source file of the test holds one group
-// of tests, and test_vigil_dispatch.cpp includes it by name.
+// The shared part of test_vigil_dispatch and test_vigil_dispatch_tails: the
+// context of the test, the synthetic op stream, the helpers that feed it to a
+// Vigil, and the tests of each group.  The helpers are in
+// test_vigil_dispatch_ops.cpp, which both programs include by name.  Each other
+// source file holds one group of tests.  test_vigil_dispatch_tails.cpp is a
+// program with a main of its own, and test_vigil_dispatch.cpp includes each other
+// group by name.
 
 #include <crucible/Vigil.h>
 #include <fixy/Ctx.h>
@@ -106,8 +108,9 @@ void test_dispatch_pure_divergence_and_recovery();
 // The data scalars of a replayed region (test_vigil_dispatch_scalars.cpp).
 void test_dispatch_binds_each_data_scalar();
 
-// The tail of an op (test_vigil_dispatch_tails.cpp).  Each refusal runs in a
-// child process, so main runs the refusals first.
+// The tail of an op and the full rings (test_vigil_dispatch_tails.cpp).  Each
+// refusal runs in a child process, so the main of that program runs the refusals
+// first.
 void test_an_op_of_a_tail_with_no_live_tail_is_refused(::fixy::TestRunnerCtx const& test);
 void test_a_live_tail_that_the_region_does_not_bind_is_refused(::fixy::TestRunnerCtx const& test);
 void test_a_second_live_tail_is_refused(::fixy::TestRunnerCtx const& test);

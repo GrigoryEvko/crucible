@@ -8,8 +8,9 @@
 // Each file also parses alone (crucible_test of test/CMakeLists.txt):
 //
 //   vigil_dispatch.h                      the shared part
-//   this file                             the helpers, the compile-time
-//                                         checks and main
+//   this file                             the compile-time checks and main
+//   ..._ops.cpp                           the synthetic op stream and its
+//                                         helpers
 //   ..._threads.cpp                       the producer thread gate
 //   ..._replay.cpp                        replay, divergence and recovery
 //   ..._alignment.cpp                     the alignment to the head of a
@@ -23,9 +24,11 @@
 //                                         dispatch_op
 //   ..._scalars.cpp                       the data scalars of a replayed
 //                                         region
-//   ..._tails.cpp                         the tail of an op
 //   ..._watch.cpp                        the watch of the outputs of an
 //                                         iteration
+//
+// test_vigil_dispatch_tails.cpp is a program of its own, with the tail of an op
+// and the full rings.
 
 #include "vigil_dispatch.h"
 
@@ -33,88 +36,14 @@
 #include <fixy/Ctx.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
-#include "vigil_harness.h"
 #include <fixy/Core.h>
 #include <fixy/check/Check.h>
-#include <bit>
 #include <cstdint>
 #include <cstdio>
 
 using namespace crucible;
 
 namespace test_vigil_dispatch {
-
-void* fake_ptr(uint32_t iter, uint32_t op) {
-    return std::bit_cast<void*>(static_cast<std::uintptr_t>((iter + 1) * 0x100000 + (op + 1) * 0x1000));
-}
-
-TensorMeta make_meta(void* data_ptr) {
-    TensorMeta m{};
-    m.set_shape(::crucible::vector_tensor_shape(::crucible::tensor_dim(1024)));
-    m.dtype = ScalarType::Float;
-    m.device_type = DeviceType::CPU;
-    m.device_idx = 0;
-    m.layout = Layout::Strided;
-    m.data_ptr = external_data_ptr(data_ptr);
-    return m;
-}
-
-OpData make_op(uint32_t iter, uint32_t op_idx) {
-    OpData d;
-    d.entry.schema_hash = SCHEMA[op_idx];
-    d.entry.shape_hash = SHAPE[op_idx];
-    d.entry.num_inputs = (op_idx == 0) ? 0 : 1;
-    d.entry.num_outputs = 1;
-
-    d.metas = ::fixy::build_fixed_array<TensorMeta, decltype(d.metas)::size()>([iter, op_idx](auto run) noexcept {
-        uint16_t idx = 0;
-        if (op_idx > 0) {
-            auto input = run.get_mut(idx++).expect("a test reads an element at or past the count of its array");
-            *input = make_meta(fake_ptr(iter, op_idx - 1));
-        }
-        auto output = run.get_mut(idx++).expect("a test reads an element at or past the count of its array");
-        *output = make_meta(fake_ptr(iter, op_idx));
-    });
-    d.n_metas = static_cast<uint16_t>(d.entry.num_inputs + d.entry.num_outputs);
-    return d;
-}
-
-void feed_record(Vigil& vigil, uint32_t iter) {
-    for (uint32_t i = 0; i < NUM_OPS; i++) {
-        auto d = make_op(iter, i);
-        (void)crucible::test::record_synthetic(vigil, d.entry, d.metas, d.n_metas);
-    }
-}
-
-void feed_trigger(Vigil& vigil, uint32_t iter) {
-    for (uint32_t i = 0; i < IterationDetector::K; i++) {
-        auto d = make_op(iter, i);
-        (void)crucible::test::record_synthetic(vigil, d.entry, d.metas, d.n_metas);
-    }
-}
-
-void align_and_activate(Vigil& vigil, uint32_t iter) {
-    for (uint32_t i = 0; i < K; i++) {
-        // The mode reports the replay, not the publication, so it stays
-        // RECORDING through every alignment op before the last one.
-        CRUCIBLE_TEST_ASSERT(kTest,
-                             !vigil.is_compiled() && "the mode must not report a replay before the context activates");
-        auto d = make_op(iter, i);
-        auto r = crucible::test::dispatch_synthetic(vigil, d.entry, d.metas, d.n_metas);
-        CRUCIBLE_TEST_ASSERT(kTest, r.is_record() && "alignment ops should return RECORD");
-        CRUCIBLE_FATAL_INVARIANT(r.compiled().is_none());
-    }
-    CRUCIBLE_TEST_ASSERT(kTest,
-                         vigil.context().is_compiled() && "CrucibleContext should be compiled after K alignment ops");
-    CRUCIBLE_TEST_ASSERT(kTest, vigil.is_compiled() && "the mode must report the replay once the context activates");
-
-    for (uint32_t i = K; i < NUM_OPS; i++) {
-        auto d = make_op(iter, i);
-        auto r = crucible::test::dispatch_synthetic(vigil, d.entry, d.metas, d.n_metas);
-        CRUCIBLE_TEST_ASSERT(kTest, r.is_compiled());
-        CRUCIBLE_FATAL_INVARIANT(crucible::test::compiled_op_index_of(r) == OpIndex{i});
-    }
-}
 
 // True when a call of dispatch_op_pure with a context of type Ctx compiles.
 template <class Ctx>
@@ -150,12 +79,12 @@ static_assert(sizeof(DispatchResult) == 8);
 #include "test_vigil_dispatch_alignment.cpp"
 #include "test_vigil_dispatch_built.cpp"
 #include "test_vigil_dispatch_exits.cpp"
+#include "test_vigil_dispatch_ops.cpp"
 #include "test_vigil_dispatch_pool.cpp"
 #include "test_vigil_dispatch_pure.cpp"
 #include "test_vigil_dispatch_pure_recovery.cpp"
 #include "test_vigil_dispatch_replay.cpp"
 #include "test_vigil_dispatch_scalars.cpp"
-#include "test_vigil_dispatch_tails.cpp"
 #include "test_vigil_dispatch_threads.cpp"
 #include "test_vigil_dispatch_watch.cpp"
 
@@ -170,9 +99,6 @@ int main() {
     test_released_claim_lets_another_thread_claim(test);
     test_a_release_inside_a_nest_ends_the_process(test);
     test_try_claim_refuses_a_wrong_thread(test);
-    test_an_op_of_a_tail_with_no_live_tail_is_refused(test);
-    test_a_live_tail_that_the_region_does_not_bind_is_refused(test);
-    test_a_second_live_tail_is_refused(test);
     test_dispatch_basic();
     test_dispatch_divergence();
     test_dispatch_recovery();
@@ -203,13 +129,6 @@ int main() {
     test_dispatch_built_matches_dispatch_op();
     test_dispatch_pure_divergence_and_recovery();
     test_dispatch_binds_each_data_scalar();
-    test_dispatch_binds_each_scalar_of_a_tail();
-    test_a_data_scalar_past_the_tail_is_counted();
-    test_a_forward_with_more_tails_than_the_ring_gets_a_region();
-    test_steps_with_more_tails_than_the_ring_give_a_region();
-    test_a_refused_tail_counts_and_asks_the_drain_stage();
-    test_forwards_that_a_full_trace_ring_cut_get_no_region();
-    test_a_forward_with_refused_records_gets_no_region();
     test_output_watch_names_the_slot_of_each_output();
     ::fixy::check::pass(kTest, "test_vigil_dispatch: all tests passed\n");
     return 0;

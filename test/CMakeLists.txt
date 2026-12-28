@@ -589,8 +589,11 @@ crucible_contract_ignore_target(test_fatal_invariants_under_ignore)
 # report the message, and the rule layer-boundary gives the unit no finding.
 crucible_test(test_contract_message)
 # Each group of tests is a source file of its own, and test_vigil_dispatch.cpp
-# includes each of them by name.  One unit then compiles the Vigil one time.
+# includes each of them by name.  One unit then compiles the Vigil one time.  The
+# group with the full rings takes as long as all the others, so it is a program of
+# its own, and the two run at the same time.
 crucible_test(test_vigil_dispatch)
+crucible_test(test_vigil_dispatch_tails)
 # The run of each model test is in several source files: the op packets,
 # the compiled replay, and the run up to the memory plan with main.  The file
 # with main includes the others by name.
