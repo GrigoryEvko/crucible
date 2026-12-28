@@ -661,6 +661,7 @@ struct message_counts {
 // the caller, and as a template parameter the type states where it comes from.
 template <typename Position, typename Peer, typename Sender, typename Read, typename Resource,
           typename Payload = ::foundation::linear::lent_result_t<Read&, Resource&>>
+    requires IsLentForm<Resource>
 [[nodiscard]] constexpr Payload read_payload_once(Read& read, Resource& resource, const CrashCellCore& cell,
                                                   std::uint64_t received) {
     if constexpr (!std::is_same_v<Sender, Peer>) {
@@ -691,6 +692,7 @@ template <typename Position, typename Peer, typename Sender, typename Read, type
 // against 833.  With work of up to 200 multiplies there it was higher.
 template <typename Position, typename Peer, typename Sender, typename Read, typename Resource,
           typename Payload = ::foundation::linear::lent_result_t<Read&, Resource&>>
+    requires IsLentForm<Resource>
 [[nodiscard]] [[gnu::cold, gnu::noinline]] Payload wait_for_payload(Read& read, Resource& resource,
                                                                     const CrashCellCore& cell, std::uint64_t received,
                                                                     watch::endpoint_id endpoint) {
@@ -753,6 +755,7 @@ template <typename Position, typename Peer, typename Sender, typename Read, type
 // nothing, so it is outlined and cold.  It keeps the mark, as wait_for_payload
 // does: a tighter poll can take the line from the writer more often.
 template <bool IsFromPeer, typename Poll, typename Resource>
+    requires IsLentForm<Resource>
 [[nodiscard]] [[gnu::cold, gnu::noinline]] ::fixy::Option<LabelWord>
 wait_for_word(Poll& poll, Resource& resource, const CrashCellCore& cell, std::uint64_t received,
               watch::endpoint_id endpoint) {

@@ -119,7 +119,8 @@ concept WriteTransport = WriteShape<F, Resource, T> && ::foundation::core::Frame
 // writing.  The reason of each refused shape ends with it.
 #define CRUCIBLE_LENT_RESOURCE_CURE                                                                            \
     "  A step lends a Resource that has a borrow slot as const, so a transport over it takes Resource const& " \
-    "(LentResource of fixy/session/Admission.h)."
+    "(LentResource of fixy/session/Admission.h).  A plain count that such a transport moves is a mutable "     \
+    "member of the Resource."
 
 // The reason of the deleted twin of each send of a linear payload, for a
 // write that has no write shape of a linear payload.
@@ -229,6 +230,7 @@ struct no_stop {
 // probable cause is that a tighter poll takes the line from the writer more
 // often.
 template <typename T, typename Transport, typename Stop, typename Resource>
+    requires IsLentForm<Resource>
 [[gnu::cold, gnu::noinline]] auto
 wait_for_arrival(Transport& transport, Stop& stop, Resource& resource,
                  watch::endpoint_id endpoint) noexcept(read_is_nothrow<Transport, Resource, T>()
@@ -258,6 +260,7 @@ wait_for_arrival(Transport& transport, Stop& stop, Resource& resource,
 // no result.  It keeps the cold mark, as wait_for_arrival does: a tighter poll
 // can take the line from the writer more often.
 template <typename Transport, typename Stop, typename Resource, typename T>
+    requires IsLentForm<Resource>
 [[gnu::cold, gnu::noinline]] auto
 wait_for_room(Transport& transport, Stop& stop, Resource& resource, T& value, watch::endpoint_id endpoint) noexcept(
     ::foundation::linear::LentNothrowCall<Transport&, Resource&, T&> && ::foundation::linear::LentNothrowCall<Stop&>
@@ -296,6 +299,7 @@ wait_for_room(Transport& transport, Stop& stop, Resource& resource, T& value, wa
 // the cold mark, as wait_for_arrival does: a tighter poll can take the line
 // from the writer more often.
 template <typename Transport, typename Stop, typename Resource, typename T>
+    requires IsLentForm<Resource>
 [[gnu::cold, gnu::noinline, gnu::flatten]] auto wait_for_room_moved(
     Transport& transport, Stop& stop, Resource& resource, T value,
     watch::endpoint_id endpoint) noexcept(::foundation::linear::LentNothrowCall<Transport&, Resource&, T&&>

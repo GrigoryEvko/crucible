@@ -4251,6 +4251,14 @@ fixy_neg_compile_test(neg_sess_resource_holds_a_mutable_view
   "use of deleted function .void fixy::session::mint_session\\(const Ctx&, Resource, MintSite\\)"
   ": \\[Resource_Keeps_A_Borrow\\] a transport of the session can write a borrow slot of the Resource"
   "Resource = neg_sess_resource_holds_a_mutable_view_types::Wire")
+fixy_neg_compile_test(neg_sess_resource_gives_a_slot_through_a_callback
+  "use of deleted function .void fixy::session::mint_session\\(const Ctx&, Resource, MintSite\\)"
+  "or behind an erased object, such as a CallRef or a pointer to void"
+  "Resource = neg_sess_resource_gives_a_slot_through_a_callback_types::Port")
+fixy_neg_compile_test(neg_sess_resource_hands_a_view_to_a_callback
+  "use of deleted function .void fixy::session::mint_session\\(const Ctx&, Resource, MintSite\\)"
+  "or behind an erased object, such as a CallRef or a pointer to void"
+  "Resource = neg_sess_resource_hands_a_view_to_a_callback_types::Port")
 fixy_neg_compile_test(neg_sess_token_send_holds_linear
   "use of deleted function .void fixy::session::SessionHandle<fixy::session::Send<T, R>, Resource, LoopCtx, Policy, PS>::send\\(Transport\\) &&"
   "the body holds a linear value by value, and the door calls it with no consume")

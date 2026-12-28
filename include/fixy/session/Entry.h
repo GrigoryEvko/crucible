@@ -81,12 +81,7 @@ template <typename Proto, AbandonmentPolicy Policy = DefaultAbandonmentPolicy, t
 // session (KeepsNoLentBorrow of fixy/session/Admission.h).
 template <typename Proto, AbandonmentPolicy Policy = DefaultAbandonmentPolicy, typename Ctx, typename Resource>
     requires SessionResource<Resource> && (!ReachesAChannelPole<Resource>) && (!KeepsNoLentBorrow<Resource>)
-void mint_session(Ctx const&, Resource, MintSite = {}) = delete(
-    "[Resource_Keeps_A_Borrow] a transport of the session can write a borrow slot of the Resource, also through a "
-    "const Resource: a slot behind a pointer or a borrow, or in a mutable member.  A borrow of a local of the "
-    "transport would outlive the local there.  Let the Resource name an object that holds plain values or an owner of "
-    "plain values, such as a FixedList of integers.  A class of the standard library that holds a raw pointer, such "
-    "as a std::deque or a std::mutex, counts as a slot.");
+void mint_session(Ctx const&, Resource, MintSite = {}) = delete(CRUCIBLE_RESOURCE_KEEPS_A_BORROW_REFUSAL);
 
 // A carrier that states no reach gets no session, and a carrier that leaves
 // its process gets no protocol with no versions (CarrierFitsReach of

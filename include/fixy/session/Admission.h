@@ -21,6 +21,7 @@
 #include <foundation/Transfer.h>
 #include <foundation/core/CaptureStore.h>
 #include <foundation/core/DoorGates.h>
+#include <foundation/core/Frame.h>
 #include <foundation/core/TypeWalk.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Row.h>
@@ -762,10 +763,12 @@ concept ReachesAChannelPole = detail::reaches_a_channel_pole(^^Resource);
 //   - KeepsNoLentBorrow is the question of each mint.  Const does not reach
 //     the target of a pointer, the target of a borrow or a mutable member.  So
 //     a Resource that can keep a borrow there, such as one with a pointer to a
-//     mailbox of Views, gets no session.
+//     mailbox of Views, gets no session.  The same holds for a Resource that
+//     reaches an erased object, such as a CallRef or a pointer to void: its
+//     type does not show what a call or a cast behind it can keep.
 //
-// The walk of foundation/core/CaptureStore.h answers both, and it names what a
-// borrow slot is.
+// The walk of foundation/core/CaptureStore.h names what a borrow slot is, and
+// ReachesNoErasedObject of foundation/core/Frame.h finds an erased object.
 
 // True when a step lends the Resource for writing: a Resource with no borrow
 // slot can keep no borrow, so its transport may write it.  A pole of a channel
@@ -779,14 +782,27 @@ using LentResource = std::conditional_t<LentForWriting<Resource>, std::remove_re
                                         std::remove_reference_t<Resource> const>;
 
 // True for a Resource in the form of the loan.  Each function that calls a
-// transport asks it, so a step that forgets the form does not compile.
+// transport asks it, and each closure that calls one names the form as its
+// parameter.  So a step that forgets the form does not compile.
 template <typename Resource>
 concept IsLentForm = std::same_as<Resource, LentResource<Resource>>;
 
 // True when the Resource can keep no borrow of a local of a transport, also
-// behind const.
+// behind const and behind an erased object.
 template <typename Resource>
-concept KeepsNoLentBorrow = ::foundation::core::LentElement<std::remove_reference_t<Resource> const>;
+concept KeepsNoLentBorrow = ::foundation::core::LentElement<std::remove_reference_t<Resource> const>
+                         && ::foundation::core::ReachesNoErasedObject<Resource>;
+
+// The reason of the deleted twin of a mint, for a Resource that can keep a
+// borrow.
+#define CRUCIBLE_RESOURCE_KEEPS_A_BORROW_REFUSAL                                                                      \
+    "[Resource_Keeps_A_Borrow] a transport of the session can write a borrow slot of the Resource, also through a "   \
+    "const Resource: a slot behind a pointer or a borrow, in a mutable member, or behind an erased object, such as "  \
+    "a CallRef or a pointer to void.  A borrow of a local of the transport would outlive the local there.  Name the " \
+    "object through a Ref<T const> when the transport only reads it.  Else make the borrow a const member of the "    \
+    "object, or let the object hold plain values, such as a FixedList of integers.  A class of the standard "         \
+    "library that holds a raw pointer, such as a std::deque or a std::mutex, counts as a slot "                       \
+    "(KeepsNoLentBorrow of fixy/session/Admission.h)."
 
 // A Resource that a mint of a protocol of its caller admits: a
 // SessionResource that reaches no pole of a channel, and that can keep no

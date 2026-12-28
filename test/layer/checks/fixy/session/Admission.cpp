@@ -38,6 +38,18 @@ struct HoldsAMutableView {
     mutable ::fixy::View<int const> note{};
     [[no_unique_address]] MoveOnlyResource one_holder{};
 };
+struct NamesConstNotes {
+    ::fixy::View<int const> const name{};
+    ::fixy::FixedList<int, 4> values{};
+};
+struct NamesAConstBorrow {
+    ::fixy::Ref<NamesConstNotes, SomeBrand> notes;
+    [[no_unique_address]] MoveOnlyResource one_holder{};
+};
+struct CallsBack {
+    ::fixy::CallRef<void(::fixy::View<int const>) noexcept> const& on_note;
+    [[no_unique_address]] MoveOnlyResource one_holder{};
+};
 struct CountsInPlace {
     ::fixy::View<int const> note{};
     mutable int place = 0;
@@ -69,11 +81,14 @@ static_assert(std::is_same_v<LentResource<Pole>, Pole>);
 static_assert(IsLentForm<Counts> && IsLentForm<HoldsAView const> && !IsLentForm<HoldsAView>);
 
 // A session takes a Resource that keeps no borrow behind const: a View in the
-// Resource itself, a Ref of plain values or of const, and a mutable number.
+// Resource itself, a Ref of plain values, of const or of an object whose View
+// is a const member, and a mutable number.
 static_assert(PlainSessionResource<Counts> && PlainSessionResource<HoldsAView> && PlainSessionResource<NamesWords>);
-static_assert(PlainSessionResource<ReadsNotes> && PlainSessionResource<CountsInPlace>);
+static_assert(PlainSessionResource<ReadsNotes> && PlainSessionResource<NamesAConstBorrow>
+              && PlainSessionResource<CountsInPlace>);
 static_assert(PlainSessionResource<PinnedCounts&> && PlainSessionResource<PinnedNote&>);
-// It refuses one that can keep a borrow there.
+// It refuses one that can keep a borrow there, or behind an erased object.
 static_assert(!PlainSessionResource<NamesNotes> && !PlainSessionResource<HoldsAMutableView>);
+static_assert(!PlainSessionResource<CallsBack>);
 
 }  // namespace fixy::session::detail::admission_checks
