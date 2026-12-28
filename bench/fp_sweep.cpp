@@ -22,6 +22,14 @@
 //                                    test.  Each share must be at most 1.  The
 //                                    inputs are kErfWorstInputs of
 //                                    test/fixy/fp_erf_margins.h
+//   bench_fp_sweep operations erf    each operation of the pairs of the fast path
+//                                    of erf(double), changed one at a time: the
+//                                    list kPairWitnesses of
+//                                    test/fixy/fp_erf_margins.h must name each
+//                                    change.  For a change with no name, the
+//                                    sweep searches an input with a fixed seed
+//                                    and writes the right list
+//                                    (bench/fp_sweep_operations.h)
 //   bench_fp_sweep hard exp|log|erf  each input of the list on standard input,
 //                                    a list .wc of CORE-MATH with one input in
 //                                    hexadecimal on each line, against
@@ -99,7 +107,9 @@
 #include <foundation/os/Errno.h>
 
 #include "../test/fixy/fp_erf_margins.h"
+#include "fp_sweep_erf_forms.h"
 #include "fp_sweep_fma.h"
+#include "fp_sweep_operations.h"
 #include "fp_sweep_oracles.h"
 
 #include <cstdint>
@@ -411,6 +421,19 @@ constexpr std::uint64_t kMarginCount = std::uint64_t{1} << 20;
                    "bench_fp_sweep: the fast path of erf takes at most {} of a margin, on {} inputs of each row\n",
                    ::fixy::Fixed<4>{largest}, kMarginCount);
     return largest <= 1.0 ? 0 : 1;
+}
+
+// The changes of the pairs of erf(double) against kPairWitnesses.
+[[nodiscard]] int sweep_operations_erf() noexcept {
+    bool const is_near_right = operations::prove_operations<operations::NearForm>(
+        ::test_fp_erf::kPairWitnesses, [](std::uint64_t index) noexcept { return margin_input_of(0, index); });
+    bool const is_row_right = operations::prove_operations<operations::RowForm>(
+        ::test_fp_erf::kPairWitnesses, [](std::uint64_t index) noexcept {
+            return margin_input_of(1 + static_cast<std::uint32_t>(index % 94), index / 94);
+        });
+    ::fixy::report(::fixy::Sink::Out, "bench_fp_sweep: the witnesses of erf {} each change of an operation\n",
+                   is_near_right && is_row_right ? ::fixy::TextView{"name"} : ::fixy::TextView{"do not name"});
+    return is_near_right && is_row_right ? 0 : 1;
 }
 
 // The bound of the sweep fast-bound: eps_fast = 2^-65.17 of the budget of
@@ -1034,7 +1057,8 @@ constexpr std::uint64_t kErfTinyCount = std::uint64_t{1} << 20;
     if (arguments.size() != 3 || kind.is_none() || name.is_none()) {
         ::fixy::report(::fixy::Sink::Err, "usage: bench_fp_sweep float|double exp|log|erf, bench_fp_sweep fma "
                                           "float|double, bench_fp_sweep hard|fast-bound exp|log|erf, bench_fp_sweep "
-                                          "subnormal log, or bench_fp_sweep bounded|margins|slow|tiny erf\n");
+                                          "subnormal log, or bench_fp_sweep bounded|margins|operations|slow|tiny "
+                                          "erf\n");
         return 2;
     }
     ::fixy::TextView const kind_text = ::fixy::Option<::fixy::CText>{kind}.expect("the count is three").view();
@@ -1058,6 +1082,13 @@ constexpr std::uint64_t kErfTinyCount = std::uint64_t{1} << 20;
             return 2;
         }
         return kind_text == "slow" ? sweep_slow_erf() : sweep_tiny_erf();
+    }
+    if (kind_text == "operations") {
+        if (name_text != "erf") {
+            ::fixy::report(::fixy::Sink::Err, "usage: bench_fp_sweep operations erf\n");
+            return 2;
+        }
+        return sweep_operations_erf();
     }
     if (kind_text == "subnormal") {
         if (name_text != "log") {

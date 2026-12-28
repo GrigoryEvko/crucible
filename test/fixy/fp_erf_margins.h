@@ -86,15 +86,16 @@ struct PairWitness {
 // has an input for each change of one operation: a fused step as two rounds,
 // two rounds as one, another order of the terms of a sum or of a polynomial,
 // and a low part that is left out.  The first pair of the list that moves names
-// the variable of Erf.h whose operation changed.  58 changes, one at a time,
-// confirm it.  The rarest one moves about one pair in 2^35.  The offset of a
-// row has no input here, because it is exact in each order.
+// the variable of Erf.h whose operation changed.  `bench_fp_sweep operations
+// erf` proves it for each of 58 changes.  The rarest one moves about one pair in
+// 2^35.  The offset of a row has no input here, because it is exact in each
+// order.
 //
 // When a pair moves, the proof does not speak about the code.  Walk
 // erf_near_budget and erf_row_budget of utils/tools/fp_tables.py against the two
 // functions again, one term for each round, and print the tables again.  Then
-// change each operation of the new code one time, search an input whose pair
-// moves, and pin the pairs of these inputs.
+// make the same change in bench/fp_sweep_erf_forms.h, and pin the list that
+// `bench_fp_sweep operations erf` writes.
 inline constexpr ::fixy::FixedArray<PairWitness, 42> kPairWitnesses{
     PairWitness{0x3CA004C71B346FD2ULL, 0x3CA2133B70EF28D0ULL, 0x39515695DD43E940ULL, "erf_near_pair_: the return"},
     PairWitness{0x3E602151B271DB6FULL, 0x3E6233700BC49FD5ULL, 0x3B113A3126240AA4ULL, "erf_near_pair_: zero"},
