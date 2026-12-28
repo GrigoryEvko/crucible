@@ -191,6 +191,15 @@ static_assert(std::is_same_v<decltype(bytes(std::declval<Record const&>())), Vie
 template <class T>
 constexpr bool bytes_of_temporary = requires { bytes(std::declval<T>()); };
 static_assert(!bytes_of_temporary<Record>);
+// The bytes of a closure with a plain capture are its value.  The call is the first
+// question of the unit about each type, because the order of the questions decides the
+// answers of the traits of a closure (the twin of bytes).
+template <class T>
+constexpr bool gives_bytes = requires(T const& object) { bytes(object); };
+using HoldsAWord = decltype([word = 4U]() noexcept { return word; });
+using HoldsTwoWords =
+    decltype([first = std::uint64_t{1}, second = std::uint64_t{2}]() noexcept { return first + second; });
+static_assert(gives_bytes<HoldsAWord> && gives_bytes<HoldsTwoWords>);
 
 // The predicate of find_if and the key function of find_lower_bound_by_key
 // hold no linear value by value: the door calls them many times, and a call

@@ -47,9 +47,10 @@
 //   unnamed_padding  a byte or a bit that no member names
 //
 //   The kinds follow from the marks of foundation/Transfer.h,
-//   foundation/ByteSeal.h and foundation/core/Owner.h.  No rule names a class
-//   by its name, and a mark of an owner or of a cell counts only on a class of
-//   the base.
+//   foundation/ByteSeal.h and foundation/core/Owner.h.  A mark of an owner or of
+//   a cell counts only on a class of the base.  One rule names classes by their
+//   name: std::atomic and std::atomic_flag state no mark, and each one is a
+//   shared cell.
 //
 // Source
 //   secret   a class with the mark secret_payload holds the byte
@@ -477,6 +478,15 @@ consteval void put_run_(ByteRunRows<Room>& rows, std::size_t index, ByteRun cons
     rows.part[index] = run.part;
 }
 
+// True for std::atomic of each type and for std::atomic_flag.  Complexity: two
+// compares of a name.
+[[nodiscard]] consteval bool is_library_atomic_(std::meta::info type) {
+    std::meta::info const named = std::meta::has_template_arguments(type) ? std::meta::template_of(type) : type;
+    return (::foundation::reflect::has_identifier_named(named, "atomic")
+            || ::foundation::reflect::has_identifier_named(named, "atomic_flag"))
+        && ::foundation::reflect::has_identifier_named(std::meta::parent_of(named), "std");
+}
+
 // The fact "what each byte of the class is" of foundation/core/TypeFold.h.  Its
 // answer is the record, or the rows alone of a class with many runs.
 template <class Kept>
@@ -658,6 +668,7 @@ struct ByteFold final {
         facts.is_union_fill = marks.is_union_fill;
         facts.needs_a_count = state.is_union && marks.has_counted_slots;
         facts.has_raw_words = is_word_cell_(folded.type);
+        if (is_library_atomic_(folded.type)) facts.kinds.add(ByteKind::shared);
         if (marks.states_secret) {
             check_secret_shape_(folded.type);
             facts.sources.add(ByteSource::secret);
@@ -860,7 +871,8 @@ template <class T>
 concept OutsideData = byte_facts_of(^^T).comes_from(ByteSource::outside);
 
 // A type that holds a word of a cell that threads write with atomic steps, such as
-// an Atomic, an array of them, or a class with such a member.  GCC calls such a
+// an Atomic, or that one thread hands to the next one, such as a RingCell.  An array
+// of such cells and a class with such a member are of this kind too.  GCC calls such a
 // class trivially copyable when it deletes each copy, so that trait lets a plain
 // read of its bytes through.  Each door that reads or writes the bytes of an object
 // with plain accesses refuses such a type: bit_cast and decode of
@@ -868,7 +880,7 @@ concept OutsideData = byte_facts_of(^^T).comes_from(ByteSource::outside);
 // of foundation/core/Zeroize.h.  A key class deletes its copies too, but it holds no
 // such cell, so zeroize_bytes takes it.
 template <class T>
-concept HoldsSharedCell = detail::read_each_byte_facts_(^^T).holds(ByteKind::shared);
+concept HoldsSharedCell = detail::read_each_byte_facts_(^^T).holds(ByteKind::shared | ByteKind::handed);
 
 // The reason of the deleted twin of such a door.
 #define CRUCIBLE_SHARED_CELL_REFUSAL                                                                                 \

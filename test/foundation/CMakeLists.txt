@@ -3903,6 +3903,13 @@ foundation_neg_compile_test(neg_core_zeroize_of_an_atomic
   "these bytes hold a cell that other threads write, so a plain access of them is a data race")
 foundation_neg_compile_test(neg_core_zeroize_of_a_class_with_an_atomic
   "use of deleted function .void foundation::core::zeroize_bytes\\(T&\\) .with T = .*::CountedKey"
+  "In a class with a key and such a cell, clear the member with the key words")
+# A cell that one thread hands to the next one, and an atomic of the standard library.
+foundation_neg_compile_test(neg_core_zeroize_of_a_ring_cell
+  "use of deleted function .void foundation::core::zeroize_bytes\\(T&\\) .with T = .*RingCell<"
+  "these bytes hold a cell that other threads write, so a plain access of them is a data race")
+foundation_neg_compile_test(neg_core_bytes_of_a_library_atomic
+  "use of deleted function .void foundation::core::bytes\\(const T&\\) .with T = .*::Counted"
   "these bytes hold a cell that other threads write, so a plain access of them is a data race")
 # Each sum refuses the two bit copies: std::bit_cast through the rule
 # forged-tag, and the bit copy door of the Scalar family through BitValid.

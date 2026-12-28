@@ -13,6 +13,7 @@
 #include <foundation/core/Record.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
+#include <foundation/core/RingCells.h>
 #include <foundation/core/Scalar.h>
 #include <foundation/core/SegmentList.h>
 #include <foundation/core/SmallList.h>
@@ -335,6 +336,8 @@ concept Zeroizable = requires(T& object) { zeroize_bytes(object); };
 static_assert(HoldsSharedCell<Atomic<std::uint32_t>> && HoldsSharedCell<FixedArray<Atomic<std::uint32_t>, 3>>);
 static_assert(HoldsSharedCell<KeepsACell> && HoldsSharedCell<OverlaysACell>);
 static_assert(!Zeroizable<Atomic<std::uint32_t>> && !Zeroizable<KeepsACell>);
+// A cell that one thread hands to the next one is of the kind handed.
+static_assert(HoldsSharedCell<RingCell<std::uint64_t>> && HoldsSharedCell<RingCells<std::uint64_t, 8>>);
 static_assert(!HoldsSharedCell<KeyOfFourWords> && Zeroizable<KeyOfFourWords>);
 static_assert(!HoldsSharedCell<std::uint32_t> && Zeroizable<std::uint32_t>);
 static_assert(is_only<byte_facts_caller::ClaimsToBeACell>(any_value), "a mark of a cell counts only in the base");

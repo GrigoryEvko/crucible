@@ -80,7 +80,8 @@ CRUCIBLE_INLINE constexpr void zeroize_bytes(T& object) noexcept {
 
 template <typename T>
     requires std::is_trivially_copyable_v<T> && HoldsSharedCell<T>
-void zeroize_bytes(T& object) = delete(CRUCIBLE_SHARED_CELL_REFUSAL);
+void zeroize_bytes(T& object) = delete(CRUCIBLE_SHARED_CELL_REFUSAL
+                                       ".  In a class with a key and such a cell, clear the member with the key words");
 
 // The annotation of the clear door of a class: a public member function named
 // zeroize that writes zero to each byte of the value that the class holds,

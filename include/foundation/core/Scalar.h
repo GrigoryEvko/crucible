@@ -734,12 +734,14 @@ template <class To, class From>
 
 // The bits of a cell that threads write bind to these two overloads, so the
 // refusal gives its reason (HoldsSharedCell of foundation/core/ByteFacts.h).
+// Each one asks the accepted case first, as the twin of bytes of
+// foundation/core/Algorithms.h does.
 template <class To, class From>
-    requires HoldsSharedCell<To> || HoldsSharedCell<From>
+    requires(!DecodableFrom<To, From>) && (HoldsSharedCell<To> || HoldsSharedCell<From>)
 void decode(From const& source) = delete(CRUCIBLE_SHARED_CELL_REFUSAL);
 
 template <class To, class From>
-    requires HoldsSharedCell<To> || HoldsSharedCell<From>
+    requires(!DecodableFrom<To, From>) && (HoldsSharedCell<To> || HoldsSharedCell<From>)
 void bit_cast(From const& source) = delete(CRUCIBLE_SHARED_CELL_REFUSAL);
 
 // A class whose fields for_each_field gives, and whose bases for_each_base

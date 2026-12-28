@@ -379,7 +379,11 @@ template <ByteImageable T>
 template <ByteImageable T>
 void bytes(T const&&) = delete("the bytes of a temporary object dangle at the end of the full expression");
 
-template <HoldsSharedCell T>
+// The twin asks the accepted case first.  GCC 16 asks the last candidate first, and
+// after a read of the members of a closure it gives a different answer for the two
+// traits of ByteImageable.  So those traits must come before the read.
+template <class T>
+    requires(!ByteImageable<T>) && HoldsSharedCell<T>
 void bytes(T const& object) = delete(CRUCIBLE_SHARED_CELL_REFUSAL);
 
 }  // namespace foundation::core
