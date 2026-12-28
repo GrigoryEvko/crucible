@@ -7493,6 +7493,31 @@ foundation_neg_compile_test(neg_core_lower_bound_float_key
 foundation_test(test_core_heap_array)
 crucible_property_test(test_core_heap_array)
 foundation_test(test_core_fixed_heap_array)
+# A ChunkQueue agrees with an oracle, gives each chunk back at the drop of its last
+# row, and ends the process at a row that it does not hold.
+foundation_test(test_core_chunk_queue)
+crucible_counted_heap_test(test_core_chunk_queue)
+# A queue does not copy, its append takes the allocation capability, and a const
+# queue has no writer.  The rows of a chunk are a power of two, and a column
+# copies by its bytes.
+foundation_neg_compile_test(neg_core_chunk_queue_copied
+  "use of deleted function .foundation::core::ChunkQueue<N, Ts>::ChunkQueue\\(const foundation::core::ChunkQueue<N, Ts>&\\)"
+  "a copy would allocate with no allocation capability at its call")
+foundation_neg_compile_test(neg_core_chunk_queue_assigned
+  "use of deleted function .foundation::core::ChunkQueue<N, Ts>& foundation::core::ChunkQueue<N, Ts>::operator=\\(const foundation::core::ChunkQueue<N, Ts>&\\)"
+  "a copy would allocate with no allocation capability at its call")
+foundation_neg_compile_test(neg_core_chunk_queue_append_without_allocation_marker
+  "cannot convert .foundation::effects::cap::IO. \\{aka .foundation::core::IO.\\} to .foundation::core::Alloc."
+  "initializing argument 1 of .void foundation::core::ChunkQueue<N, Ts>::append")
+foundation_neg_compile_test(neg_core_chunk_queue_append_to_const
+  "passing .const foundation::core::ChunkQueue<8, int>. as .this. argument discards qualifiers"
+  "in call to .void foundation::core::ChunkQueue<N, Ts>::append")
+foundation_neg_compile_test(neg_core_chunk_queue_rows_not_power_of_two
+  "template constraint failure for .template<long unsigned int N, class ... Ts>  requires  ChunkColumnSet<N, Ts ...> class foundation::core::ChunkQueue."
+  "required for the satisfaction of .ChunkRowCount<N>. \\[with N = 12\\]")
+foundation_neg_compile_test(neg_core_chunk_queue_of_owners
+  "template constraint failure for .template<long unsigned int N, class ... Ts>  requires  ChunkColumnSet<N, Ts ...> class foundation::core::ChunkQueue."
+  "the expression .\\(ChunkColumnElement<Ts, N> && \\.\\.\\.\\) \\[with Ts = \\{foundation::core::Box<int, foundation::core::Alloc>\\}; N = 8\\]. evaluated to .false.")
 
 # A Paired holds an owner of storage and an object that borrows from it.  Each
 # door that changes the owner ends the borrow first.  The build of the borrow

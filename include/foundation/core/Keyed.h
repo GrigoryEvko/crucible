@@ -115,7 +115,8 @@
 //                       in order, with no borrow
 //   holder.with_masked(key, body)
 //                       of a MaskedArray: body gets the element at
-//                       key & (count - 1) in place, as T&
+//                       key & (count - 1) in place, as T&, and as T const&
+//                       from a const holder
 //   holder.with_element(position, on_some, on_none)
 //                       of a HeapArray: on_some gets the element at a position
 //                       below size() in place, as T&, and on_none runs at or
@@ -517,6 +518,14 @@ public:
     CRUCIBLE_INLINE constexpr auto with_masked(std::uint64_t key, Body&& body) & noexcept {
         ::foundation::linear::lend_kept(body);
         return owner_.lend_masked_slot_(key, static_cast<Body&&>(body));
+    }
+    // The element door of a MaskedArray in a const holder: body gets the element
+    // as T const&, so it reads an element that does not copy by its bytes, such
+    // as an Option of a Box.  Complexity: O(1), and the cost of body.
+    template <class Body>
+        requires HoldsMaskedArray<Owner> && KeyedElementBody<Body, T const, key_brand> && ReachesNoErasedObject<Body>
+    CRUCIBLE_INLINE constexpr auto with_masked(std::uint64_t key, Body&& body) const& noexcept {
+        return owner_.with_masked(key, static_cast<Body&&>(body));
     }
     // The erasure twin: its constraint is the gate of the door and the
     // negation of the erasure atom, so it binds only to a body that the other

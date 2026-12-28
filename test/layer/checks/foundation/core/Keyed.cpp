@@ -202,6 +202,16 @@ static_assert(LendsRun<Line, WritesRun> && !LendsRun<Words, WritesRun> && !Lends
 // A const holder lends nothing that a body writes.
 static_assert(!LendsPosition<Words const, WriteWord> && !LendsMasked<Table const, WriteWord>);
 static_assert(!LendsIndex<Line const, WriteWord> && !LendsRun<Line const, WritesRun>);
+// A const holder of a MaskedArray lends an element for a read, also one that
+// does not copy, and not to a body that reaches the holder.
+inline constexpr auto read_word = [](int const& word) noexcept { return word; };
+inline constexpr auto read_slot = [](HoldsCell const& slot) noexcept { return slot.cell.load_acquire(); };
+struct ReadsWithTable final {
+    Table const& reached;
+    void operator()(int const& /*word*/) const noexcept {}
+};
+static_assert(LendsMasked<Table const, decltype(read_word)> && LendsMasked<CellTable const, decltype(read_slot)>);
+static_assert(!LendsMasked<Table const, ReadsWithTable> && !LendsMasked<Words const, decltype(read_word)>);
 // The control of LendsPosition and LendsMasked: the element door of an array
 // lends an element of Atomic cells in place, and a plain element only through
 // its holder.

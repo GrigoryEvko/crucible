@@ -30,6 +30,7 @@
 #include <foundation/core/BumpArena.h>
 #include <foundation/core/CallRef.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/ChunkQueue.h>
 #include <foundation/core/ClassFamily.h>
 #include <foundation/core/Columns.h>
 #include <foundation/core/Compare.h>
@@ -291,6 +292,7 @@ using ::foundation::core::bytes;
 using ::foundation::core::build_fixed_array;
 using ::foundation::core::build_sealed;
 using ::foundation::core::by_start_fact;
+using ::foundation::core::ChunkQueue;
 using ::foundation::core::classify_overlap;
 using ::foundation::core::ColumnRows;
 using ::foundation::core::ColumnsView;

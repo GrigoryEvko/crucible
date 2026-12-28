@@ -1,0 +1,375 @@
+#pragma once
+
+// The queue of the Region family: rows in chunks of one size that never move.
+//
+//   ChunkQueue<N, Ts...>
+//                       the held rows, from the oldest one to the newest one.
+//                       A chunk holds N rows, with one array for each column.
+//                       A queue holds no storage before its first append
+//
+// Position
+//   Each row has a position, a count of 64 bits.  The first row has the
+//   position 0, and each append gives the next one.  A drop from the front
+//   changes no position, so a position names one row until clear().
+//
+// Operations
+//   first(), end()      the position of the oldest held row, and the position
+//                       of the next append
+//   size()              the count of the held rows
+//   holds(position)     true for the position of a held row
+//   append(alloc, row...)
+//                       puts a row after the newest one, one value for each
+//                       column
+//   append_chunk(alloc) puts N rows of default values after the newest one.
+//                       The end of the queue is at the edge of a chunk
+//   read<I>(position)   the copy of column I of a held row
+//   do_rows_match<I>(left, right, count, is_match)
+//                       true when is_match accepts column I of each pair of rows
+//                       of two runs of count held rows
+//   write<I>(position, value)
+//                       column I of a held row becomes value
+//   read_chunk<I>(position), write_chunk<I>(position, values)
+//                       the two for column I of the N rows of the chunk that
+//                       starts at position, as a FixedArray of N values
+//   drop_before(position)
+//                       drops each row before position, and frees each chunk
+//                       with no row at or after it
+//   clear()             drops each row, and the next row has the position 0
+//
+// Chunks
+//   A chunk is one allocation, and it stays at its address from its first row
+//   to its end.  So the most expensive append is one chunk and, for few
+//   appends, the next directory, where the growth of a contiguous ring moves
+//   each row.  The unused rows are at most N at each end of the queue.
+//
+//   The directory names the chunks.  It is a power of two of slots of one
+//   pointer each, and the chunk of a position is in the slot of its number
+//   modulo that count.  A full directory doubles, which moves one pointer for
+//   each chunk.  A read has the test of the position, and two loads before the
+//   load of the value.
+//
+// Proofs of the types
+//   N is a power of two, so the place of a row in its chunk is a mask of the
+//   position, and an Index<N> proves it with no test.  Each column copies by
+//   its bytes and starts from its default constructor.  So a read gives a
+//   value and no borrow, no code of an element runs in a door, and no slot of a
+//   chunk holds a byte that no code wrote.
+//   A queue does not copy and does not move, and a const queue has no writer.
+//   So the one writer is the code that reaches the queue as an object that is
+//   not const, and its owner keeps the queue private.  No door that writes takes
+//   a body.  The holder of the directory refuses an is_match that reaches the
+//   queue (foundation/core/Keyed.h), so no code of a caller writes the queue
+//   while a door reads it.
+//
+// Test at run time
+//   A position comes from data, such as a slot of a hash table, and no type
+//   tells which rows the queue holds at a time.  So each read and each write
+//   tests that the queue holds the row, and it ends the process at a different
+//   position.
+//
+// Threads
+//   A read writes no state, so two threads can read one queue while no thread
+//   writes it.
+
+#include <foundation/Linear.h>
+#include <foundation/Platform.h>
+#include <foundation/core/AllocTag.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/Index.h>
+#include <foundation/core/Keyed.h>
+#include <foundation/core/Record.h>
+#include <foundation/core/Ref.h>
+#include <foundation/core/Region.h>
+#include <foundation/core/Report.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <type_traits>
+#include <utility>
+
+namespace foundation::core {
+
+// The rows of one chunk: a power of two that an Index can prove an index below.
+template <std::size_t N>
+concept ChunkRowCount = IndexCount<N> && (N & (N - 1)) == 0;
+
+// The element of a column of a queue: it copies by its bytes, and it starts
+// from its default constructor with no throw.
+template <class T, std::size_t N>
+concept ChunkColumnElement =
+    OwnedElement<T> && ViewExtent<T, N> && PlainPayload<T> && std::is_nothrow_default_constructible_v<T>;
+
+// The columns of a queue: at least one.
+template <std::size_t N, class... Ts>
+concept ChunkColumnSet = ChunkRowCount<N> && sizeof...(Ts) > 0 && (ChunkColumnElement<Ts, N> && ...);
+
+// A constant index of a column of a queue.
+template <std::size_t I, class... Ts>
+concept NamesChunkColumn = I < sizeof...(Ts);
+
+// The test of a pair of rows (do_rows_match): it reads two elements of a column
+// with no throw, gives a bool, and holds no linear value.  It lives as a const
+// copy in the door.
+template <class IsMatch, class T>
+concept MatchesChunkRows = std::is_trivially_copyable_v<IsMatch>
+                        && ::foundation::linear::LentNothrowCallTo<bool, IsMatch const&, T const&, T const&>
+                        && ::foundation::linear::HoldsNoLinearValue<IsMatch>;
+
+template <std::size_t N, class... Ts>
+    requires ChunkColumnSet<N, Ts...>
+class [[nodiscard]] ChunkQueue final {
+    // The rows of one allocation, one array for each column.
+    using Chunk = Record<FixedArray<Ts, N>...>;
+    using HeldChunk = Option<Box<Chunk>>;
+
+    // The slots of the first directory.
+    static constexpr std::size_t kFirstSlots = 4;
+
+    // The brand of the holder of the directory.  Each body of its doors is code
+    // of this class.
+    struct DirectoryBrand final {};
+
+    Keyed<MaskedArray<HeldChunk>, DirectoryBrand> chunks_{};
+    std::uint64_t first_ = 0;
+    std::uint64_t end_ = 0;
+
+    // The place of a row in its chunk.
+    [[nodiscard]] CRUCIBLE_INLINE static constexpr Index<N> place_of_(std::uint64_t position) noexcept {
+        return Index<N>::check(position & (N - 1)).expect("a mask of the low bits is below a power of two");
+    }
+
+    // The end of the process at a held row with no chunk, which no door of the
+    // queue makes.
+    [[noreturn]] CRUCIBLE_COLD static void report_no_chunk_() noexcept {
+        fatal("a held row of a ChunkQueue has no chunk");
+    }
+
+    // Runs body on the chunk of a held row, for a read through a lent directory.
+    template <class Body>
+    [[nodiscard]] CRUCIBLE_INLINE static bool read_chunk_(View<HeldChunk const> chunks, std::uint64_t position,
+                                                          Body const& body) noexcept {
+        return chunks.get(position / N & (chunks.size() - 1))
+            .match(
+                [&body](auto held) noexcept {
+                    return (*held).match(
+                        [&body](Box<Chunk> const& chunk) noexcept -> bool {
+                            return ::foundation::linear::call_lent(body, *chunk);
+                        },
+                        [] noexcept -> bool { report_no_chunk_(); });
+                },
+                [] noexcept -> bool { report_no_chunk_(); });
+    }
+
+    // Two runs of rows, each in one chunk: their first positions and their count.
+    struct RunPair final {
+        std::uint64_t left = 0;
+        std::uint64_t right = 0;
+        std::uint64_t count = 0;
+    };
+
+    // True when each pair of rows of the runs matches.  The loop tests no result
+    // before its end, so it takes vectors.
+    template <std::size_t I, class IsMatch>
+    [[nodiscard]] CRUCIBLE_INLINE static bool do_chunks_match_(Chunk const& left, Chunk const& right, RunPair runs,
+                                                               IsMatch const& is_match) noexcept {
+        auto const* const left_rows = first_of_(detail::BaseLayerRead{}, left.at(index<I>()).view()) + runs.left % N;
+        auto const* const right_rows = first_of_(detail::BaseLayerRead{}, right.at(index<I>()).view()) + runs.right % N;
+        bool does_match = true;
+        for (std::uint64_t row = 0; row != runs.count; ++row) {
+            does_match &= ::foundation::linear::call_lent(is_match, left_rows[row], right_rows[row]);
+        }
+        return does_match;
+    }
+
+    template <std::size_t I, class IsMatch>
+    [[nodiscard]] CRUCIBLE_INLINE static bool do_runs_match_(View<HeldChunk const> chunks, RunPair runs,
+                                                             IsMatch const& is_match) noexcept {
+        return read_chunk_(chunks, runs.left, [chunks, runs, is_match](Chunk const& left) noexcept {
+            return read_chunk_(chunks, runs.right, [&left, runs, is_match](Chunk const& right) noexcept {
+                return do_chunks_match_<I>(left, right, runs, is_match);
+            });
+        });
+    }
+
+    // Runs body on the chunk of the row at position, which it writes in place.
+    template <class Body>
+    CRUCIBLE_INLINE void write_chunk_(std::uint64_t position, Body body) noexcept {
+        chunks_.with_masked(position / N, [body](HeldChunk& held) noexcept {
+            held.with_mut([body](auto chunk) noexcept { ::foundation::linear::call_lent(body, *chunk); },
+                          [] noexcept { report_no_chunk_(); });
+        });
+    }
+
+    // Frees the chunk of a number.
+    void end_chunk_(std::uint64_t chunk) noexcept {
+        chunks_.with_masked(chunk, [](HeldChunk& held) noexcept { held = HeldChunk{none}; });
+    }
+
+    // Moves the chunks into a directory of two times the slots.  Complexity:
+    // one allocation and O(the chunks).
+    CRUCIBLE_COLD void grow_directory_(Alloc allocation) noexcept {
+        std::size_t const slots = chunks_.size() == 0 ? kFirstSlots : 2 * chunks_.size();
+        MaskedArray<HeldChunk> wider = mint_masked_array<HeldChunk>(
+            allocation, MaskedCount::check(slots).expect("a ChunkQueue holds at most 2^31 chunks"));
+        MaskedArray<HeldChunk> old = chunks_.take();
+        for (std::uint64_t chunk = first_ / N; chunk != end_ / N; ++chunk) {
+            wider.set_masked(chunk, old.exchange_masked(chunk, HeldChunk{none}));
+        }
+        chunks_.replace(std::move(wider));
+    }
+
+    // Puts a chunk of default rows after the last one.  The end of the queue is
+    // at the edge of a chunk.  Complexity: one allocation and O(N), and the
+    // growth of a full directory.
+    CRUCIBLE_COLD void open_chunk_(Alloc allocation) noexcept {
+        std::uint64_t const chunk = end_ / N;
+        if (chunk - first_ / N == chunks_.size()) grow_directory_(allocation);
+        chunks_.with_masked(chunk, [fresh = mint_box<Chunk>(allocation)](HeldChunk& held) mutable noexcept {
+            held = HeldChunk::some(std::move(fresh));
+        });
+    }
+
+    template <std::size_t... Is>
+    CRUCIBLE_INLINE void write_row_(std::index_sequence<Is...> /*columns*/, Ts const&... row) noexcept {
+        write_chunk_(end_, [place = place_of_(end_), row...](Chunk& chunk) noexcept {
+            (chunk.at(index<Is>()).set(place, row), ...);
+        });
+    }
+
+public:
+    // The element of column I.
+    template <std::size_t I>
+        requires NamesChunkColumn<I, Ts...>
+    using element_type = Ts...[I];
+
+    // The empty queue.  It holds no storage.
+    [[nodiscard]] constexpr ChunkQueue() noexcept = default;
+    ChunkQueue(ChunkQueue const&) = delete("a ChunkQueue owns its chunks alone, and a copy would allocate with no "
+                                           "allocation capability at its call");
+    ChunkQueue& operator=(ChunkQueue const&) = delete("a ChunkQueue owns its chunks alone, and a copy would allocate "
+                                                      "with no allocation capability at its call");
+    ~ChunkQueue() = default;
+
+    [[nodiscard]] constexpr std::uint64_t first() const noexcept { return first_; }
+    [[nodiscard]] constexpr std::uint64_t end() const noexcept { return end_; }
+    [[nodiscard]] constexpr std::uint64_t size() const noexcept { return end_ - first_; }
+
+    // One compare: a position before the first row wraps to a large count.
+    [[nodiscard]] CRUCIBLE_INLINE constexpr bool holds(std::uint64_t position) const noexcept {
+        return position - first_ < size();
+    }
+
+    // The count of the chunks that the queue holds.
+    [[nodiscard]] constexpr std::uint64_t chunk_count() const noexcept { return (end_ + (N - 1)) / N - first_ / N; }
+
+    // Puts a row after the newest one.  Complexity: O(1), and one chunk for
+    // each N rows.
+    CRUCIBLE_INLINE void append(Alloc allocation, Ts... row) & noexcept {
+        if ((end_ & (N - 1)) == 0) [[unlikely]] {
+            open_chunk_(allocation);
+        }
+        write_row_(std::index_sequence_for<Ts...>{}, row...);
+        ++end_;
+    }
+
+    // Puts N rows of default values after the newest one.  Complexity: one
+    // allocation and O(N).
+    void append_chunk(Alloc allocation) & noexcept {
+        CRUCIBLE_PRE((end_ & (N - 1)) == 0);
+        open_chunk_(allocation);
+        end_ += N;
+    }
+
+    // The copy of column I of the row at a position that the queue holds.
+    // Complexity: O(1).
+    template <std::size_t I>
+        requires NamesChunkColumn<I, Ts...>
+    [[nodiscard]] CRUCIBLE_INLINE element_type<I> read(std::uint64_t position) const noexcept {
+        CRUCIBLE_PRE(holds(position));
+        return chunks_.with_masked(position / N, [place = place_of_(position)](HeldChunk const& held) noexcept {
+            return held.match(
+                [place](Box<Chunk> const& chunk) noexcept -> element_type<I> {
+                    return chunk->at(index<I>()).at(place);
+                },
+                [] noexcept -> element_type<I> { report_no_chunk_(); });
+        });
+    }
+
+    // True when is_match is true for column I of the rows left + k and right + k,
+    // for each k below count.  The queue holds the rows of both runs.  The loop
+    // reads one run of two chunks at a time and tests its result after the run,
+    // so a compare of two integers takes vectors.  Complexity: O(count), and at
+    // most 2N calls of is_match after the first pair that does not match.
+    template <std::size_t I, class IsMatch>
+        requires NamesChunkColumn<I, Ts...> && MatchesChunkRows<IsMatch, element_type<I>>
+    [[nodiscard]] bool do_rows_match(std::uint64_t left, std::uint64_t right, std::uint64_t count,
+                                     IsMatch is_match) const noexcept {
+        if (count == 0) return true;
+        CRUCIBLE_PRE(count <= size() && holds(left) && holds(right));
+        CRUCIBLE_PRE(holds(left + (count - 1)) && holds(right + (count - 1)));
+        return chunks_.with_view([left, right, count, is_match](View<HeldChunk const> chunks) noexcept {
+            RunPair runs{.left = left, .right = right, .count = 0};
+            for (std::uint64_t rest = count; rest != 0; rest -= runs.count) {
+                runs.count = min(rest, N - max(runs.left % N, runs.right % N));
+                if (!do_runs_match_<I>(chunks, runs, is_match)) return false;
+                runs.left += runs.count;
+                runs.right += runs.count;
+            }
+            return true;
+        });
+    }
+
+    // Column I of the row at a position that the queue holds becomes value.  The
+    // type of value states the bound of I.  Complexity: O(1).
+    template <std::size_t I>
+    CRUCIBLE_INLINE void write(std::uint64_t position, element_type<I> value) & noexcept {
+        CRUCIBLE_PRE(holds(position));
+        write_chunk_(position, [place = place_of_(position), value](Chunk& chunk) noexcept {
+            chunk.at(index<I>()).set(place, value);
+        });
+    }
+
+    // The copy of column I of each row of the chunk that starts at position.  The
+    // queue holds the whole chunk.  Complexity: O(N).
+    template <std::size_t I>
+    [[nodiscard]] FixedArray<element_type<I>, N> read_chunk(std::uint64_t position) const noexcept {
+        using Column = FixedArray<element_type<I>, N>;
+        CRUCIBLE_PRE(holds(position) && position % N == 0 && holds(position + (N - 1)));
+        return chunks_.with_masked(position / N, [](HeldChunk const& held) noexcept {
+            return held.match([](Box<Chunk> const& chunk) noexcept -> Column { return chunk->at(index<I>()); },
+                              [] noexcept -> Column { report_no_chunk_(); });
+        });
+    }
+
+    // Column I of each row of the chunk that starts at position becomes the
+    // values.  The queue holds the whole chunk.  Complexity: O(N).
+    template <std::size_t I>
+    void write_chunk(std::uint64_t position, FixedArray<element_type<I>, N> const& values) & noexcept {
+        CRUCIBLE_PRE(holds(position) && position % N == 0 && holds(position + (N - 1)));
+        write_chunk_(position, [&values](Chunk& chunk) noexcept { chunk.at(index<I>()) = values; });
+    }
+
+    // Drops each row before position, which is at most end().  A position at or
+    // before first() drops nothing.  Complexity: O(1), and one free for each
+    // chunk that ends before position.
+    void drop_before(std::uint64_t position) & noexcept {
+        CRUCIBLE_PRE(position <= end_);
+        if (position <= first_) return;
+        for (std::uint64_t chunk = first_ / N; chunk != position / N; ++chunk) {
+            end_chunk_(chunk);
+        }
+        first_ = position;
+    }
+
+    // Drops each row, and starts the positions at 0 again.  The directory keeps
+    // its slots.  Complexity: one free for each chunk.
+    void clear() & noexcept {
+        drop_before(end_);
+        if ((end_ & (N - 1)) != 0) end_chunk_(end_ / N);
+        first_ = 0;
+        end_ = 0;
+    }
+};
+
+}  // namespace foundation::core

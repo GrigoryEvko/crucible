@@ -284,6 +284,8 @@ void test_masked_array() {
         core::mint_masked_array<std::uint32_t>(alloc, core::MaskedCount::constant<8>())};
     table.with_masked(11, [](std::uint32_t& slot) noexcept { slot = 9; });
     CRUCIBLE_FATAL_INVARIANT(table.read_masked(3) == 9 && table.read_masked(11) == 9 && table.read_masked(4) == 0);
+    auto const& read_only = table;
+    CRUCIBLE_FATAL_INVARIANT(read_only.with_masked(19, [](std::uint32_t const& slot) noexcept { return slot; }) == 9);
     table.fill(6);
     std::uint32_t const total = table.with_view([](core::View<std::uint32_t const> run) noexcept {
         std::uint32_t sum = 0;

@@ -1723,6 +1723,8 @@ inline constexpr StatedZero kZeros[] = {
     {^^::foundation::core::SegmentList,
      "an append-only list of elements in segments on the heap: it holds storage and makes no claim about what the "
      "elements hold"},
+    {^^::foundation::core::ChunkQueue,
+     "a queue of rows in chunks on the heap: it holds storage and makes no claim about what the rows hold"},
     {^^::foundation::core::SegmentPrefix,
      "the first elements of a segment list, for a read: it borrows the list and makes no claim about what the "
      "elements hold"},
