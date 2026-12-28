@@ -11,6 +11,10 @@
 //                                    that are not the correctly rounded result
 //                                    of CORE-MATH.  For a correctly rounded
 //                                    function that count must be zero
+//   bench_fp_sweep bounded erf       the sample of the sweep `double erf` through
+//                                    erf_bounded_v1 against MPFR: the largest
+//                                    error must be at most the bound of
+//                                    fixy/fp/ErfBounded.h
 //   bench_fp_sweep hard exp|log      each input of the list on standard input,
 //                                    a list .wc of CORE-MATH with one input in
 //                                    hexadecimal on each line, against
@@ -61,6 +65,7 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/fp/Erf.h>
+#include <fixy/fp/ErfBounded.h>
 #include <fixy/fp/Exp.h>
 #include <fixy/fp/Log.h>
 #include <fixy/os/Args.h>
@@ -253,19 +258,31 @@ constexpr ::fixy::FixedArray<Region, 8> kErfRegions{
     values(0.5, 0.75),
 };
 
+// A double form of a sweep: the function that the oracles compute, the name
+// of the form in the report, its bound in units of the last place, and
+// whether each of its results must be the correctly rounded one.
+struct DoubleForm {
+    Function function = Function::Exp;
+    ::fixy::TextView name{};
+    double bound = 0.5;
+    bool must_be_correctly_rounded = true;
+};
+
 // The largest error of a region and the count of its results that are not
-// correctly rounded.  O(kRegionCount).
+// correctly rounded.
 struct RegionResult {
     double largest = 0.0;
     double largest_input = 0.0;
     std::uint64_t not_correctly_rounded = 0;
 };
 
-[[nodiscard]] RegionResult sweep_region(Function function, Region const& region) noexcept {
+// The results of a form on each input of a region.  O(kRegionCount).
+template <class Evaluate>
+[[nodiscard]] RegionResult sweep_region(Function function, Region const& region, Evaluate const& evaluate) noexcept {
     RegionResult result{};
     for (std::uint64_t index = 0; index < kRegionCount; ++index) {
         double const input = input_of(region, index);
-        double const got = ours(function, input);
+        double const got = evaluate(input);
         if (!agree(got, correctly_rounded(function, input))) ++result.not_correctly_rounded;
         if (::fixy::fp::is_nan(got) || ::fixy::fp::is_inf(got)) continue;
         double const error =
@@ -278,39 +295,49 @@ struct RegionResult {
     return result;
 }
 
-template <std::size_t Count>
-[[nodiscard]] int sweep_regions(Function function, ::fixy::FixedArray<Region, Count> const& regions) noexcept {
+template <std::size_t Count, class Evaluate>
+[[nodiscard]] int sweep_regions(DoubleForm const& form, ::fixy::FixedArray<Region, Count> const& regions,
+                                Evaluate const& evaluate) noexcept {
     double largest = 0.0;
     std::uint64_t not_correctly_rounded = 0;
     std::size_t position = 0;
     for (Region const& region : regions) {
-        RegionResult const result = sweep_region(function, region);
+        RegionResult const result = sweep_region(form.function, region, evaluate);
         ::fixy::report(::fixy::Sink::Out, "  region {}: largest error {} ulp at {}, {} not correctly rounded\n",
                        position, ::fixy::Fixed<4>{result.largest}, result.largest_input, result.not_correctly_rounded);
         if (result.largest > largest) largest = result.largest;
         not_correctly_rounded += result.not_correctly_rounded;
         ++position;
     }
-    bool const holds = largest <= bound_of(function) && (!is_correctly_rounded(function) || not_correctly_rounded == 0);
+    bool const holds = largest <= form.bound && (!form.must_be_correctly_rounded || not_correctly_rounded == 0);
     ::fixy::report(::fixy::Sink::Out,
                    "bench_fp_sweep: {} of double: largest error {} ulp, bound {} ulp, {} of {} inputs not correctly "
                    "rounded\n",
-                   name_of(function), ::fixy::Fixed<4>{largest}, ::fixy::Fixed<2>{bound_of(function)},
-                   not_correctly_rounded, kRegionCount * Count);
+                   form.name, ::fixy::Fixed<4>{largest}, ::fixy::Fixed<2>{form.bound}, not_correctly_rounded,
+                   kRegionCount * Count);
     return holds ? 0 : 1;
 }
 
 [[nodiscard]] int sweep_double(Function function) noexcept {
+    DoubleForm const form{function, name_of(function), bound_of(function), is_correctly_rounded(function)};
+    auto const evaluate = [function](double input) noexcept { return ours(function, input); };
     switch (function) {
         case Function::Exp:
-            return sweep_regions(function, kExpRegions);
+            return sweep_regions(form, kExpRegions, evaluate);
         case Function::Log:
-            return sweep_regions(function, kLogRegions);
+            return sweep_regions(form, kLogRegions, evaluate);
         case Function::Erf:
-            return sweep_regions(function, kErfRegions);
+            return sweep_regions(form, kErfRegions, evaluate);
         default:
             ::fixy::unreachable();
     }
+}
+
+// The bounded recipe of erf on the regions of erf, with the bound of the
+// comment of fixy/fp/ErfBounded.h.
+[[nodiscard]] int sweep_bounded_erf() noexcept {
+    DoubleForm const form{Function::Erf, "erf_bounded_v1", 0.8, false};
+    return sweep_regions(form, kErfRegions, [](double input) noexcept { return ::fixy::fp::erf_bounded_v1(input); });
 }
 
 // The bound of the sweep fast-bound: eps_fast = 2^-65.17 of the budget of
@@ -763,8 +790,8 @@ constexpr std::uint64_t kSubnormalCount = std::uint64_t{1} << 28;
     ::fixy::Option<::fixy::CText> const name = arguments.get(2);
     if (arguments.size() != 3 || kind.is_none() || name.is_none()) {
         ::fixy::report(::fixy::Sink::Err, "usage: bench_fp_sweep float|double exp|log|erf, bench_fp_sweep fma "
-                                          "float|double, bench_fp_sweep hard|fast-bound exp|log, or bench_fp_sweep "
-                                          "subnormal log\n");
+                                          "float|double, bench_fp_sweep hard|fast-bound exp|log, bench_fp_sweep "
+                                          "subnormal log, or bench_fp_sweep bounded erf\n");
         return 2;
     }
     ::fixy::TextView const kind_text = ::fixy::Option<::fixy::CText>{kind}.expect("the count is three").view();
@@ -785,6 +812,13 @@ constexpr std::uint64_t kSubnormalCount = std::uint64_t{1} << 28;
             return 2;
         }
         return sweep_subnormal_log();
+    }
+    if (kind_text == "bounded") {
+        if (name_text != "erf") {
+            ::fixy::report(::fixy::Sink::Err, "usage: bench_fp_sweep bounded erf\n");
+            return 2;
+        }
+        return sweep_bounded_erf();
     }
     if (kind_text == "fma") {
         ::fixy::TextView const type_text = ::fixy::Option<::fixy::CText>{name}.expect("the count is three").view();

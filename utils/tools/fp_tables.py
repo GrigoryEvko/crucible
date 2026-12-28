@@ -1,6 +1,6 @@
 """Print the tables and the coefficients of the elementary functions of include/fixy/fp/.
 
-The headers include/fixy/fp/Exp.h, Log.h and Erf.h hold constant tables and
+The headers Exp.h, Log.h, Erf.h and ErfBounded.h of include/fixy/fp/ hold constant tables and
 polynomial coefficients.  This script computes each value with mpmath at 256
 bits and prints it as C++ text: a double as a hexadecimal float literal, the
 bits of a double as a 64-bit hexadecimal integer.  A person copies the printed
@@ -29,7 +29,8 @@ mpmath`, so it reads no mpmath of the Python of the user.
                                              from the list exp.wc of the pinned CORE-MATH and an own check
     python3 utils/tools/fp_tables.py log     the tables of Log.h, double
     python3 utils/tools/fp_tables.py logf    the tables of Log.h, float
-    python3 utils/tools/fp_tables.py erf     the tables of Erf.h, double
+    python3 utils/tools/fp_tables.py erf-bounded-v1
+                                             the tables of ErfBounded.h
     python3 utils/tools/fp_tables.py erff    the polynomial and the table of Erf.h, float
 
 The output of one subcommand is the same on each run and on each host,
@@ -1316,12 +1317,15 @@ def print_logf() -> None:
 
 # ── erf ────────────────────────────────────────────────────────────
 
-ERF_INTERVALS = 44
-ERF_DEGREE = 11
+ERF_BOUNDED_INTERVALS = 44
+ERF_BOUNDED_DEGREE = 11
 
 
-def print_erf() -> None:
-    """Print the constants, the polynomial near zero and the table of the intervals of Erf.h."""
+def print_erf_bounded_v1() -> None:
+    """Print the constants, the polynomial near zero and the table of the intervals of ErfBounded.h.
+
+    The values belong to version 1 of the bounded recipe, so this function does not change.
+    """
     two_over_root_pi = 2 / mp.sqrt(mp.pi)
     high = round_double(two_over_root_pi)
     print(f"// 2/sqrt(pi): {hex_double(high)} + {hex_double(round_double(two_over_root_pi - high))}")
@@ -1344,10 +1348,10 @@ def print_erf() -> None:
     fit_and_print("P", small_target, small_weight, mp.mpf(0), mp.mpf(1) / 4, 9)
     start = mp.mpf(1) / 2
     width = mp.mpf(1) / 8
-    print(f"// Table: {ERF_INTERVALS} intervals of width 1/8 from 1/2.  For each: erf(center) as hi and lo,")
-    print(f"// then the Taylor coefficients 1 to {ERF_DEGREE} at the center.")
+    print(f"// Table: {ERF_BOUNDED_INTERVALS} intervals of width 1/8 from 1/2.  For each: erf(center) as hi and lo,")
+    print(f"// then the Taylor coefficients 1 to {ERF_BOUNDED_DEGREE} at the center.")
     largest_truncation = mp.mpf(0)
-    for index in range(ERF_INTERVALS):
+    for index in range(ERF_BOUNDED_INTERVALS):
         center = start + width * index + width / 2
         value = mp.erf(center)
         value_hi = round_double(value)
@@ -1355,7 +1359,7 @@ def print_erf() -> None:
         derivative_scale = two_over_root_pi * mp.exp(-(center**2))
         coefficients = [
             derivative_scale * (-1) ** (order - 1) * mp.hermite(order - 1, center) / mp.factorial(order)
-            for order in range(1, ERF_DEGREE + 1)
+            for order in range(1, ERF_BOUNDED_DEGREE + 1)
         ]
         doubles = [round_double(coefficient) for coefficient in coefficients]
         for step in range(33):
@@ -1370,11 +1374,7 @@ def print_erf() -> None:
         print(f"    {{{text}}},")
     print(f"// largest absolute error of the table polynomials: 2^{log2_text(largest_truncation)}")
     double_one = mp.findroot(lambda point: mp.erfc(point) - mp.ldexp(1, -54), mp.mpf("5.92"))
-    float_one = mp.findroot(lambda point: mp.erfc(point) - mp.ldexp(1, -25), mp.mpf("3.92"))
-    print(
-        f"// erf rounds to 1 from x = {hex_double(first_at_or_above(double_one, 52))} (double), "
-        f"{hex_double(first_at_or_above(float_one, 23))}f (float)"
-    )
+    print(f"// erf rounds to 1 from x = {hex_double(first_at_or_above(double_one, 52))}")
 
 
 ERF_FLOAT_FIRST = 8
@@ -1432,6 +1432,8 @@ def print_erff() -> None:
         largest = max(largest, measured_error(target, weight, -half, half, coefficients))
         print(f"    {{{{{', '.join(hex_double(item) for item in coefficients)}}}}},")
     print(f"// largest relative error of the table polynomials: 2^{log2_text(largest)}")
+    float_one = mp.findroot(lambda point: mp.erfc(point) - mp.ldexp(1, -25), mp.mpf("3.92"))
+    print(f"// erf rounds to 1 in float from x = {hex_double(first_at_or_above(float_one, 23))}f")
 
 
 def first_at_or_above(edge: Any, fraction_bits: int) -> float:
@@ -1664,7 +1666,7 @@ SUBCOMMANDS: dict[str, Callable[[], None]] = {
     "exp-coverage": print_exp_coverage,
     "log": print_log,
     "logf": print_logf,
-    "erf": print_erf,
+    "erf-bounded-v1": print_erf_bounded_v1,
     "erff": print_erff,
 }
 

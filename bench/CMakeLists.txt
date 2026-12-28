@@ -873,6 +873,9 @@ if(_fp_sweep_ready)
   set_tests_properties(fp_sweep_log_fast_bound PROPERTIES TIMEOUT 3600 LABELS "fp_sweep")
   add_test(NAME fp_sweep_log_subnormal COMMAND bench_fp_sweep subnormal log)
   set_tests_properties(fp_sweep_log_subnormal PROPERTIES TIMEOUT 3600 LABELS "fp_sweep")
+  # The bounded recipe erf_bounded_v1 against the bound of its header.
+  add_test(NAME fp_sweep_erf_bounded COMMAND bench_fp_sweep bounded erf)
+  set_tests_properties(fp_sweep_erf_bounded PROPERTIES TIMEOUT 3600 LABELS "fp_sweep")
   # The baseline unit of the fma sweep compiles for x86-64, which has no fused
   # multiply-add, so its fp::fma is the form in doubles.  The other units
   # compile for the host, and their fp::fma is the instruction, the second

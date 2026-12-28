@@ -31,9 +31,11 @@ namespace fe = ::test_fp_elementary;
 constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
 // The digests of each function on its sample, on each level and each target.
+// The digest of erf_bounded_v1 belongs to version 1 of the bounded recipe, so
+// it never changes.
 constexpr fe::FpDigests kDigests{
-    0x10BAF092FEFD09FDULL, 0x48B3390E0E753230ULL, 0x81567B07633715BFULL,
-    0x578109E55FF5FA19ULL, 0x13CAEAE827152888ULL, 0x466D780B813F634AULL,
+    0x10BAF092FEFD09FDULL, 0x48B3390E0E753230ULL, 0x81567B07633715BFULL, 0x578109E55FF5FA19ULL,
+    0x13CAEAE827152888ULL, 0x466D780B813F634AULL, 0x13CAEAE827152888ULL,
 };
 
 // One input and its expected result, as bits.
@@ -205,14 +207,16 @@ void test_the_special_values() {
     check_double_cases("exp", kExpDoubleCases, [](double value) noexcept { return ::fixy::fp::exp(value); });
     check_double_cases("log", kLogDoubleCases, [](double value) noexcept { return ::fixy::fp::log(value); });
     check_double_cases("erf", kErfDoubleCases, [](double value) noexcept { return ::fixy::fp::erf(value); });
+    check_double_cases("erf_bounded_v1", kErfDoubleCases,
+                       [](double value) noexcept { return ::fixy::fp::erf_bounded_v1(value); });
     check_float_cases("exp", kExpFloatCases, [](float value) noexcept { return ::fixy::fp::exp(value); });
     check_float_cases("log", kLogFloatCases, [](float value) noexcept { return ::fixy::fp::log(value); });
     check_float_cases("erf", kErfFloatCases, [](float value) noexcept { return ::fixy::fp::erf(value); });
     ::fixy::check::pass(kTest, "test_fp_elementary: the special values and the edges hold\n");
 }
 
-// erf is odd for each input of the sample: erf(-x) has the bits of erf(x)
-// with the sign bit flipped.
+// erf and erf_bounded_v1 are odd for each input of the sample: the result of
+// -x has the bits of the result of x with the sign bit flipped.
 void test_erf_is_odd() {
     for (std::uint32_t index = 0; index < fe::kSampleCount; ++index) {
         std::uint64_t const pattern = ((std::uint64_t{index} + 1) * 0x9E3779B97F4A7C15ULL) & ~(std::uint64_t{1} << 63);
@@ -221,6 +225,9 @@ void test_erf_is_odd() {
         auto const positive = ::fixy::bit_cast<std::uint64_t>(::fixy::fp::erf(value));
         auto const negative = ::fixy::bit_cast<std::uint64_t>(::fixy::fp::erf(-value));
         CRUCIBLE_TEST_ASSERT(kTest, (positive ^ negative) == (std::uint64_t{1} << 63));
+        auto const positive_bounded = ::fixy::bit_cast<std::uint64_t>(::fixy::fp::erf_bounded_v1(value));
+        auto const negative_bounded = ::fixy::bit_cast<std::uint64_t>(::fixy::fp::erf_bounded_v1(-value));
+        CRUCIBLE_TEST_ASSERT(kTest, (positive_bounded ^ negative_bounded) == (std::uint64_t{1} << 63));
         float const narrow = static_cast<float>(value);
         auto const positive_float = ::fixy::bit_cast<std::uint32_t>(::fixy::fp::erf(narrow));
         auto const negative_float = ::fixy::bit_cast<std::uint32_t>(::fixy::fp::erf(-narrow));
@@ -232,13 +239,16 @@ void test_erf_is_odd() {
 [[nodiscard]] bool agree_with_the_literal(::fixy::TextView unit, fe::FpDigests digests) noexcept {
     bool const is_same = digests.exp_double == kDigests.exp_double && digests.exp_float == kDigests.exp_float
                       && digests.log_double == kDigests.log_double && digests.log_float == kDigests.log_float
-                      && digests.erf_double == kDigests.erf_double && digests.erf_float == kDigests.erf_float;
+                      && digests.erf_double == kDigests.erf_double && digests.erf_float == kDigests.erf_float
+                      && digests.erf_bounded_v1 == kDigests.erf_bounded_v1;
     if (!is_same) {
         ::fixy::report(::fixy::Sink::Err,
-                       "test_fp_elementary: the unit {} gives the digests 0x{}, 0x{}, 0x{}, 0x{}, 0x{} and 0x{}\n",
+                       "test_fp_elementary: the unit {} gives the digests 0x{}, 0x{}, 0x{}, 0x{}, 0x{}, 0x{} and "
+                       "0x{}\n",
                        unit, ::fixy::Hex<16>{digests.exp_double}, ::fixy::Hex<16>{digests.exp_float},
                        ::fixy::Hex<16>{digests.log_double}, ::fixy::Hex<16>{digests.log_float},
-                       ::fixy::Hex<16>{digests.erf_double}, ::fixy::Hex<16>{digests.erf_float});
+                       ::fixy::Hex<16>{digests.erf_double}, ::fixy::Hex<16>{digests.erf_float},
+                       ::fixy::Hex<16>{digests.erf_bounded_v1});
     }
     return is_same;
 }
