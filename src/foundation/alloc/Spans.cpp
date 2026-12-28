@@ -20,6 +20,7 @@
 #include <foundation/core/Convert.h>
 #include <foundation/core/Fatal.h>
 #include <foundation/core/Index.h>
+#include <foundation/core/List.h>
 #include <foundation/core/MemoryRuns.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/os/Errno.h>
@@ -963,10 +964,12 @@ bool SpanSource::decommit_part_(SpanBuilt record, core::ByteCount offset, core::
     // The span has read and write access already, so this commit changes nothing.  It gives the
     // CommittedRange that a decommit takes.
     core::Result<os::CommittedRange, os::Errno> committed = range.commit(pages);
-    bool const is_returned =
-        committed.is_ok()
-        && range.decommit(std::move(committed).expect("the test before found a range"), os::PurgeKind::dont_need)
-               .is_ok();
+    os::DecommitRanges one{};
+    if (committed.is_ok()) {
+        static_cast<void>(one.append(std::move(committed).expect("the test before found a range"))
+                              .expect("an empty list has room for a range"));
+    }
+    bool const is_returned = one.size() != 0 && range.decommit_all(one).is_empty();
     held->reservation_.fill(std::move(range));
     return is_returned;
 }
