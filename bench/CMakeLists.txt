@@ -151,6 +151,8 @@ crucible_bench(bench_pool_scaling CORES 9)
 crucible_bench(bench_barrier CORES 5)
 crucible_bench(bench_spin_isolation CORES 6)
 crucible_bench(bench_channel_forms)
+# The producer and the 15 consumers of the largest row, each on a core of its own.
+crucible_bench(bench_broadcast_ring CORES 16)
 crucible_bench(bench_thread_local_ref)
 crucible_bench(bench_thread_slot)
 crucible_bench(bench_core_containers)

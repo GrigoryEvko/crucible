@@ -80,15 +80,22 @@
 //   Each consumer reads the same object, so an item is Shareable (foundation/Transfer.h).
 //
 // Costs
-//   The numbers are from one producer on an EPYC 9754 with 1024 cells of 8 bytes.  The
-//   transfer of a line takes 43 ns in one L3 group and 205 ns to another one.  A consumer
-//   that waits for an item needs two: the cursor, and then the cell.
-//   Each publish takes the line of the cursor from each consumer.  So a stream of single
-//   small items is slow: 30.5 million items in one second with 2 consumers.  A probe with
-//   the count in each line of items gave 109.1 there, but the last consumer got a rare item
-//   later.  This ring is for rare items, such as an update of weights.  For a dense stream,
-//   push batches: 315 million items in one second with 2 consumers and 16 items in each
-//   batch.
+//   A consumer that waits for an item needs two transfers of a line: the cursor, and then
+//   the cell.  Each publish takes the line of the cursor from each consumer.  So a stream of
+//   single small items is slow, and this ring is for rare items, such as an update of
+//   weights.  For a dense stream, push batches.  With the count in each line of items, such a
+//   stream would need fewer transfers, but the last consumer would get a rare item later.
+//   The table has the millions of items that each consumer got in one second, from bench/
+//   bench_broadcast_ring.cpp on an EPYC 9754 with 1024 cells of 8 bytes.  Beside the ring
+//   stands one SPSC channel for each consumer (the wires).  Each number is the median of 17
+//   runs, and one run was up to 20 % from it.  Two rows spread more: the batches into the ring
+//   gave 342 to 596 with 2 consumers, and 226 to 562 with 4.
+//
+//       consumers                   1     2     4     8    15
+//       single items, ring         86    28    15   7.6   4.8
+//       single items, wires        84    15   7.3   3.1   1.4
+//       batches of 16, ring       595   376   268    70    63
+//       batches of 16, wires      579   259   113    26   8.1
 
 #include <fixy/Mutation.h>
 #include <fixy/concurrent/ChannelEnd.h>
