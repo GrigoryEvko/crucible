@@ -16,6 +16,12 @@ known names.
                for one that they do not hold and for one that the forward makes
     lines      only code of the program gives an event for its lines, also when code of
                a library starts it, and the end of the trace leaves none behind
+    quiet      the short way of a call says that no judge finds anything only when the
+               judges find nothing: for each function of C and of Python of torch, of
+               the builtins and of some modules, with each kind of first argument, in
+               code of a library and of the program
+    kept facts the facts of a function of C hold the function, and none of one that is
+               bound to an object of the program.  A new __module__ counts at once
     modules    the trace knows the module of a function of each kind
     kept       a traced forward leaves no tensor alive in a cache
     pace       a forward that makes a class in each call and changes its sizes in turn
@@ -49,6 +55,7 @@ from __future__ import annotations
 
 import builtins
 import contextlib
+import dis
 import functools
 import gc
 import itertools
@@ -72,7 +79,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from case_runner import run_cases
 from crucible_native import CrucibleNative, ReplayOutcome, VerifyPace, _DispatchLib
-from replay_pins import ForwardTrace, NameRecorder, ReplayPins, _module_of, is_library_code
+from replay_pins import ForwardTrace, NameRecorder, ReplayPins, _facts_of, _module_of, is_library_code
 from test_name_reader import CALLS, CLASSES, WIDTH, fields_of, module, warm_classes
 
 
@@ -361,6 +368,97 @@ def judge_no_code() -> list[str]:
     more = [[name for name in set(row) if row.count(name) > rows[0].count(name)] for row in rows[1:]]
     if more != [[], []]:
         problems.append(f"a trace runs {more[0]} of the program, and with a recorder {more[1]}")
+    return problems
+
+
+def functions_of(*owners: Any) -> dict[int, Any]:
+    """Each function and method that some modules and classes hold, by its id."""
+    kinds = (types.FunctionType, types.BuiltinFunctionType, types.MethodDescriptorType)
+    return {id(value): value for owner in owners for value in vars(owner).values() if type(value) in kinds}
+
+
+def call_both(values: list[int]) -> list[int]:
+    """Call a function with arguments by position, and with a keyword."""
+    return sorted(values) + sorted(values, reverse=True)
+
+
+def find_call(code: types.CodeType, name: str) -> int:
+    """The offset of the first instruction with a name in a code object."""
+    return next(instruction.offset for instruction in dis.get_instructions(code) if instruction.opname == name)
+
+
+def judge_quiet() -> list[str]:
+    """Ask the short way about each function with each kind of first argument, and let the judges answer when it says
+    that they find nothing."""
+    layer, held, unheld, given = nn.Linear(2, 2), torch.ones(2), torch.ones(2), torch.ones(2)
+    functional = torch.nn.functional
+    functions = functions_of(builtins, list, dict, set, str, tuple, object, type, math, operator, os, time, random, weakref,
+                             torch, torch._C, torch._C._nn, torch._C.TensorBase, torch.Tensor,
+                             torch.Generator, torch.overrides, torch.storage._StorageBase, functional, torch.nn.init, nn.Module,
+                             nn.Linear)
+    # A program can give a class of its own the module of another library.
+    foreign = type("Foreign", (nn.Linear,), {"__module__": "secrets"})(2, 2)
+    functions |= {id(value): value for value in (
+        layer, foreign, layer.forward, layer.register_buffer, held.size, held.split, held.tolist, [].append, functools.partial(len),
+        torch.default_generator.get_state, torch.default_generator.initial_seed, Watched, super, HELD, nn.Parameter)}
+    firsts = (sys.monitoring.MISSING, None, 1, "scale", [held], (given,), given, held, unheld, layer, nn.Linear, len,
+              torch.numel, double, operator.attrgetter("scale"), functools.partial(torch.numel), object.__getattribute__,
+              torch.Tensor.shape.__get__, torch.default_generator)
+    fields = ("host_read", "refused_name", "attribute_names", "identity", "impure_call", "flag_read", "state_call",
+              "hidden_ops", "hands_functions", "asked_tensors", "unheld_read")
+    # A call with arguments by position, and one with a keyword, in code of torch and of the program.
+    places = [(code, find_call(code, name)) for code in (functional.multi_head_attention_forward.__code__, call_both.__code__)
+              for name in ("CALL", "CALL_KW")]
+    problems, quiet = [], 0
+    generation_at = _DispatchLib().generation_at
+
+    first_new, replay_module = generation_at(torch.UntypedStorage(0)._cdata), module()
+
+    def make_trace() -> ForwardTrace:
+        """A trace of no forward that knows the held tensor and the argument."""
+        trace = ForwardTrace(lambda: 0, replay_module, {id(held): held}, (given,), generation_at)
+        trace._first_new = first_new
+        return trace
+
+    calls = [(function, first, code, offset) for function in functions.values() for first in firsts
+             for code, offset in places]
+    fast = make_trace()
+    for function, first, code, offset in calls:
+        if fast._is_quiet(code, offset, function, first):
+            quiet += 1
+            full = make_trace()
+            full._judge_call(code, offset, function, first)
+            wrong = [field for field in fields if bool(getattr(fast, field)) != bool(getattr(full, field))]
+            wrong += ["the tensors"] * (fast.asked_tensors.keys() != full.asked_tensors.keys())
+            if wrong:
+                problems.append(f"{function} with {type(first).__name__} in {code.co_name}: the judges find {wrong}")
+            fast = make_trace()
+    print(f"  quiet: {quiet} of {len(calls)} calls take the short way", flush=True)
+    if quiet < 10_000:
+        problems.append(f"only {quiet} calls take the short way")
+    return problems[:8]
+
+
+def judge_kept_facts() -> list[str]:
+    """Look at what the facts keep alive, and give a function of C another module."""
+    problems = []
+    table = [1]
+    if _facts_of(table.append) is not None or _facts_of(torch.ones(1).size) is not None or _facts_of(double) is not None:
+        problems.append("the facts hold a function that is bound to an object, or one of Python")
+    facts = _facts_of(torch.relu)
+    if facts is None or facts.function is not torch.relu or facts is not _facts_of(torch.relu):
+        problems.append(f"the facts of torch.relu are {facts}")
+    code, offset = torch.nn.functional.relu.__code__, 0
+    trace = ForwardTrace(lambda: 0, module())
+    for function in (torch.relu, len):
+        before, kept = trace._is_quiet(code, offset, function, 1), function.__module__
+        function.__module__ = "of_a_program"
+        try:
+            after = trace._is_quiet(code, offset, function, 1)
+        finally:
+            function.__module__ = kept
+        if (before, after) != (True, False):
+            problems.append(f"{function.__name__} is quiet {before}, and with another module {after}")
     return problems
 
 
@@ -864,6 +962,8 @@ CASES: dict[str, Callable[[], list[str]]] = {
     "interrupted": judge_interrupted,
     "no code": judge_no_code,
     "lines": judge_lines,
+    "quiet": judge_quiet,
+    "kept facts": judge_kept_facts,
     "modules": judge_modules,
     "kept": judge_kept,
     "pace": judge_pace,

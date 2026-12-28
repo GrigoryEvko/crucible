@@ -835,6 +835,62 @@ def _name_of_descriptor(function: Any) -> str | None:
     return _name_of_field(function.__self__) if is_get else None
 
 
+class _CallFacts(NamedTuple):
+    """What the judges of a call know of a function of C from what never changes on it (_facts_of).
+
+    CPython gives no way to write the name of such a function, the object that it
+    is bound to and the class that defines it, and the tables of this module hold
+    for the process.  So these facts hold as long as the object lives, and it
+    stands here too, so no other object gets its id.  A program can write its
+    __module__, so that is none of them, and each call reads it again.
+
+    Attributes:
+        function: The function itself
+        name: Its name
+        is_listed: True when a table holds it or its name, so that some judge can find something in each call of it
+        is_known: True for the name of a known method of a tensor that is a known function too
+        is_known_function: True for the name of a known function
+        is_held_flag: True for a flag of torch that each plan compares (_HELD_FLAGS)
+    """
+
+    function: Any
+    name: str
+    is_listed: bool
+    is_known: bool
+    is_known_function: bool
+    is_held_flag: bool
+
+
+# The facts of the functions of C that the traces of the process met, by the id of the function.  A process has a few
+# thousand of them, and a function past the bound takes the way of the whole judge.
+_CALL_FACTS: dict[int, _CallFacts] = {}
+_MOST_CALL_FACTS = 8192
+
+
+def _facts_of(function: Any) -> _CallFacts | None:
+    """The facts of a function of C of a module or of a class, or None for each other object and for a function that is
+    bound to another object, whose life the facts must not extend."""
+    facts = _CALL_FACTS.get(id(function))
+    if facts is not None:
+        return facts
+    kind = type(function)
+    is_free = kind is types.BuiltinFunctionType and _is_a(function.__self__, (types.NoneType, types.ModuleType, type))
+    if kind is not types.MethodDescriptorType and not is_free:
+        return None
+    if len(_CALL_FACTS) >= _MOST_CALL_FACTS:
+        return None
+    name = function.__name__
+    is_held_flag = name in _HELD_FLAGS
+    listed = (*_THREAD_STARTS, *_IMPORTS, *_WEAK_READERS, *_IDENTITY_FUNCTIONS, _TO_OF_CLASS)
+    names = (_KEYED_FUNCTIONS, HOST_READS, compared_names(), _HANDED_READERS)
+    is_listed = any(function is one for one in listed) or any(name in table for table in names) or (
+        name.startswith(_FLAG_NAMES) and not is_held_flag)
+    facts = _CallFacts(function, name, is_listed, name in known_tensor_names() and name in known_functions(),
+                       name in known_functions(), is_held_flag)
+    _CALL_FACTS[id(function)] = facts
+    return facts
+
+
 def _is_handing_call(code: types.CodeType, offset: int, function: Any) -> bool:
     """True for a call of a function of C that can call another one than its first argument, such as sorted() with a
     key."""
@@ -1428,7 +1484,8 @@ class ForwardTrace:
         name = _names_of_super(code).get(offset, "super")
         if name in known_tensor_names() and name not in compared_names():
             return None
-        cls = first if _is_a(first, type) else sys._getframe(3).f_locals.get("__class__")
+        # The frames between are _judge_direct_read, _judge_call and _on_call.
+        cls = first if _is_a(first, type) else sys._getframe(4).f_locals.get("__class__")
         is_of_tensor = any(cls is base for tensor in _classes_of_tensors() for base in _class_field(tensor, "__mro__"))
         return name if is_of_tensor else None
 
@@ -1472,10 +1529,66 @@ class ForwardTrace:
             self._refuse_name(function.__name__)
 
     def _on_call(self, code: types.CodeType, offset: int, function: Any, first: Any) -> None:
+        """Judge a call of the forward.  A call of the session itself is none.
+
+        Most calls of a forward are ones in which no judge finds anything, such
+        as len() in code of torch.  _is_quiet knows many of these at once.
+        """
+        if threading.get_ident() != self._thread or _is_vessel_file(code.co_filename):
+            return
+        if not self._is_quiet(code, offset, function, first):
+            self._judge_call(code, offset, function, first)
+
+    def _is_quiet(self, code: types.CodeType, offset: int, function: Any, first: Any) -> bool:
+        """True for a call in which _judge_call finds nothing but a held or an unheld tensor, which this function keeps
+        in its place (_note_held).  False says nothing, and the judges decide."""
+        # Code of C can call the first argument with no event, and a judge looks at a class and at a function there.  The
+        # __call__ of a module is Python code, which gives its own events.
+        if callable(first) and not _is_a(first, torch.nn.Module):
+            return False
+        kind = type(function)
+        if kind is types.FunctionType or kind is types.MethodType:
+            return self._is_quiet_in_python(function, first)
+        if issubclass(kind, torch.nn.Module):
+            return is_library_code(code)
+        facts = _facts_of(function)
+        if facts is None or facts.is_listed:
+            return False
+        module = _module_of(function)
+        is_of_torch = module == "torch" or module.startswith("torch.")
+        if not is_of_torch and module != "builtins":
+            return False
+        if _is_a(first, torch.Tensor):
+            if not facts.is_known:
+                return False
+            self._note_held(first, facts.name)
+            return True
+        # A function of torch with no argument reads a flag, and one that is not known can take a tensor in a list.
+        return kind is types.MethodDescriptorType or not is_of_torch or facts.is_held_flag or (
+            facts.is_known_function and first is not sys.monitoring.MISSING)
+
+    def _is_quiet_in_python(self, function: Any, first: Any) -> bool:
+        """_is_quiet for a function or a method of Python code.  Its code gives its own events, so only its name and its
+        module matter, and a program can write both."""
+        is_method = type(function) is types.MethodType
+        inner = function.__func__ if is_method else function
+        if type(inner) is not types.FunctionType:
+            return False
+        name, module = inner.__name__, inner.__module__
+        if type(module) is not str or not (module == "torch" or module.startswith("torch.")) or name in HOST_READS:
+            return False
+        tensors = [value for value in (first, function.__self__ if is_method else None) if _is_a(value, torch.Tensor)]
+        if tensors and name not in known_tensor_names() and (
+                is_method and tensors[-1] is function.__self__ or _find_in_class(torch.Tensor, name) is function):
+            return False
+        if is_method:
+            for tensor in tensors:
+                self._note_held(tensor, name)
+        return True
+
+    def _judge_call(self, code: types.CodeType, offset: int, function: Any, first: Any) -> None:
         """Keep the first host read, the first read of a fact or of an identity, the first impure call, the first read
         of a flag, the first guard of a key and the first call that can read another state."""
-        if threading.get_ident() != self._thread:
-            return
         is_program = not is_library_code(code)
         kind = type(function)
         # Most calls: a function of Python, one of C, and a method of C.
