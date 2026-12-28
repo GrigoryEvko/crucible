@@ -38,7 +38,7 @@ program that ran it.
     line of ...   a refusal names the line of an operator, of a call after
                   another call on one line, of an op in a submodule, of a function
                   that code of torch calls back, of a read that runs no op, of a
-                  list and of a write
+                  deque and of a write
     foreign       a forward that branches on an attribute of an object that is
                   no module makes the next call STALE at each change of the
                   attribute, with the eager result of the new value
@@ -198,6 +198,7 @@ import sys
 from child_runner import judge_children
 
 PRELUDE = """
+import collections
 import sys
 sys.path.insert(0, sys.argv[1])
 import torch
@@ -365,7 +366,7 @@ def make(state):
             return self.lin(x) * state[0]
     return Closed
 
-model = make([2.0])().eval()
+model = make(collections.deque([2.0]))().eval()
 inputs = torch.randn(8, 16)
 with CrucibleNative() as ctx:
     text = str(refusal_of(ctx, model, inputs))
@@ -435,7 +436,7 @@ class Net(Linear):
     def __init__(self):
         super().__init__()
         self.inner = Inner()
-        self.sizes = [2.0]
+        self.sizes = collections.deque([2.0])
         self.calls = 0
 
     def forward(self, x):
@@ -1294,7 +1295,7 @@ NameRecorder.install = install
 class Named(Linear):
     def __init__(self, name):
         super().__init__()
-        self.name, self.scale, self.sizes, self.state = name, 2.0, [2.0], {"fails": False}
+        self.name, self.scale, self.sizes, self.state = name, 2.0, collections.deque([2.0]), {"fails": False}
 
     def forward(self, x):
         if self.state["fails"]:
@@ -1341,7 +1342,7 @@ with CrucibleNative() as ctx:
 places.clear()
 with CrucibleNative() as ctx:
     text = str(refusal_of(ctx, Listed("sizes").eval(), inputs))
-    print(f"the refusal names the list: {'Listed.sizes, a value of the type list' in text}", flush=True)
+    print(f"the refusal names the deque: {'Listed.sizes, a value of the type deque' in text}", flush=True)
     print(f"the originals are back after a refusal: {holds_originals() and any(places)}", flush=True)
 
 # Another thread holds the place, as the trace of a second session does.
@@ -1559,14 +1560,17 @@ CASES = {
     "unrecorded body": state_refusal(
         "x = self.lin(x)\nwith ctx.unrecorded():\n    x.mul_(2.0)\nreturn x + 1.0", "CrucibleNative.unrecorded"),
     "seed of the generator": state_refusal("return self.lin(x) * torch.initial_seed()", "torch.Generator.initial_seed"),
-    "list of a config": state_refusal(
-        "return self.lin(x) * self.config.sizes[0]", "Net.config.sizes, a value of the type list",
-        "class Config:\n    def __init__(self):\n        self.sizes = [2.0]\n\nmodel = Net(Config())"),
+    "deque of a config": state_refusal(
+        "return self.lin(x) * self.config.sizes[0]", "Net.config.sizes, a value of the type deque",
+        "class Config:\n    def __init__(self):\n        self.sizes = collections.deque([2.0])\n\nmodel = Net(Config())"),
     "slots": state_refusal(
         "return self.lin(x) * self.config.scale", "Net.config, a value of the type Config",
         "@dataclasses.dataclass(slots=True)\nclass Config:\n    scale: float = 2.0\n\nmodel = Net(Config())"),
-    "global list": state_refusal("return self.lin(x) * SIZES[0]", "the global SIZES, a value of the type list",
-                                 "SIZES = [2.0]\nmodel = Net()"),
+    "write into a list": state_refusal(
+        "SIZES[0] = 2.0 + 0.0 * SIZES[0]\nreturn self.lin(x) * SIZES[0]", "writes the global SIZES, a list",
+        "SIZES = [2.0]\nmodel = Net()"),
+    "global deque": state_refusal("return self.lin(x) * SIZES[0]", "the global SIZES, a value of the type deque",
+                                 "SIZES = collections.deque([2.0])\nmodel = Net()"),
     "module outside of the tree": state_refusal(
         "return self.config['drop'](self.lin(x))", "a module outside of the tree",
         "model = Net({'drop': nn.Dropout(0.5).eval()})"),
@@ -1644,18 +1648,18 @@ CASES = {
     "code under a computed name": state_replay(
         "return getattr(self.config, 'ACTIVATE'.lower())(self.lin(x))",
         "def make():\n    return lambda y: y.relu()\n\nmodel = Net(types.SimpleNamespace(activate=make()))"),
-    "computed name of a list": state_refusal(
-        "return self.lin(x) * getattr(KNOBS, NAME)[0]", "the global KNOBS.SIZES, a value of the type list",
-        "import types\nNAME = 'SIZES'\nKNOBS = types.SimpleNamespace(SIZES=[2.0])\nmodel = Net()"),
+    "computed name of a deque": state_refusal(
+        "return self.lin(x) * getattr(KNOBS, NAME)[0]", "the global KNOBS.SIZES, a value of the type deque",
+        "import types\nNAME = 'SIZES'\nKNOBS = types.SimpleNamespace(SIZES=collections.deque([2.0]))\nmodel = Net()"),
     "computed key of vars": state_refusal(
-        "return self.lin(x) * vars(KNOBS)[NAME][0]", "the global KNOBS.SIZES, a value of the type list",
-        "import types\nNAME = 'SIZES'\nKNOBS = types.SimpleNamespace(SIZES=[2.0])\nmodel = Net()"),
+        "return self.lin(x) * vars(KNOBS)[NAME][0]", "the global KNOBS.SIZES, a value of the type deque",
+        "import types\nNAME = 'SIZES'\nKNOBS = types.SimpleNamespace(SIZES=collections.deque([2.0]))\nmodel = Net()"),
     "computed key of a namespace": state_refusal(
-        "return self.lin(x) * self.config.__dict__[NAME][0]", "Net.config.SIZES, a value of the type list",
-        "import types\nNAME = 'SIZES'\nmodel = Net(types.SimpleNamespace(SIZES=[2.0]))"),
+        "return self.lin(x) * self.config.__dict__[NAME][0]", "Net.config.SIZES, a value of the type deque",
+        "import types\nNAME = 'SIZES'\nmodel = Net(types.SimpleNamespace(SIZES=collections.deque([2.0])))"),
     "computed key of globals": state_refusal(
-        "return self.lin(x) * globals()[NAME][0]", "the global SIZES, a value of the type list",
-        "NAME = 'SIZES'\nSIZES = [2.0]\nmodel = Net()"),
+        "return self.lin(x) * globals()[NAME][0]", "the global SIZES, a value of the type deque",
+        "NAME = 'SIZES'\nSIZES = collections.deque([2.0])\nmodel = Net()"),
     "constant key of vars": state_replay(
         "return self.lin(x) * vars(self.config)['scale']",
         "model = Net(types.SimpleNamespace(scale=2.0, sizes=[1, 2]))"),
@@ -1669,7 +1673,7 @@ CASES = {
     "recorder in sessions": (RECORDER_SESSIONS, (
         "a constant name takes no place: True", "a computed name replays: True",
         "the originals are back after a forward: True", "the originals are back after an exception: True",
-        "the refusal names the list: True", "the originals are back after a refusal: True",
+        "the refusal names the deque: True", "the originals are back after a refusal: True",
         "a taken place gives no plan: True", "the originals are back after both threads: True",
         "the free place gives a plan: True", "the function of another tool stays, with no plan: True")),
     "recorder functions": (RECORDER_FUNCTIONS, (
@@ -1726,7 +1730,7 @@ CASES = {
     "line of a submodule": refused_line("y = self.inner(y)", 2, "Inner.forward"),
     "line of a callback of torch": refused_line("y = torch.utils._pytree.tree_map(branch, [y])[0]", 2, "branch"),
     "line of a read with no op": refused_line("z = y * 2.0\ny = z + y.tolist()[0][0]", 3),
-    "line of a list": refused_line("z = y * 2.0\ny = z * self.sizes[0]", 3),
+    "line of a deque": refused_line("z = y * 2.0\ny = z * self.sizes[0]", 3),
     "line of a write": refused_line("z = y * 2.0\nself.calls += 1\ny = z", 3),
     "number": (NUMBER, ("the session replays: True", "the outcome is DONE: True",
                         "the replay gives the bits of eager: True")),

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The prepare of a region replay refuses a pinned state of another shape than the one that each replay reads.
 
-The pins give the prepare a tuple of eight tuples (PinnedPart of
+The pins give the prepare a tuple of ten tuples (PinnedPart of
 replay_module.cpp).  Each replay then reads the cells, the objects and the sets
 with no check of its own, so the prepare judges each part one time: its shape,
 and the types that the module reads.
@@ -46,7 +46,9 @@ RIGHT = {
     "cells": (CELL, CELL.cell_contents),
     "objects": (HOLDER, Holder, vars(HOLDER)),
     "sets": ({"a name"}, frozenset()),
-    "probes": (int, 0),
+    "probes": ((int, 0),),
+    "names": ((vars(type)["__name__"], Holder, Holder.__name__),),
+    "lists": (([1], (1,)),),
 }
 
 # The name of a case, the part that it changes, and its value.
@@ -65,8 +67,12 @@ WRONG = (
     ("one item too many", "objects", (HOLDER, Holder, vars(HOLDER), HOLDER)),
     ("a list of sets", "sets", [set()]),
     ("a set that is a dict", "sets", ({},)),
-    ("a list of probes", "probes", [int, 0]),
-    ("a probe with no value", "probes", (int,)),
+    ("a list of probes", "probes", [(int, 0)]),
+    ("a probe with no value", "probes", ((int,),)),
+    ("a name with no holder", "names", ((vars(type)["__name__"], "Holder"),)),
+    ("a list with no items", "lists", (([1],),)),
+    ("a tuple in the place of a list", "lists", (((1,), (1,)),)),
+    ("a list in the place of the items", "lists", (([1], [1]),)),
 )
 
 
