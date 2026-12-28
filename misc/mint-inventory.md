@@ -199,10 +199,10 @@ that the axis does not apply to the row.
 | `mint_owned_region` | `include/fixy/OwnedRegion.h` | Y | - | Y | Y | token | · | HS14: 29 |
 | `mint_page_backing_key` | `include/fixy/Bands.h` | Y | Y | Y | Y | ctx | Y | HS14: 3 |
 | `mint_recipe_spec` | `include/fixy/Bands.h` | Y | Y | Y | Y | token | · | HS14: 3 |
-| `mint_refined` | `include/fixy/Refined.h` | Y | Y | Y | Y | token | · | HS14: 26 |
+| `mint_refined` | `include/fixy/Refined.h` | Y | Y | Y | Y | token | · | HS14: 27 |
 | `mint_refined_constant` | `include/fixy/Refined.h` | Y | Y | Y | Y | token | · | HS14: 2 |
 | `mint_refined_trusted` | `include/fixy/Refined.h` | Y | Y | Y | Y | token | · | HS14: 11 |
-| `mint_sealed_refined` | `include/fixy/Refined.h` | Y | Y | Y | Y | token | · | HS14: 2 |
+| `mint_sealed_refined` | `include/fixy/Refined.h` | Y | Y | Y | Y | token | · | HS14: 3 |
 | `mint_sealed_refined_trusted` | `include/fixy/Refined.h` | Y | Y | Y | Y | token | · | HS14: 2 |
 | `mint_secret` | `include/fixy/Secret.h` | Y | Y | Y | Y | token | · | HS14: 25 |
 | `mint_secret_from_call` | `include/fixy/Secret.h` | Y | Y | Y | Y | token | · | HS14: 3 |
