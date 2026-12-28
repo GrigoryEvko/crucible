@@ -2907,6 +2907,7 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::concurrent::Phaser,
      "a barrier of phases: an owner that its parties hold in place, never a value in a kernel signature"},
     {^^::fixy::concurrent::BarrierSlotTag, "the tag of the slot of a barrier, a latch or a phaser: it holds no value"},
+    {^^::fixy::concurrent::MintedLaneTag, "the tag of the index of a lane of a lane block: it holds no value"},
     {^^::fixy::concurrent::WorkerPlan,
      "the places, the CPUs and the steal order of the workers of a pool, which the pool reads, never a value in "
      "a kernel signature"},

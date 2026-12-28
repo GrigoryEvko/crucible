@@ -5834,6 +5834,8 @@ set_tests_properties(test_concurrent_mpmc_ring PROPERTIES PROCESSORS 10)
 # its own.
 fixy_test(test_merge_ring)
 set_tests_properties(test_merge_ring PROPERTIES PROCESSORS 64)
+# The same ring with the count of its lanes from the constructor.
+fixy_test(test_merge_lane_block)
 
 # The parked merge channel with 64 producers of 10^6 items each, and the
 # consumer, in four races of a quarter of the items.  Only the tsan preset

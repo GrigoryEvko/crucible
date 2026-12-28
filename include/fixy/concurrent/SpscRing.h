@@ -359,6 +359,26 @@ public:
                   ::foundation::core::detail::take_word_alone(from.cached_tail_.get()))} {}
         ProducerPosition& operator=(ProducerPosition&&) = delete("a position belongs to one ring for its life");
         ~ProducerPosition() = default;
+
+        // Gives the position to the next holder of the side.  A live position shows at
+        // most Capacity items between its head and its copy of the tail.  This one shows
+        // more after the call, so is_given_away() finds it.
+        [[nodiscard]] ProducerPosition hand_over(producer_proof const& /*proof*/) noexcept {
+            ProducerPosition next{own_head_.get(), cached_tail_.get()};
+            cached_tail_.advance(own_head_.get() + 1);
+            return next;
+        }
+
+        // True for a position that hand_over gave away.  Each live position with room
+        // fails the first test, which a push makes too, so a push that finds room pays
+        // nothing for it.
+        [[nodiscard]] bool is_given_away() const noexcept {
+            std::uint64_t const items = own_head_.get() - cached_tail_.get();
+            if (items >= Capacity) [[unlikely]] {
+                return items > Capacity;
+            }
+            return false;
+        }
     };
 
     // The position of the one consumer (the positions): its own tail and its copy

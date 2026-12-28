@@ -45,6 +45,7 @@
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <fixy/concurrent/ChaseLevDeque.h>
+#include <fixy/concurrent/MergeRing.h>
 #include <fixy/concurrent/PermissionedBoxChannel.h>
 #include <fixy/concurrent/PermissionedChannel.h>
 #include <fixy/concurrent/TurnWire.h>
@@ -237,6 +238,36 @@ void binding_after_move() {
     foundation::ChannelBinding<BoundValue> first = target.bind();
     [[maybe_unused]] foundation::ChannelBinding<BoundValue> second{std::move(first)};
     (void)*opaque_ref(first);
+}
+
+// The attacks on a writer of a lane block, which has no binding.  A move and the end give
+// the position of the writer away, and such a position looks full, so the cold path of a
+// push finds it (hand_over of fixy/concurrent/SpscRing.h).
+struct LaneWriterOwner final {
+    using Ring = c::MergeRing<int, c::LaneCells{4}, c::lanes_of_the_mint, LaneWriterOwner>;
+    [[nodiscard]] static Ring make_ring() noexcept {
+        return Ring{::foundation::effects::testing::test().alloc, c::MintedLaneCount::constant<1>()};
+    }
+    [[nodiscard]] static Ring::lane_writer open_lane(Ring& ring) noexcept {
+        return ring.open_next_lane(Ring::ConsumerProof{});
+    }
+};
+
+void lane_writer_after_move() {
+    auto ring = LaneWriterOwner::make_ring();
+    auto writer = LaneWriterOwner::open_lane(ring);
+    auto taken = std::move(writer);
+    static_cast<void>(taken.try_push(1));
+    static_cast<void>(opaque_ref(writer).try_push(2));
+}
+
+void lane_writer_batch_after_end() {
+    auto ring = LaneWriterOwner::make_ring();
+    auto writer = LaneWriterOwner::open_lane(ring);
+    std::move(writer).end();
+    ::fixy::FixedArray<int, 2> const items{1, 2};
+    ::fixy::View<int const> rest{items.view()};
+    static_cast<void>(opaque_ref(writer).try_push_batch(rest));
 }
 
 // The SPSC producer moved out through a callee, then pushed under its old name.
@@ -440,6 +471,9 @@ void moved_from_handles_end_the_process(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::expect_dies(test, box_producer_moved_by_failed_try, kNoChannel);
     ::fixy::check::expect_dies(test, mpsc_lease_moved_through_callee,
                                ::fixy::TextView{"a door of a producer lease that a move emptied"});
+    constexpr ::fixy::TextView kGivenAway{"a push went through a lane writer that a move or its end emptied"};
+    ::fixy::check::expect_dies(test, lane_writer_after_move, kGivenAway);
+    ::fixy::check::expect_dies(test, lane_writer_batch_after_end, kGivenAway);
     ::fixy::check::pass(test, "  each use of a moved-from handle or binding ends the process\n");
 }
 
@@ -593,6 +627,6 @@ int main() {
     CRUCIBLE_TEST_ASSERT(test, moved_into_handles_work() == 0 && "a moved-into handle lost its channel");
     CRUCIBLE_TEST_ASSERT(test, moved_into_owner_end_works() == 0 && "a moved-into OwnerEnd lost its deque");
     CRUCIBLE_TEST_ASSERT(test, handle_moved_into_a_thread() == 0 && "a handle moved into a thread lost items");
-    ::fixy::check::pass(test, "test_channel_moved_from: 21 attacks refused\n");
+    ::fixy::check::pass(test, "test_channel_moved_from: 23 attacks refused\n");
     return 0;
 }

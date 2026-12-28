@@ -12,6 +12,16 @@
 //   the bound is in the type.  A set of producers with no bound takes the
 //   MPSC ring of fixy/concurrent/MpscRing.h, whose producers share one head.
 //
+// Lane block
+//   A ring of the count lanes_of_the_mint has no bound in its type and no claim.
+//   Its constructor takes the count, and the ring holds exactly that count of
+//   lanes in one block of the heap.  open_next_lane gives its owner the LaneWriter of
+//   the next lane, so each lane has one writer.  A writer binds its lane, so a push
+//   computes no address.
+//   A move and the end of a writer give its position away, and such a position looks
+//   like one of a full lane.  So a push of the source of a move ends the process in the
+//   cold test of a full lane, and no push that finds room pays a test for it.
+//
 // Memory
 //   The lanes hold Lanes x Cells items.  Each lane is one SPSC ring of
 //   fixy/concurrent/SpscRing.h: four lines of its indexes, one empty line and
@@ -130,6 +140,8 @@
 #include <foundation/core/Array.h>
 #include <foundation/core/AtomicBitSet.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Fatal.h>
+#include <foundation/core/Id.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
@@ -158,7 +170,54 @@ enum class LaneCells : std::size_t {
 enum class LaneQuota : std::size_t {
 };
 
+// The count of the lanes of a ring whose constructor takes the count (the lane
+// block).
+inline constexpr LaneCount lanes_of_the_mint{0};
+
+// A lane of such a ring, and the count that its constructor takes.  A count of a
+// smaller range converts to it with no test.
+using MintedLane = ::foundation::core::Id<struct MintedLaneTag, std::uint32_t>;
+using MintedLaneCount = ::foundation::core::Ranged<1, 0xFFFFFFFF>;
+
 namespace detail {
+
+// The run of the lanes of a merge ring, the cursor of the consumer and the record of the
+// lanes with a producer: the lanes inside the ring with a set of the claimed ones, or one
+// block of the heap with the count of the opened ones (the lane block).
+template <class Lane, LaneCount Lanes>
+struct MergeLaneRun {
+    using run_type = ::foundation::core::FixedArray<Lane, static_cast<std::size_t>(Lanes)>;
+    using cursor_type = LaneIndex<Lanes>;
+    using claims_type = ::foundation::core::AtomicBitSet<static_cast<std::size_t>(Lanes), cursor_type>;
+};
+// The cursor of a lane block: the position of a lane, always below the count of the lanes.
+// It holds no pointer, so the compiler derives its transfer facts.
+class LaneBlockCursor final {
+    std::uint32_t at_ = 0;
+    std::uint32_t count_;
+
+public:
+    explicit constexpr LaneBlockCursor(MintedLaneCount count) noexcept : count_{count.raw()} {}
+
+    [[nodiscard]] constexpr std::uint32_t position() const noexcept { return at_; }
+    [[nodiscard]] constexpr std::uint32_t count() const noexcept { return count_; }
+    constexpr void step() noexcept {
+        ++at_;
+        if (at_ == count_) at_ = 0;
+    }
+    constexpr void rewind() noexcept { at_ = 0; }
+};
+// The lanes of a lane block that have a writer: the first of them.
+struct OpenedLanes final {
+    std::uint32_t count = 0;
+    std::uint32_t pad = 0;
+};
+template <class Lane>
+struct MergeLaneRun<Lane, lanes_of_the_mint> {
+    using run_type = ::foundation::core::HeapArray<Lane>;
+    using cursor_type = LaneBlockCursor;
+    using claims_type = OpenedLanes;
+};
 
 // One lane of a merge ring: its SPSC ring.  The class is outside the ring, so
 // the array of the ring reads the default constructor of a complete class
@@ -248,20 +307,25 @@ public:
     static constexpr std::size_t lane_count = static_cast<std::size_t>(Lanes);
     static constexpr std::size_t lane_capacity = static_cast<std::size_t>(Cells);
     static constexpr std::size_t quota = static_cast<std::size_t>(Quota);
+    // True for a ring whose constructor takes the count of its lanes (the lane block).
+    static constexpr bool has_lane_block = Lanes == lanes_of_the_mint;
 
-    static_assert(lane_count > 0, "fixy::concurrent::MergeRing: a merge ring has at least one lane.");
     static_assert(quota > 0, "fixy::concurrent::MergeRing: a visit of a lane takes at least one item.");
-    static_assert(lane_capacity <= ~std::size_t{0} / lane_count, "fixy::concurrent::MergeRing: the lanes hold more "
-                                                                 "items than a size_t counts.");
+    static_assert(has_lane_block || lane_capacity <= ~std::size_t{0} / (has_lane_block ? 1 : lane_count),
+                  "fixy::concurrent::MergeRing: the lanes hold more items than a size_t counts.");
 
 private:
     using lane_type = detail::MergeLaneOf<T, lane_capacity, MergeRing>;
+    using lane_run = detail::MergeLaneRun<lane_type, Lanes>;
 
 public:
     using value_type = T;
-    using lane_index = LaneIndex<Lanes>;
+    // The type names no member of the lane run, because the gate of a callable reads it.
+    using lane_index = std::conditional_t<has_lane_block, MintedLane, LaneIndex<has_lane_block ? LaneCount{1} : Lanes>>;
     using owner_type = Owner;
-    static constexpr std::size_t channel_capacity = lane_capacity * lane_count;
+    // The items that the ring always has room for.  A ring with a lane block has at
+    // least one lane.
+    static constexpr std::size_t channel_capacity = lane_capacity * (has_lane_block ? 1 : lane_count);
     using row_discipline = ::fixy::row_discipline::merge_ring;
     using row_payload = T;
 
@@ -359,6 +423,62 @@ public:
         }
     };
 
+    // The producer side of one lane of a lane block (the lane block).  Only
+    // open_next_lane makes one, so a lane has one writer for the life of the ring.
+    // It states sendable{}, because it binds its lane by a reference.  It writes only
+    // the producer side of that lane, and the consumer writes only the other side
+    // (the writers).  The class is a template that names the owner of the ring, so a
+    // closure can hold it: the check of a member of foundation/core/TypeParts.h
+    // refuses a nested class with a scope brand that is no template.
+    template <class Named>
+    class [[nodiscard]][[= ::foundation::linear::authority{}]][[= ::foundation::transfer::sendable{}]]
+                       [[= ::foundation::transfer::not_shareable{}]] LaneWriter final {
+        // The lane, and the position of its producer, which a move and the end give away.
+        lane_type& lane_;
+        typename lane_type::ring_type::ProducerPosition position_;
+        [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+
+        explicit LaneWriter(lane_type& lane) noexcept
+            : lane_{lane}, position_{lane.ring.open_producer(prove_lane_producer_())} {}
+        friend class MergeRing;
+
+        // Ends the process for an emptied writer (the lane block).
+        [[gnu::always_inline]] void expect_position_() const noexcept {
+            if (position_.is_given_away()) [[unlikely]] {
+                emptied_writer_abort_();
+            }
+        }
+        [[noreturn]] CRUCIBLE_COLD static void emptied_writer_abort_() noexcept {
+            ::foundation::core::fatal("a push went through a lane writer that a move or its end emptied");
+        }
+
+    public:
+        LaneWriter(LaneWriter const&) = delete("a lane has one producer, and a copy of its writer is a second");
+        LaneWriter& operator=(LaneWriter const&) = delete("a lane has one producer, and a copy of its writer is a "
+                                                          "second");
+        LaneWriter(LaneWriter&& other) noexcept
+            : lane_{other.lane_}, position_{other.position_.hand_over(prove_lane_producer_())} {}
+        LaneWriter& operator=(LaneWriter&&) = delete("a writer names one lane for its life");
+        ~LaneWriter() = default;
+
+        // The push and the batch push of a LaneLease, into the lane of the writer.
+        [[nodiscard]] CRUCIBLE_HOT bool try_push(T const& item) noexcept {
+            expect_position_();
+            return lane_.ring.try_push_proven(prove_lane_producer_(), position_, item);
+        }
+        [[nodiscard, gnu::hot]] std::size_t try_push_batch(::foundation::core::View<T const>& rest) noexcept {
+            expect_position_();
+            std::size_t const count = lane_.ring.try_push_batch_proven(prove_lane_producer_(), position_, rest);
+            rest = rest.suffix_after(count);
+            return count;
+        }
+
+        // Ends the writer.  Each push published its item, so nothing is left to
+        // publish.
+        void end() && noexcept { static_cast<void>(position_.hand_over(prove_lane_producer_())); }
+    };
+    using lane_writer = LaneWriter<Owner>;
+
     // The proof of the one consumer (the writers).  Only Owner mints one, for
     // the call of its consumer, and it does not copy or move.
     class[[= ::foundation::transfer::thread_bound{}]][[= ::foundation::transfer::not_shareable{}]] ConsumerProof final {
@@ -380,12 +500,45 @@ public:
     using consumer_proof = ConsumerProof;
 
     // Each lane is free and empty, and the cursor is at lane 0.
-    MergeRing() noexcept = default;
+    MergeRing() noexcept
+        requires(!has_lane_block)
+    = default;
+
+    // A ring of lanes empty lanes in one block (the lane block).  The type of the
+    // count proves one lane or more.  Complexity: one allocation, and linear in the
+    // cells.
+    MergeRing(::foundation::effects::Alloc alloc, MintedLaneCount lanes) noexcept
+        requires has_lane_block
+        : lanes_{::foundation::core::mint_heap_array_with<lane_type>(
+              alloc,
+              ::foundation::core::HeapCount<lane_type>::expect_fits(static_cast<std::size_t>(lanes.raw()),
+                                                                    "the lanes of a merge ring fit no block"),
+              [](std::size_t /*lane*/) noexcept { return lane_type{}; })},
+          cursor_{lanes} {}
 
     // A lease names its ring, so no lease outlives the ring.  The end of a ring
     // that holds a claimed lane ends the process in each build, because the
     // lease of that lane would reach a ring that no longer exists.
-    ~MergeRing() { CRUCIBLE_FATAL_INVARIANT(claimed_.snapshot().is_empty()); }
+    ~MergeRing()
+        requires(!has_lane_block)
+    {
+        CRUCIBLE_FATAL_INVARIANT(claimed_.snapshot().is_empty());
+    }
+    ~MergeRing() = default;
+
+    // The writer of the first lane of a lane block that has none.  Only the owner makes
+    // the proof, and it opens the lanes before the ring has a consumer.  The ring
+    // counts the opened lanes, so no lane gets a second writer.  A call with no lane
+    // left ends the process.
+    [[nodiscard]] lane_writer open_next_lane(ConsumerProof const& /*proof*/) noexcept
+        requires has_lane_block
+    {
+        std::uint32_t const lane = claimed_.count;
+        ++claimed_.count;
+        return lane_writer{*frame_run_(::foundation::core::MergeRingFrameKeyDoor::key_(), lanes_)
+                                .get(lane)
+                                .expect("each lane of the merge ring has its writer")};
+    }
 
     // Claims the first free lane, and gives its lease, or no value when each
     // lane is claimed (the bound).  A claim door (the doors of a synchronized
@@ -393,7 +546,9 @@ public:
     // the lease, and the claim writes nothing after it.  Which lane a claim
     // takes depends on the schedule, so the door takes the tag of Nondet.
     // Complexity: one read-modify-write of the set, and a scan of its words.
-    [[nodiscard]] ::foundation::core::Option<LaneLease> claim_lane(::foundation::effects::cap::Nondet) noexcept {
+    [[nodiscard]] ::foundation::core::Option<LaneLease> claim_lane(::foundation::effects::cap::Nondet) noexcept
+        requires(!has_lane_block)
+    {
         for (lane_index const lane : claimed_.claim_first_absent()) {
             return ::foundation::core::Option<LaneLease>::some(
                 LaneLease{::foundation::core::MergeRingRefDoor::lend_<LeaseBrand<MergeRing>>(*this), lane});
@@ -421,7 +576,9 @@ public:
               && ::foundation::core::LentArmStoresNoBorrow<Freed, lane_index>
     [[nodiscard, gnu::hot]] ::foundation::core::Option<T>
     try_pop_freeing(ConsumerProof const& /*proof*/, ::foundation::effects::cap::Nondet, Freed&& freed) noexcept {
-        for (std::size_t visit = 0; visit < lane_count; ++visit) {
+        // A ring has at least one lane, so the first visit needs no test of the count.
+        std::size_t visits = 0;
+        do {
             ::foundation::core::Option<T> item = pop_cursor_lane_();
             if (item.is_some()) [[likely]] {
                 taken_ += 1;
@@ -430,7 +587,7 @@ public:
                 return item;
             }
             leave_cursor_lane_(freed);
-        }
+        } while (++visits < count_lanes_());
         return ::foundation::core::none;
     }
 
@@ -475,8 +632,8 @@ public:
         using run_type = ::foundation::core::ViewMut<T, Brand>;
         run_type rest{static_cast<::foundation::core::ViewMut<T, Brand, Extent>&&>(out)};
         std::size_t written = 0;
-        for (std::size_t visit = 0; visit < lane_count && rest.size() != 0; ++visit) {
-            lane_type& lane = lane_of_(cursor_);
+        for (std::size_t visit = 0; visit < count_lanes_() && rest.size() != 0; ++visit) {
+            lane_type& lane = cursor_lane_();
             bool is_visit_over = false;
             while (!is_visit_over && rest.size() != 0) {
                 std::size_t const room = quota - taken_ < rest.size() ? quota - taken_ : rest.size();
@@ -541,8 +698,9 @@ public:
             "value that holds an address, such as the word of a Box, is a second holder of the address.  "
             "Take such a value with a pop.");
         if constexpr (is_lent) {
-            for (std::size_t visit = 0; visit < lane_count; ++visit) {
-                lane_type& lane = lane_of_(cursor_);
+            std::size_t visits = 0;
+            do {
+                lane_type& lane = cursor_lane_();
                 std::size_t const count =
                     lane.ring.try_visit_deferred_proven(prove_lane_consumer_(), lane.consumer, quota - taken_, body);
                 if (count != 0) [[likely]] {
@@ -555,7 +713,7 @@ public:
                     return count;
                 }
                 leave_cursor_lane_(freed);
-            }
+            } while (++visits < count_lanes_());
         }
         return 0;
     }
@@ -571,8 +729,7 @@ public:
         requires MergeDrainDrop<Drop, T> && ::foundation::linear::HoldsNoLinearValue<Drop>
               && ::foundation::core::LentArmStoresNoBorrow<Drop, T>
     void drain(ConsumerProof const& /*proof*/, Drop&& drop) noexcept {
-        for (lane_index const lane : ::foundation::core::IndexRange<lane_count>{}) {
-            lane_type& held = lane_of_(lane);
+        for (lane_type& held : frame_run_(::foundation::core::MergeRingFrameKeyDoor::key_(), lanes_)) {
             bool is_popped = true;
             while (is_popped) {
                 is_popped =
@@ -586,7 +743,11 @@ public:
             }
             held.ring.publish_tail_proven(prove_lane_consumer_(), held.consumer);
         }
-        cursor_ = ::foundation::core::index<0>();
+        if constexpr (has_lane_block) {
+            cursor_.rewind();
+        } else {
+            cursor_ = ::foundation::core::index<0>();
+        }
         taken_ = 0;
     }
 
@@ -611,7 +772,9 @@ public:
     }
 
     // The count of the claimed lanes.
-    [[nodiscard]] std::size_t claimed_lanes_approx(::foundation::effects::cap::Nondet) const noexcept {
+    [[nodiscard]] std::size_t claimed_lanes_approx(::foundation::effects::cap::Nondet) const noexcept
+        requires(!has_lane_block)
+    {
         return claimed_.snapshot().size();
     }
 
@@ -631,6 +794,32 @@ private:
     // state of the array, so two threads can call it at the same time.
     [[nodiscard, gnu::always_inline]] lane_type& lane_of_(lane_index lane) noexcept {
         return frame_run_(::foundation::core::MergeRingFrameKeyDoor::key_(), lanes_).at(lane);
+    }
+
+    // The count of the lanes, the lane of the cursor, and the index of that lane.  Only
+    // these helpers and the step of leave_cursor_lane_ tell the two lane runs apart.
+    [[nodiscard, gnu::always_inline]] std::size_t count_lanes_() const noexcept {
+        if constexpr (has_lane_block) {
+            return cursor_.count();
+        } else {
+            return lane_count;
+        }
+    }
+    [[nodiscard, gnu::always_inline]] lane_type& cursor_lane_() noexcept {
+        if constexpr (has_lane_block) {
+            // The cursor is below the count of the lanes, so the read has no test.
+            return first_of_(::foundation::core::detail::BaseLayerRead{},
+                             frame_run_(::foundation::core::MergeRingFrameKeyDoor::key_(), lanes_))[cursor_.position()];
+        } else {
+            return lane_of_(cursor_);
+        }
+    }
+    [[nodiscard, gnu::always_inline]] lane_index cursor_index_() const noexcept {
+        if constexpr (has_lane_block) {
+            return lane_index{cursor_.position()};
+        } else {
+            return cursor_;
+        }
     }
 
     // Gives the lane back to the set with a read-modify-write of acquire and
@@ -656,7 +845,7 @@ private:
 
     // The deferred pop of the lane of the cursor (the room).
     [[nodiscard, gnu::always_inline]] ::foundation::core::Option<T> pop_cursor_lane_() noexcept {
-        lane_type& lane = lane_of_(cursor_);
+        lane_type& lane = cursor_lane_();
         return lane.ring.template try_pop_deferred_proven<tail_interval>(prove_lane_consumer_(), lane.consumer);
     }
 
@@ -664,9 +853,9 @@ private:
     // call published its tail (the room).
     template <class Freed>
     [[gnu::always_inline]] void call_if_published_(Freed& freed) noexcept {
-        lane_type const& lane = lane_of_(cursor_);
+        lane_type const& lane = cursor_lane_();
         if (!lane.ring.has_deferred_pops_proven(prove_lane_consumer_(), lane.consumer)) {
-            ::foundation::linear::call_lent(freed, cursor_);
+            ::foundation::linear::call_lent(freed, cursor_index_());
         }
     }
 
@@ -674,10 +863,10 @@ private:
     // freed then takes the lane (the room).
     template <class Freed>
     [[gnu::always_inline]] void publish_cursor_lane_(Freed& freed) noexcept {
-        lane_type& lane = lane_of_(cursor_);
+        lane_type& lane = cursor_lane_();
         if (lane.ring.has_deferred_pops_proven(prove_lane_consumer_(), lane.consumer)) {
             lane.ring.publish_tail_proven(prove_lane_consumer_(), lane.consumer);
-            ::foundation::linear::call_lent(freed, cursor_);
+            ::foundation::linear::call_lent(freed, cursor_index_());
         }
     }
 
@@ -687,7 +876,11 @@ private:
     template <class Freed>
     void leave_cursor_lane_(Freed& freed) noexcept {
         publish_cursor_lane_(freed);
-        cursor_ = cursor_.next_cyclic();
+        if constexpr (has_lane_block) {
+            cursor_.step();
+        } else {
+            cursor_ = cursor_.next_cyclic();
+        }
         taken_ = 0;
     }
 
@@ -695,17 +888,18 @@ private:
     // share a line.  A lease admits each write of the producer side of the
     // SPSC ring of its lane, and the proof of the consumer admits each write
     // of the consumer side (the writers).
-    ::foundation::core::FixedArray<lane_type, lane_count> lanes_{};
+    typename lane_run::run_type lanes_{};
 
     // The claimed lanes (the lanes), on a line of their own, which the claims
-    // and the releases write.
-    alignas(64)::foundation::core::AtomicBitSet<lane_count, lane_index> claimed_{};
+    // and the releases write.  A ring with a lane block keeps the count of its opened
+    // lanes here.
+    alignas(64) typename lane_run::claims_type claimed_{};
 
     // The consumer is the one reader and the one writer of the cursor and of
     // the count of the items of the visit of the lane of the cursor.  The proof
     // of the consumer admits each write of them.  They start on a line of
     // their own, so a push or a claim never reads them.
-    alignas(64) lane_index cursor_{::foundation::core::index<0>()};
+    alignas(64) typename lane_run::cursor_type cursor_{::foundation::core::index<0>()};
     std::size_t taken_ = 0;
 };
 

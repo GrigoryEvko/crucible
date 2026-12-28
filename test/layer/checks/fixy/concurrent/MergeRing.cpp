@@ -27,6 +27,17 @@ static_assert(MergeRing<std::uint64_t, LaneCells{1024}, LaneCount{1}, MergeOwner
 static_assert(MergeRing<std::uint64_t, LaneCells{2}, LaneCount{1}, MergeOwner>::tail_interval == 1);
 static_assert(MergeRing<std::uint64_t, LaneCells{2}, LaneCount{1}, MergeOwner>::quota == 256);
 
+// The mark holds on a ring with a lane block too, because its cursor holds no pointer.  So
+// the compiler derives each fact but that of the writer, which binds its lane.  The ring
+// has a line for the block, one for the opened lanes and one for the cursor.
+using BlockRing = MergeRing<std::uint64_t, LaneCells{8}, lanes_of_the_mint, MergeOwner>;
+static_assert(::foundation::core::detail::synchronized_by_proof_check_v<BlockRing>);
+static_assert(::foundation::transfer::Sendable<detail::LaneBlockCursor>
+              && ::foundation::transfer::SendableBeside<BlockRing::lane_writer>);
+static_assert(!std::is_copy_constructible_v<BlockRing::lane_writer>
+              && !std::is_default_constructible_v<BlockRing::lane_writer>);
+static_assert(sizeof(BlockRing) == 3 * 64);
+
 // A lane holds no padding byte, so a ring of more lanes than padded_list_limit
 // compiles (foundation/core/Scalar.h): one line of the set of the claimed
 // lanes, one line of the cursor, and the lanes of six lines each.
