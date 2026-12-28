@@ -105,6 +105,27 @@ static_assert([] {
         && !tail_of(zero.view()).is_well_formed() && !tail_of(placed.view()).is_well_formed();
 }());
 
+// The values and the marks of the scalars of a tail give the same tail again, for
+// each count of scalars and each role.  The copy has no position in the trace ring.
+static_assert(sizeof(TailMark) == 2 && std::has_unique_object_representations_v<TailMark>);
+static_assert([] {
+    ScalarTail tail{};
+    for (uint32_t count = 0;; ++count) {
+        ScalarTail again{};
+        for (const TailIndex index : ::fixy::IndexRange<kScalarTailCapacity>{}) {
+            if (index.raw() < tail.size()) again.append_marked(tail.value(index), tail.mark(index));
+        }
+        if (!(again == tail)) return false;
+        const bool is_appended = tail.try_append_slot(ScalarTailSlot{
+            .value = -int64_t{count} - 1,
+            .position = ::fixy::wrapping_narrow<uint8_t>(250 + count),
+            .tag = count % 2 == 0 ? ScalarType2::FLOAT : ScalarType2::NONE,
+            .role =
+                ::fixy::enum_from<TailRole>(::fixy::wrapping_narrow<uint8_t>(count % 4)).expect("a role is below 4")});
+        if (!is_appended) return tail.size() == kScalarTailCapacity;
+    }
+}());
+
 // A position before the fifth argument, or a position out of order, is no
 // tail of a recording path.
 static_assert([] {

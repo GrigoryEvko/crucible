@@ -152,6 +152,16 @@ struct ScalarTailSlot {
     constexpr bool operator==(ScalarTailSlot const&) const noexcept = default;
 };
 
+// The position and the kind byte of a scalar of a tail, as the tail holds them.
+// A holder of many tails keeps the value and the mark of each scalar, 10 bytes
+// (PendingOps of crucible/BackgroundThread.h).
+struct TailMark {
+    uint8_t position = 0;
+    uint8_t kind = 0;
+
+    constexpr bool operator==(TailMark const&) const noexcept = default;
+};
+
 // The kind byte of a scalar of the tail.
 [[nodiscard]] constexpr uint8_t tail_kind_byte(ScalarType2 tag, TailRole role) noexcept {
     return ::fixy::narrow<uint8_t>(::fixy::bit_cast<uint8_t>(tag) | (::fixy::bit_cast<uint8_t>(role) << kTailTagBits))
@@ -255,6 +265,16 @@ public:
         return false;
     }
 
+    // Appends a scalar that a tail held, with its mark.  The scalars of one tail
+    // in their order give that tail again, so the tail is not full.  O(1).
+    constexpr void append_marked(int64_t value, TailMark mark) noexcept {
+        const TailIndex index = TailIndex::check(count_).expect("a tail held at most kScalarTailCapacity scalars");
+        values_.set(index, value);
+        positions_.set(index, mark.position);
+        kinds_.set(index, mark.kind);
+        ++count_;
+    }
+
     // The count of the scalars of the tail.
     [[nodiscard]] constexpr uint32_t size() const noexcept { return count_; }
     [[nodiscard]] constexpr bool empty() const noexcept { return count_ == 0; }
@@ -275,6 +295,12 @@ public:
     [[nodiscard]] constexpr int64_t value(TailIndex index) const noexcept {
         CRUCIBLE_PRE(index.raw() < count_);
         return values_.at(index);
+    }
+
+    // The mark of the scalar at index, below the count.
+    [[nodiscard]] constexpr TailMark mark(TailIndex index) const noexcept {
+        CRUCIBLE_PRE(index.raw() < count_);
+        return TailMark{.position = positions_.at(index), .kind = kinds_.at(index)};
     }
 
     // True when the tail holds a value scalar: a scalar of the op past its
