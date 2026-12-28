@@ -427,6 +427,7 @@ that the axis does not apply to the row.
 | `mint_heap_array_zeroed` | `include/foundation/core/Array.h` | Y | - | Y | Y | token | · | HS14: 2 |
 | `mint_heap_bit_set` | `include/foundation/core/BitSet.h` | Y | - | Y | Y | token | · | HS14: 6 |
 | `mint_heap_columns` | `include/foundation/core/Columns.h` | Y | - | Y | Y | token | · | HS14: 7 |
+| `mint_heap_columns_in_runs` | `include/foundation/core/Columns.h` | Y | - | Y | Y | token | · | HS14: 2 |
 | `mint_hole(T0_2)` | `include/foundation/core/Ref.h` | Y | - | Y | Y | token | · | HS14: 15 |
 | `mint_hole(foundation::core::Box<T0_0, T0_1>&&)` | `include/foundation/core/Ref.h` | Y | - | Y | Y | token | · | HS14: 15 |
 | `mint_identity` | `include/foundation/core/Identity.h` | Y | - | Y | · | token | · | HS14: 4 |
@@ -514,4 +515,4 @@ that the axis does not apply to the row.
 | layer | mints | ctx | token | member | ctx with no fit | under the HS14 floor |
 |---|---|---|---|---|---|---|
 | crucible (`include/crucible/`) | 86 | 49 | 29 | 8 | 0 | 0 |
-| substrate (`include/foundation/`, `include/fixy/`) | 264 | 108 | 152 | 4 | 0 | 0 |
+| substrate (`include/foundation/`, `include/fixy/`) | 265 | 108 | 153 | 4 | 0 | 0 |
