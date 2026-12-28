@@ -81,6 +81,13 @@ Named kinds
     it exits with an error that names the region (unused_rows()).  The gate refuses
     the round, so the change that corrects the code also removes the name.
 
+    Kept counts can hold a region as it was before the change.  So the reduce
+    judges only a name of a region that a build of the round counts.  Kept counts
+    can also hold a finding that the change corrected, and the name then stays
+    with no error.  The reduce writes a line for each name of a region of the
+    round whose finding no build of the round counts (kept_names()), and the gate
+    prints the line.
+
 Kinds of a probe
     In the census of a fixture, the rule also counts the kinds detail-use,
     lifetime-start, unchecked-use and door-use (the kinds of the fixtures
@@ -497,13 +504,23 @@ def unused_names(*parts: Mapping[Key, int]) -> list[tuple[Key, str]]:
         (key, name)
         for key in regions
         for name in names_in(key.entity)
-        if all(part.get(Key(key.path, OPTED_OUT, f"{base_key(key.entity)}({name})"), 0) == 0 for part in parts)
+        if all(part.get(named_row(key, name), 0) == 0 for part in parts)
     ]
 
 
-def unused_rows(ledger: rule_ledger.Ledger) -> str:
-    """Return the error of a written ledger with a name of a region that has no row of findings, or an empty text."""
-    unused = [f"{key.path} {key.entity}: {name}" for key, name in unused_names(ledger.expected())]
+def named_row(region: Key, name: str) -> Key:
+    """Return the key of the row that counts the findings of a named kind in a region."""
+    return Key(region.path, OPTED_OUT, f"{base_key(region.entity)}({name})")
+
+
+def unused_rows(ledger: rule_ledger.Ledger, per_build: runner.BuildCounts) -> str:
+    """Return the error of a written ledger with a name that has no row of findings, or an empty text (named kinds).
+
+    Only a name of a region that a build of the write counts is an error.  A region that stands only in a counts file
+    can be a region of an earlier commit.
+    """
+    built = rule_ledger.largest_counts(item.counts for item in per_build.read)
+    unused = [f"{key.path} {key.entity}: {name}" for key, name in unused_names(ledger.expected()) if built.get(key)]
     return (
         f"a region names a kind, and no build of the write and no row gives a finding of the kind: "
         f"{', '.join(unused)}.  Remove the name from the region.  When only a different build shows the finding, "
@@ -511,6 +528,31 @@ def unused_rows(ledger: rule_ledger.Ledger) -> str:
         if unused
         else ""
     )
+
+
+def kept_names(ledger: rule_ledger.Ledger, per_build: runner.BuildCounts) -> list[str]:
+    """Return a text for each name of a region of the builds that has a row and no finding in a build (named kinds).
+
+    The text names the configuration of each counts file that gives the finding.  With no such file, the row stays
+    because its directory holds a unit that the write did not read in full (the unread units of the runner).
+    """
+    expected = ledger.expected()
+    texts = []
+    for region, name in unused_names(rule_ledger.largest_counts(item.counts for item in per_build.read)):
+        row = named_row(region, name)
+        if expected.get(row, 0) == 0:
+            continue
+        holders = sorted(item.configuration for item in per_build.stored if item.counts.get(row, 0) > 0)
+        source = (
+            f"only the kept counts of {', '.join(holders)} give a finding of it"
+            if holders
+            else "no counts give a finding of it, and its row stays because the directory holds an unread unit"
+        )
+        texts.append(
+            f"the region {region.entity} of {region.path} names the kind {name}, and {source}.  If the change corrected "
+            f"the code, remove the name"
+        )
+    return texts
 
 
 def evaluate(
@@ -536,6 +578,7 @@ def evaluate(
         if counts.get(key, 0) > 0
     )
     held = {key.path for key in expected}
+    named = plugin_kinds.tree_table().named_kinds()
     shown = rule_ledger.shown_path(RULE)
     command = f"python3 utils/bin/guard write --rule {RULE} --build-dir {build_shown}"
     for key in sorted(set(counts) | set(expected)):
@@ -586,6 +629,11 @@ def evaluate(
                 f"change adds {measured - admitted}, and a change can only lower a count.  List them with {listing}, "
                 f"and use a type of fixy or foundation"
             )
+        if kind in named:
+            message += (
+                f".  An opt-out region that names other kinds after its tag does not cover the kind {kind}, so such a "
+                f"region must name it too"
+            )
         findings_found.append(check_report.Finding("error", shown, ledger.line_of(key), RULE, message))
     return findings_found
 
@@ -617,6 +665,7 @@ SPEC = counted.CountedRule(
     context_of=fixtures.FixtureContext,
     comment=LEDGER_COMMENT,
     row_refusal=unused_rows,
+    row_notes=kept_names,
 )
 
 

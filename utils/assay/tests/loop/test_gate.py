@@ -347,7 +347,8 @@ sys.exit(1 if "fail" in statuses.values() or mode == "late" else 0)
 # DIR/CONFIGURATION/RULE.json for each of its build directories.  A write with --written-since FILE writes its rule
 # and whether FILE is there to written.txt of each build, and with a build of the mode ghost it exits 1, as a refusal
 # of a row that the change writes and no build gives.  Each write with a build of the mode dead-name exits 1, as a
-# reduce that finds a name of a region with no finding.  `write` of a rule of the cells, such as alloc-memory, copies the
+# reduce that finds a name of a region with no finding.  Each write with a build of the mode kept-name prints one line
+# that starts with NOTE of assay.guard.engines.plugin.counted.  `write` of a rule of the cells, such as alloc-memory, copies the
 # file alloc-memory.txt of its build to the ledger, and exits 1 for a file with the word fails.
 # A check with --counts-out DIR writes DIR/RULE.json.
 # The planted `loop test` writes the checked counts of its build, as guard_plugin does.  It and each `write` of door-unit
@@ -428,6 +429,8 @@ if words[0] == "write":
     if "dead-name" in modes:
         print("the ledger is written, and it has an error: a region names a kind", file=sys.stderr)
         sys.exit(1)
+    if "kept-name" in modes:
+        print("guard write: note: a planted name stays")
     if "--counts-out" in words:
         out = pathlib.Path(words[words.index("--counts-out") + 1])
         for build in builds:
@@ -1805,6 +1808,12 @@ def written_cases(expect: testing.Expect) -> None:
             f"a reduce that exits with an error rejects the commit, writes a line into the log and gives the last line "
             f"of its output, also when the change does not write the ledger: {verdict.problems}"
         )
+        expect(label if holds else f"{label}.  The output of the gate:\n{printed}", holds)
+
+        planted = every_gate(work, root, tree, {"build": "kept-name"})
+        verdict, printed = testing.captured(lambda: planted.check(gate.Candidate(commit, noted, ("notes.txt",)), False))
+        holds = verdict.is_accepted and "loop land: a planted name stays" in printed
+        label = "the gate prints each line of a reduce that starts with the word of a note, and it accepts the commit"
         expect(label if holds else f"{label}.  The output of the gate:\n{printed}", holds)
 
 

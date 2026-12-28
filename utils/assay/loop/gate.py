@@ -1008,6 +1008,7 @@ from assay.guard import counts_file
 from assay.guard.engines.buildsys import cell_budgets, reconfigure_noop
 from assay.guard.engines.buildsys.parse_builds import COUNTED_RULES
 from assay.guard.engines.buildsys.parse_builds import RULE as PARSE_RULE
+from assay.guard.engines.plugin.counted import NOTE as WRITE_NOTE
 from assay.loop import (
     affected,
     balance,
@@ -1918,6 +1919,18 @@ def last_line_of(path: Path) -> str:
     except OSError:
         return ""
     return next((line.strip() for line in reversed(lines) if line.strip()), "")
+
+
+def lines_with(path: Path, prefix: str) -> list[str]:
+    """Return the rest of each line of a log that starts with a prefix, or none for a log that cannot be read.
+
+    Complexity: linear in the bytes of the log.
+    """
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    return [line.removeprefix(prefix) for line in lines if line.startswith(prefix)]
 
 
 def with_reduce_problems(outcomes: Sequence[Outcome], problems: Sequence[str]) -> list[Outcome]:
@@ -3814,9 +3827,10 @@ class Step:
         the vessel with no problem.
 
         The write of a plugin rule whose ledger the change writes gets the ledger of the base of the change with
-        --written-since (the written rows).  A write that exits with a status other than 0 or 77 gives a problem, for
-        each rule (the failed reduce).  A ledger that git cannot read at the base gives a problem too, and its rule
-        gets no write.  Complexity: one write of each counted rule.
+        --written-since (the written rows).  The gate prints each line of a write that starts with NOTE, because the
+        other output of a write goes only into its log.  A write that exits with a status other than 0 or 77 gives a
+        problem, for each rule (the failed reduce).  A ledger that git cannot read at the base gives a problem too, and
+        its rule gets no write.  Complexity: one write of each counted rule.
 
         Returns:
             The problems of the writes
@@ -3868,6 +3882,8 @@ class Step:
                 command = [*self.gate.master("guard"), *words]
                 status = self.run_logged(command, log, share, proc.TOOL_S)
                 self.say(f"loop land: the reduce of {rule} exits {status}")
+                for note in lines_with(self.gate.logs / log, WRITE_NOTE):
+                    self.say(f"loop land: {note}")
                 if status in (ExitCode.OK, ExitCode.SKIPPED):
                     return None
                 cause = (

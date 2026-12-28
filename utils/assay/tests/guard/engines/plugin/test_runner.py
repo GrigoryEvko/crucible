@@ -1639,7 +1639,9 @@ def stored_cases(expect: testing.Expect) -> None:
         expect(
             "a write keeps the counts file of a build that it reads with named targets too, as the vessel build of the "
             "gate, so a later reduce can read the counts of the vessel targets",
-            found == runner.BuildCounts([{key: build_count + 5}], 0)
+            isinstance(found, runner.BuildCounts)
+            and found.counts == [{key: build_count + 5}]
+            and found.units == 0
             and targeted_file.is_file()
             and counts_file.read(targeted_file, RULE).counts == {key: build_count + 5},
         )

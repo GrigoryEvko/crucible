@@ -9,14 +9,15 @@ import tempfile
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+from assay.core import configuration as build_config
 from assay.core import kinds, testing
 from assay.core import ledger as rule_ledger
 from assay.core import registry as rule_registry
 from assay.core.paths import REPO_ROOT
 from assay.guard import counts_file
-from assay.guard.engines.plugin import quarantine, runner
+from assay.guard.engines.plugin import counted, quarantine, runner
 from assay.loop import gate
-from assay.readers import sections
+from assay.readers import cmake, sections
 
 RULE = quarantine.RULE
 OPTED_OUT = quarantine.OPTED_OUT
@@ -115,6 +116,15 @@ def verdict_cases(expect: testing.Expect) -> None:
             for text in messages(traded, held)
         ),
     )
+    cast = key("enum-cast", "")
+    beside = messages({cast: 2}, "test/ | enum-cast | 1 | - | -\n")
+    other = messages({key("std-entity", ""): 2}, "test/ | std-entity | 1 | - | -\n")
+    hint = "An opt-out region that names other kinds after its tag does not cover the kind enum-cast"
+    expect(
+        f"an error of a kind that a region covers by name tells that the region must name it, and no other error does: "
+        f"{beside} {other}",
+        len(beside) == len(other) == 1 and hint in beside[0] and "opt-out region" not in other[0],
+    )
     raw = {key(REGION, NAMED): 1, key(OPTED_OUT, NAMED): 2, key(OPTED_OUT, SPENT): 1}
     expect(
         "a raw finding in the region does not use the row of the named kind",
@@ -126,25 +136,50 @@ def verdict_cases(expect: testing.Expect) -> None:
 
 def write_cases(expect: testing.Expect) -> None:
     """Check the error of the ledger that a write stored."""
+
+    def refusal(rows: str, region: str, is_built: bool = True) -> str:
+        """Return the error of the rows after a write that reads the region in a build, or only in a counts file."""
+        counts = [counts_file.StoredCounts(RULE, "planted", {key(REGION, region): 1})]
+        per_build = runner.BuildCounts([], counts) if is_built else runner.BuildCounts(counts, [])
+        return quarantine.unused_rows(planted_ledger(rows), per_build)
+
     region = f"test/ | region | 1 | {NAMED} | -\n"
     expect(
         "a ledger with a name and no row of its findings has an error",
-        "test/ PROBE[spent-handle](moved-use): moved-use" in quarantine.unused_rows(planted_ledger(region)),
+        "test/ PROBE[spent-handle](moved-use): moved-use" in refusal(region, NAMED),
     )
     expect(
         "a ledger with a row for each name has none",
-        quarantine.unused_rows(planted_ledger(region + f"test/ | opted-out | 1 | {NAMED} | -\n")) == "",
+        refusal(region + f"test/ | opted-out | 1 | {NAMED} | -\n", NAMED) == "",
     )
     expect(
         "a region with no name needs no row of a named kind",
-        quarantine.unused_rows(planted_ledger(f"test/ | region | 1 | {SPENT} | -\n")) == "",
+        refusal(f"test/ | region | 1 | {SPENT} | -\n", SPENT) == "",
     )
+    expect("a name of a region that only a counts file holds is no error", refusal(region, NAMED, False) == "")
 
 
-def reduced(rows: str, builds: Mapping[str, Mapping[rule_ledger.Key, int]]) -> tuple[int, str, str]:
-    """Run the write of a reduce over the counts files of the builds on a planted ledger.
+def plant_build(root: Path, name: str, counts: Mapping[rule_ledger.Key, int]) -> Path:
+    """Write a configured build with the counts that its check wrote, and return its directory."""
+    build = root / name
+    build.mkdir()
+    (build / "build-kind.txt").write_text(f"{name}\n", encoding="utf-8")
+    cmake.plant(build, cache={"CMAKE_GENERATOR": "Ninja"})
+    configuration = build_config.read_configuration(build).name
+    stored = counts_file.StoredCounts(RULE, configuration, dict(counts))
+    counts_file.written(counts_file.path_of(build / counts_file.CHECKED_FOLDER, RULE), stored)
+    return build
 
-    A counts file stands for a build of the round, or for the kept counts of a configuration that the round did not
+
+def reduced(
+    rows: str,
+    builds: Mapping[str, Mapping[rule_ledger.Key, int]],
+    kept: Mapping[str, Mapping[rule_ledger.Key, int]] | None = None,
+) -> tuple[int, str, str]:
+    """Run the write of a reduce over the checked counts of the builds and the counts files of `kept` on a planted
+    ledger.
+
+    `builds` are the builds of the round, and `kept` holds the kept counts of each configuration that the round did not
     build.  Returns the status, the printed text and the rows of the ledger after the write.
     """
     with tempfile.TemporaryDirectory(prefix="region-names-") as work:
@@ -159,11 +194,14 @@ def reduced(rows: str, builds: Mapping[str, Mapping[rule_ledger.Key, int]]) -> t
         ]
         (root / rule_registry.REGISTRY_PATH).write_text(rule_registry.planted(registry), encoding="utf-8")
         files = []
-        for name, counts in builds.items():
+        for name, counts in (kept or {}).items():
             files.append(root / f"{name}.json")
             counts_file.written(files[-1], counts_file.StoredCounts(RULE, name, dict(counts)))
-        request = runner.WriteRequest(root, None, stored=tuple(files))
-        status, printed = testing.captured(lambda: quarantine.write(rule_ledger.rule_of(RULE), request))
+        first, *more = [plant_build(root, name, counts) for name, counts in builds.items()]
+        request = runner.WriteRequest(
+            root, first, more_builds=tuple(more), stored=tuple(files), has_checked_counts=True
+        )
+        status, printed = testing.captured(lambda: counted.write(quarantine.SPEC, rule_ledger.rule_of(RULE), request))
         text = path.read_text(encoding="utf-8")
     return status, printed, "\n".join(line for line in text.splitlines() if line.startswith("test/"))
 
@@ -186,13 +224,35 @@ def reduce_cases(expect: testing.Expect) -> None:
         and "test/ PROBE[spent-handle](moved-use): moved-use" in printed,
     )
     used = {**corrected, key(OPTED_OUT, NAMED): 1}
-    status, printed, after = reduced(rows, {"default": corrected, "kept-bench-fuzz": used})
+    status, printed, after = reduced(rows, {"default": corrected}, {"kept-bench-fuzz": used})
+    note = f"{counted.NOTE}quarantine: the region {NAMED} of test/ names the kind moved-use, and only the kept counts"
     expect(
         "a finding that stands only in the kept counts of bench-fuzz, which the round did not build, keeps its row and "
-        f"its name, and each other row falls: {after}",
+        f"its name with one line, and each other row falls: {after} {printed}",
         status == 0
         and f"test/ | opted-out | 1 | {NAMED} | -" in after
-        and "test/b/ | raw-pointer-object | 1 | - | -" in after,
+        and "test/b/ | raw-pointer-object | 1 | - | -" in after
+        and printed.count(counted.NOTE) == 1
+        and f"{note} of kept-bench-fuzz give a finding of it" in printed,
+    )
+    status, printed, _ = reduced(rows, {"default": used, "tsan": corrected}, {"kept-bench-fuzz": used})
+    expect(
+        f"a name whose finding stands in a build of the round gives no line: {printed}",
+        status == 0 and counted.NOTE not in printed,
+    )
+    renamed = rows.partition("test/b/")[0] + f"test/ | region | 1 | {SPENT} | -\n"
+    plain = {key(REGION, SPENT): 1}
+    old = {key(REGION, NAMED): 1}
+    status, printed, after = reduced(renamed, {"default": plain, "bench-fuzz": plain}, {"kept-release": old})
+    expect(
+        f"a change that corrects the code and removes the name passes, when only old kept counts hold the region with "
+        f"the name: {status} {printed}",
+        status == 0 and "opted-out" not in after and f"test/ | region | 1 | {SPENT} | -" in after,
+    )
+    status, printed, after = reduced(renamed, {"default": plain, "release": plain})
+    expect(
+        f"the same change in a round that builds each configuration removes the row of the old region: {after}",
+        status == 0 and after.splitlines() == [f"test/ | region | 1 | {SPENT} | -"],
     )
     built = [item.name for item in gate.CONFIGURATIONS if item.name != "bench-fuzz"]
     with tempfile.TemporaryDirectory(prefix="region-names-") as work:

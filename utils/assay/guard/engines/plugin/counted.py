@@ -70,6 +70,8 @@ from assay.guard.engines.plugin import runner
 
 # The path, the kind and the entity of one count: the key of a row of the ledger.
 Key = rule_ledger.Key
+# The start of a line of a write that the landing gate prints (CountedRule.row_notes).
+NOTE = "guard write: note: "
 # The errors of a ledger or an input that cannot be read.
 INPUT_ERRORS = (OSError, rows_grammar.RowsError, ruletable.TableError)
 
@@ -89,8 +91,11 @@ class CountedRule[Inputs]:
     directory (the context).  `comment` is the head comment that each write gives the ledger (assay.core.ledger, the
     head comment).  An empty text keeps the head of the file.  `is_gone` takes the root of the tree and a key, and it
     tells that no build of any configuration can give a finding of the key (the write).  With None, a write of one
-    build keeps each row.  `row_refusal` takes the ledger that a write stored, and it gives the text of an error in
-    its rows or an empty text.  The write stores the ledger first, so such an error keeps no row at an old count.
+    build keeps each row.  `row_refusal` takes the ledger that a write stored and the counts that it read, and it gives
+    the text of an error in its rows or an empty text.  The write stores the ledger first, so such an error keeps no
+    row at an old count.  `row_notes` takes the same two in a write that is not partial, and it gives a text for each
+    row that a person must know of.  Each text gets a line that starts with NOTE, and the landing gate prints such a
+    line.
     """
 
     rule_id: str
@@ -103,7 +108,8 @@ class CountedRule[Inputs]:
     context_of: Callable[[Path, Path | None], runner.PluginContext] = runner.PluginContext
     comment: str = ""
     is_gone: Callable[[Path, Key], bool] | None = None
-    row_refusal: Callable[[rule_ledger.Ledger], str] | None = None
+    row_refusal: Callable[[rule_ledger.Ledger, runner.BuildCounts], str] | None = None
+    row_notes: Callable[[rule_ledger.Ledger, runner.BuildCounts], list[str]] | None = None
 
 
 def no_inputs(_root: Path) -> None:
@@ -265,7 +271,10 @@ def write[Inputs](spec: CountedRule[Inputs], rule: rule_registry.Rule, request: 
         f"{spec.summary(counts, per_build.units, 'wrote')} of {len(request.builds)} builds, to "
         f"{rule_ledger.ledger_path(spec.rule_id, request.root)}"
     )
-    if refusal := spec.row_refusal(written) if spec.row_refusal is not None else "":
+    if spec.row_notes is not None and not request.is_partial:
+        for note in spec.row_notes(written, per_build):
+            check_report.write_line(f"{NOTE}{spec.rule_id}: {note}")
+    if refusal := spec.row_refusal(written, per_build) if spec.row_refusal is not None else "":
         check_report.write_line(f"{spec.rule_id}: the ledger is written, and it has an error: {refusal}", is_error=True)
         return 1
     return 0

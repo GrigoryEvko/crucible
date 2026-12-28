@@ -942,10 +942,24 @@ def unchecked_counts(
 
 @dataclass(frozen=True, slots=True)
 class BuildCounts:
-    """The counts of each counts file and of each build of a write, in that sequence, and the units of the builds."""
+    """The counts that a write reads: `stored` of its counts files, and `read` of its builds.
 
-    counts: list[Mapping[rule_ledger.Key, int]]
-    units: int
+    The builds hold the tree of the write.  A counts file can hold the counts of an earlier commit, because the landing
+    gate gives the kept counts of each configuration that its round did not build.
+    """
+
+    stored: list[counts_file.StoredCounts]
+    read: list[counts_file.StoredCounts]
+
+    @property
+    def counts(self) -> list[Mapping[rule_ledger.Key, int]]:
+        """The counts of each counts file, and then of each build."""
+        return [item.counts for item in (*self.stored, *self.read)]
+
+    @property
+    def units(self) -> int:
+        """The number of the units of the builds."""
+        return sum(item.units for item in self.read)
 
 
 def counts_of_builds(
@@ -967,20 +981,20 @@ def counts_of_builds(
             f"guard write: the rule {rule_id} does not apply: the call gives no --build-dir DIR", is_error=True
         )
         return SKIPPED
-    found: list[Mapping[rule_ledger.Key, int]] = []
+    stored: list[counts_file.StoredCounts] = []
     for stored_path in request.stored:
         try:
-            found.append(counts_file.read(stored_path, rule_id).counts)
+            stored.append(counts_file.read(stored_path, rule_id))
         except counts_file.CountsError as problem:
             check_report.write_line(f"guard write: the ledger of {rule_id} is not written: {problem}", is_error=True)
             return 1
     read = read_builds(rule_id, request, counts, context_of)
     if isinstance(read, int):
         return read
-    found += [item.counts for item in read]
+    found = BuildCounts(stored, read)
     if request.written_since is not None:
         try:
-            refusal = written_refusal(rule_id, request, found)
+            refusal = written_refusal(rule_id, request, found.counts)
         except (rule_ledger.LedgerError, rows_grammar.RowsError, BuildError, OSError, ValueError) as problem:
             refusal = f"the rows that the change writes cannot be read: {problem}"
         if refusal:
@@ -999,7 +1013,7 @@ def counts_of_builds(
                 is_error=True,
             )
             return 1
-    return BuildCounts(found, sum(item.units for item in read))
+    return found
 
 
 def written_refusal(rule_id: str, request: WriteRequest, found: Sequence[Mapping[rule_ledger.Key, int]]) -> str:
