@@ -346,7 +346,8 @@ sys.exit(1 if "fail" in statuses.values() or mode == "late" else 0)
 # word admit and the reason of the mode admit to writes.txt of each of them.  A write with --counts-out DIR writes
 # DIR/CONFIGURATION/RULE.json for each of its build directories.  A write with --written-since FILE writes its rule
 # and whether FILE is there to written.txt of each build, and with a build of the mode ghost it exits 1, as a refusal
-# of a row that the change writes and no build gives.  `write` of a rule of the cells, such as alloc-memory, copies the
+# of a row that the change writes and no build gives.  Each write with a build of the mode dead-name exits 1, as a
+# reduce that finds a name of a region with no finding.  `write` of a rule of the cells, such as alloc-memory, copies the
 # file alloc-memory.txt of its build to the ledger, and exits 1 for a file with the word fails.
 # A check with --counts-out DIR writes DIR/RULE.json.
 # The planted `loop test` writes the checked counts of its build, as guard_plugin does.  It and each `write` of door-unit
@@ -423,6 +424,10 @@ if words[0] == "write":
         if any((build / "mode.txt").read_text().strip() == "ghost" for build in builds):
             print("guard write: the change writes 1 rows that no build gives", file=sys.stderr)
             sys.exit(1)
+    modes = [(build / "mode.txt").read_text().strip() for build in builds if (build / "mode.txt").is_file()]
+    if "dead-name" in modes:
+        print("the ledger is written, and it has an error: a region names a kind", file=sys.stderr)
+        sys.exit(1)
     if "--counts-out" in words:
         out = pathlib.Path(words[words.index("--counts-out") + 1])
         for build in builds:
@@ -1754,8 +1759,8 @@ def kept_cases(expect: testing.Expect) -> None:
 
 
 def written_cases(expect: testing.Expect) -> None:
-    """Hold the written rows: the write of a ledger that the change writes gets the base ledger, and its refusal
-    rejects the commit with no fold."""
+    """Hold the written rows and the failed reduce: the write of a ledger that the change writes gets the base
+    ledger, and each write that exits with an error rejects the commit with no fold."""
     with tempfile.TemporaryDirectory(prefix="gate-written-") as work_text:
         work = Path(work_text)
         root = work / "repo"
@@ -1783,6 +1788,23 @@ def written_cases(expect: testing.Expect) -> None:
             and verdict.final in ("", commit)
         )
         label = f"a refusal of the write rejects the commit, and the gate folds no ledger: {verdict.problems}"
+        expect(label if holds else f"{label}.  The output of the gate:\n{printed}", holds)
+
+        noted = commit_change(root, "notes.txt", "a change of no ledger\n", "Correct a region\n\nThe body.")
+        planted = every_gate(work, root, tree, {"build": "dead-name"})
+        verdict, printed = testing.captured(lambda: planted.check(gate.Candidate(commit, noted, ("notes.txt",)), False))
+        holds = (
+            not verdict.is_accepted
+            and any(
+                "the reduce of door-unit fails" in item and "a region names a kind" in item for item in verdict.problems
+            )
+            and "the reduce of door-unit exits 1" in printed
+            and not verdict.ledgers
+        )
+        label = (
+            f"a reduce that exits with an error rejects the commit, writes a line into the log and gives the last line "
+            f"of its output, also when the change does not write the ledger: {verdict.problems}"
+        )
         expect(label if holds else f"{label}.  The output of the gate:\n{printed}", holds)
 
 

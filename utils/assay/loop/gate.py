@@ -634,9 +634,15 @@ Written rows
     of the change into the folder BASE_LEDGERS of the logs, and its write
     gets the file with --written-since.  The write refuses each row that the
     change adds or changes and that no build and no kept file gives, and it
-    exits 1.  That exit, or any other exit than 0 or 77 of such a write, is
-    a problem of the round (with_reduce_problems()).  The gate then folds no
-    ledger, and it rejects the commit.
+    exits 1.
+
+Failed reduce
+    Each exit of a reduce other than 0 or 77 is a problem of the round
+    (with_reduce_problems()), also when the change does not write the ledger.
+    Else a ledger whose write fails would keep each row at its old count in
+    each later landing, with no word about it.  The problem gives the last
+    line of the log, such as the region with a dead name.  The gate then
+    folds no ledger, and it rejects the commit.
 
 Built files
     BUILT_FILES gives each generated file that the gate writes from the
@@ -1900,6 +1906,18 @@ def with_raise_problems(outcomes: Sequence[Outcome], lines: Sequence[str]) -> li
         found.append(replace(item, problems=(*item.problems, *lines)) if is_first else item)
         is_added = is_added or is_first
     return found
+
+
+def last_line_of(path: Path) -> str:
+    """Return the last line with a word of a log, or an empty text for a log that cannot be read.
+
+    Complexity: linear in the bytes of the log.
+    """
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return ""
+    return next((line.strip() for line in reversed(lines) if line.strip()), "")
 
 
 def with_reduce_problems(outcomes: Sequence[Outcome], problems: Sequence[str]) -> list[Outcome]:
@@ -3796,13 +3814,12 @@ class Step:
         the vessel with no problem.
 
         The write of a plugin rule whose ledger the change writes gets the ledger of the base of the change with
-        --written-since (the written rows).  Such a write that exits with a status other than 0 or 77 gives a problem:
-        it refuses a row that the change writes and no build gives, or it cannot read its builds.  A ledger that git
-        cannot read at the base gives a problem too, and its rule gets no write.  Complexity: one write of each
-        counted rule.
+        --written-since (the written rows).  A write that exits with a status other than 0 or 77 gives a problem, for
+        each rule (the failed reduce).  A ledger that git cannot read at the base gives a problem too, and its rule
+        gets no write.  Complexity: one write of each counted rule.
 
         Returns:
-            The problems of the writes of the ledgers that the change writes
+            The problems of the writes
         """
         if not counted:
             return ()
@@ -3851,12 +3868,14 @@ class Step:
                 command = [*self.gate.master("guard"), *words]
                 status = self.run_logged(command, log, share, proc.TOOL_S)
                 self.say(f"loop land: the reduce of {rule} exits {status}")
-                if rule not in written or status in (ExitCode.OK, ExitCode.SKIPPED):
+                if status in (ExitCode.OK, ExitCode.SKIPPED):
                     return None
-                return (
-                    f"the reduce of {rule} refuses a row that the change writes and no build gives, or it cannot read "
-                    f"its builds, see {self.gate.logs / log}"
+                cause = (
+                    "refuses a row that the change writes and no build gives, or it cannot read its builds"
+                    if rule in written
+                    else "fails, so its ledger would keep each row at the old count"
                 )
+                return f"the reduce of {rule} {cause}, see {self.gate.logs / log}: {last_line_of(self.gate.logs / log)}"
 
             found = self.concurrently(planned, write_one)
         return (*unread, *(problem for problem in found if problem is not None))
