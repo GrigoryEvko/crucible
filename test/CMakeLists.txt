@@ -424,6 +424,9 @@ crucible_test(test_background_thread_long_forward)
 # A steady loop of records wakes no drain, and a record after a park of the
 # drain pays one wake, which the drain counts.
 crucible_test(test_background_thread_record_wakes)
+# The publish stage takes each step of a carried generation of the purge with
+# no park between two of them.
+crucible_test(test_background_thread_purge_steps)
 # The checks of the handles of a BackgroundThread hold under the ignore
 # semantic, where a CRUCIBLE_PRE is only an assumption.
 crucible_test(test_background_thread_handles)

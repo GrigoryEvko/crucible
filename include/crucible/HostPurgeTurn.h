@@ -7,8 +7,7 @@
 //                                   reader of CLOCK_MONOTONIC of its thread
 //   turn.take(ctx)                  one bounded step of the purge when it is
 //                                   due, and the time to the next step
-//   turn.take_before_park(ctx)      one turn, and the deadline of the park
-//                                   that follows it
+//   turn.deadline_after(ctx, wait)  the deadline of a park of that time
 //
 // The publish stage of one pipeline of the process holds the purger.  The
 // stage of another pipeline mints it again at each turn, so it takes the
@@ -40,13 +39,16 @@ public:
     // One turn: one bounded step of the purge when it is due, and the time to
     // the next step.  The turn takes the Box of the purger out of its slot for
     // the step and puts it back.  A stage with no purger, and a failed read of
-    // the clock, purge nothing and wait one decay time.  Complexity: one read
-    // of the clock and one bounded step of the purge of the host.
+    // the clock, purge nothing and wait one decay time.  The time is zero while
+    // a generation is carried, and the stage then takes the next turn with no
+    // park.  Complexity: one read of the clock and one bounded step of the
+    // purge of the host.
     [[nodiscard]] ::foundation::os::Nanoseconds take(MakeRegionCtx const& ctx) noexcept;
 
-    // One turn, and the deadline of the park that follows it: the time of the
-    // next step, or none when a read of the clock fails.
-    [[nodiscard]] ::fixy::Option<::fixy::futex::Deadline> take_before_park(MakeRegionCtx const& ctx) noexcept;
+    // The deadline of a park up to the next step, wait after now, or none when a
+    // read of the clock fails.
+    [[nodiscard]] ::fixy::Option<::fixy::futex::Deadline>
+    deadline_after(MakeRegionCtx const& ctx, ::foundation::os::Nanoseconds wait) const noexcept;
 
 private:
     ::fixy::Option<::fixy::Box<::fixy::pages::HostChunkPurger>> purger_{};

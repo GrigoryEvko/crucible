@@ -34,8 +34,8 @@ HostPurgeTurn::HostPurgeTurn(MakeRegionCtx const& ctx) noexcept
     return wait;
 }
 
-::fixy::Option<::fixy::futex::Deadline> HostPurgeTurn::take_before_park(MakeRegionCtx const& ctx) noexcept {
-    ::foundation::os::Nanoseconds const wait = take(ctx);
+::fixy::Option<::fixy::futex::Deadline>
+HostPurgeTurn::deadline_after(MakeRegionCtx const& ctx, ::foundation::os::Nanoseconds wait) const noexcept {
     return ::fixy::futex::Deadline::after(
                clock_, ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx),
                wait.raw())

@@ -1529,9 +1529,14 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
         detail::bg_pipeline::post_open_envelopes(ctx);
         if (step == StageStep::Next) static_cast<void>(purge.take(ctx));
         if (step == StageStep::Park && !idle.spins(ctx)) {
+            // A carried generation takes its next step at once, after one more
+            // look at the input.  A park whose deadline passed already would
+            // make two calls of the kernel, the fence and the wait, and end
+            // there.
+            const ::foundation::os::Nanoseconds wait = purge.take(ctx);
+            if (wait.raw() == 0) continue;
             // The park ends at the next step of the purge, so an idle process
-            // returns its dirty chunks too, and a carried generation takes its
-            // next step at once.  The stage parks with a deadline also while
+            // returns its dirty chunks too.  The stage parks with a deadline also while
             // the host holds no dirty chunk.  A park with no deadline would
             // need a wake when the first chunk turns dirty, a futex wake on a
             // path of a free, which can run on the record thread, whose one
@@ -1540,7 +1545,7 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
             // deadline, and the next message wakes the stage.  The stage parks
             // with the end of its input in hand, so the park stays outside an
             // arm, which holds no linear value.
-            ::fixy::Option<::fixy::futex::Deadline> deadline = purge.take_before_park(ctx);
+            ::fixy::Option<::fixy::futex::Deadline> deadline = purge.deadline_after(ctx, wait);
             if (deadline.is_some()) {
                 static_cast<void>(owner.publish_park_.park_unless_until(
                     ctx, std::move(deadline).expect("the test above found a deadline"), has_work, in));

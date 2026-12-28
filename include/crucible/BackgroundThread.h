@@ -1882,6 +1882,14 @@ public:
         return drain_record_wakes_.get();
     }
 
+    // The parks of the publish stage that waited, modulo 2^32, for a test
+    // (count_sleeps of fixy/concurrent/ParkWord.h).  Each one makes two calls of
+    // the kernel: the heavy side of its fence, and the wait.  The count depends
+    // on the schedule of the threads, so the read takes the bare tag of Nondet.
+    [[nodiscard]] uint32_t publish_sleeps(::foundation::effects::cap::Nondet /*nondet*/) const noexcept {
+        return publish_park_.count_sleeps();
+    }
+
     // The reset.  When compiled replay diverges, the producer requests a
     // restart at the point of the divergence, before it puts the next op
     // into the ring.  The detect stage applies the reset when its count of
