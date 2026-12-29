@@ -3583,6 +3583,9 @@ crucible_neg_compile_test(neg_path_swap_commit_non_session_resource
 crucible_neg_compile_test(neg_path_swap_commit_pointer_resource
   "no matching function for call to .crucible::cntp::PathSwapper<[^>]*>::commit_sender.fixy::BgLoadCtx&"
   "required for the satisfaction of .PathSwapSessionResource<NewResource>. .with NewResource = PointerWire.")
+crucible_neg_compile_test(neg_path_swap_commit_old_path_owes_its_close
+  "no matching function for call to .crucible::cntp::PathSwapper<[^>]*>::commit_sender.fixy::BgLoadCtx&"
+  "EndsWithNoConsumer<OldResource>")
 crucible_neg_compile_test(neg_path_swap_commit_result_dropped
   "the code discards a temporary linear sum, so its payload can drop"
   "main: temporary .foundation::core::Result<fixy::session::SessionHandle<fixy::session::Send<int, fixy::session::End>, Wire.*crucible::cntp::SwapRefused<")

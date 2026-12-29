@@ -523,11 +523,13 @@ public:
     // loop body and with no permission set.  A handle that holds permissions
     // would lose them to the detach, so deduction refuses it.  The mint
     // opens the new handle in the context of the swap, so the context
-    // admits the effect row of each payload of Proto.
+    // admits the effect row of each payload of Proto.  The detach ends the old
+    // path, so the swap takes no old path that owes a consume, such as a socket.
     template <class Ctx, typename Proto, typename OldResource, ::fixy::session::AbandonmentPolicy Policy,
               typename NewResource>
         requires CtxFitsPathSwapTransition<Ctx> && PathSwapSessionResource<NewResource>
               && ::fixy::session::CtxFitsSession<Ctx, Proto, NewResource>
+              && ::fixy::session::EndsWithNoConsumer<OldResource>
     [[nodiscard, deprecated("CRUCIBLE_STUB: commit_sender migrates no in-flight data. "
                             "The bytes buffered on the old path are dropped.")]]
     auto commit_sender(Ctx const& ctx, ::fixy::session::SessionHandle<Proto, OldResource, void, Policy>&& current,
