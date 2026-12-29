@@ -574,20 +574,23 @@ private:
     template <class Input, class Output>
     static void BuildTraceFn(Input&& in, Output&& out, PipelineStageCtx<BuildStage> const& ctx);
 
-    // The publish stage publishes each region whose reset point is the
-    // requested point, discards each stale one, and at each commit marker
-    // releases the metadata log to the floor of the marker and advances
-    // total_processed.  It is the one writer of the tail of the metadata log.
+    // The publish stage packs and publishes each region whose reset point is
+    // the requested point, and discards each stale one.  At each commit marker
+    // it releases the metadata log to the floor of the marker, and it adds the
+    // ops of the marker to total_processed.  It is the one writer of the tail
+    // of the metadata log.
     //
-    // The channel is SPSC FIFO, so a commit marker can only arrive here
-    // after every region produced from its batch and from preceding batches
-    // has gone through publish_region.  A completed flush therefore
-    // implies every region is published.
+    // The channel is SPSC FIFO, so a commit marker comes after every region of
+    // its batch and of the batches before it.  The ops of a marker that comes
+    // while a region packs count after the publish of that region
+    // (crucible/CommitMarkers.h).  A completed flush therefore implies every
+    // region is published.
     //
     // This stage owns the state the region callback writes.  It builds a
-    // publish-stage proof for each call, serves the owner mailbox before
-    // every pop, and closes the mailbox on its way out, so a job posted to
-    // it runs here between two publications and never beside one.
+    // publish-stage proof for each call.  It serves the owner mailbox before
+    // every message and between two steps of a packing, and it closes the
+    // mailbox on its way out.  So a job posted to it never runs beside a
+    // publication, but a region can be in hand, cut and not published.
     template <class Input>
     static void MakeRegionFn(Input&& in, BgSinkProducerHandle&& out, MakeRegionCtx const& ctx);
 };

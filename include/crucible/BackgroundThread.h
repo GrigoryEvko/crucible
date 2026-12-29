@@ -1370,10 +1370,12 @@ private:
     // The door run_on_publish_stage of the handles and of the holder.  It runs
     // job on the thread that owns the publish-stage state, and gives back the
     // value of the job when it has run.  While the publish stage runs, that
-    // thread is the publish stage, which runs the job between two
-    // publications.  While no publish stage runs, the state has no other
-    // writer, and the caller runs the job itself.  Either way, the job and
-    // the region callback never overlap.
+    // thread is the publish stage, which runs the job between two messages
+    // or between two steps of a packing.  So a region that the pipeline cut
+    // before the job can be in hand and not published, and a job that must
+    // hold it back sets a mark (request_mark).  While no publish stage runs,
+    // the state has no other writer, and the caller runs the job itself.
+    // Either way, the job and the region callback never overlap.
     //
     // The job takes a PublishStageView of this BackgroundThread and the
     // PublishStage token as its parameters.  The token is the proof of the

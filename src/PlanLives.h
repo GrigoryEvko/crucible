@@ -2,7 +2,8 @@
 
 // The lives of the slots of a memory plan: the parts that the packing
 // (src/BackgroundThreadMemoryPlan.cpp) and the judgments of a plan
-// (src/PlanLoad.cpp) share.  Only these two units include this header.
+// (src/PlanLoad.cpp) share.  The unit of the pipeline (src/BackgroundThread.cpp)
+// reads it too, because its publish stage holds a packing (src/PlanPacking.h).
 //
 // The bodies that no template needs stand in src/PlanLoad.cpp, in the library
 // of the store.  The library of the Vigil runtime links that library, so the
