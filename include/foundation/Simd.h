@@ -405,10 +405,8 @@ template <typename V>
 template <typename V>
 [[nodiscard]] CRUCIBLE_INLINE V load_aligned(core::detail::BaseLayerRead const& /*tag*/,
                                              const typename V::value_type* ptr) noexcept {
-    const auto* aligned =
-        static_cast<const typename V::value_type*>(__builtin_assume_aligned(ptr, alignof(typename V::raw_type)));
     typename V::raw_type raw;
-    std::memcpy(&raw, aligned, sizeof(raw));
+    std::memcpy(&raw, __builtin_assume_aligned(ptr, alignof(typename V::raw_type)), sizeof(raw));
     return V{raw};
 }
 
@@ -460,9 +458,8 @@ CRUCIBLE_INLINE void store(core::detail::BaseLayerRead const& /*tag*/, V value, 
 template <typename V>
 CRUCIBLE_INLINE void store_aligned(core::detail::BaseLayerRead const& /*tag*/, V value,
                                    typename V::value_type* ptr) noexcept {
-    auto* aligned = static_cast<typename V::value_type*>(__builtin_assume_aligned(ptr, alignof(typename V::raw_type)));
     const typename V::raw_type raw = value.raw();
-    std::memcpy(aligned, &raw, sizeof(raw));
+    std::memcpy(__builtin_assume_aligned(ptr, alignof(typename V::raw_type)), &raw, sizeof(raw));
 }
 
 // The lanes of one register of V that a store can write: the lanes of
