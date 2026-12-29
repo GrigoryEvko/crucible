@@ -184,6 +184,16 @@ consteval bool does_each_other_body_copy() {
         && !shares_its_copy(PlainCallable{});
 }
 static_assert(does_each_other_body_copy());
+// A class with no name can have a second call, and a shared copy would run the const one in
+// its place.
+struct HoldsABodyWithNoName {
+    struct {
+        int number = 0;
+        int operator()(auto, auto) const noexcept { return number; }
+        int operator()(auto, auto) noexcept { return ++number; }
+    } body{};
+};
+static_assert(!shares_its_copy_(^^decltype(HoldsABodyWithNoName::body)));
 
 // ── The classes that lend no wait ───────────────────────────────────
 

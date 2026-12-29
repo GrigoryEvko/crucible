@@ -172,10 +172,30 @@ inline constexpr UnreadClassRule unread_class_rule_v = requires(Predicate& predi
 }
 
 // True for a class with the shape of a closure: no name and no template
-// arguments.  The captures of a closure show as its members.
+// arguments.  The captures of a closure show as its members.  A class with no
+// name that code wrote has the shape too, and a walk reads its members in the
+// same way.  A gate that admits more for a lambda asks is_lambda_class_.
 [[nodiscard]] consteval bool is_closure_class_(std::meta::info type) {
     return std::meta::is_class_type(type) && !std::meta::has_identifier(type)
         && !std::meta::has_template_arguments(type);
+}
+
+// True for a class that tells whether it has a member that is not public.  By
+// the standard ([meta.reflection.access.queries]) the query throws for a class
+// that is not complete and for the class of a lambda, and it answers for each
+// other class.  A query that throws is no constant, so the requirement is false.
+template <std::meta::info Class>
+concept TellsOfItsMembers_ = requires {
+    typename std::bool_constant<std::meta::has_inaccessible_nonstatic_data_members(
+        Class, std::meta::access_context::unprivileged())>;
+};
+
+// True for the class of a lambda, and for no other class: only a lambda is
+// complete and does not tell of its members (TellsOfItsMembers_).
+[[nodiscard]] consteval bool is_lambda_class_(std::meta::info type) {
+    if (!is_closure_class_(type) || !std::meta::is_complete_type(type)) return false;
+    std::meta::info const arguments[] = {std::meta::reflect_constant(type)};
+    return !std::meta::extract<bool>(std::meta::substitute(^^TellsOfItsMembers_, arguments));
 }
 
 // The refusal of a class that a walk cannot read.  The walk instantiates it

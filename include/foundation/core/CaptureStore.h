@@ -1179,6 +1179,13 @@ inline constexpr bool calls_as_const_v = calls_as_const_<Closure, TwinArgument>(
     return true;
 }
 
+// True for a lambda whose call writes none of its captures.  Another class with no
+// name can have a second call, and its members are open to each reader, so it is no
+// such lambda (is_lambda_class_ of foundation/core/TypeWalk.h).
+[[nodiscard]] consteval bool is_const_lambda_(std::meta::info type) {
+    return is_lambda_class_(type) && !writes_captures_(type);
+}
+
 // The region of the class of a body, the root of the walk.  body is the class of
 // the body with no reference.  The caller keeps a named body.  It reads the
 // members of a named class after the call, and the next call of the body reads
@@ -1189,8 +1196,7 @@ inline constexpr bool calls_as_const_v = calls_as_const_<Closure, TwinArgument>(
     if (form == BodyForm::unnamed) return StoreRegion::owned;
     // The derived list of the walk units follows a value through std::meta, and not through bare_type.
     std::meta::info const type = std::meta::dealias(std::meta::remove_cvref(std::meta::dealias(body)));
-    bool const is_const =
-        std::meta::is_const_type(std::meta::dealias(body)) || (is_closure_class_(type) && !writes_captures_(type));
+    bool const is_const = std::meta::is_const_type(std::meta::dealias(body)) || is_const_lambda_(type);
     return is_const ? StoreRegion::read_only : StoreRegion::writable;
 }
 

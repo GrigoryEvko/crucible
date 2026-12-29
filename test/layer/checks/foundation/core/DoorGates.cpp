@@ -675,6 +675,16 @@ struct TakesItselfAtTheEnd final {
 static_assert(!runs_as_const_v<NamesItsOwnClass> && !scans_v<NamesItsOwnClass>);
 static_assert(!runs_as_const_v<ConvertsBesideATemplate> && !scans_v<ConvertsBesideATemplate>);
 static_assert(!runs_as_const_v<TakesItselfAtTheEnd> && !scans_v<TakesItselfAtTheEnd>);
+// A class with no name has the shape of a lambda, and it can have a second call.  The scan
+// would run that one, so the const call before it says nothing.
+struct HoldsAPredicateWithNoName {
+    struct {
+        View<int const> seen{};
+        bool operator()(int const& /*number*/) const noexcept { return true; }
+        bool operator()(int const& /*number*/) noexcept { return seen.size() != 0; }
+    } finds{};
+};
+static_assert(!scans_v<decltype(HoldsAPredicateWithNoName::finds)>);
 // Two const templates meet the same answer.  A const View in the class is the cure, as the
 // const bodies above show, and so is a lambda that captures the body and calls it.
 using TwoTemplates = ReadsOneOrMore<bool, View<int const>>;

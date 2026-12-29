@@ -187,6 +187,10 @@ public:
 // the two runs, and the answer is no.  No class derives from a final class or a union.  Its
 // template can take its own object when it also takes a volatile one, and the answer is no
 // then too.
+//
+// One limit stays: a single template that takes its own object, and whose constraint names
+// the class for each const of it.  The door then runs the instance for a const object, and
+// that instance can do another thing.  It writes only mutable members, so it keeps no borrow.
 template <class Body, class... Arguments>
 [[nodiscard]] consteval bool is_const_call_its_call_() {
     constexpr CallFacts facts = call_facts_of_(std::meta::dealias(^^Body));
@@ -265,7 +269,7 @@ concept StoringRepeatBody =
 // (is_class_of_the_base_ of foundation/reflect/Members.h).  A callable object of the
 // base that a caller fills, such as a CallRef, is no closure, so it does not pass.
 template <class Body>
-concept ClosureOfTheBase = detail::is_closure_class_(std::meta::dealias(^^std::remove_cvref_t<Body>))
+concept ClosureOfTheBase = detail::is_lambda_class_(std::meta::dealias(^^std::remove_cvref_t<Body>))
                         && ::foundation::reflect::is_class_of_the_base_(^^std::remove_cvref_t<Body>);
 
 // A body that holds no linear value by value, and that stores a borrow outside

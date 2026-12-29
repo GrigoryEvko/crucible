@@ -1034,6 +1034,67 @@ static_assert(!holds_needle_value<Box<Needle>> && !holds_needle_value<Immortal<O
 // The owner that a payload_cell names beside its value is no value of the cell.
 static_assert(!holds_needle_value<HandoffSlot<Other, Needle, SlotRole>>);
 
+// The class of a lambda and a class with no name have one shape for a walk.  Only the first
+// one is a lambda: with a capture or none, generic, mutable, or with its own object as a
+// parameter.
+template <class Closure>
+consteval bool is_a_lambda(Closure const& /*lambda*/) {
+    return is_closure_class_(^^Closure) && is_lambda_class_(^^Closure);
+}
+consteval bool is_each_lambda_a_lambda() {
+    int const number = 1;
+    return is_a_lambda([]() noexcept {}) && is_a_lambda([number]() noexcept { return number; })
+        && is_a_lambda([&number]() noexcept { return number; })
+        && is_a_lambda([calls = 0]() mutable noexcept { return ++calls; })
+        && is_a_lambda([number](auto const& other) noexcept { return number + other; })
+        && is_a_lambda([number](this auto const& /*self*/) noexcept { return number; });
+}
+static_assert(is_each_lambda_a_lambda());
+struct TakesANumber {
+    int number = 0;
+    explicit constexpr TakesANumber(int given) noexcept : number(given) {}
+};
+struct HoldsClassesWithNoName {
+    struct {
+        int number = 0;
+        int operator()() const noexcept { return number; }
+    } open{};
+    class {
+        int number_ = 0;
+
+    public:
+        int operator()() const noexcept { return number_; }
+    } closed{};
+    struct {
+        int operator()() const noexcept { return number_; }
+
+    protected:
+        int number_ = 0;
+    } guarded{};
+    struct : Other {
+        int operator()() const noexcept { return 0; }
+    } derived{};
+    // As a lambda with no capture, each of these two is no aggregate and has no member
+    // of its own.
+    struct : private Other {
+        int operator()() const noexcept { return 0; }
+    } with_a_private_base{};
+    struct : TakesANumber {
+        using TakesANumber::TakesANumber;
+        int operator()() const noexcept { return number; }
+    } with_constructors_of_its_base{1};
+};
+template <class Class>
+inline constexpr bool has_only_the_shape =
+    is_closure_class_(std::meta::dealias(^^Class)) && !is_lambda_class_(std::meta::dealias(^^Class));
+static_assert(has_only_the_shape<decltype(HoldsClassesWithNoName::open)>);
+static_assert(has_only_the_shape<decltype(HoldsClassesWithNoName::closed)>);
+static_assert(has_only_the_shape<decltype(HoldsClassesWithNoName::guarded)>);
+static_assert(has_only_the_shape<decltype(HoldsClassesWithNoName::derived)>);
+static_assert(has_only_the_shape<decltype(HoldsClassesWithNoName::with_a_private_base)>);
+static_assert(has_only_the_shape<decltype(HoldsClassesWithNoName::with_constructors_of_its_base)>);
+static_assert(!is_lambda_class_(^^Needle) && !is_lambda_class_(^^Holds<int>) && !is_lambda_class_(^^int));
+
 }  // namespace detail::type_walk_checks
 
 }  // namespace foundation::core

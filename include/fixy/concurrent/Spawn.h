@@ -1002,8 +1002,8 @@ namespace detail {
 [[nodiscard]] consteval bool shares_its_copy_(std::meta::info body) {
     namespace core = ::foundation::core::detail;
     std::meta::info const type = ::foundation::reflect::bare_type(body);
-    return core::is_closure_class_(type) && std::meta::is_trivially_copy_constructible_type(type)
-        && !core::writes_captures_(type) && !holds_mutable_part_(type);
+    return core::is_const_lambda_(type) && std::meta::is_trivially_copy_constructible_type(type)
+        && !holds_mutable_part_(type);
 }
 
 // True for a region of the tag.
