@@ -113,7 +113,7 @@ python3 utils/bin/loop land        # in your work tree: land each commit of your
 These rules hold for each person and each agent, because many branches grow at the same time:
 
 - A landing has no limit of size. Do not cut a series only because it is long. When a part lands alone, it has its own tests and does not make main worse.
-- Before a change of more than about 500 added lines lands, a reader who did not write it reads the whole change. The reader gives each defect with the sequence of events that causes it.
+- A change of more than about 500 added lines gets one review, by a reader who did not write it. The review starts when the author has tested the whole series and prepared it to land. The reader gives each defect with the sequence of events that causes it. After the repairs, the tests and the ratchets decide, and no second review follows.
 - The scope of a branch is fixed when its work starts. A new idea becomes a task, and the branch does not grow.
 - Do not build a branch on top of two branches that are not on main.
 - A measured number counts only with the commit that gave it.
