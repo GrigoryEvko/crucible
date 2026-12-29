@@ -542,7 +542,10 @@ Store
     reads it at that moment can exit 2 for a store with no damage.  The
     check also runs STORE_TRIES times, STORE_RETRY_S seconds apart, before a
     refusal, so a ref that a different tree writes at that moment refuses
-    no request.  The refusal names each ref of the error of git.
+    no request.  When each of these runs fails, the check runs again at the
+    verdict, because a damage stays and a write of a different tree ends.
+    The refusal names each line of git that tells a damage, and each ref of
+    its error.
 
 Right of way
     A long run of the gate, such as a run of --all-configurations, can lose
@@ -2608,7 +2611,7 @@ def store_problem(repository: Path, pause: Callable[[float], None] = time.sleep)
     Raises:
         git.GitError: If git cannot start, or it runs past its limit
     """
-    words = ("fsck", "--connectivity-only", "--no-reflogs", "--no-progress")
+    words = ("fsck", "--connectivity-only", "--no-reflogs", "--no-progress", "--no-dangling")
     completed = git.run_any_exit(repository, *words, timeout_s=proc.TOOL_S)
     for _retry in range(STORE_TRIES - 1):
         if completed.exit == 0:
@@ -2617,13 +2620,15 @@ def store_problem(repository: Path, pause: Callable[[float], None] = time.sleep)
         completed = git.run_any_exit(repository, *words, timeout_s=proc.TOOL_S)
     if completed.exit == 0:
         return None
-    shown = " | ".join(completed.err.strip().splitlines()[:STORE_LINES])
+    # git writes an object that is not there to its output, and an object that it cannot read to its error.
+    said = [*completed.err.strip().splitlines(), *completed.out.strip().splitlines()]
+    shown = " | ".join(said[:STORE_LINES])
     refs = sorted(set(STORE_REF.findall(completed.err)))
     named = f"  The error names {' '.join(refs)}." if refs else ""
     return (
         f"`git fsck --connectivity-only --no-reflogs` exits {completed.exit} in {repository} in {STORE_TRIES} runs "
-        f"{STORE_RETRY_S:g} s apart, so the git store is damaged and no landing moves the branch: {shown}.{named}  "
-        f"Repair the store, then queue the request again"
+        f"{STORE_RETRY_S:g} s apart, so no landing moves the branch: {shown or 'git names no object'}.{named}  Run the "
+        f"command by hand before a repair.  When it exits 0, the store is whole.  Then queue the request again"
     )
 
 
@@ -3061,6 +3066,7 @@ class BatchLanding:
         "is_publishing",
         "is_stack_stuck",
         "is_started",
+        "is_store_judged",
         "join",
         "joined",
         "journal",
@@ -3110,6 +3116,7 @@ class BatchLanding:
         self.pause = pause
         self.store: concurrent.futures.Future[str | None] = concurrent.futures.Future()
         self.store.set_result(None)
+        self.is_store_judged = False
         self.is_alive: IsAlive = is_alive if is_alive is not None else (lambda _queued: True)
         self.journal = journal
         self.right = right
@@ -3707,10 +3714,17 @@ class BatchLanding:
     def store_refusal(self) -> Decision | None:
         """Wait for the check of the store, and return the refusal of a damaged one, or None for a whole one (the store).
 
+        When the check beside the gate finds a problem, the check runs one more time here, and its answer counts.
+
         Raises:
             git.GitError: If git cannot start, or it runs past its limit
         """
         problem = self.store.result()
+        if problem is not None and not self.is_store_judged:
+            self.is_store_judged = True
+            problem = store_problem(self.repository, self.pause)
+            self.store = concurrent.futures.Future()
+            self.store.set_result(problem)
         return None if problem is None else refused(ExitCode.TOOL_FAILED, f"loop land: REFUSED, {problem}")
 
     def decide(self, queued: Queued, decision: Decision) -> None:

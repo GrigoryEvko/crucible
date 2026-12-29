@@ -2287,6 +2287,17 @@ def store_cases(expect: testing.Expect) -> None:
             and len(seen) == 1
             and git.head(root) == head,
         )
+        loose.unlink()
+        decisions, _ = batch_landing(root, requests, passing(seen))
+        said = " ".join(line.content for line in decisions[1].lines)
+        expect(
+            f"an object that is not there refuses the request, and the refusal names it, although git writes that line "
+            f"to its output and not to its error: {said[:240]}",
+            decisions[1].status == ExitCode.TOOL_FAILED
+            and f"missing tree {aside_tree}" in said
+            and git.head(root) == head,
+        )
+        loose.write_bytes(b"")
         pauses: list[float] = []
 
         def repairing(seconds: float) -> None:
@@ -2304,6 +2315,24 @@ def store_cases(expect: testing.Expect) -> None:
         expect(
             f"a store that a run of the check refuses and the next run accepts lands after one pause: {pauses}",
             made[1].status == 0 and pauses[:1] == [land.STORE_RETRY_S] and git.head(root) != head,
+        )
+        moved = git.head(root)
+        later = [land.Queued(1, root, own_requests(root, ("late\n",))[0], options())]
+        loose, tree_bytes = emptied(aside_tree)
+
+        def ending(candidate: gate.Candidate, is_retry: bool) -> gate.Verdict:
+            """Give the object its bytes back after the check beside the gate ended, and accept the candidate."""
+            if landing.store.result() is not None and not loose.stat().st_size:
+                restored(loose, tree_bytes)
+            return passing(seen)(candidate, is_retry)
+
+        landing = land.BatchLanding(
+            later, ending, lambda item, decision: made.__setitem__(item.number, decision), lambda seconds: None
+        )
+        landing.land(later)
+        expect(
+            "a store that the check beside the gate refuses and that is whole at the verdict refuses no request",
+            made[1].status == 0 and git.head(root) != moved,
         )
         side = root / ".git" / "logs" / "refs" / "heads" / "side"
         git.run(root, "branch", "side")
