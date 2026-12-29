@@ -9,12 +9,20 @@
 // each other park paid none.
 //
 // The drain of the trace ring parks in this way (src/BackgroundThread.cpp).  The
-// consumer of the last two programs has the steps of its loop: DrainTraceRingFn
-// reads the calls, pops, and parks for a full batch or for one item.  The publish
-// stage parks for a message or an owner job, with no position (run_stage).
+// consumer of the programs of a call and of a stop has the steps of its loop:
+// DrainTraceRingFn reads the calls, pops, and parks for a full batch or for one
+// item.  The publish stage parks for a message or an owner job, with no position
+// (run_stage).
 //
 // The fence is the fenced kind of fixy/concurrent/AsymmetricFence.h.  The
 // expedited kind runs a barrier of the kernel, which the checker does not have.
+//
+// A brief park needs no such barrier, so the programs of a brief park have the
+// producer of the expedited kind: no fence stands between its publish and its load
+// of the word.  Their searches have far deadlines, so a park that ends at its
+// deadline missed its wake.  An item can miss a brief park, and a call cannot.  The
+// memory of the checker is the one of the language and not the one of a processor,
+// so the two answers hold on x86-64 and on aarch64.
 
 #include "Litmus.h"
 #include "Runtime.h"
@@ -37,6 +45,7 @@ namespace model = crucible::test::model;
 namespace eff = ::foundation::effects;
 namespace core = ::foundation::core;
 namespace cc = ::fixy::concurrent;
+using cc::BriefDeadline;
 using cc::ParkEnd;
 using ::fixy::futex::Deadline;
 using ::foundation::os::WakePosition;
@@ -46,6 +55,8 @@ using model::expect_success;
 using model::is_large_run;
 using model::is_part_run;
 using Bound = core::Option<Deadline>;
+// The bound of a park of the drain: a brief deadline, or none.
+using DrainBound = core::Option<BriefDeadline>;
 
 [[nodiscard]] ::fixy::BgLoadCtx const& context() noexcept {
     static constexpr ::fixy::BgLoadCtx ctx{eff::testing::bg()};
@@ -64,6 +75,7 @@ enum class Notify : std::uint8_t {
 // The call of a cause that no publish carries, and its wrong forms.
 enum class Call : std::uint8_t {
     store_then_wake,
+    store_then_wake_with_no_fence,  // the fence of the consumer stands alone
     wake_then_store,
     store_then_notify_at,  // the position of the stream did not move, so no park ends
 };
@@ -107,6 +119,7 @@ struct Stream final {
         cause = 7;
         static_cast<void>(calls.fetch_add_acq_rel(1));
         if constexpr (Form == Call::store_then_wake) word.wake();
+        if constexpr (Form == Call::store_then_wake_with_no_fence) word.wake_if_parked();
         if constexpr (Form == Call::store_then_notify_at) parker.notify_at(word, WakePosition{head.load_acquire()});
     }
 
@@ -123,6 +136,25 @@ struct Stream final {
         if (end != ParkEnd::deadline_passed)
             run.require(is_reached() || is_called(), "a park ended before its position");
         return end;
+    }
+
+    // Parks as park does, with a brief deadline.
+    [[nodiscard]] ParkEnd park_briefly(model::Run run, std::uint32_t position, BriefDeadline deadline,
+                                       std::uint32_t calls_taken = 0) noexcept {
+        auto const has_work = [this, position, calls_taken]() noexcept {
+            return head.load_acquire() >= position || calls.load_acquire() != calls_taken;
+        };
+        ParkEnd const end = parker.park_at_briefly(context(), word, WakePosition{position}, deadline, has_work);
+        if (end != ParkEnd::deadline_passed) run.require(has_work(), "a park ended before its position");
+        return end;
+    }
+
+    // One park of the drain: a brief one for a full batch, or one with no deadline.
+    template <Loop Form>
+    [[nodiscard]] ParkEnd park_as_drain(model::Run run, std::uint32_t position, DrainBound bound) noexcept {
+        for (BriefDeadline const deadline : bound)
+            return park_briefly(run, position, deadline);
+        return park<Form>(run, position, core::none);
     }
 };
 
@@ -171,7 +203,7 @@ void run_late_notifier(model::Run run, Deadline deadline) noexcept {
 
 // The loop of the drain, until it took a call.  It gives the wakes that its parks cost.
 template <Loop Form>
-[[nodiscard]] std::uint32_t drain_until_a_call(model::Run run, Stream& stream, Bound deadline) noexcept {
+[[nodiscard]] std::uint32_t drain_until_a_call(model::Run run, Stream& stream, DrainBound deadline) noexcept {
     std::uint32_t taken = 0;
     std::uint32_t paid = 0;
     for (;;) {
@@ -182,8 +214,8 @@ template <Loop Form>
         taken = reached;
         if (called != 0) break;
         // An idle drain waits for one item with no deadline, and each other one for a full batch.
-        Bound const bound = is_idle ? Bound{core::none} : deadline;
-        paid += wakes_of(stream.template park<Form>(run, taken + (is_idle ? 1U : 2U), bound));
+        DrainBound const bound = is_idle ? DrainBound{core::none} : deadline;
+        paid += wakes_of(stream.template park_as_drain<Form>(run, taken + (is_idle ? 1U : 2U), bound));
     }
     run.require(stream.cause == 7, "the consumer has the call and not its cause");
     run.require(taken >= 1, "a call left an item of its caller in the ring");
@@ -193,7 +225,7 @@ template <Loop Form>
 // The producer publishes one item, which fills no batch, and calls the consumer.  With a
 // deadline, the call can come while the consumer goes from a full batch to one item.
 template <Call CallForm = Call::store_then_wake, Loop LoopForm = Loop::reads_calls_first>
-void run_call(model::Run run, Bound deadline) noexcept {
+void run_call(model::Run run, DrainBound deadline) noexcept {
     Stream stream{};
     std::uint32_t paid = 0;
     run.threads(
@@ -207,7 +239,7 @@ void run_call(model::Run run, Bound deadline) noexcept {
 
 // A stop from a thread that is not the producer races the items and the deadline.
 template <std::uint32_t Items>
-void run_stop(model::Run run, Bound deadline) noexcept {
+void run_stop(model::Run run, DrainBound deadline) noexcept {
     Stream stream{};
     std::uint32_t paid = 0;
     auto produce = [&]() noexcept {
@@ -222,11 +254,79 @@ void run_stop(model::Run run, Bound deadline) noexcept {
             std::uint32_t const reached = stream.head.load_acquire();
             bool const is_idle = reached == taken;
             taken = reached;
-            paid += wakes_of(stream.park(run, taken + (is_idle ? 1U : 2U), is_idle ? Bound{core::none} : deadline));
+            paid += wakes_of(stream.template park_as_drain<Loop::reads_calls_first>(
+                run, taken + (is_idle ? 1U : 2U), is_idle ? DrainBound{core::none} : deadline));
         }
         run.require(stream.cause == 7, "the consumer has the call and not its cause");
     };
     run.threads(produce, stop, consume);
+    run.require(stream.word.count_wakes() == paid, "a park paid a wake that did not end it");
+}
+
+// The consumer parks briefly for a full batch, and the producer has no fence.  The park ends
+// at a wake with both items, or at its deadline with no wake paid.
+void run_brief_batch(model::Run run, BriefDeadline deadline) noexcept {
+    Stream stream{};
+    std::uint32_t paid = 0;
+    run.threads(
+        [&]() noexcept {
+            stream.publish<Notify::with_no_fence>(1);
+            stream.publish<Notify::with_no_fence>(2);
+        },
+        [&]() noexcept {
+            ParkEnd const end = stream.park_briefly(run, 2, deadline);
+            paid = wakes_of(end);
+            if (end != ParkEnd::deadline_passed)
+                run.require(stream.first == 1 && stream.second == 2, "the consumer has the batch and not its items");
+        });
+    run.require(stream.word.count_wakes() == paid, "a park paid a wake that did not end it");
+}
+
+// The same with a deadline that no program reaches: the search finds the item that the brief
+// park misses.  So only the deadline bounds the time of an item in the stream.
+void run_brief_batch_with_no_end(model::Run run, BriefDeadline deadline) noexcept {
+    Stream stream{};
+    run.threads(
+        [&]() noexcept {
+            stream.publish<Notify::with_no_fence>(1);
+            stream.publish<Notify::with_no_fence>(2);
+        },
+        [&]() noexcept {
+            run.require(stream.park_briefly(run, 2, deadline) != ParkEnd::deadline_passed,
+                        "an item waited for the deadline");
+        });
+}
+
+// The producer publishes one item with no fence, and the call comes from it or from a thread
+// of its own.  The consumer parks briefly for a full batch until it took the call.
+template <Call Form = Call::store_then_wake, bool IsOfProducer = true>
+void run_brief_call(model::Run run, BriefDeadline deadline) noexcept {
+    Stream stream{};
+    std::uint32_t paid = 0;
+    auto consume = [&]() noexcept {
+        std::uint32_t taken = 0;
+        for (;;) {
+            std::uint32_t const called = stream.calls.load_acquire();
+            taken = stream.head.load_acquire();
+            if (called != 0) break;
+            ParkEnd const end = stream.park_briefly(run, taken + 2, deadline);
+            run.require(end != ParkEnd::deadline_passed, "a call waited for the deadline");
+            paid += wakes_of(end);
+        }
+        run.require(stream.cause == 7, "the consumer has the call and not its cause");
+        run.require(!IsOfProducer || taken == 1, "a call left an item of its caller in the ring");
+    };
+    if constexpr (IsOfProducer) {
+        run.threads(
+            [&]() noexcept {
+                stream.publish<Notify::with_no_fence>(1);
+                stream.template call<Form>();
+            },
+            consume);
+    } else {
+        run.threads([&]() noexcept { stream.publish<Notify::with_no_fence>(1); },
+                    [&]() noexcept { stream.template call<Form>(); }, consume);
+    }
     run.require(stream.word.count_wakes() == paid, "a park paid a wake that did not end it");
 }
 
@@ -282,7 +382,7 @@ void run_stage(model::Run run) noexcept {
 }
 
 // One of the programs of two threads.  The check of the orders runs each of them.
-void run_each_program(model::Run run, Deadline deadline) noexcept {
+void run_each_program(model::Run run, Deadline deadline, BriefDeadline brief) noexcept {
     switch (run.pick(4)) {
         case 0:
             return run_full_batch(run);
@@ -291,7 +391,7 @@ void run_each_program(model::Run run, Deadline deadline) noexcept {
         case 2:
             return run_call(run, core::none);
         default:
-            return run_call(run, core::some(deadline));
+            return run_call(run, core::some(brief));
     }
 }
 
@@ -317,34 +417,53 @@ constexpr ::fixy::TextView kWakeWordQuestions{"wake_if_parked: load acquire: rel
 //   count_sleep_  The count carries no data.
 //   take_back_    The consumer writes running over its own mark, and it has no data for a
 //                 notifier.
+//   mark_briefly_ The deadline ends each brief park of these programs, so they have an end
+//                 with no fence too.  The program with far deadlines needs it (below).
 constexpr ::fixy::TextView kParkWordQuestions{"mark_parked_: store release: relaxed\n"
                                               "count_sleep_: read-modify-write acq_rel: acquire, release, relaxed\n"
-                                              "take_back_: read-modify-write acq_rel: acquire\n"};
+                                              "take_back_: read-modify-write acq_rel: acquire\n"
+                                              "mark_briefly_: fence seq_cst: acq_rel, acquire, release, no fence\n"};
+
+// The orders of the brief park that a call does not need: none.  The fence of the caller
+// stands alone when the fence of the consumer is away, and the call then waits for the
+// deadline.
+constexpr ::fixy::TextView kBriefParkQuestions{""};
+
+// A deadline that passes only when each thread waits.
+constexpr model::Limits kFarDeadlines{.has_far_deadlines = true};
 
 }  // namespace
 
 int main() {
     auto const clock = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(context());
-    Deadline const deadline =
-        Deadline::after(clock, eff::extract_bare_from_ctx<eff::Effect::Nondet>(context()), 1).expect("a clock reads");
+    auto const nondet = eff::extract_bare_from_ctx<eff::Effect::Nondet>(context());
+    Deadline const deadline = Deadline::after(clock, nondet, 1).expect("a clock reads");
+    BriefDeadline const brief =
+        BriefDeadline::after(clock, nondet, BriefDeadline::Bound::constant<1>()).expect("a clock reads");
     auto const with_deadline = [deadline](auto program) noexcept {
         return [deadline, program](model::Run run) noexcept { program(run, deadline); };
     };
-    auto const with_bound = [](auto program, Bound bound) noexcept {
+    auto const with_brief = [brief](auto program) noexcept {
+        return [brief, program](model::Run run) noexcept { program(run, brief); };
+    };
+    auto const with_bound = [](auto program, DrainBound bound) noexcept {
         return [program, bound](model::Run run) noexcept { program(run, bound); };
     };
+    auto const each_program = [deadline, brief](model::Run run) noexcept { run_each_program(run, deadline, brief); };
 
-    // The size for a person is test_model_park_word large.  Its result of 2026-12-23, in 3 s
+    // The size for a person is test_model_park_word large.  Its result of 2026-12-29, in 3 s
     // of one core: no failure in 35057 executions and 76380 repeats.
     if (is_large_run()) {
-        expect_success("a stop and two items", with_bound(run_stop<2>, core::some(deadline)));
+        expect_success("a stop and two items", with_bound(run_stop<2>, core::some(brief)));
         return 0;
     }
     // The checks of the orders take most of the time, so they are a test of their own.
     if (is_part_run("orders")) {
-        expect_orders("WakeWord.h", kWakeWordQuestions, with_deadline(run_each_program));
-        expect_orders("ParkWord.h", kParkWordQuestions, with_deadline(run_each_program));
-        expect_orders("AsymmetricFence.h", "", with_deadline(run_each_program));
+        expect_orders("WakeWord.h", kWakeWordQuestions, each_program);
+        expect_orders("ParkWord.h", kParkWordQuestions, each_program);
+        expect_orders("AsymmetricFence.h", "", each_program);
+        expect_orders("ParkWord.h", kBriefParkQuestions, with_brief(run_brief_call<>), kFarDeadlines,
+                      {.from = "mark_briefly_"});
         return 0;
     }
     expect_success("a full batch", run_full_batch<>);
@@ -358,7 +477,8 @@ int main() {
     expect_failure("a late notifier that takes each mark", "a park ended before its position",
                    with_deadline(run_late_notifier<Notify::of_any_park>));
 
-    for (Bound const bound : core::FixedArray<Bound, 2>{Bound{core::none}, Bound{core::some(deadline)}}) {
+    for (DrainBound const bound :
+         core::FixedArray<DrainBound, 2>{DrainBound{core::none}, DrainBound{core::some(brief)}}) {
         expect_success("a call", with_bound(run_call<>, bound));
         expect_failure("a wake before the call", "no thread can take a step",
                        with_bound(run_call<Call::wake_then_store>, bound));
@@ -373,7 +493,17 @@ int main() {
     expect_failure("a push with no fence", "no thread can take a step", run_stage<false, true>);
     expect_failure("a post with no fence", "no thread can take a step", run_stage<true, false>);
 
-    expect_success("a stop and one item", with_bound(run_stop<1>, core::some(deadline)));
-    expect_success("a stop and two items", with_bound(run_stop<2>, core::some(deadline)), {.preemptions = 1});
+    expect_success("a stop and one item", with_bound(run_stop<1>, core::some(brief)));
+    expect_success("a stop and two items", with_bound(run_stop<2>, core::some(brief)), {.preemptions = 1});
+
+    expect_success("a brief park and a producer with no fence", with_brief(run_brief_batch));
+    expect_failure("a brief park with no end", "an item waited for the deadline",
+                   with_brief(run_brief_batch_with_no_end), kFarDeadlines);
+    expect_success("a call in a brief park", with_brief(run_brief_call<>), kFarDeadlines);
+    expect_success("a stop in a brief park", with_brief(run_brief_call<Call::store_then_wake, false>), kFarDeadlines);
+    expect_failure("a call with no fence in a brief park", "a call waited for the deadline",
+                   with_brief(run_brief_call<Call::store_then_wake_with_no_fence>), kFarDeadlines);
+    expect_failure("a wake before the call in a brief park", "a call waited for the deadline",
+                   with_brief(run_brief_call<Call::wake_then_store>), kFarDeadlines);
     return 0;
 }

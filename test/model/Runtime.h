@@ -166,7 +166,11 @@ struct Limits final {
     // no execution in which a wait ends because of its time.  False makes such a read a
     // failure.
     bool is_counter_still = false;
-    std::uint16_t pad_at_end = 0;
+    // True lets the deadline of a futex wait pass only when no thread can take a step and no
+    // spin waits.  So a wait that ends at its deadline missed its wake, and a program can
+    // refuse that end.  False lets each deadline pass at each step.
+    bool has_far_deadlines = false;
+    std::uint8_t pad_at_end = 0;
 };
 
 using ReasonText = ::fixy::FixedText<256>;

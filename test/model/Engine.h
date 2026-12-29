@@ -687,7 +687,8 @@ private:
 
     [[nodiscard]] bool can_step_(Thread const& thread) const noexcept {
         if (thread.state == State::sleeping)
-            return thread.has_deadline || thread.interrupted_waits < limits_.interrupted_waits;
+            return (thread.has_deadline && !limits_.has_far_deadlines)
+                || thread.interrupted_waits < limits_.interrupted_waits;
         return thread.state == State::ready;
     }
 
@@ -695,7 +696,8 @@ private:
     void end_sleep_(ThreadIndex index) noexcept {
         Thread thread = threads_.at(index);
         bool const can_interrupt = thread.interrupted_waits < limits_.interrupted_waits;
-        bool const is_interrupt = can_interrupt && (!thread.has_deadline || choose_(2) == 1);
+        bool const can_pass = thread.has_deadline && !limits_.has_far_deadlines;
+        bool const is_interrupt = can_interrupt && (!can_pass || choose_(2) == 1);
         if (is_interrupt) ++thread.interrupted_waits;
         thread.sleep_end = is_interrupt ? SleepEnd::interrupted : SleepEnd::deadline_passed;
         thread.state = State::running;
@@ -728,7 +730,16 @@ private:
             ++stuck_pauses_;
             return thread;
         }
-        fail("no thread can take a step: a deadlock or a lost wake");
+        ::fixy::FixedList<ThreadIndex, kThreads> late{};
+        for (ThreadIndex const thread : threads_.indices()) {
+            Thread const found = threads_.at(thread);
+            if (found.state == State::sleeping && found.has_deadline) keep(late, thread);
+        }
+        if (late.size() == 0) fail("no thread can take a step: a deadlock or a lost wake");
+        ThreadIndex const next = pick_(late);
+        stepped_ = next;
+        end_sleep_(next);
+        return next;
     }
 
     [[nodiscard]] bool has_news_(ThreadIndex thread) const noexcept {

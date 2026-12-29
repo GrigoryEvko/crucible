@@ -82,6 +82,26 @@
 //   deadline.  A cause that cannot wait, such as a flush, is stored first, and
 //   wake() then ends the park.
 //
+// Brief park
+//   The heavy side of the expedited kind interrupts each running thread of the
+//   process, and the producer of the stream is one of them.  park_at_briefly
+//   takes a fence of the processor of the consumer in its place, and a
+//   BriefDeadline, which lies at most a millisecond after a read of the clock.
+//     wake()       has a fence of its own.  With the fence of the consumer, that
+//                  is the fenced kind of the two sides, so no wake is lost: the
+//                  test of the consumer reads the cause, or the caller reads the
+//                  mark.  A wake between the test and the wait changes the word,
+//                  and the kernel then refuses the wait.
+//     notify_at()  has a barrier of the compiler only.  So the processor of the
+//                  producer can read the word before its publish is visible, the
+//                  two sides miss each other, and the consumer sleeps.  The
+//                  deadline ends that park.  In practice the next notify ends it
+//                  sooner, because it finds the mark, but no order of the memory
+//                  promises that.
+//   So a brief park delays an item by its deadline at most, and it loses none.  A
+//   park with no deadline, or with one further away, has no such bound, and it
+//   takes the heavy side.  The type of the deadline holds the two apart.
+//
 // Seed
 //   A parked consumer waits on the address of the word, so the word does not
 //   copy or move, and its owner builds it in place.  mint_park_seed takes the
@@ -113,6 +133,7 @@
 #include <foundation/core/CaptureStore.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Fatal.h>
+#include <foundation/core/Index.h>
 #include <foundation/core/TypeWalk.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/os/Errno.h>
@@ -203,6 +224,31 @@ enum class ParkEnd : std::uint8_t {
     woken,  // a notify or a wake ended the wait
     deadline_passed,  // the deadline passed, and no notify came first
     raced_a_wake,  // the condition held and no wait ran, but a notifier had paid a futex wake (race of a wake)
+};
+
+// A deadline at most kMostNanos after the read of the clock that made it (the brief park).
+// Only after() makes one, and a read of the clock that fails gives none.  So a park with one
+// has an end near its start.  A deadline that its owner kept for some time lies nearer still,
+// or in the past, and the wait then ends at once.
+class BriefDeadline final {
+public:
+    static constexpr std::int64_t kMostNanos = 1000000;
+    // The time from the read of the clock to the deadline, in nanoseconds.
+    using Bound = ::foundation::core::Ranged<1, kMostNanos>;
+
+    template <::fixy::futex::MonotonicClockReader Clock>
+    [[nodiscard]] static auto after(Clock const& clock, ::foundation::effects::cap::Nondet nondet,
+                                    Bound bound) noexcept {
+        return ::fixy::futex::Deadline::after(clock, nondet, bound.raw())
+            .map([](::fixy::futex::Deadline deadline) noexcept { return BriefDeadline{deadline}; });
+    }
+
+private:
+    explicit BriefDeadline(::fixy::futex::Deadline deadline) noexcept : deadline_{deadline} {}
+
+    friend class WordParker;
+
+    ::fixy::futex::Deadline deadline_;
 };
 
 // The fence and the futex key of a word (the seed).  It copies.
@@ -339,37 +385,26 @@ public:
                                   ::foundation::os::WakePosition position,
                                   ::foundation::core::Option<::fixy::futex::Deadline> deadline, HasWork&& has_work,
                                   Parts&... parts) const noexcept {
-        using Door = ::foundation::os::WakeWordDoor;
-        // The consumer posts its open envelopes before it can park, so no
-        // remote free waits in its outbox while it sleeps
-        // (foundation/alloc/Outbox.h).
-        ::foundation::alloc::OutboxFlushed const flushed = ::foundation::alloc::flush_thread_outbox(
-            ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx));
-        static_cast<void>(flushed);
-        std::uint32_t const mark = Door::mark_parked_(word, position);
+        post_open_envelopes_(ctx);
+        std::uint32_t const mark = ::foundation::os::WakeWordDoor::mark_parked_(word, position);
         fence_.heavy();
-        if (static_cast<bool>(::foundation::linear::call_lent(static_cast<HasWork&&>(has_work), parts...))) {
-            return Door::take_back_(word) ? ParkEnd::had_work : ParkEnd::raced_a_wake;
-        }
-        Door::count_sleep_(word);
-        while (word.is_parked()) {
-            bool const has_passed =
-                ::fixy::futex::wait(ctx, Door::futex_word_(word), mark, deadline)
-                    .match(
-                        [](::fixy::futex::WaitEnd end) noexcept {
-                            return end == ::fixy::futex::WaitEnd::deadline_passed;
-                        },
-                        [](::foundation::os::Errno) noexcept -> bool {
-                            ::foundation::core::fatal("a futex wait of a park word failed: the word belongs to the "
-                                                      "process and the deadline to its clock, so the kernel gives "
-                                                      "no error");
-                        });
-            // The consumer takes the word back at its deadline with the
-            // exchange of the cold wake.  A word that held running tells that
-            // a notifier took it first and woke the consumer.
-            if (has_passed) return Door::take_back_(word) ? ParkEnd::deadline_passed : ParkEnd::woken;
-        }
-        return ParkEnd::woken;
+        return wait_marked_(ctx, word, mark, deadline, static_cast<HasWork&&>(has_work), parts...);
+    }
+
+    // The consumer of a stream: parks on the word as park_at does, with a fence of its own
+    // processor in place of the heavy side (the brief park).  So it makes no call of the kernel
+    // before its wait, and it interrupts no thread.  A notifier of the stream can miss the
+    // mark, and the park then ends at the deadline or at a later notify.  A wake() misses no
+    // park.
+    template <class Ctx, class HasWork, class... Parts>
+        requires CtxMayParkOnWord<Ctx> && ParkCheck<HasWork, Parts...>
+    [[nodiscard]] ParkEnd park_at_briefly(Ctx const& ctx, ::foundation::os::WakeWord const& word,
+                                          ::foundation::os::WakePosition position, BriefDeadline deadline,
+                                          HasWork&& has_work, Parts&... parts) const noexcept {
+        post_open_envelopes_(ctx);
+        std::uint32_t const mark = mark_briefly_(word, position);
+        return wait_marked_(ctx, word, mark, ::foundation::core::some(deadline.deadline_),
+                            static_cast<HasWork&&>(has_work), parts...);
     }
 
     // A check that stores a borrow outside its call binds to the first overload of its
@@ -400,6 +435,14 @@ public:
     void park_at(Ctx const&, ::foundation::os::WakeWord const&, ::foundation::os::WakePosition,
                  ::foundation::core::Option<::fixy::futex::Deadline>, HasWork&&,
                  Parts&...) const = delete(CRUCIBLE_PARK_PART_REFUSAL);
+    template <class Ctx, class HasWork, class... Parts>
+        requires StoringParkCheck<HasWork>
+    void park_at_briefly(Ctx const&, ::foundation::os::WakeWord const&, ::foundation::os::WakePosition, BriefDeadline,
+                         HasWork&&, Parts&...) const = delete(CRUCIBLE_WAIT_CAPTURE_REFUSAL);
+    template <class Ctx, class HasWork, class... Parts>
+        requires StoringParkPart<HasWork, Parts...>
+    void park_at_briefly(Ctx const&, ::foundation::os::WakeWord const&, ::foundation::os::WakePosition, BriefDeadline,
+                         HasWork&&, Parts&...) const = delete(CRUCIBLE_PARK_PART_REFUSAL);
 
     // The kind of the fence of the parker.
     [[nodiscard]] FenceKind fence_kind() const noexcept { return fence_.kind(); }
@@ -409,6 +452,56 @@ public:
     [[nodiscard]] ParkSeed seed() const noexcept { return ParkSeed{fence_, key_}; }
 
 private:
+    // The consumer posts its open envelopes before it can park, so no remote free waits in
+    // its outbox while it sleeps (foundation/alloc/Outbox.h).
+    template <class Ctx>
+    static void post_open_envelopes_(Ctx const& ctx) noexcept {
+        ::foundation::alloc::OutboxFlushed const flushed = ::foundation::alloc::flush_thread_outbox(
+            ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx));
+        static_cast<void>(flushed);
+    }
+
+    // Marks the word for a brief park.  The fence stands between the mark and the test of the
+    // consumer, against the fence of a wake().
+    [[nodiscard]] static std::uint32_t mark_briefly_(::foundation::os::WakeWord const& word,
+                                                     ::foundation::os::WakePosition position) noexcept {
+        std::uint32_t const mark = ::foundation::os::WakeWordDoor::mark_parked_(word, position);
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+        return mark;
+    }
+
+    // The test of a park whose word holds the mark, after the fence of its side, and then the
+    // wait.
+    template <class Ctx, class HasWork, class... Parts>
+    [[nodiscard]] static ParkEnd wait_marked_(Ctx const& ctx, ::foundation::os::WakeWord const& word,
+                                              std::uint32_t mark,
+                                              ::foundation::core::Option<::fixy::futex::Deadline> deadline,
+                                              HasWork&& has_work, Parts&... parts) noexcept {
+        using Door = ::foundation::os::WakeWordDoor;
+        if (static_cast<bool>(::foundation::linear::call_lent(static_cast<HasWork&&>(has_work), parts...))) {
+            return Door::take_back_(word) ? ParkEnd::had_work : ParkEnd::raced_a_wake;
+        }
+        Door::count_sleep_(word);
+        while (word.is_parked()) {
+            bool const has_passed =
+                ::fixy::futex::wait(ctx, Door::futex_word_(word), mark, deadline)
+                    .match(
+                        [](::fixy::futex::WaitEnd end) noexcept {
+                            return end == ::fixy::futex::WaitEnd::deadline_passed;
+                        },
+                        [](::foundation::os::Errno) noexcept -> bool {
+                            ::foundation::core::fatal("a futex wait of a park word failed: the word belongs to the "
+                                                      "process and the deadline to its clock, so the kernel gives "
+                                                      "no error");
+                        });
+            // The consumer takes the word back at its deadline with the
+            // exchange of the cold wake.  A word that held running tells that
+            // a notifier took it first and woke the consumer.
+            if (has_passed) return Door::take_back_(word) ? ParkEnd::deadline_passed : ParkEnd::woken;
+        }
+        return ParkEnd::woken;
+    }
+
     AsymmetricFence fence_;
     ::fixy::futex::FutexKey key_;
 };
@@ -464,6 +557,15 @@ public:
         return parker_.park_at(ctx, word_, position, deadline, static_cast<HasWork&&>(has_work), parts...);
     }
 
+    // The consumer of a stream: parks as park_at does, up to a brief deadline and with no
+    // call of the kernel before the wait (WordParker::park_at_briefly).
+    template <class Ctx, class HasWork, class... Parts>
+        requires CtxMayParkOnWord<Ctx> && ParkCheck<HasWork, Parts...>
+    [[nodiscard]] ParkEnd park_at_briefly(Ctx const& ctx, ::foundation::os::WakePosition position,
+                                          BriefDeadline deadline, HasWork&& has_work, Parts&... parts) const noexcept {
+        return parker_.park_at_briefly(ctx, word_, position, deadline, static_cast<HasWork&&>(has_work), parts...);
+    }
+
     // The overloads of a check and of a part that can keep a borrow, as in WordParker.
     template <class Ctx, class HasWork, class... Parts>
         requires StoringParkCheck<HasWork>
@@ -487,6 +589,14 @@ public:
         requires StoringParkPart<HasWork, Parts...>
     void park_at(Ctx const&, ::foundation::os::WakePosition, ::foundation::core::Option<::fixy::futex::Deadline>,
                  HasWork&&, Parts&...) const = delete(CRUCIBLE_PARK_PART_REFUSAL);
+    template <class Ctx, class HasWork, class... Parts>
+        requires StoringParkCheck<HasWork>
+    void park_at_briefly(Ctx const&, ::foundation::os::WakePosition, BriefDeadline, HasWork&&,
+                         Parts&...) const = delete(CRUCIBLE_WAIT_CAPTURE_REFUSAL);
+    template <class Ctx, class HasWork, class... Parts>
+        requires StoringParkPart<HasWork, Parts...>
+    void park_at_briefly(Ctx const&, ::foundation::os::WakePosition, BriefDeadline, HasWork&&,
+                         Parts&...) const = delete(CRUCIBLE_PARK_PART_REFUSAL);
 
     // The futex wakes that the word issued, for a test.
     [[nodiscard]] std::uint32_t count_wakes() const noexcept { return word_.count_wakes(); }

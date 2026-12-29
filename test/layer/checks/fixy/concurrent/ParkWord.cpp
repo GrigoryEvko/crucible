@@ -74,6 +74,15 @@ inline constexpr bool parks_at_a_position_v = requires(Ctx ctx, ParkWord const& 
     word.park_at(ctx, WakePosition{0}, core::none, static_cast<Body&&>(body));
 };
 template <class Body>
+inline constexpr bool parks_briefly_v = requires(Ctx ctx, ParkWord const& word, BriefDeadline end, Body&& body) {
+    word.park_at_briefly(ctx, WakePosition{0}, end, static_cast<Body&&>(body));
+};
+template <class Body>
+inline constexpr bool parker_parks_briefly_v =
+    requires(Ctx ctx, WordParker const& parker, WakeWord const& word, BriefDeadline end, Body&& body) {
+        parker.park_at_briefly(ctx, word, WakePosition{0}, end, static_cast<Body&&>(body));
+    };
+template <class Body>
 inline constexpr bool parker_parks_v = requires(Ctx ctx, WordParker const& parker, WakeWord const& word, Body&& body) {
     parker.park_unless(ctx, word, static_cast<Body&&>(body));
 };
@@ -108,9 +117,24 @@ static_assert(polls_v<KeepsANumber> && !polls_v<KeepsAView>);
 static_assert(parks_v<KeepsANumber> && !parks_v<KeepsAView>);
 static_assert(parks_to_a_deadline_v<KeepsANumber> && !parks_to_a_deadline_v<KeepsAView>);
 static_assert(parks_at_a_position_v<KeepsANumber> && !parks_at_a_position_v<KeepsAView>);
+static_assert(parks_briefly_v<KeepsANumber> && !parks_briefly_v<KeepsAView>);
+static_assert(parker_parks_briefly_v<KeepsANumber> && !parker_parks_briefly_v<KeepsAView>);
 static_assert(parker_parks_v<KeepsANumber> && !parker_parks_v<KeepsAView>);
 static_assert(parker_parks_to_a_deadline_v<KeepsANumber> && !parker_parks_to_a_deadline_v<KeepsAView>);
 static_assert(parker_parks_at_a_position_v<KeepsANumber> && !parker_parks_at_a_position_v<KeepsAView>);
+
+// A brief park takes a brief deadline alone: no deadline of an unknown distance, no Option and
+// no none.  So a park with no near end always takes the heavy side of its fence.  Only a read
+// of the clock makes a brief deadline, and its bound is a range of the type.
+template <class End>
+inline constexpr bool ends_a_brief_park_v = requires(Ctx ctx, ParkWord const& word, End end, KeepsANumber body) {
+    word.park_at_briefly(ctx, WakePosition{0}, end, static_cast<KeepsANumber&&>(body));
+};
+static_assert(ends_a_brief_park_v<BriefDeadline>);
+static_assert(!ends_a_brief_park_v<Deadline> && !ends_a_brief_park_v<core::Option<Deadline>>
+              && !ends_a_brief_park_v<core::Option<BriefDeadline>> && !ends_a_brief_park_v<core::NoValue>);
+static_assert(!std::is_constructible_v<BriefDeadline, Deadline> && !std::is_default_constructible_v<BriefDeadline>);
+static_assert(BriefDeadline::Bound::hi == 1000000 && BriefDeadline::Bound::check(1000001).is_none());
 
 // An rvalue that holds a View by value and writes it in its call keeps the View for its
 // next call.  So each form that calls its body many times refuses it, and a park, which
