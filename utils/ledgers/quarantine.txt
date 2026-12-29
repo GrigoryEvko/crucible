@@ -845,7 +845,7 @@ test/foundation/ | c-library-call | 2 | - | -
 test/foundation/ | enum-cast | 26 | - | a cast of a number into an enumeration with enumerators that a test makes on purpose: the kind enum-cast of the plugin counts each one
 test/foundation/ | opted-out | 12 | ABI[linker-bounds-section] | -
 test/foundation/ | opted-out | 44 | ABI[linker-wrap-heap-door] | two tests count the calls of the allocation door and of the allocator of the C library behind it through the linker wrap, so the wrappers have the raw signatures of the six door functions and of the four C functions
-test/foundation/ | opted-out | 24 | ABI[linker-wrap-host-requests] | the test of the refused takes refuses the requests of the allocator to the host through the linker wrap, so the wrappers have the mangled names of the page source doors, with the door of a fresh span among them, and the C signature of the exit hook of a thread
+test/foundation/ | opted-out | 22 | ABI[linker-wrap-host-requests] | the test of the refused takes refuses the requests of the allocator to the host through the linker wrap, so the wrappers have the mangled names of the page source doors, with the door of a fresh span among them, and the C signature of the exit hook of a thread
 test/foundation/ | opted-out | 1 | ORACLE[abort-of-libc] | ORACLE class.  The oracle child calls abort of the C library.  The end of the abort door must match its end: the signal 6 and the core flag of the kernel.  The child door makes each child not dumpable, so the kernel writes no core dump of either child.
 test/foundation/ | opted-out | 18 | ORACLE[differential-record-pack] | -
 test/foundation/ | opted-out | 88 | ORACLE[differential-scalar-family] | the std forms that the differential test of the Scalar family compares with
@@ -1279,7 +1279,7 @@ test/layer/checks/foundation/reflect/ | raw-pointer-object | 5 | - | -
 test/layer/checks/foundation/reflect/ | region | 1 | PROBE[layout-digest-reads] | the layout note of the vessel declares the C entries of the dispatch library, its host tool reads the layout of the C structs that ctypes mirrors, and the check of the layout digest reads a raw pointer, a C array and an entry with C linkage
 test/layer/checks/foundation/reflect/ | std-entity | 32 | - | -
 test/layer/checks/foundation/reflect/ | std-object | 10 | - | -
-test/model/ | opted-out | 63 | ABI[linker-wraps] | the option --wrap of the linker gives a function of the C library or of the base the name of a second one, and a wrap has the raw signature of the function that it takes the place of
+test/model/ | opted-out | 70 | ABI[linker-wraps] | the owner decision of 2026-11-15: the option --wrap of the linker gives a function of the C library or of the base the name of a second one, a wrap has the raw signature of the function that it takes the place of, and the exit door of the base calls pthread_key_create and pthread_setspecific
 test/model/ | opted-out | 15 | ABI[model-host] | the loader gives the parts of the program as raw addresses, popen gives the output of a command, and the switch of a stack is assembly
 test/model/ | opted-out | 3 | ABI[model-program-memory] | the compiler and the linker give the memory and the code of the program as raw addresses, and the engine holds an address as a number.  These functions are the only ones that turn the number into memory
 test/model/ | opted-out | 11 | ABI[thread-sanitizer-calls] | the compiler calls the runtime by the C names and with the raw addresses of ThreadSanitizer, and the switch of a fiber is assembly

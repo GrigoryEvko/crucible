@@ -425,7 +425,7 @@ rule alloc-memory
 - | work.mappings | 0 | fresh/96KiB/65472KiB/1t | the measure of the landing gate
 - | work.mappings | 13 | mix-rest/8MiB/256MiB/1t | the measure of the landing gate
 - | work.mappings | 13 | mix-work/8MiB/256MiB/1t | the measure of the landing gate
-- | work.mappings | 16 | mix-work/8MiB/256MiB/8t | the measure of the landing gate
+- | work.mappings | 14 | mix-work/8MiB/256MiB/8t | the measure of the landing gate
 - | work.mappings | 12 | mix/8MiB/256MiB/1t | the measure of the landing gate
 - | work.mappings | 0 | pair-aligned-2097152/512KiB/512KiB/1t | the measure of the landing gate
 - | work.mappings | 0 | pair-aligned-4096/1KiB/1KiB/1t | the measure of the landing gate
