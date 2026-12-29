@@ -20,7 +20,7 @@ int main() {
         }
     };
     auto const back = ::fixy::with_region<rig::Written>(rig::make_empty_elements(), [&ctx, fill](auto region) noexcept {
-        return ::fixy::spawn::mint_parallel_for_n(ctx, ::fixy::spawn::waiting_parts(::fixy::concurrent::RangeCount{2}),
+        return ::fixy::spawn::mint_parallel_for_n(ctx, ::fixy::spawn::waiting_parts(),
                                                   ::fixy::concurrent::WorkBudget{.read_bytes = 64}, std::move(region),
                                                   ::fixy::spawn::ShardCount{2}, ::fixy::spawn::reads(), fill);
     });

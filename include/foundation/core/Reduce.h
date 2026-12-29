@@ -1110,6 +1110,10 @@ enum class GrainError : std::uint8_t {
     // The output of a scan range shares some elements with the elements of
     // the grains of its run, and it is not their run.
     PartialOverlap = 3,
+    // A loop has fewer grains than the ranges that wait on each other, so a body
+    // could wait for a range that does not exist (for_each_grain_range and
+    // for_each_cut of fixy/concurrent/Spawn.h).
+    FewerGrainsThanRanges = 4,
 };
 
 // The inputs of a range of grains.

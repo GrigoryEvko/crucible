@@ -33,9 +33,7 @@ using Positions = ::fixy::HeapArray<Position>;
 
 // Waiting parts get a thread each, for each budget and each host.  So no body of
 // this test runs on the thread that makes the Refs.
-[[nodiscard]] spawn::WaitingParts make_parts() noexcept {
-    return spawn::waiting_parts(cc::RangeCount{std::uint32_t{kParts}});
-}
+[[nodiscard]] spawn::WaitingRanges<kParts> make_ranges() noexcept { return spawn::waiting_parts<kParts>(); }
 
 [[nodiscard]] Positions make_positions() noexcept {
     return ::fixy::mint_heap_array(rig::eff::testing::test().alloc, ::fixy::HeapCount<Position>::constant<kElements>(),
@@ -83,8 +81,8 @@ void test_the_shards_of_a_loop_fill_positions() {
                                                 kFillShard);
     });
     Positions const counted = ::fixy::with_region<rig::Written>(make_positions(), [&ctx](auto region) noexcept {
-        return spawn::mint_parallel_for_n(ctx, make_parts(), kBudget, std::move(region), spawn::ShardCount{kParts},
-                                          spawn::reads(), kFillShard);
+        return spawn::mint_parallel_for_n(ctx, spawn::waiting_parts(), kBudget, std::move(region),
+                                          spawn::ShardCount{kParts}, spawn::reads(), kFillShard);
     });
     // 64 elements hold each of the numbers 1 to 4 for 16 times.
     CRUCIBLE_FATAL_INVARIANT(sum_through_refs(table, fixed) == 160 && sum_through_refs(table, counted) == 160);
@@ -100,7 +98,7 @@ void test_the_ranges_of_a_loop_fill_positions() {
             element = 2;
     };
     Positions const cut = rig::core::with_mut(make_positions(), [&ctx, fill](auto run) noexcept {
-        CRUCIBLE_FATAL_INVARIANT(spawn::for_each_cut(ctx, make_parts(), kBudget,
+        CRUCIBLE_FATAL_INVARIANT(spawn::for_each_cut(ctx, make_ranges(), kBudget,
                                                      rig::core::GrainPlan<1>{::fixy::ElementCount{kElements}},
                                                      spawn::cuts(std::move(run)), spawn::windows(), fill)
                                      .is_ok());
@@ -110,7 +108,7 @@ void test_the_ranges_of_a_loop_fill_positions() {
     ::fixy::View<Position const> const run = read.view();
     Positions const slots = rig::core::with_mut(make_positions(), [&ctx, fill_slots, run](auto written) noexcept {
         CRUCIBLE_FATAL_INVARIANT(spawn::for_each_grain_range<rig::core::GrainInputs::Run>(
-                                     ctx, make_parts(), kBudget,
+                                     ctx, make_ranges(), kBudget,
                                      rig::core::GrainPlan<1>{::fixy::ElementCount{kElements}}, run, std::move(written),
                                      spawn::cuts(), fill_slots)
                                      .is_ok());

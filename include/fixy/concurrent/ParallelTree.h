@@ -18,7 +18,11 @@
 // takes its slots from a HeapArray of its own, so the allocation shows at
 // the call.  parts are the parts of the loops of fixy/concurrent/Spawn.h:
 // independent_parts(host), or waiting_parts(ranges) for a stated count of
-// threads.
+// threads.  The bodies of these forms wait for no sibling, so a run of fewer
+// grains than ranges takes one range for each grain.  The combine of a reduce is
+// a body of the caller.  When it or an element reaches an object that two
+// threads can write, it can count on each range, so the reduce keeps the stated
+// count and gives FewerGrainsThanRanges for fewer grains.
 //
 // Errors
 //   Each form gives the error of its serial form of foundation/core for the
@@ -232,6 +236,30 @@ template <typename T>
                                                                    : ::foundation::core::ScanError::LengthMismatch;
 }
 
+// True for a reduce whose combine can wait for a sibling: the combine or an element
+// reaches an object that two threads can write (rule 13 of foundation/Closure.h).  The
+// tag of Nondet of the call comes from the combine or from an element, as in each loop
+// (loop_waits of fixy/concurrent/Spawn.h).
+template <class Combine, class T>
+inline constexpr bool can_combine_wait_ = [] consteval {
+    ::foundation::transfer::NondetTag const tag =
+        ::foundation::closure::detail::nondet_tag_of(^^Combine, spawn::loop_waits<spawn::BodyCoupling::Independent, T>);
+    return ::foundation::transfer::first_shared_cell(^^Combine, tag) != std::meta::info{}
+        || ::foundation::transfer::first_shared_cell(^^T, tag) != std::meta::info{};
+}();
+
+// The parts of a reduce of a plan of grains grains: the parts as they are for a combine
+// that can wait, and else at most one range for each grain.  Complexity: O(1).
+template <class Combine, class T, class Parts>
+[[nodiscard]] constexpr auto reduce_parts_(Parts const& parts, std::size_t grains) noexcept {
+    if constexpr (can_combine_wait_<Combine, T>) {
+        static_cast<void>(grains);
+        return parts;
+    } else {
+        return spawn::parts_with_at_most(parts, grains);
+    }
+}
+
 // Ends the process of a segmented sum whose elements or offsets share a byte
 // with its sums (the inputs of the ranges).
 [[noreturn]] CRUCIBLE_COLD inline void refuse_shared_segments_() noexcept {
@@ -251,16 +279,18 @@ inline namespace CRUCIBLE_SIMD_TARGET {
 // (the inputs of the shards).  Complexity: O(n), in the spans of the loop,
 // then O(slots) on the calling thread.
 template <typename Ctx, typename Parts, typename T, typename Whole, typename Brand>
-    requires spawn::CtxRunsParts<Parts, Ctx> && ::foundation::core::TreeSumElement<T>
+    requires spawn::CtxRunsRanges<Parts, Ctx> && ::foundation::core::TreeSumElement<T>
 [[nodiscard]] TreeSumParts<T, Whole, Brand>
 sum_by_tree_in_parallel(Ctx const& ctx, Parts parts, ::foundation::core::View<T const> elements,
                         ::fixy::OwnedRegion<T, Whole, Brand>&& partials) noexcept {
     auto const form = [&ctx, &parts, elements](::fixy::OwnedRegion<T, Whole, Brand>&& taken) noexcept {
         WorkBudget const budget = detail::budget_of_<T>(elements.size(), taken.size());
+        ::foundation::core::GrainPlan<parallel_tree_grain> const plan = detail::plan_of_(elements.size());
+        auto const ranges = spawn::parts_with_at_most(parts, plan.grain_count());
         auto [looped, whole] =
-            ::fixy::with_mut(std::move(taken), [&ctx, &parts, budget, elements](auto slots) noexcept {
+            ::fixy::with_mut(std::move(taken), [&ctx, &ranges, budget, plan, elements](auto slots) noexcept {
                 return spawn::for_each_grain_range<::foundation::core::GrainInputs::Run>(
-                    ctx, parts, budget, detail::plan_of_(elements.size()), elements, std::move(slots), spawn::cuts(),
+                    ctx, ranges, budget, plan, elements, std::move(slots), spawn::cuts(),
                     [](auto range) noexcept { ::foundation::core::sum_grains_by_tree(std::move(range)); });
             });
         ::foundation::core::View<T const> const slots = ::fixy::mint_borrowed(whole);
@@ -276,12 +306,14 @@ sum_by_tree_in_parallel(Ctx const& ctx, Parts parts, ::foundation::core::View<T 
 // The tree of the elements with the combine of the caller, by the grains of
 // Split, with the value of foundation::core::reduce_by_tree.  Each thread of
 // the ranges takes a copy of the combine.  A region of another count of slots
-// gives OutputCountMismatch before a range starts.  Elements that share a
+// gives OutputCountMismatch before a range starts.  A combine that can wait on more
+// waiting ranges than the run has grains gives FewerGrainsThanRanges, also before a
+// range starts (can_combine_wait_).  Elements that share a
 // byte with the partials end the process before a range starts (the inputs of
 // the shards).  Complexity: O(n) combines, in the spans of the loop, then
 // O(slots) on the calling thread.
 template <typename Ctx, typename Parts, typename T, typename Whole, typename Brand, typename Combine>
-    requires spawn::CtxRunsParts<Parts, Ctx> && ::foundation::core::TreeValue<T>
+    requires spawn::CtxRunsRanges<Parts, Ctx> && ::foundation::core::TreeValue<T>
           && ::foundation::core::TreeCombine<Combine, T> && std::is_nothrow_copy_assignable_v<T>
           && std::is_nothrow_copy_constructible_v<Combine>
 [[nodiscard]] TreeReduceParts<T, Whole, Brand>
@@ -294,14 +326,15 @@ reduce_by_tree_in_parallel(Ctx const& ctx, Parts parts, ::foundation::core::View
     auto const form = [](Ctx const& context, Parts const& given, ::foundation::core::View<T const> run,
                          ::fixy::OwnedRegion<T, Whole, Brand>&& taken, Combine const& combiner) noexcept {
         WorkBudget const budget = detail::budget_of_<T>(run.size(), taken.size());
-        auto [looped, whole] =
-            ::fixy::with_mut(std::move(taken), [&context, &given, budget, run, combiner](auto slots) noexcept {
-                return spawn::for_each_grain_range<::foundation::core::GrainInputs::Run>(
-                    context, given, budget, detail::plan_of_(run.size()), run, std::move(slots), spawn::cuts(),
-                    [combiner](auto range) noexcept {
-                        ::foundation::core::reduce_grains_by_tree(std::move(range), combiner);
-                    });
-            });
+        ::foundation::core::GrainPlan<parallel_tree_grain> const plan = detail::plan_of_(run.size());
+        auto const ranges = detail::reduce_parts_<Combine, T>(given, plan.grain_count());
+        auto [looped, whole] = ::fixy::with_mut(std::move(taken), [&context, &ranges, budget, plan, run,
+                                                                   combiner](auto slots) noexcept {
+            return spawn::for_each_grain_range<::foundation::core::GrainInputs::Run>(
+                context, ranges, budget, plan, run, std::move(slots), spawn::cuts(), [combiner](auto range) noexcept {
+                    ::foundation::core::reduce_grains_by_tree(std::move(range), combiner);
+                });
+        });
         ::foundation::core::View<T const> const slots = ::fixy::mint_borrowed(whole);
         auto value = std::move(looped).map([slots, combiner](::foundation::core::Unit /*looped*/) noexcept {
             return ::foundation::core::reduce_by_tree(slots, combiner);
@@ -336,7 +369,7 @@ inline namespace CRUCIBLE_SIMD_TARGET {
 // in the spans of the loop, two times, and O(slots) on the calling thread.
 template <typename Ctx, typename Parts, typename In, typename T, typename OutBrand, std::size_t OutExtent,
           typename Whole, typename Brand>
-    requires spawn::CtxRunsParts<Parts, Ctx> && ::foundation::core::TreeSumElement<T> && detail::TreeInput<In, T>
+    requires spawn::CtxRunsRanges<Parts, Ctx> && ::foundation::core::TreeSumElement<T> && detail::TreeInput<In, T>
 [[nodiscard]] TreeScanParts<T, Whole, Brand>
 scan_sums_in_parallel(Ctx const& ctx, Parts parts, ::foundation::core::ScanKind kind, In const& input,
                       ::foundation::core::ViewMut<T, OutBrand, OutExtent> out,
@@ -364,11 +397,12 @@ scan_sums_in_parallel(Ctx const& ctx, Parts parts, ::foundation::core::ScanKind 
                                                ::fixy::OwnedRegion<T, Whole, Brand>&& taken) noexcept {
         ::foundation::core::GrainPlan<parallel_tree_grain> const plan = detail::plan_of_(in.size());
         WorkBudget const budget = detail::budget_of_<T>(in.size(), in.size());
+        auto const ranges = spawn::parts_with_at_most(parts, plan.grain_count());
         // The tree sum of each grain into its slot.
         auto [summed_result, summed] =
-            ::fixy::with_mut(std::move(taken), [&ctx, &parts, budget, plan, in](auto slots) noexcept {
+            ::fixy::with_mut(std::move(taken), [&ctx, &ranges, budget, plan, in](auto slots) noexcept {
                 return spawn::for_each_grain_range<::foundation::core::GrainInputs::Run>(
-                    ctx, parts, budget, plan, in, std::move(slots), spawn::cuts(),
+                    ctx, ranges, budget, plan, in, std::move(slots), spawn::cuts(),
                     [](auto range) noexcept { ::foundation::core::sum_grains_by_tree(std::move(range)); });
             });
         if (summed_result.is_err()) [[unlikely]] {
@@ -382,10 +416,10 @@ scan_sums_in_parallel(Ctx const& ctx, Parts parts, ::foundation::core::ScanKind 
         // The scan of each grain with its carry: the loop reads the slots as the
         // carries and cuts out at the grains of the ranges.
         auto [scan_result, back] =
-            ::fixy::with_mut(std::move(scanned), [&ctx, &parts, budget, plan, in, kind,
+            ::fixy::with_mut(std::move(scanned), [&ctx, &ranges, budget, plan, in, kind,
                                                   written = std::move(target)](auto slots) mutable noexcept {
                 return spawn::for_each_grain_range<::foundation::core::GrainInputs::RunAndCarries>(
-                    ctx, parts, budget, plan, in, std::move(slots), spawn::cuts(std::move(written)),
+                    ctx, ranges, budget, plan, in, std::move(slots), spawn::cuts(std::move(written)),
                     [kind](auto range) noexcept {
                         if (kind == ::foundation::core::ScanKind::Inclusive) {
                             ::foundation::core::scan_inclusive_sum_grains(std::move(range));
@@ -421,7 +455,7 @@ inline namespace CRUCIBLE_SIMD_TARGET {
 // foundation::core::sum_by_tree.  Complexity: as the form with a region, and one
 // allocation of count_parallel_tree_partials(n) slots.
 template <typename Ctx, typename Parts, typename T>
-    requires spawn::CtxRunsParts<Parts, Ctx> && ::foundation::core::TreeSumElement<T>
+    requires spawn::CtxRunsRanges<Parts, Ctx> && ::foundation::core::TreeSumElement<T>
 [[nodiscard]] T sum_by_tree_in_parallel(Ctx const& ctx, Parts parts, ::foundation::core::Alloc alloc,
                                         ::foundation::core::View<T const> elements) noexcept {
     // The slots live in the frame of a region scope door, which gives the
@@ -449,17 +483,18 @@ template <typename Ctx, typename Parts, typename T>
 
 // The tree of the elements with the combine of the caller, with the slots in
 // a HeapArray that the allocation capability gives.  An empty run gives no
-// value.  The slot type is T, so it needs a value to fill the slots: the
-// first element of the run.
+// value.  The one error is FewerGrainsThanRanges, for a combine that can wait on
+// more waiting ranges than the run has grains.  The slot type is T, so it needs a
+// value to fill the slots: the first element of the run.
 template <typename Ctx, typename Parts, typename T, typename Combine>
-    requires spawn::CtxRunsParts<Parts, Ctx> && ::foundation::core::TreeValue<T>
+    requires spawn::CtxRunsRanges<Parts, Ctx> && ::foundation::core::TreeValue<T>
           && ::foundation::core::TreeCombine<Combine, T> && std::is_nothrow_copy_assignable_v<T>
           && std::is_nothrow_copy_constructible_v<Combine>
-[[nodiscard]] ::foundation::core::Option<T>
+[[nodiscard]] ::foundation::core::Result<::foundation::core::Option<T>, ::foundation::core::GrainError>
 reduce_by_tree_in_parallel(Ctx const& ctx, Parts parts, ::foundation::core::Alloc alloc,
                            ::foundation::core::View<T const> elements, Combine combine) noexcept {
     ::foundation::linear::lend_kept(combine);
-    if (elements.size() == 0) return ::foundation::core::none;
+    if (elements.size() == 0) return ::foundation::core::Option<T>{::foundation::core::none};
     T const& fill = *elements.get(0).expect("the run has a first element");
     auto [value, storage] = ::fixy::with_region<detail::ParallelTreeSlots>(
         ::foundation::core::mint_heap_array(
@@ -472,9 +507,8 @@ reduce_by_tree_in_parallel(Ctx const& ctx, Parts parts, ::foundation::core::Allo
             return ::foundation::core::Record{std::move(reduced.value), std::move(reduced.partials)};
         });
     static_cast<void>(storage);
-    // The slots are data of the form, checked one time for each call, as in
-    // the sum form above.
-    return std::move(value).expect("the form makes one slot for each grain of the run");
+    // The form makes one slot for each grain of the run, so its slots give no error.
+    return std::move(value);
 }
 
 template <typename Ctx, typename Parts, typename T, typename Combine>
@@ -489,7 +523,7 @@ inline namespace CRUCIBLE_SIMD_TARGET {
 // allocation capability gives.  The bits and the result are the bits and the
 // result of scan_inclusive_sums or scan_exclusive_sums.
 template <typename Ctx, typename Parts, typename In, typename T, typename OutBrand, std::size_t OutExtent>
-    requires spawn::CtxRunsParts<Parts, Ctx> && ::foundation::core::TreeSumElement<T> && detail::TreeInput<In, T>
+    requires spawn::CtxRunsRanges<Parts, Ctx> && ::foundation::core::TreeSumElement<T> && detail::TreeInput<In, T>
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::ScanError>
 scan_sums_in_parallel(Ctx const& ctx, Parts parts, ::foundation::core::Alloc alloc, ::foundation::core::ScanKind kind,
                       In const& input, ::foundation::core::ViewMut<T, OutBrand, OutExtent> out) noexcept {
@@ -518,7 +552,7 @@ scan_sums_in_parallel(Ctx const& ctx, Parts parts, ::foundation::core::Alloc all
 // Complexity: O(S) on the calling thread, and O(n + S) in the spans of the
 // loop.
 template <typename Ctx, typename Parts, typename In, typename T, typename SumBrand, std::size_t SumExtent>
-    requires spawn::CtxRunsParts<Parts, Ctx> && ::foundation::core::TreeSumElement<T> && detail::TreeInput<In, T>
+    requires spawn::CtxRunsRanges<Parts, Ctx> && ::foundation::core::TreeSumElement<T> && detail::TreeInput<In, T>
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::SegmentError>
 sum_segments_by_tree_in_parallel(Ctx const& ctx, Parts parts, In const& input,
                                  ::foundation::core::View<std::size_t const> offsets,
@@ -528,9 +562,10 @@ sum_segments_by_tree_in_parallel(Ctx const& ctx, Parts parts, In const& input,
     std::size_t const count = sums.size();
     WorkBudget const budget = detail::budget_of_<T>(elements.size(), count);
     CRUCIBLE_TRY(segments, core::mint_checked_segments(elements, offsets, std::move(sums)));
+    auto const ranges = spawn::parts_with_at_most(parts, count);
     auto const looped = ::foundation::os::run_in_fp_mode<core::kFpModeIeee>(
-        [&ctx, &parts, budget, count](auto&& checked) noexcept {
-            return spawn::for_each_cut(ctx, parts, budget, core::GrainPlan<1>{core::ElementCount{count}},
+        [&ctx, &ranges, budget, count](auto&& checked) noexcept {
+            return spawn::for_each_cut(ctx, ranges, budget, core::GrainPlan<1>{core::ElementCount{count}},
                                        spawn::cuts(std::move(checked)), spawn::windows(),
                                        [](auto part) noexcept { core::sum_segments_by_tree(std::move(part)); });
         },

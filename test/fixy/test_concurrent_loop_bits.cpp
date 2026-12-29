@@ -132,6 +132,7 @@ void test_reduces_under_drawn_spins(WideHost const& host) {
             std::uint64_t const parallel =
                 ::fixy::concurrent::reduce_by_tree_in_parallel(ctx, tree::independent_ranges(host, ranges),
                                                                tree::test_alloc(), run, SpinningMix{})
+                    .expect("the combine waits for no sibling")
                     .expect("the run has elements");
             if (parallel != single) ++mismatches;
         }

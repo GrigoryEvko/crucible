@@ -43,8 +43,9 @@
 //     no index.  The ShardSpot of the shard gives the index and the first
 //     element.  Independent parts run the shards in ranges, as for a loop of
 //     grains.  Waiting parts give each shard a thread of its own, because
-//     two shards that wait on each other on one thread never end, so a call
-//     of more shards than the ranges of its waiting parts ends the process.
+//     two shards that wait on each other on one thread never end.  So a call
+//     on waiting parts of more shards than the cap of the factor of the
+//     parallelism rule ends the process before a shard runs.
 //
 //     A body keeps no run of a shard through a capture (rule 9 of
 //     foundation/Closure.h), so the caller holds no second writer after the
@@ -92,8 +93,9 @@
 //     state the coupling and give the workers.  independent_parts(host)
 //     holds a PoolHost of
 //     fixy/concurrent/PoolHost.h, whose seats started one time, so the loop
-//     starts no thread.  waiting_parts() gives each part a thread of its
-//     own.  choose_parallel_for_threads gives the count of the workers.
+//     starts no thread.  waiting_parts() gives each shard a thread of its
+//     own, and waiting_parts(ranges) gives one to each range of a loop of
+//     grains.  choose_parallel_for_threads gives the count of the workers.
 //     Waiting parts get one thread each, for each budget and each host,
 //     because two of them on one thread never end.  For independent parts
 //     the parallelism rule gives the whole decision.  A sequential decision
@@ -105,6 +107,15 @@
 //     worker per part, whatever the size of the work, makes a region in the
 //     private cache of one core pay for N workers, and it runs slower than a
 //     loop.
+//
+//     A body on waiting parts can wait for a sibling.  Such a body counts
+//     on its siblings, so a loop never gives it fewer parts than the call
+//     states.  The call of a loop of shards states their count, and each waiting
+//     shard gets a call, also one with no element.  waiting_parts(
+//     ranges) states the count of the ranges, and a loop of ranges takes no
+//     waiting_parts() with no count.  A loop of fewer grains than ranges gives
+//     FewerGrainsThanRanges before a range starts, and it does not compile when
+//     the types hold the two counts.
 //
 //     The parts give the gate of the context (CtxRunsParts).  Independent
 //     parts take a context that owns Block, because the caller parks on the
@@ -208,7 +219,9 @@
 //     The check comes first, one time for each call, on the calling thread,
 //     and an error writes nothing: a run of another count than the plan gives
 //     RunCountMismatch, and slots or a cut output of another count give
-//     OutputCountMismatch.  A RunAndCarries plan reads the slots as the
+//     OutputCountMismatch.  A plan of fewer grains than the waiting ranges gives
+//     FewerGrainsThanRanges, and a plan of no grain runs no body.  A
+//     RunAndCarries plan reads the slots as the
 //     carries of the grains and writes its one cut output, which can be the
 //     run.  An output of a scan that shares some elements of the run, and is
 //     not the run, gives PartialOverlap.  So no careless call ends the
@@ -247,7 +260,8 @@
 //     The check comes first, one time for each call, on the calling thread,
 //     and an error writes nothing: a cut output of another count of units
 //     gives OutputCountMismatch, and a window of another count gives
-//     RunCountMismatch.  A window that shares a byte with a cut output gives
+//     RunCountMismatch.  Fewer units than the waiting ranges give
+//     FewerGrainsThanRanges.  A window that shares a byte with a cut output gives
 //     PartialOverlap, unless the window is the output itself: the same first
 //     element, the same element type, the same sizes, and the same stride on
 //     each axis of more than one position.  Such a window is in place, and
@@ -604,8 +618,55 @@ private:
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 };
 
-// The parts of one parallel loop that can wait on each other (design note
-// 4): each part runs on a thread of its own, with the options.
+// The count of a WaitingRanges whose ranges the run states.
+inline constexpr std::uint32_t kRangesAtRunTime = 0;
+
+// A count of waiting ranges that a type can state: at least one, and at most the
+// cap of the factor of the parallelism rule.
+template <std::uint32_t Count>
+concept WaitingRangeCount = (Count >= 1) && (Count <= ::fixy::concurrent::parallelism_rule_detail::kMaxFactor);
+
+// The parts of one loop of ranges that can wait on each other (design note 4):
+// each range runs on a thread of its own, with the options.  Count is the count
+// of the ranges, or kRangesAtRunTime for a count that the run gives.
+template <std::uint32_t Count = kRangesAtRunTime>
+    requires(Count == kRangesAtRunTime) || WaitingRangeCount<Count>
+class [[nodiscard]] WaitingRanges final {
+public:
+    static constexpr BodyCoupling coupling = BodyCoupling::WaitOnEachOther;
+
+    [[nodiscard]] constexpr ::fixy::thread::ThreadOptions options() const noexcept { return options_; }
+
+    // The count of the ranges, one thread for each.
+    [[nodiscard]] constexpr ::fixy::concurrent::RangeCount ranges() const noexcept { return ranges_; }
+
+    // The same parts with at most one range for each of grains grains, and at
+    // least one range.  A caller whose body waits for no sibling asks it for a
+    // small loop, as the forms of ParallelTree.h and ParallelPointwise.h do.
+    [[nodiscard]] constexpr WaitingRanges<> with_at_most(std::size_t grains) const noexcept {
+        ::fixy::concurrent::CallShape const shape{.most_ranges = ranges_};
+        return WaitingRanges<>{options_, shape.with_at_most(grains == 0 ? 1 : grains).most_ranges};
+    }
+
+private:
+    template <std::uint32_t OtherCount>
+        requires(OtherCount == kRangesAtRunTime) || WaitingRangeCount<OtherCount>
+    friend class WaitingRanges;
+    friend class WaitingParts;
+
+    constexpr WaitingRanges(::fixy::thread::ThreadOptions const& options,
+                            ::fixy::concurrent::RangeCount ranges) noexcept
+        : options_{options}, ranges_{ranges} {}
+
+    ::fixy::thread::ThreadOptions options_{};
+    ::fixy::concurrent::RangeCount ranges_{1};
+    // The seal refuses each byte route, so only the doors build the parts.
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+};
+
+// The parts of one loop of shards that can wait on each other (design note 4):
+// each shard runs on a thread of its own, with the options.  The call of the loop
+// states the count of the shards.  A loop of ranges takes WaitingRanges.
 class [[nodiscard]] WaitingParts final {
 public:
     static constexpr BodyCoupling coupling = BodyCoupling::WaitOnEachOther;
@@ -614,17 +675,19 @@ public:
 
     [[nodiscard]] constexpr ::fixy::thread::ThreadOptions options() const noexcept { return options_; }
 
-    // The count of the ranges of a grain loop, one thread for each range.
-    [[nodiscard]] constexpr ::fixy::concurrent::RangeCount ranges() const noexcept { return ranges_; }
-
-    // The same parts with ranges ranges, such as the parts of options of a
-    // test with a stated count of threads.  A count of no range, or past the
-    // cap of the factor of the parallelism rule, ends the process.
-    [[nodiscard]] constexpr WaitingParts with_ranges(::fixy::concurrent::RangeCount ranges) const noexcept {
+    // The waiting parts of a loop of ranges ranges, with the options of these.  A
+    // count of no range, or past the cap of the factor of the parallelism rule,
+    // ends the process.
+    [[nodiscard]] constexpr WaitingRanges<> with_ranges(::fixy::concurrent::RangeCount ranges) const noexcept {
         CRUCIBLE_PRE(ranges.raw() >= 1 && ranges.raw() <= ::fixy::concurrent::parallelism_rule_detail::kMaxFactor);
-        WaitingParts parts{options_};
-        parts.ranges_ = ranges;
-        return parts;
+        return WaitingRanges<>{options_, ranges};
+    }
+
+    // The same for a count that the type states, which the compiler checks.
+    template <std::uint32_t Count>
+        requires WaitingRangeCount<Count>
+    [[nodiscard]] constexpr WaitingRanges<Count> with_ranges() const noexcept {
+        return WaitingRanges<Count>{options_, ::fixy::concurrent::RangeCount{Count}};
     }
 
 private:
@@ -635,7 +698,6 @@ private:
     constexpr explicit WaitingParts(::fixy::thread::ThreadOptions const& options) noexcept : options_{options} {}
 
     ::fixy::thread::ThreadOptions options_{};
-    ::fixy::concurrent::RangeCount ranges_{1};
     // The seal refuses each byte route, so only the doors build the parts.
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 };
@@ -667,15 +729,23 @@ template <class TestCtx, class Host>
 void independent_parts_of_shape(TestCtx const& test, Host const&& host, ::fixy::concurrent::CallShape shape) =
     delete("the parts borrow the host, so a temporary host ends before the loop");
 
-// The waiting parts of a loop, each on a thread of its own with the default
-// options of the thread door (design note 4).  A grain loop on them runs one
-// range.  Complexity: O(1).
+// The waiting parts of a loop of shards, each on a thread of its own with the
+// default options of the thread door (design note 4).  Complexity: O(1).
 [[nodiscard]] constexpr WaitingParts waiting_parts() noexcept { return WaitingParts{}; }
 
-// The waiting parts of a grain loop of ranges ranges, each on a thread of its
-// own (design note 7).  Complexity: O(1).
-[[nodiscard]] constexpr WaitingParts waiting_parts(::fixy::concurrent::RangeCount ranges) noexcept {
+// The waiting parts of a loop of ranges ranges, each on a thread of its own
+// (design note 7).  Complexity: O(1).
+[[nodiscard]] constexpr WaitingRanges<> waiting_parts(::fixy::concurrent::RangeCount ranges) noexcept {
     return WaitingParts{}.with_ranges(ranges);
+}
+
+// The same for Count ranges, which the type states.  A loop whose type holds the
+// count of its grains then refuses to compile with fewer grains.  Complexity:
+// O(1).
+template <std::uint32_t Count>
+    requires WaitingRangeCount<Count>
+[[nodiscard]] constexpr WaitingRanges<Count> waiting_parts() noexcept {
+    return WaitingParts{}.with_ranges<Count>();
 }
 
 // The waiting parts of a loop with the options of their threads, for a test
@@ -689,9 +759,20 @@ template <class TestCtx>
     return WaitingParts{options};
 }
 
-// The parts of a loop: the independent parts on a host, or the waiting parts.
+// The parts of a loop of shards, whose call states the count of the shards.
 template <class Parts>
-concept LoopParts = ::foundation::reflect::IsInstanceOf<Parts, ^^IndependentParts> || std::same_as<Parts, WaitingParts>;
+concept ShardParts =
+    ::foundation::reflect::IsInstanceOf<Parts, ^^IndependentParts> || std::same_as<Parts, WaitingParts>;
+
+// The parts of a loop of ranges.  Waiting ranges state their count, because their
+// body counts on its siblings (design note 4).
+template <class Parts>
+concept RangeParts = ::foundation::reflect::IsInstanceOf<Parts, ^^IndependentParts>
+                  || ::foundation::reflect::IsInstanceOf<Parts, ^^WaitingRanges>;
+
+// The parts of a loop.
+template <class Parts>
+concept LoopParts = ShardParts<Parts> || RangeParts<Parts>;
 
 // A context that runs the parts of a loop (design note 4).  Independent parts
 // run on the workers of a host, so their context owns Block for the park of
@@ -705,18 +786,37 @@ concept CtxRunsParts = eff::IsCtx<Ctx> && LoopParts<Parts>
                         || (Parts::coupling == BodyCoupling::WaitOnEachOther
                             && eff::CtxOwnsAllOf<Ctx, eff::Effect::Bg, eff::Effect::Alloc>));
 
+// A context that runs the parts of a loop of ranges.
+template <class Parts, class Ctx>
+concept CtxRunsRanges = RangeParts<Parts> && CtxRunsParts<Parts, Ctx>;
+
+// The parts of a loop of grains grains whose body waits for no sibling: waiting
+// ranges are at most one for each grain, and independent parts stay as they are.
+// Complexity: O(1).
+template <class Parts>
+    requires RangeParts<Parts>
+[[nodiscard]] constexpr auto parts_with_at_most(Parts const& parts, std::size_t grains) noexcept {
+    if constexpr (Parts::coupling == BodyCoupling::WaitOnEachOther) {
+        return parts.with_at_most(grains);
+    } else {
+        static_cast<void>(grains);
+        return parts;
+    }
+}
+
 // The shape of the call of a loop of grains grains on the parts (design note 7):
 // the count of its ranges and the order of the members that take them.  Waiting
-// parts state their count, and a test states the shape of independent parts.
-// Else the parallelism rule gives both for the bytes of the loop.  At most one
-// range for each grain.  Complexity: O(1).
+// ranges state their count, and the loop refuses fewer grains before it asks.  A
+// test states the shape of independent parts.  Else the parallelism rule gives both
+// for the bytes of the loop, at most one range for each grain.  Complexity: O(1).
 template <class Parts>
-    requires LoopParts<Parts>
+    requires RangeParts<Parts>
 [[nodiscard]] ::fixy::concurrent::CallShape shape_loop_of(Parts const& parts, ::fixy::concurrent::WorkBudget budget,
                                                           std::size_t grains) noexcept {
     if constexpr (Parts::coupling == BodyCoupling::WaitOnEachOther) {
         static_cast<void>(budget);
-        return ::fixy::concurrent::CallShape{.most_ranges = parts.ranges()}.with_at_most(grains);
+        static_cast<void>(grains);
+        return ::fixy::concurrent::CallShape{.most_ranges = parts.ranges()};
     } else {
         return ::fixy::concurrent::ParallelismRule::shape_loop_or_stated(parts.stated_shape(), budget, grains);
     }
@@ -725,7 +825,7 @@ template <class Parts>
 // The count of the ranges of a loop.  A form that runs its work on the calling
 // thread for one range asks it.  Complexity: O(1).
 template <class Parts>
-    requires LoopParts<Parts>
+    requires RangeParts<Parts>
 [[nodiscard]] std::size_t count_loop_ranges(Parts const& parts, ::fixy::concurrent::WorkBudget budget,
                                             std::size_t grains) noexcept {
     return shape_loop_of(parts, budget, grains).most_ranges.raw();
@@ -1161,8 +1261,8 @@ public:
 // body takes the run of each input of reads() (read_run_t).
 template <std::size_t N, typename Ctx, typename Parts, typename T, typename Whole, typename Brand, typename Body,
           typename... Inputs>
-concept ParallelForCall = (N > 0) && CtxRunsParts<Parts, Ctx> && perm::CtxAdmitsPermission<Whole, Ctx>
-                       && (ReadInputBeside<Inputs, Whole> && ...)
+concept ParallelForCall = (N > 0) && ShardParts<Parts> && CtxRunsParts<Parts, Ctx>
+                       && perm::CtxAdmitsPermission<Whole, Ctx> && (ReadInputBeside<Inputs, Whole> && ...)
                        && ::foundation::linear::LentNothrowCall<Body&, shard_run_t<T, ::fixy::Slice<Whole, 0, N>>,
                                                                 ShardPlace<N>, read_run_t<Inputs> const&...>;
 
@@ -1175,6 +1275,18 @@ template <std::size_t N, typename Ctx, typename Parts, typename T, typename Whol
 concept CtxFitsParallelFor =
     ParallelForCall<N, Ctx, Parts, T, Whole, Brand, Body, Inputs...> && ::foundation::linear::HoldsNoLinearValue<Body>
     && (N == 1 || std::is_copy_constructible_v<Body>);
+
+// The answer of one call of a loop to a body that can wait for a sibling (design note
+// 4).  One thread can run two independent parts one after the other, so such a body never
+// ends there.  Elements are the types of each element that the call lends.  When one of
+// them gives the tag of Nondet, the body has it for each capture and each other element
+// (rule 13 of foundation/Closure.h).
+template <BodyCoupling Coupling, typename... Elements>
+inline constexpr ::foundation::closure::SiblingWaits loop_waits =
+    Coupling == BodyCoupling::WaitOnEachOther ? ::foundation::closure::SiblingWaits::Open
+    : (::foundation::closure::detail::reaches_nondet(^^Elements) || ...)
+        ? ::foundation::closure::SiblingWaits::RefusedWithNondet
+        : ::foundation::closure::SiblingWaits::Refused;
 
 // The policy of the body of the parallel loop over a region of the elements T
 // (foundation/Closure.h): the workers run at the same time, and each copies the
@@ -1265,7 +1377,8 @@ struct ShardProbe final {};
 // ShardSpot of the shard and the run of each input of reads().
 template <typename Ctx, typename Parts, typename T, typename Whole, typename Brand, typename Body, typename... Inputs>
 concept ParallelForNCall =
-    CtxRunsParts<Parts, Ctx> && perm::CtxAdmitsPermission<Whole, Ctx> && (ReadInputBeside<Inputs, Whole> && ...)
+    ShardParts<Parts> && CtxRunsParts<Parts, Ctx> && perm::CtxAdmitsPermission<Whole, Ctx>
+    && (ReadInputBeside<Inputs, Whole> && ...)
     && ::foundation::linear::LentNothrowCall<Body&, shard_run_t<T, detail::ShardProbe>, ShardSpot<detail::ShardProbe>,
                                              read_run_t<Inputs> const&...>;
 
@@ -1316,6 +1429,26 @@ template <class T, class Out>
 struct cut_part_<::foundation::core::CheckedSegments<T, Out>> {
     using type = ::foundation::core::CheckedSegments<T, ::foundation::core::ViewMut<T, typename Out::brand_type>>;
 };
+
+// The count of the units that the type of a cut output or of the slots states, or
+// dynamic_extent.
+template <class Out>
+inline constexpr std::size_t stated_units_of_ = ::foundation::core::dynamic_extent;
+template <class T, ::foundation::brand::IsBrand Brand, std::size_t Extent>
+inline constexpr std::size_t stated_units_of_<::foundation::core::ViewMut<T, Brand, Extent>> = Extent;
+
+// The count of the ranges that the type of the parts states, or kRangesAtRunTime.
+template <class Parts>
+inline constexpr std::uint32_t stated_ranges_of_ = kRangesAtRunTime;
+template <std::uint32_t Count>
+inline constexpr std::uint32_t stated_ranges_of_<WaitingRanges<Count>> = Count;
+
+// True when the types state more waiting ranges than grains.  Outs are the views that
+// hold one element for each grain: the slots of a grain loop, or the cut outputs of a
+// loop of cuts.  dynamic_extent is the largest count, and kRangesAtRunTime is 0, so a
+// count that the run gives refuses nothing here.
+template <class Parts, class... Outs>
+inline constexpr bool states_fewer_grains_ = ((stated_units_of_<Outs> < stated_ranges_of_<Parts>) || ...);
 
 }  // namespace detail
 
@@ -1486,7 +1619,7 @@ template <class In, CutOutput Out>
 // cut output by value, and the part of each window by a const reference or by
 // value.
 template <typename Ctx, typename Parts, typename Body, typename... Pieces>
-concept CutLoopCall = CtxRunsParts<Parts, Ctx> && ::foundation::linear::LentNothrowCall<Body&, Pieces...>;
+concept CutLoopCall = CtxRunsRanges<Parts, Ctx> && ::foundation::linear::LentNothrowCall<Body&, Pieces...>;
 
 // The gate of for_each_cut: the call above, and a body that holds no linear
 // value by value and copies, because a member of the loop calls a copy of the
@@ -1529,7 +1662,7 @@ concept ScanGrainBody =
 template <::foundation::core::GrainInputs Inputs, std::size_t Grain, typename Ctx, typename Parts, typename T,
           typename SlotBrand, typename Body, typename... Outs>
 concept GrainLoopCall =
-    CtxRunsParts<Parts, Ctx> && (::foundation::reflect::IsInstanceOf<Outs, ^^::foundation::core::ViewMut> && ...)
+    CtxRunsRanges<Parts, Ctx> && (::foundation::reflect::IsInstanceOf<Outs, ^^::foundation::core::ViewMut> && ...)
     && ((Inputs == ::foundation::core::GrainInputs::Run && RunGrainBody<Grain, T, SlotBrand, Body, Outs...>)
         || (Inputs == ::foundation::core::GrainInputs::RunAndCarries && sizeof...(Outs) == 1
             && (ScanGrainBody<Grain, T, Body, Outs> && ...)));
@@ -1947,8 +2080,9 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
     // the state states shareable{}, as the state of a grain loop does.  The
     // state names the brand of the split, so the store walk reads its type
     // arguments as targets.  The runner gives a const Body and const Runs, because
-    // each span only copies the one and only reads the other.
-    template <class T, class SplitName, class Body, class Runs>
+    // each span only copies the one and only reads the other.  Coupling is the
+    // coupling of the parts.
+    template <class T, class SplitName, class Body, class Runs, BodyCoupling Coupling>
     struct[[= ::foundation::transfer::shareable{}]] shard_span_loop_ {
         ::foundation::core::View<T> run{};
         std::size_t grains = 0;
@@ -1960,12 +2094,13 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
     // of the span, the body gets the run of the shard, as a ViewMut with the name
     // of the split as its brand, through the key of its frame, beside the
     // ShardSpot of the shard and the run of each input.  The body is the one of
-    // the span or a copy for the shard (member_body_t, shard_body_t).  A shard of
-    // no element gets no call, and a span of no shard makes no copy.
-    // Complexity: O(end - first), one copy of a body that the shards share or one
-    // for each shard, and the cost of each body.
-    template <class T, class SplitName, class Body, class Runs>
-    static void run_span_(shard_span_loop_<T, SplitName, Body, Runs> const& loop, std::size_t first,
+    // the span or a copy for the shard (member_body_t, shard_body_t).  An
+    // independent shard of no element gets no call.  A waiting one gets its call
+    // with an empty run, because a sibling can wait for it.  A span of no shard
+    // makes no copy.  Complexity: O(end - first), one copy of a body that the
+    // shards share or one for each shard, and the cost of each body.
+    template <class T, class SplitName, class Body, class Runs, BodyCoupling Coupling>
+    static void run_span_(shard_span_loop_<T, SplitName, Body, Runs, Coupling> const& loop, std::size_t first,
                           std::size_t end) noexcept {
         namespace core = ::foundation::core;
         if (first == end) return;
@@ -1975,7 +2110,7 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
         for (std::size_t shard = first; shard < end; ++shard) {
             std::size_t const begin = core::shard_start(elements, loop.grains, shard);
             std::size_t const stop = core::shard_start(elements, loop.grains, shard + 1);
-            if (begin == stop) continue;
+            if (Coupling == BodyCoupling::Independent && begin == stop) continue;
             core::View<T> const part = span_window_(loop.run, begin, stop);
             ShardSpot<SplitName> const spot{shard, begin};
             shard_body_t<Body> body = member_body;
@@ -2002,11 +2137,11 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
            ::fixy::OwnedRegion<T, Whole, Brand>&& region, ShardCount shards, Reads<Inputs...> const& inputs,
            Body& body) noexcept {
         CRUCIBLE_PRE(shards.raw() >= 1);
-        // Shards that wait on each other each take a thread of their own, so
-        // the waiting parts state a range for each shard.  Two shards on one
-        // thread never end.
+        // Shards that wait on each other each take a thread of their own.  Two
+        // shards on one thread never end, so a count past the most threads of a
+        // loop ends the process before a shard runs.
         if constexpr (Parts::coupling == BodyCoupling::WaitOnEachOther) {
-            CRUCIBLE_PRE(parts.ranges().raw() >= shards.raw());
+            CRUCIBLE_PRE(shards.raw() <= ::fixy::concurrent::parallelism_rule_detail::kMaxFactor);
         }
         check_elements_<T>();
         constexpr ::foundation::closure::ClosureVerdict verdict =
@@ -2016,7 +2151,7 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
         check_inputs_apart_<T, Inputs...>(runs, ::fixy::mint_borrowed(region), std::index_sequence_for<Inputs...>{});
         using Runs = std::remove_reference_t<decltype(runs)>;
         if constexpr (detail::is_shard_element_(^^T) && !detail::can_keep_borrow_(^^T) && verdict.is_admitted()) {
-            using Loop = shard_span_loop_<T, SplitName, Body const, Runs>;
+            using Loop = shard_span_loop_<T, SplitName, Body const, Runs, Parts::coupling>;
             Loop const loop{
                 .run = frame_run_(::foundation::core::ParallelForFrameKeyDoor::key_(), region),
                 .grains = shards.raw(),
@@ -2104,6 +2239,34 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
         ::foundation::core::Record<Ins...> ins{};
         Body const* body = nullptr;
     };
+
+    // Refuses waiting ranges when the types show more of them than grains
+    // (states_fewer_grains_).  The assertion stands in a function of its own, so a
+    // refused loop gives no second error.
+    template <typename Parts, typename... Outs>
+    static void check_stated_counts_() noexcept {
+        static_assert(!detail::states_fewer_grains_<Parts, Outs...>,
+                      "a loop of ranges: waiting_parts states more ranges than the slots or a cut output hold grains.  "
+                      "A body that waits for a sibling would wait for a range that does not exist.  State at most one "
+                      "range for each grain");
+    }
+
+    // The error of a loop of ranges with fewer grains than its waiting ranges, whose
+    // body can wait for a range that does not exist (design note 4).  A loop of no
+    // grain runs no body, so it gives no error.
+    template <typename Parts>
+    [[nodiscard]] static ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::GrainError>
+    check_range_count_(Parts const& parts, std::size_t grains) noexcept {
+        if constexpr (Parts::coupling == BodyCoupling::WaitOnEachOther) {
+            if (grains != 0 && grains < parts.ranges().raw()) [[unlikely]] {
+                return ::foundation::core::err(::foundation::core::GrainError::FewerGrainsThanRanges);
+            }
+        } else {
+            static_cast<void>(parts);
+            static_cast<void>(grains);
+        }
+        return ::foundation::core::Unit{};
+    }
 
     // Refuses the elements of a grain loop that two ranges could share (design
     // note 7).
@@ -2433,14 +2596,16 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
                 ::foundation::core::GrainPlan<Grain> plan, ::foundation::core::View<T const> run,
                 ::foundation::core::ViewMut<T, SlotBrand, SlotExtent>&& slots, Cuts<Outs...>&& outputs,
                 Body& body) noexcept {
+        check_stated_counts_<Parts, ::foundation::core::ViewMut<T, SlotBrand, SlotExtent>>();
         check_grain_elements_<T, Outs...>();
         check_grain_body_<Body>();
+        std::size_t const grains = plan.grain_count();
         auto checked = check_grain_call_<Inputs>(plan, run, slots, outputs.outs_, std::index_sequence_for<Outs...>{});
+        if (checked.is_ok()) checked = check_range_count_(parts, grains);
         if (checked.is_err()) [[unlikely]] {
             return checked;
         }
         check_run_apart_<Inputs>(run, slots, outputs.outs_, std::index_sequence_for<Outs...>{});
-        std::size_t const grains = plan.grain_count();
         using Loop = span_loop_<Inputs, Grain, T, SlotBrand, Body const, Outs...>;
         Loop const loop{
             .run = run,
@@ -2451,7 +2616,7 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
             .body = &body,
         };
         ::fixy::concurrent::CallShape const shape = shape_loop_of(parts, budget, grains);
-        if (shape.most_ranges.raw() <= 1) {
+        if (grains == 0 || shape.most_ranges.raw() <= 1) {
             run_span_(loop, 0, grains);
         } else if constexpr (Parts::coupling == BodyCoupling::WaitOnEachOther) {
             run_workers_<::fixy::concurrent::parallelism_rule_detail::kMaxFactor, &run_waiting_range_<Loop>>(
@@ -2482,14 +2647,16 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
     [[nodiscard]] static ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::GrainError>
     run_cuts_(Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBudget budget, ::foundation::core::GrainPlan<1> plan,
               Cuts<Outs...>&& outputs, Windows<Ins...> const& inputs, Body& body) noexcept {
+        check_stated_counts_<Parts, Outs...>();
         check_cut_elements_(outputs, inputs);
         check_cut_body_<Body>();
+        std::size_t const units = plan.units().raw();
         auto checked = check_cut_call_(plan, outputs.outs_, inputs.ins_, std::index_sequence_for<Outs...>{},
                                        std::index_sequence_for<Ins...>{});
+        if (checked.is_ok()) checked = check_range_count_(parts, units);
         if (checked.is_err()) [[unlikely]] {
             return checked;
         }
-        std::size_t const units = plan.units().raw();
         using Loop = cut_span_loop_<Body, ::foundation::core::Record<Outs...>, ::foundation::core::Record<Ins...>>;
         Loop const loop{
             .grains = units,
@@ -2498,7 +2665,7 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
             .body = &body,
         };
         ::fixy::concurrent::CallShape const shape = shape_loop_of(parts, budget, units);
-        if (shape.most_ranges.raw() <= 1) {
+        if (units == 0 || shape.most_ranges.raw() <= 1) {
             run_span_(loop, 0, units);
         } else if constexpr (Parts::coupling == BodyCoupling::WaitOnEachOther) {
             run_workers_<::fixy::concurrent::parallelism_rule_detail::kMaxFactor, &run_waiting_range_<Loop>>(
@@ -2656,6 +2823,20 @@ void for_each_grain_range(Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkB
                           ::foundation::core::ViewMut<T, SlotBrand, SlotExtent> slots, Cuts<Outs...> outputs,
                           Body body) = delete(CRUCIBLE_UNCOPIED_BODY_REFUSAL);
 
+// waiting_parts() with no count binds to this overload, so the refusal gives its
+// reason (design note 4).  The twin of for_each_cut below does the same.
+#define CRUCIBLE_UNCOUNTED_RANGES_REFUSAL                                                                            \
+    "waiting_parts() states no count of ranges, and a body that waits for a sibling counts on each of them.  State " \
+    "the count with waiting_parts(ranges) or waiting_parts<Count>()"
+
+template <::foundation::core::GrainInputs Inputs, std::size_t Grain, typename Ctx, typename T, typename SlotBrand,
+          std::size_t SlotExtent, typename... Outs, typename Body>
+void for_each_grain_range(Ctx const& ctx, WaitingParts parts, ::fixy::concurrent::WorkBudget budget,
+                          ::foundation::core::GrainPlan<Grain> plan,
+                          std::type_identity_t<::foundation::core::View<T const>> run,
+                          ::foundation::core::ViewMut<T, SlotBrand, SlotExtent> slots, Cuts<Outs...> outputs,
+                          Body body) = delete(CRUCIBLE_UNCOUNTED_RANGES_REFUSAL);
+
 // The loop over the units of a plan (design note 8).  The call checks each cut
 // output and each window one time, on the calling thread, and gives a
 // GrainError with no write.  Then the parts and the budget give the count W
@@ -2687,5 +2868,10 @@ template <typename Ctx, typename Parts, typename... Outs, typename... Ins, typen
 void for_each_cut(Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBudget budget,
                   ::foundation::core::GrainPlan<1> plan, Cuts<Outs...> outputs, Windows<Ins...> inputs,
                   Body body) = delete(CRUCIBLE_UNCOPIED_BODY_REFUSAL);
+
+template <typename Ctx, typename... Outs, typename... Ins, typename Body>
+void for_each_cut(Ctx const& ctx, WaitingParts parts, ::fixy::concurrent::WorkBudget budget,
+                  ::foundation::core::GrainPlan<1> plan, Cuts<Outs...> outputs, Windows<Ins...> inputs,
+                  Body body) = delete(CRUCIBLE_UNCOUNTED_RANGES_REFUSAL);
 
 }  // namespace fixy::spawn

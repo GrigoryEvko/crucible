@@ -20,7 +20,7 @@ struct ElementBrand final {};
                                       rig::core::ViewMut<rig::Element, ElementBrand>&& elements) noexcept {
     rig::LoopCtx const ctx{rig::eff::testing::bg()};
     static_cast<void>(::fixy::spawn::for_each_grain_range<rig::core::GrainInputs::Run>(
-        ctx, ::fixy::spawn::waiting_parts(), ::fixy::concurrent::WorkBudget{.read_bytes = 64},
+        ctx, ::fixy::spawn::waiting_parts<2>(), ::fixy::concurrent::WorkBudget{.read_bytes = 64},
         rig::core::GrainPlan<1>{::fixy::ElementCount{64}}, run, std::move(slots),
         ::fixy::spawn::cuts(std::move(elements)), [](auto range, auto part) noexcept {
             static_cast<void>(std::move(range).take_out());

@@ -112,6 +112,7 @@ template <class Parts>
         && tree::same_bits(cc::sum_by_tree_in_parallel(ctx, parts, tree::test_alloc(), tiny), runs.sum_of_tiny);
     float const reduced =
         cc::reduce_by_tree_in_parallel(ctx, parts, tree::test_alloc(), tiny, AddWithFactor{.factor = 1.0F})
+            .expect("the combine waits for no sibling")
             .expect("the run has elements");
     is_equal = is_equal && tree::same_bits(reduced, runs.sum_of_tiny);
     core::HeapArray<float> scanned = make_zeros(tiny.size());

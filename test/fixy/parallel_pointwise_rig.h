@@ -178,7 +178,7 @@ template <class E, std::size_t Rank, std::size_t Inputs, class Op, class Parts>
 }
 
 // The waiting parts of a loop of count ranges, each on a thread of its own.
-[[nodiscard]] inline ::fixy::spawn::WaitingParts waiting_ranges(std::uint32_t count) noexcept {
+[[nodiscard]] inline ::fixy::spawn::WaitingRanges<> waiting_ranges(std::uint32_t count) noexcept {
     return ::fixy::spawn::waiting_parts(::fixy::concurrent::RangeCount{count});
 }
 

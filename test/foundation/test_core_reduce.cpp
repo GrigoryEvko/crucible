@@ -810,6 +810,8 @@ enum class MintAnswer : std::uint8_t {
             return MintAnswer::RunCountMismatch;
         case ::foundation::core::GrainError::PartialOverlap:
             return MintAnswer::PartialOverlap;
+        // Only a loop of waiting ranges gives this error, and no mint does.
+        case ::foundation::core::GrainError::FewerGrainsThanRanges:
         default:
             return MintAnswer::Range;
     }

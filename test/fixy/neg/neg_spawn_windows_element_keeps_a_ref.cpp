@@ -26,7 +26,7 @@ int main() {
         ::fixy::FixedArray<std::size_t, 1> const strides{1};
         auto const window = rig::core::mint_strided_view(inputs.view(), sizes.view(), strides.view(), 0)
                                 .expect("the view of each element fits the run");
-        static_cast<void>(spawn::for_each_cut(ctx, spawn::waiting_parts(),
+        static_cast<void>(spawn::for_each_cut(ctx, spawn::waiting_parts<2>(),
                                               ::fixy::concurrent::WorkBudget{.read_bytes = 64},
                                               rig::core::GrainPlan<1>{::fixy::ElementCount{64}},
                                               spawn::cuts(std::move(out)), spawn::windows(window), store_local));

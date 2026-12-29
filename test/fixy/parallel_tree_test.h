@@ -35,7 +35,7 @@ using BgCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, ef
 
 // The waiting parts of a loop of count ranges, each range on a thread of its
 // own.
-[[nodiscard]] inline ::fixy::spawn::WaitingParts waiting_ranges(std::uint32_t count) noexcept {
+[[nodiscard]] inline ::fixy::spawn::WaitingRanges<> waiting_ranges(std::uint32_t count) noexcept {
     return ::fixy::spawn::waiting_parts(::fixy::concurrent::RangeCount{count});
 }
 

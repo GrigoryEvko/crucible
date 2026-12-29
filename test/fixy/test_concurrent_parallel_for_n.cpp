@@ -1,15 +1,15 @@
 // Tests of mint_parallel_for_n of fixy/concurrent/Spawn.h: a loop over a
 // region cut into a count of shards at run time.
 //
-// Each shard adds one more than its index to each of its elements, so the
-// region after the loop names the shard of each element.  Each count of
-// shards, from one to more shards than elements, gives the cut of
-// shard_start: each element in one shard, the first of each shard at its
-// ShardSpot, and no call for a shard of no element.  The loop runs on waiting
-// parts of a range for each shard and of 16 ranges, and on independent parts
-// of a host, with the count of the parallelism rule and with a stated count
-// of 8 ranges.  Shards that wait on each other end on waiting parts, and a
-// call of more shards than the ranges of its waiting parts ends the process.
+// Each shard writes its index, its first position and one more call into each of
+// its elements, so the region after the loop names the shard of each element.
+// Each count of shards, from one to more shards than elements, gives the cut of
+// shard_start: each element in one shard with one call, and the first of each
+// shard at its ShardSpot.  The loop runs on waiting parts, and on independent
+// parts of a host, with the count of the parallelism rule and with a stated count
+// of 8 ranges.  Shards that wait on each other end on waiting parts, also when a
+// shard holds no element, and a call of more waiting shards than the most threads
+// of a loop ends the process.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -18,6 +18,7 @@
 #include <fixy/concurrent/Spawn.h>
 #include <foundation/core/Arithmetic.h>
 #include <foundation/Platform.h>
+#include <foundation/Sharded.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/effects/Effect.h>
 
@@ -43,108 +44,109 @@ struct Cells {
 
 constexpr std::size_t kElements = 10007;
 
+// What the shard of an element writes into it.
+struct Mark {
+    std::size_t shard = 0;
+    std::size_t first = 0;
+    std::size_t calls = 0;
+};
+
 // Runs the loop of count shards on the parts over a fresh region, and gives
-// true when each element holds one more than the index of its shard, each
-// call got the first element of its shard, and each shard of an element got
-// one call.
+// true when each element holds the index of its shard, the first position of that
+// shard, and one call.  A tally counts the calls: one for each waiting shard, and one
+// for each independent shard that holds an element.
 template <class Parts>
 [[nodiscard]] bool loop_cuts_by_shard_start(Parts const& parts, std::uint32_t count) noexcept {
     BgCtx const ctx{eff::testing::bg()};
-    ::fixy::Atomic<std::uint64_t> calls{0};
-    ::fixy::Atomic<std::uint64_t> misplaced{0};
-    auto [is_cut, storage] = ::fixy::with_region<Cells>(
-        ::fixy::mint_heap_array(eff::testing::test().alloc, ::fixy::HeapCount<std::size_t>::constant<kElements>(),
-                                std::size_t{0}),
-        [&ctx, &parts, count, &calls, &misplaced](auto region) noexcept {
-            auto whole = spawn::mint_parallel_for_n(
-                ctx, parts, ::fixy::concurrent::WorkBudget{.read_bytes = 1 << 20}, std::move(region),
-                spawn::ShardCount{count}, spawn::reads(), [&calls, &misplaced, count](auto shard, auto spot) noexcept {
-                    static_cast<void>(calls.fetch_add_acq_rel(1));
-                    if (spot.first() != ::foundation::core::shard_start(kElements, count, spot.index())) {
-                        static_cast<void>(misplaced.fetch_add_acq_rel(1));
-                    }
-                    for (std::size_t& element : shard) {
-                        element += spot.index() + 1;
-                    }
-                });
-            return ::fixy::Record{whole.size() == kElements, std::move(whole)};
+    ::foundation::ShardedTally const calls{};
+    ::fixy::HeapArray<Mark> const marks = ::fixy::with_region<Cells>(
+        ::fixy::mint_heap_array(eff::testing::test().alloc, ::fixy::HeapCount<Mark>::constant<kElements>(), Mark{}),
+        [&ctx, &parts, count, &calls](auto region) noexcept {
+            return spawn::mint_parallel_for_n(ctx, parts, ::fixy::concurrent::WorkBudget{.read_bytes = 1 << 20},
+                                              std::move(region), spawn::ShardCount{count}, spawn::reads(),
+                                              [&calls](auto shard, auto spot) noexcept {
+                                                  calls.add(1);
+                                                  for (Mark& mark : shard) {
+                                                      mark.shard = spot.index();
+                                                      mark.first = spot.first();
+                                                      ++mark.calls;
+                                                  }
+                                              });
         });
-    std::uint64_t const shards_with_elements = count < kElements ? count : kElements;
-    bool is_each_in_its_shard = true;
+    bool is_each_in_its_shard = marks.size() == kElements;
     std::size_t index = 0;
     std::size_t shard = 0;
-    for (std::size_t const value : storage) {
+    for (Mark const& mark : marks) {
         while (::foundation::core::shard_start(kElements, count, shard + 1) <= index) {
             ++shard;
         }
-        is_each_in_its_shard = is_each_in_its_shard && value == shard + 1;
+        is_each_in_its_shard = is_each_in_its_shard && mark.shard == shard
+                            && mark.first == ::foundation::core::shard_start(kElements, count, shard)
+                            && mark.calls == 1;
         ++index;
     }
-    return is_cut && is_each_in_its_shard && misplaced.load_acquire() == 0
-        && calls.load_acquire() == shards_with_elements;
+    std::size_t const called = Parts::coupling == spawn::BodyCoupling::WaitOnEachOther
+                                 ? std::size_t{count}
+                                 : ::fixy::min(std::size_t{count}, kElements);
+    return is_each_in_its_shard && calls.read(eff::testing::test().nondet) == called;
 }
 
 constexpr ::fixy::FixedArray<std::uint32_t, 6> kCounts{1, 2, 3, 7, 64, 20000};
 
-// The counts of shards of waiting parts: at most the cap of their ranges.
+// The counts of waiting shards: at most the most threads of a loop.
 constexpr ::fixy::FixedArray<std::uint32_t, 5> kWaitingCounts{1, 2, 3, 7, 16};
 
 void test_waiting_parts_cut_by_shard_start() {
     for (std::uint32_t const count : kWaitingCounts) {
-        CRUCIBLE_TEST_ASSERT(
-            kTest, loop_cuts_by_shard_start(spawn::waiting_parts(::fixy::concurrent::RangeCount{count}), count));
-        CRUCIBLE_TEST_ASSERT(kTest,
-                             loop_cuts_by_shard_start(spawn::waiting_parts(::fixy::concurrent::RangeCount{16}), count));
+        CRUCIBLE_TEST_ASSERT(kTest, loop_cuts_by_shard_start(spawn::waiting_parts(), count));
     }
-    ::fixy::check::pass(kTest, "  waiting parts of a range for each shard cut each count of shards by shard_start\n");
+    ::fixy::check::pass(kTest, "  waiting parts cut each count of shards by shard_start\n");
 }
 
-// Runs a loop of shards that wait on each other on the parts: each shard
+// Runs a loop of count waiting shards over elements elements: each shard
 // arrives, then spins until each shard arrived.  It ends only when each shard
-// has a thread of its own.
-template <class Parts>
-[[nodiscard]] bool run_shards_that_wait(Parts const& parts, std::uint32_t count) noexcept {
+// has a call and a thread of its own.
+[[nodiscard]] bool run_shards_that_wait(std::uint32_t count, std::size_t elements) noexcept {
     BgCtx const ctx{eff::testing::bg()};
     ::fixy::Atomic<std::uint64_t> arrived{0};
-    auto [is_whole, storage] = ::fixy::with_region<Cells>(
+    ::fixy::HeapArray<std::size_t> const written = ::fixy::with_region<Cells>(
         ::fixy::mint_heap_array(
             eff::testing::test().alloc,
-            ::fixy::HeapCount<std::size_t>::expect_fits(count, "the count of the test fits a layout"), std::size_t{0}),
-        [&ctx, &parts, count, &arrived](auto region) noexcept {
-            auto whole = spawn::mint_parallel_for_n(ctx, parts, ::fixy::concurrent::WorkBudget{.read_bytes = 64},
-                                                    std::move(region), spawn::ShardCount{count}, spawn::reads(),
-                                                    [&arrived, count](auto shard, auto spot) noexcept {
-                                                        static_cast<void>(arrived.fetch_add_acq_rel(1));
-                                                        while (arrived.load_acquire() < count) {
-                                                            CRUCIBLE_SPIN_PAUSE;
-                                                        }
-                                                        for (std::size_t& element : shard) {
-                                                            element = spot.index() + 1;
-                                                        }
-                                                    });
-            return ::fixy::Record{whole.size() == count, std::move(whole)};
+            ::fixy::HeapCount<std::size_t>::expect_fits(elements, "the count of the test fits a layout"),
+            std::size_t{0}),
+        [&ctx, count, &arrived](auto region) noexcept {
+            return spawn::mint_parallel_for_n(
+                ctx, spawn::waiting_parts(), ::fixy::concurrent::WorkBudget{.read_bytes = 64}, std::move(region),
+                spawn::ShardCount{count}, spawn::reads(), [&arrived, count](auto shard, auto spot) noexcept {
+                    static_cast<void>(arrived.fetch_add_acq_rel(1));
+                    while (arrived.load_acquire() < count) {
+                        CRUCIBLE_SPIN_PAUSE;
+                    }
+                    for (std::size_t& element : shard) {
+                        element = spot.index() + 1;
+                    }
+                });
         });
-    std::size_t expected = 1;
-    bool is_each_set = true;
-    for (std::size_t const value : storage) {
-        is_each_set = is_each_set && value == expected;
-        ++expected;
+    bool is_each_set = written.size() == elements;
+    for (std::size_t const value : written) {
+        is_each_set = is_each_set && value != 0;
     }
-    return is_whole && is_each_set && arrived.load_acquire() == count;
+    return is_each_set && arrived.load_acquire() == count;
 }
 
-// Shards that wait on each other end on waiting parts of a range for each
-// shard, also on parts of more ranges than shards.
+// Each waiting shard gets a call on a thread of its own, also a shard with no
+// element, so a sibling that waits for it ends.
 void test_waiting_shards_wait_on_each_other() {
-    CRUCIBLE_TEST_ASSERT(kTest, run_shards_that_wait(spawn::waiting_parts(::fixy::concurrent::RangeCount{2}), 2));
-    CRUCIBLE_TEST_ASSERT(kTest, run_shards_that_wait(spawn::waiting_parts(::fixy::concurrent::RangeCount{16}), 4));
-    ::fixy::check::pass(kTest, "  shards that wait on each other each take a thread of their own\n");
+    CRUCIBLE_TEST_ASSERT(kTest, run_shards_that_wait(2, 2));
+    CRUCIBLE_TEST_ASSERT(kTest, run_shards_that_wait(4, 4));
+    CRUCIBLE_TEST_ASSERT(kTest, run_shards_that_wait(4, 1));
+    CRUCIBLE_TEST_ASSERT(kTest, run_shards_that_wait(16, 0));
+    ::fixy::check::pass(kTest, "  shards that wait on each other each take a call and a thread of their own\n");
 }
 
-// The default waiting parts state one range, so a loop of two shards that
-// wait on each other ends the process, where one thread for both would never
-// end.
-void run_two_shards_on_one_range() noexcept { static_cast<void>(run_shards_that_wait(spawn::waiting_parts(), 2)); }
+// A loop has at most 16 threads, and two of 17 waiting shards on one thread would
+// never end.
+void run_more_waiting_shards_than_threads() noexcept { static_cast<void>(run_shards_that_wait(17, 17)); }
 
 void test_independent_parts_cut_by_shard_start() {
     ::fixy::Box<pool_host_rig::Host> const host = pool_host_rig::mint_host();
@@ -165,8 +167,8 @@ void test_independent_parts_cut_by_shard_start() {
 int main() {
     ::fixy::check::pass(kTest, "test_concurrent_parallel_for_n:\n");
     // The death case runs while the process has one thread.
-    ::fixy::check::expect_dies(kTest, run_two_shards_on_one_range,
-                               ::fixy::TextView{"parts.ranges().raw() >= shards.raw()"});
+    ::fixy::check::expect_dies(kTest, run_more_waiting_shards_than_threads,
+                               ::fixy::TextView{"parallelism_rule_detail::kMaxFactor"});
     test_waiting_parts_cut_by_shard_start();
     test_waiting_shards_wait_on_each_other();
     test_independent_parts_cut_by_shard_start();

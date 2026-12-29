@@ -132,8 +132,10 @@ write_pointwise_in_ranges_(Ctx const& ctx, Parts parts, ::foundation::core::Stri
         std::size_t const positions = whole.size(first_axis);
         WorkBudget const budget = detail::pointwise_budget_<Inputs...>(whole);
         // A walk of one range of the loop takes write_pointwise on the calling
-        // thread: one plan, and the tiles of one cut.
-        bool const is_one_thread = spawn::count_loop_ranges(parts, budget, positions) < 2;
+        // thread: one plan, and the tiles of one cut.  The walk of a range waits for
+        // no other range, so waiting parts take at most one range for each position.
+        auto const ranges = spawn::parts_with_at_most(parts, positions);
+        bool const is_one_thread = spawn::count_loop_ranges(ranges, budget, positions) < 2;
         if (!is_same_shape || whole.count() == 0 || positions < 2 || is_one_thread) {
             return core::write_pointwise(out, op, inputs...);
         }
@@ -157,9 +159,9 @@ write_pointwise_in_ranges_(Ctx const& ctx, Parts parts, ::foundation::core::Stri
         // body of the spans, and its result holds no borrow.
         auto [looped, back] = core::reborrow(
             std::move(out),
-            [&ctx, &parts, budget, positions, span_body,
+            [&ctx, &ranges, budget, positions, span_body,
              ... reads = detail::read_only_(core::detail::plain_view_of_(inputs))](Unique lent_out) noexcept {
-                return spawn::for_each_cut(ctx, parts, budget, core::GrainPlan<1>{core::ElementCount{positions}},
+                return spawn::for_each_cut(ctx, ranges, budget, core::GrainPlan<1>{core::ElementCount{positions}},
                                            spawn::cuts(std::move(lent_out)), spawn::windows(reads...), span_body);
             });
         out = std::move(back);
@@ -185,7 +187,7 @@ inline namespace CRUCIBLE_SIMD_TARGET {
 // span, and O(rank) for the cut of the views of each span.
 template <typename Ctx, typename Parts, class T, std::size_t Rank, class Brand, class Op, class... Inputs>
     requires(Rank != ::foundation::core::dynamic_rank)
-         && spawn::CtxRunsParts<Parts, Ctx> && ::foundation::core::CanWritePointwise<Op, T, Rank, Inputs...>
+         && spawn::CtxRunsRanges<Parts, Ctx> && ::foundation::core::CanWritePointwise<Op, T, Rank, Inputs...>
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::ShapeMismatch>
 write_pointwise_in_parallel(Ctx const& ctx, Parts parts, ::foundation::core::StridedViewMut<T, Rank, Brand>& out, Op op,
                             Inputs const&... inputs) noexcept {

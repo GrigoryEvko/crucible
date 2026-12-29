@@ -253,7 +253,11 @@ struct PlanCombine {
                                           View<Atomic<std::uint32_t> const>{step_of_left.view()},
                                           ::foundation::core::share_atomic_cells(fired_counts),
                                           ::foundation::core::share_atomic_cells(stray_counts), leaves};
-                result = ::fixy::concurrent::reduce_by_tree_in_parallel(ctx, parts, tree::test_alloc(), run, combine)
+                // The combine only counts, so a short run takes one range for each grain.
+                auto const ranges =
+                    ::fixy::spawn::parts_with_at_most(parts, ::fixy::concurrent::count_parallel_tree_partials(leaves));
+                result = ::fixy::concurrent::reduce_by_tree_in_parallel(ctx, ranges, tree::test_alloc(), run, combine)
+                             .expect("each range has a grain")
                              .expect("the run has leaves");
             });
         });
@@ -426,6 +430,7 @@ template <std::size_t Shards, class Parts>
             fold_output(reduces, ::fixy::concurrent::reduce_by_tree_in_parallel(
                                      ctx, parts, tree::test_alloc(), word_view.window(0, count).expect("the run fits"),
                                      ::crucible::test::golden::Mix{})
+                                     .expect("the combine waits for no sibling")
                                      .expect("the run has elements"));
     }
 

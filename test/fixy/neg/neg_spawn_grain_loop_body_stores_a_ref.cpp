@@ -16,7 +16,7 @@ int main() {
     auto const back = rig::core::with_mut(rig::make_items(), [&ctx, run = read.view()](auto slots) noexcept -> int {
         rig::Cell cell{rig::Slot{rig::core::none}};
         static_cast<void>(::fixy::spawn::for_each_grain_range<rig::core::GrainInputs::Run>(
-            ctx, ::fixy::spawn::waiting_parts(), ::fixy::concurrent::WorkBudget{.read_bytes = 64},
+            ctx, ::fixy::spawn::waiting_parts<2>(), ::fixy::concurrent::WorkBudget{.read_bytes = 64},
             rig::core::GrainPlan<1>{::fixy::ElementCount{64}}, run, std::move(slots), ::fixy::spawn::cuts(),
             [&cell](auto range) noexcept {
                 static_cast<void>(std::move(range).take_out());

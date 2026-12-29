@@ -7,17 +7,13 @@
 #include <fixy/check/Check.h>
 #include <fixy/concurrent/Spawn.h>
 
-#include <cstdint>
-
 #include "shard_body_rig.h"
 
 namespace bodies = shard_body_rig;
 
 int main() {
     constexpr ::fixy::TestRunnerCtx test{stored_borrow_rig::eff::testing::test()};
-    auto const make_parts = []() noexcept {
-        return ::fixy::spawn::waiting_parts(::fixy::concurrent::RangeCount{std::uint32_t{bodies::kShards}});
-    };
+    auto const make_parts = []() noexcept { return ::fixy::spawn::waiting_parts(); };
     constexpr ::fixy::concurrent::WorkBudget budget{.read_bytes = 64};
     bodies::check_each_body<bodies::Loop::Counted>(make_parts, budget);
     bodies::check_each_body<bodies::Loop::Fixed>(make_parts, budget);

@@ -11065,6 +11065,9 @@ fixy_test(test_concurrent_parallel_reads)
 # test_concurrent_shard_results sums the windows of a run on independent shards,
 # and each shard writes its sum into its own element of a region of the results.
 fixy_test(test_concurrent_shard_results)
+# test_sibling_waits_end runs a body that waits for a sibling in each of the four
+# loops and in a reduce on waiting parts, and each wait ends.
+fixy_test(test_sibling_waits_end)
 # test_nested_independent_loops runs a loop inside each part of an outer loop on
 # one host, and the parts of both loops add their progress to a tally.
 fixy_test(test_nested_independent_loops)
@@ -11243,6 +11246,20 @@ fixy_neg_compile_test(neg_spawn_grain_loop_element_keeps_a_ref
   "static assertion failed: for_each_grain_range: each range reads the run while a second range writes its slots"
   "non-constant condition for static assertion"
   "error: .__builtin_unreachable\\(\\). is not a constant expression")
+# A body on waiting ranges counts on each sibling.  So a loop of ranges takes only a stated
+# count, and it does not compile when the types show more ranges than grains.
+fixy_neg_compile_test(neg_spawn_grain_loop_waiting_parts_with_no_count
+  "use of deleted function .void fixy::spawn::for_each_grain_range\\(const Ctx&, WaitingParts"
+  "waiting_parts\\(\\) states no count of ranges, and a body that waits for a sibling counts on each of them")
+fixy_neg_compile_test(neg_spawn_cut_loop_waiting_parts_with_no_count
+  "use of deleted function .void fixy::spawn::for_each_cut\\(const Ctx&, WaitingParts"
+  "State the count with waiting_parts\\(ranges\\) or waiting_parts<Count>\\(\\)")
+fixy_neg_compile_test(neg_spawn_grain_loop_more_ranges_than_slots
+  "static assertion failed: a loop of ranges: waiting_parts states more ranges than the slots or a cut output hold grains"
+  "State at most one range for each grain")
+fixy_neg_compile_test(neg_spawn_cut_loop_more_ranges_than_units
+  "static assertion failed: a loop of ranges: waiting_parts states more ranges than the slots or a cut output hold grains"
+  "A body that waits for a sibling would wait for a range that does not exist")
 
 # The fourth part of the match of the reductions and their nets: the parallel
 # forms follow the tree plan and the scan plan of runs of some grains.  The

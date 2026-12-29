@@ -16,7 +16,7 @@ int main() {
     test_owned_region::Arena arena = test_owned_region::region_arena();
     auto region = ::fixy::mint_owned_region<int>(rig::eff::testing::test().alloc, arena, ::fixy::ElementCount{16},
                                                  ::foundation::permissions::mint_permission_root<rig::Written>());
-    ::fixy::spawn::mint_parallel_for_n(ctx, ::fixy::spawn::waiting_parts(::fixy::concurrent::RangeCount{2}),
+    ::fixy::spawn::mint_parallel_for_n(ctx, ::fixy::spawn::waiting_parts(),
                                        ::fixy::concurrent::WorkBudget{.read_bytes = 64}, std::move(region),
                                        ::fixy::spawn::ShardCount{2}, ::fixy::spawn::reads(),
                                        [table = rig::make_items()](auto, auto) noexcept { static_cast<void>(table); });

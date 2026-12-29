@@ -7,6 +7,7 @@
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Ref.h>
+#include <foundation/core/Region.h>
 #include <foundation/core/StaticText.h>
 
 namespace fixy::spawn::detail::spawn_self_test {
@@ -216,5 +217,37 @@ static_assert(independent_body_policy<SpawnCtx<eff::Effect::Bg, eff::Effect::All
               == ::foundation::closure::SiblingWaits::Refused);
 static_assert(independent_body_policy<SpawnCtx<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::Nondet>>.waits
               == ::foundation::closure::SiblingWaits::RefusedWithNondet);
+
+// ── The parts that can wait on each other ───────────────────────────
+
+// An element that gives the tag of Nondet gives it to the whole call.
+using ::foundation::closure::SiblingWaits;
+struct GivesTheTag {
+    float value = 0.0F;
+    ::foundation::effects::cap::Nondet tag;
+};
+static_assert(loop_waits<BodyCoupling::Independent> == SiblingWaits::Refused);
+static_assert(loop_waits<BodyCoupling::Independent, float, int const> == SiblingWaits::Refused);
+static_assert(loop_waits<BodyCoupling::Independent, float, GivesTheTag const> == SiblingWaits::RefusedWithNondet);
+static_assert(loop_waits<BodyCoupling::WaitOnEachOther, GivesTheTag> == SiblingWaits::Open);
+
+// A loop of shards takes the parts with no count, and a loop of ranges takes the parts
+// of a stated count.  A type states 1 to 16 ranges.
+static_assert(ShardParts<WaitingParts> && !RangeParts<WaitingParts>);
+static_assert(RangeParts<WaitingRanges<>> && RangeParts<WaitingRanges<4>> && !ShardParts<WaitingRanges<4>>);
+static_assert(!WaitingRangeCount<0> && WaitingRangeCount<1> && WaitingRangeCount<16> && !WaitingRangeCount<17>);
+static_assert(waiting_parts<4>().ranges().raw() == 4 && waiting_parts<4>().with_at_most(3).ranges().raw() == 3);
+static_assert(waiting_parts<4>().with_at_most(9).ranges().raw() == 4);
+static_assert(waiting_parts<4>().with_at_most(0).ranges().raw() == 1);
+
+// The types refuse more ranges than grains only when they state both counts.
+struct UnitsBrand final {};
+template <std::size_t Extent>
+using Units = ::foundation::core::ViewMut<float, UnitsBrand, Extent>;
+static_assert(states_fewer_grains_<WaitingRanges<4>, Units<3>> && !states_fewer_grains_<WaitingRanges<4>, Units<4>>);
+static_assert(states_fewer_grains_<WaitingRanges<4>, Units<9>, Units<3>>);
+static_assert(!states_fewer_grains_<WaitingRanges<>, Units<3>>);
+static_assert(!states_fewer_grains_<WaitingRanges<4>, Units<::foundation::core::dynamic_extent>>);
+static_assert(!states_fewer_grains_<WaitingRanges<4>>);
 
 }  // namespace fixy::spawn::detail::spawn_self_test

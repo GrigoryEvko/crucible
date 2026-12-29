@@ -23,9 +23,9 @@ int main() {
     // The body states its result, so the refusal of reads() is the one error of the fixture.
     auto const run = [&ctx, store_local]<class Region>(Region region) noexcept -> Region {
         ::fixy::FixedArray<rig::KeepsARef, 1> const inputs{};
-        auto whole = spawn::mint_parallel_for_n(ctx, spawn::waiting_parts(::fixy::concurrent::RangeCount{2}),
-                                                ::fixy::concurrent::WorkBudget{.read_bytes = 64}, std::move(region),
-                                                spawn::ShardCount{2}, spawn::reads(inputs), store_local);
+        auto whole =
+            spawn::mint_parallel_for_n(ctx, spawn::waiting_parts(), ::fixy::concurrent::WorkBudget{.read_bytes = 64},
+                                       std::move(region), spawn::ShardCount{2}, spawn::reads(inputs), store_local);
         CRUCIBLE_FATAL_INVARIANT(inputs.at(rig::core::index<0>()).read() == 7);
         return whole;
     };
