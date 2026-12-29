@@ -10,6 +10,7 @@
 #include <crucible/cipher/FederationProtocol.h>
 #include <fixy/os/Fs.h>
 #include <foundation/core/Oracle.h>
+#include <foundation/core/Sort.h>
 #include <foundation/os/PathText.h>
 #include <foundation/reflect/Mix.h>
 
@@ -369,6 +370,8 @@ struct IndexLine {
     std::uint64_t last = 0;
     std::uint64_t count = 0;
     std::uint64_t hash = 0;
+
+    [[nodiscard]] constexpr bool operator==(IndexLine const& other) const noexcept = default;
 };
 
 [[nodiscard]] ::fixy::Option<IndexLine> parse_index_line_(::fixy::TextView line) noexcept {
@@ -379,29 +382,37 @@ struct IndexLine {
     CRUCIBLE_TRY(last, parse_decimal_(last_split.head));
     CRUCIBLE_TRY(count, parse_decimal_(count_split.head));
     CRUCIBLE_TRY(hash, parse_hex_field_(count_split.tail));
-    if (first > last) return ::fixy::none;
+    // The highest value of the word is no step of a log (next_step_ of
+    // fixy/session/EventLog.h).
+    if (first > last || last == ::fixy::max_of<std::uint64_t>) return ::fixy::none;
     return ::fixy::some(IndexLine{.first = first, .last = last, .count = count, .hash = hash});
 }
 
-// True when lines holds a line equal to line.  The lines are in the order of
-// their first steps, so the search halves its range at each step.
-// Complexity: O(log n) in the number of lines.
-[[nodiscard]] bool holds_index_line_(::fixy::SegmentList<IndexLine> const& lines, IndexLine const& line) noexcept {
-    std::size_t low = 0;
-    std::size_t high = lines.size();
-    while (low < high) {
-        const std::size_t middle = low + (high - low) / 2;
-        if (lines.get(middle).expect("the middle is inside the lines")->first < line.first) {
-            low = middle + 1;
-        } else {
-            high = middle;
-        }
+// The lines of an index in the order of their first steps, and two lines with the same
+// first step in the order of the file.  The list of the lines ends here, so the load holds
+// one copy of them.  Complexity: the complexity of a stable sort, with two arrays of the
+// count of the lines.
+[[nodiscard]] ::fixy::HeapArray<IndexLine> sort_index_lines_(::foundation::effects::Alloc allocation,
+                                                             ::fixy::SegmentList<IndexLine> lines) noexcept {
+    const auto count =
+        ::fixy::HeapCount<IndexLine>::expect_fits(lines.size(), "the lines of a read index fit a layout");
+    ::fixy::HeapArray<IndexLine> sorted = ::fixy::mint_heap_array(allocation, count, IndexLine{});
+    std::size_t place = 0;
+    for (IndexLine const& line : lines) {
+        sorted.set(place, line);
+        ++place;
     }
-    for (auto const found : lines.get(low)) {
-        return found->first == line.first && found->last == line.last && found->count == line.count
-            && found->hash == line.hash;
-    }
-    return false;
+    ::fixy::HeapArray<IndexLine> room = ::fixy::mint_heap_array(allocation, count, IndexLine{});
+    bool is_sorted = false;
+    sorted = ::fixy::with_mut(std::move(sorted), [&room, &is_sorted](auto run) noexcept {
+        room = ::fixy::with_mut(std::move(room), [&run, &is_sorted](auto scratch) noexcept {
+            is_sorted = ::foundation::core::sort_stably(std::move(run), std::move(scratch),
+                                                        ::foundation::core::order_by_key(&IndexLine::first))
+                            .is_ok();
+        });
+    });
+    CRUCIBLE_FATAL_INVARIANT(is_sorted);
+    return sorted;
 }
 
 // The name of the batch file of hash in its session directory:
@@ -860,12 +871,34 @@ Cipher::PersistResult Cipher::persist_window_(FileCtx const& file_ctx, OpenView 
     return persist_session_events_(file_ctx, view, allocation, window_events.view(), window_images.view());
 }
 
-Cipher::SessionEventLoad Cipher::load_session_events_(FileCtx const& file_ctx, OpenView const&,
-                                                      ::foundation::effects::Alloc allocation,
-                                                      ::fixy::session::SessionTagId session,
-                                                      ::fixy::session::RestoredSessionEventLog& into,
-                                                      ::fixy::session::StepId from_step) const {
-    SessionEventLoad account{};
+cipher::SessionLoad Cipher::load_session_events_(FileCtx const& file_ctx, OpenView const&,
+                                                 ::foundation::effects::Alloc allocation,
+                                                 ::fixy::session::SessionTagId session,
+                                                 ::fixy::session::StepId from_step) const {
+    ::fixy::Box<::fixy::session::RestoredSessionEventLog> log =
+        ::fixy::mint_box<::fixy::session::RestoredSessionEventLog>(allocation, allocation, session);
+    ::fixy::SegmentList<cipher::StepRange> gaps{};
+    const cipher::SessionLoadAccount account = fill_session_log_(file_ctx, allocation, *log, from_step, gaps);
+    for (cipher::StepRange const& gap : gaps) {
+        ::fixy::report(::fixy::Sink::Err,
+                       "[crucible] the Cipher store lacks the steps {} to {} of a session: no batch that the load can "
+                       "take holds them\n",
+                       gap.first.raw(), gap.last.raw());
+    }
+    const bool is_gapless = gaps.size() == 0 && account.index_read == cipher::IndexRead::whole
+                         && account.skipped_batches == 0 && account.contradicting_batches == 0;
+    if (is_gapless) {
+        return cipher::SessionLoad{cipher::GaplessSession{std::move(log), account.cut_index_bytes}};
+    }
+    return cipher::SessionLoad{cipher::PartialSession{std::move(log), account, std::move(gaps)}};
+}
+
+cipher::SessionLoadAccount Cipher::fill_session_log_(FileCtx const& file_ctx, ::foundation::effects::Alloc allocation,
+                                                     ::fixy::session::RestoredSessionEventLog& log,
+                                                     ::fixy::session::StepId from_step,
+                                                     ::fixy::SegmentList<cipher::StepRange>& gaps) const {
+    const ::fixy::session::SessionTagId session = log.session();
+    cipher::SessionLoadAccount account{};
     // A session with no directory or no index holds no event, and the index
     // reads whole.  Each other error of the open or of the read refuses the
     // load: a read that stops gives a part of the index, and the account
@@ -881,7 +914,7 @@ Cipher::SessionEventLoad Cipher::load_session_events_(FileCtx const& file_ctx, O
         return ::fixy::fs::open_directory_at(ctx, root_directory_.ref(), session_directory.c_text());
     });
     if (opened.is_err()) {
-        if (!opened.err().is_some_and(is_missing)) account.index_read = IndexRead::refused;
+        if (!opened.err().is_some_and(is_missing)) account.index_read = cipher::IndexRead::refused;
         return account;
     }
     auto session_dir = std::move(opened).expect("an open with no error gives the directory");
@@ -902,14 +935,14 @@ Cipher::SessionEventLoad Cipher::load_session_events_(FileCtx const& file_ctx, O
                                                           ::fixy::ByteCount{MAX_INDEX_BYTES}, take_record);
         });
     if (read.is_err()) {
-        if (!read.is_err_and(is_missing_file_)) account.index_read = IndexRead::refused;
+        if (!read.is_err_and(is_missing_file_)) account.index_read = cipher::IndexRead::refused;
         return account;
     }
     const ::fixy::fs::FramesPastDamage found = past_damage_of_(read);
     account.cut_index_bytes = found.torn_bytes;
     account.damaged_index_bytes = found.damaged_bytes;
     for (const ::fixy::fs::LogDamage damage : found.first_damage) {
-        account.index_read = IndexRead::damaged;
+        account.index_read = cipher::IndexRead::damaged;
         ::fixy::report(::fixy::Sink::Err,
                        "[crucible] the index of a session of the Cipher store holds {} damaged bytes, the first at the "
                        "offset {}: the load gives the batches of its whole lines, and it can miss a stored batch\n",
@@ -921,13 +954,6 @@ Cipher::SessionEventLoad Cipher::load_session_events_(FileCtx const& file_ctx, O
                        "of the host cut its append, and the next persist of the session removes the bytes\n",
                        account.cut_index_bytes.raw());
     }
-
-    uint64_t highest_loaded = from_step.raw();
-    bool have_loaded = false;
-    // The lines of the loaded batches.  Each loaded batch starts after the
-    // last step that the load held before it, so the lines are in the order
-    // of their first steps.
-    ::fixy::SegmentList<IndexLine> loaded_lines{};
 
     // The events of the batch of one index line and the images of their
     // payloads, or the reason that the load skips the batch.  The hashes
@@ -1054,72 +1080,99 @@ Cipher::SessionEventLoad Cipher::load_session_events_(FileCtx const& file_ctx, O
         }
         if (!has_each_digest) return ::fixy::err(LoadError::batch_image_digest);
 
-        // The steps of the batch are consecutive, so a batch whose first
-        // step is at or before the last step of the load overlaps the steps
-        // of the load.  The check comes after each check of the batch
-        // itself, so a second line of a batch that does not read or does not
-        // hold its form gives the reason of the batch.
-        if (have_loaded && first <= highest_loaded) return ::fixy::err(LoadError::batch_steps_mismatch);
         ::fixy::HeapArray<std::byte> images = ::fixy::mint_heap_array_copy<std::byte>(
             allocation, view.payload.window(kSessionEventBatchHeaderBytes + events_bytes, image_bytes)
                             .expect("the images lie after the records"));
         return BatchContents{.events = std::move(events), .images = std::move(images)};
     };
 
-    // Loads the events of the batch of one index line, or reports the reason
-    // that the load skips the batch.
-    const auto load_line = [&](IndexLine const& index_line) noexcept {
-        if (index_line.last < from_step.raw()) return;
-        // A writer that stores a batch again appends its line again, and the
-        // load holds the events of that batch.  Each other line whose first
-        // step the load holds names a batch that overlaps the events of the
-        // load, and the check of the batch skips it with a report.
-        const bool is_loaded_again =
-            have_loaded && index_line.last <= highest_loaded && holds_index_line_(loaded_lines, index_line);
-        if (is_loaded_again) return;
+    // The first step that the log lacks.  The steps of a persisted log start at 1.  The
+    // decoder of an index line gives no last step at the ceiling of the word, because no
+    // log writes it, so the step after a last one does not wrap.
+    const std::uint64_t first_wanted = ::fixy::max(from_step.raw(), std::uint64_t{1});
+    std::uint64_t next_step = first_wanted;
 
+    const auto report_line = [](IndexLine const& index_line, LoadError reason) noexcept {
+        const ::fixy::FixedText<16> hash_digits = hex_digits_(index_line.hash);
+        ::fixy::report(::fixy::Sink::Err,
+                       "[crucible] the Cipher store skips the session-event batch {} of the steps {} to {}: {}\n",
+                       hash_digits.view(), index_line.first, index_line.last, load_error_text(reason));
+    };
+
+    // True when the log holds the event of each step of the batch that it has already.
+    // The lines come in the order of their first steps, so the log holds the steps from
+    // the first one of the batch to next_step - 1 with no gap, and they are its last
+    // events.  An image has another place in the log than in its batch, and its digest
+    // is a part of the event, so the compare needs no byte of an image.
+    const auto agrees_with_log = [&log, &next_step, first_wanted](BatchContents const& batch) noexcept {
+        const auto held = log.events();
+        for (const SessionEvent& event : batch.events.view()) {
+            const std::uint64_t step = event.step_id().raw();
+            if (step < first_wanted) continue;
+            if (step >= next_step) break;
+            const std::size_t behind = ::fixy::narrow<std::size_t>(next_step - step).expect("the log holds the step");
+            if (!held.get(held.size() - behind).expect("the log holds the step")->records_same_step(event))
+                return false;
+        }
+        return true;
+    };
+
+    // Puts the events of the batch from next_step on into the log.  The images of the
+    // events before it stay out with their events.
+    const auto append_batch = [&log, &next_step](BatchContents const& batch) noexcept {
+        std::size_t image_offset = 0;
+        for (const SessionEvent& event : batch.events.view()) {
+            const std::size_t length = image_length_of_event(event);
+            if (event.step_id().raw() >= next_step) {
+                if (image_of_event(event).is_some()) {
+                    log.restore(event, batch.images.view()
+                                           .window(image_offset, length)
+                                           .expect("the check of the batch puts each image in its bytes"));
+                } else {
+                    log.restore(event);
+                }
+            }
+            image_offset += length;
+        }
+    };
+
+    // Loads the batch of one index line, or reports the reason that the load takes no
+    // event of it.
+    const auto load_line = [&](IndexLine const& index_line) noexcept {
         read_checked_batch(index_line)
             .match(
                 [&](BatchContents batch) noexcept {
-                    // The steps of the batch are first, first + 1, ..., last,
-                    // and last is at or after from_step.  So the events at
-                    // from_step or after are one suffix of the batch, and it
-                    // is not empty.  The images of the events before the
-                    // suffix stay out of the restored log with their events.
-                    const std::uint64_t skipped =
-                        from_step.raw() > index_line.first ? from_step.raw() - index_line.first : std::uint64_t{0};
-                    std::uint64_t place = 0;
-                    std::size_t image_offset = 0;
-                    for (const SessionEvent& event : batch.events.view()) {
-                        const std::size_t length = image_length_of_event(event);
-                        if (place >= skipped) {
-                            if (image_of_event(event).is_some()) {
-                                into.restore(event, batch.images.view()
-                                                        .window(image_offset, length)
-                                                        .expect("the check of the batch puts each image in its bytes"));
-                            } else {
-                                into.restore(event);
-                            }
-                        }
-                        image_offset += length;
-                        ++place;
+                    if (!agrees_with_log(batch)) {
+                        report_line(index_line, LoadError::batch_contradicts_log);
+                        ++account.contradicting_batches;
+                        return;
                     }
-                    loaded_lines.append(allocation, index_line);
-                    highest_loaded = index_line.last;
-                    have_loaded = true;
+                    if (index_line.last < next_step) return;
+                    if (index_line.first > next_step) {
+                        gaps.append(allocation,
+                                    cipher::StepRange{.first = ::fixy::session::StepId{next_step},
+                                                      .last = ::fixy::session::StepId{index_line.first - 1}});
+                    }
+                    append_batch(batch);
+                    next_step = index_line.last + 1;
                 },
                 [&](LoadError reason) noexcept {
-                    const ::fixy::FixedText<16> hash_digits = hex_digits_(index_line.hash);
-                    ::fixy::report(
-                        ::fixy::Sink::Err,
-                        "[crucible] the Cipher store skips the session-event batch {} of the steps {} to {}: {}\n",
-                        hash_digits.view(), index_line.first, index_line.last, load_error_text(reason));
+                    report_line(index_line, reason);
                     ++account.skipped_batches;
                 });
     };
 
-    for (IndexLine const& index_line : index_lines) {
+    // A writer that stores a batch again appends its line again.  When the second line
+    // stands directly behind the first one here, the load reads the batch one time.
+    ::fixy::Option<IndexLine> loaded{};
+    const ::fixy::HeapArray<IndexLine> sorted_lines = sort_index_lines_(allocation, std::move(index_lines));
+    for (IndexLine const& index_line : sorted_lines) {
+        const bool is_loaded_again =
+            loaded.is_some_and([&index_line](IndexLine const& before) noexcept { return before == index_line; });
+        if (index_line.last < first_wanted || is_loaded_again) continue;
+        const std::uint64_t before = next_step;
         load_line(index_line);
+        if (next_step != before) loaded = ::fixy::some(index_line);
     }
     return account;
 }

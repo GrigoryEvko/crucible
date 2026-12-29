@@ -351,15 +351,34 @@ inline void run_cipher_store(::fixy::View<std::byte const> bytes) noexcept {
             [](LoadError) {});
     }
 
-    ::fixy::session::RestoredSessionEventLog restored{test_alloc(), ::fixy::session::SessionTagId{session_raw}};
-    static_cast<void>(cipher.load_session_events(kHarnessCtx, view, test_alloc(),
-                                                 ::fixy::session::SessionTagId{session_raw}, restored));
-    for (const SessionEvent& event : restored.events()) {
-        CRUCIBLE_FUZZ_CLAIM("cipher_store", names_enumerator(event.op()));
-        CRUCIBLE_FUZZ_CLAIM("cipher_store", event.session().raw() == session_raw);
-        auto const record = event.encode();
-        CRUCIBLE_FUZZ_CLAIM("cipher_store", ::fixy::session::decode_session_log(test_alloc(), record.view()).is_ok());
-    }
+    // The steps of a gapless session have no hole, and each gap of a partial one lies
+    // before a step of its log.
+    const auto claim_events = [session_raw](::fixy::session::RestoredSessionEventLog const& restored, bool is_gapless) {
+        std::uint64_t before = 0;
+        for (const SessionEvent& event : restored.events()) {
+            CRUCIBLE_FUZZ_CLAIM("cipher_store", names_enumerator(event.op()));
+            CRUCIBLE_FUZZ_CLAIM("cipher_store", event.session().raw() == session_raw);
+            CRUCIBLE_FUZZ_CLAIM("cipher_store", event.step_id().raw() > before);
+            CRUCIBLE_FUZZ_CLAIM("cipher_store", !is_gapless || event.step_id().raw() == before + 1);
+            before = event.step_id().raw();
+            auto const record = event.encode();
+            CRUCIBLE_FUZZ_CLAIM("cipher_store",
+                                ::fixy::session::decode_session_log(test_alloc(), record.view()).is_ok());
+        }
+        return before;
+    };
+    const cipher::SessionLoad loaded_session =
+        cipher.load_session_events(kHarnessCtx, view, test_alloc(), ::fixy::session::SessionTagId{session_raw});
+    loaded_session.match(
+        [&claim_events](cipher::GaplessSession const& session) {
+            static_cast<void>(claim_events(session.log(), true));
+        },
+        [&claim_events](cipher::PartialSession const& session) {
+            const std::uint64_t last = claim_events(session.log_with_gaps(), false);
+            for (cipher::StepRange const& gap : session.gaps()) {
+                CRUCIBLE_FUZZ_CLAIM("cipher_store", gap.first.raw() <= gap.last.raw() && gap.last.raw() < last);
+            }
+        });
 
     // A commit at the last step of the log, or at step zero when the log
     // holds no commit.

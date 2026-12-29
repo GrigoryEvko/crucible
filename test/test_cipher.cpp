@@ -100,23 +100,30 @@ static void commit_head(crucible::Cipher& cipher, crucible::Cipher::OpenView con
                                                 .last = ::fixy::session::StepId{first + count - 1}};
 }
 
-// The events of a load, copied out of the restored log that the load fills,
-// and the account of the load.
+// The events of a load, copied out of its restored log, and the parts of its account.
+// A gapless load skipped no batch and read the whole index.
 struct LoadedEvents {
     ::fixy::SegmentList<crucible::Cipher::SessionEvent> events{};
     std::size_t skipped_batches = 0;
-    crucible::Cipher::IndexRead index_read = crucible::Cipher::IndexRead::whole;
+    crucible::cipher::IndexRead index_read = crucible::cipher::IndexRead::whole;
 };
 
 [[nodiscard]] static LoadedEvents load_events(crucible::Cipher const& cipher, crucible::Cipher::OpenView const& view,
                                               ::fixy::session::SessionTagId session,
                                               ::fixy::session::StepId from_step = ::fixy::session::StepId{0}) {
-    ::fixy::session::RestoredSessionEventLog restored{g_test.alloc, session};
-    const crucible::Cipher::SessionEventLoad account =
-        cipher.load_session_events(store_ctx(), view, g_test.alloc, session, restored, from_step);
-    LoadedEvents loaded{.skipped_batches = account.skipped_batches, .index_read = account.index_read};
-    for (const crucible::Cipher::SessionEvent& event : restored.events())
-        loaded.events.append(g_test.alloc, event);
+    LoadedEvents loaded{};
+    const auto take_events = [&loaded](::fixy::session::RestoredSessionEventLog const& log) {
+        for (const crucible::Cipher::SessionEvent& event : log.events())
+            loaded.events.append(g_test.alloc, event);
+    };
+    const crucible::cipher::SessionLoad result =
+        cipher.load_session_events(store_ctx(), view, g_test.alloc, session, from_step);
+    result.match([&take_events](crucible::cipher::GaplessSession const& whole) { take_events(whole.log()); },
+                 [&take_events, &loaded](crucible::cipher::PartialSession const& partial) {
+                     take_events(partial.log_with_gaps());
+                     loaded.skipped_batches = partial.account().skipped_batches;
+                     loaded.index_read = partial.account().index_read;
+                 });
     return loaded;
 }
 
@@ -1102,7 +1109,7 @@ static void test_index_past_the_room_loads(::fixy::TextView root) {
     grow_store_file(cipher, index.c_text());
     require_in_read_room([&cipher, &ov, session] noexcept {
         const auto loaded = load_events(cipher, ov, session);
-        CRUCIBLE_TEST_ASSERT(kTest, loaded.index_read == crucible::Cipher::IndexRead::whole);
+        CRUCIBLE_TEST_ASSERT(kTest, loaded.index_read == crucible::cipher::IndexRead::whole);
         CRUCIBLE_TEST_ASSERT(kTest, loaded.events.size() == 5 && loaded.skipped_batches == 0);
     });
 }
@@ -1495,9 +1502,10 @@ int main() {
         CRUCIBLE_TEST_ASSERT(kTest,
                              cipher.persist_session_events(store_ctx(), ov, g_test.alloc, ticks, late_batch).is_ok());
         const auto out_of_order = load_events(cipher, ov, session);
-        CRUCIBLE_TEST_ASSERT(kTest, out_of_order.events.size() == 20 && step_at(out_of_order, 15) == 35);
-        CRUCIBLE_TEST_ASSERT(kTest, out_of_order.skipped_batches == 1
-                                        && "a batch that overlaps the events of the load is a skip");
+        CRUCIBLE_TEST_ASSERT(kTest, out_of_order.events.size() == 25 && step_at(out_of_order, 15) == 30
+                                        && step_at(out_of_order, 20) == 35);
+        CRUCIBLE_TEST_ASSERT(kTest, out_of_order.skipped_batches == 0
+                                        && "a batch that is stored behind a later one takes its place");
 
         // The batch file of the first batch does not read.  A persist of
         // the first batch gives the LoadError of the read, and no hash.
@@ -1516,16 +1524,14 @@ int main() {
         // batch at steps 30 to 34.  It counts each skip and reports it.  The
         // load runs in a child, so the test reads the report.
         const auto without_first = load_events(cipher, ov, session);
-        CRUCIBLE_TEST_ASSERT(kTest, without_first.events.size() == 10 && step_at(without_first, 0) == 20);
-        CRUCIBLE_TEST_ASSERT(kTest, step_at(without_first, 5) == 35 && without_first.skipped_batches == 3);
+        CRUCIBLE_TEST_ASSERT(kTest, without_first.events.size() == 15 && step_at(without_first, 0) == 20);
+        CRUCIBLE_TEST_ASSERT(kTest, step_at(without_first, 5) == 30 && without_first.skipped_batches == 2);
         const ::fixy::TestRunnerCtx child_ctx = store_ctx();
         const ::fixy::process::ChildReport report =
             ::fixy::process::wait(::fixy::process::spawn_child(child_ctx,
                                                                [&cipher, &ov, &child_ctx, session] noexcept {
-                                                                   ::fixy::session::RestoredSessionEventLog restored{
-                                                                       g_test.alloc, session};
                                                                    static_cast<void>(cipher.load_session_events(
-                                                                       child_ctx, ov, g_test.alloc, session, restored));
+                                                                       child_ctx, ov, g_test.alloc, session));
                                                                })
                                       .expect("the test starts a child"))
                 .expect("the test waits for its child");
@@ -1536,9 +1542,6 @@ int main() {
                        .is_some());
         CRUCIBLE_TEST_ASSERT(
             kTest, ::fixy::find(report.output(), crucible::load_error_text(crucible::LoadError::file_size)).is_some());
-        CRUCIBLE_TEST_ASSERT(
-            kTest, ::fixy::find(report.output(), crucible::load_error_text(crucible::LoadError::batch_steps_mismatch))
-                       .is_some());
 
         // The batch file at steps 35 to 39 holds bytes that are no
         // federation entry, and a new line of the index counts 3 events for
@@ -1562,10 +1565,8 @@ int main() {
         const ::fixy::process::ChildReport damaged_report =
             ::fixy::process::wait(::fixy::process::spawn_child(child_ctx,
                                                                [&cipher, &ov, &child_ctx, session] noexcept {
-                                                                   ::fixy::session::RestoredSessionEventLog restored{
-                                                                       g_test.alloc, session};
                                                                    static_cast<void>(cipher.load_session_events(
-                                                                       child_ctx, ov, g_test.alloc, session, restored));
+                                                                       child_ctx, ov, g_test.alloc, session));
                                                                })
                                       .expect("the test starts a child"))
                 .expect("the test waits for its child");

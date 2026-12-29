@@ -37,7 +37,7 @@
 
 namespace {
 
-constexpr std::size_t kRosterRows = 94;
+constexpr std::size_t kRosterRows = 96;
 
 using ::borrow_roster::BorrowForm;
 using ::borrow_roster::forms_of;
@@ -164,6 +164,11 @@ constexpr ::fixy::FixedArray<RosterRow, kRosterRows> kBorrowRoster{
     RosterRow{"crucible::RecipePool", forms_of(stage_handle, through_rows),
               "arena_ is a Ref of the RecipeArena of the owner of the pool, which outlives the pool.  Its slots have "
               "a row of their own."},
+    RosterRow{"crucible::cipher::GaplessSession", forms_of(stage_handle),
+              "log_ owns the restored log in a Box.  The log holds its writer beside its events, and the writer names "
+              "them.  The log does not move, and it ends the writer before the events."},
+    RosterRow{"crucible::cipher::PartialSession", forms_of(stage_handle),
+              "log_ owns the restored log in a Box, as the log_ of a GaplessSession does."},
 
     // Open rows.
     RosterRow{"crucible::forge::ir001::PeerSetRef", forms_of(open),

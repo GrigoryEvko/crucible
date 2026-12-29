@@ -59,9 +59,8 @@ enum class LoadError : std::uint8_t {
     // A session-event batch holds a count of events or a range of steps that
     // is not the count or the range of its index line.
     batch_count_mismatch,
-    // An event of a session-event batch belongs to a different session, its
-    // steps are not consecutive, or the batch names a step that the load
-    // holds already.
+    // An event of a session-event batch belongs to a different session, or its
+    // steps are not consecutive.
     batch_steps_mismatch,
     // The region image does not end with the checksum of the bytes before
     // it: the checksum differs, or bytes come between the last field and the
@@ -97,6 +96,9 @@ enum class LoadError : std::uint8_t {
     // A slot of the memory plan dies before its birth or past the last op of the
     // region, or an op uses a slot outside the life of the slot.
     slot_life_out_of_range,
+    // A session-event batch holds another event for a step that the load has from
+    // another batch, so the store holds two histories of the same steps.
+    batch_contradicts_log,
 };
 
 // The text of a reason, for a report to a person.  Each reason has its own
@@ -143,7 +145,7 @@ enum class LoadError : std::uint8_t {
             return ::fixy::TextView{"the session-event batch does not hold the events that its index line counts"};
         case LoadError::batch_steps_mismatch:
             return ::fixy::TextView{
-                "an event of the session-event batch has another session, a gap in its steps, or a loaded step"};
+                "an event of the session-event batch has another session, or the batch has a gap in its steps"};
         case LoadError::checksum_mismatch:
             return ::fixy::TextView{"the region image does not end with the checksum of the bytes before it"};
         case LoadError::slot_out_of_place:
@@ -164,6 +166,10 @@ enum class LoadError : std::uint8_t {
             return ::fixy::TextView{"two slots of the memory plan live at one op and share a byte"};
         case LoadError::slot_life_out_of_range:
             return ::fixy::TextView{"the life of a slot of the memory plan does not hold each op that uses the slot"};
+        case LoadError::batch_contradicts_log:
+            return ::fixy::TextView{
+                "the session-event batch holds another event for a step that an earlier batch holds, "
+                "so the store has two histories of the same steps"};
         default:
             ::fixy::unreachable();
     }

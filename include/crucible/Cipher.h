@@ -47,6 +47,7 @@
 #include <crucible/LoadError.h>
 #include <crucible/MerkleDag.h>
 #include <crucible/Types.h>
+#include <crucible/cipher/SessionLoad.h>
 #include <crucible/cipher/SessionPersistenceSurface.h>
 #include <crucible/cipher/StoreOpenError.h>
 #include <fixy/Bands.h>
@@ -713,55 +714,32 @@ public:
                "Record the session into a persisted log "
                "(mint_persisted_session_event_writer)");
 
-    // The events of a load, in step order, and the number of batches of the
-    // index that the load skips.  A batch is skipped when its file does not
-    // read or when it fails a check, and the load reports each skip with
-    // its LoadError.  A second index line of a batch that the load holds is
-    // no skip, because a writer that stores a batch again appends its line
-    // again.  A batch whose steps overlap the events of the load is a skip.
-    // An index with a damage gives IndexRead::damaged and the batches of its
-    // whole lines, before and behind the damage, so the events are a part of
-    // the session.  An index that does not read (a read error, no memory of the
-    // host for it, more than MAX_INDEX_BYTES, or a file of another kind) gives
-    // IndexRead::refused and no event.  A session with no index gives
-    // IndexRead::whole and no event.
-    enum class IndexRead : std::uint8_t {
-        whole,
-        damaged,
-        refused,
-    };
-
-    // The account of a load: the count of the batches that it skips, how the
-    // index read, the bytes of a line at the end of the index that a stop of
-    // the host cut in its append, and the bytes of the index before it that are
-    // in no whole line.  The persist of the batch of a cut line reported no
-    // hash.  A damaged line can name a batch that its persist reported.  The
-    // load reports the cut bytes and the damaged bytes, each one time, on the
-    // standard error.
-    struct SessionEventLoad {
-        std::size_t skipped_batches = 0;
-        IndexRead index_read = IndexRead::whole;
-        ::fixy::ByteCount cut_index_bytes{0};
-        ::fixy::ByteCount damaged_index_bytes{0};
-    };
-
     // Restores the events of one session from the step from_step on, in step
-    // order, with the images of their payloads, into a restored log, and
-    // gives the account of the load.  The bytes of a batch come from the
-    // disk, so a batch file that holds two sessions, a gap in its steps, an
-    // image that does not fit its event, an image that does not hash to the
-    // digest of its event, or an earlier format is a skip with its LoadError,
-    // never an end of the process.  The load restores the events of a batch
-    // only after each check of the batch.  A replay over the restored log
-    // hashes by number, as the recorder of the log did.  The read of the
-    // index takes the allocation capability.
+    // order, with the images of their payloads.  The result is a GaplessSession or a
+    // PartialSession (crucible/cipher/SessionLoad.h), and each of the two holds the
+    // restored log.
+    //
+    // The load takes the lines of the index in the order of their first steps, and not
+    // in the order of the file.  So a batch that a writer stored again behind a later
+    // one takes its place.  A step that two batches hold with the same event counts one
+    // time.  The steps of a persisted log start at 1 and grow by one, so the load knows
+    // each step that lacks before the last one that it found, also when the first batch
+    // lacks.  It reports each run of such steps one time on the standard error.
+    //
+    // The bytes of a batch come from the disk, so a batch file that holds two
+    // sessions, a gap in its steps, an image that does not fit its event, an image that
+    // does not hash to the digest of its event, or an earlier format is a skip with its
+    // LoadError, never an end of the process.  The load restores the events of a batch
+    // only after each check of the batch.  A replay over the restored log hashes by
+    // number, as the recorder of the log did.  The load takes the allocation capability
+    // for the index and for the log.
     template <typename CtxT>
         requires ::crucible::CtxFitsCipherPersistence<CtxT>
-    [[nodiscard]] SessionEventLoad
+    [[nodiscard]] cipher::SessionLoad
     load_session_events(CtxT const& ctx, OpenView const& view, ::foundation::effects::Alloc a,
-                        ::fixy::session::SessionTagId session, ::fixy::session::RestoredSessionEventLog& into,
+                        ::fixy::session::SessionTagId session,
                         ::fixy::session::StepId from_step = ::fixy::session::StepId{0}) const {
-        return load_session_events_(file_ctx_(ctx), view, a, session, into, from_step);
+        return load_session_events_(file_ctx_(ctx), view, a, session, from_step);
     }
 
     [[nodiscard]] ContentHash hash_at_step(OpenView const&, ::fixy::session::StepId step_id) const;
@@ -918,11 +896,18 @@ private:
                                                      ::foundation::effects::Alloc a, ContentHash content_hash,
                                                      ::fixy::BumpArena<DagArena>& arena) const;
 
-    [[nodiscard]] SessionEventLoad load_session_events_(FileCtx const& file_ctx, OpenView const&,
-                                                        ::foundation::effects::Alloc a,
-                                                        ::fixy::session::SessionTagId session,
-                                                        ::fixy::session::RestoredSessionEventLog& into,
-                                                        ::fixy::session::StepId from_step) const;
+    [[nodiscard]] cipher::SessionLoad load_session_events_(FileCtx const& file_ctx, OpenView const&,
+                                                           ::foundation::effects::Alloc allocation,
+                                                           ::fixy::session::SessionTagId session,
+                                                           ::fixy::session::StepId from_step) const;
+
+    // Restores the events of load_session_events_ into log, puts each run of missing
+    // steps into gaps, and gives the account.
+    [[nodiscard]] cipher::SessionLoadAccount fill_session_log_(FileCtx const& file_ctx,
+                                                               ::foundation::effects::Alloc allocation,
+                                                               ::fixy::session::RestoredSessionEventLog& log,
+                                                               ::fixy::session::StepId from_step,
+                                                               ::fixy::SegmentList<cipher::StepRange>& gaps) const;
 
     // The commit that record_event starts.  The commit takes the next place
     // of commits_, and the in-memory event and the log line each hold that

@@ -6,6 +6,7 @@
 
 #include "cipher_log_text.h"
 #include "cipher_root.h"
+#include "cipher_session_load.h"
 #include "cipher_session_log.h"
 #include "scratch_dir.h"
 
@@ -105,6 +106,12 @@ void append_index_line(crucible::Cipher const& cipher, s::SessionTagId session, 
                            });
 }
 
+using crucible::cipher::GaplessSession;
+using crucible::cipher::PartialSession;
+using crucible::cipher::SessionLoad;
+using crucible::test::gapless;
+using crucible::test::partial;
+
 // A session recorded into a persisted log, stored, read back after a reopen
 // of the store, and replayed.  The replay forms each expected event by
 // number, as the recorder did, and takes each event of the restored log.
@@ -118,10 +125,11 @@ void test_persisted_log_round_trip(::fixy::TextView root) {
     }
     auto reopened = open_cipher_under(root, ::fixy::TextView{"round_trip"});
     auto reopened_ov = reopened.mint_open_view(store_ctx());
-    s::RestoredSessionEventLog restored{g_test.alloc, cipher_session_log::kSession};
-    const crucible::Cipher::SessionEventLoad account =
-        reopened.load_session_events(store_ctx(), reopened_ov, g_test.alloc, cipher_session_log::kSession, restored);
-    CRUCIBLE_TEST_ASSERT(kTest, account.skipped_batches == 0 && restored.size() == log.size());
+    const SessionLoad loaded_result =
+        reopened.load_session_events(store_ctx(), reopened_ov, g_test.alloc, cipher_session_log::kSession);
+    GaplessSession const& loaded = gapless(loaded_result);
+    s::RestoredSessionEventLog const& restored = loaded.log();
+    CRUCIBLE_TEST_ASSERT(kTest, restored.size() == log.size());
 
     auto replayed = s::mint_replayed_session<cipher_session_log::Ticker>(store_ctx(), s::ReplayCursor{restored},
                                                                          s::RoleTagId{1}, s::RoleTagId{2});
@@ -335,15 +343,13 @@ void write_crafted_batch(crucible::Cipher const& cipher, s::SessionTagId session
 [[nodiscard]] ::fixy::process::ChildReport report_of_a_load(crucible::Cipher const& cipher,
                                                             crucible::Cipher::OpenView const& view) {
     const ::fixy::TestRunnerCtx child_ctx = store_ctx();
-    return ::fixy::process::wait(::fixy::process::spawn_child(child_ctx,
-                                                              [&cipher, &view, &child_ctx] noexcept {
-                                                                  s::RestoredSessionEventLog restored{
-                                                                      g_test.alloc, cipher_session_log::kSession};
-                                                                  static_cast<void>(cipher.load_session_events(
-                                                                      child_ctx, view, g_test.alloc,
-                                                                      cipher_session_log::kSession, restored));
-                                                              })
-                                     .expect("the test starts a child"))
+    return ::fixy::process::wait(
+               ::fixy::process::spawn_child(child_ctx,
+                                            [&cipher, &view, &child_ctx] noexcept {
+                                                static_cast<void>(cipher.load_session_events(
+                                                    child_ctx, view, g_test.alloc, cipher_session_log::kSession));
+                                            })
+                   .expect("the test starts a child"))
         .expect("the test waits for its child");
 }
 
@@ -374,10 +380,11 @@ void test_persisted_values_round_trip(::fixy::TextView root) {
     auto reopened = open_cipher_under(root, ::fixy::TextView{"values"});
     auto ov = reopened.mint_open_view(store_ctx());
 
-    s::RestoredSessionEventLog whole{g_test.alloc, cipher_session_log::kSession};
-    const crucible::Cipher::SessionEventLoad account =
-        reopened.load_session_events(store_ctx(), ov, g_test.alloc, cipher_session_log::kSession, whole);
-    CRUCIBLE_TEST_ASSERT(kTest, account.skipped_batches == 0 && whole.size() == 5);
+    const SessionLoad loaded_result =
+        reopened.load_session_events(store_ctx(), ov, g_test.alloc, cipher_session_log::kSession);
+    GaplessSession const& loaded = gapless(loaded_result);
+    s::RestoredSessionEventLog const& whole = loaded.log();
+    CRUCIBLE_TEST_ASSERT(kTest, whole.size() == 5);
     CRUCIBLE_TEST_ASSERT(kTest, whole.images().size() == log.images().size());
     auto replayed = s::mint_replayed_session<persisted_values::Exchange>(store_ctx(), s::ReplayCursor{whole},
                                                                          s::RoleTagId{1}, s::RoleTagId{2});
@@ -386,9 +393,10 @@ void test_persisted_values_round_trip(::fixy::TextView root) {
     const s::ReplayCursor<s::hashes_by_number> cursor = std::move(at_end).close();
     CRUCIBLE_TEST_ASSERT(kTest, first_answer.value == 11 && second_answer.value == 21 && cursor.is_at_end());
 
-    s::RestoredSessionEventLog tail{g_test.alloc, cipher_session_log::kSession};
-    static_cast<void>(
-        reopened.load_session_events(store_ctx(), ov, g_test.alloc, cipher_session_log::kSession, tail, s::StepId{3}));
+    const SessionLoad loaded_tail_result =
+        reopened.load_session_events(store_ctx(), ov, g_test.alloc, cipher_session_log::kSession, s::StepId{3});
+    GaplessSession const& loaded_tail = gapless(loaded_tail_result);
+    s::RestoredSessionEventLog const& tail = loaded_tail.log();
     CRUCIBLE_TEST_ASSERT(kTest, tail.size() == 3 && tail.images().size() == 2 * persisted_values::kReadingBytes);
     auto tail_replayed = s::mint_replayed_session<persisted_values::SecondRound>(store_ctx(), s::ReplayCursor{tail},
                                                                                  s::RoleTagId{1}, s::RoleTagId{2});
@@ -413,10 +421,10 @@ void test_load_refuses_a_damaged_image(::fixy::TextView root) {
         crucible::Cipher::encode_session_event_batch(g_test.alloc, first_round.view(), images.view());
     write_crafted_batch(cipher, cipher_session_log::kSession, payload.view(), 1, 2, 2);
 
-    s::RestoredSessionEventLog restored{g_test.alloc, cipher_session_log::kSession};
-    const crucible::Cipher::SessionEventLoad account =
-        cipher.load_session_events(store_ctx(), ov, g_test.alloc, cipher_session_log::kSession, restored);
-    CRUCIBLE_TEST_ASSERT(kTest, restored.size() == 0 && account.skipped_batches == 1);
+    const SessionLoad loaded_result =
+        cipher.load_session_events(store_ctx(), ov, g_test.alloc, cipher_session_log::kSession);
+    PartialSession const& loaded = partial(loaded_result);
+    CRUCIBLE_TEST_ASSERT(kTest, loaded.log_with_gaps().size() == 0 && loaded.account().skipped_batches == 1);
     const ::fixy::process::ChildReport report = report_of_a_load(cipher, ov);
     CRUCIBLE_TEST_ASSERT(kTest, report.is_exit_with(0));
     CRUCIBLE_TEST_ASSERT(
@@ -433,10 +441,10 @@ void test_load_refuses_a_damaged_image(::fixy::TextView root) {
     const ::fixy::HeapArray<std::byte> intact_payload =
         crucible::Cipher::encode_session_event_batch(g_test.alloc, first_round.view(), intact_images.view());
     write_crafted_batch(intact, cipher_session_log::kSession, intact_payload.view(), 1, 2, 2);
-    s::RestoredSessionEventLog whole{g_test.alloc, cipher_session_log::kSession};
-    const crucible::Cipher::SessionEventLoad intact_account =
-        intact.load_session_events(store_ctx(), intact_ov, g_test.alloc, cipher_session_log::kSession, whole);
-    CRUCIBLE_TEST_ASSERT(kTest, whole.size() == 2 && intact_account.skipped_batches == 0);
+    const SessionLoad whole_result =
+        intact.load_session_events(store_ctx(), intact_ov, g_test.alloc, cipher_session_log::kSession);
+    GaplessSession const& whole = gapless(whole_result);
+    CRUCIBLE_TEST_ASSERT(kTest, whole.log().size() == 2);
 }
 
 // A batch of the format 1, which holds the records of its events and no
@@ -457,10 +465,10 @@ void test_load_refuses_an_earlier_format_and_a_short_image(::fixy::TextView root
         crucible::Cipher::encode_session_event_batch(g_test.alloc, first_round.view(), short_images.view());
     write_crafted_batch(cipher, cipher_session_log::kSession, short_payload.view(), 1, 2, 2);
 
-    s::RestoredSessionEventLog restored{g_test.alloc, cipher_session_log::kSession};
-    const crucible::Cipher::SessionEventLoad account =
-        cipher.load_session_events(store_ctx(), ov, g_test.alloc, cipher_session_log::kSession, restored);
-    CRUCIBLE_TEST_ASSERT(kTest, restored.size() == 0 && account.skipped_batches == 2);
+    const SessionLoad loaded_result =
+        cipher.load_session_events(store_ctx(), ov, g_test.alloc, cipher_session_log::kSession);
+    PartialSession const& loaded = partial(loaded_result);
+    CRUCIBLE_TEST_ASSERT(kTest, loaded.log_with_gaps().size() == 0 && loaded.account().skipped_batches == 2);
     const ::fixy::process::ChildReport report = report_of_a_load(cipher, ov);
     CRUCIBLE_TEST_ASSERT(kTest, report.is_exit_with(0));
     CRUCIBLE_TEST_ASSERT(
@@ -500,11 +508,12 @@ void test_load_refuses_two_sessions_and_a_gap(::fixy::TextView root) {
     const ::fixy::HeapArray<std::byte> with_a_gap_batch = batch_of(with_a_gap.view());
     write_crafted_batch(cipher, cipher_session_log::kSession, with_a_gap_batch.view(), 6, 8, 3);
 
-    s::RestoredSessionEventLog restored{g_test.alloc, cipher_session_log::kSession};
-    const crucible::Cipher::SessionEventLoad account =
-        cipher.load_session_events(store_ctx(), ov, g_test.alloc, cipher_session_log::kSession, restored);
-    CRUCIBLE_TEST_ASSERT(kTest, restored.size() == 3);
-    CRUCIBLE_TEST_ASSERT(kTest, account.skipped_batches == 2 && "each crafted batch is a skip, and the process lives");
+    const SessionLoad loaded_result =
+        cipher.load_session_events(store_ctx(), ov, g_test.alloc, cipher_session_log::kSession);
+    PartialSession const& loaded = partial(loaded_result);
+    CRUCIBLE_TEST_ASSERT(kTest, loaded.log_with_gaps().size() == 3 && loaded.gaps().size() == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, loaded.account().skipped_batches == 2
+                                    && "each crafted batch is a skip, and the process lives");
 }
 
 }  // namespace

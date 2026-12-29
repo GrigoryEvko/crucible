@@ -523,6 +523,7 @@ set_tests_properties(test_serialize test_serialize_release_gate PROPERTIES
   LABELS "determinism;axiom-detsafe")
 crucible_test(test_cipher test_cipher.cpp test_cipher_ticks.cpp)
 crucible_test(test_cipher_session_log)
+crucible_test(test_cipher_session_gaps)
 crucible_test(test_cipher_cut_store)
 crucible_test(test_transaction)
 # The identity checks and the claim check of a draft hold under the ignore

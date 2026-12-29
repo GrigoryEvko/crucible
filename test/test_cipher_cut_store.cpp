@@ -318,16 +318,22 @@ void test_a_log_past_the_ceiling_refuses_the_open(fs::TemporaryDirectory const& 
 // The account of a load of the events of the session of the tests, and the count
 // of its events.
 struct LoadedSession {
-    Cipher::SessionEventLoad account{};
+    crucible::cipher::SessionLoadAccount account{};
     std::size_t event_count = 0;
 };
 
 [[nodiscard]] LoadedSession load_session(Cipher const& cipher) {
-    ::fixy::session::RestoredSessionEventLog restored{kTest.cap().alloc, cipher_session_log::kSession};
     const auto view = cipher.mint_open_view(kTest);
-    const Cipher::SessionEventLoad account =
-        cipher.load_session_events(kTest, view, kTest.cap().alloc, cipher_session_log::kSession, restored);
-    return LoadedSession{.account = account, .event_count = restored.size()};
+    const crucible::cipher::SessionLoad result =
+        cipher.load_session_events(kTest, view, kTest.cap().alloc, cipher_session_log::kSession);
+    return result.match(
+        [](crucible::cipher::GaplessSession const& session) {
+            return LoadedSession{.account = {.cut_index_bytes = session.cut_index_bytes()},
+                                 .event_count = session.log().size()};
+        },
+        [](crucible::cipher::PartialSession const& session) {
+            return LoadedSession{.account = session.account(), .event_count = session.log_with_gaps().size()};
+        });
 }
 
 // A stop in the append of the second line of the index of a session loses the
@@ -352,7 +358,7 @@ void test_a_cut_index_line(fs::TemporaryDirectory const& scratch) {
         const Bytes lost_start = with_zeros(whole, start, boundary);
         put_bytes(dir, "index", lost_start.view());
         const LoadedSession cut = load_session(cipher);
-        CRUCIBLE_TEST_ASSERT(kTest, cut.account.index_read == Cipher::IndexRead::whole && cut.event_count == 5
+        CRUCIBLE_TEST_ASSERT(kTest, cut.account.index_read == crucible::cipher::IndexRead::whole && cut.event_count == 5
                                         && cut.account.cut_index_bytes.raw() == whole.size() - start
                                         && "the load gives the batch before the cut line and states the cut");
         CRUCIBLE_TEST_ASSERT(kTest, cipher.persist_session_events(kTest, view, kTest.cap().alloc, log, second).is_ok());
@@ -366,7 +372,7 @@ void test_a_cut_index_line(fs::TemporaryDirectory const& scratch) {
     grow_past(dir, "index", Cipher::MAX_INDEX_BYTES);
     const LoadedSession past_ceiling = load_session(cipher);
     CRUCIBLE_TEST_ASSERT(kTest, past_ceiling.event_count == 0
-                                    && past_ceiling.account.index_read == Cipher::IndexRead::refused);
+                                    && past_ceiling.account.index_read == crucible::cipher::IndexRead::refused);
 }
 
 // The report of a child that runs body.
@@ -738,7 +744,7 @@ void test_a_damaged_index_line(fs::TemporaryDirectory const& scratch) {
     CRUCIBLE_TEST_ASSERT(kTest, persist(11, 15).is_ok());
     const LoadedSession loaded = load_session(cipher);
     CRUCIBLE_TEST_ASSERT(kTest, loaded.event_count == 10 && loaded.account.skipped_batches == 0
-                                    && loaded.account.index_read == Cipher::IndexRead::damaged
+                                    && loaded.account.index_read == crucible::cipher::IndexRead::damaged
                                     && loaded.account.damaged_index_bytes.raw() == first_line
                                     && loaded.account.cut_index_bytes.raw() == 0
                                     && "the load gives each batch but the one of the damaged line");
@@ -753,7 +759,8 @@ void test_a_damaged_index_line(fs::TemporaryDirectory const& scratch) {
     }));
     CRUCIBLE_TEST_ASSERT(kTest, read_bytes(dir, "index").size() == three_lines.size() - 3);
     const LoadedSession after = load_session(cipher);
-    CRUCIBLE_TEST_ASSERT(kTest, after.event_count == 5 && after.account.index_read == Cipher::IndexRead::damaged
+    CRUCIBLE_TEST_ASSERT(kTest, after.event_count == 5
+                                    && after.account.index_read == crucible::cipher::IndexRead::damaged
                                     && after.account.cut_index_bytes.raw() != 0);
 }
 
