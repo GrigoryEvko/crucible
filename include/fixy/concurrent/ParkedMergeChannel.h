@@ -115,7 +115,7 @@ struct Answers<Item> final {
 
 // One producer of a parked merge channel of the class Channel (the counts of the waits).  How is the
 // generation of a producer that a pool opened (the generations of fixy/concurrent/ProducerPool.h).
-template <class Channel, Generation How = Generation::first>
+template <class Channel, Generation How, ::foundation::brand::IsBrand Scope>
 class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::owes_consume{}]]
                    [[= ::foundation::linear::authority{}]][[= ::foundation::transfer::not_shareable{}]]
     ParkedMergeProducer final {
@@ -335,7 +335,7 @@ private:
 };
 
 // The one consumer of a parked merge channel of the class Channel (the counts of the waits).
-template <class Channel>
+template <class Channel, ::foundation::brand::IsBrand Scope>
 class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::owes_consume{}]]
                    [[= ::foundation::linear::authority{}]][[= ::foundation::transfer::not_shareable{}]]
     ParkedMergeConsumer final {
@@ -484,9 +484,9 @@ public:
     // The ends, and what the body of the mint gets after the channel.
     using lane_index = typename inner_channel::lane_index;
     template <Generation How>
-    using producer_of = ParkedMergeProducer<ParkedMergeChannel, How>;
+    using producer_of = ParkedMergeProducer<ParkedMergeChannel, How, Brand>;
     using ProducerEnd = producer_of<Generation::first>;
-    using ConsumerEnd = ParkedMergeConsumer<ParkedMergeChannel>;
+    using ConsumerEnd = ParkedMergeConsumer<ParkedMergeChannel, Brand>;
     template <Generation How>
     using inner_pool = ProducerPool<inner_channel, How>;
     using PoolEnd = ProducerPool<ParkedMergeChannel, Generation::first>;
@@ -533,8 +533,9 @@ public:
 
     // The steps of a close after the end of its side: the notify, and then the last touch.
     template <Generation How, class Ctx>
-    void end_producer(::foundation::algebra::grade_key<ParkedMergeProducer<ParkedMergeChannel, How>> const& /*key*/,
-                      Ctx const& ctx) noexcept {
+    void
+    end_producer(::foundation::algebra::grade_key<ParkedMergeProducer<ParkedMergeChannel, How, Brand>> const& /*key*/,
+                 Ctx const& ctx) noexcept {
         leave_the_stream_(ctx);
     }
     template <class Ctx>

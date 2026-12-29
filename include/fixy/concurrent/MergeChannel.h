@@ -126,6 +126,14 @@
 //   after a push that did not copy it.  The object of a Box is Sendable and holds no
 //   borrow, and it is not linear.
 //
+// Brand of the ends
+//   Each producer and the consumer take the brand of the scope as an argument of their own.  So
+//   wait_for and push_waiting of fixy/concurrent take an end as the object that they lend to
+//   their condition, and a const closure can hold a Ref of an end.  Only the scope of the mint makes
+//   an end of that brand, so no body can put a borrow of its own local into one (LentArgument of
+//   foundation/core/CaptureStore.h).  A condition takes the end as its parameter and captures no
+//   Ref of it, because it could consume the end through the Ref.
+//
 // Order
 //   The items of one producer come in the order of its pushes.  The order across the
 //   producers reads the schedule, so each receive takes the tag of Nondet (the order
@@ -230,10 +238,11 @@ concept MergeItem = ChannelValue<T> || ChannelBox<T>;
 
 // One producer of a merge channel of the class Channel (the ends): the writer of its
 // lane and the binding of its channel.  Only the channel makes the binding key of the
-// constructor.  The class names its channel, and the channel names the brand of the
-// scope, so a closure can hold a producer.  How is the generation of a producer that a pool
+// constructor.  Scope is the brand of the scope of the mint.  It is an argument of the
+// class itself, so the store check reads an end as a loan of that scope, and a wait and a
+// closure can borrow it (the brand of the ends).  How is the generation of a producer that a pool
 // opened (the generations of fixy/concurrent/ProducerPool.h).
-template <class Channel, Generation How = Generation::first>
+template <class Channel, Generation How, ::foundation::brand::IsBrand Scope>
 class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::owes_consume{}]]
                    [[= ::foundation::linear::authority{}]][[= ::foundation::transfer::not_shareable{}]]
     MergeProducer final {
@@ -328,7 +337,7 @@ public:
 
 // One producer of a merge channel of Boxes (the channel of Boxes).  It is a MergeProducer
 // whose doors take a Box and give it back when the lane has no room.
-template <class Channel, Generation How = Generation::first>
+template <class Channel, Generation How, ::foundation::brand::IsBrand Scope>
 class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::owes_consume{}]]
                    [[= ::foundation::linear::authority{}]][[= ::foundation::transfer::not_shareable{}]]
     MergeBoxProducer final {
@@ -409,7 +418,7 @@ public:
 };
 
 // The one consumer of a merge channel of the class Channel (the ends).
-template <class Channel>
+template <class Channel, ::foundation::brand::IsBrand Scope>
 class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::owes_consume{}]]
                    [[= ::foundation::linear::authority{}]][[= ::foundation::transfer::not_shareable{}]]
     MergeConsumer final {
@@ -661,10 +670,10 @@ public:
     using lane_writer = typename ring_type::lane_writer;
     using lane_name = std::conditional_t<has_pool, lane_index, detail::merge::NoLaneName>;
     template <Generation How>
-    using producer_of =
-        std::conditional_t<ChannelBox<T>, MergeBoxProducer<MergeChannel, How>, MergeProducer<MergeChannel, How>>;
+    using producer_of = std::conditional_t<ChannelBox<T>, MergeBoxProducer<MergeChannel, How, Brand>,
+                                           MergeProducer<MergeChannel, How, Brand>>;
     using ProducerEnd = producer_of<Generation::first>;
-    using ConsumerEnd = MergeConsumer<MergeChannel>;
+    using ConsumerEnd = MergeConsumer<MergeChannel, Brand>;
     template <Generation How>
     using inner_pool = NoInnerPool;
     using PoolEnd = ProducerPool<MergeChannel, Generation::first>;
@@ -725,12 +734,12 @@ public:
     // The end of a producer, and the end of the consumer.  Each one is the last touch of
     // that end.
     template <Generation How>
-    void end_producer(::foundation::algebra::grade_key<MergeProducer<MergeChannel, How>> const& /*key*/,
+    void end_producer(::foundation::algebra::grade_key<MergeProducer<MergeChannel, How, Brand>> const& /*key*/,
                       lane_name lane) noexcept {
         end_producer_(lane);
     }
     template <Generation How>
-    void end_producer(::foundation::algebra::grade_key<MergeBoxProducer<MergeChannel, How>> const& /*key*/,
+    void end_producer(::foundation::algebra::grade_key<MergeBoxProducer<MergeChannel, How, Brand>> const& /*key*/,
                       lane_name lane) noexcept {
         end_producer_(lane);
     }
@@ -783,14 +792,15 @@ public:
     template <Generation How>
         requires ChannelBox<T>
     [[nodiscard, gnu::always_inline]] static cell_type
-    seal(::foundation::algebra::grade_key<MergeBoxProducer<MergeChannel, How>> const& /*key*/, T&& box) noexcept {
+    seal(::foundation::algebra::grade_key<MergeBoxProducer<MergeChannel, How, Brand>> const& /*key*/,
+         T&& box) noexcept {
         ::foundation::core::box_word_key<MergeChannel> const word_key{};
         return std::move(box).release_to_word(word_key).seal(word_key);
     }
     template <Generation How>
         requires ChannelBox<T>
     [[nodiscard, gnu::always_inline]] static T
-    take_back(::foundation::algebra::grade_key<MergeBoxProducer<MergeChannel, How>> const& /*key*/,
+    take_back(::foundation::algebra::grade_key<MergeBoxProducer<MergeChannel, How, Brand>> const& /*key*/,
               cell_type&& cell) noexcept {
         return open_(std::move(cell));
     }

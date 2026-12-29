@@ -47,6 +47,12 @@
 //   A receive that finds nothing reads each lane of the mint, also one with no producer.  So more
 //   lanes than live producers cost the consumer time, and each lane costs its memory from the start.
 //
+// Limit of a wait
+//   No wait can try open() as its condition.  No step of the channel notifies a count when a lane gets
+//   free, so a pool takes no brand of its own, and no wait can borrow one (the brand of the ends of
+//   fixy/concurrent/MergeChannel.h).  A caller with no free lane waits for a fact of its own, such as
+//   a count of the producers that closed, and then opens again.
+//
 // Order of the items
 //   Which lane a producer gets reads the schedule, so open() takes the tag of Nondet.  A caller can
 //   rely on these facts:

@@ -7,6 +7,8 @@
 //   walk_each_lane    One item in either of two lanes, with the cursor at either lane.
 //   walk_the_sends    A send into a lane with room, into a full lane, and after the close of
 //                     the consumer, alone and in a batch.
+//   lend_the_ends     A wait borrows each end, as the object of wait_for and of push_waiting, and
+//                     from a closure that holds a Ref of the end.
 //   lose_an_end       A producer or the consumer ends with no close, and the mint ends the
 //                     process.
 //   race_the_end      Each producer is on a thread of its own and closes directly
@@ -215,6 +217,83 @@ void walk_the_sends() noexcept {
     CRUCIBLE_TEST_ASSERT(kTest, is_walked);
 }
 
+// The two counts of a channel whose sides park.
+struct Waits {
+    c::EventCount items{};
+    c::EventCount room{};
+};
+
+// Sends the items from 0 to count, and parks while the lane is full.
+template <class Ctx, class Producer>
+void send_by_waiting(Ctx const& ctx, Waits& waits, Producer& producer, Item count) noexcept {
+    for (Item item = 0; item < count; ++item) {
+        c::push_waiting<::slot_rig::ParkAtOnce>(ctx, producer, waits.room, item);
+        waits.items.notify_one(ctx);
+    }
+}
+
+// Receives the items from 0 to count, and parks while the channel is empty.
+template <class Ctx, class Consumer>
+void receive_by_waiting(Ctx const& ctx, Waits& waits, Consumer& consumer, Item count) noexcept {
+    for (Item item = 0; item < count; ++item) {
+        Item code = kEmpty;
+        c::wait_for<::slot_rig::ParkAtOnce>(ctx, waits.items, consumer, [&code](Consumer& lent) noexcept {
+            code = code_of(lent.try_receive(kNondet));
+            return code != kEmpty;
+        });
+        waits.room.notify_one(ctx);
+        CRUCIBLE_TEST_ASSERT(kTest, code == item);
+    }
+}
+
+// The lane has two cells, so each side parks.  One end goes to a thread.  The other end stays here,
+// and a closure in the continuation borrows it.
+template <bool KeepsTheConsumer>
+void lend_the_ends() noexcept {
+    using Shape = c::MergeOf<Item, c::LaneCells{2}, c::LaneCount{1}>;
+    constexpr Item count = 300;
+    WorkerCtx const ctx{eff::testing::bg()};
+    static_cast<void>(c::mint_merge<Shape>(
+        eff::testing::test().alloc, Shape::producer_count::constant<1>(),
+        [&ctx](auto&, auto consumer, auto producers) noexcept {
+            auto producer = producers.take_last().expect("the list holds one producer");
+            std::move(producers).expect_empty("the list held one producer");
+            Waits waits{};
+            auto send = [&waits](auto const& own_ctx, auto end) noexcept {
+                send_by_waiting(own_ctx, waits, end, count);
+                static_cast<void>(std::move(end).close());
+            };
+            auto receive = [&waits](auto const& own_ctx, auto end) noexcept {
+                receive_by_waiting(own_ctx, waits, end, count);
+                static_cast<void>(std::move(end).close());
+            };
+            if constexpr (KeepsTheConsumer) {
+                auto const receive_here = [&ctx, &waits, source = ::fixy::to(consumer)]() noexcept {
+                    receive_by_waiting(ctx, waits, *source, count);
+                };
+                ::slot_rig::run_two_sides(
+                    ctx,
+                    [send, own = std::move(producer)](auto const& own_ctx) mutable noexcept {
+                        send(own_ctx, std::move(own));
+                    },
+                    [&receive_here]() noexcept { receive_here(); });
+                CRUCIBLE_TEST_ASSERT(kTest, code_of(consumer.try_receive(kNondet)) == kEnded);
+                static_cast<void>(std::move(consumer).close());
+            } else {
+                auto const send_here = [&ctx, &waits, target = ::fixy::to(producer)]() noexcept {
+                    send_by_waiting(ctx, waits, *target, count);
+                };
+                ::slot_rig::run_two_sides(
+                    ctx,
+                    [receive, own = std::move(consumer)](auto const& own_ctx) mutable noexcept {
+                        receive(own_ctx, std::move(own));
+                    },
+                    [&send_here]() noexcept { send_here(); });
+                static_cast<void>(std::move(producer).close());
+            }
+        }));
+}
+
 // A holder whose member returns early, so its end is lost and no rule sees it (the ends of
 // fixy/concurrent/MergeChannel.h).
 template <class End>
@@ -387,6 +466,11 @@ int main() {
     walk_each_lane();
     walk_the_sends();
     ::fixy::check::pass(kTest, "  the walk gets each item before the end of the stream\n");
+    for (std::uint32_t round = 0; round < 50; ++round) {
+        lend_the_ends<true>();
+        lend_the_ends<false>();
+    }
+    ::fixy::check::pass(kTest, "  a wait and a closure borrow each end\n");
     race_each_count<Receive::single>();
     race_each_count<Receive::batch>();
     race_each_count<Receive::waiting>();
