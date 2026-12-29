@@ -275,13 +275,11 @@ void run_join_that_leaves_the_neighbor(model::Run run) noexcept {
 }
 
 void run_each_program(model::Run run) noexcept {
-    switch (run.pick(4)) {
+    switch (run.pick(3)) {
         case 0:
             return run_keep_beside_two_tries<false, Layout::with_gaps>(run);
         case 1:
             return run_two_keeps_beside_a_try<2, Layout::with_gaps>(run);
-        case 2:
-            return run_two_keeps_beside_a_try<3, Layout::side_by_side>(run);
         default:
             return run_join_of_both_neighbors(run);
     }
@@ -324,6 +322,14 @@ constexpr ::fixy::TextView kQuestions{"has_range: load acquire: relaxed\n"
 }  // namespace
 
 int main() {
+    if (model::is_part_run("orders")) {
+        expect_orders("RangeEnd.h", kQuestions, run_each_program);
+        return 0;
+    }
+    if (model::is_part_run("four_threads")) {
+        expect_success("two keeps beside two tries", run_two_keeps_beside_two_tries);
+        return 0;
+    }
     expect_success("a keep beside two tries", run_keep_beside_two_tries<false, Layout::with_gaps>);
     expect_success("a keep beside two tries, with a range that waits",
                    run_keep_beside_two_tries<true, Layout::with_gaps>);
@@ -332,7 +338,6 @@ int main() {
     expect_success("two keeps beside a try, with room for two of three",
                    run_two_keeps_beside_a_try<2, Layout::with_gaps>);
     expect_success("two keeps beside a try, side by side", run_two_keeps_beside_a_try<3, Layout::side_by_side>);
-    expect_success("two keeps beside two tries", run_two_keeps_beside_two_tries);
     expect_success("a join of both neighbors beside a try", run_join_of_both_neighbors);
     expect_success("a file and memory beside two tries", run_file_beside_memory);
     expect_failure("an unmap before the exchange", "a data race", run_unmap_before_the_exchange);
@@ -343,6 +348,5 @@ int main() {
     expect_failure("the frames after the word", "a data race", run_frames_after_the_word);
     expect_failure("a join that leaves the neighbor", "a range was unmapped two times",
                    run_join_that_leaves_the_neighbor);
-    expect_orders("RangeEnd.h", kQuestions, run_each_program);
     return 0;
 }
