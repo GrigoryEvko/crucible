@@ -1581,13 +1581,14 @@ void check_permission_member(tree decl) {
 
 // The names of a getter whose provenance is the object that it reads.  A name
 // alone frees no function: the returns of the body must give a part of that
-// object (is_part_getter).  Each name is the name of a function of the base
-// that hands out a raw reference or pointer.
+// object (is_part_getter).  Each name is the name of a member function of the
+// base that hands out a raw reference or pointer, and the self-test
+// tests.guard.engines.plugin.test_accessor_names refuses a name that no class of
+// the base has.
 constexpr const char* kAccessors[] = {
-    "data",     "data_mut", "begin",     "end",     "front",   "back",   "at",    "get",    "peek",
-    "peek_mut", "value",    "resource",  "ctx",     "in",      "out",    "input", "output", "stage",
-    "machine",  "state",    "state_mut", "current", "carrier", "handle", "pin",   "c_str",  "sq_ring",
-    "cq_ring",  "sqes",     "observe",   "consume", "graded",  "cap",
+    "data",      "data_mut", "begin",   "end",    "front", "back",  "at",      "get",     "peek",    "peek_mut",
+    "value",     "resource", "ctx",     "in",     "out",   "input", "output",  "stage",   "machine", "state",
+    "state_mut", "current",  "carrier", "handle", "pin",   "c_str", "observe", "consume", "graded",  "cap",
 };
 
 // The explicit doors of the C boundary and of the hand-off of ownership.
