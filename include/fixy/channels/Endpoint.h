@@ -4,11 +4,13 @@
 // the two once, at construction.  Every send and receive afterwards runs
 // with no further check.
 //
-// The endpoint owns its handle.  The handle is a frame handle of a channel
-// (the frame doors of fixy/concurrent/PermissionedChannel.h), and its type
-// carries the scope brand of the frame, so the endpoint ends inside the
-// frame and the channel outlives it.  The handle releases its permission
-// when the endpoint ends.
+// The endpoint owns its handle: a frame handle of a channel (the frame doors
+// of fixy/concurrent/PermissionedChannel.h), or an end of a merge channel
+// (fixy/concurrent/MergeChannel.h).  The type of each one carries the brand of
+// its scope, so the endpoint ends inside that scope and the channel outlives it.
+// A frame handle releases its permission when the endpoint ends.  An end of a
+// merge channel owes its close, so into_session() or into_handle() takes it out,
+// and its last owner closes it.
 //
 // Design notes:
 //   - A handle of fixy/concurrent is move-constructible, and its move
