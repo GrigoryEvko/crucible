@@ -7,7 +7,9 @@
 //                         unmaps the range, or keeps it for a later end
 //   unmap_range(key, first, bytes)
 //                         unmaps the range or gives the refusal, for an owner
-//                         that can keep its range
+//                         that goes on: one that can keep its range, or one
+//                         that gives an edge of its map back.  It tries no
+//                         other range
 //   range_end_counts()    the ranges that wait, the ranges that the process lost
 //                         and the ranges whose frames the kernel did not take
 //
@@ -21,12 +23,16 @@
 //
 // Range that waits
 //   The door gives the frames of the range back, and puts the range into the table
-//   of the process, which has kWaitingRanges places.  An end whose unmap worked
+//   of the process, which has kWaitingRanges places.  An end_range whose unmap worked
 //   then tries at most kTriesOfOneEnd ranges of the table again.  A refusal does
 //   not stop the tries, because the next range can lie at the edge of its mapping
 //   and need no mapping more.  The next end goes on behind the last tried place, so
 //   each range gets its try over the next ends.  While the table is empty, an end
 //   makes one system call and one load.
+//   Only the end of an owner tries the ranges that wait.  A give of a span
+//   (foundation/alloc/Spans.h) and an edge of a map do not, so each of them costs one
+//   unmap and nothing more.  The price: in a process where only spans end, a range
+//   waits for the end of another owner.
 //   A range that touches a range of the table joins it, and one place names both.
 //   So a queue of owners at the most mappings, whose oldest one ends first, takes
 //   one place and not one for each end.  The kernel takes the joined range when it
@@ -305,19 +311,45 @@ struct RangeEndCounts final {
     std::uint32_t kept_frames = 0;
 };
 
+namespace detail {
+
+// The table of the process.  The libraries of a process share it, so an end in one library
+// tries the ranges of the others.
+CRUCIBLE_PROCESS_WIDE inline constinit RangeTable<kWaitingRanges, kFilePlaces> range_table{};
+
+// Tries the ranges that wait after an unmap that worked.
+CRUCIBLE_COLD void try_waiting_ranges() noexcept;
+
+// Ends a range whose unmap gave the error refused: an enomem keeps the range, and each
+// other error ends the process with the name of the owner.
+CRUCIBLE_COLD void end_refused_range(void* first, core::ByteCount bytes, RangeBacking backing, core::TextView owner,
+                                     Errno refused) noexcept;
+
+}  // namespace detail
+
+// Unmaps the bytes at first, or gives the refusal of the kernel.  The map then is as it
+// was, and the caller keeps it.  Complexity: one unmap.
+[[nodiscard]] CRUCIBLE_INLINE core::Result<core::Unit, Errno> unmap_range(SyscallKey<Syscall::munmap> key, void* first,
+                                                                          core::ByteCount bytes) noexcept {
+    return unit_of(raw_syscall(key, first, bytes.raw()));
+}
+
 // Ends the maps of the bytes at first, which the caller owns whole, with the key of the
 // caller to munmap.  No access of the caller reaches the range after the call.  An enomem
 // of the kernel keeps the range (the range that waits), and each other refusal ends the
 // process with the name of the owner.  Complexity: one unmap and one load, and at most
 // kTriesOfOneEnd more unmaps while ranges wait.
-void end_range(SyscallKey<Syscall::munmap> key, void* first, core::ByteCount bytes, RangeBacking backing,
-               core::TextView owner) noexcept;
-
-// Unmaps the bytes at first, or gives the refusal of the kernel.  The map then is as it
-// was, and the caller keeps it.  An unmap that works tries the ranges that wait, as
-// end_range does.
-[[nodiscard]] core::Result<core::Unit, Errno> unmap_range(SyscallKey<Syscall::munmap> key, void* first,
-                                                          core::ByteCount bytes) noexcept;
+CRUCIBLE_INLINE void end_range(SyscallKey<Syscall::munmap> key, void* first, core::ByteCount bytes,
+                               RangeBacking backing, core::TextView owner) noexcept {
+    core::Result<core::Unit, Errno> const unmapped = unmap_range(key, first, bytes);
+    if (unmapped.is_err()) [[unlikely]] {
+        detail::end_refused_range(first, bytes, backing, owner, unmapped.err().value_or(Errno::einval));
+        return;
+    }
+    if (detail::range_table.has_range()) [[unlikely]] {
+        detail::try_waiting_ranges();
+    }
+}
 
 // The counts of the refused unmaps, for a test and for a report.
 [[nodiscard]] RangeEndCounts range_end_counts() noexcept;

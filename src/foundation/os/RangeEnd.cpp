@@ -1,6 +1,6 @@
-// The body of the door of the end of a range (foundation/os/RangeEnd.h).  It issues
-// the raw primitive, and foundation/os/MapWords.h gives the words of the advice.  It
-// holds no variable of its own: the table and the counts are process-wide.
+// The cold bodies of the door of the end of a range (foundation/os/RangeEnd.h).  They
+// issue the raw primitive, and foundation/os/MapWords.h gives the words of the advice.
+// The file holds no variable of its own: the table and the counts are process-wide.
 
 #include <foundation/os/RangeEnd.h>
 
@@ -37,9 +37,7 @@ public:
     }
 };
 
-// The table of the process and the count of the ranges with frames.  The libraries of a
-// process share them, so an end in one library tries the ranges of the others.
-CRUCIBLE_PROCESS_WIDE inline constinit RangeTable<kWaitingRanges, kFilePlaces> range_table{};
+// The count of the ranges with frames, which the libraries of a process share.
 CRUCIBLE_PROCESS_WIDE inline constinit core::Atomic<std::uint32_t> ranges_with_frames{std::uint32_t{0}};
 // The bytes with guard marks of the ranges that wait, at most kMarkedBytes (the late access).
 CRUCIBLE_PROCESS_WIDE inline constinit core::Atomic<std::uint64_t> marked_bytes{std::uint64_t{0}};
@@ -106,8 +104,9 @@ CRUCIBLE_COLD void keep_range(void* first, core::ByteCount bytes, RangeBacking b
     });
 }
 
-// Tries the ranges that wait after an unmap that worked.
-CRUCIBLE_COLD void try_waiting_ranges() noexcept {
+}  // namespace
+
+void detail::try_waiting_ranges() noexcept {
     detail::range_table.try_again([](WaitingRange range) noexcept {
         core::Result<core::Unit, Errno> const unmapped =
             unit_of(raw_syscall(detail::RangeEndKey::make_<Syscall::munmap>(), range.first(), range.bytes()));
@@ -120,24 +119,8 @@ CRUCIBLE_COLD void try_waiting_ranges() noexcept {
     if (detail::range_table.count_waiting() == 0) detail::marked_bytes.store_release(0);
 }
 
-}  // namespace
-
-core::Result<core::Unit, Errno> unmap_range(SyscallKey<Syscall::munmap> key, void* first,
-                                            core::ByteCount bytes) noexcept {
-    core::Result<core::Unit, Errno> const unmapped = unit_of(raw_syscall(key, first, bytes.raw()));
-    if (unmapped.is_ok() && detail::range_table.has_range()) [[unlikely]] {
-        try_waiting_ranges();
-    }
-    return unmapped;
-}
-
-void end_range(SyscallKey<Syscall::munmap> key, void* first, core::ByteCount bytes, RangeBacking backing,
-               core::TextView owner) noexcept {
-    core::Result<core::Unit, Errno> const unmapped = unmap_range(key, first, bytes);
-    if (unmapped.is_ok()) [[likely]] {
-        return;
-    }
-    Errno const refused = unmapped.err().value_or(Errno::einval);
+void detail::end_refused_range(void* first, core::ByteCount bytes, RangeBacking backing, core::TextView owner,
+                               Errno refused) noexcept {
     if (refused != Errno::enomem) die_refused_unmap(bytes.raw(), owner, refused);
     keep_range(first, bytes, backing);
 }
