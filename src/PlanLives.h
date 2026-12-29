@@ -70,35 +70,81 @@ struct OpLife {
 //
 // The tops own the two arrays: `most` has twice the count of `whole`, which is a
 // power of two and at least the count of the ops.  So a packing in steps keeps its
-// tops from one step to the next.
+// tops from one step to the next.  A walk that raises tops opens the arrays one time
+// with with_writer(), and each raise then writes its elements in place.
 class OpTops {
+    using Tops = ::fixy::View<uint64_t const>;
+
     ::fixy::HeapArray<uint64_t> most_;
     ::fixy::HeapArray<uint64_t> whole_;
 
-    [[nodiscard]] uint32_t first_leaf_() const noexcept {
-        return ::fixy::narrow<uint32_t>(whole_.size()).expect("the leaves are at most kMaxPlanOps");
+    [[nodiscard]] static uint32_t first_leaf_(Tops whole) noexcept {
+        return ::fixy::narrow<uint32_t>(whole.size()).expect("the leaves are at most kMaxPlanOps");
     }
 
-    [[nodiscard]] static uint64_t top_of_(::fixy::HeapArray<uint64_t> const& tops, uint32_t node) noexcept {
-        return detail::csr_element_(tops.view(), node);
-    }
-
-    static void raise_(::fixy::HeapArray<uint64_t>& tops, uint32_t node, uint64_t top) noexcept {
-        if (top_of_(tops, node) < top) tops.set(node, top);
-    }
-
-    void raise_node_(uint32_t node, uint64_t top) noexcept {
-        raise_(most_, node, top);
-        if (node < first_leaf_()) raise_(whole_, node, top);
+    [[nodiscard]] static uint64_t highest_over_(Tops most, Tops whole, OpLife life) noexcept {
+        uint64_t highest = 0;
+        uint32_t low = first_leaf_(whole) + life.birth;
+        uint32_t end = first_leaf_(whole) + life.death + 1;
+        for (uint32_t node = low / 2; node != 0; node /= 2)
+            highest = ::fixy::max(highest, detail::csr_element_(whole, node));
+        for (uint32_t node = (end - 1) / 2; node != 0; node /= 2)
+            highest = ::fixy::max(highest, detail::csr_element_(whole, node));
+        for (; low < end; low /= 2, end /= 2) {
+            if (low % 2 == 1) highest = ::fixy::max(highest, detail::csr_element_(most, low++));
+            if (end % 2 == 1) highest = ::fixy::max(highest, detail::csr_element_(most, --end));
+        }
+        return highest;
     }
 
     // The lowest top at an op of the node, from the raises of the node and of the nodes
     // below it.  The depth of the calls is the height of the node, at most 18.
     [[nodiscard]] uint64_t lowest_below_(uint32_t node) const noexcept {
-        if (node >= first_leaf_()) return top_of_(most_, node);
+        if (node >= first_leaf_(whole_.view())) return detail::csr_element_(most_.view(), node);
         const uint64_t lowest = ::fixy::min(lowest_below_(2 * node), lowest_below_(2 * node + 1));
-        return ::fixy::max(lowest, top_of_(whole_, node));
+        return ::fixy::max(lowest, detail::csr_element_(whole_.view(), node));
     }
+
+    // The two arrays in a frame.
+    template <class MostRun, class WholeRun>
+    class Writer {
+        MostRun most_;
+        WholeRun whole_;
+
+        template <class Run>
+        static void raise_(Run& tops, uint32_t node, uint64_t top) noexcept {
+            auto held = tops.get_mut(node).expect("a node of the ops is below the count of its array");
+            *held = ::fixy::max(uint64_t{*held}, top);
+        }
+
+        void raise_node_(uint32_t node, uint64_t top) noexcept {
+            raise_(most_, node, top);
+            if (node < first_leaf_(whole_.view())) raise_(whole_, node, top);
+        }
+
+    public:
+        Writer(MostRun most, WholeRun whole) noexcept : most_{std::move(most)}, whole_{std::move(whole)} {}
+
+        // The highest top at an op of the life.
+        [[nodiscard]] uint64_t highest_over(OpLife life) const noexcept {
+            return highest_over_(most_.view(), whole_.view(), life);
+        }
+
+        // Gives each op of the life a top of at least `top`.
+        void raise(OpLife life, uint64_t top) noexcept {
+            const uint32_t first_leaf = first_leaf_(whole_.view());
+            uint32_t low = first_leaf + life.birth;
+            uint32_t end = first_leaf + life.death + 1;
+            for (uint32_t node = low / 2; node != 0; node /= 2)
+                raise_(most_, node, top);
+            for (uint32_t node = (end - 1) / 2; node != 0; node /= 2)
+                raise_(most_, node, top);
+            for (; low < end; low /= 2, end /= 2) {
+                if (low % 2 == 1) raise_node_(low++, top);
+                if (end % 2 == 1) raise_node_(--end, top);
+            }
+        }
+    };
 
 public:
     // The tops of num_ops ops, each at zero.  num_ops is from 1 to kMaxPlanOps.
@@ -107,44 +153,31 @@ public:
 
     // The highest top at an op of the life.
     [[nodiscard]] uint64_t highest_over(OpLife life) const noexcept {
-        uint64_t highest = 0;
-        uint32_t low = first_leaf_() + life.birth;
-        uint32_t end = first_leaf_() + life.death + 1;
-        for (uint32_t node = low / 2; node != 0; node /= 2)
-            highest = ::fixy::max(highest, top_of_(whole_, node));
-        for (uint32_t node = (end - 1) / 2; node != 0; node /= 2)
-            highest = ::fixy::max(highest, top_of_(whole_, node));
-        for (; low < end; low /= 2, end /= 2) {
-            if (low % 2 == 1) highest = ::fixy::max(highest, top_of_(most_, low++));
-            if (end % 2 == 1) highest = ::fixy::max(highest, top_of_(most_, --end));
-        }
-        return highest;
+        return highest_over_(most_.view(), whole_.view(), life);
     }
 
     // The lowest top at an op of the stretch, where the ops fall into stretches of
     // 2^shift ops, or zero for a stretch past the leaves.  A stretch is the ops of one
     // node.  Complexity: O(2^shift + log ops).
     [[nodiscard]] uint64_t lowest_in(uint32_t stretch, uint32_t shift) const noexcept {
-        const uint32_t first = first_leaf_() >> shift;
+        const uint32_t first = first_leaf_(whole_.view()) >> shift;
         if (stretch >= first) return 0;
         uint64_t lowest = lowest_below_(first + stretch);
         for (uint32_t node = (first + stretch) / 2; node != 0; node /= 2)
-            lowest = ::fixy::max(lowest, top_of_(whole_, node));
+            lowest = ::fixy::max(lowest, detail::csr_element_(whole_.view(), node));
         return lowest;
     }
 
-    // Gives each op of the life a top of at least `top`.
-    void raise(OpLife life, uint64_t top) noexcept {
-        uint32_t low = first_leaf_() + life.birth;
-        uint32_t end = first_leaf_() + life.death + 1;
-        for (uint32_t node = low / 2; node != 0; node /= 2)
-            raise_(most_, node, top);
-        for (uint32_t node = (end - 1) / 2; node != 0; node /= 2)
-            raise_(most_, node, top);
-        for (; low < end; low /= 2, end /= 2) {
-            if (low % 2 == 1) raise_node_(low++, top);
-            if (end % 2 == 1) raise_node_(--end, top);
-        }
+    // Calls body with a writer of the tops, whose doors are highest_over(life) and
+    // raise(life, top).
+    template <class Body>
+    void with_writer(Body const& body) noexcept {
+        most_ = ::fixy::with_mut(std::move(most_), [&whole = whole_, &body](auto most_run) noexcept {
+            whole = ::fixy::with_mut(std::move(whole), [&most_run, &body](auto whole_run) noexcept {
+                Writer writer{std::move(most_run), std::move(whole_run)};
+                body(writer);
+            });
+        });
     }
 
     // Takes each top back.  Complexity: O(ops).

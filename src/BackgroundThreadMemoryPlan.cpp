@@ -68,25 +68,30 @@ using PlanRefusal = BackgroundThread::PlanRefusal;
 // The count of slots of one round (the rounds).
 constexpr std::size_t kRoundSlots = std::size_t{1} << 14;
 
-// The paces of a packing.  A part asks is_over() after each kLook slots, and the packing
-// asks it after each part.
+// The paces of a packing.  The search asks is_over() after each kSearchLook slots, the raise
+// and the proof after each kWalkLook slots, and the packing after each part.
 
 // A packing in one step.
 struct WholePace {
-    static constexpr std::size_t kLook = 64;
+    static constexpr std::size_t kSearchLook = 64;
+    static constexpr std::size_t kWalkLook = 256;
     [[nodiscard]] static constexpr bool is_over() noexcept { return false; }
 };
 
 // A step of one slot.
 struct SlotPace {
-    static constexpr std::size_t kLook = 1;
+    static constexpr std::size_t kSearchLook = 1;
+    static constexpr std::size_t kWalkLook = 1;
     [[nodiscard]] static constexpr bool is_over() noexcept { return true; }
 };
 
-// A step up to a deadline.  A slot takes some microseconds, so a look at the counter after
-// each kLook slots costs less than a hundredth of the search.
+// A step up to a deadline.  A slot of the search takes some microseconds, and one of the
+// raise or of the proof some hundred nanoseconds.  So the looks at the counter cost less
+// than a hundredth of the packing, and a step ends some tens of microseconds after its
+// deadline.
 struct TimePace {
-    static constexpr std::size_t kLook = 8;
+    static constexpr std::size_t kSearchLook = 8;
+    static constexpr std::size_t kWalkLook = 256;
     ::foundation::effects::cap::Nondet nondet;
     ::fixy::time::SpinDeadline until;
     [[nodiscard]] bool is_over() const noexcept { return until.has_passed(nondet); }
@@ -276,7 +281,7 @@ template <class Pace>
                                 ++next;
                             },
                             [&is_in_pool]() noexcept { is_in_pool = false; });
-                    if (!is_in_pool || (placed_here % Pace::kLook == 0 && pace.is_over())) break;
+                    if (!is_in_pool || (placed_here % Pace::kSearchLook == 0 && pace.is_over())) break;
                 }
                 block_count = placed.block_count();
             });
@@ -295,11 +300,18 @@ template <class Pace>
 void SlotPacking::raise_round_(::fixy::View<TensorSlot const> slots, Pace const& pace) noexcept {
     const std::size_t round_end = round_end_();
     const ::fixy::View<uint32_t const> order = ids_.view();
-    for (std::size_t raised_here = 1; next_ < round_end; ++raised_here) {
-        TensorSlot const& slot = slot_of(slots, *order.get(next_).expect("the round ends in the ids"));
-        tops_.raise(life_of(slot), slot.offset_bytes + span_of(slot));
-        ++next_;
-        if (raised_here % Pace::kLook == 0 && pace.is_over()) break;
+    while (next_ < round_end) {
+        const ::fixy::View<uint32_t const> window =
+            order.window(next_, ::fixy::min(std::size_t{Pace::kWalkLook}, round_end - next_))
+                .expect("the window ends at the end of the round at most");
+        tops_.with_writer([slots, window](auto& writer) noexcept {
+            for (uint32_t const id : window) {
+                TensorSlot const& slot = slot_of(slots, id);
+                writer.raise(life_of(slot), slot.offset_bytes + span_of(slot));
+            }
+        });
+        next_ += window.size();
+        if (pace.is_over()) break;
     }
     if (next_ == round_end) {
         floors_.start_at(tops_);
@@ -324,7 +336,7 @@ template <class Pace>
     const ::fixy::View<uint32_t const> order = ids_.view();
     while (next_ < order.size()) {
         const ::fixy::View<uint32_t const> window =
-            order.window(next_, ::fixy::min(std::size_t{Pace::kLook}, order.size() - next_))
+            order.window(next_, ::fixy::min(std::size_t{Pace::kWalkLook}, order.size() - next_))
                 .expect("the window ends at the count of the ids at most");
         CRUCIBLE_FATAL_INVARIANT(are_lives_apart(slots, window, tops_));
         next_ += window.size();

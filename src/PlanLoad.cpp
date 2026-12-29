@@ -65,19 +65,23 @@ void sort_by_offset(::foundation::effects::Alloc alloc, SlotIds& ids, ::fixy::Vi
 
 bool are_lives_apart(::fixy::View<TensorSlot const> slots, ::fixy::View<uint32_t const> ids_by_offset,
                      OpTops& tops) noexcept {
-    for (uint32_t const id : ids_by_offset) {
-        TensorSlot const& slot = slot_of(slots, id);
-        if (tops.highest_over(life_of(slot)) > slot.offset_bytes) return false;
-        const bool has_end = ::fixy::checked_add(slot.offset_bytes, slot.nbytes)
-                                 .match(
-                                     [&slot, &tops](uint64_t end) noexcept {
-                                         tops.raise(life_of(slot), end);
-                                         return true;
-                                     },
-                                     []() noexcept { return false; });
-        if (!has_end) return false;
-    }
-    return true;
+    bool is_apart = true;
+    tops.with_writer([&is_apart, slots, ids_by_offset](auto& writer) noexcept {
+        for (uint32_t const id : ids_by_offset) {
+            TensorSlot const& slot = slot_of(slots, id);
+            const bool is_above = writer.highest_over(life_of(slot)) <= slot.offset_bytes;
+            is_apart = is_above
+                    && ::fixy::checked_add(slot.offset_bytes, slot.nbytes)
+                           .match(
+                               [&slot, &writer](uint64_t end) noexcept {
+                                   writer.raise(life_of(slot), end);
+                                   return true;
+                               },
+                               []() noexcept { return false; });
+            if (!is_apart) return;
+        }
+    });
+    return is_apart;
 }
 
 }  // namespace plan_lives
