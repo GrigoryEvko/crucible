@@ -1247,7 +1247,9 @@ concept ChannelSidesAgree =
 // the value of the next step, and send the two as one message.
 //
 // A table of a channel whose sender learns that the receiver left has one more
-// member: a static write_or_gone, PoleWrite(Ctx const&, Pole&, T&).  A send over
+// member: a static write_or_gone, PoleWrite(Ctx const&, Pole&, T&).  Only the
+// answer taken takes the value.  A table that answers full or gone leaves the
+// value as it was, because the step offers it again or gives it back.  A send over
 // such a pole gives a OneOf: the handle after the send, or a Record of the pole
 // and the value that nobody took (PoleTellsGone).
 //
@@ -1320,10 +1322,9 @@ enum class PoleWrite : std::uint8_t {
 
 // The table of the pole tells whether the receiver left.
 template <typename Pole, typename Ctx, typename T>
-concept PoleTellsGone =
-    PoleWritesIn<Pole, Ctx, T> && std::copy_constructible<T> && requires(Ctx const& ctx, Pole& pole, T& value) {
-        { pole_table_t<Pole>::write_or_gone(ctx, pole, value) } noexcept -> std::same_as<PoleWrite>;
-    };
+concept PoleTellsGone = PoleWritesIn<Pole, Ctx, T> && requires(Ctx const& ctx, Pole& pole, T& value) {
+    { pole_table_t<Pole>::write_or_gone(ctx, pole, value) } noexcept -> std::same_as<PoleWrite>;
+};
 
 // The table of the pole writes a linear value of type T in the context Ctx,
 // such as the marker of a token: the write takes the value by move, and it

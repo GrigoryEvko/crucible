@@ -1,7 +1,7 @@
 // Negative-compile test.  This file must fail to compile.
 //
-// A send over a merge pole keeps a copy of its value, so that it can give the value back when the
-// consumer left.  A Box has one owner, so a merge channel of Boxes is not in the pole table.
+// A step of a session offers the same value until the lane takes it, and a push takes its Box.  So a
+// merge channel of Boxes is not in the pole table.
 //
 // Expected diagnostic: no end of the channel for the bridge.
 

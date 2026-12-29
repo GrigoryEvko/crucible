@@ -193,7 +193,8 @@ struct bridged_pole_protocols {
         return pole.try_push(value);
     }
 
-    // The write of a merge pole that learns that the consumer closed.
+    // The write of a merge pole that learns that the consumer closed.  The push copies the value
+    // into its cell, so the value stays as it was after each other answer.
     template <::foundation::effects::IsCtx Ctx>
         requires(direction == Direction::Producer) && detail::EndsOweAClose<typename Pole::channel_type>
     [[nodiscard]] static ::fixy::session::PoleWrite write_or_gone(Ctx const& /*ctx*/, Pole& pole,

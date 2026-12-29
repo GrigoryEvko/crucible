@@ -1800,23 +1800,23 @@ public:
     [[nodiscard, gnu::always_inline]] static constexpr auto
     send(SessionHandle<Send<T, R>, Resource, LoopCtx, Policy, PS>&& handle, Ctx const& ctx,
          detail::sent_value_t<T> value) noexcept(std::is_nothrow_move_constructible_v<Resource>
-                                                 && std::is_nothrow_move_constructible_v<T>
-                                                 && std::is_nothrow_copy_constructible_v<T>) {
-        bool is_gone = false;
-        T const kept = value;
+                                                 && std::is_nothrow_move_constructible_v<T>) {
+        // Only the answer gone fills it, so a send that works makes no copy of its value.
+        ::foundation::core::Option<T> untaken{};
         auto next = send_value_<T, R, Resource, LoopCtx, Policy, PS>(
             std::move(handle), std::move(value),
-            [&ctx, &is_gone] [[gnu::always_inline]] (Resource & pole, T & sent) noexcept -> bool {
+            [&ctx, &untaken] [[gnu::always_inline]] (Resource & pole, T & sent) noexcept -> bool {
                 PoleWrite const written = pole_table_t<Resource>::write_or_gone(ctx, pole, sent);
-                is_gone = written == PoleWrite::gone;
+                if (written == PoleWrite::gone) [[unlikely]]
+                    untaken.fill(std::move(sent));
                 return written != PoleWrite::full;
             },
             detail::no_stop{});
         using Untaken = ::foundation::core::Record<Resource, T>;
         using Answer = ::foundation::core::OneOf<decltype(next), Untaken>;
-        if (is_gone) [[unlikely]] {
-            return Answer{
-                Untaken{std::move(next).detach_with_resource(detach_reason::TransportClosedOutOfBand{}), kept}};
+        if (untaken.is_some()) [[unlikely]] {
+            return Answer{Untaken{std::move(next).detach_with_resource(detach_reason::TransportClosedOutOfBand{}),
+                                  untaken.take().expect("the test above found the value")}};
         }
         return Answer{std::move(next)};
     }
