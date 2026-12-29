@@ -1050,7 +1050,8 @@ def make_space(case: Case) -> dict[str, Any]:
     module = sys.modules[MODULE] = types.ModuleType(MODULE)
     space: dict[str, Any] = vars(module)
     source = f"{PRELUDE}\n{case.setup}\ndef read():\n    return {case.read}\nmodel = {case.model}\n"
-    exec(compile(source, f"{MODULE}.py", "exec"), space)
+    # The program has its own flags, so its annotations are no texts as the ones of this file.
+    exec(compile(source, f"{MODULE}.py", "exec", dont_inherit=True), space)
     # The write is code of another file, so the forward holds none of its names.
     exec(compile(f"def change():\n    {case.change}\n", "late_writes_of_a_loop.py", "exec"), space)
     return space
