@@ -666,7 +666,8 @@ constexpr core::FixedArray<RefusedPart, 9> kPartsOfSlot{
     RefusedPart{core::TextView{"no address space for the registry of the spans"}, alloc::AllocError::root_refused},
     RefusedPart{core::TextView{"no address space for the envelope table"}, alloc::AllocError::root_refused},
     RefusedPart{core::TextView{"refused the page of the fork canary"}, alloc::AllocError::root_refused},
-    RefusedPart{core::TextView{"refused the hook that ends the heap of a thread"}, alloc::AllocError::out_of_memory},
+    RefusedPart{core::TextView{"no memory for the hook that ends the heap of a thread"},
+                alloc::AllocError::out_of_memory},
     RefusedPart{core::TextView{"refused the memory of the state of one more heap"}, alloc::AllocError::out_of_memory},
     RefusedPart{core::TextView{"refused the memory of a chunk of the allocator"}, alloc::AllocError::out_of_memory},
     RefusedPart{core::TextView{"refused the memory of the records of a chunk"}, alloc::AllocError::out_of_memory}};
