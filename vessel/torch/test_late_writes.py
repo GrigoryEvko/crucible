@@ -19,6 +19,10 @@ tell the name.
     special ...     the interpreter or code of C looks a name up with no name in any
                     code: an operator, a pattern, a conversion, "yield from"
     function ...    a function of C reads a name, or calls another one that does
+    key ...         a function of C calls the key that the code names or makes
+    stored ...      the program keeps a method of C of an object, or a reader of names
+    unknown ...     code of C calls a function of C that no table holds, so no plan comes
+    factory         code of C calls a function of the program that no code names
     class ...       the write is one of a class, of a base or of a metaclass, or it
                     changes the class, the flags of it or the __dict__ of an object
     dict ...        the write reaches the number by another change of a dict
@@ -276,6 +280,34 @@ MANY_FUNCTIONS = ("class Kind:\n    pass\nfor place in range(1000): setattr(Kind
 DEEP = ("\nclass Deep(BareNet):\n    def forward(self, source):\n"
         "        for _ in range(16): source = torch.tanh(source @ self.weight)\n"
         "        return source * (2.0 if read.__name__ == '<lambda>' and Kind else 3.0)")
+# A function of C that no table holds, and a table of the program with it.  Each read of UNKNOWN gives it to code of C.
+UNKNOWN_SETUP = "import atexit, re\nTABLE, PATTERN, words = {'forget': atexit.unregister}, re.compile('x'), ['b', 'a']\nEND = 't'"
+UNKNOWN = {
+    "in a dict as a key of a group": "list(itertools.groupby(words, TABLE['forget']))",
+    "in a dict under a computed name": "list(itertools.groupby(words, TABLE['forge' + END]))",
+    "as the first keyword": "list(itertools.groupby(key=atexit.unregister, iterable=words))",
+    "as the last keyword": "PATTERN.sub(string='x', repl=atexit.unregister)",
+    "after the pattern": "re.Pattern.sub(PATTERN, atexit.unregister, 'x')",
+    "in a dict after a star": "min(*[[words]], key=TABLE['forge' + END])",
+    "in a dict that iter() calls": "iter(TABLE['forget'], 1)",
+}
+# A class and an object that keep each question for ==, a hash or a truth, and a function whose module is the object.
+LOUD = """
+ASKED = []
+class Kind(type):
+    def __eq__(cls, other): return ASKED.append("== of a class") or cls is other
+    def __hash__(cls): return ASKED.append("the hash of a class") or type.__hash__(cls)
+class Loud(metaclass=Kind):
+    scale = 2.0
+    def __eq__(self, other): raise KeyError("==")
+    def __bool__(self): raise KeyError("truth")
+    def __len__(self): return 5
+def helper(): return 1.0
+thing = helper.__module__ = Loud()
+"""
+# Three objects with an inner one each, whose number a key can read.
+ROWS_OF_INNER = ("class Row:\n    def __init__(self, rate):\n        self.rate, self.inner = rate, Config(rate)\n"
+                 "rows = (Row(1.0), Row(2.0), Row(3.0))")
 
 
 def of_list(read: str, setup: str = "") -> Case:
@@ -321,6 +353,16 @@ CASES: dict[str, Case] = {
     "computed name of a number with an attribute": Case(
         "class Rate(float): pass\nconfig.rate_warm, part = Rate(1.0), 'warm'\nconfig.rate_warm.scale = 2.0",
         "getattr(config, f'rate_{part}').scale", "setattr(config.rate_warm, LATE, 5.0)"),
+    "computed name of a tuple of members": Case(
+        "class Mode(enum.Enum):\n    WARM = 1.0\nMode.WARM.scale, config.rate_warm, part = 2.0, (Mode.WARM,), 'warm'",
+        "getattr(config, f'rate_{part}')[0].scale", "setattr(Mode.WARM, LATE, 5.0)"),
+    "computed name for a function of an earlier trace": Case(
+        "config.inner, part, keeper, made = Config(), 'er', types.ModuleType('keeper'), []\n"
+        "def load(*_):\n    if type(getattr) is types.FunctionType: keeper.read = getattr\n    return 1.0\n"
+        "def make():\n    model = BareNet(load)\n    with CrucibleNative() as ctx, torch.no_grad():\n"
+        "        ctx.enable_region_replay(model)\n        for _ in range(8):\n            model(torch.rand(4, 8)); ctx.flush()\n"
+        "    return BareNet(lambda: keeper.read(config, f'inn{part}').scale)\nfrom crucible_native import CrucibleNative",
+        "None", "setattr(config.inner, LATE, 5.0)", "make()"),
     "computed name of a function": Case(
         "def helper(): return 1.0\nhelper.rate_warm, part = 2.0, 'warm'", "getattr(helper, f'rate_{part}') * helper()",
         "setattr(helper, '__dict__', {'rate_' + 'warm': 5.0})"),
@@ -488,19 +530,192 @@ CASES: dict[str, Case] = {
                                               "getter(helper) * helper()", "setattr(helper, LATE, 5.0)"),
     "function format in a map": of_config("float(next(map('{0.scale}'.format, [config])))"),
     "function format_map": of_config("float('{a.scale}'.format_map({'a': config}))"),
+    "function format of a list": of_list("float('{0.rates[0]}'.format(config))"),
+    "function format of a text of the program": Case(
+        "config.inner, text = Config(), '{0.' + 'inner.' + LATE + '}'", "float(text.format(config))",
+        "setattr(config.inner, LATE, 5.0)"),
+    "function format of a class": Case(KIND, "float('{0.scale}'.format(Kind))", "setattr(Kind, LATE, 5.0)"),
+    "function format of a function": Case("def helper(): return 1.0\nhelper.scale = 2.0", "float('{0.scale}'.format(helper))",
+                                          "setattr(helper, LATE, 5.0)"),
+    "function format of a list in a class": Case(
+        KIND + "Kind.rates = [2.0]", "float('{0.rates[0]}'.format(thing))", "vars(Kind)['ra' + 'tes'].__setitem__(0, 5.0)"),
+    "function format of a new object": Case("", "float('{0.scale}'.format(Config(config.scale)))", "setattr(config, LATE, 5.0)"),
+    "function format of a model": in_model("float('{0.gain_first}'.format(self))", "setattr(Own, 'gain_fi' + 'rst', 5.0)"),
+    "function format of a field in a field": Case(
+        "config.own_part = Config(3)", "float(len('{0:{1.own_part.scale}}'.format('a', config)))",
+        "setattr(config.own_part, LATE, 5)"),
+    "function format of a class in a map": Case(
+        "config.own_part = Config()", "float(next(map(str.format, ['{0.own_part.scale}'], [config])))",
+        "setattr(config.own_part, LATE, 5.0)"),
+    "function format of a special name": Case(
+        "config.__doc__ = '2.0'", "float('{0.__doc__}'.format(config))", "setattr(config, '__do' + 'c__', '5.0')"),
+    "function format of a slot": Case(
+        "class Kind:\n    __slots__ = ('scale',)\nthing = Kind()\nthing.scale = 2.0", "float('{0.scale}'.format(thing))",
+        "setattr(thing, LATE, 5.0)", has_plan=False),
+    "function format of a set": Case("config.rates = {2.0}", "float(len('{0.rates}'.format(config)))",
+                                     "vars(config)['ra' + 'tes'].add(5.0)", has_plan=False),
+    "function format of a number": Case("", "float('{:.2f}'.format(config.scale))", "setattr(config, LATE, 5.0)"),
     "function dtype in a map": Case("config.dtype, make = np.dtype('float32'), np.dtype",
-                                    "float(next(map(make, [config])).itemsize)", "setattr(config, 'dtype', np.dtype('float64'))"),
+                                    "float(next(map(make, [config])).itemsize)", "setattr(config, 'dtype', np.dtype('float64'))",
+                                    has_plan=False),
     "function map in a map": of_config("next(next(map(map, [getter], [[config]])))", setup=GETTER),
+    "function by a partial of a key": Case(
+        ROWS_OF_INNER, "next(map(functools.partial(max, key=operator.attrgetter('in' + 'ner.' + LATE)), [rows])).rate",
+        "setattr(rows[0].inner, LATE, 9.0)"),
+    "function by a partial in a pattern": Case(
+        "import re\nconfig.inner = Config()", "float(re.sub('x', functools.partial(('{0.in' + 'ner.' + LATE + '}').format, config), 'x'))",
+        "setattr(config.inner, LATE, 5.0)"),
+    "function by a later factory": Case(
+        "config.inner = Config()\ndef make():\n    table = collections.defaultdict()\n"
+        "    table.default_factory = functools.partial(operator.attrgetter('in' + 'ner.' + LATE), config)\n    return table",
+        "make()['a']", "setattr(config.inner, LATE, 5.0)", has_plan=False),
+    "function by a name that a later argument writes": Case(
+        ROWS_OF_INNER + "\ndef pick(rows):\n    key = operator.attrgetter('in' + 'ner.' + LATE)\n"
+        "    return max(rows, key=key, default=(key := len))", "pick(rows).rate", "setattr(rows[0].inner, LATE, 9.0)",
+        has_plan=False),
+    "function by a name that a later call writes": Case(
+        ROWS_OF_INNER + "\ndef swap(made): made.key = len\ndef pick():\n    made = Config()\n"
+        "    made.key = operator.attrgetter('in' + 'ner.' + LATE)\n    return max(rows, key=made.key, default=swap(made))",
+        "pick().rate", "setattr(rows[0].inner, LATE, 9.0)", has_plan=False),
+    "function by a star and a key": Case(ROWS_OF_INNER, "max(*rows, key=lambda row: row.inner.scale).rate",
+                                         "setattr(rows[0].inner, LATE, 9.0)"),
+    "function of a memo that wraps itself": Case(
+        "load = functools.lru_cache(lambda: config.scale)\nfunctools.update_wrapper(load, load)", "load()", "None", has_plan=False),
+    "function of a memo with no name of its function": Case(
+        "load = functools.lru_cache(lambda: config.scale)\ndel load.__wrapped__", "load()", "None", has_plan=False),
+    "function map of a stored list of functions": Case(
+        "config.inner, calls = Config(), ['{0.inner.scale}'.format]", "float(next(next(map(map, calls, [[config]]))))",
+        "setattr(config.inner, LATE, 5.0)", has_plan=False),
+    "function map of a function that no table holds": Case(
+        "import json\nencode = json.encoder.encode_basestring", "float(len(next(next(map(map, [encode], [['ab']])))))",
+        "globals().update(encode=str)", has_plan=False),
+    "function that no table holds": Case(
+        "", "2.0 if functools.cmp_to_key(lambda first, second: 0)(1) else 1.0", "None", has_plan=False),
+    "function of a log": Case(
+        "import logging\nheard = logging.getLogger('late writes')\nheard.propagate = False\nheard.addHandler(logging.NullHandler())",
+        "config.scale if heard.warning('rate %s', 1) is None else 1.0", "setattr(config, LATE, 5.0)"),
+    "stored caller with an object": Case(
+        "call, text, config.inner = operator.methodcaller('format', config), '{0.inner.' + LATE + '}', Config()", "float(call(text))",
+        "setattr(config.inner, LATE, 5.0)", has_plan=False),
+    "stored caller with a list": Case(
+        "rows, pairs = [2.0], {(2.0,): 1}\ncall = operator.methodcaller('__eq__', rows)", "3.0 if call([2.0]) is True else 1.0",
+        "rows.__setitem__(0, 5.0)"),
+    "stored descriptor of a dict": Case(
+        "read_dict, config.rates, key = vars(Config)['__dict__'], [2.0], 'ra' + 'tes'", "read_dict.__get__(config)[key][0]",
+        "vars(config)['rates'].__setitem__(0, 5.0)"),
+    "stored reader of any object": Case(
+        "ask, config.rates, key = object.__getattribute__, [2.0], 'ra' + 'tes'", "ask(config, key)[0]",
+        "vars(config)['rates'].__setitem__(0, 5.0)"),
     "function map in a reduce": of_config("next(functools.reduce(map, ([config],), getter))", setup=GETTER),
     "function map by its constructor": of_config("next(map.__new__(map, getter, [config]))", setup=GETTER),
+    "function methodcaller by a name of the data": Case(
+        "class Rater:\n    def __init__(self, rows): self.rows = rows\n    def __call__(self): return self.rows[0]\n"
+        "known, rows, name = Rater((1.0,)), [2.0], 'pi' + 'ck'\nvars(config)[name] = Rater(rows)",
+        "known() * operator.methodcaller(name)(config)", "rows.__setitem__(0, 5.0)"),
+    "function of numpy with two numbers": of_config("float(np.power(config.scale, 2))"),
+    "function of numpy with a size": in_model("float(np.power(source.shape[-1] / 4, self.config.scale))", "setattr(config, LATE, 5.0)"),
+    "function of numpy with an item of a shape": in_model(
+        "float(np.power(source.shape[source.ndim - 1] / 4, self.config.scale)) * float(np.add(source.shape[source.ndim - 2], 0.0))",
+        "setattr(config, LATE, 5.0)"),
+    "function of numpy with a list": Case("rows = [2.0, 3.0]", "float(np.array(rows)[0])", "rows.__setitem__(0, 5.0)"),
+    "function of numpy with a list of the call": of_config("float(np.array([config.scale, 1.0, 2.0])[0])"),
+    "function of numpy with an object": Case(
+        "class Kind:\n    __array_interface__ = np.array([2.0]).__array_interface__\nthing, kept = Kind(), np.array([5.0])",
+        "float(np.add(thing, 0.0)[0])", "setattr(Kind, '__array_inter' + 'face__', kept.__array_interface__)", has_plan=False),
+    "function of numpy in Python with an object": Case(
+        "class Kind:\n    __array_interface__ = np.array([2.0]).__array_interface__\nthing, kept = Kind(), np.array([5.0])",
+        "float(np.asmatrix(thing)[0, 0])", "setattr(Kind, '__array_inter' + 'face__', kept.__array_interface__)", has_plan=False),
+    "function of numpy with an array": Case("table = np.array([2.0])", "float(np.add(table, 0.0)[0])", "table.__setitem__(0, 5.0)",
+                                            has_plan=False),
+    "function of numpy with one number": of_config("float(np.sqrt(config.scale))"),
+    "function of numpy with an array and a keyword": of_config("float(np.triu(np.full((2, 2), config.scale), k=1)[0, 1])"),
+    "function of numpy with arrays": of_config(
+        "float(np.concatenate([np.full(2, config.scale), np.arange(4)]).astype(np.float32).reshape(3, 2)[0, 0])"),
+    "function of numpy with an array after the first one": of_config(
+        "float(np.multiply(1.0, np.arange(3) * config.scale)[1] + np.outer(np.arange(2), np.arange(2))[0, 0])"),
+    "function of numpy with a list that the forward makes": of_config(
+        "float(np.mean([rate * config.scale for rate in (0.5, 1.5)]))"),
+    "function of numpy with the result of a call": Case(
+        "class Kind:\n    __array_interface__ = np.array([2.0]).__array_interface__\nthing, kept = Kind(), np.array([5.0])\n"
+        "def pick(): return thing", "float(np.add(0.0, pick())[0])",
+        "setattr(Kind, '__array_inter' + 'face__', kept.__array_interface__)", has_plan=False),
+    "function of numpy with an item beside an object": Case(
+        "table = {'max': 2.0, 'inner': config}", "float(np.clip(9.0, 0.0, table['max']))", "table.update({'max': 5.0})"),
+    "function of numpy with a number of numpy": of_config("(lambda rate: float(np.add(0.0, rate * 0.5)))(np.sqrt(config.scale))"),
+    "function in a pattern before a later call": Case(
+        "import re\nPATTERN, words = re.compile('a'), ['Ab']", "float(len(PATTERN.sub(lambda found: 'bb', words[0].lower())))",
+        "words.__setitem__(0, 'Aab')"),
+    "function of numpy with arrays of the program": Case(
+        "rows = [np.array([2.0])]", "float(np.concatenate(rows, axis=0)[0])", "rows[0].fill(5.0)", has_plan=False),
+    "function of numpy with an array of the program after a number": Case(
+        "rows = (np.array([2.0]), 1)", "float(np.add(0.0, rows[0])[0])", "rows[0].fill(5.0)", has_plan=False),
+    "function of numpy with an object after a number": Case(
+        "class Kind:\n    __array_interface__ = np.array([2.0]).__array_interface__\nthing, kept = Kind(), np.array([5.0])",
+        "float(np.add(0.0, thing)[0])", "setattr(Kind, '__array_inter' + 'face__', kept.__array_interface__)", has_plan=False),
     "function as a factory of a dict": of_config("collections.defaultdict(FACTORY)['k']",
                                                  setup="FACTORY = functools.partial(getattr, config, LATE)"),
     "function as a key of a heap": Case(ROWS + "getter = operator.attrgetter('ra' + 'te')",
                                         "heapq.nsmallest(1, (first, second), key=getter)[0].scale",
-                                        "setattr(second, 'ra' + 'te', 0.5)"),
+                                        "setattr(second, 'ra' + 'te', 0.5)", has_plan=False),
     "function as a key of a group": Case(ROWS + "second.rate = 1.0\ngetter = operator.attrgetter('ra' + 'te')",
                                          "float(len(list(itertools.groupby((first, second), getter))))",
                                          "setattr(second, 'ra' + 'te', 0.5)"),
+    "key by a method of a dict": Case("words = {'b': 2.0, 'a': 1.0}", "words[max(words, key=words.get)]", "words.update(a=5.0)"),
+    "key by an itemgetter": Case("rows, place = ((1, 2.0), (2, 1.0)), 1", "max(rows, key=operator.itemgetter(place))[1]",
+                                 "globals().update(place=0)"),
+    "key by an itemgetter of the program": Case("rows, pick = ((1, 2.0), (2, 1.0)), operator.itemgetter(1)",
+                                                "max(rows, key=pick)[1]", "globals().update(pick=operator.itemgetter(0))"),
+    "key by len": Case(
+        "class Box:\n    def __init__(self, size): self.size = size\n    def __len__(self): return self.size\nboxes = (Box(2), Box(3))",
+        "float(sorted(boxes, key=len, reverse=True)[0].size)", "setattr(Box, '__len__', lambda box: 10 - box.size)"),
+    "key by a method of a class": Case("rows = ['B', 'a']", "2.0 if sorted(rows, key=str.lower)[0] == 'a' else 3.0",
+                                       "rows.__setitem__(1, 'C')"),
+    "key by an attrgetter": Case(ROWS, "max((first, second), key=operator.attrgetter('rate')).scale", "setattr(second, 'rate', 0.5)"),
+    "key by a method of the program": Case(
+        ROWS + "class Judge:\n    def score(self, row): return row.rate\njudge = Judge()",
+        "max((first, second), key=judge.score).scale", "setattr(Judge, 'score', lambda self, row: -row.rate)"),
+    "key by an attribute in the place of a method": Case(
+        ROWS + "class Judge:\n    def score(self, row): return row.rate\njudge = Judge()\njudge.score = lambda row: row.rate",
+        "max((first, second), key=judge.score).scale", "setattr(judge, 'score', lambda row: -row.rate)"),
+    "key by a function of numpy": of_config("max((1.0, config.scale), key=np.sqrt)"),
+    "key by a computed getter": Case(ROWS + "name = 'ra' + 'te'", "max((first, second), key=operator.attrgetter(name)).scale",
+                                     "setattr(second, name, 0.5)"),
+    "stored method of a list": Case("rows = [2.0]\nget = rows.__getitem__", "get(0)", "rows.__setitem__(0, 5.0)"),
+    "stored method of a tuple with a list": Case("rows = [2.0]\nget = (rows,).__getitem__", "get(0)[0]", "rows.__setitem__(0, 5.0)"),
+    "stored length of a list": Case("rows = [2.0, 3.0]\nlength = rows.__len__", "float(length())", "rows.append(4.0)"),
+    "stored test of a list": Case("rows = [2.0, 3.0]\nhas = rows.__contains__", "2.0 if has(7.0) else 3.0", "rows.append(7.0)"),
+    "stored method of an array": Case("table = np.array([2.0])\nitem = table.item", "item(0)", "table.__setitem__(0, 5.0)",
+                                      has_plan=False),
+    "stored reader of a config": of_config("ask(NAME)", setup="ask = config.__getattribute__"),
+    "stored getter of a dict": Case("get_dict, config.rates, key = operator.attrgetter('__dict__'), [2.0], 'ra' + 'tes'",
+                                    "get_dict(config)[key][0]", "vars(config)['rates'].__setitem__(0, 5.0)"),
+    "stored caller of a state": Case("state_of, config.rates, key = operator.methodcaller('__getstate__'), [2.0], 'ra' + 'tes'",
+                                     "state_of(config)[key][0]", "vars(config)['rates'].__setitem__(0, 5.0)", has_plan=False),
+    "stored field of a class": Case(
+        "ask, config.rates, key = vars(Config)['__dict__'].__get__, [2.0], 'ra' + 'tes'", "ask(config)[key][0]",
+        "vars(config)['rates'].__setitem__(0, 5.0)"),
+    "computed name of a dict": Case("config.rates, key = [2.0], 'ra' + 'tes'", "getattr(config, '__di' + str('ct__'))[key][0]",
+                                    "vars(config)['rates'].__setitem__(0, 5.0)"),
+    "stored method up to an end": Case("rows = [1.0, 2.0]", "float(len(list(iter(rows.copy().pop, 1.0))))", "rows.append(3.0)"),
+    **{f"unknown function {name}": Case(UNKNOWN_SETUP, f"2.0 if {read} else 1.0", "None", has_plan=False)
+       for name, read in UNKNOWN.items()},
+    "factory of a field": Case(
+        "rows = [2.0]\n@dataclasses.dataclass\nclass Row:\n    rates: list = dataclasses.field(default_factory=rows.copy)",
+        "Row().rates[0]", "rows.__setitem__(0, 5.0)"),
+    "factory of a field that is a partial": Case(
+        "rows = [2.0]\n@dataclasses.dataclass\nclass Row:\n    rates: list = dataclasses.field("
+        "default_factory=functools.partial(list, rows))", "Row().rates[0]", "rows.__setitem__(0, 5.0)"),
+    "factory of a dict that is a method": Case(
+        "rows = [2.0]\ntable = collections.defaultdict(rows.copy)", "table.copy()['late'][0]", "rows.__setitem__(0, 5.0)"),
+    "annotations of a class": Case("class Kind:\n    rate: 2.0\nKind.__annotations__", "float(Kind.__annotations__['rate'])",
+                                   "Kind.__annotations__.update(rate=5.0)"),
+    "globals of a frame": Case("rate, key = 2.0, 'ra' + 'te'", "inspect.currentframe().f_globals[key]", "globals().update({key: 5.0})",
+                               has_plan=False),
+    "text of a namespace": Case(
+        "space = types.SimpleNamespace(rates=[2.0])", "2.0 if '5.0' in str(space) else 3.0", "vars(space)['ra' + 'tes'].__setitem__(0, 5.0)"),
+    "equal namespaces": Case(
+        "space, other = types.SimpleNamespace(rates=[2.0]), types.SimpleNamespace(rates=[2.0])", "2.0 if space == other else 3.0",
+        "vars(space)['ra' + 'tes'].__setitem__(0, 5.0)"),
     "class attribute of a base": Case(BASES, "thing.scale", "setattr(Middle, LATE, 5.0)"),
     "class property": Case(KIND, "thing.scale", "setattr(Kind, LATE, property(lambda self: 5.0))"),
     "class of an object": Case(KIND + "class Other(Kind):\n    scale = 5.0", "thing.scale", "setattr(thing, '__class__', Other)"),
@@ -570,6 +785,13 @@ CASES: dict[str, Case] = {
     "silent name of a method": Case(
         "Config.rate = lambda self: 1.0\nname = Config.rate.__name__", "2.0 if config.rate.__name__ == name else 3.0",
         "setattr(Config.rate, '__name__', 'x')"),
+    "silent name behind another __class__": Case(
+        "def helper(): return 1.0\nclass Kind:\n    __class__ = property(lambda self: helper)\nthing, first = Kind(), 'helper'",
+        "2.0 if thing.__class__.__name__ == first else 3.0", "setattr(helper, '__name__', 'other')"),
+    "silent name in the text of an error": Case(
+        "class Own(BareNet):\n    def forward(self, source):\n        try:\n            return self.absent\n        except AttributeError as error:\n"
+        "            return (source @ self.weight) * len(str(error))",
+        "None", "setattr(Own, '__name__', 'AnotherName')", "Own()"),
     "silent name of a class": Case("first = 'Config'", "2.0 if type(config).__name__ == first else 3.0",
                                    "setattr(Config, '__na' + 'me__', 'Other')"),
     "silent name of a nested class": Case("first = 'Config'", "2.0 if type(config).__qualname__ == first else 3.0",
@@ -597,6 +819,11 @@ CASES: dict[str, Case] = {
     "silent end of a memo with no bound": Case(
         "@functools.cache\ndef recall(_key):\n    return config.scale\nrecall(0)\nconfig.scale = 5.0", "recall(0)",
         "recall.cache_clear()"),
+    "silent write of a result of a traced call": Case(
+        "@functools.lru_cache(maxsize=None)\ndef load(name):\n    return [2.0]\ncalls = []\n"
+        "def clear(*_):\n    calls.append(0)\n    if len(calls) in (8, 16): load.cache_clear()\n"
+        "def make(read):\n    model = BareNet(read)\n    model.register_forward_pre_hook(clear)\n    return model",
+        "load('a')[0]", "load('a').__setitem__(0, 5.0)", "make(read)", has_plan=False),
     "silent write of a list in a memo": Case(
         "@functools.lru_cache\ndef recall(_key):\n    return [config.scale]\nrecall(0)", "recall(0)[0]",
         "recall(0).__setitem__(0, 5.0)", has_plan=False),
@@ -751,7 +978,7 @@ class Failing(torch.nn.Module):
 
 STEPS = ((ReplayPins, ("__init__", "holds_any", "learn", "refusal_of", "misses_names", "misses_namespaces", "has_foreign_hooks",
                        "hold_library_names", "pinned_state")),
-         (ForwardTrace, ("__init__", "__enter__", "end", "program_codes")),
+         (ForwardTrace, ("__init__", "__enter__", "end", "program_codes", "_judge_call", "_look_at_codes")),
          (NameRecorder, ("__init__", "install", "remove")), (_DispatchLib, ("replay_prepare",)))
 
 
@@ -927,7 +1154,8 @@ def judge_no_path() -> list[str]:
             os.chdir(gone)
         for name in names:
             space: dict[str, Any] = {}
-            exec(compile("def load(): return 2.0", name, "exec"), space)  # noqa: S102 - the case is such code
+            # The judge of a call of C asks for the file of the code that calls.
+            exec(compile("def load(): return float(2)", name, "exec"), space)  # noqa: S102 - the case is such code
             model = make_space(Case("", "load()", "None"))["model"]
             type(model).forward.__globals__["load"] = space["load"]
             with CrucibleNative() as ctx, torch.no_grad():
@@ -943,6 +1171,28 @@ def judge_no_path() -> list[str]:
     finally:
         os.fchdir(folder)
         os.close(folder)
+    return problems
+
+
+def judge_loud_objects() -> list[str]:
+    """Let a forward use an object and a class that a compare, a hash and a truth run code of, and look that no step of
+    the session asks for one."""
+    problems = []
+    for read in ("thing.scale * helper()", "float(np.clip(2.0, 0, len(thing)))", "float(np.clip(2.0, 0, thing.scale))",
+                 "max([thing.scale], key=functools.cmp_to_key(thing))",
+                 "max([1.0, thing.scale], key=lambda rate: rate if thing is not None else 0.0)"):
+        space = make_space(Case(LOUD, read, "None"))
+        with CrucibleNative() as ctx, torch.no_grad():
+            ctx.enable_region_replay(space["model"])
+            for _ in range(CALLS_BEFORE):
+                try:
+                    space["model"](torch.rand(4, WIDTH))
+                except KeyError as error:
+                    space["ASKED"].append(error.args[0])
+                ctx.flush()
+            replays = ctx.replay_outcomes[ReplayOutcome.DONE]
+        problems += [f"{read} asks for {space['ASKED'][0]}"] if space["ASKED"] else []
+        problems += [] if replays else [f"{read} gets no plan"]
     return problems
 
 
@@ -1020,6 +1270,7 @@ def main(names: list[str]) -> int:
                                           "error of a step": judge_steps,
                                           "error of the program in a step": judge_late_errors,
                                           "code with no path": judge_no_path,
+                                          "object with a loud compare": judge_loud_objects,
                                           "handler with no code": judge_handler_with_no_code,
                                           "two keys of a memo with one entry": judge_two_keys,
                                           "list that nobody reads": judge_unread_list,

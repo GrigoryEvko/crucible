@@ -151,38 +151,32 @@
 //   - Another function in the place of getattr or hasattr of the builtins.  The
 //     recorder of the names puts its own ones there for a traced forward, so a
 //     watch of the two would end the plans of the other models.
-//   - A state that a function of torch or of numpy reads inside, beside the
-//     flags that the trace and the pins know.
-//   - A clock or a random number that C code reads with no event of a call,
-//     such as iter(random.random, None).  The pins know the names of
-//     _IMPURE_NAMES only.
-//   - A fact of a tensor that C code reads through a bound method, such as
-//     operator.call(x.is_inference).  The pins know the function of the class,
-//     such as the one of map(torch.Tensor.is_inference, rows).
-//   - A fact of a tensor in a holder that the walk of the pins does not follow,
-//     such as the memo of functools.lru_cache, that code of C reads with no event
-//     for the tensor, as map(torch.numel, tables) does.
-//
-//   - The content of a list in a types.SimpleNamespace, when the forward
-//     compares the namespace with another one, or takes its text.  Code of C
-//     then reads each value with no event and no name.
+//   - A state that a function of C reads inside, beside the flags that the trace
+//     and the pins know: the error state and the print options of numpy, the
+//     locale of a format, the error handlers of the codecs, the filters of the
+//     warnings, and the most digits of an int.
+//   - The __array_interface__ of an object that is an operand of a number of
+//     numpy.  An operator gives no event of a call.
 //   - A kernel that a library of C++ registers for an op of the plan, when the
 //     library of the kernel before it leaves the process between the same two calls
 //     and the object of the new one gets its address.
-//   - Another name of a class, when the forward takes the text of the class or of
-//     an object with no __repr__ of its own.
-//   - A value that a function of C reads of an object of the program, or that it
-//     gives to a function which it calls: "{0.rates[0]}".format(config), a stored
-//     operator.methodcaller, and a stored method of C, such as rates.__len__.
+//   - Another name of a class or of a function, when the forward takes the text of
+//     it, or of an object with no __repr__ of its own.
 //   - A value behind a property whose accessor is no function of Python, such as
 //     property(operator.attrgetter("rates")).
 //   - The text, the module and the annotations of a function or of a class, and
-//     what inspect gives of a function or of a frame.
+//     what inspect gives of a function.
+//   - A list that only code of torch reads, such as nn.Upsample(size=[16]).size.
+//   - A value on a memo or on a partial, and one in a slot of a dict, of a number or
+//     of a text.
+//   - The level and each other attribute of a logger, because a log changes no
+//     result.
+//   - A module of the tree that code of a library copies as a whole, such as
+//     copy.copy(self.layer).
 //   - The order of the entries of a memo of functools.lru_cache.  A replay makes no
 //     hit, so the entry of the forward gets old there.  A full memo gives no plan.
 //     But a program that fills a memo and pushes an entry out between two calls can
 //     push out another one than with an eager forward.
-//   - A list that only code of torch reads, such as nn.Upsample(size=[16]).size.
 //
 //   No follow finds this, because the bits of the result are equal:
 //   - A side effect of the forward, such as print.  Only an eager call has it.

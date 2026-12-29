@@ -227,9 +227,13 @@ def judge_one_input() -> list[str]:
     return problems
 
 
+# The walk of the pins leaves a logger out, because a log changes no result.
+COIN = logging.getLogger("coin")
+
+
 def hide_coin(lin: nn.Linear, source: torch.Tensor) -> torch.Tensor:
-    """Run the layer times one of two numbers, by a random number that no event tells."""
-    return lin(source) * (2.0 if next(iter(random.random, None)) < 0.5 else 3.0)
+    """Run the layer times one of two numbers, by the level of a logger, which no watch sees."""
+    return lin(source) * (2.0 if COIN.level else 3.0)
 
 
 def judge_divergent() -> list[str]:
@@ -243,6 +247,7 @@ def judge_divergent() -> list[str]:
             for source, calls in ((first, WARM_CALLS), (hiding, 4 * CALLS), (first, CALLS)):
                 before = ctx.replay_outcomes[ReplayOutcome.DONE]
                 for _ in range(calls):
+                    COIN.level = random.choice((logging.NOTSET, logging.DEBUG))
                     model(source)
                     ctx.flush()
             replays = ctx.replay_outcomes[ReplayOutcome.DONE] - before

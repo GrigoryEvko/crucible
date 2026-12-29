@@ -88,6 +88,7 @@ import abc
 import bisect
 import builtins
 import collections
+import contextlib
 import ctypes
 import dis
 import enum
@@ -97,6 +98,7 @@ import importlib.machinery
 import inspect
 import itertools
 import logging
+import math
 import operator
 import os
 import re
@@ -106,12 +108,15 @@ import threading
 import traceback
 import types
 import weakref
+import _string
 import _thread
 from collections.abc import Callable, Iterable, Iterator, Mapping, Set as AbstractSet
 from typing import TYPE_CHECKING, Any, NamedTuple, Self
 
 import torch
 
+from calls_of_c import (CALLED_PARAMETERS, FRAME_NAMES, LOUD_METHODS, NUMBERS_OF_NUMPY, REFUSED_FORMS, WHOLE_NAMES,
+                        CallKind, is_array, is_class_of_numbers, kind_in_torch, kind_of, names_asked)
 from tensor_names import (AUTOGRAD_CALLS, FACT_CALLS, FACT_FUNCTIONS, HOST_READS, TENSOR_FACTS, compared_names,
                           known_functions, known_tensor_names, refused_names, silent_names)
 
@@ -256,9 +261,9 @@ _FIXED_OBJECTS = (type(collections.namedtuple("_Pair", "field").field), operator
 # a program is one.
 _HEAP_CLASS = 1 << 9
 
-# The classes of a plain value, whose objects hold nothing else.  An object of a class that derives from one can have a
-# __dict__.
-_PLAIN_CONSTANTS = frozenset({type(None), bool, int, float, complex, str, bytes})
+# The ids of the classes of a plain value, whose objects hold nothing else.  An object of a class that derives from one
+# can have a __dict__.  A set of the classes would ask a metaclass of the program for a hash and for ==.
+_PLAIN_CONSTANTS = frozenset(map(id, (type(None), bool, int, float, complex, str, bytes, *NUMBERS_OF_NUMPY)))
 
 # The opcodes that read or bind a name in the globals of a function.
 _GLOBAL_OPCODES = frozenset({"LOAD_GLOBAL", "LOAD_NAME", "LOAD_FROM_DICT_OR_GLOBALS", "STORE_GLOBAL", "DELETE_GLOBAL",
@@ -321,6 +326,16 @@ _IDENTITY_FUNCTIONS = (id, object.__hash__, object.__repr__)
 _WEAK_READERS = (weakref.getweakrefcount, weakref.getweakrefs)
 _TENSOR_HASH = torch.Tensor.__hash__.__code__
 
+# The instructions beside BUILD_LIST that make one value of some others.
+_TAKE_VALUES = frozenset({"LIST_EXTEND", "SET_UPDATE", "DICT_UPDATE", "BINARY_OP", "COMPARE_OP", "UNARY_NEGATIVE"})
+# The last instructions of a lambda.
+_MAKE_FUNCTION = ("MAKE_FUNCTION", "SET_FUNCTION_ATTRIBUTE")
+# The functions that give a number or a text for each argument.
+_GIVE_NUMBERS = (bool, int, float, str, len, *(getattr(math, name) for name in ("cos", "exp", "log", "log2", "log10", "pow",
+                                                                               "sin", "sqrt", "tan")))
+# The kinds of a function that calls no other one, and whose reads the function and its first argument tell.
+_KINDS_OF_READS = (CallKind.QUIET, CallKind.SHOWS, CallKind.WHOLE, CallKind.GETTER, CallKind.FIELD, CallKind.TEMPLATE)
+
 # The value of a name that a namespace does not bind, and of an empty cell.
 _ABSENT = object()
 
@@ -336,6 +351,8 @@ class ReadKind(enum.Enum):
     COMPUTED = "computed"
     # A key that the code computes, in a whole namespace, such as vars(x)[key].
     NAMESPACE = "namespace"
+    # Each value of an object of C, which an == or a text of the object reads.
+    WHOLE = "whole"
     # A function of _HIDDEN_FUNCTIONS that the code does not call itself, such
     # as the one of map(torch.Tensor.tolist, rows).
     VALUE = "value"
@@ -359,6 +376,9 @@ class Read(NamedTuple):
 
 _COMPUTED_READ = Read(ReadKind.COMPUTED, "")
 _NAMESPACE_READ = Read(ReadKind.NAMESPACE, "")
+_WHOLE_READ = Read(ReadKind.WHOLE, "")
+# The instructions that make a text of an object.
+_TEXT_OPCODES = frozenset({"FORMAT_SIMPLE", "FORMAT_WITH_SPEC", "CONVERT_VALUE"})
 
 
 # The names that a function of C can read from a tensor with no event.
@@ -540,19 +560,19 @@ class ObjectPin(NamedTuple):
 
 def is_constant(value: Any) -> bool:
     """True when value is an immutable constant: None, a number, a text, an enum member, a dtype, a device, a range,
-    a slice, a scalar of numpy, or a tuple or a frozenset of constants.  Linear in the items of a tuple, a frozenset
-    and a slice."""
+    a slice, a scalar of numpy, or a tuple or a frozenset of constants.  It runs no code of the value.  Linear in the
+    items of a tuple, a frozenset and a slice."""
     if value is None or value is Ellipsis or value is NotImplemented:
         return True
-    if isinstance(value, (bool, int, float, complex, str, bytes, enum.Enum, range, torch.dtype, torch.device,
-                          torch.layout, torch.memory_format)):
+    if _is_a(value, (bool, int, float, complex, str, bytes, enum.Enum, range, torch.dtype, torch.device,
+                     torch.layout, torch.memory_format)):
         return True
-    if isinstance(value, slice):
+    if _is_a(value, slice):
         return is_constant((value.start, value.stop, value.step))
-    if isinstance(value, (tuple, frozenset)):
-        return all(is_constant(item) for item in value)
+    if _is_a(value, (tuple, frozenset)):
+        return all(map(is_constant, value))
     numpy = sys.modules.get("numpy")
-    return numpy is not None and isinstance(value, numpy.generic)
+    return numpy is not None and _is_a(value, numpy.generic)
 
 
 def _call_of(instructions: list[dis.Instruction], index: int) -> tuple[int, dict[int, dis.Instruction]] | None:
@@ -639,6 +659,19 @@ def _computed_reads(instructions: list[dis.Instruction]) -> set[Read]:
     return found
 
 
+def _read_of(name: str) -> Read:
+    """The read of an attribute by a name that no code holds.  Some names give each name of an object (WHOLE_NAMES)."""
+    return _NAMESPACE_READ if name in WHOLE_NAMES else Read(ReadKind.ATTRIBUTE, name)
+
+
+def _shows_an_object(instruction: dis.Instruction) -> bool:
+    """True for an instruction that can compare two objects or make a text of one: ==, !=, in, an f-string, and the %
+    of a text."""
+    return (instruction.opname in _TEXT_OPCODES or instruction.opname == "CONTAINS_OP"
+            or (instruction.opname == "COMPARE_OP" and instruction.argval in ("==", "!="))
+            or (instruction.opname == "BINARY_OP" and instruction.argrepr == "%"))
+
+
 def _is_own_attribute(code: types.CodeType, before: dis.Instruction | None) -> bool:
     """True when the instruction before a load of an attribute loads self in a method of a class of the program, so
     the attribute is one of its object and not one of a tensor."""
@@ -710,6 +743,12 @@ def reads_of(code: types.CodeType) -> frozenset[Read]:
             found.add(Read(ReadKind.IMPORT, instruction.argval))
         elif instruction.opcode in dis.hasname:
             found.add(Read(ReadKind.ATTRIBUTE, instruction.argval))
+    if any(map(_shows_an_object, instructions)):
+        found.add(_WHOLE_READ)
+    if any(instruction.opname in ("DICT_MERGE", "DICT_UPDATE") or (
+            instruction.opname == "BINARY_OP" and instruction.argrepr in ("|", "|=")) for instruction in instructions):
+        # Code of C asks a mapping for its keys.
+        found.add(Read(ReadKind.ATTRIBUTE, "keys"))
     names = {read.name for read in found}
     texts = [text for text in code.co_consts if isinstance(text, str)]
     has_place = False
@@ -733,13 +772,14 @@ def reads_of(code: types.CodeType) -> frozenset[Read]:
     return frozenset(found)
 
 
-def nested_codes(code: types.CodeType) -> list[types.CodeType]:
+@functools.lru_cache(maxsize=8192)
+def nested_codes(code: types.CodeType) -> tuple[types.CodeType, ...]:
     """A code object and each code object nested in it, such as a lambda or a comprehension.  Linear in them."""
     found = [code]
     for constant in code.co_consts:
         if inspect.iscode(constant):
             found.extend(nested_codes(constant))
-    return found
+    return tuple(found)
 
 
 class _CodeNames(NamedTuple):
@@ -750,6 +790,10 @@ class _CodeNames(NamedTuple):
     imports: tuple[str, ...]
     is_computed: bool
     reads_namespace: bool
+    shows_objects: bool
+    own_names: frozenset[str]
+    reads_inside: bool
+    checks_abc: bool
 
 
 @functools.lru_cache(maxsize=8192)
@@ -761,7 +805,9 @@ def _names_of(code: types.CodeType) -> _CodeNames:
     return _CodeNames(frozenset(read.name for read in reads if read.kind is ReadKind.ATTRIBUTE),
                       frozenset(read.name for read in reads if read.kind is ReadKind.GLOBAL),
                       tuple(sorted(read.name for read in reads if read.kind is ReadKind.IMPORT)),
-                      ReadKind.COMPUTED in kinds, ReadKind.NAMESPACE in kinds)
+                      ReadKind.COMPUTED in kinds, ReadKind.NAMESPACE in kinds, ReadKind.WHOLE in kinds,
+                      frozenset(name for name in (*code.co_names, *code.co_consts) if type(name) is str and name in _OWN_NAMES),
+                      not _INSIDE_NAMES.isdisjoint(code.co_names), not _ABC_CHECKS.isdisjoint(code.co_names))
 
 
 def _module_names(name: str, namespace: dict[str, Any]) -> list[str]:
@@ -771,8 +817,8 @@ def _module_names(name: str, namespace: dict[str, Any]) -> list[str]:
     name counts in each parent package of the code.  Linear in the parts of
     the name of the package.
     """
-    package = namespace.get("__package__") or ""
-    parts = package.split(".") if isinstance(package, str) and package else []
+    package = namespace.get("__package__")
+    parts = package.split(".") if type(package) is str and package != "" else []
     parents = [".".join(parts[:count]) for count in range(1, len(parts) + 1)]
     names = [name, name.partition(".")[0], *(f"{parent}.{name}" if name else parent for parent in parents)]
     return [candidate for candidate in dict.fromkeys(names) if candidate]
@@ -806,21 +852,29 @@ def _is_library_namespace(value: Any) -> bool:
 _NAMESPACES = (types.ModuleType, type)
 
 
-def _read_namespaces(attributes: AbstractSet[str], holders: Iterable[Any]) -> Iterator[tuple[Any, set[str]]]:
+def _read_namespaces(attributes: AbstractSet[str], holders: Iterable[Any],
+                     libraries: dict[int, bool] | None = None) -> Iterator[tuple[Any, set[str]]]:
     """Each module and each class of a library among the holders, and each one that a name of attributes gives there,
     with the names of attributes that it holds.
 
-    A class holds the names of the classes that it derives from too.  Linear in
-    the names for each module and each class.
+    A class holds the names of the classes that it derives from too.  libraries
+    keeps what is one, by the id, for more calls over the same holders, which live
+    that long.  Linear in the names for each module and each class.
     """
+    libraries = {} if libraries is None else libraries
     # Most values of a namespace are functions, which hold no names.
     pending = [holder for holder in holders if issubclass(type(holder), _NAMESPACES)]
     seen: set[int] = set()
     while pending:
         holder = pending.pop()
-        if id(holder) in seen or not _is_library_namespace(holder):
+        if id(holder) in seen:
             continue
         seen.add(id(holder))
+        is_library = libraries.get(id(holder))
+        if is_library is None:
+            is_library = libraries[id(holder)] = _is_library_namespace(holder)
+        if not is_library:
+            continue
         held: set[str] = set()
         for owner in holder.__mro__ if isinstance(holder, type) else (holder,):
             namespace = vars(owner)
@@ -838,6 +892,11 @@ def _is_a(value: Any, kinds: type | tuple[type, ...]) -> bool:
     """
     kind = type(value)
     return kind is kinds or issubclass(kind, kinds)
+
+
+def _is_exactly(value: Any, kinds: Iterable[type]) -> bool:
+    """True when the class of a value is one of the kinds.  The operator in would ask a metaclass of the program for ==."""
+    return any(type(value) is kind for kind in kinds)
 
 
 def _is_parameter(tensor: torch.Tensor) -> bool:
@@ -955,6 +1014,303 @@ def _inner_function(function: Any) -> Any:
             return function
 
 
+def _entry_of(function: Any) -> Any:
+    """What stands for a callable object in the table of calls_of_c.py: the descriptor in its class for a method of C
+    that is bound to an object, the __call__ of its class for an object, and the function or the class itself."""
+    kind = type(function)
+    if _is_a(function, (type, types.FunctionType, types.MethodDescriptorType, types.WrapperDescriptorType,
+                        types.ClassMethodDescriptorType)):
+        return function
+    if kind is not types.BuiltinFunctionType and kind is not types.MethodWrapperType:
+        return _find_in_class(kind, "__call__")
+    owner = function.__self__
+    if owner is None or _is_a(owner, types.ModuleType):
+        return function
+    # super() gives a method of C also when a class of the program has its own one with that name.
+    classes = (*(_class_field(owner, "__mro__") if _is_a(owner, type) else ()), *_class_field(type(owner), "__mro__"))
+    found = (_class_field(cls, "__dict__").get(function.__name__) for cls in classes)
+    return next((value for value in found if _is_a(value, _C_CALLABLES)), function)
+
+
+def _is_of_numpy(function: types.FunctionType) -> bool:
+    """True for a Python function of numpy."""
+    module = function.__module__
+    return type(module) is str and module.partition(".")[0] == "numpy"
+
+
+def _kind_of_class(cls: type) -> CallKind | None:
+    """The kind of a call that makes an object of a class: the one of each function of C and of numpy that it runs, or
+    None when the table does not hold one of them.  np.memmap reads a file, and the calls of numpy itself have no judge."""
+    kinds = {CallKind.QUIET}
+    for owner, name in ((type(cls), "__call__"), (cls, "__new__"), (cls, "__init__")):
+        maker = _find_in_class(owner, name)
+        maker = maker.__func__ if _is_a(maker, staticmethod) else maker
+        if not _is_a(maker, types.FunctionType) or _is_of_numpy(maker):
+            kinds.add(kind_of(maker))
+    return CallKind.QUIET if kinds == {CallKind.QUIET} else None
+
+
+def _kind_of_call(function: Any) -> CallKind | None:
+    """The kind of a call of an object, QUIET for code of Python, which gives events, or None for a function of C that
+    the table does not hold.  The calls of numpy itself have no judge (_is_quiet_file), so the table holds its Python
+    functions too, and each of its functions by itself and not by its class."""
+    entry = _entry_of(function)
+    if _is_a(entry, types.FunctionType) and not _is_of_numpy(entry):
+        return CallKind.QUIET
+    kind = kind_of(function) or kind_of(entry)
+    if kind is not None:
+        return kind
+    if _is_a(function, type) and _kind_of_class(function) is not None:
+        return CallKind.QUIET
+    # An object that a program can call has the name and the module of its class.
+    named = function if _is_a(function, (type, *_C_CALLABLES)) else type(function)
+    package, _, module = _module_of(named).partition(".")
+    if package == "torch":
+        # An operator of torch.ops has a module of its own.
+        return CallKind.QUIET if module.startswith("_ops.") else kind_in_torch(_read_attribute(named, "__name__", ""))
+    return None
+
+
+def _is_function_of_c(value: Any) -> bool:
+    """True for a function, a static class or a callable object of C, which holds no name of a program."""
+    if _is_a(value, type):
+        return not _class_field(value, "__flags__") & _HEAP_CLASS
+    return callable(value) and not _is_a(_entry_of(value), types.FunctionType)
+
+
+@functools.lru_cache(maxsize=4096)
+def _instruction_at(code: types.CodeType, offset: int) -> tuple[str, int]:
+    """The name of an instruction and its argument.  Python copies the whole code for each look at it."""
+    return dis.opname[code.co_code[offset]], code.co_code[offset + 1]
+
+
+def _is_bound(function: Any) -> bool:
+    """True for a method of C that is bound to an object.  A function of a module names it, also one of pybind11, whose
+    owner is a record of its own."""
+    return _is_a(function, types.MethodWrapperType) or (
+        _is_a(function, types.BuiltinFunctionType) and function.__module__ is None and function.__self__ is not None)
+
+
+def _unwrap_call(function: Any, first: Any) -> tuple[Any, Any]:
+    """The function that a call runs in the end behind a method, a partial, a memo and the __call__ of a function, with
+    its first argument as far as it is known.  A program can make a ring of memos, and no table holds a memo itself."""
+    seen: set[int] = set()
+    while id(function) not in seen:
+        seen.add(id(function))
+        if _is_a(function, types.MethodType):
+            function, first = function.__func__, function.__self__
+        elif _is_a(function, (staticmethod, classmethod)):
+            function = function.__func__
+        elif _is_a(function, functools.partial):
+            given = _read_attribute(function, "args")
+            function, first = _read_attribute(function, "func"), given[0] if given else first
+        elif _is_a(function, functools._lru_cache_wrapper):
+            function = vars(function).get("__wrapped__", function)
+        elif type(function) is types.MethodWrapperType and function.__name__ == "__call__":
+            function = function.__self__
+        else:
+            break
+    return function, first
+
+
+class _Load(NamedTuple):
+    """One instruction before a call, with the count of the values that it adds to the stack, or None for a jump."""
+
+    opname: str
+    arg: int | None
+    argval: Any
+    argrepr: str
+    offset: int
+    effect: int | None
+
+
+@functools.lru_cache(maxsize=256)
+def _loads_in(code: types.CodeType) -> tuple[_Load, ...]:
+    """The instructions of a code object.  One that loads two locals counts as two.  Linear in them."""
+    found = []
+    for instruction in dis.get_instructions(code):
+        opname, arg, argval = instruction.opname, instruction.arg, instruction.argval
+        if opname.startswith("LOAD_FAST") and type(argval) is tuple:
+            found += [_Load("LOAD_FAST", None, name, "", instruction.offset, 1) for name in argval]
+        elif opname != "EXTENDED_ARG":
+            effect = None if instruction.opcode in dis.hasjump else dis.stack_effect(instruction.opcode, arg)
+            found.append(_Load(opname, arg, argval, instruction.argrepr, instruction.offset, effect))
+    return tuple(found)
+
+
+def _parts_before(loads: tuple[_Load, ...], count: int) -> list[tuple[_Load, ...]]:
+    """The instructions that make each of the last count values on the stack.  A value with a jump, such as one with an
+    if, and each value before it are left out.  Linear in the instructions."""
+    parts: list[tuple[_Load, ...]] = []
+    end = len(loads)
+    while len(parts) < count:
+        start, depth = end, 0
+        while depth < 1:
+            start -= 1
+            if start < 0 or loads[start].effect is None:
+                return parts[::-1]
+            depth += loads[start].effect
+        parts.append(loads[start:end])
+        end = start
+    return parts[::-1]
+
+
+def _arguments_of(code: types.CodeType, offset: int) -> tuple[list[tuple[_Load, ...]], int, tuple[str, ...]] | None:
+    """The instructions of the last arguments of a call, the count of all its arguments, and the names of its keywords,
+    which stand at the end, or None for a call with a star."""
+    loads = _loads_in(code)
+    index = next(index for index, load in enumerate(loads) if load.offset == offset)
+    call = loads[index]
+    if call.opname not in ("CALL", "CALL_KW") or call.arg is None:
+        return None
+    names = loads[index - 1].argval if call.opname == "CALL_KW" else ()
+    parts = _parts_before(loads[:index - (call.opname == "CALL_KW")], call.arg)
+    # A := in an argument can give another value to a name that the call loaded before it.
+    has_store = any(load.opname.startswith("STORE_") for part in parts for load in part)
+    return None if has_store else (parts, call.arg, names)
+
+
+def _runs_after(parts: list[tuple[_Load, ...]], part: tuple[_Load, ...]) -> bool:
+    """True when an argument after a part of a call runs a function, which can give the name in that part another value
+    before the call.  A constant, a local with no cell and a function that the code makes on the spot keep theirs."""
+    if part[-1].opname in _MAKE_FUNCTION or part[-1].opname.startswith(("LOAD_CONST", "LOAD_SMALL_INT", "LOAD_FAST")):
+        return False
+    return any(load.opname.startswith("CALL") for later in parts[parts.index(part) + 1:] for load in later)
+
+
+def _loaded_value(loads: tuple[_Load, ...], frame: types.FrameType) -> Any:
+    """What some instructions push, or _ABSENT when the names of the frame do not tell it.  It runs no code of the
+    program.
+
+    It knows a constant, a global, a local, an attribute of either, an item of a
+    list, a tuple or a dict, a function that the code makes on the spot, and a getter
+    of the module operator.
+    """
+    last = loads[-1]
+    if last.opname in _MAKE_FUNCTION:
+        # Its code gives events, so any function of Python stands for it.
+        return _loaded_value
+    if last.opname in ("LOAD_CONST", "LOAD_SMALL_INT"):
+        return last.argval
+    if last.opname == "LOAD_GLOBAL":
+        return frame.f_globals.get(last.argval, frame.f_builtins.get(last.argval, _ABSENT))
+    if last.opname.startswith("LOAD_FAST") or last.opname == "LOAD_DEREF":
+        return frame.f_locals.get(last.argval, _ABSENT)
+    if last.opname == "CALL":
+        maker, given = _loaded_call(loads, frame)
+        if any(value is _ABSENT for value in given):
+            return _ABSENT
+        if maker is functools.cmp_to_key and len(given) == 1:
+            # The code of C calls the function for two items.
+            return given[0]
+        if maker is operator.itemgetter or (maker is operator.attrgetter and all(type(name) is str for name in given)):
+            return maker(*given)
+        return _ABSENT
+    if last.opname == "BINARY_OP" and last.argrepr == "[]" and len(parts := _parts_before(loads[:-1], 2)) == 2:
+        owner, key = (_loaded_value(part, frame) for part in parts)
+        if _is_exactly(owner, (list, tuple, dict)) and _is_exactly(key, (int, str)):
+            with contextlib.suppress(LookupError, TypeError):
+                return owner[key]
+        return _ABSENT
+    if last.opname != "LOAD_ATTR" or last.arg & 1:
+        return _ABSENT
+    owner = _loaded_value(loads[:-1], frame)
+    if owner is _ABSENT or _is_a(owner, types.ModuleType):
+        return _dict_of_module(owner).get(last.argval, _ABSENT)
+    # A class can give the attribute in Python code, or in another class of C.
+    if not _is_a(_find_in_class(type(owner), "__getattribute__"), types.WrapperDescriptorType) or _is_a(owner, _FORWARDING):
+        return _ABSENT
+    if _is_a(owner, type):
+        # A class gives a function itself, such as str.lower, when its metaclass has nothing with that name.
+        found = _find_in_class(owner, last.argval) if _find_in_class(type(owner), last.argval) is _ABSENT else _ABSENT
+        is_itself = _is_a(found, (types.FunctionType, types.MethodDescriptorType)) or (
+            _find_in_class(type(found), "__get__") is _ABSENT)
+        return found if is_itself else _ABSENT
+    found, own = _find_in_class(type(owner), last.argval), _read_attribute(owner, "__dict__")
+    if _is_a(found, (types.FunctionType, types.MethodDescriptorType)) or _find_in_class(type(found), "__get__") is _ABSENT:
+        return own.get(last.argval, found) if type(own) is dict else found
+    return _ABSENT
+
+
+def _loaded_call(loads: tuple[_Load, ...], frame: types.FrameType) -> tuple[Any, list[Any]]:
+    """The function and the arguments of an inner call with no keyword, each one _ABSENT when the frame does not tell it.
+    An argument can be an object whose == raises an error, so only "is" compares one."""
+    parts = _parts_before(loads[:-1], loads[-1].arg)
+    head = loads[:len(loads) - 1 - sum(map(len, parts))]
+    # The empty slot of the call stands after the function, or LOAD_GLOBAL pushes it too.
+    head = head[:-1] if head and head[-1].opname == "PUSH_NULL" else head
+    given = [_loaded_value(part, frame) for part in parts]
+    return (_loaded_value(head, frame) if head and len(parts) == loads[-1].arg else _ABSENT), given
+
+
+def _told_values(loads: tuple[_Load, ...], frame: types.FrameType) -> list[Any] | None:
+    """The objects that one argument of a call is made of, or None when its instructions do not tell them.
+
+    A container that the code makes for the call is made of its items.  An item that
+    the frame does not tell counts as its container or its array.  The shape of a
+    tensor is a constant that the plan compares.  A function of numpy got plain
+    values alone, so it gives one (_is_plain).  Linear in the instructions.
+    """
+    last = loads[-1]
+    if last.opname == "LOAD_ATTR" and last.argval in ("shape", "ndim", "dtype") and _is_a(
+            _loaded_value(loads[:-1], frame), torch.Tensor):
+        return []
+    maker = _loaded_call(loads, frame)[0] if last.opname == "CALL" else _ABSENT
+    if any(maker is known for known in _GIVE_NUMBERS) or kind_of(maker) is CallKind.PLAIN:
+        return []
+    value = _loaded_value(loads, frame)
+    if value is not _ABSENT or not (last.opname.startswith("BUILD_") or last.opname in _TAKE_VALUES):
+        return None if value is _ABSENT else [value]
+    count = 1 - last.effect
+    parts = _parts_before(loads[:-1], count)
+    told = [_told_values(part, frame) for part in parts]
+    if len(parts) != count or None in told:
+        return None
+    values = list(itertools.chain.from_iterable(told))
+    is_item = last.argrepr == "[]" and len(values) > 0 and (
+        _is_exactly(values[0], (list, tuple, dict)) or is_array(values[0]))
+    is_known = last.opname not in ("BINARY_OP", "COMPARE_OP", "UNARY_NEGATIVE") or is_item or all(
+        id(type(value)) in _PLAIN_CONSTANTS or is_array(value) for value in values)
+    return values if is_known else None
+
+
+def _reached_from(values: list[Any]) -> list[Any]:
+    """Some values, the items of each list, tuple and dict in them, and the object of each method of C.  Linear in them."""
+    reached, pending, seen = [], list(values), set()
+    while pending:
+        value = pending.pop()
+        if id(value) in seen:
+            continue
+        seen.add(id(value))
+        reached.append(value)
+        if type(value) is list or type(value) is tuple:
+            pending.extend(value)
+        elif type(value) is dict:
+            pending.extend((*value, *value.values()))
+        elif _is_a(value, (types.BuiltinFunctionType, types.MethodWrapperType)) and not _is_a(value.__self__, types.ModuleType):
+            pending.append(value.__self__)
+    return reached
+
+
+def _is_plain(value: Any) -> bool:
+    """True when a function of numpy asks a value for nothing that a program can write: a constant, a tensor, whose class
+    tells each question, an array, a class of numbers of C, or a list or a tuple of them.  The walk refuses a forward that
+    reads an array of the program, so the forward made this one.  Linear in the items."""
+    return all(is_constant(item) or _is_exactly(item, (list, tuple)) or _is_a(item, torch.Tensor) or is_array(item)
+               or (_is_a(item, type) and is_class_of_numbers(item) and _is_function_of_c(item))
+               for item in _reached_from([value]))
+
+
+@functools.lru_cache(maxsize=1024)
+def _is_quiet_file(name: str) -> bool:
+    """True for a file whose calls give a forward no value of an object: the log and the warnings, and the code of numpy,
+    whose functions got plain values alone (_is_plain)."""
+    path, numpy = _real_path(name), sys.modules.get("numpy")
+    warners = (_STANDARD_DIRECTORY + "warnings.py", _STANDARD_DIRECTORY + "_py_warnings.py")
+    return path in warners or path.startswith(_directory_of(logging)) or (
+        numpy is not None and path.startswith(_directory_of(numpy)))
+
+
 def _name_of_field(descriptor: Any) -> str | None:
     """The name of a field of a tensor that a descriptor of C reads, or None for another object."""
     if not _is_a(descriptor, _DESCRIPTORS):
@@ -984,6 +1340,8 @@ class _CallFacts(NamedTuple):
         is_known: True for the name of a known method of a tensor that is a known function too
         is_known_function: True for the name of a known function
         is_held_flag: True for a flag of torch that each plan compares (_HELD_FLAGS)
+        is_in_table: True when the table of calls_of_c.py holds the function itself, and not only a name of torch
+        is_quiet: True when the table knows it as a quiet one that asks no mapping for its names
     """
 
     function: Any
@@ -992,6 +1350,8 @@ class _CallFacts(NamedTuple):
     is_known: bool
     is_known_function: bool
     is_held_flag: bool
+    is_in_table: bool
+    is_quiet: bool
 
 
 # The facts of the functions of C that the traces of the process met, by the id of the function.  A process has a few
@@ -1002,13 +1362,14 @@ _MOST_CALL_FACTS = 8192
 
 def _is_lasting(function: types.BuiltinFunctionType) -> bool:
     """True for a function of C that stays the same object: one of a module, or one that stands in the dict of its class
-    of C, such as object.__new__ and torch.relu.
+    of C, such as object.__new__ and torch.relu, or in the one of torch._C, whose functions of pybind11 have a record of
+    their own as the owner.
 
     Another function of a class, such as dict.fromkeys, is a new object at each
     access, and it keeps its class alive.  The class can be one of the program.
     """
     owner, name = function.__self__, function.__name__
-    if _is_a(owner, (types.NoneType, types.ModuleType)):
+    if _is_a(owner, (types.NoneType, types.ModuleType)) or vars(torch._C).get(name) is function:
         return True
     return (_is_a(owner, type) and not _class_field(owner, "__flags__") & _HEAP_CLASS
             and _class_field(owner, "__dict__").get(name) is function)
@@ -1029,10 +1390,12 @@ def _facts_of(function: Any) -> _CallFacts | None:
     is_held_flag = name in _HELD_FLAGS
     listed = (*_THREAD_STARTS, *_IMPORTS, *_WEAK_READERS, *_IDENTITY_FUNCTIONS, _TO_OF_CLASS)
     names = (_KEYED_FUNCTIONS, HOST_READS, compared_names(), _HANDED_READERS)
-    is_listed = any(function is one for one in listed) or any(name in table for table in names) or (
+    in_table = kind_of(function)
+    is_quiet = (kind_in_torch(name) if in_table is None else in_table) is CallKind.QUIET and not names_asked(function)
+    is_listed = not is_quiet or any(function is one for one in listed) or any(name in table for table in names) or (
         name.startswith(_FLAG_NAMES) and not is_held_flag)
     facts = _CallFacts(function, name, is_listed, name in known_tensor_names() and name in known_functions(),
-                       name in known_functions(), is_held_flag)
+                       name in known_functions(), is_held_flag, in_table is not None, is_quiet)
     _CALL_FACTS[id(function)] = facts
     return facts
 
@@ -1097,7 +1460,7 @@ def _lists_in(value: Any) -> tuple[tuple[list[Any], tuple[Any, ...]], ...] | Non
     while pending:
         found = pending.pop()
         if type(found) is not list and type(found) is not tuple:
-            if type(found) not in _PLAIN_CONSTANTS:
+            if id(type(found)) not in _PLAIN_CONSTANTS:
                 return None
             continue
         count += len(found)
@@ -1106,7 +1469,7 @@ def _lists_in(value: Any) -> tuple[tuple[list[Any], tuple[Any, ...]], ...] | Non
         items = tuple(found)
         if type(found) is list:
             parts.append((found, items))
-        if not _PLAIN_CONSTANTS.issuperset(map(type, items)):
+        if not _PLAIN_CONSTANTS.issuperset(map(id, map(type, items))):
             pending.extend(items)
     return tuple(parts)
 
@@ -1143,6 +1506,22 @@ def _names_of_getter(getter: operator.attrgetter | operator.methodcaller) -> fro
         return frozenset(part for name in values for part in str.split(name, "."))
     # A methodcaller with keywords gives a partial of its class in the place of the class.
     return frozenset({str.__str__((*_read_attribute(constructor, "args", ()), *values)[0])})
+
+
+def _names_of_template(text: str) -> frozenset[str] | None:
+    """The names of the attributes that the fields of a text for str.format read, such as "{0.scale}", also in a field
+    inside of another one, or None for a text that str.format refuses.  Linear in the text."""
+    names: set[str] = set()
+    pending = [text]
+    try:
+        while pending:
+            for _, field, inner, _ in _string.formatter_parser(pending.pop()):
+                if field is not None:
+                    names.update(part for is_name, part in _string.formatter_field_name_split(field)[1] if is_name)
+                    pending.append(inner)
+    except ValueError:
+        return None
+    return frozenset(names)
 
 
 def _is_hidden_read(function: Any) -> bool:
@@ -1182,7 +1561,7 @@ _VESSEL_DIRECTORY = os.path.join(os.path.dirname(os.path.realpath(__file__)), ""
 # The files of the session that run beside a forward: its scope hooks and the
 # wrap of the forward.
 _VESSEL_FILES = frozenset(_VESSEL_DIRECTORY + name
-                          for name in ("crucible_native.py", "replay_pins.py", "tensor_names.py"))
+                          for name in ("calls_of_c.py", "crucible_native.py", "replay_pins.py", "tensor_names.py"))
 
 
 @functools.cache
@@ -1213,7 +1592,7 @@ def is_error_of_session(error: BaseException) -> bool:
     PyThreadState_SetAsyncExc, one of a handler that is a function of C, and one of a
     handler of a library that fails before its frame starts.
     """
-    if type(error) not in _STEP_ERRORS:
+    if not _is_exactly(error, _STEP_ERRORS):
         return False
     codes = {frame.f_code for frame, _ in traceback.walk_tb(error.__traceback__)}
     for number in signal.valid_signals():
@@ -1221,7 +1600,7 @@ def is_error_of_session(error: BaseException) -> bool:
         while type(handler) is functools.partial:
             handler = handler.func
         # A method can stand around an object with no code, such as a partial.
-        if type(handler) in (types.FunctionType, types.MethodType) and getattr(handler, "__code__", None) in codes:
+        if _is_exactly(handler, (types.FunctionType, types.MethodType)) and getattr(handler, "__code__", None) in codes:
             return False
     return all(map(is_library_code, codes))
 
@@ -1297,9 +1676,8 @@ def _functions_of_class(cls: type) -> list[Any]:
 def _names_in_library_class(cls: type) -> frozenset[str]:
     """Each attribute name that the Python functions of a class of a library read, such as data for
     collections.UserDict.  Linear in the instructions of the functions."""
-    codes = [code for function in _functions_of_class(cls) if inspect.isfunction(function)
-             for code in nested_codes(function.__code__)]
-    return frozenset(read.name for code in codes for read in reads_of(code) if read.kind is ReadKind.ATTRIBUTE)
+    codes = [code for function in filter(inspect.isfunction, _functions_of_class(cls)) for code in nested_codes(function.__code__)]
+    return frozenset().union(*(_names_of(code).attributes for code in codes))
 
 
 def _names_in_library(cls: type) -> set[str]:
@@ -1368,13 +1746,35 @@ class ForwardTrace:
         hidden_ops: The first guard of a dispatch key (_KEY_GUARDS) or
             CrucibleNative.unrecorded, whose body can run ops that do not
             reach the Vigil, or None
+        unknown_call: The first call of a function of C that the table of
+            calls_of_c.py does not hold, or whose arguments no event tells, or
+            None.  Its text ends a sentence
+        whole_call: The first call whose arguments only the pins can judge,
+            because its function can read each name of them, or None
+        whole_values: The objects among the arguments of such calls
+        asked_names: The names that a function of C asked of an object
+        reads_whole: True when a function of C read a name that no event tells,
+            or a whole namespace, and when code of a library read one
+        shows: True when a function of C or some code could make a text of an
+            object or compare two of them
+        reads_inside: True when some code reads the defaults or the closure of
+            a function (_INSIDE_NAMES)
+        checks_abc: True when some code asks for a class of abc (_ABC_CHECKS)
+        name_readers: The code that reads a name of a class or of a function
+            (_OWN_NAMES)
+        error_readers: The code that raised an error whose text names a class
+            (_ERROR_CODES)
+        own_error: The last error of a judge of the calls, or None
         namespaces: The globals of each function that ran, by its code object
     """
 
     __slots__ = ("is_active", "codes", "host_read", "refused_name", "attribute_names", "asked_tensors", "unheld_read",
                  "reads_names", "hands_functions", "missed_names", "identity", "impure_call", "flag_read",
-                 "state_call", "hidden_ops", "namespaces", "_module", "_held", "_given", "_generation_at", "_first_new",
-                 "_storages", "_is_open", "_tool", "_codes_with_lines", "_tool_name", "_thread", "_read_ops", "_lines")
+                 "state_call", "hidden_ops", "unknown_call", "whole_call", "whole_values", "reads_inside",
+                 "checks_abc", "name_readers", "error_readers", "asked_names", "reads_whole", "shows", "own_error",
+                 "namespaces",
+                 "_module", "_held", "_given", "_generation_at", "_first_new", "_storages", "_is_open", "_tool",
+                 "_codes_with_lines", "_tool_name", "_thread", "_read_ops", "_lines")
 
     # The traces that run.
     _running: set[Self] = set()
@@ -1409,6 +1809,17 @@ class ForwardTrace:
         self.flag_read: Seen | None = None
         self.state_call: Seen | None = None
         self.hidden_ops: Seen | None = None
+        self.unknown_call: Seen | None = None
+        self.whole_call: Seen | None = None
+        self.whole_values: list[Any] = []
+        self.asked_names: set[str] = set()
+        self.reads_whole = False
+        self.shows = False
+        self.reads_inside = False
+        self.checks_abc = False
+        self.name_readers: list[types.CodeType] = []
+        self.error_readers: list[types.CodeType] = []
+        self.own_error: Exception | None = None
         self.namespaces: dict[types.CodeType, dict[str, Any]] = {}
         self._is_open = False
         self._tool = 0
@@ -1508,6 +1919,7 @@ class ForwardTrace:
             monitoring.free_tool_id(tool)
         self._running.discard(self)
         self._is_open = False
+        self._look_at_codes()
 
     def _callbacks(self) -> dict[int, Callable[..., Any]]:
         """The method for each event of the trace."""
@@ -1560,10 +1972,31 @@ class ForwardTrace:
 
         An index past the end of a tensor, or an operand of another size, raises
         one before an op runs.  A forward that catches it knows a size, and the
-        event does not tell the tensor.
+        event does not tell the tensor.  An error whose text names a class tells the
+        name of it (_ERROR_CODES).
         """
+        if code in _ERROR_CODES and threading.get_ident() == self._thread:
+            self.error_readers.append(code)
         if threading.get_ident() == self._thread and dis.opname[code.co_code[offset]] not in _ERRORS_OF_NAMES:
             self.asked_tensors.update(self._held)
+
+    def _look_at_codes(self) -> None:
+        """Add what the code that ran can do to what the calls did.  Linear in the code that ran."""
+        for code, namespace in self.namespaces.items():
+            names = _names_of(code)
+            self.reads_inside |= names.reads_inside
+            self.checks_abc |= names.checks_abc
+            if names.own_names and code not in _ERROR_CODES and not _is_vessel_file(code.co_filename):
+                self.name_readers.append(code)
+            if names.shows_objects and not self.shows:
+                # The code of torch makes texts of its own values alone, and compares only these.
+                self.shows = not str(namespace.get("__name__")).startswith("torch")
+            if names.reads_namespace and not self.reads_whole:
+                # The walk finds such code of the program.
+                self.reads_whole = is_library_code(code) and not _is_vessel_file(code.co_filename)
+        if self.shows or any("args" in _names_of(code).attributes for code in self._codes_with_lines):
+            # The program can read the text of an error that names a class.
+            self.name_readers += self.error_readers
 
     def _keep_line(self, code: types.CodeType, line: int) -> None:
         """Keep a line with the count of the ops before it.
@@ -1605,6 +2038,10 @@ class ForwardTrace:
         return sorted((code for code in self.codes
                        if not is_library_code(code) and not _is_generated(code, self.namespaces.get(code, {}))),
                       key=lambda code: (code.co_filename, code.co_firstlineno, code.co_qualname))
+
+    def own_codes(self) -> list[types.CodeType]:
+        """Each code object that ran and that is no code of a library, also the ones that a library made from a text."""
+        return self._codes_with_lines
 
     def _keep_state_call(self, code: types.CodeType, function: Any, first: Any) -> None:
         """Keep a call of the program to a function that can read a state which no watch sees.
@@ -1791,6 +2228,205 @@ class ForwardTrace:
                 and not _is_vessel_file(code.co_filename)):
             self._refuse_name(function.__name__)
 
+    def _judge_call_of_c(self, code: types.CodeType, offset: int, called: Any, given: Any) -> None:
+        """Judge a call by the kind of its function (CallKind), and keep the first one that the table does not hold."""
+        facts = _facts_of(called)
+        if facts is not None and facts.is_quiet:
+            return
+        function, first = _unwrap_call(called, given)
+        kind = _kind_of_call(function)
+        is_seen, is_known = function is called, True
+        if kind in _KINDS_OF_READS:
+            is_known = self._note_reads(code, function, first, kind)
+        elif kind is CallKind.FIRST:
+            is_known = self._judge_handed(code, first)
+        elif kind is CallKind.ONE:
+            is_known = (is_seen and _instruction_at(code, offset) == ("CALL", 1)) or self._judge_handed(code, first)
+        elif kind is CallKind.LATER or kind is CallKind.SUBSTITUTE:
+            is_known = is_seen and self._judge_told(code, offset, kind, function, first)
+        elif kind is CallKind.KEYED:
+            # A partial can hold the key.
+            is_known = (is_seen or self._judge_handed(code, called)) and (
+                _instruction_at(code, offset)[0] == "CALL" or self._judge_key(code, offset))
+        elif kind is CallKind.PLAIN:
+            is_known = is_seen and self._judge_plain(code, offset, function, first)
+        elif any(called is known for known in _IMPORTS) and not is_library_code(code):
+            # Another judge looks at each import of the program (_keep_state_call).
+            return
+        if (kind is not None and is_known) or self._runs_in_quiet_code():
+            return
+        name = _read_attribute(function, "__qualname__", _class_field(type(function), "__qualname__"))
+        what, advice = REFUSED_FORMS.get(kind, ("", ""))
+        if is_library_code(code):
+            # The program cannot write that call in another form.
+            what, advice = f"{what or 'its arguments'} in {code.co_qualname} of a library", "leave out this call"
+        refused = self._seen(
+            f"{_module_of(function)}.{name}" + (f" with {what}, and no event tells what it reads, so {advice}" if what else
+                                                ", a function of C that no table of the adapter holds, and no event "
+                                                "tells what it reads"), 3)
+        if kind is not None and is_seen and self._keep_whole(code, offset, function, first):
+            self.whole_call = self.whole_call or refused
+        else:
+            self.unknown_call = refused
+
+    def _keep_whole(self, code: types.CodeType, offset: int, function: Any, first: Any) -> bool:
+        """Keep the arguments of a call whose function can read each name of them, or return False when the code of the
+        call does not show each argument.
+
+        The function reads nothing unwatched when the walk follows every name of
+        every argument.  So such a call reads whole namespaces (reads_whole), and
+        refusal_of looks that the pins hold each object.  A function of numpy asks an
+        object for special names that the walk does not follow, so it gets numbers
+        alone.
+        """
+        found = _arguments_of(code, offset)
+        if found is None or len(found[0]) != found[1] or _is_a(function, operator.methodcaller):
+            # A methodcaller holds arguments that the code of the call does not show.
+            return False
+        frame = sys._getframe(4)
+        told = [_told_values(part, frame) for part in found[0]]
+        if None in told:
+            return False
+        # The object of a method is an argument too, and the instruction does not count it.
+        values = [*itertools.chain.from_iterable(told), *([first] if _is_a(function, types.MethodDescriptorType) else [])]
+        values = [value for value in values if value is not _loaded_value]
+        reached = _reached_from([function, *values])
+        kinds = {_kind_of_call(value) for value in reached if callable(value)}
+        # A tensor has facts that no walk holds, and the walk follows a module of the tree by the names in the code alone.
+        others = (torch.Tensor, torch.nn.Module, functools.partial, functools._lru_cache_wrapper)
+        has_others = any(_is_a(value, others) or _is_hidden_read(value) for value in reached)
+        has_special_name = any(type(value) is str and "__" in value for value in reached)
+        objects = [value for value in values if not is_constant(value) and not _is_function_of_c(value)]
+        if CallKind.PLAIN in kinds and any(not is_constant(value) and not callable(value) and not _is_exactly(
+                value, (list, tuple, dict)) for value in reached):
+            return False
+        if None in kinds or has_others or has_special_name:
+            return False
+        self.whole_values += objects
+        self.reads_whole, self.shows = self.reads_whole or bool(objects), True
+        return True
+
+    @staticmethod
+    def _runs_in_quiet_code() -> bool:
+        """True when the code of a library that makes a call runs for a quiet file (_is_quiet_file), such as os.path for a
+        log.  Linear in the frames up to the first one of the program."""
+        frame = sys._getframe(4)
+        while frame is not None and is_library_code(frame.f_code):
+            if _is_quiet_file(frame.f_code.co_filename):
+                return True
+            frame = frame.f_back
+        return False
+
+    def _judge_told(self, code: types.CodeType, offset: int, kind: CallKind, function: Any, first: Any) -> bool:
+        """Judge the argument that a function of some kind calls (CALLED_PARAMETERS), and return False when the
+        instructions do not tell it.  For an item that the frame does not tell, each function of the container counts."""
+        found, frame = _arguments_of(code, offset), sys._getframe(4)
+        if found is None:
+            return False
+        parts, count, keywords = found
+        place, names = CALLED_PARAMETERS[kind]
+        by_place = count - len(keywords)
+        if by_place > 0 and _is_a(function, types.MethodDescriptorType):
+            # pattern.sub(make, text) does not count the pattern, and re.Pattern.sub(pattern, make, text) does.
+            own = _told_values(parts[0], frame) if len(parts) == count else None
+            if own is None:
+                return False
+            place += any(value is first for value in own)
+        named = [by_place + index for index, name in enumerate(keywords) if name in names]
+        if not named and place >= by_place:
+            # The call leaves the argument out.
+            return True
+        # The parts are the last arguments.
+        from_end = count - (named[0] if named else place)
+        if from_end > len(parts) or _runs_after(parts, parts[-from_end]):
+            return False
+        told = _told_values(parts[-from_end], frame)
+        return told is not None and all(self._judge_handed(code, value) for value in _reached_from(told))
+
+    def _judge_plain(self, code: types.CodeType, offset: int, function: Any, first: Any) -> bool:
+        """Judge the arguments of a function of numpy, and return False when one is no plain value (_is_plain), or when
+        nothing tells it.  The event tells the first one, and the instructions tell the others."""
+        (opname, count), frame = _instruction_at(code, offset), sys._getframe(4)
+        # The instruction does not count the object of a method.
+        others = count if _is_a(function, types.MethodDescriptorType) else count - 1
+        if first is not sys.monitoring.MISSING and not _is_plain(first):
+            return False
+        if opname == "CALL" and others <= 0:
+            return True
+        found = _arguments_of(code, offset)
+        if found is None or len(found[0]) < others:
+            return False
+        told = [_told_values(part, frame) for part in found[0][len(found[0]) - others:]]
+        return None not in told and all(map(_is_plain, itertools.chain.from_iterable(told)))
+
+    def _judge_key(self, code: types.CodeType, offset: int) -> bool:
+        """Judge the keyword key of a call, and return False when the instructions do not tell its value, or for code of
+        a library, whose caller gives the key."""
+        if _instruction_at(code, offset)[0] == "CALL_FUNCTION_EX":
+            # The dict of the keywords stands at the end, or nothing.
+            loads = tuple(itertools.takewhile(lambda load: load.offset != offset, _loads_in(code)))
+            keywords = _parts_before(loads, 1)[-1:]
+            is_empty = bool(keywords) and keywords[0][-1].opname == "PUSH_NULL"
+            told = [] if is_empty else _told_values(keywords[0], sys._getframe(4)) if keywords else None
+            return told is not None and all(self._judge_handed(code, value) for value in _reached_from(told))
+        found = _arguments_of(code, offset)
+        if found is None:
+            return False
+        # The parts of the keywords stand at the end.
+        keywords = dict(zip(reversed(found[2]), reversed(found[0])))
+        if "key" not in found[2]:
+            return True
+        if "key" not in keywords or _runs_after(found[0], keywords["key"]):
+            return False
+        value = _ABSENT if is_library_code(code) else _loaded_value(keywords["key"], sys._getframe(4))
+        return value is not _ABSENT and self._judge_handed(code, value)
+
+    def _judge_handed(self, code: types.CodeType, function: Any) -> bool:
+        """Judge a function that code of C calls with no event, and return False when no table holds it.  Nobody sees
+        its arguments, so only the kinds pass that hold for each argument.  A partial can give a function to another one,
+        such as functools.partial(max, key=abs)."""
+        if not callable(function):
+            return True
+        if _is_a(function, functools.partial):
+            given = (*_read_attribute(function, "args"), *_read_attribute(function, "keywords").values())
+            if not all(self._judge_handed(code, value) for value in given if callable(value)):
+                return False
+        function, first = _unwrap_call(function, None)
+        if _is_hidden_read(function):
+            return False
+        kind = _kind_of_call(function)
+        # The code of C gives no keyword key.
+        return kind is CallKind.KEYED or (kind in _KINDS_OF_READS and self._note_reads(code, function, first, kind))
+
+    def _note_reads(self, code: types.CodeType, function: Any, first: Any, kind: CallKind) -> bool:
+        """Keep the names that a function of C asks of an object, and return False for a methodcaller that calls a
+        function of C which is not quiet, and for a str.format whose text the call does not show."""
+        if kind is CallKind.WHOLE:
+            name = function.__name__
+            # The names in the code tell what it does with vars(), and the recorder hears getattr().
+            is_told = vars(builtins)[name] is function if name in _ATTRIBUTE_READERS else name in code.co_names
+            self.reads_whole = self.reads_whole or not is_told
+        elif kind is CallKind.GETTER:
+            names = _names_of_getter(function)
+            self.asked_names |= names
+            self.shows = True
+            return _is_a(function, operator.attrgetter) or LOUD_METHODS.isdisjoint(names)
+        elif kind is CallKind.TEMPLATE:
+            text = first if _is_a(function, types.MethodDescriptorType) else function.__self__
+            names = _names_of_template(str.__str__(text)) if _is_a(text, str) else None
+            self.asked_names |= names or frozenset()
+            self.shows = True
+            return names is not None
+        elif kind is CallKind.FIELD:
+            descriptor = function.__self__ if type(function) is types.MethodWrapperType else first
+            self.reads_whole = self.reads_whole or not _is_a(descriptor, _DESCRIPTORS)
+            self.asked_names |= {descriptor.__name__} if _is_a(descriptor, _DESCRIPTORS) else set()
+        else:
+            self.shows = self.shows or kind is CallKind.SHOWS
+            if first is not sys.monitoring.MISSING and not is_constant(first):
+                self.asked_names |= names_asked(_entry_of(function))
+        return True
+
     def _on_call(self, code: types.CodeType, offset: int, function: Any, first: Any) -> Any:
         """Judge a call of the forward.  A call of the session itself is none, and the code of this file gives no event
         again.
@@ -1801,8 +2437,17 @@ class ForwardTrace:
         if code.co_filename == __file__:
             return sys.monitoring.DISABLE
         is_judged = threading.get_ident() == self._thread and not _is_vessel_file(code.co_filename)
-        if is_judged and not self._is_quiet(code, offset, function, first):
-            self._judge_call(code, offset, function, first)
+        try:
+            if is_judged and not self._is_quiet(code, offset, function, first):
+                self._judge_call(code, offset, function, first)
+        except Exception as error:
+            # An error of an event would come out in the middle of the forward.
+            if not is_error_of_session(error):
+                raise
+            # Its frames hold the trace, so only the last line of them stays.
+            frames = traceback.extract_tb(error.__traceback__)
+            error.add_note(f"{frames[-1].filename}:{frames[-1].lineno}, in a call of the type {type(function).__name__}")
+            self.own_error = error.with_traceback(None)
         return None
 
     def _is_quiet(self, code: types.CodeType, offset: int, function: Any, first: Any) -> bool:
@@ -1822,7 +2467,7 @@ class ForwardTrace:
             return False
         module = _module_of(function)
         is_of_torch = module == "torch" or module.startswith("torch.")
-        if not is_of_torch and module != "builtins":
+        if not is_of_torch and not (module == "builtins" and facts.is_in_table):
             return False
         if _is_a(first, torch.Tensor):
             if not facts.is_known:
@@ -1841,7 +2486,13 @@ class ForwardTrace:
         if type(inner) is not types.FunctionType:
             return False
         name, module = inner.__name__, inner.__module__
-        if type(module) is not str or not (module == "torch" or module.startswith("torch.")) or name in HOST_READS:
+        # A program can give a function a module and a name of a class with an == of its own.
+        if type(module) is not str or type(name) is not str:
+            return False
+        if module == "builtins" and inner.__code__.co_filename == __file__:
+            # The recorder of the names hears the name itself, and it calls the function of C in this file.
+            return True
+        if not (module == "torch" or module.startswith("torch.")) or name in HOST_READS:
             return False
         tensors = [value for value in (first, function.__self__ if is_method else None) if _is_a(value, torch.Tensor)]
         if tensors and name not in known_tensor_names() and (
@@ -1873,12 +2524,15 @@ class ForwardTrace:
             self.hands_functions = _is_handing_call(code, offset, function)
         if kind is not types.FunctionType:
             self._note_hidden_reads(function, first)
+        if kind is not types.FunctionType or _is_of_numpy(function):
+            if self.unknown_call is None and not _is_quiet_file(code.co_filename):
+                self._judge_call_of_c(code, offset, function, first)
         inner = function
         while type(inner) is types.MethodType:
             inner = inner.__func__
         if not is_plain and not _is_a(inner, _CALLABLES):
             return
-        name = inner.__name__
+        name = str.__str__(inner.__name__)
         owner = None if kind is types.FunctionType else _read_attribute(function, "__self__")
         if self.host_read is None and name in HOST_READS:
             # A function of torch._C can take its tensors in a list, a tuple or a dict.
@@ -1896,14 +2550,15 @@ class ForwardTrace:
                     or (module == "datetime" and name in _CLOCK_METHODS)):
                 self.impure_call = self._seen(f"{module}.{name}")
         if self.flag_read is None and type(function) is types.BuiltinFunctionType and name not in _HELD_FLAGS:
+            module = function.__module__
             has_argument = first is not sys.monitoring.MISSING
             reads_flag = is_program and name.startswith(_FLAG_NAMES) and not _is_a(first, torch.Tensor)
             if _is_a(owner, torch.Generator):
                 self.flag_read = self._seen(f"torch.Generator.{name}")
-            elif function.__module__ in _FLAG_MODULES and (reads_flag or not has_argument):
-                self.flag_read = self._seen(f"{function.__module__}.{name}")
+            elif type(module) is str and module in _FLAG_MODULES and (reads_flag or not has_argument):
+                self.flag_read = self._seen(f"{module}.{name}")
         # A call with keywords alone has no first argument for the event.
-        has_other_argument = first is not sys.monitoring.MISSING or dis.opname[code.co_code[offset]] != "CALL"
+        has_other_argument = first is not sys.monitoring.MISSING or _instruction_at(code, offset)[0] != "CALL"
         if kind is types.BuiltinFunctionType and self.flag_read is None and not tensors and has_other_argument:
             self._judge_other_function(code, function)
 
@@ -1964,6 +2619,10 @@ class NameRecorder:
                 if _is_a(args[0], torch.Tensor) or args[0] is torch.Tensor:
                     self.tensor_names.add(name)
                 self.names.add(name)
+            standing = vars(builtins)[original.__name__]
+            if not self._thread and type(standing) is types.FunctionType and standing.__code__.co_filename == __file__:
+                # A module that another thread loaded in an earlier trace kept this function.
+                return standing(*args, **kwargs)
             return original(*args, **kwargs)
 
         return read
@@ -2063,6 +2722,9 @@ class _PinWalk:
         # The memos and the lists of plain values that the walked code can read.
         self.memos: dict[int, HeldMemo] = {}
         self.lists: dict[int, HeldList] = {}
+        # Whether the walk reached a types.SimpleNamespace, whose text and whose == code
+        # of C makes from each value.
+        self.has_space = False
         # Each attribute name that the walked code reads.
         self.names: set[str] = set(learned)
         # Whether the walked code of the program computes a name for getattr,
@@ -2162,7 +2824,7 @@ class _PinWalk:
 
     def _follow(self, value: Any, reader: Read | types.CodeType, place: str) -> None:
         """Follow a value that code reads: watch its state and walk its code, or keep it as unwatched."""
-        if type(value) in _PLAIN_CONSTANTS or id(value) in self._tree or (id(value), reader) in self._seen:
+        if id(type(value)) in _PLAIN_CONSTANTS or id(value) in self._tree or (id(value), reader) in self._seen:
             return
         self._seen.add((id(value), reader))
         if self._follow_code(value, reader, place):
@@ -2174,14 +2836,17 @@ class _PinWalk:
             self._hold(value, vars(value), place)
             # The walk takes no code of a library, but a method of a library class reads the object of the program.
             # A log changes no result, so the filters of a handler do not count.
-            names = set() if _is_a(value, logging.Filterer) else _names_in_library(cls)
-            for name in sorted(names & vars(value).keys()):
-                self._follow(vars(value)[name], reader, f"{place}.{name}")
-        if is_constant(value):
-            return
+            if not _is_a(value, logging.Filterer):
+                for name in sorted(_names_in_library(cls) & vars(value).keys()):
+                    self._follow(vars(value)[name], reader, f"{place}.{name}")
+            if issubclass(cls, types.SimpleNamespace):
+                self.has_space = True
         if isinstance(value, (tuple, frozenset)):
+            # An item can be a member of an enum, which has a __dict__.
             for item in value:
                 self._follow(item, reader, f"an item of {place}")
+        elif is_constant(value):
+            return
         elif isinstance(value, dict):
             self._watch(value, place)
             if isinstance(value, collections.defaultdict):
@@ -2228,33 +2893,45 @@ class _PinWalk:
             self._follow(value.__self__, reader, place)
         elif isinstance(value, functools.partial):
             texts = [part for part in value.args if type(part) is str]
-            self._add_getter(reader, frozenset(Read(ReadKind.ATTRIBUTE, text) for text in texts))
+            self._add_getter(reader, frozenset(map(_read_of, texts)))
             for part in (value.func, value.args, value.keywords):
                 self._follow(part, reader, place)
         elif isinstance(value, functools._lru_cache_wrapper):
-            self._follow(value.__wrapped__, reader, place)
+            self._follow(vars(value).get("__wrapped__"), reader, place)
             self.memos.setdefault(id(value), HeldMemo(value, place, _counts_of(value)))
-        elif isinstance(value, types.BuiltinFunctionType) and isinstance(value.__self__, _CONTAINERS):
-            # A stored method of a dict, such as vars(config).get, reads each key of it.
-            self._follow(value.__self__, reader, place)
-        elif isinstance(value, (staticmethod, classmethod)):
-            self._follow(value.__func__, reader, place)
         elif _is_hidden_read(value):
             self.unwatched.append(UnwatchedState(reader, f"{place}, a function that reads a tensor on the host, a fact "
                                                          f"of it or its identity"))
+        elif _is_a(value, (types.BuiltinFunctionType, types.MethodWrapperType)):
+            self._follow_bound(value, reader, place)
+        elif isinstance(value, (staticmethod, classmethod)):
+            self._follow(value.__func__, reader, place)
         else:
             if _is_reader(value):
                 self.readers.add(reader)
             if isinstance(value, (operator.attrgetter, operator.methodcaller)):
-                self._add_getter(reader, frozenset(Read(ReadKind.ATTRIBUTE, name) for name in _names_of_getter(value)))
-            elif any(value is original for original in _ATTRIBUTE_READERS.values()):
-                # No recorder hears a getattr that the program keeps itself, so it can read each name.
-                self._add_getter(reader, frozenset({_NAMESPACE_READ}))
-            # A logger changes no result, and the walk of the class takes the
-            # functions of a property.
-            return isinstance(value, (logging.Logger, property, functools.cached_property, *_C_CALLABLES,
-                                      *_FIXED_OBJECTS))
+                self._add_getter(reader, frozenset(map(_read_of, _names_of_getter(value))))
+            if isinstance(value, operator.methodcaller):
+                # It gives the arguments that it holds to the method.
+                constructor, given = value.__reduce__()
+                options = constructor.keywords if isinstance(constructor, functools.partial) else {}
+                self._follow((*given, *options.values()), reader, f"the arguments of {place}")
+            # A logger changes no result.  A descriptor of C belongs to a class of C, which no program can write, and
+            # the judge of the calls takes the function of each call.
+            return isinstance(value, (logging.Logger, property, functools.cached_property, *_DESCRIPTORS, *_FIXED_OBJECTS))
         return True
+
+    def _follow_bound(self, function: Any, reader: Read | types.CodeType, place: str) -> None:
+        """Follow the object that a stored function of C is bound to, such as the dict of vars(config).get, and keep the
+        names that the function reads."""
+        kind = kind_of(_entry_of(function))
+        if kind is CallKind.WHOLE:
+            # No recorder hears a getattr that the program keeps itself, so it can read each name.
+            self._add_getter(reader, frozenset({_NAMESPACE_READ}))
+        elif kind is CallKind.FIELD:
+            self._add_getter(reader, frozenset({_read_of(function.__self__.__name__)}))
+        if _is_bound(function) and not _is_a(function.__self__, _DESCRIPTORS):
+            self._follow(function.__self__, reader, f"the object of {place}")
 
     def _add_getter(self, reader: Read | types.CodeType, reads: frozenset[Read]) -> None:
         """Keep what an object of C reads.  No code holds these names, and the walk follows an object by the names that
@@ -2275,13 +2952,12 @@ class _PinWalk:
             self.functions[id(function)] = function
             codes = nested_codes(function.__code__)
             self.codes.update(codes)
-            reads = sorted(frozenset().union(*(reads_of(code) for code in codes)),
-                           key=lambda read: (read.kind.value, read.name))
             owner = function.__globals__
-            globals_ = [read for read in reads if read.kind is ReadKind.GLOBAL]
-            self.globals.setdefault(id(owner), (owner, set()))[1].update(read.name for read in globals_)
+            self.globals.setdefault(id(owner), (owner, set()))[1].update(*(_names_of(code).globals for code in codes))
             is_library = is_library_code(function.__code__)
             if not is_library:
+                reads = sorted(frozenset().union(*map(reads_of, codes)), key=lambda read: (read.kind.value, read.name))
+                globals_ = [read for read in reads if read.kind is ReadKind.GLOBAL]
                 self.names.update(read.name for read in reads if read.kind is ReadKind.ATTRIBUTE)
                 self.computes_names = self.computes_names or _COMPUTED_READ in reads
                 self._note_whole_read(reads)
@@ -2301,7 +2977,7 @@ class _PinWalk:
             self._follow_cells(function, is_library)
             function = getattr(function, "__wrapped__", None)
 
-    def _keep_library_tables(self, function: Any, codes: list[types.CodeType]) -> None:
+    def _keep_library_tables(self, function: Any, codes: tuple[types.CodeType, ...]) -> None:
         """Keep each code object of a function that can read a container of a module of a library, such as
         sys.modules or sys.argv.
 
@@ -2403,7 +3079,8 @@ class ReplayPins:
                  "functions", "codes", "unwatched", "bindings", "cells", "objects", "computes_names", "known",
                  "spaces", "module_spaces", "attribute_dicts", "asked_attributes", "held_tensors", "asked_tensors",
                  "readers", "getters",
-                 "held_memos", "memos", "held_lists", "lists", "token", "probes", "read_names", "names_of", "has_library_read",
+                 "held_memos", "memos", "held_lists", "lists", "has_space", "token", "probes", "read_names", "names_of",
+                 "has_library_read",
                  "libraries", "plan")
 
     def __init__(self, model: nn.Module, session_hooks: frozenset[int], learned: frozenset[str] = frozenset(),
@@ -2493,6 +3170,7 @@ class ReplayPins:
         self.types: tuple[type, ...] = tuple(walk.types.values())
         self.readers = frozenset(walk.readers)
         self.getters = tuple(walk.getters)
+        self.has_space = walk.has_space
         # The memos and the lists of the walk.  A plan holds the dicts of the memos that
         # the traced forward called, and the lists that it can read (_hold_items).
         self.held_memos: tuple[HeldMemo, ...] = tuple(walk.memos.values())
@@ -2606,12 +3284,11 @@ class ReplayPins:
         """
         return any(code is not _LOOKUP_IN_C and _COMPUTED_READ in reads_of(code) for code in trace.namespaces)
 
-    def misses_namespaces(self, trace: ForwardTrace) -> bool:
-        """True when code of a library read a whole namespace, such as copy.copy() and the == of argparse.Namespace, and
-        the walk did not follow each name.  Linear in the code that ran."""
-        return not self.has_library_read and any(
-            _NAMESPACE_READ in reads_of(code) and is_library_code(code) and not _is_vessel_file(code.co_filename)
-            for code in trace.namespaces)
+    def misses_namespaces(self, trace: ForwardTrace, asked: frozenset[str]) -> bool:
+        """True when code of a library or a function of C read a whole namespace, such as copy.copy() and the == of
+        argparse.Namespace, and the walk did not follow each name.  asked holds the names that the forward computed."""
+        return not self.has_library_read and (
+            trace.reads_whole or not asked.isdisjoint(WHOLE_NAMES) or (trace.shows and self.has_space))
 
     def _hold_names(self, trace: ForwardTrace, most: int, ran: list[types.CodeType]) -> Refusal | None:
         """Take each name of a class or of a function that the forward can read into the state of the plan, or tell that
@@ -2620,21 +3297,21 @@ class ReplayPins:
         The names of functions count only when some code can read them, which
         type(x).__name__ cannot.  Linear in the classes and the functions of the walk.
         """
-        codes = [code for code in trace.namespaces if code not in _ERROR_CODES and not _is_vessel_file(code.co_filename)]
-        readers = [code for code in codes if not set(_OWN_NAMES).isdisjoint((*code.co_names, *code.co_consts))]
-        fields = [field for field in _OWN_NAMES if field in self.read_names
-                  or any(field in (*code.co_names, *code.co_consts) for code in readers)]
+        readers = trace.name_readers
+        read = self.read_names.union(*(_names_of(code).own_names for code in readers))
+        fields = [field for field in _OWN_NAMES if field in read]
         # A getter and a name that the forward computes do not tell which object they ask.
-        is_told = all(map(_names_only_classes, readers)) and self.read_names.isdisjoint(_OWN_NAMES)
+        # A class of the program can give a function as the __class__ of its objects.
+        is_told = all(map(_names_only_classes, readers)) and self.read_names.isdisjoint(_OWN_NAMES) and not any(
+            "__class__" in vars(cls) for cls in self.types)
         functions = () if is_told else [value for value in self.functions if not is_library_code(value.__code__)]
-        count = len(fields) * (len(self.types) + len(functions))
-        if count > most:
-            return Refusal(f"the forward reads {fields[0]}, which can be the name of {count} classes and functions, and each "
+        found = [(field, holder, vars(kind)[field].__get__(holder)) for field in fields
+                 for kind, holders in ((type, self.types), (types.FunctionType, functions)) for holder in holders]
+        if len(found) > most:
+            return Refusal(f"the forward reads {fields[0]}, which can be the one of {len(found)} classes and functions, and each "
                            f"replay would compare them, which is too much for the ops of the forward, so ask "
-                           f"type(x).{fields[0]} or keep the name in an attribute", place_of_name(ran, fields[0]))
-        self.names_of = tuple(
-            part for field in fields for kind, holders in ((type, self.types), (types.FunctionType, functions))
-            for holder in holders for part in (field == "__qualname__", holder, vars(kind)[field].__get__(holder)))
+                           f"type(x).{fields[0]} or keep the value in an attribute", place_of_name(ran, fields[0]))
+        self.names_of = tuple(part for field, holder, value in found for part in (field == "__qualname__", holder, value))
         return None
 
     def hold_library_names(self, trace: ForwardTrace) -> None:
@@ -2660,7 +3337,7 @@ class ReplayPins:
         ran, and in the names for each module and each class.
         """
         self.asked_attributes = frozenset(trace.attribute_names)
-        if any(not _ABC_CHECKS.isdisjoint(code.co_names) for code in trace.namespaces):
+        if trace.checks_abc:
             self.probes = ((abc.get_cache_token, self.token),)
         # With no reader of names, or with a function that code of C calls with no event, the trace does not tell which
         # tensor the forward asked, so each one counts.  A held tensor with no place, such as a sparse one, then gives
@@ -2671,7 +3348,7 @@ class ReplayPins:
         in_builtins = watched.setdefault(id(vars(builtins)), (vars(builtins), set()))[1]
         # An import in a function reads sys.modules at each call.
         imported = watched.setdefault(id(sys.modules), (sys.modules, set()))[1]
-        classes = dict.fromkeys((*self.types, torch.Tensor))
+        classes = {id(cls): cls for cls in (*self.types, torch.Tensor)}
         # What the code of the program reads: its attributes, and whether it reads a whole namespace by a computed key.
         asked: set[str] = set()
         reads_namespaces = False
@@ -2692,19 +3369,20 @@ class ReplayPins:
                 readers.append((attributes, [*map(namespace.get, names), *modules]))
             else:
                 asked |= attributes
+        libraries: dict[int, bool] = {}
         for attributes, holders in readers:
-            for holder, held in _read_namespaces(attributes, holders):
+            for holder, held in _read_namespaces(attributes, holders, libraries):
                 is_program = attributes is asked
                 wanted = asked if is_program else held
                 if not isinstance(holder, type):
                     whole = vars(holder) if is_program and reads_namespaces else ()
                     watched.setdefault(id(vars(holder)), (vars(holder), set()))[1].update(wanted, whole)
                 elif wanted and holder.__flags__ & _HEAP_CLASS:
-                    classes[holder] = None
+                    classes[id(holder)] = holder
         # A recorder puts its own readers into the builtins for each trace.
         in_builtins.difference_update(_ATTRIBUTE_READERS)
         self.globals = tuple((owner, frozenset(names)) for owner, names in watched.values() if names)
-        self.types = tuple(classes)
+        self.types = tuple(classes.values())
 
     def owner_name(self, owner: dict) -> str:
         """The name of a watched dict, such as "layers.2.__dict__", or "a pinned dict" for another dict."""
@@ -2740,6 +3418,23 @@ class ReplayPins:
             if not is_same:
                 return Written(f"the closure variable {name}", name)
         return None
+
+    def _holds_each(self, values: list[Any]) -> bool:
+        """True when the pins hold each of some objects, so that the walk followed all that it reaches.  A tuple counts as
+        its items, and a function that the forward makes holds nothing of the program.  Linear in the pins and in the
+        items."""
+        held = {*map(id, (*self.dicts, *self.functions, *self.types)), *(id(rows) for held in self.held_lists for rows, _ in held.parts),
+                *(id(pin.holder) for pin in self.objects)}
+        pending = list(values)
+        while pending:
+            value = pending.pop()
+            if type(value) is tuple:
+                pending.extend(value)
+            elif type(value) is types.FunctionType and value.__code__ in self.codes and not vars(value):
+                continue
+            elif not is_constant(value) and id(value) not in held:
+                return False
+        return True
 
     def _fact_refusal(self, names: set[str], ran: list[types.CodeType], args: tuple[Any, ...]) -> Refusal | None:
         """The first field of a tensor that the names read and that a replay does not compare (TENSOR_FACTS), or None,
@@ -2803,16 +3498,25 @@ class ReplayPins:
                 return Refusal(f"the forward runs {code.co_qualname}, which the walk of its Python state did not reach",
                                place_of(code, code.co_firstlineno))
             readers |= reads_of(code)
+        # The constructor of a dataclass holds the functions of its fields in its closure.
+        readers.update(read for code in trace.own_codes() for read in reads_of(code) if read.kind is ReadKind.CELL)
         if self.has_library_read:
             readers.add(_NAMESPACE_READ)
         reads = {reader.name for reader in readers if isinstance(reader, Read)}
         if "__globals__" in reads:
             return Refusal("the forward reads the globals of a function", place_of_name(ran, "__globals__"))
-        if not _INSIDE_NAMES.isdisjoint(reads.union(*(code.co_names for code in trace.namespaces))):
+        if trace.reads_inside or not _INSIDE_NAMES.isdisjoint(reads):
             # A default and the content of a cell count for the code of their function, and other code reads them here.
             inside = (*(state.reader for state in self.unwatched), *(part for held in self.held_lists for part in held.readers))
             readers.update(reader for reader in inside if not isinstance(reader, Read) or reader.kind is ReadKind.CELL)
         own = {read.name for code in ran for read in reads_of(code)}
+        if not (FRAME_NAMES.isdisjoint(own) and FRAME_NAMES.isdisjoint(asked)):
+            name = min(FRAME_NAMES & (own | asked))
+            return Refusal(f"the forward asks a frame for {name}, which gives each global and each local of a function",
+                           place_of_name(ran, name))
+        if "default_factory" in own | asked:
+            return Refusal("the forward can give a defaultdict another function, which code of C calls with no event",
+                           place_of_name(ran, "default_factory"))
         if "fields" in own and not _FIELD_PARTS.isdisjoint(own | asked):
             return Refusal("the forward reads a part of a field of a dataclass, which no watch of a replay sees",
                            place_of_name(ran, "fields"))
@@ -2823,9 +3527,8 @@ class ReplayPins:
             for reader, reads in self.getters:
                 readers |= reads if reader in readers else frozenset()
         self.read_names = asked | {read.name for reader, reads in self.getters if reader in readers for read in reads}
-        for name in sorted(_ENVIRONMENT_NAMES):
-            if any(isinstance(reader, Read) and reader.name == name for reader in readers):
-                return Refusal("the forward reads the environment of the process", place_of_name(ran, name))
+        for name in sorted(_ENVIRONMENT_NAMES & {reader.name for reader in readers if isinstance(reader, Read)}):
+            return Refusal("the forward reads the environment of the process", place_of_name(ran, name))
         facts = {reader.name for reader in readers if isinstance(reader, Read) and reader.kind is ReadKind.FACT}
         refusal = None if trace.reads_names else self._fact_refusal(facts | asked_of_tensors, ran, args)
         if refusal is not None:
@@ -2846,6 +3549,11 @@ class ReplayPins:
                 place = (place_of_name(ran, reader.name) if isinstance(reader, Read)
                          else place_of(reader, reader.co_firstlineno))
                 return Refusal(f"the forward reads {state.text}, which no watch of a replay sees", place)
+        # The next walk follows each name of the arguments (misses_namespaces), and then the pins hold them or not.
+        is_whole = not self.has_library_read or not trace.whole_values or self._holds_each(trace.whole_values)
+        unknown = trace.unknown_call or (None if is_whole else trace.whole_call)
+        if unknown is not None:
+            return Refusal(f"the forward calls {unknown.function}", unknown.place)
         if self.held_memos and "cache_info" in own | asked:
             return Refusal("the forward reads the counts of a memo, which a replay does not change",
                            place_of_name(ran, "cache_info"))

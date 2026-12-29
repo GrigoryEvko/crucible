@@ -4283,14 +4283,17 @@ class CrucibleNative:
                                     recorder.remove()
                                 finally:
                                     recorder.remove()
+                if trace.own_error is not None:
+                    raise trace.own_error
                 has_drawn = not has_generator_state(generator_before)
                 has_missed[0] = trace.missed_names
                 if not trace.missed_names:
                     pace_of_misses.note_answered(0)
+                asked = frozenset(trace.asked_names)
                 if recorder is not None:
-                    asked = frozenset(recorder.names)
+                    asked |= recorder.names
                     asked_of_tensors = frozenset(recorder.tensor_names)
-                    learned.update(asked)
+                learned.update(asked)
                 if written is not None:
                     owner, key = written
                     refuse(Refusal(f"the forward wrote {pins.owner_name(owner)}[{key!r}], which a replay does not run",
@@ -4322,7 +4325,7 @@ class CrucibleNative:
                 reasons.note("missed names")
                 return result
             misses_names = recorder is None and pins.misses_names(trace)
-            misses_namespaces = pins.misses_namespaces(trace)
+            misses_namespaces = pins.misses_namespaces(trace, asked)
             if misses_names or misses_namespaces:
                 needs_recorder[0] = needs_recorder[0] or misses_names
                 needs_namespaces[0] = needs_namespaces[0] or misses_namespaces

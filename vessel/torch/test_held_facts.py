@@ -151,9 +151,9 @@ READS: dict[str, tuple[Read, Change]] = {
     "len in a map": (lambda held, _: next(map(len, [held])), to_sizes),
     "numel in a map": (lambda held, _: next(map(torch.numel, [held])), to_sizes),
     "size in a map": (lambda held, _: next(map(torch.Tensor.size, [held])), to_sizes),
+    "numel in a groupby": (lambda held, _: next(itertools.groupby([held], torch.numel))[0], to_sizes),
     "numel in a partial": (lambda held, _: HELD_NUMEL(held), to_sizes),
     "numel as a key": (lambda held, _: max([torch.ones(2), held], key=torch.numel) is held, to_short),
-    "numel in a groupby": (lambda held, _: next(itertools.groupby([held], torch.numel))[0], to_sizes),
     "element type by the function of to": (lambda held, source: torch.Tensor.to(source, held).dtype, to_type),
     "element type by to in a map": (lambda held, source: next(map(source.to, [held])).dtype, to_type),
     "class of the element type in a map": (
