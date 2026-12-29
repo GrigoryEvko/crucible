@@ -173,6 +173,9 @@
 //   unmap needs no mapping more.
 //   A take looks for the smallest span with the whole chain in its hand.  A take of another
 //   thread in that time finds no kept span, and it maps a fresh one.
+//   A fork while another thread has a kept span in its hand leaves that span on no stack of
+//   the child.  The span stays mapped there, and it stays in the count of the child.  So
+//   kept() is too high in that child, and its takes and gives with no stack search in vain.
 //
 // Huge stacks and demand
 //   Each node also has one huge stack for each class of 1 to 64 units: the
