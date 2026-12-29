@@ -338,12 +338,12 @@ enum class Gauge : uint32_t {
 // fixed.
 
 struct sense_meta {
-    uint32_t magic;  // offset 0
-    uint32_t version;  // offset 4
-    uint32_t num_counters;  // offset 8
-    uint32_t num_gauges;  // offset 12
-    uint64_t layout_hash;  // offset 16
-    uint32_t build_tag;  // offset 24
+    uint32_t magic = 0;  // offset 0
+    uint32_t version = 0;  // offset 4
+    uint32_t num_counters = 0;  // offset 8
+    uint32_t num_gauges = 0;  // offset 12
+    uint64_t layout_hash = 0;  // offset 16
+    uint32_t build_tag = 0;  // offset 24
     ::fixy::FixedArray<uint8_t, 36> _pad;  // offset 28 to 63
 };
 

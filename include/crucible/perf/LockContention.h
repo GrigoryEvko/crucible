@@ -23,12 +23,12 @@ namespace crucible::perf {
 //
 // The struct fills one cache line of 64 bytes.
 struct TimelineLockEvent {
-    uint64_t futex_addr;
-    uint64_t wait_ns;
-    GlobalThreadId tid;
-    uint32_t _pad;
-    uint64_t ts_ns;  // kernel monotonic clock
-    uint64_t commit;  // the ticket of the write
+    uint64_t futex_addr = 0;
+    uint64_t wait_ns = 0;
+    GlobalThreadId tid{};
+    uint32_t _pad = 0;
+    uint64_t ts_ns = 0;  // kernel monotonic clock
+    uint64_t commit = 0;  // the ticket of the write
     ::fixy::FixedArray<uint64_t, 3> _pad8;
 };
 

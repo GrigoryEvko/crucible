@@ -24,11 +24,11 @@ namespace crucible::perf {
 // The struct is 32 bytes, which divides the 64-byte cache line evenly, so
 // no slot in the events array straddles two lines.
 struct TimelineSyscallEvent {
-    uint64_t duration_ns;
-    GlobalThreadId tid;
-    uint32_t syscall_nr;
-    uint64_t ts_ns;  // kernel monotonic clock
-    uint64_t commit;  // the ticket of the write
+    uint64_t duration_ns = 0;
+    GlobalThreadId tid{};
+    uint32_t syscall_nr = 0;
+    uint64_t ts_ns = 0;  // kernel monotonic clock
+    uint64_t commit = 0;  // the ticket of the write
 };
 
 }  // namespace crucible::perf

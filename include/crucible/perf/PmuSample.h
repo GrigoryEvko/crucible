@@ -44,19 +44,19 @@ enum class PmuEventType : uint8_t {
 // The struct is 32 bytes, which divides the 64-byte cache line evenly, so
 // no slot in the ring straddles two lines.
 struct PmuSampleEvent {
-    uint64_t ip;
-    GlobalThreadId tid;
-    uint8_t event_type;
+    uint64_t ip = 0;
+    GlobalThreadId tid{};
+    uint8_t event_type = 0;
     ::fixy::FixedArray<uint8_t, 3> _pad;
-    uint64_t ts_ns;  // kernel monotonic clock
-    uint64_t commit;  // the ticket of the write
+    uint64_t ts_ns = 0;  // kernel monotonic clock
+    uint64_t commit = 0;  // the ticket of the write
 };
 
 // write_idx counts each claim of a slot, and dropped counts the claims whose
 // write dropped (the ring ticket of fixy/os/OwnedMmap.h).
 struct PmuSampleHeader {
-    uint64_t write_idx;
-    uint64_t dropped;
+    uint64_t write_idx = 0;
+    uint64_t dropped = 0;
     ::fixy::FixedArray<uint64_t, 6> _pad;
 };
 

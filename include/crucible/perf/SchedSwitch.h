@@ -29,18 +29,18 @@ struct FacadeDoor;
 // The struct is 32 bytes, which divides the 64-byte cache line evenly, so
 // no slot in the events array straddles two lines.
 struct TimelineSchedEvent {
-    uint64_t off_cpu_ns;
-    GlobalThreadId tid;
-    uint32_t on_cpu;
-    uint64_t ts_ns;  // kernel monotonic clock
-    uint64_t commit;  // the ticket of the write
+    uint64_t off_cpu_ns = 0;
+    GlobalThreadId tid{};
+    uint32_t on_cpu = 0;
+    uint64_t ts_ns = 0;  // kernel monotonic clock
+    uint64_t commit = 0;  // the ticket of the write
 };
 
 // write_idx counts each claim of a slot, and dropped counts the claims whose
 // write dropped (the ring ticket of fixy/os/OwnedMmap.h).
 struct TimelineHeader {
-    uint64_t write_idx;
-    uint64_t dropped;
+    uint64_t write_idx = 0;
+    uint64_t dropped = 0;
     ::fixy::FixedArray<uint64_t, 6> _pad;
 };
 
