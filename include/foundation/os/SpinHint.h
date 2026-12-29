@@ -50,13 +50,15 @@
 //   aarch64.
 //
 // Long turn
-//   KVM counts the PAUSE instructions of a virtual core.  It stops the core
-//   after 3,000 of them on AMD and 4,096 on Intel, and it looks for another
-//   core that needs the processor.  A stop takes about 40 microseconds, and an
-//   event of that time is late by the rest of it.  KVM starts the count again
-//   when two pauses stand more than 128 cycles apart (pause_filter_count and
-//   pause_filter_thresh of arch/x86/kvm/svm/svm.c, ple_window and ple_gap of
-//   the module of Intel).  So one turn of a long spin puts
+//   KVM stops a virtual core that runs a loop of PAUSE instructions, and it looks
+//   for another core that needs the processor.  A stop takes about 40
+//   microseconds, and an event of that time is late by the rest of it.  Pauses
+//   that stand more than 128 cycles apart are no loop.  On AMD, KVM stops the core
+//   after 3,000 pauses of a loop, about 120 microseconds (pause_filter_count and
+//   pause_filter_thresh of arch/x86/kvm/svm/svm.c).  On Intel, it stops the core
+//   when the loop lasts for 4,096 cycles, about 2 microseconds (ple_window and
+//   ple_gap of arch/x86/kvm/vmx/vmx.c).  So the dense part of a spin can already
+//   leave an Intel guest, and that costs time only.  One turn of a long spin puts
 //   kCyclesBetweenPauses plain cycles after its pause, and KVM stops no such
 //   spin.  The pause still gives the other thread of the physical core its
 //   time.  A long turn takes about 100 ns on an EPYC 9754, and a pause alone

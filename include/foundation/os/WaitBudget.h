@@ -49,10 +49,12 @@
 //
 // Stated time
 //   A wait states the time that it spins before it parks, as a SpinTime.  The
-//   time counts exactly: no fact of the host makes it shorter or longer, and
-//   only a predicate that holds or the sign of a lost core ends the spin
-//   earlier.  So a path knows its spin in advance, and the time is a constant
-//   of the code.  A time of zero parks at once.  A longer spin sees an event
+//   spin takes at least this time, and about one turn more (rounds of
+//   foundation/os/WaitEngine.h).  No fact of the host makes the time shorter or
+//   longer.  Only a predicate that holds, the deadline of the wait or the sign of
+//   a lost core ends the spin earlier.  So a path knows its spin in advance, and
+//   the time is a constant of the code, of at most 10 milliseconds
+//   (kLongestSpin).  A time of zero parks at once.  A longer spin sees an event
 //   with no wake, for the time of a core.  kShortSpin, 10 microseconds, is
 //   about the cost of one park and its wake, so a wait behind a short holder,
 //   such as the one of a lock, costs at most two times the best choice.
@@ -79,10 +81,10 @@
 //   waker whose events come some wake costs apart finds the waiter awake.
 //
 // Reads of the counter
-//   A spin reads the counter once each check_pauses pauses.  The pauses aim
-//   at one read in each microsecond, kTargetCheckNanos / pause, clamped to
-//   kLeastCheckPauses and kMostCheckPauses, so the end test has the same
-//   grain on a host with a fast pause and on a host with a slow one.
+//   A spin reads the counter at the latest after check_pauses pauses.  The
+//   pauses aim at one read in each microsecond, kTargetCheckNanos / pause,
+//   clamped to kLeastCheckPauses and kMostCheckPauses, so the cost of the reads
+//   is the same on a host with a fast pause and on a host with a slow one.
 //
 // Sign of a lost core
 //   Two reads of the counter more than the gap apart mean that the waiter
@@ -193,11 +195,15 @@ inline constexpr WaitNanoseconds kLostCoreNanos{std::uint64_t{250000}};
 // structural, so a time is also a template argument: SpinFor of
 // fixy/concurrent/EventCount.h holds it.  Only a literal gives a time that is not
 // zero, such as 500_us, and it names the unit, so a bare number is no time.  A
-// time past the word does not compile.  The time of a default is zero, and a wait
-// with it parks at once.  A file opens a literal with a using-declaration, such as
-// using ::fixy::concurrent::operator""_us.
+// time past kLongestSpin does not compile: no path has a reason to hold its core
+// for longer, and such a time mostly has the wrong unit.  The time of a default is
+// zero, and a wait with it parks at once.  A file opens a literal with a
+// using-declaration, such as using ::fixy::concurrent::operator""_us.
 struct SpinTime final {
     std::uint32_t const nanoseconds = 0;
+
+    // The most nanoseconds of a time, 10 milliseconds.
+    static constexpr std::uint64_t kMostNanoseconds = 10000000;
 
     constexpr SpinTime() noexcept = default;
 
@@ -216,19 +222,22 @@ struct SpinTime final {
 private:
     explicit consteval SpinTime(std::uint32_t count) noexcept : nanoseconds{count} {}
 
-    // The product of the count and the nanoseconds of its unit.  The expect of a
-    // product past the word stops the constant evaluation.
+    // The product of the count and the nanoseconds of its unit.  A product past the
+    // most ends the constant evaluation with its reason.
     [[nodiscard]] static consteval SpinTime scaled_(std::uint64_t count, std::uint64_t unit) noexcept {
-        std::uint64_t product = 0;
-        CRUCIBLE_FATAL_INVARIANT(!__builtin_mul_overflow(count, unit, &product));
-        return SpinTime{::foundation::core::narrow<std::uint32_t>(product).expect(
-            "a stated spin is shorter than 2^32 nanoseconds, about 4.3 seconds")};
+        return SpinTime{
+            (count > kMostNanoseconds / unit ? ::foundation::core::Option<std::uint32_t>{}
+                                             : ::foundation::core::narrow<std::uint32_t>(count * unit))
+                .expect("a wait spins for at most 10 milliseconds and then sleeps, so read the unit again")};
     }
 };
 
 [[nodiscard]] consteval SpinTime operator""_ns(unsigned long long count) noexcept;
 [[nodiscard]] consteval SpinTime operator""_us(unsigned long long count) noexcept;
 [[nodiscard]] consteval SpinTime operator""_ms(unsigned long long count) noexcept;
+
+// The longest time that a wait can state (stated time).
+inline constexpr SpinTime kLongestSpin = 10_ms;
 
 // The spin of a wait behind a short holder: about the cost of one park and its
 // wake (stated time).

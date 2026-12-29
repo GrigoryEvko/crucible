@@ -34,23 +34,31 @@
 // Spin
 //   The spin reads the predicate after each turn of the plain arm of the
 //   process (spin_turn of foundation/os/SpinHint.h), and reads the counter
-//   once each check_pauses turns of its budget.  The spin ends at the first
+//   after each round of turns (rounds).  The spin ends at the first
 //   predicate that holds, when the counter shows the spin ticks of the budget
 //   past its start, or when two reads of the counter lie more than the gap of
 //   the budget apart: the sign that the waiter lost its core.  A budget of no
 //   spin ticks reads the predicate one time and no counter, so a waiter with
 //   the zero budget parks at once.
 //
+// Rounds
+//   A round is the turns between two reads of the counter.  The first round has one
+//   turn, and each round has at most two times the turns of the round before it, up
+//   to check_pauses of the budget, about one microsecond.  At the pace of the round
+//   before it, a round also ends with the time of the spin, and it takes at most an
+//   eighth of the gap.  So the spin takes at least its time, and about one turn
+//   more, also when each read of the predicate is slow.  A read of the predicate
+//   that takes much longer than the reads before it makes the spin longer by that
+//   time.
+//
 // Long part
-//   The first kDenseRounds rounds of a spin are dense.  A round is the turns
-//   between two reads of the counter, about one microsecond, so a wait for an
-//   event that comes at once sees it after one pause at most.  Each later turn
-//   is a long turn, a pause and then plain cycles
+//   The first turns of a spin are dense, as many as kDenseRounds full rounds have.
+//   So a wait for an event that comes at once sees it after one pause at most.
+//   Each later turn is a long turn, a pause and then plain cycles
 //   (run_cycles_between_pauses of foundation/os/SpinHint.h), because a
-//   hypervisor stops a core that only pauses for more than some 100
-//   microseconds.  A long turn takes more time, so a round of them has a quarter
-//   of the turns.  An event of the long part is seen some 50 ns later than an
-//   event of the dense part.
+//   hypervisor stops a core that only pauses for a long time.  A long turn takes
+//   more time, so a round of them has a quarter of the turns.  An event of the
+//   long part is seen some 50 ns later than an event of the dense part.
 //
 // Park
 //   After a spin that ends with no predicate that holds, the engine calls the
@@ -128,6 +136,7 @@
 #include <foundation/NoObject.h>
 #include <foundation/core/Backoff.h>
 #include <foundation/core/CaptureStore.h>
+#include <foundation/core/Convert.h>
 #include <foundation/core/IoTag.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/os/SpinHint.h>
@@ -214,10 +223,41 @@ template <class First, class Second>
 concept StoringWaitBodies =
     !::foundation::core::StoresNoBorrowOutside<First&> || !::foundation::core::StoresNoBorrowOutside<Second&>;
 
-// The rounds of a spin before its long part, about 10 microseconds, and the share
-// of the turns of a round that a round of long turns has (long part).
+// The full rounds whose turns the dense part of a spin has, about 10 microseconds,
+// and the share of the turns of a full round that a round of long turns has (long
+// part).
 inline constexpr std::uint32_t kDenseRounds = 10;
 inline constexpr std::uint32_t kLongRoundShare = 4;
+
+// The share of the gap of a lost core that one round takes at most (rounds).
+inline constexpr std::uint64_t kRoundShareOfTheGap = 8;
+
+// The facts of a round of a spin that ended, from which the next one comes: its
+// turns, the most turns of the next one, its time, the time that is left of the
+// spin, and the gap of a lost core or zero.  The times are ticks of the counter.
+struct SpinRound final {
+    std::uint32_t turns = 1;
+    std::uint32_t most = 1;
+    std::uint64_t elapsed = 0;
+    std::uint64_t left = 0;
+    std::uint64_t gap = 0;
+};
+
+// The turns of the next round (rounds): two times the turns of the last one, up to
+// the most, and no more than fit in the time that is left and in an eighth of the
+// gap at the pace of the last round.  It is at least one turn.  The products fit in
+// 64 bits for a time of less than 2^55 ticks, because a round has at most 512 turns.
+// For a longer time, the count still lies between one and two times the last one.
+[[nodiscard]] constexpr std::uint32_t next_round_turns(SpinRound const& round) noexcept {
+    std::uint32_t const grown = round.turns <= round.most / 2 ? 2 * round.turns : round.most;
+    std::uint64_t const share = round.gap / kRoundShareOfTheGap;
+    std::uint64_t const longest = share == 0 || round.left < share ? round.left : share;
+    if (round.elapsed * grown <= longest * round.turns) [[likely]]
+        return grown;
+    std::uint64_t const fitting = longest * round.turns / round.elapsed;
+    if (fitting >= grown) return grown;
+    return fitting == 0 ? 1 : ::foundation::core::saturating_narrow<std::uint32_t>(fitting);
+}
 
 // The most turns between two reads of a spin with no park (back-off).
 inline constexpr std::int64_t kMostBackOffTurns = 128;
@@ -463,9 +503,9 @@ private:
         SpinArm const arm = spin_choice_of_process().plain;
         std::uint64_t const start = read();
         std::uint64_t last = start;
-        // The rounds that are left of the dense part, and the turns of a round.
-        std::uint32_t dense = kDenseRounds;
-        std::uint32_t turns = check;
+        // The turns that are left of the dense part, and the turns of the next round.
+        std::uint32_t dense = kDenseRounds * check;
+        std::uint32_t turns = 1;
         for (;;) {
             for (std::uint32_t turn = 0; turn < turns; ++turn) {
                 spin_turn(arm);
@@ -473,12 +513,18 @@ private:
                     run_cycles_between_pauses();
                 if (predicate(lent...)) return true;
             }
-            if (dense != 0 && --dense == 0) turns = check / kLongRoundShare;
+            dense -= turns < dense ? turns : dense;
             std::uint64_t const now = read();
             if (gap != 0 && now - last > gap) [[unlikely]] {
                 return false;
             }
-            if (now - start >= spin) return false;
+            std::uint64_t const spun = now - start;
+            if (spun >= spin) return false;
+            turns = next_round_turns(SpinRound{.turns = turns,
+                                               .most = dense == 0 ? check / kLongRoundShare : check,
+                                               .elapsed = now - last,
+                                               .left = spin - spun,
+                                               .gap = gap});
             last = now;
         }
     }

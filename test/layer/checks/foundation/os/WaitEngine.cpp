@@ -26,6 +26,18 @@ constexpr bool doubles_up_to_the_most() noexcept {
 }
 static_assert(doubles_up_to_the_most());
 
+// The next round of a spin has two times the turns of the last one, up to the most.
+// It ends with the time that is left, and it takes at most an eighth of the gap.
+// It has at least one turn, also when no turn fits (rounds).
+inline constexpr SpinRound kFastRound{.turns = 8, .most = 25, .elapsed = 320, .left = 100000, .gap = 250000};
+static_assert(next_round_turns(kFastRound) == 16);
+static_assert(next_round_turns({.turns = 16, .most = 25, .elapsed = 640, .left = 100000, .gap = 0}) == 25);
+static_assert(next_round_turns({.turns = 25, .most = 6, .elapsed = 1000, .left = 100000, .gap = 0}) == 6);
+static_assert(next_round_turns({.turns = 25, .most = 25, .elapsed = 1000, .left = 400, .gap = 0}) == 10);
+static_assert(next_round_turns({.turns = 4, .most = 25, .elapsed = 40000, .left = 1000000, .gap = 250000}) == 3);
+static_assert(next_round_turns({.turns = 1, .most = 25, .elapsed = 200000, .left = 1000000, .gap = 250000}) == 1);
+static_assert(next_round_turns({.turns = 1, .most = 1, .elapsed = 0, .left = 1, .gap = 0}) == 1);
+
 // A predicate and a park give no exception, and the park gives a ParkOutcome.
 // The call that can throw has no body, so the compiler cannot prove that it
 // does not throw.

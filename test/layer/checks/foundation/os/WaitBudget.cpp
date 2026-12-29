@@ -58,12 +58,12 @@ inline constexpr auto stays_in_the_range = [](std::uint8_t pause) noexcept {
 constexpr auto each_pause_cost = core::for_each_value<std::uint8_t, stays_in_the_range>();
 static_assert(each_pause_cost.holds(), each_pause_cost.report());
 
-// Each unit of a stated time gives its nanoseconds, the largest time fits the
-// word, and the time of a default is zero (stated time).
+// Each unit of a stated time gives its nanoseconds, the longest time is 10
+// milliseconds, and the time of a default is zero (stated time).
 static_assert((1500_ns).nanoseconds == 1500);
 static_assert(10_us == 10000_ns);
-static_assert(4294_ms == 4294000_us);
-static_assert((4294967295_ns).nanoseconds == ~std::uint32_t{0});
+static_assert(10_ms == 10000_us && 10_ms == 10000000_ns);
+static_assert(kLongestSpin.nanoseconds == SpinTime::kMostNanoseconds);
 static_assert(SpinTime{} == 0_ms && SpinTime{}.nanoseconds == 0);
 static_assert(kShortSpin.nanoseconds == 10000);
 

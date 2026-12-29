@@ -7541,15 +7541,15 @@ fixy_neg_compile_test(neg_event_count_park_without_nondet
 fixy_neg_compile_test(neg_event_count_park_without_alloc
   "no matching function for call to .wait_for"
   "required for the satisfaction of .CtxFitsWaitPolicy<")
-# A wait policy states its time with a unit, and the time fits its word.
+# A wait policy states its time with a unit, and at most 10 milliseconds.
 fixy_neg_compile_test(neg_spin_for_a_number_with_no_unit
   "could not convert .10. from .int. to .foundation::os::SpinTime."
   "neg_spin_for_a_number_with_no_unit\\.cpp:[0-9]+:[0-9]+: error")
 fixy_neg_compile_test(neg_spin_time_from_a_number_with_no_unit
   "SpinTime\\(uint32_t\\). is private within this context"
   "neg_spin_time_from_a_number_with_no_unit\\.cpp:[0-9]+:[0-9]+: error")
-fixy_neg_compile_test(neg_spin_time_past_its_word
-  "a stated spin is shorter than 2.32 nanoseconds, about 4.3 seconds"
+fixy_neg_compile_test(neg_spin_time_past_its_limit
+  "a wait spins for at most 10 milliseconds and then sleeps, so read the unit again"
   "call to non-.constexpr. function .void foundation::core::fatal\\(")
 # A condition of wait_for that holds a token by value: the linear twin of the
 # wait refuses it at the call with its reason.

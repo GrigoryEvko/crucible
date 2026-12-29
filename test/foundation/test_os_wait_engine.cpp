@@ -5,7 +5,8 @@
 // no read of the counter.  A counter of the test that rises by small steps
 // ends the spin once the spin ticks pass, and a step above the gap ends it
 // at that read.  A budget with no sign reads no gap.  The budget of a stated
-// time ends the spin at that time, a time of zero parks at once, and a gap of 251
+// time ends the spin at most one turn past that time, also when each read of the
+// predicate is slow.  A time of zero parks at once, and a gap of 251
 // microseconds ends the spin when one of 249 does not.  A park that gave up
 // ends the wait with gave_up only when the predicate still does not hold.
 // The back-off doubles its turns after each read that fails, up to the cap
@@ -32,6 +33,7 @@ namespace {
 using ::fixy::TestRunnerCtx;
 namespace os = ::foundation::os;
 using os::operator""_ms;
+using os::operator""_ns;
 using os::operator""_us;
 
 // A counter of the test: each read adds the step, and the read at jump_at
@@ -103,12 +105,13 @@ void test_the_zero_budget_parks_at_once(TestRunnerCtx const& test) {
 }
 
 // Steps of 100 ticks: the start read and ten more reach 1000 ticks, so the
-// spin reads the counter 11 times and then parks.
+// spin reads the counter 11 times and then parks.  A round of one turn takes more
+// than an eighth of the gap, so each round has one turn.
 void test_a_spin_ends_when_its_ticks_pass(TestRunnerCtx const& test) {
     TestCounter counter{100, 0, 0};
     WaitRecord record{};
     CRUCIBLE_TEST_ASSERT(test, wait_with(counter, budget_with_gap(500), record) == os::WaitOutcome::held);
-    CRUCIBLE_TEST_ASSERT(test, counter.reads() == 11 && record.parks == 1 && record.calls == 1 + 10 * 8 + 1);
+    CRUCIBLE_TEST_ASSERT(test, counter.reads() == 11 && record.parks == 1 && record.calls == 1 + 10 + 1);
 }
 
 // The third read jumps 600 ticks past the second, above the gap of 500, so
@@ -138,14 +141,54 @@ void test_no_sign_reads_no_gap(TestRunnerCtx const& test) {
 }
 
 // Reads that are 1 microsecond apart: a spin of 100 microseconds parks at the read
-// that shows them, 100 reads after its start.  The first 10 rounds have the 25 turns
-// of the check, and each later round has a quarter of them, 6 long turns.
-void test_a_stated_time_counts_exactly(TestRunnerCtx const& test) {
+// that shows them, 100 reads after its start.  The rounds grow from one turn to the
+// 25 turns of the check.  Past the 250 turns of the dense part, each round has a
+// quarter of them, 6 long turns.
+void test_a_stated_time_ends_at_its_read(TestRunnerCtx const& test) {
     TestCounter counter{1000, 0, 0};
     WaitRecord record{};
     CRUCIBLE_TEST_ASSERT(test, wait_with(counter, stated_at_one_ghz(100_us), record) == os::WaitOutcome::held);
     CRUCIBLE_TEST_ASSERT(test, counter.reads() == 101 && record.parks == 1);
-    CRUCIBLE_TEST_ASSERT(test, record.calls == 1 + 10 * 25 + 90 * 6 + 1);
+    std::uint64_t const growing = 1 + 2 + 4 + 8 + 16;
+    CRUCIBLE_TEST_ASSERT(test, record.calls == 1 + growing + 9 * 25 + 86 * 6 + 1);
+}
+
+// The ticks from the start of a spin of TIME to its park, when each call of the
+// predicate takes TURN_TICKS and a read of the counter takes none.
+[[nodiscard]] std::uint64_t ticks_of_a_spin(TestRunnerCtx const& test, os::SpinTime time,
+                                            std::uint64_t turn_ticks) noexcept {
+    std::uint64_t now = 0;
+    std::uint64_t ticks_at_the_park = 0;
+    struct SharedCounter final {
+        std::uint64_t const& now;
+        [[nodiscard]] std::uint64_t read() const noexcept { return now; }
+    };
+    SharedCounter counter{now};
+    bool is_parked = false;
+    auto const takes_its_ticks = [&now, &is_parked, turn_ticks]() noexcept {
+        now += turn_ticks;
+        return is_parked;
+    };
+    auto const park = [&now, &ticks_at_the_park, &is_parked]() noexcept {
+        ticks_at_the_park = now;
+        is_parked = true;
+        return os::ParkOutcome::woke;
+    };
+    CRUCIBLE_TEST_ASSERT(
+        test, os::WaitEngine::spin_then_park_with_counter(counter, stated_at_one_ghz(time), takes_its_ticks, park)
+                  == os::WaitOutcome::held);
+    // The first call of the predicate comes before the start of the spin.
+    return ticks_at_the_park - turn_ticks;
+}
+
+// A spin takes at least its time and at most one turn more, for a turn of a pause
+// and for turns of 1, 5 and 20 microseconds.  A time of one nanosecond is one turn.
+void test_a_spin_takes_its_time_and_one_turn(TestRunnerCtx const& test) {
+    for (std::uint64_t const turn_ticks : ::foundation::core::FixedArray<std::uint64_t, 4>{41, 1000, 5000, 20000}) {
+        std::uint64_t const spun = ticks_of_a_spin(test, 10_us, turn_ticks);
+        CRUCIBLE_TEST_ASSERT(test, spun >= 10000 && spun < 10000 + turn_ticks);
+    }
+    CRUCIBLE_TEST_ASSERT(test, ticks_of_a_spin(test, 1_ns, 41) == 41);
 }
 
 // A time of zero parks after one read of the predicate, with no read of the counter.
@@ -175,18 +218,18 @@ void test_the_gap_of_a_stated_time(TestRunnerCtx const& test) {
 // A predicate that holds in the long part of the spin ends the wait with no park.
 void test_a_predicate_ends_the_long_part(TestRunnerCtx const& test) {
     TestCounter counter{1000, 0, 0};
-    WaitRecord record{.holds_from = 1 + 10 * 25 + 6 + 2};
+    WaitRecord record{.holds_from = 290};
     CRUCIBLE_TEST_ASSERT(test, wait_with(counter, stated_at_one_ghz(1_ms), record) == os::WaitOutcome::held);
-    CRUCIBLE_TEST_ASSERT(test, counter.reads() == 12 && record.parks == 0 && record.calls == record.holds_from);
+    CRUCIBLE_TEST_ASSERT(test, counter.reads() == 20 && record.parks == 0 && record.calls == record.holds_from);
 }
 
-// The predicate holds at its 20th call, between the third and the fourth
+// The predicate holds at its 20th call, in the round of 8 turns after the fifth
 // read of the counter, so the wait parks no time.
 void test_a_predicate_ends_the_spin_between_two_reads(TestRunnerCtx const& test) {
     TestCounter counter{100, 0, 0};
     WaitRecord record{.holds_from = 20};
-    CRUCIBLE_TEST_ASSERT(test, wait_with(counter, budget_with_gap(500), record) == os::WaitOutcome::held);
-    CRUCIBLE_TEST_ASSERT(test, record.calls == 20 && counter.reads() == 3 && record.parks == 0);
+    CRUCIBLE_TEST_ASSERT(test, wait_with(counter, budget_with_gap(0), record) == os::WaitOutcome::held);
+    CRUCIBLE_TEST_ASSERT(test, record.calls == 20 && counter.reads() == 5 && record.parks == 0);
 }
 
 // A park that wakes for nothing parks again.  A park that gives up ends the
@@ -449,7 +492,8 @@ int main() {
     test_a_spin_ends_when_its_ticks_pass(test);
     test_a_gap_parks_at_once(test);
     test_no_sign_reads_no_gap(test);
-    test_a_stated_time_counts_exactly(test);
+    test_a_stated_time_ends_at_its_read(test);
+    test_a_spin_takes_its_time_and_one_turn(test);
     test_a_stated_time_of_zero_parks_at_once(test);
     test_the_gap_of_a_stated_time(test);
     test_a_predicate_ends_the_long_part(test);

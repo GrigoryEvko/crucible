@@ -33,7 +33,6 @@ using LatchCtx =
 
 // A spin of 2 microseconds, so a delay of some milliseconds parks, and a spin of
 // 10 milliseconds, which sees a prompt open with no park.
-using cc::operator""_ns;
 using cc::operator""_us;
 using cc::operator""_ms;
 using ShortSpin = cc::SpinFor<2_us>;
@@ -97,9 +96,9 @@ void test_opens_race_waits() {
                         kRounds);
 }
 
-// A spin of 1 ns, so the waiter tries its CAS right after its first
-// tests of the word.
-using NoSpin = cc::SpinFor<1_ns>;
+// A spin of no time, so the waiter tries its CAS right after its first
+// test of the word.
+using NoSpin = cc::SpinFor<0_us>;
 
 // The waiter reads a plain value that the opener wrote before its open, and
 // it reads the value before its rearm.  The waiter starts each round, and its
