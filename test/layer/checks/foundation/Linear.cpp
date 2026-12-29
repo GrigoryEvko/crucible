@@ -67,7 +67,7 @@ struct[[= linear{}]] DoorDestructorToken {
 // A holder whose copy is a constructor that the instance does not satisfy.
 template <class Held>
 struct ConstrainedCopy {
-    Held held;
+    Held held{};
     ConstrainedCopy() = default;
     ConstrainedCopy(ConstrainedCopy&&) noexcept = default;
     ConstrainedCopy(const ConstrainedCopy& other) noexcept

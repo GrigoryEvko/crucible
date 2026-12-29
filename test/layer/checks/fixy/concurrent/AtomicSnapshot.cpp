@@ -39,7 +39,7 @@ struct[[= transfer::not_sendable{}]] StaysOnItsThread {
 // A class that holds a pointer to code.
 template <class Held>
 struct Wraps {
-    Held held;
+    Held held{};
 };
 using HoldsCall = Wraps<void (*)() noexcept>;
 // A class that holds a pointer to an object.

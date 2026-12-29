@@ -102,8 +102,8 @@ static_assert(!is_owned_region_v<void>);
 static_assert(!is_owned_region_v<test_tag_a>);
 
 struct LookalikeRegion {
-    int* base;
-    std::size_t count;
+    int* base = nullptr;
+    std::size_t count = 0;
 };
 static_assert(!is_owned_region_v<LookalikeRegion>);
 

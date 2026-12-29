@@ -205,7 +205,7 @@ static_assert(rule_table_of<^^relays>().step_weights[0].kind == KindId{1}
 namespace stray_member {
 struct[[= agent{}]] num {
     Give<Value> value;
-    int count;
+    int count = 0;
 };
 }  // namespace stray_member
 static_assert(check_annotations<^^stray_member>().says(

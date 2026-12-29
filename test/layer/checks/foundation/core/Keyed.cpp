@@ -246,7 +246,7 @@ static_assert(!ReplacesWithKey<Table, LoanKey<CheckBrand>, MaskedArray<int>>);
 // can reach it.  The checks read the types only, and no code builds a body.
 template <class Reached>
 struct ReachingBody {
-    Reached reached;
+    Reached reached{};
     void operator()(int& word) const noexcept { word = 1; }
 };
 struct HoldsTable {
@@ -324,7 +324,7 @@ struct StoresRun {
 };
 template <class Reached>
 struct ReachingRunBody {
-    Reached reached;
+    Reached reached{};
     template <class Run>
     void operator()(Run /*run*/) const noexcept {}
 };

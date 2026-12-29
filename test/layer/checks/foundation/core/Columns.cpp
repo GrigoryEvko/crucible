@@ -191,7 +191,7 @@ struct GivesFromOwnState final {
 };
 template <class Held>
 struct GivesThrough final {
-    Held held;
+    Held held{};
     std::uint64_t operator()(std::size_t position) const noexcept;
 };
 static_assert(!CanMintHeapColumns<Alloc, GivesFromOwnState>);

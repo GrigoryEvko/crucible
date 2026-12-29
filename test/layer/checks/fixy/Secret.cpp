@@ -59,7 +59,7 @@ namespace detail::secret_self_test {
 struct payload {};
 struct LookalikeSecret {
     using value_type = int;
-    int payload;
+    int payload = 0;
 };
 
 using S_int = Secret<int>;

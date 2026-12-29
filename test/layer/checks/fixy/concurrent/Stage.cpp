@@ -171,7 +171,7 @@ struct HoldingProducer {
     using channel_type = FakeChannel<int>;
     static constexpr std::size_t per_call_working_set = 64;
     static constexpr std::size_t channel_capacity = 0;
-    Held held;
+    Held held{};
     [[nodiscard]] bool try_push(int const&) noexcept { return false; }
 };
 
@@ -179,7 +179,7 @@ template <class Held>
 struct HoldingWriter {
     using channel_type = FakeCell<int>;
     static constexpr std::size_t per_call_working_set = 64;
-    Held held;
+    Held held{};
     void publish(int const&) noexcept {}
 };
 

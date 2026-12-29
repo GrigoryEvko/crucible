@@ -227,10 +227,10 @@ inline int external_variable = 0;
 template <int& Reference>
 struct HoldsReference {};
 struct Address {
-    int const* pointer;
+    int const* const pointer;
 };
 struct Bound {
-    int limit;
+    int const limit;
 };
 union Either {
     int first;
@@ -248,7 +248,7 @@ inline constexpr auto local_of_closure = [] {
 };
 inline auto unnamed_class_of_named() {
     struct {
-        int field;
+        int field = 0;
     } value{};
     return value;
 }
@@ -379,24 +379,24 @@ struct InnerSigned {
 
 struct Shapes {
     struct {
-        std::uint32_t low;
-        std::uint32_t high;
+        std::uint32_t low = 0;
+        std::uint32_t high = 0;
     } base;
     struct {
-        std::uint32_t low;
-        std::uint32_t high;
+        std::uint32_t low = 0;
+        std::uint32_t high = 0;
     } same;
     struct {
-        std::uint32_t first;
-        std::uint32_t high;
+        std::uint32_t first = 0;
+        std::uint32_t high = 0;
     } renamed;
     struct {
-        std::int32_t low;
-        std::uint32_t high;
+        std::int32_t low = 0;
+        std::uint32_t high = 0;
     } retyped;
     struct {
-        std::uint32_t low;
-        std::uint64_t high;
+        std::uint32_t low = 0;
+        std::uint64_t high = 0;
     } moved;
     struct {
         Inner inner;
@@ -405,12 +405,12 @@ struct Shapes {
         InnerSigned inner;
     } holds_changed_inner;
     struct {
-        std::uint32_t low : 3;
-        std::uint32_t high : 5;
+        std::uint32_t low : 3 = 0;
+        std::uint32_t high : 5 = 0;
     } narrow_bits;
     struct {
-        std::uint32_t low : 4;
-        std::uint32_t high : 4;
+        std::uint32_t low : 4 = 0;
+        std::uint32_t high : 4 = 0;
     } other_bits;
 };
 
@@ -419,16 +419,16 @@ struct Shapes {
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[layout-digest-reads]: the layout digest reads a raw pointer, a C array and an entry with C linkage")
 struct RawShapes {
     struct {
-        Inner* link;
+        Inner* link = nullptr;
     } points_to_inner;
     struct {
-        InnerSigned* link;
+        InnerSigned* link = nullptr;
     } points_to_changed_inner;
     struct {
-        std::uint8_t bytes[3];
+        std::uint8_t bytes[3]{};
     } three_bytes;
     struct {
-        std::uint8_t bytes[4];
+        std::uint8_t bytes[4]{};
     } four_bytes;
 };
 

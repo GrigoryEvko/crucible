@@ -103,7 +103,7 @@ static_assert(states_mark<Plain::ConsumerPosition, ^^::foundation::core::loan_ke
 // another class, and it can reach one through a pointer to void.
 template <class Held>
 struct HoldingBody final {
-    Held held;
+    Held held{};
     void operator()(::foundation::core::View<std::uint64_t const> items) const noexcept;
 };
 template <class Held>

@@ -17,7 +17,7 @@ enum class Empty : unsigned char {
 };
 
 struct Mark {
-    int value;
+    int const value;
 };
 struct OtherMark {};
 struct Base {};

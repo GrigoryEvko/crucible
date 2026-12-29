@@ -422,7 +422,7 @@ static_assert(std::is_same_v<decltype(map_list(std::declval<FixedList<int, 4>>()
 static_assert(maps_a_copy_of_each_element());
 template <class Held>
 struct AddsOneBeside final {
-    Held held;
+    Held held{};
     [[nodiscard]] int operator()(int value) const noexcept { return value + 1; }
 };
 static_assert(ListCopyMapFunction<AddsOneBeside<FixedList<int, 4> const&>, int, 4>

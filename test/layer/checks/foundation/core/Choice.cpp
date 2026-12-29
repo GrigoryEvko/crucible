@@ -1237,7 +1237,7 @@ struct Scalars {
 };
 template <class Held>
 struct Wrap {
-    Held held;
+    Held held{};
 };
 template <class Held>
 using NineDeep = Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Wrap<Held>>>>>>>>>;

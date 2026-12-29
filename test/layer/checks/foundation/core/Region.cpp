@@ -42,8 +42,8 @@ struct Tint {
 
 // One byte of two bit-fields.
 struct Halves {
-    std::uint8_t low : 4;
-    std::uint8_t high : 4;
+    std::uint8_t low : 4 = 0;
+    std::uint8_t high : 4 = 0;
 };
 
 struct Empty {};

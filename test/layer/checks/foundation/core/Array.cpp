@@ -397,14 +397,14 @@ struct MutableHolder {
 };
 template <class Held>
 struct WrapsHeld {
-    Held held;
+    Held held{};
 };
 struct OtherArray {
     FixedArray<int, 5> five{};
 };
 template <class Part>
 struct BodyWith {
-    Part part;
+    Part part{};
     void operator()(auto) const noexcept {}
 };
 template <class Part>
@@ -510,7 +510,7 @@ static_assert(BuildsAt<Slots&, CopiesSlot, Slot const> && !BuildsAt<Slots&, Copi
 // at a time.  reaches is true when the gate refuses the argument.
 template <class Held>
 struct Holds {
-    Held held;
+    Held held{};
 };
 struct SlotPair {
     Slot left{};

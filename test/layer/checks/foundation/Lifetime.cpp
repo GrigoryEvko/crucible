@@ -16,12 +16,12 @@ struct HoldsReference {
 // A FixedArray holds a C array of its elements, so the walk reads an array
 // extent in each member below.
 struct Plain {
-    int value;
-    ::foundation::core::FixedArray<double, 4> weight;
+    int value = 0;
+    ::foundation::core::FixedArray<double, 4> weight{};
 };
 struct Nested {
-    ::foundation::core::FixedArray<Plain, 2> inner;
-    unsigned char tail;
+    ::foundation::core::FixedArray<Plain, 2> inner{};
+    unsigned char tail = 0;
 };
 
 static_assert(ImplicitLifetimeThroughout<int> && ImplicitLifetimeThroughout<const int>);

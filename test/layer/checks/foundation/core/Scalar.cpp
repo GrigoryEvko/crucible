@@ -245,8 +245,8 @@ struct HoldsToken {
     [[no_unique_address]] Token token{};
 };
 struct WithBitField {
-    std::uint32_t low : 16;
-    std::uint32_t high : 16;
+    std::uint32_t low : 16 = 0;
+    std::uint32_t high : 16 = 0;
 };
 using CapturesWord = decltype([word = std::uint32_t{0}] { return word; });
 struct HoldsOnlyAnUnnamedBitField {
@@ -285,10 +285,10 @@ static_assert(DecodableFrom<CapturesWord, std::uint32_t> && DecodableFrom<std::u
 // Three bits of a word leave 29 padding bits, and two halves leave none.  The
 // answer does not ask whether the class is plain.
 struct NarrowBitField {
-    std::uint32_t bits : 3;
+    std::uint32_t bits : 3 = 0;
 };
 struct OneBitFlag {
-    bool is_set : 1;
+    bool is_set : 1 = false;
 };
 static_assert(!has_no_padding_bit_at(^^NarrowBitField) && !has_no_padding_bit_at(^^OneBitFlag));
 static_assert(has_no_padding_bit_at(^^WithBitField) && has_no_padding_bit_at(^^HalfWords));

@@ -42,9 +42,14 @@ struct Other {
 struct CheckBrand final {};
 
 // A class with parts of the given types.  A member of the type int is a leaf,
-// which no walk reads.
+// which no walk reads.  A part can be a reference, which has no first value, so
+// the constructor is there only for parts that have one.
 template <class First, class Second = int, class Third = int>
 struct Holds {
+    constexpr Holds() noexcept
+        requires(std::is_default_constructible_v<First> && std::is_default_constructible_v<Second>
+                 && std::is_default_constructible_v<Third>)
+        : first{}, second{}, third{} {}
     First first;
     Second second;
     Third third;
@@ -107,7 +112,7 @@ static_assert(!reaches_needle<void (*)(Needle)>() && !reaches_needle<int Needle:
 template <class Held>
 class[[= ::foundation::transfer::refers{}]] CheckBorrow {
 public:
-    Held held_;
+    Held held_{};
 };
 static_assert(type_parts_v<CheckBorrow<Needle*>>.hides_members
               && type_parts_v<CheckBorrow<Needle*>>.member_start == type_parts_v<CheckBorrow<Needle*>>.size);
@@ -502,7 +507,7 @@ struct OtherArray {
 };
 template <class Part>
 struct BodyWith {
-    Part part;
+    Part part{};
     void operator()(auto) const noexcept {}
 };
 template <class Part>

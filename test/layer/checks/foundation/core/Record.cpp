@@ -60,55 +60,55 @@ struct Triple final {
 // Record, in the same order.  Only an empty member has
 // [[no_unique_address]], as only an empty part of a Record has it.
 struct ShapeOne final {
-    std::uint32_t first;
+    std::uint32_t first = 0;
 };
 struct ShapeTwoWords final {
-    std::uint64_t first;
-    std::uint64_t second;
+    std::uint64_t first = 0;
+    std::uint64_t second = 0;
 };
 struct ShapeSmallThenLarge final {
-    std::uint8_t first;
-    std::uint64_t second;
+    std::uint8_t first = 0;
+    std::uint64_t second = 0;
 };
 struct ShapeLargeThenSmall final {
-    std::uint64_t first;
-    std::uint8_t second;
+    std::uint64_t first = 0;
+    std::uint8_t second = 0;
 };
 struct ShapeMixed final {
-    std::uint16_t first;
-    std::uint32_t second;
-    std::uint8_t third;
-    std::uint64_t fourth;
+    std::uint16_t first = 0;
+    std::uint32_t second = 0;
+    std::uint8_t third = 0;
+    std::uint64_t fourth = 0;
 };
 struct ShapeSameType final {
-    std::uint32_t first;
-    std::uint32_t second;
-    std::uint32_t third;
+    std::uint32_t first = 0;
+    std::uint32_t second = 0;
+    std::uint32_t third = 0;
 };
 struct ShapeFloats final {
-    float first;
-    double second;
+    float first = 0.0F;
+    double second = 0.0;
 };
 struct ShapeTokenFirst final {
-    [[no_unique_address]] TokenA first;
-    std::uint32_t second;
+    [[no_unique_address]] TokenA first{};
+    std::uint32_t second = 0;
 };
 struct ShapeTokenLast final {
-    std::uint32_t first;
-    [[no_unique_address]] TokenA second;
+    std::uint32_t first = 0;
+    [[no_unique_address]] TokenA second{};
 };
 struct ShapeNested final {
-    Triple first;
-    Word8 second;
+    Triple first{};
+    Word8 second{};
 };
 struct ShapeBytes final {
-    std::uint8_t first;
-    std::uint8_t second;
-    std::uint8_t third;
+    std::uint8_t first = 0;
+    std::uint8_t second = 0;
+    std::uint8_t third = 0;
 };
 struct ShapeTwoTokens final {
-    [[no_unique_address]] TokenA first;
-    [[no_unique_address]] TokenB second;
+    [[no_unique_address]] TokenA first{};
+    [[no_unique_address]] TokenB second{};
 };
 
 static_assert(has_the_layout_of<Record<std::uint32_t>, ShapeOne>());
@@ -129,8 +129,8 @@ static_assert(has_the_layout_of<Record<TokenA, TokenB>, ShapeTwoTokens>());
 // put the next member of a [[no_unique_address]] layout in its last byte.
 // A copy of the bytes of the first part would then write the second part.
 struct PlainPair final {
-    Triple first;
-    std::uint8_t second;
+    Triple first{};
+    std::uint8_t second = 0;
 };
 static_assert(sizeof(Record<Triple, std::uint8_t>) == sizeof(PlainPair));
 static_assert(part_offset<Record<Triple, std::uint8_t>, 1>() == sizeof(Triple));
