@@ -456,7 +456,7 @@ class NicheRead final {
             return false;
         } else {
             struct Image {
-                unsigned char byte[sizeof(T)];
+                unsigned char byte[sizeof(T)]{};
             };
             Image const image = __builtin_bit_cast(Image, empty_());
             for (unsigned char const byte : image.byte) {
@@ -3767,7 +3767,7 @@ public:
 // one spent mark, so a sum adds no class of its own.
 template <class SpentMark>
 struct[[= ::foundation::core::closed_tag{}]] OwningTagParts {
-    unsigned char tag_;
+    unsigned char tag_ = 0;
     mutable SumLends lends_{};
     [[no_unique_address]] SpentMark is_spent_{false};
 };
