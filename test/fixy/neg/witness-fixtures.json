@@ -397,6 +397,11 @@
       "constructor": "(?<!~)\\bBarrierSeat\\("
     },
     {
+      "name": "neg_witness_concurrent_briefdeadline_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bBriefDeadline\\("
+    },
+    {
       "name": "neg_witness_concurrent_broadcastchannel_direct_construction",
       "reason": "no matching function for call",
       "constructor": "(?<!~)\\bBroadcastChannel\\("
@@ -3403,6 +3408,10 @@
     },
     {
       "type": "fixy::concurrent::ParkSeed",
+      "header": "fixy/concurrent/ParkWord.h"
+    },
+    {
+      "type": "fixy::concurrent::BriefDeadline",
       "header": "fixy/concurrent/ParkWord.h"
     },
     {

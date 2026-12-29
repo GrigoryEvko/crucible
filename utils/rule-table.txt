@@ -1005,6 +1005,9 @@ witness <fixy/os/RawThread.h> private | fixy::thread::RawThreadKey | fixy::threa
 witness <fixy/os/ThreadBlock.h> private | fixy::thread::ThreadBlock | fixy::thread::ThreadBlock{forge::rvalue<fixy::thread::ThreadPointer>()}
 witness <fixy/os/ThreadBlock.h> deleted | fixy::thread::ThreadBlockDoor | fixy::thread::ThreadBlockDoor{}
 witness <fixy/concurrent/ParkWord.h> private | fixy::concurrent::ParkSeed | fixy::concurrent::ParkSeed{forge::rvalue<fixy::concurrent::AsymmetricFence>(), forge::rvalue<fixy::futex::FutexKey>()}
+# A brief deadline comes only from a read of the clock through after, with a
+# bound of at most a millisecond.
+witness <fixy/concurrent/ParkWord.h> private | fixy::concurrent::BriefDeadline | fixy::concurrent::BriefDeadline{forge::rvalue<fixy::futex::Deadline>()}
 witness <fixy/concurrent/ParkWord.h> deleted | foundation::os::WakeWordDoor | foundation::os::WakeWordDoor{}
 witness <fixy/concurrent/AsymmetricFence.h> private | fixy::concurrent::AsymmetricFence | fixy::concurrent::AsymmetricFence{forge::rvalue<fixy::concurrent::FenceKind>(), forge::rvalue<foundation::core::Option<fixy::membarrier::ExpeditedBarrier>>()}
 # A Saturated value with the flag of a clamp comes only from the three checked
