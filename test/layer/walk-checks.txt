@@ -118,6 +118,7 @@ fixy/concurrent/PayloadRow.cpp | 1.9 | ::foundation::effects::cap
 fixy/concurrent/PermissionedChannel.cpp | 14.7 | ::foundation::transfer::door_probe_contexts, unknown
 fixy/concurrent/Phaser.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 fixy/concurrent/Pipeline.cpp | 0.9 | ::foundation::transfer::door_probe_contexts, unknown
+fixy/concurrent/ProducerPool.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 fixy/concurrent/SequenceCells.cpp | 0.4 | ::foundation::transfer::door_probe_contexts, unknown
 fixy/concurrent/SlotScope.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 fixy/concurrent/Spawn.cpp | 0.4 | ::foundation::transfer::door_probe_contexts, unknown

@@ -530,13 +530,24 @@ public:
     // the proof, and it opens the lanes before the ring has a consumer.  The ring
     // counts the opened lanes, so no lane gets a second writer.  A call with no lane
     // left ends the process.
-    [[nodiscard]] lane_writer open_next_lane(ConsumerProof const& /*proof*/) noexcept
+    [[nodiscard]] lane_writer open_next_lane(ConsumerProof const& proof) noexcept
         requires has_lane_block
     {
         std::uint32_t const lane = claimed_.count;
         ++claimed_.count;
+        return open_lane(proof, lane_index{lane});
+    }
+
+    // The writer of one lane of a lane block, for an owner that knows which lanes have none, such
+    // as one that gives a lane to a second producer after the first one ended.  The end of the
+    // writer before it comes before this call.  So the new writer opens its position from the last
+    // head that the old one published, and the items that the old one left stay ahead.  A lane past
+    // the count ends the process.  This door does not change the count of open_next_lane.
+    [[nodiscard]] lane_writer open_lane(ConsumerProof const& /*proof*/, lane_index lane) noexcept
+        requires has_lane_block
+    {
         return lane_writer{*frame_run_(::foundation::core::MergeRingFrameKeyDoor::key_(), lanes_)
-                                .get(lane)
+                                .get(lane.raw())
                                 .expect("each lane of the merge ring has its writer")};
     }
 

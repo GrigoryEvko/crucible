@@ -54,11 +54,15 @@
 // Object of a scope
 //   The object states the list of its rights as Rights.  An object with more than
 //   one role, such as a merge channel, states a Record with the rights of each
-//   role, and the body gets each part as an argument of its own.  The object has
-//   two public doors that take the ScopeKey: the constructor, with the shape of the
-//   object, and rights_of_each_slot, which the scope calls one time.  Only the scope
-//   makes a key.  So the two doors need no friend, and the door check of
-//   foundation/Transfer.h reads them.
+//   role, and the body gets each part as an argument of its own.  A Record asks
+//   that its parts are complete.  An object with a right that reads the class of
+//   the object states a RightList of the same parts, which asks nothing, so code can
+//   name that right before the object.  The scope refuses an object that gives other
+//   rights than it states.
+//   The object has two public doors that take the ScopeKey: the constructor, with the
+//   shape of the object, and rights_of_each_slot, which the scope calls one time.
+//   Only the scope makes a key.  So the two doors need no friend, and the door check
+//   of foundation/Transfer.h reads them.
 
 #include <foundation/Linear.h>
 #include <foundation/NoObject.h>
@@ -70,6 +74,7 @@
 #include <foundation/core/Region.h>
 #include <foundation/core/ScopeMint.h>
 
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <type_traits>
@@ -171,6 +176,35 @@ struct BodyCall<::foundation::core::Record<Parts...>> final {
     static constexpr bool is_nothrow = is_nothrow_call_v<Body, Object&, Parts...>;
 };
 
+// The rights of an object as a list of types (the object of a scope).  The value of
+// rights_of_each_slot is the Record of the same parts.
+template <class... Parts>
+struct RightList final {};
+template <class... Parts>
+struct BodyCall<RightList<Parts...>> final {
+    template <class Body, class Object>
+    using result_t = typename CallResult<Body, Object&, Parts...>::type;
+    template <class Body, class Object>
+    static constexpr bool is_nothrow = is_nothrow_call_v<Body, Object&, Parts...>;
+};
+
+// The type of the value of rights_of_each_slot: the stated list itself, or the Record of a RightList.
+template <class Rights>
+struct RightsValue final {
+    using type = Rights;
+};
+template <class... Parts>
+struct RightsValue<RightList<Parts...>> final {
+    using type = ::foundation::core::Record<Parts...>;
+};
+
+// True when an object gives exactly the rights that it states.  Each test of a body reads the stated
+// ones.
+template <class Object>
+concept GivesStatedRights = requires(Object& object, ScopeKey const& key) {
+    { object.rights_of_each_slot(key) } -> std::same_as<typename RightsValue<typename Object::Rights>::type>;
+};
+
 // What a body of the scope of an object gives.
 template <class Body, class Object>
 using body_result_t = typename BodyCall<typename Object::Rights>::template result_t<Body, Object>;
@@ -239,6 +273,9 @@ public:
     template <class Object, class Shape, class Body, class AtEnd = EndsWithTheBody>
     [[nodiscard]] CRUCIBLE_INLINE static ::foundation::core::body_value_t<body_result_t<Body, Object>>
     run(Shape const& shape, Body&& body, AtEnd const& at_end = {}) noexcept {
+        static_assert(GivesStatedRights<Object>,
+                      "rights_of_each_slot gives other rights than the list Rights of the object states, so the scope "
+                      "tested the body against a wrong list.  State each right that the function gives, in its order");
         ScopeKey const key{};
         Object object{key, shape};
         using Value = ::foundation::core::body_value_t<body_result_t<Body, Object>>;

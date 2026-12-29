@@ -67,4 +67,25 @@ static_assert(!fits<GivesTheOuterEnd> && !fits<GivesTheInnerEnd>);
 static_assert(fits<HoldsNothing> && fits<HoldsNothing&> && fits<HoldsNothing const&> && fits<HoldsNothing const>);
 static_assert(fits<Function> && fits<Function&> && !fits<ThrowingFunction>);
 
+// An object gives exactly the rights that it states: the same parts in the same order, as the list or
+// as the Record of a RightList.
+template <class Stated, class Given>
+struct ObjectOfRights final {
+    using Rights = Stated;
+    Given rights_of_each_slot(slot_scope::ScopeKey const&) noexcept;
+};
+template <class... Parts>
+using ListOf = slot_scope::RightList<Parts...>;
+template <class... Parts>
+using RecordOf = ::foundation::core::Record<Parts...>;
+template <class Stated, class Given>
+inline constexpr bool gives_stated_rights = slot_scope::GivesStatedRights<ObjectOfRights<Stated, Given>>;
+static_assert(slot_scope::GivesStatedRights<Inner>);
+static_assert(gives_stated_rights<ListOf<int, long>, RecordOf<int, long>>);
+static_assert(gives_stated_rights<RecordOf<int, long>, RecordOf<int, long>>);
+static_assert(!gives_stated_rights<ListOf<int, long>, RecordOf<long, int>>);
+static_assert(!gives_stated_rights<ListOf<int, long>, RecordOf<int>>);
+static_assert(!gives_stated_rights<ListOf<Inner::ProducerEnd, int>, RecordOf<Outer::ProducerEnd, int>>);
+static_assert(!gives_stated_rights<ListOf<int, long>, ListOf<int, long>>);
+
 }  // namespace fixy::concurrent::detail::slot_scope_checks

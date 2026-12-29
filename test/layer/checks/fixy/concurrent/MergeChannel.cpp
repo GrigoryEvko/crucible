@@ -137,6 +137,29 @@ struct LastPush final {
     }
     return has_ended && items == 1;
 }
+// The body of the mint takes each end by value or by an rvalue reference, and it cannot only look at
+// one (the ends).  The channel with a pool has the same test for the pool.
+using LateChannel = Late<Shape>::channel<CheckBrand>;
+using Pool = LateChannel::PoolEnd;
+template <class ConsumerWay, class ProducersWay>
+struct BodyOf final {
+    void operator()(CheckChannel&, ConsumerWay, ProducersWay) const noexcept;
+};
+template <class ConsumerWay, class PoolWay>
+struct LateBodyOf final {
+    void operator()(LateChannel&, ConsumerWay, LateChannel::Producers, PoolWay) const noexcept;
+};
+using Producers = CheckChannel::Producers;
+using LateConsumer = LateChannel::ConsumerEnd;
+template <class ConsumerWay, class ProducersWay>
+inline constexpr bool takes_ends = merge::takes_each_end<BodyOf<ConsumerWay, ProducersWay>, CheckChannel>();
+template <class ConsumerWay, class PoolWay>
+inline constexpr bool takes_pool = merge::takes_each_end<LateBodyOf<ConsumerWay, PoolWay>, LateChannel>();
+static_assert(takes_ends<Consumer, Producers> && takes_ends<Consumer&&, Producers&&>);
+static_assert(!takes_ends<Consumer const&, Producers> && !takes_ends<Consumer, Producers const&>);
+static_assert(takes_pool<LateConsumer, Pool> && takes_pool<LateConsumer&&, Pool&&>);
+static_assert(!takes_pool<LateConsumer const&, Pool> && !takes_pool<LateConsumer, Pool const&>);
+
 // The event at place 1 comes between the walk that finds no item and the read of the count.
 static_assert(gets_the_last_push(0) && gets_the_last_push(1) && gets_the_last_push(2) && gets_the_last_push(3)
               && gets_the_last_push(4));

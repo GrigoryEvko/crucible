@@ -687,6 +687,16 @@
       "constructor": "(?<!~)\\bProducerHandle\\("
     },
     {
+      "name": "neg_witness_concurrent_producerpool_direct_construction",
+      "reason": "no matching function for call",
+      "constructor": "(?<!~)\\bProducerPool\\("
+    },
+    {
+      "name": "neg_witness_concurrent_producersatrest_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bProducersAtRest\\("
+    },
+    {
       "name": "neg_witness_concurrent_rangeslot_openkey_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bOpenKey\\("
@@ -3485,6 +3495,14 @@
     {
       "type": "fixy::concurrent::ParkedMergeChannel<int, fixy::concurrent::LaneCells{8}, fixy::concurrent::LaneCount{2}, forge::brand>",
       "header": "fixy/concurrent/ParkedMergeChannel.h"
+    },
+    {
+      "type": "fixy::concurrent::ProducerPool<fixy::concurrent::MergeChannel<int, fixy::concurrent::LaneCells{8}, fixy::concurrent::LaneCount{2}, forge::brand, fixy::concurrent::Joins::while_a_pool_lives>, fixy::concurrent::Generation::first>",
+      "header": "fixy/concurrent/MergeChannel.h"
+    },
+    {
+      "type": "fixy::concurrent::ProducersAtRest<fixy::concurrent::ProducerPool<fixy::concurrent::MergeChannel<int, fixy::concurrent::LaneCells{8}, fixy::concurrent::LaneCount{2}, forge::brand, fixy::concurrent::Joins::while_a_pool_lives>, fixy::concurrent::Generation::first>>",
+      "header": "fixy/concurrent/MergeChannel.h"
     },
     {
       "type": "fixy::concurrent::BroadcastChannel<int, fixy::concurrent::LaneCells{8}, fixy::concurrent::LaneCount{2}, forge::brand>",

@@ -23,9 +23,15 @@
 //   stream ended, and no lane has two producers.  A late producer would push an item
 //   that no receive takes.  Each end is linear and owes a consume, and its consumer
 //   close() gives the EndProof of the end (foundation/EndProof.h).
+//   The shape Late<MergeOf<...>> also gives a pool, whose owner lets producers join while the
+//   channel lives (fixy/concurrent/ProducerPool.h).  A live pool stands in the count of the
+//   producers, so there too no producer opens after the end of the stream.
 //   run_beside_rights of fixy/os/ThreadTasks.h asks each thread for that proof, so a
 //   thread that keeps or loses its producer does not compile.  A producer goes from
 //   hand to hand by move, and the next holder goes on in the same lane.
+//   The body takes each end by value.  A body that takes one by a reference to const can
+//   only look at it, and no rule would see the loss.  So the mint refuses that body, and
+//   also one that takes an end by auto&&.
 //   No rule sees an end that ends in a holder whose own && member returns early (the end
 //   of a right of fixy/concurrent/SlotScope.h).  A lost producer keeps the count above
 //   zero, so the consumer gets no end.  A lost consumer stores no end, so the items in the
@@ -50,9 +56,11 @@
 //
 // End of the stream
 //   The channel counts its live producers.  The count starts at the count of the
-//   mint, and it can only fall.  The receive reads it only after a walk of the lanes
-//   that found no item.  With the count at zero, the receive walks the lanes one more
-//   time, and only an empty second walk gives StreamEnded.  No item is lost:
+//   mint.  Each close takes one from it, and only the owner of a live pool adds to it.
+//   So the count that reached zero stays zero.  The receive reads it only after a walk
+//   of the lanes that found no item.  With the count at zero, the receive walks the
+//   lanes one more time, and only an empty second walk gives StreamEnded.  No item is
+//   lost:
 //     1. The last push of a producer publishes the head of its lane with release order.
 //     2. close() then takes one from the count with a read-modify-write.  It comes after the
 //        push in the order of the producer.  Its release half is necessary here.  Its
@@ -139,6 +147,7 @@
 #include <fixy/concurrent/LaneRing.h>
 #include <fixy/concurrent/MergeRing.h>
 #include <fixy/concurrent/PermissionedChannel.h>
+#include <fixy/concurrent/ProducerPool.h>
 #include <fixy/concurrent/SlotScope.h>
 #include <fixy/concurrent/WorkingSet.h>
 
@@ -152,7 +161,9 @@
 #include <foundation/Transfer.h>
 #include <foundation/algebra/Graded.h>
 #include <foundation/core/Atomic.h>
+#include <foundation/core/AtomicBitSet.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Convert.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/List.h>
@@ -182,6 +193,13 @@ namespace fixy::concurrent {
 // The count of the producers of a merge channel: 1 to Most (the count of the producers).
 template <LaneCount Most>
 using ProducerCount = ::foundation::core::Ranged<1, static_cast<std::int64_t>(Most)>;
+
+// When a producer can join a merge channel: only at the mint, or also later through a pool
+// (fixy/concurrent/ProducerPool.h).
+enum class Joins : std::uint8_t {
+    at_the_mint,
+    while_a_pool_lives,
+};
 
 namespace detail::merge {
 
@@ -216,8 +234,9 @@ concept MergeItem = ChannelValue<T> || ChannelBox<T>;
 // One producer of a merge channel of the class Channel (the ends): the writer of its
 // lane and the binding of its channel.  Only the channel makes the binding key of the
 // constructor.  The class names its channel, and the channel names the brand of the
-// scope, so a closure can hold a producer.
-template <class Channel>
+// scope, so a closure can hold a producer.  How is the generation of a producer that a pool
+// opened (the generations of fixy/concurrent/ProducerPool.h).
+template <class Channel, Generation How = Generation::first>
 class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::owes_consume{}]]
                    [[= ::foundation::linear::authority{}]][[= ::foundation::transfer::not_shareable{}]]
     MergeProducer final {
@@ -225,6 +244,8 @@ class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear:
 
     ::foundation::ChannelBinding<Channel> channel_;
     typename Channel::lane_writer lane_;
+    // The index of the lane in a channel with a pool, and nothing in each other one.
+    [[no_unique_address]] typename Channel::lane_name name_;
 
     // The key of the door through which only a producer ends.
     using key_ = ::foundation::algebra::grade_key<MergeProducer>;
@@ -240,8 +261,8 @@ public:
     static constexpr std::size_t per_call_working_set = lines_plus_cell_working_set_v<2, item_type>;
 
     [[nodiscard]] MergeProducer(Channel& channel, ::foundation::BindingKey<Channel> key,
-                                typename Channel::lane_writer&& lane) noexcept
-        : channel_{channel, key}, lane_{std::move(lane)} {}
+                                typename Channel::lane_writer&& lane, typename Channel::lane_name name) noexcept
+        : channel_{channel, key}, lane_{std::move(lane)}, name_{name} {}
     MergeProducer(MergeProducer const&) = delete("a producer is the one right to push into its lane");
     MergeProducer& operator=(MergeProducer const&) = delete("a producer is the one right to push into its lane");
     [[nodiscard]] MergeProducer(MergeProducer&&) noexcept = default;
@@ -287,12 +308,19 @@ public:
     }
 
     // Ends this producer of the stream (the end of the stream).  The proof says so.
-    // Complexity: one read-modify-write.
+    // Complexity: one read-modify-write, and two in a channel with a pool.
     auto close() && noexcept -> ::foundation::EndProof<MergeProducer> {
         std::move(lane_).end();
-        channel_->end_producer(key_{});
+        channel_->end_producer(key_{}, name_);
         channel_.unbind();
         return {};
+    }
+
+    // The index of the lane, for the parked channel that holds this producer.
+    [[nodiscard]] typename Channel::lane_index lane() const noexcept
+        requires(Channel::has_pool)
+    {
+        return name_;
     }
 
     [[nodiscard]] constexpr ::foundation::ChannelIdentity<Channel> channel_identity() const noexcept {
@@ -302,7 +330,7 @@ public:
 
 // One producer of a merge channel of Boxes (the channel of Boxes).  It is a MergeProducer
 // whose doors take a Box and give it back when the lane has no room.
-template <class Channel>
+template <class Channel, Generation How = Generation::first>
 class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::owes_consume{}]]
                    [[= ::foundation::linear::authority{}]][[= ::foundation::transfer::not_shareable{}]]
     MergeBoxProducer final {
@@ -310,6 +338,8 @@ class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear:
 
     ::foundation::ChannelBinding<Channel> channel_;
     typename Channel::lane_writer lane_;
+    // As in MergeProducer.
+    [[no_unique_address]] typename Channel::lane_name name_;
 
     // The key of the doors through which only a producer seals a Box and ends.
     using key_ = ::foundation::algebra::grade_key<MergeBoxProducer>;
@@ -325,8 +355,8 @@ public:
     static constexpr std::size_t per_call_working_set = lines_plus_cell_working_set_v<2, item_type>;
 
     [[nodiscard]] MergeBoxProducer(Channel& channel, ::foundation::BindingKey<Channel> key,
-                                   typename Channel::lane_writer&& lane) noexcept
-        : channel_{channel, key}, lane_{std::move(lane)} {}
+                                   typename Channel::lane_writer&& lane, typename Channel::lane_name name) noexcept
+        : channel_{channel, key}, lane_{std::move(lane)}, name_{name} {}
     MergeBoxProducer(MergeBoxProducer const&) = delete("a producer is the one right to push into its lane");
     MergeBoxProducer& operator=(MergeBoxProducer const&) = delete("a producer is the one right to push into its lane");
     [[nodiscard]] MergeBoxProducer(MergeBoxProducer&&) noexcept = default;
@@ -360,12 +390,19 @@ public:
     }
 
     // Ends this producer of the stream (the end of the stream).  The proof says so.
-    // Complexity: one read-modify-write.
+    // Complexity: one read-modify-write, and two in a channel with a pool.
     auto close() && noexcept -> ::foundation::EndProof<MergeBoxProducer> {
         std::move(lane_).end();
-        channel_->end_producer(key_{});
+        channel_->end_producer(key_{}, name_);
         channel_.unbind();
         return {};
+    }
+
+    // The index of the lane, for the parked channel that holds this producer.
+    [[nodiscard]] typename Channel::lane_index lane() const noexcept
+        requires(Channel::has_pool)
+    {
+        return name_;
     }
 
     [[nodiscard]] constexpr ::foundation::ChannelIdentity<Channel> channel_identity() const noexcept {
@@ -438,7 +475,8 @@ public:
 
     // Waits by Policy until a receive gives an item or the end of the stream.  The
     // condition of the wait is a receive, so a producer that notifies events after each
-    // push and after its close loses no wake.
+    // push and after its close loses no wake.  The close of a pool can be the last one of
+    // the stream, so the holder of a pool notifies events after that close too.
     template <WaitPolicy Policy, class Ctx>
         requires CtxFitsWaitPolicy<Ctx, Policy>
     [[nodiscard]] ::foundation::core::OneOf<item_type, StreamEnded> receive_waiting(Ctx const& ctx, EventCount& events,
@@ -473,6 +511,52 @@ struct LanesOfMint final {
     ::foundation::effects::Alloc alloc;
     ProducerCount<Most> count;
 };
+// The same for a channel with a pool.
+template <LaneCount Most>
+struct LateLanesOfMint final {
+    ::foundation::effects::Alloc alloc;
+    JoinCount<Most> count;
+};
+
+// What the body of the mint gets after the channel: the consumer and the first producers, and also
+// the pool of a channel that has one.  A pool reads its channel, so its rights are a RightList (the
+// object of a scope of fixy/concurrent/SlotScope.h).
+template <bool HasPool, class Consumer, class Producers, class Pool>
+using RightsOf = std::conditional_t<HasPool, detail::slot_scope::RightList<Consumer, Producers, Pool>,
+                                    ::foundation::core::Record<Consumer, Producers>>;
+
+// What a producer keeps of its lane beside the writer: nothing, or the index that its close gives
+// back.
+struct NoLaneName final {};
+
+// The lanes that open() of a pool does not take (the lanes of fixy/concurrent/ProducerPool.h):
+// each lane with a producer, and each place past the count of the lanes.  A channel with no pool
+// has none of it.
+struct NoLanesInUse final {};
+template <LaneCount Most>
+class LanesInUse final {
+    static constexpr std::size_t most_ = static_cast<std::size_t>(Most);
+    // Pools write the set, and closes of producers.  No push and no receive reads its line.
+    alignas(64)::foundation::core::AtomicBitSet<most_> in_use_{};
+
+public:
+    explicit LanesInUse(JoinCount<Most> count) noexcept {
+        for (::foundation::core::Index<most_> const lane : ::foundation::core::IndexRange<most_>{})
+            if (lane.raw() < count.first().raw() || lane.raw() >= count.lanes().raw()) in_use_.set(lane);
+    }
+
+    // The first free lane, which is then in use.  The read-modify-write reads the one of give_back,
+    // so the end of the producer before comes before the next one opens.
+    [[nodiscard]] ::foundation::core::Option<MintedLane> take_first_free() noexcept {
+        CRUCIBLE_TRY(lane, in_use_.claim_first_absent());
+        // An index below Most fits the 32 bits of a lane.
+        return ::foundation::core::Option<MintedLane>::some(
+            MintedLane{::foundation::core::wrapping_narrow<std::uint32_t>(lane.raw())});
+    }
+    void give_back(MintedLane lane) noexcept {
+        in_use_.reset(::foundation::core::Index<most_>::check(lane.raw()).expect("the lane is below the bound"));
+    }
+};
 
 // Whether the consumer of a merge channel closed.
 enum class ConsumerState : std::uint64_t {
@@ -482,7 +566,8 @@ enum class ConsumerState : std::uint64_t {
 
 // The ends of the two sides of a merge channel.  Each close writes them one time.  The
 // consumer reads the count of the live producers after an empty walk, and a producer reads
-// the state of the consumer after a send into a full lane.
+// the state of the consumer after a send into a full lane.  A live pool stands in the count as a
+// producer does.
 class EndsOfSides final {
     ::foundation::core::Atomic<std::uint64_t> live_producers_;
     ::foundation::core::Atomic<ConsumerState> consumer_{ConsumerState::receives};
@@ -493,6 +578,12 @@ public:
     [[nodiscard]] std::uint64_t live_producers() const noexcept { return live_producers_.load_acquire(); }
     [[nodiscard]] bool has_consumer_ended() const noexcept { return consumer_.load_acquire() == ConsumerState::gone; }
 
+    // One producer or one pool more.  Only the holder of a live pool calls it, so the count is not
+    // zero.
+    void add_producer() noexcept {
+        std::uint64_t const live_before = live_producers_.fetch_add_acq_rel(1);
+        CRUCIBLE_FATAL_INVARIANT(live_before != 0);
+    }
     // The step of a producer that ends (the end of the stream).
     void end_producer() noexcept {
         std::uint64_t const live_before = live_producers_.fetch_sub_acq_rel(1);
@@ -526,17 +617,24 @@ template <class T, class Walk, class HasEnded>
 }  // namespace detail::merge
 
 // The channel (the ends).  Only mint_merge builds one.
-template <MergeItem T, LaneCells Cells, LaneCount Most, ::foundation::brand::IsBrand Brand>
+template <MergeItem T, LaneCells Cells, LaneCount Most, ::foundation::brand::IsBrand Brand,
+          Joins When = Joins::at_the_mint>
     requires detail::slot_scope::SlotCount<static_cast<std::size_t>(Most)>
 class[[= ::foundation::transfer::synchronized{}]] MergeChannel
-    : public ::foundation::Pinned<MergeChannel<T, Cells, Most, Brand>> {
+    : public ::foundation::Pinned<MergeChannel<T, Cells, Most, Brand, When>> {
 public:
     // What a lane holds for an item (the channel of Boxes).
     using cell_type = typename detail::merge::CellOf<T, MergeChannel>::type;
+    // True for a channel whose mint gives a pool (fixy/concurrent/ProducerPool.h).  No close of this
+    // channel wakes a thread, so no pool of it takes a context.
+    static constexpr bool has_pool = When == Joins::while_a_pool_lives;
+    static constexpr bool wakes_its_waiters = false;
 
 private:
     using ring_type = MergeRing<cell_type, Cells, lanes_of_the_mint, MergeChannel>;
     using nondet_ = ::foundation::effects::cap::Nondet;
+    using lanes_in_use_type =
+        std::conditional_t<has_pool, detail::merge::LanesInUse<Most>, detail::merge::NoLanesInUse>;
 
 public:
     using value_type = T;
@@ -550,36 +648,63 @@ public:
     // The ends, and what the body of the mint gets after the channel.
     using lane_index = typename ring_type::lane_index;
     using lane_writer = typename ring_type::lane_writer;
-    using ProducerEnd = std::conditional_t<ChannelBox<T>, MergeBoxProducer<MergeChannel>, MergeProducer<MergeChannel>>;
+    using lane_name = std::conditional_t<has_pool, lane_index, detail::merge::NoLaneName>;
+    template <Generation How>
+    using producer_of =
+        std::conditional_t<ChannelBox<T>, MergeBoxProducer<MergeChannel, How>, MergeProducer<MergeChannel, How>>;
+    using ProducerEnd = producer_of<Generation::first>;
     using ConsumerEnd = MergeConsumer<MergeChannel>;
+    template <Generation How>
+    using inner_pool = NoInnerPool;
+    using PoolEnd = ProducerPool<MergeChannel, Generation::first>;
     using Producers = ::foundation::core::FixedList<ProducerEnd, static_cast<std::size_t>(Most)>;
-    using Rights = ::foundation::core::Record<ConsumerEnd, Producers>;
+    using Rights = detail::merge::RightsOf<has_pool, ConsumerEnd, Producers, PoolEnd>;
 
     // A channel of one empty lane for each producer.  Only the scope of the channel calls
     // it.  Complexity: one allocation, and linear in the cells.
     MergeChannel(detail::slot_scope::ScopeKey const& /*key*/, detail::merge::LanesOfMint<Most> const& lanes) noexcept
+        requires(!has_pool)
         : ring_{lanes.alloc, lanes.count}, ends_{static_cast<std::uint64_t>(lanes.count.raw())} {}
+    // A channel with a pool: its lanes, the first producers and the pool.
+    MergeChannel(detail::slot_scope::ScopeKey const& /*key*/,
+                 detail::merge::LateLanesOfMint<Most> const& lanes) noexcept
+        requires has_pool
+        : ring_{lanes.alloc, lanes.count.lanes()},
+          ends_{static_cast<std::uint64_t>(lanes.count.first().raw()) + 1},
+          lanes_in_use_{lanes.count} {}
 
-    // The consumer, and the producer of each lane in the order of the lanes.  The scope
-    // calls it one time for a channel.  Complexity: linear in the lanes.
-    [[nodiscard]] Rights rights_of_each_slot(detail::slot_scope::ScopeKey const& key) noexcept {
-        return Rights{open_consumer(key),
-                      open_producers<Producers>(
-                          key, [](std::uint32_t /*lane*/, ProducerEnd producer) noexcept { return producer; })};
+    // A Record of the consumer, the producer of each lane in the order of the lanes, and the pool.
+    // The scope calls it one time for a channel.  Complexity: linear in the lanes.
+    [[nodiscard]] auto rights_of_each_slot(detail::slot_scope::ScopeKey const& key) noexcept {
+        auto const wrap = [](std::uint32_t /*lane*/, ProducerEnd producer) noexcept { return producer; };
+        if constexpr (has_pool) {
+            return ::foundation::core::Record<ConsumerEnd, Producers, PoolEnd>{
+                open_consumer(key), open_producers<Producers>(key, wrap), open_pool(key)};
+        } else {
+            return Rights{open_consumer(key), open_producers<Producers>(key, wrap)};
+        }
     }
 
-    // The two parts of the ends, for a channel that holds this one.  Its scope calls each of
+    // The parts of the ends, for a channel that holds this one.  Its scope calls each of
     // them one time.  wrap makes the element of List from a lane and its producer.
     [[nodiscard]] ConsumerEnd open_consumer(detail::slot_scope::ScopeKey const& /*key*/) noexcept {
         return ConsumerEnd{*this, ::foundation::BindingKey<MergeChannel>{}};
     }
+    [[nodiscard]] PoolEnd open_pool(detail::slot_scope::ScopeKey const& /*key*/) noexcept
+        requires has_pool
+    {
+        return PoolEnd{*this, ::foundation::BindingKey<MergeChannel>{}, NoInnerPool{}};
+    }
     template <class List, class Wrap>
     [[nodiscard]] List open_producers(detail::slot_scope::ScopeKey const& /*key*/, Wrap const& wrap) noexcept {
         List producers{};
-        std::uint32_t const count = static_cast<std::uint32_t>(ends_->live_producers());
+        // The pool of the mint stands in the count too.  No end closed yet, so the count is at most one
+        // more than Most, and its low bits hold it.
+        std::uint32_t const live = ::foundation::core::wrapping_narrow<std::uint32_t>(ends_->live_producers());
+        std::uint32_t const count = has_pool ? live - 1 : live;
         for (std::uint32_t lane = 0; lane < count; ++lane) {
             ProducerEnd producer{*this, ::foundation::BindingKey<MergeChannel>{},
-                                 ring_.open_next_lane(typename ring_type::ConsumerProof{})};
+                                 ring_.open_next_lane(typename ring_type::ConsumerProof{}), name_of_(lane)};
             static_cast<void>(producers.append(::foundation::linear::call_lent(wrap, lane, std::move(producer)))
                                   .expect("the count of the producers is at most the bound of the list"));
         }
@@ -588,21 +713,66 @@ public:
 
     // The end of a producer, and the end of the consumer.  Each one is the last touch of
     // that end.
-    void end_producer(::foundation::algebra::grade_key<ProducerEnd> const& /*key*/) noexcept { ends_->end_producer(); }
+    template <Generation How>
+    void end_producer(::foundation::algebra::grade_key<MergeProducer<MergeChannel, How>> const& /*key*/,
+                      lane_name lane) noexcept {
+        end_producer_(lane);
+    }
+    template <Generation How>
+    void end_producer(::foundation::algebra::grade_key<MergeBoxProducer<MergeChannel, How>> const& /*key*/,
+                      lane_name lane) noexcept {
+        end_producer_(lane);
+    }
     void end_consumer(::foundation::algebra::grade_key<ConsumerEnd> const& /*key*/) noexcept { ends_->end_consumer(); }
 
+    // The doors of a pool (fixy/concurrent/ProducerPool.h).  The key says that a live pool calls
+    // them, so the count of the ends is not zero.
+    template <Generation How>
+        requires has_pool
+    [[nodiscard]] ProducerPool<MergeChannel, next_generation(How)>
+    split_pool(::foundation::algebra::grade_key<ProducerPool<MergeChannel, How>> const& /*key*/,
+               NoInnerPool& /*inner*/) noexcept {
+        ends_->add_producer();
+        return {*this, ::foundation::BindingKey<MergeChannel>{}, NoInnerPool{}};
+    }
+    template <Generation How>
+        requires has_pool
+    [[nodiscard]] ::foundation::core::Option<producer_of<next_generation(How)>>
+    open_late(::foundation::algebra::grade_key<ProducerPool<MergeChannel, How>> const& /*key*/, NoInnerPool& /*inner*/,
+              nondet_ /*nondet*/) noexcept {
+        using Joined = producer_of<next_generation(How)>;
+        CRUCIBLE_TRY(lane, lanes_in_use_.take_first_free());
+        ends_->add_producer();
+        return ::foundation::core::Option<Joined>::some(
+            Joined{*this, ::foundation::BindingKey<MergeChannel>{},
+                   ring_.open_lane(typename ring_type::ConsumerProof{}, lane), lane});
+    }
+    template <Generation How>
+        requires has_pool
+    [[nodiscard]] bool
+    is_only_end(::foundation::algebra::grade_key<ProducerPool<MergeChannel, How>> const& /*key*/) const noexcept {
+        return ends_->live_producers() == 1;
+    }
+    template <Generation How>
+        requires has_pool
+    void end_pool(::foundation::algebra::grade_key<ProducerPool<MergeChannel, How>> const& /*key*/,
+                  NoInnerPool&& /*inner*/) noexcept {
+        ends_->end_producer();
+    }
+
     // The cell of the Box of a push, and the Box of a cell that a full lane did not copy.
-    [[nodiscard, gnu::always_inline]] static cell_type
-    seal(::foundation::algebra::grade_key<ProducerEnd> const& /*key*/, T&& box) noexcept
+    template <Generation How>
         requires ChannelBox<T>
-    {
+    [[nodiscard, gnu::always_inline]] static cell_type
+    seal(::foundation::algebra::grade_key<MergeBoxProducer<MergeChannel, How>> const& /*key*/, T&& box) noexcept {
         ::foundation::core::box_word_key<MergeChannel> const word_key{};
         return std::move(box).release_to_word(word_key).seal(word_key);
     }
-    [[nodiscard, gnu::always_inline]] static T take_back(::foundation::algebra::grade_key<ProducerEnd> const& /*key*/,
-                                                         cell_type&& cell) noexcept
+    template <Generation How>
         requires ChannelBox<T>
-    {
+    [[nodiscard, gnu::always_inline]] static T
+    take_back(::foundation::algebra::grade_key<MergeBoxProducer<MergeChannel, How>> const& /*key*/,
+              cell_type&& cell) noexcept {
         return open_(std::move(cell));
     }
 
@@ -699,9 +869,31 @@ private:
         }
     }
 
+    // What a producer of a lane keeps of its lane.
+    [[nodiscard]] static constexpr lane_name name_of_(std::uint32_t lane) noexcept {
+        if constexpr (has_pool) {
+            return lane_name{lane};
+        } else {
+            static_cast<void>(lane);
+            return {};
+        }
+    }
+
+    // The lane goes back before the step of the count, because that step is the last touch of a
+    // producer.
+    void end_producer_(lane_name lane) noexcept {
+        if constexpr (has_pool) {
+            lanes_in_use_.give_back(lane);
+        } else {
+            static_cast<void>(lane);
+        }
+        ends_->end_producer();
+    }
+
     ring_type ring_;
     // The ends of the two sides, on a line of their own.
     ::foundation::core::CacheLine<detail::merge::EndsOfSides> ends_;
+    [[no_unique_address]] lanes_in_use_type lanes_in_use_{};
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 };
 
@@ -715,14 +907,45 @@ struct MergeOf final {
     using lanes_of_mint = detail::merge::LanesOfMint<Most>;
     template <::foundation::brand::IsBrand Brand>
     using channel = MergeChannel<T, Cells, Most, Brand>;
+
+    // The parts of the same shape with a pool, which Late reads (fixy/concurrent/ProducerPool.h).
+    using late_producer_count = JoinCount<Most>;
+    using late_lanes_of_mint = detail::merge::LateLanesOfMint<Most>;
+    template <::foundation::brand::IsBrand Brand>
+    using late_channel = MergeChannel<T, Cells, Most, Brand, Joins::while_a_pool_lives>;
 };
 
-// A shape of a merge channel, and a body that fits the scope of its channel.
+namespace detail::merge {
+
+// True when the body takes each end from the scope (the ends).  Each test gives the body one end by
+// its name.  A body that takes that end by value or by an rvalue reference refuses it, because an end
+// does not copy.  A body that takes it by a reference to const or by auto&& accepts it.  The test
+// compiles a body by value one time, as the call does, so it costs nothing there.
+template <class Body, class Channel>
+[[nodiscard]] consteval bool takes_each_end() noexcept {
+    using Consumer = typename Channel::ConsumerEnd;
+    using Producers = typename Channel::Producers;
+    if constexpr (Channel::has_pool) {
+        using Pool = typename Channel::PoolEnd;
+        return !slot_scope::is_nothrow_call_v<Body, Channel&, Consumer&, Producers, Pool>
+            && !slot_scope::is_nothrow_call_v<Body, Channel&, Consumer, Producers&, Pool>
+            && !slot_scope::is_nothrow_call_v<Body, Channel&, Consumer, Producers, Pool&>;
+    } else {
+        return !slot_scope::is_nothrow_call_v<Body, Channel&, Consumer&, Producers>
+            && !slot_scope::is_nothrow_call_v<Body, Channel&, Consumer, Producers&>;
+    }
+}
+
+}  // namespace detail::merge
+
+// A shape of a merge channel, and a body that fits the scope of its channel and takes each end.
 template <class Shape, class Body, class Brand>
-concept MergeBody = detail::slot_scope::BodyLeavesScope<Body, typename Shape::template channel<Brand>>;
+concept MergeBody = detail::slot_scope::BodyLeavesScope<Body, typename Shape::template channel<Brand>>
+                 && detail::merge::takes_each_end<Body, typename Shape::template channel<Brand>>();
 
 // Builds a merge channel of count producers, calls body(channel, consumer, producers) one
-// time, and gives the value of the body, or Unit (the ends).  The pack Refused takes each
+// time, and gives the value of the body, or Unit (the ends).  For a shape with a pool, the
+// body also gets the pool, after the producers.  The pack Refused takes each
 // explicit template argument after the shape and refuses it, so no caller names the brand
 // of the scope.  Complexity: one allocation, and linear in the cells.
 template <class Shape, class... Refused, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>

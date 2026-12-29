@@ -822,6 +822,8 @@ using BoxMergeWitness = ::fixy::concurrent::MergeChannel<::foundation::core::Box
                                                          ::fixy::concurrent::LaneCount{2}, FrameScopeBrand>;
 using ParkedMergeWitness = ::fixy::concurrent::ParkedMergeChannel<int, ::fixy::concurrent::LaneCells{8},
                                                                   ::fixy::concurrent::LaneCount{2}, FrameScopeBrand>;
+using ProducerPoolWitness = ::fixy::concurrent::Late<::fixy::concurrent::MergeOf<
+    int, ::fixy::concurrent::LaneCells{8}, ::fixy::concurrent::LaneCount{2}>>::channel<FrameScopeBrand>::PoolEnd;
 using SpscProducerHandleWitness = ::fixy::concurrent::ProducerHandle<SpscWitness, FrameScopeBrand>;
 using SpscConsumerHandleWitness = ::fixy::concurrent::ConsumerHandle<SpscWitness, FrameScopeBrand>;
 using SwmrWriterHandleWitness = ::fixy::channels::swmr_session::WriterHandle<SwmrWitness, FrameScopeBrand>;
@@ -975,6 +977,8 @@ inline constexpr CarrierWitness kCarriers[] = {
     {^^::fixy::concurrent::ParkedMergeChannel, ^^ParkedMergeWitness},
     {^^::fixy::concurrent::ParkedMergeProducer, ^^ParkedMergeWitness::ProducerEnd},
     {^^::fixy::concurrent::ParkedMergeConsumer, ^^ParkedMergeWitness::ConsumerEnd},
+    {^^::fixy::concurrent::ProducerPool, ^^ProducerPoolWitness},
+    {^^::fixy::concurrent::ProducersAtRest, ^^ProducerPoolWitness::AtRest},
     {^^::fixy::concurrent::PermissionedChannel, ^^SpscWitness},
     {^^::fixy::concurrent::CarrierChannel, ^^SpscBoxWitness},
     {^^::fixy::concurrent::ProducerHandle, ^^SpscProducerHandleWitness},
@@ -2964,6 +2968,14 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::concurrent::MergeOf, "the shape of a merge channel, a list of arguments of its mint: it is no value"},
     {^^::fixy::concurrent::ParkedMergeOf,
      "the shape of a parked merge channel, a list of arguments of its mint: it is no value"},
+    {^^::fixy::concurrent::Late,
+     "the shape of a merge channel with a pool, a list of arguments of its mint: it is no value"},
+    {^^::fixy::concurrent::JoinCount,
+     "the two counts of the mint of a merge channel with a pool, which the constructor of the channel reads"},
+    {^^::fixy::concurrent::Drained,
+     "the answer of a receive at rest after the last item: an empty class with no claim"},
+    {^^::fixy::concurrent::NoInnerPool,
+     "the empty part of a pool whose channel holds no channel: an empty class with no claim"},
     {^^::fixy::concurrent::RingEmpty, "the answer of a receive that found no item: an empty class with no claim"},
     {^^::fixy::concurrent::StreamEnded, "the answer of a receive after the last item: an empty class with no claim"},
     {^^::fixy::concurrent::ItemTaken, "the answer of a send that the lane took: an empty class with no claim"},

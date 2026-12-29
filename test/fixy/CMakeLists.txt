@@ -6598,6 +6598,10 @@ fixy_test(test_parked_box_channel)
 # The parked merge channel: three producers through full lanes, a consumer close
 # that wakes each parked producer, and the end of the process for a lost end.
 fixy_test(test_parked_merge_channel)
+# The pool of a merge channel, plain and parked: the lanes that go to later producers, the withdrawal,
+# four threads that let producers join, and the end of the process for a lost pool.
+fixy_test(test_merge_late_join)
+fixy_test(test_parked_late_join)
 # The lanes form of the parked channel: the order of the lanes through full
 # lanes, and a wake at each notify of a lane, of its end and of the close of
 # the consumer.
@@ -7509,6 +7513,10 @@ fixy_neg_compile_test(neg_phaser_thread_gives_the_proof_of_its_child
 fixy_neg_compile_test(neg_phaser_thread_gives_the_proof_of_a_grandchild
   "use of deleted function .void fixy::thread::run_beside_rights\\("
   "the body gives back no proof that its right ended at its consumer, so a thread can end with no arrival")
+# The scope tests a body against the rights that its object states, so the object gives exactly those.
+fixy_neg_compile_test(neg_scope_object_states_other_rights
+  "static assertion failed: rights_of_each_slot gives other rights than the list Rights of the object states"
+  "fixy/concurrent/SlotScope\\.h:[0-9]+:[0-9]+: error")
 # The mint of a merge channel, on the same scope.  No door opens a producer after the end of
 # the stream, no thread and no code loses a producer, and a receive has an arm for the end.
 fixy_neg_compile_test(neg_mint_merge_body_stores_the_channel
@@ -7517,6 +7525,12 @@ fixy_neg_compile_test(neg_mint_merge_body_stores_the_channel
 fixy_neg_compile_test(neg_mint_merge_result_holds_the_producers
   "use of deleted function .void fixy::concurrent::mint_merge\\("
   "Its result holds no right and no borrow, because the object ends with the call")
+fixy_neg_compile_test(neg_mint_merge_body_looks_at_the_consumer
+  "use of deleted function .void fixy::concurrent::mint_merge\\("
+  "It takes the object by reference and the list of the rights by value")
+fixy_neg_compile_test(neg_mint_merge_body_looks_at_the_pool
+  "use of deleted function .void fixy::concurrent::mint_merge\\("
+  "It takes the object by reference and the list of the rights by value")
 fixy_neg_compile_test(neg_merge_late_producer
   "no matching function for call to .with_producer\\(fixy::concurrent::MergeChannel<int, "
   "neg_merge_late_producer\\.cpp:[0-9]+:[0-9]+: error")
@@ -7532,6 +7546,40 @@ fixy_neg_compile_test(neg_merge_receive_with_no_arm_for_the_end
 fixy_neg_compile_test(neg_merge_send_with_no_arm_for_a_gone_consumer
   "no matching function for call to .foundation::core::OneOf<fixy::concurrent::ItemTaken, fixy::concurrent::LaneFull, fixy::concurrent::ConsumerGone>::match\\("
   "neg_merge_send_with_no_arm_for_a_gone_consumer\\.cpp:[0-9]+:[0-9]+: error")
+
+# The pool of a merge channel.  No thread and no code loses a pool, a pool with no name gives nothing,
+# the proof of a late producer is no proof of its pool, and the proof of a withdrawal opens nobody and
+# drains no other channel.
+fixy_neg_compile_test(neg_merge_thread_loses_its_pool
+  "use of deleted function .void fixy::thread::run_beside_rights\\("
+  "the body gives back no proof that its right ended at its consumer, so a thread can end with no arrival")
+fixy_neg_compile_test(neg_merge_thread_gives_the_proof_of_a_late_producer
+  "use of deleted function .void fixy::thread::run_beside_rights\\("
+  "the body gives back no proof that its right ended at its consumer, so a thread can end with no arrival")
+fixy_neg_compile_test(neg_merge_pool_split_discarded
+  "ignoring return value of .fixy::concurrent::ProducerPool<Channel, How>::Child fixy::concurrent::ProducerPool<Channel, How>::split\\(\\) &"
+  "neg_merge_pool_split_discarded\\.cpp:[0-9]+:[0-9]+: error")
+fixy_neg_compile_test(neg_merge_pool_with_no_name_opens
+  "use of deleted function .void fixy::concurrent::ProducerPool<Channel, How>::open\\(foundation::effects::cap::Nondet\\) &&"
+  "this pool ends with the expression, and the channel still counts it")
+fixy_neg_compile_test(neg_merge_pool_with_no_name_splits
+  "use of deleted function .fixy::concurrent::ProducerPool<Channel, How>::Child fixy::concurrent::ProducerPool<Channel, How>::split\\(\\) &&"
+  "this pool ends with the expression, and the channel still counts it")
+fixy_neg_compile_test(neg_merge_withdrawal_with_no_arm_for_the_pool
+  "no matching function for call to .foundation::core::OneOf<fixy::concurrent::ProducersAtRest<fixy::concurrent::ProducerPool<.*::match\\("
+  "neg_merge_withdrawal_with_no_arm_for_the_pool\\.cpp:[0-9]+:[0-9]+: error")
+fixy_neg_compile_test(neg_merge_opens_from_a_withdrawn_pool
+  "class fixy::concurrent::ProducersAtRest<.*has no member named .open."
+  "neg_merge_opens_from_a_withdrawn_pool\\.cpp:[0-9]+:[0-9]+: error")
+fixy_neg_compile_test(neg_merge_proof_drains_a_different_channel
+  "no matching function for call to .fixy::concurrent::ProducersAtRest<.*::receive\\("
+  "neg_merge_proof_drains_a_different_channel\\.cpp:[0-9]+:[0-9]+: error")
+fixy_neg_compile_test(neg_merge_join_count_past_the_lanes
+  "no matching function for call to .fixy::concurrent::JoinCount<\\(fixy::concurrent::LaneCount\\)4>::constant<3, 2>\\(\\)"
+  "First <= Lanes")
+fixy_neg_compile_test(neg_parked_merge_pool_close_without_a_context
+  "no matching function for call to .fixy::concurrent::ProducerPool<fixy::concurrent::ParkedMergeChannel<.*::close\\(\\)"
+  "neg_parked_merge_pool_close_without_a_context\\.cpp:[0-9]+:[0-9]+: error")
 
 # The merge channel of Boxes.  The mint asks what happens to a Box that is left, and no door
 # loses a Box, gives it two holders or takes an object with a borrow.
