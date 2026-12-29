@@ -417,13 +417,15 @@ struct owned_thread_door {
     // Ends the frame of a thread that did not start at the end of the scope, so the
     // result of the scope has the body before the frame ends.
     template <typename Frame>
-    struct FrameEnd final {
-        Frame* const frame = nullptr;
-
-        explicit FrameEnd(Frame* ended) noexcept : frame{ended} {}
+    class FrameEnd final {
+    public:
+        explicit FrameEnd(Frame* frame) noexcept : frame_{frame} {}
         FrameEnd(FrameEnd const&) = delete("a frame ends one time");
         FrameEnd& operator=(FrameEnd const&) = delete("a frame ends one time");
-        ~FrameEnd() { Frame::end(*frame); }
+        ~FrameEnd() { Frame::end(*frame_); }
+
+    private:
+        Frame* const frame_ = nullptr;
     };
 
     // Arms the epoch of a fork, moves the body into a frame, and starts the
