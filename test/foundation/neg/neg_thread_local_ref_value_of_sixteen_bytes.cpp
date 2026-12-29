@@ -6,8 +6,8 @@
 
 namespace thread_local_ref_size_fixture {
 struct SixteenBytes {
-    unsigned long long low;
-    unsigned long long high;
+    unsigned long long low = 0;
+    unsigned long long high = 0;
 };
 struct PairTag {};
 }  // namespace thread_local_ref_size_fixture

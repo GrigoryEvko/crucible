@@ -6,7 +6,7 @@
 
 namespace thread_local_ref_copy_fixture {
 struct CountsCopies {
-    int copies;
+    int copies = 0;
     CountsCopies() = default;
     CountsCopies(CountsCopies const& other) noexcept : copies{other.copies + 1} {}
 };

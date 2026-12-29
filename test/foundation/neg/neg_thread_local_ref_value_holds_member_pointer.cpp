@@ -9,10 +9,10 @@
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[holder]: a value of a cell holds a pointer to a member, which is not zero bytes")
 namespace thread_local_ref_member_fixture {
 struct Holder {
-    int field;
+    int field = 0;
 };
 struct HoldsMemberPointer {
-    int Holder::* member;
+    int Holder::* member = nullptr;
 };
 struct CellTag {};
 }  // namespace thread_local_ref_member_fixture

@@ -2996,7 +2996,7 @@ foundation_test(test_thread_local_ref)
 
 foundation_neg_compile_test(neg_thread_local_ref_needs_a_default
   "template constraint failure for .template<class Tag, class T>  requires"
-  "is_trivially_default_constructible_v<T> \\[with T = thread_local_ref_default_fixture::NeedsSeed\\]. evaluated to .false.")
+  "is_nothrow_default_constructible_v<T> \\[with T = thread_local_ref_default_fixture::NeedsSeed\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_thread_local_ref_store_of_another_type
   "no matching function for call to .foundation::ThreadLocalRef<thread_local_ref_store_fixture::CounterTag, int>::store\\(thread_local_ref_store_fixture::Label\\) const."
   "the expression .is_assignable_v<T&, U&&> \\[with T = int; U = thread_local_ref_store_fixture::Label\\]. evaluated to .false.")

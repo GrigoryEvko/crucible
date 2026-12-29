@@ -1,6 +1,6 @@
 // A thread-local cell of a type with no default constructor.  A cell of a
-// thread starts as zero bytes, which is the value T{} only of a type that is
-// trivially default constructible, so the handle refuses this value type.
+// thread starts as zero bytes, which must be the value T{} of its type, and this
+// type has no such value, so the handle refuses it.
 
 #include <foundation/ThreadLocalRef.h>
 

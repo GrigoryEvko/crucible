@@ -44,16 +44,17 @@
 // the first use only.
 //
 // Values.  A cell holds bytes, so peek() copies the value out and store()
-// copies it in.  A value is a CopyElement (foundation/core/CopyElement.h) that
-// is trivially default constructible, with a size and an alignment of at most
-// thread_local_cell_bytes.  So a value holds no address: a cell of a thread
-// lives longer than each borrow, and no owner would keep the object of an
-// address in it alive.  A cell starts as zero bytes, and the value T{} of a
-// type of a cell is zero bytes: T{} zero-initializes each subobject, and the
-// zero value of each scalar that is no pointer to a member is zero bytes.  A
-// pointer to a member is an address, so no value holds one.  The rule runs at
-// compile time, and peek() and store() stay one copy of bytes each.
+// copies it in.  A value is a CopyElement (foundation/core/CopyElement.h) with a
+// size and an alignment of at most thread_local_cell_bytes.  So a value holds no
+// address: a cell of a thread lives longer than each borrow, and no owner would
+// keep the object of an address in it alive.  A cell starts as zero bytes, and
+// the value T{} of a type of a cell is zero bytes (ValueInitIsZeroBytes of
+// foundation/Lifetime.h).  So each field can have an initializer whose value is
+// zero, and a type with a different first value or with a padding byte has no
+// cell.  The rule runs at compile time, and peek() and store() stay one copy of
+// bytes each.
 
+#include <foundation/Lifetime.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Convert.h>
@@ -81,11 +82,12 @@ namespace foundation {
 inline constexpr std::uint32_t thread_local_cell_count = 16;
 inline constexpr std::size_t thread_local_cell_bytes = 8;
 
-// The kind of the element comes last, so its walk reads only a complete type
-// of at most thread_local_cell_bytes bytes.
+// The size comes first, so the walk of the kind of the element and the check of
+// the first value read only a complete type of at most thread_local_cell_bytes
+// bytes.
 template <typename T>
-concept ThreadLocalValue = std::is_trivially_default_constructible_v<T> && sizeof(T) <= thread_local_cell_bytes
-                        && alignof(T) <= thread_local_cell_bytes && ::foundation::core::CopyElement<T>;
+concept ThreadLocalValue = sizeof(T) <= thread_local_cell_bytes && alignof(T) <= thread_local_cell_bytes
+                        && ::foundation::core::CopyElement<T> && ::foundation::lifetime::ValueInitIsZeroBytes<T>;
 
 namespace detail {
 

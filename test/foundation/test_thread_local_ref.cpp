@@ -34,13 +34,12 @@ enum class Shade : std::uint8_t {
 };
 
 // A value of a cell whose T{} is zero bytes: an enumeration, a bool, an
-// integer and a float.  A value of a cell is trivially default constructible,
-// so its members have no initializer, and T{} zero-initializes them.
+// integer and a float.
 struct Scalars {
-    Shade shade;
-    bool is_set;
-    std::uint16_t count;
-    float weight;
+    Shade shade{};
+    bool is_set = false;
+    std::uint16_t count = 0;
+    float weight = 0.0F;
 };
 
 }  // namespace thread_local_ref_test
