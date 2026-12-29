@@ -17,11 +17,19 @@
 # local items.  It stops at the bound of its stack in a chain of 4096 calls
 # (42), and it gives the object behind the bound, which can end with the frame.
 #
-# In the unit chains each body calls a door of a log 200 times in one chain.  The
-# argument call-reads-limit gives an error for a body whose walk reads more than
-# 1600 calls, which is eight reads for each call of the chain.  A walk with no
-# memory doubles its reads at each link.  Only the View of the local items (34)
-# is a finding.
+# In the unit chains two bodies call a door of a log of the caller 200 times in one
+# chain.  The argument call-reads-limit gives an error for a body whose walk reads
+# more than 1600 calls, which is eight reads for each call of the chain.  A walk
+# with no memory doubles its reads at each link.  Only the View of the local items
+# (51) is a finding.  Two more bodies call a door of a log of their own 40 times.
+# The argument loans-limit gives an error for a body whose walk of the live
+# borrows makes more than 2000 loans, which is ten loans for each call of the
+# longer chain.  A walk that copies an ended loan for each question makes more
+# than 40,000 for 40 calls.  Only the read of the log after the end of the items
+# (68) is a finding.  In the last two bodies two turns of a loop give two pointers
+# from one line, so the pointers share their loans.  A write through one of them
+# does not hide the end of the items from a read through the other one (85).  A
+# write that ends only the own items of the log makes the read no finding (112).
 
 compile locals src/locals.cpp
 flag locals -freflection
@@ -41,11 +49,21 @@ error calls src/calls.cpp:29 | this function gives back a borrow of the local it
 error calls src/calls.cpp:36 | this function gives back a borrow of the local items, and that object ends with the frame of the function
 error calls src/calls.cpp:42 | this function gives back a borrow of an object behind the depth bound of the walk, and that object ends with the frame of the function
 
-compile chains src/chains.cpp
-flag chains -freflection -fplugin-arg-crucible_quarantine-call-reads-limit=1600
+compile chains src/chains.cpp errors=chains
+flag chains -freflection -fplugin-arg-crucible_quarantine-call-reads-limit=1600 -fplugin-arg-crucible_quarantine-loans-limit=2000
 exit chains fail
-finding chains view-escape stored-borrow src/chains.cpp:34:25 | borrow of the local items into the parameter log
-error chains src/chains.cpp:34 | this function stores a borrow of the local items into the parameter log, and the borrowed object can end before the object that keeps the borrow
+finding chains view-escape stored-borrow src/chains.cpp:51:25 | borrow of the local items into the parameter log
+finding chains quarantine std-entity src/chains.cpp:67:22 | std::move
+finding chains view-escape stale-borrow src/chains.cpp:68:12 | borrow of items in end after an assignment of items
+finding chains quarantine raw-pointer-object src/chains.cpp:77:17 | first
+finding chains quarantine raw-pointer-object src/chains.cpp:78:17 | second
+finding chains quarantine std-entity src/chains.cpp:84:22 | std::move
+finding chains view-escape stale-borrow src/chains.cpp:85:12 | borrow of items in second after an assignment of items
+finding chains quarantine std-entity src/chains.cpp:96:61 | std::move
+finding chains quarantine std-entity src/chains.cpp:104:28 | std::move
+finding chains quarantine raw-pointer-object src/chains.cpp:105:16 | first
+finding chains quarantine raw-pointer-object src/chains.cpp:106:16 | second
+finding chains quarantine std-entity src/chains.cpp:111:29 | std::move
 
 compile types src/types.cpp
 flag types -freflection

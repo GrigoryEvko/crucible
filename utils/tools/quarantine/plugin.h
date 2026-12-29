@@ -1193,6 +1193,9 @@ struct State {
     // The most calls that the walk of the origins of one body can read (the argument
     // call-reads-limit of plugin.cpp), or 0 for no bound.
     std::uint64_t call_reads_limit = 0;
+    // The most loans that the walk of the live borrows of one body can make (the argument
+    // loans-limit of plugin.cpp), or 0 for no bound.
+    std::uint64_t loans_limit = 0;
 
     // One entry for each real path.  The empty path holds the entry of each
     // scratch buffer.  A node of an unordered map keeps its address, so the

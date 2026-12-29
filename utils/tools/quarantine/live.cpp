@@ -2227,7 +2227,9 @@ private:
 
     // The index of LOAN, one for each site (the order).  A new pass over a site whose
     // loan has an end gives the new value a loan of its own.  A local that keeps the
-    // value of the pass before keeps the old loan and its ends.
+    // value of the pass before keeps the old loan and its ends.  A count of loans above the
+    // argument loans-limit of plugin.cpp is an error of the body, so a plant can hold the
+    // cost of the walk.
     int add_loan(Loan loan) {
         auto [found, is_new] = loan_index_.emplace(loan.key(location_), static_cast<int>(loans_.size()));
         auto const ended = is_new ? state_.ended.end() : state_.ended.find(found->second);
@@ -2236,17 +2238,31 @@ private:
         }
         found->second = static_cast<int>(loans_.size());
         loans_.push_back(std::move(loan));
+        if (state.loans_limit != 0 && loans_.size() == state.loans_limit + 1) {
+            error_at(DECL_SOURCE_LOCATION(function_),
+                     "quarantine: the walk of the live borrows makes more than %wu loans for this body",
+                     state.loans_limit);
+        }
         return found->second;
     }
 
-    // Adds the loan MADE, a form of the loan SOURCE, with the ends of SOURCE.
+    // Adds the loan MADE, a form of the loan SOURCE, with the ends of SOURCE.  The last loan of
+    // this site with the same facts is this loan when it has the same ends too.  A chain of
+    // calls asks for the loans of each inner call again at each link, so a copy for each
+    // question would multiply the ended loans at each link.
     int add_derived_loan(Loan made, int source) {
         auto found = state_.ended.find(source);
         std::vector<int> const ends = found != state_.ended.end() ? found->second : std::vector<int>{};
-        int const index = add_loan(std::move(made));
-        if (!ends.empty()) {
-            add_indices(state_.ended[index], ends);
+        if (ends.empty()) {
+            return add_loan(std::move(made));
         }
+        auto const known = loan_index_.find(made.key(location_));
+        auto const held = known != loan_index_.end() ? state_.ended.find(known->second) : state_.ended.end();
+        if (held != state_.ended.end() && held->second == ends) {
+            return known->second;
+        }
+        int const index = add_loan(std::move(made));
+        add_indices(state_.ended[index], ends);
         return index;
     }
 

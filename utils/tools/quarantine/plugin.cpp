@@ -172,6 +172,9 @@
 //                    reads more than N calls (add_call_answer of
 //                    escape.cpp).  A unit of a plant gives it, and no compile
 //                    of the tree does
+//     loans-limit=N  give an error for a body when one walk of its live
+//                    borrows makes more than N loans (add_loan of live.cpp).  A
+//                    unit of a plant gives it, and no compile of the tree does
 //
 // Dependencies
 //     The plugin adds the fact file of each file of the tree that the unit
@@ -1701,18 +1704,18 @@ int plugin_init(plugin_name_args* plugin_info, plugin_gcc_version* version) {
                 return 1;
             }
             is_kept_check = true;
-        } else if (key == "call-reads-limit") {
-            if (!crucible_rows::number(value, UINT64_MAX, state.call_reads_limit) || state.call_reads_limit == 0) {
-                error("quarantine: call-reads-limit is %qs, and the most calls of one walk must be a whole number of "
-                      "1 or more",
-                      value.c_str());
+        } else if (key == "call-reads-limit" || key == "loans-limit") {
+            std::uint64_t& limit = key == "loans-limit" ? state.loans_limit : state.call_reads_limit;
+            if (!crucible_rows::number(value, UINT64_MAX, limit) || limit == 0) {
+                error("quarantine: %s is %qs, and the limit of one walk must be a whole number of 1 or more",
+                      key.c_str(), value.c_str());
                 return 1;
             }
         } else {
             error("quarantine: unknown argument %qs; the arguments are root, build, rules, mode, out, stamps, stamp, "
                   "kinds, sentinel, not-standalone, padded-list-limit, library-records, must-consume, "
                   "linear-shapes, specialization-home, base-namespace, fresh-brand, open-field, definition-home, "
-                  "narrowing-cast, abi-boundary, kept-check and call-reads-limit",
+                  "narrowing-cast, abi-boundary, kept-check, call-reads-limit and loans-limit",
                   key.c_str());
             return 1;
         }
