@@ -73,7 +73,7 @@ static_assert(::foundation::transfer::Sendable<TestStealer> && ::foundation::tra
 
 struct NotTriviallyCopyable {
     int x;
-    NotTriviallyCopyable(const NotTriviallyCopyable&) {}
+    NotTriviallyCopyable(const NotTriviallyCopyable& other) : x{other.x} {}
 };
 static_assert(!DequeValue<NotTriviallyCopyable>);
 
