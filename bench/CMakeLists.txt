@@ -182,6 +182,8 @@ endif()
 crucible_bench(bench_core_strided)
 # Nine threads: eight shards, each on its own core, and the measuring thread.
 crucible_bench(bench_parallel_pointwise CORES 9)
+# Five threads: four children, each on its own core, and the measuring thread.
+crucible_bench(bench_spawn_arm CORES 5)
 # The trip of one item over the stream ring and over the SPSC ring, with a budget for the ratio.  Two threads run in one
 # L3 group and then in two groups.  A claim of nine cores holds a core of a second group.
 crucible_bench(bench_ring_trips CORES 9)
