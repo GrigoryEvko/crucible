@@ -381,6 +381,63 @@ void wait_region_published(Vigil& vigil) {
         .expect("the Vigil replays a region");
 }
 
+// An op of the rows of the first replay.  Each op of an iteration reads an external tensor of
+// its own, as the fill of the gradients of a model with as many parameters does.
+[[nodiscard]] OpData make_wide_op(uint64_t iter, uint32_t op_idx) noexcept {
+    const auto address_in = [op_idx](uint64_t iteration) noexcept {
+        return SyntheticAddress{((iteration + 1) << 36) + (uint64_t{op_idx} + 1) * 0x1000};
+    };
+    ::fixy::FixedList<TensorMeta, 2> records{};
+    (void)records.append(make_meta(address_in(static_cast<uint32_t>(kParameterIteration))))
+        .expect("the list holds the two records of an op");
+    (void)records.append(make_meta(address_in(iter))).expect("the list holds the two records of an op");
+    return OpData{.entry = TraceRing::SealedEntry{::fixy::build_sealed,
+                                                  [op_idx]() noexcept {
+                                                      TraceRing::Entry built{};
+                                                      built.schema_hash = SchemaHash{0x5000 + uint64_t{op_idx}};
+                                                      built.shape_hash = SHAPE.at(::fixy::index<1>());
+                                                      built.num_inputs = 1;
+                                                      built.num_outputs = 1;
+                                                      return built;
+                                                  }},
+                  .records = SealedRecords<2>{std::move(records)}};
+}
+
+// The time of the op at which a Vigil starts the first replay of a region of num_ops ops, in
+// ns.  The producer builds the pool there and gives each external slot its storage, so the
+// program stops for that time.  The rows at three sizes show how it grows.
+[[nodiscard]] double first_replay_ns(::fixy::AffinityMask const& pipeline_cores, uint32_t num_ops) {
+    Vigil vigil = make_vigil(pipeline_cores);
+    const auto record = [&vigil](uint64_t iter, uint32_t count) {
+        for (uint32_t op = 0; op < count; ++op) {
+            const OpData d = make_wide_op(iter, op);
+            CRUCIBLE_BENCH_CHECK(vigil.record_op(certify_synthetic_op(d.entry, d.records)));
+        }
+    };
+    record(0, num_ops);
+    record(1, num_ops);
+    record(2, IterationDetector::K);
+    vigil.flush(::fixy::TestRunnerCtx{::foundation::effects::testing::test()}).expect("the pipeline of the bench runs");
+    wait_region_published(vigil);
+    uint64_t largest = 0;
+    for (uint32_t op = 0; op < K; ++op) {
+        const OpData d = make_wide_op(3, op);
+        const uint64_t start = bench::rdtsc_start();
+        bench::do_not_optimize(vigil.dispatch_op(certify_synthetic_op(d.entry, d.records)));
+        largest = ::fixy::max(largest, bench::rdtsc_end() - start);
+    }
+    CRUCIBLE_BENCH_CHECK(count_external_slots(vigil) == num_ops);
+    return static_cast<double>(largest) * bench::Timer::ns_per_cycle();
+}
+
+[[nodiscard]] bench::Report report_first_replay(::fixy::AffinityMask const& pipeline_cores, ::fixy::TextView name,
+                                                uint32_t num_ops) {
+    ::fixy::HeapArray<double> samples = ::fixy::mint_heap_array_with<double>(
+        ::foundation::effects::testing::test().alloc, ::fixy::HeapCount<double>::constant<5>(),
+        [&pipeline_cores, num_ops](std::size_t) noexcept { return first_replay_ns(pipeline_cores, num_ops); });
+    return bench::report_of_samples(bench::name_of(name), ::fixy::ElementCount{1}, samples);
+}
+
 // The state of a COMPILED row in its home (bench::RowHome): a Vigil that
 // replays the region of the ops of the iteration 10, the count of the
 // unexpected results of its setup, the ops and their cycle.  The members are
@@ -549,8 +606,8 @@ int main() {
     bench::print("  sizeof(TraceRing::Entry) : {} B\n", sizeof(TraceRing::Entry));
     bench::print("  sizeof(TensorMeta)       : {} B\n\n", sizeof(TensorMeta));
 
-    // The 26 rows of this function.
-    ::fixy::FixedList<bench::Report, 26> reports{};
+    // The 29 rows of this function.
+    ::fixy::FixedList<bench::Report, 29> reports{};
 
     // ── Sub-component baselines ────────────────────────────────────
     bench::print("--- sub-component baselines ---\n");
@@ -1071,6 +1128,11 @@ int main() {
         CRUCIBLE_BENCH_CHECK(count_external_slots(home->state.vigil) == NUM_OPS - 1);
         return bench::run("dispatch_op [8-op iteration, external reads]", *home);
     }());
+
+    bench::add_report(reports, report_first_replay(pipeline_cores, "first replay of 1000 ops [external reads]", 1000));
+    bench::add_report(reports, report_first_replay(pipeline_cores, "first replay of 5000 ops [external reads]", 5000));
+    bench::add_report(reports,
+                      report_first_replay(pipeline_cores, "first replay of 20000 ops [external reads]", 20000));
 
     // ── Cold path ──────────────────────────────────────────────────
     bench::print("\n--- cold paths ---\n");
