@@ -1134,6 +1134,7 @@ bool SpanSource::try_unmap_span_(SpanBuilt record) noexcept {
 void SpanSource::keep_span_(SpanBuilt record) noexcept {
     records_.view().at(record)->purged_bytes_ = core::ByteCount{std::size_t{0}};
     return_kept_pages_(record);
+    static_cast<void>(kept_count_.fetch_add_acq_rel(1U));
     hold_kept_(record, other_of(kept_turn_.load_acquire()));
 }
 
@@ -1161,10 +1162,7 @@ bool SpanSource::holds_kept_(KeptStack stack) const noexcept {
     return !kept_[std::to_underlying(stack)].load_acquire().link().is_none();
 }
 
-bool SpanSource::has_kept_() const noexcept {
-    KeptStack const next = kept_turn_.load_acquire();
-    return holds_kept_(next) || holds_kept_(other_of(next));
-}
+bool SpanSource::has_kept_() const noexcept { return kept_count_.load_acquire() != 0; }
 
 KeptStack SpanSource::start_kept_round_() noexcept {
     KeptStack const next = kept_turn_.load_acquire();
@@ -1183,6 +1181,7 @@ void SpanSource::unmap_kept_of_(KeptStack stack, std::size_t most) noexcept {
             hold_kept_(record, other_of(stack));
             continue;
         }
+        static_cast<void>(kept_count_.fetch_sub_acq_rel(1U));
         // A free record holds no purged byte.
         records_.view().at(record)->purged_bytes_ = core::ByteCount{std::size_t{0}};
         free_record_(record);
@@ -1229,6 +1228,7 @@ core::Option<SpanSource::FreeSpan> SpanSource::pop_kept_(core::ByteCount wanted)
         auto taken = records_.view().at(record);
         core::ByteCount const written{best_bytes - taken->purged_bytes_.raw()};
         taken->purged_bytes_ = core::ByteCount{std::size_t{0}};
+        static_cast<void>(kept_count_.fetch_sub_acq_rel(1U));
         tallies_->stack_takes.add(1U);
         return core::some(FreeSpan{record, written});
     }
@@ -1293,9 +1293,7 @@ core::ElementCount SpanSource::aged_on(NodeStackIndex node, SpanClass span_class
         count_from_(stack == AgedStack::older ? aged.older[span_class.raw()] : aged.purged[span_class.raw()])};
 }
 
-core::ElementCount SpanSource::kept() const noexcept {
-    return core::ElementCount{count_from_(kept_[0]) + count_from_(kept_[1])};
-}
+core::ElementCount SpanSource::kept() const noexcept { return core::ElementCount{kept_count_.load_acquire()}; }
 
 StackHead SpanSource::stack_head(NodeStackIndex node, SpanClass span_class) const noexcept {
     return nodes_[node.raw()].heads[span_class.raw()].load_acquire();

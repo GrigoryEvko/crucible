@@ -480,7 +480,9 @@ inline constexpr ::foundation::core::ByteCount kSpanPurgeBytesPerStep{std::size_
 // on the development host, for each count of spans.  Only a purger that loses its CPU takes longer.
 inline constexpr ::foundation::os::Nanoseconds kSpanFlipWait{std::uint64_t{200} * 1000};
 
-// The most kept spans whose unmap one give tries again (the kept spans).
+// The most kept spans whose unmap one give tries again (the kept spans).  Beside 1,000 kept spans
+// whose unmap the kernel refuses, a give took 8.1 us at p50 on the development host, and 5.1 us with
+// a stop at the first refusal.
 inline constexpr std::size_t kKeptTriesOfOneGive = 4;
 
 // The two stacks of the kept spans (the kept spans).
@@ -1136,8 +1138,8 @@ private:
     void hold_kept_(SpanBuilt record, KeptStack stack) noexcept;
     [[nodiscard, gnu::cold, gnu::noinline]] ::foundation::core::Option<FreeSpan>
     pop_kept_(::foundation::core::ByteCount wanted) noexcept;
-    // The stacks of the kept spans.  A search reads the stack of the next tries first, because a
-    // refused span moves from that one to the other one.
+    // The stacks of the kept spans.  A search for a span reads the stack of the next tries first,
+    // because a refused span moves from that one to the other one.
     [[nodiscard]] ::foundation::core::Atomic<StackHead>& kept_stack_(KeptStack stack) noexcept;
     [[nodiscard]] bool holds_kept_(KeptStack stack) const noexcept;
     [[nodiscard]] bool has_kept_() const noexcept;
@@ -1329,9 +1331,12 @@ private:
     ::foundation::core::Atomic<AgedStacks*> aged_first_{nullptr};
     ::foundation::core::Atomic<std::uint32_t> aged_nodes_{0U};
     ::foundation::core::Atomic<std::uint32_t> next_record_{0U};
-    // The kept spans, which no other stack holds, and the stack of the next tries.
-    ::foundation::core::Atomic<StackHead> kept_[kKeptStackCount]{};
+    // The count of the kept spans, also of the ones that a thread has in its hand for a try or for
+    // a search, so a take and a give read one word.  Then their two stacks, which hold no other
+    // span, and the stack of the next tries.
+    ::foundation::core::Atomic<std::uint32_t> kept_count_{0U};
     ::foundation::core::Atomic<KeptStack> kept_turn_{KeptStack::first};
+    ::foundation::core::Atomic<StackHead> kept_[kKeptStackCount]{};
     ::foundation::core::CacheLine<SpanTallies> tallies_{};
     // The word on which a broker that feeds the source parks.  A miss of a
     // huge stack wakes it after it raised a demand word (the demand).  The
