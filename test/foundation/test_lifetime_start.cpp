@@ -32,8 +32,8 @@ namespace core = ::foundation::core;
 namespace lifetime = ::foundation::lifetime;
 
 struct Pair {
-    std::uint32_t first;
-    std::uint32_t second;
+    std::uint32_t first = 0;
+    std::uint32_t second = 0;
 };
 
 // The storage of each probe.  A FixedArray holds its elements at its own

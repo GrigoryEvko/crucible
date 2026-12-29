@@ -103,9 +103,9 @@ void run_test(char const* name, Body body) {
 // At three words the copy spans several stores, so a broken seqlock has
 // a wide window in which to show itself.
 struct TestPayload {
-    std::uint64_t value;
-    std::uint64_t value_xor_magic;
-    std::uint64_t value_again;
+    std::uint64_t value = 0;
+    std::uint64_t value_xor_magic = 0;
+    std::uint64_t value_again = 0;
 
     static constexpr std::uint64_t MAGIC = 0xCAFEBABEDEADBEEFULL;
 
@@ -138,7 +138,7 @@ static_assert(std::is_trivially_copyable_v<MarkedCount> && !SnapshotValue<Marked
 
 // The size cap and the empty payload.
 struct Oversized {
-    std::uint64_t words[33];
+    std::uint64_t words[33]{};
 };
 static_assert(!SnapshotValue<Oversized>, "a payload above 256 bytes is refused");
 static_assert(SnapshotValue<std::uint8_t>);
@@ -283,9 +283,9 @@ void test_try_load_rejects_in_progress() {
     // The payload sits at the 256-byte maximum, which stretches the
     // writer's copy window and so raises the refusal rate.
     struct LargePayload {
-        std::uint64_t header;
-        std::uint64_t body[30];
-        std::uint64_t trailer;
+        std::uint64_t header = 0;
+        std::uint64_t body[30]{};
+        std::uint64_t trailer = 0;
 
         [[nodiscard]] bool is_consistent() const noexcept {
             if (header != trailer) return false;

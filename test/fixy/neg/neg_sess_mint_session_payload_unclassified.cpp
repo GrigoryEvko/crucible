@@ -22,7 +22,7 @@ struct Wire {
 };
 template <class Hidden>
 struct Envelope {
-    Hidden hidden;
+    Hidden hidden{};
 };
 using Proto = s::Send<Envelope<int>, s::End>;
 }  // namespace unclassified_fixture

@@ -361,8 +361,8 @@ concept BitCastBuildsFromBytes =
 }
 
 struct ByteCopyAllowance {
-    std::meta::info entity;
-    std::string_view reason;
+    std::meta::info const entity;
+    std::string_view const reason;
 };
 
 inline constexpr ByteCopyAllowance byte_copy_ledger[] = {

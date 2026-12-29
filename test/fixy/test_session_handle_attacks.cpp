@@ -926,9 +926,9 @@ static_assert(!HotHoldsRecv<::fixy::atom::sync::park>.admits(W001), "a stated ke
 // ── The runner ───────────────────────────────────────────────────────
 
 struct attack_case {
-    std::string_view name;
-    Outcome expected;
-    void (*run)();
+    std::string_view const name;
+    Outcome const expected;
+    void (*const run)();
 };
 
 constexpr attack_case kAttacks[] = {
@@ -1135,11 +1135,11 @@ volatile std::uint64_t overflow_limit = ~std::uint64_t{0};
 // and runs no handler of the base there.  Under the emulator such a case then
 // expects no report.  On a real kernel each case expects its report.
 struct signal_case {
-    ::fixy::TextView name;
-    bool expects_report;
-    int expected_signal;
-    void (*run)();
-    bool is_reported_under_emulator = true;
+    ::fixy::TextView const name;
+    bool const expects_report;
+    int const expected_signal;
+    void (*const run)();
+    bool const is_reported_under_emulator = true;
 };
 
 constexpr signal_case kSignalCases[] = {
@@ -1216,9 +1216,9 @@ constexpr s::LabelWord kForeignWord{7};
 // names the check that refused the wait or the word.
 
 struct wait_refusal_case {
-    ::fixy::TextView name;
-    ::fixy::TextView diagnostic;
-    void (*run)();
+    ::fixy::TextView const name;
+    ::fixy::TextView const diagnostic;
+    void (*const run)();
 };
 
 constexpr wait_refusal_case kWaitRefusals[] = {

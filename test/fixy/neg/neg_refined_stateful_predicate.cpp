@@ -8,7 +8,7 @@
 
 namespace {
 struct at_least {
-    int floor;
+    int floor = 0;
     [[nodiscard]] constexpr bool operator()(int value) const noexcept { return value >= floor; }
 };
 }  // namespace

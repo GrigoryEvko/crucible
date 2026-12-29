@@ -11,7 +11,7 @@ namespace {
 struct Region final {};
 using Placement = fixy::NumaPlacement<Region, fixy::mmap::prot::WriteCopy>;
 struct Bytes {
-    unsigned char raw[sizeof(Placement)];
+    unsigned char raw[sizeof(Placement)]{};
 };
 }  // namespace
 

@@ -33,7 +33,7 @@ template <std::meta::info Named>
 struct HoldsReflection {};
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[identity-walk-reads]: the identity walk reads a pointer, a member pointer and a bfloat16 value")
 struct Address {
-    int const* pointer;
+    int const* const pointer;
 };
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 struct Named {};
@@ -72,7 +72,7 @@ static_assert(HasStableIdentity<Holds<&external_helper>>);
 // value, so the walk reads it as a value.  A reference to a constexpr
 // variable of the same type prints the variable, and the walk refuses it.
 struct Bound {
-    int limit;
+    int const limit;
 };
 inline constexpr Bound named_bound{4};
 template <Bound const& Reference>
@@ -86,7 +86,7 @@ static_assert(!HasStableIdentity<HoldsBoundReference<named_bound>>);
 // bfloat16 prints as a double.  The stable name appends the type of each
 // such value, so the ids differ.
 struct Member {
-    int field;
+    int field = 0;
 };
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[null-member]: the identity walk reads a pointer, a member pointer and a bfloat16 value")
 using NullMember = int Member::*;
@@ -114,12 +114,12 @@ static_assert(!HasStableIdentity<Holds<HoldsEither{Either{.second = 1}}>>);
 inline void two_classes_one_name() {
     {
         struct Shadowed {
-            int field;
+            int field = 0;
         };
         static_assert(!HasStableIdentity<Shadowed>);
     }
     struct Shadowed {
-        double field;
+        double field = 0.0;
     };
     static_assert(!HasStableIdentity<Shadowed>);
 }
@@ -127,13 +127,13 @@ inline void two_classes_one_name() {
 #define IDENTITY_ATTACK_TWO_LOCALS               \
     {                                            \
         struct Twin {                            \
-            int field;                           \
+            int field = 0;                       \
         };                                       \
         static_assert(!HasStableIdentity<Twin>); \
     }                                            \
     {                                            \
         struct Twin {                            \
-            double field;                        \
+            double field = 0.0;                  \
         };                                       \
         static_assert(!HasStableIdentity<Twin>); \
     }

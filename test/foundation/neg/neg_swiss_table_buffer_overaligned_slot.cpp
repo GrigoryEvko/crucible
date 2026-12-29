@@ -8,7 +8,7 @@
 
 namespace {
 struct alignas(32) WideSlot {
-    unsigned long long lanes[4];
+    unsigned long long lanes[4]{};
 };
 }  // namespace
 

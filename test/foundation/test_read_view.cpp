@@ -98,8 +98,8 @@ void test_door_value_body(::fixy::TestRunnerCtx const& test) {
 
 void test_door_struct_body(::fixy::TestRunnerCtx const& test) {
     struct Result {
-        std::uint64_t lo;
-        std::uint64_t hi;
+        std::uint64_t const lo;
+        std::uint64_t const hi;
     };
 
     auto perm = mint_permission_root<LoopBounds>();

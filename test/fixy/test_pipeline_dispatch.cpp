@@ -244,8 +244,7 @@ static void pinned_body(Consumer<10 * MiB>&&, Producer<10 * MiB>&&) noexcept {
 // stages to those first CPUs.  A process with fewer than three CPUs cannot
 // tell the two apart, and the test then only checks that each stage ran.
 static void test_threaded_stages_stay_in_the_caller_mask() {
-    cpu_set_t before;
-    CPU_ZERO(&before);
+    cpu_set_t before{};
     require(::sched_getaffinity(0, sizeof(before), &before) == 0, "cannot read the affinity mask of the caller");
 
     std::vector<int> allowed;

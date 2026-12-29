@@ -218,9 +218,9 @@ inline constexpr std::size_t generated_chains = 16;
 
 // The protocols of one generated chain: p1 widens p0, and p2 widens p1.
 struct generated_chain {
-    std::meta::info p0;
-    std::meta::info p1;
-    std::meta::info p2;
+    std::meta::info const p0;
+    std::meta::info const p1;
+    std::meta::info const p2;
 };
 
 // The chains, in the order of the fixed seed.

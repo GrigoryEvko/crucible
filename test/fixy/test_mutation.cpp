@@ -408,8 +408,8 @@ int check_ordered_append_only() {
     // free to move in any direction.
     {
         struct Entry {
-            std::uint64_t step;
-            int payload;
+            std::uint64_t step = 0;
+            int payload = 0;
         };
         struct ByStep {
             constexpr std::uint64_t operator()(const Entry& e) const noexcept { return e.step; }
@@ -594,7 +594,7 @@ int check_write_once_non_null() {
     if (&value_of(slot) != &payload) return 80;
 
     struct Thing {
-        int x;
+        int const x;
     };
     Thing t{42};
     WriteOnceNonNull<Thing*> thing_slot = ::fixy::mint_write_once_non_null<Thing*>();

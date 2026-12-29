@@ -205,7 +205,7 @@ static_assert(admits_a_view);
 static_assert(::fixy::validate<NonEmptyText>(mint_tagged<source::External>(::fixy::TextView{})).is_err());
 
 struct Config {
-    int port;
+    int const port;
 };
 
 // Regime 1: the grade is empty and collapses under EBO.

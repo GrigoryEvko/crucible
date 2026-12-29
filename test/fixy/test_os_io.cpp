@@ -208,7 +208,7 @@ constinit foundation::core::FixedText<kMapsBytes> maps_text{};
 [[nodiscard]] int sendfile_moves_the_source_bytes() {
     IoBlockCtx ctx{eff::testing::test()};
 
-    std::uint8_t pattern[kPayloadBytes];
+    std::uint8_t pattern[kPayloadBytes]{};
     for (std::size_t index = 0; index < kPayloadBytes; ++index) {
         pattern[index] = static_cast<std::uint8_t>((index * 13u + 5u) & 0xFFu);
     }
@@ -277,7 +277,7 @@ constinit foundation::core::FixedText<kMapsBytes> maps_text{};
 [[nodiscard]] int copy_file_range_moves_the_source_bytes() {
     IoBlockCtx ctx{eff::testing::test()};
 
-    std::uint8_t pattern[kPayloadBytes];
+    std::uint8_t pattern[kPayloadBytes]{};
     for (std::size_t index = 0; index < kPayloadBytes; ++index) {
         pattern[index] = static_cast<std::uint8_t>((index * 31u + 17u) & 0xFFu);
     }

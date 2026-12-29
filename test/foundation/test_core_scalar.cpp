@@ -129,7 +129,7 @@ struct CodeAndPhase {
 
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[decode-walks-array]: decode walks a C array of enumerations, the array form of a quarantined type")
 struct Lanes {
-    Contiguous lanes[4];
+    Contiguous lanes[4]{};
 };
 struct FlaggedPair {
     Flagged pair[2];

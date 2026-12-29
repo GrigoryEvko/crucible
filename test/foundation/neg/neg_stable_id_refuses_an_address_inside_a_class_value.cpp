@@ -17,7 +17,7 @@ namespace stable_id_class_value_fixture {
 inline int const answer = 42;
 
 struct Address {
-    int const* pointer;
+    int const* pointer = nullptr;
 };
 
 template <auto Value>

@@ -150,7 +150,7 @@ region_of(fixy::Result<fixy::Linear<Region>, foundation::os::Errno> minted) {
 
     // The file holds two pages, and the second page holds a different
     // pattern, so a map at offset zero does not show it.
-    std::uint8_t pattern[2 * kPageBytes];
+    std::uint8_t pattern[2 * kPageBytes]{};
     for (std::size_t index = 0; index < 2 * kPageBytes; ++index) {
         pattern[index] = static_cast<std::uint8_t>((index * 7u + (index / kPageBytes) * 3u) & 0xFFu);
     }

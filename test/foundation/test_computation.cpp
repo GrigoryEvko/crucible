@@ -309,7 +309,7 @@ static_assert(!fe::detail::extract_admits_payload_v<HoldsCapability[2]>);
 static_assert(!fe::detail::extract_admits_payload_v<fe::Computation<Row<>, HoldsCapability>>);
 template <class T>
 struct UnlistedCarrier {
-    T held;
+    T held{};
 };
 template <int N, class T>
 struct UnlistedValueCarrier {};

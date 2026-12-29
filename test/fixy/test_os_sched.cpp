@@ -158,8 +158,7 @@ held_mask_of(foundation::core::Result<fixy::sched::PriorAffinity, foundation::os
 [[nodiscard]] int mask_door_pins_to_the_highest_allowed_cpu() {
     BgWitness bg{eff::testing::bg()};
 
-    ::cpu_set_t before;
-    CPU_ZERO(&before);
+    ::cpu_set_t before{};
     if (::sched_getaffinity(0, sizeof(before), &before) != 0) {
         std::fprintf(stderr, "reading the affinity of the thread failed (errno %d)\n", errno);
         return 1;
@@ -209,8 +208,7 @@ held_mask_of(foundation::core::Result<fixy::sched::PriorAffinity, foundation::os
                                                          ml::AffinityMask::single(static_cast<std::uint16_t>(highest))),
                      highest),
         1);
-    ::cpu_set_t pinned;
-    CPU_ZERO(&pinned);
+    ::cpu_set_t pinned{};
     const bool is_pin_reported = ::sched_getaffinity(0, sizeof(pinned), &pinned) == 0 && CPU_COUNT(&pinned) == 1
                               && CPU_ISSET(static_cast<std::size_t>(highest), &pinned) && ::sched_getcpu() == highest;
 
@@ -223,8 +221,7 @@ held_mask_of(foundation::core::Result<fixy::sched::PriorAffinity, foundation::os
         std::fprintf(stderr, "the kernel does not report the pin to CPU %d\n", highest);
         return 1;
     }
-    ::cpu_set_t after;
-    CPU_ZERO(&after);
+    ::cpu_set_t after{};
     if (::sched_getaffinity(0, sizeof(after), &after) != 0 || !CPU_EQUAL(&after, &before)) {
         std::fprintf(stderr, "the restore did not give the thread its prior mask\n");
         return 1;

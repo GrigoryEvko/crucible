@@ -696,8 +696,8 @@ static_assert(verdict.armed + verdict.ledgered == verdict.walked);
 // relations by reflection, so a new relation is sealed or named the day
 // it is declared.
 struct OpenRelation {
-    std::meta::info ns;
-    std::string_view reason;
+    std::meta::info const ns;
+    std::string_view const reason;
 };
 
 // Each entry names an open relation and the reason that its openness grants

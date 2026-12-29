@@ -387,9 +387,9 @@ static_assert(!std::is_copy_assignable_v<OneHolderChannel>);
 static_assert(sizeof(OneHolderChannel) == 2 * sizeof(int*), "the move-only member takes no storage");
 
 struct delegation_gap {
-    std::string_view carrier;
-    std::string_view why;
-    bool is_seen;
+    std::string_view const carrier;
+    std::string_view const why;
+    bool const is_seen;
 };
 
 constexpr delegation_gap delegation_gaps[] = {

@@ -16,7 +16,7 @@ namespace eff = ::foundation::effects;
 template <class T>
 struct UnclassifiedWrapper {
     using value_type = T;
-    T held;
+    T held{};
 };
 
 struct HoldsUnclassified {

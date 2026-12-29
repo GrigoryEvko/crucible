@@ -252,9 +252,9 @@ void run_loop_to_crash(Loop handle, const Poll& poll, const OnMessage& on_messag
 [[noreturn]] void corrupt_event_bytes();
 
 struct attack_case {
-    std::string_view name;
-    Outcome expected;
-    void (*run)();
+    std::string_view const name;
+    Outcome const expected;
+    void (*const run)();
 };
 
 inline constexpr attack_case kAttacks[] = {

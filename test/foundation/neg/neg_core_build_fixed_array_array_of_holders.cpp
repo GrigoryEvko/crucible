@@ -15,11 +15,11 @@ struct Named {
 
 template <class Held>
 struct Wrap {
-    Held held;
+    Held held{};
 };
 
 struct BodyOfPointers {
-    Wrap<Named* [2]> holders;
+    Wrap<Named* [2]> holders{};
     void operator()(auto run) const noexcept { holders.held[0]->first = static_cast<int>(run.size()); }
 };
 

@@ -52,12 +52,12 @@ constexpr core::FpMode kUpward{.rounding = core::RoundingMode::RP};
 // base.
 struct FormRuns {
     // Drawn numbers: another direction of the rounding gives another sum.
-    core::HeapArray<float> drawn;
+    core::HeapArray<float> const drawn;
     // Subnormal numbers: a flush gives another sum.
-    core::HeapArray<float> tiny;
-    core::HeapArray<float> scan_of_tiny;
-    float sum_of_drawn;
-    float sum_of_tiny;
+    core::HeapArray<float> const tiny;
+    core::HeapArray<float> const scan_of_tiny;
+    float const sum_of_drawn;
+    float const sum_of_tiny;
 };
 
 [[nodiscard]] core::HeapArray<float> make_zeros(std::size_t count) noexcept {

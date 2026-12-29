@@ -263,8 +263,8 @@ struct Obligation {
     std::vector<std::vector<int>> result;
     int counter = 0;
     struct Frame {
-        int node;
-        std::size_t next_edge;
+        int const node;
+        std::size_t next_edge = 0;
     };
     for (std::size_t root = 0; root < count; ++root) {
         if (!member[root] || index[root] >= 0) continue;

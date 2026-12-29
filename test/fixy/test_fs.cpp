@@ -99,7 +99,7 @@ void fill_pattern(std::uint8_t* out, std::uint8_t salt) {
 // them back.  The durable file of test_os_durable_file syncs and commits.
 [[nodiscard]] int mint_file_writes_the_bytes(fs::TemporaryDirectory const& scratch) {
     IoBlockCtx ctx{eff::testing::test()};
-    std::uint8_t pattern[kPayloadBytes];
+    std::uint8_t pattern[kPayloadBytes]{};
     fill_pattern(pattern, 1);
 
     Opened<fs::FileOf<WriteCreate>> opened = opened_of(fs::mint_file_at<WriteCreate>(ctx, scratch.ref(), "plain"));
@@ -166,7 +166,7 @@ void fill_pattern(std::uint8_t* out, std::uint8_t salt) {
 // of the file, and an empty handle is refused with EBADF.
 [[nodiscard]] int full_reads_and_writes_round_trip(fs::TemporaryDirectory const& scratch) {
     IoBlockCtx ctx{eff::testing::test()};
-    std::uint8_t pattern[kPayloadBytes];
+    std::uint8_t pattern[kPayloadBytes]{};
     fill_pattern(pattern, 4);
     Opened<fs::FileOf<WriteTruncate>> writer = opened_of(fs::mint_file_at<WriteTruncate>(ctx, scratch.ref(), "full"));
     if (writer.error_number != 0) {

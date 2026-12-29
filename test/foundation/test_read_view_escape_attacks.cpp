@@ -29,10 +29,10 @@ using View = fp::ReadView<Region>;
 
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[attack-carries-view]: an attack carries a view out of its door in a std type or a raw address")
 struct HoldsUntyped {
-    void const* address;
+    void const* address = nullptr;
 };
 struct HoldsCall {
-    void (*call)();
+    void (*call)() = nullptr;
 };
 // A body that stores the address of its view in an object of the caller,
 // which it captures by reference.
@@ -42,8 +42,8 @@ struct KeepsAddress {
 };
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 struct Plain {
-    int count;
-    double mean;
+    int const count;
+    double const mean;
 };
 
 // ── Attacks that the door refuses ────────────────────────────────────

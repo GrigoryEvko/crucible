@@ -127,7 +127,7 @@ void test_bytes_of_a_record() {
     auto const image = ::foundation::core::bytes(record);
     static_assert(decltype(image)::extent == sizeof(Record));
     CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE[memcpy-model-bytes]: memcpy is the model of the bytes of an object")
-    unsigned char copied[sizeof(Record)];
+    unsigned char copied[sizeof(Record)]{};
     std::memcpy(copied, &record, sizeof(Record));
     std::size_t position = 0;
     for (std::byte const byte : image) {
@@ -311,7 +311,7 @@ void test_view_scans_agree_with_std(PropertyPlan const& plan) {
             auto const window = ::foundation::core::View<std::uint32_t const>{elements}.window(0, size).expect(
                 "the size is at most 64");
             CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE[std-algorithms-model]: the std algorithms are the model of the scans")
-            std::uint32_t model[64];
+            std::uint32_t model[64]{};
             std::size_t position = 0;
             for (std::uint32_t const value : elements) {
                 model[position] = value;

@@ -18,7 +18,7 @@ namespace eff = ::foundation::effects;
 template <class T>
 struct UnclassifiedWrapper {
     using value_type = T;
-    T held;
+    T held{};
 };
 
 // The brand of the holder of the message.

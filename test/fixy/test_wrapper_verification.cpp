@@ -67,8 +67,8 @@ inline constexpr auto any_value = [](auto const&) constexpr noexcept { return tr
 
 // Sixteen bytes, two words, ordered so Monotonic can carry it.
 struct TwoWords {
-    std::uint64_t first;
-    std::uint64_t second;
+    std::uint64_t first = 0;
+    std::uint64_t second = 0;
     constexpr auto operator<=>(TwoWords const&) const noexcept = default;
 };
 static_assert(sizeof(TwoWords) == 16);
@@ -562,8 +562,8 @@ static_assert(!satisfies_v<opaque_lifetime::PerRequest<int>, Lifetime_v::PER_FLE
 
 int main() {
     struct Leg {
-        const char* name;
-        bool (*run)();
+        const char* const name;
+        bool (*const run)();
     };
     constexpr Leg legs[] = {
         {"linear", smoke_linear},

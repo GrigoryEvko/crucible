@@ -290,13 +290,13 @@ namespace fe = ::foundation::effects;
 namespace fp = ::foundation::permissions;
 
 struct CarrierWitness {
-    std::meta::info entity;
-    std::meta::info witness;
+    std::meta::info const entity;
+    std::meta::info const witness;
 };
 
 struct StatedZero {
-    std::meta::info entity;
-    std::string_view reason;
+    std::meta::info const entity;
+    std::string_view const reason;
 };
 
 struct Verdict {
@@ -484,8 +484,8 @@ inline constexpr std::meta::info kCensusNamespaces[] = {
 // vocabulary a grade is spelled in, or the machinery that reads grades,
 // and none of their types is a value that crosses a kernel signature.
 struct StatedVocabulary {
-    std::meta::info ns;
-    std::string_view reason;
+    std::meta::info const ns;
+    std::string_view const reason;
 };
 
 inline constexpr std::string_view kGradeVocabulary =

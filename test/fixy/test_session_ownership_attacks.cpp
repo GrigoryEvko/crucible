@@ -144,7 +144,7 @@ struct Wrap {
     U inner;
 };
 struct HoldsPointer {
-    TX* token;
+    TX* token = nullptr;
 };
 struct HoldsReference {
     TX& token;

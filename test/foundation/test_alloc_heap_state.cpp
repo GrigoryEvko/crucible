@@ -795,8 +795,8 @@ constexpr core::FixedArray<RunShape, 3> kRunShapes{RunShape::in_order, RunShape:
 // The shape of the first six blocks of a run, which choose the walk, and the
 // shape of its other blocks.
 struct MixedRun {
-    RunShape head;
-    RunShape rest;
+    RunShape const head;
+    RunShape const rest;
 };
 constexpr std::size_t kHeadBlocks = 6;
 

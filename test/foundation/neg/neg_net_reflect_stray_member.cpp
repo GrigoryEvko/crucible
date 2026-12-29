@@ -10,7 +10,7 @@ struct Value {};
 
 struct[[= foundation::algebra::net::agent{}]] num {
     foundation::algebra::net::Give<Value> value;
-    int count;
+    int count = 0;
 };
 
 }  // namespace stray_member

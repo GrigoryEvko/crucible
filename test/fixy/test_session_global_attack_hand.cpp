@@ -263,9 +263,9 @@ static_assert(admits_binary_view<typename s::project_t<SessionOne, P>::local>);
 // ── Known limitations ────────────────────────────────────────────────
 
 struct KnownLimitation {
-    std::string_view attack;
-    std::string_view broken_condition;
-    bool (*still_succeeds)();
+    std::string_view const attack;
+    std::string_view const broken_condition;
+    bool (*const still_succeeds)();
 };
 
 // The door of fixy/session/ContextNet.h refuses the crossed contexts of

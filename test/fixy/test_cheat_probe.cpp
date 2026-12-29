@@ -123,7 +123,7 @@ static_assert(!fa::GradedWrapper<Cheat3_LyingForwarders>, "[CHEAT 3 ADMITTED] ly
 // Admitted, and stated so at the top of the file: the concept does not
 // see storage.
 struct Cheat4_NoSubstrateUsage {
-    int data;  // raw storage, not a graded_type member
+    int data = 0;  // raw storage, not a graded_type member
     using value_type = int;
     using lattice_type = One;
     using graded_type = SubstrateInt;
