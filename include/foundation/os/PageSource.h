@@ -101,8 +101,9 @@
 //   The kernel joins neighbor maps of one kind into one mapping.  An unmap inside
 //   one mapping leaves two, so the kernel refuses it with enomem while the process
 //   has its most mappings (vm.max_map_count).  A Reservation that ends has no owner
-//   that could keep its range, so a refusal there ends the process.  An owner that
-//   can keep the range asks try_unmap() first.
+//   that could keep its range, so the door of foundation/os/RangeEnd.h keeps it and
+//   unmaps it at a later end.  An owner that can use the range again asks
+//   try_unmap() first.
 //
 //   A map at an alignment takes more bytes than its range, and the door unmaps the
 //   edges: the head before the range and the tail after it.  An edge whose unmap the
@@ -682,6 +683,12 @@ struct MapEdges final {
     [[nodiscard]] constexpr bool is_empty() const noexcept { return head_pages == 0 && tail_pages == 0; }
 };
 
+// The bytes of a reservation with the edges that are still mapped.
+struct MappedBytes final {
+    std::uint8_t* first = nullptr;
+    ByteCount bytes{std::size_t{0}};
+};
+
 }  // namespace detail
 
 // The owner of one range of address space (the reservation).
@@ -708,8 +715,8 @@ public:
 
     // Unmaps the whole range with its edges, which resets its shadow in a build with
     // a sanitizer (the sanitizers).  A reservation that moved holds no range and
-    // unmaps nothing, with no call.  An unmap that the kernel refuses ends the
-    // process (the refused unmaps).
+    // unmaps nothing, with no call.  A range whose unmap the kernel refuses waits for
+    // a later end (the refused unmaps).
     ~Reservation() {
         if (first_ != nullptr) end_();
     }
@@ -892,8 +899,8 @@ private:
     // unmaps).  Complexity: one call for each edge.
     [[nodiscard, gnu::cold]] core::Result<core::Unit, Errno> give_edges_back_() noexcept;
 
-    // Unmaps the range and its edges in one call, or gives the refusal of the kernel.
-    [[nodiscard]] core::Result<core::Unit, Errno> unmap_whole_() const noexcept;
+    // The range and its edges, which one call unmaps.
+    [[nodiscard]] detail::MappedBytes mapped_() const noexcept;
 
     // The end of a reservation that holds a range.
     void end_() noexcept;

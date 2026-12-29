@@ -318,9 +318,9 @@ map_file_copy_(FileCopyKeys keys, std::size_t length, int protection, int flags,
 // Unmaps the length bytes at address, which a call of map_region_ gave.  The
 // kernel refuses an unmap with enomem when the process has its most mappings and
 // the range lies inside one mapping, because it joined the map with its neighbors.
-// Each other refusal names an address or a length that no map gave.  A refusal
-// ends the process, as the unmaps of foundation/os/PageSource.h and
-// GuardedRegion.h do.
+// The range then waits for a later unmap, and it keeps its file until then
+// (foundation/os/RangeEnd.h).  Each other refusal names an address or a length
+// that no map gave, and it ends the process.
 void unmap_region_(UnmapKey key, void* address, std::size_t length) noexcept;
 
 // Gives the kernel the advice, a MADV_* word, for the length bytes at

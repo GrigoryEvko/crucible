@@ -159,6 +159,8 @@ static_assert(kAdvisePopulateRead == MADV_POPULATE_READ,
 static_assert(kAdvisePopulateWrite == MADV_POPULATE_WRITE,
               "kAdvisePopulateWrite is not MADV_POPULATE_WRITE of <linux/mman.h>");
 static_assert(kAdviseCollapse == MADV_COLLAPSE, "kAdviseCollapse is not MADV_COLLAPSE of <linux/mman.h>");
+static_assert(kAdviseGuardInstall == MADV_GUARD_INSTALL,
+              "kAdviseGuardInstall is not MADV_GUARD_INSTALL of <linux/mman.h>");
 static_assert(kLockOnFault == MLOCK_ONFAULT, "kLockOnFault is not MLOCK_ONFAULT of <linux/mman.h>");
 static_assert(kRemapMayMove == MREMAP_MAYMOVE, "kRemapMayMove is not MREMAP_MAYMOVE of <linux/mman.h>");
 static_assert(kRemapFixed == MREMAP_FIXED, "kRemapFixed is not MREMAP_FIXED of <linux/mman.h>");

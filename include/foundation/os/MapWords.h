@@ -86,6 +86,7 @@ inline constexpr int kAdvisePopulateRead = 22;
 inline constexpr int kAdvisePopulateWrite = 23;
 inline constexpr int kAdviseDontNeedLocked = 24;
 inline constexpr int kAdviseCollapse = 25;
+inline constexpr int kAdviseGuardInstall = 102;
 
 // The calling thread in place of a descriptor of a process, for the first
 // argument of process_madvise.  PIDFD_SELF_THREAD.  Its value is the same in

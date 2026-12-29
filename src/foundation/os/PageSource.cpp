@@ -21,6 +21,7 @@
 #include <foundation/os/MemoryPolicyWords.h>
 #include <foundation/os/OpenFlags.h>
 #include <foundation/os/ProcessPath.h>
+#include <foundation/os/RangeEnd.h>
 #include <foundation/os/Syscall.h>
 #include <foundation/os/Vdso.h>
 
@@ -219,34 +220,23 @@ enum class CommitCount : std::uint8_t {
     return bytes_at(address);
 }
 
-// Unmaps bytes that the door mapped, or gives the error of the kernel, which
-// then left the map as it was.  The kernel refuses an unmap with enomem when the
-// process has its most mappings (vm.max_map_count) and the range lies inside one
-// mapping, because the two rests are one mapping more.  It joins neighbor maps of
-// one kind into one mapping, so a whole reservation can lie inside one.  Each
-// other error names an address or a count that no map of the door has.
-[[nodiscard]] core::Result<core::Unit, Errno> unmap_mapped(std::uint8_t* first, std::size_t bytes) noexcept {
-    return unit_of(raw_syscall(key_of<Syscall::munmap>(), first, bytes));
-}
-
-[[noreturn]] CRUCIBLE_COLD void die_refused_unmap(std::size_t bytes, Errno error) noexcept {
-    core::fatal("PageSource: the kernel refused the unmap of {} bytes that the door mapped, with the error {}.  The "
-                "error 12 tells that the process has its most mappings: raise vm.max_map_count, or lower the count "
-                "of the mappings.  Each other error names an address or a count that no map of the door has",
+[[noreturn]] CRUCIBLE_COLD void die_refused_edge(std::size_t bytes, Errno error) noexcept {
+    core::fatal("PageSource: the kernel refused the unmap of an edge of {} bytes that the door mapped, with the error "
+                "{}.  The error names an address or a count that no map of the door has",
                 bytes, static_cast<std::uint16_t>(error));
 }
 
 // The pages of an edge that stay after a refused unmap, which is each page of it while the
 // process has its most mappings.  Each other refusal ends the process.
 [[nodiscard]] CRUCIBLE_COLD std::uint16_t keep_edge(std::size_t bytes, std::size_t page_bytes, Errno refused) noexcept {
-    if (refused != Errno::enomem) die_refused_unmap(bytes, refused);
+    if (refused != Errno::enomem) die_refused_edge(bytes, refused);
     return core::saturating_narrow<std::uint16_t>(bytes / page_bytes);
 }
 
 // Unmaps an edge of a map, and gives the pages of it that stay mapped.
 [[nodiscard]] std::uint16_t unmap_edge(std::uint8_t* first, std::size_t bytes, std::size_t page_bytes) noexcept {
     if (bytes == 0) return 0;
-    core::Result<core::Unit, Errno> const unmapped = unmap_mapped(first, bytes);
+    core::Result<core::Unit, Errno> const unmapped = unmap_range(key_of<Syscall::munmap>(), first, ByteCount{bytes});
     if (unmapped.is_ok()) [[likely]] {
         return 0;
     }
@@ -263,15 +253,13 @@ core::Result<core::Unit, Errno> Reservation::give_edges_back_() noexcept {
     return core::err(Errno::enomem);
 }
 
-core::Result<core::Unit, Errno> Reservation::unmap_whole_() const noexcept {
-    std::uint8_t* first = first_;
-    std::size_t bytes = bytes_;
-    if (!edges_.is_empty()) [[unlikely]] {
-        std::size_t const head = edges_.head_pages * page_bytes_;
-        first -= head;
-        bytes += head + edges_.tail_pages * page_bytes_;
+detail::MappedBytes Reservation::mapped_() const noexcept {
+    if (edges_.is_empty()) [[likely]] {
+        return detail::MappedBytes{.first = first_, .bytes = ByteCount{bytes_}};
     }
-    return unmap_mapped(first, bytes);
+    std::size_t const head = edges_.head_pages * page_bytes_;
+    return detail::MappedBytes{.first = first_ - head,
+                               .bytes = ByteCount{head + bytes_ + edges_.tail_pages * page_bytes_}};
 }
 
 namespace {
@@ -369,15 +357,14 @@ core::Result<core::Unit, Errno> sleep_for(RefusalSleepKey /*key*/, Nanoseconds d
 }
 
 void Reservation::end_() noexcept {
-    core::Result<core::Unit, Errno> const unmapped = unmap_whole_();
-    if (unmapped.is_err()) [[unlikely]] {
-        die_refused_unmap(bytes_, unmapped.err().value_or(Errno::einval));
-    }
+    detail::MappedBytes const mapped = mapped_();
+    end_range(key_of<Syscall::munmap>(), mapped.first, mapped.bytes, RangeBacking::memory, "PageSource");
 }
 
 core::Result<core::Unit, Errno> Reservation::try_unmap() noexcept {
     if (first_ == nullptr) return core::Unit{};
-    CRUCIBLE_TRY(unmapped, unmap_whole_());
+    detail::MappedBytes const mapped = mapped_();
+    CRUCIBLE_TRY(unmapped, unmap_range(key_of<Syscall::munmap>(), mapped.first, mapped.bytes));
     static_cast<void>(unmapped);
     first_ = nullptr;
     bytes_ = 0;

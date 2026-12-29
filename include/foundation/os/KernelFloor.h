@@ -172,6 +172,9 @@ enum class KernelFlag : std::uint8_t {
     // MADV_COLLAPSE of the collapse door of fixy/os/Pages.h and of the
     // collapse of the page source door.
     advise_collapse,
+    // MADV_GUARD_INSTALL of a range that waits for its unmap, of
+    // foundation/os/RangeEnd.h.
+    advise_guard_install,
     // MLOCK_ONFAULT of the lock door of fixy/os/Pages.h.
     lock_on_fault,
     // MPOL_BIND and MPOL_MF_STRICT of the memory policy door.
@@ -455,6 +458,12 @@ inline constexpr KernelVersion kBpfAtomics{5, 12, 0};
                              .fallback = "The collapse door gives einval, and the collapse of the page source gives "
                                          "the base pages. The range keeps its pages of the base size until the THP "
                                          "daemon collapses them."};
+        case KernelFlag::advise_guard_install:
+            return FlagFloor{.release = {6, 13, 0},
+                             .need = FlagNeed::fallback,
+                             .word = "MADV_GUARD_INSTALL",
+                             .fallback = "A range whose unmap the kernel refused gives its frames back with "
+                                         "MADV_DONTNEED. A late read of the range then gives zero, and no fault."};
         case KernelFlag::lock_on_fault:
             return FlagFloor{.release = {4, 4, 0},
                              .need = FlagNeed::fallback,

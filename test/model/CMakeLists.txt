@@ -23,7 +23,8 @@ target_link_options(crucible_model_no_libtsan INTERFACE -fno-sanitize=all)
 # search faster.  The memory symbols take the flags of foundation_memory.
 set(_model_door_sources
   fixy/os/CounterTrap.cpp fixy/os/Futex.cpp fixy/os/RangeSnapshot.cpp fixy/os/RawThread.cpp fixy/os/ThreadBlock.cpp
-  foundation/os/Auxiliary.cpp foundation/os/GuardedRegion.cpp foundation/os/MemoryReport.cpp)
+  foundation/os/Auxiliary.cpp foundation/os/GuardedRegion.cpp foundation/os/MemoryReport.cpp
+  foundation/os/RangeEnd.cpp)
 list(TRANSFORM _model_door_sources PREPEND ${CMAKE_SOURCE_DIR}/src/)
 set(_model_memory ${CMAKE_SOURCE_DIR}/src/foundation/os/Memory.cpp)
 set_source_files_properties(${_model_memory} PROPERTIES
@@ -117,3 +118,4 @@ model_test(test_model_look)
 model_test(test_model_recall_gate)
 model_test(test_model_returned_blocks)
 model_test(test_model_segment_turns)
+model_test(test_model_range_table)

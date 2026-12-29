@@ -10,6 +10,7 @@
 #include <foundation/core/Choice.h>
 #include <foundation/core/Report.h>
 #include <foundation/os/MapWords.h>
+#include <foundation/os/RangeEnd.h>
 #include <foundation/os/Syscall.h>
 
 #include <cstddef>
@@ -90,7 +91,8 @@ enum class MapPlacement : std::uint8_t {
     core::Result<std::uint64_t, Errno> const opened = result_of(raw_syscall(
         detail::GuardedRegionKey::make_<Syscall::mprotect>(), first + kGuardBytes, rounded.raw(), kProtectReadWrite));
     if (opened.is_err()) {
-        static_cast<void>(raw_syscall(detail::GuardedRegionKey::make_<Syscall::munmap>(), first, total));
+        end_range(detail::GuardedRegionKey::make_<Syscall::munmap>(), first, core::ByteCount{total},
+                  RangeBacking::memory, "GuardedRegion");
         return core::err(opened.err().value_or(Errno::enomem));
     }
     return detail::GuardedRegionDoor::build(first, total);
@@ -106,19 +108,13 @@ enum class MapPlacement : std::uint8_t {
     return core::Unit{};
 }
 
-// Unmaps a map of the door of TOTAL bytes from FIRST.  OWNER names the class of
-// the region in the report of a refused unmap, which ends the process.  A region
-// whose usable bytes have access has two kinds of pages, so it lies in no single
-// mapping, and its unmap splits none.  A region after a refused access has one kind.
+// Ends a map of the door of TOTAL bytes from FIRST.  OWNER names the class of the
+// region.  A region whose usable bytes have access has two kinds of pages, so it lies
+// in no single mapping, and its unmap splits none.  A region after a refused access has
+// one kind, and the kernel can refuse its unmap (foundation/os/RangeEnd.h).
 void unmap_whole(char* first, std::size_t total, core::TextView owner) noexcept {
-    core::Result<std::uint64_t, Errno> const unmapped =
-        result_of(raw_syscall(detail::GuardedRegionKey::make_<Syscall::munmap>(), first, total));
-    if (unmapped.is_err()) {
-        core::fatal("{}: the unmap of a map that the door made failed with the error {}.  The error 12 tells that the "
-                    "process has its most mappings: raise vm.max_map_count, or lower the count of the mappings.  Each "
-                    "other error names an address or a count that no map of the door has",
-                    owner, static_cast<std::uint16_t>(unmapped.err().value_or(Errno::einval)));
-    }
+    end_range(detail::GuardedRegionKey::make_<Syscall::munmap>(), first, core::ByteCount{total}, RangeBacking::memory,
+              owner);
 }
 
 }  // namespace

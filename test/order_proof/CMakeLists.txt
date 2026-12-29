@@ -166,7 +166,8 @@ add_executable(order_prover
   ${CMAKE_SOURCE_DIR}/src/fixy/os/Args.cpp
   ${CMAKE_SOURCE_DIR}/src/fixy/os/Loader.cpp
   ${CMAKE_SOURCE_DIR}/src/foundation/os/GuardedRegion.cpp
-  ${CMAKE_SOURCE_DIR}/src/foundation/os/Heap.cpp)
+  ${CMAKE_SOURCE_DIR}/src/foundation/os/Heap.cpp
+  ${CMAKE_SOURCE_DIR}/src/foundation/os/RangeEnd.cpp)
 order_release_code(order_prover -O2 v2)
 target_compile_options(order_prover PRIVATE -UNDEBUG)
 target_link_libraries(order_prover PRIVATE sail_x86_model)

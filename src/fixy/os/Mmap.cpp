@@ -8,10 +8,11 @@
 
 #include <fixy/os/Fs.h>
 #include <foundation/core/Choice.h>
-#include <foundation/core/Report.h>
+#include <foundation/core/Quantity.h>
 #include <foundation/os/Auxiliary.h>
 #include <foundation/os/Errno.h>
 #include <foundation/os/MapWords.h>
+#include <foundation/os/RangeEnd.h>
 #include <foundation/os/Syscall.h>
 
 #include <cstddef>
@@ -141,15 +142,8 @@ core::Result<void*, os::Errno> map_file_copy_(FileCopyKeys keys, std::size_t len
 }
 
 void unmap_region_(UnmapKey key, void* address, std::size_t length) noexcept {
-    os::result_of(os::raw_syscall(::fixy::granted_call(key), address, length))
-        .match([](std::uint64_t) noexcept {},
-               [length](os::Errno error) noexcept {
-                   core::fatal("OwnedMmap: the unmap of {} bytes that a door mapped failed with the error {}.  The "
-                               "error 12 tells that the process has its most mappings: raise vm.max_map_count, or "
-                               "lower the count of the mappings.  Each other error names an address or a length that "
-                               "no map gave",
-                               length, os::error_number(error));
-               });
+    os::end_range(::fixy::granted_call(key), address, core::ByteCount{length}, os::RangeBacking::may_be_file,
+                  "OwnedMmap");
 }
 
 core::Result<core::Unit, os::Errno> advise_region_(AdviseKey key, void* address, std::size_t length,
