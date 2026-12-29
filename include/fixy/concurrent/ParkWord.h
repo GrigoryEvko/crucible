@@ -98,8 +98,11 @@
 //                  deadline ends that park.  In practice the next notify ends it
 //                  sooner, because it finds the mark, but no order of the memory
 //                  promises that.
-//   So a brief park delays an item by its deadline at most, and it loses none.  A
-//   park with no deadline, or with one further away, has no such bound, and it
+//   So a brief park loses no item, and it delays one until a later notify or until
+//   the kernel ends the sleep at the deadline.  The kernel can end the sleep later
+//   than the deadline, and much later on a loaded host.  So a cause that cannot wait
+//   calls wake(), and no caller takes the deadline for a bound of the delay.  A park
+//   with no deadline, or with one further away, can sleep on beside an item, so it
 //   takes the heavy side.  The type of the deadline holds the two apart.
 //
 // Seed
@@ -227,9 +230,10 @@ enum class ParkEnd : std::uint8_t {
 };
 
 // A deadline at most kMostNanos after the read of the clock that made it (the brief park).
-// Only after() makes one, and a read of the clock that fails gives none.  So a park with one
-// has an end near its start.  A deadline that its owner kept for some time lies nearer still,
-// or in the past, and the wait then ends at once.
+// Only after() makes one, and a read of the clock that fails gives none.  So the kernel gets
+// a deadline near the start of the park, and it can end the sleep later than that.  A deadline
+// that its owner kept for some time lies nearer still, or in the past, and the wait then ends
+// at once.
 class BriefDeadline final {
 public:
     static constexpr std::int64_t kMostNanos = 1000000;

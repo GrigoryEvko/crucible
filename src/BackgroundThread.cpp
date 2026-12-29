@@ -194,11 +194,11 @@ inline constexpr ::foundation::os::WakeWeight kRecordPathWakeWeight{std::uint32_
                        });
 }
 
-// The most time that an op waits in the ring for more ops.  Each end of a park
+// The deadline of an op that waits in the ring for more ops.  Each end of a park
 // costs one round of wakes through the four stages, some tens of microseconds
 // of processor time, so one round in each millisecond is some percent of a
-// core.  A program with no exit of a forward gets its region later by at most
-// this time and the wake of the drain.
+// core.  A program with no exit of a forward gets its region later by this time
+// and the wake of the drain, which the kernel can delay on a loaded host.
 inline constexpr uint64_t kOpAgeLimitNanos = 1000000;
 
 // The most ops that wait in the ring for a drain that takes ops.  Ops that all
@@ -219,7 +219,9 @@ static_assert(uint64_t{kWaitOps} * kMaxOpRecords <= MetaLog::SEGMENT_RECORDS
 //               wake.  A burst wakes the stage at its kWaitOps-th op, so the ring
 //               keeps the rest of its room for the time of that wake.  The park
 //               interrupts no thread of the program.  The record of that op can
-//               miss the park, and then a later record or the deadline ends it
+//               miss the park, and then a later record or the deadline ends it.
+//               The ring keeps the ops until then, and each later record reads
+//               the word, so a late end of the park loses no op
 //   idle        one op, with no deadline.  A drain is idle when its last pop
 //               found no op and no ask, so a program that pauses for longer
 //               than the age limit pays one wake at its next op, and a program
