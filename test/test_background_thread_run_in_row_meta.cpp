@@ -203,9 +203,10 @@ auto with_idle_thread(crucible::test::RigLog& metalog, crucible::PipelineLimits 
         [&work](crucible::test::RigLog& log, BackgroundThread const& /*bt*/, auto& stopped) noexcept {
             BuiltRegion::Parts region = work.build_region(stopped, log.view());
             PublishedBytes bytes{.built = ::fixy::Quantity<::fixy::unit::Byte, size_t>{region.parcel.retained_bytes()}};
+            crucible::PlannedRegion planned = test_background_thread_run_in_row::plan_parts(std::move(region));
             stopped.run_on_publish_stage([&](BackgroundThread::PublishStageView& owner,
                                              BackgroundThread::PublishStage const& stage) noexcept {
-                owner.publish_region(test_background_thread_run_in_row::make_region_ctx(), stage, std::move(region),
+                owner.publish_region(test_background_thread_run_in_row::make_region_ctx(), stage, std::move(planned),
                                      StreamPoint{}, {});
                 CRUCIBLE_TEST_ASSERT(kTest, owner.region_count(stage) == 1u && "the store holds the published region");
                 bytes.stored = owner.region_bytes(stage);
@@ -658,7 +659,8 @@ static void check_publish_stage_releases_in_order(crucible::test::RigLog& log, S
     stopped.with_trace_build_state(build);
     CRUCIBLE_TEST_ASSERT(kTest, log.total_released() == MetaIndex{0});
 
-    BuiltRegion::Parts first_region = std::move(first_built).expect("the first epoch built the region");
+    crucible::PlannedRegion first_region =
+        plan_parts(std::move(first_built).expect("the first epoch built the region"));
     stopped.run_on_publish_stage(
         [&](BackgroundThread::PublishStageView& owner, BackgroundThread::PublishStage const& stage) noexcept {
             owner.publish_region(test_background_thread_run_in_row::make_region_ctx(), stage, std::move(first_region),
@@ -764,6 +766,16 @@ void test_pipeline_releases_after_overflow() {
                         static_cast<unsigned long long>(rig.log_total_released().raw()));
 }
 
+// The region of the last publish on a handle of a stop.  The job keeps the
+// region, so the link names a region that the store keeps.
+template <class Stopped>
+[[nodiscard]] static crucible::ConstRegionLink keep_published_region(Stopped& stopped) noexcept {
+    return stopped.run_on_publish_stage(
+        [](BackgroundThread::PublishStageView& owner, BackgroundThread::PublishStage const& stage) noexcept {
+            return owner.keep_active_region(stage);
+        });
+}
+
 // The ops of the region of a built graph hold a copy of the run of the metadata
 // log that the build read.  The floor of a later commit marker releases the
 // run, and the foreground then writes new records over it.  The region lives as
@@ -814,17 +826,17 @@ static void check_built_graph_owns_its_metadata(crucible::test::RigLog& metalog,
     BuiltRegion::Parts parts = std::move(built_parts).expect("the epoch built the region");
     ::fixy::Address const first_op_address =
         ::fixy::address_of(parts.ops().get(0).expect("the region of the build holds op 0"));
+    crucible::PlannedRegion planned = plan_parts(std::move(parts));
 
     // The region of the publish holds the same ops, and a release to the end
-    // of the run moves the tail past it.  The job keeps the region, so the
-    // link that it gives names a region that the store keeps.
-    const crucible::ConstRegionLink published = stopped.run_on_publish_stage(
+    // of the run moves the tail past it.
+    stopped.run_on_publish_stage(
         [&](BackgroundThread::PublishStageView& owner, BackgroundThread::PublishStage const& stage) noexcept {
-            owner.publish_region(test_background_thread_run_in_row::make_region_ctx(), stage, std::move(parts),
+            owner.publish_region(test_background_thread_run_in_row::make_region_ctx(), stage, std::move(planned),
                                  StreamPoint{}, {});
             owner.release_meta_log(stage, MetaIndex{OPS});
-            return owner.keep_active_region(stage);
         });
+    const crucible::ConstRegionLink published = keep_published_region(stopped);
     const crucible::DagRef<const crucible::RegionNode> region =
         crucible::ConstRegionLink{published}.expect("the publish gives the active region");
     CRUCIBLE_TEST_ASSERT(kTest, ::fixy::address_of(::fixy::to(region->op_at(0))) == first_op_address);
@@ -883,11 +895,11 @@ static void check_build_and_release_pass_two_to_the_32(crucible::test::RigLog& m
         });
     };
     stopped.with_trace_build_state(build);
-    BuiltRegion::Parts parts = std::move(built_parts).expect("the epoch built the region");
+    crucible::PlannedRegion planned = plan_parts(std::move(built_parts).expect("the epoch built the region"));
 
     stopped.run_on_publish_stage(
         [&](BackgroundThread::PublishStageView& owner, BackgroundThread::PublishStage const& stage) noexcept {
-            owner.publish_region(test_background_thread_run_in_row::make_region_ctx(), stage, std::move(parts),
+            owner.publish_region(test_background_thread_run_in_row::make_region_ctx(), stage, std::move(planned),
                                  StreamPoint{}, {});
             owner.release_meta_log(stage, MetaIndex{run_end});
         });
@@ -1001,31 +1013,98 @@ void test_publish_adds_no_block_to_the_region_arena() {
     ::fixy::check::pass(kTest, "  publish_adds_no_block_to_the_region_arena: PASSED\n");
 }
 
-// The bytes of the publish scratch, which a job reads through either handle.
+// Publishes a region of two ops on the handle of a stop, and checks each field
+// of its plan.  The first op reads a tensor that no op of the region makes.  The
+// second op makes its output on a device.
+template <class Stopped>
+static void check_published_plan(crucible::test::RigLog& metalog, Stopped& stopped) noexcept {
+    using namespace meta_rig;
+    constexpr int8_t DEVICE_INDEX = 1;
+    Work work;
+    {
+        const ::fixy::FixedArray<crucible::TensorMeta, 2> records{output_meta(7), output_meta(0)};
+        const MetaIndex index = metalog.append_metas(records.view());
+        TraceRing::Entry entry = Work::output_entry(0);
+        entry.num_inputs = 1;
+        work.push_row(entry, index, crucible::OpDepth{});
+    }
+    {
+        crucible::TensorMeta on_device = output_meta(1);
+        on_device.device_type = crucible::DeviceType::CUDA;
+        on_device.device_idx = DEVICE_INDEX;
+        const ::fixy::FixedArray<crucible::TensorMeta, 1> records{on_device};
+        work.push_row(Work::output_entry(1), metalog.append_metas(records.view()), crucible::OpDepth{});
+    }
+    crucible::PlannedRegion planned = plan_parts(work.build_region(stopped, metalog.view()));
+    stopped.run_on_publish_stage(
+        [&planned](BackgroundThread::PublishStageView& owner, BackgroundThread::PublishStage const& stage) noexcept {
+            owner.publish_region(test_background_thread_run_in_row::make_region_ctx(), stage, std::move(planned),
+                                 StreamPoint{}, {});
+        });
+    const crucible::ConstRegionLink published = keep_published_region(stopped);
+    const crucible::DagRef<const crucible::RegionNode> region =
+        crucible::ConstRegionLink{published}.expect("the publish gives the active region");
+    const crucible::PlanLink link = region->plan.option();
+    crucible::MemoryPlan const& plan = *crucible::PlanLink{link}.expect("the packing took the slots of the region");
+
+    CRUCIBLE_TEST_ASSERT(kTest, plan.num_slots() == 3 && plan.num_external == 1);
+    CRUCIBLE_TEST_ASSERT(kTest, plan.device_type == crucible::DeviceType::CUDA && plan.device_idx == DEVICE_INDEX);
+    BackgroundThread::PlanTarget const target = stopped.plan_target();
+    CRUCIBLE_TEST_ASSERT(kTest, plan.rank == target.rank && plan.world_size == target.world_size
+                                    && plan.device_capability == target.device_capability.value());
+    uint64_t highest_end = 0;
+    for (crucible::TensorSlot const& slot : plan.slots.view()) {
+        if (!slot.is_external) highest_end = ::fixy::max(highest_end, slot.offset_bytes + slot.nbytes);
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, highest_end > 0 && plan.pool_bytes == highest_end
+                                    && "the pool of the plan is not the one of its slots");
+}
+
+// The publish writes the figures of the packing into the plan, and the target
+// of the last start.  Each part of the target has a value of its own, so a
+// swap of two parts fails the test.
+void test_publish_writes_each_field_of_a_plan() {
+    meta_rig::seal_global_tables();
+    crucible::test::RigLog metalog{};
+    meta_rig::with_idle_thread(metalog, crucible::PipelineLimits{},
+                               [](crucible::test::RigLog& log, BackgroundThread const& /*bt*/, auto& stopped) noexcept {
+                                   auto running = std::move(stopped).start(
+                                       ::fixy::InitLoadCtx{::foundation::effects::testing::init()},
+                                       BackgroundThread::PlanTarget{.rank = 3, .world_size = 5});
+                                   auto stopped_again = std::move(running).stop();
+                                   CRUCIBLE_TEST_ASSERT(kTest, stopped_again.plan_target().rank == 3);
+                                   check_published_plan(log, stopped_again);
+                               });
+
+    ::fixy::check::pass(kTest, "  publish_writes_each_field_of_a_plan:       PASSED\n");
+}
+
+// The bytes of the regions of the store, which a job reads through either handle.
 template <class Handle>
-static Bytes publish_scratch_bytes(Handle& handle) noexcept {
+static Bytes stored_region_bytes(Handle& handle) noexcept {
     Bytes bytes{size_t{0}};
     handle.run_on_publish_stage(
         [&bytes](BackgroundThread::PublishStageView& owner, BackgroundThread::PublishStage const& stage) noexcept {
-            bytes = owner.publish_scratch_retained_bytes(stage);
+            bytes = owner.region_bytes(stage);
         });
     return bytes;
 }
 
-// While the pipeline runs, a job runs on the publish stage, between two
-// publications.  The publish stage writes the publish scratch at each publish,
-// and the thread of the Running handle reads the bytes of that scratch in a
+// While the pipeline runs, a job runs on the publish stage, between two turns of
+// the stage.  The publish stage writes the region store at each publish, and the
+// thread of the Running handle reads the bytes of the regions of the store in a
 // job.  The mailbox of the jobs orders the two, so the thread sanitizer reports
-// no race.  Each region has a slot, so its publish computes a plan in the
-// scratch.  The bytes of the build scratch have no door of a Running handle.
-// The Stopped handle of the stop reads them.
+// no race.  The uncompiled queue keeps each region of the run, so the bytes only
+// grow.  The bytes of the build scratch have no door of a Running handle.  The
+// Stopped handle of the stop reads them.
 template <class Running>
-static void check_scratch_bytes_beside_a_publish(crucible::test::TraceRig& rig, BackgroundThread const& bt,
-                                                 Running running) noexcept {
+static void check_region_bytes_beside_a_publish(crucible::test::TraceRig& rig, BackgroundThread const& bt,
+                                                Running running) noexcept {
     using namespace meta_rig;
     constexpr uint32_t OPS_PER_ITER = 8;
     constexpr uint32_t ITERS = 32;
-    Bytes last = publish_scratch_bytes(running);
+    static_assert(ITERS <= crucible::PipelineLimits::DEFAULT_UNCOMPILED_QUEUE);
+    Bytes last = stored_region_bytes(running);
     for (uint32_t iter = 0; iter < ITERS; ++iter) {
         for (uint32_t op = 0; op < OPS_PER_ITER; ++op) {
             const ::fixy::FixedArray<crucible::TensorMeta, 1> record{output_meta(op)};
@@ -1040,8 +1119,8 @@ static void check_scratch_bytes_beside_a_publish(crucible::test::TraceRig& rig, 
             CRUCIBLE_TEST_ASSERT(kTest,
                                  rig.append_entry(entry, index, crucible::ScopeHash{0}, crucible::CallsiteHash{0}));
         }
-        const Bytes bytes = publish_scratch_bytes(running);
-        CRUCIBLE_TEST_ASSERT(kTest, bytes >= last && "the publish scratch keeps its first block");
+        const Bytes bytes = stored_region_bytes(running);
+        CRUCIBLE_TEST_ASSERT(kTest, bytes >= last && "the store released a region of the queue");
         last = bytes;
     }
     const uint64_t target = rig.ring_total_produced();
@@ -1050,21 +1129,21 @@ static void check_scratch_bytes_beside_a_publish(crucible::test::TraceRig& rig, 
     }
     CRUCIBLE_TEST_ASSERT(kTest, bt.uncompiled_regions().total() > 0u && "the pipeline published no region");
     auto stopped = std::move(running).stop();
-    CRUCIBLE_TEST_ASSERT(kTest, publish_scratch_bytes(stopped) > Bytes{size_t{0}} && "no publish used the scratch");
+    CRUCIBLE_TEST_ASSERT(kTest, stored_region_bytes(stopped) > Bytes{size_t{0}} && "the store holds no region");
     CRUCIBLE_TEST_ASSERT(kTest,
                          stopped.build_scratch_retained_bytes() > Bytes{size_t{0}} && "no build used the scratch");
 }
 
-void test_scratch_bytes_beside_a_publish() {
+void test_region_bytes_beside_a_publish() {
     crucible::test::TraceRig rig{};
     crucible::with_background_thread(
         ::foundation::effects::testing::test().alloc, rig.ring_side(), rig.log_side(), {},
         [&rig](BackgroundThread const& bt, auto stopped) noexcept {
-            check_scratch_bytes_beside_a_publish(
+            check_region_bytes_beside_a_publish(
                 rig, bt, std::move(stopped).start(::fixy::InitLoadCtx{::foundation::effects::testing::init()}));
         });
 
-    ::fixy::check::pass(kTest, "  scratch_bytes_beside_a_publish:            PASSED\n");
+    ::fixy::check::pass(kTest, "  region_bytes_beside_a_publish:             PASSED\n");
 }
 
 // With no foreground, the store keeps the regions of the uncompiled queue and
@@ -1088,9 +1167,10 @@ static void check_store_releases_what_left_the_queue(crucible::test::RigLog& met
         work.push_op_with_scalars(0, static_cast<int64_t>(publish.raw()), 7);
         BuiltRegion::Parts region = work.build_region(stopped, metalog.view());
         hashes.set(publish, region.content_hash);
+        crucible::PlannedRegion planned = plan_parts(std::move(region));
         const auto publish_and_check = [&](BackgroundThread::PublishStageView& owner,
                                            BackgroundThread::PublishStage const& stage) noexcept {
-            owner.publish_region(test_background_thread_run_in_row::make_region_ctx(), stage, std::move(region),
+            owner.publish_region(test_background_thread_run_in_row::make_region_ctx(), stage, std::move(planned),
                                  StreamPoint{}, {});
             const uint32_t published = static_cast<uint32_t>(publish.raw()) + 1u;
             const uint32_t queued = ::fixy::min(published, capacity);

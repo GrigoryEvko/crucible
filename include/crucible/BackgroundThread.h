@@ -582,8 +582,9 @@ struct PlanFigures {
     ::fixy::FixedArray<uint8_t, 2> pad{};
 };
 
-// How PlannedRegion::pack runs the packing: in one step, or in a step for each
-// slot.  The two give the same offsets (src/PlanPacking.h).
+// How PlannedRegion::pack and BackgroundThread::compute_memory_plan run the
+// packing: in one step, or in a step for each slot.  The two give the same
+// offsets (src/PlanPacking.h).
 enum class PackingSteps : uint8_t {
     whole,
     one_slot,
@@ -3252,7 +3253,8 @@ public:
     // plan (MemoryPlan::slots is a run slot of a frame).
     CRUCIBLE_UNSAFE_BUFFER_USAGE [[nodiscard]] static ::fixy::Result<DagRef<MemoryPlan>, PlanRefusal>
     compute_memory_plan(::foundation::effects::Alloc a, PlanTarget target, DagRef<MemoryPlan> plan_storage,
-                        ::fixy::ArenaRun<TensorSlot, DagArena> slots) noexcept;
+                        ::fixy::ArenaRun<TensorSlot, DagArena> slots,
+                        PackingSteps steps = PackingSteps::whole) noexcept;
 
 private:
     // The stop hook of the pipeline thread (the thread of an owner of

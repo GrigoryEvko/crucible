@@ -487,7 +487,6 @@ static FamilyRun run_family_a(crucible::PipelineLimits const& limits, uint32_t i
                           .scratch = stopped_again.build_scratch_retained_bytes()};
             stopped_again.run_on_publish_stage([&run](BackgroundThread::PublishStageView& owner,
                                                       BackgroundThread::PublishStage const& stage) noexcept {
-                run.scratch = ::fixy::saturating_add(run.scratch, owner.publish_scratch_retained_bytes(stage));
                 run.stored = owner.region_count(stage);
                 run.dropped = owner.regions_dropped_full(stage);
             });
@@ -495,10 +494,9 @@ static FamilyRun run_family_a(crucible::PipelineLimits const& limits, uint32_t i
         });
 }
 
-// A long run keeps the bytes of its scratch arenas.  The build stage ends an
-// epoch of its scratch arena after each work item, and the publish stage ends
-// an epoch of its own after each memory plan.  Each arena then keeps the
-// pages of its largest epoch, and no more pages for each region.  A short run
+// A long run keeps the bytes of its scratch arena.  The build stage ends an
+// epoch of the arena after each work item.  The arena then keeps the pages of
+// its largest epoch, and no more pages for each region.  A short run
 // of the same trace has the same largest epoch, so the two runs keep the same
 // bytes.  The run has no foreground, so the region store releases each
 // region that neither the uncompiled queue nor the last publish holds.

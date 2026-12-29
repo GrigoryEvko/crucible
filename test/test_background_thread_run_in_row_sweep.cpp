@@ -271,9 +271,11 @@ template <class Stopped>
 template <class Handle>
 void publish(Handle& handle, BuiltRegion::Parts region,
              crucible::StreamPoint point = crucible::StreamPoint{}) noexcept {
-    handle.run_on_publish_stage([&region, point](BackgroundThread::PublishStageView& owner,
-                                                 BackgroundThread::PublishStage const& stage) noexcept {
-        owner.publish_region(test_background_thread_run_in_row::make_region_ctx(), stage, std::move(region), point, {});
+    crucible::PlannedRegion planned = test_background_thread_run_in_row::plan_parts(std::move(region));
+    handle.run_on_publish_stage([&planned, point](BackgroundThread::PublishStageView& owner,
+                                                  BackgroundThread::PublishStage const& stage) noexcept {
+        owner.publish_region(test_background_thread_run_in_row::make_region_ctx(), stage, std::move(planned), point,
+                             {});
     });
 }
 

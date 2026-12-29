@@ -2616,6 +2616,14 @@ crucible_neg_compile_test(neg_build_state_with_the_detect_proof
 crucible_neg_compile_test(neg_built_region_buffer_assignment
   "crucible::BuiltRegion::parcel_. is private within this context"
   "neg_built_region_buffer_assignment\\.cpp:14:[0-9]+: error:")
+# The publish takes a planned region with no test of its packing, so only the
+# last step of a packing makes one, and the figures stay beside their own slots.
+crucible_neg_compile_test(neg_planned_region_from_the_parts_of_a_build
+  "crucible::PlannedRegion::PlannedRegion\\(crucible::BuiltRegion::Parts&&, .*\\). is private within this context"
+  "neg_planned_region_from_the_parts_of_a_build\\.cpp:14:[0-9]+: error:")
+crucible_neg_compile_test(neg_planned_region_with_the_figures_of_another
+  "crucible::PlannedRegion::PlannedRegion\\(crucible::BuiltRegion::Parts&&, .*\\). is private within this context"
+  "neg_planned_region_with_the_figures_of_another\\.cpp:18:[0-9]+: error:")
 crucible_neg_compile_test(neg_publish_job_captures_this
   "static assertion failed: run_on_publish_stage: the body captures .this. \\(field __this, type \\{anonymous\\}::Owner\\*\\)"
   "Capture the parts that the body uses, not the whole object")
@@ -2645,12 +2653,12 @@ crucible_neg_compile_test(neg_trace_build_frame_starts_the_pipeline
   "static assertion failed: with_trace_build_state: a capture of the body reaches the state of the trace build"
   "Capture the parts that the body uses")
 # The bytes of the build scratch belong to a run of the pipeline, so only a
-# Stopped handle reads them.  A job writes the publish scratch with no pipeline
-# too, so that read takes the publish-stage proof.
+# Stopped handle reads them.  A job writes the region store with no pipeline
+# too, so a read of the store takes the publish-stage proof.
 crucible_neg_compile_test(neg_background_thread_build_scratch_of_a_running_pipeline
   "const class crucible::BackgroundThread::Running<.anonymous.::Scope>. has no member named .build_scratch_retained_bytes."
   "neg_background_thread_build_scratch_of_a_running_pipeline\\.cpp:15:[0-9]+: error:")
-crucible_neg_compile_test(neg_background_thread_publish_scratch_with_a_stopped_handle
+crucible_neg_compile_test(neg_background_thread_region_bytes_with_a_stopped_handle
   "cannot convert .const crucible::BackgroundThread::Stopped<.anonymous.::Scope>. to .const crucible::BackgroundThread::PublishStage&."
   "initializing argument 1 of")
 # The proof of the one writer of a counter of a stage comes only from the

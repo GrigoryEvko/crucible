@@ -439,10 +439,9 @@ int run_bench(::fixy::os::Args const& arguments) {
                 const ::fixy::View<TensorSlot> copy = copy_run.view();
                 ::fixy::copy(copy, slots.view()).expect("the copy holds one entry for each slot");
                 const DagRef<MemoryPlan> plan_storage = slot_arena.make<MemoryPlan>(test.alloc);
-                const DagRef<MemoryPlan> plan =
-                    BackgroundThread::compute_memory_plan(test.alloc, BackgroundThread::PlanTarget{}, plan_storage,
-                                                          copy_run)
-                        .expect("the slots of the bench fit in 64 bits");
+                const DagRef<MemoryPlan> plan = BackgroundThread::compute_memory_plan(
+                                                    test.alloc, BackgroundThread::PlanTarget{}, plan_storage, copy_run)
+                                                    .expect("the slots of the bench fit in 64 bits");
                 bench::do_not_optimize(plan);
             });
         }());

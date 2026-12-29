@@ -1492,8 +1492,7 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
         return StageStep::Next;
     };
 
-    const auto publish_message = [&owner, &idle, &ctx,
-                                  &keep_or_publish](::fixy::Box<BgGraphPublish> item) noexcept {
+    const auto publish_message = [&owner, &idle, &ctx, &keep_or_publish](::fixy::Box<BgGraphPublish> item) noexcept {
         idle.reset();
 
         // The stage takes the message out of its Box, so it holds the message

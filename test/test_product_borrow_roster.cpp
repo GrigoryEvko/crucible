@@ -37,7 +37,7 @@
 
 namespace {
 
-constexpr std::size_t kRosterRows = 96;
+constexpr std::size_t kRosterRows = 97;
 
 using ::borrow_roster::BorrowForm;
 using ::borrow_roster::forms_of;
@@ -74,6 +74,8 @@ constexpr ::fixy::FixedArray<RosterRow, kRosterRows> kBorrowRoster{
               "predicate reads such an element as a borrow (foundation/core/ArenaFrame.h)."},
     RosterRow{"crucible::BuiltRegion::Parts", forms_of(link_in_region),
               "The parcel of a BuiltRegion owns its arena, and its DAG elements link inside it."},
+    RosterRow{"crucible::PlannedRegion", forms_of(link_in_region),
+              "The parts of a BuiltRegion own the arena of its parcel, and the DAG elements link inside it."},
     RosterRow{"crucible::QueuedRegion", forms_of(link_in_region),
               "The memory of a published region holds the push of the region beside its parts, so the link of the "
               "node ends with the arena of the parts."},

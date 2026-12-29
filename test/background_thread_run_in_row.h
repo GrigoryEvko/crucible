@@ -34,6 +34,11 @@ namespace test_background_thread_run_in_row {
         bg_load_ctx());
 }
 
+// The region of the parts after its packing, for a test that publishes a region of its own.
+[[nodiscard]] inline ::crucible::PlannedRegion plan_parts(::crucible::BuiltRegion::Parts parts) {
+    return ::crucible::PlannedRegion::pack(::foundation::effects::testing::test().alloc, std::move(parts));
+}
+
 // The drain loop behind run_in_row
 // (test_background_thread_run_in_row_drain.cpp).
 void test_t04_runtime_smoke();
@@ -52,9 +57,9 @@ void test_long_run_keeps_its_scratch();
 void test_limits_refuse_what_passes_them(::fixy::TestRunnerCtx const& test);
 
 // The release of the metadata log, the copy of its records that a built
-// graph holds, the bytes of the arena of a published region, the bytes of the
-// scratch arenas beside a publish, and the regions that the store releases
-// (test_background_thread_run_in_row_meta.cpp).
+// graph holds, the bytes of the arena of a published region, the fields of its
+// plan, the bytes of the store beside a publish, and the regions that the store
+// releases (test_background_thread_run_in_row_meta.cpp).
 void test_overflow_build_leaves_tail();
 void test_opaque_op_builds();
 void test_meta_out_of_order_refuses_the_build();
@@ -68,7 +73,8 @@ void test_built_graph_owns_its_metadata();
 void test_build_and_release_pass_two_to_the_32();
 void test_scalars_of_an_op_with_no_tensors();
 void test_publish_adds_no_block_to_the_region_arena();
-void test_scratch_bytes_beside_a_publish();
+void test_publish_writes_each_field_of_a_plan();
+void test_region_bytes_beside_a_publish();
 void test_store_releases_what_left_the_queue();
 
 // The sweep of the region store with a foreground

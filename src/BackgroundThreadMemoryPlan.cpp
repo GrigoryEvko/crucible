@@ -228,16 +228,13 @@ RegionPacker::Begun RegionPacker::begin_(::foundation::effects::Alloc a, ::fixy:
                 a, ::fixy::HeapCount<uint32_t>::of_width(blocks * plan_blocks::kBlockNumbers), uint32_t{0});
             ::fixy::HeapArray<BlockHead> heads =
                 ::fixy::mint_heap_array(a, ::fixy::HeapCount<BlockHead>::of_width(blocks), BlockHead{});
-            return SlotPacking{facts.figures,   facts.num_ops,
-                               std::move(ids),  OpTops{a, facts.num_ops},
+            return SlotPacking{facts.figures,   facts.num_ops,   std::move(ids), OpTops{a, facts.num_ops},
                                std::move(rows), std::move(heads)};
         },
         [](PlanRefusal refusal) noexcept -> Begun { return SlotPacking::End{::fixy::err(refusal)}; });
 }
 
-std::size_t SlotPacking::round_end_() const noexcept {
-    return ::fixy::min(round_begin_ + kRoundSlots, ids_.size());
-}
+std::size_t SlotPacking::round_end_() const noexcept { return ::fixy::min(round_begin_ + kRoundSlots, ids_.size()); }
 
 template <class Pace>
 ::fixy::Option<SlotPacking::End> SlotPacking::advance(::foundation::effects::Alloc a, ::fixy::View<TensorSlot> slots,
@@ -263,10 +260,10 @@ template <class Pace>
     const std::size_t round_end = round_end_();
     const ::fixy::View<uint32_t const> order = ids_.view();
     bool is_in_pool = true;
-    rows_ = ::fixy::with_mut(
-        std::move(rows_), [&heads = heads_, &floors = floors_, &next = next_, &pool_end = pool_end_,
-                           &block_count = block_count_, &tops = std::as_const(tops_), &is_in_pool, slots, order,
-                           round_end, &pace](auto row_run) noexcept {
+    rows_ =
+        ::fixy::with_mut(std::move(rows_), [&heads = heads_, &floors = floors_, &next = next_, &pool_end = pool_end_,
+                                            &block_count = block_count_, &tops = std::as_const(tops_), &is_in_pool,
+                                            slots, order, round_end, &pace](auto row_run) noexcept {
             heads = ::fixy::with_mut(std::move(heads), [&](auto head_run) noexcept {
                 PlacedBlocks placed{std::move(row_run), std::move(head_run), block_count};
                 for (std::size_t placed_here = 1; next < round_end; ++placed_here) {
@@ -346,8 +343,8 @@ PlanPacking::PlanPacking(BuiltRegion::Parts&& parts, SlotPacking&& packing) noex
 RegionPacker::Step RegionPacker::start(::foundation::effects::Alloc a, BuiltRegion::Parts built) noexcept {
     auto begun = ::foundation::core::with_arena_frame(
         std::move(built.parcel),
-        [a](auto& /*frame*/, auto& /*ops*/, auto& /*metas*/, auto& /*scalars*/, auto& /*producers*/,
-            auto& /*slot_ids*/, auto& slots, auto& /*tails*/) noexcept -> ::fixy::Option<Begun> {
+        [a](auto& /*frame*/, auto& /*ops*/, auto& /*metas*/, auto& /*scalars*/, auto& /*producers*/, auto& /*slot_ids*/,
+            auto& slots, auto& /*tails*/) noexcept -> ::fixy::Option<Begun> {
             if (slots.size() == 0) return ::fixy::none;
             return ::fixy::some(begin_(a, slots.view()));
         });
@@ -358,9 +355,7 @@ RegionPacker::Step RegionPacker::start(::foundation::effects::Alloc a, BuiltRegi
                       Step{PlannedRegion{std::move(parts), ::fixy::Option<PlanFigures>{}}});
     return std::move(first).match(
         [&parts](SlotPacking packing) noexcept { return Step{PlanPacking{std::move(parts), std::move(packing)}}; },
-        [&parts](SlotPacking::End end) noexcept {
-            return Step{PlannedRegion{std::move(parts), std::move(end).ok()}};
-        });
+        [&parts](SlotPacking::End end) noexcept { return Step{PlannedRegion{std::move(parts), std::move(end).ok()}}; });
 }
 
 template <class Pace>
@@ -368,9 +363,9 @@ RegionPacker::Step RegionPacker::advance_(PlanPacking packing, ::foundation::eff
                                           Pace const& pace) noexcept {
     auto advanced = ::foundation::core::with_arena_frame(
         std::move(packing.parts_.parcel),
-        [a, &pace, &slot_packing = packing.packing_](
-            auto& /*frame*/, auto& /*ops*/, auto& /*metas*/, auto& /*scalars*/, auto& /*producers*/,
-            auto& /*slot_ids*/, auto& slots, auto& /*tails*/) noexcept -> ::fixy::Option<SlotPacking::End> {
+        [a, &pace, &slot_packing = packing.packing_](auto& /*frame*/, auto& /*ops*/, auto& /*metas*/, auto& /*scalars*/,
+                                                     auto& /*producers*/, auto& /*slot_ids*/, auto& slots,
+                                                     auto& /*tails*/) noexcept -> ::fixy::Option<SlotPacking::End> {
             for (;;) {
                 ::fixy::Option<SlotPacking::End> end = slot_packing.advance(a, slots.view(), pace);
                 if (end.is_some() || pace.is_over()) return end;
@@ -439,9 +434,9 @@ void BackgroundThread::write_plan_fields_(MemoryPlan& plan, PlanTarget const& ta
 // packing reads them from the run.
 ::fixy::Result<DagRef<MemoryPlan>, BackgroundThread::PlanRefusal>
 BackgroundThread::compute_memory_plan(::foundation::effects::Alloc a, PlanTarget target,
-                                      DagRef<MemoryPlan> plan_storage,
-                                      ::fixy::ArenaRun<TensorSlot, DagArena> slot_run) noexcept {
-    CRUCIBLE_TRY(figures, RegionPacker::run_slots(a, slot_run.view(), PackingSteps::whole));
+                                      DagRef<MemoryPlan> plan_storage, ::fixy::ArenaRun<TensorSlot, DagArena> slot_run,
+                                      PackingSteps steps) noexcept {
+    CRUCIBLE_TRY(figures, RegionPacker::run_slots(a, slot_run.view(), steps));
     write_plan_fields_(*plan_storage, target, figures);
     return plan_storage;
 }

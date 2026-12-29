@@ -432,7 +432,8 @@ int main() {
     test_build_and_release_pass_two_to_the_32();
     test_scalars_of_an_op_with_no_tensors();
     test_publish_adds_no_block_to_the_region_arena();
-    test_scratch_bytes_beside_a_publish();
+    test_publish_writes_each_field_of_a_plan();
+    test_region_bytes_beside_a_publish();
     test_store_releases_what_left_the_queue();
     test_sweep_releases_known_regions();
     test_sweep_waits_for_no_write();
