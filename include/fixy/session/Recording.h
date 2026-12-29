@@ -375,12 +375,16 @@ concept inner_can_crash = requires(Inner&& inner, CrashCause cause) { std::move(
 // plain handle at the bottom of the decorators, and a handle of another
 // shape has no such protocol.  A recorded handle is not one of the three,
 // so the recorder does not record one session two times.
+//
+// The recorder has no form of a choice whose words a pole table moves, and none of a send that
+// tells that the receiver left.  A session over an end of a merge channel has both
+// (fixy/channels/SubstrateSessionBridge.h).  So the recorder refuses a pole that owes a consume.
 template <typename H>
 concept RecordableHandle = requires {
     typename H::protocol;
     typename H::resource_type;
     typename detail::recording::wire_protocol<H>::type;
-};
+} && (!ChannelPole<typename H::resource_type> || EndsWithNoConsumer<typename H::resource_type>);
 
 // ── The persisted log ────────────────────────────────────────────────
 //
@@ -1010,11 +1014,22 @@ public:
     }
 
     template <typename Reason>
-        requires DetachReason<Reason>
+        requires DetachReason<Reason> && EndsWithNoConsumer<resource_type>
     void detach(Reason reason) && {
         record_(SessionEvent::detach(self_, peer_, detail::recording::detach_kind<Reason>(),
                                      detail::recording::schema_hash_v<Hashing, Reason>));
         std::move(inner_).detach(reason);
+    }
+    template <typename Reason>
+        requires DetachReason<Reason> && (!EndsWithNoConsumer<resource_type>)
+    void detach(Reason) && = delete(CRUCIBLE_SESSION_DROPS_RESOURCE_REFUSAL);
+
+    template <typename Reason>
+        requires DetachReason<Reason>
+    [[nodiscard]] resource_type detach_with_resource(Reason reason) && {
+        record_(SessionEvent::detach(self_, peer_, detail::recording::detach_kind<Reason>(),
+                                     detail::recording::schema_hash_v<Hashing, Reason>));
+        return std::move(inner_).detach_with_resource(reason);
     }
 
     template <typename P = protocol>
@@ -1053,6 +1068,15 @@ template <typename H, typename Writer>
 [[nodiscard]] constexpr auto mint_recorded_session(H handle, Writer writer, RoleTagId self, RoleTagId peer) noexcept {
     return RecordingDoor::make<H>(std::move(handle), std::move(writer), self, peer);
 }
+
+// A session over a pole that owes a consume binds to this overload, so the refusal gives its
+// reason (RecordableHandle).
+template <typename H, typename Writer>
+    requires ChannelPole<typename H::resource_type> && (!EndsWithNoConsumer<typename H::resource_type>)
+void mint_recorded_session(H, Writer, RoleTagId, RoleTagId) = delete(
+    "[Recorder_Has_No_Exit_Of_A_Pole] a session over an end of a merge channel picks its branch through the pole "
+    "table, and its send can tell that the receiver left.  The recorder has no event for either step.  Record "
+    "each end of a wire in place of it (RecordableHandle of fixy/session/Recording.h).");
 
 // A log alone gives no right to append: two recorders on one log append
 // from two threads with no order.

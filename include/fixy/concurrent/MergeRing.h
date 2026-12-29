@@ -604,6 +604,20 @@ public:
         return ::foundation::core::none;
     }
 
+    // Whether the next try_pop gives an item.  It walks the lanes as try_pop does and takes no
+    // item.  After a true answer the cursor stands at the lane of that item, and after a false
+    // one no lane holds a deferred pop.  Complexity: linear in the lanes.
+    [[nodiscard]] bool find_item(ConsumerProof const& /*proof*/, ::foundation::effects::cap::Nondet) noexcept {
+        NoFreedCall no_call{};
+        std::size_t visits = 0;
+        do {
+            lane_type& lane = cursor_lane_();
+            if (lane.ring.has_item_proven(prove_lane_consumer_(), lane.consumer)) return true;
+            leave_cursor_lane_(no_call);
+        } while (++visits < count_lanes_());
+        return false;
+    }
+
     // The greedy batch of the merged stream, into the front of the run of a
     // frame (the order of a receive).  It gives the count of the items that it
     // wrote.  The items are a prefix of the items that a row of try_pop calls

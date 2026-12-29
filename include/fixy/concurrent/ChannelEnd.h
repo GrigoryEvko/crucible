@@ -67,6 +67,12 @@ struct StreamEnded final {
     [[nodiscard]] friend constexpr bool operator==(StreamEnded, StreamEnded) noexcept = default;
 };
 
+// The answer of a look that found an item (look of fixy/concurrent/MergeChannel.h).  The next
+// receive gives the item.
+struct ItemWaits final {
+    [[nodiscard]] friend constexpr bool operator==(ItemWaits, ItemWaits) noexcept = default;
+};
+
 // The answer of a receive with one arm for each case: match takes the item, the
 // empty ring and the end of the stream.
 template <class T>

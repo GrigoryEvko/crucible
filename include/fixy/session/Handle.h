@@ -1777,7 +1777,7 @@ public:
     // context for the step only.
     template <typename T, typename R, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
               typename Ctx>
-        requires SendsValueToPole<T, R, Resource, Ctx>
+        requires SendsValueToPole<T, R, Resource, Ctx> && (!PoleTellsGone<Resource, Ctx, T>)
     [[nodiscard, gnu::always_inline]] static constexpr auto
     send(SessionHandle<Send<T, R>, Resource, LoopCtx, Policy, PS>&& handle, Ctx const& ctx,
          detail::sent_value_t<T> value) noexcept(std::is_nothrow_move_constructible_v<Resource>
@@ -1788,6 +1788,37 @@ public:
                 return pole_table_t<Resource>::write(ctx, pole, sent);
             },
             detail::no_stop{});
+    }
+
+    // The same send over a pole whose table tells that the receiver left
+    // (PoleTellsGone).  The wait for room then ends too.  The result holds the
+    // handle after the send, or a Record of the pole and the value that nobody
+    // took.  The session ends in the second case, and the caller closes the pole.
+    template <typename T, typename R, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
+              typename Ctx>
+        requires SendsValueToPole<T, R, Resource, Ctx> && PoleTellsGone<Resource, Ctx, T>
+    [[nodiscard, gnu::always_inline]] static constexpr auto
+    send(SessionHandle<Send<T, R>, Resource, LoopCtx, Policy, PS>&& handle, Ctx const& ctx,
+         detail::sent_value_t<T> value) noexcept(std::is_nothrow_move_constructible_v<Resource>
+                                                 && std::is_nothrow_move_constructible_v<T>
+                                                 && std::is_nothrow_copy_constructible_v<T>) {
+        bool is_gone = false;
+        T const kept = value;
+        auto next = send_value_<T, R, Resource, LoopCtx, Policy, PS>(
+            std::move(handle), std::move(value),
+            [&ctx, &is_gone] [[gnu::always_inline]] (Resource & pole, T & sent) noexcept -> bool {
+                PoleWrite const written = pole_table_t<Resource>::write_or_gone(ctx, pole, sent);
+                is_gone = written == PoleWrite::gone;
+                return written != PoleWrite::full;
+            },
+            detail::no_stop{});
+        using Untaken = ::foundation::core::Record<Resource, T>;
+        using Answer = ::foundation::core::OneOf<decltype(next), Untaken>;
+        if (is_gone) [[unlikely]] {
+            return Answer{
+                Untaken{std::move(next).detach_with_resource(detach_reason::TransportClosedOutOfBand{}), kept}};
+        }
+        return Answer{std::move(next)};
     }
 
     template <typename T, typename R, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
@@ -2309,6 +2340,10 @@ class handle_core : public SessionHandleBase<Proto, SessionHandle<Proto, Resourc
                   "noexcept function cancel_session(Resource&) that argument-dependent lookup finds, or use "
                   "check::Enforced.  A Resource that has a borrow slot comes as const, so its function takes "
                   "Resource const& (ShownResource of fixy/session/Admission.h).");
+    static_assert(Policy::action != AbandonAction::Cancel || EndsWithNoConsumer<Resource>,
+                  "fixy::session::diagnostic [Cancel_Drops_Its_Resource]: check::Cancel ends a dropped session in the "
+                  "destructor and drops its Resource, and the Resource owes a consume.  Use check::Enforced, and leave "
+                  "the session with detach_with_resource(reason) (EndsWithNoConsumer of fixy/session/Admission.h).");
 
 public:
     // True when the handle keeps the count of the iterations of its loops: a
@@ -2455,9 +2490,10 @@ public:
 
     // The named detach door of a handle (foundation/Linear.h).  It marks the
     // handle consumed without advancing the protocol, with a typed reason,
-    // and the Resource ends with the handle.  The destructor check still
-    // fires for each handle that does not detach, so an accidental drop stays
-    // caught.
+    // and the Resource ends with the handle.  So the door takes no Resource that
+    // owes a consume: such a session leaves through detach_with_resource.  The
+    // destructor check still fires for each handle that does not detach, so an
+    // accidental drop stays caught.
     //
     // The handle is the explicit object parameter, an rvalue reference to the
     // handle itself, so the rule must-consume sees the call consume the
@@ -2465,12 +2501,15 @@ public:
     // explicit object parameter states the rule of && in the constraint of
     // the door: an lvalue handle gives no Self that the constraint admits.
     template <typename Self, typename Reason>
-        requires std::derived_from<Self, handle_core> && DetachReason<Reason>
+        requires std::derived_from<Self, handle_core> && DetachReason<Reason> && EndsWithNoConsumer<Resource>
     [[= ::foundation::linear::detach_door{}]] constexpr void detach(this Self&& self, Reason /*reason_tag*/) noexcept {
         self.require_live_();
         self.release_endpoint_();
         self.mark_consumed_();
     }
+    template <typename Self, typename Reason>
+        requires std::derived_from<Self, handle_core> && DetachReason<Reason> && (!EndsWithNoConsumer<Resource>)
+    void detach(this Self&& self, Reason) = delete(CRUCIBLE_SESSION_DROPS_RESOURCE_REFUSAL);
 
     // Detaches as detach does, and gives the Resource back by move.  The call
     // consumes the handle, so no live handle stands beside the Resource.  The
@@ -2515,14 +2554,18 @@ public:
 
     // Stops the session before its end and tells the peer.  The peer
     // sees the cancellation on its next operation, through the transport.
+    // The Resource ends with the handle, as in detach.
     constexpr void cancel() && noexcept
-        requires CancellableResource<Resource>
+        requires CancellableResource<Resource> && EndsWithNoConsumer<Resource>
     {
         this->require_live_();
         cancel_resource<Resource>(resource_);
         this->release_endpoint_();
         this->mark_consumed_();
     }
+    void cancel() &&
+        requires CancellableResource<Resource> && (!EndsWithNoConsumer<Resource>)
+    = delete(CRUCIBLE_SESSION_DROPS_RESOURCE_REFUSAL);
 
     // Runs the body with a read view of a region that the handle borrows
     // (HandleFactory::read), and hands the handle back.  The explicit
@@ -3767,15 +3810,17 @@ concept ForkedEndpointBody =
 
 // The gate of a fork-shaped channel before its bodies: the context gate
 // (CtxFitsForkedChannel of fixy/session/Admission.h), two admitted
-// Resources of one priority, and a relation between the sides.  The mints
-// and their refused twins state it by its name.
+// Resources of one priority, and a relation between the sides.  The thread
+// of a side drops its Resource at End, so neither one owes a consume.  The
+// mints and their refused twins state it by its name.
 template <typename Ctx, typename SelfProto, typename PeerProto, typename Parent, typename SelfTag, typename PeerTag,
           typename ResourceSelf, typename ResourcePeer>
 concept CtxFitsForkedEnds =
     CtxFitsForkedChannel<Ctx, SelfProto, PeerProto, Parent, SelfTag, PeerTag> && PlainSessionResource<ResourceSelf>
     && PlainSessionResource<ResourcePeer> && CarrierFitsReach<ResourceSelf, SelfProto>
     && CarrierFitsReach<ResourcePeer, PeerProto> && ChannelEndsShareAPriority<ResourceSelf, ResourcePeer>
-    && ChannelSidesAgree<SelfProto, PeerProto, ResourceSelf, ResourcePeer>;
+    && ChannelSidesAgree<SelfProto, PeerProto, ResourceSelf, ResourcePeer> && EndsWithNoConsumer<ResourceSelf>
+    && EndsWithNoConsumer<ResourcePeer>;
 
 // The whole gate of a fork-shaped channel: the gate of its ends, and a
 // body for each side that returns its endpoint at End.  Each side runs on a
@@ -3818,7 +3863,8 @@ concept CtxFitsForkedPoles =
                          typename Channel::self_home::pole_type, typename Channel::peer_home::pole_type>
     && CtxFitsPoleSession<::fixy::concurrent::fork_child_context_t<Ctx, 0>, typename Channel::self_home::pole_type>
     && CtxFitsPoleSession<::fixy::concurrent::fork_child_context_t<Ctx, 1>, typename Channel::peer_home::pole_type>
-    && (!check::detail::is_pinned_policy(^^Policy))
+    && EndsWithNoConsumer<typename Channel::self_home::pole_type>
+    && EndsWithNoConsumer<typename Channel::peer_home::pole_type> && (!check::detail::is_pinned_policy(^^Policy))
     && detail::ForkedEndpointBody<SelfBody, pole_protocol_t<typename Channel::self_home::pole_type>,
                                   typename Channel::self_home::pole_type, Policy, SelfTag, Brand,
                                   ::fixy::concurrent::fork_child_context_t<Ctx, 0>>

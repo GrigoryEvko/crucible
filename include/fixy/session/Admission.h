@@ -746,6 +746,28 @@ concept ChannelPole = !std::is_reference_v<Resource> && detail::is_channel_pole(
 template <ChannelPole Pole>
 using pole_channel_t = typename[:detail::pole_channel_of(^^Pole):];
 
+// A Resource that can end with its session and with no consumer: a reference, a
+// value that is not linear, or a linear value whose class states its own end
+// (DroppableLinear of foundation/Linear.h).  A socket, a fixy::Linear and an end
+// of a merge channel owe a consume, so a session gives such a Resource back and
+// never drops it.
+//
+// A pole answers by the annotation of its class, which costs the build less than
+// the walk of its members.  Only a pole table of the base opens a session over a
+// pole, so each such class is a class of the base that states what it owes.
+template <typename Resource>
+concept EndsWithNoConsumer =
+    std::is_reference_v<Resource> || (ChannelPole<Resource> && !::foundation::linear::owes_consume_at_end(^^Resource))
+    || (!ChannelPole<Resource>
+        && (!::foundation::linear::LinearValue<Resource> || ::foundation::linear::DroppableLinear<Resource>));
+
+// The refusal of each door that ends a session and drops its Resource.
+#define CRUCIBLE_SESSION_DROPS_RESOURCE_REFUSAL                                                                       \
+    "[Session_Drops_Its_Resource] this door ends the session and drops its Resource, and the Resource owes a "        \
+    "consume, such as the close of an end of a merge channel or of a socket.  Run the protocol to its exit, where "   \
+    "close() gives the Resource back, or leave with detach_with_resource(reason).  Then end the Resource at its own " \
+    "consumer (EndsWithNoConsumer of fixy/session/Admission.h)."
+
 // The Resource is a pole, or holds or names one.
 template <typename Resource>
 concept ReachesAChannelPole = detail::reaches_a_channel_pole(^^Resource);
@@ -1224,6 +1246,11 @@ concept ChannelSidesAgree =
 // position of the sender after the word.  So a table can keep a word until
 // the value of the next step, and send the two as one message.
 //
+// A table of a channel whose sender learns that the receiver left has one more
+// member: a static write_or_gone, PoleWrite(Ctx const&, Pole&, T&).  A send over
+// such a pole gives a OneOf: the handle after the send, or a Record of the pole
+// and the value that nobody took (PoleTellsGone).
+//
 // The registration stands in the file of its template, which is the header
 // of the channel or of the bridge of the channel.  The door reads the
 // tables where its gate is asked, so a unit that does not include the
@@ -1283,6 +1310,20 @@ concept PoleWritesIn = ChannelPole<Pole> && HasPoleTable<Pole> && ::foundation::
                     && requires(Ctx const& ctx, Pole& pole, T& value) {
                            { pole_table_t<Pole>::write(ctx, pole, value) } noexcept -> std::same_as<bool>;
                        };
+
+// The answer of a write that knows whether the receiver left.
+enum class PoleWrite : std::uint8_t {
+    taken = 0,  // The channel holds the value.
+    full = 1,  // The channel has no room, and the receiver can still make some.
+    gone = 2,  // The channel has no room, and nobody makes any.
+};
+
+// The table of the pole tells whether the receiver left.
+template <typename Pole, typename Ctx, typename T>
+concept PoleTellsGone =
+    PoleWritesIn<Pole, Ctx, T> && std::copy_constructible<T> && requires(Ctx const& ctx, Pole& pole, T& value) {
+        { pole_table_t<Pole>::write_or_gone(ctx, pole, value) } noexcept -> std::same_as<PoleWrite>;
+    };
 
 // The table of the pole writes a linear value of type T in the context Ctx,
 // such as the marker of a token: the write takes the value by move, and it

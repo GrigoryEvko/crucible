@@ -574,12 +574,20 @@ concept FrameConsumerHandleOf = requires {
     typename Pole::scope_type;
 } && std::same_as<Pole, typename Channel::template consumer_handle<typename Pole::scope_type>>;
 
-// The producer pole of a channel: its producer end, or a frame handle of that
-// end.  A gate of a session reads the end, which runs the protocol of each of
-// its handles, and a session runs over a handle.  No code outside the frame
-// doors gets a value of an end.
+// A producer that a pool of the channel opened (fixy/concurrent/ProducerPool.h).  Its type
+// names its generation, and the channel names the producer of each generation.
 template <class Pole, class Channel>
-concept ProducerPoleOf = std::same_as<Pole, typename Channel::ProducerEnd> || FrameProducerHandleOf<Pole, Channel>;
+concept PoolProducerOf =
+    requires { Pole::generation; } && std::same_as<Pole, typename Channel::template producer_of<Pole::generation>>;
+
+// The producer pole of a channel: its producer end, a frame handle of that end,
+// or a producer that a pool of the channel opened.  A gate of a session reads
+// the end, which runs the protocol of each of its handles.  A session over a
+// channel of frames runs over a handle, because no code outside the frame doors
+// gets a value of its end.
+template <class Pole, class Channel>
+concept ProducerPoleOf = std::same_as<Pole, typename Channel::ProducerEnd> || FrameProducerHandleOf<Pole, Channel>
+                      || PoolProducerOf<Pole, Channel>;
 template <class Pole, class Channel>
 concept ConsumerPoleOf = std::same_as<Pole, typename Channel::ConsumerEnd> || FrameConsumerHandleOf<Pole, Channel>;
 

@@ -299,7 +299,9 @@ public:
             requires CtxFitsWaitPolicy<Ctx, Policy>
         void push_waiting(Ctx const& ctx, EventCount& room, value_type&& payload) noexcept {
             cell_type const cell = seal_(std::move(payload));
-            ::fixy::concurrent::push_waiting<Policy>(ctx, cells_, room, cell);
+            // The condition reaches this end, which calls the wait, so the wait does not ask its
+            // captures.
+            detail::wait_unasked_<Policy>(ctx, room, [this, &cell]() noexcept { return cells_.try_push(cell); });
         }
 
         [[nodiscard]] bool empty_approx(::foundation::effects::cap::Nondet nondet) const noexcept {

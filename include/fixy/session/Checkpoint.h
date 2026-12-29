@@ -1170,9 +1170,18 @@ public:
     }
 
     template <typename Reason>
-        requires DetachReason<Reason>
+        requires DetachReason<Reason> && EndsWithNoConsumer<resource_t>
     constexpr void detach(Reason reason) && noexcept {
         std::move(inner_).detach(reason);
+    }
+    template <typename Reason>
+        requires DetachReason<Reason> && (!EndsWithNoConsumer<resource_t>)
+    void detach(Reason) && = delete(CRUCIBLE_SESSION_DROPS_RESOURCE_REFUSAL);
+
+    template <typename Reason>
+        requires DetachReason<Reason>
+    [[nodiscard]] constexpr resource_t detach_with_resource(Reason reason) && {
+        return std::move(inner_).detach_with_resource(reason);
     }
 
     [[nodiscard]] constexpr ShownResource<resource_t>& resource() & noexcept { return inner_.resource(); }

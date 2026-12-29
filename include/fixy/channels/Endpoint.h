@@ -48,6 +48,20 @@ concept CtxFitsEndpointMint = CtxFitsSubstrateSessionMint<Substr, Dir, CtxT> && 
 template <class Substr, Direction Dir, class CtxT, class Handle>
 concept CtxFitsEndpointHandle = CtxFitsEndpointMint<Substr, Dir, CtxT> && FrameHandleOfDirection<Handle, Substr, Dir>;
 
+namespace detail {
+
+template <class Substr>
+struct user_tag_of {
+    using type = void;
+};
+template <class Substr>
+    requires requires { typename Substr::user_tag; }
+struct user_tag_of<Substr> {
+    using type = typename Substr::user_tag;
+};
+
+}  // namespace detail
+
 class EndpointDoor;
 
 template <class Substr, Direction Dir, ::foundation::effects::IsCtx CtxT, class Handle>
@@ -59,7 +73,9 @@ public:
     using ctx_type = CtxT;
     using handle_type = Handle;
     using value_type = typename Substr::value_type;
-    using user_tag = typename Substr::user_tag;
+    // The tag that the caller of the channel named, or void for a channel of a scope mint, which its
+    // brand names.
+    using user_tag = typename detail::user_tag_of<Substr>::type;
     using proto_type = default_proto_for_t<Substr, Dir>;
 
     static constexpr std::size_t per_call_working_set = handle_type::per_call_working_set;

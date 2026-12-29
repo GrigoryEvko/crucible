@@ -253,6 +253,7 @@ public:
     using row_discipline = ::fixy::row_discipline::merge_producer;
     using row_payload = item_type;
     static constexpr ChannelForm channel_form = ChannelForm::merge;
+    static constexpr Generation generation = How;
     static constexpr std::size_t channel_capacity = Channel::channel_capacity;
     // A push touches the position in the producer and the head of its lane.
     static constexpr std::size_t per_call_working_set = lines_plus_cell_working_set_v<2, item_type>;
@@ -449,6 +450,11 @@ public:
     [[nodiscard]] CRUCIBLE_HOT Received<item_type> try_receive(nondet_ nondet) & noexcept {
         return channel_->try_receive(key_{}, nondet);
     }
+
+    // What the next receive gives, with no receive: an item that waits, RingEmpty, or
+    // StreamEnded after the last item.  A session asks it before it picks its branch
+    // (fixy/channels/SubstrateSessionBridge.h).  Complexity: linear in the lanes.
+    [[nodiscard]] Received<ItemWaits> look(nondet_ nondet) & noexcept { return channel_->look(key_{}, nondet); }
 
     // As try_receive, and it calls freed with the index of each lane after it published the
     // tail of that lane (the room of fixy/concurrent/MergeRing.h).  A producer of the lane then
@@ -799,6 +805,17 @@ public:
         return detail::merge::receive_from_<T>(
             [this, nondet] [[gnu::always_inline]] () noexcept { return pop_(nondet); },
             [this] [[gnu::always_inline]] () noexcept { return has_ended(); });
+    }
+    // The loop of a receive decides the end here too, so the read of the end comes before the walk
+    // that finds no item.
+    [[nodiscard]] Received<ItemWaits> look(::foundation::algebra::grade_key<ConsumerEnd> const& /*key*/,
+                                           nondet_ nondet) noexcept {
+        return detail::merge::receive_from_<ItemWaits>(
+            [this, nondet]() noexcept -> ::foundation::core::Option<ItemWaits> {
+                if (!ring_.find_item(typename ring_type::ConsumerProof{}, nondet)) return ::foundation::core::none;
+                return ::foundation::core::some(ItemWaits{});
+            },
+            [this]() noexcept { return has_ended(); });
     }
     template <class Freed>
     [[nodiscard, gnu::always_inline]] Received<T>
