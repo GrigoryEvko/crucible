@@ -92,11 +92,27 @@ void check_gives_no_right_to_another_group() {
     fs::FileStatus wanted = fs::file_status(kCtx, file.ref()).expect("the status reads");
     wanted.group = fs::GroupId{0xFFFFFFF0U};
     wanted.permissions = fs::FilePermissions{0664U};
-    CRUCIBLE_TEST_ASSERT(kCtx, fs::set_file_rights(kCtx, file.ref(), wanted).is_ok());
+    fs::GivenRights const given = fs::set_file_rights(kCtx, file.ref(), wanted).expect("the owner is the same");
     fs::FileStatus const taken = fs::file_status(kCtx, file.ref()).expect("the status reads");
     // A process of root may set each group.
-    fs::FilePermissions const expected{taken.group == wanted.group ? 0664U : 0604U};
-    CRUCIBLE_TEST_ASSERT(kCtx, taken.permissions == expected);
+    bool const has_group = given == fs::GivenRights::each_right;
+    CRUCIBLE_TEST_ASSERT(kCtx, has_group == (taken.group == wanted.group));
+    CRUCIBLE_TEST_ASSERT(kCtx, taken.permissions == fs::FilePermissions{has_group ? 0664U : 0604U});
+}
+
+// Two files have the same rights only with the same owner, group and permission bits.
+void check_compares_each_right() {
+    fs::FileStatus const first{
+        .owner = fixy::process::UserId{1U}, .group = fs::GroupId{2U}, .permissions = fs::FilePermissions{0640U}};
+    fs::FileStatus other_owner = first;
+    other_owner.owner = fixy::process::UserId{3U};
+    fs::FileStatus other_group = first;
+    other_group.group = fs::GroupId{3U};
+    fs::FileStatus other_bits = first;
+    other_bits.permissions = fs::FilePermissions{0600U};
+    CRUCIBLE_TEST_ASSERT(kCtx, fs::has_same_rights(first, first) && !fs::has_same_rights(first, other_owner)
+                                   && !fs::has_same_rights(first, other_group)
+                                   && !fs::has_same_rights(first, other_bits));
 }
 
 // A process that may not give a file the owner of the status gets an error, and the
@@ -121,6 +137,7 @@ int main() {
     check_takes_each_permission_bit();
     check_gives_no_right_to_another_group();
     check_refuses_another_owner();
+    check_compares_each_right();
     fixy::report(fixy::Sink::Out, "test_os_file_rights: passed\n");
     return 0;
 }

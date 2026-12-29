@@ -244,8 +244,10 @@ FramedLogDoor::exchange_log_(LogExchangeKeys const& keys, ::foundation::os::Open
     auto const status_of = [&keys, at](core::CText entry) noexcept {
         return file_status_beneath_(keys.status, at, entry);
     };
+    // The new log has the rights of the log that the door read, so a change of them
+    // counts as a change of the log.
     auto const is_read_log = [&read_log](FileStatus const& now) noexcept {
-        return now.identity == read_log.identity && now.size == read_log.size;
+        return now.identity == read_log.identity && now.size == read_log.size && has_same_rights(now, read_log);
     };
     // Removes the new log when the file now at name holds each frame of it, and
     // gives true when the new log is gone.  The log that the door read holds each
@@ -266,7 +268,10 @@ FramedLogDoor::exchange_log_(LogExchangeKeys const& keys, ::foundation::os::Open
     };
     if (put_failure != kStepPassed) return core::err(refuse_unexchanged(put_failure));
 
-    core::Result<FileStatus, Errno> const before = status_of(name);
+    core::Result<core::Unit, Errno> look_fault{core::Unit{}};
+    if (keys.reads_test_faults) look_fault = take_rename_fault_(RenameCall::last_look);
+    core::Result<FileStatus, Errno> const before =
+        std::move(look_fault).and_then([&status_of, name](core::Unit) noexcept { return status_of(name); });
     if (!before.is_ok_and(is_read_log)) {
         Errno const failure = failure_of_(before);
         bool const is_changed = failure == kStepPassed || failure == Errno::enoent;

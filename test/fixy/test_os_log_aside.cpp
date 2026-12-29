@@ -410,7 +410,8 @@ void check_counts_no_zeros_at_the_end() {
         CRUCIBLE_TEST_ASSERT(kCtx, reads_past(dir, texts, frame_at(damaged), kFrame));
         std::size_t const tail = damaged == 1 ? 0 : kFrame;
         CRUCIBLE_TEST_ASSERT(kCtx, set_aside(dir, damage_of(dir)).is_ok_and([tail](fs::SetAsideLog const& aside) {
-            return aside.damaged_bytes.raw() == kFrame && aside.torn_bytes.raw() == 0 && aside.tail_bytes.raw() == tail;
+            return aside.damaged_bytes.raw() == kFrame && aside.torn_bytes.raw() == 0 && aside.tail_bytes.raw() == tail
+                && aside.zero_bytes.raw() == 20000 - frame_at(5);
         }));
         CRUCIBLE_TEST_ASSERT(kCtx, reads_whole(dir, texts) && read_bytes(dir, "log").size() == frame_at(4));
     }
@@ -426,7 +427,9 @@ void check_keeps_a_frame_that_ends_with_a_zero() {
     CRUCIBLE_TEST_ASSERT(kCtx,
                          log.view().window(log.size() - 1, 1).expect("the log holds a byte").contains(std::byte{0}));
     damage_byte(dir, 3, std::byte{'x'});
-    CRUCIBLE_TEST_ASSERT(kCtx, set_aside(dir, damage_of(dir)).is_ok());
+    CRUCIBLE_TEST_ASSERT(kCtx, set_aside(dir, damage_of(dir)).is_ok_and([](fs::SetAsideLog const& aside) noexcept {
+        return aside.zero_bytes.raw() == 0;
+    }));
     CRUCIBLE_TEST_ASSERT(kCtx, holds_bytes(dir, "log", log));
 }
 
@@ -497,24 +500,91 @@ void check_refuses_before_the_exchange() {
     CRUCIBLE_TEST_ASSERT(kCtx, reads_whole(dir, "aaa|ccc|ddd|eee|") && holds_bytes(dir, kFirstName, damaged));
 }
 
-// A process that may not give the new log the owner of the damaged log gets the
-// refusal other_owner with that owner, and the door makes no entry.
+// The status of the file name under owner.
+[[nodiscard]] fs::FileStatus status_of(fs::TemporaryDirectory const& owner, fixy::CText name) {
+    return fs::file_status_at(kCtx, owner.ref(), name).expect("the test reads the status of its file");
+}
+
+// A log of another user, whose owner the kernel does not let this process give, gets
+// the refusal other_owner with the owner of the log.  An error of the device is no
+// other user, so it gives not_exchanged.  In both cases the door makes no entry.
 void check_refuses_another_owner() {
     fs::TemporaryDirectory const dir = make_owner();
     make_five(dir);
     damage_byte(dir, frame_at(1) + 4, std::byte{'x'});
     Bytes const damaged = read_bytes(dir, "log");
     fs::LogDamage const damage = damage_of(dir);
-    fs::FileStatus const status = fs::file_status_at(kCtx, dir.ref(), "log").expect("the test reads the status");
-    {
-        fs::RightsFaultScope const fault = fs::RightsFaultScope::arm(kCtx);
-        CRUCIBLE_TEST_ASSERT(kCtx, set_aside(dir, damage).is_err_and([&status](fs::LogAsideFault const& refusal) {
-            return refusal.reason == fs::LogAsideRefusal::other_owner && refusal.error == Errno::eperm
-                && refusal.owner == status.owner && !refusal.keeps_second_file;
-        }));
-    }
+    fs::FileStatus const status = status_of(dir, "log");
+    auto const refusal_with = [&dir, damage](fs::RightsFailure failure) {
+        fs::RightsFaultScope const fault = fs::RightsFaultScope::arm(kCtx, failure);
+        return set_aside(dir, damage).err();
+    };
+    fixy::Option<fs::LogAsideFault> const failed = refusal_with(fs::RightsFailure::device_error);
+    CRUCIBLE_TEST_ASSERT(kCtx, failed.is_some_and([](fs::LogAsideFault const& refusal) noexcept {
+        return refusal.reason == fs::LogAsideRefusal::not_exchanged && refusal.error == Errno::eio
+            && !refusal.keeps_second_file;
+    }));
     CRUCIBLE_TEST_ASSERT(kCtx, holds_bytes(dir, "log", damaged) && !has_entry(dir, kFirstName));
-    CRUCIBLE_TEST_ASSERT(kCtx, set_aside(dir, damage).is_ok());
+
+    fixy::Option<fs::LogAsideFault> const refused = refusal_with(fs::RightsFailure::other_user);
+    if (refused.is_none()) {
+        // A process of root may give each owner, so the door passes.
+        CRUCIBLE_TEST_ASSERT(kCtx, status_of(dir, "log").owner != status.owner);
+        return;
+    }
+    CRUCIBLE_TEST_ASSERT(kCtx, refused.is_some_and([&status](fs::LogAsideFault const& refusal) noexcept {
+        return refusal.reason == fs::LogAsideRefusal::other_owner && refusal.owner == status.owner
+            && !refusal.keeps_second_file;
+    }));
+    CRUCIBLE_TEST_ASSERT(kCtx, holds_bytes(dir, "log", damaged) && !has_entry(dir, kFirstName));
+    CRUCIBLE_TEST_ASSERT(kCtx, set_aside(dir, damage).is_ok_and([](fs::SetAsideLog const& aside) noexcept {
+        return aside.lost_group.is_none();
+    }));
+}
+
+// A process that may not give the group of the damaged log gives the new log no
+// permission for its group, and the result names the lost group.
+void check_names_a_lost_group() {
+    fs::TemporaryDirectory const dir = make_owner();
+    make_five(dir);
+    damage_byte(dir, frame_at(1) + 4, std::byte{'x'});
+    {
+        using AppendMode = fixy::atom::fs::mode<fs::open_mode::WriteAppend>;
+        fs::FileStatus wanted = status_of(dir, "log");
+        wanted.permissions = fs::FilePermissions{0664U};
+        fs::FileOf<AppendMode> const log =
+            fs::mint_file_at<AppendMode>(kCtx, dir.ref(), "log").expect("the test opens the log").consume();
+        CRUCIBLE_TEST_ASSERT(kCtx, fs::set_file_rights(kCtx, log.ref(), wanted).is_ok());
+    }
+    fs::FileStatus const before = status_of(dir, "log");
+    fs::LogDamage const damage = damage_of(dir);
+    fs::RightsFaultScope const fault = fs::RightsFaultScope::arm(kCtx, fs::RightsFailure::other_group);
+    fixy::Option<fs::GroupId> const lost = set_aside(dir, damage).expect("the door passes").lost_group;
+    fs::FileStatus const after = status_of(dir, "log");
+    // A process of root may give each group, and then none is lost.
+    bool const is_lost = after.group == before.group;
+    CRUCIBLE_TEST_ASSERT(kCtx, lost.is_some() == is_lost);
+    CRUCIBLE_TEST_ASSERT(kCtx, after.permissions == fs::FilePermissions{is_lost ? 0604U : 0664U});
+    CRUCIBLE_TEST_ASSERT(
+        kCtx, !is_lost || lost.is_some_and([&before](fs::GroupId group) noexcept { return group == before.group; }));
+}
+
+// The last look at the log fails with an error of the device.  That is no change of the
+// log, so the refusal is not_exchanged with the errno.  The door cannot tell if the log
+// still holds each frame, so the new log stays, and the fault names it.
+void check_tells_a_failed_look_from_a_change() {
+    fs::TemporaryDirectory const dir = make_owner();
+    make_five(dir);
+    damage_byte(dir, frame_at(1) + 4, std::byte{'x'});
+    Bytes const damaged = read_bytes(dir, "log");
+    fs::LogDamage const damage = damage_of(dir);
+    fs::RenameFaultScope const fault =
+        fs::RenameFaultScope::arm(kCtx, fs::RenameFailure::device_error, fs::RenameCall::last_look);
+    CRUCIBLE_TEST_ASSERT(kCtx, set_aside(dir, damage).is_err_and([](fs::LogAsideFault const& refusal) noexcept {
+        return refusal.reason == fs::LogAsideRefusal::not_exchanged && refusal.error == Errno::eio
+            && refusal.keeps_second_file;
+    }));
+    CRUCIBLE_TEST_ASSERT(kCtx, holds_bytes(dir, "log", damaged) && has_entry(dir, kFirstName));
 }
 
 // The door tries each of the 64 second names.  When a file stands at each of them, the
@@ -597,11 +667,6 @@ void check_names_a_failed_sync_after_the_exchange() {
     }));
     CRUCIBLE_TEST_ASSERT(kCtx, reads_whole(dir, "aaa|ccc|ddd|eee|") && holds_bytes(dir, kSecondName, damaged)
                                    && holds_bytes(dir, kFirstName, other));
-}
-
-// The status of the file name under owner.
-[[nodiscard]] fs::FileStatus status_of(fs::TemporaryDirectory const& owner, fixy::CText name) {
-    return fs::file_status_at(kCtx, owner.ref(), name).expect("the test reads the status of its file");
 }
 
 // A log that only its owner reads gives a new log that only its owner reads.
@@ -721,6 +786,8 @@ int main() {
     check_counts_no_zeros_at_the_end();
     check_keeps_a_frame_that_ends_with_a_zero();
     check_refuses_another_owner();
+    check_names_a_lost_group();
+    check_tells_a_failed_look_from_a_change();
     check_refuses_when_each_name_is_taken();
     check_refuses_before_the_exchange();
     check_refuses_another_lock();

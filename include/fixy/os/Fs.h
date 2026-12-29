@@ -441,9 +441,11 @@ judge_immutable_seals(unsigned int seals) noexcept {
 }
 
 // The call that a rename fault of a test refuses: the call that makes the entry
-// of a commit, or the exchange of two names of set_log_aside_at.
+// of a commit, the last look at the log before the exchange of set_log_aside_at, or
+// that exchange of two names.
 enum class RenameCall : std::uint8_t {
     entry,
+    last_look,
     exchange,
 };
 
@@ -703,13 +705,6 @@ take_rename_fault_(RenameCall call) noexcept;
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 take_sync_fault_(SyncCall call) noexcept;
 
-// Gives the error of the rights fault of the calling thread when the fault is due,
-// and spends the fault, or gives Unit (the rights fault of a test).  Only the
-// change of the rights of a durable file, for a context of the test source, calls
-// it, before its call.
-[[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-take_rights_fault_() noexcept;
-
 // Links the file of descriptor, a file with no name, to the entry name under
 // directory (linkat with AT_EMPTY_PATH).  The kernel refuses the empty path
 // with enoent to a process with no CAP_DAC_READ_SEARCH on a kernel before
@@ -755,6 +750,31 @@ struct FileStatus {
     std::uint32_t pad_to_end = 0;
 };
 
+// True when two files have the same owner, group and permission bits.
+[[nodiscard]] constexpr bool has_same_rights(FileStatus const& first, FileStatus const& second) noexcept {
+    return first.owner == second.owner && first.group == second.group && first.permissions == second.permissions;
+}
+
+// What set_file_rights gave a file.
+enum class GivenRights : std::uint8_t {
+    // The owner, the group and the permission bits of the other file.
+    each_right,
+    // The owner and the bits.  The process may not give the group of the other file,
+    // so the file keeps another group, which gets no permission.
+    without_group,
+};
+
+// The change of the rights that a rights fault of a test makes (the rights fault of a
+// test).
+enum class RightsFailure : std::uint8_t {
+    // The other file belongs to a user whose file only root may make.
+    other_user,
+    // The other file belongs to a group that only root may give.
+    other_group,
+    // The change gives EIO, and the kernel gets no call.
+    device_error,
+};
+
 namespace detail {
 
 // The permission bits of a mode, and the part of them for the group.
@@ -779,7 +799,7 @@ file_system_type_(FileSystemKey key, ::foundation::os::OpenNumber descriptor) no
 
 // Gives the file of descriptor the owner, the group and the permission bits of
 // from (set_file_rights).
-[[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
+[[nodiscard]] ::foundation::core::Result<GivenRights, ::foundation::os::Errno>
 set_file_rights_(FileRightsKeys keys, ::foundation::os::OpenNumber descriptor, FileStatus const& from) noexcept;
 
 // Puts identity in the poison set of the process (the durable log).  The set
@@ -3083,13 +3103,13 @@ file_status(Ctx const& ctx, FileRef<Rights> file) noexcept {
 // (fchmod), because a change of the owner clears bits.  A process that may not
 // give the file that owner gets the error of the call, such as eperm, and the file
 // keeps its rights.  A process that may not set the group gives the file no
-// permission for its group, which would be another group than that of from.  An
-// error of the bits is the error of the call.  An access control list of the other
-// file does not go over.
+// permission for its group, which would be another group than that of from, and the
+// result is without_group.  An error of the bits is the error of the call.  An access
+// control list of the other file does not go over.
 template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsFileCallWith<Ctx, Rights, ::fixy::os::RightSet::write, ::fixy::atom::syscall::SyscallId::fchown,
                                  ::fixy::atom::syscall::SyscallId::fchmod>
-[[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
+[[nodiscard]] inline ::foundation::core::Result<GivenRights, ::foundation::os::Errno>
 set_file_rights(Ctx const& ctx, FileRef<Rights> file, FileStatus const& from) noexcept {
     CRUCIBLE_TRY(descriptor, ::fixy::os::detail::HandleDoor::number_of(file));
     return detail::set_file_rights_(
@@ -3385,19 +3405,28 @@ private:
 };
 
 // Rights fault of a test
-//   A test makes the next change of the rights of a durable file on its thread fail
-//   with EPERM, as a process gets it that is not the owner of the other file and not
-//   root.  RightsFaultScope::arm(test) starts the fault.  It shares the cell of the
-//   rename fault and of the sync fault, so a thread holds one of the three at a time.
+//   RightsFaultScope::arm(test, failure) changes the next change of the rights of a
+//   durable file on its thread.  With other_user and other_group, the file must get an
+//   owner or a group that no process but root may give, and the kernel refuses the
+//   call as it does for a log of another user.  With device_error, the change gives
+//   EIO.  The fault shares the cell of the rename fault and of the sync fault, so a
+//   thread holds one of the three at a time.
 
 namespace detail {
 
-// Starts the rights fault of the calling thread.  A thread that holds a commit
-// fault ends the process.
-void arm_rights_fault_() noexcept;
+// Starts the rights fault of the calling thread with failure.  A thread that holds a
+// commit fault ends the process.
+void arm_rights_fault_(RightsFailure failure) noexcept;
 
 // Ends the rights fault of the calling thread.
 void end_rights_fault_() noexcept;
+
+// The status whose rights a durable file gets in place of from, or the error of the
+// change, when the rights fault of the calling thread is due, and spends the fault.
+// With no fault, it gives from.  Only the change of the rights of a durable file, for
+// a context of the test source, calls it, before its call.
+[[nodiscard]] ::foundation::core::Result<FileStatus, ::foundation::os::Errno>
+take_rights_fault_(FileStatus from) noexcept;
 
 }  // namespace detail
 
@@ -3407,8 +3436,8 @@ class [[nodiscard]] RightsFaultScope {
 public:
     template <eff::IsCtx Ctx>
         requires eff::CtxOwnsCapability<Ctx, eff::Effect::Test>
-    [[nodiscard]] static RightsFaultScope arm(Ctx const&) noexcept {
-        detail::arm_rights_fault_();
+    [[nodiscard]] static RightsFaultScope arm(Ctx const&, RightsFailure failure) noexcept {
+        detail::arm_rights_fault_(failure);
         return RightsFaultScope{};
     }
 
@@ -3592,6 +3621,7 @@ concept DurableWritable = std::is_same_v<State, durable_state::Open> || std::is_
 // the bound of its caller.
 enum class DurableStep : std::uint8_t {
     open,
+    owner,
     rights,
     write,
     sync,
@@ -3763,21 +3793,35 @@ public:
     }
 
     // Gives file the owner, the group and the permission bits of from
-    // (set_file_rights), or ends the file with the fault of the step rights.  The
-    // file is open and holds no byte, so no reader takes a byte under other rights.
+    // (set_file_rights), and puts what the file got into given.  Or it ends the file
+    // with a fault: the step owner when the process may not give the file the owner of
+    // from, and the step rights for each other error.  The file is open and holds no
+    // byte, so no reader takes a byte under other rights.
     template <ReplaceCommit Commit, class Ctx>
     [[nodiscard]] static ::foundation::core::Result<DurableFile<durable_state::Open, Commit>, DurableFault>
-    take_rights_(Ctx const& ctx, DurableFile<durable_state::Open, Commit>&& file, FileStatus const& from) noexcept {
+    take_rights_(Ctx const& ctx, DurableFile<durable_state::Open, Commit>&& file, FileStatus const& from,
+                 GivenRights& given) noexcept {
+        namespace core = ::foundation::core;
+        using ::foundation::os::Errno;
         DurableFile<durable_state::Open, Commit> held{std::move(file)};
-        ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> changed{
-            ::foundation::core::Unit{}};
-        if constexpr (CtxHasTestSource<Ctx>) changed = take_rights_fault_();
-        if (changed.is_ok()) changed = set_file_rights(ctx, held.file_.ref(), from);
-        ::foundation::os::Errno const failure = failure_of_(changed);
-        if (failure != kStepPassed) {
-            return ::foundation::core::err(end_(std::move(held), DurableFault{DurableStep::rights, failure}));
+        core::Result<FileStatus, Errno> wanted{from};
+        if constexpr (CtxHasTestSource<Ctx>) wanted = take_rights_fault_(from);
+        FileStatus const rights = core::Result<FileStatus, Errno>{wanted}.value_or(from);
+        Errno failure = failure_of_(wanted);
+        if (failure == kStepPassed) {
+            core::Result<GivenRights, Errno> const changed = set_file_rights(ctx, held.file_.ref(), rights);
+            failure = failure_of_(changed);
+            given = core::Result<GivenRights, Errno>{changed}.value_or(GivenRights::each_right);
         }
-        return held;
+        if (failure == kStepPassed) return held;
+        // A full quota and an error of the device are no change of the user.
+        bool const is_refused = failure == Errno::eperm || failure == Errno::einval;
+        bool const is_other_owner =
+            is_refused && file_status(ctx, held.file_.ref()).is_ok_and([&rights](FileStatus const& now) noexcept {
+                return now.owner != rights.owner;
+            });
+        DurableStep const step = is_other_owner ? DurableStep::owner : DurableStep::rights;
+        return core::err(end_(std::move(held), DurableFault{step, failure}));
     }
 
     // The write of bytes, a View of bytes or a TextView, into file.
@@ -4615,14 +4659,17 @@ struct LogDamage {
 // A torn frame with a damage directly before it is a part of that damage, because
 // no whole frame tells where the damage ends.  A last frame that rotted can look
 // like a torn one, so the torn bytes of a log with a damage can be damage too.
-// Zeros at the end of a log with a damage are in none of the counts: a stop of the
-// host can leave them, and no frame starts in them.
+// Zeros at the end of a log with a damage are in zero_bytes and in none of the other
+// counts: a stop of the host can leave them, and no frame starts in them.  A frame
+// whose bytes all turned into zeros stands there too, and nothing tells it from them.
 struct [[nodiscard]] FramesPastDamage {
     ::foundation::core::ByteCount torn_bytes{0};
     ::foundation::core::ByteCount damaged_bytes{0};
     // The bytes behind the last whole frame: the torn bytes, or the last damage when
     // no whole frame follows it.
     ::foundation::core::ByteCount tail_bytes{0};
+    // The zeros at the end of a log with a damage, behind the bytes of the counts.
+    ::foundation::core::ByteCount zero_bytes{0};
     ::foundation::core::Option<LogDamage> first_damage{};
 };
 
@@ -4652,6 +4699,11 @@ struct [[nodiscard]] SetAsideLog {
     ::foundation::core::ByteCount torn_bytes{0};
     // The part of the two counts that is behind the last whole frame.
     ::foundation::core::ByteCount tail_bytes{0};
+    // The zeros at the end of the damaged log, which are in none of the counts.
+    ::foundation::core::ByteCount zero_bytes{0};
+    // The group of the damaged log, when the process may not give it to the new log.
+    // The new log then has no permission for its group.
+    ::foundation::core::Option<GroupId> lost_group{};
 };
 
 // The reason that set_log_aside_at refused its call.  With each reason, each byte
@@ -4665,22 +4717,24 @@ enum class LogAsideRefusal : std::uint8_t {
     unreadable,
     // A failed sync of this process poisoned the file of the log.
     poisoned,
-    // The process may not give the new log the owner of the damaged log, which is
-    // the user owner of the fault.  A new log of another owner would lock that user
-    // out, so the door makes no entry.
+    // The damaged log belongs to another user, the user owner of the fault, and the
+    // process may not give the new log that owner.  A new log of another owner would
+    // lock that user out, so the door makes no entry.  Each other error of the change
+    // of the rights gives not_exchanged.
     other_owner,
     // An entry stands at each of the kReplaceTries second names of the damage, such
     // as the new logs of calls that a stop ended (eexist).
     names_taken,
     // The log is not the one of the damage of the caller: another file, another
     // first damage, no damage, or no framed log.  Or a process that does not take
-    // the lock changed the log before the exchange (estale).  The names did not
-    // change.
+    // the lock changed the log before the exchange: its bytes, its owner, its group
+    // or its permission bits (estale).  The names did not change.
     changed,
     // The new log is at name now, and the file at the second name of the fault is
-    // not the log that the door read.  A process that does not take the lock wrote
-    // it (estale), or the look at the file failed with its errno.  So that file can
-    // hold a frame that the new log does not hold.
+    // not the log that the door read.  A process that does not take the lock changed
+    // its bytes or its rights (estale), or the look at the file failed with its errno.
+    // So that file can hold a frame that the new log does not hold, or have other
+    // rights.
     changed_in_exchange,
     // The new log did not get its name, the last look at the log failed, or the
     // kernel refused the exchange.  A file system with no exchange gives einval.
@@ -5040,10 +5094,14 @@ public:
                                 fault.name_number = number;
                                 return fault;
                             }));
+        core::Option<GroupId> lost_group{};
+        if (new_log.given == GivenRights::without_group) lost_group = core::Option<GroupId>::some(read_log.group);
         return SetAsideLog{.name = aside,
                            .damaged_bytes = rebuilt.damaged_bytes,
                            .torn_bytes = rebuilt.torn_bytes,
-                           .tail_bytes = rebuilt.tail_bytes};
+                           .tail_bytes = rebuilt.tail_bytes,
+                           .zero_bytes = rebuilt.zero_bytes,
+                           .lost_group = lost_group};
     }
 
 private:
@@ -5066,6 +5124,7 @@ private:
         ::foundation::core::ByteCount damaged_bytes{0};
         ::foundation::core::ByteCount torn_bytes{0};
         ::foundation::core::ByteCount tail_bytes{0};
+        ::foundation::core::ByteCount zero_bytes{0};
     };
 
     // The new log of each whole frame of source, the log of the status read_log
@@ -5122,15 +5181,16 @@ private:
                                   .size = end,
                                   .damaged_bytes = found.damaged_bytes,
                                   .torn_bytes = found.torn_bytes,
-                                  .tail_bytes = found.tail_bytes};
+                                  .tail_bytes = found.tail_bytes,
+                                  .zero_bytes = found.zero_bytes};
     }
 
-    // The new log at its second name: the number of the name, and the errno of the
-    // sync of the directory after its entry, or kStepPassed.
+    // The new log at its second name: the number of the name, what rights it got, and
+    // the errno of the sync of the directory after its entry, or kStepPassed.
     struct NewLog {
         ::foundation::os::Errno sync_failure = kStepPassed;
         std::uint8_t number = 0;
-        std::uint8_t pad_after_number = 0;
+        GivenRights given = GivenRights::each_right;
         std::uint16_t pad_to_end = 0;
     };
 
@@ -5152,13 +5212,14 @@ private:
             CRUCIBLE_TRY(is_taken,
                          has_entry_at(ctx, dir, aside.c_text()).map_err(refuse_as_<LogAsideRefusal::not_exchanged>));
             if (is_taken) continue;
-            auto written = write_new_log_(ctx, proc, dir, aside.c_text(), read_log, image);
+            GivenRights given = GivenRights::each_right;
+            auto written = write_new_log_(ctx, proc, dir, aside.c_text(), read_log, image, given);
             DurableFault const fault = fault_of_(written);
             // The entry is there, so the caller removes the new log or names it.
             if (fault.step == DurableStep::directory_sync) {
-                return NewLog{.sync_failure = fault.error, .number = number};
+                return NewLog{.sync_failure = fault.error, .number = number, .given = given};
             }
-            if (fault.step == DurableStep::rights) {
+            if (fault.step == DurableStep::owner) {
                 LogAsideFault refusal = refuse_as_<LogAsideRefusal::other_owner>(fault.error);
                 refusal.owner = read_log.owner;
                 return ::foundation::core::err(refusal);
@@ -5167,7 +5228,7 @@ private:
                 return ::foundation::core::err(refuse_as_<LogAsideRefusal::not_exchanged>(fault.error));
             }
             if (std::move(written).value_or(ReplaceOutcome::kept_entry) == ReplaceOutcome::written) {
-                return NewLog{.number = number};
+                return NewLog{.number = number, .given = given};
             }
         }
         return ::foundation::core::err(refuse_as_<LogAsideRefusal::names_taken>(Errno::eexist));
@@ -5175,16 +5236,17 @@ private:
 
     // A durable file of image at aside under dir, with the rights of read_log.
     // The file opens for its owner alone, so no other user reads a byte of it
-    // before it has its rights.  An entry at aside gives kept_entry.  Only the fault
-    // directory_sync leaves the file at aside.
+    // before it has its rights, and given takes what it got.  An entry at aside gives
+    // kept_entry.  Only the fault directory_sync leaves the file at aside.
     template <class Ctx, ::fixy::os::RightSet Rights>
     [[nodiscard]] static ::foundation::core::Result<ReplaceOutcome, DurableFault>
     write_new_log_(Ctx const& ctx, ProcRootRef proc, DirectoryRef<Rights> dir, ::foundation::core::CText aside,
-                   FileStatus const& read_log, ::foundation::core::View<std::byte const> image) noexcept {
+                   FileStatus const& read_log, ::foundation::core::View<std::byte const> image,
+                   GivenRights& given) noexcept {
         using Keep = atomicity::RenameAt2NoReplace;
         return DurableFileDoor::open_<Keep>(ctx, dir, FileMode::owner_read_write)
-            .and_then([&ctx, &read_log](DurableFile<durable_state::Open, Keep> opened) noexcept {
-                return DurableFileDoor::take_rights_(ctx, std::move(opened), read_log);
+            .and_then([&ctx, &read_log, &given](DurableFile<durable_state::Open, Keep> opened) noexcept {
+                return DurableFileDoor::take_rights_(ctx, std::move(opened), read_log, given);
             })
             .and_then([&ctx, image](DurableFile<durable_state::Open, Keep> opened) noexcept {
                 return DurableFileDoor::write_(ctx, std::move(opened), image);
@@ -5469,7 +5531,11 @@ private:
                 // The walk below starts at size when no whole frame follows, and it
                 // then gives no torn bytes.
                 next = frame.is_some() ? damage_end : size;
-                if (frame.is_none()) found.tail_bytes = damaged;
+                if (frame.is_none()) {
+                    found.tail_bytes = damaged;
+                    found.zero_bytes =
+                        core::ByteCount{core::saturating_narrow<std::size_t>(size.raw() - used_end.raw())};
+                }
                 if (found.first_damage.is_none()) {
                     found.first_damage = core::Option<LogDamage>::some(LogDamage{.log = mark, .offset = damaged_at});
                 }
@@ -5485,6 +5551,13 @@ private:
                 found.torn_bytes =
                     walked.match(count_torn, [](DurableFault const&) noexcept { return core::ByteCount{0}; });
                 found.tail_bytes = core::ByteCount{found.tail_bytes.raw() + found.torn_bytes.raw()};
+                // A whole frame can end with zeros of its own, which stay in the frame.
+                // With no damage, used_end is size, and the count is zero.
+                FileOffset const whole_end = walked.match([](FrameScan const& scan) noexcept { return scan.whole_end; },
+                                                          [size](DurableFault const&) noexcept { return size; });
+                std::int64_t const zeros = size.raw() - core::max(used_end.raw(), whole_end.raw());
+                found.zero_bytes =
+                    core::ByteCount{found.zero_bytes.raw() + core::saturating_narrow<std::size_t>(zeros)};
                 return found;
             }
             if (fault.step != DurableStep::corrupt) return core::err(fault);

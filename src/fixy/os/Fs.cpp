@@ -721,11 +721,13 @@ void arm_write_fault_(core::ByteCount budget, WriteFailure failure) noexcept {
 void end_write_fault_() noexcept { write_fault = WriteFaultCell{}; }
 
 // The call that a commit fault of a test refuses: the change of the rights of a
-// file, the call that makes an entry, the exchange of two names, the sync of a
-// durable file, or the sync of the directory after an entry or after an exchange.
+// file, the call that makes an entry, the last look before an exchange, the exchange
+// of two names, the sync of a durable file, or the sync of the directory after an
+// entry or after an exchange.
 enum class CommitFaultStep : std::uint8_t {
     rights,
     rename,
+    last_look,
     exchange,
     sync,
     entry_sync,
@@ -736,7 +738,16 @@ namespace {
 
 // The step of a rename fault on call.
 [[nodiscard]] constexpr CommitFaultStep step_of(RenameCall call) noexcept {
-    return call == RenameCall::entry ? CommitFaultStep::rename : CommitFaultStep::exchange;
+    switch (call) {
+        case RenameCall::entry:
+            return CommitFaultStep::rename;
+        case RenameCall::last_look:
+            return CommitFaultStep::last_look;
+        case RenameCall::exchange:
+            return CommitFaultStep::exchange;
+        default:
+            core::unreachable();
+    }
 }
 
 // The step of a sync fault on call.
@@ -762,6 +773,8 @@ struct CommitFaultCell {
     os::Errno failure = os::Errno::einval;
     // The call that the fault refuses.
     CommitFaultStep step = CommitFaultStep::rename;
+    // The change that a rights fault makes.
+    RightsFailure rights = RightsFailure::device_error;
     // True from the arm of the fault to the end of its scope.
     bool is_armed = false;
     // True from the arm of the fault to the call that spends it.
@@ -811,11 +824,32 @@ void arm_sync_fault_(SyncCall call) noexcept { arm_commit_fault_(step_of(call), 
 
 void end_sync_fault_() noexcept { commit_fault = CommitFaultCell{}; }
 
-void arm_rights_fault_() noexcept { arm_commit_fault_(CommitFaultStep::rights, os::Errno::eperm); }
+void arm_rights_fault_(RightsFailure failure) noexcept {
+    arm_commit_fault_(CommitFaultStep::rights, os::Errno::eio);
+    commit_fault.rights = failure;
+}
 
 void end_rights_fault_() noexcept { commit_fault = CommitFaultCell{}; }
 
-UnitResult take_rights_fault_() noexcept { return take_commit_fault_(CommitFaultStep::rights); }
+core::Result<FileStatus, os::Errno> take_rights_fault_(FileStatus from) noexcept {
+    // The number of a user and of a group that no account of a host has.
+    constexpr std::uint32_t kNobody = 0xFFFFFFF0U;
+    RightsFailure const failure = commit_fault.rights;
+    core::Result<core::Unit, os::Errno> const due = take_commit_fault_(CommitFaultStep::rights);
+    if (due.is_ok()) return from;
+    switch (failure) {
+        case RightsFailure::other_user:
+            from.owner = ::fixy::process::UserId{kNobody};
+            return from;
+        case RightsFailure::other_group:
+            from.group = GroupId{kNobody};
+            return from;
+        case RightsFailure::device_error:
+            return core::err(os::Errno::eio);
+        default:
+            core::unreachable();
+    }
+}
 
 UnitResult take_rename_fault_(RenameCall call) noexcept { return take_commit_fault_(step_of(call)); }
 
@@ -858,7 +892,8 @@ core::Result<os::FileSystemType, os::Errno> file_system_type_(FileSystemKey key,
     return static_cast<os::FileSystemType>(record[0]);
 }
 
-UnitResult set_file_rights_(FileRightsKeys keys, os::OpenNumber number, FileStatus const& from) noexcept {
+core::Result<GivenRights, os::Errno> set_file_rights_(FileRightsKeys keys, os::OpenNumber number,
+                                                      FileStatus const& from) noexcept {
     int const descriptor = number.raw();
     std::uint32_t const group = std::to_underlying(from.group);
     auto const owner_call = ::fixy::granted_call(keys.key<sc::SyscallId::fchown>());
@@ -874,8 +909,9 @@ UnitResult set_file_rights_(FileRightsKeys keys, os::OpenNumber number, FileStat
     }
     std::uint32_t const bits = std::to_underlying(from.permissions);
     std::uint32_t const permissions = has_group ? bits : bits & ~kGroupPermissionBits;
-    return os::unit_of(
-        os::raw_syscall(::fixy::granted_call(keys.key<sc::SyscallId::fchmod>()), descriptor, permissions));
+    CRUCIBLE_TRY(_, os::unit_of(os::raw_syscall(::fixy::granted_call(keys.key<sc::SyscallId::fchmod>()), descriptor,
+                                                permissions)));
+    return has_group ? GivenRights::each_right : GivenRights::without_group;
 }
 
 // One file of the poison set.  The writer stores the device and the inode,

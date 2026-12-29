@@ -408,12 +408,14 @@ concept CtxFitsLogAsideAt =
 //      then has no file or the new log, and not the damaged log.  The next call
 //      does not read that file, and it takes the next number.  When each number is
 //      taken, the refusal is names_taken, until a person moves those files away.  A
-//      process that may not give the new log its owner gets other_owner here.
+//      process of another user, which may not give the new log its owner, gets
+//      other_owner here.  When the process may not give the group, the new log gets no
+//      permission for its group, and the result names the lost group.
 //   3. It makes sure that name is still the file that step 1 read, with the same
-//      size, and exchanges the two names in one step.  A stop leaves the names as
-//      before the exchange or as after it.
+//      size and the same rights, and exchanges the two names in one step.  A stop
+//      leaves the names as before the exchange or as after it.
 //   4. It makes sure that the file at the second name is the file that step 1
-//      read, with the same size, and syncs dir.  A stop leaves the new log at
+//      read, with the same size and rights, and syncs dir.  A stop leaves the new log at
 //      name and the damaged log at the second name, and the next read of name
 //      finds no damage.
 // So a file at a second name can be the damaged log or a new log.  It can hold a
