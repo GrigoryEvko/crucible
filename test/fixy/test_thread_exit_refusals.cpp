@@ -15,7 +15,12 @@
 //     hook runs one time, the slot is free after the join, and no hook touches memory of the joiner after it.
 //     The joiner writes that memory with a plain store, so ThreadSanitizer sees such a hook.
 //   - A thread of the thread door that a late cancel meets, that calls pthread_exit, or that a cancel ends in
-//     its body: the join returns, also when the C library refused each registration.
+//     its body: the join returns, also when the C library refused each registration.  The memory of the signal
+//     stack of the thread is free after the join.
+//   - A start of the thread door at the most mappings, and at the limit of the address space, gives enomem, and no
+//     body of the call runs.  The C library has the stacks of earlier threads, so only the memory of the signal
+//     stack needs a mapping.  With room for one signal stack, a start of two threads ends the first one with no
+//     task, and a start of one thread then works.
 //   - A refused record gives enomem.  The thread then runs its hooks first and calls its record last.
 //   - A thread with no heap gives a block back through each door of a release.  An address outside the window, and
 //     a release in a process whose allocator did not start, end the process with their text.  In a child of
@@ -30,6 +35,7 @@
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <fixy/os/Process.h>
+#include <fixy/os/SignalTesting.h>
 #include <fixy/os/ThreadTasks.h>
 #include <fixy/session/Entry.h>
 #include <fixy/session/Watch.h>
@@ -46,6 +52,8 @@
 #include <foundation/core/Report.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/heap/RawHeap.h>
+#include <foundation/os/GuardedRegion.h>
+#include <foundation/os/SignalDoor.h>
 #include <foundation/os/ThreadExit.h>
 
 #include "../foundation/limited_child.h"
@@ -458,6 +466,25 @@ enum class BodyEnd : std::uint8_t {
     ends_the_thread
 };
 
+// The first byte of the signal stack of the thread, which the thread writes before its end.
+constinit core::Atomic<std::uint64_t> first_of_signal_stack{0};
+
+void note_the_signal_stack() noexcept {
+    TestRunnerCtx const test{::foundation::effects::testing::test()};
+    first_of_signal_stack.store_release(os::read_alternate_stack(::fixy::signal::mint_test_signal_key(test))
+                                            .expect("the kernel gives the signal stack of the thread")
+                                            .first);
+}
+
+// True when a new map can take the place of the signal stack that the thread noted.  The kernel replaces no map
+// there.  A sanitizer gives a thread a signal stack of its own, so the answer is then always true.
+[[nodiscard]] bool is_signal_stack_free() noexcept {
+    if constexpr (kHasSanitizer) return true;
+    return os::map_guarded_region_at(os::RegionAddress{first_of_signal_stack.load_acquire()},
+                                     core::ByteCount{os::kGuardBytes})
+        .is_ok();
+}
+
 // One thread of the thread door that claims a slot and a heap and then runs End.  A hook of the slot that the C
 // library refused, and the end of the heap, run only after a body that returns.
 template <auto End>
@@ -472,9 +499,11 @@ void end_a_door_thread_through(TestRunnerCtx const& test, BodyEnd body, std::uin
         ::fixy::thread::run_joined(bg, ::fixy::thread::ThreadOptions{}, [] noexcept {
             claim_a_slot();
             steps.has_taken = takes_a_block();
+            note_the_signal_stack();
             End();
         }).expect("the host starts the thread of the test");
         CRUCIBLE_TEST_ASSERT(test, steps.has_taken);
+        CRUCIBLE_TEST_ASSERT(test, is_signal_stack_free());
         bool const has_no_hook = refused != 0 && body == BodyEnd::ends_the_thread;
         CRUCIBLE_TEST_ASSERT(test, ::foundation::live_thread_slots() == slots_before + (has_no_hook ? 1U : 0U));
         CRUCIBLE_TEST_ASSERT(test, body != BodyEnd::returns || alloc::alloc_root_.live_heaps() == heaps_before);
@@ -491,6 +520,66 @@ void a_join_returns_after_each_end_of_a_door_thread(TestRunnerCtx const& test) {
     end_a_door_thread_in_each_way(test, 0);
     end_a_door_thread_in_each_way(test, kEachCall);
     pass(test, "  a_join_returns_after_each_end_of_a_door_thread: PASSED\n");
+}
+
+// The bodies that ran in a case of a start.
+constinit core::Atomic<std::uint32_t> bodies_run{0};
+void count_a_body() noexcept { static_cast<void>(bodies_run.fetch_add_acq_rel(1)); }
+
+// Starts two threads, whose stacks the C library then keeps, and calls set_limit.  A start of two threads then gives
+// enomem, and it runs no body.
+template <class SetLimit>
+void refuse_a_start_at_a_limit(TestRunnerCtx const& test, SetLimit const& set_limit) noexcept {
+    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+    ::fixy::thread::ThreadOptions const options{};
+    auto const start_two = [&bg, &options] noexcept {
+        auto const body = [] noexcept { count_a_body(); };
+        return ::fixy::thread::run_joined(bg, options, auto{body}, auto{body}).err();
+    };
+    CRUCIBLE_TEST_ASSERT(test, start_two().is_none());
+    CRUCIBLE_TEST_ASSERT(test, bodies_run.load_acquire() == 2);
+    set_limit();
+    CRUCIBLE_TEST_ASSERT(test, start_two() == ::fixy::some(os::Errno::enomem));
+    CRUCIBLE_TEST_ASSERT(test, bodies_run.load_acquire() == 2);
+}
+
+// A start of one thread beside the caller, and its error.
+[[nodiscard]] ::fixy::Option<os::Errno> start_one_beside() noexcept {
+    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+    return ::fixy::thread::run_beside(
+               bg, ::fixy::thread::ThreadOptions{}, [] noexcept { count_a_body(); }, [] noexcept { count_a_body(); })
+        .err();
+}
+
+void a_start_at_the_limits_is_an_error(TestRunnerCtx const& test) {
+    if constexpr (kIsUnderEmulator) {
+        ::fixy::report(::fixy::Sink::Err, "[skipped] the emulator ignores a limit of the address space\n");
+        return;
+    }
+    // The door takes the memory of the signal stack before it asks the C library, so a sanitizer sees no refusal.
+    in_a_child(test, [&test](fp::ForkedChild const& forked) noexcept {
+        refuse_a_start_at_a_limit(test, [&test, &forked] noexcept {
+            CRUCIBLE_TEST_ASSERT(test, fp::limit_address_space(test, forked, core::ByteCount{std::size_t{0}}).is_ok());
+        });
+        CRUCIBLE_TEST_ASSERT(test, start_one_beside() == ::fixy::some(os::Errno::enomem));
+        CRUCIBLE_TEST_ASSERT(test, bodies_run.load_acquire() == 2);
+    });
+    if constexpr (!kHasSanitizer) {
+        in_a_child(test, [&test] noexcept {
+            refuse_a_start_at_a_limit(test, [] noexcept { fill_the_table_of_mappings(); });
+            CRUCIBLE_TEST_ASSERT(test, start_one_beside() == ::fixy::some(os::Errno::enomem));
+        });
+        // One signal stack takes two times the bytes of a guard.
+        in_a_child(test, [&test](fp::ForkedChild const& forked) noexcept {
+            refuse_a_start_at_a_limit(test, [&test, &forked] noexcept {
+                CRUCIBLE_TEST_ASSERT(
+                    test, fp::limit_address_space(test, forked, core::ByteCount{3 * os::kGuardBytes}).is_ok());
+            });
+            CRUCIBLE_TEST_ASSERT(test, start_one_beside().is_none());
+            CRUCIBLE_TEST_ASSERT(test, bodies_run.load_acquire() == 4);
+        });
+    }
+    pass(test, "  a_start_at_the_limits_is_an_error: PASSED\n");
 }
 
 // Runs Body on a foreign thread that gets no heap, with a block of the main thread as the message.
@@ -686,6 +775,7 @@ int main() {
     a_foreign_thread_at_the_limits_ends_no_process(test);
     a_door_thread_ends_whole_after_a_refusal(test);
     a_join_returns_after_each_end_of_a_door_thread(test);
+    a_start_at_the_limits_is_an_error(test);
     a_thread_with_no_heap_releases_through_each_door(test);
     a_raw_child_drops_a_block_of_a_lost_heap(test);
     the_record_is_last_after_a_refusal(test);
