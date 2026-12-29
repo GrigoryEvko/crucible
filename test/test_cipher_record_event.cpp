@@ -595,19 +595,21 @@ static void test_t16_open_skips_an_order_above_the_ceiling(::fixy::fs::Temporary
     write_log_of(open_store(scratch, "t16"), ::fixy::TextView{"1,0000000000007001,1\n"
                                                               "2,0000000000007002,18446744073709551615\n"
                                                               "3,0000000000007003,3\n"});
-    auto cipher = open_store(scratch, "t16");
-    const auto view = cipher.mint_open_view(store_ctx());
-    CRUCIBLE_TEST_ASSERT(kTest, cipher.head() == ContentHash{0x7003u});
-    CRUCIBLE_TEST_ASSERT(kTest, cipher.hash_at_step(view, StepId{2u}) == ContentHash{0x7001u});
-    CRUCIBLE_TEST_ASSERT(kTest, cipher.hash_at_step(view, StepId{3u}) == ContentHash{0x7003u});
+    {
+        auto cipher = open_store(scratch, "t16");
+        const auto view = cipher.mint_open_view(store_ctx());
+        CRUCIBLE_TEST_ASSERT(kTest, cipher.head() == ContentHash{0x7003u});
+        CRUCIBLE_TEST_ASSERT(kTest, cipher.hash_at_step(view, StepId{2u}) == ContentHash{0x7001u});
+        CRUCIBLE_TEST_ASSERT(kTest, cipher.hash_at_step(view, StepId{3u}) == ContentHash{0x7003u});
 
-    record(cipher, store_ctx(), view, ContentHash{0x7004u}, StepId{4u});
-    const ::fixy::HeapText log = log_text_of(cipher);
-    CRUCIBLE_TEST_ASSERT(kTest, log.view()
-                                    == ::fixy::TextView{"1,0000000000007001,1\n"
-                                                        "2,0000000000007002,18446744073709551615\n"
-                                                        "3,0000000000007003,3\n"
-                                                        "4,0000000000007004,4\n"});
+        record(cipher, store_ctx(), view, ContentHash{0x7004u}, StepId{4u});
+        const ::fixy::HeapText log = log_text_of(cipher);
+        CRUCIBLE_TEST_ASSERT(kTest, log.view()
+                                        == ::fixy::TextView{"1,0000000000007001,1\n"
+                                                            "2,0000000000007002,18446744073709551615\n"
+                                                            "3,0000000000007003,3\n"
+                                                            "4,0000000000007004,4\n"});
+    }
 
     const ::fixy::process::ChildReport report = open_report_of(scratch, "t16");
     CRUCIBLE_TEST_ASSERT(kTest, count_in(report.output(), "[crucible] the Cipher store skips the line ") == 1);
@@ -631,13 +633,15 @@ static void test_t17_open_reports_each_skipped_line(::fixy::fs::TemporaryDirecto
                                                               "2,0000000000008005,1\n"
                                                               "2,0000000000008006,4\n"
                                                               "3,0000000000008007,5"});
-    auto cipher = open_store(scratch, "t17");
-    const auto view = cipher.mint_open_view(store_ctx());
-    CRUCIBLE_TEST_ASSERT(kTest, cipher.head() == ContentHash{0x8006u});
-    CRUCIBLE_TEST_ASSERT(kTest, cipher.hash_at_step(view, StepId{1u}) == ContentHash{0x8001u});
-    CRUCIBLE_TEST_ASSERT(kTest, cipher.hash_at_step(view, StepId{3u}) == ContentHash{0x8006u});
-    CRUCIBLE_TEST_ASSERT(
-        kTest, cipher.last_committed_step().is_some_and([](::fixy::session::StepId step) { return step.raw() == 2u; }));
+    {
+        auto cipher = open_store(scratch, "t17");
+        const auto view = cipher.mint_open_view(store_ctx());
+        CRUCIBLE_TEST_ASSERT(kTest, cipher.head() == ContentHash{0x8006u});
+        CRUCIBLE_TEST_ASSERT(kTest, cipher.hash_at_step(view, StepId{1u}) == ContentHash{0x8001u});
+        CRUCIBLE_TEST_ASSERT(kTest, cipher.hash_at_step(view, StepId{3u}) == ContentHash{0x8006u});
+        CRUCIBLE_TEST_ASSERT(kTest, cipher.last_committed_step().is_some_and(
+                                        [](::fixy::session::StepId step) { return step.raw() == 2u; }));
+    }
 
     const ::fixy::process::ChildReport report = open_report_of(scratch, "t17");
     const ::fixy::TextView output = report.output();
@@ -676,14 +680,16 @@ static void test_t18_open_skips_a_zero_hash(::fixy::fs::TemporaryDirectory const
         write_log_of(made, ::fixy::TextView{"1,0000000000009001,1\n"
                                             "2,0000000000000000,2\n"});
     }
-    auto cipher = open_store(scratch, "t18");
-    const auto view = cipher.mint_open_view(store_ctx());
-    CRUCIBLE_TEST_ASSERT(kTest, cipher.head() == ContentHash{0x9001u} && "the head is the last commit of the log");
-    CRUCIBLE_TEST_ASSERT(kTest, cipher.hash_at_step(view, StepId{2u}) == ContentHash{0x9001u});
-    CRUCIBLE_TEST_ASSERT(
-        kTest, cipher.last_committed_step().is_some_and([](::fixy::session::StepId step) { return step.raw() == 1u; }));
-    record(cipher, store_ctx(), view, ContentHash{0x9002u}, StepId{1u});
-    CRUCIBLE_TEST_ASSERT(kTest, cipher.head() == ContentHash{0x9002u});
+    {
+        auto cipher = open_store(scratch, "t18");
+        const auto view = cipher.mint_open_view(store_ctx());
+        CRUCIBLE_TEST_ASSERT(kTest, cipher.head() == ContentHash{0x9001u} && "the head is the last commit of the log");
+        CRUCIBLE_TEST_ASSERT(kTest, cipher.hash_at_step(view, StepId{2u}) == ContentHash{0x9001u});
+        CRUCIBLE_TEST_ASSERT(kTest, cipher.last_committed_step().is_some_and(
+                                        [](::fixy::session::StepId step) { return step.raw() == 1u; }));
+        record(cipher, store_ctx(), view, ContentHash{0x9002u}, StepId{1u});
+        CRUCIBLE_TEST_ASSERT(kTest, cipher.head() == ContentHash{0x9002u});
+    }
 
     const ::fixy::process::ChildReport report = open_report_of(scratch, "t18");
     constexpr ::fixy::TextView kSkip{
@@ -899,22 +905,24 @@ static void test_failed_log_append_cuts_back(::fixy::fs::TemporaryDirectory cons
 
 // A failed sync of the log poisons the file of the log for the process.  The
 // commit gives log_append, and each next commit of the store gives
-// log_poisoned.  The open of a second store on the same path gives
-// log_poisoned too.  Linux marks the pages of a failed writeback clean, so a
-// second store would read the record as whole while its bytes are not on the
-// disk.
+// log_poisoned.  A reopen on the same path in this process gives log_poisoned
+// too.  Linux marks the pages of a failed writeback clean, so a second store
+// would read the record as whole while its bytes are not on the disk.
 static void test_failed_log_sync_poisons_the_log(::fixy::fs::TemporaryDirectory const& scratch) {
-    auto cipher = open_store(scratch, "log_poison");
-    auto view = cipher.mint_open_view(store_ctx());
-    record(cipher, store_ctx(), view, ContentHash{0xB001u}, StepId{1u});
     {
-        const ::fixy::fs::SyncFaultScope fault = ::fixy::fs::SyncFaultScope::arm(kTest);
-        CRUCIBLE_TEST_ASSERT(kTest, failure_of(cipher.record_event(store_ctx(), view, ContentHash{0xB002u}, StepId{2u}))
-                                        == Cipher::CommitError::log_append);
+        auto cipher = open_store(scratch, "log_poison");
+        auto view = cipher.mint_open_view(store_ctx());
+        record(cipher, store_ctx(), view, ContentHash{0xB001u}, StepId{1u});
+        {
+            const ::fixy::fs::SyncFaultScope fault = ::fixy::fs::SyncFaultScope::arm(kTest);
+            CRUCIBLE_TEST_ASSERT(kTest,
+                                 failure_of(cipher.record_event(store_ctx(), view, ContentHash{0xB002u}, StepId{2u}))
+                                     == Cipher::CommitError::log_append);
+        }
+        CRUCIBLE_TEST_ASSERT(kTest, failure_of(cipher.record_event(store_ctx(), view, ContentHash{0xB003u}, StepId{3u}))
+                                        == Cipher::CommitError::log_poisoned);
+        CRUCIBLE_TEST_ASSERT(kTest, cipher.head() == ContentHash{0xB001u});
     }
-    CRUCIBLE_TEST_ASSERT(kTest, failure_of(cipher.record_event(store_ctx(), view, ContentHash{0xB003u}, StepId{3u}))
-                                    == Cipher::CommitError::log_poisoned);
-    CRUCIBLE_TEST_ASSERT(kTest, cipher.head() == ContentHash{0xB001u});
 
     const ::foundation::os::PathText<Cipher::MAX_ROOT_PATH_BYTES> path = store_path_of(scratch, "log_poison");
     CRUCIBLE_TEST_ASSERT(kTest, open_result_of(path.c_text().view()).is_err_and([](Cipher::OpenError reason) noexcept {

@@ -378,6 +378,8 @@ inline void run_cipher_store(::fixy::View<std::byte const> bytes) noexcept {
     CRUCIBLE_FUZZ_CLAIM("cipher_store", !is_error(Cipher::CommitError::order_exhausted)
                                             || ::fixy::find(log_text.view(), ceiling).is_some());
     if (committed.is_ok()) {
+        // A root holds one open store, so the store ends before the reopen.
+        { const Cipher ended = std::move(cipher); }
         const Cipher reopened = ::crucible::test::open_cipher_at(kHarnessCtx, test_alloc(), root.c_text().view())
                                     .expect("the harness opens its store again");
         CRUCIBLE_FUZZ_CLAIM("cipher_store", reopened.head() == kCommitted);

@@ -246,17 +246,20 @@ static void write_object_file(::fixy::TextView root, crucible::ContentHash hash,
         .expect("the test opens its store");
 }
 
-// Writes text as the whole log of the store at root, as a writer of the store
-// can: each line as one frame, and a last part with no newline as a torn
-// frame (test/cipher_log_text.h).
-static void write_store_log(::fixy::TextView root, ::fixy::TextView text) {
-    const ::fixy::TestRunnerCtx ctx = store_ctx();
-    const ::fixy::fs::DirectoryHandle root_dir =
-        ::crucible::test::open_planned_root<::fixy::fs::directory_rights>(
-            ctx, ::fixy::sanitize_absolute_path(::fixy::mint_tagged<::fixy::tags::source::External>(root))
-                     .expect("the root of a store is a sanitized path"))
-            .expect("the root of the store opens");
-    crucible::test::write_framed_text(ctx, root_dir, "log", text);
+// Makes the store at the directory name under root, ends it, and gives the
+// directory of its root.  So no store is open on the root after the call.
+[[nodiscard]] static ::fixy::fs::DirectoryHandle make_store_under(::fixy::TextView root, ::fixy::TextView name) {
+    const crucible::Cipher made = open_cipher_under(root, name);
+    return root_directory_of(made);
+}
+
+// Writes text as the whole log of the store whose root directory is root_dir,
+// as a writer of the store can: each line as one frame, and a last part with no
+// newline as a torn frame (test/cipher_log_text.h).  root_dir is a
+// DirectoryHandle or a TemporaryDirectory.
+template <class Directory>
+static void write_store_log(Directory const& root_dir, ::fixy::TextView text) {
+    crucible::test::write_framed_text(store_ctx(), root_dir, "log", text);
 }
 
 // The path of the file beside the object of hash under the root of a store:
@@ -427,12 +430,12 @@ static_assert(!std::is_default_constructible_v<crucible::Cipher::ContentAddresse
 static_assert(sizeof(crucible::Cipher::LoadedContentAddressedRegionPayload::Value) == sizeof(crucible::RegionNode*),
               "the value of a load is a Ref, which holds one pointer");
 
-// A store whose log holds the commits of the steps 1 to 10, and a second open
-// of the store.  A commit at a step below the last commit is an error of the
+// A store whose log holds the commits of the steps 1 to 10, and later opens of
+// the store.  A commit at a step below the last commit is an error of the
 // commit, and the process goes on.  A commit at the last step and after it
-// passes.  Each commit runs in a child, so a commit that ends its process
-// shows as a child that does not exit with 0.  Each store of this test and of
-// the tests below is a directory under root.
+// passes.  Each commit runs in a child that opens the store, so a commit that
+// ends its process shows as a child that does not exit with 0.  Each store of
+// this test and of the tests below is a directory under root.
 static void test_commit_below_the_last_step(::fixy::TextView root) {
     {
         auto first_run = open_cipher_under(root, ::fixy::TextView{"steps"});
@@ -441,21 +444,20 @@ static void test_commit_below_the_last_step(::fixy::TextView root) {
             commit_head(first_run, first_ov, crucible::ContentHash{0x5700000000000000ULL + step}, StepId{step});
         }
     }
-    auto second_run = open_cipher_under(root, ::fixy::TextView{"steps"});
-    auto second_ov = second_run.mint_open_view(store_ctx());
-    CRUCIBLE_TEST_ASSERT(kTest, second_run.last_committed_step().is_some_and([](::fixy::session::StepId step) {
-        return step.raw() == 10;
-    }) && "the open gives the step of the last commit of the log");
+    CRUCIBLE_TEST_ASSERT(kTest, open_cipher_under(root, ::fixy::TextView{"steps"})
+                                        .last_committed_step()
+                                        .is_some_and([](::fixy::session::StepId step) { return step.raw() == 10; })
+                                    && "the open gives the step of the last commit of the log");
     const ::fixy::TestRunnerCtx child_ctx = store_ctx();
-    const auto commit_in_child = [&](std::uint64_t step, bool is_refusal_expected) {
+    const auto commit_in_child = [root, &child_ctx](std::uint64_t step, bool is_refusal_expected) {
         return ::fixy::process::wait(::fixy::process::spawn_child(
                                          child_ctx,
-                                         [&second_run, &second_ov, &child_ctx, step, is_refusal_expected] noexcept {
+                                         [root, &child_ctx, step, is_refusal_expected] noexcept {
+                                             auto run = open_cipher_under(root, ::fixy::TextView{"steps"});
                                              const bool is_refused =
-                                                 second_run
-                                                     .record_event(child_ctx, second_ov,
-                                                                   crucible::ContentHash{0x5800000000000000ULL},
-                                                                   StepId{step})
+                                                 run.record_event(child_ctx, run.mint_open_view(child_ctx),
+                                                                  crucible::ContentHash{0x5800000000000000ULL + step},
+                                                                  StepId{step})
                                                      .is_err();
                                              if (is_refused != is_refusal_expected) {
                                                  ::fixy::fatal("the commit gave another result than the test expects");
@@ -470,12 +472,12 @@ static void test_commit_below_the_last_step(::fixy::TextView root) {
     CRUCIBLE_TEST_ASSERT(kTest, commit_in_child(10, false).is_exit_with(0));
     CRUCIBLE_TEST_ASSERT(kTest, commit_in_child(11, false).is_exit_with(0));
 
-    // The refusals in this process give their errors, and they take no place.
-    // Each child above wrote its line with the place 11 of its own count, so
-    // the commit here also takes the place 11 when no refusal took a place.  A
-    // reopen skips each line whose place does not grow, so its head is the
-    // commit of the first child.
+    // The refusals in this process give their errors, and they take no place:
+    // the commit after them takes the place after the last commit of the
+    // children.
     using crucible::Cipher;
+    auto second_run = open_cipher_under(root, ::fixy::TextView{"steps"});
+    auto second_ov = second_run.mint_open_view(store_ctx());
     CRUCIBLE_TEST_ASSERT(
         kTest, is_commit_error(second_run.record_event(store_ctx(), second_ov,
                                                        crucible::ContentHash{0x5800000000000001ULL}, StepId{1}),
@@ -484,12 +486,15 @@ static void test_commit_below_the_last_step(::fixy::TextView root) {
                                                                         crucible::ContentHash{0x5800000000000002ULL},
                                                                         StepId{Cipher::MAX_COMMIT_STEP + 1}),
                                                 Cipher::CommitError::step_above_limit));
-    commit_head(second_run, second_ov, crucible::ContentHash{0x5800000000000003ULL}, StepId{10});
+    commit_head(second_run, second_ov, crucible::ContentHash{0x5800000000000003ULL}, StepId{11});
     CRUCIBLE_TEST_ASSERT(kTest, second_run.head() == crucible::ContentHash{0x5800000000000003ULL});
     CRUCIBLE_TEST_ASSERT(kTest, second_run.last_committed_step().is_some_and(
-                                    [](::fixy::session::StepId step) { return step.raw() == 10; }));
-    const crucible::Cipher third_run = open_cipher_under(root, ::fixy::TextView{"steps"});
-    CRUCIBLE_TEST_ASSERT(kTest, third_run.head() == crucible::ContentHash{0x5800000000000000ULL}
+                                    [](::fixy::session::StepId step) { return step.raw() == 11; }));
+    const ::fixy::HeapText log = crucible::test::read_framed_text(store_ctx(), root_directory_of(second_run), "log",
+                                                                  crucible::Cipher::MAX_OBJECT_BYTES);
+    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::ends_with(log.view(), ::fixy::TextView{"10,580000000000000a,11\n"
+                                                                               "11,580000000000000b,12\n"
+                                                                               "11,5800000000000003,13\n"})
                                     && "a refused commit takes no place of the count");
 }
 
@@ -499,31 +504,34 @@ static void test_commit_below_the_last_step(::fixy::TextView root) {
 // line at MAX_COMMIT_STEP is a sound commit, and a commit below it gives
 // step_order.
 static void test_step_above_the_ceiling_is_corrupt(::fixy::TextView root) {
-    const crucible::Cipher made = open_cipher_under(root, ::fixy::TextView{"high_step"});
-    write_store_log(root_of(made), ::fixy::TextView{"5,5900000000000001,1\n18446744073709551615,5900000000000002,2\n"});
-    auto cipher = open_cipher_under(root, ::fixy::TextView{"high_step"});
-    auto ov = cipher.mint_open_view(store_ctx());
-    CRUCIBLE_TEST_ASSERT(
-        kTest, cipher.last_committed_step().is_some_and([](::fixy::session::StepId step) { return step.raw() == 5; }));
-    CRUCIBLE_TEST_ASSERT(kTest, cipher.head() == crucible::ContentHash{0x5900000000000001ULL}
-                                    && "the line of the step 2^64 - 1 is no commit");
+    write_store_log(make_store_under(root, ::fixy::TextView{"high_step"}),
+                    ::fixy::TextView{"5,5900000000000001,1\n18446744073709551615,5900000000000002,2\n"});
+    {
+        const crucible::Cipher cipher = open_cipher_under(root, ::fixy::TextView{"high_step"});
+        CRUCIBLE_TEST_ASSERT(kTest, cipher.last_committed_step().is_some_and(
+                                        [](::fixy::session::StepId step) { return step.raw() == 5; }));
+        CRUCIBLE_TEST_ASSERT(kTest, cipher.head() == crucible::ContentHash{0x5900000000000001ULL}
+                                        && "the line of the step 2^64 - 1 is no commit");
+    }
     const ::fixy::TestRunnerCtx child_ctx = store_ctx();
     const ::fixy::process::ChildReport report =
-        ::fixy::process::wait(
-            ::fixy::process::spawn_child(
-                child_ctx,
-                [&cipher, &ov, &child_ctx] noexcept {
-                    if (cipher.record_event(child_ctx, ov, crucible::ContentHash{0x5900000000000003ULL}, StepId{6})
-                            .is_err()) {
-                        ::fixy::fatal("a commit after the last sound step fails");
-                    }
-                })
-                .expect("the test starts a child"))
+        ::fixy::process::wait(::fixy::process::spawn_child(
+                                  child_ctx,
+                                  [root, &child_ctx] noexcept {
+                                      auto cipher = open_cipher_under(root, ::fixy::TextView{"high_step"});
+                                      if (cipher
+                                              .record_event(child_ctx, cipher.mint_open_view(child_ctx),
+                                                            crucible::ContentHash{0x5900000000000003ULL}, StepId{6})
+                                              .is_err()) {
+                                          ::fixy::fatal("a commit after the last sound step fails");
+                                      }
+                                  })
+                                  .expect("the test starts a child"))
             .expect("the test waits for its child");
     CRUCIBLE_TEST_ASSERT(kTest, report.is_exit_with(0) && "a corrupt step of the log ends no later commit");
 
-    const crucible::Cipher at_ceiling_made = open_cipher_under(root, ::fixy::TextView{"ceiling_step"});
-    write_store_log(root_of(at_ceiling_made), ::fixy::TextView{"4611686018427387903,5900000000000004,1\n"});
+    write_store_log(make_store_under(root, ::fixy::TextView{"ceiling_step"}),
+                    ::fixy::TextView{"4611686018427387903,5900000000000004,1\n"});
     auto at_ceiling = open_cipher_under(root, ::fixy::TextView{"ceiling_step"});
     auto at_ceiling_ov = at_ceiling.mint_open_view(store_ctx());
     CRUCIBLE_TEST_ASSERT(kTest, at_ceiling.last_committed_step().is_some_and([](::fixy::session::StepId step) {
@@ -544,8 +552,8 @@ static void test_step_above_the_ceiling_is_corrupt(::fixy::TextView root) {
 // characters made a line that does not parse, and the commit was lost.  A
 // torn record of digits only made the commit at step 3 a line of the step 13.
 static void test_commit_after_a_torn_record(::fixy::TextView root) {
-    const crucible::Cipher torn_made = open_cipher_under(root, ::fixy::TextView{"torn_log"});
-    write_store_log(root_of(torn_made), ::fixy::TextView{"1,5b00000000000001,1\n0,01234"});
+    write_store_log(make_store_under(root, ::fixy::TextView{"torn_log"}),
+                    ::fixy::TextView{"1,5b00000000000001,1\n0,01234"});
     {
         auto cipher = open_cipher_under(root, ::fixy::TextView{"torn_log"});
         auto ov = cipher.mint_open_view(store_ctx());
@@ -556,8 +564,8 @@ static void test_commit_after_a_torn_record(::fixy::TextView root) {
     CRUCIBLE_TEST_ASSERT(kTest, torn_reopened.head() == crucible::ContentHash{0x5b00000000000002ULL}
                                     && "the commit after a torn record loads at the reopen");
 
-    const crucible::Cipher digit_made = open_cipher_under(root, ::fixy::TextView{"torn_digit"});
-    write_store_log(root_of(digit_made), ::fixy::TextView{"1,5b00000000000003,1\n1"});
+    write_store_log(make_store_under(root, ::fixy::TextView{"torn_digit"}),
+                    ::fixy::TextView{"1,5b00000000000003,1\n1"});
     {
         auto cipher = open_cipher_under(root, ::fixy::TextView{"torn_digit"});
         auto ov = cipher.mint_open_view(store_ctx());
@@ -658,8 +666,7 @@ static void replace_log(::fixy::fs::DirectoryHandle const& dir, ::fixy::View<std
 // checksum refuses the open with log_damaged.  The open changes no byte of
 // either log.
 static void test_log_of_another_form_refuses_the_open(::fixy::TextView root) {
-    const crucible::Cipher text_made = open_cipher_under(root, ::fixy::TextView{"text_log"});
-    const ::fixy::fs::DirectoryHandle text_dir = root_directory_of(text_made);
+    const ::fixy::fs::DirectoryHandle text_dir = make_store_under(root, ::fixy::TextView{"text_log"});
     const ::fixy::TextView text_log{"1,5d00000000000001,1\n"};
     ::fixy::FixedList<std::byte, 256> text_bytes{};
     for (const char character : text_log) {
@@ -672,8 +679,7 @@ static void test_log_of_another_form_refuses_the_open(::fixy::TextView root) {
     const ::fixy::FixedList<std::byte, 256> text_kept = log_bytes_of(text_dir);
     CRUCIBLE_TEST_ASSERT(kTest, ::fixy::equal(text_kept.view(), text_bytes.view()) && "the open keeps the text log");
 
-    const crucible::Cipher damaged_made = open_cipher_under(root, ::fixy::TextView{"damaged_log"});
-    const ::fixy::fs::DirectoryHandle damaged_dir = root_directory_of(damaged_made);
+    const ::fixy::fs::DirectoryHandle damaged_dir = make_store_under(root, ::fixy::TextView{"damaged_log"});
     crucible::test::write_framed_text(store_ctx(), damaged_dir, "log",
                                       ::fixy::TextView{"1,5d00000000000002,1\n2,5d00000000000003,2\n"
                                                        "3,5d00000000000004,3\n"});
@@ -703,18 +709,20 @@ static void test_log_of_another_form_refuses_the_open(::fixy::TextView root) {
 // sound object of a hash with other bytes, here the image of another variant,
 // stays as it is, and the store reports it durable.
 static void test_store_leaves_the_file_of_another_writer(::fixy::TextView root) {
-    auto cipher = open_cipher_under(root, ::fixy::TextView{"writers"});
-    auto ov = cipher.mint_open_view(store_ctx());
     ::fixy::BumpArena<DagArena> writers_dag = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 16});
     const crucible::RegionNode& writer_region = *make_test_region(writers_dag, 0x61);
     const crucible::ContentHash writer_hash = writer_region.content_hash;
-    write_beside_object(root_of(cipher), writer_hash, ::fixy::TextView{".tmp"}, ::fixy::TextView{"another writer"});
-    CRUCIBLE_TEST_ASSERT(kTest,
-                         cipher.store(store_ctx(), ov, crucible::Cipher::content_addressed(::fixy::to(writer_region)))
-                             == writer_hash);
-    CRUCIBLE_TEST_ASSERT(kTest, holds_beside_object(root_of(cipher), writer_hash, ::fixy::TextView{".tmp"},
-                                                    ::fixy::TextView{"another writer"})
-                                    && "the store leaves the temporary file of another writer");
+    {
+        auto cipher = open_cipher_under(root, ::fixy::TextView{"writers"});
+        auto ov = cipher.mint_open_view(store_ctx());
+        write_beside_object(root_of(cipher), writer_hash, ::fixy::TextView{".tmp"}, ::fixy::TextView{"another writer"});
+        CRUCIBLE_TEST_ASSERT(
+            kTest, cipher.store(store_ctx(), ov, crucible::Cipher::content_addressed(::fixy::to(writer_region)))
+                       == writer_hash);
+        CRUCIBLE_TEST_ASSERT(kTest, holds_beside_object(root_of(cipher), writer_hash, ::fixy::TextView{".tmp"},
+                                                        ::fixy::TextView{"another writer"})
+                                        && "the store leaves the temporary file of another writer");
+    }
     {
         const crucible::Cipher fresh = open_cipher_under(root, ::fixy::TextView{"writers"});
         const auto fresh_ov = fresh.mint_open_view(store_ctx());
@@ -732,12 +740,17 @@ static void test_store_leaves_the_file_of_another_writer(::fixy::TextView root) 
             return crucible::serialize_region(::fixy::to(variant_read), std::move(run));
         });
     CRUCIBLE_TEST_ASSERT(kTest, variant_bytes > 0);
-    write_object_file(root_of(cipher), variant.content_hash,
-                      variant_image.view().window(0, variant_bytes).expect("the writer writes inside its image"));
     const crucible::RegionNode& plain = *make_test_region(writers_dag, 0x62);
     CRUCIBLE_TEST_ASSERT(kTest, plain.content_hash == variant.content_hash);
-    CRUCIBLE_TEST_ASSERT(kTest, cipher.store(store_ctx(), ov, crucible::Cipher::content_addressed(::fixy::to(plain)))
-                                    == plain.content_hash);
+    {
+        auto cipher = open_cipher_under(root, ::fixy::TextView{"writers"});
+        auto ov = cipher.mint_open_view(store_ctx());
+        write_object_file(root_of(cipher), variant.content_hash,
+                          variant_image.view().window(0, variant_bytes).expect("the writer writes inside its image"));
+        CRUCIBLE_TEST_ASSERT(kTest,
+                             cipher.store(store_ctx(), ov, crucible::Cipher::content_addressed(::fixy::to(plain)))
+                                 == plain.content_hash);
+    }
     const crucible::Cipher fresh = open_cipher_under(root, ::fixy::TextView{"writers"});
     const auto fresh_ov = fresh.mint_open_view(store_ctx());
     ::fixy::BumpArena<DagArena> fresh_arena = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 16});
@@ -747,43 +760,51 @@ static void test_store_leaves_the_file_of_another_writer(::fixy::TextView root) 
                                     && "a store keeps a sound object of its hash");
 }
 
-// Two child processes store one region at the same time, again and again, and
-// each removes the object before each store.  So the two write one entry at
-// the same time.  Each store gives the hash, and the object loads after the
-// two end.  This holds for each order of the steps of the two.  With one
-// shared temporary name, a writer could cut the file of the other or rename it
-// away, and a store gave the none hash.
-static void test_two_writers_of_one_object(::fixy::TextView root) {
-    auto cipher = open_cipher_under(root, ::fixy::TextView{"two_writers"});
-    auto ov = cipher.mint_open_view(store_ctx());
-    ::fixy::BumpArena<DagArena> two_dag = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 16});
-    const crucible::RegionNode& two_region = *make_test_region(two_dag, 0x63);
-    const ::fixy::fs::DirectoryHandle two_root = root_directory_of(cipher);
-    const ::foundation::os::PathText<64> object = beside_object_path(two_region.content_hash, ::fixy::TextView{});
+// A child process removes the object of a region again and again, while the
+// store writes it again and again.  Each store gives the hash for each order of
+// the steps of the two, and the object loads after the child ended.
+// check_two_writers_at_one_time of test/fixy/test_os_durable_file.cpp holds two
+// processes that write one entry at the same time.
+static void test_store_beside_a_process_that_removes_the_object(::fixy::TextView root) {
+    ::fixy::BumpArena<DagArena> object_dag = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 16});
+    const crucible::RegionNode& removed_region = *make_test_region(object_dag, 0x63);
+    const ::foundation::os::PathText<64> object = beside_object_path(removed_region.content_hash, ::fixy::TextView{});
     const ::fixy::TestRunnerCtx child_ctx = store_ctx();
-    const auto store_again_and_again = [&cipher, &ov, &child_ctx, &two_region, &two_root, &object] noexcept {
-        for (std::size_t round = 0; round < 40; ++round) {
-            static_cast<void>(::fixy::fs::unlink_at(child_ctx, two_root.ref(), object.c_text()).is_ok());
-            const crucible::ContentHash stored =
-                cipher.store(child_ctx, ov, crucible::Cipher::content_addressed(::fixy::to(two_region)));
-            if (stored != two_region.content_hash) ::fixy::fatal("a store of one of two writers gave no hash");
+    {
+        auto cipher = open_cipher_under(root, ::fixy::TextView{"removed_object"});
+        auto ov = cipher.mint_open_view(store_ctx());
+        const ::fixy::fs::DirectoryHandle store_root = root_directory_of(cipher);
+        const ::fixy::process::ProcessId owner = ::fixy::process::current_process(child_ctx);
+        const auto remove_again_and_again = [&child_ctx, &store_root, &object, owner] noexcept {
+            while (!::fixy::fs::has_entry_at(child_ctx, store_root.ref(), "end").value_or(false)
+                   && ::fixy::process::probe_process(child_ctx, owner) != ::fixy::process::ProcessState::gone) {
+                static_cast<void>(::fixy::fs::unlink_at(child_ctx, store_root.ref(), object.c_text()).is_ok());
+            }
+        };
+        ::fixy::process::Child remover =
+            ::fixy::process::spawn_child(child_ctx, remove_again_and_again).expect("the test starts a child");
+        bool is_each_stored = true;
+        for (std::size_t round = 0; round < 80; ++round) {
+            is_each_stored =
+                cipher.store(store_ctx(), ov, crucible::Cipher::content_addressed(::fixy::to(removed_region)))
+                    == removed_region.content_hash
+                && is_each_stored;
         }
-    };
-    ::fixy::process::Child first =
-        ::fixy::process::spawn_child(child_ctx, store_again_and_again).expect("the test starts a child");
-    ::fixy::process::Child second =
-        ::fixy::process::spawn_child(child_ctx, store_again_and_again).expect("the test starts a child");
-    CRUCIBLE_TEST_ASSERT(
-        kTest, ::fixy::process::wait(std::move(first)).expect("the test waits for its child").is_exit_with(0));
-    CRUCIBLE_TEST_ASSERT(
-        kTest, ::fixy::process::wait(std::move(second)).expect("the test waits for its child").is_exit_with(0));
-    const crucible::Cipher fresh = open_cipher_under(root, ::fixy::TextView{"two_writers"});
+        CRUCIBLE_TEST_ASSERT(kTest, ::fixy::fs::make_directory_at(store_ctx(), store_root.ref(), "end").is_ok());
+        CRUCIBLE_TEST_ASSERT(
+            kTest, ::fixy::process::wait(std::move(remover)).expect("the test waits for its child").is_exit_with(0));
+        CRUCIBLE_TEST_ASSERT(kTest, is_each_stored && "a store beside a remove of its object gives the hash");
+        CRUCIBLE_TEST_ASSERT(
+            kTest, cipher.store(store_ctx(), ov, crucible::Cipher::content_addressed(::fixy::to(removed_region)))
+                       == removed_region.content_hash);
+    }
+    const crucible::Cipher fresh = open_cipher_under(root, ::fixy::TextView{"removed_object"});
     const auto fresh_ov = fresh.mint_open_view(store_ctx());
     ::fixy::BumpArena<DagArena> fresh_arena = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 16});
-    CRUCIBLE_TEST_ASSERT(
-        kTest,
-        fresh.load_content_addressed(store_ctx(), fresh_ov, g_test.alloc, two_region.content_hash, fresh_arena).is_ok()
-            && "the object of two writers loads");
+    CRUCIBLE_TEST_ASSERT(kTest, fresh.load_content_addressed(store_ctx(), fresh_ov, g_test.alloc,
+                                                             removed_region.content_hash, fresh_arena)
+                                        .is_ok()
+                                    && "the object loads after the process that removes it ended");
 }
 
 // A torn last frame of a session-event index, and a persist of a second batch
@@ -824,30 +845,32 @@ static void test_batch_after_a_torn_index_line(::fixy::TextView root) {
 // device error of the keep rename is no such case: the store reports it, no
 // temporary file stays, and the object of the store before it still loads.
 static void test_keep_rename_faults_of_a_new_object(::fixy::TextView root) {
-    auto cipher = open_cipher_under(root, ::fixy::TextView{"rename_fault"});
-    auto ov = cipher.mint_open_view(store_ctx());
     ::fixy::BumpArena<DagArena> fault_dag = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 16});
     const crucible::RegionNode& written_region = *make_test_region(fault_dag, 0x71);
     const crucible::RegionNode& failed_region = *make_test_region(fault_dag, 0x72);
     {
-        const ::fixy::fs::RenameFaultScope fault =
-            ::fixy::fs::RenameFaultScope::arm(kTest, ::fixy::fs::RenameFailure::not_supported);
-        CRUCIBLE_TEST_ASSERT(
-            kTest, cipher.store(store_ctx(), ov, crucible::Cipher::content_addressed(::fixy::to(written_region)))
-                           == written_region.content_hash
-                       && "a store replaces the entry after einval of the keep rename");
+        auto cipher = open_cipher_under(root, ::fixy::TextView{"rename_fault"});
+        auto ov = cipher.mint_open_view(store_ctx());
+        {
+            const ::fixy::fs::RenameFaultScope fault =
+                ::fixy::fs::RenameFaultScope::arm(kTest, ::fixy::fs::RenameFailure::not_supported);
+            CRUCIBLE_TEST_ASSERT(
+                kTest, cipher.store(store_ctx(), ov, crucible::Cipher::content_addressed(::fixy::to(written_region)))
+                               == written_region.content_hash
+                           && "a store replaces the entry after einval of the keep rename");
+        }
+        CRUCIBLE_TEST_ASSERT(kTest, !holds_object_temporary(cipher, written_region.content_hash));
+        {
+            const ::fixy::fs::RenameFaultScope fault =
+                ::fixy::fs::RenameFaultScope::arm(kTest, ::fixy::fs::RenameFailure::device_error);
+            CRUCIBLE_TEST_ASSERT(
+                kTest, cipher.store(store_ctx(), ov, crucible::Cipher::content_addressed(::fixy::to(failed_region)))
+                               == crucible::ContentHash{}
+                           && "a store reports a device error of the keep rename");
+        }
+        CRUCIBLE_TEST_ASSERT(kTest, !holds_object_file(cipher, failed_region.content_hash));
+        CRUCIBLE_TEST_ASSERT(kTest, !holds_object_temporary(cipher, failed_region.content_hash));
     }
-    CRUCIBLE_TEST_ASSERT(kTest, !holds_object_temporary(cipher, written_region.content_hash));
-    {
-        const ::fixy::fs::RenameFaultScope fault =
-            ::fixy::fs::RenameFaultScope::arm(kTest, ::fixy::fs::RenameFailure::device_error);
-        CRUCIBLE_TEST_ASSERT(
-            kTest, cipher.store(store_ctx(), ov, crucible::Cipher::content_addressed(::fixy::to(failed_region)))
-                           == crucible::ContentHash{}
-                       && "a store reports a device error of the keep rename");
-    }
-    CRUCIBLE_TEST_ASSERT(kTest, !holds_object_file(cipher, failed_region.content_hash));
-    CRUCIBLE_TEST_ASSERT(kTest, !holds_object_temporary(cipher, failed_region.content_hash));
 
     const crucible::Cipher fresh = open_cipher_under(root, ::fixy::TextView{"rename_fault"});
     const auto fresh_ov = fresh.mint_open_view(store_ctx());
@@ -879,32 +902,34 @@ static void test_keep_rename_faults_of_a_new_object(::fixy::TextView root) {
 static void test_failed_index_append_cuts_back(::fixy::TextView root) {
     ::fixy::session::PersistedSessionEventLog ticks{cipher_session_log::kSession};
     cipher_session_log::record_test_ticks(ticks);
-    auto cipher = open_cipher_under(root, ::fixy::TextView{"index_fault"});
-    auto ov = cipher.mint_open_view(store_ctx());
-    const auto first_batch = session_batch(10, 5);
-    const auto second_batch = session_batch(15, 5);
-    CRUCIBLE_TEST_ASSERT(kTest,
-                         cipher.persist_session_events(store_ctx(), ov, g_test.alloc, ticks, first_batch).is_ok());
     const ::fixy::session::SessionTagId session = cipher_session_log::kSession;
-    const ::fixy::HeapText before = index_text_of(cipher, session);
     {
-        const ::foundation::core::ByteCount budget{crucible::cipher::federation::FEDERATION_HEADER_BYTES
-                                                   + crucible::Cipher::SESSION_EVENT_BATCH_HEADER_BYTES
-                                                   + 5 * sizeof(crucible::Cipher::SessionEvent) + 5};
-        const ::fixy::fs::WriteFaultScope fault =
-            ::fixy::fs::WriteFaultScope::arm(kTest, budget, ::fixy::fs::WriteFailure::no_space);
-        const crucible::Cipher::PersistResult persisted =
-            cipher.persist_session_events(store_ctx(), ov, g_test.alloc, ticks, second_batch);
-        CRUCIBLE_TEST_ASSERT(kTest, persisted.is_err_and([](crucible::Cipher::PersistError const& error) {
-            return error.match(
-                [](crucible::Cipher::PersistRefusal refusal) {
-                    return refusal == crucible::Cipher::PersistRefusal::index_append_failed;
-                },
-                [](crucible::LoadError) { return false; });
-        }));
+        auto cipher = open_cipher_under(root, ::fixy::TextView{"index_fault"});
+        auto ov = cipher.mint_open_view(store_ctx());
+        const auto first_batch = session_batch(10, 5);
+        const auto second_batch = session_batch(15, 5);
+        CRUCIBLE_TEST_ASSERT(kTest,
+                             cipher.persist_session_events(store_ctx(), ov, g_test.alloc, ticks, first_batch).is_ok());
+        const ::fixy::HeapText before = index_text_of(cipher, session);
+        {
+            const ::foundation::core::ByteCount budget{crucible::cipher::federation::FEDERATION_HEADER_BYTES
+                                                       + crucible::Cipher::SESSION_EVENT_BATCH_HEADER_BYTES
+                                                       + 5 * sizeof(crucible::Cipher::SessionEvent) + 5};
+            const ::fixy::fs::WriteFaultScope fault =
+                ::fixy::fs::WriteFaultScope::arm(kTest, budget, ::fixy::fs::WriteFailure::no_space);
+            const crucible::Cipher::PersistResult persisted =
+                cipher.persist_session_events(store_ctx(), ov, g_test.alloc, ticks, second_batch);
+            CRUCIBLE_TEST_ASSERT(kTest, persisted.is_err_and([](crucible::Cipher::PersistError const& error) {
+                return error.match(
+                    [](crucible::Cipher::PersistRefusal refusal) {
+                        return refusal == crucible::Cipher::PersistRefusal::index_append_failed;
+                    },
+                    [](crucible::LoadError) { return false; });
+            }));
+        }
+        const ::fixy::HeapText after = index_text_of(cipher, session);
+        CRUCIBLE_TEST_ASSERT(kTest, after.view() == before.view() && "the failed append leaves no part of its line");
     }
-    const ::fixy::HeapText after = index_text_of(cipher, session);
-    CRUCIBLE_TEST_ASSERT(kTest, after.view() == before.view() && "the failed append leaves no part of its line");
 
     const crucible::Cipher reopened = open_cipher_under(root, ::fixy::TextView{"index_fault"});
     const auto reopened_ov = reopened.mint_open_view(store_ctx());
@@ -920,6 +945,57 @@ static void test_failed_index_append_cuts_back(::fixy::TextView root) {
         return error.match([expected](crucible::Cipher::PersistRefusal refusal) { return refusal == expected; },
                            [](crucible::LoadError) { return false; });
     });
+}
+
+// A child after a fork shares the store of its parent and does not own it.  Each
+// write door of the child refuses, and it writes no byte.  The end of the store in
+// the child leaves the root to the parent, whose next commit takes the next place.
+static void test_child_does_not_write_the_store_of_its_parent(::fixy::TextView root) {
+    ::fixy::session::PersistedSessionEventLog ticks{cipher_session_log::kSession};
+    cipher_session_log::record_test_ticks(ticks);
+    ::fixy::BumpArena<DagArena> forked_dag = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 16});
+    const crucible::RegionNode& forked_region = *make_test_region(forked_dag, 0x64);
+    auto cipher = open_cipher_under(root, ::fixy::TextView{"forked"});
+    auto ov = cipher.mint_open_view(store_ctx());
+    commit_head(cipher, ov, crucible::ContentHash{0x5e00000000000001ULL}, StepId{1});
+    const ::fixy::fs::DirectoryHandle dir = root_directory_of(cipher);
+    const ::fixy::FixedList<std::byte, 256> before = log_bytes_of(dir);
+    const ::fixy::TestRunnerCtx child_ctx = store_ctx();
+    const auto write_in_child = [&cipher, &ov, &child_ctx, &ticks, &forked_region] noexcept {
+        if (!is_commit_error(
+                cipher.record_event(child_ctx, ov, crucible::ContentHash{0x5e00000000000002ULL}, StepId{2}),
+                crucible::Cipher::CommitError::forked_child)) {
+            ::fixy::fatal("a child commits to the store of its parent");
+        }
+        if (!is_refused_with(cipher.persist_session_events(child_ctx, ov, g_test.alloc, ticks, session_batch(10, 5)),
+                             crucible::Cipher::PersistRefusal::forked_child)) {
+            ::fixy::fatal("a child persists to the store of its parent");
+        }
+        if (cipher.store(child_ctx, ov, crucible::Cipher::content_addressed(::fixy::to(forked_region)))) {
+            ::fixy::fatal("a child stores a region in the store of its parent");
+        }
+    };
+    const ::fixy::process::ChildReport report =
+        ::fixy::process::wait(::fixy::process::spawn_child(child_ctx, write_in_child).expect("the test starts a child"))
+            .expect("the test waits for its child");
+    CRUCIBLE_TEST_ASSERT(kTest, report.is_exit_with(0) && "a child writes nothing to the store of its parent");
+    const ::fixy::FixedList<std::byte, 256> after = log_bytes_of(dir);
+    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::equal(after.view(), before.view()));
+    CRUCIBLE_TEST_ASSERT(kTest, !holds_object_file(cipher, forked_region.content_hash));
+    commit_head(cipher, ov, crucible::ContentHash{0x5e00000000000002ULL}, StepId{2});
+    const ::fixy::HeapText log =
+        crucible::test::read_framed_text(store_ctx(), dir, "log", crucible::Cipher::MAX_OBJECT_BYTES);
+    CRUCIBLE_TEST_ASSERT(kTest, log.view() == ::fixy::TextView{"1,5e00000000000001,1\n2,5e00000000000002,2\n"});
+
+    const ::fixy::process::ChildReport end_report =
+        ::fixy::process::wait(::fixy::process::spawn_child(
+                                  child_ctx, [&cipher] noexcept { const crucible::Cipher ended = std::move(cipher); })
+                                  .expect("the test starts a child"))
+            .expect("the test waits for its child");
+    CRUCIBLE_TEST_ASSERT(kTest, end_report.is_exit_with(0));
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         is_open_refused(root, ::fixy::TextView{"forked"}, crucible::Cipher::OpenError::store_in_use)
+                             && "the end of the store in a child leaves the root to its parent");
 }
 
 // A failed sync of the index of a session poisons its file for the process.
@@ -1335,9 +1411,8 @@ int main() {
 
     {
         auto cipher = open_cipher(dir);
-        auto moved = std::move(cipher);
-        auto const again = open_cipher(dir);
-        CRUCIBLE_TEST_ASSERT(kTest, root_of(moved) == root_of(again) && "the store that a move builds has the root");
+        auto const moved = std::move(cipher);
+        CRUCIBLE_TEST_ASSERT(kTest, root_of(moved) == dir && "the store that a move builds has the root");
     }
 
     // The log is parsed without exceptions, so a malformed line has to
@@ -1348,7 +1423,7 @@ int main() {
         CRUCIBLE_TEST_ASSERT(kTest, dir2.is_open());
         static_cast<void>(::fixy::fs::make_directory_at(store_ctx(), dir2.ref(), "objects").is_ok());
 
-        write_store_log(dir2.path().view(),
+        write_store_log(dir2,
                         ::fixy::TextView{"10,deadbeef00000001,1000\n"  // valid
                                          "0x14,deadbeef00000002,2000\n"  // bad: step_id with a hex prefix
                                          "20,GHI,2000\n"  // bad: invalid hex
@@ -1583,9 +1658,9 @@ int main() {
         CRUCIBLE_TEST_ASSERT(kTest, is_cache_hit(newest) && newest.is_ok());
     }
 
-    // The tests of the order of the steps, of a torn record, of the writers
-    // of one object and of a torn index line.  Each store is a directory under
-    // the root of the test.
+    // The tests of the order of the steps, of a torn record, of an object that
+    // another process removes, of a torn index line and of a child that shares the
+    // store.  Each store is a directory under the root of the test.
     {
         const crucible::Cipher anchor = open_cipher(dir);
         test_commit_below_the_last_step(root_of(anchor));
@@ -1594,9 +1669,10 @@ int main() {
         test_commit_after_a_writer_that_ends(root_of(anchor));
         test_log_of_another_form_refuses_the_open(root_of(anchor));
         test_store_leaves_the_file_of_another_writer(root_of(anchor));
-        test_two_writers_of_one_object(root_of(anchor));
+        test_store_beside_a_process_that_removes_the_object(root_of(anchor));
         test_batch_after_a_torn_index_line(root_of(anchor));
         test_failed_index_append_cuts_back(root_of(anchor));
+        test_child_does_not_write_the_store_of_its_parent(root_of(anchor));
         test_failed_index_sync_poisons_the_index(root_of(anchor));
         test_keep_rename_faults_of_a_new_object(root_of(anchor));
         test_log_past_the_room_opens(root_of(anchor));

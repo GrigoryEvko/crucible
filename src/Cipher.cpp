@@ -439,6 +439,8 @@ ContentHash Cipher::store_(FileCtx const& file_ctx, OpenView const&, ContentAddr
     const RegionNode& region = *held;
     const ContentHash hash = region.content_hash;
     if (!hash) return ContentHash{};
+    // A child after a fork owns no store, so it writes nothing.
+    if (!root_lock_.is_of_this_process()) return ContentHash{};
 
     // The object is objects/<shard>/<leaf>.  The shard directory holds the
     // objects of one first byte of the hash, and it holds the rename of the
@@ -660,6 +662,7 @@ Cipher::PersistResult Cipher::persist_session_events_(FileCtx const& file_ctx, O
                                                       ::fixy::View<SessionEvent const> events,
                                                       ::fixy::View<std::byte const> images) {
     if (events.size() == 0) return ::fixy::err(PersistRefusal::empty_batch);
+    if (!root_lock_.is_of_this_process()) return ::fixy::err(PersistRefusal::forked_child);
 
     if (events.size() > MAX_SESSION_EVENT_BATCH_EVENTS) {
         return ::fixy::err(PersistRefusal::batch_above_limit);
@@ -1178,6 +1181,9 @@ Cipher::CommitResult Cipher::advance_head(FileCtx const& file_ctx, OpenView cons
     // order is an error of the commit.  A refused step writes nothing and
     // takes no place, and load_log refuses a step above the ceiling, so each
     // commit that this function makes loads again.
+    if (!root_lock_.is_of_this_process()) {
+        return ::fixy::err(CommitError::forked_child);
+    }
     if (step_id.raw() > MAX_COMMIT_STEP) {
         return ::fixy::err(CommitError::step_above_limit);
     }
@@ -1325,6 +1331,18 @@ Cipher::CommitResult Cipher::advance_head(FileCtx const& file_ctx, OpenView cons
         case OpenError::no_proc_root:
             return ::fixy::TextView{"the proc root of the set did not open, so the store has no proc root for the "
                                     "link of a durable file"};
+        case OpenError::store_in_use:
+            return ::fixy::TextView{"another store holds the root, in another process or in this one, and a root holds "
+                                    "one open store at a time.  The command lslocks names the process, when the root "
+                                    "user runs it on the host and outside a container"};
+        case OpenError::root_not_local:
+            return ::fixy::TextView{
+                "the root is on a file system whose lock does not keep other machines out.  Put it "
+                "on a local file system, and for a container on a volume and not into the layer of "
+                "the container.  Or state LockReach::stated_one_machine_and_mount, when one machine "
+                "opens the root through one mount"};
+        case OpenError::root_not_lockable:
+            return ::fixy::TextView{"the lock of the root fails, so nothing keeps a second store out"};
         default:
             ::fixy::unreachable();
     }
@@ -1349,6 +1367,8 @@ Cipher::CommitResult Cipher::advance_head(FileCtx const& file_ctx, OpenView cons
         case PersistRefusal::index_poisoned:
             return ::fixy::TextView{"a sync of the index of the session failed in this process, so no line of it is "
                                     "sure to be on the disk"};
+        case PersistRefusal::forked_child:
+            return ::fixy::TextView{"the process is a child after a fork, and its parent owns the store"};
         default:
             ::fixy::unreachable();
     }
@@ -1363,6 +1383,28 @@ Cipher::open_root_directory_(FileCtx const& file_ctx, ::foundation::os::RootSetR
     using Opened = ::fixy::Result<::fixy::fs::DirectoryHandle, OpenError>;
     return with_file_ctx_(file_ctx, [&](auto const& ctx) -> Opened {
         return ::fixy::fs::open_root<::fixy::fs::directory_rights>(ctx, roots, key).map_err(open_error_of_);
+    });
+}
+
+::fixy::Result<::fixy::fs::DirectoryLock, Cipher::OpenError>
+Cipher::lock_root_(FileCtx const& file_ctx, ::fixy::fs::DirectoryHandle const& directory, ::fixy::fs::LockReach reach) {
+    using Locked = ::fixy::Result<::fixy::fs::DirectoryLock, OpenError>;
+    return with_file_ctx_(file_ctx, [&directory, reach](auto const& ctx) -> Locked {
+        return ::fixy::fs::mint_directory_lock(ctx, directory.ref(), reach)
+            .map_err([](::fixy::fs::DirectoryLockFault fault) noexcept {
+                switch (fault.refusal) {
+                    case ::fixy::fs::LockRefusal::in_use:
+                        return OpenError::store_in_use;
+                    case ::fixy::fs::LockRefusal::not_local:
+                        return OpenError::root_not_local;
+                    case ::fixy::fs::LockRefusal::failed:
+                    default:
+                        ::fixy::report(::fixy::Sink::Err,
+                                       "[crucible] the lock of the root of the Cipher store fails with the errno {}\n",
+                                       ::foundation::os::error_number(fault.error));
+                        return OpenError::root_not_lockable;
+                }
+            });
     });
 }
 

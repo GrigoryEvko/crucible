@@ -19,6 +19,7 @@
 #include <crucible/Cipher.h>
 #include <crucible/Vigil.h>
 #include <fixy/check/Check.h>
+#include <fixy/os/Args.h>
 #include <fixy/os/Process.h>
 #include "vigil_harness.h"
 #include <fixy/Core.h>
@@ -80,11 +81,13 @@ constexpr ::fixy::InitLoadCtx kStartup{::foundation::effects::testing::init()};
         .expect("the plan holds the store root");
 }
 
-// The Config of a Vigil whose store is the root of key in roots.
-[[nodiscard]] static crucible::Vigil::Config config_of_store(::foundation::os::RootSetRef const& roots,
-                                                             crucible::Cipher::RootKey key) {
-    return crucible::Vigil::Config{.cipher_root =
-                                       ::fixy::some(crucible::Vigil::CipherRoot{.roots = roots, .key = key})};
+// A Vigil whose store is the root of key in roots.
+[[nodiscard]] static crucible::Vigil
+vigil_of_store(::foundation::os::RootSetRef const& roots, crucible::Cipher::RootKey key,
+               ::fixy::fs::LockReach reach = ::fixy::fs::LockReach::local_file_system) {
+    return crucible::mint_vigil(kStartup,
+                                crucible::Vigil::Config{.cipher_root = ::fixy::some(crucible::Vigil::CipherRoot{
+                                                            .roots = roots, .key = key, .reach = reach})});
 }
 
 static crucible::TraceRing::Entry make_entry(SchemaHash schema_hash) {
@@ -127,7 +130,7 @@ static void test_store_that_does_not_open_gives_no_store() {
     ::fixy::fs::RootPlan plan{};
     crucible::Cipher::RootKey const key = plan_store(plan, "/dev/null", "/store");
     const ::foundation::os::RootSet set = ::fixy::fs::mint_test_root_set(ctx, plan);
-    crucible::Vigil vigil = crucible::mint_vigil(kStartup, config_of_store(set.ref(), key));
+    crucible::Vigil vigil = vigil_of_store(set.ref(), key);
     if (vigil.has_store() || static_cast<bool>(vigil.head_hash()) || vigil.persist(ctx)) {
         ::fixy::fatal("a store path under /dev/null gave a Vigil with a store");
     }
@@ -151,7 +154,7 @@ static void test_refused_load_reports_its_reason(::fixy::TextView directory) {
         store.record_event(ctx, open_view, crucible::ContentHash{0x0123456789ABCDEFULL}, ::fixy::session::StepId{1})
             .expect("the store commits a head that names no object");
     }
-    crucible::Vigil vigil = crucible::mint_vigil(kStartup, config_of_store(set.ref(), key));
+    crucible::Vigil vigil = vigil_of_store(set.ref(), key);
     if (!vigil.has_store()) ::fixy::fatal("the store of the test does not open");
     const ::fixy::process::ChildReport report =
         ::fixy::process::wait(::fixy::process::spawn_child(ctx,
@@ -173,12 +176,99 @@ static void test_refused_load_reports_its_reason(::fixy::TextView directory) {
     ::fixy::check::pass(kTest, "  refused_load_reports_its_reason: PASSED\n");
 }
 
+// The second process of the test below: a Vigil whose store root the first
+// process owns.  It has no store, it records, and it ends with no error.
+static int run_beside_the_owner_of_a_store(::fixy::CText root) {
+    const ::fixy::TestRunnerCtx ctx{::foundation::effects::testing::test()};
+    ::fixy::fs::RootPlan plan{};
+    crucible::Cipher::RootKey const key = plan_store(plan, root.view(), "");
+    const ::foundation::os::RootSet set = ::fixy::fs::mint_test_root_set(ctx, plan);
+    crucible::Vigil vigil = vigil_of_store(set.ref(), key);
+    if (vigil.has_store()) ::fixy::fatal("two processes own one store");
+    if (!vigil.store_refusal().is_some_and([](crucible::StoreOpenError const& reason) noexcept {
+            return reason == crucible::StoreOpenError::store_in_use;
+        })) {
+        ::fixy::fatal("a Vigil does not tell its caller that the store is in use");
+    }
+    divrig::feed_one_region(vigil, 0);
+    crucible::test::flush_and_wait_region_published(kTest, vigil);
+    if (!has_newest_region(vigil)) ::fixy::fatal("a Vigil with no store records no region");
+    if (vigil.persist(ctx)) ::fixy::fatal("a Vigil with no store persists a region");
+    return 0;
+}
+
+// True when text holds the part one time.
+[[nodiscard]] static bool holds_one_time(::fixy::TextView text, ::fixy::TextView part) noexcept {
+    return ::fixy::find(text, part).is_some_and([text, part](std::size_t const& place) noexcept {
+        const ::fixy::TextView rest =
+            text.window(place + 1, text.size() - place - 1).expect("the rest is inside the text");
+        return ::fixy::find(rest, part).is_none();
+    });
+}
+
+// Two processes have one store root, as two ranks of a run with one
+// configuration.  The first one owns the store.  The second one reports one time
+// that its store does not open, and it runs on with no store.  The persist of the
+// first one passes after that.
+static void test_second_process_runs_with_no_store(::fixy::TextView directory) {
+    namespace fp = ::fixy::process;
+    const ::fixy::TestRunnerCtx ctx{::foundation::effects::testing::test()};
+    ::foundation::os::PathText<::fixy::kPathBytes> root{};
+    root.append(directory).expect("the store path fits the bound of the path");
+    root.append(::fixy::TextView{"/shared"}).expect("the store path fits the bound of the path");
+    ::fixy::fs::RootPlan plan{};
+    crucible::Cipher::RootKey const key = plan_store(plan, root.c_text().view(), "");
+    const ::foundation::os::RootSet set = ::fixy::fs::mint_test_root_set(ctx, plan);
+    crucible::Vigil vigil = vigil_of_store(set.ref(), key);
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.has_store() && vigil.store_refusal().is_none());
+    divrig::feed_one_region(vigil, 0);
+    crucible::test::flush_and_wait_region_published(kTest, vigil);
+
+    fp::ProgramArguments arguments{};
+    arguments.append(root.c_text().view()).expect("the argument of the second process fits the list");
+    const fp::ProgramPath self = ::fixy::sanitize_absolute_path(::fixy::mint_tagged<::fixy::tags::source::External>(
+                                                                    ::fixy::TextView{"/proc/self/exe"}))
+                                     .expect("the path of the program is a sanitized path");
+    const fp::ChildReport report =
+        fp::wait_program_within(fp::start_program(ctx, set.ref(), self, arguments, fp::ProgramEnvironment{})
+                                    .expect("the second process starts"),
+                                fp::WaitLimit{60000})
+            .expect("the test waits for the second process");
+    CRUCIBLE_TEST_ASSERT(kTest, report.is_exit_with(0) && "the second process runs on with no store");
+    CRUCIBLE_TEST_ASSERT(kTest, holds_one_time(report.output(), ::fixy::TextView{"[crucible] the Cipher store at "})
+                                    && holds_one_time(report.output(), crucible::Cipher::open_error_text(
+                                                                           crucible::Cipher::OpenError::store_in_use))
+                                    && "the second process reports one time that its store does not open");
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.persist(ctx) && "the owner of the store commits beside the second process");
+    ::fixy::check::pass(kTest, "  second_process_runs_with_no_store: PASSED\n");
+}
+
+// The Vigil gives the statement of its configuration to the store.  The directory of
+// the process in the proc file system is on no local file system, so the store opens
+// there only with the statement.
+static void test_statement_reaches_the_store() {
+    const ::fixy::TestRunnerCtx ctx{::foundation::effects::testing::test()};
+    ::fixy::fs::RootPlan plan{};
+    crucible::Cipher::RootKey const key =
+        plan.add<::fixy::fs::directory_rights>(
+                ::fixy::sanitize_absolute_path(
+                    ::fixy::mint_tagged<::fixy::tags::source::External>(::fixy::TextView{"/proc/self"}))
+                    .expect("the path of the test is an absolute path"))
+            .expect("the plan holds the root of the test");
+    const ::foundation::os::RootSet set = ::fixy::fs::mint_test_root_set(ctx, plan);
+    const auto opens_with = [&set, key](::fixy::fs::LockReach reach) {
+        return vigil_of_store(set.ref(), key, reach).has_store();
+    };
+    CRUCIBLE_TEST_ASSERT(kTest, !opens_with(::fixy::fs::LockReach::local_file_system));
+    CRUCIBLE_TEST_ASSERT(kTest, opens_with(::fixy::fs::LockReach::stated_one_machine_and_mount));
+    ::fixy::check::pass(kTest, "  statement_reaches_the_store: PASSED\n");
+}
+
 // The store of an earlier run holds the commits of the steps 1 to 10.  A new
 // Vigil on that store starts its step after the last commit, so its persist
-// commits at a later step.  The persist runs in a child, so a persist that
-// ends its process shows as a child that does not exit with 0.  The old Vigil
-// started at the step 0, and its first persist ended the process at the
-// order check of the store.
+// commits at a later step.  The old Vigil started at the step 0, and its first
+// persist ended the process at the order check of the store.  The persist runs
+// in the process of the Vigil, because a child does not own the store.
 static void test_store_of_an_earlier_run_takes_a_later_step(::fixy::TextView directory) {
     const ::fixy::TestRunnerCtx ctx{::foundation::effects::testing::test()};
     ::fixy::fs::RootPlan plan{};
@@ -195,20 +285,11 @@ static void test_store_of_an_earlier_run_takes_a_later_step(::fixy::TextView dir
                 .expect("the earlier run commits its step");
         }
     }
-    crucible::Vigil vigil = crucible::mint_vigil(kStartup, config_of_store(set.ref(), key));
+    crucible::Vigil vigil = vigil_of_store(set.ref(), key);
     if (!vigil.has_store()) ::fixy::fatal("the store of the earlier run does not open");
     divrig::feed_one_region(vigil, 0);
     crucible::test::flush_and_wait_region_published(kTest, vigil);
-    const ::fixy::process::ChildReport report =
-        ::fixy::process::wait(::fixy::process::spawn_child(ctx,
-                                                           [&vigil, &ctx] noexcept {
-                                                               if (!vigil.persist(ctx)) {
-                                                                   ::fixy::fatal("the persist of the new run fails");
-                                                               }
-                                                           })
-                                  .expect("the test starts a child"))
-            .expect("the test waits for its child");
-    CRUCIBLE_TEST_ASSERT(kTest, report.is_exit_with(0) && "a persist to the store of an earlier run commits");
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.persist(ctx) && "a persist to the store of an earlier run commits");
     CRUCIBLE_TEST_ASSERT(kTest, vigil.current_step() > 10 && "the new run starts after the last committed step");
     ::fixy::check::pass(kTest, "  store_of_an_earlier_run_takes_a_later_step: PASSED\n");
 }
@@ -277,10 +358,12 @@ static void test_region_of_other_numerics_does_not_replay(::fixy::TextView direc
 
     crucible::NumericsPolicy strict{};
     strict.determinism = crucible::ReductionDeterminism::BITEXACT_STRICT;
-    crucible::Vigil other = crucible::mint_vigil(kStartup, config_with_store(set.ref(), key, strict));
-    CRUCIBLE_TEST_ASSERT(kTest, other.load(ctx, ctx.cap().alloc) && "the store gives the region of its head");
-    CRUCIBLE_TEST_ASSERT(kTest, !other.context().is_compiled() && "a region of other numerics must not replay");
-    CRUCIBLE_TEST_ASSERT(kTest, !other.is_compiled());
+    {
+        crucible::Vigil other = crucible::mint_vigil(kStartup, config_with_store(set.ref(), key, strict));
+        CRUCIBLE_TEST_ASSERT(kTest, other.load(ctx, ctx.cap().alloc) && "the store gives the region of its head");
+        CRUCIBLE_TEST_ASSERT(kTest, !other.context().is_compiled() && "a region of other numerics must not replay");
+        CRUCIBLE_TEST_ASSERT(kTest, !other.is_compiled());
+    }
 
     crucible::Vigil same =
         crucible::mint_vigil(kStartup, config_with_store(set.ref(), key, crucible::NumericsPolicy{}));
@@ -375,6 +458,10 @@ static void test_eager_word_change_is_a_divergence() {
 #include "test_vigil_thread_names.cpp"
 
 int main() {
+    // The one argument is the store root of the second process of a case.
+    const ::fixy::os::Args arguments = ::fixy::os::args();
+    for (const ::fixy::CText root : arguments.get(1))
+        return run_beside_the_owner_of_a_store(root);
     test_region_hashes_under_the_numerics_of_the_config();
     test_eager_word_change_is_a_divergence();
     test_vigil::test_divergence_drops_the_unobserved_region();
@@ -408,6 +495,7 @@ int main() {
     test_vigil::test_each_external_starts_at_its_first_read();
     test_vigil::test_each_pipeline_thread_has_its_name();
     test_store_that_does_not_open_gives_no_store();
+    test_statement_reaches_the_store();
 
     char tmpdir[] = "/tmp/crucible_vigil_XXXXXX";
     char* dir = mkdtemp(tmpdir);
@@ -424,12 +512,13 @@ int main() {
     crucible::Cipher::RootKey const key = directory.with_view([&plan](::fixy::TextView path) {
         test_refused_load_reports_its_reason(path);
         test_store_of_an_earlier_run_takes_a_later_step(path);
+        test_second_process_runs_with_no_store(path);
         test_region_of_other_numerics_does_not_replay(path);
         test_repeated_loads_keep_a_bounded_heap(path);
         return plan_store(plan, path, "");
     });
     const ::foundation::os::RootSet set = ::fixy::fs::mint_test_root_set(kTest, plan);
-    crucible::Vigil vigil = crucible::mint_vigil(kStartup, config_of_store(set.ref(), key));
+    crucible::Vigil vigil = vigil_of_store(set.ref(), key);
 
     CRUCIBLE_TEST_ASSERT(kTest, !vigil.is_compiled());
     CRUCIBLE_TEST_ASSERT(kTest, vigil.current_step() == 0);

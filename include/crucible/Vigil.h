@@ -41,6 +41,7 @@
 #include <crucible/ValidatedOp.h>
 #include <crucible/VigilRecorder.h>
 #include <crucible/cipher/SessionPersistenceSurface.h>
+#include <crucible/cipher/StoreOpenError.h>
 #include <crucible/perf/LoadOptions.h>
 #include <crucible/warden/Policy.h>
 #include <crucible/warden/WatchdogVerdict.h>
@@ -53,6 +54,7 @@
 #include <fixy/Tagged.h>
 #include <fixy/Tags.h>
 #include <fixy/concurrent/ParallelismRule.h>
+#include <fixy/os/DirectoryLock.h>
 #include <fixy/os/Fs.h>
 #include <fixy/session/VigilModeCell.h>
 #include <foundation/Platform.h>
@@ -140,6 +142,11 @@ public:
     struct CipherRoot {
         ::foundation::os::RootSetRef roots;
         ::fixy::fs::RootKey<::fixy::fs::directory_rights> key;
+        // Who keeps the owners out of the root that its lock does not see
+        // (LockReach of fixy/os/DirectoryLock.h).  Put the root of a container on
+        // a volume: the lock does not see a second overlay on the layer of the
+        // container.
+        ::fixy::fs::LockReach reach = ::fixy::fs::LockReach::local_file_system;
     };
 
     struct Config {
@@ -734,6 +741,11 @@ public:
     // configuration names no path, or when the store at the path does not
     // open.  Then persist and load give false.
     [[nodiscard]] bool has_store() const noexcept { return cipher_.is_some(); }
+
+    // The reason that the store at the path of the configuration did not open, or
+    // none.  With StoreOpenError::store_in_use, a supervisor can start the run again
+    // after the end of the other owner.
+    [[nodiscard]] ::fixy::Option<StoreOpenError> store_refusal() const noexcept { return store_refusal_; }
 
     // Waits until the background thread has fully processed every entry the
     // ring held when this was called.  Fully processed means drained, fed to
@@ -2457,6 +2469,8 @@ private:
     // the constructor of the Option, which can end the Box.  The constructor
     // in src/Vigil.cpp makes the empty Option.
     ::fixy::Option<::fixy::Box<Cipher>> cipher_;
+    // The reason that the store did not open.  Only the constructor writes it.
+    ::fixy::Option<StoreOpenError> store_refusal_{};
     ::fixy::AtomicMonotonic<uint64_t> step_ = ::fixy::mint_atomic_monotonic<uint64_t>(0);
 
     // The arena of one load, which holds each byte of the region of the load.

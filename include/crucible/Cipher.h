@@ -22,6 +22,24 @@
 //
 // A Cipher is not thread-safe.  One thread owns it.
 //
+// One root holds one open store.  The open takes the lock of the root
+// directory (fixy/os/DirectoryLock.h) before it reads a file, and the store
+// keeps the lock for its life.  Two owners would each append commits to the
+// log that the other one does not know.  So the open of a second store gives
+// OpenError::store_in_use at once, also for a process that only reads, and in
+// the process of the owner too.  Each stop of the owner frees the lock.
+//
+// Put the root of a store in a container on a volume, and not into the layer of the
+// container.  The lock of an overlay does not reach a second overlay on the same
+// upper directory, as a container has when it starts again.
+//
+// A child after a fork shares the store of its parent and does not own it.  A
+// commit and a persist of the child give forked_child, a store of a region
+// gives the none hash, and the end of the store in the child leaves the lock to
+// the parent.  A child that lives on after its parent does not keep the root in
+// use, and a daemon opens the store again after its parent ended.  A child of _Fork
+// looks like its parent (foundation/os/Fork.h), so it must not touch the store.
+//
 // The members that read or write files, and the members that encode a
 // region or a session-event batch, are in src/Cipher.cpp.  This header
 // keeps the members that a context parameterizes, and the small members.
@@ -30,6 +48,7 @@
 #include <crucible/MerkleDag.h>
 #include <crucible/Types.h>
 #include <crucible/cipher/SessionPersistenceSurface.h>
+#include <crucible/cipher/StoreOpenError.h>
 #include <fixy/Bands.h>
 #include <fixy/Core.h>
 #include <fixy/Mutation.h>
@@ -38,6 +57,7 @@
 #include <fixy/ScopedView.h>
 #include <fixy/Tagged.h>
 #include <fixy/Tags.h>
+#include <fixy/os/DirectoryLock.h>
 #include <fixy/os/Fs.h>
 #include <fixy/session/ContentAddressed.h>
 #include <fixy/session/EventLog.h>
@@ -219,40 +239,8 @@ public:
                       ::foundation::effects::Ctx<::foundation::effects::Init, persist_session_events_required_row>,
                       ::foundation::effects::Ctx<::foundation::effects::Test, persist_session_events_required_row>>;
 
-    // The reason that open gives no store: the error of the slot of the root
-    // in its set.  A root is configuration that an operator gives, so a wrong
-    // root can occur, and the caller reports the reason.
-    enum class OpenError : std::uint8_t {
-        // A part of the root does not exist, and the mint of the set did not
-        // make it: the plan holds the root with add and not with add_made.
-        missing,
-        // A part of the root is no directory or is a link, or the root itself
-        // is a link.
-        not_a_directory,
-        // The process may not make or open a part of the root.
-        no_permission,
-        // The make or the open of a part fails for another reason.
-        open_failed,
-        // The log of the commits does not read whole: a read error, no
-        // memory of the host for it, or more than MAX_LOG_BYTES.
-        log_unreadable,
-        // The log of the commits has no header of the framed log of
-        // fixy/os/Fs.h: a store that predates the framed form of the log, or
-        // a file of another kind at its name.  The open changes no byte.
-        log_not_framed,
-        // A record of the log of the commits fails a check, and no stop of
-        // the host in its append can leave the bytes from it to the end of
-        // the log.  The open changes no byte.
-        log_damaged,
-        // A failed sync of the log in this process poisoned its file.  Linux
-        // marks the pages of a failed writeback clean, so the open could
-        // read a record as whole while its bytes are not on the disk.
-        log_poisoned,
-        // The proc root of the set did not open, so the store has no proc
-        // root for the link of a durable file that the kernel refuses by its
-        // descriptor.
-        no_proc_root,
-    };
+    // The reason that open gives no store.
+    using OpenError = StoreOpenError;
 
     // The text of a reason, for a report to a person.
     [[nodiscard]] static ::fixy::TextView open_error_text(OpenError reason) noexcept;
@@ -296,6 +284,9 @@ public:
         // A failed sync of the index of the session in this process poisoned
         // its file, so no append to it reports a durable line.
         index_poisoned,
+        // The calling process is a child after a fork, and its parent owns the
+        // store.  The persist writes nothing.
+        forked_child,
     };
 
     // The text of a refusal, for a report to a person.
@@ -325,19 +316,28 @@ public:
     // Each door under the root, which src/Cipher.cpp calls, resolves its path
     // beneath the root, and each open of a leaf folds in O_NOFOLLOW.
     //
+    // The open refuses a root on a file system whose lock does not keep other
+    // machines out (root_not_local).  With LockReach::stated_one_machine_and_mount,
+    // the caller states that one machine opens the root, and that it does so
+    // through one mount.  When that is false, two stores own the root at one time,
+    // and each one can lose the commits of the other with no error.
+    //
     // The return type is CipherOpenResult, below the class.  A Result checks
     // its payload type when a declaration names it, and the class is not
     // complete here, so the body gives the type.
     template <typename CtxT>
         requires ::crucible::CtxFitsCipherPersistence<CtxT>
     [[gnu::cold]] static auto open(CtxT const& ctx, ::foundation::effects::Alloc allocation,
-                                   ::foundation::os::RootSetRef const& roots, RootKey key) {
+                                   ::foundation::os::RootSetRef const& roots, RootKey key,
+                                   ::fixy::fs::LockReach reach = ::fixy::fs::LockReach::local_file_system) {
         using Opened = ::fixy::Result<Cipher, OpenError>;
         return open_root_directory_(file_ctx_(ctx), roots, key)
             .match(
                 [&](::fixy::fs::DirectoryHandle directory) -> Opened {
+                    CRUCIBLE_TRY(lock, lock_root_(file_ctx_(ctx), directory, reach));
                     CRUCIBLE_TRY(proc_root, open_proc_root_(file_ctx_(ctx), roots));
-                    Cipher c{allocation, roots.path_of(key.slot()), std::move(directory), std::move(proc_root)};
+                    Cipher c{allocation, std::move(lock), roots.path_of(key.slot()), std::move(directory),
+                             std::move(proc_root)};
                     CRUCIBLE_TRY(_, c.read_root_state_(file_ctx_(ctx), allocation));
                     return c;
                 },
@@ -525,6 +525,9 @@ public:
         // The step is above MAX_COMMIT_STEP.  The commit writes nothing and
         // takes no place.
         step_above_limit,
+        // The calling process is a child after a fork, and its parent owns the
+        // store.  The commit writes nothing and takes no place.
+        forked_child,
     };
 
     using CommitResult = ::fixy::Result<::fixy::Unit, CommitError>;
@@ -701,6 +704,9 @@ private:
     static constexpr size_t MAX_SESSION_EVENT_BATCH_EVENTS =
         MAX_SESSION_EVENT_BATCH_PAYLOAD_BYTES / sizeof(SessionEvent);
 
+    // The lock of the root: no other store is open on it while this one lives.
+    // The first member ends last, so each other member ends under the lock.
+    ::fixy::fs::DirectoryLock root_lock_;
     // The path of the root.  The constructor sets it, after the root
     // directory opened.  The bound of the root is the bound of the path, so
     // the path of the root is a copy of the path.
@@ -825,9 +831,11 @@ private:
     // of its set, with the duplicate proc_root of the proc root of the set.
     // Only open calls it, so each Cipher has a root.  A root of a set holds
     // at most kRootPathBytes characters, which RootPath holds.
-    Cipher(::foundation::effects::Alloc allocation, ::foundation::os::AbsoluteCText root,
-           ::fixy::fs::DirectoryHandle&& root_directory, ::fixy::fs::ProcRoot&& proc_root) noexcept
-        : root_{::fixy::mint_tagged<::fixy::tags::source::Durable>(
+    Cipher(::foundation::effects::Alloc allocation, ::fixy::fs::DirectoryLock&& root_lock,
+           ::foundation::os::AbsoluteCText root, ::fixy::fs::DirectoryHandle&& root_directory,
+           ::fixy::fs::ProcRoot&& proc_root) noexcept
+        : root_lock_{std::move(root_lock)},
+          root_{::fixy::mint_tagged<::fixy::tags::source::Durable>(
               RootPath::copy_of(root).expect("a root of a set fits the bound of the root of a store"))},
           root_directory_{std::move(root_directory)},
           proc_root_{std::move(proc_root)},
@@ -837,6 +845,11 @@ private:
     // right of a directory, or the reason of the error of its slot.
     [[nodiscard]] static ::fixy::Result<::fixy::fs::DirectoryHandle, OpenError>
     open_root_directory_(FileCtx const& file_ctx, ::foundation::os::RootSetRef const& roots, RootKey key);
+
+    // The lock of the root directory, which the open takes before it reads a
+    // file of the store, or the reason that the store does not get it.
+    [[nodiscard]] static ::fixy::Result<::fixy::fs::DirectoryLock, OpenError>
+    lock_root_(FileCtx const& file_ctx, ::fixy::fs::DirectoryHandle const& directory, ::fixy::fs::LockReach reach);
 
     // The duplicate of the proc root of roots, or no_proc_root when the proc
     // root of the set did not open.

@@ -17,6 +17,11 @@
 // makes with no follow of a link.  A root that the set cannot make or open
 // gives its reason, and the process goes on.  A name below the root still
 // opens beneath the root.
+//
+// A root holds one open store: a second open gives store_in_use in this process
+// and in another one, also through a link to the root, and before it reads the log.
+// A root on a file system that is not local gives root_not_local, and a lock that
+// fails gives root_not_lockable.
 
 #include "cipher_root.h"
 
@@ -24,7 +29,9 @@
 #include <crucible/MerkleDag.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
+#include <fixy/os/DirectoryLock.h>
 #include <fixy/os/Fs.h>
+#include <fixy/os/Process.h>
 #include <foundation/Quarantine.h>
 #include <foundation/os/PathText.h>
 
@@ -148,6 +155,15 @@ using PathBuffer = foundation::os::PathText<fixy::kPathBytes>;
                 return file.is_open();
             },
             [](foundation::os::Errno) { return false; });
+}
+
+// Writes a log of the text form, which no store reads, to name under dir.
+[[nodiscard]] bool write_text_log(fixy::TestRunnerCtx const& ctx, fixy::fs::DirectoryHandle const& dir,
+                                  fixy::CText name) {
+    using WriteTruncate = fixy::atom::fs::mode<fixy::fs::open_mode::WriteTruncate>;
+    fixy::fs::FileOf<WriteTruncate> const file =
+        fixy::fs::mint_file_at<WriteTruncate>(ctx, dir.ref(), name).expect("the test opens its log").consume();
+    return fixy::fs::write_full(ctx, file.ref(), fixy::TextView{"1,5d00000000000001,1\n"}).is_ok();
 }
 
 // True when the open gives a store.
@@ -321,6 +337,117 @@ using PathBuffer = foundation::os::PathText<fixy::kPathBytes>;
     return 0;
 }
 
+// A root holds one open store.  Two owners would each give the next place of the
+// log to a commit of their own, and a reopen skips the second one.  So each open
+// beside an owner gives store_in_use: at the same path, through a link to the
+// root, and in another process.  The end of the owner frees the root.
+[[nodiscard]] int root_holds_one_open_store(fixy::fs::TemporaryDirectory const& scratch) {
+    using crucible::Cipher;
+    fixy::TestRunnerCtx const ctx{foundation::effects::testing::test()};
+    auto const opens_in_a_child = [&ctx, &scratch] {
+        return fixy::process::wait(fixy::process::spawn_child(ctx,
+                                                              [&scratch] {
+                                                                  if (!opens(open_below(scratch, "/one_store"))) {
+                                                                      fixy::fatal("the root does not open");
+                                                                  }
+                                                              })
+                                       .expect("the test starts a child"))
+            .expect("the test waits for its child")
+            .is_exit_with(0);
+    };
+    if (!make_link(scratch, LinkTarget{"one_store"}, LinkName{"one_store_link"})) return 1;
+    {
+        crucible::CipherOpenResult const owner = open_below(scratch, "/one_store");
+        if (!opens(owner) || !refuses_with(open_below(scratch, "/one_store"), Cipher::OpenError::store_in_use)
+            || !refuses_with(open_below(scratch, "/one_store_link"), Cipher::OpenError::store_in_use)) {
+            fixy::report(fixy::Sink::Err, "a second store opened on the root of an open store\n");
+            return 1;
+        }
+        if (opens_in_a_child()) {
+            fixy::report(fixy::Sink::Err, "another process opened a store on the root of an open store\n");
+            return 1;
+        }
+    }
+    // A log that no open takes.  An open that reads it before the lock would give
+    // log_not_framed beside the owner.
+    fixy::fs::DirectoryHandle const scratch_dir = open_scratch(ctx, scratch);
+    {
+        crucible::CipherOpenResult const owner = open_below(scratch, "/one_store");
+        if (!opens(owner) || !write_text_log(ctx, scratch_dir, "one_store/log")
+            || !refuses_with(open_below(scratch, "/one_store"), Cipher::OpenError::store_in_use)) {
+            fixy::report(fixy::Sink::Err, "a second open read the log of an open store\n");
+            return 1;
+        }
+    }
+    if (!refuses_with(open_below(scratch, "/one_store"), Cipher::OpenError::log_not_framed)
+        || fixy::fs::unlink_at(ctx, scratch_dir.ref(), "one_store/log").is_err()) {
+        fixy::report(fixy::Sink::Err, "the log of the test does not refuse the open after the owner\n");
+        return 1;
+    }
+    if (!opens_in_a_child() || !opens(open_below(scratch, "/one_store"))) {
+        fixy::report(fixy::Sink::Err, "the end of a store does not free its root\n");
+        return 1;
+    }
+    fixy::TextView const text = Cipher::open_error_text(Cipher::OpenError::store_in_use);
+    if (fixy::find(text, "in another process").is_none() || fixy::find(text, "lslocks").is_none()) {
+        fixy::report(fixy::Sink::Err, "the text of store_in_use does not tell how to find the owner\n");
+        return 1;
+    }
+    return 0;
+}
+
+// A lock that fails refuses the open, because nothing would keep a second store out.
+// The report holds the errno: 37 is enolck, which a file system with no lock service
+// gives.
+[[nodiscard]] int root_with_a_failed_lock_is_refused(fixy::fs::TemporaryDirectory const& scratch) {
+    using crucible::Cipher;
+    fixy::TestRunnerCtx const ctx{foundation::effects::testing::test()};
+    fixy::process::ChildReport const report =
+        fixy::process::wait(
+            fixy::process::spawn_child(
+                ctx,
+                [&ctx, &scratch] {
+                    fixy::fs::DirectoryLockFaultScope const fault = fixy::fs::DirectoryLockFaultScope::arm(
+                        ctx, fixy::fs::DirectoryLockCall::lock, foundation::os::Errno::enolck);
+                    if (!refuses_with(open_below(scratch, "/no_lock"), Cipher::OpenError::root_not_lockable)) {
+                        fixy::fatal("a store opened with no lock");
+                    }
+                })
+                .expect("the test starts a child"))
+            .expect("the test waits for its child");
+    if (!report.is_exit_with(0) || fixy::find(report.output(), "fails with the errno 37\n").is_none()) {
+        fixy::report(fixy::Sink::Err, "an open with a failed lock: {}\n", report.output());
+        return 1;
+    }
+    return 0;
+}
+
+// The proc file system is not in the list of the local ones, so a root there
+// gives root_not_local before the store reads or makes a file.  The text names
+// the statement that opens such a root.
+[[nodiscard]] int root_of_another_file_system_is_refused() {
+    using crucible::Cipher;
+    fixy::TestRunnerCtx const ctx{foundation::effects::testing::test()};
+    fixy::fs::RootPlan plan{};
+    Cipher::RootKey const key =
+        plan.add<fixy::fs::directory_rights>(
+                fixy::sanitize_absolute_path(fixy::mint_tagged<fixy::tags::source::External>(fixy::TextView{"/proc"}))
+                    .expect("/proc is an absolute path"))
+            .expect("the plan holds the root of the test");
+    foundation::os::RootSet const roots = fixy::fs::mint_test_root_set(ctx, plan);
+    if (!refuses_with(Cipher::open(ctx, ctx.cap().alloc, roots.ref(), key), Cipher::OpenError::root_not_local)) {
+        fixy::report(fixy::Sink::Err, "a root under /proc does not give root_not_local\n");
+        return 1;
+    }
+    fixy::TextView const text = Cipher::open_error_text(Cipher::OpenError::root_not_local);
+    if (fixy::find(text, "LockReach::stated_one_machine_and_mount").is_none()
+        || fixy::find(text, "for a container on a volume").is_none()) {
+        fixy::report(fixy::Sink::Err, "the text of root_not_local does not tell how to open such a root\n");
+        return 1;
+    }
+    return 0;
+}
+
 // A name below the root still opens beneath the root: a link at objects to a
 // directory outside the root takes no object, and the store gives no hash.
 [[nodiscard]] int name_below_the_root_cannot_escape(fixy::fs::TemporaryDirectory const& scratch) {
@@ -368,6 +495,9 @@ int main() {
     if (int const rc = existing_root_opens_under_a_search_only_parent(scratch); rc != 0) return rc;
     if (int const rc = relative_root_has_no_key(); rc != 0) return rc;
     if (int const rc = refused_roots_give_their_reasons(scratch); rc != 0) return rc;
+    if (int const rc = root_holds_one_open_store(scratch); rc != 0) return rc;
+    if (int const rc = root_of_another_file_system_is_refused(); rc != 0) return rc;
+    if (int const rc = root_with_a_failed_lock_is_refused(scratch); rc != 0) return rc;
     if (int const rc = name_below_the_root_cannot_escape(scratch); rc != 0) return rc;
     return 0;
 }

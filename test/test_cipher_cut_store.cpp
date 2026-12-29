@@ -181,14 +181,17 @@ struct CrossingStore {
     const fs::DirectoryHandle dir = open_directory(scratch, "crossing");
     put_bytes(dir, "log", planted);
     put_bytes(dir, "HEAD", made.head_before.view());
-    crucible::CipherOpenResult opened = open_result(scratch, ::fixy::TextView{"crossing"});
-    if (opened.is_err()) return false;
-    Cipher cipher = std::move(opened).expect("the test above found the store");
-    const std::size_t cut_bytes = planted.size() - (kPageBytes - before);
-    const bool is_stated = cipher.head() == hash_of(kLastOrder - 1) && cipher.log_loss().cut_bytes.raw() == cut_bytes
-                        && cipher.log_loss().unlogged_head.is_none();
-    if (!is_stated) return false;
-    commit(cipher, kLastOrder + 1, step_of_digits(kStepDigits));
+    {
+        crucible::CipherOpenResult opened = open_result(scratch, ::fixy::TextView{"crossing"});
+        if (opened.is_err()) return false;
+        Cipher cipher = std::move(opened).expect("the test above found the store");
+        const std::size_t cut_bytes = planted.size() - (kPageBytes - before);
+        const bool is_stated = cipher.head() == hash_of(kLastOrder - 1)
+                            && cipher.log_loss().cut_bytes.raw() == cut_bytes
+                            && cipher.log_loss().unlogged_head.is_none();
+        if (!is_stated) return false;
+        commit(cipher, kLastOrder + 1, step_of_digits(kStepDigits));
+    }
     const Cipher reopened = open_store(scratch, ::fixy::TextView{"crossing"});
     return reopened.head() == hash_of(kLastOrder + 1) && reopened.log_loss().cut_bytes.raw() == 0
         && reopened.log_loss().unlogged_head.is_none();
