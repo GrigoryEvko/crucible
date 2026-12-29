@@ -2742,6 +2742,16 @@ fixy_neg_compile_test(neg_pair_latch_poll_stores_a_view_in_a_capture
 fixy_neg_compile_test(neg_park_check_stores_a_view_in_a_capture
   "use of deleted function .void fixy::concurrent::ParkWord::park_unless\\("
   "a body of a wait keeps no borrow of its own local past the call")
+# A part of a park has a reason of its own, and its cure stands first.
+fixy_neg_compile_test(neg_park_part_stores_a_view_in_a_capture
+  "use of deleted function .void fixy::concurrent::ParkWord::park_unless\\("
+  "A lambda captures such an object as const, as in \\[&name = std::as_const\\(object\\)\\]")
+fixy_neg_compile_test(neg_park_part_keeps_a_view_in_a_private_member
+  "use of deleted function .void fixy::concurrent::ParkWord::park_unless\\("
+  "make each View and each Ref of its class a const member")
+fixy_neg_compile_test(neg_park_part_of_a_class_with_no_name
+  "use of deleted function .void fixy::concurrent::ParkWord::park_unless\\("
+  "give the part as std::as_const\\(part\\) when the check only reads it")
 fixy_neg_compile_test(neg_wait_for_condition_gives_a_view_to_a_call_ref
   "use of deleted function .void fixy::concurrent::wait_for\\(const Ctx&, EventCount&, Condition&&\\)"
   "A CallRef hides the captures of its callable, so give the wait the callable itself, and capture no CallRef")

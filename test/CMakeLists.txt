@@ -4548,6 +4548,12 @@ crucible_neg_compile_test(neg_tracering_scalar_values_list_wrong_arity
   "no matching function for call to .foundation::core::FixedArray<long int, 5>::FixedArray\\(<brace-enclosed initializer list>\\)."
   "candidate expects 5 arguments, 6 provided")
 
+# The stop of a park of the ring is a part of the park, so a stop that can keep a View has a
+# refused twin whose reason begins with the cure.
+crucible_neg_compile_test(neg_tracering_park_consumer_stop_holds_a_view
+  "use of deleted function .static void crucible::TraceRing::park_consumer\\("
+  "give the stop a name and pass it as std::as_const\\(stop\\)")
+
 # The reservation of a slot of TraceRing is private to the append doors of the
 # ring, so each room test and its commit stay in one door.  Two fixtures hold
 # the two gates:

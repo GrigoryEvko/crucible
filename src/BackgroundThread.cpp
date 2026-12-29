@@ -1510,9 +1510,12 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
     // post.  So the stage cannot park while a cause of work waits, and each
     // later cause wakes it.  The stage ends only at the end of its input, so
     // the check does not read the stop: a stop reaches this stage as the close
-    // of the build stage.
-    auto const has_work = [&ctx, &stashed, &mailbox = std::as_const(owner.owner_mailbox_)](Input& input) noexcept {
-        Received received = input.try_receive(ctx);
+    // of the build stage.  The check gets the consumer end of the input and not
+    // the input, which also names the owner, and the owner holds borrows
+    // (ParkPart of fixy/concurrent/ParkWord.h).
+    auto const has_work = [&ctx, &stashed,
+                           &mailbox = std::as_const(owner.owner_mailbox_)](decltype(in.inner_)& consumer) noexcept {
+        Received received = consumer.try_receive(ctx);
         const bool is_item_or_end = received.match(
             [](auto const&) noexcept { return true; },
             [](::fixy::concurrent::NoItem refusal) noexcept { return refusal == ::fixy::concurrent::NoItem::Closed; });
@@ -1548,9 +1551,9 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
             ::fixy::Option<::fixy::futex::Deadline> deadline = purge.deadline_after(ctx, wait);
             if (deadline.is_some()) {
                 static_cast<void>(owner.publish_park_.park_unless_until(
-                    ctx, std::move(deadline).expect("the test above found a deadline"), has_work, in));
+                    ctx, std::move(deadline).expect("the test above found a deadline"), has_work, in.inner_));
             } else {
-                static_cast<void>(owner.publish_park_.park_unless(ctx, has_work, in));
+                static_cast<void>(owner.publish_park_.park_unless(ctx, has_work, in.inner_));
             }
         }
     }

@@ -113,11 +113,14 @@
 #include <foundation/core/CaptureStore.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Fatal.h>
+#include <foundation/core/TypeWalk.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/os/Errno.h>
 #include <foundation/os/WakeWord.h>
 
 #include <cstdint>
+#include <meta>
+#include <type_traits>
 
 namespace fixy::concurrent {
 
@@ -135,21 +138,64 @@ template <class Ctx>
 concept CtxMayParkOnWord = ::fixy::futex::CtxMayUseFutex<Ctx>
                         && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Alloc>;
 
-// The test of a park: a call with the parts of the caller that gives a bool and
-// does not throw.  No capture of the check can keep a borrow of a local of the check
-// past the park (StoresNoBorrowOutside of foundation/core/CaptureStore.h).  One limit
-// stays: a check that puts a View of its own array into a part, such as an object of a
-// class with a View, compiles, and the caller then reads an ended array.  The park
-// cannot ask LentArgument of that header, because a stage passes the end of its input
-// as a part, and that end reaches the owner of the stage.  So the park asks no part
-// what it keeps, also when the part is a callable that the check calls.  A caller
-// whose check only reads passes its parts as const, and it gives a callable to the
-// check as a capture.
+// A part of a park: an object of the caller that the check gets by reference, such as the
+// end of an input or a stop test.  A park calls its check one time, and the caller reads the
+// part after the park or gives it to the next one.  So a part that can keep a View or a Ref
+// is refused, at each depth (LentArgument of foundation/core/CaptureStore.h): the check
+// could write a borrow of its own local there.  A private member counts too, because a
+// function of the part can write it.  A check writes the captures of a lambda only through
+// its call.  So a lambda is asked as a body that the caller names, and one whose call is
+// const can hold a View by value (StoresNoBorrowOutside of that header).
+//
+// The question reads the type of the part, so it also refuses a part that no check writes.
+// Three forms cure it.  The caller gives std::as_const(part) when the check only reads the
+// part.  The class of the part holds its View as a const member when the check changes
+// something else there.  Or the caller gives only the member that the check changes, as a
+// stage gives the end of its input and not the input, which also names its owner.
+//
+// A class with a virtual function is no part.  A class that derives from it can hold a View,
+// and the type of the part does not show it.
+//
+// Three limits stay, because no question of a type sees them:
+//   A View of static storage that the body of a check names
+//   A part that names an object with a virtual function by a reference
+//   A write of a capture through the name that the compiler gives it, as in part.__kept
+template <class Part>
+concept ParkPart =
+    ::foundation::core::StoresNoBorrowOutside<Part&> && (!std::is_polymorphic_v<std::remove_all_extents_t<Part>>)
+    && (::foundation::core::detail::is_lambda_class_(std::meta::dealias(^^std::remove_cv_t<Part>))
+        || ::foundation::core::LentArgument<Part&>);
+
+// The store gates of a park: no capture of the check and no part can keep a borrow of a
+// local of the check past the park.
 template <class HasWork, class... Parts>
-concept ParkCheck = ::foundation::core::StoresNoBorrowOutside<HasWork> && requires(HasWork&& check, Parts&... parts) {
+concept ParkKeepsNoBorrow = ::foundation::core::StoresNoBorrowOutside<HasWork> && (ParkPart<Parts> && ...);
+
+// A check that can keep such a borrow in a capture, and a check that cannot, with a part
+// that can.  Each one has a refused twin of its own at each park, so the reason names what is
+// at fault.
+template <class HasWork>
+concept StoringParkCheck = !::foundation::core::StoresNoBorrowOutside<HasWork>;
+template <class HasWork, class... Parts>
+concept StoringParkPart = ::foundation::core::StoresNoBorrowOutside<HasWork> && (!(ParkPart<Parts> && ...));
+
+// The test of a park: a call with the parts of the caller that gives a bool and does not
+// throw, and that passes the store gates.
+template <class HasWork, class... Parts>
+concept ParkCheck = ParkKeepsNoBorrow<HasWork, Parts...> && requires(HasWork&& check, Parts&... parts) {
     { static_cast<HasWork&&>(check)(parts...) } noexcept;
     static_cast<bool>(static_cast<HasWork&&>(check)(parts...));
 };
+
+// The reason of the refused twin of each park for a part (StoringParkPart).  The cure comes
+// first, because a caller reads the first sentence of an error.
+#define CRUCIBLE_PARK_PART_REFUSAL                                                                                 \
+    "give the part as std::as_const(part) when the check only reads it.  When the check changes something in the " \
+    "part, make each View and each Ref of its class a const member, or give only the member that the check "       \
+    "changes.  A lambda captures such an object as const, as in [&name = std::as_const(object)].  A class with a " \
+    "virtual function does not show what it holds, so give the member that the check needs.  Without the cure, "   \
+    "the check could leave a borrow of its own local in the part, and the caller reads the part after the park "   \
+    "(ParkPart of fixy/concurrent/ParkWord.h)"
 
 // How a park with a deadline ended (the deadline).
 enum class ParkEnd : std::uint8_t {
@@ -326,21 +372,34 @@ public:
         return ParkEnd::woken;
     }
 
-    // A check that stores a borrow outside its call binds to the overload of its
-    // park, so the refusal gives its reason (ParkCheck).
+    // A check that stores a borrow outside its call binds to the first overload of its
+    // park, and a part that can keep one to the second, so each refusal gives its reason.
     template <class Ctx, class HasWork, class... Parts>
-        requires(!::foundation::core::StoresNoBorrowOutside<HasWork>)
+        requires StoringParkCheck<HasWork>
     void park_unless(Ctx const&, ::foundation::os::WakeWord const&, HasWork&&,
-                     Parts&...) const = delete(CRUCIBLE_WAIT_BODY_REFUSAL);
+                     Parts&...) const = delete(CRUCIBLE_WAIT_CAPTURE_REFUSAL);
     template <class Ctx, class HasWork, class... Parts>
-        requires(!::foundation::core::StoresNoBorrowOutside<HasWork>)
+        requires StoringParkPart<HasWork, Parts...>
+    void park_unless(Ctx const&, ::foundation::os::WakeWord const&, HasWork&&,
+                     Parts&...) const = delete(CRUCIBLE_PARK_PART_REFUSAL);
+    template <class Ctx, class HasWork, class... Parts>
+        requires StoringParkCheck<HasWork>
     void park_unless_until(Ctx const&, ::foundation::os::WakeWord const&, ::fixy::futex::Deadline, HasWork&&,
-                           Parts&...) const = delete(CRUCIBLE_WAIT_BODY_REFUSAL);
+                           Parts&...) const = delete(CRUCIBLE_WAIT_CAPTURE_REFUSAL);
     template <class Ctx, class HasWork, class... Parts>
-        requires(!::foundation::core::StoresNoBorrowOutside<HasWork>)
+        requires StoringParkPart<HasWork, Parts...>
+    void park_unless_until(Ctx const&, ::foundation::os::WakeWord const&, ::fixy::futex::Deadline, HasWork&&,
+                           Parts&...) const = delete(CRUCIBLE_PARK_PART_REFUSAL);
+    template <class Ctx, class HasWork, class... Parts>
+        requires StoringParkCheck<HasWork>
     void park_at(Ctx const&, ::foundation::os::WakeWord const&, ::foundation::os::WakePosition,
                  ::foundation::core::Option<::fixy::futex::Deadline>, HasWork&&,
-                 Parts&...) const = delete(CRUCIBLE_WAIT_BODY_REFUSAL);
+                 Parts&...) const = delete(CRUCIBLE_WAIT_CAPTURE_REFUSAL);
+    template <class Ctx, class HasWork, class... Parts>
+        requires StoringParkPart<HasWork, Parts...>
+    void park_at(Ctx const&, ::foundation::os::WakeWord const&, ::foundation::os::WakePosition,
+                 ::foundation::core::Option<::fixy::futex::Deadline>, HasWork&&,
+                 Parts&...) const = delete(CRUCIBLE_PARK_PART_REFUSAL);
 
     // The kind of the fence of the parker.
     [[nodiscard]] FenceKind fence_kind() const noexcept { return fence_.kind(); }
@@ -405,19 +464,29 @@ public:
         return parker_.park_at(ctx, word_, position, deadline, static_cast<HasWork&&>(has_work), parts...);
     }
 
-    // The overloads of a check that stores a borrow outside its call, as in
-    // WordParker.
+    // The overloads of a check and of a part that can keep a borrow, as in WordParker.
     template <class Ctx, class HasWork, class... Parts>
-        requires(!::foundation::core::StoresNoBorrowOutside<HasWork>)
-    void park_unless(Ctx const&, HasWork&&, Parts&...) const = delete(CRUCIBLE_WAIT_BODY_REFUSAL);
+        requires StoringParkCheck<HasWork>
+    void park_unless(Ctx const&, HasWork&&, Parts&...) const = delete(CRUCIBLE_WAIT_CAPTURE_REFUSAL);
     template <class Ctx, class HasWork, class... Parts>
-        requires(!::foundation::core::StoresNoBorrowOutside<HasWork>)
+        requires StoringParkPart<HasWork, Parts...>
+    void park_unless(Ctx const&, HasWork&&, Parts&...) const = delete(CRUCIBLE_PARK_PART_REFUSAL);
+    template <class Ctx, class HasWork, class... Parts>
+        requires StoringParkCheck<HasWork>
     void park_unless_until(Ctx const&, ::fixy::futex::Deadline, HasWork&&,
-                           Parts&...) const = delete(CRUCIBLE_WAIT_BODY_REFUSAL);
+                           Parts&...) const = delete(CRUCIBLE_WAIT_CAPTURE_REFUSAL);
     template <class Ctx, class HasWork, class... Parts>
-        requires(!::foundation::core::StoresNoBorrowOutside<HasWork>)
+        requires StoringParkPart<HasWork, Parts...>
+    void park_unless_until(Ctx const&, ::fixy::futex::Deadline, HasWork&&,
+                           Parts&...) const = delete(CRUCIBLE_PARK_PART_REFUSAL);
+    template <class Ctx, class HasWork, class... Parts>
+        requires StoringParkCheck<HasWork>
     void park_at(Ctx const&, ::foundation::os::WakePosition, ::foundation::core::Option<::fixy::futex::Deadline>,
-                 HasWork&&, Parts&...) const = delete(CRUCIBLE_WAIT_BODY_REFUSAL);
+                 HasWork&&, Parts&...) const = delete(CRUCIBLE_WAIT_CAPTURE_REFUSAL);
+    template <class Ctx, class HasWork, class... Parts>
+        requires StoringParkPart<HasWork, Parts...>
+    void park_at(Ctx const&, ::foundation::os::WakePosition, ::foundation::core::Option<::fixy::futex::Deadline>,
+                 HasWork&&, Parts&...) const = delete(CRUCIBLE_PARK_PART_REFUSAL);
 
     // The futex wakes that the word issued, for a test.
     [[nodiscard]] std::uint32_t count_wakes() const noexcept { return word_.count_wakes(); }

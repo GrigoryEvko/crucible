@@ -83,19 +83,29 @@ static_assert(sizeof(TraceRing::Consumer) == 128 && alignof(TraceRing::Consumer)
 // ring (MetaLog::TAIL_CAPACITY).
 static_assert(MetaLog::TAIL_CAPACITY == TraceRing::CAPACITY);
 
-// The park of the consumer refuses a stop that can keep a View of its own local in an
-// object of the caller.  It takes a stop that holds a View by value, and the compiler
-// builds that park, because the refusal of a correct stop would stand inside it.
+// The park of the consumer refuses a stop that can keep a View of its own local, in an
+// object of the caller or in itself.  It takes a lambda that holds a View by value, and a
+// const object of a class with a View.  The compiler builds the park of the lambda, because
+// the refusal of a correct stop would stand inside it.
 template <class Kept>
 struct StopThatWrites {
     ::fixy::Option<Kept>& kept;
     bool operator()() const noexcept { return kept.is_some(); }
+};
+struct StopThatKeeps {
+    ::fixy::View<int const> kept{};
+    bool operator()() noexcept { return kept.size() == 0; }
 };
 template <class Stop>
 concept ParksUntil =
     requires(TraceRing::Consumer& consumer, ::fixy::BgLoadCtx const& ctx, TraceRing::ParkBound const& bound,
              Stop stop) { TraceRing::park_consumer(consumer, ctx, bound, static_cast<Stop&&>(stop)); };
 static_assert(ParksUntil<StopThatWrites<int>> && !ParksUntil<StopThatWrites<::fixy::View<int const>>>);
+struct StopWithAView {
+    ::fixy::View<int const> seen{};
+    bool operator()() const noexcept { return seen.size() == 0; }
+};
+static_assert(!ParksUntil<StopThatKeeps> && !ParksUntil<StopWithAView> && ParksUntil<StopWithAView const&>);
 [[maybe_unused]] static ::fixy::concurrent::ParkEnd park_with_a_view(TraceRing::Consumer& consumer,
                                                                      ::fixy::BgLoadCtx const& ctx,
                                                                      TraceRing::ParkBound const& bound,

@@ -737,12 +737,12 @@ public:
     // wakes the consumer.  A cause that no publish carries, such as a stop,
     // ends the park through wake_consumer.  The end tells whether the consumer
     // waited, and whether a notifier paid a futex wake that the test of the
-    // consumer raced (ParkEnd of fixy/concurrent/ParkWord.h).  The door asks
-    // what the captures of stop can keep (StoresNoBorrowOutside of
-    // foundation/core/CaptureStore.h), and stop goes to the check of the park as
-    // a part, so the check does not hold it by reference.
+    // consumer raced (ParkEnd of fixy/concurrent/ParkWord.h).  Stop goes to the
+    // check of the park as a part, so the check does not hold it by reference,
+    // and the door asks what the park asks of a part (ParkPart of that header).
     template <class Ctx, class Stop>
-        requires ::fixy::concurrent::CtxMayParkOnWord<Ctx> && ::foundation::core::StoresNoBorrowOutside<Stop>
+        requires ::fixy::concurrent::CtxMayParkOnWord<Ctx>
+              && ::fixy::concurrent::ParkPart<std::remove_reference_t<Stop>>
     [[nodiscard]] static ::fixy::concurrent::ParkEnd park_consumer(Consumer& consumer, Ctx const& ctx,
                                                                    ParkBound const& bound, Stop&& stop) noexcept
         CRUCIBLE_NO_THREAD_SAFETY {
@@ -755,6 +755,15 @@ public:
             },
             stop);
     }
+
+    // A stop that can keep a View or a Ref binds to this overload, so the refusal gives
+    // its reason.
+    template <class Ctx, class Stop>
+        requires ::fixy::concurrent::CtxMayParkOnWord<Ctx>
+                  && (!::fixy::concurrent::ParkPart<std::remove_reference_t<Stop>>)
+    static void park_consumer(Consumer&, Ctx const&, ParkBound const&, Stop&&) =
+        delete("give the stop a name and pass it as std::as_const(stop), or write it as a lambda that captures its "
+               "View by value: the stop is a part of the park.  In the words of the park: " CRUCIBLE_PARK_PART_REFUSAL);
 
     // True when the ring holds at least so many published entries that the
     // consumer did not take: the test of a consumer before its park.  The read

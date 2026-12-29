@@ -2253,7 +2253,7 @@ private:
     // Whether the owner mailbox holds a posted job, with an acquire read, so
     // a park of the stage reads a job that a post stored before its notify.
     // The test of the park captures the mailbox and not the owner, which holds
-    // borrows (ParkCheck of fixy/concurrent/ParkWord.h).
+    // borrows (ParkKeepsNoBorrow of fixy/concurrent/ParkWord.h).
     [[nodiscard]] static bool has_owner_job_(PublishStage const&, ::fixy::Atomic<JobLink> const& mailbox) noexcept {
         return mailbox.load_acquire().match([] noexcept { return false; },
                                             [](JobLink::LinkRef) noexcept { return true; },

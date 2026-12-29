@@ -194,6 +194,63 @@ static_assert(!spins_v<HasASecondCall> && !spins_v<HasASecondCall&> && !polls_v<
 static_assert(parks_v<HoldsAView> && !parks_v<HoldsAView&> && !spins_in_the_engine_v<HoldsAView>);
 static_assert(is_taken_by_name_v<HoldsAView const> && is_taken_by_name_v<HasASecondCall const>);
 
+// The caller reads a part of a park after the park.  So each park refuses a part that can
+// keep a View, with a call or with none, also in a private member that only a function of
+// the class writes, and in an array of callables.
+template <class Part>
+inline constexpr bool parks_with_a_part_v = requires(Ctx ctx, ParkWord const& word, Deadline end, Part& part) {
+    word.park_unless(ctx, [](auto& /*part*/) noexcept { return true; }, part);
+    word.park_unless_until(ctx, end, [](auto& /*part*/) noexcept { return true; }, part);
+    word.park_at(ctx, WakePosition{0}, core::none, [](auto& /*part*/) noexcept { return true; }, part);
+};
+template <class Seen>
+class Stage {
+    Seen seen_{};
+    int polls_ = 0;
+
+public:
+    [[nodiscard]] bool poll() noexcept { return ++polls_ == 1 && seen_.size() == 0; }
+};
+static_assert(!parks_with_a_part_v<KeepsAView> && !parks_with_a_part_v<KeepsAView const>);
+static_assert(!parks_with_a_part_v<KeepsItsOwnView> && !parks_with_a_part_v<core::CallRef<bool() noexcept> const>);
+static_assert(!parks_with_a_part_v<HoldsAView> && !parks_with_a_part_v<core::Option<core::View<int const>>>);
+static_assert(!parks_with_a_part_v<Stage<core::View<int const>>> && !parks_with_a_part_v<KeepsAView[2]>);
+// A class with no name has the shape of a lambda, and its members are open to each reader.
+struct HoldsAPartWithNoName {
+    struct {
+        core::View<int const> seen{};
+        bool operator()() const noexcept { return seen.size() == 0; }
+    } open{};
+    class {
+        core::View<int const> seen_{};
+
+    public:
+        bool operator()() const noexcept { return seen_.size() == 0; }
+        void clear() noexcept { seen_ = core::View<int const>{}; }
+    } closed{};
+};
+static_assert(!parks_with_a_part_v<decltype(HoldsAPartWithNoName::open)>
+              && !parks_with_a_part_v<decltype(HoldsAPartWithNoName::closed)>);
+static_assert(parks_with_a_part_v<decltype(HoldsAPartWithNoName::open) const>);
+// A class that derives from the class of a part can hold a View, and the part does not show
+// it.  So a class with a virtual function is no part, also as const.
+class AsksItsHeir {
+    int polls_ = 0;
+
+public:
+    [[nodiscard]] virtual bool ask() noexcept { return ++polls_ == 1; }
+
+protected:
+    ~AsksItsHeir() = default;
+};
+static_assert(!parks_with_a_part_v<AsksItsHeir> && !parks_with_a_part_v<AsksItsHeir const>);
+// The cures of the refusal: a const part, a View that is a const member, and only the part
+// that the check changes.  A lambda whose call is const can hold a View by value.
+static_assert(parks_with_a_part_v<HoldsAView const> && parks_with_a_part_v<core::Option<core::View<int const>> const>);
+static_assert(parks_with_a_part_v<Stage<core::View<int const> const>> && parks_with_a_part_v<int>);
+static_assert(parks_with_a_part_v<ByValue<core::View<int const>>> && parks_with_a_part_v<KeepsANumber>);
+static_assert(parks_with_a_part_v<decltype(count_its_calls())> && parks_with_a_part_v<core::Option<core::Box<int>>>);
+
 // A CallRef hides the captures of its callable, so no wait takes one: as an rvalue, as a
 // named body, as a const one, or in a capture.
 using Erased = core::CallRef<bool() noexcept>;

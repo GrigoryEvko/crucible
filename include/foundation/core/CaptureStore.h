@@ -1360,17 +1360,21 @@ constexpr void call_with_arguments_(Body&& body,
     "foundation/core/CaptureStore.h).  The same holds for an argument that the door forwards to "                \
     "the body: " CRUCIBLE_LENT_ARGUMENT_CURE
 
-// The reason of the refused twin of a wait, of a park or of a search, which call their
-// body from a loop (RepeatGates of foundation/core/DoorGates.h).  A reason is one text for
-// each caller, so it names no capture.
-#define CRUCIBLE_WAIT_BODY_REFUSAL                                                                               \
+// The reason of the refused twin of a wait, of a park or of a search for a capture of its
+// body.  A reason is one text for each caller, so it names no capture.
+#define CRUCIBLE_WAIT_CAPTURE_REFUSAL                                                                            \
     "a body of a wait keeps no borrow of its own local past the call, but a capture of this body can hold one: " \
     "a View, a Ref, a pointer, or an object with such a part, that the body captures by reference, or by value " \
     "with a call that is not const.  Capture the object as const, as in [&name = std::as_const(object)], or "    \
     "capture only the part that the body reads or writes, or name a const View outside the body and capture "    \
     "that name, or make the call of the body const and give a functor as const, as std::as_const(functor) "      \
     "(StoresNoBorrowOutside of foundation/core/CaptureStore.h).  A CallRef hides the captures of its callable, " \
-    "so give the wait the callable itself, and capture no CallRef.  The same holds for an object that the wait " \
-    "lends to the body: " CRUCIBLE_LENT_ARGUMENT_CURE
+    "so give the wait the callable itself, and capture no CallRef"
+
+// The reason of the refused twin of a wait or of a search, which calls its body from a loop
+// (RepeatGates of foundation/core/DoorGates.h) and can lend it objects of the caller.
+#define CRUCIBLE_WAIT_BODY_REFUSAL \
+    CRUCIBLE_WAIT_CAPTURE_REFUSAL  \
+    ".  The same holds for an object that the wait lends to the body: " CRUCIBLE_LENT_ARGUMENT_CURE
 
 }  // namespace foundation::core
