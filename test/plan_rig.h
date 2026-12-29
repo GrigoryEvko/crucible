@@ -21,14 +21,15 @@ namespace crucible::test {
 template <class Marker, class Fresh>
 [[nodiscard]] ::fixy::Result<DagFrameRef<MemoryPlan, Fresh>, BackgroundThread::PlanRefusal>
 plan_in_frame(Marker alloc, DagFrame<Fresh>& frame, ::fixy::View<TensorSlot const> slots,
-              BackgroundThread::PlanTarget target = BackgroundThread::PlanTarget{}) noexcept {
+              BackgroundThread::PlanTarget target = BackgroundThread::PlanTarget{},
+              PackingSteps steps = PackingSteps::whole) noexcept {
     auto slots_run = frame.template build_array<TensorSlot>(
         alloc, ::fixy::ElementCount{slots.size()}, [slots](::fixy::RunStart at) noexcept {
             return *slots.get(at.value().raw()).expect("a position is below the count of the slots");
         });
     const DagFrameRef<MemoryPlan, Fresh> plan = frame.template make<MemoryPlan>(alloc);
     ::fixy::Option<BackgroundThread::PlanRefusal> refusal =
-        BackgroundThread::compute_memory_plan(alloc, target, plan.weaken(), slots_run.weaken()).err();
+        BackgroundThread::compute_memory_plan(alloc, target, plan.weaken(), slots_run.weaken(), steps).err();
     if (refusal.is_some()) {
         return ::fixy::err(static_cast<::fixy::Option<BackgroundThread::PlanRefusal>&&>(refusal).expect(
             "the test above found the refusal"));
@@ -65,9 +66,10 @@ template <class Marker>
 template <class Marker>
 [[nodiscard]] ::fixy::Result<DagRef<MemoryPlan>, BackgroundThread::PlanRefusal>
 plan_in_arena(Marker alloc, ::fixy::BumpArena<DagArena>& arena, ::fixy::View<TensorSlot const> slots,
-              BackgroundThread::PlanTarget target = BackgroundThread::PlanTarget{}) noexcept {
-    return ::foundation::core::with_arena_frame(arena, [alloc, slots, target](auto& frame) noexcept {
-        auto planned = plan_in_frame(alloc, frame, slots, target);
+              BackgroundThread::PlanTarget target = BackgroundThread::PlanTarget{},
+              PackingSteps steps = PackingSteps::whole) noexcept {
+    return ::foundation::core::with_arena_frame(arena, [alloc, slots, target, steps](auto& frame) noexcept {
+        auto planned = plan_in_frame(alloc, frame, slots, target, steps);
         if (planned.is_err()) {
             return ::fixy::Result<DagRef<MemoryPlan>, BackgroundThread::PlanRefusal>{::fixy::err(
                 static_cast<decltype(planned)&&>(planned).err().expect("the test above found the refusal"))};

@@ -210,19 +210,36 @@ struct PackedSlot {
     return offsets;
 }
 
+// The end of the highest slot of the plan, in whole units of the pool.
+[[nodiscard]] uint64_t highest_end_of(::fixy::View<TensorSlot const> slots) noexcept {
+    constexpr uint64_t kUnit = crucible::PoolAllocator::ALIGNMENT;
+    uint64_t highest = 0;
+    for (TensorSlot const& slot : slots)
+        highest = ::fixy::max(highest, slot.offset_bytes + (slot.nbytes + kUnit - 1) / kUnit * kUnit);
+    return highest;
+}
+
 // Checks that the planner and the plain form give each slot of a set of the shape one
-// offset.
+// offset, and that the pool ends with the highest slot.  The planner packs the set in one
+// step and in a step for each slot, so each border between two slots, two rounds and two
+// parts of the packing is once the end of a step (src/PlanPacking.h).
 void expect_the_plain_plan(::crucible::test::PhiloxStream& stream, Shape shape, uint32_t count) {
     const Slots slots = draw_slots(stream, shape, count);
     const ::fixy::HeapArray<uint64_t> expected = pack_plainly(slots.view());
-    ::fixy::BumpArena<crucible::DagArena> arena =
-        ::fixy::mint_bump_arena<crucible::DagArena>(::fixy::Quantity<::fixy::unit::Byte, size_t>{size_t{1} << 16});
-    auto planned = crucible::test::plan_in_arena(kAlloc, arena, slots.view());
-    CRUCIBLE_TEST_ASSERT(kTest, planned.is_ok());
-    const crucible::DagRef<MemoryPlan> plan = std::move(planned).expect("the test above found the plan");
-    for (auto [slot, offset] :
-         plan->slots.view().walk().try_zip(expected.view().walk()).expect("one offset for each slot"))
-        CRUCIBLE_TEST_ASSERT(kTest, slot->offset_bytes == *offset);
+    constexpr ::fixy::FixedArray<crucible::PackingSteps, 2> kSteps{crucible::PackingSteps::whole,
+                                                                   crucible::PackingSteps::one_slot};
+    for (const crucible::PackingSteps steps : kSteps) {
+        ::fixy::BumpArena<crucible::DagArena> arena =
+            ::fixy::mint_bump_arena<crucible::DagArena>(::fixy::Quantity<::fixy::unit::Byte, size_t>{size_t{1} << 16});
+        auto planned =
+            crucible::test::plan_in_arena(kAlloc, arena, slots.view(), crucible::BackgroundThread::PlanTarget{}, steps);
+        CRUCIBLE_TEST_ASSERT(kTest, planned.is_ok());
+        const crucible::DagRef<MemoryPlan> plan = std::move(planned).expect("the test above found the plan");
+        CRUCIBLE_TEST_ASSERT(kTest, plan->pool_bytes == highest_end_of(plan->slots.view()));
+        for (auto [slot, offset] :
+             plan->slots.view().walk().try_zip(expected.view().walk()).expect("one offset for each slot"))
+            CRUCIBLE_TEST_ASSERT(kTest, slot->offset_bytes == *offset);
+    }
 }
 
 constexpr ::fixy::FixedArray<Shape, 8> kShapes{
