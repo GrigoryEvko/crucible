@@ -7,6 +7,13 @@
 // persists nothing. A caller acts on the state it reports. Removing a
 // Cog permanently additionally requires operator authority, carried as
 // a permission token.
+//
+// No news is not good news. A Cog that no fact named is Unknown and
+// gets no work, and so is a Cog whose facts never proved a state. A
+// good snapshot whose oldest sample is older than the configuration
+// admits is no evidence: the policy keeps what it knew and signals
+// NoHealthData. A bad snapshot counts at each age, because a Cog
+// that died gives no more samples.
 
 #include <crucible/cog/CogIdentity.h>
 #include <crucible/observe/SyntheticProbe.h>
@@ -16,6 +23,7 @@
 #include <fixy/Ctx.h>
 #include <fixy/Mutation.h>
 #include <fixy/Refined.h>
+#include <fixy/Stale.h>
 #include <foundation/Pinned.h>
 #include <foundation/diag/Tag.h>
 #include <foundation/effects/Ctx.h>
@@ -32,11 +40,12 @@ namespace crucible::warden {
 // foundation::core::enum_name_text gives the log spelling of a state and
 // of a signal.
 enum class QuarantineState : std::uint8_t {
-    Healthy = 0,
-    Suspect = 1,
-    Quarantined = 2,
-    Recovered = 3,
-    Permanent = 4,
+    Unknown = 0,
+    Healthy = 1,
+    Suspect = 2,
+    Quarantined = 3,
+    Recovered = 4,
+    Permanent = 5,
 };
 
 enum class QuarantineSignal : std::uint32_t {
@@ -51,6 +60,7 @@ enum class QuarantineSignal : std::uint32_t {
     PermanentTimerElapsed = 1u << 8,
     PermanentRequiresOperator = 1u << 9,
     OperatorOverride = 1u << 10,
+    NoHealthData = 1u << 11,
 };
 
 struct QuarantineTransition : ::foundation::diag::tag_base {
@@ -86,27 +96,32 @@ struct QuarantineConfig {
     PositiveNanoseconds permanent_after_ns =
         ::fixy::mint_refined_constant<::fixy::positive, std::uint64_t{3600000000000ull}>();
     std::uint32_t canary_load_ppm = 10000;
+    // The largest grade of a good health snapshot that the policy believes: the
+    // positions between its oldest sample and its producer.  The caller knows how many
+    // positions one round of samples takes, so the caller sets it.  The default
+    // believes only a snapshot whose samples are all of the current position.
+    std::uint64_t most_health_staleness = 0;
 };
 
 struct QuarantineSnapshot {
     cog::Uuid cog_uuid{};
-    QuarantineState state = QuarantineState::Healthy;
-    topology::HealthScore health_score{};
+    QuarantineState state = QuarantineState::Unknown;
+    ::fixy::Option<topology::HealthScore> health_score{};
     ::fixy::Bits<QuarantineSignal> signals{};
     std::uint16_t consecutive_recovery_probes = 0;
-    std::uint32_t admitted_load_ppm = 1000000;
+    std::uint32_t admitted_load_ppm = 0;
     std::uint64_t quarantine_since_ns = 0;
     std::uint64_t sequence = 0;
 };
 
 struct QuarantineEvent {
     cog::Uuid cog_uuid{};
-    QuarantineState from = QuarantineState::Healthy;
-    QuarantineState to = QuarantineState::Healthy;
-    topology::HealthScore health_score{};
+    QuarantineState from = QuarantineState::Unknown;
+    QuarantineState to = QuarantineState::Unknown;
+    ::fixy::Option<topology::HealthScore> health_score{};
     ::fixy::Bits<QuarantineSignal> signals{};
     std::uint16_t consecutive_recovery_probes = 0;
-    std::uint32_t admitted_load_ppm = 1000000;
+    std::uint32_t admitted_load_ppm = 0;
     std::uint64_t sequence = 0;
 };
 
@@ -135,6 +150,8 @@ namespace detail {
 
 [[nodiscard]] constexpr std::uint32_t load_for(QuarantineState state, QuarantineConfig const& config) noexcept {
     switch (state) {
+        case QuarantineState::Unknown:
+            return 0;
         case QuarantineState::Healthy:
             return 1000000;
         case QuarantineState::Suspect:
@@ -181,8 +198,8 @@ class QuarantinePolicy : public ::foundation::Pinned<QuarantinePolicy<MaxCogs, M
     struct Slot {
         bool occupied = false;
         cog::Uuid cog_uuid{};
-        QuarantineState state = QuarantineState::Healthy;
-        topology::HealthScore health_score{};
+        QuarantineState state = QuarantineState::Unknown;
+        ::fixy::Option<topology::HealthScore> health_score{};
         ::fixy::Bits<QuarantineSignal> signals{};
         std::uint16_t consecutive_recovery_probes = 0;
         std::uint64_t quarantine_since_ns = 0;
@@ -308,8 +325,18 @@ class QuarantinePolicy : public ::foundation::Pinned<QuarantinePolicy<MaxCogs, M
         append_event(slots_.at(index), prior, next);
     }
 
-    [[nodiscard]] constexpr QuarantineState state_from_health(Slot const& slot, topology::HealthSnapshot const& health,
+    // True for a snapshot whose good news the policy does not believe.
+    [[nodiscard]] constexpr bool
+    is_too_old_for_good_news(::fixy::Stale<topology::HealthSnapshot> const& graded) const noexcept {
+        return graded.is_infinite() || graded.staleness().value > config_.most_health_staleness;
+    }
+
+    // The next state of slot.  The bad facts of the snapshot come first, and they count
+    // at each age.
+    [[nodiscard]] constexpr QuarantineState state_from_health(Slot const& slot,
+                                                              ::fixy::Stale<topology::HealthSnapshot> const& graded,
                                                               ::fixy::Bits<QuarantineSignal>& signals) const noexcept {
+        topology::HealthSnapshot const health = graded.peek();
         if (slot.state == QuarantineState::Permanent) {
             return QuarantineState::Permanent;
         }
@@ -326,6 +353,10 @@ class QuarantinePolicy : public ::foundation::Pinned<QuarantinePolicy<MaxCogs, M
             signals.set(QuarantineSignal::HealthSuspect);
             return QuarantineState::Suspect;
         }
+        if (is_too_old_for_good_news(graded)) {
+            signals.set(QuarantineSignal::NoHealthData);
+            return slot.state;
+        }
         if (slot.state == QuarantineState::Recovered) {
             return QuarantineState::Healthy;
         }
@@ -338,20 +369,26 @@ class QuarantinePolicy : public ::foundation::Pinned<QuarantinePolicy<MaxCogs, M
 public:
     [[nodiscard]] constexpr QuarantineConfig config() const noexcept { return config_; }
 
+    // Takes the snapshot of a scorer with its grade.  A bad snapshot counts at each
+    // grade, and a good one only up to most_health_staleness.
     template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsQuarantineRecord<Ctx>
     [[nodiscard]] constexpr bool on_health_event(Ctx const&, cog::CogIdentity const& cog,
-                                                 topology::HealthSnapshot health, std::uint64_t now_ns) noexcept {
-        return admit_fact(cog, health.sequence)
+                                                 ::fixy::Stale<topology::HealthSnapshot> const& graded,
+                                                 std::uint64_t now_ns) noexcept {
+        return admit_fact(cog, graded.peek().sequence)
             .match(
-                [this, &health, now_ns](SlotIndex index) noexcept {
+                [this, &graded, now_ns](SlotIndex index) noexcept {
                     // The body reads this object through a const name, so it
                     // reaches no writer of the slots that it updates.
                     auto const& self = *this;
-                    QuarantineState const next = slots_.update(index, [&self, &health](Slot& slot) noexcept {
-                        slot.health_score = health.score;
+                    QuarantineState const next = slots_.update(index, [&self, &graded](Slot& slot) noexcept {
                         slot.signals = {};
-                        return self.state_from_health(slot, health, slot.signals);
+                        QuarantineState const decided = self.state_from_health(slot, graded, slot.signals);
+                        bool const has_data = !slot.signals.test(QuarantineSignal::NoHealthData);
+                        slot.health_score =
+                            has_data ? ::fixy::some(graded.peek().score) : ::fixy::Option<topology::HealthScore>{};
+                        return decided;
                     });
                     transition_to(index, next, now_ns);
                     return true;
@@ -375,7 +412,8 @@ public:
                             decided = QuarantineState::Quarantined;
                         } else if (cls == topology::FailureClass::TxBroken || cls == topology::FailureClass::RxBroken) {
                             slot.signals.set(QuarantineSignal::AsymmetricSuspect);
-                            if (slot.state == QuarantineState::Healthy || slot.state == QuarantineState::Recovered) {
+                            if (slot.state == QuarantineState::Unknown || slot.state == QuarantineState::Healthy
+                                || slot.state == QuarantineState::Recovered) {
                                 decided = QuarantineState::Suspect;
                             }
                         }
@@ -473,7 +511,7 @@ public:
     [[nodiscard]] constexpr QuarantineState state(cog::CogIdentity const& id) const noexcept {
         return find(id)
             .map([this](SlotIndex index) noexcept { return slots_.at(index).state; })
-            .value_or(QuarantineState::Healthy);
+            .value_or(QuarantineState::Unknown);
     }
 
     [[nodiscard]] constexpr QuarantineSnapshot current(cog::CogIdentity const& id) const noexcept {

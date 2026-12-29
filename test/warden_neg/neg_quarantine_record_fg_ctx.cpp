@@ -11,7 +11,7 @@ int main() {
         crucible::warden::mint_quarantine_policy<2>(::fixy::ColdInitCtx{::foundation::effects::testing::init()});
     crucible::cog::CogIdentity cog{};
     cog.uuid = crucible::cog::Uuid{0x118, 0x1};
-    crucible::topology::HealthSnapshot health{};
+    auto const health = ::fixy::Stale<crucible::topology::HealthSnapshot>::at_infinity({});
     ::fixy::HotFgCtx const foreground = ::foundation::effects::testing::foreground();
     (void)policy.on_health_event(foreground, cog, health, 1);
     return 0;

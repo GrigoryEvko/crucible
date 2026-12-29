@@ -47,12 +47,23 @@ static warden::QuarantineConfig test_config() {
     return config;
 }
 
-static topology::HealthSnapshot health(std::uint16_t score, topology::HealthState state, std::uint64_t sequence) {
+// The snapshot of a scorer, at the grade that its producer gives it after age more
+// positions.
+static ::fixy::Stale<topology::HealthSnapshot> graded(topology::HealthSnapshot const& snapshot, std::uint64_t age = 0) {
+    ::fixy::SequenceSource sequences = ::fixy::mint_sequence_source(init_ctx());
+    ::fixy::SequenceStamp const sampled = sequences.stamp();
+    for (std::uint64_t step = 0; step < age; ++step)
+        static_cast<void>(sequences.advance());
+    return ::fixy::Stale<topology::HealthSnapshot>::at(snapshot, sequences, sampled);
+}
+
+static ::fixy::Stale<topology::HealthSnapshot> health(std::uint16_t score, topology::HealthState state,
+                                                      std::uint64_t sequence, std::uint64_t age = 0) {
     topology::HealthSnapshot out{};
     out.score = topology::HealthScore{score};
     out.state = state;
     out.sequence = sequence;
-    return out;
+    return graded(out, age);
 }
 
 static observe::ProbeOutcome probe(bool ok, std::uint64_t sequence) {
@@ -96,6 +107,66 @@ static void test_health_hysteresis() {
     CRUCIBLE_TEST_ASSERT(kTest, policy.transition_event_count() == 2);
 
     ::fixy::check::pass(kTest, "  test_health_hysteresis:                  PASSED\n");
+}
+
+// No news is not good news.  A Cog that no fact named is Unknown and gets no work.  A
+// good snapshot that is older than the configuration admits, or that has the infinite
+// grade, changes no state and signals that no data came.
+static void test_no_health_data_changes_no_state() {
+    warden::QuarantineConfig config = test_config();
+    config.most_health_staleness = 5;
+    auto policy = warden::mint_quarantine_policy<4>(init_ctx(), config);
+    auto target = peer(60);
+    CRUCIBLE_TEST_ASSERT(kTest, policy.state(target) == warden::QuarantineState::Unknown);
+    CRUCIBLE_TEST_ASSERT(kTest, policy.current(target).admitted_load_ppm == 0);
+
+    CRUCIBLE_TEST_ASSERT(
+        kTest, policy.on_health_event(bg_ctx(), target, health(1000, topology::HealthState::Healthy, 2, 5), 200));
+    CRUCIBLE_TEST_ASSERT(kTest, policy.state(target) == warden::QuarantineState::Healthy);
+    CRUCIBLE_TEST_ASSERT(kTest, policy.current(target).admitted_load_ppm == 1000000);
+
+    // The state of a known Cog stays, and the old score does not.
+    CRUCIBLE_TEST_ASSERT(
+        kTest, policy.on_health_event(bg_ctx(), target, health(1000, topology::HealthState::Healthy, 3, 6), 300));
+    CRUCIBLE_TEST_ASSERT(kTest, policy.state(target) == warden::QuarantineState::Healthy);
+    CRUCIBLE_TEST_ASSERT(kTest, policy.current(target).signals.test(warden::QuarantineSignal::NoHealthData));
+    CRUCIBLE_TEST_ASSERT(kTest, policy.current(target).health_score.is_none());
+
+    // An old good snapshot gives no work to a Cog that nobody knew.
+    auto stranger = peer(64);
+    CRUCIBLE_TEST_ASSERT(kTest, policy.on_health_event(bg_ctx(), stranger,
+                                                       ::fixy::Stale<topology::HealthSnapshot>::at_infinity(
+                                                           health(1000, topology::HealthState::Healthy, 1).peek()),
+                                                       400));
+    CRUCIBLE_TEST_ASSERT(kTest, policy.state(stranger) == warden::QuarantineState::Unknown);
+    CRUCIBLE_TEST_ASSERT(kTest, policy.current(stranger).admitted_load_ppm == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, policy.transition_event_count() == 1);
+
+    // A failure that a probe saw is evidence, also for a Cog with no health data.
+    auto broken = peer(61);
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         policy.on_asymmetric_failure(bg_ctx(), broken, topology::FailureClass::TxBroken, 100, 1));
+    CRUCIBLE_TEST_ASSERT(kTest, policy.state(broken) == warden::QuarantineState::Suspect);
+    ::fixy::check::pass(kTest, "  test_no_health_data_changes_no_state:    PASSED\n");
+}
+
+// A Cog that died gives no more samples, so its last bad snapshot counts at each age.
+static void test_old_bad_news_still_counts() {
+    auto policy = warden::mint_quarantine_policy<4>(init_ctx(), test_config());
+    auto target = peer(62);
+    CRUCIBLE_TEST_ASSERT(
+        kTest, policy.on_health_event(bg_ctx(), target, health(1000, topology::HealthState::Healthy, 1), 100));
+    CRUCIBLE_TEST_ASSERT(
+        kTest, policy.on_health_event(bg_ctx(), target, health(700, topology::HealthState::Suspect, 2, 9), 200));
+    CRUCIBLE_TEST_ASSERT(kTest, policy.state(target) == warden::QuarantineState::Suspect);
+    CRUCIBLE_TEST_ASSERT(kTest, policy.on_health_event(bg_ctx(), target,
+                                                       ::fixy::Stale<topology::HealthSnapshot>::at_infinity(
+                                                           health(100, topology::HealthState::Quarantined, 3).peek()),
+                                                       300));
+    CRUCIBLE_TEST_ASSERT(kTest, policy.state(target) == warden::QuarantineState::Quarantined);
+    CRUCIBLE_TEST_ASSERT(kTest, policy.current(target).admitted_load_ppm == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, !policy.current(target).signals.test(warden::QuarantineSignal::NoHealthData));
+    ::fixy::check::pass(kTest, "  test_old_bad_news_still_counts:          PASSED\n");
 }
 
 static void test_asymmetric_failure_policy() {
@@ -217,6 +288,8 @@ int main() {
     ::fixy::report(::fixy::Sink::Out, "test_quarantine:\n");
     test_names();
     test_health_hysteresis();
+    test_no_health_data_changes_no_state();
+    test_old_bad_news_still_counts();
     test_asymmetric_failure_policy();
     test_recovery_canary();
     test_permanent_requires_operator_permission();

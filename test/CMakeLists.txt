@@ -1570,7 +1570,7 @@ crucible_neg_compile_test(neg_quarantine_direct_construct
     ".constexpr crucible::warden::QuarantinePolicy<MaxCogs, MaxEvents>::QuarantinePolicy\\(crucible::warden::QuarantineConfig\\) \\[with long unsigned int MaxCogs = 2. long unsigned int MaxEvents = 8\\]. is private within this context"
     "declared private here")
 crucible_neg_compile_test(neg_quarantine_record_fg_ctx
-    "no matching function for call to .crucible::warden::QuarantinePolicy<2[^>]*>::on_health_event\\(const fixy::HotFgCtx&, crucible::cog::CogIdentity&, crucible::topology::HealthSnapshot&, int\\)."
+    "no matching function for call to .crucible::warden::QuarantinePolicy<2[^>]*>::on_health_event\\(const fixy::HotFgCtx&, crucible::cog::CogIdentity&, const fixy::Stale<crucible::topology::HealthSnapshot>&, int\\)."
     "required for the satisfaction of .CtxFitsQuarantineRecord<Ctx>. .with Ctx = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >.")
 crucible_neg_compile_test(neg_quarantine_record_init_ctx
     "no matching function for call to .crucible::warden::QuarantinePolicy<2[^>]*>::record_recovery_probe\\(const fixy::ColdInitCtx&, crucible::cog::CogIdentity&, crucible::observe::ProbeOutcome&, int\\)."
