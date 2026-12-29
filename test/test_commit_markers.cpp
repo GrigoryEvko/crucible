@@ -2,9 +2,9 @@
 // (crucible/CommitMarkers.h).
 //
 // The first tests drive the turn of the stage with a script in the place of the channel, so
-// each marker, a region, the end of the stream and a reset come at a stated turn.  A
-// commit must hold the count of each marker that the stage took, and it must come after the
-// publish of the region in front of the markers.
+// each marker, a region, the end of the stream and a reset come at a stated turn.  The stage
+// must release the records of each marker when it takes the marker, before the next step.  It
+// must count the ops of each marker one time, after the publish of the region in front of it.
 //
 // The last tests run the pipeline over regions whose packing takes many steps.  A flush
 // returns after the publish of each region that the detect stage cut, also when a reset or a
@@ -33,7 +33,7 @@ using crucible::BackgroundThread;
 using crucible::BgGraphCommit;
 using crucible::MetaIndex;
 using crucible::TailRecord;
-using crucible::detail::CommitMarkers;
+using crucible::detail::WaitingOps;
 
 constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
@@ -101,38 +101,44 @@ private:
 // What the stage of a script did.
 struct Ledger final {
     uint64_t processed = 0;
+    uint32_t released = 0;
     uint32_t published = 0;
     uint32_t stale = 0;
     uint32_t turns = 0;
-    MetaIndex meta_floor{0};
-    TailRecord tail_floor{};
     bool is_ended = false;
 };
 
 // Runs the loop of the publish stage over a script, with a packing in hand at its start.  A packing
 // takes a number of steps.  A reset comes before a step of the first packing, or never with none.
-// Each commit has the count of all markers that the stage took, so no marker is lost or late.
+// A release has the floors of the marker that the stage took last, and each step finds the records of
+// each taken marker released.  Each count holds the ops of all markers that the stage took.
 [[nodiscard]] Ledger run_script(Script const& script, uint32_t steps, ::fixy::Option<uint32_t> reset_before) {
     ScriptInput input{script};
-    CommitMarkers markers{};
+    WaitingOps waiting{};
     ::fixy::Option<Received> stashed{};
     Ledger ledger{};
     uint32_t steps_left = steps;
     bool is_packing = true;
 
-    auto const commit = [&ledger, &input, &is_packing, &script](BgGraphCommit const& marker) noexcept {
-        CRUCIBLE_TEST_ASSERT(kTest, !is_packing && "a marker waits for the publish of the region in hand");
-        uint32_t const regions_before = input.taken_markers() > script.markers_before ? 2 : 1;
-        CRUCIBLE_TEST_ASSERT(kTest, ledger.published + ledger.stale >= regions_before
-                                        && "a marker waits for each region in front of it");
-        ledger.processed += marker.commit_count;
-        ledger.meta_floor = marker.meta_floor;
-        ledger.tail_floor = marker.tail_floor;
-        CRUCIBLE_TEST_ASSERT(kTest, ledger.processed == count_of_first(input.taken_markers()));
+    auto const release = [&ledger, &input](BgGraphCommit const& marker) noexcept {
+        ++ledger.released;
+        CRUCIBLE_TEST_ASSERT(kTest, ledger.released == input.taken_markers()
+                                        && "the records of a marker are dead when it comes, and not before");
         CRUCIBLE_TEST_ASSERT(kTest, marker.meta_floor == marker_of(input.taken_markers()).meta_floor);
         CRUCIBLE_TEST_ASSERT(kTest, marker.tail_floor == marker_of(input.taken_markers()).tail_floor);
     };
-    auto const pack_on = [&ledger, &steps_left, &is_packing, reset_before, steps]() noexcept {
+    auto const count = [&ledger, &input, &is_packing, &script](uint32_t ops) noexcept {
+        CRUCIBLE_TEST_ASSERT(kTest, !is_packing && "the ops of a marker wait for the publish of the region in hand");
+        uint32_t const regions_before = input.taken_markers() > script.markers_before ? 2 : 1;
+        CRUCIBLE_TEST_ASSERT(kTest, ledger.published + ledger.stale >= regions_before
+                                        && "the ops of a marker wait for each region in front of it");
+        ledger.processed += ops;
+        CRUCIBLE_TEST_ASSERT(kTest, ledger.processed == count_of_first(input.taken_markers()));
+        CRUCIBLE_TEST_ASSERT(kTest, ledger.released == input.taken_markers());
+    };
+    auto const pack_on = [&ledger, &input, &steps_left, &is_packing, reset_before, steps]() noexcept {
+        CRUCIBLE_TEST_ASSERT(kTest, ledger.released == input.taken_markers()
+                                        && "the producer gets the records back before the next step");
         for (uint32_t const step : reset_before) {
             if (ledger.published + ledger.stale == 0 && steps - steps_left == step) {
                 ++ledger.stale;
@@ -149,19 +155,23 @@ struct Ledger final {
     for (;;) {
         ++ledger.turns;
         if (is_packing) {
-            static_cast<void>(crucible::detail::take_packing_turn(kTest, input, markers, stashed, pack_on, commit));
+            static_cast<void>(
+                crucible::detail::take_packing_turn(kTest, input, waiting, stashed, pack_on, release, count));
             continue;
         }
         Received received =
             stashed.is_some() ? stashed.take().expect("the test above found the stash") : input.try_receive(kTest);
         bool const goes_on = std::move(received).match(
-            [&commit, &is_packing, &steps_left, steps](Item item) noexcept {
+            [&release, &count, &is_packing, &steps_left, steps](Item item) noexcept {
                 item->payload.match(
                     [&is_packing, &steps_left, steps](ScriptRegion const&) noexcept {
                         is_packing = true;
                         steps_left = steps;
                     },
-                    [&commit](BgGraphCommit const& marker) noexcept { commit(marker); });
+                    [&release, &count](BgGraphCommit const& marker) noexcept {
+                        release(marker);
+                        count(marker.commit_count);
+                    });
                 return true;
             },
             [](::fixy::concurrent::RingEmpty) noexcept { return false; },
@@ -189,7 +199,7 @@ void test_the_count_is_right_after_each_marker() {
     }
 }
 
-// With enough steps, the stage takes all markers of a long packing, and one commit holds them.  So
+// With enough steps, the stage takes all markers of a long packing, and one count holds them.  So
 // the build stage never waits for room behind the packing: a turn of a packing for each step, one
 // turn that finds the channel empty, and no turn for a marker.
 void test_a_long_packing_leaves_no_marker_in_the_channel() {

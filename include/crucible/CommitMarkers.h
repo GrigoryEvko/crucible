@@ -3,22 +3,28 @@
 // The commit markers that reach the publish stage of the background thread while it packs a
 // region (crucible/BackgroundThread.h).
 //
-// A marker stands behind each region that the build stage sent before it.  So the publish stage
-// commits a marker only after the publish of those regions.  The drain stage sends about one
-// batch in a millisecond, and each batch gives one marker.  The packing of a large region takes
-// longer than the channel can hold its markers, and the build stage would then wait for room with
-// the next graph.  So the publish stage takes the markers between two steps of the packing, and it
-// joins them into one marker.  It commits that marker after the publish of the region in hand.
+// The drain stage sends about one batch in a millisecond, and each batch gives one marker.  The
+// packing of a large region takes longer than the channel can hold its markers, and the build stage
+// would then wait for room with the next graph.  So the publish stage takes the markers between two
+// steps of the packing.  The two parts of a marker have two times:
 //
-//   CommitMarkers markers{}       no marker waits
-//   markers.join(later)           a marker that came after each one before it
-//   markers.take()                the one marker in the place of all of them, or none
+//   The floors of the metadata log count when the marker comes.  The build stage copied the records
+//   of each work in front of the marker before it sent the marker on, and the channel is FIFO.  A
+//   region in hand or in the stash holds those copies and no record of the log.  So nobody reads a
+//   record below the floors any more, and the producer gets its room back at once.
+//
+//   The ops count after the publish of each region in front of the marker.  A flush returns at that
+//   count, and it promises those regions.
+//
+//   WaitingOps waiting{}          no op waits
+//   waiting.add(marker)           the ops of a marker that came
+//   waiting.take()                the ops of all of them, or 0
 //   take_markers(...)             takes the markers that the channel holds
 //   take_packing_turn(...)        one turn of the stage with a packing in hand
 //
 // The stage handles no region and no end of the stream before the packing in hand ends.  The one that
 // comes stays in the stash of the stage, and the markers after it stay in the channel.  So the
-// regions and the markers keep their order.
+// regions and the counts keep their order.
 
 #include <crucible/BackgroundThread.h>
 #include <fixy/Core.h>
@@ -29,26 +35,22 @@
 
 namespace crucible::detail {
 
-// The markers that wait for the publish of the region in hand, as one marker.  The thread of the
-// publish stage owns the object.
-class CommitMarkers final {
+// The ops of the markers that wait for the publish of the region in hand.  The thread of the publish
+// stage owns the object.
+class WaitingOps final {
 public:
-    // Joins a marker to the ones before it.  Its count adds to their counts.  Its floors take the
-    // place of theirs, because the floors of a stream do not go back.  Complexity: O(1).
-    void join(BgGraphCommit const& later) noexcept {
-        uint32_t const count_before =
-            joined_.match([](BgGraphCommit const& joined) noexcept { return joined.commit_count; },
-                          [] noexcept { return uint32_t{0}; });
-        joined_ = ::fixy::some(BgGraphCommit{.commit_count = ::fixy::strict_add(count_before, later.commit_count),
-                                             .meta_floor = later.meta_floor,
-                                             .tail_floor = later.tail_floor});
+    // Complexity: O(1).
+    void add(BgGraphCommit const& marker) noexcept { ops_ = ::fixy::strict_add(ops_, marker.commit_count); }
+
+    // The ops of each marker since the call before.  No op waits after the call.
+    [[nodiscard]] uint32_t take() noexcept {
+        uint32_t const ops = ops_;
+        ops_ = 0;
+        return ops;
     }
 
-    // The one marker, and no marker waits after the call.  None when no marker came.
-    [[nodiscard]] ::fixy::Option<BgGraphCommit> take() noexcept { return joined_.take(); }
-
 private:
-    ::fixy::Option<BgGraphCommit> joined_{};
+    uint32_t ops_ = 0;
 };
 
 // The most receives of one turn.  It is the count of the messages that the channel holds, so a turn
@@ -56,22 +58,25 @@ private:
 inline constexpr uint32_t kMarkersOfTurn = 64;
 
 // Takes the markers that the input holds, up to the first region, the end of the stream or an empty
-// channel.  A region and the end go into the stash.  With a stash that holds one already, the call
-// takes nothing.  The Box of the message is a parameter, so a test can send regions with no graph.
-// Complexity: O(kMarkersOfTurn).
-template <class Ctx, class Input, class Item>
-void take_markers(Ctx const& ctx, Input& input, CommitMarkers& markers,
-                  ::fixy::Option<::fixy::concurrent::Received<Item>>& stashed) noexcept {
+// channel.  It gives each marker to release, which gives the records below its floors back, and it
+// adds the ops of the marker to the waiting ones.  A region and the end go into the stash.  With a
+// stash that holds one already, the call takes nothing.  The Box of the message is a parameter, so a
+// test can send regions with no graph.  Complexity: O(kMarkersOfTurn).
+template <class Ctx, class Input, class Item, class Release>
+void take_markers(Ctx const& ctx, Input& input, WaitingOps& waiting,
+                  ::fixy::Option<::fixy::concurrent::Received<Item>>& stashed, Release const& release) noexcept {
     using Received = ::fixy::concurrent::Received<Item>;
     for (uint32_t receive = 0; receive < kMarkersOfTurn && stashed.is_none(); ++receive) {
         bool const is_empty = input.try_receive(ctx).match(
-            [&markers, &stashed](Item item) noexcept {
-                bool const is_marker = item->payload.match([](auto const& /*region*/) noexcept { return false; },
-                                                           [&markers](BgGraphCommit const& marker) noexcept {
-                                                               markers.join(marker);
-                                                               return true;
-                                                           });
-                if (!is_marker) stashed.fill(Received{std::move(item)});
+            [&waiting, &stashed, &release](Item item) noexcept {
+                ::fixy::Option<BgGraphCommit> const came =
+                    item->payload.match([](auto const& /*region*/) noexcept { return ::fixy::Option<BgGraphCommit>{}; },
+                                        [](BgGraphCommit const& marker) noexcept { return ::fixy::some(marker); });
+                for (BgGraphCommit const& marker : came) {
+                    release(marker);
+                    waiting.add(marker);
+                }
+                if (came.is_none()) stashed.fill(Received{std::move(item)});
                 return false;
             },
             [](::fixy::concurrent::RingEmpty) noexcept { return true; },
@@ -86,15 +91,15 @@ void take_markers(Ctx const& ctx, Input& input, CommitMarkers& markers,
 // One turn of the publish stage with a packing in hand.  The stage takes the markers that came since
 // the turn before, and then one step of the packing.  pack_on takes that step, and it is true while the
 // packing goes on.  When it ends, the region is published, or a reset made it stale.  The turn then
-// gives the one marker to commit.  True while the packing goes on.
-template <class Ctx, class Input, class Item, class PackOn, class Commit>
-[[nodiscard]] bool take_packing_turn(Ctx const& ctx, Input& input, CommitMarkers& markers,
+// gives the waiting ops to count.  True while the packing goes on.
+template <class Ctx, class Input, class Item, class PackOn, class Release, class Count>
+[[nodiscard]] bool take_packing_turn(Ctx const& ctx, Input& input, WaitingOps& waiting,
                                      ::fixy::Option<::fixy::concurrent::Received<Item>>& stashed, PackOn const& pack_on,
-                                     Commit const& commit) noexcept {
-    take_markers(ctx, input, markers, stashed);
+                                     Release const& release, Count const& count) noexcept {
+    take_markers(ctx, input, waiting, stashed, release);
     if (pack_on()) return true;
-    for (BgGraphCommit const& marker : markers.take())
-        commit(marker);
+    uint32_t const ops = waiting.take();
+    if (ops != 0) count(ops);
     return false;
 }
 

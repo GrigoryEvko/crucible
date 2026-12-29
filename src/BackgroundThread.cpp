@@ -1374,11 +1374,11 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
     detail::HostPurgeTurn purge{ctx};
 
     // The packing in hand: one while the step of the loop is Pack, and else none.  The
-    // markers that come in that time stand behind its region.  The stage joins them,
-    // and it commits them after the publish (crucible/CommitMarkers.h).
+    // markers that come in that time stand behind its region, so their ops wait for the
+    // publish (crucible/CommitMarkers.h).
     using detail::bg_pipeline::RunningPacking;
     ::fixy::Option<RunningPacking> running{};
-    detail::CommitMarkers markers{};
+    detail::WaitingOps waiting{};
     // Keeps a packing that is not finished, or publishes the region.
     const auto keep_or_publish = [&owner, &ctx, &running](RegionPacker::Step packed, StreamPoint reset_point,
                                                           IterationDetector::ForwardOwner forward) noexcept {
@@ -1407,15 +1407,23 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
             == StageStep::Pack;
     };
 
-    // The marker sits strictly after every publish message from the same and earlier
-    // batches, so the release and the bump happen after every publish before it.  A
-    // reset does not drop a marker, so its floor releases records on each side of a
-    // reset.  The release comes first, so a caller that sees the count after a flush
-    // sees the tail too.  The bump's release pairs with the foreground's acquire load.
-    const auto commit_marker = [&owner, &ctx](BgGraphCommit const& commit) noexcept {
-        owner.release_meta_log(PublishStage{}, commit.meta_floor);
-        owner.release_tails(PublishStage{}, commit.tail_floor);
-        (void)owner.total_processed.bump_by(PublishStage{}.prove_sole_writer<PublishStageTag>(), commit.commit_count);
+    // Gives the records below the floors of a marker back to the producer.  The records
+    // are dead when the marker comes, also while the region in front of it packs: the
+    // build stage copied the records of each work in front of the marker before it sent
+    // the marker on, and the channel is FIFO.  A region holds the copies and no record of
+    // the log.  A reset does not drop a marker, so its floors release records on each
+    // side of a reset.
+    const auto release_records = [&owner](BgGraphCommit const& marker) noexcept {
+        owner.release_meta_log(PublishStage{}, marker.meta_floor);
+        owner.release_tails(PublishStage{}, marker.tail_floor);
+    };
+    // Counts the ops of a marker, or of the markers that waited for a publish.  The count
+    // comes after the publish of each region in front of them, because a flush returns at
+    // it.  It comes after the release of their records too, so a caller that sees the
+    // count after a flush sees the tail.  The bump's release pairs with the foreground's
+    // acquire load.
+    const auto count_ops = [&owner, &ctx](uint32_t ops) noexcept {
+        (void)owner.total_processed.bump_by(PublishStage{}.prove_sole_writer<PublishStageTag>(), ops);
         // The count comes first, and then the notify wakes each flush that parks, only
         // when the count reaches the target of the flushes (BackgroundThread::flush).
         // So a flush over many batches pays one wake.
@@ -1423,8 +1431,8 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
         owner.provision_meta_log(PublishStage{});
     };
 
-    const auto publish_message = [&owner, &idle, &ctx, &keep_or_publish,
-                                  &commit_marker](::fixy::Box<BgGraphPublish> item) noexcept {
+    const auto publish_message = [&owner, &idle, &ctx, &keep_or_publish, &release_records,
+                                  &count_ops](::fixy::Box<BgGraphPublish> item) noexcept {
         idle.reset();
 
         // The stage takes the message out of its Box, so it holds the message
@@ -1456,8 +1464,9 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
                     return keep_or_publish(RegionPacker::start(ctx.cap().alloc, std::move(parts)), reset_point,
                                            forward);
                 },
-                [&commit_marker](BgGraphCommit commit) noexcept {
-                    commit_marker(commit);
+                [&release_records, &count_ops](BgGraphCommit commit) noexcept {
+                    release_records(commit);
+                    count_ops(commit.commit_count);
                     return StageStep::Next;
                 });
     };
@@ -1495,7 +1504,8 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
         owner.serve_owner_mailbox_(PublishStage{});
         if (step == StageStep::Pack) {
             // A region or the end of the input that comes now stays in the stash.
-            const bool goes_on = detail::take_packing_turn(ctx, in, markers, stashed, pack_on, commit_marker);
+            const bool goes_on =
+                detail::take_packing_turn(ctx, in, waiting, stashed, pack_on, release_records, count_ops);
             step = goes_on ? StageStep::Pack : StageStep::Next;
         } else {
             // The receive wakes the build stage when that stage waits for room.

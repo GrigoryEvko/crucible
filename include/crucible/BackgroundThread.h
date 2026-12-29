@@ -889,11 +889,12 @@ struct BgBuildWork {
 // compiled mode with no pending region, or an active region whose plan is not
 // finished.
 //
-// The floor travels with the marker for the same reason.  The publish stage is
-// the one writer of the tail of the metadata log.  Each work that holds a
-// record before the floor went into the channels before the marker, and the
-// build stage copied its records before it sent the marker on, because each
-// channel is FIFO.
+// The floor travels with the marker, because the publish stage is the one writer
+// of the tail of the metadata log.  Each work that holds a record before the
+// floor went into the channels before the marker, and the build stage copied its
+// records before it sent the marker on, because each channel is FIFO.  So the
+// publish stage releases the log to the floor when the marker comes, also while it
+// packs the region in front of the marker (crucible/CommitMarkers.h).
 struct BgGraphCommit {
     uint32_t commit_count = 0;
     // The release floor of the metadata log, and of its tails.
