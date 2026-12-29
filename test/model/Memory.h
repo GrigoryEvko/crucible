@@ -206,6 +206,30 @@ public:
         step_(thread);
     }
 
+    // True when the execution has room for more seq_cst operations.
+    [[nodiscard]] bool has_seq_cst_room(std::size_t more) const noexcept { return seq_cst_.has_room(more); }
+
+    // The expedited barrier of the process, which caller asks for: a fence of caller, then one of
+    // each of the others at the place where it stands, and then a fence of caller.  The kernel
+    // makes each other core run a full barrier between the start and the end of the call.
+    //
+    // The fence of another thread only takes a place in the order of the seq_cst operations.  It
+    // gives that thread and the caller no knowledge of each other.  So a program that needs the
+    // barrier for the order of its plain data has a data race here, and no answer is too good.
+    void barrier(ThreadIndex caller, ::fixy::FixedList<ThreadIndex, kThreads> const& others) noexcept {
+        fence(caller, Order::seq_cst);
+        std::size_t const first = seq_cst_.count() - 1;
+        for (ThreadIndex const other : others) {
+            seq_cst_.add_fence(positions_, other, threads_.at(other).now, location_count_);
+            step_(other);
+            seq_cst_.put_before(first, seq_cst_.count() - 1);
+        }
+        fence(caller, Order::seq_cst);
+        std::size_t const last = seq_cst_.count() - 1;
+        for (std::size_t operation = first + 1; operation < last; ++operation)
+            seq_cst_.put_before(operation, last);
+    }
+
     // Thread can no longer read location behind message.
     void see(ThreadIndex thread, LocationIndex location, MessageIndex message) noexcept {
         ThreadMemory memory = threads_.at(thread);

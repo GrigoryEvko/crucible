@@ -304,6 +304,24 @@ public:
         if (is_traced_) trace_.append(Step{.what = "fence", .site = site, .thread = current_, .order = order});
     }
 
+    // The expedited barrier of the process.  Its fences stand at the places of the other threads,
+    // so it is in conflict with each step of them, and no reduction of the search knows that.  So
+    // a program with a barrier takes a search with no reduction.
+    void barrier(Site site) noexcept {
+        if (limits_.is_reduced && limits_.preemptions == Limits::kNoBound)
+            fail("a program with a barrier of the process needs a search with no reduction");
+        ::fixy::FixedList<ThreadIndex, kThreads> others{};
+        for (ThreadIndex const thread : threads_.indices()) {
+            // The thread 0 only starts the others and waits for their end.
+            if (thread.raw() != 0 && thread != current_ && threads_.at(thread).state != State::absent)
+                keep(others, thread);
+        }
+        if (!memory_.has_seq_cst_room(others.size() + 2)) fail("an execution has too many seq_cst operations");
+        memory_.barrier(current_, others);
+        if (is_traced_)
+            trace_.append(Step{.what = "barrier", .site = site, .thread = current_, .order = Order::seq_cst});
+    }
+
     // The turn of a spin (the end of a wait in test/model/Runtime.h).
     void pause(Site site) noexcept {
         Thread thread = threads_.at(current_);

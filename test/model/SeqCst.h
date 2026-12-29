@@ -123,6 +123,19 @@ public:
         }
     }
 
+    // The count of the operations, and room for more of them.
+    [[nodiscard]] std::size_t count() const noexcept { return count_; }
+    [[nodiscard]] bool has_room(std::size_t more) const noexcept { return count_ + more <= kEvents; }
+
+    // The operation with the number earlier comes before the one with the number later, also
+    // when neither one happens before the other (the barrier of test/model/Memory.h).
+    void put_before(std::size_t earlier, std::size_t later) noexcept {
+        EventIndex const index = EventIndex::check(earlier).expect("an operation of the execution");
+        Event changed = events_.at(index);
+        changed.next |= Mask{1} << later;
+        events_.set(index, changed);
+    }
+
 private:
     static constexpr std::size_t kEvents = 32;
     using Mask = std::uint64_t;

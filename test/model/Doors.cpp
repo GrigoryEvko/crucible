@@ -19,6 +19,7 @@
 #include <foundation/core/Text.h>
 #include <foundation/os/Errno.h>
 #include <foundation/os/FutexWords.h>
+#include <foundation/os/MembarrierWords.h>
 #include <foundation/os/Syscall.h>
 #include <foundation/os/Vdso.h>
 
@@ -116,6 +117,16 @@ void refuse_system_call(os::Syscall call) noexcept {
         default:
             return 0;
     }
+}
+// The expedited barrier of the process.  The registration for it is not one, so the program
+// registers before its first execution, when it mints its fence.
+[[nodiscard]] bool is_process_barrier(os::Syscall call, os::Word command) noexcept {
+    return model::detail::is_running_() && call == os::Syscall::membarrier
+        && command.bits() == os::kMembarrierPrivateExpedited;
+}
+[[nodiscard]] long run_barrier_in_execution(model::Site site) noexcept {
+    model::detail::run_process_barrier_(site);
+    return 0;
 }
 // The size of a checked copy into an object of capacity bytes.
 [[nodiscard]] std::size_t size_that_fits(std::size_t size, std::size_t capacity) noexcept {
@@ -221,8 +232,9 @@ CRUCIBLE_MODEL_WRAP(int, pthread_setspecific, (unsigned int key, void const* val
 CRUCIBLE_MODEL_WRAP(long, CRUCIBLE_MODEL_ISSUE,
                     (os::Syscall call, os::Word first, os::Word second, os::Word third, os::Word fourth, os::Word fifth,
                      os::Word sixth)) {
-    return is_raw_futex(call, second)
-             ? raw_futex_in_execution(first, second, third, fourth, CRUCIBLE_MODEL_SITE)
+    return is_raw_futex(call, second) ? raw_futex_in_execution(first, second, third, fourth, CRUCIBLE_MODEL_SITE)
+         : is_process_barrier(call, first)
+             ? run_barrier_in_execution(CRUCIBLE_MODEL_SITE)
              : (refuse_system_call(call),
                 CRUCIBLE_MODEL_REAL(CRUCIBLE_MODEL_ISSUE)(call, first, second, third, fourth, fifth, sixth));
 }

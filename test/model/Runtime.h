@@ -59,8 +59,9 @@
 //   access, each atomic operation and each fence into a call, and the runtime
 //   defines these calls.  So the test runs the code of the product as it is, and only
 //   the pause of a spin knows the checker.
-//   The futex door, the raw futex wake and wait of a word of the base, malloc and free,
-//   and the hooks for the end of a thread are calls of the runtime too
+//   The futex door, the raw futex wake and wait of a word of the base, the expedited
+//   barrier of the process, malloc and free, and the hooks for the end of a thread are
+//   calls of the runtime too
 //   (test/model/Doors.cpp).  So is the pause of a spin in the unit
 //   of the test (CRUCIBLE_SPIN_PAUSE of foundation/Platform.h).  A spin inside a
 //   library of the base has the pause of the core, and it ends an execution with too
@@ -256,6 +257,10 @@ CRUCIBLE_MODEL_EXPORT void join_threads_() noexcept;
 [[nodiscard]] CRUCIBLE_MODEL_EXPORT SleepEnd futex_wait_(Address word, std::uint32_t expected, bool has_deadline,
                                                          Site site) noexcept;
 [[nodiscard]] CRUCIBLE_MODEL_EXPORT std::uint32_t futex_wake_(Address word, std::uint32_t count, Site site) noexcept;
+
+// The expedited barrier of the process, which the fence of fixy/concurrent/AsymmetricFence.h
+// takes from the kernel.
+CRUCIBLE_MODEL_EXPORT void run_process_barrier_(Site site) noexcept;
 
 // malloc and free of an execution.  release_block_ gives false for a block that the
 // runtime did not give.
