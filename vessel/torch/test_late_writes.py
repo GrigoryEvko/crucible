@@ -288,6 +288,7 @@ UNKNOWN = {
     "as the first keyword": "list(itertools.groupby(key=atexit.unregister, iterable=words))",
     "as the last keyword": "PATTERN.sub(string='x', repl=atexit.unregister)",
     "after the pattern": "re.Pattern.sub(PATTERN, atexit.unregister, 'x')",
+    "as a key that a methodcaller holds": "operator.methodcaller('sort', key=TABLE['forget'])(words[:1]) is None",
     "in a dict after a star": "min(*[[words]], key=TABLE['forge' + END])",
     "in a dict that iter() calls": "iter(TABLE['forget'], 1)",
 }
@@ -612,6 +613,33 @@ CASES: dict[str, Case] = {
         "class Rater:\n    def __init__(self, rows): self.rows = rows\n    def __call__(self): return self.rows[0]\n"
         "known, rows, name = Rater((1.0,)), [2.0], 'pi' + 'ck'\nvars(config)[name] = Rater(rows)",
         "known() * operator.methodcaller(name)(config)", "rows.__setitem__(0, 5.0)"),
+    "function methodcaller of a module": Case(
+        "import os\nfolder = os.open('.', os.O_RDONLY)", "2.0 if operator.methodcaller('get_inheritable', folder)(os) else 1.0",
+        "os.set_inheritable(folder, True)", has_plan=False),
+    "function methodcaller of a module in a map": Case(
+        "import os\nfolder = os.open('.', os.O_RDONLY)", "2.0 if next(map(operator.methodcaller('get_inheritable', folder), [os])) else 1.0",
+        "os.set_inheritable(folder, True)", has_plan=False),
+    "function methodcaller of a sum": of_config("operator.methodcaller('sum', 0)(torch.ones(2, 8)) * config.scale"),
+    "function methodcaller of an array in a map with an object": Case(
+        "class Kind:\n    __array_interface__ = np.array([2.0]).__array_interface__\nthing, kept = Kind(), np.array([5.0])",
+        "float(next(map(operator.methodcaller('clip', 0.0, thing), [np.full(1, 9.0)]))[0])",
+        "setattr(Kind, '__array_inter' + 'face__', kept.__array_interface__)", has_plan=False),
+    "function methodcaller of a tuple with an object": Case(
+        "rows = (config,)", "2.0 if operator.methodcaller('__contains__', config)(rows) else 3.0", "globals().update(rows=())"),
+    "function methodcaller of a state in a map": Case(
+        "config.inner = Config()", "next(map(operator.methodcaller('__reduce_ex__', 2), [config]))[2]['inner'].scale",
+        "setattr(config.inner, LATE, 5.0)", has_plan=False),
+    "function methodcaller of a call in a map": Case(
+        "import sys\nask, limit = sys.getrecursionlimit, sys.getrecursionlimit()",
+        "2.0 if next(map(operator.methodcaller('__call__'), [ask])) == limit else 5.0", "sys.setrecursionlimit(limit + 1)", has_plan=False),
+    "function methodcaller of a program": Case(
+        "class Rater:\n    rows = [2.0]\n    def pick(self): return self.rows[0]\nthing = Rater()", "operator.methodcaller('pick')(thing)",
+        "Rater.rows.__setitem__(0, 5.0)"),
+    "function methodcaller of a text in a map": Case(
+        "words = ['Ab']", "float(len(next(map(operator.methodcaller('replace', 'A', 'cc'), words))))", "words.__setitem__(0, 'AAb')"),
+    "function that reads a state in a map": Case(
+        "import sys\nask, limit = sys.getrecursionlimit, sys.getrecursionlimit()", "2.0 if next(itertools.starmap(ask, [()])) == limit else 5.0",
+        "sys.setrecursionlimit(limit + 1)", has_plan=False),
     "function of numpy with two numbers": of_config("float(np.power(config.scale, 2))"),
     "function of numpy with a size": in_model("float(np.power(source.shape[-1] / 4, self.config.scale))", "setattr(config, LATE, 5.0)"),
     "function of numpy with an item of a shape": in_model(
@@ -639,6 +667,15 @@ CASES: dict[str, Case] = {
         "class Kind:\n    __array_interface__ = np.array([2.0]).__array_interface__\nthing, kept = Kind(), np.array([5.0])\n"
         "def pick(): return thing", "float(np.add(0.0, pick())[0])",
         "setattr(Kind, '__array_inter' + 'face__', kept.__array_interface__)", has_plan=False),
+    "row of an array": Case(
+        "table = np.array([(2.0, 1)], dtype=[('rate', 'f8'), ('depth', 'i4')])\nconfig.row = table[0]", "float(config.row['rate'])",
+        "table['rate'].fill(5.0)", has_plan=False),
+    "row of a record array in a pair": Case(
+        "table = np.rec.array([(2.0,)], dtype=[('rate', 'f8')])\npair = (table[0], 1)", "float(pair[0].rate)",
+        "table['rate'].fill(5.0)", has_plan=False),
+    "row of an array that the forward makes": of_config("float(np.array([(config.scale, 1)], dtype=[('rate', 'f8'), ('depth', 'i4')])[0]['rate'])"),
+    "text of an array for np.r_": Case("TABLE = np.array([[2.0]])", "float(np.r_['TABLE'][0, 0])", "TABLE.fill(5.0)", has_plan=False),
+    "numbers for np.r_": of_config("float(np.r_[config.scale, 1.0][0])"),
     "function of numpy with an item beside an object": Case(
         "table = {'max': 2.0, 'inner': config}", "float(np.clip(9.0, 0.0, table['max']))", "table.update({'max': 5.0})"),
     "function of numpy with a number of numpy": of_config("(lambda rate: float(np.add(0.0, rate * 0.5)))(np.sqrt(config.scale))"),

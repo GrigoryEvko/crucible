@@ -171,6 +171,9 @@
 //     of a text.
 //   - The level and each other attribute of a logger, because a log changes no
 //     result.
+//   - The arguments of a functools.partial after a call of its __setstate__.
+//   - The error that the caller of the model handles, which the __context__ of an
+//     error of the forward gives.
 //   - A module of the tree that code of a library copies as a whole, such as
 //     copy.copy(self.layer).
 //   - The order of the entries of a memo of functools.lru_cache.  A replay makes no

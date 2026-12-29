@@ -115,7 +115,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, Self
 
 import torch
 
-from calls_of_c import (CALLED_PARAMETERS, FRAME_NAMES, LOUD_METHODS, NUMBERS_OF_NUMPY, REFUSED_FORMS, WHOLE_NAMES,
+from calls_of_c import (CALLED_PARAMETERS, FRAME_NAMES, METHODS_FOR_PLAIN, NUMBERS_OF_NUMPY, REFUSED_FORMS, WHOLE_NAMES,
                         CallKind, is_array, is_class_of_numbers, kind_in_torch, kind_of, names_asked)
 from tensor_names import (AUTOGRAD_CALLS, FACT_CALLS, FACT_FUNCTIONS, HOST_READS, TENSOR_FACTS, compared_names,
                           known_functions, known_tensor_names, refused_names, silent_names)
@@ -328,6 +328,10 @@ _TENSOR_HASH = torch.Tensor.__hash__.__code__
 
 # The instructions beside BUILD_LIST that make one value of some others.
 _TAKE_VALUES = frozenset({"LIST_EXTEND", "SET_UPDATE", "DICT_UPDATE", "BINARY_OP", "COMPARE_OP", "UNARY_NEGATIVE"})
+# The classes of a method that an attribute of the same name in the __dict__ of the object hides.
+_METHODS = (types.FunctionType, types.MethodDescriptorType, types.WrapperDescriptorType)
+# The code of numpy that reads names in a text from the frame of its caller, which np.r_["TABLE"] runs with no call.
+_READS_FRAME = frozenset() if "numpy" not in sys.modules else frozenset({sys.modules["numpy"].bmat.__code__})
 # The last instructions of a lambda.
 _MAKE_FUNCTION = ("MAKE_FUNCTION", "SET_FUNCTION_ATTRIBUTE")
 # The functions that give a number or a text for each argument.
@@ -560,8 +564,8 @@ class ObjectPin(NamedTuple):
 
 def is_constant(value: Any) -> bool:
     """True when value is an immutable constant: None, a number, a text, an enum member, a dtype, a device, a range,
-    a slice, a scalar of numpy, or a tuple or a frozenset of constants.  It runs no code of the value.  Linear in the
-    items of a tuple, a frozenset and a slice."""
+    a slice, a number of numpy, or a tuple or a frozenset of constants.  A row of a structured array of numpy is a view of
+    the array, so it is none.  It runs no code of the value.  Linear in the items of a tuple, a frozenset and a slice."""
     if value is None or value is Ellipsis or value is NotImplemented:
         return True
     if _is_a(value, (bool, int, float, complex, str, bytes, enum.Enum, range, torch.dtype, torch.device,
@@ -572,7 +576,7 @@ def is_constant(value: Any) -> bool:
     if _is_a(value, (tuple, frozenset)):
         return all(map(is_constant, value))
     numpy = sys.modules.get("numpy")
-    return numpy is not None and _is_a(value, numpy.generic)
+    return numpy is not None and _is_a(value, numpy.generic) and not _is_a(value, numpy.void)
 
 
 def _call_of(instructions: list[dis.Instruction], index: int) -> tuple[int, dict[int, dis.Instruction]] | None:
@@ -1214,21 +1218,24 @@ def _loaded_value(loads: tuple[_Load, ...], frame: types.FrameType) -> Any:
         return _ABSENT
     if last.opname != "LOAD_ATTR" or last.arg & 1:
         return _ABSENT
-    owner = _loaded_value(loads[:-1], frame)
+    return _attribute_of(_loaded_value(loads[:-1], frame), last.argval)
+
+
+def _attribute_of(owner: Any, name: str) -> Any:
+    """What an object gives for a name with no code of the program, a method with no object, or _ABSENT when the object
+    does not tell it."""
     if owner is _ABSENT or _is_a(owner, types.ModuleType):
-        return _dict_of_module(owner).get(last.argval, _ABSENT)
+        return _dict_of_module(owner).get(name, _ABSENT)
     # A class can give the attribute in Python code, or in another class of C.
     if not _is_a(_find_in_class(type(owner), "__getattribute__"), types.WrapperDescriptorType) or _is_a(owner, _FORWARDING):
         return _ABSENT
     if _is_a(owner, type):
         # A class gives a function itself, such as str.lower, when its metaclass has nothing with that name.
-        found = _find_in_class(owner, last.argval) if _find_in_class(type(owner), last.argval) is _ABSENT else _ABSENT
-        is_itself = _is_a(found, (types.FunctionType, types.MethodDescriptorType)) or (
-            _find_in_class(type(found), "__get__") is _ABSENT)
-        return found if is_itself else _ABSENT
-    found, own = _find_in_class(type(owner), last.argval), _read_attribute(owner, "__dict__")
-    if _is_a(found, (types.FunctionType, types.MethodDescriptorType)) or _find_in_class(type(found), "__get__") is _ABSENT:
-        return own.get(last.argval, found) if type(own) is dict else found
+        found = _find_in_class(owner, name) if _find_in_class(type(owner), name) is _ABSENT else _ABSENT
+        return found if _is_a(found, _METHODS) or _find_in_class(type(found), "__get__") is _ABSENT else _ABSENT
+    found, own = _find_in_class(type(owner), name), _read_attribute(owner, "__dict__")
+    if _is_a(found, _METHODS) or _find_in_class(type(found), "__get__") is _ABSENT:
+        return own.get(name, found) if type(own) is dict else found
     return _ABSENT
 
 
@@ -1501,11 +1508,18 @@ def _names_of_getter(getter: operator.attrgetter | operator.methodcaller) -> fro
     """Each name that an object of the module operator reads: the parts of each name of an attrgetter, such as
     "config.scale", or the method of a methodcaller.  Each one is an exact str, so a compare runs no code of a program.
     """
-    constructor, values = getter.__reduce__()
     if isinstance(getter, operator.attrgetter):
-        return frozenset(part for name in values for part in str.split(name, "."))
+        return frozenset(part for name in getter.__reduce__()[1] for part in str.split(name, "."))
+    return frozenset({_parts_of_caller(getter)[0]})
+
+
+def _parts_of_caller(caller: operator.methodcaller) -> tuple[str, tuple[Any, ...]]:
+    """The name of the method that a methodcaller calls, and the arguments that it gives to the method."""
+    constructor, values = caller.__reduce__()
     # A methodcaller with keywords gives a partial of its class in the place of the class.
-    return frozenset({str.__str__((*_read_attribute(constructor, "args", ()), *values)[0])})
+    options = constructor.keywords if _is_a(constructor, functools.partial) else {}
+    name, *given = (*_read_attribute(constructor, "args", ()), *values)
+    return str.__str__(name), (*given, *options.values())
 
 
 def _names_of_template(text: str) -> frozenset[str] | None:
@@ -1615,6 +1629,13 @@ def is_library_code(code: types.CodeType) -> bool:
     """True when a code object is code of torch, of numpy, of the standard library or of the session.  The file of the
     code decides, because a code object holds no module."""
     return _is_library_file(code.co_filename)
+
+
+def _is_unseen_read(code: types.CodeType, function: Any) -> bool:
+    """True for a function that code gives to code of C and that reads a tensor (_is_hidden_read), or a state of the
+    process for a program, as sys.getrecursionlimit does.  No event tells its call."""
+    return _is_hidden_read(function) or (
+        _is_a(function, _C_CALLABLES) and not is_library_code(code) and _unseen_state_of(function) is not None)
 
 
 def _is_generated(code: types.CodeType, namespace: dict[str, Any]) -> bool:
@@ -1986,6 +2007,9 @@ class ForwardTrace:
             names = _names_of(code)
             self.reads_inside |= names.reads_inside
             self.checks_abc |= names.checks_abc
+            if code in _READS_FRAME:
+                self.unknown_call = self.unknown_call or Seen(
+                    f"numpy.{code.co_name}, which reads the names in a text from a frame, so use np.concatenate", None)
             if names.own_names and code not in _ERROR_CODES and not _is_vessel_file(code.co_filename):
                 self.name_readers.append(code)
             if names.shows_objects and not self.shows:
@@ -2294,7 +2318,7 @@ class ForwardTrace:
         kinds = {_kind_of_call(value) for value in reached if callable(value)}
         # A tensor has facts that no walk holds, and the walk follows a module of the tree by the names in the code alone.
         others = (torch.Tensor, torch.nn.Module, functools.partial, functools._lru_cache_wrapper)
-        has_others = any(_is_a(value, others) or _is_hidden_read(value) for value in reached)
+        has_others = any(_is_a(value, others) or _is_unseen_read(code, value) for value in reached)
         has_special_name = any(type(value) is str and "__" in value for value in reached)
         objects = [value for value in values if not is_constant(value) and not _is_function_of_c(value)]
         if CallKind.PLAIN in kinds and any(not is_constant(value) and not callable(value) and not _is_exactly(
@@ -2392,14 +2416,25 @@ class ForwardTrace:
             if not all(self._judge_handed(code, value) for value in given if callable(value)):
                 return False
         function, first = _unwrap_call(function, None)
-        if _is_hidden_read(function):
+        if _is_unseen_read(code, function):
             return False
         kind = _kind_of_call(function)
         # The code of C gives no keyword key.
         return kind is CallKind.KEYED or (kind in _KINDS_OF_READS and self._note_reads(code, function, first, kind))
 
+    def _judge_caller(self, code: types.CodeType, caller: operator.methodcaller, target: Any) -> bool:
+        """Judge the method that a methodcaller calls.  An unknown object, such as each one of a map, can be of any class
+        and also a module.  So only a name passes whose methods of C are all quiet for plain arguments (_is_plain)."""
+        name, given = _parts_of_caller(caller)
+        method = _ABSENT if target is None or target is sys.monitoring.MISSING else _attribute_of(target, name)
+        if method is _ABSENT:
+            is_known = name in METHODS_FOR_PLAIN or name in known_tensor_names() - WHOLE_NAMES
+            return is_known and all(map(_is_plain, given))
+        kind = _kind_of_call(_unwrap_call(method, None)[0])
+        return (kind is CallKind.QUIET or kind is CallKind.SHOWS) and self._judge_handed(code, method)
+
     def _note_reads(self, code: types.CodeType, function: Any, first: Any, kind: CallKind) -> bool:
-        """Keep the names that a function of C asks of an object, and return False for a methodcaller that calls a
+        """Keep the names that a function of C asks of an object, and return False for a methodcaller that can call a
         function of C which is not quiet, and for a str.format whose text the call does not show."""
         if kind is CallKind.WHOLE:
             name = function.__name__
@@ -2410,7 +2445,7 @@ class ForwardTrace:
             names = _names_of_getter(function)
             self.asked_names |= names
             self.shows = True
-            return _is_a(function, operator.attrgetter) or LOUD_METHODS.isdisjoint(names)
+            return _is_a(function, operator.attrgetter) or self._judge_caller(code, function, first)
         elif kind is CallKind.TEMPLATE:
             text = first if _is_a(function, types.MethodDescriptorType) else function.__self__
             names = _names_of_template(str.__str__(text)) if _is_a(text, str) else None
@@ -2912,10 +2947,7 @@ class _PinWalk:
             if isinstance(value, (operator.attrgetter, operator.methodcaller)):
                 self._add_getter(reader, frozenset(map(_read_of, _names_of_getter(value))))
             if isinstance(value, operator.methodcaller):
-                # It gives the arguments that it holds to the method.
-                constructor, given = value.__reduce__()
-                options = constructor.keywords if isinstance(constructor, functools.partial) else {}
-                self._follow((*given, *options.values()), reader, f"the arguments of {place}")
+                self._follow(_parts_of_caller(value)[1], reader, f"the arguments of {place}")
             # A logger changes no result.  A descriptor of C belongs to a class of C, which no program can write, and
             # the judge of the calls takes the function of each call.
             return isinstance(value, (logging.Logger, property, functools.cached_property, *_DESCRIPTORS, *_FIXED_OBJECTS))

@@ -307,9 +307,11 @@ _ASKS_KEYS = frozenset(map(id, (
 _MAPPING_NAMES = frozenset({"get", "items", "keys"})
 
 _KINDS = {id(vars(group.owner)[name]): group.kind for group in GROUPS for name in group.names.split()}
-# The names of the methods of C that a methodcaller must not call, because the call gives no event.
-LOUD_METHODS = frozenset(name for group in GROUPS if isinstance(group.owner, type)
-                         and group.kind not in (CallKind.QUIET, CallKind.SHOWS) for name in group.names.split())
+
+# The methods of C that a methodcaller can call with plain arguments and with an unknown object.  A name of the whole state
+# is none, and each function of C has a __call__.
+METHODS_FOR_PLAIN = frozenset(name for group in GROUPS if isinstance(group.owner, type)
+                              for name in group.names.split()) - WHOLE_NAMES - {"__call__"}
 
 
 @functools.cache
