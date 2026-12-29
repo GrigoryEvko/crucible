@@ -307,6 +307,11 @@ class Loud(metaclass=Kind):
 def helper(): return 1.0
 thing = helper.__module__ = Loud()
 """
+# Two objects that a function of C asks for a number.  No code of a forward names the second one.
+PLACES = ("class Place:\n    def __init__(self, at): self.at = at\n    def __index__(self): return self.at\n"
+          "    def rate_of(self, place): return place.at\nfirst, second = Place(2), Place(1)\n")
+# A function of C that reads a name with no event.
+FORMAT = "text = '{0.' + LATE + '}'\n"
 # Three objects with an inner one each, whose number a key can read.
 ROWS_OF_INNER = ("class Row:\n    def __init__(self, rate):\n        self.rate, self.inner = rate, Config(rate)\n"
                  "rows = (Row(1.0), Row(2.0), Row(3.0))")
@@ -600,6 +605,26 @@ CASES: dict[str, Case] = {
     "class of a number for an item": Case(
         "class Place:\n    at = 0\n    def __index__(self): return self.at\nplace, known = Place(), Place()\n"
         "pick = operator.itemgetter(place)", "pick((2.0, 5.0)) * (1.0 if known.at == 0 else 2.0)", "setattr(place, 'a' + 't', 1)"),
+    "items of two getters": Case(
+        PLACES + "picks = (operator.itemgetter(first), operator.itemgetter(second))",
+        "picks[0]((2.0, 3.0, 5.0)) * picks[1]((2.0, 3.0, 5.0))", "setattr(second, 'a' + 't', 0)"),
+    "arguments of two methodcallers": Case(
+        PLACES + "third = Place(3)\ncalls = (operator.methodcaller('rate_of', first), operator.methodcaller('rate_of', second))",
+        "float(calls[0](third) * calls[1](third))", "setattr(second, 'a' + 't', 5)"),
+    "list behind a wrapper of torch": Case(
+        "rows = [2.0]\nload = torch.no_grad()(functools.partial(lambda held: held[0], rows))", "load()", "rows.__setitem__(0, 5.0)"),
+    "set behind a wrapper of torch": Case(
+        "rows = {2.0}\nload = torch.no_grad()(functools.partial(lambda held: max(held), rows))", "load()", "rows.add(5.0)", has_plan=False),
+    "function of C behind a wrapper of torch": Case(
+        "rows = [2.0, 3.0]\nload = torch.no_grad()(rows.__getitem__)", "load(0)", "rows.__setitem__(0, 5.0)"),
+    "getter behind a wrapper of torch": Case(
+        "config.rates = [2.0]\nload = torch.no_grad()(operator.attrgetter('ra' + 'tes'))", "load(config)[0]",
+        "vars(config)['ra' + 'tes'].__setitem__(0, 5.0)"),
+    "slot of the model": Case(
+        "class Slotted(BareNet):\n    __slots__ = ('rate',)\n    def forward(self, source): return (source @ self.weight) * self.rate\n"
+        "slotted = Slotted()\nslotted.rate = 2.0", "None", "setattr(model, 'ra' + 'te', 5.0)", "slotted", has_plan=False),
+    "slot of a layer that the forward does not read": Case(
+        "class Slotted(BareNet):\n    __slots__ = ('rate',)", "config.scale", "setattr(config, LATE, 5.0)", "Slotted(read)"),
     "name on a memo": Case(
         "@functools.cache\ndef load():\n    return 1.0\nload.scale = 2.0", "load() * load.scale", "setattr(load, LATE, 5.0)"),
     "name on a partial": Case("call = functools.partial(float, 1)\ncall.scale = 2.0", "call() * call.scale", "setattr(call, LATE, 5.0)"),
@@ -760,6 +785,27 @@ CASES: dict[str, Case] = {
     "stored method up to an end": Case("rows = [1.0, 2.0]", "float(len(list(iter(rows.copy().pop, 1.0))))", "rows.append(3.0)"),
     **{f"unknown function {name}": Case(UNKNOWN_SETUP, f"2.0 if {read} else 1.0", "None", has_plan=False)
        for name, read in UNKNOWN.items()},
+    "special method that no table holds": Case(
+        FORMAT + "class Kind:\n    __getitem__ = text.format\nthing = Kind()", "float(thing[config])",
+        "setattr(config, LATE, 5.0)", has_plan=False),
+    "special method of a class that the forward calls": Case(
+        FORMAT + "class Base:\n    __getitem__ = text.format\nclass Kind(Base): pass", "float(Kind()[config])",
+        "setattr(config, LATE, 5.0)", has_plan=False),
+    "special method of a metaclass that no table holds": Case(
+        FORMAT + "class Meta(type):\n    __getitem__ = text.format\nclass Kind(metaclass=Meta): pass", "float(Kind[config])",
+        "setattr(config, LATE, 5.0)", has_plan=False),
+    "special method of the model that no table holds": Case(
+        FORMAT + "class Late(BareNet):\n    __getitem__ = text.format\n    def forward(self, source):\n"
+        "        return (source @ self.weight) * float(self[config])", "None", "setattr(config, LATE, 5.0)", "Late()",
+        has_plan=False),
+    "special method of a class that another function calls": Case(
+        FORMAT + "class Kind:\n    __getitem__ = text.format\ndef show(): return Kind()[config]\nBareNet.show = lambda self: show()",
+        "config.scale", "setattr(config, LATE, 5.0)"),
+    "special method of a class of tensors": Case(
+        "class Own(torch.Tensor):\n    __torch_function__ = torch._C._disabled_torch_function_impl",
+        "config.scale if config.other else Own([2.0])", "setattr(config, LATE, 5.0)"),
+    "special method that calls a key": Case(
+        "class Kind:\n    __call__ = max\n    scale = 2.0\nthing = Kind()", "thing(1.0, 0.5) * thing.scale", "setattr(Kind, LATE, 5.0)"),
     "accessor that is a getter": Case(
         "class Kind(Config):\n    rate = property(operator.attrgetter('ro' + 'ws'))\nthing = Kind()\nthing.rows = [2.0]",
         "thing.rate[0]", "vars(thing)['ro' + 'ws'].__setitem__(0, 5.0)"),
@@ -790,6 +836,13 @@ CASES: dict[str, Case] = {
         "rows = [2.0]\ntable = collections.defaultdict(rows.copy)", "table.copy()['late'][0]", "rows.__setitem__(0, 5.0)"),
     "enum by its name": Case("class Mode(enum.Enum):\n    FIRST = [2.0]\nkey = 'FIR' + 'ST'", "Mode[key].value[0]",
                              "Mode.FIRST.value.__setitem__(0, 5.0)"),
+    "enum with a metaclass of the program": Case(
+        "class Meta(enum.EnumType): pass\nclass Mode(enum.Enum, metaclass=Meta):\n    FIRST = [2.0]\nkey = 'FIR' + 'ST'",
+        "Mode[key].value[0]", "Mode.FIRST.value.__setitem__(0, 5.0)"),
+    "layer over one of torch with a list": Case(
+        "class Pool(nn.AdaptiveAvgPool1d):\n    def forward(self, source): return super().forward(source)\n"
+        + LAYERED.replace("nn.LSTM(8, 8)", "Pool([2])").replace("(source @ self.weight)[0]", "(source @ self.weight)"),
+        "1.0", "vars(model.layer)['output_' + 'size'].__setitem__(0, 4)", "Layered(read)"),
     "layer of torch with a list": Case(
         LAYERED.replace("nn.LSTM(8, 8)", "nn.AdaptiveAvgPool1d([2])").replace("(source @ self.weight)[0]", "(source @ self.weight)"),
         "1.0", "vars(model.layer)['output_' + 'size'].__setitem__(0, 4)", "Layered(read)"),
@@ -798,6 +851,18 @@ CASES: dict[str, Case] = {
         "helper.__annotations__.update(rate=5.0)"),
     "annotations of a class": Case("class Kind:\n    rate: 2.0\nKind.__annotations__", "float(Kind.__annotations__['rate'])",
                                    "Kind.__annotations__.update(rate=5.0)"),
+    "annotations beside keyword defaults": Case(
+        "def helper(*, rate: 2.0 = 1.0): return rate\nhelper.__annotations__", "float(helper.__annotations__['rate']) * helper()",
+        "helper.__annotations__.update(rate=5.0)"),
+    "annotations by a computed name": Case(
+        "def helper(rate: 2.0 = 1.0): return rate\nfield = '__annota' + 'tions__'", "float(getattr(helper, field)['rate']) * helper()",
+        "helper.__annotations__.update(rate=5.0)"),
+    "annotations of a class": Case(
+        "class Kind: pass\nKind.__annotations__ = {'rate': [2.0]}", "Kind.__annotations__['rate'][0]",
+        "Kind.__annotations__['rate'].__setitem__(0, 5.0)"),
+    "annotations beside ones that raise": Case(
+        "def helper(rate: no_such_name = 1.0): return rate\ndef other(rate: 2.0): pass",
+        "float(other.__annotations__['rate']) * helper()", "other.__annotations__.update(rate=5.0)"),
     "annotations of a signature": Case(
         "def helper(rate: 2.0 = 1.0): return rate", "float(inspect.signature(helper).parameters['rate'].annotation) * helper()",
         "helper.__annotations__.update(rate=5.0)"),

@@ -392,8 +392,8 @@ _COMPUTED_READ = Read(ReadKind.COMPUTED, "")
 _NAMESPACE_READ = Read(ReadKind.NAMESPACE, "")
 _WHOLE_READ = Read(ReadKind.WHOLE, "")
 _ANNOTATIONS_READ = Read(ReadKind.ATTRIBUTE, "__annotations__")
-# The read of a special method of a class, such as __len__, which the interpreter makes with no name in any code.
-_SPECIAL_READ = Read(ReadKind.WHOLE, "a special method")
+# The read that reaches the class of each layer, which a forward always makes.
+_LAYER_READ = Read(ReadKind.WHOLE, "a layer")
 # The instructions that make a text of an object.
 _TEXT_OPCODES = frozenset({"FORMAT_SIMPLE", "FORMAT_WITH_SPEC", "CONVERT_VALUE"})
 
@@ -1758,10 +1758,11 @@ def _names_in_library(cls: type) -> set[str]:
             for name in _readers_in_library_class(base)}
 
 
-def _has_slots(cls: type) -> bool:
-    """True for a class of the program with a slot, whose write gives no event.  Linear in the names of its bases."""
-    return any(_is_a(value, types.MemberDescriptorType) for base in _class_field(cls, "__mro__")
-               if base.__flags__ & _HEAP_CLASS and not _is_library(base) for value in _class_field(base, "__dict__").values())
+def _slots_of(cls: type) -> tuple[str, ...]:
+    """The names of the slots that a class has from the program.  No event tells a write of a slot.  Linear in the names
+    of its bases."""
+    return tuple(name for base in _class_field(cls, "__mro__") if base.__flags__ & _HEAP_CLASS and not _is_library(base)
+                 for name, value in _class_field(base, "__dict__").items() if _is_a(value, types.MemberDescriptorType))
 
 
 def _has_only_dict_state(cls: type) -> bool:
@@ -2832,12 +2833,20 @@ class _PinWalk:
         self._pending: list[Any] = []
         self.holders: list[_Holder] = []
         self._held: set[int] = set()
-        self._seen: set[tuple[int, Read | types.CodeType]] = set()
-        # Whether a class has a slot, by its id.
-        self._with_slots: dict[int, bool] = {}
+        # Each value that the walk followed for a read, by its id and the read.  This table holds the value, so no later
+        # object gets the id, also when the walk made the value itself, such as the arguments of an itemgetter.
+        self._seen: dict[tuple[int, Read | types.CodeType], Any] = {}
+        # The slots of a class, by its id.
+        self._slots: dict[int, tuple[str, ...]] = {}
+        # The special methods of each class of the program that code of C gives, by the id of the class, and each
+        # class that a read reached.
+        self._specials: dict[int, tuple[tuple[str, Any], ...]] = {}
+        self._reached: set[tuple[int, Read | types.CodeType]] = set()
         for module in modules:
             place = places[id(module)]
-            self._add_class(type(module))
+            self._add_class(type(module), _LAYER_READ)
+            self.unwatched.extend(UnwatchedState(Read(ReadKind.ATTRIBUTE, name), f"{place}.{name}, a slot")
+                                  for name in _slots_of(type(module)))
             self.objects[id(module)] = ObjectPin(place, module, type(module), module.__dict__)
             self.holders.append(_Holder(module.__dict__, place, _MODULE_FIELDS, set(), None, True))
             self._hold_lists_of_layer(type(module), module.__dict__, place)
@@ -2849,27 +2858,38 @@ class _PinWalk:
             while self._pending:
                 self._walk_function(self._pending.pop())
 
-    def _add_class(self, cls: type) -> None:
-        """Watch a class and each class that it derives from, and walk their functions."""
+    def _add_class(self, cls: type, reader: Read | types.CodeType) -> None:
+        """Watch a class and each class that it derives from, and follow their special methods for the read that reaches
+        the class.  A function of Python that is one tells its reads itself."""
+        if (id(cls), reader) in self._reached:
+            return
+        self._reached.add((id(cls), reader))
         for base in cls.__mro__:
-            if not base.__flags__ & _HEAP_CLASS or id(base) in self.types:
-                continue
-            self.types[id(base)] = base
-            if _is_library(base):
-                forward = base.__dict__.get("forward")
-                if forward is not None:
-                    self._pending.append(forward)
-                continue
-            self.classes.append(base)
-            self._add_class(type(base))
-            if type(base) is not type:
-                self._follow_library_reads(type(base), base)
-            self._pending.extend(_functions_of_class(base))
-            for name, value in vars(base).items():
-                # The interpreter looks a special name up with no name in any code, such as an __enter__ that is a partial.
-                if name.startswith("__") and callable(value) and not isinstance(value, (type, types.FunctionType)):
-                    self._follow_called(value, _SPECIAL_READ, f"{base.__qualname__}.{name}")
-            self.holders.append(_Holder(vars(base), base.__qualname__, frozenset(), set(), None))
+            if base.__flags__ & _HEAP_CLASS and id(base) not in self.types:
+                self._watch_class(base)
+            if id(base) in self._specials:
+                self._add_class(type(base), reader)
+                for name, value in self._specials[id(base)]:
+                    self._follow_called(value, reader, f"{base.__qualname__}.{name}")
+
+    def _watch_class(self, cls: type) -> None:
+        """Watch a class that the walk did not reach before, and walk its functions."""
+        self.types[id(cls)] = cls
+        if _is_library(cls):
+            forward = cls.__dict__.get("forward")
+            if forward is not None:
+                self._pending.append(forward)
+            return
+        self.classes.append(cls)
+        # The interpreter looks a special name up with no name in any code, such as an __enter__ that is a partial.
+        # The one that torch gives to a class of tensors calls the function that the forward called.
+        self._specials[id(cls)] = tuple(
+            (name, value) for name, value in vars(cls).items() if name.startswith("__") and callable(value)
+            and not isinstance(value, (type, types.FunctionType)) and value is not torch._C._disabled_torch_function_impl)
+        if type(cls) is not type:
+            self._follow_library_reads(type(cls), cls)
+        self._pending.extend(_functions_of_class(cls))
+        self.holders.append(_Holder(vars(cls), cls.__qualname__, frozenset(), set(), None))
 
     def _hold_lists_of_layer(self, cls: type, namespace: Mapping[str, Any], place: str) -> None:
         """Hold each list of plain values that the Python code of a library reads in a layer of it, such as output_size of
@@ -2954,19 +2974,19 @@ class _PinWalk:
         """Follow a value that code reads: watch its state and walk its code, or keep it as unwatched."""
         if id(type(value)) in _PLAIN_CONSTANTS or id(value) in self._tree or (id(value), reader) in self._seen:
             return
-        self._seen.add((id(value), reader))
+        self._seen[id(value), reader] = value
         cls = type(value)
-        if id(cls) not in self._with_slots:
+        if id(cls) not in self._slots:
             # A table with the class as the key would ask a metaclass of the program for a hash.
-            self._with_slots[id(cls)] = _has_slots(cls)
-        if self._with_slots[id(cls)]:
+            self._slots[id(cls)] = _slots_of(cls)
+        if self._slots[id(cls)]:
             self.unwatched.append(UnwatchedState(reader, f"{place}, a value of the type {cls.__qualname__} with slots"))
         if _is_a(value, _WRAPPERS) and cls.__dictoffset__ != 0:
             self._pin_object(value, place)
             self._hold(value, vars(value), place)
         if self._follow_code(value, reader, place):
             return
-        self._add_class(cls)
+        self._add_class(cls, reader)
         if cls.__dictoffset__ != 0:
             self._pin_object(value, place)
             self._hold(value, vars(value), place)
@@ -3022,8 +3042,8 @@ class _PinWalk:
             self.namespaces.add(id(vars(value)))
             self.globals.setdefault(id(vars(value)), (vars(value), set()))
         elif isinstance(value, type):
-            self._add_class(type(value))
-            self._add_class(value)
+            self._add_class(type(value), reader)
+            self._add_class(value, reader)
             self._follow_annotations(value, place)
         elif inspect.isfunction(value):
             self._pending.append(value)
@@ -3168,7 +3188,8 @@ class _PinWalk:
     def _follow_cells(self, function: Any, is_library: bool) -> None:
         """Follow the content of each closure cell.  A wrapper of a library, such as the one of torch.no_grad, holds
         the function or the object that it calls, and its other state is state of the library.  A function of
-        functools.singledispatch also holds the table of its functions, which a register() writes."""
+        functools.singledispatch also holds the table of its functions, which a register() writes.  The code of a
+        library is the reader itself, because no read of the program names its cell."""
         has_table = function.__code__.co_filename == functools.singledispatch.__code__.co_filename
         for name, cell in zip(function.__code__.co_freevars, function.__closure__ or (), strict=True):
             place = f"the closure cell {name!r} of {function.__qualname__}"
@@ -3185,7 +3206,7 @@ class _PinWalk:
                 callable(content) and not _is_a(content, type) and not _is_vessel_file(function.__code__.co_filename)
                 and (_is_bound(content) or _is_a(content, _CALLERS) or not _is_library(type(content))))
             if not is_library or is_called or (has_table and type(content) is dict):
-                self._follow(content, read, place)
+                self._follow(content, function.__code__ if is_library else read, place)
 
 
 class ReplayPins:
@@ -3661,10 +3682,9 @@ class ReplayPins:
             readers |= reads_of(code)
         # The constructor of a dataclass holds the functions of its fields in its closure.
         readers.update(read for code in trace.own_codes() for read in reads_of(code) if read.kind is ReadKind.CELL)
-        # The code of a library that reads a value which can change, such as the list of a pooling layer.
-        held_for = (*(state.reader for state in self.unwatched), *(part for held in self.held_lists for part in held.readers))
-        readers.update(reader for reader in held_for if not isinstance(reader, Read) and reader in trace.namespaces)
-        readers.add(_SPECIAL_READ)
+        # The code of a library reads a value by itself, such as the list of a pooling layer.
+        readers.update(trace.namespaces)
+        readers.add(_LAYER_READ)
         if self.has_library_read:
             readers.add(_NAMESPACE_READ)
         reads = {reader.name for reader in readers if isinstance(reader, Read)}
