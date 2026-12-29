@@ -374,6 +374,29 @@ static void test_a_heartbeat_alone_has_a_grade() {
     ::fixy::check::pass(kTest, "  test_a_heartbeat_alone_has_a_grade: PASSED\n");
 }
 
+// A clock that went back far before the last heartbeat proves no life.  A read that took
+// its time a little before the heartbeat still sees it.
+static void test_a_time_before_the_heartbeat() {
+    eff::BgDrainCtx const bg{::foundation::effects::testing::bg()};
+    auto scorer = topology::mint_topology_health<eff::ColdInitCtx, 1, 4>(
+        eff::ColdInitCtx{::foundation::effects::testing::init()}, test_policy());
+    ::fixy::SequenceSource const sequences =
+        ::fixy::mint_sequence_source(eff::ColdInitCtx{::foundation::effects::testing::init()});
+    std::uint64_t const period = test_policy().expected_heartbeat_ns.value();
+    std::uint64_t const beat = 10 * period;
+    auto const p = peer(60);
+    topology::HealthSources sources{};
+    sources.set(topology::HealthSource::Heartbeat);
+    CRUCIBLE_TEST_ASSERT(kTest, scorer.declare_sources(bg, p, sources));
+    CRUCIBLE_TEST_ASSERT(kTest, scorer.record_heartbeat(bg, p, beat));
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         scorer.compute(p, beat - period, sequences).peek().state == topology::HealthState::Healthy);
+    auto const far = scorer.compute(p, beat - period - 1, sequences);
+    CRUCIBLE_TEST_ASSERT(kTest, far.peek().state == topology::HealthState::Unknown && far.peek().phi.is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, scorer.compute(p, 0, sequences).peek().state == topology::HealthState::Unknown);
+    ::fixy::check::pass(kTest, "  test_a_time_before_the_heartbeat:  PASSED\n");
+}
+
 // A link that passes no packet and drops 5,000 is no healthy link, whatever else is
 // missing.  A link that got nothing gives no evidence.
 static void test_a_dead_link_is_not_healthy() {
@@ -513,7 +536,7 @@ int main() {
     static_assert(!topology::CtxFitsHealthUpdate<eff::HotFgCtx>);
     static_assert(::foundation::diag::is_diagnostic_class_v<topology::Health_Degraded>);
 
-    ::fixy::report(::fixy::Sink::Out, "test_topology_health: 14 groups\n");
+    ::fixy::report(::fixy::Sink::Out, "test_topology_health: 15 groups\n");
     test_name_accessors();
     test_healthy_snapshot_is_stale_wrapped();
     test_phi_delay_drives_suspect_state();
@@ -524,6 +547,7 @@ int main() {
     test_grade_comes_from_the_source();
     test_a_compute_keeps_the_grade();
     test_a_heartbeat_alone_has_a_grade();
+    test_a_time_before_the_heartbeat();
     test_a_dead_link_is_not_healthy();
     test_no_sample_is_unknown();
     test_no_error_gets_lost_between_computes();

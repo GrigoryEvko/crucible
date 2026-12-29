@@ -15,6 +15,31 @@
 // sample is older than the configuration admits is no evidence
 // either. A bad snapshot counts at each age, because a Cog that died
 // gives no more samples.
+//
+// A Cog that falls silent loses its work, also when no event comes. A
+// state that admits work stands only for most_silence_ns after the
+// last fact that proved it. So each read names its time, and a silent
+// Cog reads as Unknown. The bound is a time and not a count of
+// positions, because the positions stop with their producer. It counts
+// in both directions: a clock that went back by more than the bound
+// proves nothing about the time since the fact. A smaller step back,
+// such as a read that took its time before the fact, keeps the state.
+//
+// A load rises only to the load that a proof names. Two facts prove.
+// A snapshot that is young enough and has a score proves the state that
+// it gives. Another bad snapshot is only a suspicion, because a Cog
+// that died gives its last sample for ever. A link that fails in one
+// direction is a suspicion too. A suspicion takes load from a Healthy
+// Cog, and it gives none. And recovery_probe_count passed probes in a
+// row prove that the Cog answers. That is worth the canary load and
+// never more, so it makes an Unknown or a Quarantined Cog Recovered,
+// and it holds a Cog with no health data at Recovered.
+//
+// The probes are also the way back for a Cog with no work. An idle link
+// passes no packet, so its scorer proves nothing, and with no load no
+// packet comes. Thus a caller probes each Cog, also a new one, more
+// often than most_silence_ns. The canary load then gives the packets
+// that prove the Cog Healthy.
 
 #include <crucible/cog/CogIdentity.h>
 #include <crucible/observe/SyntheticProbe.h>
@@ -102,6 +127,11 @@ struct QuarantineConfig {
     // positions one round of samples takes, so the caller sets it.  The default
     // believes only a snapshot whose samples are all of the current position.
     std::uint64_t most_health_staleness = 0;
+    // The longest time that a state that admits work stands with no fact that proves it,
+    // and the longest time between two probes in a row.  The default is one minute, sixty
+    // periods of the heartbeat of a HealthPolicy.
+    PositiveNanoseconds most_silence_ns =
+        ::fixy::mint_refined_constant<::fixy::positive, std::uint64_t{60000000000ull}>();
 };
 
 struct QuarantineSnapshot {
@@ -204,6 +234,11 @@ class QuarantinePolicy : public ::foundation::Pinned<QuarantinePolicy<MaxCogs, M
         ::fixy::Bits<QuarantineSignal> signals{};
         std::uint16_t consecutive_recovery_probes = 0;
         std::uint64_t quarantine_since_ns = 0;
+        // The time of the last snapshot that proved the state, or of the operator.  A state
+        // that admits no work has none, so no proof from before it counts after it.
+        ::fixy::Option<std::uint64_t> proved_ns{};
+        // The time of the last passed probe of consecutive_recovery_probes.
+        std::uint64_t answered_ns = 0;
         ::fixy::Monotonic<std::uint64_t> sequence = ::fixy::mint_monotonic<std::uint64_t>(0);
     };
 
@@ -318,18 +353,78 @@ class QuarantinePolicy : public ::foundation::Pinned<QuarantinePolicy<MaxCogs, M
             if (next == QuarantineState::Quarantined && slot.quarantine_since_ns == 0) {
                 slot.quarantine_since_ns = now_ns;
             }
-            if (next == QuarantineState::Healthy || next == QuarantineState::Suspect) {
+            if (next == QuarantineState::Healthy || next == QuarantineState::Suspect
+                || next == QuarantineState::Unknown) {
                 slot.quarantine_since_ns = 0;
+            }
+            // The way out of these two needs new probes, and none from before them.
+            if (next == QuarantineState::Quarantined || next == QuarantineState::Unknown) {
                 slot.consecutive_recovery_probes = 0;
+                slot.proved_ns = ::fixy::Option<std::uint64_t>{};
             }
         });
         append_event(slots_.at(index), prior, next);
     }
 
-    // True for a snapshot whose good news the policy does not believe.
-    [[nodiscard]] constexpr bool
-    is_too_old_for_good_news(::fixy::Stale<topology::HealthSnapshot> const& graded) const noexcept {
-        return graded.is_infinite() || graded.staleness().value > config_.most_health_staleness;
+    // True when then_ns and now_ns are at most most_silence_ns apart, in either order.
+    [[nodiscard]] constexpr bool is_near(std::uint64_t then_ns, std::uint64_t now_ns) const noexcept {
+        std::uint64_t const distance = now_ns >= then_ns ? now_ns - then_ns : then_ns - now_ns;
+        return distance <= config_.most_silence_ns.value();
+    }
+
+    // True when the Cog of slot passed recovery_probe_count probes in a row, the last one
+    // near now_ns.
+    [[nodiscard]] constexpr bool answers(Slot const& slot, std::uint64_t now_ns) const noexcept {
+        return slot.consecutive_recovery_probes >= config_.recovery_probe_count.value()
+            && is_near(slot.answered_ns, now_ns);
+    }
+
+    // The state of slot that is still proved at now_ns.  The states that admit no work need
+    // no proof.
+    [[nodiscard]] constexpr QuarantineState state_at(Slot const& slot, std::uint64_t now_ns) const noexcept {
+        bool const is_proved = slot.proved_ns.match(
+            [this, now_ns](std::uint64_t proved_ns) noexcept { return is_near(proved_ns, now_ns); },
+            []() noexcept { return false; });
+        if (detail::load_for(slot.state, config_) == 0 || is_proved) return slot.state;
+        return answers(slot, now_ns) ? QuarantineState::Recovered : QuarantineState::Unknown;
+    }
+
+    // What a silent Cog keeps: no score, and the signal that no data came.
+    static constexpr void forget_health(Slot& slot) noexcept {
+        slot.health_score = ::fixy::Option<topology::HealthScore>{};
+        slot.signals = {};
+        slot.signals.set(QuarantineSignal::NoHealthData);
+    }
+
+    // Moves the Cog at index to the state that is still proved at now_ns.  Gives true for a
+    // move.  Each fact does this first, so the event of the silence comes before the one of
+    // the fact.
+    constexpr bool retire_when_silent(SlotIndex index, std::uint64_t now_ns) noexcept {
+        QuarantineState const proved = state_at(slots_.at(index), now_ns);
+        if (proved == slots_.at(index).state) return false;
+        slots_.update(index, [](Slot& slot) noexcept { forget_health(slot); });
+        transition_to(index, proved, now_ns);
+        return true;
+    }
+
+    // Notes that a fact proved the state of the Cog at index at now_ns.  A state that admits
+    // no work takes no proof.  The last fact sets the time, also after a clock that went
+    // back, so the bound starts anew there.
+    constexpr void prove(SlotIndex index, std::uint64_t now_ns) noexcept {
+        if (detail::load_for(slots_.at(index).state, config_) == 0) return;
+        slots_.update(index, [now_ns](Slot& slot) noexcept { slot.proved_ns = ::fixy::some(now_ns); });
+    }
+
+    // True for a snapshot that proves the state that it gives: it has a score, so each source
+    // of the Cog gave evidence, and its oldest sample is young enough.
+    [[nodiscard]] constexpr bool is_proof(::fixy::Stale<topology::HealthSnapshot> const& graded) const noexcept {
+        return graded.peek().score.is_some() && !graded.is_infinite()
+            && graded.staleness().value <= config_.most_health_staleness;
+    }
+
+    // The state after a suspicion: a bad fact that proves no state.  It never gives load.
+    [[nodiscard]] static constexpr QuarantineState after_suspicion(QuarantineState state) noexcept {
+        return state == QuarantineState::Healthy ? QuarantineState::Suspect : state;
     }
 
     // The next state of slot.  The bad facts of the snapshot come first, and they count
@@ -356,9 +451,9 @@ class QuarantinePolicy : public ::foundation::Pinned<QuarantinePolicy<MaxCogs, M
         }
         if (health.state == topology::HealthState::Suspect || is_at_or_below(config_.suspect_at_or_below)) {
             signals.set(QuarantineSignal::HealthSuspect);
-            return QuarantineState::Suspect;
+            return is_proof(graded) ? QuarantineState::Suspect : after_suspicion(slot.state);
         }
-        if (health.state == topology::HealthState::Unknown || is_too_old_for_good_news(graded)) {
+        if (health.state == topology::HealthState::Unknown || !is_proof(graded)) {
             signals.set(QuarantineSignal::NoHealthData);
             return slot.state;
         }
@@ -375,7 +470,7 @@ public:
     [[nodiscard]] constexpr QuarantineConfig config() const noexcept { return config_; }
 
     // Takes the snapshot of a scorer with its grade.  A bad snapshot counts at each
-    // grade, and a good one only up to most_health_staleness.
+    // grade, and a good one only as a proof (is_proof).
     template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsQuarantineRecord<Ctx>
     [[nodiscard]] constexpr bool on_health_event(Ctx const&, cog::CogIdentity const& cog,
@@ -384,6 +479,7 @@ public:
         return admit_fact(cog, graded.peek().sequence)
             .match(
                 [this, &graded, now_ns](SlotIndex index) noexcept {
+                    static_cast<void>(retire_when_silent(index, now_ns));
                     // The body reads this object through a const name, so it
                     // reaches no writer of the slots that it updates.
                     auto const& self = *this;
@@ -394,7 +490,9 @@ public:
                         slot.health_score = has_data ? graded.peek().score : ::fixy::Option<topology::HealthScore>{};
                         return decided;
                     });
+                    bool const has_data = !slots_.at(index).signals.test(QuarantineSignal::NoHealthData);
                     transition_to(index, next, now_ns);
+                    if (has_data && is_proof(graded)) prove(index, now_ns);
                     return true;
                 },
                 []() noexcept { return false; });
@@ -408,6 +506,7 @@ public:
         return admit_fact(cog, sequence)
             .match(
                 [this, cls, now_ns](SlotIndex index) noexcept {
+                    static_cast<void>(retire_when_silent(index, now_ns));
                     QuarantineState const next = slots_.update(index, [cls](Slot& slot) noexcept {
                         slot.signals = {};
                         QuarantineState decided = slot.state;
@@ -416,10 +515,7 @@ public:
                             decided = QuarantineState::Quarantined;
                         } else if (cls == topology::FailureClass::TxBroken || cls == topology::FailureClass::RxBroken) {
                             slot.signals.set(QuarantineSignal::AsymmetricSuspect);
-                            if (slot.state == QuarantineState::Unknown || slot.state == QuarantineState::Healthy
-                                || slot.state == QuarantineState::Recovered) {
-                                decided = QuarantineState::Suspect;
-                            }
+                            decided = after_suspicion(slot.state);
                         }
                         return decided;
                     });
@@ -429,6 +525,8 @@ public:
                 []() noexcept { return false; });
     }
 
+    // Takes the outcome of one probe of the Cog, in each state.  recovery_probe_count passed
+    // probes in a row prove the canary load.
     template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsQuarantineRecord<Ctx>
     [[nodiscard]] constexpr bool record_recovery_probe(Ctx const&, cog::CogIdentity const& cog,
@@ -436,30 +534,31 @@ public:
         return admit_fact(cog, outcome.sequence)
             .match(
                 [this, &outcome, now_ns](SlotIndex index) noexcept {
-                    slots_.update(index, [](Slot& slot) noexcept { slot.signals = {}; });
-                    Slot const& slot = slots_.at(index);
-                    if (slot.state != QuarantineState::Quarantined) {
-                        return true;
-                    }
-                    if (outcome.ok()) {
-                        auto const probe_count = config_.recovery_probe_count.value();
-                        slots_.update(index, [probe_count](Slot& held) noexcept {
-                            held.signals.set(QuarantineSignal::RecoveryProbePassed);
-                            if (held.consecutive_recovery_probes < probe_count) {
-                                ++held.consecutive_recovery_probes;
-                            }
-                        });
-                        if (slot.consecutive_recovery_probes >= probe_count) {
-                            slots_.update(index, [](Slot& held) noexcept {
-                                held.signals.set(QuarantineSignal::RecoveryThresholdMet);
-                            });
-                            transition_to(index, QuarantineState::Recovered, now_ns);
+                    static_cast<void>(retire_when_silent(index, now_ns));
+                    auto const& self = *this;
+                    slots_.update(index, [&self, &outcome, now_ns](Slot& slot) noexcept {
+                        slot.signals = {};
+                        slot.signals.set(outcome.ok() ? QuarantineSignal::RecoveryProbePassed
+                                                      : QuarantineSignal::RecoveryProbeFailed);
+                        // A probe after a long pause is the first one of a row.
+                        if (!outcome.ok() || !self.is_near(slot.answered_ns, now_ns))
+                            slot.consecutive_recovery_probes = 0;
+                        if (!outcome.ok()) return;
+                        slot.answered_ns = now_ns;
+                        if (slot.consecutive_recovery_probes < self.config_.recovery_probe_count.value()) {
+                            ++slot.consecutive_recovery_probes;
                         }
-                    } else {
-                        slots_.update(index, [](Slot& held) noexcept {
-                            held.signals.set(QuarantineSignal::RecoveryProbeFailed);
-                            held.consecutive_recovery_probes = 0;
+                    });
+                    // A Recovered Cog has no proof but its probes, so a failed one ends it.
+                    static_cast<void>(retire_when_silent(index, now_ns));
+                    QuarantineState const state = slots_.at(index).state;
+                    bool const waits_for_probes =
+                        state == QuarantineState::Quarantined || state == QuarantineState::Unknown;
+                    if (waits_for_probes && answers(slots_.at(index), now_ns)) {
+                        slots_.update(index, [](Slot& slot) noexcept {
+                            slot.signals.set(QuarantineSignal::RecoveryThresholdMet);
                         });
+                        transition_to(index, QuarantineState::Recovered, now_ns);
                     }
                     return true;
                 },
@@ -507,24 +606,50 @@ public:
                         slot.signals.set(QuarantineSignal::OperatorOverride);
                     });
                     transition_to(index, forced, now_ns);
+                    prove(index, now_ns);
                 },
                 []() noexcept {});
         return std::move(authority);
     }
 
-    [[nodiscard]] constexpr QuarantineState state(cog::CogIdentity const& id) const noexcept {
-        return find(id)
-            .map([this](SlotIndex index) noexcept { return slots_.at(index).state; })
-            .value_or(QuarantineState::Unknown);
+    // Moves each silent Cog to the state that is still proved, which is Recovered for a Cog
+    // that answers and Unknown for another, and gives the count of them.  A read needs no such
+    // call, because it sees the silence itself.  The call puts the event of the silence in
+    // the ring, for a caller that acts on events.  Complexity: linear in the Cogs.
+    template <::foundation::effects::IsCtx Ctx>
+        requires CtxFitsQuarantineRecord<Ctx>
+    [[nodiscard]] constexpr std::size_t retire_silent_cogs(Ctx const&, std::uint64_t now_ns) noexcept {
+        std::size_t retired = 0;
+        for (SlotIndex const index : slots_.indices()) {
+            if (retire_when_silent(index, now_ns)) ++retired;
+        }
+        return retired;
     }
 
-    [[nodiscard]] constexpr QuarantineSnapshot current(cog::CogIdentity const& id) const noexcept {
-        return find(id).match([this](SlotIndex index) noexcept { return snapshot(slots_.at(index)); },
-                              [&id]() noexcept {
-                                  QuarantineSnapshot missing{};
-                                  missing.cog_uuid = id.uuid;
-                                  return missing;
-                              });
+    // The state of the Cog at now_ns.  A silent Cog is Recovered when it answers its probes,
+    // and Unknown when it does not.
+    [[nodiscard]] constexpr QuarantineState state(cog::CogIdentity const& id, std::uint64_t now_ns) const noexcept {
+        return current(id, now_ns).state;
+    }
+
+    // The snapshot of the Cog at now_ns, with the load that it can get then.
+    [[nodiscard]] constexpr QuarantineSnapshot current(cog::CogIdentity const& id,
+                                                       std::uint64_t now_ns) const noexcept {
+        return find(id).match(
+            [this, now_ns](SlotIndex index) noexcept {
+                Slot slot = slots_.at(index);
+                QuarantineState const proved = state_at(slot, now_ns);
+                if (proved != slot.state) {
+                    forget_health(slot);
+                    slot.state = proved;
+                }
+                return snapshot(slot);
+            },
+            [&id]() noexcept {
+                QuarantineSnapshot missing{};
+                missing.cog_uuid = id.uuid;
+                return missing;
+            });
     }
 
     [[nodiscard]] constexpr std::size_t transition_event_count() const noexcept { return event_count_; }

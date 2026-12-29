@@ -551,12 +551,15 @@ public:
     }
 
     // The suspicion value of peer at now_ns, or no value for a peer that never gave a
-    // heartbeat.
+    // heartbeat.  A time before the last heartbeat by more than one expected period comes
+    // from a clock that went back, and it gives no value too.
     [[nodiscard]] constexpr ::fixy::Option<PhiMilli> suspicion_phi(cog::CogIdentity const& peer,
                                                                    std::uint64_t now_ns) const noexcept {
         return find_peer_slot(slots_, peer.uuid).and_then([&](::fixy::Index<MaxPeers> index) {
             Slot const& slot = slots_.at(index);
             if (!slot.has_heartbeat) return ::fixy::Option<PhiMilli>{};
+            std::uint64_t const before_heartbeat = ::fixy::saturating_sub(slot.last_heartbeat_ns.get(), now_ns);
+            if (before_heartbeat > policy_.expected_heartbeat_ns.value()) return ::fixy::Option<PhiMilli>{};
             return ::fixy::some(suspicion_phi_of(slot, now_ns));
         });
     }
