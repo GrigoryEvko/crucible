@@ -1,7 +1,11 @@
 #pragma once
 
 // The end of a thread: the door that runs the hooks of the base when the
-// calling thread ends (owner decision OD5 of the allocator design).
+// calling thread ends (the row D12 of misc/01_10_2026_quarantine.md).
+//
+// Each thread has a heap of its own, and its cleanup must run when the thread
+// ends.  For a thread that the base did not start, only the C library can tell
+// the base of that end.
 //
 //   ThreadExitPlace                  the owners of a hook, in the order of the
 //                                    runs of their hooks
