@@ -262,6 +262,7 @@ template <class Witnesses>
     bool const has_exp =
         has_the_operations(unit, "ExpBounded.h", ::test_fp_exp::kBoundedWitnesses, digests.moved_exp_witness);
     bool const has_log = has_the_operations(unit, "Log.h", ::test_fp_log::kPairWitnesses, digests.moved_log_witness);
+    bool const has_erf = has_the_operations(unit, "Erf.h", ::test_fp_erf::kPairWitnesses, digests.moved_erf_witness);
     bool const is_same = digests.exp_double == kDigests.exp_double && digests.exp_float == kDigests.exp_float
                       && digests.log_double == kDigests.log_double && digests.log_float == kDigests.log_float
                       && digests.erf_double == kDigests.erf_double && digests.erf_float == kDigests.erf_float
@@ -278,7 +279,7 @@ template <class Witnesses>
                        ::fixy::Hex<16>{digests.erf_bounded_v1}, ::fixy::Hex<16>{digests.exp_bounded_v1},
                        ::fixy::Hex<16>{digests.log_bounded_v1});
     }
-    return is_same && has_exp && has_log;
+    return is_same && has_exp && has_log && has_erf;
 }
 
 void test_each_level_gives_the_same_bits() {

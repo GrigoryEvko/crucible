@@ -2228,7 +2228,7 @@ def check_erf_margins() -> None:
     test.  O(ERF_ROWS) proofs.
 
     The error of a row is that of the operations that the budgets count.  This check does not read the code, and
-    test_fp_erf_double finds a change of an operation (kPairWitnesses of test/fixy/fp_erf_margins.h).
+    test_fp_elementary finds a change of an operation (kPairWitnesses of test/fixy/fp_erf_witnesses.h).
 
     The slow path and the tiny path have no margin, so no test at run time sees a wrong bit of their tables.  Their
     values come again from the exact ones, and each line of the header must be the same.

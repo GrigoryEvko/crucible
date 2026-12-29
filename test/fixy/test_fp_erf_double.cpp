@@ -2,7 +2,7 @@
 // against a digest of CORE-MATH, and the slow path on its own.
 //
 // Each expected value comes from cr_erf of the pinned CORE-MATH.  The test
-// checks six things:
+// checks five things:
 //   - Each input of fp_erf_hard_cases.h gives its correctly rounded result,
 //     through erf, and through the slow path detail::erf_accurate_ for each
 //     input of its range 2^-61 <= |x| < kErfOneFrom.
@@ -19,10 +19,9 @@
 //     on a sample of it.  The worst input takes more than a quarter of the
 //     margin, so a margin that is four times too small fails the test on each
 //     row.  The gate test fp_tables_erf_margins proves the exact margin for the
-//     operations that the generator counts.
-//   - The operations of the pairs are those that the generator counts.  An
-//     input for each operation gives its right pair (kPairWitnesses), and so
-//     does the sample of each row, through one digest.
+//     operations that the generator counts.  The digest of the pairs on the
+//     sample shows a frequent change of an operation, and test_fp_elementary
+//     names each change that fp_erf_witnesses.h knows.
 //   - On each row from 1 to 85, one input whose pair rounds to a wrong result
 //     gives the correct result through erf.
 //
@@ -160,28 +159,10 @@ void test_the_sample_gives_the_digest_of_core_math() {
 constexpr std::uint64_t kRowSampleCount = 256;
 
 // The digest of the pairs hi + lo of the fast path on that sample, the high part
-// first.  kPairWitnesses finds a change of one operation, and the digest finds a
-// change that this list does not know and that moves a pair on some row at more
+// first.  fp_erf_witnesses.h finds a change of one operation, and the digest finds
+// a change that this list does not know and that moves a pair on some row at more
 // than about one input in 2^14.  The comment of the list tells what to do.
 constexpr std::uint64_t kPairDigest = 0xAB54FFB0024DC30AULL;
-
-// The pair at each witness.  The first one that moves names the operation.
-void test_the_operations_of_the_pairs() {
-    for (fh::PairWitness const& witness : fh::kPairWitnesses) {
-        fh::MeasuredPair const pair = fh::measure_pair(opaque_double(witness.input));
-        bool const is_same = bits_of(pair.high) == witness.high && bits_of(pair.low) == witness.low;
-        if (!is_same) {
-            ::fixy::report(::fixy::Sink::Err,
-                           "test_fp_erf_double: an operation changed at `{}` of Erf.h: the pair of 0x{} is 0x{} 0x{}.  "
-                           "The margins are not proven for it: read the comment of kPairWitnesses\n",
-                           witness.operation, ::fixy::Hex<16>{witness.input}, ::fixy::Hex<16>{bits_of(pair.high)},
-                           ::fixy::Hex<16>{bits_of(pair.low)});
-        }
-        CRUCIBLE_TEST_ASSERT(kTest, is_same);
-    }
-    ::fixy::check::pass(kTest, "test_fp_erf_double: the pairs of {} witnesses give the proven operations\n",
-                        fh::kPairWitnesses.size());
-}
 
 // The margin below 1/16 (row 0) and of each row.  The error of a pair is
 // largest at the edges of a row, so the third power of the walk puts most
@@ -247,8 +228,6 @@ void test_the_harmed_inputs() {
 }  // namespace
 
 int main() {
-    // A changed operation gets its name before a result differs.
-    test_the_operations_of_the_pairs();
     test_the_hard_inputs();
     test_the_sample_gives_the_digest_of_core_math();
     test_the_margin_of_each_row();

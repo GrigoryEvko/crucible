@@ -71,7 +71,7 @@
 //     take the rest.  At that edge the sum of these terms is 1.009 times a power
 //     of 2, so half a unit is almost u times the sum, the bound of the
 //     generator.  A change of an operation of a pair needs a new walk of the
-//     budget and new margins.  test_fp_erf_double finds such a change and names
+//     budget and new margins.  test_fp_elementary finds such a change and names
 //     the operation.  The gate test fp_tables_erf_margins proves the margins and
 //     the tables of the slow path.
 //   z >= kErfOneFrom gives 1, the round of erf(z), above 1 - 2^-54.

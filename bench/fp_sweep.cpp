@@ -28,7 +28,7 @@
 //                                    pairs of log(double) or erf(double), changed
 //                                    one at a time: the list of test/fixy/
 //                                    fp_exp_witnesses.h, fp_log_witnesses.h or
-//                                    fp_erf_margins.h must name each change that
+//                                    fp_erf_witnesses.h must name each change that
 //                                    the copy knows.  For one with no name, the
 //                                    sweep searches an input with a fixed seed
 //                                    and writes the right list
@@ -112,6 +112,7 @@
 #include <foundation/os/Errno.h>
 
 #include "../test/fixy/fp_erf_margins.h"
+#include "../test/fixy/fp_erf_witnesses.h"
 #include "../test/fixy/fp_exp_witnesses.h"
 #include "../test/fixy/fp_log_witnesses.h"
 #include "fp_sweep_erf_forms.h"
