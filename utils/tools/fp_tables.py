@@ -24,6 +24,9 @@ mpmath` installs.  It finds the package through `setup install --print-bin
 mpmath`, so it reads no mpmath of the Python of the user.
 
     python3 utils/tools/fp_tables.py exp     the tables of Exp.h
+    python3 utils/tools/fp_tables.py exp-bounded-v1
+                                             the proof of the bound of ExpBounded.h, and of the constants of
+                                             Exp.h that it reads
     python3 utils/tools/fp_tables.py exp-coverage
                                              the coverage table of the correct round of exp(double) in Exp.h,
                                              from the list exp.wc of the pinned CORE-MATH and an own check
@@ -714,6 +717,129 @@ def exp_slow_budget(
     )
     print(f"// eps_acc = 2^{log2_of_fraction(eps_acc)}")
     return eps_acc
+
+
+# The coefficients C2 to C5 of version 1 of the bounded exp.  The version is these numbers, so they never change.
+EXP_BOUNDED_V1_COEFFICIENTS = tuple(
+    float.fromhex(text)
+    for text in ("0x1.ffffffffffdbdp-2", "0x1.5555555555767p-3", "0x1.55555cf144a31p-5", "0x1.11110f0afd377p-7")
+)
+
+
+def half_unit(magnitude: Fraction) -> Fraction:
+    """Return the largest error of one round to nearest of a value of at most this magnitude, for a normal double."""
+    exponent = magnitude.numerator.bit_length() - magnitude.denominator.bit_length()
+    if Fraction(2) ** exponent > magnitude:
+        exponent -= 1
+    return Fraction(2) ** (exponent - 53)
+
+
+def exp_bounded_budget(
+    reach: Fraction, poly_error: Fraction, ln2_gap: Fraction, tail_most: Fraction, tail_error: Fraction
+) -> Fraction:
+    """Print the error budget of exp_bounded_v1 of ExpBounded.h and return its bound in units of the last place.
+
+    The terms follow the operations of the header.  U is the quantity with exp(x) = s (1 + U), and the sum before the
+    last fma is U with the errors of the first list.  The last fma rounds s (1 + sum) one time.  A normal result has
+    fewer than 2^53 units, and a round past a power of 2 gives that power, so the relative error before the last round
+    costs at most 2^53 times its size.  A subnormal result has at most 2^52 units.  Exact.
+    """
+    u = Fraction(1, 2**53)
+    c2, c3, c4, c5 = (abs(Fraction(value)) for value in EXP_BOUNDED_V1_COEFFICIENTS)
+    # |x| < 1024, so |k| < 2^18.
+    k_most = Fraction(2**18)
+    growth = reach + reach**2
+    square_most = reach**2 * (1 + u)
+    fourth_most = square_most**2 * (1 + u)
+    low_pair, high_pair = (c2 + c3 * reach) * (1 + u), (c4 + c5 * reach) * (1 + u)
+    first_most = (reach + tail_most) * (1 + u)
+    second_most = (first_most + square_most * low_pair) * (1 + u)
+    terms = [
+        ("round of r", half_unit(reach) * (1 + growth)),
+        ("the rest of ln2/128 (table), times k", k_most * ln2_gap * (1 + growth)),
+        ("tau - tail (table)", tail_error),
+        ("tau (exp(r) - 1), left out", (tail_most + tail_error) * growth),
+        ("the polynomial (rigorous)", poly_error * (1 + growth)),
+        ("round of tail + r", half_unit(first_most)),
+        ("rounds of r^2 and C2 + r C3", u * reach**2 * low_pair + square_most * half_unit(low_pair)),
+        ("round of the first sum", half_unit(second_most)),
+        ("rounds of r^4 and C4 + r C5", 4 * u * fourth_most * high_pair + fourth_most * half_unit(high_pair)),
+        ("round of the second sum", half_unit(second_most + fourth_most * high_pair)),
+    ]
+    in_u = print_terms("exp_bounded_v1: the errors of U, absolute", terms)
+    relative = in_u / ((1 - tail_most - tail_error) * (1 - reach))
+    # A subnormal result takes an add of 1 in two parts.  The round of its low part is below 2^-105, and the unit is
+    # 2^-52 at that scale.
+    subnormal = Fraction(1, 2) + relative * 2**52 + Fraction(1, 2**53)
+    units = Fraction(1, 2) + relative * 2**53
+    print(f"// relative error before the last round: 2^{log2_of_fraction(relative)}")
+    print(f"// error in units: {float(units):.6f} for a normal result, {float(subnormal):.6f} for a subnormal one")
+    return max(units, subnormal)
+
+
+def check_stated_units(header: str, name: str, proven: Fraction) -> None:
+    """Make sure that a header states the proven bound, rounded up to three digits.
+
+    Raises:
+        SystemExit: If the stated bound is below the proven one, or more than one thousandth above it
+    """
+    found = re.findall(rf" {name} = ([0-9.]+);", (ROOT / "include" / "fixy" / "fp" / header).read_text())
+    if len(found) != 1:
+        raise SystemExit(f"fp_tables: {header} defines {name} {len(found)} times")
+    if not proven <= Fraction(found[0]) < proven + Fraction(1, 1000):
+        raise SystemExit(f"fp_tables: {header} states {found[0]} units, and the proven bound is {float(proven):.6f}")
+    print(f"// {header} states {found[0]} units, and the proven bound is {float(proven):.6f}")
+
+
+def check_exp_bounded_v1() -> None:
+    """Prove the bound of exp_bounded_v1, and compare the constants of Exp.h that it reads with those of version 1.
+
+    ExpBounded.h holds no constant of the algorithm.  So a change of the table, of the reduction or of the polynomial
+    in Exp.h would change the bits of version 1, and this check refuses it.  O(2^EXP_TABLE_BITS) values.
+
+    Raises:
+        SystemExit: If a constant is not that of version 1, or the header states another bound
+    """
+    text = (ROOT / "include" / "fixy" / "fp" / "Exp.h").read_text()
+    entries = 1 << EXP_TABLE_BITS
+    ln2_n = mp.log(2) / entries
+    ln2_high = round_double(round_to_bits(ln2_n, 36))
+    ln2_low = round_double(ln2_n - mp.mpf(ln2_high))
+    c2, c3, c4, c5 = EXP_BOUNDED_V1_COEFFICIENTS
+    scalars = {
+        "kExpInvLn2N": round_double(entries / mp.log(2)),
+        "kExpNegLn2HiN": -ln2_high,
+        "kExpNegLn2LoN": -ln2_low,
+        "kExpShift": 1.5 * 2.0**52,
+        "kExpC2": c2,
+        "kExpC3": c3,
+        "kExpC4": c4,
+        "kExpC5": c5,
+    }
+    for name, value in scalars.items():
+        if header_doubles(text, name) != [value]:
+            raise SystemExit(f"fp_tables: {name} of Exp.h is not that of exp_bounded_v1, {hex_double(value)}")
+    words: list[int] = []
+    tail_most = tail_error = Fraction(0)
+    for index in range(entries):
+        exact = mp.power(2, mp.mpf(index) / entries)
+        scale = round_double(exact)
+        relative = (exact - mp.mpf(scale)) / mp.mpf(scale)
+        tail = round_double(relative)
+        words += [bits_of(tail), bits_of(scale) - (index << (52 - EXP_TABLE_BITS))]
+        tail_most = max(tail_most, abs(Fraction(tail)))
+        if relative != tail:
+            tail_error = max(tail_error, dyadic_above(abs(relative - mp.mpf(tail))))
+    held = text[text.index(" kExpTable[2 * 128] = {") :].split("};", 1)[0]
+    if [int(word, 16) for word in re.findall(r"0x([0-9A-F]{16})ULL", held)] != words:
+        raise SystemExit("fp_tables: kExpTable of Exp.h is not the table of exp_bounded_v1")
+    # k is the integer nearest a product with an error of at most 2^-34, and the round of r adds 2^-53 of it.
+    reach = dyadic_above((mp.mpf(1) / 2 + mp.mpf(2) ** -34) * ln2_n * (1 + mp.mpf(2) ** -50))
+    poly_error = rigorous_exp_error([1.0, 1.0, *EXP_BOUNDED_V1_COEFFICIENTS], reach)
+    ln2_gap = dyadic_above(abs(ln2_n - mp.mpf(ln2_high) - mp.mpf(ln2_low)))
+    units = exp_bounded_budget(reach, poly_error, ln2_gap, tail_most, tail_error)
+    check_stated_units("ExpBounded.h", "kExpBoundedV1Units", units)
+    print("// Exp.h holds the table and the constants of exp_bounded_v1")
 
 
 def float_toward(edge: Any, below: bool) -> float:
@@ -1981,7 +2107,7 @@ def header_doubles(text: str, name: str) -> list[float]:
     found = re.findall(rf" {name}(?:\[\d+\])? = ([^;]*);", text)
     if len(found) != 1:
         raise SystemExit(f"fp_tables: the header defines {name} {len(found)} times")
-    return [float.fromhex(number) for number in re.findall(r"-?0x1[.0-9a-f]*p[+-]\d+", found[0])]
+    return [float.fromhex(number) for number in re.findall(r"-?0x1[.0-9a-f]*p[+-]?\d+", found[0])]
 
 
 def erf_alpha_parts() -> list[float]:
@@ -2484,6 +2610,7 @@ def print_exp_coverage() -> None:
 
 SUBCOMMANDS: dict[str, Callable[[], None]] = {
     "exp": print_exp,
+    "exp-bounded-v1": check_exp_bounded_v1,
     "exp-coverage": print_exp_coverage,
     "log": print_log,
     "logf": print_logf,

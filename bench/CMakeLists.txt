@@ -877,9 +877,11 @@ if(_fp_sweep_ready)
   set_tests_properties(fp_sweep_log_fast_bound PROPERTIES TIMEOUT 3600 LABELS "fp_sweep")
   add_test(NAME fp_sweep_log_subnormal COMMAND bench_fp_sweep subnormal log)
   set_tests_properties(fp_sweep_log_subnormal PROPERTIES TIMEOUT 3600 LABELS "fp_sweep")
-  # The bounded recipe erf_bounded_v1 against the bound of its header.
-  add_test(NAME fp_sweep_erf_bounded COMMAND bench_fp_sweep bounded erf)
-  set_tests_properties(fp_sweep_erf_bounded PROPERTIES TIMEOUT 3600 LABELS "fp_sweep")
+  # Each bounded recipe against the bound of its header.
+  foreach(_sweep_function exp erf)
+    add_test(NAME fp_sweep_${_sweep_function}_bounded COMMAND bench_fp_sweep bounded ${_sweep_function})
+    set_tests_properties(fp_sweep_${_sweep_function}_bounded PROPERTIES TIMEOUT 3600 LABELS "fp_sweep")
+  endforeach()
   # The search for the input of each row of erf(double) that takes the largest
   # share of the margin of its rounding test.
   add_test(NAME fp_sweep_erf_margins COMMAND bench_fp_sweep margins erf)

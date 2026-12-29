@@ -11,10 +11,10 @@
 //                                    that are not the correctly rounded result
 //                                    of CORE-MATH.  For a correctly rounded
 //                                    function that count must be zero
-//   bench_fp_sweep bounded erf       the sample of the sweep `double erf` through
-//                                    erf_bounded_v1 against MPFR: the largest
-//                                    error must be at most the bound of
-//                                    fixy/fp/ErfBounded.h
+//   bench_fp_sweep bounded exp|erf   the sample of the sweep `double` through
+//                                    exp_bounded_v1 or erf_bounded_v1 against
+//                                    MPFR: the largest error must be at most the
+//                                    bound of the header of the recipe
 //   bench_fp_sweep margins erf       a search with a fixed seed for the input of
 //                                    each row of erf(double), and below 1/16,
 //                                    where the error of the fast path takes the
@@ -99,6 +99,7 @@
 #include <fixy/fp/Erf.h>
 #include <fixy/fp/ErfBounded.h>
 #include <fixy/fp/Exp.h>
+#include <fixy/fp/ExpBounded.h>
 #include <fixy/fp/Log.h>
 #include <fixy/os/Args.h>
 #include <fixy/os/Stdio.h>
@@ -366,6 +367,12 @@ template <std::size_t Count, class Evaluate>
         default:
             ::fixy::unreachable();
     }
+}
+
+// The bounded recipe of exp on the regions of exp, with its proven bound.
+[[nodiscard]] int sweep_bounded_exp() noexcept {
+    DoubleForm const form{Function::Exp, "exp_bounded_v1", ::fixy::fp::detail::kExpBoundedV1Units, false};
+    return sweep_regions(form, kExpRegions, [](double input) noexcept { return ::fixy::fp::exp_bounded_v1(input); });
 }
 
 // The bounded recipe of erf on the regions of erf, with the bound of the
@@ -1057,8 +1064,8 @@ constexpr std::uint64_t kErfTinyCount = std::uint64_t{1} << 20;
     if (arguments.size() != 3 || kind.is_none() || name.is_none()) {
         ::fixy::report(::fixy::Sink::Err, "usage: bench_fp_sweep float|double exp|log|erf, bench_fp_sweep fma "
                                           "float|double, bench_fp_sweep hard|fast-bound exp|log|erf, bench_fp_sweep "
-                                          "subnormal log, or bench_fp_sweep bounded|margins|operations|slow|tiny "
-                                          "erf\n");
+                                          "subnormal log, bench_fp_sweep bounded exp|erf, or bench_fp_sweep "
+                                          "margins|operations|slow|tiny erf\n");
         return 2;
     }
     ::fixy::TextView const kind_text = ::fixy::Option<::fixy::CText>{kind}.expect("the count is three").view();
@@ -1097,12 +1104,18 @@ constexpr std::uint64_t kErfTinyCount = std::uint64_t{1} << 20;
         }
         return sweep_subnormal_log();
     }
-    if (kind_text == "bounded" || kind_text == "margins") {
+    if (kind_text == "bounded") {
+        if (name_text == "exp") return sweep_bounded_exp();
+        if (name_text == "erf") return sweep_bounded_erf();
+        ::fixy::report(::fixy::Sink::Err, "usage: bench_fp_sweep bounded exp|erf\n");
+        return 2;
+    }
+    if (kind_text == "margins") {
         if (name_text != "erf") {
-            ::fixy::report(::fixy::Sink::Err, "usage: bench_fp_sweep bounded erf, or bench_fp_sweep margins erf\n");
+            ::fixy::report(::fixy::Sink::Err, "usage: bench_fp_sweep margins erf\n");
             return 2;
         }
-        return kind_text == "bounded" ? sweep_bounded_erf() : sweep_margins_erf();
+        return sweep_margins_erf();
     }
     if (kind_text == "fma") {
         ::fixy::TextView const type_text = ::fixy::Option<::fixy::CText>{name}.expect("the count is three").view();
