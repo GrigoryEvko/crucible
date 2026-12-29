@@ -232,16 +232,26 @@ find_event(ObjectProgram const& program, btf::TargetRecords const& kernel, Prepa
                            .event = event};
 }
 
-::fixy::Option<::fixy::HeapArray<std::uint8_t>> copy_constants(::foundation::effects::Alloc alloc, ObjectMap const& map,
-                                                               ::fixy::Option<std::uint32_t> const& first) noexcept {
+::fixy::Result<::fixy::Option<WatchedProcess>, ObjectLoadRefusal>
+place_watched_process(ObjectModel const& model, ::fixy::Option<GlobalProcessId> const& process) noexcept {
+    if (model.watched_process.is_none() && process.is_none()) return ::fixy::Option<WatchedProcess>{};
+    CRUCIBLE_LET_ELSE(place, ::fixy::Option<MapByte>{model.watched_process},
+                      ::fixy::err(ObjectLoadRefusal{.step = LoadStep::process_not_taken}));
+    CRUCIBLE_LET_ELSE(given, ::fixy::Option<GlobalProcessId>{process},
+                      ::fixy::err(ObjectLoadRefusal{.step = LoadStep::process_not_given}));
+    return ::fixy::some(WatchedProcess{.place = place, .process = given});
+}
+
+::fixy::HeapArray<std::uint8_t> copy_constants(::foundation::effects::Alloc alloc, ObjectMap const& map, MapPlace place,
+                                               ::fixy::Option<WatchedProcess> const& watched) noexcept {
     ::fixy::HeapArray<std::uint8_t> copy = ::fixy::mint_heap_array_copy<std::uint8_t>(alloc, map.constants);
-    if (first.is_none()) return ::fixy::some(std::move(copy));
-    if (copy.size() < sizeof(std::uint32_t)) return ::fixy::none;
-    std::uint32_t const word =
-        first.match([](std::uint32_t given) noexcept { return given; }, []() noexcept { return std::uint32_t{0}; });
-    for (std::size_t index = 0; index < sizeof(word); ++index)
-        copy.set(index, ::fixy::wrapping_narrow<std::uint8_t>(word >> (8 * index)));
-    return ::fixy::some(std::move(copy));
+    for (WatchedProcess const word : ::fixy::Option<WatchedProcess>{watched}) {
+        if (word.place.map != place) continue;
+        std::uint32_t const process = std::to_underlying(word.process);
+        for (std::size_t index = 0; index < sizeof(process); ++index)
+            copy.set(word.place.offset + index, ::fixy::wrapping_narrow<std::uint8_t>(process >> (8 * index)));
+    }
+    return copy;
 }
 
 KernelName kernel_name_of(ObjectMap const& map, ::fixy::TextView object) noexcept {
@@ -275,6 +285,9 @@ ModelName name_refused_place(ObjectModel const& model, ObjectLoadRefusal refusal
         case LoadStep::constants:
         case LoadStep::freeze:
             return model.maps.get(refusal.place).map(name_of).value_or(ModelName{});
+        case LoadStep::process_not_given:
+        case LoadStep::process_not_taken:
+            return ModelName{"target_tgid"};
         case LoadStep::type_records:
         case LoadStep::kernel_release:
         case LoadStep::kernel_records:

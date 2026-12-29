@@ -73,6 +73,13 @@ void test_each_embedded_object() {
     CRUCIBLE_TEST_ASSERT(kTest, objects == ::crucible::test::kPerfObjects);
     ::crucible::test::for_each_stub_object(visit);
     CRUCIBLE_TEST_ASSERT(kTest, objects == ::crucible::test::kPerfObjects + ::crucible::test::kStubObjects);
+    // The walk of the declarations gives the same objects, so no list lacks one.
+    std::size_t declared = 0;
+    ::crucible::test::for_each_embedded_object([&declared](::fixy::TextView name, detail::ObjectBytes bytes) noexcept {
+        expect_bpf_object(name, bytes);
+        ++declared;
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, declared == objects);
     ::fixy::check::pass(kTest, "  test_each_embedded_object: PASSED\n");
 }
 

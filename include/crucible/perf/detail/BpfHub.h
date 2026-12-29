@@ -15,9 +15,9 @@
 //      tracepoint the kernel lacks, because its fields have no record in the
 //      kernel and one refused program refuses the whole object.
 //   3. The load of the maps and the programs (crucible/perf/detail/BpfLoad.h).
-//      The global id of the process is the first constant of each object, so a
-//      program counts the events of this process alone.  A load with no global ids
-//      stops here, because its programs would count a different process.
+//      The constant target_tgid of an object gets the global id of the process, so
+//      a program counts the events of this process alone.  A load with no global
+//      ids stops here, because its programs would count a different process.
 //   4. The attach of each program: a tracepoint program to the event of its
 //      tracepoint, and a tracing program to its raw tracepoint.
 //   5. The mapping of the maps that the facade reads.  Each read of a facade is
@@ -96,6 +96,16 @@ inline void report_unavailable(LoadReports reports, ::fixy::TextView facade, ::f
     return ::fixy::none;
 }
 
+// The process whose events the programs of a facade count.  The object states the
+// same fact with its constant target_tgid, and a load where the two differ is a
+// refusal (crucible/perf/detail/BpfLoad.h).
+enum class Watches : std::uint8_t {
+    // The process that loads the facade.
+    own_process = 1,
+    // No process: the object holds no target_tgid.
+    no_process,
+};
+
 // What a facade tells the loader about its BPF object.
 struct LoadSpec {
     // The name in every report line, such as "sched_switch".
@@ -108,6 +118,7 @@ struct LoadSpec {
     std::size_t min_attached = 1;
     // The advice printed when fewer than min_attached programs attach.
     ::fixy::TextView attach_advice{};
+    Watches watches = Watches::own_process;
     // The lines that the load reports, from the options of the load.
     LoadReports reports = LoadReports::failures;
 };
@@ -275,9 +286,9 @@ public:
         return open_and_load(ctx, roots, facts, spec) && attach_all_(ctx, spec);
     }
 
-    // Loads each map and each program, with the global id of this process as the first
-    // constant, and adds the calling thread to our_tids.  A facade whose programs
-    // need an attach target that the object cannot name, such as a perf event,
+    // Loads each map and each program, with the global id of this process in the
+    // constant target_tgid, and adds the calling thread to our_tids.  A facade whose
+    // programs need an attach target that the object cannot name, such as a perf event,
     // calls this and then settles each program itself.  This form probes no
     // tracepoint, for an object of tracing programs, whose prepare finds the raw
     // tracepoint in the type records of the kernel.
@@ -418,8 +429,10 @@ private:
             report_refusal_of_load_(spec, refusal, text);
         }
         CRUCIBLE_LET_ELSE(caller, CallerTask{facts.caller}.ok(), false);
+        ::fixy::Option<GlobalTaskRef> watched{};
+        if (spec.watches == Watches::own_process) watched = ::fixy::some(caller);
         // The kernel names the constants of each object "crucible.rodata".
-        ObjectLoadOptions const options{.name = "crucible", .watched = ::fixy::some(caller)};
+        ObjectLoadOptions const options{.name = "crucible", .watched = watched};
         ::fixy::Result<LoadedObject, ObjectLoadRefusal> made =
             load_object(ctx, ctx.cap().alloc, std::move(model), *facts.kernel, options, wants, text);
         for (ObjectLoadRefusal const refusal : made.err()) {

@@ -49,6 +49,11 @@ constexpr ::fixy::TextView kConstantsName = ".rodata";
 constexpr ::fixy::TextView kKernelVariablesName = ".ksyms";
 constexpr ::fixy::TextView kLicenseName = "license";
 
+// The constant that holds the global id of the watched process
+// (crucible/perf/bpf/common.h), and its size.
+constexpr ::fixy::TextView kWatchedProcessName = "target_tgid";
+constexpr std::uint32_t kWatchedProcessBytes = 4;
+
 // The refusal reason of the whole object, of a section, of a symbol, and of
 // the entity whose name lies at the offset name of the strings of the types.
 [[nodiscard]] constexpr ModelError refuse_object(ModelRefusal reason) noexcept { return ModelError{.reason = reason}; }
@@ -367,11 +372,32 @@ enum class MapAttribute : std::uint8_t {
     return ::fixy::Unit{};
 }
 
+// The place of the watched process in the constants of map, the map at place, or
+// no value for constants that name no process.  A constant of that name that is no
+// word of 4 bytes inside the constants gives a refusal, because a write of the id
+// would change a different constant.  Complexity: linear in the constants.
+[[nodiscard]] ::fixy::Result<::fixy::Option<MapByte>, ModelError>
+find_watched_process(btf::TypeRecords const& types, ObjectMap const& map, MapPlace place) noexcept {
+    CRUCIBLE_LET_ELSE(section, types.type(map.value), ::fixy::Option<MapByte>{});
+    if (section.kind != btf::Kind::data_section) return ::fixy::Option<MapByte>{};
+    ModelError const broken = refuse_name(ModelRefusal::bad_types, section.name);
+    for (std::uint32_t record = 0; record < section.record_count; ++record) {
+        CRUCIBLE_LET_ELSE(entry, types.section_entry(section, record), ::fixy::err(broken));
+        CRUCIBLE_LET_ELSE(variable, types.type(btf::TypeId{entry.type}), ::fixy::err(broken));
+        if (!types.has_name(variable.name, kWatchedProcessName)) continue;
+        bool const is_word =
+            entry.size == kWatchedProcessBytes && map.constants.window(entry.offset, kWatchedProcessBytes).is_some();
+        if (!is_word) return ::fixy::err(refuse_name(ModelRefusal::watched_process_broken, variable.name));
+        return ::fixy::some(MapByte{.map = place, .offset = entry.offset});
+    }
+    return ::fixy::Option<MapByte>{};
+}
+
 // Appends the map of the constants to the maps of model, when the object has
-// constants.
-void read_constants(Alloc alloc, Source const& source, ObjectModel& model) noexcept {
+// constants, and finds the watched process in them.
+[[nodiscard]] Status read_constants(Alloc alloc, Source const& source, ObjectModel& model) noexcept {
     Bytes const constants = section_bytes(source.image, kConstantsName).value_or(Bytes{});
-    if (constants.is_empty()) return;
+    if (constants.is_empty()) return ::fixy::Unit{};
     ObjectMap map{
         MapDefinition{.type = bpf::UntypedMapType::array,
                       .entries = bpf::EntryCount{1},
@@ -381,7 +407,11 @@ void read_constants(Alloc alloc, Source const& source, ObjectModel& model) noexc
                       .value = model.types.find(btf::Kind::data_section, kConstantsName).value_or(btf::TypeId{0})},
         constants};
     if (map.name.append(kConstantsName).is_err()) ::fixy::fatal("the name .rodata fits in a name of a model");
+    MapPlace const place{::fixy::wrapping_narrow<std::uint32_t>(model.maps.size())};
+    CRUCIBLE_TRY(watched, find_watched_process(model.types, map, place));
+    model.watched_process = watched;
     model.maps.append(alloc, map);
+    return ::fixy::Unit{};
 }
 
 // The programs.
@@ -676,7 +706,7 @@ constexpr ::fixy::FixedArray<SectionForm, 8> kSectionForms{
     ObjectModel model{.types = std::move(types), .records = records, .license = license};
     CRUCIBLE_TRY(_, place_data_sections(alloc, source, model.types));
     CRUCIBLE_TRY(_, read_defined_maps(alloc, source, model));
-    read_constants(alloc, source, model);
+    CRUCIBLE_TRY(_, read_constants(alloc, source, model));
     for (std::uint32_t place = 0; place < image.section_count(); ++place) {
         elf::SectionIndex const index{place};
         CRUCIBLE_LET_ELSE(section, image.section(index),

@@ -8,9 +8,10 @@
 #include <bpf/bpf_core_read.h>
 #include "ring_ticket.h"
 
-/* Userspace rewrites this in .rodata before the program is loaded.  It is the
- * global id of the process, as each id of a helper and of a tracepoint record is.
- * An id of getpid is not one in a container (GlobalId.h). */
+/* The process whose events the programs count.  The loader finds this constant by
+ * its name in the type records and writes the id before the load of the programs.
+ * It is the global id of the process, as each id of a helper and of a tracepoint
+ * record is.  An id of getpid is not one in a container (GlobalId.h). */
 const volatile __u32 target_tgid = 0;
 
 #define MAX_STACK_DEPTH 127
@@ -146,9 +147,9 @@ struct pmu_sample_timeline {
 };
 
 /*
- * The target_tgid != 0 test rejects the case where the userspace .rodata
- * rewrite never happened. Without it the idle task, whose tgid is 0, matches
- * every call and fills the downstream maps with swapper records.
+ * The target_tgid != 0 test rejects the case where no loader wrote the id.
+ * Without it the idle task, whose tgid is 0, matches every call and fills the
+ * downstream maps with swapper records.
  */
 static __always_inline bool is_target(void) {
     __u32 tgid = bpf_get_current_pid_tgid() >> 32;

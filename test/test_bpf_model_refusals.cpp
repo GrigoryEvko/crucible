@@ -62,6 +62,7 @@ constexpr std::size_t kRegistersAt = 1;
 constexpr std::size_t kImmediateAt = 4;
 constexpr std::size_t kMemberTypeAt = 4;
 constexpr std::size_t kArrayCountAt = 8;
+constexpr std::size_t kEntrySizeAt = 8;
 
 [[nodiscard]] auto allocation() noexcept { return ::foundation::effects::testing::test().alloc; }
 
@@ -255,6 +256,19 @@ void test_refuses_variables() {
     expect_refusal(sched_switch().set_byte(sched_switch().name_of(".rodata"), 'X'),
                    ModelRefusal::data_section_without_bytes, ".rodata");
     expect_refusal(sched_switch().cross_out("target_tgid"), ModelRefusal::variable_without_symbol, "target_tgiX");
+
+    // The constant of the watched process with 8 bytes, and one that ends past the
+    // constants.
+    AlteredObject const watching = sched_switch();
+    btf::TypeRecords const watching_types = watching.types();
+    btf::Type const constants =
+        watching_types
+            .type(watching_types.find(btf::Kind::data_section, ".rodata").expect("the object holds constants"))
+            .expect("the search gives a type");
+    expect_refusal(sched_switch().set_word(watching.type_place(constants.records) + kEntrySizeAt, 8),
+                   ModelRefusal::watched_process_broken, "target_tgid");
+    expect_refusal(sched_switch().set_word(watching.symbol_of("target_tgid") + kSymbolValueAt, 1),
+                   ModelRefusal::watched_process_broken, "target_tgid");
 
     AlteredObject const whole = steal_clock();
     btf::TypeRecords const types = whole.types();

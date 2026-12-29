@@ -8,14 +8,21 @@
 //                       gives a load the global ids of its thread
 //   for_each_stub_object(visit)   visit(name, bytes) for each of the 27 stubs
 //                       of continuous monitoring, which have no facade
+//   for_each_embedded_object(visit)   visit(function, bytes) for each object that
+//                       BpfObjects.h declares, with the name of its function.
+//                       The walk reads the declarations, so an object of a new
+//                       program needs no line here
 //
-// SenseHub v2 is in no list, because no configuration of the gate compiles it.
-// A new program of CMakeLists.txt needs its line here.
+// SenseHub v2 is in no walk, because no configuration of the gate compiles it.
+// A new program of CMakeLists.txt needs its line in one of the first two walks,
+// and test_perf_bpf_objects compares their count with the third.
 
 #include <crucible/perf/detail/BpfObjects.h>
 #include <fixy/Core.h>
+#include <foundation/reflect/ReflectionList.h>
 
 #include <cstddef>
+#include <meta>
 
 namespace crucible::test {
 
@@ -67,6 +74,22 @@ void for_each_stub_object(Visit visit) noexcept {
     visit(::fixy::TextView{"observe_ecn_sample"}, perf::observe_ecn_sample_bpf_object());
     visit(::fixy::TextView{"cog_nic_cog_probe"}, perf::cog_nic_cog_probe_bpf_object());
     visit(::fixy::TextView{"cog_offload_cap_probe"}, perf::cog_offload_cap_probe_bpf_object());
+}
+
+// True for the function of an object that the build embeds.
+[[nodiscard]] consteval bool gives_embedded_object(std::meta::info member) noexcept {
+    if (!std::meta::is_function(member) || !std::meta::has_identifier(member)) return false;
+    ::fixy::TextView const name = ::fixy::identifier_text(member);
+    return ::fixy::ends_with(name, "_bpf_object") && name != ::fixy::TextView{"sense_hub_v2_bpf_object"};
+}
+
+template <class Visit>
+void for_each_embedded_object(Visit visit) noexcept {
+    static constexpr ::foundation::reflect::ReflectionList members = ::foundation::reflect::reflection_list(
+        std::meta::members_of(^^::crucible::perf::detail, std::meta::access_context::current()));
+    template for (constexpr std::meta::info member : members) {
+        if constexpr (gives_embedded_object(member)) visit(::fixy::identifier_text(member), [:member:]());
+    }
 }
 
 }  // namespace crucible::test

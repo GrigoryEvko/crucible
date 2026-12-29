@@ -43,6 +43,7 @@ namespace {
         .load_advice = "(apply CAP_BPF+CAP_PERFMON; the kernel shares no record of KVM steal time, as on bare "
                        "metal, on another hypervisor or on aarch64, or the verifier rejected the program)",
         .min_attached = 0,
+        .watches = detail::Watches::no_process,
         .reports = options.reports,
     };
     if (!state.object.open_and_load(ctx, facts, spec)) return false;

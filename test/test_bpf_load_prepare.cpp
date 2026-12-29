@@ -342,8 +342,8 @@ void test_refuses_records_that_did_not_read() {
     ::fixy::check::pass(kTest, "  test_refuses_records_that_did_not_read: PASSED\n");
 }
 
-// The names of the maps in the kernel, and the first word of the constants.
-void test_names_and_constants() {
+// The names of the maps in the kernel.
+void test_names_of_the_maps() {
     perf::ObjectModel const model = model_of("sched_switch", perf::sched_switch_bpf_object());
     std::size_t constants = 0;
     for (perf::ObjectMap const& map : model.maps) {
@@ -354,25 +354,123 @@ void test_names_and_constants() {
         }
         ++constants;
         CRUCIBLE_TEST_ASSERT(kTest, name.view() == "crucible.rodata");
-        ::fixy::HeapArray<std::uint8_t> const own =
-            perf::copy_constants(allocation(), map, ::fixy::Option<std::uint32_t>{}).expect("the copy of the bytes");
-        ::fixy::HeapArray<std::uint8_t> const given =
-            perf::copy_constants(allocation(), map, ::fixy::some(std::uint32_t{0x04030201})).expect("the copy");
-        CRUCIBLE_TEST_ASSERT(kTest, own.size() == map.constants.size() && given.size() == map.constants.size());
-        for (std::size_t position = 0; position < given.size(); ++position) {
-            std::uint8_t const original = *map.constants.get(position).expect("the position is inside");
-            std::uint8_t const expected = position < 4 ? ::fixy::wrapping_narrow<std::uint8_t>(position + 1) : original;
-            CRUCIBLE_TEST_ASSERT(kTest, *own.view().get(position).expect("the position is inside") == original);
-            CRUCIBLE_TEST_ASSERT(kTest, *given.view().get(position).expect("the position is inside") == expected);
-        }
-        // Constants of fewer than 4 bytes have no room for the word.
-        perf::ObjectMap short_map = map;
-        short_map.constants = map.constants.window(0, 3).expect("the constants have 4 bytes");
-        CRUCIBLE_TEST_ASSERT(kTest,
-                             perf::copy_constants(allocation(), short_map, ::fixy::some(std::uint32_t{1})).is_none());
     }
     CRUCIBLE_TEST_ASSERT(kTest, constants == 1);
-    ::fixy::check::pass(kTest, "  test_names_and_constants: PASSED\n");
+    ::fixy::check::pass(kTest, "  test_names_of_the_maps: PASSED\n");
+}
+
+// The id that the cases write, with four different bytes.
+constexpr crucible::perf::GlobalProcessId kWatched{0x04030201};
+
+// True when the constants that the load writes hold kWatched at the byte first,
+// and the byte of the object at each other place.
+[[nodiscard]] bool has_the_id_at(perf::ObjectMap const& map, ::fixy::View<std::uint8_t const> written,
+                                 std::uint64_t first) noexcept {
+    if (written.size() != map.constants.size()) return false;
+    for (std::size_t position = 0; position < written.size(); ++position) {
+        bool const is_of_the_id = position >= first && position < first + 4;
+        std::uint8_t const expected = is_of_the_id ? ::fixy::wrapping_narrow<std::uint8_t>(position - first + 1)
+                                                   : *map.constants.get(position).expect("the position is inside");
+        if (*written.get(position).expect("the position is inside") != expected) return false;
+    }
+    return true;
+}
+
+// The offset of the symbol target_tgid of the object of bytes, or no value.  The
+// answer comes from the symbol table alone, and the model reads the type records.
+[[nodiscard]] ::fixy::Option<std::uint64_t> symbol_of_the_process(perf::ObjectBytes bytes) noexcept {
+    elf::ElfImage const image = ::crucible::test::object_image(bytes);
+    for (std::uint32_t index = 0; index < image.section_count(); ++index) {
+        elf::SectionHeader const table = ::crucible::test::section_at(image, elf::SectionIndex{index});
+        if (table.type != elf::SectionType::symbol_table) continue;
+        for (std::uint32_t place = 0; place < image.symbol_count(table); ++place) {
+            elf::Symbol const symbol =
+                image.symbol(table, elf::SymbolIndex{place}).expect("the symbol is inside its table");
+            if (image.is_symbol_named(table, symbol, "target_tgid")) return ::fixy::some(std::uint64_t{symbol.value});
+        }
+    }
+    return ::fixy::none;
+}
+
+// The load of each embedded object writes the id of the process at the symbol
+// target_tgid, and it changes no other constant.  The compiler can put a table of
+// its own first, so the place is not always the first word.  An object with no
+// such symbol takes no process.
+void test_writes_the_process_at_its_symbol() {
+    std::size_t watching = 0;
+    std::size_t behind_a_table = 0;
+    ::crucible::test::for_each_embedded_object([&](::fixy::TextView name, perf::ObjectBytes bytes) noexcept {
+        perf::ObjectModel const model = model_of(name, bytes);
+        ::fixy::Option<crucible::perf::GlobalProcessId> const process = ::fixy::some(kWatched);
+        ::fixy::Option<std::uint64_t> const symbol = symbol_of_the_process(bytes);
+        if (symbol.is_none()) {
+            CRUCIBLE_TEST_ASSERT(kTest, model.watched_process.is_none());
+            CRUCIBLE_TEST_ASSERT(kTest, perf::place_watched_process(model, process).err().value_or({}).step
+                                            == perf::LoadStep::process_not_taken);
+            CRUCIBLE_TEST_ASSERT(kTest, perf::place_watched_process(model, ::fixy::none)
+                                            .expect("an object with no constant needs no process")
+                                            .is_none());
+            return;
+        }
+        std::uint64_t const first = ::fixy::Option<std::uint64_t>{symbol}.expect("the test above found the symbol");
+        CRUCIBLE_TEST_ASSERT(kTest, perf::place_watched_process(model, ::fixy::none).err().value_or({}).step
+                                        == perf::LoadStep::process_not_given);
+        ::fixy::Option<perf::WatchedProcess> const watched =
+            perf::place_watched_process(model, process).expect("the object takes the process");
+        std::uint32_t place = 0;
+        std::size_t written = 0;
+        for (perf::ObjectMap const& map : model.maps) {
+            perf::MapPlace const map_place{place++};
+            if (map.constants.is_empty()) continue;
+            ::fixy::HeapArray<std::uint8_t> const constants =
+                perf::copy_constants(allocation(), map, map_place, watched);
+            CRUCIBLE_TEST_ASSERT(kTest, has_the_id_at(map, constants.view(), first));
+            ++written;
+        }
+        CRUCIBLE_TEST_ASSERT(kTest, written == 1);
+        ++watching;
+        behind_a_table += first != 0 ? 1U : 0U;
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, watching != 0);
+    ::fixy::check::pass(kTest,
+                        "  test_writes_the_process_at_its_symbol: {} objects, {} with the process behind a table\n",
+                        watching, behind_a_table);
+}
+
+// The write goes to the place that it names, whatever the compiler of the objects
+// does: in the middle of the constants, and in no map of another place.
+void test_writes_only_the_named_place() {
+    constexpr ::fixy::FixedArray<std::uint8_t, 12> kConstants{9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9};
+    perf::ObjectMap const map{perf::MapDefinition{}, kConstants.view()};
+    for (std::uint32_t const first : ::fixy::FixedArray<std::uint32_t, 3>{0, 4, 8}) {
+        ::fixy::Option<perf::WatchedProcess> const watched = ::fixy::some(
+            perf::WatchedProcess{.place = {.map = perf::MapPlace{1}, .offset = first}, .process = kWatched});
+        ::fixy::HeapArray<std::uint8_t> const own = perf::copy_constants(allocation(), map, perf::MapPlace{1}, watched);
+        CRUCIBLE_TEST_ASSERT(kTest, has_the_id_at(map, own.view(), first));
+        ::fixy::HeapArray<std::uint8_t> const other =
+            perf::copy_constants(allocation(), map, perf::MapPlace{0}, watched);
+        CRUCIBLE_TEST_ASSERT(kTest, has_the_id_at(map, other.view(), kConstants.size()));
+    }
+    ::fixy::check::pass(kTest, "  test_writes_only_the_named_place: PASSED\n");
+}
+
+// A load whose object needs a process, and that gets none, stops before the first
+// call of the kernel, and its text names the constant.
+void test_refuses_a_sense_with_no_process() {
+    namespace eff = ::foundation::effects;
+    using IoBlockCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO, eff::Effect::Block>>;
+    IoBlockCtx const ctx{eff::testing::test()};
+    perf::ObjectModel own = model_of("sched_switch", perf::sched_switch_bpf_object());
+    perf::KernelRecords const records =
+        btf::TargetRecords::order(allocation(), std::move(own.types)).expect("the records of an object have few names");
+    perf::LoadText<512> text{};
+    ::fixy::Result<perf::LoadedObject, perf::ObjectLoadRefusal> const loaded = perf::load_object(
+        ctx, allocation(), model_of("sched_switch", perf::sched_switch_bpf_object()), records,
+        perf::ObjectLoadOptions{}, [](perf::ProgramPlace, perf::ObjectProgram const&) noexcept { return true; }, text);
+    perf::ObjectLoadRefusal const refusal = loaded.err().expect("a sense with no process has no object");
+    CRUCIBLE_TEST_ASSERT(kTest, refusal.step == perf::LoadStep::process_not_given);
+    CRUCIBLE_TEST_ASSERT(kTest, text.place.view() == "target_tgid");
+    ::fixy::check::pass(kTest, "  test_refuses_a_sense_with_no_process: PASSED\n");
 }
 
 }  // namespace
@@ -384,7 +482,10 @@ int main() {
     test_refuses_a_record_between_instructions();
     test_needs_the_release_of_the_index();
     test_refuses_records_that_did_not_read();
-    test_names_and_constants();
+    test_names_of_the_maps();
+    test_writes_the_process_at_its_symbol();
+    test_writes_only_the_named_place();
+    test_refuses_a_sense_with_no_process();
     ::fixy::check::pass(kTest, "test_bpf_load_prepare: all PASSED\n");
     return 0;
 }

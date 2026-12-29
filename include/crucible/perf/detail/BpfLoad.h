@@ -14,7 +14,8 @@
 //   1. The type records of the object.
 //   2. Each map, in the order of the model.  So the place of a map in the model
 //      is its index in the instructions.
-//   3. The first value of the constants, and the end of each write to them.
+//   3. The value of the constants with the id of the watched process, and the
+//      end of each write to them.
 //   4. Each program that wants accepts.  A program of a tracepoint that the
 //      kernel lacks fails its load, so a caller refuses such a program there.
 //
@@ -29,6 +30,14 @@
 //   compiler wrote, and a relocation of the object names the field.  The
 //   prepare finds the field in kernel, the type records of the running kernel,
 //   and writes its offset (fixy/os/BtfCore.h).
+//
+// The watched process
+//   The programs of a sense count the events of the process that the constant
+//   target_tgid names, and they count nothing while it is zero.  The model gives
+//   the place of the constant, and the load writes the id there.  An object with
+//   the constant needs a process, and an object with no such constant takes none.
+//   Each other pair is a refusal before the first call of the kernel, because its
+//   programs would load, attach and tell nothing of the process.
 //
 // The log
 //   The verifier writes its log into the LoadText of the caller, and the
@@ -74,6 +83,10 @@ enum class LoadStep : std::uint8_t {
     kernel_release,
     kernel_records,
     caller_ids,
+    // The object holds target_tgid, and the caller names no process.
+    process_not_given,
+    // The caller names a process, and the object holds no target_tgid.
+    process_not_taken,
 };
 
 // The refusal of a load: the step, the error of the kernel, the place of the
@@ -100,10 +113,16 @@ struct ObjectLoadOptions final {
     // The start of the name of the map of the constants in the kernel, of which
     // the load takes the first 8 characters.
     ::fixy::TextView name{};
-    // The task whose process the first word of the constants names, or no value for
-    // the word of the object.  The perf objects hold the global id of the process
-    // there, whose events a program counts.
+    // The task whose process the programs watch, for an object with the constant
+    // target_tgid, and no value for each other object.
     ::fixy::Option<GlobalTaskRef> watched{};
+};
+
+// The word that the load writes into the constants: the global id of the watched
+// process, at the place of target_tgid.
+struct WatchedProcess final {
+    MapByte place{};
+    GlobalProcessId process{};
 };
 
 // The reason that a program has no prepared form.
@@ -138,11 +157,18 @@ struct PreparedProgram final {
 prepare_program(::foundation::effects::Alloc alloc, ObjectModel const& model, ProgramPlace place,
                 ::fixy::btf::TargetRecords const& kernel, PrepareText& text) noexcept;
 
-// The constants of map with the first word first in place of their own, or no
-// value for a map of fewer than 4 bytes and for no storage.
-[[nodiscard]] ::fixy::Option<::fixy::HeapArray<std::uint8_t>>
-copy_constants(::foundation::effects::Alloc alloc, ObjectMap const& map,
-               ::fixy::Option<std::uint32_t> const& first) noexcept;
+// The place and the id of the process that the programs of model watch, or no value
+// for an object that watches none.  An object that needs a process and gets none
+// gives the refusal process_not_given, and an object that gets a process and takes
+// none gives process_not_taken.
+[[nodiscard]] ::fixy::Result<::fixy::Option<WatchedProcess>, ObjectLoadRefusal>
+place_watched_process(ObjectModel const& model, ::fixy::Option<GlobalProcessId> const& process) noexcept;
+
+// The constants of map, the map at place of its model, with the id of watched at
+// its place.  Each other byte keeps the value of the object.
+[[nodiscard]] ::fixy::HeapArray<std::uint8_t> copy_constants(::foundation::effects::Alloc alloc, ObjectMap const& map,
+                                                             MapPlace place,
+                                                             ::fixy::Option<WatchedProcess> const& watched) noexcept;
 
 // The name of map in the kernel, which takes at most 15 characters.  The
 // constants get the first 8 characters of object before their own name.
@@ -263,12 +289,14 @@ private:
 };
 
 // Makes map, the map at place of its model, whose type records are records.
-// The constants get their value here, and no write follows it.
+// object starts the name of the constants in the kernel.  The constants get their
+// value here, with the id of watched, and no write follows it.
 template <::foundation::effects::IsCtx Ctx>
     requires ::fixy::bpf::CtxFitsBpfCall<Ctx>
 [[nodiscard]] ::fixy::Result<::fixy::bpf::UntypedMap, ObjectLoadRefusal>
 load_map(Ctx const& ctx, ::foundation::effects::Alloc alloc, ObjectMap const& map, MapPlace place,
-         ::fixy::bpf::TypeInfoRef records, ObjectLoadOptions const& options) noexcept {
+         ::fixy::bpf::TypeInfoRef records, ::fixy::TextView object,
+         ::fixy::Option<WatchedProcess> const& watched) noexcept {
     namespace bpf = ::fixy::bpf;
     using ::foundation::os::Errno;
     auto const refuse_at = [place](LoadStep step) noexcept {
@@ -276,7 +304,7 @@ load_map(Ctx const& ctx, ::foundation::effects::Alloc alloc, ObjectMap const& ma
             return ObjectLoadRefusal{.step = step, .error = error, .place = place.raw()};
         };
     };
-    KernelName const name = kernel_name_of(map, options.name);
+    KernelName const name = kernel_name_of(map, object);
     // A map of stack traces has no types, and the constants have the type of
     // their value alone.
     ::fixy::Option<bpf::MapTypeIds> types{};
@@ -293,10 +321,7 @@ load_map(Ctx const& ctx, ::foundation::effects::Alloc alloc, ObjectMap const& ma
                            .map_err(refuse_at(LoadStep::map)));
     bpf::UntypedMap made = std::move(held).consume();
     if (map.constants.is_empty()) return made;
-    ::fixy::Option<std::uint32_t> const first = ::fixy::Option<GlobalTaskRef>{options.watched}.map(
-        [](GlobalTaskRef task) noexcept { return std::to_underlying(task->process()); });
-    CRUCIBLE_LET_ELSE(value, copy_constants(alloc, map, first),
-                      ::fixy::err(refuse_at(LoadStep::constants)(Errno::enomem)));
+    ::fixy::HeapArray<std::uint8_t> const value = copy_constants(alloc, map, place, watched);
     ::fixy::FixedArray<std::uint8_t, sizeof(std::uint32_t)> const key{};
     CRUCIBLE_TRY(
         _, bpf::update_bpf_map_bytes(ctx, made, key.view(), value.view()).map_err(refuse_at(LoadStep::constants)));
@@ -378,6 +403,9 @@ load_parts(Ctx const& ctx, ::foundation::effects::Alloc alloc, ObjectModel const
            ::fixy::FixedText<Capacity>& log) noexcept {
     namespace bpf = ::fixy::bpf;
     using ::foundation::os::Errno;
+    ::fixy::Option<GlobalProcessId> const process =
+        ::fixy::Option<GlobalTaskRef>{options.watched}.map([](GlobalTaskRef task) noexcept { return task->process(); });
+    CRUCIBLE_TRY(watched, place_watched_process(model, process));
     CRUCIBLE_TRY(proof, admit_maps(model, ::foundation::os::running_kernel()));
     CRUCIBLE_TRY(held,
                  bpf::mint_bpf_type_info(ctx, model.types.bytes(), log).map_err([](bpf::LoadRefusal refusal) noexcept {
@@ -390,7 +418,7 @@ load_parts(Ctx const& ctx, ::foundation::effects::Alloc alloc, ObjectModel const
     ::fixy::FixedList<bpf::UntypedMapRef<bpf::map_rights>, bpf::kMostProgramMaps> borrows{};
     std::uint32_t place = 0;
     for (ObjectMap const& map : model.maps) {
-        CRUCIBLE_TRY(made, load_map(ctx, alloc, map, MapPlace{place}, records.ref(), options));
+        CRUCIBLE_TRY(made, load_map(ctx, alloc, map, MapPlace{place}, records.ref(), options.name, watched));
         if (borrows.append(made.ref()).is_err()) {
             return ::fixy::err(ObjectLoadRefusal{.step = LoadStep::map, .error = Errno::e2big, .place = place});
         }

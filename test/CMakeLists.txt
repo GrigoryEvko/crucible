@@ -1118,7 +1118,10 @@ if(CRUCIBLE_HAVE_BPF)
   # loads the trace objects.  The runs have the label bpf of the smoke tests
   # below.
   crucible_test(test_bpf_load)
-  set(_bpf_load_tests test_bpf_load)
+  # Each sense that watches a process counts the known events of its own process,
+  # and it counts none of a child.
+  crucible_test(test_bpf_watched_process)
+  set(_bpf_load_tests test_bpf_load test_bpf_watched_process)
   foreach(_bpf_rights network steal_time)
     crucible_part_test(test_bpf_load_${_bpf_rights} test_bpf_load ${_bpf_rights})
     list(APPEND _bpf_load_tests test_bpf_load_${_bpf_rights})

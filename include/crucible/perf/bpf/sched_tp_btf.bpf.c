@@ -78,10 +78,10 @@ int handle_sched_switch_btf(u64* ctx) {
     __u32 next_pid = BPF_CORE_READ(next, pid);
 
     /* The target_tgid != 0 conjunct is the same guard is_target() carries,
-     * for the same reason: a target_tgid of 0 means the userspace .rodata
-     * rewrite never happened, and the idle task's tgid is also 0, so without
-     * it every switch out of swapper matches and fills switch_start,
-     * switch_stack and cs_count with idle-task records. is_target() itself
+     * for the same reason: a target_tgid of 0 means that no loader wrote the
+     * id, and the idle task's tgid is also 0, so without it every switch out
+     * of swapper matches and fills switch_start, switch_stack and cs_count
+     * with idle-task records. is_target() itself
      * cannot be called here because it reads bpf_get_current_pid_tgid(),
      * while this filter tests prev, which the tracepoint hands over
      * explicitly. */

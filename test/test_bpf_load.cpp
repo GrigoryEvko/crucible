@@ -112,13 +112,16 @@ enum class Programs : std::uint8_t {
     all,
 };
 
-// The load of the maps of model and of the programs that wanted names.
+// The load of the maps of model and of the programs that wanted names.  An object
+// that watches a process gets the one of task.
 [[nodiscard]] ::fixy::Result<perf::LoadedObject, perf::ObjectLoadRefusal>
 load(::fixy::TextView name, perf::ObjectModel model, perf::KernelRecords const& kernel, perf::GlobalTaskRef task,
      Programs wanted, LoadText& text) noexcept {
     auto const caps = eff::testing::test();
     IoBlockCtx const ctx{caps};
-    perf::ObjectLoadOptions const options{.name = name, .watched = ::fixy::some(task)};
+    ::fixy::Option<perf::GlobalTaskRef> watched{};
+    if (model.watched_process.is_some()) watched = ::fixy::some(task);
+    perf::ObjectLoadOptions const options{.name = name, .watched = watched};
     return perf::load_object(
         ctx, caps.alloc, std::move(model), kernel, options,
         [wanted](perf::ProgramPlace, perf::ObjectProgram const&) noexcept { return wanted == Programs::all; }, text);

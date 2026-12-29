@@ -20,6 +20,10 @@
 //              section, as the kernel takes them
 //   records    the records of the functions, of the lines and of the field
 //              offsets of the programs
+//   watched    the place of the constant target_tgid, which names the process
+//              whose events the programs count, when the object holds one.  The
+//              model finds it by its name, because the compiler puts constants
+//              of its own, such as the table of a switch, in the same section
 //
 // The layout of the data sections
 //   The compiler leaves the size of a data section and the offsets of its
@@ -94,6 +98,7 @@ enum class ModelRefusal : std::uint8_t {
     relocation_past_the_programs,
     relocation_of_another_instruction,
     relocation_symbol_unknown,
+    watched_process_broken,
 };
 
 // What the index of a refusal counts: nothing, the sections of the object, the
@@ -181,6 +186,9 @@ struct ObjectModel final {
     ::fixy::SegmentList<ObjectMap> maps{};
     ::fixy::SegmentList<ObjectProgram> programs{};
     ::fixy::SegmentList<ObjectUse> uses{};
+    // The first byte of the constant target_tgid, a word of 4 bytes inside the
+    // constants, or no value for an object that watches no process.
+    ::fixy::Option<MapByte> watched_process{};
 };
 
 // The model of the object of bytes.  Complexity: linear in the bytes, and for
