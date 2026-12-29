@@ -10,6 +10,7 @@
 #include <foundation/StartOrder.h>
 #include <foundation/core/CallRef.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Convert.h>
 #include <foundation/os/Errno.h>
 #include <foundation/reflect/EnumName.h>
 
@@ -41,14 +42,14 @@ constexpr std::uint8_t kHoldsRecord = std::uint8_t{1} << 7;
 constexpr std::uint8_t kPlaceBits = (std::uint8_t{1} << kThreadExitPlaces) - 1;
 
 [[nodiscard]] constexpr std::uint8_t bit_of(ThreadExitPlace place) noexcept {
-    return static_cast<std::uint8_t>(std::uint8_t{1} << static_cast<std::uint8_t>(place));
+    return core::wrapping_narrow<std::uint8_t>(1U << static_cast<std::uint8_t>(place));
 }
 
 void set_bits(std::uint8_t bits) noexcept {
-    detail::thread_exit_bits = static_cast<std::uint8_t>(detail::thread_exit_bits | bits);
+    detail::thread_exit_bits = core::wrapping_narrow<std::uint8_t>(detail::thread_exit_bits | bits);
 }
 void clear_bits(std::uint8_t bits) noexcept {
-    detail::thread_exit_bits = static_cast<std::uint8_t>(detail::thread_exit_bits & ~bits);
+    detail::thread_exit_bits = core::wrapping_narrow<std::uint8_t>(detail::thread_exit_bits & ~bits);
 }
 
 // Runs the hook of each place whose bit is set, in the order of the places.  A
@@ -59,7 +60,7 @@ void run_waiting_hooks() noexcept {
         std::uint8_t const waiting = detail::thread_exit_bits & kPlaceBits;
         if (waiting == 0) return;
         int const place = __builtin_ctz(waiting);
-        clear_bits(static_cast<std::uint8_t>(1U << place));
+        clear_bits(core::wrapping_narrow<std::uint8_t>(1U << place));
         detail::thread_exit_door.hooks[place].load_acquire()();
     }
 }

@@ -64,8 +64,8 @@ using ClockResult = core::Result<os::KernelTimespec, os::Errno>;
     return model::detail::futex_wake_(model::Address{word.raw()}, count, site);
 }
 
-// The destructor of the thread key of the base.  Its one write is in a start step.
-constinit void (*destructor_of_key)(void*) = nullptr;
+// The destructor of the thread key of the base.
+constinit model::Address destructor_of_key{std::uint64_t{0}};
 
 // A zero is the good end of a registration in the C library.
 [[nodiscard]] int hook_in_execution(model::ExitHook hook) noexcept {
@@ -75,6 +75,12 @@ constinit void (*destructor_of_key)(void*) = nullptr;
 
 void refuse_in_execution(::fixy::TextView call) noexcept {
     if (model::detail::is_running_()) model::detail::refuse_call_(call);
+}
+// The base makes its one key in a start step, before the first execution, so an
+// execution makes none.
+void keep_destructor_of_key(model::Address destructor) noexcept {
+    refuse_in_execution("pthread_key_create");
+    destructor_of_key = destructor;
 }
 [[nodiscard]] int code_after_execution(int code) noexcept {
     refuse_in_execution("_exit");
@@ -199,19 +205,15 @@ CRUCIBLE_MODEL_CHECKED(__memmove_chk, __builtin_memmove, void const*)
 CRUCIBLE_MODEL_CHECKED(__memset_chk, __builtin_memset, int)
 
 // The destructor of a thread key runs at the end of the fiber that gave the key a value.
-// The base makes its one key in a start step, before the first execution, so an
-// execution makes none.  A program that gives the key two values in one thread gets two
-// runs, and the door of the base then finds no hook at the second one.
+// A program that gives the key two values in one thread gets two runs, and the door of the
+// base then finds no hook at the second one.
 CRUCIBLE_MODEL_WRAP(int, pthread_key_create, (unsigned int* key, void (*destructor)(void*))) {
-    refuse_in_execution("pthread_key_create");
-    destructor_of_key = destructor;
-    return CRUCIBLE_MODEL_REAL(pthread_key_create)(key, destructor);
+    return (keep_destructor_of_key(model::Address{reinterpret_cast<std::uint64_t>(destructor)}),
+            CRUCIBLE_MODEL_REAL(pthread_key_create)(key, destructor));
 }
 CRUCIBLE_MODEL_WRAP(int, pthread_setspecific, (unsigned int key, void const* value)) {
     return model::detail::is_running_()
-             ? hook_in_execution(
-                   model::ExitHook{.call = model::Address{reinterpret_cast<std::uint64_t>(destructor_of_key)},
-                                   .argument = model::address_of(value)})
+             ? hook_in_execution(model::ExitHook{.call = destructor_of_key, .argument = model::address_of(value)})
              : CRUCIBLE_MODEL_REAL(pthread_setspecific)(key, value);
 }
 
@@ -241,6 +243,10 @@ CRUCIBLE_MODEL_REFUSED(int, pthread_create, "pthread_create",
                        (thread, attributes, entry, argument))
 CRUCIBLE_MODEL_REFUSED(int, pthread_atfork, "pthread_atfork", (void (*before)(), void (*parent)(), void (*child)()),
                        (before, parent, child))
+// The base calls it only in a process with no free thread key.
+CRUCIBLE_MODEL_REFUSED(int, __cxa_thread_atexit_impl, "__cxa_thread_atexit_impl",
+                       (void (*destructor)(void*), void const* object, void* object_symbol),
+                       (destructor, object, object_symbol))
 CRUCIBLE_MODEL_REFUSED(pid_t, fork, "fork", (), ())
 CRUCIBLE_MODEL_REFUSED(int, kill, "kill", (pid_t process, int number), (process, number))
 CRUCIBLE_MODEL_REFUSED(void*, dlopen, "dlopen", (char const* name, int mode), (name, mode))
