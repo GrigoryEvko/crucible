@@ -224,7 +224,9 @@ def session_cases(expect: testing.Expect) -> None:
         with pool, farm_near.session(farm_near.OWN_HOST, tree, work, lambda _: None) as handed:
             is_far = compiled(tree, handed, compile_words(tree, "a.cpp", "a.o")) is not None
             expect("a session gives its far host a marker with its first job", is_far and yields(tree))
-        expect("the end of the session leaves no marker", not left_markers(tree))
+        # The far process ends itself after the end of its connection, and the session does not wait for it.
+        is_gone = testing.wait_until(lambda: not left_markers(tree), WAIT_S)
+        expect("the end of the session leaves no marker", is_gone)
 
 
 def option_cases(expect: testing.Expect) -> None:
