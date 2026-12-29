@@ -876,9 +876,9 @@ CRUCIBLE_PURE inline uint64_t feedback_signature(::fixy::View<const FeedbackEdge
 // hash of the Protocol family reads the epsilon by its bits.
 CRUCIBLE_PURE inline uint64_t loopterm_hash(const LoopNode& ln) noexcept {
     struct[[= ::fixy::derive_protocol{}]] Spec {
-        LoopTermKind term_kind;
-        uint32_t repeat_count;
-        float epsilon;
+        LoopTermKind const term_kind;
+        uint32_t const repeat_count;
+        float const epsilon;
     };
     return ::fixy::hash(Spec{ln.term_kind, ln.repeat_count, ln.epsilon}).raw();
 }
@@ -1243,7 +1243,7 @@ using RecipeChoice = ::fixy::Option<FoldableRecipeHash>;
 }
 
 [[nodiscard, gnu::pure]] inline MerkleHash compute_merkle_hash(TraceNode& node) noexcept {
-    uint64_t merkle_hash_state;
+    uint64_t merkle_hash_state = 0;
     switch (node.kind) {
         case TraceNodeKind::REGION:
             merkle_hash_state = node.expect_region()->content_hash.raw();

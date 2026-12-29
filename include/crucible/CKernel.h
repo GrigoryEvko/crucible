@@ -30,7 +30,7 @@ static constexpr uint32_t CKERNEL_TABLE_CAP = 256;
 
 struct CKernelEntry {
     SchemaHash schema_hash;
-    CKernelId id;
+    CKernelId id = CKernelId::OPAQUE;
     // pad0, pad1 and pad2 hold the seven bytes after the identifier, so the
     // entry has no padding byte.  With -ftrivial-auto-var-init=zero, GCC
     // writes zero to each padding hole of each entry of an automatic table,
