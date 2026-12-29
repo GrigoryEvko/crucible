@@ -552,7 +552,9 @@ public:
 
     // The suspicion value of peer at now_ns, or no value for a peer that never gave a
     // heartbeat.  A time before the last heartbeat by more than one expected period comes
-    // from a clock that went back, and it gives no value too.
+    // from a clock that went back, and it gives no value too.  A clock that stands still is
+    // not found: the time since the heartbeat then stays small, so a dead peer keeps its
+    // value.  The caller gives a clock that runs.
     [[nodiscard]] constexpr ::fixy::Option<PhiMilli> suspicion_phi(cog::CogIdentity const& peer,
                                                                    std::uint64_t now_ns) const noexcept {
         return find_peer_slot(slots_, peer.uuid).and_then([&](::fixy::Index<MaxPeers> index) {
@@ -830,6 +832,10 @@ class CompositeHealthScorer : ::foundation::Pinned<CompositeHealthScorer<MaxPeer
     // The state that the evidence of snapshot proves.  best is the highest score that
     // the missing sources leave open.  A bad state needs only the evidence for it, and
     // Healthy and Recovered need a score.
+    //
+    // A bad peer keeps its bad state until its score reaches recovered_at_or_above, so a
+    // score between the two limits does not switch it back and forth.  It can get worse
+    // before that, and it cannot get better.
     [[nodiscard]] constexpr HealthState next_state(HealthState known, HealthSnapshot const& snapshot,
                                                    HealthScore best) const noexcept {
         if (known == HealthState::Permanent) {
@@ -842,15 +848,19 @@ class CompositeHealthScorer : ::foundation::Pinned<CompositeHealthScorer<MaxPeer
         if (snapshot.issues.test(HealthIssue::PhiQuarantine) || best.raw() < policy_.quarantine_below.raw()) {
             return HealthState::Quarantined;
         }
-        if (snapshot.issues.test(HealthIssue::PhiSuspect) || best.raw() < policy_.suspect_below.raw()) {
+        bool const is_suspect =
+            snapshot.issues.test(HealthIssue::PhiSuspect) || best.raw() < policy_.suspect_below.raw();
+        bool const was_bad = known == HealthState::Suspect || known == HealthState::Quarantined;
+        if (was_bad && (is_suspect || best.raw() < policy_.recovered_at_or_above.raw())) {
+            return known;
+        }
+        if (is_suspect) {
             return HealthState::Suspect;
         }
         if (snapshot.score.is_none()) {
             return HealthState::Unknown;
         }
-        bool const was_bad = known == HealthState::Suspect || known == HealthState::Quarantined;
-        return was_bad && best.raw() >= policy_.recovered_at_or_above.raw() ? HealthState::Recovered
-                                                                            : HealthState::Healthy;
+        return was_bad ? HealthState::Recovered : HealthState::Healthy;
     }
 
 public:

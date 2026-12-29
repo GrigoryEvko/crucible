@@ -174,6 +174,59 @@ static_assert(drop_share_ppm(5000, 0) == ::fixy::some(std::uint32_t{1000000}));
 static_assert(drop_share_ppm(0, 100) == ::fixy::some(std::uint32_t{0}));
 static_assert(drop_share_ppm(1, 3) == ::fixy::some(std::uint32_t{250000}));
 
+// The recovery of a bad peer, for a device with a temperature and a link.  Each reading is
+// one temperature and the drops of a million packets, and each one gives a score:
+//   40,000 with no drop   1000       82,000 with no drop    700
+//   80,000 with no drop    750       89,000 with 100,000     25
+struct Reading {
+    std::int32_t millicelsius = 0;
+    std::uint64_t dropped = 0;
+};
+constexpr Reading kPerfect{40000, 0};
+constexpr Reading kMiddle{80000, 0};
+constexpr Reading kSuspect{82000, 0};
+constexpr Reading kTerrible{89000, 100000};
+
+// The state of the peer after a compute for each reading.
+template <class... Readings>
+consteval HealthState state_after_readings(Readings... readings) {
+    auto scorer = mint_topology_health<::fixy::ColdInitCtx, 1, 2, 8>(kInit);
+    cog::CogIdentity const peer = table_peer();
+    HealthSources sources{};
+    sources.set(HealthSource::Thermal);
+    sources.set(HealthSource::Drops);
+    bool is_taken = scorer.declare_sources(kBackground, peer, sources)
+                 && scorer.update_drops(kBackground, peer, drops_after(0, 0, 0));
+    ::fixy::SequenceSource const sequences = ::fixy::mint_sequence_source(kInit);
+    HealthState state = HealthState::Unknown;
+    std::uint64_t count = 0;
+    std::uint64_t dropped = 0;
+    auto const read = [&](Reading reading) {
+        ++count;
+        dropped += reading.dropped;
+        is_taken =
+            scorer.update_thermal(kBackground, peer,
+                                  ThermalSample{.temperature_millicelsius = reading.millicelsius, .sequence = count})
+            && scorer.update_drops(kBackground, peer, drops_after(count * 1000000, dropped, count)) && is_taken;
+        state = scorer.compute(peer, 1000, sequences).peek().state;
+    };
+    (read(readings), ...);
+    return is_taken ? state : HealthState::Permanent;
+}
+
+// A peer that was never bad is Healthy at the middle score, and a bad peer keeps its state
+// there.  It gets better only at a score of recovered_at_or_above.
+static_assert(state_after_readings(kMiddle) == HealthState::Healthy);
+static_assert(state_after_readings(kSuspect) == HealthState::Suspect);
+static_assert(state_after_readings(kSuspect, kMiddle) == HealthState::Suspect);
+static_assert(state_after_readings(kSuspect, kPerfect) == HealthState::Recovered);
+static_assert(state_after_readings(kSuspect, kPerfect, kMiddle) == HealthState::Healthy);
+static_assert(state_after_readings(kSuspect, kTerrible) == HealthState::Quarantined);
+static_assert(state_after_readings(kTerrible) == HealthState::Quarantined);
+static_assert(state_after_readings(kTerrible, kSuspect) == HealthState::Quarantined);
+static_assert(state_after_readings(kTerrible, kMiddle) == HealthState::Quarantined);
+static_assert(state_after_readings(kTerrible, kPerfect) == HealthState::Recovered);
+
 }  // namespace detail::evidence_check
 
 // The value 0 of the state is Unknown, and a default snapshot has no score.

@@ -24,6 +24,7 @@
 // in both directions: a clock that went back by more than the bound
 // proves nothing about the time since the fact. A smaller step back,
 // such as a read that took its time before the fact, keeps the state.
+// A clock that stands still is not found, because no time then passes.
 //
 // A load rises only to the load that a proof names. Two facts prove.
 // A snapshot that is young enough and has a score proves the state that
@@ -451,7 +452,9 @@ class QuarantinePolicy : public ::foundation::Pinned<QuarantinePolicy<MaxCogs, M
         }
         if (health.state == topology::HealthState::Suspect || is_at_or_below(config_.suspect_at_or_below)) {
             signals.set(QuarantineSignal::HealthSuspect);
-            return is_proof(graded) ? QuarantineState::Suspect : after_suspicion(slot.state);
+            // A Quarantined Cog leaves only through its probes or the operator.
+            bool const can_prove = is_proof(graded) && slot.state != QuarantineState::Quarantined;
+            return can_prove ? QuarantineState::Suspect : after_suspicion(slot.state);
         }
         if (health.state == topology::HealthState::Unknown || !is_proof(graded)) {
             signals.set(QuarantineSignal::NoHealthData);
@@ -512,7 +515,8 @@ public:
                         QuarantineState decided = slot.state;
                         if (cls == topology::FailureClass::BidiFailed) {
                             slot.signals.set(QuarantineSignal::AsymmetricDead);
-                            decided = QuarantineState::Quarantined;
+                            // Only the operator takes a Cog out of Permanent.
+                            if (slot.state != QuarantineState::Permanent) decided = QuarantineState::Quarantined;
                         } else if (cls == topology::FailureClass::TxBroken || cls == topology::FailureClass::RxBroken) {
                             slot.signals.set(QuarantineSignal::AsymmetricSuspect);
                             decided = after_suspicion(slot.state);
