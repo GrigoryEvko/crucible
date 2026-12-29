@@ -1,9 +1,9 @@
 // The bodies of the cold and background members of crucible/BackgroundThread.h:
 // the start and the stop of the pipeline thread, the thread body, the
 // channels and the four pipeline stages.  The trace graph build is in
-// src/BackgroundThreadTraceBuild.cpp, the memory plan is in
-// src/BackgroundThreadMemoryPlan.cpp, and the turns of the purge of the host
-// are in src/BackgroundThreadPurge.cpp.
+// src/BackgroundThreadTraceBuild.cpp, the memory plan and the publish of a region
+// are in src/BackgroundThreadMemoryPlan.cpp, and the turns of the purge of the
+// host are in src/BackgroundThreadPurge.cpp.
 //
 // Only this translation unit instantiates the pipeline: run_pipeline_ holds
 // the body of run_in_row, over fixy::BgLoadCtx, the one context that admits
@@ -831,98 +831,6 @@ bool BackgroundThread::has_room_after_sweep_(PublishStage const& stage) {
         sweep_regions_(stage, (*region_marks_)(PublishStage{}));
     }
     return !is_store_full_(stage);
-}
-
-// The node and the plan go into the arena of the parts of the region.  The
-// memory goes to a slot of the region store before the region becomes
-// visible, so each region that a holder can name has an owner.  When a full
-// store has no room after its sweep, the publish discards the region, as a
-// reset discards a stale region, and counts it in regions_dropped_full_.
-//
-// The parcel moves out of the parts into a frame for the build of the node
-// and the plan, and back in before the parts move to the store.  The Box of
-// the parcel holds the arena on the heap, so neither move moves a node.  The
-// frame gives each run of the parcel as a run of the frame, so the node and
-// the plan link only runs of their own arena.  The build of insert_with_key
-// gets the key of the free slot: the push of the region into the uncompiled
-// queue takes that key, and the record holds it.  The region becomes visible
-// after the insert.  Only the publish stage reads the queue, so no reader of
-// the queue finds the key before its region is in the store.
-//
-// Complexity: O(1) for the insert, and the sweep (sweep_regions_).
-void BackgroundThread::publish_region(MakeRegionCtx const& ctx, PublishStage const& stage, PlannedRegion planned,
-                                      StreamPoint reset_point, IterationDetector::ForwardOwner forward) {
-    if (!has_room_after_sweep_(stage)) [[unlikely]] {
-        ++regions_dropped_full_;
-        return;
-    }
-
-    // The parts of a build hold their parcel by value, so the frame takes it
-    // with no test.  A region with no figures has no plan, so it stays on
-    // eager.
-    auto [built, region_figures] = std::move(planned).open();
-    ContentHash const content_hash = built.content_hash;
-    FoldableNumericsHash const numerics = built.numerics;
-    auto made = ::foundation::core::with_arena_frame(
-        std::move(built.parcel),
-        [alloc = ctx.cap().alloc, target = plan_target_(), content_hash, numerics,
-         figures = region_figures](auto& frame, auto& ops, auto& /*metas*/, auto& /*scalars*/, auto& /*producers*/,
-                                   auto& /*slot_ids*/, auto& slots, auto& /*tails*/) noexcept {
-            const auto node = mint_dag_node<RegionNode>(alloc, frame);
-            init_region_node(frame, node, ops, content_hash, numerics);
-            for (PlanFigures const& planned_figures : figures) {
-                // The plan, its slots and the region are of the frame, so the
-                // stores link the plan of the region in its own arena.
-                const auto plan = frame.template make<MemoryPlan>(alloc);
-                BackgroundThread::write_plan_fields_(*plan, target, planned_figures);
-                frame.store(plan, &MemoryPlan::slots, slots);
-                frame.store(node, &RegionNode::plan, plan);
-            }
-            recompute_merkle(*node);
-            return node.weaken();
-        });
-    const DagRef<RegionNode> region = made.at(::fixy::index<0>());
-    BuiltRegion parts{BuiltRegion::Parts{
-        .parcel = std::move(made.at(::fixy::index<1>())), .content_hash = content_hash, .numerics = numerics}};
-
-    // The sweep reads the new region, and the region that its push took out of
-    // the queue.  The build captures the queue and no part of this object, so
-    // it reaches no map of the store (the gate of insert_with_key).
-    ::fixy::Option<RegionKey> pushed_out{};
-    auto build_memory = [&queue = uncompiled_regions_, &stage, &pushed_out, &parts, region, reset_point,
-                         forward](RegionKey own) noexcept {
-        QueuePush<RegionKey> pushed = queue.push(stage, region, own);
-        pushed_out = pushed.pushed_out;
-        return RegionMemory{
-            .parts = std::move(parts),
-            .queued = std::move(pushed.queued),
-            .published = PublishedRegion{.key = own, .region = region, .reset_point = reset_point, .forward = forward}};
-    };
-    // The test of a full store above runs before the build of the node, so
-    // the insert finds a free slot.  A NoFreeSlot discards the region as the
-    // test does, and the parts end here.
-    region_store_
-        .with(stage, [build = std::move(build_memory)](
-                         RegionStore& store) mutable noexcept { return store.insert_with_key(std::move(build)); })
-        .match(
-            [this, &ctx, &stage, &pushed_out](RegionKey key) noexcept {
-                // The arm writes this owner, so the match reads a copy of
-                // the key: the owner holds sums of the type of the key.
-                ::fixy::Option<RegionKey>{pushed_out}.match(
-                    [this, &stage](RegionKey out) noexcept { list_for_sweep_(stage, out); }, [] noexcept {});
-                append_swept_key_(key);
-                last_published_ = ::fixy::some(key);
-
-                // The callback gets a proof of its own, which dies with the
-                // call, and the record in the slot of the store, whose address
-                // it can keep while the store holds the region.
-                region_store_.with(stage, [ready = region_ready_, &ctx, key](RegionStore& store) noexcept {
-                    (*ready)(ctx, PublishStage{},
-                             store.get(key).expect("the insert above put the region in the store")->published);
-                });
-                sweep_regions_(stage, (*region_marks_)(PublishStage{}));
-            },
-            [this](auto /*no_free_slot*/) noexcept { ++regions_dropped_full_; });
 }
 
 void BackgroundThread::append_swept_key_(RegionKey key) noexcept {

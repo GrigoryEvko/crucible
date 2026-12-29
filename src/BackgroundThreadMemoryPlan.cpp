@@ -1,6 +1,7 @@
 // The bodies of the memory plan: the packing that gives each internal slot of a
-// region its offset in one pool (src/PlanPacking.h), and its doors
-// compute_memory_plan and PlannedRegion::pack of crucible/BackgroundThread.h.
+// region its offset in one pool (src/PlanPacking.h), its doors
+// compute_memory_plan and PlannedRegion::pack of crucible/BackgroundThread.h, and
+// publish_region, which makes the node and the plan of a packed region.
 // The judgments of a plan that crucible/PlanLoad.h declares stand in
 // src/PlanLoad.cpp, and src/PlanLives.h holds the parts that the two units share.
 //
@@ -353,18 +354,16 @@ PlanPacking::PlanPacking(BuiltRegion::Parts&& parts, SlotPacking&& packing) noex
 // The parts of a build hold their parcel by value, so the frame takes it with no
 // test.
 RegionPacker::Step RegionPacker::start(::foundation::effects::Alloc a, BuiltRegion::Parts built) noexcept {
-    auto begun = ::foundation::core::with_arena_frame(
+    auto [begun, parcel] = ::foundation::core::with_arena_frame(
         std::move(built.parcel),
         [a](auto& /*frame*/, auto& /*ops*/, auto& /*metas*/, auto& /*scalars*/, auto& /*producers*/, auto& /*slot_ids*/,
             auto& slots, auto& /*tails*/) noexcept -> ::fixy::Option<Begun> {
             if (slots.size() == 0) return ::fixy::none;
             return ::fixy::some(begin_(a, slots.view()));
         });
-    BuiltRegion::Parts parts{.parcel = std::move(begun.at(::fixy::index<1>())),
-                             .content_hash = built.content_hash,
-                             .numerics = built.numerics};
-    CRUCIBLE_LET_ELSE(first, std::move(begun.at(::fixy::index<0>())),
-                      Step{PlannedRegion{std::move(parts), ::fixy::Option<PlanFigures>{}}});
+    BuiltRegion::Parts parts{
+        .parcel = std::move(parcel), .content_hash = built.content_hash, .numerics = built.numerics};
+    CRUCIBLE_LET_ELSE(first, std::move(begun), Step{PlannedRegion{std::move(parts), ::fixy::Option<PlanFigures>{}}});
     return std::move(first).match(
         [&parts](SlotPacking packing) noexcept { return Step{PlanPacking{std::move(parts), std::move(packing)}}; },
         [&parts](SlotPacking::End end) noexcept { return Step{PlannedRegion{std::move(parts), std::move(end).ok()}}; });
@@ -373,20 +372,18 @@ RegionPacker::Step RegionPacker::start(::foundation::effects::Alloc a, BuiltRegi
 template <class Pace>
 RegionPacker::Step RegionPacker::advance_(PlanPacking packing, ::foundation::effects::Alloc a,
                                           Pace const& pace) noexcept {
-    auto advanced = ::foundation::core::with_arena_frame(
+    auto [end, parcel] = ::foundation::core::with_arena_frame(
         std::move(packing.parts_.parcel),
         [a, &pace, &slot_packing = packing.packing_](auto& /*frame*/, auto& /*ops*/, auto& /*metas*/, auto& /*scalars*/,
                                                      auto& /*producers*/, auto& /*slot_ids*/, auto& slots,
                                                      auto& /*tails*/) noexcept -> ::fixy::Option<SlotPacking::End> {
             for (;;) {
-                ::fixy::Option<SlotPacking::End> end = slot_packing.advance(a, slots.view(), pace);
-                if (end.is_some() || pace.is_over()) return end;
+                ::fixy::Option<SlotPacking::End> packed = slot_packing.advance(a, slots.view(), pace);
+                if (packed.is_some() || pace.is_over()) return packed;
             }
         });
-    BuiltRegion::Parts parts{.parcel = std::move(advanced.at(::fixy::index<1>())),
-                             .content_hash = packing.parts_.content_hash,
-                             .numerics = packing.parts_.numerics};
-    ::fixy::Option<SlotPacking::End> end = std::move(advanced.at(::fixy::index<0>()));
+    BuiltRegion::Parts parts{
+        .parcel = std::move(parcel), .content_hash = packing.parts_.content_hash, .numerics = packing.parts_.numerics};
     if (end.is_none()) return PlanPacking{std::move(parts), std::move(packing.packing_)};
     return PlannedRegion{std::move(parts), std::move(end).expect("the test above found the end").ok()};
 }
@@ -398,17 +395,16 @@ RegionPacker::Step RegionPacker::step(PlanPacking packing, ::foundation::effects
 }
 
 PlannedRegion RegionPacker::run(::foundation::effects::Alloc a, BuiltRegion::Parts built, PackingSteps steps) noexcept {
-    auto packed = ::foundation::core::with_arena_frame(
+    auto [figures, parcel] = ::foundation::core::with_arena_frame(
         std::move(built.parcel),
         [a, steps](auto& /*frame*/, auto& /*ops*/, auto& /*metas*/, auto& /*scalars*/, auto& /*producers*/,
                    auto& /*slot_ids*/, auto& slots, auto& /*tails*/) noexcept -> ::fixy::Option<PlanFigures> {
             if (slots.size() == 0) return ::fixy::none;
             return run_slots(a, slots.view(), steps).ok();
         });
-    return PlannedRegion{BuiltRegion::Parts{.parcel = std::move(packed.at(::fixy::index<1>())),
-                                            .content_hash = built.content_hash,
-                                            .numerics = built.numerics},
-                         packed.at(::fixy::index<0>())};
+    return PlannedRegion{
+        BuiltRegion::Parts{.parcel = std::move(parcel), .content_hash = built.content_hash, .numerics = built.numerics},
+        figures};
 }
 
 SlotPacking::End RegionPacker::run_slots(::foundation::effects::Alloc a, ::fixy::View<TensorSlot> slots,
@@ -440,6 +436,98 @@ void BackgroundThread::write_plan_fields_(MemoryPlan& plan, PlanTarget const& ta
     plan.device_capability = target.device_capability.value();
     plan.rank = target.rank;
     plan.world_size = target.world_size;
+}
+
+// The node and the plan go into the arena of the parts of the region.  The
+// memory goes to a slot of the region store before the region becomes
+// visible, so each region that a holder can name has an owner.  When a full
+// store has no room after its sweep, the publish discards the region, as a
+// reset discards a stale region, and counts it in regions_dropped_full_.
+//
+// The parcel moves out of the parts into a frame for the build of the node
+// and the plan, and back in before the parts move to the store.  The Box of
+// the parcel holds the arena on the heap, so neither move moves a node.  The
+// frame gives each run of the parcel as a run of the frame, so the node and
+// the plan link only runs of their own arena.  The build of insert_with_key
+// gets the key of the free slot: the push of the region into the uncompiled
+// queue takes that key, and the record holds it.  The region becomes visible
+// after the insert.  Only the publish stage reads the queue, so no reader of
+// the queue finds the key before its region is in the store.
+//
+// Complexity: O(1) for the insert, and the sweep (sweep_regions_).
+void BackgroundThread::publish_region(MakeRegionCtx const& ctx, PublishStage const& stage, PlannedRegion planned,
+                                      StreamPoint reset_point, IterationDetector::ForwardOwner forward) {
+    if (!has_room_after_sweep_(stage)) [[unlikely]] {
+        ++regions_dropped_full_;
+        return;
+    }
+
+    // The parts of a build hold their parcel by value, so the frame takes it
+    // with no test.  A region with no figures has no plan, so it stays on
+    // eager.
+    auto [built, region_figures] = std::move(planned).open();
+    ContentHash const content_hash = built.content_hash;
+    FoldableNumericsHash const numerics = built.numerics;
+    auto made = ::foundation::core::with_arena_frame(
+        std::move(built.parcel),
+        [alloc = ctx.cap().alloc, target = plan_target_(), content_hash, numerics,
+         figures = region_figures](auto& frame, auto& ops, auto& /*metas*/, auto& /*scalars*/, auto& /*producers*/,
+                                   auto& /*slot_ids*/, auto& slots, auto& /*tails*/) noexcept {
+            const auto node = mint_dag_node<RegionNode>(alloc, frame);
+            init_region_node(frame, node, ops, content_hash, numerics);
+            for (PlanFigures const& planned_figures : figures) {
+                // The plan, its slots and the region are of the frame, so the
+                // stores link the plan of the region in its own arena.
+                const auto plan = frame.template make<MemoryPlan>(alloc);
+                BackgroundThread::write_plan_fields_(*plan, target, planned_figures);
+                frame.store(plan, &MemoryPlan::slots, slots);
+                frame.store(node, &RegionNode::plan, plan);
+            }
+            recompute_merkle(*node);
+            return node.weaken();
+        });
+    const DagRef<RegionNode> region = made.at(::fixy::index<0>());
+    BuiltRegion parts{BuiltRegion::Parts{
+        .parcel = std::move(made.at(::fixy::index<1>())), .content_hash = content_hash, .numerics = numerics}};
+
+    // The sweep reads the new region, and the region that its push took out of
+    // the queue.  The build captures the queue and no part of this object, so
+    // it reaches no map of the store (the gate of insert_with_key).
+    ::fixy::Option<RegionKey> pushed_out{};
+    auto build_memory = [&queue = uncompiled_regions_, &stage, &pushed_out, &parts, region, reset_point,
+                         forward](RegionKey own) noexcept {
+        QueuePush<RegionKey> pushed = queue.push(stage, region, own);
+        pushed_out = pushed.pushed_out;
+        return RegionMemory{
+            .parts = std::move(parts),
+            .queued = std::move(pushed.queued),
+            .published = PublishedRegion{.key = own, .region = region, .reset_point = reset_point, .forward = forward}};
+    };
+    // The test of a full store above runs before the build of the node, so
+    // the insert finds a free slot.  A NoFreeSlot discards the region as the
+    // test does, and the parts end here.
+    region_store_
+        .with(stage, [build = std::move(build_memory)](
+                         RegionStore& store) mutable noexcept { return store.insert_with_key(std::move(build)); })
+        .match(
+            [this, &ctx, &stage, &pushed_out](RegionKey key) noexcept {
+                // The arm writes this owner, so the match reads a copy of
+                // the key: the owner holds sums of the type of the key.
+                ::fixy::Option<RegionKey>{pushed_out}.match(
+                    [this, &stage](RegionKey out) noexcept { list_for_sweep_(stage, out); }, [] noexcept {});
+                append_swept_key_(key);
+                last_published_ = ::fixy::some(key);
+
+                // The callback gets a proof of its own, which dies with the
+                // call, and the record in the slot of the store, whose address
+                // it can keep while the store holds the region.
+                region_store_.with(stage, [ready = region_ready_, &ctx, key](RegionStore& store) noexcept {
+                    (*ready)(ctx, PublishStage{},
+                             store.get(key).expect("the insert above put the region in the store")->published);
+                });
+                sweep_regions_(stage, (*region_marks_)(PublishStage{}));
+            },
+            [this](auto /*no_free_slot*/) noexcept { ++regions_dropped_full_; });
 }
 
 // The caller stores the slots in the plan with the frame of the plan, so the
