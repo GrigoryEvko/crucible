@@ -13,7 +13,7 @@
 //   - A range of a file finds a place beside the full places of memory.  In a table alone, such a range takes also
 //     the places of memory, and a range of memory takes no place of a file.
 //   - A full table loses a range and counts it, and the process goes on.  So does a range that no word can name.
-//   - The ranges that wait together have guard marks on at most kMarkedBytes, and the frames of each range go back.
+//   - The door marks at most kMarkedBytes until the table is empty again, and the frames of each range go back.
 //   - A guarded region and a fenced region whose access the kernel refuses give their error, and their range waits.
 //   - An error other than enomem ends the process, at the end of the owner and at a later try.
 //   - Two threads end ranges side by side, one with refusals.  Some later ends empty the table.
@@ -29,6 +29,7 @@
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <fixy/os/OwnedMmap.h>
+#include <fixy/os/OwnedThread.h>
 #include <fixy/os/Process.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/Brand.h>
@@ -147,15 +148,42 @@ void end_an_owned_map() noexcept {
     ::foundation::linear::drop(std::move(owner));
 }
 
-// Runs Body on a thread of its own, after a filter that refuses the unmaps of that thread.
+// The bodies that ended with refusals, and the word that ends their threads.
+constinit core::Atomic<std::uint32_t> bodies_ended{0};
+constinit core::Atomic<bool> can_threads_end{false};
+
+// A thread that ran a body with refusals.  The join of a thread ends the memory of its signal stack on the joiner, which
+// has no filter, and that end tries the ranges that wait.  So the thread stays until this object ends, after the checks
+// of its case.
+class RefusedThread final {
+public:
+    explicit RefusedThread(::fixy::thread::OwnedThread thread) noexcept : thread_{std::move(thread)} {}
+    RefusedThread(RefusedThread const&) = delete("a thread has one owner");
+    RefusedThread& operator=(RefusedThread const&) = delete("a thread has one owner");
+    ~RefusedThread() { can_threads_end.store_release(true); }
+
+private:
+    ::fixy::thread::OwnedThread thread_;
+};
+
+// Runs Body on a thread of its own, after a filter that refuses the unmaps of that thread, and gives the thread, which
+// makes no call after the body.
 template <auto Body>
-void run_with_refusals() noexcept {
+[[nodiscard]] RefusedThread run_with_refusals() noexcept {
     ::fixy::BgLoadCtx const bg{eff::testing::bg()};
-    ::fixy::thread::run_joined(bg, ::fixy::thread::ThreadOptions{}, [] noexcept {
-        refuse_unmaps_of(refused_bytes());
-        refuse_unmaps_of(other_refused_bytes());
-        Body();
-    }).expect("the host starts the thread of the test");
+    std::uint32_t const before = bodies_ended.load_acquire();
+    ::fixy::thread::OwnedThread thread =
+        ::fixy::thread::mint_owned_thread(bg, ::fixy::thread::ThreadOptions{}, [] noexcept {
+            refuse_unmaps_of(refused_bytes());
+            refuse_unmaps_of(other_refused_bytes());
+            Body();
+            static_cast<void>(bodies_ended.fetch_add_acq_rel(1));
+            while (!can_threads_end.load_acquire())
+                CRUCIBLE_SPIN_PAUSE;
+        }).expect("the host starts the thread of the test");
+    while (bodies_ended.load_acquire() == before)
+        CRUCIBLE_SPIN_PAUSE;
+    return RefusedThread{std::move(thread)};
 }
 
 template <std::uint32_t Count>
@@ -219,7 +247,7 @@ namespace {
 
 void a_refused_end_keeps_the_range(TestRunnerCtx const& test) {
     bool const has_run = runs_in_a_child(test, [&test] noexcept {
-        run_with_refusals<&end_reservations<1>>();
+        RefusedThread const refused = run_with_refusals<&end_reservations<1>>();
         std::uint64_t const first = last_first_byte.load_acquire();
         CRUCIBLE_TEST_ASSERT(test, has_counts(1, 0) && is_mapped(test, first));
         CRUCIBLE_TEST_ASSERT(test, reads_zero_late(test, first) == !has_marks());
@@ -231,7 +259,7 @@ void a_refused_end_keeps_the_range(TestRunnerCtx const& test) {
 
 void an_end_tries_some_ranges(TestRunnerCtx const& test) {
     bool const has_run = runs_in_a_child(test, [&test] noexcept {
-        run_with_refusals<&end_reservations<2 * os::kTriesOfOneEnd + 1>>();
+        RefusedThread const refused = run_with_refusals<&end_reservations<2 * os::kTriesOfOneEnd + 1>>();
         CRUCIBLE_TEST_ASSERT(test, has_counts(2 * os::kTriesOfOneEnd + 1, 0));
         end_an_owner();
         CRUCIBLE_TEST_ASSERT(test, has_counts(os::kTriesOfOneEnd + 1, 0));
@@ -256,7 +284,7 @@ void end_refused_ranges_first() noexcept {
 
 void a_refused_range_does_not_stop_the_tries(TestRunnerCtx const& test) {
     bool const has_run = runs_in_a_child(test, [&test] noexcept {
-        run_with_refusals<&end_refused_ranges_first>();
+        RefusedThread const refused = run_with_refusals<&end_refused_ranges_first>();
         refuse_unmaps_of(refused_bytes());
         CRUCIBLE_TEST_ASSERT(test, has_counts(2 * os::kTriesOfOneEnd, 0));
         // Two ends try each range one time, and the end that meets only refusals goes on behind them.
@@ -288,7 +316,7 @@ void run_a_queue() noexcept {
 
 void a_queue_of_owners_loses_no_range(TestRunnerCtx const& test) {
     bool const has_run = runs_in_a_child(test, [&test] noexcept {
-        run_with_refusals<&run_a_queue>();
+        RefusedThread const refused = run_with_refusals<&run_a_queue>();
         for (std::uint32_t end = 0; end <= os::kWaitingRanges / os::kTriesOfOneEnd; ++end)
             end_an_owner();
         CRUCIBLE_TEST_ASSERT(test, has_counts(0, 0) && !is_mapped(test, last_first_byte.load_acquire()));
@@ -307,7 +335,7 @@ void end_past_the_places() noexcept {
 
 void a_file_range_finds_a_place(TestRunnerCtx const& test) {
     bool const has_run = runs_in_a_child(test, [&test] noexcept {
-        run_with_refusals<&end_past_the_places>();
+        RefusedThread const refused = run_with_refusals<&end_past_the_places>();
         CRUCIBLE_TEST_ASSERT(test, has_counts(kMemoryPlaces + 1, 0));
         end_an_owner();
         CRUCIBLE_TEST_ASSERT(test, has_counts(kMemoryPlaces + 1 - os::kTriesOfOneEnd, 0));
@@ -341,7 +369,7 @@ void each_kind_of_range_has_its_places(TestRunnerCtx const& test) {
 
 void a_range_that_no_word_names_is_lost(TestRunnerCtx const& test) {
     bool const has_run = runs_in_a_child(test, [&test] noexcept {
-        run_with_refusals<[] noexcept {
+        RefusedThread const refused = run_with_refusals<[] noexcept {
             os::Reservation const range =
                 os::reserve(bytes_past_a_word(), os::ReserveAlignment::page).expect("the host gives address space");
             last_first_byte.store_release(range.address_of(range.whole()));
@@ -356,7 +384,7 @@ constinit core::Atomic<std::uint64_t> long_first_byte{0};
 
 void the_ranges_that_wait_share_the_marks(TestRunnerCtx const& test) {
     bool const has_run = runs_in_a_child(test, [&test] noexcept {
-        run_with_refusals<[] noexcept {
+        RefusedThread const refused = run_with_refusals<[] noexcept {
             core::ByteCount const bytes =
                 core::checked_add(os::kMarkedBytes, refused_bytes()).expect("the bytes fit an address");
             refuse_unmaps_of(bytes);
@@ -372,7 +400,7 @@ void the_ranges_that_wait_share_the_marks(TestRunnerCtx const& test) {
         end_an_owner();
         CRUCIBLE_TEST_ASSERT(test, has_counts(0, 0));
         // No range waited, so the next one has marks again.
-        run_with_refusals<&end_reservations<1>>();
+        RefusedThread const next_refused = run_with_refusals<&end_reservations<1>>();
         CRUCIBLE_TEST_ASSERT(test, reads_zero_late(test, last_first_byte.load_acquire()) == !has_marks());
     });
     if (has_run) pass(test, "  the_ranges_that_wait_share_the_marks: PASSED\n");
@@ -395,7 +423,7 @@ void each_other_error_ends_the_process(TestRunnerCtx const& test) {
                                              end_a_reservation(refused_bytes());
                                          })
                       && dies_in_a_child(test, "RangeEnd: the kernel refused the unmap", [] noexcept {
-                             run_with_refusals<&end_reservations<1>>();
+                             RefusedThread const refused = run_with_refusals<&end_reservations<1>>();
                              answer_unmaps(refused_bytes(), os::Errno::einval);
                              end_an_owner();
                          });
@@ -404,13 +432,13 @@ void each_other_error_ends_the_process(TestRunnerCtx const& test) {
 
 void a_full_table_loses_a_range(TestRunnerCtx const& test) {
     bool const has_run = runs_in_a_child(test, [&test] noexcept {
-        run_with_refusals<&end_reservations<kMemoryPlaces + 3>>();
+        RefusedThread const refused = run_with_refusals<&end_reservations<kMemoryPlaces + 3>>();
         CRUCIBLE_TEST_ASSERT(test, has_counts(kMemoryPlaces, 3));
         for (std::uint32_t end = 0; end < kMemoryPlaces / os::kTriesOfOneEnd; ++end)
             end_an_owner();
         CRUCIBLE_TEST_ASSERT(test, has_counts(0, 3));
         // The last range is one of the lost ones, and it stays mapped.
-        run_with_refusals<&end_reservations<1>>();
+        RefusedThread const next_refused = run_with_refusals<&end_reservations<1>>();
         CRUCIBLE_TEST_ASSERT(test, has_counts(1, 3));
     });
     if (has_run) pass(test, "  a_full_table_loses_a_range: PASSED\n");
@@ -431,7 +459,7 @@ constexpr core::ByteCount kUsable{5 * os::kGuardBytes};
 template <std::size_t Total, auto Map>
 [[nodiscard]] bool keeps_a_region_with_no_access(TestRunnerCtx const& test) {
     return runs_in_a_child(test, [&test] noexcept {
-        run_with_refusals<[] noexcept {
+        RefusedThread const refused = run_with_refusals<[] noexcept {
             refuse_the_access(kUsable);
             refuse_unmaps_of(core::ByteCount{Total});
             CRUCIBLE_FATAL_INVARIANT(Map(kUsable).is_err());
@@ -473,7 +501,7 @@ void two_threads_end_ranges_side_by_side(TestRunnerCtx const& test) {
 
 void a_child_empties_its_own_table(TestRunnerCtx const& test) {
     bool const has_run = runs_in_a_child(test, [&test] noexcept {
-        run_with_refusals<&end_reservations<3>>();
+        RefusedThread const refused = run_with_refusals<&end_reservations<3>>();
         std::uint64_t const first = last_first_byte.load_acquire();
         fp::Child child = fp::spawn_child(test, [&test, first] noexcept {
                               CRUCIBLE_TEST_ASSERT(test, has_counts(3, 0) && is_mapped(test, first));
