@@ -2985,6 +2985,7 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::concurrent::NoInnerPool,
      "the empty part of a pool whose channel holds no channel: an empty class with no claim"},
     {^^::fixy::concurrent::RingEmpty, "the answer of a receive that found no item: an empty class with no claim"},
+    {^^::fixy::concurrent::ItemWaits, "the answer of a look that found an item: an empty class with no claim"},
     {^^::fixy::concurrent::StreamEnded, "the answer of a receive after the last item: an empty class with no claim"},
     {^^::fixy::concurrent::ItemTaken, "the answer of a send that the lane took: an empty class with no claim"},
     {^^::fixy::concurrent::LaneFull, "the answer of a send into a full lane: an empty class with no claim"},
