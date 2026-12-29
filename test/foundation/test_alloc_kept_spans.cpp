@@ -16,6 +16,8 @@
 //   - A flip whose unmaps the kernel refuses keeps each span.  A flip with one refused unmap goes
 //     on to the next kept span.  It gives the pages of the refused one back when the kernel refused
 //     them at the give.
+//   - One give tries some kept spans and not each of them.  A flip tries each one, also after a give that tried
+//     some of them.
 //   - A kept span whose decommit the kernel refused counts each of its bytes as old.
 //   - A take whose mapping the kernel refused gets a kept span, also with a stack.
 //   - Four threads whose unmaps the kernel refuses take and end spans beside a purger.  No span
@@ -329,6 +331,65 @@ void refused_flip_goes_on(TestRunnerCtx const& test) {
     if (has_run) pass(test, "  refused_flip_goes_on: PASSED\n");
 }
 
+// More kept spans than one give tries.
+constexpr std::size_t kManyKept = alloc::kKeptTriesOfOneGive + 2;
+
+// A thread whose unmaps of a small span the kernel refuses.  It leaves kManyKept of them, and with a later give it
+// also tries some of them in vain.
+enum class LaterGive : std::uint8_t {
+    none,
+    tries_in_vain
+};
+template <::foundation::brand::IsBrand Brand>
+struct RefusedManyGiver final {
+    core::Ref<alloc::SpanSource, Brand> shared_source;
+    LaterGive later = LaterGive::none;
+
+    void operator()() const noexcept {
+        TestRunnerCtx const test{::foundation::effects::testing::test()};
+        refuse_from_now(test, FilteredSyscall::munmap, kSmall);
+        {
+            core::FixedList<alloc::NodeSpan, kManyKept> held{};
+            for (std::size_t index = 0; index < kManyKept; ++index) {
+                alloc::NodeSpan span = shared_source->take(interleaved(kSmall)).expect("a small span");
+                CRUCIBLE_TEST_ASSERT(test, held.append(std::move(span)).is_ok());
+            }
+        }
+        if (later == LaterGive::tries_in_vain)
+            static_cast<void>(shared_source->take(interleaved(kLongest)).expect("a longer span"));
+    }
+};
+
+// Runs the case in a child beside kManyKept kept spans.  The thread of the case has no filter.
+template <class Case>
+[[nodiscard]] bool run_beside_many_kept_spans(TestRunnerCtx const& test, LaterGive later, Case const& body) {
+    return run_in_child(test, [&test, later, &body] noexcept {
+        core::Immortal<alloc::SpanSource> held_source{};
+        auto const shared_source = held_source.fill(fresh_registry());
+        ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+        ::fixy::thread::run_joined_raw_probe(bg, test, "a thread with a filter of its unmaps gives spans of the source",
+                                             ::fixy::thread::ThreadOptions{}, RefusedManyGiver{shared_source, later})
+            .expect("the host starts the thread of the case");
+        alloc::SpanSource& source = *held_source.get();
+        CRUCIBLE_TEST_ASSERT(test, source.kept().raw() == kManyKept);
+        body(source);
+    });
+}
+
+void give_tries_some_and_flip_tries_each(TestRunnerCtx const& test) {
+    bool const has_given =
+        run_beside_many_kept_spans(test, LaterGive::none, [&test](alloc::SpanSource& source) noexcept {
+            static_cast<void>(give_stamped(source, interleaved(kLongest)));
+            CRUCIBLE_TEST_ASSERT(test, source.kept().raw() == kManyKept - alloc::kKeptTriesOfOneGive);
+        });
+    bool const has_flipped =
+        run_beside_many_kept_spans(test, LaterGive::tries_in_vain, [&test](alloc::SpanSource& source) noexcept {
+            TestPurger::flip(source);
+            CRUCIBLE_TEST_ASSERT(test, source.kept().raw() == 0);
+        });
+    if (has_given && has_flipped) pass(test, "  give_tries_some_and_flip_tries_each: PASSED\n");
+}
+
 void refused_pages_stay_with_the_span(TestRunnerCtx const& test) {
     bool const has_run = run_in_child(test, [&test] noexcept {
         alloc::SpanSource source{fresh_registry()};
@@ -432,6 +493,7 @@ int main() {
     flip_ends_the_kept_spans(test);
     refused_flip_keeps_each_span(test);
     refused_flip_goes_on(test);
+    give_tries_some_and_flip_tries_each(test);
     refused_pages_stay_with_the_span(test);
     if (kIsUnderEmulator) {
         core::report(core::Sink::Err, "refused_take_gets_a_kept_span: SKIPPED (qemu-user ignores the limit)\n");
