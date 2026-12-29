@@ -9443,6 +9443,14 @@ foundation_neg_compile_test(neg_os_result_of_restarted_linear_capture
 foundation_neg_compile_test(neg_simd_vec_generator_linear_capture
   "use of deleted function .foundation::simd::[a-z0-9_]+::vec<ElementType, Lanes>::vec\\(Generator&&\\)"
   "the body holds a linear value by value, and the door calls it with no consume")
+# An address proves no count and no alignment of the lanes at it, so the forms over an
+# address take the tag of the base.
+foundation_neg_compile_test(neg_simd_load_of_an_address
+  "use of deleted function .void foundation::simd::[a-z0-9_]+::load\\(const typename V::value_type\\*\\)"
+  "no type proves that a run holds the lanes at an address")
+foundation_neg_compile_test(neg_simd_aligned_load_of_an_address
+  "use of deleted function .void foundation::simd::[a-z0-9_]+::load_aligned\\(const typename V::value_type\\*\\)"
+  "or that the address has the alignment of a register")
 # The register runs of the run of a frame take its ViewMut by move, so each
 # run has one writer.  The runs of a named ViewMut and of a const one do not
 # compile.

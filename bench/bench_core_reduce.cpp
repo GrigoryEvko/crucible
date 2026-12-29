@@ -300,6 +300,15 @@ template <std::size_t Width>
 // The count of the vector accumulators of the raw dot.
 constexpr std::size_t kDotAccumulators = 8;
 
+// The lanes at an address, with no proof that a run holds them: the load of a C
+// kernel.  Each load of the base takes a View, which holds the count.
+template <class Vector>
+[[nodiscard, gnu::always_inline]] inline Vector raw_load(float const* first) noexcept {
+    typename Vector::raw_type raw;
+    __builtin_memcpy(&raw, first, sizeof(raw));
+    return Vector{raw};
+}
+
 // The raw dot of 8 vector accumulators: the form of the dot kernel of a BLAS.
 // Accumulator j takes the vectors j, j + 8, j + 16 and on of the products, and
 // a fold of the accumulators and of their lanes gives the sum, with other bits
@@ -316,9 +325,7 @@ constexpr std::size_t kDotAccumulators = 8;
     for (std::size_t block = 0; block + kDotAccumulators * lanes <= left.size(); block += kDotAccumulators * lanes) {
         for (std::size_t accumulator = 0; accumulator < kDotAccumulators; ++accumulator) {
             std::size_t const at = block + accumulator * lanes;
-            sums[accumulator] =
-                sums[accumulator]
-                + ::foundation::simd::load<Vector>(first + at) * ::foundation::simd::load<Vector>(second + at);
+            sums[accumulator] = sums[accumulator] + raw_load<Vector>(first + at) * raw_load<Vector>(second + at);
         }
     }
     Vector const total = ((sums[0] + sums[1]) + (sums[2] + sums[3])) + ((sums[4] + sums[5]) + (sums[6] + sums[7]));

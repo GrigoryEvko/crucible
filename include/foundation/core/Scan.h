@@ -391,13 +391,13 @@ void sum_scan_lanes_(T const* in, T* out, std::size_t count, T const* carry) noe
     std::size_t top = 0;
     std::size_t const blocks = count / lanes;
     for (std::size_t block = 0; block < blocks; ++block) {
-        V const values = simd::load<V>(in + block * lanes);
+        V const values = simd::load<V>(BaseLayerRead{}, in + block * lanes);
         T total{};
         V const prefix = scan_block_prefix_<T, Lanes, 0>(values, V{top == 0 ? base : folds[top - 1]}, total);
         if constexpr (Kind == ScanKind::Inclusive) {
-            simd::store(simd::canonicalize_nans(prefix + values), out + block * lanes);
+            simd::store(BaseLayerRead{}, simd::canonicalize_nans(prefix + values), out + block * lanes);
         } else {
-            simd::store(simd::canonicalize_nans(prefix), out + block * lanes);
+            simd::store(BaseLayerRead{}, simd::canonicalize_nans(prefix), out + block * lanes);
         }
         T sum = total;
         for (int merges = countr_one(block); merges > 0; --merges) {

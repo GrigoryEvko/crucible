@@ -381,19 +381,30 @@ using u32x8_mask = u32x8::mask_type;
 template <typename V>
 concept DetSafeSimd = requires { typename V::value_type; } && std::integral<typename V::value_type>;
 
+// The six forms over an address: load, load_aligned, store, store_aligned,
+// load_prefix and store_prefix.  No type proves that the lanes at the address
+// lie inside a run, and the two aligned forms promise the alignment of the
+// register with no check.  So each one takes the tag BaseLayerRead of
+// foundation/core/Region.h: a kernel of the base calls it on the run of a View that
+// it holds, and the rule owners keeps the tag out of each other file.  Other code
+// takes the form over a View or over a ViewMut, whose type or whose count proves
+// the lanes.
+//
 // The copy is what keeps the load and store free of an aliasing
 // violation.  Reading the element array through a vector-typed pointer
 // would not be.
 
 template <typename V>
-[[nodiscard]] CRUCIBLE_INLINE V load(const typename V::value_type* ptr) noexcept {
+[[nodiscard]] CRUCIBLE_INLINE V load(core::detail::BaseLayerRead const& /*tag*/,
+                                     const typename V::value_type* ptr) noexcept {
     typename V::raw_type raw;
     std::memcpy(&raw, ptr, sizeof(raw));
     return V{raw};
 }
 
 template <typename V>
-[[nodiscard]] CRUCIBLE_INLINE V load_aligned(const typename V::value_type* ptr) noexcept {
+[[nodiscard]] CRUCIBLE_INLINE V load_aligned(core::detail::BaseLayerRead const& /*tag*/,
+                                             const typename V::value_type* ptr) noexcept {
     const auto* aligned =
         static_cast<const typename V::value_type*>(__builtin_assume_aligned(ptr, alignof(typename V::raw_type)));
     typename V::raw_type raw;
@@ -441,13 +452,14 @@ template <typename V, typename Lane, std::size_t Lanes>
 }
 
 template <typename V>
-CRUCIBLE_INLINE void store(V value, typename V::value_type* ptr) noexcept {
+CRUCIBLE_INLINE void store(core::detail::BaseLayerRead const& /*tag*/, V value, typename V::value_type* ptr) noexcept {
     const typename V::raw_type raw = value.raw();
     std::memcpy(ptr, &raw, sizeof(raw));
 }
 
 template <typename V>
-CRUCIBLE_INLINE void store_aligned(V value, typename V::value_type* ptr) noexcept {
+CRUCIBLE_INLINE void store_aligned(core::detail::BaseLayerRead const& /*tag*/, V value,
+                                   typename V::value_type* ptr) noexcept {
     auto* aligned = static_cast<typename V::value_type*>(__builtin_assume_aligned(ptr, alignof(typename V::raw_type)));
     const typename V::raw_type raw = value.raw();
     std::memcpy(aligned, &raw, sizeof(raw));
@@ -501,7 +513,8 @@ inline constexpr bool kPrefixLoadIsMasked = false;
 // target copies the bytes into a zeroed register.  A count past the lane
 // count ends the process in each build.
 template <typename V>
-[[nodiscard]] CRUCIBLE_INLINE V load_prefix(const typename V::value_type* ptr, std::size_t count) noexcept {
+[[nodiscard]] CRUCIBLE_INLINE V load_prefix(core::detail::BaseLayerRead const& /*tag*/,
+                                            const typename V::value_type* ptr, std::size_t count) noexcept {
     using Raw = typename V::raw_type;
     constexpr std::size_t lane_bytes = sizeof(typename V::value_type);
     if (count > V::size()) [[unlikely]] {
@@ -533,7 +546,8 @@ template <typename V>
 // are the arms of load_prefix.  A count past the lane count ends the process
 // in each build.
 template <typename V>
-CRUCIBLE_INLINE void store_prefix(V value, typename V::value_type* ptr, std::size_t count) noexcept {
+CRUCIBLE_INLINE void store_prefix(core::detail::BaseLayerRead const& /*tag*/, V value, typename V::value_type* ptr,
+                                  std::size_t count) noexcept {
     using Raw = typename V::raw_type;
     constexpr std::size_t lane_bytes = sizeof(typename V::value_type);
     if (count > V::size()) [[unlikely]] {
@@ -566,7 +580,7 @@ CRUCIBLE_INLINE void store_prefix(V value, typename V::value_type* ptr, std::siz
 template <typename V, typename Lane>
     requires std::is_same_v<std::remove_const_t<Lane>, typename V::value_type>
 [[nodiscard]] CRUCIBLE_INLINE V load_prefix(core::View<Lane> lanes) noexcept {
-    return load_prefix<V>(first_of_(core::detail::BaseLayerRead{}, lanes), lanes.size());
+    return load_prefix<V>(core::detail::BaseLayerRead{}, first_of_(core::detail::BaseLayerRead{}, lanes), lanes.size());
 }
 
 // The prefix store into the run of a frame: the first lanes.size() lanes of
@@ -576,8 +590,25 @@ template <typename V, typename Lane>
 template <typename V, typename Lane, ::foundation::brand::IsBrand Brand, std::size_t Extent>
     requires std::is_same_v<Lane, typename V::value_type>
 CRUCIBLE_INLINE void store_prefix(V value, core::ViewMut<Lane, Brand, Extent> lanes) noexcept {
-    store_prefix(value, first_of_(core::detail::BaseLayerRead{}, lanes), lanes.size());
+    store_prefix(core::detail::BaseLayerRead{}, value, first_of_(core::detail::BaseLayerRead{}, lanes), lanes.size());
 }
+
+// The refused twins of the six forms over an address, for a call with no tag.
+#define CRUCIBLE_SIMD_ADDRESS_REFUSAL                                                                                \
+    "no type proves that a run holds the lanes at an address, or that the address has the alignment of a register: " \
+    "take a window of a View with the count of one register, or give the prefix form a View of the lanes that live"
+template <typename V>
+void load(const typename V::value_type* ptr) = delete(CRUCIBLE_SIMD_ADDRESS_REFUSAL);
+template <typename V>
+void load_aligned(const typename V::value_type* ptr) = delete(CRUCIBLE_SIMD_ADDRESS_REFUSAL);
+template <typename V>
+void load_prefix(const typename V::value_type* ptr, std::size_t count) = delete(CRUCIBLE_SIMD_ADDRESS_REFUSAL);
+template <typename V>
+void store(V value, typename V::value_type* ptr) = delete(CRUCIBLE_SIMD_ADDRESS_REFUSAL);
+template <typename V>
+void store_aligned(V value, typename V::value_type* ptr) = delete(CRUCIBLE_SIMD_ADDRESS_REFUSAL);
+template <typename V>
+void store_prefix(V value, typename V::value_type* ptr, std::size_t count) = delete(CRUCIBLE_SIMD_ADDRESS_REFUSAL);
 
 // The bits of one register as a vector of a different lane type, the view
 // of the register that a builtin of a SIMD arm takes.  No bit changes.

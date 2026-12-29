@@ -16,6 +16,7 @@
 // arms.  test/foundation/CMakeLists.txt registers it only in a build with
 // AddressSanitizer, and each test passes only on the report of its access.
 
+#include <fixy/OwnedRegion.h>
 #include <fixy/os/Args.h>
 #include <foundation/Quarantine.h>
 #include <foundation/Simd.h>
@@ -24,10 +25,13 @@
 #include <foundation/core/Report.h>
 #include <foundation/core/Text.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/effects/Row.h>
 #include <foundation/os/MemoryLevel.h>
+#include <foundation/permissions/Permission.h>
 
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 
 namespace {
 
@@ -46,7 +50,10 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[builtin-access-overrun]: a raw count past a
 
 [[gnu::noipa, nodiscard]] std::uint32_t load_past_block(HeapArray<std::uint32_t> const& block,
                                                         std::size_t lanes) noexcept {
-    Lanes const loaded = ::foundation::simd::load_prefix<Lanes>(::foundation::core::foreign_first(block.view()), lanes);
+    // The foreign View claims the lanes past the block, which no View of the block does.
+    ::foundation::core::View<std::uint32_t const> const claimed = ::foundation::core::mint_foreign_view(
+        ::foundation::core::foreign_first(block.view()), ::foundation::core::ElementCount{lanes});
+    Lanes const loaded = ::foundation::simd::load_prefix<Lanes>(claimed);
     return loaded.raw()[0];
 }
 
@@ -57,8 +64,17 @@ template <class T>
     return __builtin_bit_cast(std::uintptr_t, ::foundation::core::foreign_first(block.view()));
 }
 
+// The permission of the foreign region that claims the lanes past the block.
+struct ClaimedLanes {
+    using permission_row = ::foundation::effects::Row<>;
+};
+
 [[gnu::noipa]] void store_past_block(std::uintptr_t block, std::size_t lanes) noexcept {
-    ::foundation::simd::store_prefix(Lanes{1U}, __builtin_bit_cast(std::uint32_t*, block), lanes);
+    auto claimed = ::fixy::mint_foreign_owned_region(__builtin_bit_cast(std::uint32_t*, block),
+                                                     ::foundation::core::ElementCount{lanes},
+                                                     ::foundation::permissions::mint_permission_root<ClaimedLanes>());
+    static_cast<void>(::fixy::with_mut(
+        std::move(claimed), [](auto run) noexcept { ::foundation::simd::store_prefix(Lanes{1U}, std::move(run)); }));
 }
 
 [[gnu::noipa]] void store_line_past_block(std::uintptr_t block, std::size_t line) noexcept {

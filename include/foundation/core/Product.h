@@ -354,9 +354,9 @@ template <class T, int Lanes, LaneFill Fill>
 [[nodiscard]] CRUCIBLE_INLINE simd::vec<T, Lanes> load_lanes_(T const* first, std::size_t active) noexcept {
     if constexpr (Fill == LaneFill::Full) {
         static_cast<void>(active);
-        return simd::load<simd::vec<T, Lanes>>(first);
+        return simd::load<simd::vec<T, Lanes>>(BaseLayerRead{}, first);
     } else {
-        return simd::load_prefix<simd::vec<T, Lanes>>(first, active);
+        return simd::load_prefix<simd::vec<T, Lanes>>(BaseLayerRead{}, first, active);
     }
 }
 
@@ -463,7 +463,8 @@ struct ProductVectorLeaves {
     [[nodiscard]] CRUCIBLE_INLINE T operator()(std::size_t leaf) const noexcept { return left[leaf] * right[leaf]; }
     [[nodiscard]] CRUCIBLE_INLINE simd::vec<T, Lanes> vector(std::size_t vector) const noexcept {
         std::size_t const offset = vector * static_cast<std::size_t>(Lanes);
-        return simd::load<simd::vec<T, Lanes>>(left + offset) * simd::load<simd::vec<T, Lanes>>(right + offset);
+        return simd::load<simd::vec<T, Lanes>>(BaseLayerRead{}, left + offset)
+             * simd::load<simd::vec<T, Lanes>>(BaseLayerRead{}, right + offset);
     }
     [[nodiscard]] CRUCIBLE_INLINE ProductVectorLeaves after(std::size_t leaf) const noexcept {
         return ProductVectorLeaves{left + leaf, right + leaf};
@@ -489,13 +490,13 @@ void write_rows_of_lanes_(T* out, std::size_t outputs, std::size_t leaves, MakeL
     for (; position + lanes <= outputs; position += lanes) {
         Vector const sums =
             Order::template combine<Vector>(make_leaves.template operator()<LaneFill::Full>(position, lanes), leaves);
-        simd::store(simd::canonicalize_nans(sums), out + position);
+        simd::store(BaseLayerRead{}, simd::canonicalize_nans(sums), out + position);
     }
     if (position < outputs) {
         std::size_t const active = outputs - position;
         Vector const sums = Order::template combine<Vector>(
             make_leaves.template operator()<LaneFill::Prefix>(position, active), leaves);
-        simd::store_prefix(simd::canonicalize_nans(sums), out + position, active);
+        simd::store_prefix(BaseLayerRead{}, simd::canonicalize_nans(sums), out + position, active);
     }
 }
 

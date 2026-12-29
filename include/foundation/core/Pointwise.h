@@ -810,8 +810,8 @@ struct LaneRow {
     [[nodiscard]] CRUCIBLE_INLINE V inner(std::size_t position) const noexcept {
         if constexpr (Class == LaneClass::StepTwo) {
             E const* const at = row + 2 * position;
-            return ::foundation::simd::pick_even_lanes(::foundation::simd::load<V>(at),
-                                                       ::foundation::simd::load<V>(at + W));
+            return ::foundation::simd::pick_even_lanes(::foundation::simd::load<V>(BaseLayerRead{}, at),
+                                                       ::foundation::simd::load<V>(BaseLayerRead{}, at + W));
         } else {
             return full(position);
         }
@@ -819,13 +819,14 @@ struct LaneRow {
 
     [[nodiscard]] CRUCIBLE_INLINE V full(std::size_t position) const noexcept {
         if constexpr (Class == LaneClass::Dense) {
-            return ::foundation::simd::load<V>(row + position);
+            return ::foundation::simd::load<V>(BaseLayerRead{}, row + position);
         } else if constexpr (Class == LaneClass::Splat) {
             return splat;
         } else if constexpr (Class == LaneClass::StepTwo) {
             E const* const at = row + 2 * position;
-            return ::foundation::simd::pick_even_lanes(::foundation::simd::load<V>(at),
-                                                       ::foundation::simd::load_prefix<V>(at + W, W - 1));
+            return ::foundation::simd::pick_even_lanes(
+                ::foundation::simd::load<V>(BaseLayerRead{}, at),
+                ::foundation::simd::load_prefix<V>(BaseLayerRead{}, at + W, W - 1));
         } else {
             return gather_(row + position * step, W, ::foundation::simd::detail::lane_list_t<W>{});
         }
@@ -833,7 +834,7 @@ struct LaneRow {
 
     [[nodiscard]] CRUCIBLE_INLINE V tail(std::size_t position, std::size_t live) const noexcept {
         if constexpr (Class == LaneClass::Dense) {
-            return fill_dead_lanes_(::foundation::simd::load_prefix<V>(row + position, live), live);
+            return fill_dead_lanes_(::foundation::simd::load_prefix<V>(BaseLayerRead{}, row + position, live), live);
         } else if constexpr (Class == LaneClass::Splat) {
             return splat;
         } else if constexpr (Class == LaneClass::StepTwo) {
@@ -841,8 +842,9 @@ struct LaneRow {
             E const* const at = row + 2 * position;
             std::size_t const span = 2 * live - 1;
             std::size_t const width = static_cast<std::size_t>(W);
-            V const low = ::foundation::simd::load_prefix<V>(at, span < width ? span : width);
-            V const high = span > width ? ::foundation::simd::load_prefix<V>(at + W, span - width) : V{};
+            V const low = ::foundation::simd::load_prefix<V>(BaseLayerRead{}, at, span < width ? span : width);
+            V const high =
+                span > width ? ::foundation::simd::load_prefix<V>(BaseLayerRead{}, at + W, span - width) : V{};
             return fill_dead_lanes_(::foundation::simd::pick_even_lanes(low, high), live);
         } else {
             return gather_(row + position * step, live, ::foundation::simd::detail::lane_list_t<W>{});
@@ -910,7 +912,7 @@ template <LaneClass Class, int W, class T>
 CRUCIBLE_INLINE void store_full_(T* row, std::size_t step, std::size_t position,
                                  ::foundation::simd::vec<T, W> value) noexcept {
     if constexpr (Class == LaneClass::Dense) {
-        ::foundation::simd::store(value, row + position);
+        ::foundation::simd::store(BaseLayerRead{}, value, row + position);
     } else {
         auto const lanes = value.raw();
         T* const at = row + position * step;
@@ -925,7 +927,7 @@ template <LaneClass Class, int W, class T>
 CRUCIBLE_INLINE void store_tail_(T* row, std::size_t step, std::size_t position, std::size_t live,
                                  ::foundation::simd::vec<T, W> value) noexcept {
     if constexpr (Class == LaneClass::Dense) {
-        ::foundation::simd::store_prefix(value, row + position, live);
+        ::foundation::simd::store_prefix(BaseLayerRead{}, value, row + position, live);
     } else {
         auto const lanes = value.raw();
         T* const at = row + position * step;
@@ -1071,8 +1073,8 @@ CRUCIBLE_INLINE void read_tile_(TileInput<W, E> const& input, E const* first, st
     Lanes registers[lane_count_<W>]{};
     for (std::size_t position = 0; position < live_a; ++position) {
         E const* const at = first + (a0 + position) * input.step_a + b0;
-        registers[position] = live_b == width ? ::foundation::simd::load<V>(at).raw()
-                                              : ::foundation::simd::load_prefix<V>(at, live_b).raw();
+        registers[position] = live_b == width ? ::foundation::simd::load<V>(BaseLayerRead{}, at).raw()
+                                              : ::foundation::simd::load_prefix<V>(BaseLayerRead{}, at, live_b).raw();
     }
     transpose_registers_<W, run_lanes_<E>>(registers);
     for (std::size_t position = 0; position < live_b; ++position) {
@@ -1108,9 +1110,9 @@ run_tile_(Op const& op, std::index_sequence<Is...> /*inputs*/, T* out_row, std::
             op, tile_register_(inputs, inputs.first + offsets[Is + 1], tiles[Is], a0, b0, position, live_a)...);
         T* const at = out_row + (b0 + position) * out_step_b + a0;
         if (live_a == width) {
-            ::foundation::simd::store(value, at);
+            ::foundation::simd::store(BaseLayerRead{}, value, at);
         } else {
-            ::foundation::simd::store_prefix(value, at, live_a);
+            ::foundation::simd::store_prefix(BaseLayerRead{}, value, at, live_a);
         }
     }
 }
@@ -1148,7 +1150,8 @@ class TileSource<TileClass::Transposed, W, E> {
     template <int... Row>
     CRUCIBLE_INLINE void load_rows_(E const* at, std::size_t step_a,
                                     ::foundation::simd::detail::LaneList<Row...> /*rows*/) noexcept {
-        ((rows_[Row] = ::foundation::simd::load<V>(at + static_cast<std::size_t>(Row) * step_a).raw()), ...);
+        ((rows_[Row] = ::foundation::simd::load<V>(BaseLayerRead{}, at + static_cast<std::size_t>(Row) * step_a).raw()),
+         ...);
     }
 
 public:
@@ -1176,7 +1179,7 @@ public:
 
     template <int Column>
     [[nodiscard]] CRUCIBLE_INLINE V column() const noexcept {
-        return ::foundation::simd::load<V>(at_ + static_cast<std::size_t>(Column) * step_b_);
+        return ::foundation::simd::load<V>(BaseLayerRead{}, at_ + static_cast<std::size_t>(Column) * step_b_);
     }
 };
 
@@ -1226,7 +1229,8 @@ CRUCIBLE_INLINE void prefetch_next_tile_(E const* first, std::size_t step_a, std
 template <int Column, class Op, class T, class... Sources>
 CRUCIBLE_INLINE void store_tile_column_(Op const& op, T* out_at, std::size_t out_step_b,
                                         Sources const&... sources) noexcept {
-    ::foundation::simd::store(::foundation::linear::call_lent(op, sources.template column<Column>()...),
+    ::foundation::simd::store(BaseLayerRead{},
+                              ::foundation::linear::call_lent(op, sources.template column<Column>()...),
                               out_at + static_cast<std::size_t>(Column) * out_step_b);
 }
 

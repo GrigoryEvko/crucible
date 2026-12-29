@@ -445,7 +445,7 @@ public:
 
     [[nodiscard]] CRUCIBLE_INLINE T const& operator()(std::size_t leaf) const noexcept { return first_[leaf]; }
     [[nodiscard]] CRUCIBLE_INLINE simd::vec<T, Lanes> vector(std::size_t vector) const noexcept {
-        return simd::load<simd::vec<T, Lanes>>(first_ + vector * static_cast<std::size_t>(Lanes));
+        return simd::load<simd::vec<T, Lanes>>(BaseLayerRead{}, first_ + vector * static_cast<std::size_t>(Lanes));
     }
     [[nodiscard]] CRUCIBLE_INLINE RunVectorLeaves after(std::size_t leaf) const noexcept {
         return RunVectorLeaves{first_ + leaf};
@@ -598,7 +598,7 @@ struct RunsVectorLeaves {
     std::size_t offset = 0;
 
     [[nodiscard]] CRUCIBLE_INLINE simd::vec<T, Lanes> operator()(std::size_t leaf) const noexcept {
-        return simd::load<simd::vec<T, Lanes>>(first_of_(BaseLayerRead{}, runs[leaf]) + offset);
+        return simd::load<simd::vec<T, Lanes>>(BaseLayerRead{}, first_of_(BaseLayerRead{}, runs[leaf]) + offset);
     }
     [[nodiscard]] CRUCIBLE_INLINE RunsVectorLeaves after(std::size_t leaf) const noexcept {
         return RunsVectorLeaves{runs + leaf, offset};
@@ -696,7 +696,8 @@ template <class T, class Brand, std::size_t Extent>
     View<T const> const* const first_run = first_of_(detail::BaseLayerRead{}, runs);
     std::size_t const whole = count - count % static_cast<std::size_t>(lanes);
     for (std::size_t offset = 0; offset < whole; offset += static_cast<std::size_t>(lanes)) {
-        simd::store(simd::canonicalize_nans(detail::tree_of_leaves_<detail::TreeLeaves::Inline, simd::vec<T, lanes>>(
+        simd::store(detail::BaseLayerRead{},
+                    simd::canonicalize_nans(detail::tree_of_leaves_<detail::TreeLeaves::Inline, simd::vec<T, lanes>>(
                         detail::RunsVectorLeaves<T, lanes>{first_run, offset}, runs.size(), detail::TreeAdd{})),
                     out + offset);
     }
