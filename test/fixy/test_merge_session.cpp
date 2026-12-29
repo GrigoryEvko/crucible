@@ -3,6 +3,8 @@
 //
 //   run_to_the_exit      Two producers send in turn and take their exit.  The consumer takes its exit
 //                        after the last item, and each end comes back for its close.
+//   look_into_each_lane  One of four producers sends, and each producer has its exit before the first
+//                        look.  So a look that leaves a lane out takes the exit too early.
 //   leave_early          A producer leaves between its Select and its Send, and the consumer sees no
 //                        half of an item.
 //   find_no_receiver     The consumer leaves first.  A send into a full lane then gives the producer
@@ -116,6 +118,24 @@ void run_to_the_exit() noexcept {
             std::move(producers).expect_empty("the list held two producers");
         }));
     CRUCIBLE_TEST_ASSERT(kTest, sum == 7);
+}
+
+void look_into_each_lane() noexcept {
+    using Shape = c::MergeOf<Item, c::LaneCells{4}, c::LaneCount{4}>;
+    for (Item const sending : ::fixy::FixedArray<Item, 4>{0, 1, 2, 3}) {
+        Item sum = 0;
+        static_cast<void>(c::mint_merge<Shape>(
+            kAlloc, Shape::producer_count::constant<4>(),
+            [&sum, sending](auto&, auto consumer, auto producers) noexcept {
+                for (Item place = 0; place < 4; ++place)
+                    static_cast<void>(send_each(kTest, producers.take_last().expect("the list holds four producers"), 7,
+                                                place == sending ? 1 : 0));
+                static_cast<void>(
+                    receive_each(kTest, std::move(consumer), [&sum](Item item) noexcept { sum += item; }));
+                std::move(producers).expect_empty("the list held four producers");
+            }));
+        CRUCIBLE_TEST_ASSERT(kTest, sum == 7);
+    }
 }
 
 void leave_early() noexcept {
@@ -295,6 +315,7 @@ void feed_from_a_stage() noexcept {
 
 int main() {
     run_to_the_exit();
+    look_into_each_lane();
     leave_early();
     find_no_receiver();
     feed_from_a_stage();
