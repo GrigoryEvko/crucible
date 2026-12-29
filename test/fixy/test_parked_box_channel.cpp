@@ -20,6 +20,7 @@
 #include <foundation/permissions/Permission.h>
 
 #include "../foundation/philox_stream.h"
+#include "deadline_spin.h"
 
 #include <cstdint>
 #include <utility>
@@ -173,6 +174,14 @@ void expect_the_timed_push_gives_the_box_back(::fixy::BgLoadCtx const& ctx) {
                 ParcelBox kept = box_of_refusal(
                     producer.template push_waiting_until<ParkAtOnce>(ctx, make_parcel(2), soon), cc::PushRefusal::Full);
                 CRUCIBLE_FATAL_INVARIANT(label_of(kept) == 2);
+                // A spin that is longer than the deadline ends there.
+                auto const push_again = [&ctx](::fixy::futex::Deadline const& near, auto& end,
+                                               ParcelBox& parcel) noexcept {
+                    using deadline_spin::LongestSpin;
+                    parcel = box_of_refusal(end.template push_waiting_until<LongestSpin>(ctx, std::move(parcel), near),
+                                            cc::PushRefusal::Full);
+                };
+                CRUCIBLE_FATAL_INVARIANT(deadline_spin::ends_at_the_deadline(ctx, push_again, producer, kept));
                 CRUCIBLE_FATAL_INVARIANT(label_of(consumer.try_pop(ctx).expect("the ring is full")) == 0);
                 ::fixy::futex::Deadline const later =
                     ::fixy::futex::Deadline::after(clock, nondet_of(ctx), kTimedStepNanos).expect("the clock reads");

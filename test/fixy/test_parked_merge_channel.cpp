@@ -29,6 +29,7 @@
 #include <foundation/effects/Ctx.h>
 
 #include "../foundation/philox_stream.h"
+#include "deadline_spin.h"
 #include "slot_rig.h"
 
 #include <cstddef>
@@ -224,11 +225,25 @@ void walk_the_deadlines() noexcept {
             kTest,
             consumer.template receive_waiting_until<ParkAtOnce>(ctx, after_a_step(ctx)).template is<c::RingEmpty>());
         CRUCIBLE_TEST_ASSERT(kTest, wait_for_item(consumer) == c::EventWaitEnd::deadline_passed);
+        // A spin that is longer than its deadline ends there, in each door.
+        using deadline_spin::LongestSpin;
+        auto const wait_two_times = [&ctx](::fixy::futex::Deadline const& near, auto& end) noexcept {
+            CRUCIBLE_TEST_ASSERT(
+                kTest, end.template receive_waiting_until<LongestSpin>(ctx, near).template is<c::RingEmpty>());
+            CRUCIBLE_TEST_ASSERT(kTest, end.template wait_for_item_until<LongestSpin>(ctx, near)
+                                            == c::EventWaitEnd::deadline_passed);
+        };
+        CRUCIBLE_TEST_ASSERT(kTest, deadline_spin::ends_at_the_deadline(ctx, wait_two_times, consumer));
         CRUCIBLE_TEST_ASSERT(kTest, producer.try_push(ctx, 1) && producer.try_push(ctx, 2));
         CRUCIBLE_TEST_ASSERT(
             kTest,
             producer.template send_waiting_until<ParkAtOnce>(ctx, 3, after_a_step(ctx)).template is<c::LaneFull>());
         CRUCIBLE_TEST_ASSERT(kTest, producer.try_send(ctx, 3).template is<c::LaneFull>());
+        auto const send_again = [&ctx](::fixy::futex::Deadline const& near, auto& end) noexcept {
+            CRUCIBLE_TEST_ASSERT(kTest,
+                                 end.template send_waiting_until<LongestSpin>(ctx, 3, near).template is<c::LaneFull>());
+        };
+        CRUCIBLE_TEST_ASSERT(kTest, deadline_spin::ends_at_the_deadline(ctx, send_again, producer));
         CRUCIBLE_TEST_ASSERT(kTest, wait_for_item(consumer) == c::EventWaitEnd::notified);
         Item sum = 0;
         auto const add = [&sum](Item item) noexcept { sum += item; };

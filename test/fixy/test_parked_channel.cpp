@@ -27,6 +27,7 @@
 #include <foundation/permissions/Permission.h>
 
 #include "../foundation/philox_stream.h"
+#include "deadline_spin.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -506,6 +507,19 @@ void expect_release_keeps_the_stream_open(::fixy::BgLoadCtx const& ctx) {
                       });
 }
 
+// The two timed doors of a consumer whose ring is empty end a spin that is longer
+// than their deadline there.
+void expect_a_long_spin_ends_at_its_deadline(::fixy::BgLoadCtx const& ctx, auto& consumer) {
+    using deadline_spin::LongestSpin;
+    auto const wait_two_times = [&ctx](::fixy::futex::Deadline const& near, auto& end) noexcept {
+        CRUCIBLE_FATAL_INVARIANT(
+            end.template receive_waiting_until<LongestSpin>(ctx, near).template is<cc::RingEmpty>());
+        CRUCIBLE_FATAL_INVARIANT(end.template wait_for_item_until<LongestSpin>(ctx, near)
+                                 == cc::EventWaitEnd::deadline_passed);
+    };
+    CRUCIBLE_FATAL_INVARIANT(deadline_spin::ends_at_the_deadline(ctx, wait_two_times, consumer));
+}
+
 // The timed receive gives RingEmpty at its deadline when no producer
 // pushes, and the item when one is in the ring.
 void expect_the_timed_receive_ends_at_its_deadline(::fixy::BgLoadCtx const& ctx) {
@@ -522,6 +536,7 @@ void expect_the_timed_receive_ends_at_its_deadline(::fixy::BgLoadCtx const& ctx)
                           ::fixy::futex::Deadline::after(clock, nondet, kTimedStepNanos).expect("the clock reads");
                       ReceiveResult const empty = consumer.template receive_waiting_until<ParkAtOnce>(ctx, soon);
                       CRUCIBLE_FATAL_INVARIANT(empty.is<cc::RingEmpty>());
+                      expect_a_long_spin_ends_at_its_deadline(ctx, consumer);
                       CRUCIBLE_FATAL_INVARIANT(producer.try_push(ctx, Item{3}).is_ok());
                       ::fixy::futex::Deadline const later =
                           ::fixy::futex::Deadline::after(clock, nondet, kTimedStepNanos).expect("the clock reads");
@@ -550,6 +565,12 @@ void expect_the_timed_push_ends_at_its_deadline(::fixy::BgLoadCtx const& ctx) {
                 ::fixy::futex::Deadline::after(clock, nondet, kTimedStepNanos).expect("the clock reads");
             CRUCIBLE_FATAL_INVARIANT(is_refused_as(producer.template push_waiting_until<ParkAtOnce>(ctx, item, soon),
                                                    cc::PushRefusal::Full));
+            auto const push_again = [&ctx, item](::fixy::futex::Deadline const& near, auto& end) noexcept {
+                using deadline_spin::LongestSpin;
+                CRUCIBLE_FATAL_INVARIANT(is_refused_as(end.template push_waiting_until<LongestSpin>(ctx, item, near),
+                                                       cc::PushRefusal::Full));
+            };
+            CRUCIBLE_FATAL_INVARIANT(deadline_spin::ends_at_the_deadline(ctx, push_again, producer));
             CRUCIBLE_FATAL_INVARIANT(std::move(consumer.try_pop(ctx)).expect("the ring is full") == 0);
             ::fixy::futex::Deadline const later =
                 ::fixy::futex::Deadline::after(clock, nondet, kTimedStepNanos).expect("the clock reads");

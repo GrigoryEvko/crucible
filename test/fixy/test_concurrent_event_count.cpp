@@ -19,6 +19,7 @@
 
 #include "../foundation/philox_stream.h"
 #include "../padding_bytes.h"
+#include "deadline_spin.h"
 
 #include <cstdint>
 #include <type_traits>
@@ -201,6 +202,13 @@ void test_a_wait_ends_at_its_deadline(::fixy::BgLoadCtx const& ctx) {
     CRUCIBLE_FATAL_INVARIANT(cc::wait_for<SpinFirst>(ctx, events, never, deadline_after(ctx, kMillisecond))
                              == EventWaitEnd::deadline_passed);
     CRUCIBLE_FATAL_INVARIANT(!has_waiters(ctx, events));
+
+    // A spin that is longer than the deadline ends there.
+    CRUCIBLE_FATAL_INVARIANT(
+        deadline_spin::ends_at_the_deadline(ctx, [&ctx, &events, &never](Deadline const& soon) noexcept {
+            CRUCIBLE_FATAL_INVARIANT(cc::wait_for<deadline_spin::LongestSpin>(ctx, events, never, soon)
+                                     == EventWaitEnd::deadline_passed);
+        }));
 }
 
 // No wake is lost.  A producer publishes the rounds 1 to kRounds, each after

@@ -25,6 +25,7 @@
 #include <foundation/permissions/Permission.h>
 
 #include "../foundation/philox_stream.h"
+#include "deadline_spin.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -516,6 +517,17 @@ void check_doors(auto const& ctx, FirstRef first, SecondRef second, Consumer con
                              == cc::EventWaitEnd::deadline_passed);
     CRUCIBLE_FATAL_INVARIANT(
         consumer.template receive_waiting_until<ParkAtOnce>(ctx, after(kSoonNanos)).template is<cc::RingEmpty>());
+    auto const wait_at_each_door = [&ctx, second](::fixy::futex::Deadline const& near, auto& end) noexcept {
+        using deadline_spin::LongestSpin;
+        CRUCIBLE_FATAL_INVARIANT(
+            second->template push_waiting_until<LongestSpin>(ctx, item_of(kSecond, kLaneCells), near)
+                .is_err_and([](cc::PushRefusal why) noexcept { return why == cc::PushRefusal::Full; }));
+        CRUCIBLE_FATAL_INVARIANT(end.template wait_for_item_until<LongestSpin>(ctx, near)
+                                 == cc::EventWaitEnd::deadline_passed);
+        CRUCIBLE_FATAL_INVARIANT(
+            end.template receive_waiting_until<LongestSpin>(ctx, near).template is<cc::RingEmpty>());
+    };
+    CRUCIBLE_FATAL_INVARIANT(deadline_spin::ends_at_the_deadline(ctx, wait_at_each_door, consumer));
     CRUCIBLE_FATAL_INVARIANT(first->try_push(ctx, item_of(kFirst, 0)).is_ok());
     CRUCIBLE_FATAL_INVARIANT(consumer.template wait_for_item_until<ParkAtOnce>(ctx, after(kLateNanos))
                              == cc::EventWaitEnd::notified);

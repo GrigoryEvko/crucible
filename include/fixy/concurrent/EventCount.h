@@ -72,11 +72,11 @@
 // Policy
 //   A wait has one number: the time that it spins before it sleeps.  The policy
 //   SpinFor<TIME> states it as a constant with its unit, such as SpinFor<10_us>.
-//   The wait spins for exactly that time on the engine of
+//   The wait spins for that time and at most about one turn more on the engine of
 //   foundation/os/WaitEngine.h, and then it parks on an event count.  No fact
-//   of the host changes the time, and only the sign of a lost core ends the spin
-//   earlier (stated time of foundation/os/WaitBudget.h).  A time of zero parks
-//   at once.
+//   of the host changes the time.  Only the deadline of the wait and the sign of a
+//   lost core end the spin earlier (stated time of foundation/os/WaitBudget.h).
+//   A time of zero parks at once.
 //
 //   The spin reads the counter of the core and the park blocks, so a wait needs
 //   a context that owns Nondet, Block and Alloc.  A context of the hot path owns
@@ -97,6 +97,7 @@
 //   waiter holds: threads share an event count by design.
 
 #include <fixy/os/Futex.h>
+#include <fixy/os/SpinBudget.h>
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
 #include <foundation/alloc/Outbox.h>
@@ -327,7 +328,7 @@ using ::foundation::os::operator""_ns;
 using ::foundation::os::operator""_us;
 using ::foundation::os::operator""_ms;
 
-// The wait policy that spins for exactly TIME and then parks (the policy).
+// The wait policy that spins for TIME and then parks (the policy).
 template <SpinTime Time>
 struct SpinFor final {
     static constexpr SpinTime time = Time;
@@ -364,10 +365,26 @@ concept WaitCondition = ::foundation::linear::LentNothrowCallTo<bool, Condition&
 
 namespace detail {
 
+// The budget of a wait by POLICY that ends at DEADLINE: its spin takes the time of
+// the policy or the time that is left, the less.  A deadline that passed gives no
+// spin.  A policy of zero reads no clock.
+template <class Policy>
+[[nodiscard]] ::foundation::os::WaitBudget budget_until_(::foundation::effects::cap::Nondet nondet,
+                                                         ::fixy::futex::Deadline const& deadline) noexcept {
+    ::foundation::os::WaitBudget const stated = ::foundation::os::stated_budget_of_process(nondet, Policy::time);
+    if constexpr (Policy::time == SpinTime{}) {
+        return stated;
+    } else {
+        ::foundation::os::TickRate const rate = ::foundation::os::tick_rate_of_process(nondet);
+        return ::fixy::time::capped_spin_of(stated, ::foundation::os::ticks_of(rate, deadline.time_left(nondet)));
+    }
+}
+
 // The wait of a policy (the policy): a spin of the time of the policy through
 // the engine of foundation/os/WaitEngine.h, and then a park on events after each
-// test that finds the condition false.  The sign of a lost core ends the spin
-// early, and a time of zero parks at once.  Each park posts the open envelopes of the
+// test that finds the condition false.  The deadline and the sign of a lost core end
+// the spin early, and a time of zero parks at once.  A wait whose condition holds at
+// the first test reads no clock.  Each park posts the open envelopes of the
 // thread first, so no remote free waits in its outbox while it sleeps
 // (foundation/alloc/Outbox.h).  A test that held in a park is not called
 // again, because a condition can take what it tests, such as an item of a
@@ -377,13 +394,19 @@ template <class Policy, class Ctx, class Test>
 [[nodiscard]] ::foundation::os::WaitOutcome
 park_wait_(Ctx const& ctx, EventCount& events, Test& test,
            ::foundation::core::Option<::fixy::futex::Deadline> deadline) noexcept {
-    ::foundation::os::WaitBudget const budget = ::foundation::os::stated_budget_of_process(
-        ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx), Policy::time);
+    ::foundation::effects::cap::Nondet const nondet =
+        ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx);
     bool is_held = false;
     auto held = [&is_held, &test]() noexcept {
         if (!is_held) is_held = test();
         return is_held;
     };
+    if constexpr (Policy::time != SpinTime{}) {
+        if (deadline.is_some() && held()) return ::foundation::os::WaitOutcome::held;
+    }
+    ::foundation::os::WaitBudget const budget = deadline.match(
+        [nondet](::fixy::futex::Deadline const& until) noexcept { return budget_until_<Policy>(nondet, until); },
+        [nondet]() noexcept { return ::foundation::os::stated_budget_of_process(nondet, Policy::time); });
     auto park = [&ctx, &events, &held, &deadline]() noexcept {
         ::foundation::alloc::OutboxFlushed const flushed = ::foundation::alloc::flush_thread_outbox(
             ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx));

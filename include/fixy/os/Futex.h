@@ -77,6 +77,7 @@
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Id.h>
+#include <foundation/core/Quantity.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/Errno.h>
@@ -156,6 +157,14 @@ public:
     }
 
     [[nodiscard]] constexpr std::uint64_t nanoseconds() const noexcept { return nanoseconds_; }
+
+    // The time from now to the deadline.  It is zero for a deadline that passed,
+    // and also when the kernel gives no time.
+    [[nodiscard]] core::Quantity<core::unit::Nanosecond, std::uint64_t>
+    time_left(eff::cap::Nondet /*nondet*/) const noexcept {
+        std::uint64_t const now = detail::nanoseconds_after_now_(0).value_or(kLastTime);
+        return core::Quantity<core::unit::Nanosecond, std::uint64_t>{now < nanoseconds_ ? nanoseconds_ - now : 0};
+    }
 
 private:
     static constexpr std::uint64_t kLastTime = ~std::uint64_t{0};
