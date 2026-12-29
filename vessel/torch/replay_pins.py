@@ -2838,6 +2838,8 @@ class _Holder(NamedTuple):
     is_module: bool = False
 
 
+# The names that logging itself puts on a logger.  Each other one is a value of the program.
+_LOGGER_FIELDS = frozenset(vars(logging.Logger("the fields of a logger")))
 # The classes of the values that _PinWalk._follow_code takes, beside sys.modules.
 _CODE_KINDS = (torch.nn.Module, torch.Tensor, types.ModuleType, type, logging.Logger, *_CALLERS, *_WRAPPERS, *_C_CALLABLES,
                *_FIXED_OBJECTS)
@@ -2902,6 +2904,9 @@ class _PinWalk:
         # Each tensor that the walked code reads by a name, with its place.
         self.tensors: dict[int, tuple[str, torch.Tensor]] = {}
         self.unwatched: list[UnwatchedState] = []
+        # The __dict__ of each logger that the walked code can read, with its place, by the id of the logger.  The fields of
+        # logging itself change no result, but a program can keep a value beside them.
+        self.loggers: dict[int, tuple[str, dict[str, Any]]] = {}
         # The read that reaches each function of _READER_NAMES that the program holds.
         self.readers: set[Read | types.CodeType] = set()
         # The read that reaches each object of C that reads names itself, such as
@@ -3062,11 +3067,12 @@ class _PinWalk:
             reads.append(_NAMESPACE_READ)
         return reads
 
-    def _hold(self, value: Any, namespace: Mapping[str, Any], place: str, is_lazy: bool = False) -> None:
-        """Read the names of the walked code in the namespace of a value."""
+    def _hold(self, value: Any, namespace: Mapping[str, Any], place: str, is_lazy: bool = False,
+              skipped: frozenset[str] = frozenset()) -> None:
+        """Read the names of the walked code in the namespace of a value, without the skipped ones."""
         if id(value) not in self._held:
             self._held.add(id(value))
-            self.holders.append(_Holder(namespace, place, frozenset(), set(), value if is_lazy else None))
+            self.holders.append(_Holder(namespace, place, skipped, set(), value if is_lazy else None))
 
     def _hold_lazily(self, value: Any, place: str) -> None:
         """Hold the __dict__ of a tensor or of a function, and pin it only when the walked code reads a name of it.
@@ -3204,10 +3210,21 @@ class _PinWalk:
                 # It gives the arguments that it holds to a method.
                 given = _parts_of_caller(value)[1] if _is_a(value, operator.methodcaller) else value.__reduce__()[1]
                 self._follow(given, reader, f"the arguments of {place}")
-            # A logger changes no result.  A descriptor of C belongs to a class of C, which no program can write, and
-            # the judge of the calls takes the function of each call.
+            if _is_a(value, logging.Logger):
+                self._follow_logger(value, reader, place)
+            # A descriptor of C belongs to a class of C, which no program can write, and the judge of the calls takes the
+            # function of each call.
             return _is_a(value, (logging.Logger, *_DESCRIPTORS, *_FIXED_OBJECTS))
         return True
+
+    def _follow_logger(self, logger: logging.Logger, reader: Read | types.CodeType, place: str) -> None:
+        """Follow each value that the program keeps on a logger.  Its class can be one of the program."""
+        namespace = _dict_of(logger)
+        if namespace is None:
+            self.unwatched.append(UnwatchedState(reader, f"{place}, a logger with an own __dict__"))
+            return
+        self.loggers.setdefault(id(logger), (place, namespace))
+        self._hold(logger, namespace, place, is_lazy=True, skipped=_LOGGER_FIELDS)
 
     def _follow_bound(self, function: Any, reader: Read | types.CodeType, place: str) -> None:
         """Follow the object that a stored function of C is bound to, such as the dict of vars(config).get, and keep the
@@ -3523,23 +3540,23 @@ class ReplayPins:
             *walk.objects.values(),
             *(ObjectPin(f"the tensor {name}", tensor, type(tensor), vars(tensor))
               for key, (name, tensor) in tensors.items() if key not in walk.objects))
-        self._hold_attributes([(f"the tensor {name}", tensor) for name, tensor in tensors.values()]
-                              + [(f"the function {function.__qualname__}", function) for function in self.functions
-                                 if not _is_vessel_file(function.__code__.co_filename)], walk.reads_namespaces)
+        self._hold_attributes([(f"the tensor {name}", vars(tensor)) for name, tensor in tensors.values()]
+                              + [(f"the function {function.__qualname__}", vars(function)) for function in self.functions
+                                 if not _is_vessel_file(function.__code__.co_filename)]
+                              + list(walk.loggers.values()), walk.reads_namespaces)
 
-    def _hold_attributes(self, holders: list[tuple[str, Any]], is_whole: bool) -> None:
-        """Keep the __dict__ of each tensor and of each function, with its place.
+    def _hold_attributes(self, holders: list[tuple[str, dict[str, Any]]], is_whole: bool) -> None:
+        """Keep the __dict__ of each tensor, of each function and of each logger, with its place.
 
         Most of them hold no attribute, but a forward can ask for one that the
         program sets later, such as getattr(self.weight, "scale", 1.0).  The
         module watches each such dict for the names that the program reads, which
         costs a replay nothing, or for each name when is_whole is true.
         """
-        self.attribute_dicts: tuple[dict[str, Any], ...] = tuple(vars(holder) for _, holder in holders)
+        self.attribute_dicts: tuple[dict[str, Any], ...] = tuple(namespace for _, namespace in holders)
         # The names that code of a library asked of a tensor too (hold_library_names).
         self.asked_attributes: frozenset[str] = frozenset()
-        self.names.update((id(vars(holder)), f"{place}.__dict__") for place, holder in holders
-                          if id(vars(holder)) not in self.names)
+        self.names.update((id(namespace), f"{place}.__dict__") for place, namespace in holders if id(namespace) not in self.names)
         if is_whole:
             self.dicts += self.attribute_dicts
 

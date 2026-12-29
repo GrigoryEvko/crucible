@@ -71,7 +71,7 @@ import random
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 import torch
 from torch import nn
@@ -227,13 +227,13 @@ def judge_one_input() -> list[str]:
     return problems
 
 
-# The walk of the pins leaves a logger out, because a log changes no result.
-COIN = logging.getLogger("coin")
+# An object that takes attributes and has no __dict__, so no watch can see a write of one.
+COIN = TypeVar("COIN")
 
 
 def hide_coin(lin: nn.Linear, source: torch.Tensor) -> torch.Tensor:
-    """Run the layer times one of two numbers, by the level of a logger, which no watch sees."""
-    return lin(source) * (2.0 if COIN.level else 3.0)
+    """Run the layer times one of two numbers, by an attribute that no watch sees."""
+    return lin(source) * COIN.face
 
 
 def judge_divergent() -> list[str]:
@@ -247,7 +247,7 @@ def judge_divergent() -> list[str]:
             for source, calls in ((first, WARM_CALLS), (hiding, 4 * CALLS), (first, CALLS)):
                 before = ctx.replay_outcomes[ReplayOutcome.DONE]
                 for _ in range(calls):
-                    COIN.level = random.choice((logging.NOTSET, logging.DEBUG))
+                    COIN.face = random.choice((2.0, 3.0))
                     model(source)
                     ctx.flush()
             replays = ctx.replay_outcomes[ReplayOutcome.DONE] - before

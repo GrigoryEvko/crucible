@@ -26,6 +26,7 @@ tell the name.
                     code of C calls a function of the program that no code names
     class ...       the write is one of a class, of a base or of a metaclass, or it
                     changes the class, the flags of it or the __dict__ of an object
+    logger ...      the program keeps a value on a logger, whose own state changes no result
     dict ...        the write reaches the number by another change of a dict
     model ...       the model itself holds the number
     silent ...      a change with no event: a register() of abc, a new name of a class or
@@ -316,6 +317,19 @@ thing = helper.__module__ = Loud()
 # Two objects that a function of C asks for a number.  No code of a forward names the second one.
 PLACES = ("class Place:\n    def __init__(self, at): self.at = at\n    def __index__(self): return self.at\n"
           "    def rate_of(self, place): return place.at\nfirst, second = Place(2), Place(1)\n")
+# A logger of the program, and a model with a buffer that stands on the logger too.
+LOGGER = "import logging\nlog = logging.getLogger('a program that keeps values')\nfor name in ('scale', 'rates', 'config', 'table', 'count'): vars(log).pop(name, None)\n"
+SHARED = """
+class Shared(BareNet):
+    def __init__(self):
+        super().__init__()
+        self.register_buffer("table", torch.full((8,), 2.0))
+    def forward(self, source): return (source @ self.weight) * log.table
+def make():
+    model = Shared()
+    log.table = model.table{alias}
+    return model
+"""
 # A function of C that reads a name with no event.
 FORMAT = "text = '{0.' + LATE + '}'\n"
 # Three objects with an inner one each, whose number a key can read.
@@ -1043,6 +1057,39 @@ CASES: dict[str, Case] = {
     "silent write of a list in a memo with no bound": Case(
         "@functools.cache\ndef recall(_key):\n    return [config.scale]\nrecall(0)", "recall(0)[0]",
         "recall(0).__setitem__(0, 5.0)", has_plan=False),
+    "logger with a number": Case(LOGGER + "log.scale = 2.0", "log.scale", "setattr(log, LATE, 5.0)"),
+    "logger with a list": Case(LOGGER + "log.rates = [2.0]", "log.rates[0]", "vars(log)['ra' + 'tes'].__setitem__(0, 5.0)"),
+    "logger with an object": Case(LOGGER + "log.config = Config()", "log.config.scale", "setattr(log.config, LATE, 5.0)"),
+    "logger with a late name": Case(LOGGER, "2.0 * getattr(log, 'scale', 1.0)", "setattr(log, LATE, 5.0)"),
+    "logger with a name that the forward computes": Case(
+        LOGGER + "log.scale, part = [2.0], 'ale'", "getattr(log, f'sc{part}')[0]", "vars(log)[LATE].__setitem__(0, 5.0)"),
+    "logger with a key that the forward computes": Case(
+        LOGGER + "log.scale, key = [2.0], LATE", "vars(log)[key][0]", "vars(log)[LATE].__setitem__(0, 5.0)"),
+    "logger on a layer": Case(
+        LOGGER + OWN.replace("{read}", "self.log.scale") + "log.scale = 2.0\ndef make():\n    model = Own()\n    model.log = log\n    return model",
+        "None", "setattr(log, LATE, 5.0)", "make()"),
+    "logger of a class of the program": Case(
+        "import logging\nclass Kept(logging.Logger):\n    def __init__(self, name):\n        super().__init__(name)\n        self.scale = 2.0\n"
+        "log = Kept('kept')", "log.scale", "setattr(log, LATE, 5.0)"),
+    "logger with another tensor": Case(
+        LOGGER + "log.table = torch.full((8,), 2.0)", "log.table", "setattr(log, 'ta' + 'ble', torch.full((8,), 5.0))", has_plan=False),
+    "logger with a tensor that gets other data": Case(
+        LOGGER + "log.table = torch.full((8,), 2.0)", "log.table", "setattr(log.table, 'data', torch.full((8,), 5.0))",
+        has_plan=False),
+    "logger with a buffer that becomes another tensor": Case(
+        LOGGER + SHARED.format(alias=""), "None", "setattr(log, 'ta' + 'ble', torch.full((8,), 5.0))", "make()"),
+    "logger with an alias of a buffer that becomes another tensor": Case(
+        LOGGER + SHARED.format(alias=".view(8)"), "None", "setattr(log, 'ta' + 'ble', torch.full((8,), 5.0))", "make()"),
+    "logger with an own __dict__": Case(
+        "import logging\nclass Kept(logging.Logger):\n    __dict__ = property(lambda self: {})\nlog = Kept('kept')\nlog.scale = 2.0",
+        "log.scale", "setattr(log, LATE, 5.0)", has_plan=False),
+    "logger whose level the forward reads": Case(
+        LOGGER + "log.setLevel(logging.INFO)", "2.0 if log.level == logging.INFO else 3.0", "log.setLevel(logging.DEBUG)"),
+    "logger that the forward writes": Case(
+        LOGGER + "log.count = 0\ndef load():\n    log.count += 1\n    return config.scale", "load()", "setattr(config, LATE, 5.0)",
+        has_plan=False),
+    "logger that the forward calls": Case(
+        LOGGER + "log.scale = 2.0\ndef load():\n    log.debug('a call')\n    return log.scale", "load()", "setattr(log, LATE, 5.0)"),
     "dict that is another one": Case("", "config.scale", "setattr(config, '__dict__', {'scale': 5.0, 'other': 1.0})"),
     "dict that is cleared": Case("", "config.scale", "vars(config).clear(), vars(config).update(Config(5.0).__dict__)"),
     "dict that grows": Case("", "config.scale", "vars(config).update({f'name{index}': index for index in range(200)}), "
@@ -1183,8 +1230,8 @@ class Failing(torch.nn.Module):
 
     def forward(self, source: torch.Tensor) -> torch.Tensor:
         """Run the layer times some numbers, or raise the error of the program."""
-        # The walk leaves a logger out, so the forward can count its runs there.
-        RUNS.level += 1
+        # The walk leaves the fields of logging itself out, so the forward can count its runs in one.
+        RUNS.handlers.append(logging.NullHandler())
         if self.fails:
             raise KeyError("the error of the program")
         return self.lin(source) * getattr(self, f"{self.part}s")[0] * self.recall(3)
@@ -1224,15 +1271,15 @@ def judge_step(owner: type, name: str, fails: bool) -> list[str]:
             if fails and call in (2, 8):
                 model.fails = is_failing
             setattr(owner, name, (staticmethod(fail) if step is not original else fail) if is_failing else original)
-            RUNS.level = 0
+            RUNS.handlers.clear()
             try:
                 result = model(source)
-                if RUNS.level > 1:
-                    wrong.append(f"the forward runs {RUNS.level} times in the call {call}")
+                if len(RUNS.handlers) > 1:
+                    wrong.append(f"the forward runs {len(RUNS.handlers)} times in the call {call}")
                 expected = "an error" if model.fails else Failing.forward(model, source)
                 is_right = not model.fails and torch.equal(result, expected)
             except KeyError:
-                is_right = model.fails and RUNS.level == 1
+                is_right = model.fails and len(RUNS.handlers) == 1
             except TypeError as error:
                 is_right = False
                 wrong.append(f"the call raises {error!r}")
