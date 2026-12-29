@@ -36,8 +36,8 @@
 //   A take of the allocator starts the memory helper (fixy/os/MemoryHelper.h).
 //   The take can run in a constructor of a library, under the lock of the
 //   loader.  A hook of the end of a thread can take a block of malloc on the
-//   new thread, and an alternate signal stack takes a map there.
-//   So the helper has neither, and nothing on it fails.  It waits for its
+//   new thread, and an alternate signal stack is one more map that the kernel can
+//   refuse.  So the helper has neither, and nothing on it fails.  It waits for its
 //   starter only until that thread gives the turn, which needs neither of the
 //   two locks.  It has a loop of a fixed depth with no recursion, and it takes no
 //   block.  An overflow of its stack meets the guard page and ends the process
