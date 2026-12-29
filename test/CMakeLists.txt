@@ -1137,6 +1137,9 @@ endif()
 # verifies type-shape (move-only, ≤64 B), nullptr-Senses graceful
 # degradation, demote_one_step ladder, and reset() semantics.
 crucible_test(test_warden_deadline_watchdog_smoke)
+# warden::PreemptionCounter reads the preemptions of the recording thread from /proc.
+# The test plants the counts and the ids of a thread in a folder of its own.
+crucible_test(test_warden_preemption_counter)
 # perf::WorkloadProfiler reads the SenseHub counters between calls and
 # demotes a parallel ParallelismRule decision under scheduler stress.
 # The smoke test checks that the profiler is move-only, passes the
@@ -1627,6 +1630,14 @@ crucible_neg_compile_test(neg_hot_region_registry_mint_hot_fg_ctx
 crucible_neg_compile_test(neg_hot_region_registry_handle_direct_ctor
     "HotRegionRegistryHandle::HotRegionRegistryHandle\\(\\). is private within this context"
     "declared private here")
+# Only a context of a test names a planted folder of threads, and a counter takes no bare
+# path.  So no product reads a count that the kernel did not write.
+crucible_neg_compile_test(neg_thread_folder_planted_by_product
+    "no matching function for call to .crucible::warden::ThreadFolder::planted\\(const fixy::InitLoadCtx&, "
+    "required for the satisfaction of .CtxFitsPlantedThreads<Ctx>. .with Ctx = foundation::effects::Ctx<foundation::effects::Init,")
+crucible_neg_compile_test(neg_preemption_counter_opens_bare_path
+    "no matching function for call to .crucible::warden::PreemptionCounter::open\\(const fixy::InitLoadCtx&, "
+    "to type .const crucible::warden::ThreadFolder&.")
 crucible_neg_compile_test(neg_deadline_watchdog_mint_bg_ctx
     "no matching function for call to .mint_deadline_watchdog\\(fixy::BgLoadCtx, const foundation::core::NoValue&, crucible::warden::Policy&\\)."
     "required for the satisfaction of .CtxFitsDeadlineWatchdogMint<Ctx>. .with Ctx = foundation::effects::Ctx<foundation::effects::Bg,")

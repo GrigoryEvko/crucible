@@ -2689,6 +2689,13 @@ foundation_neg_compile_test(neg_bg_door_without_owner
 foundation_neg_compile_test(neg_producer_claim_default_built
   "is private within this context"
   "ProducerClaim<Brand>::ProducerClaim\\(\\) .with Brand = .anonymous.::Brand")
+# The two doors of a claim with a closure refuse a closure that holds a linear value.
+foundation_neg_compile_test(neg_producer_claim_try_body_holds_linear
+  "use of deleted function .void foundation::effects::host::ProducerClaim<Brand>::try_claim\\(OnClaim\\)"
+  "the body holds a linear value by value, and the door calls it with no consume")
+foundation_neg_compile_test(neg_producer_claim_mint_body_holds_linear
+  "use of deleted function .void foundation::effects::host::ProducerClaim<Brand>::mint_producer_context\\(OnClaim\\)"
+  "the body holds a linear value by value, and the door calls it with no consume")
 # The door of the proof of the one writer is private to the brand of the claim.
 foundation_neg_compile_test(neg_producer_claim_proof_outside_brand
   "is private within this context"

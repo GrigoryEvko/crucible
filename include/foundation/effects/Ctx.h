@@ -1139,6 +1139,36 @@ public:
         return claim_() == ClaimOutcome::claimed;
     }
 
+    // The two doors above, for an owner that keeps a fact of the thread that
+    // holds the claim, such as its id.  When the call takes the claim, it calls
+    // on_claim one time after that, on the thread of the claim.  A call of a
+    // thread that holds the claim calls nothing.  on_claim runs in the cold
+    // path, so the part that inlines stays the one of the doors above.
+    template <class OnClaim>
+        requires ::foundation::linear::LentNothrowCallTo<void, OnClaim const&>
+    [[nodiscard]] CRUCIBLE_INLINE auto mint_producer_context(OnClaim on_claim) noexcept
+        -> Ctx<ctx_cap::BrandedFg<Brand>, Row<>> {
+        if (!holder_.is_held_by_caller()) [[unlikely]]
+            claim_or_reject_and_call_(on_claim);
+        return Ctx<ctx_cap::BrandedFg<Brand>, Row<>>{ForegroundOwner::key()};
+    }
+    template <class OnClaim>
+        requires ::foundation::linear::LentNothrowCallTo<void, OnClaim const&>
+    [[nodiscard]] CRUCIBLE_INLINE bool try_claim(OnClaim on_claim) noexcept {
+        if (holder_.is_held_by_caller()) [[likely]]
+            return true;
+        return try_claim_and_call_(on_claim);
+    }
+
+    // The claim calls the body and ends it, so a body that holds a linear value would
+    // lose it.
+    template <class OnClaim>
+        requires(!::foundation::linear::HoldsNoLinearValue<OnClaim>)
+    void mint_producer_context(OnClaim on_claim) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <class OnClaim>
+        requires(!::foundation::linear::HoldsNoLinearValue<OnClaim>)
+    void try_claim(OnClaim on_claim) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+
     // Gives up the claim of the calling thread.  The next request for a
     // context claims again, from any thread.  With no claim, nothing changes.
     // A claim of another thread ends the process in each build.
@@ -1256,6 +1286,19 @@ private:
         // target built with the semantic set to `ignore`.
         CRUCIBLE_FATAL_INVARIANT(outcome != ClaimOutcome::brand_held_by_other_thread);
         CRUCIBLE_FATAL_INVARIANT(outcome != ClaimOutcome::held_by_other_thread);
+    }
+
+    template <class OnClaim>
+    [[gnu::cold, gnu::noinline]] void claim_or_reject_and_call_(OnClaim on_claim) noexcept {
+        claim_or_reject_();
+        ::foundation::linear::call_lent(on_claim);
+    }
+
+    template <class OnClaim>
+    [[nodiscard, gnu::cold, gnu::noinline]] bool try_claim_and_call_(OnClaim on_claim) noexcept {
+        if (claim_() != ClaimOutcome::claimed) return false;
+        ::foundation::linear::call_lent(on_claim);
+        return true;
     }
 
     // The thread that holds the claim, or no thread: the claim cell of the

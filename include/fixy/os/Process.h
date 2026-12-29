@@ -275,6 +275,12 @@ template <eff::IsCtx Ctx>
     return detail::current_thread_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::gettid>(ctx));
 }
 
+// The id of the calling thread, for a holder of the key of the call that has no
+// context there, such as an owner that notes a thread in its cold path.  The holder
+// minted the key from a context.
+using ThreadIdKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::gettid>;
+[[nodiscard]] inline ThreadId current_thread(ThreadIdKey key) noexcept { return detail::current_thread_(key); }
+
 // The effective user id of the process.
 template <eff::IsCtx Ctx>
     requires CtxFitsIdentityRead<Ctx>

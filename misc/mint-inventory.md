@@ -476,7 +476,8 @@ that the axis does not apply to the row.
 | `Computation::mint_computation_in_ctx` | `include/foundation/effects/Computation.h` | Y | Y | Y | Y | ctx | Y | HS14: 6 |
 | `InitOwner::mint_init_context()` | `include/foundation/effects/Effect.h` | Y | Y | Y | · | token | · | HS14: 5 |
 | `InitOwner::mint_init_context(foundation::effects::MainThreadKey)` | `include/foundation/effects/Effect.h` | Y | Y | Y | Y | token | · | HS14: 5 |
-| `ProducerClaim::mint_producer_context` | `include/foundation/effects/Ctx.h` | Y | - | Y | · | member | · | HS14: 5 |
+| `ProducerClaim::mint_producer_context()` | `include/foundation/effects/Ctx.h` | Y | - | Y | · | member | · | HS14: 6 |
+| `ProducerClaim::mint_producer_context(T1_0)` | `include/foundation/effects/Ctx.h` | Y | - | Y | Y | member | · | HS14: 6 |
 | `mint_cap` | `include/foundation/effects/Capability.h` | Y | Y | Y | Y | token | · | HS14: 11 |
 | `mint_context` | `include/foundation/effects/Effect.h` | Y | Y | Y | Y | token | · | HS14: 5 |
 | `mint_foreground_context` | `include/foundation/effects/Ctx.h` | Y | Y | Y | · | token | · | HS14: 4 |
@@ -519,4 +520,4 @@ that the axis does not apply to the row.
 | layer | mints | ctx | token | member | ctx with no fit | under the HS14 floor |
 |---|---|---|---|---|---|---|
 | crucible (`include/crucible/`) | 86 | 49 | 29 | 8 | 0 | 0 |
-| substrate (`include/foundation/`, `include/fixy/`) | 269 | 109 | 156 | 4 | 0 | 0 |
+| substrate (`include/foundation/`, `include/fixy/`) | 270 | 109 | 156 | 5 | 0 | 0 |
