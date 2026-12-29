@@ -518,6 +518,8 @@ test/fixy/ | opted-out | 1 | PROBE[write-fp-register] | the owner decision of 20
 test/fixy/ | raw-function-pointer | 30 | - | -
 test/fixy/ | raw-new-delete | 9 | - | -
 test/fixy/ | raw-pointer-object | 108 | - | -
+test/fixy/ | region | 1 | ABI[const-region-of-held-array] | -
+test/fixy/ | region | 1 | ABI[const-region-of-held-run] | -
 test/fixy/ | region | 1 | ORACLE[half-casts-gcc] | the storage float tests read the PyTorch tables through #embed, run the conversion instructions and the half casts of the host, and take the arguments of main
 test/fixy/ | region | 1 | ORACLE[kernel-header-library] | the test of the perf event door compares the record of its attributes with struct perf_event_attr of <linux/perf_event.h>, and it reads the close-on-exec flag of a descriptor through fcntl of the C library
 test/fixy/ | region | 1 | ORACLE[library-reports-attributes] | -
