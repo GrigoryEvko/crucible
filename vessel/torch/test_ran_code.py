@@ -18,6 +18,8 @@ judge, and the bounds are 0, so each model gets such a walk.
                     __dict__, no __getattribute__, no __iter__, no items(), no __repr__ and no
                     hash of a class
     type variable   a global typing.TypeVar gives no error and a plan
+    other path      a forward that takes another path after its plan gets a plan of that path, because
+                    the walk keeps the code of the forwards before
 
 Usage:
     python test_ran_code.py [CASE ...]
@@ -260,12 +262,33 @@ def judge_type_variable() -> list[str]:
     return [] if pins is not None and replays else [f"{replays} calls replay beside a type variable"]
 
 
+def judge_other_path() -> list[str]:
+    """Change the path of a forward after its plan, and look that later calls replay and are right."""
+    space = make_space(Case(RATE + "def load_low(): return 2.0\ndef load_high(): return 3.0",
+                            "load_high() if box['rate'] > 3.0 else load_low()", "box.update(rate=4.0)"))
+    model, replays, wrong = space["model"], [], []
+    with each_model_by_ran_code(), CrucibleNative() as ctx, torch.no_grad():
+        ctx.enable_region_replay(model)
+        for change in (lambda: None, space["change"]):
+            change()
+            before = ctx.replay_outcomes[ReplayOutcome.DONE]
+            for call in range(CALLS_BEFORE):
+                source = torch.rand(4, WIDTH)
+                result = model(source)
+                ctx.flush()
+                with ctx.unrecorded():
+                    wrong += [] if torch.equal(result, type(model).forward(model, source)) else [call]
+            replays.append(ctx.replay_outcomes[ReplayOutcome.DONE] - before)
+    problems = [] if all(replays) else [f"{replays} calls replay on the two paths"]
+    return problems + ([f"the calls {wrong} are wrong"] if wrong else [])
+
+
 def main(names: list[str]) -> int:
     """Run the named cases, or each case (run_cases)."""
     torch.set_num_threads(1)
     return run_cases("test_ran_code", {**{f"ran {name}": functools.partial(judge_ran, name) for name in CASES},
                                        "switch": judge_switch, "own code": judge_own_code,
-                                       "type variable": judge_type_variable}, names)
+                                       "type variable": judge_type_variable, "other path": judge_other_path}, names)
 
 
 if __name__ == "__main__":
