@@ -10,6 +10,7 @@ planted repository, so the far tree stands beside the near one.  The command of 
 import contextlib
 import io
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -365,6 +366,60 @@ def lost_cases(expect: testing.Expect) -> None:
             expect("a far process that hears nothing reads the end of its messages", source.read(1) == b"")
 
 
+# A git that says when it moves main, and that holds the lock of the index for a moment first, as a long merge does.
+SLOW_GIT = """#!/bin/sh
+case " $* " in *" merge "*)
+    : > "$2/.git/index.lock"; : > "{said}"; sleep 1; rm "$2/.git/index.lock" ;;
+esac
+exec "{git}" "$@"
+"""
+
+
+def moving_cases(expect: testing.Expect) -> None:
+    """Hold a connection that ends while the far process moves main: the step comes to its end."""
+    with planted() as host:
+        (host.work / "near" / "src" / "a.cpp").write_text("a later main\n", encoding="utf-8")
+        git.run(host.work / "near", "commit", "-q", "-a", "-m", "second", extra=IDENTITY)
+        said, tools = host.work / "moves", host.work / "tools"
+        tools.mkdir()
+        (tools / "git").write_text(SLOW_GIT.format(said=said, git=shutil.which("git")), encoding="utf-8")
+        (tools / "git").chmod(0o755)
+        lines: list[away.Line] = []
+        real = away.Line.__init__
+
+        def opened(line: away.Line, far: away.Host, work: Path) -> None:
+            """Open a connection, and keep it for the case."""
+            real(line, far, work)
+            lines.append(line)
+
+        def cut() -> None:
+            """End the messages to the far process when git moves main, as the end of ssh does.  The process stays."""
+            testing.wait_until(said.is_file, WAIT_S)
+            stdin = lines[-1].child.stdin
+            assert stdin is not None
+            with lines[-1].turn:
+                stdin.close()
+
+        breaking = threading.Thread(target=cut)
+        with (
+            mock.patch.object(away.Line, "__init__", opened),
+            testing.environment_variable("PATH", f"{tools}{os.pathsep}{os.environ['PATH']}"),
+        ):
+            breaking.start()
+            code = host.run("true")
+        breaking.join()
+        far, wanted = host.work / "far", git.head(host.work / "near")
+        is_moved = testing.wait_until(lambda: git.head(far) == wanted, WAIT_S)
+        rest = git.run(far, "status", "--porcelain", "--untracked-files=no").decode()
+        is_locked = (far / ".git" / "index.lock").exists()
+        expect("a connection that ends during the move of main gives no verdict", code is None)
+        expect(
+            f"the far main has the whole move and no lock: {is_moved}, {rest!r}, {is_locked}",
+            is_moved and rest == "" and not is_locked,
+        )
+        expect("a later run works on that host", host.run("true") == 0)
+
+
 def share_cases(expect: testing.Expect) -> None:
     """Hold two calls of one tree at one time, and the choice of the host."""
     with planted() as host:
@@ -675,6 +730,6 @@ def configure_cases(expect: testing.Expect) -> None:
 
 def main(argv: list[str]) -> int:
     """Run each case, and return 0 when each case holds."""
-    cases = (copy_cases, change_cases, verdict_cases, end_cases, lost_cases, share_cases, reason_cases)
+    cases = (copy_cases, change_cases, verdict_cases, end_cases, lost_cases, moving_cases, share_cases, reason_cases)
     rest = (record_cases, word_cases, tree_change_cases, command_cases, clean_cases, configure_cases)
     return testing.run(__name__.removeprefix("assay."), argv, (*cases, *rest))

@@ -14,6 +14,9 @@ End of a run
     its build and its tests as after an interrupt of the terminal.  A command that still runs after GRACE_S gets
     SIGKILL, with each process below this one.  When a signal ends this process itself, the kernel sends SIGTERM to the
     command.
+
+    A step that moves main or adds a work tree first comes to its end (Far.end_rest()).  A SIGKILL in the middle of it
+    would leave a part of the files of main and the lock of the index, and then no later run could start on this host.
 """
 
 import contextlib
@@ -322,6 +325,8 @@ class Far:
         """Hold the work directory of the far processes of this host, and no tree."""
         self.work = work
         self.turn = threading.Lock()
+        # Held during a step of git that changes the main work tree of this host (the end of a run).
+        self.moving = threading.Lock()
         self.messages: queue.Queue[tuple[Head, bytes]] = queue.Queue()
         self.child: subprocess.Popen[bytes] | None = None
         self.is_stopped = threading.Event()
@@ -358,7 +363,7 @@ class Far:
         end = time.monotonic() + GRACE_S
         while child is not None and child.poll() is None and time.monotonic() < end:
             time.sleep(0.05)
-        farm.end_children()
+        self.end_rest()
         os._exit(1)
 
     def beat(self) -> None:
@@ -373,9 +378,19 @@ class Far:
         child = self.child
         if child is not None and child.poll() is None:
             child.send_signal(signal.SIGTERM)
-            late = threading.Timer(GRACE_S, farm.end_children)
+            late = threading.Timer(GRACE_S, self.end_rest)
             late.daemon = True
             late.start()
+
+    def end_rest(self) -> None:
+        """End each process below this one, after a step that changes the main work tree (the end of a run).
+
+        The function waits for the step at most GRACE_S.
+        """
+        is_held = self.moving.acquire(timeout=GRACE_S)
+        farm.end_children()
+        if is_held:
+            self.moving.release()
 
     # ── The load ──
 
@@ -473,11 +488,12 @@ class Far:
             git(repo, "index-pack", "--stdin", "--fix-thin", data=pack)
         with open(os.path.join(self.work, "main.lock"), "a", encoding="ascii") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            move_main(repo, str(head["main"]))
-            if not os.path.lexists(self.tree):
-                git(repo, "worktree", "prune")
-                git(repo, "worktree", "add", "-q", "--no-checkout", "--detach", self.tree, commit)
-                self.state = {"made": identity(self.tree)}
+            with self.moving:
+                move_main(repo, str(head["main"]))
+                if not os.path.lexists(self.tree):
+                    git(repo, "worktree", "prune")
+                    git(repo, "worktree", "add", "-q", "--no-checkout", "--detach", self.tree, commit)
+                    self.state = {"made": identity(self.tree)}
         folder = git(self.tree, "rev-parse", "--absolute-git-dir")
         write_file(os.path.join(folder, "HEAD"), f"{commit}\n".encode())
         if index:
