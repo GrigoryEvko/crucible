@@ -104,6 +104,16 @@ void free_directory_lock_(DirectoryLockKey key, LockedDirectoryHandle const& dir
     }
 }
 
+core::Result<core::Unit, os::Errno> look_for_lock_(StatusReadKey key, DirectoryLock const& lock,
+                                                   os::OpenNumber directory) noexcept {
+    if (!lock.is_of_this_process()) return core::err(os::Errno::estale);
+    CRUCIBLE_TRY(number, ::fixy::os::detail::HandleDoor::number_of(lock.directory_.ref()));
+    CRUCIBLE_TRY(locked, file_identity_(key, number));
+    CRUCIBLE_TRY(asked, file_identity_(key, directory));
+    if (locked != asked) return core::err(os::Errno::estale);
+    return core::Unit{};
+}
+
 void arm_lock_fault_(DirectoryLockCall call, os::Errno failure) noexcept {
     LockFaultCell& cell = lock_fault;
     if (cell.is_armed) [[unlikely]] {

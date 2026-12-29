@@ -99,12 +99,28 @@ void check_gives_no_right_to_another_group() {
     CRUCIBLE_TEST_ASSERT(kCtx, taken.permissions == expected);
 }
 
+// A process that may not give a file the owner of the status gets an error, and the
+// file keeps its owner, its group and its permission bits.
+void check_refuses_another_owner() {
+    fs::TemporaryDirectory const dir = make_owner();
+    fs::TemporaryFile const file = make_file(dir);
+    fs::FileStatus const before = fs::file_status(kCtx, file.ref()).expect("the status reads");
+    fs::FileStatus wanted = before;
+    wanted.owner = fixy::process::UserId{0xFFFFFFF0U};
+    wanted.permissions = fs::FilePermissions{0644U};
+    bool const is_given = fs::set_file_rights(kCtx, file.ref(), wanted).is_ok();
+    // A process of root may give each owner.
+    fs::FileStatus const taken = fs::file_status(kCtx, file.ref()).expect("the status reads");
+    CRUCIBLE_TEST_ASSERT(kCtx, is_same(taken, is_given ? wanted : before));
+}
+
 }  // namespace
 
 int main() {
     check_reads_the_status();
     check_takes_each_permission_bit();
     check_gives_no_right_to_another_group();
+    check_refuses_another_owner();
     fixy::report(fixy::Sink::Out, "test_os_file_rights: passed\n");
     return 0;
 }

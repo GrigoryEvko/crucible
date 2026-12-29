@@ -52,6 +52,20 @@ using ::foundation::os::Errno;
     return first_whole_frame(rest, at, 1, rest.size()).is_some();
 }
 
+// The count of the bytes of held up to its last byte that is not zero, with that
+// byte, or zero when each byte is zero.  held holds at most kMaxFrameBytes bytes.
+// The compare with a block of zeros comes first, because most calls get zeros.
+[[nodiscard]] std::size_t count_to_last_used(core::View<std::byte const> held) noexcept {
+    static constexpr core::FixedArray<std::byte, kMaxFrameBytes> kZeros{};
+    if (core::equal(held, kZeros.view().window(0, held.size()).expect("held is not longer than a frame"))) return 0;
+    std::size_t used = 0;
+    for (std::size_t count = 0; std::byte const byte : held) {
+        ++count;
+        if (byte != std::byte{0}) used = count;
+    }
+    return used;
+}
+
 // True when word can be what a stop left of the length word length: each of its
 // four bytes is the byte of length, or zero for a lost byte.
 [[nodiscard]] constexpr bool is_rest_of_length(std::uint64_t word, std::uint64_t length) noexcept {
@@ -129,17 +143,24 @@ core::Result<bool, Errno> FramedLogDoor::is_zero_from_(FrameSource source, FileO
     std::int64_t next = at.raw();
     while (next < size.raw()) {
         std::size_t const wanted = core::min(core::saturating_narrow<std::size_t>(size.raw() - next), kMaxFrameBytes);
-        CRUCIBLE_TRY(is_zero, read_with_<kMaxFrameBytes>(source, FileOffset{next}, wanted,
-                                                         [](core::View<std::byte const> held) noexcept {
-                                                             for (std::byte const byte : held) {
-                                                                 if (byte != std::byte{0}) return false;
-                                                             }
-                                                             return true;
-                                                         }));
-        if (!is_zero) return false;
+        CRUCIBLE_TRY(used, read_with_<kMaxFrameBytes>(source, FileOffset{next}, wanted, count_to_last_used));
+        if (used != 0) return false;
         next += core::saturating_narrow<std::int64_t>(wanted);
     }
     return true;
+}
+
+core::Result<FileOffset, Errno> FramedLogDoor::used_end_(FrameSource source, FileOffset from,
+                                                         FileOffset size) noexcept {
+    std::int64_t end = size.raw();
+    while (end > from.raw()) {
+        std::size_t const wanted = core::min(core::saturating_narrow<std::size_t>(end - from.raw()), kMaxFrameBytes);
+        std::int64_t const start = end - core::saturating_narrow<std::int64_t>(wanted);
+        CRUCIBLE_TRY(used, read_with_<kMaxFrameBytes>(source, FileOffset{start}, wanted, count_to_last_used));
+        if (used != 0) return FileOffset{start + core::saturating_narrow<std::int64_t>(used)};
+        end = start;
+    }
+    return from;
 }
 
 core::Result<bool, Errno> FramedLogDoor::is_above_(FrameSource source, core::ByteCount most) noexcept {
@@ -182,16 +203,18 @@ core::Result<FrameScan, DurableFault> FramedLogDoor::read_header_(FrameSource so
     };
 }
 
-core::Result<core::Option<FileOffset>, Errno> FramedLogDoor::find_whole_frame_(FrameSource source, FileOffset from,
-                                                                               FileOffset size) noexcept {
+core::Result<core::Option<FileOffset>, Errno>
+FramedLogDoor::find_whole_frame_(FrameSource source, FileOffset from, FileOffset end, FileOffset size) noexcept {
     // Each window gives kMaxFrameBytes places, and it holds the whole of the
     // largest frame at the last of them.
     constexpr std::size_t kWindowBytes = 2 * kMaxFrameBytes;
     FileOffset at = from;
-    while (at < size) {
+    while (at < end) {
         std::size_t const wanted = core::min(core::saturating_narrow<std::size_t>(size.raw() - at.raw()), kWindowBytes);
-        auto const find_in = [at](core::View<std::byte const> held) noexcept {
-            return first_whole_frame(held, at, 0, kMaxFrameBytes);
+        std::size_t const places =
+            core::min(core::saturating_narrow<std::size_t>(end.raw() - at.raw()), kMaxFrameBytes);
+        auto const find_in = [at, places](core::View<std::byte const> held) noexcept {
+            return first_whole_frame(held, at, 0, places);
         };
         CRUCIBLE_TRY(place, read_with_<kWindowBytes>(source, at, wanted, find_in));
         for (std::size_t const start : place) {
@@ -214,10 +237,9 @@ core::Result<FrameScan, DurableFault> FramedLogDoor::scan_(FrameSource source) n
     return walk_(source, visit_nothing);
 }
 
-core::Result<core::Unit, LogAsideFault> FramedLogDoor::exchange_log_(LogExchangeKeys const& keys,
-                                                                     ::foundation::os::OpenNumber directory,
-                                                                     core::CText name, core::CText aside,
-                                                                     FileStatus const& read_log) noexcept {
+core::Result<core::Unit, LogAsideFault>
+FramedLogDoor::exchange_log_(LogExchangeKeys const& keys, ::foundation::os::OpenNumber directory, core::CText name,
+                             core::CText aside, FileStatus const& read_log, Errno put_failure) noexcept {
     int const at = directory.raw();
     auto const status_of = [&keys, at](core::CText entry) noexcept {
         return file_status_beneath_(keys.status, at, entry);
@@ -225,50 +247,61 @@ core::Result<core::Unit, LogAsideFault> FramedLogDoor::exchange_log_(LogExchange
     auto const is_read_log = [&read_log](FileStatus const& now) noexcept {
         return now.identity == read_log.identity && now.size == read_log.size;
     };
-    auto const remove_new_log = [&keys, at, aside]() noexcept {
-        static_cast<void>(unlink_beneath_(keys.removal, at, aside).is_ok());
+    // Removes the new log when the file now at name holds each frame of it, and
+    // gives true when the new log is gone.  The log that the door read holds each
+    // of them, also after it grew.  Beside another file, or beside no file, the new
+    // log can be the last file of its frames, so it stays.
+    auto const remove_new_log_beside = [&](core::Result<FileStatus, Errno> const& now) noexcept {
+        bool const holds_each_frame = now.is_ok_and([&read_log](FileStatus const& status) noexcept {
+            return status.identity == read_log.identity && status.size >= read_log.size;
+        });
+        return holds_each_frame && unlink_beneath_(keys.removal, at, aside).is_ok();
     };
+    // The refusal of a call whose names did not change, or whose failed exchange does
+    // not tell which file has which name.  So it looks at name again.
+    auto const refuse_unexchanged = [&](Errno failure) noexcept {
+        LogAsideFault fault = refuse_as_<LogAsideRefusal::not_exchanged>(failure);
+        fault.keeps_second_file = !remove_new_log_beside(status_of(name));
+        return fault;
+    };
+    if (put_failure != kStepPassed) return core::err(refuse_unexchanged(put_failure));
 
     core::Result<FileStatus, Errno> const before = status_of(name);
     if (!before.is_ok_and(is_read_log)) {
-        // A log that only grew holds each frame of the new log.  For another
-        // file, or for no file, the new log can be the last file of its frames.
-        bool const has_grown = before.is_ok_and([&read_log](FileStatus const& now) noexcept {
-            return now.identity == read_log.identity && now.size > read_log.size;
-        });
-        if (has_grown) remove_new_log();
         Errno const failure = failure_of_(before);
         bool const is_changed = failure == kStepPassed || failure == Errno::enoent;
-        return core::err(is_changed ? refuse_as_<LogAsideRefusal::changed>(Errno::estale)
-                                    : refuse_as_<LogAsideRefusal::not_exchanged>(failure));
+        LogAsideFault fault = is_changed ? refuse_as_<LogAsideRefusal::changed>(Errno::estale)
+                                         : refuse_as_<LogAsideRefusal::not_exchanged>(failure);
+        fault.keeps_second_file = !remove_new_log_beside(before);
+        return core::err(fault);
     }
 
     core::Result<core::Unit, Errno> exchanged{core::Unit{}};
     if (keys.reads_test_faults) exchanged = take_rename_fault_(RenameCall::exchange);
     if (exchanged.is_ok()) exchanged = exchange_names_beneath_(keys.rename, at, name, aside);
     Errno const exchange_failure = failure_of_(exchanged);
-    // The kernel gives einval before it touches a name, and name is the log that
-    // the door read.
-    if (exchange_failure == Errno::einval) remove_new_log();
-    if (exchange_failure != kStepPassed) {
-        return core::err(refuse_as_<LogAsideRefusal::not_exchanged>(exchange_failure));
-    }
+    if (exchange_failure != kStepPassed) return core::err(refuse_unexchanged(exchange_failure));
 
     core::Result<FileStatus, Errno> const after = status_of(aside);
     if (!after.is_ok_and(is_read_log)) {
-        // The other process can have appended to the new log too, so the door
-        // removes neither file.  A second exchange that fails leaves the names
-        // as the first one set them, and the refusal names the two files.
-        static_cast<void>(exchange_names_beneath_(keys.rename, at, name, aside).is_ok());
-        static_cast<void>(sync_all_(keys.sync, directory).is_ok());
+        // A process that does not take the lock wrote the log after the look before
+        // the exchange.  It can have appended to the new log too.  An exchange back
+        // opens the same window again, so both files stay, and the refusal names them.
         Errno const failure = failure_of_(after);
-        return core::err(refuse_as_<LogAsideRefusal::exchanged_back>(failure == kStepPassed ? Errno::estale : failure));
+        LogAsideFault fault =
+            refuse_as_<LogAsideRefusal::changed_in_exchange>(failure == kStepPassed ? Errno::estale : failure);
+        fault.keeps_second_file = true;
+        return core::err(fault);
     }
 
     core::Result<core::Unit, Errno> synced{core::Unit{}};
     if (keys.reads_test_faults) synced = take_sync_fault_(SyncCall::exchange);
     if (synced.is_ok()) synced = sync_all_(keys.sync, directory);
-    return std::move(synced).map_err(refuse_as_<LogAsideRefusal::exchange_not_synced>);
+    return std::move(synced).map_err([](Errno error) noexcept {
+        LogAsideFault fault = refuse_as_<LogAsideRefusal::exchange_not_synced>(error);
+        fault.keeps_second_file = true;
+        return fault;
+    });
 }
 
 bool FramedLogDoor::is_last_frame_whole_(FrameSource source, FileOffset size) noexcept {

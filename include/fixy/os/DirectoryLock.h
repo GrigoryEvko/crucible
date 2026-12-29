@@ -10,6 +10,8 @@
 //   is_local_file_system    true for a file system whose lock stays inside
 //                           one host and holds there
 //   DirectoryLockFaultScope the fault of a test: one call of the mint fails
+//   set_log_aside_at        sets a damaged log of the locked directory aside, and
+//                           puts a new log of its whole frames at its name
 //
 // Lock
 //   The mint opens the directory a second time and locks that open file
@@ -157,6 +159,8 @@ using DirectoryLockKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::floc
 // makes or removes an entry through it.
 using LockedDirectoryHandle = DirectoryHandleOf<::fixy::os::RightSet::lookup>;
 
+class DirectoryLock;
+
 // The gate of the mint: the open of a directory under a directory with the
 // rights Held, the read of the type of its file system, and the lock.
 template <typename Ctx, ::fixy::os::RightSet Held>
@@ -188,6 +192,12 @@ void free_directory_lock_(DirectoryLockKey key, LockedDirectoryHandle const& dir
 // declaration, because GCC drops the priority of an attribute on a later one.
 [[gnu::constructor(::foundation::start_priority_of(::foundation::StartStep::directory_locks))]] void
 close_locks_in_each_child_() noexcept;
+
+// Unit when lock is the lock of the directory of the number directory and this
+// process holds it.  Another lock, and a lock in a child after a fork, give estale,
+// and a failed look gives its errno.
+[[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
+look_for_lock_(StatusReadKey key, DirectoryLock const& lock, ::foundation::os::OpenNumber directory) noexcept;
 
 class DirectoryLockDoor;
 
@@ -222,6 +232,9 @@ public:
 
 private:
     friend class detail::DirectoryLockDoor;
+    friend ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
+    detail::look_for_lock_(StatusReadKey key, DirectoryLock const& lock,
+                           ::foundation::os::OpenNumber directory) noexcept;
 
     DirectoryLock(LockedDirectoryHandle&& directory, ::foundation::os::ForkEpoch epoch, DirectoryLockKey key) noexcept
         : directory_{std::move(directory)}, epoch_{epoch}, key_{key} {}
@@ -367,6 +380,82 @@ template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
 [[nodiscard]] inline ::foundation::core::Result<DirectoryLock, DirectoryLockFault>
 mint_directory_lock(Ctx const& ctx, DirectoryRef<Rights> dir, LockReach reach) noexcept {
     return detail::DirectoryLockDoor::take_(ctx, dir, reach);
+}
+
+// The gate of set_log_aside_at under a directory with the rights Held: the read
+// of the framed log, the durable file of the new log with the rights of the old
+// one, and the exchange of the two names.
+template <typename Ctx, ::fixy::os::RightSet Held>
+concept CtxFitsLogAsideAt =
+    CtxFitsFramedLogAt<Ctx, Held> && CtxFitsDurableFileAt<Ctx, atomicity::RenameAt2NoReplace, Held>
+    && CtxFitsDurableCommit<Ctx, atomicity::RenameAt2NoReplace>
+    && CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::fdatasync, ::fixy::atom::syscall::SyscallId::write,
+                       ::fixy::atom::syscall::SyscallId::fchown, ::fixy::atom::syscall::SyscallId::fchmod>;
+
+// Sets the damaged framed log name under dir aside, and puts a new log with each
+// of its whole frames at name.  lock is the lock of dir, so the caller is the one
+// owner of the log.  damage is the first damage that read_frames_past_damage_at
+// gave for the log.  Another file at name, or a log with another first damage or
+// with none, gives the refusal changed.
+//
+// The steps, and what a stop in each of them leaves:
+//   1. The door builds the new log in memory: the header, and each whole frame
+//      before and behind the damage at its new offset.  A stop leaves the
+//      damaged log at name.
+//   2. It writes the new log as a durable file at a second name
+//      (log_aside_name), with the owner, the group and the permission bits of
+//      the damaged log.  A stop leaves the damaged log at name.  The second name
+//      then has no file or the new log, and not the damaged log.  The next call
+//      does not read that file, and it takes the next number.  When each number is
+//      taken, the refusal is names_taken, until a person moves those files away.  A
+//      process that may not give the new log its owner gets other_owner here.
+//   3. It makes sure that name is still the file that step 1 read, with the same
+//      size, and exchanges the two names in one step.  A stop leaves the names as
+//      before the exchange or as after it.
+//   4. It makes sure that the file at the second name is the file that step 1
+//      read, with the same size, and syncs dir.  A stop leaves the new log at
+//      name and the damaged log at the second name, and the next read of name
+//      finds no damage.
+// So a file at a second name can be the damaged log or a new log.  It can hold a
+// frame that the file at name does not hold, when a process that did not take the
+// lock wrote to one of the two.  So a caller reads a file at a second name before it
+// removes it.
+//
+// No step removes a byte that the door did not read, and none removes the last
+// name of a file.  The door removes only its own new log, and only while name is
+// the file that step 1 read, which holds each frame of it.  So a call that fails
+// before the exchange, or in it, leaves no file at a second name, or its fault names
+// that file.  A torn tail of the damaged log stays only in the damaged log, because
+// no append reported it.
+//
+// A process that writes the log and does not take the lock breaks the statement of
+// the lock.  When the door meets its write in step 3, it gives the refusal changed,
+// and the names did not change.  When it meets the write in step 4, it gives
+// changed_in_exchange: the new log is at name now, and the next read of name finds no
+// damage.  So read the second file, which the fault names, before a program uses name
+// again.  The door does not exchange the names back.  One exchange is one step, and a
+// second one opens the same window for a write again.  So both files stay, no byte
+// gets lost, and a person decides.  After step 4 the door does not see such a write,
+// and a process that holds the damaged log open then appends to that file.
+//
+// A file system with no exchange gives the refusal not_exchanged with einval, and
+// the door never uses a plain rename in its place.  An access control list of the
+// damaged log does not go to the new log.  Complexity: one allocation of the size
+// of the log with no zeros at its end, and linear in the size of the log, as
+// read_frames_past_damage_at is.
+template <class Marker, ::fixy::os::RightSet Rights, eff::IsCtx Ctx>
+    requires CtxFitsLogAsideAt<Ctx, Rights> && ::foundation::core::AllocationCapability<Marker>
+[[nodiscard]] inline ::foundation::core::Result<SetAsideLog, LogAsideFault>
+set_log_aside_at(Ctx const& ctx, Marker allocation, DirectoryLock const& lock, ProcRootRef proc,
+                 DirectoryRef<Rights> dir, ::foundation::core::CText name, LogDamage damage) noexcept {
+    constexpr auto not_locked = [](::foundation::os::Errno error) noexcept {
+        return LogAsideFault{.reason = LogAsideRefusal::not_locked, .error = error};
+    };
+    CRUCIBLE_TRY(directory, ::fixy::os::detail::HandleDoor::number_of(dir).map_err(not_locked));
+    CRUCIBLE_TRY(
+        _, detail::look_for_lock_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::fstat>(ctx), lock, directory)
+               .map_err(not_locked));
+    return detail::FramedLogDoor::set_aside_(ctx, allocation, proc, dir, name, damage);
 }
 
 }  // namespace fixy::fs

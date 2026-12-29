@@ -1,6 +1,6 @@
-// The two doors of fixy/os/Fs.h for a damaged framed log: the read past each
-// damage (read_frames_past_damage_at), and the door that sets the damaged log
-// aside (set_log_aside_at).
+// The two doors for a damaged framed log: the read past each damage
+// (read_frames_past_damage_at of fixy/os/Fs.h), and the door that sets the damaged
+// log aside (set_log_aside_at of fixy/os/DirectoryLock.h).
 //
 // The read gives each whole frame before and behind a damage, in order, and
 // the count of the damaged bytes.  The cases damage the payload and the length
@@ -9,14 +9,17 @@
 // kind.
 //
 // The door that sets a log aside exchanges the damaged file with a new log of
-// each whole frame, and the damaged file keeps each byte at the second name.  The
-// faults of the test refuse each of its steps.  A fault before the exchange
-// leaves the damaged log at its name, and the next call passes.
+// each whole frame, and the damaged file keeps each byte at the second name.  It
+// takes the lock of the directory, and another lock gives nothing.  The faults of the
+// test refuse each of its steps.  A fault before the exchange, or in it, leaves the
+// damaged log at its name and no second file, and the next call passes.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/os/DirectoryLock.h>
 #include <fixy/os/Fs.h>
+#include <fixy/os/Process.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/Directory.h>
 
@@ -298,11 +301,22 @@ void check_searches_past_one_window() {
         .found.first_damage.expect("the log of the test holds a damage");
 }
 
-[[nodiscard]] fixy::Result<fs::SetAsideLog, fs::LogAsideFault> set_aside(fs::TemporaryDirectory const& owner,
-                                                                         fs::LogDamage damage) {
+// The lock of the directory of owner.
+[[nodiscard]] fs::DirectoryLock lock_of(fs::TemporaryDirectory const& owner) {
+    return fs::mint_directory_lock(kCtx, owner.ref(), fs::LockReach::local_file_system)
+        .expect("the directory of the test has no other owner");
+}
+
+[[nodiscard]] fixy::Result<fs::SetAsideLog, fs::LogAsideFault>
+set_aside_with(fs::DirectoryLock const& lock, fs::TemporaryDirectory const& owner, fs::LogDamage damage) {
     ::foundation::os::RootSet const roots = fs::mint_test_root_set(kCtx, fs::RootPlan{});
     fs::ProcRoot const proc = fs::open_proc_root(kCtx, roots.ref()).expect("the set of the test holds the proc root");
-    return fs::set_log_aside_at(kCtx, kCtx.cap().alloc, proc.ref(), owner.ref(), "log", damage);
+    return fs::set_log_aside_at(kCtx, kCtx.cap().alloc, lock, proc.ref(), owner.ref(), "log", damage);
+}
+
+[[nodiscard]] fixy::Result<fs::SetAsideLog, fs::LogAsideFault> set_aside(fs::TemporaryDirectory const& owner,
+                                                                         fs::LogDamage damage) {
+    return set_aside_with(lock_of(owner), owner, damage);
 }
 
 // True when the door refuses the log "log" under owner with damage for reason.
@@ -339,7 +353,7 @@ void check_sets_a_log_aside() {
     Bytes const damaged = read_bytes(dir, "log");
     CRUCIBLE_TEST_ASSERT(kCtx, set_aside(dir, damage).is_ok_and([](fs::SetAsideLog const& aside) noexcept {
         return aside.name.c_text().view() == kFirstName.view() && aside.damaged_bytes.raw() == kFrame
-            && aside.torn_bytes.raw() == 0;
+            && aside.torn_bytes.raw() == 0 && aside.tail_bytes.raw() == 0;
     }));
     CRUCIBLE_TEST_ASSERT(kCtx, holds_bytes(dir, kFirstName, damaged) && "the door keeps each byte of the damaged log");
     CRUCIBLE_TEST_ASSERT(kCtx, reads_whole(dir, "aaa|ccc|ddd|eee|fff|"));
@@ -362,15 +376,78 @@ void check_counts_a_rotten_last_frame() {
     damage_byte(dir, frame_at(1) + 4, std::byte{'x'});
     damage_byte(dir, frame_at(4) + 4, std::byte{'x'});
     CRUCIBLE_TEST_ASSERT(kCtx, set_aside(dir, damage_of(dir)).is_ok_and([](fs::SetAsideLog const& aside) noexcept {
-        return aside.damaged_bytes.raw() == kFrame && aside.torn_bytes.raw() == kFrame;
+        return aside.damaged_bytes.raw() == kFrame && aside.torn_bytes.raw() == kFrame
+            && aside.tail_bytes.raw() == kFrame;
     }));
     CRUCIBLE_TEST_ASSERT(kCtx, reads_whole(dir, "aaa|ccc|ddd|"));
 }
 
-// A fault of the write, of the link, of the sync of the new log and of the
+// The bytes of the log "log" under owner with zeros behind them.
+[[nodiscard]] Bytes with_zeros(fs::TemporaryDirectory const& owner) {
+    Bytes const log = read_bytes(owner, "log");
+    Bytes longer = fixy::mint_heap_array(kCtx.cap().alloc, fixy::HeapCount<std::byte>::constant<20000>(), std::byte{0});
+    std::size_t place = 0;
+    for (std::byte const byte : log) {
+        longer.set(place, byte);
+        ++place;
+    }
+    return longer;
+}
+
+// Zeros at the end of a damaged log are in none of the counts, behind a whole frame
+// and behind a damage.  The door keeps them in the damaged log, and the new log holds
+// each whole frame.
+void check_counts_no_zeros_at_the_end() {
+    fs::TemporaryDirectory const dir = make_owner();
+    for (std::size_t const damaged : fixy::FixedArray<std::size_t, 2>{1, 4}) {
+        make_five(dir);
+        static_cast<void>(fs::unlink_at(kCtx, dir.ref(), kFirstName).is_ok());
+        damage_byte(dir, frame_at(damaged) + 4, std::byte{'x'});
+        Bytes const longer = with_zeros(dir);
+        put_bytes(dir, "log", longer.view());
+        fixy::TextView const texts =
+            damaged == 1 ? fixy::TextView{"aaa|ccc|ddd|eee|"} : fixy::TextView{"aaa|bbb|ccc|ddd|"};
+        CRUCIBLE_TEST_ASSERT(kCtx, reads_past(dir, texts, frame_at(damaged), kFrame));
+        std::size_t const tail = damaged == 1 ? 0 : kFrame;
+        CRUCIBLE_TEST_ASSERT(kCtx, set_aside(dir, damage_of(dir)).is_ok_and([tail](fs::SetAsideLog const& aside) {
+            return aside.damaged_bytes.raw() == kFrame && aside.torn_bytes.raw() == 0 && aside.tail_bytes.raw() == tail;
+        }));
+        CRUCIBLE_TEST_ASSERT(kCtx, reads_whole(dir, texts) && read_bytes(dir, "log").size() == frame_at(4));
+    }
+}
+
+// The checksum of the frame "494" at the first place ends with a zero byte.  With
+// a damaged header, the new log is as long as the damaged one, so the door must count
+// that zero to the frame.
+void check_keeps_a_frame_that_ends_with_a_zero() {
+    fs::TemporaryDirectory const dir = make_owner();
+    CRUCIBLE_TEST_ASSERT(kCtx, append(dir, fixy::TextView{"494"}).is_ok());
+    Bytes const log = read_bytes(dir, "log");
+    CRUCIBLE_TEST_ASSERT(kCtx,
+                         log.view().window(log.size() - 1, 1).expect("the log holds a byte").contains(std::byte{0}));
+    damage_byte(dir, 3, std::byte{'x'});
+    CRUCIBLE_TEST_ASSERT(kCtx, set_aside(dir, damage_of(dir)).is_ok());
+    CRUCIBLE_TEST_ASSERT(kCtx, holds_bytes(dir, "log", log));
+}
+
+// The bytes behind the last whole frame are the damage when it reaches the end of the
+// log, and not the damage before that frame.
+void check_counts_the_bytes_behind_the_last_frame() {
+    fs::TemporaryDirectory const dir = make_owner();
+    make_five(dir);
+    damage_byte(dir, frame_at(1) + 4, std::byte{'x'});
+    damage_byte(dir, frame_at(3) + 4, std::byte{'x'});
+    damage_byte(dir, frame_at(4), std::byte{0x42});
+    CRUCIBLE_TEST_ASSERT(kCtx, set_aside(dir, damage_of(dir)).is_ok_and([](fs::SetAsideLog const& aside) noexcept {
+        return aside.damaged_bytes.raw() + aside.torn_bytes.raw() == 3 * kFrame && aside.tail_bytes.raw() == 2 * kFrame;
+    }));
+    CRUCIBLE_TEST_ASSERT(kCtx, reads_whole(dir, "aaa|ccc|"));
+}
+
+// A fault of the write, of the link, of the two syncs of the new log and of the
 // exchange each refuse the call with the errno of the fault.  The damaged log
-// stays at its name with each byte, no file stands at a second name, and the next
-// call passes.
+// stays at its name with each byte, no file stands at a second name, the fault says
+// so, and the next call passes.
 void check_refuses_before_the_exchange() {
     fs::TemporaryDirectory const dir = make_owner();
     make_five(dir);
@@ -379,7 +456,8 @@ void check_refuses_before_the_exchange() {
     fs::LogDamage const damage = damage_of(dir);
     auto const is_kept_with = [&dir, &damaged, damage](Errno error) {
         bool const is_told = set_aside(dir, damage).is_err_and([error](fs::LogAsideFault const& fault) noexcept {
-            return fault.reason == fs::LogAsideRefusal::not_exchanged && fault.error == error;
+            return fault.reason == fs::LogAsideRefusal::not_exchanged && fault.error == error
+                && !fault.keeps_second_file;
         });
         return is_told && holds_bytes(dir, "log", damaged) && !has_entry(dir, kFirstName)
             && !has_entry(dir, kSecondName);
@@ -398,41 +476,112 @@ void check_refuses_before_the_exchange() {
         CRUCIBLE_TEST_ASSERT(kCtx, is_kept_with(Errno::eio));
     }
     {
+        // The new log has its entry already, so the door removes it.
+        fs::SyncFaultScope const fault = fs::SyncFaultScope::arm(kCtx, fs::SyncCall::entry);
+        CRUCIBLE_TEST_ASSERT(kCtx, is_kept_with(Errno::eio));
+    }
+    {
         // The file system has no exchange, and no plain rename takes its place.
         fs::RenameFaultScope const fault =
             fs::RenameFaultScope::arm(kCtx, fs::RenameFailure::not_supported, fs::RenameCall::exchange);
         CRUCIBLE_TEST_ASSERT(kCtx, is_kept_with(Errno::einval));
     }
+    {
+        // An error of the device does not tell which file has which name.  The door
+        // looks, and the log is still the file that it read.
+        fs::RenameFaultScope const fault =
+            fs::RenameFaultScope::arm(kCtx, fs::RenameFailure::device_error, fs::RenameCall::exchange);
+        CRUCIBLE_TEST_ASSERT(kCtx, is_kept_with(Errno::eio));
+    }
     CRUCIBLE_TEST_ASSERT(kCtx, set_aside(dir, damage).is_ok());
     CRUCIBLE_TEST_ASSERT(kCtx, reads_whole(dir, "aaa|ccc|ddd|eee|") && holds_bytes(dir, kFirstName, damaged));
 }
 
-// An error of the device in the exchange does not tell which file has which
-// name, so the door removes no file.  The next call takes the next name and does
-// not read the file that stands there.
-void check_removes_no_file_after_an_unknown_exchange() {
+// A process that may not give the new log the owner of the damaged log gets the
+// refusal other_owner with that owner, and the door makes no entry.
+void check_refuses_another_owner() {
     fs::TemporaryDirectory const dir = make_owner();
     make_five(dir);
     damage_byte(dir, frame_at(1) + 4, std::byte{'x'});
     Bytes const damaged = read_bytes(dir, "log");
     fs::LogDamage const damage = damage_of(dir);
+    fs::FileStatus const status = fs::file_status_at(kCtx, dir.ref(), "log").expect("the test reads the status");
     {
-        fs::RenameFaultScope const fault =
-            fs::RenameFaultScope::arm(kCtx, fs::RenameFailure::device_error, fs::RenameCall::exchange);
-        CRUCIBLE_TEST_ASSERT(kCtx, is_refused(dir, damage, fs::LogAsideRefusal::not_exchanged));
+        fs::RightsFaultScope const fault = fs::RightsFaultScope::arm(kCtx);
+        CRUCIBLE_TEST_ASSERT(kCtx, set_aside(dir, damage).is_err_and([&status](fs::LogAsideFault const& refusal) {
+            return refusal.reason == fs::LogAsideRefusal::other_owner && refusal.error == Errno::eperm
+                && refusal.owner == status.owner && !refusal.keeps_second_file;
+        }));
     }
-    CRUCIBLE_TEST_ASSERT(kCtx, holds_bytes(dir, "log", damaged) && has_entry(dir, kFirstName));
-    Bytes const new_log = read_bytes(dir, kFirstName);
-    CRUCIBLE_TEST_ASSERT(kCtx, set_aside(dir, damage).is_ok_and([](fs::SetAsideLog const& aside) noexcept {
-        return aside.name.c_text().view() == kSecondName.view();
+    CRUCIBLE_TEST_ASSERT(kCtx, holds_bytes(dir, "log", damaged) && !has_entry(dir, kFirstName));
+    CRUCIBLE_TEST_ASSERT(kCtx, set_aside(dir, damage).is_ok());
+}
+
+// The door tries each of the 64 second names.  When a file stands at each of them, the
+// refusal is names_taken.  When a person moves one of them away, the next call takes
+// that name.
+void check_refuses_when_each_name_is_taken() {
+    constexpr std::uint8_t kNames = 64;
+    fs::TemporaryDirectory const dir = make_owner();
+    make_five(dir);
+    damage_byte(dir, frame_at(1) + 4, std::byte{'x'});
+    Bytes const damaged = read_bytes(dir, "log");
+    fs::LogDamage const damage = damage_of(dir);
+    auto const name_of = [damage](std::uint8_t number) {
+        return fs::log_aside_name("log", damage.offset, number).expect("the second name fits");
+    };
+    for (std::uint8_t number = 0; number < kNames; ++number) {
+        fs::LogAsideName const name = name_of(number);
+        put_bytes(dir, name.c_text(), damaged.view());
+    }
+    CRUCIBLE_TEST_ASSERT(kCtx, set_aside(dir, damage).is_err_and([](fs::LogAsideFault const& refusal) noexcept {
+        return refusal.reason == fs::LogAsideRefusal::names_taken && refusal.error == Errno::eexist
+            && !refusal.keeps_second_file;
     }));
-    CRUCIBLE_TEST_ASSERT(kCtx, holds_bytes(dir, kSecondName, damaged) && holds_bytes(dir, "log", new_log));
+    CRUCIBLE_TEST_ASSERT(kCtx, holds_bytes(dir, "log", damaged));
+    fs::LogAsideName const last = name_of(kNames - 1);
+    CRUCIBLE_TEST_ASSERT(kCtx, fs::unlink_at(kCtx, dir.ref(), last.c_text()).is_ok());
+    CRUCIBLE_TEST_ASSERT(kCtx, set_aside(dir, damage).is_ok_and([&last](fs::SetAsideLog const& aside) noexcept {
+        return aside.name.c_text().view() == last.c_text().view();
+    }));
+}
+
+// The lock of another directory, and a lock in a child after a fork, prove no owner of
+// the log.  The door refuses each of them, and it touches nothing.
+void check_refuses_another_lock() {
+    fs::TemporaryDirectory const dir = make_owner();
+    fs::TemporaryDirectory const other_dir = make_owner();
+    make_five(dir);
+    damage_byte(dir, frame_at(1) + 4, std::byte{'x'});
+    Bytes const damaged = read_bytes(dir, "log");
+    fs::LogDamage const damage = damage_of(dir);
+    auto const is_not_locked = [&dir, damage](fs::DirectoryLock const& lock) {
+        return set_aside_with(lock, dir, damage).is_err_and([](fs::LogAsideFault const& fault) noexcept {
+            return fault.reason == fs::LogAsideRefusal::not_locked && fault.error == Errno::estale
+                && !fault.keeps_second_file;
+        });
+    };
+    CRUCIBLE_TEST_ASSERT(kCtx, is_not_locked(lock_of(other_dir)));
+    fs::DirectoryLock const lock = lock_of(dir);
+    ::fixy::process::ChildReport const report =
+        ::fixy::process::wait(::fixy::process::spawn_child(
+                                  kCtx, [&is_not_locked, &lock] { CRUCIBLE_TEST_ASSERT(kCtx, is_not_locked(lock)); })
+                                  .expect("the test starts a child"))
+            .expect("the test waits for its child");
+    CRUCIBLE_TEST_ASSERT(kCtx, report.is_exit_with(0));
+    CRUCIBLE_TEST_ASSERT(kCtx, holds_bytes(dir, "log", damaged) && !has_entry(dir, kFirstName));
+    CRUCIBLE_TEST_ASSERT(kCtx, set_aside_with(lock, dir, damage).is_ok());
 }
 
 // A failed sync after the exchange is its own refusal: the new log is at the name
-// of the log already, and the damaged log is at the second name of the fault.
+// of the log already, and the damaged log is at the second name of the fault.  Another
+// file holds the first number, so the fault must hold the number of the door.
 void check_names_a_failed_sync_after_the_exchange() {
     fs::TemporaryDirectory const dir = make_owner();
+    make_five(dir);
+    CRUCIBLE_TEST_ASSERT(kCtx, append(dir, fixy::TextView{"fff"}).is_ok());
+    Bytes const other = read_bytes(dir, "log");
+    put_bytes(dir, kFirstName, other.view());
     make_five(dir);
     damage_byte(dir, frame_at(1) + 4, std::byte{'x'});
     Bytes const damaged = read_bytes(dir, "log");
@@ -440,11 +589,14 @@ void check_names_a_failed_sync_after_the_exchange() {
     fs::SyncFaultScope const fault = fs::SyncFaultScope::arm(kCtx, fs::SyncCall::exchange);
     CRUCIBLE_TEST_ASSERT(kCtx, set_aside(dir, damage).is_err_and([damage](fs::LogAsideFault const& refusal) noexcept {
         return refusal.reason == fs::LogAsideRefusal::exchange_not_synced && refusal.error == Errno::eio
+            && refusal.keeps_second_file
             && fs::log_aside_name("log", damage.offset, refusal.name_number)
-                   .is_ok_and(
-                       [](fs::LogAsideName const& name) noexcept { return name.c_text().view() == kFirstName.view(); });
+                   .is_ok_and([](fs::LogAsideName const& name) noexcept {
+                       return name.c_text().view() == kSecondName.view();
+                   });
     }));
-    CRUCIBLE_TEST_ASSERT(kCtx, reads_whole(dir, "aaa|ccc|ddd|eee|") && holds_bytes(dir, kFirstName, damaged));
+    CRUCIBLE_TEST_ASSERT(kCtx, reads_whole(dir, "aaa|ccc|ddd|eee|") && holds_bytes(dir, kSecondName, damaged)
+                                   && holds_bytes(dir, kFirstName, other));
 }
 
 // The status of the file name under owner.
@@ -565,8 +717,13 @@ int main() {
     check_searches_past_one_window();
     check_sets_a_log_aside();
     check_counts_a_rotten_last_frame();
+    check_counts_the_bytes_behind_the_last_frame();
+    check_counts_no_zeros_at_the_end();
+    check_keeps_a_frame_that_ends_with_a_zero();
+    check_refuses_another_owner();
+    check_refuses_when_each_name_is_taken();
     check_refuses_before_the_exchange();
-    check_removes_no_file_after_an_unknown_exchange();
+    check_refuses_another_lock();
     check_names_a_failed_sync_after_the_exchange();
     check_keeps_the_rights_of_the_log();
     check_keeps_the_file_of_a_taken_name();

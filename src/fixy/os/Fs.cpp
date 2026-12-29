@@ -720,13 +720,15 @@ void arm_write_fault_(core::ByteCount budget, WriteFailure failure) noexcept {
 
 void end_write_fault_() noexcept { write_fault = WriteFaultCell{}; }
 
-// The call that a commit fault of a test refuses: the call that makes an
-// entry, the exchange of two names, the sync of a durable file, or the sync of
-// the directory after an exchange.
+// The call that a commit fault of a test refuses: the change of the rights of a
+// file, the call that makes an entry, the exchange of two names, the sync of a
+// durable file, or the sync of the directory after an entry or after an exchange.
 enum class CommitFaultStep : std::uint8_t {
+    rights,
     rename,
     exchange,
     sync,
+    entry_sync,
     exchange_sync,
 };
 
@@ -739,13 +741,22 @@ namespace {
 
 // The step of a sync fault on call.
 [[nodiscard]] constexpr CommitFaultStep step_of(SyncCall call) noexcept {
-    return call == SyncCall::file ? CommitFaultStep::sync : CommitFaultStep::exchange_sync;
+    switch (call) {
+        case SyncCall::file:
+            return CommitFaultStep::sync;
+        case SyncCall::entry:
+            return CommitFaultStep::entry_sync;
+        case SyncCall::exchange:
+            return CommitFaultStep::exchange_sync;
+        default:
+            core::unreachable();
+    }
 }
 
 }  // namespace
 
-// The commit fault of a thread: the rename fault and the sync fault of a test
-// of fixy/os/Fs.h.  A thread holds one of the two at a time.
+// The commit fault of a thread: the rename fault, the sync fault and the rights
+// fault of a test of fixy/os/Fs.h.  A thread holds one of the three at a time.
 struct CommitFaultCell {
     // The error of the next call of the step.
     os::Errno failure = os::Errno::einval;
@@ -800,6 +811,12 @@ void arm_sync_fault_(SyncCall call) noexcept { arm_commit_fault_(step_of(call), 
 
 void end_sync_fault_() noexcept { commit_fault = CommitFaultCell{}; }
 
+void arm_rights_fault_() noexcept { arm_commit_fault_(CommitFaultStep::rights, os::Errno::eperm); }
+
+void end_rights_fault_() noexcept { commit_fault = CommitFaultCell{}; }
+
+UnitResult take_rights_fault_() noexcept { return take_commit_fault_(CommitFaultStep::rights); }
+
 UnitResult take_rename_fault_(RenameCall call) noexcept { return take_commit_fault_(step_of(call)); }
 
 UnitResult take_sync_fault_(SyncCall call) noexcept { return take_commit_fault_(step_of(call)); }
@@ -845,12 +862,16 @@ UnitResult set_file_rights_(FileRightsKeys keys, os::OpenNumber number, FileStat
     int const descriptor = number.raw();
     std::uint32_t const group = std::to_underlying(from.group);
     auto const owner_call = ::fixy::granted_call(keys.key<sc::SyscallId::fchown>());
-    auto const change_owner = [owner_call, descriptor, group](std::uint32_t owner) noexcept {
-        return os::unit_of(os::raw_syscall(owner_call, descriptor, owner, group)).is_ok();
+    auto const change_owner = [owner_call, descriptor,
+                               owner = std::to_underlying(from.owner)](std::uint32_t new_group) noexcept {
+        return os::unit_of(os::raw_syscall(owner_call, descriptor, owner, new_group));
     };
-    // The owner that fchown reads as no change.
-    constexpr std::uint32_t kSameOwner = ~std::uint32_t{0};
-    bool const has_group = change_owner(std::to_underlying(from.owner)) || change_owner(kSameOwner);
+    // The group that fchown reads as no change.
+    constexpr std::uint32_t kSameGroup = ~std::uint32_t{0};
+    bool const has_group = change_owner(group).is_ok();
+    if (!has_group) {
+        CRUCIBLE_TRY(_, change_owner(kSameGroup));
+    }
     std::uint32_t const bits = std::to_underlying(from.permissions);
     std::uint32_t const permissions = has_group ? bits : bits & ~kGroupPermissionBits;
     return os::unit_of(
