@@ -15,9 +15,11 @@
 #include <foundation/NoObject.h>
 #include <foundation/alloc/Outbox.h>
 #include <foundation/alloc/Root.h>
+#include <foundation/core/Choice.h>
 #include <foundation/core/Report.h>
 #include <foundation/os/Errno.h>
 #include <foundation/os/Fork.h>
+#include <foundation/os/GuardedRegion.h>
 #include <foundation/os/PrctlWords.h>
 #include <foundation/os/SchedWords.h>
 #include <foundation/os/Syscall.h>
@@ -128,7 +130,8 @@ void take_least_timer_slack() noexcept {
                                                     ::foundation::os::kLeastTimerSlackNanos));
 }
 
-// The task of a new thread.  The thread sets its alternate signal stack, and it
+// The task of a new thread.  The thread sets its alternate signal stack in the
+// memory that the starter mapped (the alternate stack of fixy/os/ThreadTasks.h), and it
 // takes its timer slack before it waits at its start gate, so the call adds
 // nothing to the time from the open gate to the task.  It ends with no task when
 // the door closes the gate.  When the door opens it, the thread takes its name,
@@ -136,11 +139,15 @@ void take_least_timer_slack() noexcept {
 // holds the duty to end its heap for the time of its task (the life of a heap of
 // foundation/alloc/Root.h), and the end of the duty detaches the heap, as the
 // last act of the task.  The stack object ends after the task, and it puts back
-// the alternate stack that the thread had before (the alternate stack of
-// fixy/os/ThreadTasks.h).
+// the alternate stack that the thread had before.
 void run_task_on_thread(thread_task& task) noexcept {
-    [[maybe_unused]] ::fixy::signal::ThreadSignalStack const signal_stack =
-        ::fixy::signal::ThreadSignalStack::install_on_calling_thread();
+    [[maybe_unused]] ::fixy::signal::ThreadSignalStack const signal_stack = task.signal_stack.match(
+        [](::foundation::os::GuardedRegion const& memory) noexcept {
+            return ::fixy::signal::ThreadSignalStack::install_on_calling_thread(memory);
+        },
+        []() noexcept -> ::fixy::signal::ThreadSignalStack {
+            ::foundation::core::fatal("a thread of the thread door runs with no memory for its alternate stack");
+        });
     take_least_timer_slack();
     if (wait_at_start_gate(task) == StartGate::cancel) return;
     if (task.name != nullptr && task.name->is_named()) {
@@ -170,6 +177,37 @@ void* start_task(void* argument) noexcept {
     return ::fixy::sched::detail::sched_getattr_sys(
                ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::sched_getattr, start_syscall_atoms>())
         .map([](::foundation::os::KernelSchedAttr attributes) noexcept { return start_policy_of(attributes.policy); });
+}
+
+// Maps the memory of the alternate stack of the thread of a task.  Gives 0, or the
+// number of the error of the kernel.  Complexity: two system calls.
+[[nodiscard]] int map_signal_stack_of(thread_task& task) noexcept {
+    ::foundation::core::Result<::foundation::os::GuardedRegion, ::foundation::os::Errno> mapped =
+        ::fixy::signal::map_signal_stack();
+    if (mapped.is_err()) [[unlikely]] {
+        return static_cast<int>(static_cast<decltype(mapped)&&>(mapped).err().expect("the test above found an error"));
+    }
+    task.signal_stack.fill(static_cast<decltype(mapped)&&>(mapped).expect("the test above found a region"));
+    return 0;
+}
+
+// Unmaps the memory of the alternate stack of a task whose thread ended or did not
+// start.  Complexity: one system call.
+void unmap_signal_stack_of(thread_task& task) noexcept { static_cast<void>(task.signal_stack.take()); }
+
+// Starts the thread of the task at its position, with the memory of its alternate
+// stack.  Gives 0, or the number of the error, and the task then holds no memory.
+[[nodiscard]] int start_thread_of(StartAttributes& attributes, ThreadOptions const& options, thread_task& task,
+                                  TaskPosition position) noexcept {
+    std::uint64_t handle = 0;
+    int code = map_signal_stack_of(task);
+    if (code == 0) code = place_task(attributes, options, position);
+    if (code == 0) code = start_thread(attributes, handle, &start_task, &task);
+    task.handle = handle;
+    if (code != 0) [[unlikely]] {
+        unmap_signal_stack_of(task);
+    }
+    return code;
 }
 
 }  // namespace
@@ -207,10 +245,7 @@ start_thread_tasks(::foundation::core::View<thread_task> tasks, ThreadOptions co
             // pipeline, and each other task takes the name of the options.
             if (task.name == nullptr) task.name = &options.name;
             task.start_gate.store_release(StartGate::wait);
-            std::uint64_t handle = 0;
-            int code = place_task(attributes, options, TaskPosition{started});
-            if (code == 0) code = start_thread(attributes, handle, &start_task, &task);
-            task.handle = handle;
+            int const code = start_thread_of(attributes, options, task, TaskPosition{started});
             if (code != 0) [[unlikely]] {
                 cancel_started_tasks(
                     tasks.window(0, started).expect("start_thread_tasks: the started tasks are a prefix of the tasks"),
@@ -252,11 +287,7 @@ start_thread_task(thread_task& task, ThreadOptions const& options) noexcept {
     auto start_one = [&task, &options](StartAttributes& attributes) noexcept -> int {
         // One thread has no peer that can fail to start, so its gate is open.
         task.start_gate.store_release(StartGate::run);
-        std::uint64_t handle = 0;
-        int code = place_task(attributes, options, TaskPosition{0});
-        if (code == 0) code = start_thread(attributes, handle, &start_task, &task);
-        task.handle = handle;
-        return code;
+        return start_thread_of(attributes, options, task, TaskPosition{0});
     };
     int const code = with_start_attributes(ThreadDoorKey::make(), options, policy, AttributesCall{start_one});
     if (code != 0) return ::foundation::core::err(error_of(code));
@@ -274,7 +305,11 @@ void join_thread_task(thread_task& task, ::foundation::core::Alloc alloc) noexce
     ::foundation::alloc::OutboxFlushed const flushed = ::foundation::alloc::flush_thread_outbox(alloc);
     static_cast<void>(flushed);
     int const code = join_thread(ThreadDoorKey::make(), task.handle);
-    if (code == 0) return;
+    if (code == 0) {
+        // The thread ended, so no signal runs on its alternate stack.
+        unmap_signal_stack_of(task);
+        return;
+    }
     ::foundation::core::TextView const name =
         task.name == nullptr || !task.name->is_named()
             ? ::foundation::core::TextView{"(no name)"}

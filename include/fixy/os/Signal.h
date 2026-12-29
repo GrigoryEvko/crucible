@@ -39,11 +39,14 @@
 //   the thread, when the thread has one.  So the handler of a fault that
 //   overflows the stack of a thread runs, and writes its report.
 //   install_fatal_handlers sets an alternate stack on the calling thread,
-//   and that stack stays until the process ends.  The thread door of
-//   fixy/os/ThreadTasks.h holds a ThreadSignalStack in each thread that it
-//   starts, for the life of the thread.  A thread that the base does not
-//   start gets no alternate stack, and a stack overflow on that thread ends
-//   the process with no report.
+//   and that stack stays until the process ends.  When the kernel refuses its
+//   map, the call gives the error, it installs no handler, and a later call can
+//   install them.  The thread door of fixy/os/ThreadTasks.h maps the memory of an
+//   alternate stack before it starts a thread, and the thread holds a
+//   ThreadSignalStack over that memory for the time of its task.  So a refused map
+//   is an error of the start, and no thread ends the process for it.  A thread that
+//   the base does not start gets no alternate stack, and a stack overflow on that
+//   thread ends the process with no report.
 //
 //   An alternate stack has at least 64 KiB and at least four times the
 //   smallest stack of a signal that the kernel gives in the auxiliary vector
@@ -52,7 +55,8 @@
 //   reads the vector one time for each process.  The memory comes from the
 //   guarded memory door of foundation/os/GuardedRegion.h, with a guard of no
 //   access below the stack.  A thread that has an alternate stack of at
-//   least that size keeps it, and the door maps no stack for it.
+//   least that size keeps it, such as one of a sanitizer, and the mapped memory
+//   then ends unused.
 //
 // Held signals
 //   A new thread inherits the signal mask of its starter.  A HeldSignals
@@ -120,12 +124,12 @@ namespace detail {
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 install_fatal_handlers_(FatalReport report) noexcept;
 
-// Sets an alternate stack on the calling thread, and writes the stack that
-// it replaces into previous: its first byte, its size, and the flag
-// SS_DISABLE when the thread had none.  The Option is empty when the thread
-// keeps the alternate stack that it has.
-[[nodiscard]] ::foundation::core::Option<::foundation::os::GuardedRegion>
-install_alternate_stack_(::foundation::os::KernelSignalStack& previous) noexcept;
+// Sets the memory as the alternate stack of the calling thread, and gives the
+// stack that it replaces: its first byte, its size, and the flag SS_DISABLE when
+// the thread had none.  The Option is empty when the thread keeps the alternate
+// stack that it has.
+[[nodiscard]] ::foundation::core::Option<::foundation::os::KernelSignalStack>
+set_alternate_stack_(::foundation::os::GuardedRegion const& memory) noexcept;
 
 // Puts previous back as the alternate stack of the calling thread.
 void restore_alternate_stack_(::foundation::os::KernelSignalStack const& previous) noexcept;
@@ -175,20 +179,30 @@ install_fatal_handlers(Ctx const& /*init*/, FatalReport report) noexcept {
     return detail::install_fatal_handlers_(report);
 }
 
+// Maps the memory of one alternate stack (the alternate stack), or gives the
+// error of the kernel, such as enomem at the most mappings of the process.
+// Complexity: two system calls.
+[[nodiscard]] ::foundation::core::Result<::foundation::os::GuardedRegion, ::foundation::os::Errno>
+map_signal_stack() noexcept;
+
 // The alternate signal stack of the calling thread, for the life of the
-// object (the alternate stack).  The destructor puts back the stack that the
-// thread had before with sigaltstack, and only then the member region_
-// unmaps the stack of the object.  A thread of the thread door starts with no
-// alternate stack, because the kernel clears it for a thread of a clone with
-// CLONE_VM, so the put back is sigaltstack with SS_DISABLE before the unmap.
-// A signal after the end then runs on the stack of the thread, and no signal
-// meets the unmapped stack.  A thread whose sanitizer gave it an alternate
-// stack gets that stack back, which stays mapped.  The object lives on the
-// stack of its thread: it does not copy or move, and new refuses it.  A
-// failed map ends the process, as each failed allocation of the tree does.
+// object (the alternate stack).  The memory comes from map_signal_stack, and
+// its owner keeps it mapped until the object ended.  The destructor puts back the
+// stack that the thread had before with sigaltstack.  A thread of the thread door
+// starts with no alternate stack, because the kernel clears it for a thread of a
+// clone with CLONE_VM, so the put back is sigaltstack with SS_DISABLE.  A signal
+// after the end then runs on the stack of the thread, and no signal meets the
+// memory after its unmap.  A thread whose sanitizer gave it an alternate stack
+// gets that stack back, which stays mapped.  The object lives on the stack of its
+// thread: it does not copy or move, and new refuses it.
 class ThreadSignalStack final {
 public:
-    [[nodiscard]] static ThreadSignalStack install_on_calling_thread() noexcept { return ThreadSignalStack{}; }
+    [[nodiscard]] static ThreadSignalStack
+    install_on_calling_thread(::foundation::os::GuardedRegion const& memory) noexcept {
+        return ThreadSignalStack{memory};
+    }
+    static void install_on_calling_thread(::foundation::os::GuardedRegion const&& memory) =
+        delete("the memory of a temporary region ends before the alternate stack: name the region");
 
     ThreadSignalStack(ThreadSignalStack const&) =
         delete("the stack belongs to one thread, and one object puts it back");
@@ -199,16 +213,16 @@ public:
     static void* operator new[](std::size_t) = delete("a ThreadSignalStack lives on the stack of its thread");
 
     ~ThreadSignalStack() {
-        if (region_.is_some()) detail::restore_alternate_stack_(previous_);
+        for (::foundation::os::KernelSignalStack const& previous : previous_)
+            detail::restore_alternate_stack_(previous);
     }
 
 private:
-    ThreadSignalStack() noexcept : region_{detail::install_alternate_stack_(previous_)} {}
+    explicit ThreadSignalStack(::foundation::os::GuardedRegion const& memory) noexcept
+        : previous_{detail::set_alternate_stack_(memory)} {}
 
-    // previous_ comes before region_, so the install that makes region_
-    // writes into a constructed member.
-    ::foundation::os::KernelSignalStack previous_{};
-    ::foundation::core::Option<::foundation::os::GuardedRegion> region_{};
+    // The stack of before, or none when the thread kept it.
+    ::foundation::core::Option<::foundation::os::KernelSignalStack> previous_{};
 };
 
 // The blocked signals of the calling thread, for the life of the object (the

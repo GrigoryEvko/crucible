@@ -132,21 +132,18 @@ void on_fatal_signal(os::SignalNumber number, os::SignalInfo const& info, os::Si
 
 }  // namespace
 
-::foundation::core::Option<::foundation::os::GuardedRegion>
-install_alternate_stack_(::foundation::os::KernelSignalStack& previous) noexcept {
-    std::size_t const needed = alternate_stack_bytes();
+::foundation::core::Option<::foundation::os::KernelSignalStack>
+set_alternate_stack_(::foundation::os::GuardedRegion const& memory) noexcept {
     os::KernelSignalStack const current =
         os::read_alternate_stack(door_key())
             .expect("the signal door: sigaltstack did not read the alternate stack of the thread");
-    if ((current.flags & os::kSignalStackDisabled) == 0 && current.bytes >= needed) return ::foundation::core::none;
-    os::GuardedRegion region =
-        os::map_guarded_region(::foundation::core::ByteCount{needed})
-            .expect("the signal door: the map of an alternate stack failed, and a failed allocation ends the process");
-    static_cast<void>(os::exchange_alternate_stack(door_key(), os::alternate_stack_of(region))
+    if ((current.flags & os::kSignalStackDisabled) == 0 && current.bytes >= alternate_stack_bytes()) {
+        return ::foundation::core::none;
+    }
+    static_cast<void>(os::exchange_alternate_stack(door_key(), os::alternate_stack_of(memory))
                           .expect("the signal door: sigaltstack did not set the alternate stack of the thread"));
-    previous = os::KernelSignalStack{
-        .first = current.first, .flags = current.flags & os::kSignalStackDisabled, .bytes = current.bytes};
-    return ::foundation::core::Option<os::GuardedRegion>::some(static_cast<os::GuardedRegion&&>(region));
+    return ::foundation::core::some(os::KernelSignalStack{
+        .first = current.first, .flags = current.flags & os::kSignalStackDisabled, .bytes = current.bytes});
 }
 
 void restore_alternate_stack_(::foundation::os::KernelSignalStack const& previous) noexcept {
@@ -156,14 +153,11 @@ void restore_alternate_stack_(::foundation::os::KernelSignalStack const& previou
 
 ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 install_fatal_handlers_(FatalReport report) noexcept {
+    // The map comes before the mark of the install, so a refused map leaves no mark.
+    CRUCIBLE_TRY(memory, ::fixy::signal::map_signal_stack());
     if (g_is_installed.exchange_acq_rel(1) != 0) return ::foundation::core::err(::foundation::os::Errno::ebusy);
     g_fatal_report.store_release(report);
-    os::KernelSignalStack replaced{};
-    install_alternate_stack_(replaced).match(
-        [](::foundation::os::GuardedRegion region) {
-            static_cast<::foundation::os::GuardedRegion&&>(region).keep_until_exit();
-        },
-        [] {});
+    if (set_alternate_stack_(memory).is_some()) static_cast<os::GuardedRegion&&>(memory).keep_until_exit();
     os::KernelSignalAction const action =
         os::signal_action_of(&on_fatal_signal, os::word_of(os::SignalFlag::on_stack), os::SignalMask::empty());
     for (std::size_t index = 0; index < kFatalSignalCount; ++index) {
@@ -202,6 +196,11 @@ void put_signals_back_(os::SignalMask before) noexcept {
 }
 
 }  // namespace fixy::signal::detail
+
+::foundation::core::Result<::foundation::os::GuardedRegion, ::foundation::os::Errno>
+fixy::signal::map_signal_stack() noexcept {
+    return ::foundation::os::map_guarded_region(::foundation::core::ByteCount{detail::alternate_stack_bytes()});
+}
 
 void fixy::signal::open_fault_signals() noexcept {
     static_cast<void>(::foundation::os::change_signal_mask(

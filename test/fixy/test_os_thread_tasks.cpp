@@ -35,6 +35,7 @@
 #include <foundation/os/Directory.h>
 #include <foundation/os/Errno.h>
 #include <foundation/os/File.h>
+#include <foundation/os/GuardedRegion.h>
 #include <foundation/os/PageSource.h>
 #include <foundation/os/PathText.h>
 #include <foundation/os/PrctlWords.h>
@@ -235,9 +236,11 @@ struct SignalAfterStackEnd {
     ::stack_t off{};
     off.ss_flags = SS_DISABLE;
     static_cast<void>(::sigaltstack(&off, nullptr));
+    ::foundation::os::GuardedRegion const memory =
+        ::fixy::signal::map_signal_stack().expect("the host maps the memory of a signal stack");
     {
         [[maybe_unused]] ::fixy::signal::ThreadSignalStack const signal_stack =
-            ::fixy::signal::ThreadSignalStack::install_on_calling_thread();
+            ::fixy::signal::ThreadSignalStack::install_on_calling_thread(memory);
         ::stack_t inside{};
         static_cast<void>(::sigaltstack(nullptr, &inside));
         facts.ended_first = __builtin_bit_cast(std::uintptr_t, inside.ss_sp);
@@ -305,7 +308,7 @@ constinit thread_local bool is_main_thread = false;
 
 // The end of a thread signal stack leaves the thread with no alternate stack,
 // so a signal after the end runs on the stack of the thread, outside the
-// unmapped stack.  The thread door ends its signal stack so, after the body
+// ended stack.  The thread door ends its signal stack so, after the body
 // and before the end of the thread.
 void test_a_signal_after_the_end_of_a_signal_stack_runs_on_the_thread_stack() {
     auto [facts] = ::fixy::thread::run_joined(WorkerCtx{eff::testing::bg()}, ThreadOptions{}, []() noexcept {

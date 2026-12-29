@@ -93,9 +93,9 @@ exchange_alternate_stack(SignalKey key, KernelSignalStack const& next) noexcept 
 // The alternate stack of the usable bytes of REGION, for exchange_alternate_stack.
 // The guard of the region lies below the stack, so an overflow of a handler
 // faults on the guard.
-[[nodiscard]] inline KernelSignalStack alternate_stack_of(GuardedRegion& region) noexcept {
+[[nodiscard]] inline KernelSignalStack alternate_stack_of(GuardedRegion const& region) noexcept {
     return KernelSignalStack{
-        .first = __builtin_bit_cast(std::uint64_t, region.data_mut()), .flags = 0, .bytes = region.usable_bytes()};
+        .first = static_cast<std::uint64_t>(region.address()), .flags = 0, .bytes = region.usable_bytes()};
 }
 
 // Whether the calling thread runs on its alternate stack, as the kernel gives

@@ -175,7 +175,7 @@ WatchHooks install_hooks_() noexcept {
             .expect("fixy::session: the C library refused the fork hook of the watch");
         ::fixy::signal::detail::install_fatal_handlers_(&report_live_on_signal)
             .expect("fixy::session: the signal door refused the handlers, because a different caller installed "
-                    "them first");
+                    "them first, or because the kernel refused the memory of the alternate stack");
     }
     return WatchHooks{};
 }

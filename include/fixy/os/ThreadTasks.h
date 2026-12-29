@@ -62,7 +62,8 @@
 // Errors
 //     A start that fails before the first thread runs is the error of the
 //     Result, with the error number of the call that failed: eagain when the
-//     process or the host has no resources for one more thread, eperm when
+//     process or the host has no resources for one more thread, enomem when the
+//     kernel refuses the memory of its alternate stack, eperm when
 //     the caller has no permission for an option, einval for an option that
 //     is not valid, and the error of the read of the policy of the starter.
 //     No thread of the call runs then.  When a body or a
@@ -157,11 +158,15 @@
 //     Each thread that the door starts holds a ThreadSignalStack of
 //     fixy/os/Signal.h while its task runs.  The handler of a fatal signal
 //     then runs on that stack, also when the task overflows its own stack.
-//     The thread puts back its earlier alternate stack and unmaps the stack
-//     of the door when its task returns.  A thread that the base does not
-//     start gets no alternate stack from the door.  The stack costs each
-//     thread six system calls: mmap, mprotect, three calls of sigaltstack and
-//     munmap.
+//     The starter maps the memory of the stack before it starts the thread, and
+//     the task holds it.  So a refused map is an error of the start: enomem, such
+//     as at the most mappings of the process.  The thread puts back its earlier
+//     alternate stack when its task returns, and the join unmaps the memory.  A
+//     body that ends its thread itself, through pthread_exit or a cancel, thus
+//     leaves no map.  A thread that the base does not start gets no alternate stack
+//     from the door.  The stack costs six system calls for each thread: mmap and
+//     mprotect of the starter, three calls of sigaltstack of the thread, and munmap
+//     of the joiner.
 //
 // Timer slack
 //     The kernel can end a sleep later than its deadline by the timer slack of
@@ -413,6 +418,7 @@
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/GuardedRegion.h>
 #include <foundation/os/SchedWords.h>
 #include <foundation/os/ThreadExit.h>
 
@@ -579,6 +585,9 @@ struct thread_task {
     // to pthread_join.  The source of fixy/os/RawThread.h holds that the two
     // types have one size.
     std::uint64_t handle = 0;
+    // The memory of the alternate stack of the thread (the alternate stack), from
+    // the start to the join.  Both write it, and the thread reads it in between.
+    ::foundation::core::Option<::foundation::os::GuardedRegion> signal_stack{};
 };
 
 // Starts one thread for each task with the options, runs each task on its

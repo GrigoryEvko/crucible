@@ -234,9 +234,9 @@ public:
     };
 
     owned_frame_(::foundation::core::Alloc alloc, Body&& moved, ThreadName const& thread_name) noexcept
-        : part_{.task = {::foundation::core::ErasedCall::of<&owned_frame_::run>(*this), &name_},
+        : name_{thread_name},
+          part_{.task = {::foundation::core::ErasedCall::of<&owned_frame_::run>(*this), &name_},
                 .join_and_end = ::foundation::core::ErasedCall::of<&owned_frame_::join_and_end>(*this)},
-          name_{thread_name},
           alloc_{alloc},
           body_{static_cast<Body&&>(moved)} {}
 
@@ -285,8 +285,9 @@ private:
 
     [[nodiscard]] static owned_part_& part_of(owned_frame_& frame) noexcept { return frame.part_; }
 
-    owned_part_ part_{};
+    // The task of the part names the name, so the name ends after it.
     ThreadName name_{};
+    owned_part_ part_{};
     [[no_unique_address]] ::foundation::core::Alloc alloc_;
     Body body_;
 };
@@ -413,6 +414,18 @@ struct owned_thread_door {
     // OwnerThread starts empty with it.
     [[nodiscard]] static OwnedThread empty() noexcept { return OwnedThread{nullptr, ::foundation::os::ForkEpoch{0}}; }
 
+    // Ends the frame of a thread that did not start at the end of the scope, so the
+    // result of the scope has the body before the frame ends.
+    template <typename Frame>
+    struct FrameEnd final {
+        Frame* const frame = nullptr;
+
+        explicit FrameEnd(Frame* ended) noexcept : frame{ended} {}
+        FrameEnd(FrameEnd const&) = delete("a frame ends one time");
+        FrameEnd& operator=(FrameEnd const&) = delete("a frame ends one time");
+        ~FrameEnd() { Frame::end(*frame); }
+    };
+
     // Arms the epoch of a fork, moves the body into a frame, and starts the
     // thread of the frame (the frame, the fork).  A refused arm or start gives
     // back a body that holds a linear value, and ends each other body (the
@@ -450,13 +463,11 @@ struct owned_thread_door {
                     return OwnedThread{&Frame::part_of(*frame), epoch};
                 },
                 [frame](::foundation::os::Errno error) noexcept -> Started {
+                    FrameEnd<Frame> const frame_end{frame};
                     if constexpr (holds_linear_part_<Body>) {
-                        Body unrun = Frame::take_unrun_body(*frame);
-                        Frame::end(*frame);
-                        return ::foundation::core::err(
-                            RefusedStart<Body>{error, ::foundation::core::Record<Body>{std::move(unrun)}});
+                        return ::foundation::core::err(RefusedStart<Body>{
+                            error, ::foundation::core::Record<Body>{Frame::take_unrun_body(*frame)}});
                     } else {
-                        Frame::end(*frame);
                         return ::foundation::core::err(error);
                     }
                 });
