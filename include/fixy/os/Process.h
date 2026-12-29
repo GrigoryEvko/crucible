@@ -1102,14 +1102,16 @@ wait_within(TracedChild&& child, WaitLimit limit) noexcept {
 // stop, while the child stays in it.  A visit that gives an os::Visit ends the
 // child with Visit::stop, and the system call of an entry stop then does not
 // run.  The empty TracedChild gives echild with no system call.  The run calls
-// visit for each stop with no consume, so visit holds no linear value by value
-// (HoldsNoLinearValue of foundation/Linear.h).  Complexity: two stops for each
-// system call of the child.
+// visit for each stop with no consume, so visit holds no linear value by value.
+// Each stop ends with its call, so visit stores no borrow of it outside the call and
+// keeps none for the next one (RepeatGates of foundation/core/DoorGates.h).
+// Complexity: two stops for each system call of the child.
 template <typename Visitor>
     requires ::foundation::linear::LentCall<Visitor&, SyscallStop const&>
-          && ::foundation::linear::HoldsNoLinearValue<Visitor>
+          && ::foundation::core::RepeatGates<Visitor, SyscallStop const&>
 [[nodiscard]] ::foundation::core::Result<ChildReport, ::foundation::os::Errno>
 trace_within(TracedChild&& child, WaitLimit limit, Visitor&& visit) noexcept {
+    ::foundation::core::repeat_body_t<Visitor, SyscallStop const&>& take_stop = visit;
     detail::ChildParts const parts = detail::ChildDoor::take(child);
     if (parts.child <= 0) {
         return ::foundation::core::err(::foundation::os::Errno::echild);
@@ -1124,11 +1126,11 @@ trace_within(TracedChild&& child, WaitLimit limit, Visitor&& visit) noexcept {
             break;
         }
         stop.match(
-            [&visit, &answer](SyscallStop const& seen) noexcept {
+            [&take_stop, &answer](SyscallStop const& seen) noexcept {
                 if constexpr (::foundation::linear::LentCallTo<Visit, Visitor&, SyscallStop const&>) {
-                    answer = ::foundation::linear::call_lent(visit, seen);
+                    answer = ::foundation::linear::call_lent(take_stop, seen);
                 } else {
-                    ::foundation::linear::call_lent(visit, seen);
+                    ::foundation::linear::call_lent(take_stop, seen);
                 }
             },
             [] noexcept {});
@@ -1143,6 +1145,13 @@ trace_within(TracedChild&& child, WaitLimit limit, Visitor&& visit) noexcept {
 template <typename Visit>
     requires ::foundation::core::LinearBody<Visit>
 void trace_within(TracedChild&& child, WaitLimit limit, Visit&& visit) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+
+// A visit that can store a borrow of a stop outside its call binds to this overload, so
+// the refusal gives its reason.
+template <typename Visit>
+    requires ::foundation::linear::LentCall<Visit&, SyscallStop const&>
+              && ::foundation::core::StoringRepeatBody<Visit, SyscallStop const&>
+void trace_within(TracedChild&& child, WaitLimit limit, Visit&& visit) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 // Ends the calling process with code (the child door).  No exit hook and no
 // static destructor runs, so a child ends with no effect on the state that it

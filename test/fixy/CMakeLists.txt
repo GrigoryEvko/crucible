@@ -8429,6 +8429,11 @@ fixy_neg_compile_test(neg_exit_now_without_test_context
 fixy_neg_compile_test(neg_trace_within_visit_holds_a_linear_value
   "use of deleted function .void fixy::process::trace_within\\("
   "the body holds a linear value by value, and the door calls it with no consume")
+# A visit of trace_within stores no borrow of a stop outside its call, so no stop
+# outlives the time that the child stays in it.
+fixy_neg_compile_test(neg_trace_within_visit_keeps_a_stop
+  "use of deleted function .void fixy::process::trace_within\\("
+  "a body of a frame door stores no borrow outside the frame")
 # A stop gives its entry and its exit only to their arms of its match, so a
 # read of the number at an exit and a read of the result at an entry do not
 # compile.
@@ -10885,6 +10890,14 @@ fixy_neg_compile_test(neg_os_framed_log_mint_ctx_lacks_block
 fixy_neg_compile_test(neg_os_framed_log_mint_lacks_create
   "no matching function for call to .mint_framed_log_at\\(\\{anonymous\\}::IoBlockCtx&"
   "the expression .\\(.*\\) == .* \\[with Held = fixy::os::RightSet::sync; Needed = .*\\]. evaluated to .false.")
+# A visit of the two reads of a framed log stores no payload outside its call and
+# keeps none for its next one, so no payload outlives the buffer of the read.
+fixy_neg_compile_test(neg_os_framed_log_read_keeps_a_payload
+  "use of deleted function .void fixy::fs::read_frames_at\\("
+  "a body of a frame door stores no borrow outside the frame")
+fixy_neg_compile_test(neg_os_framed_log_read_past_damage_keeps_a_payload
+  "use of deleted function .void fixy::fs::read_frames_past_damage_at\\("
+  "refuses a View or a Ref that the body holds by value and that its call can change")
 
 # The lock of a directory: a context without Block, and the borrow of a
 # directory with the sync right alone.

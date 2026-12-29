@@ -5625,17 +5625,20 @@ inline void close_framed_log(Ctx const& ctx, FramedLog&& log) noexcept {
 // cut.  A damaged frame with data after it gives the step corrupt, and a file
 // of another form gives the step format.  A missing file gives the step open
 // with enoent.  The read calls visit for each frame with no consume, so visit
-// holds no linear value by value (HoldsNoLinearValue of foundation/Linear.h).
+// holds no linear value by value.  Each payload lies in the buffer of the read, and
+// the next frame writes over it.  So visit stores no payload outside its call and
+// keeps none for its next one (RepeatGates of foundation/core/DoorGates.h).
 // Complexity: linear in the bytes of the file.
 template <::fixy::os::RightSet Rights, eff::IsCtx Ctx, class Visit>
     requires CtxFitsFileMintAt<Ctx, Rights, read_only>
           && CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::fstat, ::fixy::atom::syscall::SyscallId::pread>
           && ::foundation::linear::LentCallTo<::foundation::os::Visit, Visit&,
                                               ::foundation::core::View<std::byte const>>
-          && ::foundation::linear::HoldsNoLinearValue<Visit>
+          && ::foundation::core::RepeatGates<Visit, ::foundation::core::View<std::byte const>>
 [[nodiscard]] inline ::foundation::core::Result<FramesRead, DurableFault>
 read_frames_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText name, Visit&& visit) noexcept {
-    return detail::FramedLogDoor::read_(ctx, dir, name, visit);
+    ::foundation::core::repeat_body_t<Visit, ::foundation::core::View<std::byte const>>& take_payload = visit;
+    return detail::FramedLogDoor::read_(ctx, dir, name, take_payload);
 }
 
 // A visit that holds a linear value by value binds to this overload, so the
@@ -5645,6 +5648,16 @@ template <::fixy::os::RightSet Rights, eff::IsCtx Ctx, class Visit>
     requires CtxFitsFileMintAt<Ctx, Rights, read_only> && ::foundation::core::LinearBody<Visit>
 void read_frames_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText name,
                     Visit&& visit) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+
+// A visit that can store a payload outside its call binds to this overload, so the
+// refusal gives its reason.
+template <::fixy::os::RightSet Rights, eff::IsCtx Ctx, class Visit>
+    requires CtxFitsFileMintAt<Ctx, Rights, read_only>
+              && ::foundation::linear::LentCallTo<::foundation::os::Visit, Visit&,
+                                                  ::foundation::core::View<std::byte const>>
+              && ::foundation::core::StoringRepeatBody<Visit, ::foundation::core::View<std::byte const>>
+void read_frames_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText name,
+                    Visit&& visit) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 // Reads the framed log name under dir as read_frames_at does, and goes on behind
 // each damage at the next whole frame (the framed log).  The checksum of a frame
@@ -5659,18 +5672,19 @@ void read_frames_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core
 // most bounds the bytes of the frames, because the search behind a damage reads
 // each byte of a file of each size.  The header and the zeros at the end of the
 // file do not count.  A file above most gives the step log_size, and no frame of
-// it goes to visit.  Complexity: linear in the bytes of the file, with at most
-// one checksum for each damaged byte.
+// it goes to visit.  The gates of visit are those of read_frames_at.  Complexity:
+// linear in the bytes of the file, with at most one checksum for each damaged byte.
 template <::fixy::os::RightSet Rights, eff::IsCtx Ctx, class Visit>
     requires CtxFitsFileMintAt<Ctx, Rights, read_only>
           && CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::fstat, ::fixy::atom::syscall::SyscallId::pread>
           && ::foundation::linear::LentCallTo<::foundation::os::Visit, Visit&,
                                               ::foundation::core::View<std::byte const>>
-          && ::foundation::linear::HoldsNoLinearValue<Visit>
+          && ::foundation::core::RepeatGates<Visit, ::foundation::core::View<std::byte const>>
 [[nodiscard]] inline ::foundation::core::Result<FramesPastDamage, DurableFault>
 read_frames_past_damage_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText name,
                            ::foundation::core::ByteCount most, Visit&& visit) noexcept {
-    return detail::FramedLogDoor::read_past_damage_(ctx, dir, name, most, visit);
+    ::foundation::core::repeat_body_t<Visit, ::foundation::core::View<std::byte const>>& take_payload = visit;
+    return detail::FramedLogDoor::read_past_damage_(ctx, dir, name, most, take_payload);
 }
 
 // The refusal of a visit that holds a linear value by value, as for
@@ -5680,6 +5694,17 @@ template <::fixy::os::RightSet Rights, eff::IsCtx Ctx, class Visit>
 void read_frames_past_damage_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText name,
                                 ::foundation::core::ByteCount most,
                                 Visit&& visit) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+
+// The refusal of a visit that can store a payload outside its call, as for
+// read_frames_at.
+template <::fixy::os::RightSet Rights, eff::IsCtx Ctx, class Visit>
+    requires CtxFitsFileMintAt<Ctx, Rights, read_only>
+              && ::foundation::linear::LentCallTo<::foundation::os::Visit, Visit&,
+                                                  ::foundation::core::View<std::byte const>>
+              && ::foundation::core::StoringRepeatBody<Visit, ::foundation::core::View<std::byte const>>
+void read_frames_past_damage_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText name,
+                                ::foundation::core::ByteCount most,
+                                Visit&& visit) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 namespace detail {
 
