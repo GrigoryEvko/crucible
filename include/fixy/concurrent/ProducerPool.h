@@ -95,6 +95,7 @@
 #include <foundation/core/OneOf.h>
 #include <foundation/effects/Effect.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <utility>
 
@@ -215,6 +216,15 @@ public:
     void open(::foundation::effects::cap::Nondet nondet) && = delete(
         "this pool ends with the expression, and the channel still counts it.  Give the pool a name, and end it with "
         "close");
+
+    // The count of the producers that hold a lane, with the first ones and with no pool.  A snapshot
+    // for a person or a program that watches the channel: a producer can open or close before the
+    // caller reads the answer.  So a count of zero is no proof that nobody pushes, and only a
+    // withdrawal is one.  With more than 64 lanes, the count is the state of no single moment.
+    // Complexity: linear in the bound of the lanes.
+    [[nodiscard]] std::size_t count_live_producers(::foundation::effects::cap::Nondet nondet) const noexcept {
+        return channel_->count_live_producers(key_{}, inner_, nondet);
+    }
 
     // A OneOf of the proof that no producer and no other pool lives, and of the pool back (the
     // withdrawal).  The result is deduced, because a OneOf asks its alternatives to be complete.

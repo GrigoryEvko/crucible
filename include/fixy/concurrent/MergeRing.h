@@ -782,6 +782,13 @@ public:
         return count;
     }
 
+    // The count of the lanes of a lane block, which the constructor fixes.
+    [[nodiscard]] std::size_t count_minted_lanes() const noexcept
+        requires has_lane_block
+    {
+        return lanes_.size();
+    }
+
     // The count of the claimed lanes.
     [[nodiscard]] std::size_t claimed_lanes_approx(::foundation::effects::cap::Nondet) const noexcept
         requires(!has_lane_block)

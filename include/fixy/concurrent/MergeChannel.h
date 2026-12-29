@@ -554,6 +554,11 @@ public:
     void give_back(MintedLane lane) noexcept {
         in_use_.reset(::foundation::core::Index<most_>::check(lane.raw()).expect("the lane is below the bound"));
     }
+    // The count of the lanes with a producer, in a channel of this count of lanes.  Each place past
+    // the lanes stays in the set, so the count is never below zero.
+    [[nodiscard]] std::size_t count_held(std::size_t lanes) const noexcept {
+        return in_use_.snapshot().size() - (most_ - lanes);
+    }
 };
 
 // Whether the consumer of a merge channel closed.
@@ -750,6 +755,14 @@ public:
     [[nodiscard]] bool
     is_only_end(::foundation::algebra::grade_key<ProducerPool<MergeChannel, How>> const& /*key*/) const noexcept {
         return ends_->live_producers() == 1;
+    }
+    // A producer holds its lane from its open to its close, and a pool holds none.
+    template <Generation How>
+        requires has_pool
+    [[nodiscard]] std::size_t
+    count_live_producers(::foundation::algebra::grade_key<ProducerPool<MergeChannel, How>> const& /*key*/,
+                         NoInnerPool const& /*inner*/, nondet_ /*nondet*/) const noexcept {
+        return lanes_in_use_.count_held(ring_.count_minted_lanes());
     }
     template <Generation How>
         requires has_pool

@@ -5,6 +5,7 @@
 //
 //   walk_the_lanes       A pool opens producers up to the count of the lanes.  A closed producer
 //                        gives its lane back, and its items stay ahead of those of the next one.
+//                        The count of the live producers follows each open and each close.
 //   walk_an_empty_start  A channel starts with no producer, and its stream stays open until the
 //                        last pool closes.
 //   walk_the_withdrawal  A pool gives the proof only when no producer and no other pool lives.
@@ -136,12 +137,15 @@ void walk_the_lanes() noexcept {
     using T = typename Shape::item_type;
     auto body = [](auto&, auto consumer, auto producers, auto pool) noexcept {
         WorkerCtx const ctx{eff::testing::bg()};
+        CRUCIBLE_TEST_ASSERT(kTest, pool.count_live_producers(kNondet) == 1);
         auto first = producers.take_last().expect("the channel has one first producer");
         auto second = pool.open(kNondet).expect("the second lane is free");
         pool.open(kNondet).expect_none("each of the two lanes has a producer");
+        CRUCIBLE_TEST_ASSERT(kTest, pool.count_live_producers(kNondet) == 2);
         send<T>(ctx, first, 1);
         send<T>(ctx, first, 2);
         static_cast<void>(close(ctx, std::move(first)));
+        CRUCIBLE_TEST_ASSERT(kTest, pool.count_live_producers(kNondet) == 1);
         // The lane of the first producer is the one free lane, and it still holds two items.
         auto third = pool.open(kNondet).expect("the first lane is free again");
         send<T>(ctx, third, 3);
@@ -167,7 +171,10 @@ void walk_an_empty_start() noexcept {
         std::move(producers).expect_empty("the channel starts with no producer");
         CRUCIBLE_TEST_ASSERT(kTest, receive(ctx, consumer) == kEmpty);
         auto child = pool.split();
+        // The count holds producers and no pool.
+        CRUCIBLE_TEST_ASSERT(kTest, pool.count_live_producers(kNondet) == 0);
         static_cast<void>(close(ctx, std::move(pool)));
+        CRUCIBLE_TEST_ASSERT(kTest, child.count_live_producers(kNondet) == 0);
         CRUCIBLE_TEST_ASSERT(kTest, receive(ctx, consumer) == kEmpty);
         static_cast<void>(close(ctx, std::move(child)));
         CRUCIBLE_TEST_ASSERT(kTest, receive(ctx, consumer) == kEnd);
@@ -290,6 +297,7 @@ void race_the_joins() noexcept {
     WorkerCtx const ctx{eff::testing::bg()};
     auto const let_join = [](::fixy::thread::BesideIndex thread, auto pool, auto const& own_ctx) noexcept {
         for (Item join = 0; join < kJoins;) {
+            CRUCIBLE_TEST_ASSERT(kTest, pool.count_live_producers(kNondet) <= 2);
             pool.open(kNondet).match(
                 [&](auto producer) noexcept {
                     for (Item place = 0; place < kItemsEach; ++place)

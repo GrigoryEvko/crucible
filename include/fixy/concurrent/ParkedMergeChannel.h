@@ -574,6 +574,13 @@ public:
     is_only_end(::foundation::algebra::grade_key<ProducerPool<ParkedMergeChannel, How>> const& /*key*/) const noexcept {
         return (live_ends_->load_acquire() & ~consumer_weight_) == 1;
     }
+    template <Generation How>
+        requires has_pool
+    [[nodiscard]] std::size_t
+    count_live_producers(::foundation::algebra::grade_key<ProducerPool<ParkedMergeChannel, How>> const& /*key*/,
+                         inner_pool<How> const& inner, nondet_ nondet) const noexcept {
+        return inner.count_live_producers(nondet);
+    }
     template <Generation How, class Ctx>
         requires has_pool
     void end_pool(::foundation::algebra::grade_key<ProducerPool<ParkedMergeChannel, How>> const& /*key*/,
