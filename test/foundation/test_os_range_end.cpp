@@ -26,6 +26,7 @@
 #include <fixy/os/Process.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/Brand.h>
+#include <foundation/Linear.h>
 #include <foundation/Quarantine.h>
 #include <foundation/SlotRows.h>
 #include <foundation/alloc/EpochArena.h>
@@ -33,6 +34,7 @@
 #include <foundation/alloc/ReservedRing.h>
 #include <foundation/alloc/Spans.h>
 #include <foundation/core/Atomic.h>
+#include <foundation/core/Quantity.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Report.h>
 #include <foundation/effects/Effect.h>
@@ -118,8 +120,9 @@ template <class Brand>
 }
 
 void end_an_owned_map() noexcept {
-    auto const owner = perm::mint_permission_root<PageTag>();
-    [[maybe_unused]] auto const region = map_owned(owner, refused_bytes());
+    auto owner = perm::mint_permission_root<PageTag>();
+    { [[maybe_unused]] auto const region = map_owned(owner, refused_bytes()); }
+    ::foundation::linear::drop(std::move(owner));
 }
 
 // Runs Body on a thread of its own, after a filter that refuses the unmaps of that thread.
@@ -267,8 +270,9 @@ void a_region_with_no_access_waits(TestRunnerCtx const& test) {
         run_with_refusals<[] noexcept {
             constexpr core::ByteCount kUsable{5 * os::kGuardBytes};
             refuse_the_access(kUsable);
-            refuse_unmaps_of(core::ByteCount{kUsable.raw() + os::kGuardBytes});
-            refuse_unmaps_of(core::ByteCount{kUsable.raw() + 2 * os::kGuardBytes});
+            // The guarded region has one guard, and the fenced region has two.
+            refuse_unmaps_of(core::ByteCount{6 * os::kGuardBytes});
+            refuse_unmaps_of(core::ByteCount{7 * os::kGuardBytes});
             CRUCIBLE_FATAL_INVARIANT(os::map_guarded_region(kUsable).is_err());
             CRUCIBLE_FATAL_INVARIANT(os::range_end_counts().waiting == 1);
             CRUCIBLE_FATAL_INVARIANT(os::map_fenced_region(kUsable).is_err());
@@ -355,13 +359,15 @@ struct SevenOwners final {
 // range gets access, so it is a mapping of its own.  Complexity: linear in vm.max_map_count.
 [[nodiscard]] os::Reservation fill_the_mappings() noexcept {
     constexpr std::size_t kPages = std::size_t{1} << 23;
-    std::size_t const page = os::host_page_bytes().raw();
+    core::ByteCount const page = os::host_page_bytes();
+    auto const bytes_of_pages = [page](std::size_t pages) noexcept {
+        return core::bytes_of(core::ElementCount{pages}, page).expect("the pages fit an address");
+    };
     os::Reservation filler =
-        os::reserve(core::ByteCount{kPages * page}, os::ReserveAlignment::page).expect("the host gives address space");
+        os::reserve(bytes_of_pages(kPages), os::ReserveAlignment::page).expect("the host gives address space");
     for (std::size_t at = 1; at < kPages; at += 2) {
-        os::ReservedRange const one =
-            filler.range(core::side_as<os::side::RangeStart>(core::ByteCount{at * page}), core::ByteCount{page})
-                .expect("the page lies in the range");
+        os::ReservedRange const one = filler.range(core::side_as<os::side::RangeStart>(bytes_of_pages(at)), page)
+                                          .expect("the page lies in the range");
         if (filler.commit(one).is_err()) return filler;
     }
     core::fatal("vm.max_map_count of this host is more than the pages of the test");
@@ -374,7 +380,8 @@ template <class Make>
 
 // Ends the middle one of each seven owners at the most mappings, and each range then waits.  The end of the filler
 // frees the mappings, and it tries the first ranges.
-void run_each_owner(TestRunnerCtx const& test) noexcept {
+template <class Brand>
+void run_each_owner(TestRunnerCtx const& test, perm::Permission<PageTag, Brand> const& owner) noexcept {
     core::Alloc const allocation = eff::testing::test().alloc;
     constexpr core::ByteCount kBytes{std::size_t{1} << 20};
     auto with_access = make_seven([] noexcept {
@@ -396,8 +403,10 @@ void run_each_owner(TestRunnerCtx const& test) noexcept {
     auto registries = make_seven([] noexcept {
         return alloc::reserve_span_registry(core::ElementCount{4096}).expect("the host maps a registry");
     });
-    auto const owner = perm::mint_permission_root<PageTag>();
-    auto maps = make_seven([&owner] noexcept { return map_owned(owner, kBytes); });
+    using OwnedMap = decltype(map_owned(owner, kBytes));
+    SevenOwners<OwnedMap> maps{{map_owned(owner, kBytes), map_owned(owner, kBytes), map_owned(owner, kBytes)},
+                               ::fixy::some(map_owned(owner, kBytes)),
+                               {map_owned(owner, kBytes), map_owned(owner, kBytes), map_owned(owner, kBytes)}};
 
     ::fixy::Option<os::Reservation> filler = ::fixy::some(fill_the_mappings());
     std::uint32_t kinds = 0;
@@ -423,8 +432,11 @@ void each_owner_ends_at_the_most_mappings(TestRunnerCtx const& test) {
     if constexpr (kHasSanitizer) {
         ::fixy::report(::fixy::Sink::Err, "[skipped] a sanitizer ends the process at a refused mapping\n");
     } else {
-        fp::Child child =
-            fp::spawn_child(test, [&test] noexcept { run_each_owner(test); }).expect("the test starts a child");
+        fp::Child child = fp::spawn_child(test, [&test] noexcept {
+                              auto owner = perm::mint_permission_root<PageTag>();
+                              run_each_owner(test, owner);
+                              ::foundation::linear::drop(std::move(owner));
+                          }).expect("the test starts a child");
         require_clean_exit(test, fp::wait(std::move(child)).expect("the test waits for its child"));
         pass(test, "  each_owner_ends_at_the_most_mappings: PASSED\n");
     }

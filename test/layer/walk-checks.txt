@@ -209,6 +209,7 @@ foundation/effects/ThreadClaim.cpp | 0.0 | ::foundation::transfer::door_probe_co
 foundation/heap/HeapScope.cpp | 0.3 | ::foundation::permissions::permission_rows, ::foundation::transfer::door_probe_contexts, unknown
 foundation/os/Directory.cpp | 0.0 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/os/File.cpp | 0.5 | ::foundation::os
+foundation/os/RangeEnd.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/os/RootSet.cpp | 1.5 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/os/WakeWord.cpp | 0.0 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/os/WideAtomic.cpp | 0.0 | ::foundation::transfer::door_probe_contexts, unknown
