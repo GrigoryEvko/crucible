@@ -16,7 +16,7 @@
 //   the operations and the places of the fma in this header do not change.  A
 //   different algorithm takes the name of the next version, and a stored recipe
 //   with version 1 keeps its bits.  test_fp_elementary pins the digest of its
-//   results on each level.
+//   results on each level, and the results that show a changed operation.
 //
 // Shared constants
 //   The table and each constant come from fixy/fp/Exp.h, so a program that uses
@@ -53,8 +53,8 @@
 //     0.10 for the polynomial, with a relative error of 2^-65.35
 //     less than 0.01 for the other rounds and the rest of ln2/128
 //   So the relative error before the last round is at most 2^-59.59.
-//   A result of a normal x has at most 2^53 units, which gives the bound.  A
-//   subnormal result has at most 2^52 units, so its error is smaller.
+//   A normal result has at most 2^53 units, which gives the bound.  A subnormal
+//   result has at most 2^52 units, so its error is smaller.
 //   The sweep `bench_fp_sweep bounded exp` measures the error against MPFR.
 
 #include <foundation/core/Number.h>

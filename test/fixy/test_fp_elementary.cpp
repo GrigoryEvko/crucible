@@ -243,7 +243,25 @@ void test_erf_is_odd() {
     ::fixy::check::pass(kTest, "test_fp_elementary: erf is odd on the sample\n");
 }
 
+// Whether each witness gives its pair in a unit.  The first one that moves names
+// the change.
+template <class Witnesses>
+[[nodiscard]] bool has_the_operations(::fixy::TextView unit, ::fixy::TextView header, Witnesses const& witnesses,
+                                      std::uint64_t moved) noexcept {
+    std::uint64_t place = 0;
+    for (::test_fp::PairWitness const& witness : witnesses) {
+        if (place++ != moved) continue;
+        ::fixy::report(::fixy::Sink::Err,
+                       "test_fp_elementary: an operation changed at `{}` of {} in the unit {}: the input 0x{} moves\n",
+                       witness.operation, header, unit, ::fixy::Hex<16>{witness.input});
+    }
+    return moved == witnesses.size();
+}
+
 [[nodiscard]] bool agree_with_the_literal(::fixy::TextView unit, fe::FpDigests digests) noexcept {
+    bool const has_exp =
+        has_the_operations(unit, "ExpBounded.h", ::test_fp_exp::kBoundedWitnesses, digests.moved_exp_witness);
+    bool const has_log = has_the_operations(unit, "Log.h", ::test_fp_log::kPairWitnesses, digests.moved_log_witness);
     bool const is_same = digests.exp_double == kDigests.exp_double && digests.exp_float == kDigests.exp_float
                       && digests.log_double == kDigests.log_double && digests.log_float == kDigests.log_float
                       && digests.erf_double == kDigests.erf_double && digests.erf_float == kDigests.erf_float
@@ -260,7 +278,7 @@ void test_erf_is_odd() {
                        ::fixy::Hex<16>{digests.erf_bounded_v1}, ::fixy::Hex<16>{digests.exp_bounded_v1},
                        ::fixy::Hex<16>{digests.log_bounded_v1});
     }
-    return is_same;
+    return is_same && has_exp && has_log;
 }
 
 void test_each_level_gives_the_same_bits() {
@@ -301,8 +319,9 @@ void test_each_level_gives_the_same_bits() {
 }  // namespace
 
 int main() {
+    // A changed operation gets its name before a value differs.
+    test_each_level_gives_the_same_bits();
     test_the_special_values();
     test_erf_is_odd();
-    test_each_level_gives_the_same_bits();
     return 0;
 }

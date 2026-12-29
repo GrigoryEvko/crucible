@@ -1,7 +1,8 @@
 #pragma once
 
 // The witnesses of the operations of the two pairs of log(double) of fixy/fp/Log.h
-// (fp_pair_witness.h), for test_fp_log_double and `bench_fp_sweep operations log`.
+// (fp_pair_witness.h).  test_fp_elementary reads them on each level of x86-64,
+// and `bench_fp_sweep operations log` proves their names.
 //
 // log(double) and log_bounded_v1 both read these pairs.  So a changed operation
 // breaks the proof of the rounding test, and it changes the bits of version 1 of
@@ -28,7 +29,7 @@ namespace test_fp_log {
 
 using ::test_fp::PairWitness;
 
-inline constexpr ::fixy::FixedArray<PairWitness, 15> kPairWitnesses{
+inline constexpr ::fixy::FixedArray<PairWitness, 18> kPairWitnesses{
     PairWitness{0x3FF005C6E63618CBULL, 0x3F57176CE782368FULL, 0x3E100C9D86C99A7DULL, "log_near_pair_: square"},
     PairWitness{0x3FEFF01FF05DEDBDULL, 0xBF5FC7FF73A75BC2ULL, 0xBE24DE562C9892F1ULL, "log_near_pair_: head"},
     PairWitness{0x3FEFF135E51E9456ULL, 0xBF5D9B0B96D006B9ULL, 0xBE20DF0554402DCEULL, "log_near_pair_: tail"},
@@ -44,6 +45,9 @@ inline constexpr ::fixy::FixedArray<PairWitness, 15> kPairWitnesses{
     PairWitness{0x3FE6BF50EF827BD5ULL, 0xBFD5D7A82E34113DULL, 0xBEA1ADA966B8BA54ULL, "log_pair_: low_pair"},
     PairWitness{0x3FED8F87F47D72F5ULL, 0xBFB44C5E3E71DF1BULL, 0xBEAEB1AE5CE69176ULL, "log_pair_: high_part"},
     PairWitness{0x41028E0C1FECDEC1ULL, 0x4027DD00ACA9BBA3ULL, 0xBD8C34EBC4A0CAD1ULL, "log_pair_: rest"},
+    PairWitness{0x40032759FD55496DULL, 0x3FEBF012156226C2ULL, 0xBE90C248D7700000ULL, "log_pair_: rest"},
+    PairWitness{0x4004F638AA39F434ULL, 0x3FEED3078293F3FBULL, 0xBE80840A502BCED6ULL, "log_pair_: head"},
+    PairWitness{0x60F135B25C82B78CULL, 0x4076E0DFA30E4FB7ULL, 0xBDE573FAA18E1D0AULL, "log_pair_: rest"},
 };
 
 }  // namespace test_fp_log

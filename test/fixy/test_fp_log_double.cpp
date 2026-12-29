@@ -2,7 +2,7 @@
 // against a digest of CORE-MATH, and the slow path on its own.
 //
 // Each expected value comes from cr_log of the pinned CORE-MATH.  The test
-// checks four things:
+// checks three things:
 //   - Each input of fp_log_hard_cases.h gives its correctly rounded result,
 //     through log and through the slow path detail::log_accurate_.
 //   - The sample, four regions of 2^14 inputs, gives the digest of cr_log on
@@ -12,8 +12,6 @@
 //   - The slow path on its own gives the same digest: each input of the
 //     sample takes the slow path.  So the slow path is correct on the inputs
 //     that the fast path and the path near 1 answer too.
-//   - The operations of the two pairs are those that the budgets count: an
-//     input for each operation gives its right pair (fp_log_witnesses.h).
 //
 // The proof of the correct round is the error budget and the coverage table
 // of fixy/fp/Log.h, which `utils/tools/fp_tables.py log` prints:
@@ -37,7 +35,6 @@
 #include <foundation/effects/Effect.h>
 
 #include "fp_log_hard_cases.h"
-#include "fp_log_witnesses.h"
 
 #include <cstdint>
 
@@ -141,32 +138,9 @@ void test_the_sample_gives_the_digest_of_core_math() {
     ::fixy::check::pass(kTest, "test_fp_log_double: log and the slow path give the digest of CORE-MATH\n");
 }
 
-// The pair at each witness.  The first one that moves names the operation.
-void test_the_operations_of_the_pairs() {
-    namespace fd = ::fixy::fp::detail;
-    for (fh::PairWitness const& witness : fh::kPairWitnesses) {
-        double const input = opaque_double(witness.input);
-        bool const is_near = input >= 1.0 - 0x1p-9 && input < 1.0 + 0x1p-9;
-        auto const [high, low] = is_near ? fd::log_near_pair_(input) : fd::log_pair_(fd::log_reduce_(bits_of(input)));
-        bool const is_same = bits_of(high) == witness.high && bits_of(low) == witness.low;
-        if (!is_same) {
-            ::fixy::report(::fixy::Sink::Err,
-                           "test_fp_log_double: an operation changed at `{}` of Log.h: the pair of 0x{} is 0x{} 0x{}.  "
-                           "Read the comment of fp_log_witnesses.h\n",
-                           witness.operation, ::fixy::Hex<16>{witness.input}, ::fixy::Hex<16>{bits_of(high)},
-                           ::fixy::Hex<16>{bits_of(low)});
-        }
-        CRUCIBLE_TEST_ASSERT(kTest, is_same);
-    }
-    ::fixy::check::pass(kTest, "test_fp_log_double: the pairs of {} witnesses give the proven operations\n",
-                        fh::kPairWitnesses.size());
-}
-
 }  // namespace
 
 int main() {
-    // A changed operation gets its name before a result differs.
-    test_the_operations_of_the_pairs();
     test_the_hard_inputs();
     test_the_sample_gives_the_digest_of_core_math();
     return 0;

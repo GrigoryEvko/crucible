@@ -85,14 +85,24 @@ struct LogFastForm {
         double const polynomial = steps.either(joined, square * fma_of_finite(square, high_part, low_pair));
         if (steps.is_harmless()) return DoubleWord{};
         steps.variable = "log_pair_: head";
-        double const whole = reduction.scale * log_detail::kLogLn2High + entry.high;
-        double const high = whole + z;
-        double const head_low = steps.either(z - (high - whole), 0.0);
+        double const ln2_high = reduction.scale * log_detail::kLogLn2High;
+        DoubleWord const head = log_detail::fast_two_sum_(ln2_high + entry.high, z);
+        DoubleWord const row_first = log_detail::fast_two_sum_(entry.high, z);
+        DoubleWord const ln2_last = log_detail::two_sum_(ln2_high, row_first.high);
+        DoubleWord const joined_head = steps.either(head, DoubleWord{ln2_last.high, ln2_last.low + row_first.low});
+        double const head_low = steps.either(joined_head.low, 0.0);
         steps.variable = "log_pair_: rest";
         double const ln2_low = steps.fused(reduction.scale, log_detail::kLogLn2Low, entry.middle);
         steps.variable = "log_pair_: the return";
-        double const low = steps.either(polynomial + (head_low + ln2_low), (polynomial + head_low) + ln2_low);
-        return DoubleWord{high, steps.either(low, (polynomial + ln2_low) + head_low)};
+        double const head_first = steps.either(polynomial + (head_low + ln2_low), (polynomial + head_low) + ln2_low);
+        double const low = steps.either(head_first, (polynomial + ln2_low) + head_low);
+        steps.variable = "log_pair_: rest";
+        double const row_low = head_low + entry.middle;
+        double const ln2_joined = fma_of_finite(reduction.scale, log_detail::kLogLn2Low, row_low);
+        double const with_row = steps.either(low, polynomial + ln2_joined);
+        double const without_ln2 = polynomial + row_low;
+        double const last = fma_of_finite(reduction.scale, log_detail::kLogLn2Low, without_ln2);
+        return DoubleWord{joined_head.high, steps.either(with_row, last)};
     }
 };
 

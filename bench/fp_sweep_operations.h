@@ -1,7 +1,7 @@
 #pragma once
 
 // The operations of a pair hi + lo of a fast path of fixy/fp, changed one at a
-// time (`bench_fp_sweep operations log|erf`).
+// time (`bench_fp_sweep operations exp|log|erf`).
 //
 // A form is a copy of the function that computes the pair.  Its Steps count each
 // place that has another form: a fused step as two rounds, two rounds as one,
@@ -52,6 +52,13 @@ struct Steps {
         if (next++ != Change) return right;
         changed_variable = variable;
         is_moved = is_moved || bits_of(right) != bits_of(changed);
+        return changed;
+    }
+    [[nodiscard]] constexpr DoubleWord either(DoubleWord right, DoubleWord changed) noexcept {
+        if (next++ != Change) return right;
+        changed_variable = variable;
+        is_moved =
+            is_moved || bits_of(right.high) != bits_of(changed.high) || bits_of(right.low) != bits_of(changed.low);
         return changed;
     }
     [[nodiscard]] constexpr double fused(double left, double right, double addend) noexcept {

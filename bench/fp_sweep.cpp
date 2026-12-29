@@ -23,12 +23,13 @@
 //                                    test.  Each share must be at most 1.  The
 //                                    inputs are kErfWorstInputs of
 //                                    test/fixy/fp_erf_margins.h
-//   bench_fp_sweep operations log|erf
-//                                    each operation of the pairs of the fast path
-//                                    of log(double) or erf(double), changed one at
-//                                    a time: the list of test/fixy/
-//                                    fp_log_witnesses.h or fp_erf_margins.h must
-//                                    name each change.  For a change with no name, the
+//   bench_fp_sweep operations FUNCTION
+//                                    each operation of exp_bounded_v1, or of the
+//                                    pairs of log(double) or erf(double), changed
+//                                    one at a time: the list of test/fixy/
+//                                    fp_exp_witnesses.h, fp_log_witnesses.h or
+//                                    fp_erf_margins.h must name each change that
+//                                    the copy knows.  For one with no name, the
 //                                    sweep searches an input with a fixed seed
 //                                    and writes the right list
 //                                    (bench/fp_sweep_operations.h)
@@ -111,8 +112,10 @@
 #include <foundation/os/Errno.h>
 
 #include "../test/fixy/fp_erf_margins.h"
+#include "../test/fixy/fp_exp_witnesses.h"
 #include "../test/fixy/fp_log_witnesses.h"
 #include "fp_sweep_erf_forms.h"
+#include "fp_sweep_exp_forms.h"
 #include "fp_sweep_fma.h"
 #include "fp_sweep_log_forms.h"
 #include "fp_sweep_operations.h"
@@ -457,6 +460,19 @@ constexpr std::uint64_t kMarginCount = std::uint64_t{1} << 20;
             return margin_input_of(1 + static_cast<std::uint32_t>(index % 94), index / 94);
         });
     return report_operations("erf", is_near_right && is_row_right);
+}
+
+// The changes of exp_bounded_v1 against the list of its test.  The walk has the
+// domain, the inputs with k = 0, the subnormal results, and the inputs past the
+// range up.
+[[nodiscard]] int sweep_operations_exp() noexcept {
+    constexpr ::fixy::FixedArray<Region, 4> regions{values(-746.0, 710.0), values(-0x1.62p-9, 0x1.62p-9),
+                                                    values(-745.2, -708.3), values(512.0, 709.7)};
+    bool const is_right = operations::prove_operations<operations::ExpBoundedForm>(
+        ::test_fp_exp::kBoundedWitnesses, [&regions](std::uint64_t index) noexcept {
+            return input_of(regions.at(::fixy::Index<4>::mask(static_cast<std::size_t>(index))), index / 4);
+        });
+    return report_operations("exp", is_right);
 }
 
 // An input of the walk of the sweep operations log, from a step of splitmix64:
@@ -1105,7 +1121,7 @@ constexpr std::uint64_t kErfTinyCount = std::uint64_t{1} << 20;
     if (arguments.size() != 3 || kind.is_none() || name.is_none()) {
         ::fixy::report(::fixy::Sink::Err, "usage: bench_fp_sweep float|double exp|log|erf, bench_fp_sweep fma "
                                           "float|double, bench_fp_sweep hard|fast-bound|bounded exp|log|erf, "
-                                          "bench_fp_sweep subnormal log, bench_fp_sweep operations log|erf, or "
+                                          "bench_fp_sweep subnormal log, bench_fp_sweep operations exp|log|erf, or "
                                           "bench_fp_sweep margins|slow|tiny erf\n");
         return 2;
     }
@@ -1132,9 +1148,10 @@ constexpr std::uint64_t kErfTinyCount = std::uint64_t{1} << 20;
         return kind_text == "slow" ? sweep_slow_erf() : sweep_tiny_erf();
     }
     if (kind_text == "operations") {
+        if (name_text == "exp") return sweep_operations_exp();
         if (name_text == "log") return sweep_operations_log();
         if (name_text == "erf") return sweep_operations_erf();
-        ::fixy::report(::fixy::Sink::Err, "usage: bench_fp_sweep operations log|erf\n");
+        ::fixy::report(::fixy::Sink::Err, "usage: bench_fp_sweep operations exp|log|erf\n");
         return 2;
     }
     if (kind_text == "subnormal") {

@@ -886,9 +886,10 @@ if(_fp_sweep_ready)
   # share of the margin of its rounding test.
   add_test(NAME fp_sweep_erf_margins COMMAND bench_fp_sweep margins erf)
   set_tests_properties(fp_sweep_erf_margins PROPERTIES TIMEOUT 3600 LABELS "fp_sweep")
-  # The operations of the pairs of log(double) and erf(double), changed one at
-  # a time: the list of witnesses of the test must name each change.
-  foreach(_sweep_function log erf)
+  # The operations of exp_bounded_v1 and of the pairs of log(double) and
+  # erf(double), changed one at a time: the list of witnesses of the test must
+  # name each change.
+  foreach(_sweep_function exp log erf)
     add_test(NAME fp_sweep_${_sweep_function}_operations COMMAND bench_fp_sweep operations ${_sweep_function})
     set_tests_properties(fp_sweep_${_sweep_function}_operations PROPERTIES TIMEOUT 3600 LABELS "fp_sweep")
   endforeach()

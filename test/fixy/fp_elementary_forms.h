@@ -35,7 +35,9 @@
 #include <fixy/fp/LogBounded.h>
 
 #include "fp_exp_hard_cases.h"
+#include "fp_exp_witnesses.h"
 #include "fp_log_hard_cases.h"
+#include "fp_log_witnesses.h"
 
 #include <cstdint>
 
@@ -61,6 +63,9 @@ struct FpDigests {
     std::uint64_t erf_bounded_v1 = 0;
     std::uint64_t exp_bounded_v1 = 0;
     std::uint64_t log_bounded_v1 = 0;
+    // The place of the first witness whose pair moves, or the count of the list.
+    std::uint64_t moved_exp_witness = 0;
+    std::uint64_t moved_log_witness = 0;
 };
 
 // The count of each part of the sample of one function.
@@ -212,6 +217,42 @@ template <FpUnit Unit>
     return ::fixy::fp::log_bounded_v1(value);
 }
 
+// The pair of the fast path of log(double), which log_bounded_v1 rounds.
+template <FpUnit Unit>
+[[gnu::noinline, nodiscard]] auto probe_log_pair(double value) noexcept {
+    namespace fd = ::fixy::fp::detail;
+    bool const is_near = value >= 1.0 - 0x1p-9 && value < 1.0 + 0x1p-9;
+    return is_near ? fd::log_near_pair_(value) : fd::log_pair_(fd::log_reduce_(::fixy::bit_cast<std::uint64_t>(value)));
+}
+
+// The place of the first exp witness with another result in this unit, or the
+// count of the list.
+template <FpUnit Unit>
+[[nodiscard]] std::uint64_t first_moved_exp_witness() noexcept {
+    std::uint64_t place = 0;
+    for (::test_fp::PairWitness const& witness : ::test_fp_exp::kBoundedWitnesses) {
+        double const result = probe_exp_bounded_v1<Unit>(::fixy::bit_cast<double>(witness.input));
+        if (::fixy::bit_cast<std::uint64_t>(result) != witness.high) return place;
+        ++place;
+    }
+    return place;
+}
+
+// The place of the first log witness with another pair in this unit, or the
+// count of the list.
+template <FpUnit Unit>
+[[nodiscard]] std::uint64_t first_moved_log_witness() noexcept {
+    std::uint64_t place = 0;
+    for (::test_fp::PairWitness const& witness : ::test_fp_log::kPairWitnesses) {
+        auto const [high, low] = probe_log_pair<Unit>(::fixy::bit_cast<double>(witness.input));
+        bool const is_same = ::fixy::bit_cast<std::uint64_t>(high) == witness.high
+                          && ::fixy::bit_cast<std::uint64_t>(low) == witness.low;
+        if (!is_same) return place;
+        ++place;
+    }
+    return place;
+}
+
 template <FpUnit Unit>
 [[nodiscard]] FpDigests fp_digests_of_this_unit() noexcept {
     FpDigests digests{};
@@ -224,6 +265,8 @@ template <FpUnit Unit>
     digests.erf_bounded_v1 = digest_of_double<Unit>(probe_erf_bounded_v1<Unit>, kErfDomain);
     digests.exp_bounded_v1 = digest_of_double<Unit>(probe_exp_bounded_v1<Unit>, kExpDomain);
     digests.log_bounded_v1 = digest_of_double<Unit>(probe_log_bounded_v1<Unit>, kLogDomain);
+    digests.moved_exp_witness = first_moved_exp_witness<Unit>();
+    digests.moved_log_witness = first_moved_log_witness<Unit>();
     return digests;
 }
 
