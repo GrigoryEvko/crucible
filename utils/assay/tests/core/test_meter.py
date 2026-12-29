@@ -8,6 +8,7 @@ case holds, else 1.
 
 import os
 import sys
+import tempfile
 from collections.abc import Callable, Sequence
 from unittest import mock
 
@@ -148,9 +149,48 @@ def crowded_cases(expect: testing.Expect) -> None:
     )
 
 
+def written_blocks(folder: str, *nodes: int) -> str:
+    """Write the free blocks of a host whose nodes have so many free blocks of 4 MiB each, and return the path."""
+    path = os.path.join(folder, "buddyinfo")
+    small = "90000 80000 70000 60000 50000 40000 30000 20000 10000"
+    lines = [f"Node {node}, zone   Normal {small} 0 {count}" for node, count in enumerate(nodes)]
+    with open(path, "w", encoding="ascii") as handle:
+        handle.write(
+            "Node 0, zone      DMA      0      0      0      0      0      0      0      0      1      1      2\n"
+        )
+        handle.write("\n".join(lines) + "\n")
+    return path
+
+
+def room_cases(expect: testing.Expect) -> None:
+    """Check that a compile asks for huge pages only on a host whose poorest node has room for them."""
+    enough = meter.HUGE_ROOM_BYTES >> 22
+    with tempfile.TemporaryDirectory() as folder, mock.patch.object(meter, "ALLOCATOR", os.devnull):
+        for name, nodes, settings in (
+            ("room on each node gives huge pages", (enough, enough), meter.ALLOCATOR_SETTINGS),
+            ("a node with only small free blocks gives small pages", (enough, 0), meter.SMALL_PAGES),
+            ("the first node with too few blocks gives small pages", (enough // 2, enough), meter.SMALL_PAGES),
+        ):
+            with mock.patch.object(meter, "FREE_BLOCKS", written_blocks(folder, *nodes)):
+                here = meter.compiler_environment({})[meter.ALLOCATOR_ENV]
+                far = [
+                    meter.far_environment({meter.ALLOCATOR_ENV: sent})[meter.ALLOCATOR_ENV]
+                    for sent in (meter.ALLOCATOR_SETTINGS, meter.SMALL_PAGES)
+                ]
+                own = meter.far_environment({meter.ALLOCATOR_ENV: "narenas:1"})
+            expect(name, here == settings)
+            expect(f"{name}, and also to a compile that a different host sent", far == [settings, settings])
+            expect(f"{name}, and settings of the caller stay", own == {meter.ALLOCATOR_ENV: "narenas:1"})
+        with mock.patch.object(meter, "FREE_BLOCKS", os.path.join(folder, "no-such-file")):
+            expect("a host that does not tell its free blocks gives small pages", not meter.has_huge_room())
+    expect(
+        "a far compile with no settings gets none", meter.far_environment({"HOME": "/planted"}) == {"HOME": "/planted"}
+    )
+
+
 def heap_cases(expect: testing.Expect) -> None:
     """Check the heap of a compiler process on a host with the allocator and on a host without it."""
-    with mock.patch.object(meter, "ALLOCATOR", os.devnull):
+    with mock.patch.object(meter, "ALLOCATOR", os.devnull), mock.patch.object(meter, "has_huge_room", lambda: True):
         preloaded = meter.compiler_environment({"HOME": "/planted"})
         own = meter.compiler_environment({meter.PRELOAD_ENV: "own.so"})
     expect(
@@ -171,4 +211,6 @@ def heap_cases(expect: testing.Expect) -> None:
 
 def main(argv: list[str]) -> int:
     """Run each case, and write one line for each."""
-    return testing.run(__name__.removeprefix("assay."), argv, (record_cases, stable_cases, crowded_cases, heap_cases))
+    return testing.run(
+        __name__.removeprefix("assay."), argv, (record_cases, stable_cases, crowded_cases, room_cases, heap_cases)
+    )
