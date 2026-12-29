@@ -128,49 +128,25 @@ static_assert(sizeof(OR_int_a_branded) == sizeof(OR_int_a));
 static_assert(!std::is_constructible_v<OR_int_a, OR_int_a_branded&&>, "a branded region does not erase");
 static_assert(!std::is_constructible_v<OR_int_a_branded, OR_int_a&&>, "an erased region does not acquire a brand");
 
-// The smallest thing adopt asks of an arena: one bump pointer over a
-// fixed block.  The lifetime start gives a live object only to a type
-// whose every subobject is an implicit-lifetime type.  For a proof type,
-// or an aggregate that holds one, it gives a pointer to an object whose
-// lifetime never started, so the constraint refuses that type.  The arena
-// gives the View of the objects that start over a window of its block, and
-// the window of a request past the block ends the process.
-class BumpArena {
-    alignas(std::max_align_t)::foundation::core::FixedArray<unsigned char, 4096> block_{};
-    std::size_t used_ = 0;
-
-public:
-    template <typename T>
-        requires ::foundation::lifetime::ImplicitLifetimeThroughout<T>
-    [[nodiscard]] ::foundation::core::View<T> alloc_array(::foundation::effects::Alloc, std::size_t n) noexcept {
-        if (n == 0) return ::foundation::core::View<T>{};
-        const std::size_t misalign = used_ % alignof(T);
-        const std::size_t start = misalign == 0 ? used_ : used_ + (alignof(T) - misalign);
-        const std::size_t nbytes = n * sizeof(T);
-        const ::foundation::core::View<unsigned char> bytes =
-            block_.view().window(start, nbytes).expect("the block of the arena holds the request");
-        used_ = start + nbytes;
-        return ::foundation::lifetime::start_as_array<T>(bytes);
-    }
-};
-// An arena that gives a read-only run.  A region writes its elements, so the
-// door asks for a run that it can write.
-class ReadOnlyArena {
-public:
-    template <typename T>
-    [[nodiscard]] ::foundation::core::View<T const> alloc_array(::foundation::effects::Alloc, std::size_t) noexcept {
-        return ::foundation::core::View<T const>{};
+// The arena of a region is a BumpArena, which gives new elements at each
+// request.  A class with an array door of the same form is no such arena,
+// because it can give one run two times.
+struct[[= ::foundation::brand::arena_family_brand{}]] RegionFamily final {};
+using BumpArena = ::foundation::core::BumpArena<RegionFamily>;
+struct GivesOneRun {
+    ::foundation::core::View<int> kept{};
+    [[nodiscard]] ::foundation::core::View<int> array(::foundation::effects::Alloc, std::size_t, int) noexcept {
+        return kept;
     }
 };
 struct HoldsPermission {
     [[no_unique_address]] ::foundation::permissions::Permission<test_tag_a> proof;
 };
-static_assert(ArrayArena<BumpArena, int>);
-static_assert(!ArrayArena<int, int>);
-static_assert(!ArrayArena<ReadOnlyArena, int>, "the door must refuse an arena that gives a read-only run");
-static_assert(!ArrayArena<BumpArena, ::foundation::permissions::Permission<test_tag_a>>,
+static_assert(RegionArena<BumpArena, int> && !RegionArena<BumpArena const, int>);
+static_assert(!RegionArena<int, int> && !RegionArena<GivesOneRun, int>);
+static_assert(!RegionArena<BumpArena, ::foundation::permissions::Permission<test_tag_a>>,
               "the arena must not start the lifetime of a proof type over its bytes");
-static_assert(!ArrayArena<BumpArena, HoldsPermission>,
+static_assert(!RegionArena<BumpArena, HoldsPermission>,
               "the arena must not start the lifetime of an aggregate that holds a proof type");
 
 // A region minted from a branded permission carries that brand.  Its borrow

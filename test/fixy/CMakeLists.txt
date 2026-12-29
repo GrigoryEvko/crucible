@@ -12104,7 +12104,7 @@ fixy_neg_compile_test(neg_brand_owned_region_cross_brand
 
 # The region's tag is the permission's tag.
 fixy_neg_compile_test(neg_brand_owned_region_tag_mismatch
-  "no matching function for call to .mint_owned_region<int, test_owned_region::UncheckedArena, \\{anonymous\\}::Buffer>\\("
+  "no matching function for call to .mint_owned_region<int, test_owned_region::Arena, \\{anonymous\\}::Buffer>\\("
   "mismatched types .\\{anonymous\\}::Buffer. and .\\{anonymous\\}::OtherBuffer.")
 
 # Two mints of a view are two brands: the refusal by identity.
@@ -12341,19 +12341,18 @@ fixy_neg_compile_test(neg_owned_region_does_not_erase_its_brand
   "conversion from .OwnedRegion<\\[\\.\\.\\.\\],\\[\\.\\.\\.\\],foundation::permissions::<lambda\\(\\)>>."
   "to non-scalar type .OwnedRegion<\\[\\.\\.\\.\\],\\[\\.\\.\\.\\],foundation::brand::DefaultBrand>. requested")
 
-# The arena door refuses a proof type for each allocator, also for an
-# allocator that puts no constraint on its element.
-fixy_neg_compile_test(neg_owned_region_unchecked_arena_permission
+# The arena door refuses a proof type, and an aggregate that holds one.
+fixy_neg_compile_test(neg_owned_region_of_permissions
   "no matching function for call to .mint_owned_region<foundation::permissions::Permission<\\{anonymous\\}::Proofs"
   "required for the satisfaction of .ImplicitLifetimeThroughout<T>. \\[with T = foundation::permissions::Permission<<unnamed>::Proofs, <unnamed>::ProofsBrand>\\]")
-fixy_neg_compile_test(neg_owned_region_unchecked_arena_holds_permission
+fixy_neg_compile_test(neg_owned_region_of_a_permission_holder
   "no matching function for call to .mint_owned_region<\\{anonymous\\}::HoldsProof>"
   "required for the satisfaction of .ImplicitLifetimeThroughout<T>. \\[with T = <unnamed>::HoldsProof\\]")
-# The arena door asks for a run that the region can write, so an arena that
-# gives a read-only run does not meet it.
-fixy_neg_compile_test(neg_owned_region_read_only_arena
+# The arena door takes only a BumpArena, which gives new elements at each request.  A
+# class of the same form can give one run two times.
+fixy_neg_compile_test(neg_owned_region_of_a_lookalike_arena
   "no matching function for call to .mint_owned_region<int>\\("
-  "required for the satisfaction of .ArrayArena<Allocator, T>. \\[with Allocator = <unnamed>::ReadOnlyArena; T = int\\]")
+  "required for the satisfaction of .RegionArena<Arena, T>. \\[with Arena = <unnamed>::GivesOneRun. T = int\\]")
 
 # The effect axis, inside the composition rather than beside it.
 fixy_neg_compile_test(neg_shared_read_ctx_refuses_the_row

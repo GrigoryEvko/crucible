@@ -7,7 +7,7 @@
 #include <foundation/effects/Effect.h>
 #include <foundation/permissions/Permission.h>
 
-#include "../owned_region_unchecked_arena.h"
+#include "../region_arena.h"
 
 #include <cstddef>
 
@@ -21,8 +21,8 @@ struct OtherBuffer {
 }  // namespace
 
 int main() {
-    test_owned_region::UncheckedArena arena{};
-    auto region = ::fixy::mint_owned_region<int, test_owned_region::UncheckedArena, Buffer>(
+    test_owned_region::Arena arena = test_owned_region::region_arena();
+    auto region = ::fixy::mint_owned_region<int, test_owned_region::Arena, Buffer>(
         ::foundation::effects::testing::test().alloc, arena, ::foundation::core::ElementCount{4},
         ::foundation::permissions::mint_permission_root<OtherBuffer>());
     (void)region;

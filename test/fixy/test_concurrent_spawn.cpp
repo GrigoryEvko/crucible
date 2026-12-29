@@ -14,6 +14,7 @@
 #include <fixy/os/Futex.h>
 #include <fixy/os/Process.h>
 #include <foundation/Linear.h>
+#include <foundation/Quarantine.h>
 
 #include "pool_host_rig.h"
 #include <foundation/algebra/lattices/AffinityLattice.h>
@@ -77,26 +78,6 @@ struct ReadRegion {
 [[nodiscard]] fixy::concurrent::HostFacts this_host() noexcept {
     return fixy::concurrent::ParallelismRule::host_facts(eff::testing::test().nondet);
 }
-
-// The arena of a region of const elements: the request gets fresh elements
-// that hold their positions, in a HeapArray that the arena holds for its
-// life.  The arena takes one request, and a second request ends the process.
-class PositionArena {
-    fixy::HeapArray<int> held_{};
-
-public:
-    template <typename T>
-        requires std::is_same_v<T, int const>
-    [[nodiscard]] fixy::View<int const> alloc_array(eff::Alloc alloc, std::size_t count) noexcept {
-        if (held_.size() != 0) [[unlikely]] {
-            fixy::fatal("the arena of positions takes one request");
-        }
-        held_ = fixy::mint_heap_array_with<int>(
-            alloc, fixy::HeapCount<int>::expect_fits(count, "the count of the test fits a layout"),
-            [](std::size_t position) noexcept { return static_cast<int>(position); });
-        return held_.view();
-    }
-};
 
 }  // namespace
 
@@ -448,21 +429,27 @@ constexpr fixy::concurrent::HostFacts kHugeCaches{
 // element in the region.  Each shard stores the sum of its elements and its
 // first position in the cells of its own index, so no two shards write one
 // cell.  The split cuts 4099 elements into 1025, 1025, 1025 and 1024.  The
-// arena door gives the region of const elements, whose elements hold their
+// region covers an array that the test holds, whose elements hold their
 // positions.
 [[nodiscard]] int parallel_for_of_const_elements_reads_each_shard() {
     constexpr std::size_t kCount = 4099;
     constexpr std::size_t kShards = 4;
     BgCtx ctx{eff::testing::bg()};
     ::fixy::Box<pool_host_rig::Host> const host = pool_host_rig::mint_host();
-    PositionArena arena{};
+    fixy::HeapArray<int> const positions =
+        fixy::mint_heap_array_with<int>(test_alloc(), fixy::HeapCount<int>::constant<kCount>(),
+                                        [](std::size_t position) noexcept { return static_cast<int>(position); });
+    fixy::View<int const> const run{positions.view()};
     ::fixy::FixedArray<::fixy::Atomic<std::uint64_t>, kShards> sums{};
     ::fixy::FixedArray<::fixy::Atomic<std::uint64_t>, kShards> firsts{};
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[const-region-of-held-array]: the region covers an array that the test holds, as a foreign caller gives one")
+    auto region =
+        fixy::mint_foreign_owned_region(::foundation::core::foreign_first(run), ::fixy::ElementCount{run.size()},
+                                        perm::mint_permission_root<ReadRegion>());
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     auto whole = spawn::mint_parallel_for<kShards>(
-        ctx, spawn::independent_parts(*host), dram_bound_budget(),
-        fixy::mint_owned_region<int const>(test_alloc(), arena, ::fixy::ElementCount{kCount},
-                                           perm::mint_permission_root<ReadRegion>()),
-        spawn::reads(), [&sums, &firsts](auto shard, auto place) noexcept {
+        ctx, spawn::independent_parts(*host), dram_bound_budget(), std::move(region), spawn::reads(),
+        [&sums, &firsts](auto shard, auto place) noexcept {
             std::uint64_t sum = 0;
             for (int const element : shard) {
                 sum += static_cast<std::uint64_t>(element);

@@ -1,23 +1,20 @@
 #pragma once
 
-// The shared part of test_owned_region: the permission tags, the bump
-// arena, the split of every total into one shard count, and the tests of
-// each other source file.  owned_region_unchecked_arena.h gives the
-// allocator with no constraint of its own.  test_owned_region.cpp lists the source files of
-// the test.  Each test takes the test context, and each check is
+// The shared part of test_owned_region: the permission tags, the split of
+// every total into one shard count, and the tests of each other source file.
+// region_arena.h gives the arena.  test_owned_region.cpp lists the source
+// files of the test.  Each test takes the test context, and each check is
 // CRUCIBLE_TEST_ASSERT of the Check family.
 
 #include <fixy/Ctx.h>
 #include <fixy/OwnedRegion.h>
 #include <fixy/check/Check.h>
-#include <foundation/Lifetime.h>
 #include <foundation/core/Array.h>
-#include <foundation/core/BumpArena.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/Record.h>
 #include <foundation/core/Region.h>
 
-#include "owned_region_unchecked_arena.h"
+#include "region_arena.h"
 
 #include <foundation/effects/Effect.h>
 #include <foundation/permissions/Permission.h>
@@ -49,29 +46,6 @@ struct DataB {
 struct DataScope {
     using permission_row = ::foundation::effects::Row<>;
     using scope_door = ::fixy::RegionScopeDoor;
-};
-
-// The smallest thing adopt asks of an arena: a bump arena of the base, which
-// gives each request a run that no other request holds.  The constraint
-// admits only a type whose every subobject is an implicit-lifetime type, so
-// it refuses each other type, as an arena of live objects must.  Each element
-// of a run holds the value-initialized T.
-// The bump arena is the one member of the class, so it takes a member tag
-// that the class nests.
-class Arena {
-    struct[[= ::foundation::brand::arena_member_brand{}]] Bump final {};
-
-    ::foundation::core::BumpArena<Bump> bump_ = ::foundation::core::mint_bump_arena<Bump>(
-        ::foundation::core::Quantity<::foundation::core::unit::Byte, std::size_t>{std::size_t{1} << 16});
-
-public:
-    template <typename T>
-        requires ::foundation::lifetime::ImplicitLifetimeThroughout<T>
-    [[nodiscard]] ::foundation::core::View<T> alloc_array(::foundation::effects::Alloc alloc, std::size_t n) noexcept {
-        auto run = bump_.array(alloc, n, T{});
-        // A plain View of an arena run: the View carries no brand of its arena.
-        return run.view();
-    }
 };
 
 // The allocation capability of the test context.

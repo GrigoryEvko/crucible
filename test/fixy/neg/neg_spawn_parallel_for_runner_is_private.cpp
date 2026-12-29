@@ -14,7 +14,7 @@
 #include <fixy/concurrent/Spawn.h>
 #include <foundation/permissions/Permission.h>
 
-#include "../owned_region_unchecked_arena.h"
+#include "../region_arena.h"
 
 #include <utility>
 
@@ -31,7 +31,7 @@ inline constexpr auto kWork = [](auto const& frame) noexcept { static_cast<void>
 
 int main() {
     eff::detail::ctx_witnesses::BgWitness ctx{eff::testing::bg()};
-    test_owned_region::UncheckedArena arena{};
+    test_owned_region::Arena arena = test_owned_region::region_arena();
     auto whole =
         fixy::split_in<2>(fixy::mint_owned_region<int>(eff::testing::test().alloc, arena, ::fixy::ElementCount{0},
                                                        foundation::permissions::mint_permission_root<RegionWhole>()),

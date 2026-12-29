@@ -1173,24 +1173,12 @@ struct ProbeRegionTag final {
     using permission_row = ::foundation::effects::Row<>;
 };
 
-// The arena of the probe regions: one bump arena, the one member of the
-// class, with the member tag that the class nests.
-class ProbeRegionArena {
-    struct[[= ::foundation::brand::arena_member_brand{}]] Bump final {};
-
-    ::foundation::core::BumpArena<Bump> bump_ = ::foundation::core::mint_bump_arena<Bump>(
+// The arena of the probe regions.
+struct[[= ::foundation::brand::arena_family_brand{}]] ProbeRegionFamily final {};
+[[nodiscard]] ::foundation::core::BumpArena<ProbeRegionFamily> probe_region_arena() noexcept {
+    return ::foundation::core::mint_bump_arena<ProbeRegionFamily>(
         ::foundation::core::Quantity<::foundation::core::unit::Byte, std::size_t>{std::size_t{1} << 12});
-
-public:
-    template <typename T>
-        requires ::foundation::lifetime::ImplicitLifetimeThroughout<T>
-    [[nodiscard]] ::foundation::core::View<T> alloc_array(::foundation::effects::Alloc alloc,
-                                                          std::size_t count) noexcept {
-        // A plain View of an arena run: the View carries no brand of its arena.
-        auto run = bump_.array(alloc, count, T{});
-        return run.view();
-    }
-};
+}
 
 // A region owns no storage: its arena does.  So it has no child move, and
 // its elements are implicit-lifetime words, so it has no linear element.  It
@@ -1209,7 +1197,7 @@ struct OwnedRegionProbe {
 
     // Moved-from: the target takes the run and the permission.
     static void moved_from() {
-        ProbeRegionArena arena{};
+        auto arena = probe_region_arena();
         auto source =
             ::fixy::mint_owned_region<std::uint64_t>(kAlloc, arena, ::foundation::core::ElementCount{4},
                                                      ::foundation::permissions::mint_permission_root<ProbeRegionTag>());
@@ -1226,7 +1214,7 @@ struct OwnedRegionProbe {
     // The end consumes the permission of the moved-from region too, which a
     // move took.
     static void empty() {
-        ProbeRegionArena arena{};
+        auto arena = probe_region_arena();
         auto source =
             ::fixy::mint_owned_region<std::uint64_t>(kAlloc, arena, ::foundation::core::ElementCount{4},
                                                      ::foundation::permissions::mint_permission_root<ProbeRegionTag>());

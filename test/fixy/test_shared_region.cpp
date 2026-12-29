@@ -11,11 +11,11 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
-#include <foundation/Lifetime.h>
 #include <foundation/Linear.h>
-#include <foundation/core/BumpArena.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/permissions/Permission.h>
+
+#include "region_arena.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -55,26 +55,9 @@ struct ScopedCache {
     using scope_door = ::fixy::RegionScopeDoor;
 };
 
-// The arena of the regions of a root permission: a bump arena of the base,
-// which gives each request a run that no other request holds.  Each element
-// of a run holds the value-initialized T.
-// The bump arena is the one member of the class, so it takes a member tag
-// that the class nests.
-class Arena {
-    struct[[= ::foundation::brand::arena_member_brand{}]] Bump final {};
-
-    ::foundation::core::BumpArena<Bump> bump_ = ::foundation::core::mint_bump_arena<Bump>(
-        ::foundation::core::Quantity<::foundation::core::unit::Byte, std::size_t>{std::size_t{1} << 12});
-
-public:
-    template <typename T>
-        requires ::foundation::lifetime::ImplicitLifetimeThroughout<T>
-    [[nodiscard]] ::fixy::View<T> alloc_array(eff::Alloc alloc, std::size_t count) noexcept {
-        auto run = bump_.array(alloc, count, T{});
-        // A plain View of an arena run: the View carries no brand of its arena.
-        return run.view();
-    }
-};
+// The arena of the regions of a root permission (region_arena.h).
+using test_owned_region::Arena;
+using test_owned_region::region_arena;
 
 // The allocation capability of the test context.
 [[nodiscard]] eff::Alloc test_alloc() noexcept { return eff::testing::test().alloc; }
@@ -207,7 +190,7 @@ void test_two_readers_hold_one_region(TestRunnerCtx const& test) {
 // Two regions of one tag minted at two sites are two brands, and the read
 // of each region names its own brand and reads its own run.
 void test_each_region_reads_its_own_run(TestRunnerCtx const& test) {
-    Arena arena;
+    Arena arena = region_arena();
     BgCtx ctx{eff::testing::bg()};
 
     auto region_a = write_from(1, ::fixy::mint_owned_region<std::uint64_t>(test_alloc(), arena, ::fixy::ElementCount{2},
@@ -251,7 +234,7 @@ void test_a_context_that_refuses_the_row_refuses_the_read(TestRunnerCtx const& t
 // A read holds a share of its pool, so the upgrade waits for the end of the
 // read.  A move takes the share, so the count stays one.
 void test_a_read_holds_its_share(TestRunnerCtx const& test) {
-    Arena arena;
+    Arena arena = region_arena();
     BgCtx ctx{eff::testing::bg()};
     ::fixy::SharedRegion shared{
         write_from(5, ::fixy::mint_owned_region<std::uint64_t>(test_alloc(), arena, ::fixy::ElementCount{2},
@@ -276,7 +259,7 @@ void test_a_read_holds_its_share(TestRunnerCtx const& test) {
 // own pool with its own run.  The region holds the singleton root of the
 // tag, and the root goes back when no share is out.
 void test_the_erased_brand_reads_its_region(TestRunnerCtx const& test) {
-    Arena arena;
+    Arena arena = region_arena();
     BgCtx ctx{eff::testing::bg()};
 
     using test_shared_region_singleton::ErasedCache;
@@ -303,7 +286,7 @@ auto region_at_one_site(Arena& arena, std::uint64_t first) {
 }
 
 void test_two_regions_of_one_site_read_apart(TestRunnerCtx const& test) {
-    Arena arena;
+    Arena arena = region_arena();
     BgCtx ctx{eff::testing::bg()};
 
     ::fixy::SharedRegion shared_a{region_at_one_site(arena, 7)};
@@ -321,7 +304,7 @@ void test_two_regions_of_one_site_read_apart(TestRunnerCtx const& test) {
 // The door takes the base and the count out of the region it consumes.
 // A region that kept them could write the bytes that every share reads.
 void test_the_consumed_region_is_empty(TestRunnerCtx const& test) {
-    Arena arena;
+    Arena arena = region_arena();
     auto region = ::fixy::mint_owned_region<std::uint64_t>(test_alloc(), arena, ::fixy::ElementCount{3},
                                                            perm::mint_permission_root<Cache>());
     ::fixy::SharedRegion shared{std::move(region)};

@@ -9,7 +9,7 @@
 #include <fixy/concurrent/Spawn.h>
 #include <foundation/permissions/Permission.h>
 
-#include "../owned_region_unchecked_arena.h"
+#include "../region_arena.h"
 
 #include <utility>
 
@@ -33,7 +33,7 @@ struct RegionBody {
 
 int main() {
     BgCtx ctx{eff::testing::bg()};
-    test_owned_region::UncheckedArena arena{};
+    test_owned_region::Arena arena = test_owned_region::region_arena();
     auto region = fixy::mint_owned_region<int>(eff::testing::test().alloc, arena, ::fixy::ElementCount{0},
                                                perm::mint_permission_root<RegionWhole>());
     [[maybe_unused]] auto whole =

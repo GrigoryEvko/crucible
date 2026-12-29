@@ -1,6 +1,7 @@
-// The arena door of a region asks the arena for a run that it can write.
-// An arena that gives a read-only run, a View<T const>, does not meet the
-// door, so the region is not built.
+// The class has the array door of an arena, and it gives the same run at each request.  Two
+// regions over it would write one element, each with a permission of its own.  The arena
+// door of a region takes only a BumpArena, which gives new elements at each request
+// (RegionArena of fixy/OwnedRegion.h).
 
 #include <fixy/OwnedRegion.h>
 #include <foundation/core/Region.h>
@@ -16,19 +17,17 @@ struct Cache {
     using permission_row = ::foundation::effects::Row<>;
 };
 
-// An arena whose run is read-only.
-class ReadOnlyArena {
-public:
-    template <typename T>
-    [[nodiscard]] ::foundation::core::View<T const> alloc_array(::foundation::effects::Alloc, std::size_t) noexcept {
-        return ::foundation::core::View<T const>{};
+struct GivesOneRun {
+    ::foundation::core::View<int> kept{};
+    [[nodiscard]] ::foundation::core::View<int> array(::foundation::effects::Alloc, std::size_t, int) noexcept {
+        return kept;
     }
 };
 
 }  // namespace
 
 int main() {
-    ReadOnlyArena arena{};
+    GivesOneRun arena{};
     auto region = ::fixy::mint_owned_region<int>(::foundation::effects::testing::test().alloc, arena,
                                                  ::foundation::core::ElementCount{2},
                                                  ::foundation::permissions::mint_permission_root<Cache>());

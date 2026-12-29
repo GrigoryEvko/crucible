@@ -8,7 +8,7 @@
 #include <foundation/effects/Effect.h>
 #include <foundation/permissions/Permission.h>
 
-#include "../owned_region_unchecked_arena.h"
+#include "../region_arena.h"
 
 #include <utility>
 
@@ -23,7 +23,7 @@ using BgCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Nondet>>;
 
 int main() {
     BgCtx const ctx{eff::testing::bg()};
-    test_owned_region::UncheckedArena arena{};
+    test_owned_region::Arena arena = test_owned_region::region_arena();
     ::fixy::SharedRegion shared{
         ::fixy::mint_owned_region<int>(eff::testing::test().alloc, arena, ::foundation::core::ElementCount{0},
                                        ::foundation::permissions::mint_permission_root<Cache>())};

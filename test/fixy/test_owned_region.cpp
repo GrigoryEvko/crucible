@@ -39,24 +39,17 @@
 
 namespace test_owned_region {
 
-static_assert(::fixy::ArrayArena<Arena, float>);
-static_assert(!::fixy::ArrayArena<Arena, ::foundation::permissions::Permission<DataA>>,
-              "the arena must not start the lifetime of a proof type over its bytes");
-
-// The door refuses a proof type, and an aggregate that holds one, also for an
-// allocator that puts no constraint on its element.  The proof has a brand of
-// its own, so the check names no erased identity.
+// The door refuses a proof type, and an aggregate that holds one.  The proof has
+// a brand of its own, so the check names no erased identity.
 struct ProofBrand final {};
 using BrandedProof = ::foundation::permissions::Permission<DataA, ProofBrand>;
 struct HoldsPermission {
     BrandedProof proof;
 };
-static_assert(::fixy::ArrayArena<UncheckedArena, float>);
-static_assert(!::fixy::ArrayArena<UncheckedArena, BrandedProof>,
-              "the door must refuse a proof type also for an allocator that puts no constraint on it");
-static_assert(!::fixy::ArrayArena<UncheckedArena, HoldsPermission>,
-              "the door must refuse an aggregate that holds a proof type also for an allocator that puts no "
-              "constraint on it");
+static_assert(::fixy::RegionArena<Arena, float> && !::fixy::RegionArena<Arena const, float>);
+static_assert(!::fixy::RegionArena<Arena, BrandedProof>, "the door must refuse a proof type");
+static_assert(!::fixy::RegionArena<Arena, HoldsPermission>,
+              "the door must refuse an aggregate that holds a proof type");
 
 namespace {
 
@@ -66,9 +59,6 @@ using ::fixy::check::pass;
 // The report of the oracle of a rebuild from shards that do not tile one
 // region.
 constexpr ::fixy::TextView kRefusedRecombine{"foundation: fatal invariant failed: contiguous"};
-
-// The report of an adopt whose arena gives a run of a different count.
-constexpr ::fixy::TextView kRefusedRun{"foundation: fatal invariant failed: run.size() == count"};
 
 // A lookalike declares the two member types that the extractors read, so
 // a refusal of it is the constraint's and not a missing member's.
@@ -140,7 +130,7 @@ void test_compile_time_properties() {
 }
 
 void test_adopt_and_view(TestRunnerCtx const& test) {
-    Arena arena;
+    Arena arena = region_arena();
     auto perm = mint_permission_root<DataA>();
     using Brand = decltype(perm)::brand_type;
     auto region =
@@ -171,23 +161,25 @@ void test_adopt_and_view(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, place == 64);
 }
 
-// The arena door ends the process when the arena gives a run of a count
-// other than the count of the request, because the region would then cover
-// elements that the arena did not give.  The unchecked arena gives the empty
-// View for each request.  The adopt runs in a child through expect_dies of
-// the Check family.
-void test_adopt_refuses_a_run_of_another_count(TestRunnerCtx const& test) {
-    expect_dies(
-        test,
-        [] noexcept {
-            UncheckedArena arena{};
-            auto perm = mint_permission_root<DataB>();
-            using Brand = decltype(perm)::brand_type;
-            auto region = OwnedRegion<float, DataB, Brand>::adopt(test_alloc_token(), arena, ::fixy::ElementCount{4},
-                                                                  std::move(perm));
-            ::foundation::linear::drop(std::move(region).release());
-        },
-        kRefusedRun);
+// Two regions of one arena hold two runs, so no element of one lies in the run
+// of the other, and each element of a fresh run holds the value of T{}.
+void test_two_regions_of_one_arena_share_no_element(TestRunnerCtx const& test) {
+    Arena arena = region_arena();
+    auto first = ::fixy::mint_owned_region<std::uint64_t>(test_alloc_token(), arena, ::fixy::ElementCount{5},
+                                                          mint_permission_root<DataA>());
+    auto second = ::fixy::mint_owned_region<std::uint64_t>(test_alloc_token(), arena, ::fixy::ElementCount{3},
+                                                           mint_permission_root<DataB>());
+    ::foundation::core::View<std::uint64_t const> const one = ::fixy::mint_borrowed(first);
+    ::foundation::core::View<std::uint64_t const> const two = ::fixy::mint_borrowed(second);
+    CRUCIBLE_TEST_ASSERT(test, one.size() == 5 && two.size() == 3);
+    CRUCIBLE_TEST_ASSERT(test, ::foundation::core::offset_of(one, two).is_none()
+                                   && ::foundation::core::offset_of(two, one).is_none());
+    for (std::uint64_t const element : one)
+        CRUCIBLE_TEST_ASSERT(test, element == 0);
+    for (std::uint64_t const element : two)
+        CRUCIBLE_TEST_ASSERT(test, element == 0);
+    ::foundation::linear::drop(std::move(first).release());
+    ::foundation::linear::drop(std::move(second).release());
 }
 
 // The region scope door covers the run that the frame door of an array
@@ -229,7 +221,7 @@ void test_split_and_recombine_every_total_and_count(TestRunnerCtx const& test) {
 // spelling from any of them.  A borrow of the region is a View, which
 // names no brand.
 void test_brand_travels_through_split_and_recombine(TestRunnerCtx const& test) {
-    Arena arena;
+    Arena arena = region_arena();
     auto perm = mint_permission_root<DataA>();
     using Brand = ::foundation::brand::brand_of_t<decltype(perm)>;
     auto region =
@@ -269,7 +261,7 @@ void require_rebuild_aborts_without_shard(TestRunnerCtx const& test) {
         expect_dies(
             test,
             [] noexcept {
-                Arena arena;
+                Arena arena = region_arena();
                 auto region = ::fixy::mint_owned_region<std::uint64_t>(
                     test_alloc_token(), arena, ::fixy::ElementCount{4}, mint_permission_root<DataA>());
                 auto whole = ::fixy::split_in<2>(std::move(region), [](auto shards) noexcept {
@@ -299,7 +291,7 @@ auto branded_at_one_site(Arena& arena, ::fixy::ElementCount count) {
 // its successor owns.  A region has no move assignment, because the
 // assignment would drop the token of the target.
 void test_every_consuming_door_empties_the_region(TestRunnerCtx const& test) {
-    Arena arena;
+    Arena arena = region_arena();
     auto source = branded_at_one_site(arena, ::fixy::ElementCount{4});
     using Branded = decltype(source);
     ::foundation::core::View<std::uint64_t const> const all = ::fixy::mint_borrowed(source);
@@ -326,7 +318,7 @@ void test_every_consuming_door_empties_the_region(TestRunnerCtx const& test) {
 // queries, because a null pointer with a non-zero count would read as a
 // live region.
 void test_adopt_zero_length(TestRunnerCtx const& test) {
-    Arena arena;
+    Arena arena = region_arena();
     auto perm = mint_permission_root<DataA>();
     using Brand = decltype(perm)::brand_type;
     auto region =
@@ -358,8 +350,8 @@ int main() {
     pass(test, "  test_adopt_zero_length: PASSED\n");
     test_adopt_and_view(test);
     pass(test, "  test_adopt_and_view: PASSED\n");
-    test_adopt_refuses_a_run_of_another_count(test);
-    pass(test, "  test_adopt_refuses_a_run_of_another_count: PASSED\n");
+    test_two_regions_of_one_arena_share_no_element(test);
+    pass(test, "  test_two_regions_of_one_arena_share_no_element: PASSED\n");
     test_region_scope_door_writes_its_storage(test);
     pass(test, "  test_region_scope_door_writes_its_storage: PASSED\n");
     test_split_into_chunk_math(test);

@@ -255,31 +255,18 @@ struct CopiesTheFirstInput {
     return is_arithmetic(head, kCount / 2, 1) && is_arithmetic(tail, kCount / 2, 1);
 }
 
-// The arena of a region of const elements over a run that the test holds.
-class HeldRun {
-    View<Word const> run_{};
-
-public:
-    explicit HeldRun(View<Word const> run) noexcept : run_{run} {}
-
-    template <typename T>
-        requires std::is_same_v<T, Word const>
-    [[nodiscard]] View<Word const> alloc_array(eff::Alloc /*alloc*/, std::size_t count) noexcept {
-        CRUCIBLE_FATAL_INVARIANT(count == run_.size());
-        return run_;
-    }
-};
-
 // The shards of a region of const elements write no byte, so an input can be
 // the run of the region.  Each shard counts the elements of its run that equal
 // the element of the input at their position.
 [[nodiscard]] bool admits_the_run_of_a_region_of_const_elements() {
     HeapArray<Word> const run = count_from(7);
     View<Word const> const view{run.view()};
-    HeldRun arena{view};
     ::fixy::Atomic<Word> equal{0};
-    auto region = ::fixy::mint_owned_region<Word const>(test_alloc(), arena, ::fixy::ElementCount{kCount},
-                                                        ::foundation::permissions::mint_permission_root<ReadOnly>());
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[const-region-of-held-run]: the region covers a run that the test holds, as a foreign caller gives one")
+    auto region =
+        ::fixy::mint_foreign_owned_region(::foundation::core::foreign_first(view), ::fixy::ElementCount{view.size()},
+                                          ::foundation::permissions::mint_permission_root<ReadOnly>());
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     auto const count_equal = [&equal](auto shard, auto place, auto same) noexcept {
         std::size_t position = place.first();
         Word count = 0;

@@ -7,7 +7,7 @@
 #include <foundation/effects/Effect.h>
 #include <foundation/permissions/Permission.h>
 
-#include "../owned_region_unchecked_arena.h"
+#include "../region_arena.h"
 
 #include <cstddef>
 #include <utility>
@@ -21,7 +21,7 @@ using BgCtx = ::foundation::effects::Ctx<
     ::foundation::effects::Row<::foundation::effects::Effect::Bg, ::foundation::effects::Effect::Nondet>>;
 
 // Each call returns a region of the same brand.
-auto region_over(test_owned_region::UncheckedArena& arena) {
+auto region_over(test_owned_region::Arena& arena) {
     return ::fixy::SharedRegion{::fixy::mint_owned_region<int>(
         ::foundation::effects::testing::test().alloc, arena, ::foundation::core::ElementCount{2},
         ::foundation::permissions::mint_permission_root<Cache>())};
@@ -29,7 +29,7 @@ auto region_over(test_owned_region::UncheckedArena& arena) {
 }  // namespace
 
 int main() {
-    test_owned_region::UncheckedArena arena{};
+    test_owned_region::Arena arena = test_owned_region::region_arena();
     BgCtx ctx{::foundation::effects::testing::bg()};
 
     auto read = region_over(arena).read(ctx);

@@ -37,6 +37,7 @@
 #include <foundation/Platform.h>
 #include <foundation/core/Arithmetic.h>
 #include <foundation/core/Array.h>
+#include <foundation/core/BumpArena.h>
 #include <foundation/core/CaptureStore.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/Index.h>
@@ -166,22 +167,21 @@ struct split_parts_for_<T, Tag, Brand, SplitName, std::index_sequence<Is...>> {
 template <typename T, typename Tag, typename Brand, typename SplitName, std::size_t N>
 using split_parts_t = typename split_parts_for_<T, Tag, Brand, SplitName, std::make_index_sequence<N>>::type;
 
-// What adopt reads of an allocator is one member template:
-// alloc_array<T>(token, count) returning the View<T> of count elements.  The
-// door does not call the allocator for a zero count.  It ends the process when
-// the View holds a different count, in each build and under each contract
-// semantic, because the region would then cover elements that the allocator
-// did not give.  The door also requires that T is an
-// implicit-lifetime type throughout (foundation/Lifetime.h).  An allocator
-// gives bytes, and the lifetime of an object of such a type can start over
-// bytes.  A proof type, or an aggregate that holds one, has no object over
-// the bytes of an allocator, so the door refuses it for each allocator, also
-// for an allocator that puts no constraint on T.
-template <typename Allocator, typename T>
-concept ArrayArena = ::foundation::lifetime::ImplicitLifetimeThroughout<T>
-                  && requires(Allocator& arena, ::foundation::effects::Alloc token, std::size_t count) {
-                         { arena.template alloc_array<T>(token, count) } -> std::same_as<::foundation::core::View<T>>;
-                     };
+// The arena of a region: a BumpArena of foundation/core/BumpArena.h, which gives
+// each request new elements that no other request holds.  A region writes its
+// elements with no other writer, so its run must be fresh.  No other class is
+// such an arena: a class of a caller with a door of the same form can give one
+// run two times, and two regions would then write one element.  The arena fills
+// the run with T{}, so T is a type that the arena can hold and fill, with no
+// throw.  T is also an implicit-lifetime type throughout (foundation/Lifetime.h),
+// so a proof type, or an aggregate that holds one, has no region.
+template <typename Arena, typename T>
+concept RegionArena =
+    ::foundation::reflect::IsInstanceOf<Arena, ^^::foundation::core::BumpArena>
+    && ::foundation::lifetime::ImplicitLifetimeThroughout<T> && std::is_nothrow_default_constructible_v<T>
+    && requires(Arena& arena, ::foundation::effects::Alloc token, std::size_t count) {
+           arena.array(token, count, T{});
+       };
 
 template <typename T, typename Tag, typename Brand = ::foundation::brand::DefaultBrand>
 class OwnedRegion;
@@ -210,10 +210,10 @@ template <typename T, typename Tag, typename Brand>
 mint_foreign_owned_region(T* base, ::foundation::core::ElementCount count,
                           ::foundation::permissions::Permission<Tag, Brand>&& perm) noexcept;
 
-template <typename T, typename Allocator, typename Tag, typename Brand>
-    requires ArrayArena<Allocator, T>
+template <typename T, typename Arena, typename Tag, typename Brand>
+    requires RegionArena<Arena, T>
 [[nodiscard]] OwnedRegion<T, Tag, Brand>
-mint_owned_region(::foundation::effects::Alloc alloc_token, Allocator& arena, ::foundation::core::ElementCount count,
+mint_owned_region(::foundation::effects::Alloc alloc_token, Arena& arena, ::foundation::core::ElementCount count,
                   ::foundation::permissions::Permission<Tag, Brand>&& perm) noexcept;
 
 // The scope door of a region over the storage of a frame (with_region).  Only
@@ -287,11 +287,10 @@ class [[nodiscard]][[= ::foundation::linear::linear{}]] OwnedRegion
     mint_foreign_owned_region(U* base, ::foundation::core::ElementCount count,
                               ::foundation::permissions::Permission<UTag, UBrand>&& perm) noexcept;
 
-    template <typename U, typename Allocator, typename UTag, typename UBrand>
-        requires ArrayArena<Allocator, U>
+    template <typename U, typename Arena, typename UTag, typename UBrand>
+        requires RegionArena<Arena, U>
     friend OwnedRegion<U, UTag, UBrand>
-    mint_owned_region(::foundation::effects::Alloc alloc_token, Allocator& arena,
-                      ::foundation::core::ElementCount count,
+    mint_owned_region(::foundation::effects::Alloc alloc_token, Arena& arena, ::foundation::core::ElementCount count,
                       ::foundation::permissions::Permission<UTag, UBrand>&& perm) noexcept;
 
 public:
@@ -327,9 +326,9 @@ public:
     // The caller proves exclusive ownership by surrendering the
     // Permission token.  The body is the allocating mint, so the two
     // spellings cannot drift apart.
-    template <typename Allocator>
-        requires ArrayArena<Allocator, T>
-    [[nodiscard]] static OwnedRegion adopt(::foundation::effects::Alloc alloc_token, Allocator& arena,
+    template <typename Arena>
+        requires RegionArena<Arena, T>
+    [[nodiscard]] static OwnedRegion adopt(::foundation::effects::Alloc alloc_token, Arena& arena,
                                            ::foundation::core::ElementCount count,
                                            ::foundation::permissions::Permission<Tag, Brand>&& perm) noexcept {
         return ::fixy::mint_owned_region<T>(alloc_token, arena, count, std::move(perm));
@@ -442,18 +441,16 @@ mint_foreign_owned_region(T* base, ::foundation::core::ElementCount count,
     return OwnedRegion<T, Tag, Brand>{base, count.raw(), std::move(perm)};
 }
 
-template <typename T, typename Allocator, typename Tag, typename Brand>
-    requires ArrayArena<Allocator, T>
+template <typename T, typename Arena, typename Tag, typename Brand>
+    requires RegionArena<Arena, T>
 [[nodiscard]] OwnedRegion<T, Tag, Brand>
-mint_owned_region(::foundation::effects::Alloc alloc_token, Allocator& arena, ::foundation::core::ElementCount count,
+mint_owned_region(::foundation::effects::Alloc alloc_token, Arena& arena, ::foundation::core::ElementCount count,
                   ::foundation::permissions::Permission<Tag, Brand>&& perm) noexcept {
-    T* base = nullptr;
-    if (count.raw() != 0) {
-        ::foundation::core::View<T> const run = arena.template alloc_array<T>(alloc_token, count.raw());
-        CRUCIBLE_FATAL_INVARIANT(run.size() == count.raw());
-        base = first_of_(::foundation::core::detail::BaseLayerRead{}, run);
-    }
-    return OwnedRegion<T, Tag, Brand>{base, count.raw(), std::move(perm)};
+    // The run ends with this call, so the region is the one name of its elements.
+    auto run = arena.array(alloc_token, count.raw(), T{});
+    ::foundation::core::View<T> const elements = run.view();
+    return OwnedRegion<T, Tag, Brand>{first_of_(::foundation::core::detail::BaseLayerRead{}, elements), elements.size(),
+                                      std::move(perm)};
 }
 
 // A borrow of a region: a View of its const elements, which names no brand.

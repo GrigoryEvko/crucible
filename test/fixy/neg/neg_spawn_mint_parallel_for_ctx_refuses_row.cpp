@@ -13,7 +13,7 @@
 #include <fixy/concurrent/Spawn.h>
 #include <foundation/permissions/Permission.h>
 
-#include "../owned_region_unchecked_arena.h"
+#include "../region_arena.h"
 
 #include <cstddef>
 #include <utility>
@@ -33,7 +33,7 @@ using TestCtx =
 int main() {
     TestCtx test_ctx{eff::testing::test()};
     BgCtx ctx{eff::testing::bg()};
-    test_owned_region::UncheckedArena arena{};
+    test_owned_region::Arena arena = test_owned_region::region_arena();
     auto region = fixy::mint_owned_region<int>(eff::testing::test().alloc, arena, ::fixy::ElementCount{16},
                                                perm::mint_permission_root<IoRegion>(test_ctx));
     [[maybe_unused]] auto whole = fixy::spawn::mint_parallel_for<2>(

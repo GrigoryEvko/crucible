@@ -10,7 +10,7 @@
 #include <foundation/effects/Effect.h>
 #include <foundation/permissions/Permission.h>
 
-#include "../owned_region_unchecked_arena.h"
+#include "../region_arena.h"
 
 #include <cstddef>
 #include <utility>
@@ -20,7 +20,7 @@ struct Buffer {
     using permission_row = ::foundation::effects::Row<>;
 };
 
-auto region_at_one_site(test_owned_region::UncheckedArena& arena) {
+auto region_at_one_site(test_owned_region::Arena& arena) {
     return ::fixy::mint_owned_region<int>(::foundation::effects::testing::test().alloc, arena,
                                           ::foundation::core::ElementCount{4},
                                           ::foundation::permissions::mint_permission_root<Buffer>());
@@ -34,7 +34,7 @@ auto split_at_one_site(Region region, Body body) {
 }  // namespace
 
 int main() {
-    test_owned_region::UncheckedArena arena{};
+    test_owned_region::Arena arena = test_owned_region::region_arena();
     auto first = region_at_one_site(arena);
     auto second = region_at_one_site(arena);
     static_assert(std::is_same_v<decltype(first), decltype(second)>, "one mint site is one type");

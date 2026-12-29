@@ -7,7 +7,7 @@
 #include <foundation/effects/Effect.h>
 #include <foundation/permissions/Permission.h>
 
-#include "../owned_region_unchecked_arena.h"
+#include "../region_arena.h"
 
 #include <cstddef>
 #include <utility>
@@ -19,7 +19,7 @@ struct Cache {
 }  // namespace
 
 int main() {
-    test_owned_region::UncheckedArena arena{};
+    test_owned_region::Arena arena = test_owned_region::region_arena();
     auto branded = ::fixy::mint_owned_region<int>(::foundation::effects::testing::test().alloc, arena,
                                                   ::foundation::core::ElementCount{2},
                                                   ::foundation::permissions::mint_permission_root<Cache>());

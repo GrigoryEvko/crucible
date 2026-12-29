@@ -12,7 +12,7 @@
 namespace test_owned_region {
 
 void test_split_into_chunk_math(TestRunnerCtx const& test) {
-    Arena arena;
+    Arena arena = region_arena();
     auto perm = mint_permission_root<DataA>();
     using Brand = decltype(perm)::brand_type;
     auto region = OwnedRegion<std::uint64_t, DataA, Brand>::adopt(
@@ -60,7 +60,7 @@ void test_split_into_chunk_math(TestRunnerCtx const& test) {
 }
 
 void test_split_uneven(TestRunnerCtx const& test) {
-    Arena arena;
+    Arena arena = region_arena();
     auto perm = mint_permission_root<DataA>();
     using Brand = decltype(perm)::brand_type;
     auto region = OwnedRegion<std::uint64_t, DataA, Brand>::adopt(
@@ -94,7 +94,7 @@ void test_split_uneven(TestRunnerCtx const& test) {
 }
 
 void test_split_smaller_than_n(TestRunnerCtx const& test) {
-    Arena arena;
+    Arena arena = region_arena();
     auto perm = mint_permission_root<DataA>();
     using Brand = decltype(perm)::brand_type;
     auto region = OwnedRegion<std::uint64_t, DataA, Brand>::adopt(test_alloc_token(), arena,
@@ -144,7 +144,7 @@ void check_slice_range(TestRunnerCtx const& test, Shard const& shard) {
 // both that no two shards hold one element and that each element is in a
 // shard.
 void test_split_then_rebuild_through_recombine(TestRunnerCtx const& test) {
-    Arena arena;
+    Arena arena = region_arena();
     constexpr std::size_t N = 800;  // 8 × 100, exact division
     auto perm = mint_permission_root<DataA>();
     using Whole = OwnedRegion<std::uint64_t, DataA, decltype(perm)::brand_type>;
@@ -180,7 +180,7 @@ void test_split_then_rebuild_through_recombine(TestRunnerCtx const& test) {
 // the shards back, and the door rebuilds the whole.  A body that gives a
 // value beside the shards gives the value beside the whole.
 void test_split_in_rebuilds_the_region(TestRunnerCtx const& test) {
-    Arena arena;
+    Arena arena = region_arena();
     constexpr std::size_t N = 800;
     auto perm = mint_permission_root<DataA>();
     using Whole = OwnedRegion<std::uint64_t, DataA, decltype(perm)::brand_type>;
