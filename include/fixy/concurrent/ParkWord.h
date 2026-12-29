@@ -29,6 +29,24 @@
 //   return of park_unless, so a later park, such as the park of a pipeline
 //   that starts again, starts with no stale parked mark.
 //
+// Order of the two sides
+//   Each side makes one store, then its fence, and then one load:
+//     notifier  stores the condition, runs light(), and loads the word
+//     consumer  stores parked, runs heavy(), and loads the condition
+//   With the fenced kind, both fences are sequentially consistent, so all
+//   threads agree on which of the two came first.  When the one of the notifier
+//   came first, the store of the condition is before the load of the consumer,
+//   so the consumer finds its work and does not sleep.  When the one of the
+//   consumer came first, the store of parked is before the load of the
+//   notifier, so the notifier wakes the consumer.  Without one of the two
+//   fences, a processor can run the load of that side before its store.  Then
+//   both loads can read the old value, and the consumer sleeps beside its work.
+//   With the expedited kind, the call of the consumer puts that fence into each
+//   running thread, so it takes the place of both.
+//   A word whose notifiers are all rare takes the fenced kind
+//   (ParkSeed::with_fenced_sides).  Its park makes one call of the kernel, the
+//   wait, and each notify pays one fence of the processor.
+//
 // Race of a wake
 //   A notifier that stores its condition while the consumer runs heavy()
 //   can read parked, and then it pays the futex wake, although the test of
@@ -143,6 +161,11 @@ enum class ParkEnd : std::uint8_t {
 
 // The fence and the futex key of a word (the seed).  It copies.
 class ParkSeed final {
+public:
+    // The same key with a fence on both sides, for a word whose notifiers are
+    // all rare (the order of the two sides).
+    [[nodiscard]] ParkSeed with_fenced_sides() const noexcept { return ParkSeed{fence_.as_fenced(), key_}; }
+
 private:
     ParkSeed(AsymmetricFence fence, ::fixy::futex::FutexKey key) noexcept : fence_{fence}, key_{key} {}
 

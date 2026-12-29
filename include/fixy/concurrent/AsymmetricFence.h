@@ -34,6 +34,13 @@
 //   reads one field of the object of its caller and no global.  The branch
 //   of light() on the kind takes the same arm at each call.
 //
+// Choice of a kind
+//   The expedited kind is for a light thread on a hot path, such as the record
+//   of an op.  Where each light side is rare too, the fenced kind costs less:
+//   the heavy side then makes no system call and interrupts no CPU, and a light
+//   side pays one fence of its processor.  as_fenced() gives that kind for a
+//   second protocol of the same owner.
+//
 // The barrier of the compiler is __atomic_signal_fence, and the fence of the
 // processor is __atomic_thread_fence, so no caller writes the asm of either.
 
@@ -85,6 +92,10 @@ public:
         barrier_.match([](::fixy::membarrier::ExpeditedBarrier const& barrier) noexcept { barrier.run(); },
                        []() noexcept { __atomic_thread_fence(__ATOMIC_SEQ_CST); });
     }
+
+    // The fenced kind, whatever the kind of this fence is, for a protocol whose
+    // light side is rare (the choice of a kind).
+    [[nodiscard]] AsymmetricFence as_fenced() const noexcept { return AsymmetricFence{FenceKind::fenced, {}}; }
 
 private:
     constexpr AsymmetricFence(FenceKind kind,

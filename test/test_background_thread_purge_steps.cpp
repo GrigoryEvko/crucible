@@ -1,6 +1,6 @@
 // The purge steps of the publish stage (crucible/HostPurgeTurn.h).  A generation of dirty chunks with
 // more chunks than one step gives back is carried, and the next step is due at once.  The stage takes
-// it with no park, because a park makes two calls of the kernel, also when its deadline passed.
+// it with no park, because a park makes a call of the kernel, also when its deadline passed.
 //
 // The test owns the time.  The planted time lies far ahead of the clock of the kernel, so no park of
 // the stage ends at its deadline, and only a record wakes the stage.  A stage that parks between two

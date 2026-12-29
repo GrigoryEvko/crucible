@@ -1765,11 +1765,14 @@ private:
     // (fixy/concurrent/ParkWord.h).  The build stage notifies it after each
     // push into the channel of the publish stage and after its close, and the
     // post of an owner job notifies it after the post.  The word takes the
-    // seed of the word of the trace ring, which the creator of the ring
+    // key of the word of the trace ring, which the creator of the ring
     // minted in a context that may use the futex.  So the word is
     // built before any thread of the pipeline starts, it does not change for
     // the life of this object, and a pipeline that starts again parks on the
-    // same word.
+    // same word.  Neither notifier records an op, so the word takes a fence on
+    // both sides and not the fence of the ring (the order of the two sides of
+    // fixy/concurrent/ParkWord.h).  An idle stage then wakes with one call of
+    // the kernel, and no CPU of a compute thread gets an interrupt.
     alignas(64)::fixy::concurrent::ParkWord publish_park_;
 
     // Takes the stop signal down for the next run (Stopped).  It reads the
@@ -1883,9 +1886,9 @@ public:
     }
 
     // The parks of the publish stage that waited, modulo 2^32, for a test
-    // (count_sleeps of fixy/concurrent/ParkWord.h).  Each one makes two calls of
-    // the kernel: the heavy side of its fence, and the wait.  The count depends
-    // on the schedule of the threads, so the read takes the bare tag of Nondet.
+    // (count_sleeps of fixy/concurrent/ParkWord.h).  Each one makes one call of
+    // the kernel.  The count depends on the schedule of the threads, so the
+    // read takes the bare tag of Nondet.
     [[nodiscard]] uint32_t publish_sleeps(::foundation::effects::cap::Nondet /*nondet*/) const noexcept {
         return publish_park_.count_sleeps();
     }

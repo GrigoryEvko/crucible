@@ -384,5 +384,10 @@ int main() {
     test_parker_on_a_word_of_another_owner(ctx);
     race_on(::fixy::concurrent::mint_asymmetric_fence(ctx));
     race_on(::fixy::concurrent::mint_fenced_fence(ctx));
+    // A second word of an owner takes a fence on both sides, whatever the kind of the first word is.
+    ::fixy::concurrent::AsymmetricFence const first = ::fixy::concurrent::mint_asymmetric_fence(ctx);
+    ::fixy::concurrent::ParkWord const second{::fixy::concurrent::mint_park_seed(ctx, first).with_fenced_sides()};
+    CRUCIBLE_TEST_ASSERT(kTestRunner, second.fence_kind() == ::fixy::concurrent::FenceKind::fenced);
+    race_on(first.as_fenced());
     return 0;
 }

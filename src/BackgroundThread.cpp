@@ -600,7 +600,8 @@ BackgroundThread::BackgroundThread(BackgroundThreadKey const& /*key*/, ::foundat
           allocation, ::fixy::HeapCount<::fixy::Option<RegionKey>>::of_width(setup.limits.region_store.raw()),
           ::fixy::Option<RegionKey>{})},
       uncompiled_regions_{allocation, setup.limits.uncompiled_queue},
-      publish_park_{ring_side.with_owner([](TraceRing const& ring) noexcept { return ring.park_seed(); })} {
+      publish_park_{
+          ring_side.with_owner([](TraceRing const& ring) noexcept { return ring.park_seed().with_fenced_sides(); })} {
     // No pipeline runs at the construction, so the constructor owns the state
     // of the build stage.
     build_state_(BuildStage{}).scratch.arena.set_retained_limit(scratch_retained_limit_);
@@ -1531,8 +1532,7 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
         if (step == StageStep::Park && !idle.spins(ctx)) {
             // A carried generation takes its next step at once, after one more
             // look at the input.  A park whose deadline passed already would
-            // make two calls of the kernel, the fence and the wait, and end
-            // there.
+            // make a call of the kernel and wait for nothing.
             const ::foundation::os::Nanoseconds wait = purge.take(ctx);
             if (wait.raw() == 0) continue;
             // The park ends at the next step of the purge, so an idle process

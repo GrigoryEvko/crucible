@@ -10,7 +10,8 @@
 //
 // The drain of the trace ring parks in this way (src/BackgroundThread.cpp).  The
 // consumer of the last two programs has the steps of its loop: DrainTraceRingFn
-// reads the calls, pops, and parks for a full batch or for one item.
+// reads the calls, pops, and parks for a full batch or for one item.  The publish
+// stage parks for a message or an owner job, with no position (run_stage).
 //
 // The fence is the fenced kind of fixy/concurrent/AsymmetricFence.h.  The
 // expedited kind runs a barrier of the kernel, which the checker does not have.
@@ -229,6 +230,57 @@ void run_stop(model::Run run, Bound deadline) noexcept {
     run.require(stream.word.count_wakes() == paid, "a park paid a wake that did not end it");
 }
 
+// The two causes of work of the publish stage, each with its item (src/BackgroundThread.cpp).  The build
+// stage pushes a message, and a different thread posts an owner job.
+struct Stage final {
+    core::Atomic<std::uint32_t> pushed{0};
+    core::Atomic<std::uint32_t> posted{0};
+    std::uint32_t message = 0;
+    std::uint32_t job = 0;
+    ::foundation::os::WakeWord word{};
+    // The word of the stage takes the key of the ring and a fence on both sides.
+    cc::WordParker parker{cc::mint_park_seed(context(), cc::mint_fenced_fence(context())).with_fenced_sides()};
+
+    // Stores the cause, and notifies the stage after its fence.  The wrong form has no fence.
+    template <bool HasFence>
+    void notify_after(core::Atomic<std::uint32_t>& cause) noexcept {
+        cause.store_release(1);
+        if constexpr (HasFence) {
+            parker.notify(word);
+        } else {
+            word.wake_if_parked();
+        }
+    }
+};
+
+// The stage takes the message and the job in any order, and it parks with no deadline while it has neither.
+template <bool PushHasFence = true, bool PostHasFence = true>
+void run_stage(model::Run run) noexcept {
+    Stage stage{};
+    run.threads(
+        [&]() noexcept {
+            stage.message = 3;
+            stage.template notify_after<PushHasFence>(stage.pushed);
+        },
+        [&]() noexcept {
+            stage.job = 5;
+            stage.template notify_after<PostHasFence>(stage.posted);
+        },
+        [&]() noexcept {
+            std::uint32_t pushes = 0;
+            std::uint32_t posts = 0;
+            auto const has_work = [&]() noexcept {
+                return stage.pushed.load_acquire() != pushes || stage.posted.load_acquire() != posts;
+            };
+            while (pushes + posts < 2) {
+                if (!has_work()) static_cast<void>(stage.parker.park_unless(context(), stage.word, has_work));
+                pushes = stage.pushed.load_acquire();
+                posts = stage.posted.load_acquire();
+            }
+            run.require(stage.message == 3 && stage.job == 5, "the stage has the causes and not their items");
+        });
+}
+
 // One of the programs of two threads.  The check of the orders runs each of them.
 void run_each_program(model::Run run, Deadline deadline) noexcept {
     switch (run.pick(4)) {
@@ -317,6 +369,10 @@ int main() {
         expect_failure("a pop before the read of the calls", "a call left an item of its caller in the ring",
                        with_bound(run_call<Call::store_then_wake, Loop::reads_calls_last>, bound));
     }
+    expect_success("a stage with two notifiers", run_stage<>);
+    expect_failure("a push with no fence", "no thread can take a step", run_stage<false, true>);
+    expect_failure("a post with no fence", "no thread can take a step", run_stage<true, false>);
+
     expect_success("a stop and one item", with_bound(run_stop<1>, core::some(deadline)));
     expect_success("a stop and two items", with_bound(run_stop<2>, core::some(deadline)), {.preemptions = 1});
     return 0;
