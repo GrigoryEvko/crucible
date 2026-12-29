@@ -797,6 +797,9 @@ CASES: dict[str, Case] = {
     "special method of a metaclass that no table holds": Case(
         FORMAT + "class Meta(type):\n    __getitem__ = text.format\nclass Kind(metaclass=Meta): pass", "float(Kind[config])",
         "setattr(config, LATE, 5.0)", has_plan=False),
+    "special method of the metaclass of an object": Case(
+        FORMAT + "class Meta(type):\n    __getitem__ = text.format\nclass Kind(metaclass=Meta): pass\nthing = Kind()",
+        "float(type(thing)[config])", "setattr(config, LATE, 5.0)", has_plan=False),
     "special method of the model that no table holds": Case(
         FORMAT + "class Late(BareNet):\n    __getitem__ = text.format\n    def forward(self, source):\n"
         "        return (source @ self.weight) * float(self[config])", "None", "setattr(config, LATE, 5.0)", "Late()",
@@ -804,6 +807,9 @@ CASES: dict[str, Case] = {
     "special method of a class that another function calls": Case(
         FORMAT + "class Kind:\n    __getitem__ = text.format\ndef show(): return Kind()[config]\nBareNet.show = lambda self: show()",
         "config.scale", "setattr(config, LATE, 5.0)"),
+    "special method of a class that another function reads first": Case(
+        FORMAT + "class Kind:\n    __getitem__ = text.format\ndef show(): return Kind()[config]\nBareNet.show = lambda self: show()\n"
+        "thing = Kind()", "float(thing[config])", "setattr(config, LATE, 5.0)", has_plan=False),
     "special method of a class of tensors": Case(
         "class Own(torch.Tensor):\n    __torch_function__ = torch._C._disabled_torch_function_impl",
         "config.scale if config.other else Own([2.0])", "setattr(config, LATE, 5.0)"),
