@@ -148,18 +148,32 @@ namespace parallelism_rule_detail {
 // the count of the cores of the group as its cap, and the cost of the joins.
 inline constexpr std::size_t kMaxFactor = 16;
 
-// The cost of the start and the join of one thread of mint_parallel_for, in
-// the bytes that one core walks in the same time (the start cost).  The
-// rows of bench/bench_parallel_pointwise.cpp on the isolated cores of the
-// bench VM luks-a, on 2026-11-18, two runs: 2 threads with an empty body
-// start and join in 151.4 to 151.7 us, so 75.7 us for each thread.  The
-// raw loop of the add over 12 MiB in L3 takes 314 to 316 us, so one core
-// walks 39.8 bytes in a ns.  The product is 3.01 MB, rounded to 3 MiB.  4
-// and 8 threads cost 69 to 93 us for each thread.  The constant is a
-// measure of the VM.  It prices the units that start a thread: a child of a
-// spawn and a waiting part.  A loop of independent parts runs on a pool, and
-// kPoolJoinBytes prices its units.
-inline constexpr std::size_t kThreadStartBytes = std::size_t{3} << 20;
+// The cost of the start and the join of one thread, in the bytes that one core
+// walks in the same time (the start cost).  It prices the units that start a
+// thread: a child of a spawn and a waiting part.  A loop of independent parts
+// runs on a pool, and kPoolJoinBytes prices its units.
+//
+// bench/bench_spawn_arm.cpp measures the value.  It is the one at which a spawn
+// changes from the calling thread to threads where the threads get faster.  The
+// records 20261228T201607-bench_spawn_arm-4842 and
+// 20261228T201642-bench_spawn_arm-c968 come from d9b79e666f and from 5 CPUs that
+// the kernel balances, on a virtual machine on EPYC 9655.  By p50:
+//   2 children  At 9 MiB the threads are slower by 1.8 to 4.9 %, and at 10 MiB
+//               the calling thread is slower by 1.9 to 5.9 %.  So the value is
+//               2.25 to 2.5 MiB.
+//   4 children  At 11 MiB the threads are slower by 2.4 to 10.8 %.  At 12 MiB the
+//               calling thread is slower by 0.9 to 2.4 %, less than the spread
+//               of the threads.  So the value is 2.06 to 2.25 MiB.
+// 2.25 MiB meets both.  With it the rule takes the faster arm at 9 of the 10
+// sizes, and at 12 MiB with 4 children it stays on the calling thread, which is
+// the slower arm there.  The records are usable and not valid.  They mark 4
+// children at 24 MiB on the calling thread, and the second one also marks 4
+// children at 9 MiB on threads.  The two arms of these rows are 28 % and more
+// apart, so the rows do not decide the value.
+//
+// The value belongs to such a host and to threads that each spawn starts.  Threads
+// that stay parked between two spawns cost less, and the value falls with them.
+inline constexpr std::size_t kThreadStartBytes = std::size_t{9} << 18;
 
 // The cost of one worker of a PoolHost in a loop of independent parts, in the
 // bytes that one core walks in the same time (the start cost).  The seats
@@ -167,9 +181,9 @@ inline constexpr std::size_t kThreadStartBytes = std::size_t{3} << 20;
 // worker.  The rows of the host of bench/bench_worker_pool.cpp on the fenced
 // cores of luks-a, on 2026-12-17: an empty loop of 1024 grains through one
 // host.run takes 1.93 to 2.10 us at p50 with 2 threads and 3.97 to 4.02 us
-// with 4 threads, so about 1.03 us for each thread.  At the walk of one core
-// of kThreadStartBytes, 39.8 bytes in a ns, the product is 41.0 kB, which is
-// 40 KiB.
+// with 4 threads, so about 1.03 us for each thread.  One core walks 39.8 bytes
+// in a ns there: the raw loop of the add of bench/bench_parallel_pointwise.cpp
+// over 12 MiB in L3 takes 314 to 316 us.  The product is 41.0 kB, which is 40 KiB.
 inline constexpr std::size_t kPoolJoinBytes = std::size_t{40} << 10;
 
 // Rounds down, so a request between two ladder entries under-spawns.

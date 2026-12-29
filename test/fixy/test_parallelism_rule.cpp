@@ -167,9 +167,9 @@ void test_parallel_when_dram_bound() {
 
 // The start cost of fixy/concurrent/ParallelismRule.h, on a host like the
 // bench VM: an L3 of 16 MiB for 8 cores, 9 CPUs for the process, and the start
-// cost of this tree, 3 MiB.  The walk of 12 MiB of the parallel walk bench
-// stays on the calling thread, because two threads cost 6 MiB of work and
-// 6 MiB of starts each.  A set of 16 MiB gets two threads, and a set of
+// cost of this tree, 2.25 MiB.  A walk of 9 MiB stays on the calling thread,
+// because two threads cost 4.5 MiB of work and 4.5 MiB of starts, which is not
+// less.  A set of 16 MiB gets two threads, and a set of
 // 192 MiB gets the cap 8 of the ladder.  The same host with no start cost
 // gives the cap of each tier: the 8 cores of the group in L3 and 8 past it, the
 // ladder of the 9 CPUs.  A start cost so large
@@ -184,10 +184,10 @@ void test_start_cost_picks_the_cheapest_factor() {
         .numa_nodes = 2,
         .thread_start_bytes = fixy::concurrent::parallelism_rule_detail::kThreadStartBytes,
     };
-    const WorkBudget walk{.read_bytes = std::size_t{8} << 20, .write_bytes = std::size_t{4} << 20};
+    const WorkBudget walk{.read_bytes = std::size_t{6} << 20, .write_bytes = std::size_t{3} << 20};
     const WorkBudget l3_set{.read_bytes = std::size_t{16} << 20};
     const WorkBudget dram_set{.read_bytes = std::size_t{192} << 20};
-    CRUCIBLE_TEST_REQUIRE(fixy::concurrent::parallelism_rule_detail::kThreadStartBytes == (std::size_t{3} << 20));
+    CRUCIBLE_TEST_REQUIRE(fixy::concurrent::parallelism_rule_detail::kThreadStartBytes == (std::size_t{9} << 18));
     CRUCIBLE_TEST_REQUIRE(ParallelismRule::host_facts(kFactsRead).thread_start_bytes
                           == fixy::concurrent::parallelism_rule_detail::kThreadStartBytes);
     CRUCIBLE_TEST_REQUIRE(!ParallelismRule::recommend_for(host, walk).is_parallel());

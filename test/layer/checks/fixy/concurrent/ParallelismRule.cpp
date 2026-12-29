@@ -70,7 +70,7 @@ inline constexpr HostFacts kStartCostHost{.l1d_bytes = 32 << 10,
                                           .largest_l3_group_cores = 8,
                                           .numa_nodes = 2,
                                           .thread_start_bytes = ladder::kThreadStartBytes};
-inline constexpr WorkBudget kWalk{.read_bytes = 8 << 20, .write_bytes = 4 << 20};
+inline constexpr WorkBudget kWalk{.read_bytes = 6 << 20, .write_bytes = 3 << 20};
 static_assert(!ParallelismRule::recommend_for(kStartCostHost, kWalk).is_parallel());
 static_assert(ParallelismRule::recommend_for(kStartCostHost, WorkBudget{.read_bytes = 16 << 20}).factor == 2);
 static_assert(ParallelismRule::recommend_for(kStartCostHost, WorkBudget{.read_bytes = std::size_t{192} << 20}).factor
@@ -121,9 +121,9 @@ static_assert(ParallelismRule::count_threads_for(kStartCostHost, PartShape::pool
               == 1);
 
 // child_threads gives a thread for each child only when the work pays for the start of
-// each one.  With the start at 3 MiB, two children pay above 12 MiB, 4 above 16 MiB and 8
-// above 192 / 7 MiB, which is 27.4 MiB.  One child never pays, and neither does a process of
-// one CPU.  Two CPUs run 4 children in two turns, so 4 children pay above 24 MiB there.
+// each one.  With the start at 2.25 MiB, two children pay above 9 MiB, 4 above 12 MiB and 8
+// above 144 / 7 MiB, which is 20.6 MiB.  One child never pays, and neither does a process of
+// one CPU.  Two CPUs run 4 children in two turns, so 4 children pay above 18 MiB there.
 [[nodiscard]] consteval std::size_t count_child_threads(HostFacts const& host, std::size_t mebibytes,
                                                         std::size_t children) noexcept {
     return ParallelismRule::count_threads_for(host, PartShape::child_threads, WorkBudget{.read_bytes = mebibytes << 20},
@@ -134,11 +134,11 @@ static_assert(ParallelismRule::count_threads_for(kStartCostHost, PartShape::pool
     host.process_cpus = process_cpus;
     return host;
 }
-static_assert(count_child_threads(kStartCostHost, 12, 2) == 1 && count_child_threads(kStartCostHost, 13, 2) == 2);
-static_assert(count_child_threads(kStartCostHost, 16, 4) == 1 && count_child_threads(kStartCostHost, 17, 4) == 4);
-static_assert(count_child_threads(kStartCostHost, 27, 8) == 1 && count_child_threads(kStartCostHost, 28, 8) == 8);
-static_assert(count_child_threads(start_cost_host_with(2), 24, 4) == 1
-              && count_child_threads(start_cost_host_with(2), 25, 4) == 4);
+static_assert(count_child_threads(kStartCostHost, 9, 2) == 1 && count_child_threads(kStartCostHost, 10, 2) == 2);
+static_assert(count_child_threads(kStartCostHost, 12, 4) == 1 && count_child_threads(kStartCostHost, 13, 4) == 4);
+static_assert(count_child_threads(kStartCostHost, 20, 8) == 1 && count_child_threads(kStartCostHost, 21, 8) == 8);
+static_assert(count_child_threads(start_cost_host_with(2), 18, 4) == 1
+              && count_child_threads(start_cost_host_with(2), 19, 4) == 4);
 static_assert(count_child_threads(kStartCostHost, 1024, 1) == 1 && count_child_threads(kStartCostHost, 1024, 0) == 1);
 static_assert(count_child_threads(start_cost_host_with(1), 1024, 2) == 1
               && count_child_threads(start_cost_host_with(0), 1024, 2) == 1);

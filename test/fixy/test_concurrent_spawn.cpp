@@ -651,7 +651,7 @@ void run_waiting_shards_with_refused_workers() noexcept {
 }
 
 // The host of the start cost of the rule: an L3 of 16 MiB for 8 cores, 9 CPUs,
-// and the start of a thread at 3 MiB.
+// and the start of a thread at 2.25 MiB.
 constexpr fixy::concurrent::HostFacts kStartCostHost{.l1d_bytes = 32 * KiB,
                                                      .l2_bytes = 1 * MiB,
                                                      .l3_bytes = 16 * MiB,
@@ -663,21 +663,21 @@ constexpr fixy::concurrent::HostFacts kStartCostHost{.l1d_bytes = 32 * KiB,
 
 // Independent shards run on the seats of a host, which started one time, so
 // the rule prices each unit of their factor at the join of a worker of the
-// pool.  A walk of 12 MiB in L3 then runs on each of the 8 cores of the group,
+// pool.  A walk of 9 MiB in L3 then runs on each of the 8 cores of the group,
 // where the start of a thread would keep it on one.  Shards that wait on each
 // other still get a thread each.
 [[nodiscard]] int parallel_for_prices_independent_units_at_a_pool_join() noexcept {
-    constexpr fixy::concurrent::WorkBudget walk{.read_bytes = 8 * MiB, .write_bytes = 4 * MiB};
+    constexpr fixy::concurrent::WorkBudget walk{.read_bytes = 6 * MiB, .write_bytes = 3 * MiB};
     int failures = 0;
     if (fixy::concurrent::ParallelismRule::recommend_for(kStartCostHost, walk).is_parallel()) {
-        ::fixy::report(::fixy::Sink::Err, "the start of a thread does not keep a walk of 12 MiB on one thread\n");
+        ::fixy::report(::fixy::Sink::Err, "the start of a thread does not keep a walk of 9 MiB on one thread\n");
         ++failures;
     }
     if (std::size_t const threads =
             spawn::choose_parallel_for_threads(spawn::BodyCoupling::Independent, kStartCostHost, walk, 16);
         threads != 8) {
         ::fixy::report(::fixy::Sink::Err,
-                       "independent shards of a walk of 12 MiB in L3 run on {} threads, want 8 at the cost of a "
+                       "independent shards of a walk of 9 MiB in L3 run on {} threads, want 8 at the cost of a "
                        "pool join\n",
                        threads);
         ++failures;
@@ -689,7 +689,7 @@ constexpr fixy::concurrent::HostFacts kStartCostHost{.l1d_bytes = 32 * KiB,
     return failures;
 }
 
-// A spawn of two independent children pays for the starts of two threads above 12 MiB on
+// A spawn of two independent children pays for the starts of two threads above 9 MiB on
 // this host.  Up to that size both bodies run on the calling thread, and one byte more
 // gives each body a thread.
 [[nodiscard]] int spawn_prices_each_child_at_a_thread_start() noexcept {
@@ -699,13 +699,13 @@ constexpr fixy::concurrent::HostFacts kStartCostHost{.l1d_bytes = 32 * KiB,
     int failures = 0;
     for (std::size_t const above : ::fixy::FixedArray<std::size_t, 2>{0, 1}) {
         auto started = spawn::mint_spawn_on_host<spawn::BodyCoupling::Independent, Left, Right>(
-            ctx, test_ctx, kStartCostHost, fixy::concurrent::WorkBudget{.read_bytes = 12 * MiB + above},
+            ctx, test_ctx, kStartCostHost, fixy::concurrent::WorkBudget{.read_bytes = 9 * MiB + above},
             perm::mint_permission_root<Whole>(), runs_on_main, runs_on_main);
         auto [left_on_main, right_on_main, rebuilt] = std::move(started).expect("the spawn starts its bodies");
         ::foundation::linear::drop(std::move(rebuilt));
         int const want = above == 0 ? 1 : 0;
         if (left_on_main != want || right_on_main != want) {
-            ::fixy::report(::fixy::Sink::Err, "a spawn of two children {} bytes above 12 MiB runs on the wrong arm\n",
+            ::fixy::report(::fixy::Sink::Err, "a spawn of two children {} bytes above 9 MiB runs on the wrong arm\n",
                            above);
             ++failures;
         }
