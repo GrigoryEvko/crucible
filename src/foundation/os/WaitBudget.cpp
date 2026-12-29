@@ -45,6 +45,10 @@ WaitFacts ProcessWaitFacts::read_facts() const noexcept {
 
 WaitBudget ProcessWaitFacts::read_budget() const noexcept { return wait_budget_of(read_facts(), read_rate()); }
 
+WaitBudget ProcessWaitFacts::read_stated_budget(SpinTime time) const noexcept {
+    return stated_budget_of(time, read_facts(), read_rate());
+}
+
 bool ProcessWaitFacts::fix_pause_(WaitNanoseconds pause) noexcept { return write_first_fact(pause_, pause.raw()); }
 
 bool ProcessWaitFacts::fix_steal_(StealShare steal) noexcept { return write_first_fact(steal_, steal.raw()); }

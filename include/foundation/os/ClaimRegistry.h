@@ -42,10 +42,9 @@
 //   system call.
 //
 // Wait
-//   A thread that meets claiming(M) of its own process spins by the wait
-//   budget of the process (foundation/os/WaitBudget.h) through
-//   WaitEngine::spin_then_park: about one park and its wake, and less on a
-//   host that steals time, and it ends the spin at the sign of a lost core.
+//   A thread that meets claiming(M) of its own process spins for kShortSpin
+//   (foundation/os/WaitBudget.h) through WaitEngine::spin_then_park: about one
+//   park and its wake.  The spin also ends at the sign of a lost core.
 //   The window of a claim is three stores, so a claimer that holds its core
 //   publishes in the spin.  A claim before the start-up hook of the facts
 //   meets a budget with no spin, so its waiter parks at once by design.
@@ -129,8 +128,8 @@ inline constexpr std::uint32_t kClaimWaitedBit = 1;
 [[nodiscard]] std::uint32_t claim_mark_after_arm() noexcept;
 
 // The wait of a thread that meets a claim of its own process on the state
-// word (wait): a spin by the wait budget of the process, then a park on the
-// word until it leaves the claim.  The park never gives up.
+// word (wait): a spin of kShortSpin, then a park on the word until it leaves the
+// claim.  The park never gives up.
 void wait_for_claim_publish(::foundation::core::Atomic<std::uint32_t>& state, std::uint32_t mark) noexcept;
 
 // Wakes each thread that waits on the state word of a published slot (claim).

@@ -49,6 +49,20 @@
 //   arm that each core of the architecture has: pause on x86_64, and yield on
 //   aarch64.
 //
+// Long turn
+//   KVM counts the PAUSE instructions of a virtual core.  It stops the core
+//   after 3,000 of them on AMD and 4,096 on Intel, and it looks for another
+//   core that needs the processor.  A stop takes about 40 microseconds, and an
+//   event of that time is late by the rest of it.  KVM starts the count again
+//   when two pauses stand more than 128 cycles apart (pause_filter_count and
+//   pause_filter_thresh of arch/x86/kvm/svm/svm.c, ple_window and ple_gap of
+//   the module of Intel).  So one turn of a long spin puts
+//   kCyclesBetweenPauses plain cycles after its pause, and KVM stops no such
+//   spin.  The pause still gives the other thread of the physical core its
+//   time.  A long turn takes about 100 ns on an EPYC 9754, and a pause alone
+//   takes 40 ns.  The turn is right on a host with no hypervisor too, so no
+//   spin asks for the kind of its host.
+//
 // Hot path
 //   The record path keeps CRUCIBLE_SPIN_PAUSE of foundation/Platform.h, a
 //   plain arm that the compiler inlines and that reads no record.
@@ -225,6 +239,14 @@ CRUCIBLE_INLINE void spin_turn(SpinArm arm) noexcept {
     }
 #endif
 }
+
+// The plain cycles after the pause of one turn of a long spin (long turn).
+inline constexpr std::uint32_t kCyclesBetweenPauses = 192;
+
+// Runs kCyclesBetweenPauses cycles of plain instructions, the second half of a
+// long turn.  It holds no pause, so the turn keeps its pause at the place of the
+// spin.  It is out of line, so each spin holds one call.
+void run_cycles_between_pauses() noexcept;
 
 // How a wait on a word ended.
 enum class SpinEnd : std::uint8_t {

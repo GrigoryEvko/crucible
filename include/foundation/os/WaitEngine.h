@@ -41,6 +41,17 @@
 //   spin ticks reads the predicate one time and no counter, so a waiter with
 //   the zero budget parks at once.
 //
+// Long part
+//   The first kDenseRounds rounds of a spin are dense.  A round is the turns
+//   between two reads of the counter, about one microsecond, so a wait for an
+//   event that comes at once sees it after one pause at most.  Each later turn
+//   is a long turn, a pause and then plain cycles
+//   (run_cycles_between_pauses of foundation/os/SpinHint.h), because a
+//   hypervisor stops a core that only pauses for more than some 100
+//   microseconds.  A long turn takes more time, so a round of them has a quarter
+//   of the turns.  An event of the long part is seen some 50 ns later than an
+//   event of the dense part.
+//
 // Park
 //   After a spin that ends with no predicate that holds, the engine calls the
 //   park of the caller, and reads the predicate after each park.  A park is a
@@ -202,6 +213,11 @@ concept LentWaitPark = ::foundation::core::StoresNoBorrowOutside<Park&> && ::fou
 template <class First, class Second>
 concept StoringWaitBodies =
     !::foundation::core::StoresNoBorrowOutside<First&> || !::foundation::core::StoresNoBorrowOutside<Second&>;
+
+// The rounds of a spin before its long part, about 10 microseconds, and the share
+// of the turns of a round that a round of long turns has (long part).
+inline constexpr std::uint32_t kDenseRounds = 10;
+inline constexpr std::uint32_t kLongRoundShare = 4;
 
 // The most turns between two reads of a spin with no park (back-off).
 inline constexpr std::int64_t kMostBackOffTurns = 128;
@@ -397,7 +413,8 @@ private:
     [[nodiscard]] CRUCIBLE_COLD static Turns back_off_with_the_core_counter_(SpinSite site, Turns backoff,
                                                                              Predicate predicate) noexcept {
         auto read = []() noexcept { return EngineCounter::read_(); };
-        back_off_(read, detail::process_wait_facts.read_budget(), site, backoff, predicate);
+        // The back-off reads only the check and the gap of the budget, so it states no spin.
+        back_off_(read, detail::process_wait_facts.read_stated_budget(SpinTime{}), site, backoff, predicate);
         return backoff;
     }
 
@@ -446,11 +463,17 @@ private:
         SpinArm const arm = spin_choice_of_process().plain;
         std::uint64_t const start = read();
         std::uint64_t last = start;
+        // The rounds that are left of the dense part, and the turns of a round.
+        std::uint32_t dense = kDenseRounds;
+        std::uint32_t turns = check;
         for (;;) {
-            for (std::uint32_t turn = 0; turn < check; ++turn) {
+            for (std::uint32_t turn = 0; turn < turns; ++turn) {
                 spin_turn(arm);
+                if (dense == 0) [[unlikely]]
+                    run_cycles_between_pauses();
                 if (predicate(lent...)) return true;
             }
+            if (dense != 0 && --dense == 0) turns = check / kLongRoundShare;
             std::uint64_t const now = read();
             if (gap != 0 && now - last > gap) [[unlikely]] {
                 return false;

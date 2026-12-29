@@ -237,6 +237,14 @@ void step(SpinArm arm, core::Atomic<std::uint32_t> const& word, std::uint32_t ex
 
 }  // namespace
 
+void run_cycles_between_pauses() noexcept {
+    // Each step waits for the one before it, so a step takes at least one cycle.  The empty
+    // instruction keeps the compiler from the end value of the loop.
+    for (std::uint32_t left = kCyclesBetweenPauses; left != 0; --left) {
+        asm volatile("" : "+r"(left));
+    }
+}
+
 SpinArmSet spin_arms_of_core() noexcept { return spin_record_at_load.arms; }
 
 SpinChoice spin_choice_of_process() noexcept { return spin_record_at_load.choice; }

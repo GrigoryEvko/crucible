@@ -19,9 +19,9 @@
 //                          the cost of one park and its wake, the cost of
 //                          one pause, and the share of the time that the
 //                          host takes away (the steal)
-//   spin_nanoseconds_of(facts), check_pauses_of(facts), gap_nanoseconds_of(facts)
-//                          the three facts of a budget in nanoseconds and
-//                          pauses, before the conversion to ticks
+//   spin_nanoseconds_of(facts), check_pauses_of(facts)
+//                          the spin of the measured rule in nanoseconds, and
+//                          the pauses between two reads of the counter
 //   WakeWeight             the count of wake costs that a waiter spins when
 //                          its waker pays the wake
 //   weighted_by(facts, weight)
@@ -33,22 +33,42 @@
 //                          two conversions at a rate
 //   wait_budget_of(facts, rate)
 //                          the budget of the facts at a rate
+//   SpinTime, 1_ns, 500_us, 2_ms
+//                          the time that a wait states for its spin, as a
+//                          constant with its unit or as a template argument
+//                          (stated time)
+//   kShortSpin             the spin of a wait behind a short holder
+//   stated_budget_of(time, facts, rate)
+//                          the budget of a wait that states its time
 //   RateCell               a rate that its first writer fixes
 //   ProcessWaitFacts       the rate and the facts of the process, in one
 //                          object for each process (facts of the process)
 //   tick_rate_of_process(nondet), wait_facts_of_process(nondet),
-//   wait_budget_of_process(nondet)
+//   wait_budget_of_process(nondet), stated_budget_of_process(nondet, time)
 //                          the reads of that object, with the tag of Nondet
 //
-// Rule
-//   A wait spins while it has cost less than one park and its wake, and then
-//   it parks: the bound of two of the ski-rental problem.  So the spin of a
-//   budget is the cost of a park and a wake, and a high steal share shortens
-//   it: spin = wake * (1000 - steal) / 1000, with the steal in thousandths.
+// Stated time
+//   A wait states the time that it spins before it parks, as a SpinTime.  The
+//   time counts exactly: no fact of the host makes it shorter or longer, and
+//   only a predicate that holds or the sign of a lost core ends the spin
+//   earlier.  So a path knows its spin in advance, and the time is a constant
+//   of the code.  A time of zero parks at once.  A longer spin sees an event
+//   with no wake, for the time of a core.  kShortSpin, 10 microseconds, is
+//   about the cost of one park and its wake, so a wait behind a short holder,
+//   such as the one of a lock, costs at most two times the best choice.
+//
 //   A wait in a context with no park, such as the spin of a lock of a Div
 //   context, does not spin by a budget: it backs off with back_off_until of
 //   foundation/os/WaitEngine.h, which reads only the gap and the check of
-//   the budget of the process for the count of the sign.
+//   a budget of the process for the count of the sign.
+//
+// Measured rule
+//   A waiter that states no time can take the budget of the measured facts.  It
+//   spins while it has cost less than one park and its wake, and then it
+//   parks: the bound of two of the ski-rental problem.  So the spin of that
+//   budget is the cost of a park and a wake, and a high steal share shortens
+//   it: spin = wake * (1000 - steal) / 1000, with the steal in thousandths.
+//   The roster of a pool takes it (fixy/concurrent/SleepRoster.h).
 //
 // Wake weight
 //   The bound of two holds for the cost of the waiter, and the waiter pays
@@ -66,10 +86,14 @@
 //
 // Sign of a lost core
 //   Two reads of the counter more than the gap apart mean that the waiter
-//   did not run between them: the host or the scheduler took its core.  The
-//   spin of the engine then ends at once, and the wait parks.  The gap is the
-//   time of kGapRounds rounds of pauses, and at least kLeastGapNanos, so a
-//   slow round is no sign.
+//   did not run between them: the scheduler gave its core to another thread.
+//   The spin of the engine then ends at once, and the wait parks, because its
+//   partner can wait for that core.  The gap is kLostCoreNanos, 250
+//   microseconds.  It lies between two times.  A hypervisor that stops a
+//   virtual core for a moment takes about 40 microseconds, and that is no
+//   sign (long part of foundation/os/WaitEngine.h).  Another thread keeps the
+//   core for a slice of the scheduler, about 2.8 milliseconds on Linux.  Both
+//   times are from a host with an EPYC 9754 under KVM.
 //
 // Unknown facts
 //   A fact that the host gives no measure of takes its default: the wake
@@ -161,10 +185,54 @@ inline constexpr WaitNanoseconds kTargetCheckNanos{std::uint64_t{1000}};
 inline constexpr SpinPauses kLeastCheckPauses{std::uint32_t{8}};
 inline constexpr SpinPauses kMostCheckPauses{std::uint32_t{512}};
 
-// The rounds of pauses in the gap of the sign, and the least gap (sign of a
-// lost core).
-inline constexpr std::uint64_t kGapRounds = 16;
-inline constexpr WaitNanoseconds kLeastGapNanos{std::uint64_t{20000}};
+// The gap between two reads of the counter past which the waiter lost its core
+// (sign of a lost core).
+inline constexpr WaitNanoseconds kLostCoreNanos{std::uint64_t{250000}};
+
+// The time that a wait states for its spin (stated time).  The class is
+// structural, so a time is also a template argument: SpinFor of
+// fixy/concurrent/EventCount.h holds it.  Only a literal gives a time that is not
+// zero, such as 500_us, and it names the unit, so a bare number is no time.  A
+// time past the word does not compile.  The time of a default is zero, and a wait
+// with it parks at once.  A file opens a literal with a using-declaration, such as
+// using ::fixy::concurrent::operator""_us.
+struct SpinTime final {
+    std::uint32_t const nanoseconds = 0;
+
+    constexpr SpinTime() noexcept = default;
+
+    [[nodiscard]] friend constexpr bool operator==(SpinTime, SpinTime) noexcept = default;
+
+    [[nodiscard]] friend consteval SpinTime operator""_ns(unsigned long long count) noexcept {
+        return scaled_(count, 1);
+    }
+    [[nodiscard]] friend consteval SpinTime operator""_us(unsigned long long count) noexcept {
+        return scaled_(count, 1000);
+    }
+    [[nodiscard]] friend consteval SpinTime operator""_ms(unsigned long long count) noexcept {
+        return scaled_(count, 1000000);
+    }
+
+private:
+    explicit consteval SpinTime(std::uint32_t count) noexcept : nanoseconds{count} {}
+
+    // The product of the count and the nanoseconds of its unit.  The expect of a
+    // product past the word stops the constant evaluation.
+    [[nodiscard]] static consteval SpinTime scaled_(std::uint64_t count, std::uint64_t unit) noexcept {
+        std::uint64_t product = 0;
+        CRUCIBLE_FATAL_INVARIANT(!__builtin_mul_overflow(count, unit, &product));
+        return SpinTime{::foundation::core::narrow<std::uint32_t>(product).expect(
+            "a stated spin is shorter than 2^32 nanoseconds, about 4.3 seconds")};
+    }
+};
+
+[[nodiscard]] consteval SpinTime operator""_ns(unsigned long long count) noexcept;
+[[nodiscard]] consteval SpinTime operator""_us(unsigned long long count) noexcept;
+[[nodiscard]] consteval SpinTime operator""_ms(unsigned long long count) noexcept;
+
+// The spin of a wait behind a short holder: about the cost of one park and its
+// wake (stated time).
+inline constexpr SpinTime kShortSpin = 10_us;
 
 // The defaults of a fact that the host gives no measure of (unknown facts):
 // the cost of a park and its wake, and the cost of one pause.
@@ -234,15 +302,6 @@ using WakeWeight = ::foundation::core::CountOf<WakeWeightDomain, std::uint32_t>;
     if (pauses < kLeastCheckPauses.raw()) return kLeastCheckPauses;
     if (pauses > kMostCheckPauses.raw()) return kMostCheckPauses;
     return SpinPauses{::foundation::core::saturating_narrow<std::uint32_t>(pauses)};
-}
-
-// The gap of the sign in nanoseconds (sign of a lost core): kGapRounds rounds
-// of the pauses of a check, and at least kLeastGapNanos.
-[[nodiscard]] constexpr WaitNanoseconds gap_nanoseconds_of(WaitFacts const& facts) noexcept {
-    std::uint64_t const measured = detail::fact_or_(facts.pause, kDefaultPauseNanos).raw();
-    std::uint64_t const pause = measured == 0 ? kDefaultPauseNanos.raw() : measured;
-    std::uint64_t const rounds = kGapRounds * check_pauses_of(facts).raw() * pause;
-    return WaitNanoseconds{rounds < kLeastGapNanos.raw() ? kLeastGapNanos.raw() : rounds};
 }
 
 // The rate of the counter of the core (rate): ticks = (nanoseconds *
@@ -381,7 +440,15 @@ private:
 // and no sign, so the waiter parks at once.
 [[nodiscard]] constexpr WaitBudget wait_budget_of(WaitFacts const& facts, TickRate rate) noexcept {
     return WaitBudget::of(ticks_of(rate, spin_nanoseconds_of(facts)), check_pauses_of(facts),
-                          ticks_of(rate, gap_nanoseconds_of(facts)));
+                          ticks_of(rate, kLostCoreNanos));
+}
+
+// The budget of a wait that states its time (stated time), at rate.  The facts
+// give only the pauses between two reads.  The rate of zero gives no spin and
+// no sign, as for wait_budget_of.
+[[nodiscard]] constexpr WaitBudget stated_budget_of(SpinTime time, WaitFacts const& facts, TickRate rate) noexcept {
+    return WaitBudget::of(ticks_of(rate, WaitNanoseconds{std::uint64_t{time.nanoseconds}}), check_pauses_of(facts),
+                          ticks_of(rate, kLostCoreNanos));
 }
 
 // A rate that its first writer fixes (facts of the process).  The cell holds
@@ -463,6 +530,9 @@ public:
     // rate at each read, so it needs no word of its own.
     [[nodiscard]] WaitBudget read_budget() const noexcept;
 
+    // The budget of a wait that states its time, at the rate (stated time).
+    [[nodiscard]] WaitBudget read_stated_budget(SpinTime time) const noexcept;
+
 private:
     friend class WaitFactsDoor;
 
@@ -517,6 +587,14 @@ CRUCIBLE_PROCESS_WIDE inline constinit ProcessWaitFacts process_wait_facts{};
 // the read takes the bare tag of Nondet.
 [[nodiscard]] inline WaitBudget wait_budget_of_process(::foundation::core::Nondet /*nondet*/) noexcept {
     return detail::process_wait_facts.read_budget();
+}
+
+// The budget of a wait that states its time, at the rate of the process
+// (stated time).  The ticks of the time are a fact of the host, so the read
+// takes the bare tag of Nondet.
+[[nodiscard]] inline WaitBudget stated_budget_of_process(::foundation::core::Nondet /*nondet*/,
+                                                         SpinTime time) noexcept {
+    return detail::process_wait_facts.read_stated_budget(time);
 }
 
 }  // namespace foundation::os

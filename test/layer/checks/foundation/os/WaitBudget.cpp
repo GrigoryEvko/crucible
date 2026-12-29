@@ -53,16 +53,22 @@ static_assert(check_pauses_of(facts_of_pause(200)).raw() == kLeastCheckPauses.ra
 static_assert(check_pauses_of(WaitFacts{}).raw() == kTargetCheckNanos.raw() / kDefaultPauseNanos.raw());
 inline constexpr auto stays_in_the_range = [](std::uint8_t pause) noexcept {
     std::uint32_t const pauses = check_pauses_of(facts_of_pause(pause)).raw();
-    std::uint64_t const gap = gap_nanoseconds_of(facts_of_pause(pause)).raw();
-    return pauses >= kLeastCheckPauses.raw() && pauses <= kMostCheckPauses.raw() && gap >= kLeastGapNanos.raw();
+    return pauses >= kLeastCheckPauses.raw() && pauses <= kMostCheckPauses.raw();
 };
 constexpr auto each_pause_cost = core::for_each_value<std::uint8_t, stays_in_the_range>();
 static_assert(each_pause_cost.holds(), each_pause_cost.report());
 
-// The gap of the sign is kGapRounds rounds of a check, and at least the
-// least gap: a pause of 100 ns gives 10 pauses, so 16 rounds of 1 us fall
-// below the least gap.
-static_assert(gap_nanoseconds_of(facts_of_pause(100)).raw() == kLeastGapNanos.raw());
+// Each unit of a stated time gives its nanoseconds, the largest time fits the
+// word, and the time of a default is zero (stated time).
+static_assert((1500_ns).nanoseconds == 1500);
+static_assert(10_us == 10000_ns);
+static_assert(4294_ms == 4294000_us);
+static_assert((4294967295_ns).nanoseconds == ~std::uint32_t{0});
+static_assert(SpinTime{} == 0_ms && SpinTime{}.nanoseconds == 0);
+static_assert(kShortSpin.nanoseconds == 10000);
+
+// A bare number is no time, as a value and as a template argument.
+static_assert(!std::is_constructible_v<SpinTime, std::uint32_t> && !std::is_convertible_v<int, SpinTime>);
 
 // The zero budget spins no tick and reads no sign, and of() clamps the
 // pauses of a check.
@@ -125,14 +131,30 @@ static_assert(nanoseconds_of(TickRate{}, SpinCounterTicks{std::uint64_t{2400}}).
 
 // The wait budget of a host that measured nothing, at 1 GHz: the default
 // wake cost of 3 us in ticks, 25 pauses of 40 ns between two reads, and the
-// least gap of 20 us.  The rate of zero gives no spin and no sign, so the
+// gap of 250 us.  The rate of zero gives no spin and no sign, so the
 // waiter parks at once.
 inline constexpr WaitBudget kMeasuredNothing = wait_budget_of(WaitFacts{}, kOneGhz);
 static_assert(kMeasuredNothing.spin_ticks().raw() == kDefaultWakeNanos.raw());
 static_assert(kMeasuredNothing.check_pauses().raw() == 25);
-static_assert(kMeasuredNothing.gap_ticks().raw() == kLeastGapNanos.raw() && kMeasuredNothing.has_sign());
+static_assert(kMeasuredNothing.gap_ticks().raw() == 250000 && kMeasuredNothing.has_sign());
 inline constexpr WaitBudget kBeforeTheHook = wait_budget_of(WaitFacts{}, TickRate{});
 static_assert(kBeforeTheHook.spin_ticks().raw() == 0 && !kBeforeTheHook.has_sign());
+
+// The budget of a stated time spins that time, whatever the wake cost and the
+// steal share of the host are.  Its check comes from the pause, and its gap is
+// that of each budget.  A time of zero gives no spin, and so does the rate of
+// zero (stated time).
+inline constexpr WaitFacts kSlowWakesAndSteal{
+    core::Option<WaitNanoseconds>::some(WaitNanoseconds{std::uint64_t{70000}}),
+    core::Option<WaitNanoseconds>::some(WaitNanoseconds{std::uint64_t{100}}),
+    core::Option<StealShare>::some(StealShare{std::uint32_t{900}})};
+inline constexpr WaitBudget kStated = stated_budget_of(2_ms, kSlowWakesAndSteal, kOneGhz);
+static_assert(kStated.spin_ticks().raw() == 2000000 && kStated.check_pauses().raw() == 10);
+static_assert(kStated.gap_ticks().raw() == 250000);
+static_assert(stated_budget_of(2_ms, WaitFacts{}, kOneGhz).spin_ticks().raw() == 2000000);
+static_assert(stated_budget_of(0_ms, kSlowWakesAndSteal, kOneGhz).spin_ticks().raw() == 0);
+inline constexpr WaitBudget kStatedBeforeTheHook = stated_budget_of(kShortSpin, WaitFacts{}, TickRate{});
+static_assert(kStatedBeforeTheHook.spin_ticks().raw() == 0 && !kStatedBeforeTheHook.has_sign());
 
 // A rate is one word with no padding, so its cell compares and swaps it
 // whole.  The rate cell and the facts of the process do not copy or move,

@@ -40,6 +40,7 @@ using spin::SpanNanos;
 using spin::SpinBudget;
 using spin::SpinDeadline;
 using ::foundation::os::TickRate;
+using ::foundation::os::operator""_ms;
 
 constexpr std::uint64_t kNanosecondsPerSecond = 1000000000U;
 constexpr SpanNanos kOneSecond{kNanosecondsPerSecond};
@@ -117,6 +118,15 @@ void test_the_process_has_a_wait_budget(::fixy::BgLoadCtx const& ctx) {
                              <= spin::ticks_of(os::tick_rate_of_process(nondet), SpinBudget{100}).raw());
     CRUCIBLE_FATAL_INVARIANT(capped.gap_ticks() == budget.gap_ticks());
     CRUCIBLE_FATAL_INVARIANT(spin::wait_budget_capped_at(nondet, SpinBudget{0}).spin_ticks().raw() == 0);
+
+    // The budget of a stated time spins that time at the rate of the process, with
+    // the check and the gap of the process.  A time of zero gives no spin.
+    os::WaitBudget const stated = os::stated_budget_of_process(nondet, 2_ms);
+    CRUCIBLE_FATAL_INVARIANT(stated.spin_ticks().raw()
+                             == spin::ticks_of(os::tick_rate_of_process(nondet), SpinBudget{2000000}).raw());
+    CRUCIBLE_FATAL_INVARIANT(stated.gap_ticks() == budget.gap_ticks()
+                             && stated.check_pauses() == budget.check_pauses());
+    CRUCIBLE_FATAL_INVARIANT(os::stated_budget_of_process(nondet, 0_ms).spin_ticks().raw() == 0);
 }
 
 // A budget of zero gives a deadline that passed, and the largest budget a

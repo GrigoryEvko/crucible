@@ -42,7 +42,7 @@ void wait_for_claim_publish(::foundation::core::Atomic<std::uint32_t>& state, st
         return ParkOutcome::woke;
     };
     WaitOutcome const outcome =
-        WaitEngine::spin_then_park(process_wait_facts.read_budget(), has_left_claim, park_on_word);
+        WaitEngine::spin_then_park(process_wait_facts.read_stated_budget(kShortSpin), has_left_claim, park_on_word);
     CRUCIBLE_FATAL_INVARIANT(outcome == WaitOutcome::held);
 }
 
