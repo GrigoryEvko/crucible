@@ -133,6 +133,7 @@ using ::foundation::core::mint_foreign_c_text;
 using ::foundation::core::mint_foreign_text;
 using ::foundation::core::mint_grow_text;
 using ::foundation::core::mint_static_text;
+using ::foundation::core::mint_text_of_bytes;
 using ::foundation::core::TextLiteral;
 using ::foundation::core::TextView;
 

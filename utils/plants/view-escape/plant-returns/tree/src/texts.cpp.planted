@@ -1,4 +1,4 @@
-// Each return names a local through a text of its bytes: mint_foreign_text of
+// Each return names a local through a text of its bytes: mint_text_of_bytes of
 // the bytes of a local, and a char pointer of a local that a cast through void
 // makes, which a door gives back as a text.
 #include <foundation/core/Algorithms.h>
@@ -15,7 +15,7 @@ struct Header {
 
 fc::ForeignText text_of_a_local() noexcept {
     Header const local{1, 2};
-    return fc::mint_foreign_text(fc::bytes(local));
+    return fc::mint_text_of_bytes(fc::bytes(local));
 }
 
 fc::TextView text_at(char const* first, unsigned long count) noexcept;

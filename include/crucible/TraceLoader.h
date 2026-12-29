@@ -586,7 +586,7 @@ take_trace_name_(::fixy::View<std::byte const>& rest) noexcept {
 // SCHEMA_NAME_MAX.  Complexity: constant.
 [[nodiscard]] inline ::fixy::Tagged<::fixy::TextView, ::fixy::tags::source::External>
 trace_name_text_(TraceName const& name) noexcept {
-    return ::fixy::mint_tagged<::fixy::tags::source::External>(::fixy::mint_foreign_text(name.characters));
+    return ::fixy::mint_tagged<::fixy::tags::source::External>(::fixy::mint_text_of_bytes(name.characters));
 }
 
 // The error of a load for a refusal of sanitize_schema_name.  take_trace_name_

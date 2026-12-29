@@ -30,7 +30,7 @@ template <class Directory>
                                                 ::fixy::CText name, std::size_t max_bytes) {
     ::fixy::GrowText text = ::fixy::mint_grow_text(max_bytes);
     const auto take_payload = [&ctx, &text](::fixy::View<std::byte const> payload) noexcept {
-        for (const char character : ::foundation::core::mint_foreign_text(payload).characters()) {
+        for (const char character : ::foundation::core::mint_text_of_bytes(payload).characters()) {
             text.append(ctx.cap().alloc, character).expect("the text of the framed log fits its bound");
         }
         text.append(ctx.cap().alloc, '\n').expect("the text of the framed log fits its bound");

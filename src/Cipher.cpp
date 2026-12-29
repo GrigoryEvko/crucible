@@ -266,7 +266,7 @@ template <class Ctx>
 // The characters of the payload of a frame of the log or of an index.  The
 // bytes come from a file, so each parse checks each character.
 [[nodiscard]] ::fixy::TextView record_text_(::fixy::View<std::byte const> payload) noexcept {
-    return ::foundation::core::mint_foreign_text(payload).characters();
+    return ::foundation::core::mint_text_of_bytes(payload).characters();
 }
 
 // The text before the first comma of a text, and the text after it, or

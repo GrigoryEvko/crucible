@@ -176,6 +176,7 @@ class TextCursorDoor final : ::foundation::NoObject<TextCursorDoor> {
 //     door in that header.
 //   - mint_foreign_text of foundation/core/Region.h checks the parts that a
 //     foreign ABI or a raw parameter gives, through ForeignTextDoor.
+//     mint_text_of_bytes takes the parts of a View, which proves them.
 class StaticTextDoor;
 class GrowTextDoor;
 class PathTextDoor;
@@ -349,8 +350,9 @@ public:
     [[nodiscard]] constexpr TextView view() const noexcept { return TextView{first_, size_}; }
 };
 
-// The characters of a run that a foreign ABI gives, which mint_foreign_text of
-// foundation/core/Region.h makes.  The type keeps the source of the
+// The characters of a run that a foreign ABI or a file gives, which
+// mint_foreign_text, mint_foreign_c_text and mint_text_of_bytes of
+// foundation/core/Region.h make.  The type keeps the source of the
 // characters: no door that takes a TextView takes a ForeignText, and the
 // provenance door of fixy/Tagged.h gives the characters only a tag that names
 // a boundary, such as ABIBoundary or External.  So no foreign text carries
@@ -360,8 +362,7 @@ public:
 class ForeignText {
     TextView characters_{};
 
-    // The door of mint_foreign_text of foundation/core/Region.h (the doors of
-    // a text above TextView).
+    // The door of those three mints (the doors of a text above TextView).
     friend class ForeignTextDoor;
 
     constexpr explicit ForeignText(TextView characters) noexcept : characters_{characters} {}

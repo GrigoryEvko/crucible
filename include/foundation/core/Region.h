@@ -110,8 +110,8 @@
 //                       the element is a value
 //   mint_foreign_text(first, count)   the ForeignText of such a run of
 //                       characters, which keeps that source in its type
-//   mint_foreign_text(bytes)   the ForeignText of the bytes of a View of data
-//                       from outside, such as the image of a file, one
+//   mint_text_of_bytes(bytes)   the ForeignText of the bytes of a View of
+//                       data from outside, such as the image of a file, one
 //                       character for each byte.  The View proves the run,
 //                       so the mint checks nothing, and a call needs no
 //                       opt-out region
@@ -2640,17 +2640,18 @@ enum class ForeignCTextRefusal : std::uint8_t {
 // pointer, or the refusal.
 using ForeignCText = Result<Option<ForeignText>, ForeignCTextRefusal>;
 
-// The door of mint_foreign_text to the raw constructors of a TextView and a
-// ForeignText (the doors of a text of foundation/core/Text.h).  Its members
-// are private, and the two forms of mint_foreign_text and mint_foreign_c_text
-// are its friends.  The invariant: the mint of the parts checks the count and
-// the null pointer before it calls the door, the mint of a C text gives the
-// count of the characters before the zero that it found, and the mint of the
-// bytes of a View gives the first byte and the count of a View.  A home owner
-// row of utils/rule-table.txt keeps this definition in this header.
+// The door of the mints of a ForeignText to the raw constructors of a TextView
+// and a ForeignText (the doors of a text of foundation/core/Text.h).  Its
+// members are private, and mint_foreign_text, mint_text_of_bytes and
+// mint_foreign_c_text are its friends.  The invariant: the mint of the parts
+// checks the count and the null pointer before it calls the door, the mint of
+// a C text gives the count of the characters before the zero that it found,
+// and the mint of the bytes of a View gives the first byte and the count of a
+// View.  A home owner row of utils/rule-table.txt keeps this definition in
+// this header.
 class ForeignTextDoor final : ::foundation::NoObject<ForeignTextDoor> {
     friend ForeignText mint_foreign_text(char const* first, ElementCount count) noexcept;
-    friend ForeignText mint_foreign_text(View<std::byte const> bytes) noexcept;
+    friend ForeignText mint_text_of_bytes(View<std::byte const> bytes) noexcept;
     friend constexpr ForeignCText mint_foreign_c_text(char const* first, ElementCount bound) noexcept;
 
     [[nodiscard]] static constexpr ForeignText text_(char const* first, std::size_t size) noexcept {
@@ -2687,7 +2688,7 @@ class ForeignTextDoor final : ::foundation::NoObject<ForeignTextDoor> {
 // each byte.  The View proves the count and the run, so the mint checks
 // nothing, and the text borrows the run as the View does.  So a reader checks
 // such characters in place, with no copy.  Complexity: constant.
-[[nodiscard]] inline ForeignText mint_foreign_text(View<std::byte const> bytes) noexcept {
+[[nodiscard]] inline ForeignText mint_text_of_bytes(View<std::byte const> bytes) noexcept {
     return ForeignTextDoor::text_of_bytes_(bytes);
 }
 
