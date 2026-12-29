@@ -140,6 +140,39 @@ error frame_stores src/frame_stores.cpp:84 | this function stores a borrow of th
 error frame_stores src/frame_stores.cpp:91 | this function stores a borrow of the local items into the object of the member function, and the borrowed object can end before the object that keeps the borrow
 text frame_stores | a body that this call reaches keeps the borrow in that object
 
+# In the unit second_names the store goes through a second name of an object of the
+# caller: the pointer this in a local (28), a local reference (35), one to a holder (41), a
+# reference to a reference (48), one of two objects (54), a local pointer that the body
+# sets again (61), one of two addresses (67), a name of a structured binding (73), a second
+# name of such a name (81), a Ref (88), the arrow of a Ref (137), and a reference that a
+# call gives (93).  In a
+# closure it is a second name of a capture by reference (100), one of a capture by value
+# (109), and the pointer this as a capture (128).  A call takes the second name of a list
+# and appends the View (118).  A walk that reads only the names of the parameters gives no
+# line of these.  The rule quarantine names each local pointer.
+compile second_names src/second_names.cpp errors=second_names
+flag second_names -freflection
+exit second_names fail
+finding second_names quarantine raw-pointer-object src/second_names.cpp:27:22 | self
+finding second_names quarantine raw-pointer-object src/second_names.cpp:59:11 | name
+finding second_names quarantine raw-pointer-object src/second_names.cpp:66:17 | name
+finding second_names view-escape stored-borrow src/second_names.cpp:28:34 | borrow of the local local into the object of the member function
+finding second_names view-escape stored-borrow src/second_names.cpp:35:23 | borrow of the local local into the parameter out
+finding second_names view-escape stored-borrow src/second_names.cpp:41:30 | borrow of the local local into the parameter out
+finding second_names view-escape stored-borrow src/second_names.cpp:48:23 | borrow of the local local into the parameter out
+finding second_names view-escape stored-borrow src/second_names.cpp:54:23 | borrow of the local local into the parameter out
+finding second_names view-escape stored-borrow src/second_names.cpp:61:24 | borrow of the local local into the parameter out
+finding second_names view-escape stored-borrow src/second_names.cpp:67:24 | borrow of the local local into the parameter out
+finding second_names view-escape stored-borrow src/second_names.cpp:73:23 | borrow of the local local into the parameter out
+finding second_names view-escape stored-borrow src/second_names.cpp:81:23 | borrow of the local local into the parameter out
+finding second_names view-escape stored-borrow src/second_names.cpp:88:24 | borrow of the local local into the parameter out
+finding second_names view-escape stored-borrow src/second_names.cpp:93:35 | borrow of the local local into the parameter out
+finding second_names view-escape stored-borrow src/second_names.cpp:100:27 | borrow of the local local into the capture out
+finding second_names view-escape stored-borrow src/second_names.cpp:109:27 | borrow of the local local into the closure object
+finding second_names view-escape stored-borrow src/second_names.cpp:118:34 | borrow of the local local into the parameter out
+finding second_names view-escape stored-borrow src/second_names.cpp:128:36 | borrow of the local local into the object of the member function
+finding second_names view-escape stored-borrow src/second_names.cpp:137:30 | borrow of the local local into the parameter out
+
 # A closure stores a borrow of its own parameter by value or of its own local
 # into an object of its caller that it captures by reference: an arm of an
 # rvalue match of an Option that stores into a keeper (41), a generic arm (52),

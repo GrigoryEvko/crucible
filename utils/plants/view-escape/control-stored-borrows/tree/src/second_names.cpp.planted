@@ -1,0 +1,96 @@
+// Each store goes through a second name, and no View outlives its array.  The name names a
+// local that ends with the array, or the View names an array of the caller.  A binding over
+// a copy names a part of that copy.  An arm of match stores a View of the caller through the
+// pointer this.
+#include <foundation/core/Array.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/List.h>
+#include <foundation/core/Ref.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using View = fc::View<int const>;
+using Numbers = fc::FixedArray<int, 4>;
+
+struct Notes {
+    View first{};
+    View second{};
+
+    View& give_first() noexcept { return first; }
+
+    void store_through_this(View value) noexcept {
+        Notes* const self = this;
+        self->first = value;
+    }
+};
+
+unsigned long store_in_a_local() noexcept {
+    Numbers const local{};
+    Notes notes{};
+    Notes& name = notes;
+    name.second = local.view();
+    Notes* const pointer = &notes;
+    pointer->first = local.view();
+    notes.give_first() = local.view();
+    auto const ref = fc::to(notes.first);
+    *ref = local.view();
+    return notes.first.size() + notes.second.size();
+}
+
+unsigned long store_in_one_of_two_locals(bool is_first) noexcept {
+    Numbers const local{};
+    View left{};
+    View right{};
+    View& name = is_first ? left : right;
+    name = local.view();
+    View* const pointer = is_first ? &right : &left;
+    *pointer = local.view();
+    return left.size() + right.size();
+}
+
+unsigned long store_in_a_copy(Notes const& given) noexcept {
+    Numbers const local{};
+    auto [left, right] = given;
+    left = local.view();
+    View& name = right;
+    name = local.view();
+    return left.size() + right.size();
+}
+
+inline void store_a_view_of_the_caller(Notes& out, View value) noexcept {
+    Notes& name = out;
+    name.first = value;
+    auto& [left, right] = out;
+    left = value;
+    right = left;
+    View* const pointer = &out.second;
+    *pointer = value;
+}
+
+View& give_a_part(Notes& notes) noexcept {
+    auto& [left, right] = notes;
+    static_cast<void>(right.size());
+    return left;
+}
+
+unsigned long store_in_each_turn() noexcept {
+    Numbers const local{};
+    fc::FixedList<View, 2> views{};
+    for (int turn = 0; turn < 2; ++turn) {
+        fc::FixedList<View, 2>& name = views;
+        static_cast<void>(name.append(local.view()));
+    }
+    return views.size();
+}
+
+struct Arms {
+    View first{};
+
+    void store_in_an_arm(View const& value) noexcept {
+        fc::Option<int>::some(1).match([this, &value](int) noexcept { first = value; }, [] noexcept {});
+    }
+};
+
+}  // namespace planted

@@ -1,0 +1,140 @@
+// A function stores a View of its own array into an object of the caller through a second
+// name of that object.  The name is a local reference, a reference to a reference, one of
+// two objects, a local pointer, the pointer this, a name of a structured binding, a Ref, or
+// a reference that a call gives.  A closure has three more: a second name of a capture by
+// reference, one of a capture by value, and the pointer this as a capture.  A call takes a
+// second name of a list and the View together.
+#include <foundation/core/Array.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/List.h>
+#include <foundation/core/Ref.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using View = fc::View<int const>;
+using Numbers = fc::FixedArray<int, 4>;
+
+struct Notes {
+    View first{};
+    View second{};
+
+    View& give_first() noexcept { return first; }
+
+    void store_through_this() noexcept {
+        Numbers const local{};
+        Notes* const self = this;
+        self->first = local.view();
+    }
+};
+
+void store_through_a_reference(View& out) noexcept {
+    Numbers const local{};
+    View& name = out;
+    name = local.view();
+}
+
+void store_in_a_member(Notes& out) noexcept {
+    Numbers const local{};
+    Notes& name = out;
+    name.second = local.view();
+}
+
+void store_through_two_names(View& out) noexcept {
+    Numbers const local{};
+    View& name = out;
+    View& next = name;
+    next = local.view();
+}
+
+void store_in_one_of_two(View& out, Notes& notes, bool is_first) noexcept {
+    Numbers const local{};
+    View& name = is_first ? out : notes.first;
+    name = local.view();
+}
+
+void store_through_a_pointer(Notes& out) noexcept {
+    Numbers const local{};
+    View* name = &out.second;
+    name = &out.first;
+    *name = local.view();
+}
+
+void store_through_one_of_two_pointers(View& out, Notes& notes, bool is_first) noexcept {
+    Numbers const local{};
+    View* const name = is_first ? &out : &notes.first;
+    *name = local.view();
+}
+
+void store_through_a_binding(Notes& out) noexcept {
+    Numbers const local{};
+    auto& [left, right] = out;
+    left = local.view();
+    static_cast<void>(right.size());
+}
+
+void store_through_a_name_of_a_binding(Notes& out) noexcept {
+    Numbers const local{};
+    auto& [left, right] = out;
+    View& name = right;
+    name = local.view();
+    static_cast<void>(left.size());
+}
+
+void store_through_a_ref(View& out) noexcept {
+    Numbers const local{};
+    auto const name = fc::to(out);
+    *name = local.view();
+}
+
+void store_through_a_call(Notes& out) noexcept {
+    Numbers const local{};
+    out.give_first() = local.view();
+}
+
+void store_through_a_capture(View& out) noexcept {
+    auto const store = [&out]() noexcept {
+        Numbers const local{};
+        View& name = out;
+        name = local.view();
+    };
+    store();
+}
+
+unsigned long store_in_a_closure() noexcept {
+    auto store = [kept = View{}]() mutable noexcept {
+        Numbers const local{};
+        View& name = kept;
+        name = local.view();
+        return kept.size();
+    };
+    return store();
+}
+
+void append_through_a_name(fc::FixedList<View, 2>& out) noexcept {
+    Numbers const local{};
+    fc::FixedList<View, 2>& name = out;
+    static_cast<void>(name.append(local.view()));
+}
+
+struct Arms {
+    View first{};
+
+    void store_in_an_arm() noexcept {
+        fc::Option<int>::some(1).match(
+            [this](int) noexcept {
+                Numbers const local{};
+                first = local.view();
+            },
+            [] noexcept {});
+    }
+};
+
+void store_through_an_arrow(Notes& out) noexcept {
+    Numbers const local{};
+    auto const name = fc::to(out);
+    name->first = local.view();
+}
+
+}  // namespace planted

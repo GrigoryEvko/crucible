@@ -30,6 +30,21 @@ compile frame_stores src/frame_stores.cpp
 flag frame_stores -freflection
 exit frame_stores pass
 
+# In the unit second_names each store through a second name keeps a borrow that lives long
+# enough.  The name names a local that ends with the array, or the View names an array of
+# the caller.  A name of a binding over a copy names a part of the copy.  An arm of match
+# stores a View of the caller through the pointer this.  A judge that takes this capture
+# for an object of static storage refuses the arm.  The rule quarantine names each local
+# pointer.
+
+compile second_names src/second_names.cpp
+flag second_names -freflection
+exit second_names pass
+finding second_names quarantine raw-pointer-object src/second_names.cpp:24:22 | self
+finding second_names quarantine raw-pointer-object src/second_names.cpp:34:18 | pointer
+finding second_names quarantine raw-pointer-object src/second_names.cpp:48:17 | pointer
+finding second_names quarantine raw-pointer-object src/second_names.cpp:68:17 | pointer
+
 # An object of an empty class goes to a call as a tag, and the result names no
 # object, so a constructor that keeps the result keeps no borrow.
 

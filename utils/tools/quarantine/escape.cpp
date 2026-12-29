@@ -171,8 +171,20 @@
 //   stored value has the origins of a returned value.  So an arm of a match
 //   that stores a borrow of its payload into a keeper that it captures by
 //   reference is a finding, as the same store through a parameter by
-//   reference is.  A store through a local pointer or through a local
-//   reference names no such object, so the rule does not read it.
+//   reference is.
+//   The target of a store can also be a second name of such an object: a local
+//   reference, a local pointer, the pointer this as a capture of a closure, a
+//   name of a structured binding over a reference, or a reference or a pointer
+//   that a call gives, as a Ref and its arrow do.  Then the walk of the origins
+//   gives each object that the name can name (add_places), and one object
+//   outside the frame makes the store count.  A name keeps each object that the
+//   body gives it, in no order, so a pointer that first names an object of the
+//   caller and then a local counts as a name of the two (fail closed).
+//   The rule does not follow a name that a local class holds: a reference
+//   member of a local object that names a View of the caller, and a store
+//   through that member.  The walk keeps one set of origins for a whole
+//   object, so it does not tell the object that the member names from a borrow
+//   that a different member holds (fail open).
 //   An object of static or thread storage also outlives each caller.  So for a
 //   store into such an object, the walk gives the objects of the caller as
 //   origins too: a parameter by reference, a capture by reference and the
@@ -1273,6 +1285,47 @@ tree holder_class(tree call, tree callee, int index) {
     return !is_const || holds_mutable_borrow(holder, visited, 0) ? holder : NULL_TREE;
 }
 
+// True for the proxy of a capture by value: its value is a field of the
+// closure that is no reference.  A capture by reference names an object of
+// the caller.
+bool is_value_capture(tree proxy) {
+    tree value = tree_strip_any_location_wrapper(DECL_VALUE_EXPR(proxy));
+    if (value == NULL_TREE || TREE_CODE(value) != COMPONENT_REF) {
+        return false;
+    }
+    tree field = TREE_OPERAND(value, 1);
+    return TREE_CODE(field) == FIELD_DECL && TREE_CODE(TREE_TYPE(field)) != REFERENCE_TYPE;
+}
+
+// True for the proxy of a capture by reference of a closure.  It names an
+// object of the caller of the closure, as a parameter by reference does, and
+// the front end reads it through a dereference too.
+bool is_reference_capture(tree decl) {
+    return decl != NULL_TREE && VAR_P(decl) && DECL_HAS_VALUE_EXPR_P(decl) && is_capture_proxy(decl)
+        && !is_value_capture(decl);
+}
+
+// True for the proxy of a capture by value of a closure.  Its value is a field
+// of the closure object, read through the object parameter of the call
+// operator.
+bool is_value_capture_proxy(tree decl) {
+    return decl != NULL_TREE && VAR_P(decl) && DECL_HAS_VALUE_EXPR_P(decl) && is_capture_proxy(decl)
+        && is_value_capture(decl);
+}
+
+// The member or the element that a name of a structured binding over a
+// reference names, or null for each other object.  A name of a binding over a
+// copy names a part of that copy, so it is a local.
+tree bound_part(tree decl) {
+    if (!VAR_P(decl) || !DECL_HAS_VALUE_EXPR_P(decl) || is_capture_proxy(decl) || !DECL_DECOMPOSITION_P(decl)
+        || DECL_DECOMP_IS_BASE(decl)) {
+        return NULL_TREE;
+    }
+    tree const hidden = DECL_DECOMP_BASE(decl);
+    bool const is_reference = hidden != NULL_TREE && TREE_CODE(TREE_TYPE(hidden)) == REFERENCE_TYPE;
+    return is_reference ? DECL_VALUE_EXPR(decl) : NULL_TREE;
+}
+
 // The origins of the expressions of one function (the origins).
 class OriginWalk {
 public:
@@ -1298,18 +1351,6 @@ public:
             return false;
         }
         return !is_capture_proxy(decl) || is_value_capture(decl);
-    }
-
-    // True for the proxy of a capture by value: its value is a field of the
-    // closure that is no reference.  A capture by reference names an object of
-    // the caller.
-    static bool is_value_capture(tree proxy) {
-        tree value = tree_strip_any_location_wrapper(DECL_VALUE_EXPR(proxy));
-        if (value == NULL_TREE || TREE_CODE(value) != COMPONENT_REF) {
-            return false;
-        }
-        tree field = TREE_OPERAND(value, 1);
-        return TREE_CODE(field) == FIELD_DECL && TREE_CODE(TREE_TYPE(field)) != REFERENCE_TYPE;
     }
 
     // Records the origins of each local that holds a borrow, and the object of
@@ -1482,6 +1523,17 @@ public:
         }
         switch (TREE_CODE(object)) {
             case VAR_DECL: {
+                tree const part = bound_part(object);
+                if (part != NULL_TREE) {
+                    add_object(part, out, depth + 1);
+                    return;
+                }
+                // A capture by reference names an object of the caller, as a
+                // parameter by reference does.
+                if (reads_reference_parameters_ && is_reference_capture(object)) {
+                    out.push_back(object);
+                    return;
+                }
                 if (TREE_CODE(TREE_TYPE(object)) == REFERENCE_TYPE) {
                     auto found = reference_objects_.find(DECL_UID(object));
                     if (found != reference_objects_.end()) {
@@ -2153,6 +2205,11 @@ private:
         if (!can_hold_borrow(TREE_TYPE(decl))) {
             return;
         }
+        if (TREE_CODE(TREE_TYPE(decl)) == POINTER_TYPE && can_hold_borrow(TREE_TYPE(TREE_TYPE(decl)))) {
+            std::vector<tree> places;
+            add_places(value, places, 0);
+            add_new(pointer_places_[DECL_UID(decl)], places);
+        }
         // A reference value gives the borrows of the object that it names
         // (add_held_origins), and an address also names its object, as the
         // initialization of a reference member binds it.  The arm of an
@@ -2267,6 +2324,38 @@ private:
     }
 
 public:
+    // The objects that the reference or the pointer value VALUE names as the
+    // place of a store (the stores).  A local pointer names each object whose
+    // address the body gives it.  Its origins also hold the borrows of those
+    // objects, which are no place of the store, so the places have a set of
+    // their own.  Complexity: linear in the nodes of VALUE.
+    void add_places(tree value, std::vector<tree>& out, int depth) {
+        tree const stripped = strip_conversions(value);
+        if (stripped == NULL_TREE || TREE_TYPE(stripped) == NULL_TREE || !POINTER_TYPE_P(TREE_TYPE(stripped))) {
+            return;
+        }
+        if (depth > kEscapeDepth) {
+            out.push_back(error_mark_node);
+        } else if (TREE_CODE(stripped) == ADDR_EXPR) {
+            add_object(TREE_OPERAND(stripped, 0), out, depth + 1);
+        } else if (TREE_CODE(TREE_TYPE(stripped)) == REFERENCE_TYPE) {
+            add_object(stripped, out, depth + 1);
+        } else if (TREE_CODE(stripped) == COND_EXPR) {
+            add_places(TREE_OPERAND(stripped, 1), out, depth + 1);
+            add_places(TREE_OPERAND(stripped, 2), out, depth + 1);
+        } else if (TREE_CODE(stripped) == CALL_EXPR) {
+            // A call that gives a pointer, as the arrow of a Ref does.
+            add_call_origins(stripped, out, depth + 1, CallRead::address);
+        } else if (is_this_parameter(stripped)) {
+            out.push_back(stripped);
+        } else if (VAR_P(stripped)) {
+            auto found = pointer_places_.find(DECL_UID(stripped));
+            if (found != pointer_places_.end()) {
+                out.insert(out.end(), found->second.begin(), found->second.end());
+            }
+        }
+    }
+
     // True when the walk gives each parameter by reference that an origin
     // names too, for the borrowed parameters, and not only the objects that
     // end with the frame.
@@ -2283,6 +2372,7 @@ private:
     std::unordered_map<unsigned, std::vector<tree>> local_origins_;
     std::unordered_map<unsigned, std::vector<tree>> reference_objects_;
     std::unordered_map<unsigned, std::vector<tree>> reference_origins_;
+    std::unordered_map<unsigned, std::vector<tree>> pointer_places_;
     // The kept answers about the calls (add_call_answer).  The walk of one body
     // holds them, so no collection runs between two reads of a key.
     std::map<std::pair<tree, CallQuestion>, std::vector<tree>> call_answers_;
@@ -2351,13 +2441,25 @@ void check_return(const ReturnWalk& walk, tree current) {
     }
 }
 
+// The place that a store writes (the stores).  OBJECT is the object outside the
+// frame that the target names itself: the parameter by reference, the proxy of
+// a capture by reference, the object parameter this, or the object of static or
+// thread storage.  When OBJECT is null, NAME is the reference or the pointer
+// value through which the target names its object, or null for a target that is
+// an object of the frame.
+struct StorePlace {
+    tree object = NULL_TREE;
+    tree name = NULL_TREE;
+
+    // True for a place that can be an object outside the frame.
+    bool can_be_outside() const { return object != NULL_TREE || name != NULL_TREE; }
+};
+
 // One store of a value that holds a borrow into an object that outlives the
-// frame (the stores).  PLACE is the parameter by reference, the proxy of a
-// capture by reference, the object parameter this, or the object of static or
-// thread storage that the store writes.  VALUE is the stored value, or the call of a constructor that
-// builds the object in place.
+// frame (the stores).  VALUE is the stored value, or the call of a constructor
+// that builds the object in place.
 struct Store {
-    tree place = NULL_TREE;
+    StorePlace place{};
     tree value = NULL_TREE;
     bool is_construction = false;
     location_t location = UNKNOWN_LOCATION;
@@ -2369,22 +2471,6 @@ struct Store {
     int holder_index = -1;
     tree holder = NULL_TREE;
 };
-
-// True for the proxy of a capture by reference of a closure.  It names an
-// object of the caller of the closure, as a parameter by reference does, and
-// the front end reads it through a dereference too.
-bool is_reference_capture(tree decl) {
-    return decl != NULL_TREE && VAR_P(decl) && DECL_HAS_VALUE_EXPR_P(decl) && is_capture_proxy(decl)
-        && !OriginWalk::is_value_capture(decl);
-}
-
-// True for the proxy of a capture by value of a closure.  Its value is a field
-// of the closure object, read through the object parameter of the call
-// operator.
-bool is_value_capture_proxy(tree decl) {
-    return decl != NULL_TREE && VAR_P(decl) && DECL_HAS_VALUE_EXPR_P(decl) && is_capture_proxy(decl)
-        && OriginWalk::is_value_capture(decl);
-}
 
 // True for the object parameter of the call operator of a closure: the first
 // parameter of a member function of a closure type.  The front end names it
@@ -2401,41 +2487,60 @@ bool is_closure_object_parameter(tree decl) {
     return owner != NULL_TREE && TYPE_P(owner) && LAMBDA_TYPE_P(owner);
 }
 
-// True for the object parameter of a member function, also of the call
-// operator of a closure.
-bool is_member_object_parameter(tree decl) { return is_this_parameter(decl) || is_closure_object_parameter(decl); }
-
-// The object outside the frame that the lvalue TARGET names, through its
-// members and its elements: a parameter by reference, the object parameter of
-// a member function, an object of the caller that a closure captures by
-// reference, or an object of static or thread storage.  A capture by value is
-// a member of the closure object, so its place is the object parameter of the
-// call operator.  Null for each other target, such as a local.  With
-// IS_ADDRESS, TARGET is the address of the object, as the object argument of
-// an assignment operator or a constructor is.  The front end reads a parameter
-// by reference and a capture by reference through a dereference, and the
-// address of the object is the parameter or the proxy itself.
-tree outer_place_of(tree target, bool is_address) {
-    target = strip_conversions(target);
-    if (target == NULL_TREE) {
-        return NULL_TREE;
+// True for the pointer this of a member function, also as a capture of a closure
+// in its body.  A capture of the object itself holds a copy, and the front end
+// gives that capture the address of the copy as its value.
+bool is_this_pointer(tree decl) {
+    if (decl == NULL_TREE || !is_this_parameter(decl) || TREE_CODE(TREE_TYPE(decl)) != POINTER_TYPE) {
+        return false;
     }
+    tree const value =
+        VAR_P(decl) && DECL_HAS_VALUE_EXPR_P(decl) ? strip_conversions(DECL_VALUE_EXPR(decl)) : NULL_TREE;
+    return value == NULL_TREE || TREE_CODE(value) != ADDR_EXPR;
+}
+
+// True for a declaration that names an object of the caller: a parameter by
+// reference, the object parameter of a call operator, the pointer this, or a
+// capture by reference of a closure.
+bool names_object_of_caller(tree decl) {
+    bool const is_parameter = decl != NULL_TREE && TREE_CODE(decl) == PARM_DECL
+                           && (is_closure_object_parameter(decl) || TREE_CODE(TREE_TYPE(decl)) == REFERENCE_TYPE);
+    return is_parameter || is_this_pointer(decl) || is_reference_capture(decl);
+}
+
+// The place that the reference or the pointer value VALUE names: the object of
+// a declaration that names an object of the caller, or the name itself for
+// each other value.  A pointer parameter gives no place.
+StorePlace place_of_name(tree value) {
+    if (names_object_of_caller(value)) {
+        return StorePlace{value, NULL_TREE};
+    }
+    bool const is_name = value != NULL_TREE && TREE_CODE(value) != PARM_DECL && TREE_TYPE(value) != NULL_TREE
+                      && POINTER_TYPE_P(TREE_TYPE(value));
+    return StorePlace{NULL_TREE, is_name ? value : NULL_TREE};
+}
+
+// The place that the lvalue TARGET names, through its members and its elements
+// (StorePlace).  A capture by value is a member of the closure object, so its
+// place is the object parameter of the call operator, and a name of a
+// structured binding over a reference is a member of the object of that
+// reference.  With IS_ADDRESS, TARGET is the address of the object, as the
+// object argument of an assignment operator or a constructor is.  The front
+// end reads a parameter by reference and a capture by reference through a
+// dereference, and the address of the object is the parameter or the proxy
+// itself.
+StorePlace store_place_of(tree target, bool is_address) {
+    target = strip_conversions(target);
     if (is_address) {
-        if (TREE_CODE(target) == PARM_DECL) {
-            bool const is_outer = is_member_object_parameter(target) || TREE_CODE(TREE_TYPE(target)) == REFERENCE_TYPE;
-            return is_outer ? target : NULL_TREE;
-        }
-        if (is_reference_capture(target)) {
-            return target;
-        }
-        if (TREE_CODE(target) != ADDR_EXPR) {
-            return NULL_TREE;
+        if (target == NULL_TREE || TREE_CODE(target) != ADDR_EXPR) {
+            return place_of_name(target);
         }
         target = strip_conversions(TREE_OPERAND(target, 0));
     }
     for (int depth = 0; target != NULL_TREE && depth < kEscapeDepth; ++depth) {
-        if (is_value_capture_proxy(target)) {
-            target = strip_conversions(DECL_VALUE_EXPR(target));
+        tree const part = is_value_capture_proxy(target) ? DECL_VALUE_EXPR(target) : bound_part(target);
+        if (part != NULL_TREE) {
+            target = strip_conversions(part);
             continue;
         }
         if (TREE_CODE(target) != COMPONENT_REF && TREE_CODE(target) != ARRAY_REF) {
@@ -2444,19 +2549,14 @@ tree outer_place_of(tree target, bool is_address) {
         target = strip_conversions(TREE_OPERAND(target, 0));
     }
     if (target == NULL_TREE) {
-        return NULL_TREE;
+        return StorePlace{};
     }
     if (TREE_CODE(target) == INDIRECT_REF) {
-        tree object = strip_conversions(TREE_OPERAND(target, 0));
-        bool const is_outer =
-            (object != NULL_TREE && TREE_CODE(object) == PARM_DECL
-             && (is_member_object_parameter(object) || TREE_CODE(TREE_TYPE(object)) == REFERENCE_TYPE))
-            || is_reference_capture(object);
-        return is_outer ? object : NULL_TREE;
+        return place_of_name(strip_conversions(TREE_OPERAND(target, 0)));
     }
     bool const is_static =
         VAR_P(target) && (TREE_STATIC(target) || DECL_EXTERNAL(target) || DECL_THREAD_LOCAL_P(target));
-    return is_static ? target : NULL_TREE;
+    return StorePlace{is_static ? target : NULL_TREE, NULL_TREE};
 }
 
 // Adds to STORES each store of the node CURRENT of a body into an object
@@ -2469,15 +2569,15 @@ void collect_store(tree current, std::vector<Store>& stores) {
     location_t const location = EXPR_HAS_LOCATION(current) ? EXPR_LOCATION(current) : UNKNOWN_LOCATION;
     if (TREE_CODE(current) == INIT_EXPR || TREE_CODE(current) == MODIFY_EXPR) {
         tree target = TREE_OPERAND(current, 0);
-        tree place = outer_place_of(target, false);
-        if (place != NULL_TREE && can_hold_borrow(TREE_TYPE(target))) {
+        StorePlace const place = store_place_of(target, false);
+        if (place.can_be_outside() && can_hold_borrow(TREE_TYPE(target))) {
             stores.push_back(Store{place, TREE_OPERAND(current, 1), false, location});
         }
         return;
     }
     if (TREE_CODE(current) == AGGR_INIT_EXPR) {
-        tree place = outer_place_of(AGGR_INIT_EXPR_SLOT(current), false);
-        if (place != NULL_TREE && can_hold_borrow(TREE_TYPE(AGGR_INIT_EXPR_SLOT(current)))) {
+        StorePlace const place = store_place_of(AGGR_INIT_EXPR_SLOT(current), false);
+        if (place.can_be_outside() && can_hold_borrow(TREE_TYPE(AGGR_INIT_EXPR_SLOT(current)))) {
             stores.push_back(Store{place, current, true, location});
         }
     } else if (TREE_CODE(current) != CALL_EXPR) {
@@ -2489,8 +2589,8 @@ void collect_store(tree current, std::vector<Store>& stores) {
     // other argument (the stores into a holder).
     for (int index = 0; argument_count(current) >= 2 && index < argument_count(current); ++index) {
         tree const holder = holder_class(current, callee, index);
-        tree const place = holder != NULL_TREE ? outer_place_of(argument_at(current, index), true) : NULL_TREE;
-        if (place != NULL_TREE) {
+        StorePlace const place = holder != NULL_TREE ? store_place_of(argument_at(current, index), true) : StorePlace{};
+        if (place.can_be_outside()) {
             stores.push_back(Store{place, current, false, location, false, index, holder});
         }
     }
@@ -2510,8 +2610,8 @@ void collect_store(tree current, std::vector<Store>& stores) {
     if (object_type == NULL_TREE || !POINTER_TYPE_P(object_type)) {
         return;
     }
-    tree place = outer_place_of(object, true);
-    if (place != NULL_TREE && can_hold_borrow(TREE_TYPE(object_type))) {
+    StorePlace const place = store_place_of(object, true);
+    if (place.can_be_outside() && can_hold_borrow(TREE_TYPE(object_type))) {
         tree value = is_assignment ? argument_at(current, 1) : current;
         stores.push_back(Store{place, value, is_construction, location, is_assignment});
     }
@@ -2521,10 +2621,13 @@ void collect_store(tree current, std::vector<Store>& stores) {
 
 // The text of the object outside the frame of a store.
 std::string place_text(tree place) {
-    if (TREE_CODE(place) == PARM_DECL && is_this_parameter(place)) {
+    if (is_beyond_bound(place)) {
+        return "an object behind the depth bound of the walk";
+    }
+    if (is_this_pointer(place)) {
         return "the object of the member function";
     }
-    if (is_closure_object_parameter(place)) {
+    if (is_closure_object_parameter(place) || is_value_capture_proxy(place)) {
         return "the closure object";
     }
     std::string const name = DECL_NAME(place) != NULL_TREE ? identifier_text(DECL_NAME(place)) : "(unnamed)";
@@ -2555,14 +2658,38 @@ std::unordered_set<location_t> call_stores;
 // of live.cpp).
 std::unordered_set<location_t> body_stores;
 
+// The object outside the frame that the place PLACE of a store names, or null
+// (the stores).  A name can name more than one object, and one of them outside
+// the frame is enough.  A capture by value is a member of the closure object,
+// which outlives the call.  An object behind the depth bound of the walk counts as
+// one outside the frame (fail closed).  Complexity: the walk of the name.
+tree outer_object_of(OriginWalk& origins, const StorePlace& place) {
+    if (place.object != NULL_TREE) {
+        return place.object;
+    }
+    std::vector<tree> named;
+    origins.add_places(place.name, named, 0);
+    for (tree object : named) {
+        if (is_beyond_bound(object) || names_object_of_caller(object) || is_value_capture_proxy(object)) {
+            return object;
+        }
+    }
+    return NULL_TREE;
+}
+
 // Gives the line stored-borrow for each store of STORES whose value has an
 // origin that can end before the object of the store (the stores): an origin
 // that ends with the frame, and for an object of static or thread storage each
 // origin that does not outlive it, such as an object of the caller.  A store
 // into the object of a move or a copy takes the borrows of its source
-// parameter.
+// parameter.  A store through a name of two or more objects of the caller gives
+// one line, which names the first one.
 void check_stores(OriginWalk& origins, const std::vector<Store>& stores, tree function) {
     for (const Store& store : stores) {
+        tree const kept_in = outer_object_of(origins, store.place);
+        if (kept_in == NULL_TREE) {
+            continue;
+        }
         std::vector<tree> found;
         if (store.holder_index >= 0) {
             origins.add_store_origins(store.value, store.holder_index, store.holder, found, 0);
@@ -2573,13 +2700,13 @@ void check_stores(OriginWalk& origins, const std::vector<Store>& stores, tree fu
         } else {
             origins.add_origins(store.value, found, 0);
         }
-        bool const is_static_place = VAR_P(store.place) && !is_reference_capture(store.place);
+        bool const is_static_place = VAR_P(kept_in) && !is_capture_proxy(kept_in);
         for (tree origin : found) {
-            if (origin == NULL_TREE || origin == store.place) {
+            if (origin == NULL_TREE || origin == kept_in) {
                 continue;
             }
             bool const ends_first =
-                origins.ends_with_frame(origin) || (is_static_place && !outlives_static_place(origin, store.place));
+                origins.ends_with_frame(origin) || (is_static_place && !outlives_static_place(origin, kept_in));
             if (!ends_first) {
                 continue;
             }
@@ -2587,7 +2714,7 @@ void check_stores(OriginWalk& origins, const std::vector<Store>& stores, tree fu
             Place place = place_of(location, Scope::quarantine);
             if (place.file != nullptr) {
                 add_finding(Kind::stored_borrow, nullptr, place,
-                            "borrow of " + object_text(origin) + " into " + place_text(store.place));
+                            "borrow of " + object_text(origin) + " into " + place_text(kept_in));
                 if (store.holder_index >= 0) {
                     call_stores.insert(place.spelling);
                 }

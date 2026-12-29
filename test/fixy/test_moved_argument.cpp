@@ -13,6 +13,7 @@
 #include <fixy/Ctx.h>
 #include <fixy/CyclicBuffer.h>
 #include <fixy/check/Check.h>
+#include <foundation/Quarantine.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Columns.h>
@@ -48,12 +49,12 @@ struct Large {
     ::fixy::FixedArray<double, 8> parts{};
 };
 
-// Writes a View of an array of this call into the argument.  The second name hides the
-// store from the quarantine plugin.
+// Writes a View of an array of this call into the argument.
 void store_a_local(Holder& other) noexcept {
     core::FixedArray<int, 4> const local{7, 7, 7, 7};
-    Holder& second = other;
-    second.note = local.view();
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[moved-argument-store](stored-borrow): the test proves that a body cannot reach the object of its caller through an argument that the caller moved, so the body leaves a View of its own array in the moved object.  The array ends with this call, and the moved object ends with the call of the door, so no code reads the View")
+    other.note = local.view();
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 }
 
 // The maker of a holder of its own key.  It writes its argument first.
