@@ -7657,7 +7657,8 @@ fixy_neg_compile_test(neg_mint_merge_result_holds_the_producers
 # A wait borrows an end for one call, and its condition keeps none past the scope of the mint.
 fixy_neg_compile_test(neg_merge_wait_keeps_its_end
   "static or thread storage duration holds a value of a scope brand, so the value outlives the call of its mint"
-  "slot_of")
+  "slot_of"
+  "this use reads lent#0 after a call of .* with lent#0, which can move it")
 fixy_neg_compile_test(neg_mint_merge_body_looks_at_the_consumer
   "use of deleted function .void fixy::concurrent::mint_merge\\("
   "It takes the object by reference and the list of the rights by value")

@@ -1,7 +1,8 @@
 // The condition of a wait gets the consumer of a merge channel for one call.  It moves the consumer
 // into an object of static storage duration, which outlives the scope of the mint and the lanes.  The
 // type of the consumer carries the brand of that scope, and the rule brand-escape of the quarantine
-// plugin refuses an object of static storage duration that holds a scope brand.
+// plugin refuses an object of static storage duration that holds a scope brand.  The wait also reads
+// the lent consumer after each call of the condition, so the rule view-escape refuses the move there.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
