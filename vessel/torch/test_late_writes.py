@@ -295,6 +295,7 @@ UNKNOWN = {
     "after the pattern": "re.Pattern.sub(PATTERN, atexit.unregister, 'x')",
     "as a key that a methodcaller holds": "operator.methodcaller('sort', key=TABLE['forget'])(words[:1]) is None",
     "in a dict after a star": "min(*[[words]], key=TABLE['forge' + END])",
+    "in a partial that a map calls": "next(map(functools.partial(max, key=TABLE['forget']), [words[:1]]))",
     "in a dict that iter() calls": "iter(TABLE['forget'], 1)",
 }
 # A class and an object that keep each question for ==, a hash or a truth, and a function whose module is the object.
@@ -652,6 +653,16 @@ CASES: dict[str, Case] = {
     "function map of a function that no table holds": Case(
         "import json\nencode = json.encoder.encode_basestring", "float(len(next(next(map(map, [encode], [['ab']])))))",
         "globals().update(encode=str)", has_plan=False),
+    # The code of these calls shows a list with the function, so the walk must watch each argument as a whole (_keep_whole).
+    "function in a list that lists the classes": Case(
+        "class Kind: pass\nclasses_of = type.__subclasses__", "2.0 + len(next(next(map(map, [classes_of], [[Kind]]))))",
+        "globals().update(late=type('Late', (Kind,), {}))", has_plan=False),
+    "function in a list with a special name": Case(
+        "config.__doc__, ask = '2.0', getattr", "float(next(next(map(map, [ask], [[config]], [['__doc__']]))))",
+        "setattr(config, '__do' + 'c__', '5.0')", has_plan=False),
+    "function in a list with a tensor": Case(
+        "config.table = torch.zeros(2, 3)", "float(next(next(map(map, [len], [[config.table]]))))", "config.table.resize_(5, 3)",
+        has_plan=False),
     "function that no table holds": Case(
         "", "2.0 if functools.cmp_to_key(lambda first, second: 0)(1) else 1.0", "None", has_plan=False),
     "function of a log": Case(
