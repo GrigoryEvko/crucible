@@ -30,7 +30,9 @@
 #include <foundation/Quarantine.h>
 #include <foundation/SlotCell.h>
 #include <foundation/ThreadSlot.h>
+#include <foundation/core/FpMode.h>
 #include <foundation/core/WindowStack.h>
+#include <foundation/os/FpControl.h>
 #include <foundation/reflect/Members.h>
 
 #include <c10/core/CPUAllocator.h>
@@ -3653,25 +3655,32 @@ struct CallTensors {
 // These modes run in Python above the dispatcher and change no key.
 // default_dtype is the element type that a new tensor and a Python number
 // take.
+// fp_mode is the rounding and the flush of subnormal numbers of the thread, which
+// torch.set_flush_denormal sets.  A kernel runs in the mode of the call in a replay
+// too.  But Python computes numbers in the forward, and a plan holds them as the mode
+// of the prepare gave them.
 //
 // is_recording is true while the gate of the record is open (RecordGate), and
 // included never holds its key.  A replay excludes that key, so the gate changes
-// no kernel of it, and has_same_kernels does not read it.
+// no kernel of it, and has_same_results does not read it.
 struct DispatchState {
     uint64_t included = 0;
     uint64_t excluded = 0;
     int64_t function_modes = 0;
     int64_t default_dtype = -1;
+    ::foundation::core::FpMode fp_mode{};
     bool is_recording = false;
 
-    [[nodiscard]] bool has_same_kernels(DispatchState const& other) const noexcept {
+    // True when a forward in the two states runs the same kernels on the same numbers of
+    // Python.
+    [[nodiscard]] bool has_same_results(DispatchState const& other) const noexcept {
         return included == other.included && excluded == other.excluded && function_modes == other.function_modes
-            && default_dtype == other.default_dtype;
+            && default_dtype == other.default_dtype && fp_mode == other.fp_mode;
     }
 };
 
-// The dispatch state of the calling thread.  O(1): three reads of the thread
-// and one of the process.
+// The dispatch state of the calling thread, which runs the Python of a forward.  O(1):
+// four reads of the thread and one of the process.
 //
 // PyTorch exports no function that gives the two key sets.  So this function
 // reads its thread-local variable, and no other function of this file does.
@@ -3683,6 +3692,7 @@ struct DispatchState {
                          .excluded = keys.excluded_.raw_repr(),
                          .function_modes = at::impl::PythonTorchFunctionTLS::stack_len(),
                          .default_dtype = static_cast<int8_t>(c10::get_default_dtype_as_scalartype()),
+                         .fp_mode = ::foundation::os::FpControlWord::read().mode(),
                          .is_recording = keys.included_.has(c10::DispatchKey::Crucible)};
 }
 
@@ -4382,7 +4392,7 @@ static void drop_plan(PlanPlace place) noexcept {
                                        crucible::Vigil const& vigil, at::Tensor& result) {
     if (args.size() != plan.n_args || has_equal_arguments(args)) return CRUCIBLE_REPLAY_BINDING;
     const DispatchState state = read_dispatch_state();
-    if (!state.has_same_kernels(plan.state)) return CRUCIBLE_REPLAY_DISPATCH_STATE;
+    if (!state.has_same_results(plan.state)) return CRUCIBLE_REPLAY_DISPATCH_STATE;
     if (state.is_recording && !plan.state.is_recording && !vigil.can_hold_ops()) set_record_gate(RecordGate::closed);
     const ::fixy::View<SlotSource const> sources =
         plan.sources.sources.view().window(0, plan.sources.count).expect("the sources of the plan");

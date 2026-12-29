@@ -92,9 +92,13 @@ program that ran it.
     known tensor  a call whose argument is a buffer of the module, a tensor of
                   a global or a tensor of an attribute runs eagerly, because
                   the forward can compare the two by "is"
-    setting       a kernel reads the count of the threads, the choice of the
-                  attention kernel and the flush of denormals when it runs.  So
-                  a replay after a change gives the bits of the eager forward
+    setting       a kernel reads the count of the threads and the choice of the
+                  attention kernel when it runs.  So a replay after a change
+                  gives the bits of the eager forward
+    processor     the flush of denormals and the rounding are a mode of the
+                  thread.  Python computes numbers in it too, and a plan holds
+                  them, so the first call in another mode does not replay.  The
+                  mode of another thread changes nothing
     replaced code a call after the program replaced a function of
                   torch.nn.functional or a method of torch.Tensor, or
                   registered a kernel at a key above the one of the CPU, does
@@ -565,7 +569,7 @@ def known_tensor_case(read: str, given: str) -> tuple[str, tuple[str, ...]]:
 # A program can also replace a function of torch or register a kernel, and then
 # no plan of before stands.  The script gives {body} and {change}.  The twin is
 # the eager forward, and its bits must move, or the case proves nothing.
-# {replays} is the count of the replays of eight calls after the change.
+# {count} looks at the outcomes of eight calls after the change.
 TORCH_CHANGE = PRELUDE + """
 import copy
 
@@ -591,7 +595,7 @@ with CrucibleNative() as ctx, torch.no_grad():
         is_each_eager = all(torch.equal(result, eager) for result in results)
         print(f"the change moves the bits: {{not torch.equal(old, eager)}}", flush=True)
     print(f"each call gives the eager result: {{is_each_eager}}", flush=True)
-    print(f"the count of the replays is right: {{done(ctx) - before == {replays}}}", flush=True)
+    print(f"the count of the replays is right: {{{count}}}", flush=True)
 print("the child ended", flush=True)
 """
 
@@ -648,17 +652,27 @@ print("the child ended", flush=True)
 """
 
 
-def torch_change(body: str, change: str, replays: int, shape: str = "8, 16", before: str = "",
+def torch_change(body: str, change: str, replays: int | None, shape: str = "8, 16", before: str = "",
                  moves: bool = True) -> tuple[str, tuple[str, ...]]:
     """The case of a change in torch between two calls of a forward with a body, after some lines before the model.
 
+    replays is the count of the replays of the eight calls after the change.  None stands for a change of the state that
+    a plan compares: one call finds it with DISPATCH_STATE, and the background thread decides how soon a new plan answers.
     moves tells whether the change moves the bits of eager.
     """
     lines = "".join(f"        {line}\n" for line in body.splitlines())
-    return TORCH_CHANGE.format(body=lines, change=change, replays=replays, shape=shape, before=before), (
+    count = ("ctx.replay_outcomes[ReplayOutcome.DISPATCH_STATE] == 1" if replays is None
+             else f"done(ctx) - before == {replays}")
+    return TORCH_CHANGE.format(body=lines, change=change, count=count, shape=shape, before=before), (
         "the session replays: True", f"the change moves the bits: {moves}", "each call gives the eager result: True",
         "the count of the replays is right: True")
 
+
+# The two changes of the mode of the processor.  fesetround takes FE_UPWARD, whose number
+# depends on the processor.
+FLUSH = "torch.set_flush_denormal(True)"
+ROUND_UP = ("import ctypes, platform; "
+            "ctypes.CDLL(None).fesetround({'x86_64': 0x800, 'aarch64': 0x400000}[platform.machine()])")
 
 ATTENTION = ("heads = self.lin(x).view(1, 2, -1, 16)\n"
              "return nn.functional.scaled_dot_product_attention(heads, heads, heads)")
@@ -1691,7 +1705,21 @@ CASES = {
     "count of the threads": torch_change("return self.lin(x).relu().sum()", "torch.set_num_threads(3)", 8, "65536, 16"),
     "kernel of an attention": torch_change(
         ATTENTION, "guard = nn.attention.sdpa_kernel(nn.attention.SDPBackend.MATH); guard.__enter__()", 8, "64, 16"),
-    "flush of denormals": torch_change("return x * 1e-39 * 1e30", "torch.set_flush_denormal(True)", 8),
+    "flush of denormals": torch_change("return x * 1e-39 * 1e30", FLUSH, None),
+    "flush of a number of Python": torch_change("return x.double() * (TINY[0] * 0.25 * 1e10)", FLUSH, None,
+                                                before="TINY = [3e-308]"),
+    # Under the flush, a compare of floats takes a subnormal number as zero, so the result holds the bits as integers.
+    "flush of a number that no kernel computes with": torch_change(
+        "return torch.cat([x.double(), torch.full((8, 1), TINY[0] * 0.25, dtype=torch.float64)], 1).view(torch.int64)",
+        FLUSH, None, before="TINY = [3e-308]"),
+    "flush that Python branches on": torch_change("return x * (2.0 if TINY[0] * 0.25 > 0.0 else 3.0)", FLUSH, None,
+                                                  before="TINY = [3e-308]"),
+    "rounding of a number of Python": torch_change("return x.double() * (ONE[0] / 3.0)", ROUND_UP, None,
+                                                   before="ONE = [1.0]"),
+    "flush of another thread": torch_change(
+        "return x.double() * (TINY[0] * 0.25 * 1e10)",
+        f"worker = threading.Thread(target=lambda: {FLUSH}); worker.start(); worker.join()", 8,
+        before="import threading\nTINY = [3e-308]", moves=False),
     "replaced function of torch": torch_change(
         "return nn.functional.relu(self.lin(x)).sigmoid()", "nn.functional.relu = lambda y, inplace=False: y * 3.0", 0),
     "replaced method of a tensor": torch_change(

@@ -618,7 +618,8 @@ class ReplayOutcome(enum.IntEnum):
     # No plan of the Vigil is the plan of its active region.
     STALE = 7
     # A mode, autocast, a transform or a tracer changes the ops of the thread, or
-    # inference mode or the default element type differs from the prepare.
+    # inference mode, the default element type, the rounding or the flush of
+    # subnormal numbers differs from the prepare.
     DISPATCH_STATE = 8
     # Two tensors of the call hold the storage of one external slot.
     AMBIGUOUS = 9
@@ -873,8 +874,8 @@ EAGER_REASONS: dict[str, EagerReason] = {
                          CALLS_TO_REASON),
     "STALE": EagerReason("the state that the forward reads changes between the calls, such as an attribute of a "
                          "module, a hook or a global", CALLS_TO_REASON),
-    "DISPATCH_STATE": EagerReason("inference mode or the default element type changes between the calls",
-                                  CALLS_TO_REASON),
+    "DISPATCH_STATE": EagerReason("inference mode, the default element type, the rounding or the flush of subnormal "
+                                  "numbers changes between the calls", CALLS_TO_REASON),
     "AMBIGUOUS": EagerReason("two tensors of the call share one storage", CALLS_TO_REASON),
 }
 
@@ -3866,8 +3867,8 @@ class CrucibleNative:
            no watched dict and no watched type changed, the content of each
            closure cell, the class and the __dict__ of each object, the
            storage and the layout of each tensor, grad mode, inference mode,
-           the default element type and autocast, and gives the output
-           tensor.  A call
+           the default element type, autocast, the rounding and the flush of
+           subnormal numbers, and gives the output tensor.  A call
            that the schedule of follow names, and the first call with other
            input bytes than the prepare, runs as a follow: a replay, then an
            eager forward that must give the same bits.  A follow
