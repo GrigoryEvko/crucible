@@ -61,10 +61,10 @@
 //   32 thread keys before the base (the key of foundation/os/ThreadExit.h).  The
 //   thread then keeps its slot and goes on, and refused_slot_ends() counts the
 //   claim.  A later registration of the thread that succeeds covers the slot
-//   too, and so does the end of a thread of the thread door.  When neither
-//   comes, the slot stays held after the thread ended: one of kMaxThreadSlots for
-//   each such thread, until a fork, whose child frees it.  A process that lost
-//   each slot so meets the full table at its next claim.
+//   too, and so does the return of the body of a thread of the thread door.  When
+//   neither comes, the slot stays held after the thread ended: one of
+//   kMaxThreadSlots for each such thread, until a fork, whose child frees it.  A
+//   process that lost each slot so meets the full table at its next claim.
 //
 // Fork
 //   A child after a fork holds only the thread that called fork.  The first

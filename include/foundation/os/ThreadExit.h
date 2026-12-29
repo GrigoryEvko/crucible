@@ -73,8 +73,9 @@
 //   memory back.
 //   The main thread runs its hooks at pthread_exit, before the destructors of its
 //   thread storage, which the C library runs only at the end of the process.  It
-//   runs none at exit(), which ends the process with each thread of it.  A thread
-//   that ends through a fatal end of the process runs no hook.
+//   runs none at exit(), which ends the process with each thread of it.  With no
+//   free key, it is the reverse: its hooks run at exit() and not at pthread_exit.
+//   A thread that ends through a fatal end of the process runs no hook.
 //
 // Late cancel
 //   A cancel that acts on a thread in the destructor of a thread key, after its
@@ -82,7 +83,11 @@
 //   later destructor runs.  A foreign thread then keeps its heap and its slot for
 //   the life of the process, and no process ends for it.  A thread of the thread
 //   door of fixy turns its cancellation off as its last act, so it runs each hook.
-//   A cancel in the body, and pthread_exit, run each hook too.
+//   A cancel in the body, and pthread_exit, run each hook too.  A thread of the
+//   thread door then keeps its heap, because its heap has no hook and ends after a
+//   body that returns (ThreadHeapDuty of foundation/alloc/Root.h).
+//   A cancel of the asynchronous type, and a handler of a signal that calls
+//   pthread_exit, can cut a hook in its middle.  POSIX permits neither use here.
 //
 // Uses after the hooks
 //   A destructor of another key can use an owner of the base again after the
@@ -96,9 +101,10 @@
 // Refusal
 //   A refused registration keeps the bit of its place.  The next registration of
 //   the thread that succeeds covers it, so the hook still runs.  When none
-//   succeeds, a thread of the thread door runs its hooks as its last act
-//   (run_refused_hooks_now), and the hook of a foreign thread does not run.  Each
-//   owner states what that costs.
+//   succeeds, a thread of the thread door whose body returns runs its hooks as its
+//   last act (run_refused_hooks_now).  The hook of a foreign thread does not run,
+//   and neither does the one of a body that ends its thread itself.  Each owner
+//   states what that costs.
 //
 // Record
 //   A hook with an object is an ErasedCall that the owner of the object
