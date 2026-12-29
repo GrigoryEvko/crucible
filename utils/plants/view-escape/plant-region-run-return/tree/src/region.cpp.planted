@@ -20,23 +20,11 @@ struct RegionTag final {
     using permission_row = ::foundation::effects::Row<>;
 };
 
-// An arena with one bump arena, as the arena of a test of a region.
-class LocalArena {
-    struct[[= ::foundation::brand::arena_member_brand{}]] Bump final {};
-
-    fc::BumpArena<Bump> bump_ =
-        fc::mint_bump_arena<Bump>(fc::Quantity<fc::unit::Byte, std::size_t>{std::size_t{1} << 12});
-
-public:
-    template <typename T>
-    [[nodiscard]] fc::View<T> alloc_array(::foundation::effects::Alloc alloc, std::size_t count) noexcept {
-        auto run = bump_.array(alloc, count, T{});
-        return run.view();
-    }
-};
+// The brand of the arena of the function.
+struct[[= ::foundation::brand::arena_family_brand{}]] LocalFamily final {};
 
 fc::View<int const> run_of_local_region(::foundation::effects::Alloc alloc) noexcept {
-    LocalArena arena{};
+    auto arena = fc::mint_bump_arena<LocalFamily>(fc::Quantity<fc::unit::Byte, std::size_t>{std::size_t{1} << 12});
     auto region = ::fixy::mint_owned_region<int>(alloc, arena, fc::ElementCount{4},
                                                  ::foundation::permissions::mint_permission_root<RegionTag>());
     return ::fixy::mint_borrowed(region);
