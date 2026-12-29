@@ -65,55 +65,35 @@ compile borrows_by_value src/borrows_by_value.cpp
 flag borrows_by_value -freflection
 exit borrows_by_value pass
 
-# In the unit const_keys a call takes a local table and a const key of the caller, and it
-# gives a place of the table for a View of a local: a pointer to const void, a View of bytes
-# and of entries, and a reference and a pointer to a const entry.  A walk that ignores the
-# const of a key takes the key for a place of the store.  The rule quarantine names each
-# pointer.
-
-compile const_keys src/const_keys.cpp
-flag const_keys -freflection
-exit const_keys pass
-finding const_keys quarantine raw-pointer-object src/const_keys.cpp:19:17 | key
-finding const_keys quarantine raw-pointer-object src/const_keys.cpp:27:29 | key
-finding const_keys quarantine raw-pointer-object src/const_keys.cpp:41:43 | like
-finding const_keys quarantine raw-pointer-object src/const_keys.cpp:43:49 | address
-
-# In the unit const_links a View of a local goes into a local record or a local table, and
-# the call beside the store takes an object of the caller through a const link: a record
-# with a pointer to its const parent, a key with a const reference, a closure with a capture
-# by a const reference, and an entry that the caller gives up.  A walk that reads such a link
-# as a place for writing takes the object of the caller for the place of the store.
+# In the unit const_links a View of a local goes into a local record or a local table, by an
+# assignment or by a setter, and the call that gives the place takes an object of the caller
+# only for reading: a const key, a class with a const reference, a record with a pointer to its
+# const parent, a closure with a capture by a const reference, and an entry that the caller
+# gives up.  A walk that ignores the const of such an object or of such a link takes the object
+# for the place of the store.  A name of a structured binding over an object of the caller
+# gives a borrow of a part of that object.  The rule quarantine names each pointer.
 
 compile const_links src/const_links.cpp
 flag const_links -freflection
 exit const_links pass
-finding const_links quarantine raw-pointer-object src/const_links.cpp:19:19 | parent
-finding const_links quarantine raw-pointer-object src/const_links.cpp:26:34 | other
-finding const_links lifetime-twin unmarked-store src/const_links.cpp:54:34 | planted::put() parameter 2 into parameter 1
-finding const_links lifetime-twin unmarked-store src/const_links.cpp:59:46 | planted::left_child() parameter 2 into parameter 1
-finding const_links quarantine raw-pointer-object src/const_links.cpp:75:24 | each
-finding const_links quarantine std-entity src/const_links.cpp:75:55 | std::initializer_list
-finding const_links quarantine std-entity src/const_links.cpp:75:55 | std::initializer_list::begin
-finding const_links quarantine std-entity src/const_links.cpp:75:55 | std::initializer_list::end
-finding const_links quarantine raw-pointer-object src/const_links.cpp:93:17 | pointer
-
-# In the unit const_setters a setter stores a View of a local in a row of a local table or in
-# a local record, and the call that finds the row takes an object of the caller only for
-# reading.  A walk that takes each object of that call for the place of the store refuses
-# it.  A name of a structured binding over an object of the caller gives a borrow of a part of
-# that object.
-
-compile const_setters src/const_setters.cpp
-flag const_setters -freflection
-exit const_setters pass
-finding const_setters quarantine raw-pointer-object src/const_setters.cpp:33:27 | key
-finding const_setters quarantine raw-pointer-object src/const_setters.cpp:34:12 | find
-finding const_setters quarantine raw-pointer-object src/const_setters.cpp:38:19 | parent
-finding const_setters lifetime-twin unmarked-store src/const_setters.cpp:56:29 | planted::put() parameter 2 into parameter 1
-finding const_setters quarantine raw-pointer-object src/const_setters.cpp:58:86 | address
-finding const_setters quarantine raw-pointer-object src/const_setters.cpp:67:18 | found
-finding const_setters lifetime-twin unmarked-store src/const_setters.cpp:81:55 | planted::store_a_part_of_the_caller() parameter 2 into parameter 1
+finding const_links quarantine raw-pointer-object src/const_links.cpp:23:19 | parent
+finding const_links quarantine raw-pointer-object src/const_links.cpp:30:34 | other
+finding const_links quarantine raw-pointer-object src/const_links.cpp:47:17 | address
+finding const_links quarantine raw-pointer-object src/const_links.cpp:61:29 | address
+finding const_links quarantine raw-pointer-object src/const_links.cpp:64:12 | point
+finding const_links quarantine raw-pointer-object src/const_links.cpp:84:43 | like
+finding const_links lifetime-twin unmarked-store src/const_links.cpp:86:34 | planted::put() parameter 2 into parameter 1
+finding const_links lifetime-twin unmarked-store src/const_links.cpp:91:31 | planted::write() parameter 2 into parameter 1
+finding const_links lifetime-twin unmarked-store src/const_links.cpp:93:46 | planted::left_child() parameter 2 into parameter 1
+finding const_links quarantine raw-pointer-object src/const_links.cpp:100:49 | address
+finding const_links quarantine raw-pointer-object src/const_links.cpp:120:47 | address
+finding const_links quarantine raw-pointer-object src/const_links.cpp:129:18 | found
+finding const_links quarantine raw-pointer-object src/const_links.cpp:145:24 | each
+finding const_links quarantine std-entity src/const_links.cpp:145:55 | std::initializer_list
+finding const_links quarantine std-entity src/const_links.cpp:145:55 | std::initializer_list::begin
+finding const_links quarantine std-entity src/const_links.cpp:145:55 | std::initializer_list::end
+finding const_links quarantine raw-pointer-object src/const_links.cpp:153:17 | pointer
+finding const_links lifetime-twin unmarked-store src/const_links.cpp:159:55 | planted::store_a_part_of_the_caller() parameter 2 into parameter 1
 
 # In the unit marked_values a mark on a parameter by value states that the callee keeps the
 # borrow of the View.  Each View that goes into a place of the caller names an array of the

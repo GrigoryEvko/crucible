@@ -1,8 +1,12 @@
 // A View of a local goes into a local, which is correct, and a call beside the store takes an
-// object of the caller through a const link.  A record keeps a pointer to its const parent
-// and gives itself back.  A key keeps a const reference to an entry.  A closure captures an
-// entry by a const reference.  A table takes an entry that the caller gives up.  No such
-// argument gives a place for writing.
+// object of the caller only for reading.  A place for writing cannot come from a const object,
+// so no such argument names the place of the store, neither for an assignment nor for a setter.
+// Keys: a pointer to const void, a View of bytes and of entries, a reference to a const View, a
+// const entry by a reference and by a pointer, and a class with a const reference to an entry.
+// Links: a record keeps a pointer to its const parent and gives itself back, a closure captures
+// an entry by a const reference, and a table takes an entry that the caller gives up.
+// And a name of a structured binding names a part of an object of the caller or of static
+// storage by its path, so a borrow of the part can go to the caller.
 #include <foundation/core/Array.h>
 #include <foundation/core/Region.h>
 
@@ -27,6 +31,10 @@ struct Record {
         parent = other->parent;
         return *this;
     }
+    Record& with_inputs(View run) noexcept {
+        inputs = run;
+        return *this;
+    }
 };
 
 struct Pair {
@@ -36,7 +44,10 @@ struct Pair {
 
 struct Entry {
     View kept{};
+    void const* address = nullptr;
     unsigned long key = 0;
+
+    void set(View run) noexcept { kept = run; }
 };
 
 struct Query {
@@ -47,20 +58,77 @@ struct Table {
     Entry left{};
     Entry right{};
 
+    Entry& find(void const* address) noexcept { return left.address == address ? left : right; }
+    Entry& find_bytes(fc::View<unsigned char const> bytes) noexcept { return left.key == bytes.size() ? left : right; }
+    Entry& find_entry(Entry const& like) noexcept { return left.key == like.key ? left : right; }
+    Entry* point(Entry const& like) noexcept { return left.key == like.key ? &left : &right; }
+    Entry& for_number(int const& number) noexcept { return number == 0 ? left : right; }
     Entry& at(Query const& query) noexcept { return left.key == query.like.key ? left : right; }
     Entry& at_value(Query query) noexcept { return left.key == query.like.key ? left : right; }
 };
+
+struct Row {
+    Numbers numbers{};
+    View note{};
+};
+
+View& slot_for(Entry& entry, View const& key) noexcept {
+    entry.key = key.size();
+    return entry.kept;
+}
+
+Entry& pick(Table& table, fc::View<Entry const> likes) noexcept {
+    return likes.size() == table.left.key ? table.left : table.right;
+}
+
+Entry& pick_by(Table& table, Entry const* like) noexcept { return like->key == 1 ? table.left : table.right; }
 
 Entry& put(Table& table, Entry&& entry) noexcept {
     table.left = std::move(entry);
     return table.left;
 }
 
+void write(Entry& entry, View run) noexcept { entry.kept = run; }
+
 Record& left_child(Pair& pair, Record const& above) noexcept { return pair.left.under(above); }
 
 template <class Accepts>
-Entry& find_entry(Table& table, Accepts accepts) noexcept {
+Entry& find_accepted(Table& table, Accepts accepts) noexcept {
     return accepts(table.left) ? table.left : table.right;
+}
+
+unsigned long store_beside_each_key(void const* address, fc::View<unsigned char const> bytes, View const& view,
+                                    Entry const& like, fc::View<Entry const> likes, Entry& given) noexcept {
+    Numbers const local{};
+    Table table{};
+    table.find(address).kept = local.view();
+    table.find(&like).kept = local.view();
+    table.find_bytes(bytes).kept = local.view();
+    table.find_entry(like).kept = local.view();
+    slot_for(table.left, view) = local.view();
+    pick(table, likes).kept = local.view();
+    pick_by(table, &like).kept = local.view();
+    table.at(Query{like}).kept = local.view();
+    table.at_value(Query{like}).kept = local.view();
+    put(table, std::move(given)).kept = local.view();
+    find_accepted(table, [&like](Entry const& row) { return row.key == like.key; }).kept = local.view();
+    Entry& found = table.find(address);
+    found.kept = local.view();
+    return table.left.kept.size() + table.right.kept.size();
+}
+
+unsigned long set_beside_each_key(void const* address, Entry const& like, int const& number) noexcept {
+    Numbers const local{};
+    Table table{};
+    table.for_number(number).set(local.view());
+    table.find_entry(like).set(local.view());
+    table.find(address).set(local.view());
+    write(table.find_entry(like), local.view());
+    Entry& row = table.find_entry(like);
+    row.set(local.view());
+    Entry* const found = table.point(like);
+    found->set(local.view());
+    return table.left.kept.size();
 }
 
 unsigned long store_in_a_linked_record(Record& above) noexcept {
@@ -68,23 +136,15 @@ unsigned long store_in_a_linked_record(Record& above) noexcept {
     Record record{};
     record.under(above).inputs = local.view();
     record.beside(&above).inputs = local.view();
+    record.under(above).with_inputs(local.view()).under(above);
     Record& name = record.under(above);
     name.inputs = local.view();
+    name.with_inputs(local.view());
     Pair pair{};
     left_child(pair, above).inputs = local.view();
     for (Record* const each : {&pair.left, &pair.right})
         each->under(above).inputs = local.view();
     return record.inputs.size() + pair.right.inputs.size();
-}
-
-unsigned long store_beside_a_key_with_a_reference(Entry const& like, Entry& entry) noexcept {
-    Numbers const local{};
-    Table table{};
-    table.at(Query{like}).kept = local.view();
-    table.at_value(Query{like}).kept = local.view();
-    put(table, std::move(entry)).kept = local.view();
-    find_entry(table, [&like](Entry const& row) { return row.key == like.key; }).kept = local.view();
-    return table.left.kept.size();
 }
 
 unsigned long store_behind_a_local_pointer(View value) noexcept {
@@ -94,6 +154,17 @@ unsigned long store_behind_a_local_pointer(View value) noexcept {
     View& name = *pointer;
     name = local.view();
     return mine.size();
+}
+
+void store_a_part_of_the_caller(View& out, Row const& given) noexcept {
+    auto const& [numbers, note] = given;
+    out = numbers.view();
+    Row const& row = given;
+    auto const& [again, more] = row;
+    out = again.view();
+    static constexpr Row fixed{};
+    auto const& [first, last] = fixed;
+    out = first.view();
 }
 
 }  // namespace planted
