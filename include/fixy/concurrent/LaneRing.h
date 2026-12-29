@@ -108,6 +108,7 @@
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Index.h>
 #include <foundation/effects/Effect.h>
 
@@ -211,9 +212,14 @@ template <class Drop, class T>
 concept LaneDrainDrop = ::foundation::linear::LentNothrowCall<Drop&, T>;
 
 // A callable that the consumer gives for the lanes whose tail it publishes
-// (the room): it takes the index of the lane and does not throw.
+// (the room): it takes the index of the lane and does not throw.  One receive
+// can call it for each lane, so it passes the gates of a body that a door calls
+// many times (RepeatGates of foundation/core/DoorGates.h), and the ring calls it
+// as repeat_body_t of that header.  The ring keeps the index as a local, and the
+// callable stores no borrow of it outside the call or for its next call.
 template <class Freed, class Index>
-concept LaneFreedCall = ::foundation::linear::LentNothrowCall<Freed&, Index>;
+concept LaneFreedCall =
+    ::foundation::linear::LentNothrowCall<Freed&, Index> && ::foundation::core::RepeatGates<Freed, Index>;
 
 template <RingValue T, std::size_t LaneCapacity, LaneCount Lanes, class Owner>
 class[[= ::foundation::transfer::synchronized{}]][[= ::foundation::core::synchronized_by_proof{}]] LaneRing
@@ -350,14 +356,10 @@ public:
     // published the tail of that lane (the room).  A door of a channel that
     // parks its producers wakes the producer of the lane there.  The call can
     // come before the result, and it reaches no state of the ring, so it can
-    // make a system call.  The receive borrows the callable, so it holds no
-    // linear value, and the door has no deleted twin, as the drain below.  The
-    // index of the lane is a local of the door, so a callable that takes it
-    // by reference stores no borrow outside the call (LentArmStoresNoBorrow
-    // of foundation/core/Choice.h).
+    // make a system call.  The receive borrows the callable (LaneFreedCall),
+    // and the door has no deleted twin, as the drain below.
     template <class Freed>
-        requires LaneFreedCall<Freed, lane_index> && ::foundation::linear::HoldsNoLinearValue<Freed>
-              && ::foundation::core::LentArmStoresNoBorrow<Freed, lane_index>
+        requires LaneFreedCall<Freed, lane_index>
     [[nodiscard, gnu::hot]] Received<T> try_receive_freeing(ConsumerProof const& /*proof*/, Freed&& freed) noexcept {
         if (!turn_.is_empty()) [[likely]] {
             lane_index const lane = lane_index_of_turn_();
@@ -375,12 +377,9 @@ public:
     // false when it gives RingEmpty.  It takes no item.  Before a false
     // answer it publishes each tail and calls freed, as a receive does, so the
     // caller can park after it (the room).  A lane that ended and holds no
-    // item leaves the turn here.  The proof names the one consumer.  freed
-    // stores no borrow of the index of a lane outside the call, as in
-    // try_receive_freeing.
+    // item leaves the turn here.  The proof names the one consumer.
     template <class Freed>
-        requires LaneFreedCall<Freed, lane_index> && ::foundation::linear::HoldsNoLinearValue<Freed>
-              && ::foundation::core::LentArmStoresNoBorrow<Freed, lane_index>
+        requires LaneFreedCall<Freed, lane_index>
     [[nodiscard]] bool is_next_ready(ConsumerProof const& /*proof*/, Freed&& freed) noexcept {
         while (!turn_.is_empty()) {
             lane_type& lane = lane_of_turn_();
@@ -419,6 +418,8 @@ public:
     // (HoldsNoLinearValue of foundation/Linear.h).  Each item is a temporary
     // of the door, so a drop that takes it by reference stores no borrow
     // outside the call (LentArmStoresNoBorrow of foundation/core/Choice.h).
+    // A drop that takes an item by value can move it into an object of its
+    // caller, so the door asks no capture of such a drop, as FixedList::drain.
     // The drain has no deleted twin: the ring states synchronized{}, and the
     // door check of foundation/Transfer.h finds no specialization of a deleted
     // member template for its probe body, so it would refuse the ring.  A drop
@@ -500,7 +501,8 @@ private:
     [[gnu::always_inline]] void call_if_published_(lane_index lane, Freed& freed) noexcept {
         lane_type const& held = lane_of_(lane);
         if (!held.ring.has_deferred_pops_proven(prove_lane_consumer_(), held.consumer)) {
-            ::foundation::linear::call_lent(freed, lane);
+            ::foundation::linear::call_lent(static_cast<::foundation::core::repeat_body_t<Freed, lane_index>&>(freed),
+                                            lane);
         }
     }
 
@@ -565,7 +567,8 @@ private:
             lane_type& held = lane_of_(lane);
             if (!held.ring.has_deferred_pops_proven(prove_lane_consumer_(), held.consumer)) continue;
             held.ring.publish_tail_proven(prove_lane_consumer_(), held.consumer);
-            ::foundation::linear::call_lent(freed, lane);
+            ::foundation::linear::call_lent(static_cast<::foundation::core::repeat_body_t<Freed, lane_index>&>(freed),
+                                            lane);
         }
         tails_ = LaneTails::published;
     }

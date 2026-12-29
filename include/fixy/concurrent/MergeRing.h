@@ -140,6 +140,7 @@
 #include <foundation/core/Array.h>
 #include <foundation/core/AtomicBitSet.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Fatal.h>
 #include <foundation/core/Id.h>
 #include <foundation/core/Index.h>
@@ -296,9 +297,14 @@ template <class Drop, class T>
 concept MergeDrainDrop = std::is_empty_v<std::remove_cvref_t<Drop>> && ::foundation::linear::LentNothrowCall<Drop&, T>;
 
 // A callable that the consumer gives for the lanes whose tail it publishes
-// (the room): it takes the index of the lane and does not throw.
+// (the room): it takes the index of the lane and does not throw.  One receive
+// can call it for each lane, so it passes the gates of a body that a door calls
+// many times (RepeatGates of foundation/core/DoorGates.h), and the ring calls it
+// as repeat_body_t of that header.  The ring keeps the index as a local, and the
+// callable stores no borrow of it outside the call or for its next call.
 template <class Freed, class Index>
-concept MergeFreedCall = ::foundation::linear::LentNothrowCall<Freed&, Index>;
+concept MergeFreedCall =
+    ::foundation::linear::LentNothrowCall<Freed&, Index> && ::foundation::core::RepeatGates<Freed, Index>;
 
 template <RingValue T, LaneCells Cells, LaneCount Lanes, class Owner, LaneQuota Quota = LaneQuota{256}>
 class[[= ::foundation::transfer::synchronized{}]][[= ::foundation::core::synchronized_by_proof{}]] MergeRing
@@ -578,13 +584,9 @@ public:
     // As try_pop, and it calls freed with the index of each lane after it
     // published the tail of that lane (the room).  A door of a channel that
     // parks its producers wakes the producer of the lane there.  The receive
-    // borrows the callable, so it holds no linear value.  The index of the
-    // lane is a local of the door, so a callable that takes it by reference
-    // stores no borrow outside the call (LentArmStoresNoBorrow of
-    // foundation/core/Choice.h).
+    // borrows the callable (MergeFreedCall).
     template <class Freed>
-        requires MergeFreedCall<Freed, lane_index> && ::foundation::linear::HoldsNoLinearValue<Freed>
-              && ::foundation::core::LentArmStoresNoBorrow<Freed, lane_index>
+        requires MergeFreedCall<Freed, lane_index>
     [[nodiscard, gnu::hot]] ::foundation::core::Option<T>
     try_pop_freeing(ConsumerProof const& /*proof*/, ::foundation::effects::cap::Nondet, Freed&& freed) noexcept {
         // A ring has at least one lane, so the first visit needs no test of the count.
@@ -635,8 +637,7 @@ public:
     // try_pop_batch.
     template <class Freed, ::foundation::brand::IsBrand Brand = ::foundation::brand::DefaultBrand,
               std::size_t Extent = ::foundation::core::dynamic_extent>
-        requires MergeFreedCall<Freed, lane_index> && ::foundation::linear::HoldsNoLinearValue<Freed>
-              && ::foundation::core::LentArmStoresNoBorrow<Freed, lane_index>
+        requires MergeFreedCall<Freed, lane_index>
     [[nodiscard, gnu::hot]] std::size_t
     try_pop_batch_freeing(ConsumerProof const& /*proof*/, ::foundation::effects::cap::Nondet,
                           ::foundation::core::ViewMut<T, Brand, Extent> out, Freed&& freed) noexcept {
@@ -694,8 +695,6 @@ public:
     // types.  The default of the callable serves the probe, as in try_pop_batch.
     template <class Body, class Freed = Body>
         requires detail::SpscRunBody<Body, T, MergeRing> && MergeFreedCall<Freed, lane_index>
-              && ::foundation::linear::HoldsNoLinearValue<Freed>
-              && ::foundation::core::LentArmStoresNoBorrow<Freed, lane_index>
     [[nodiscard, gnu::hot]] std::size_t try_visit_freeing(ConsumerProof const& /*proof*/,
                                                           ::foundation::effects::cap::Nondet, Body&& body,
                                                           Freed&& freed) noexcept {
@@ -873,7 +872,8 @@ private:
     [[gnu::always_inline]] void call_if_published_(Freed& freed) noexcept {
         lane_type const& lane = cursor_lane_();
         if (!lane.ring.has_deferred_pops_proven(prove_lane_consumer_(), lane.consumer)) {
-            ::foundation::linear::call_lent(freed, cursor_index_());
+            ::foundation::linear::call_lent(static_cast<::foundation::core::repeat_body_t<Freed, lane_index>&>(freed),
+                                            cursor_index_());
         }
     }
 
@@ -884,7 +884,8 @@ private:
         lane_type& lane = cursor_lane_();
         if (lane.ring.has_deferred_pops_proven(prove_lane_consumer_(), lane.consumer)) {
             lane.ring.publish_tail_proven(prove_lane_consumer_(), lane.consumer);
-            ::foundation::linear::call_lent(freed, cursor_index_());
+            ::foundation::linear::call_lent(static_cast<::foundation::core::repeat_body_t<Freed, lane_index>&>(freed),
+                                            cursor_index_());
         }
     }
 

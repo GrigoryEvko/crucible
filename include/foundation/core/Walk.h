@@ -180,22 +180,23 @@ template <class Stage>
 using walk_value_t = std::remove_cvref_t<typename Stage::element_reference>;
 
 // A function of map: it takes an element and gives a value, with no throw.
-// Each function of a walk passes the gates of a body (FrameGates of
-// foundation/core/DoorGates.h).  It holds no linear value by value: the walk
-// calls it and ends it with the walk, and a call is no consume.  It stores no
-// borrow outside the walk: an element of a map, a filter or a flat map can be
-// a value of the walk, which ends at the next element.
+// Each function of a walk passes the gates of a body that a door calls many
+// times as const (RepeatGates of foundation/core/DoorGates.h).  It holds no
+// linear value by value: the walk calls it and ends it with the walk, and a
+// call is no consume.  It stores no borrow outside the walk, and it keeps none
+// for its next call: an element of a map, a filter or a flat map can be a value
+// of the walk, which ends at the next element.
 template <class Fn, class Element>
 concept WalkMapping = ::foundation::linear::LentNothrowCall<Fn const&, Element>
                    && !std::is_void_v<::foundation::linear::lent_result_t<Fn const&, Element>>
-                   && std::is_nothrow_move_constructible_v<Fn> && FrameGates<Fn>;
+                   && std::is_nothrow_move_constructible_v<Fn> && RepeatGates<Fn const>;
 
 // A test of filter, any_of and all_of: it reads an element through a const
 // reference and gives a bool, with no throw.
 template <class Fn, class Value>
 concept WalkPredicate = ::foundation::linear::LentNothrowCall<Fn const&, Value const&>
                      && std::same_as<::foundation::linear::lent_result_t<Fn const&, Value const&>, bool>
-                     && std::is_nothrow_move_constructible_v<Fn> && FrameGates<Fn>;
+                     && std::is_nothrow_move_constructible_v<Fn> && RepeatGates<Fn const>;
 
 // A function of flat_map: it takes an element and gives a walk, with no
 // throw.
@@ -203,7 +204,7 @@ template <class Fn, class Element>
 concept WalkExpansion =
     ::foundation::linear::LentNothrowCall<Fn const&, Element>
     && ::foundation::reflect::IsInstanceOf<::foundation::linear::lent_result_t<Fn const&, Element>, ^^Walk>
-    && std::is_nothrow_move_constructible_v<Fn> && FrameGates<Fn>;
+    && std::is_nothrow_move_constructible_v<Fn> && RepeatGates<Fn const>;
 
 // A function of a walk that holds a linear value by value (LinearBody of
 // foundation/core/DoorGates.h): the deleted twin of each adapter and each
@@ -213,11 +214,11 @@ template <class Fn, class... Arguments>
 concept LinearWalkFunction = LinearBody<Fn>;
 
 // A function of a walk that holds no linear value by value and stores a
-// borrow outside the walk (StoringBody of foundation/core/DoorGates.h): the
-// store twin of each adapter and each terminal binds to it.  The capture
-// facts come before the call.
+// borrow outside the walk or for its next call (StoringRepeatBody of
+// foundation/core/DoorGates.h): the store twin of each adapter and each
+// terminal binds to it.  The capture facts come before the call.
 template <class Fn, class... Arguments>
-concept StoringWalkFunction = StoringBody<Fn> && ::foundation::linear::LentCall<Fn const&, Arguments...>;
+concept StoringWalkFunction = StoringRepeatBody<Fn const> && ::foundation::linear::LentCall<Fn const&, Arguments...>;
 
 // A stage that gives the cursor of `for (x : walk)`.
 template <class Stage>
@@ -771,14 +772,14 @@ concept ChainLink = std::is_object_v<Link> && std::is_nothrow_copy_constructible
                  && std::is_nothrow_copy_assignable_v<Link> && ChoicePayload<Link>;
 
 // A step of walk_chain: it reads a link and gives the next link of the chain,
-// or no link at the end of the chain, with no throw.  It passes the gates of
-// a body, as each function of a walk does (FrameGates of
+// or no link at the end of the chain, with no throw.  It passes the gates of a
+// repeated body, as each function of a walk does (RepeatGates of
 // foundation/core/DoorGates.h): the link that it reads is a value of the walk.
 template <class Fn, class Link>
 concept ChainStep =
     ::foundation::linear::LentNothrowCall<Fn const&, Link const&>
     && std::same_as<::foundation::linear::lent_result_t<Fn const&, Link const&>, Option<Link>>
-    && std::is_nothrow_copy_constructible_v<Fn> && std::is_nothrow_move_constructible_v<Fn> && FrameGates<Fn>;
+    && std::is_nothrow_copy_constructible_v<Fn> && std::is_nothrow_move_constructible_v<Fn> && RepeatGates<Fn const>;
 
 // The links of a chain: the first link, and then the link that the step gives
 // for each link, up to the first step that gives no link.  The count is not
@@ -1035,7 +1036,7 @@ public:
     template <class Accumulator, class Step>
         requires ::foundation::linear::LentNothrowCallTo<Accumulator, Step const&, Accumulator&&, Element>
               && std::is_nothrow_move_constructible_v<Accumulator> && std::is_nothrow_move_assignable_v<Accumulator>
-              && FrameGates<Step>
+              && RepeatGates<Step const>
     [[nodiscard]] constexpr Accumulator fold(Accumulator init, Step step) && noexcept {
         Accumulator acc = static_cast<Accumulator&&>(init);
         auto folded = [&acc, &step] [[gnu::always_inline]] (Element element) noexcept {

@@ -2,8 +2,7 @@
 // the index of a lane, a local of the ring.  A callable that takes the index by
 // reference and captures an Option of a View by reference could keep a borrow
 // of that local there, and the caller could read it after the receive.  The
-// end refuses such a callable (LentArmStoresNoBorrow of
-// foundation/core/Choice.h).
+// end refuses such a callable (LaneFreedCall of fixy/concurrent/LaneRing.h).
 
 #include <fixy/concurrent/PermissionedChannel.h>
 
@@ -18,14 +17,12 @@ struct UserBrand {};
 using Channel = ::fixy::concurrent::PermissionedChannel<::fixy::concurrent::ChannelForm::lanes, int, 8, UserTag,
                                                         UserBrand, ::fixy::concurrent::LaneCount{2}>;
 
-[[maybe_unused]] bool receive_one(Channel::ConsumerEnd& consumer) noexcept {
+[[maybe_unused]] void receive_one(Channel::ConsumerEnd& consumer) noexcept {
     ::foundation::core::Option<::foundation::core::View<int const>> kept{::foundation::core::none};
-    return consumer
-        .try_receive_freeing([&kept](Channel::lane_index const& lane) noexcept {
-            static_cast<void>(lane);
-            static_cast<void>(kept.is_some());
-        })
-        .is_ok();
+    static_cast<void>(consumer.try_receive_freeing([&kept](Channel::lane_index const& lane) noexcept {
+        static_cast<void>(lane);
+        static_cast<void>(kept.is_some());
+    }));
 }
 
 }  // namespace

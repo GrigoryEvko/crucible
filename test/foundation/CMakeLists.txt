@@ -9450,6 +9450,17 @@ foundation_neg_compile_test(neg_core_fixed_list_drain_keeps_a_view_for_its_next_
 foundation_neg_compile_test(neg_os_for_each_entry_keeps_a_name_for_its_next_call
   "use of deleted function .void foundation::os::for_each_entry\\(foundation::core::IO, foundation::core::Block, foundation::core::Nondet, AbsoluteCText, Visitor&&\\)"
   "refuses a View or a Ref that the body holds by value and that its call can change")
+# The functions with a const call own a memory with a mutable View.  map_list has no
+# deleted twin for the store gate, so its failed constraint names the gate.
+foundation_neg_compile_test(neg_core_walk_map_keeps_a_view_for_its_next_call
+  "use of deleted function .void foundation::core::Walk<Stage>::map\\(Fn\\) &&"
+  "refuses a View or a Ref that the body holds by value and that its call can change")
+foundation_neg_compile_test(neg_core_fixed_list_map_keeps_a_view_for_its_next_call
+  "no matching function for call to .map_list\\("
+  "required for the satisfaction of .RepeatGates<const Fn>")
+foundation_neg_compile_test(neg_core_reduce_combine_keeps_a_view_for_its_next_call
+  "use of deleted function .void foundation::core::reduce_by_tree\\(View<T, Extent>, Combine\\)"
+  "refuses a View or a Ref that the body holds by value and that its call can change")
 # The streaming listing gives the order of the file system, so it takes the
 # tag Nondet, and a call with only IO and Block finds no door.  The name of an
 # entry joins only into a path whose capacity holds its bound.  The visit of a

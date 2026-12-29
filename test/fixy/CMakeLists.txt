@@ -8849,7 +8849,10 @@ fixy_neg_compile_test(neg_merge_ring_batch_pop_without_nondet
   "candidate expects 3 arguments, 2 provided")
 fixy_neg_compile_test(neg_merge_ring_batch_freed_keeps_a_lane
   "no matching function for call to .fixy::concurrent::MergeRing<long unsigned int, .fixy::concurrent::LaneCells.8, .fixy::concurrent::LaneCount.2, .anonymous.::Owner>::try_pop_batch_freeing\\("
-  "required for the satisfaction of .LentArmStoresNoBorrow<Freed, ")
+  "required for the satisfaction of .RepeatGates<Freed, Index>")
+fixy_neg_compile_test(neg_merge_ring_freed_keeps_a_view_for_its_next_call
+  "no matching function for call to .fixy::concurrent::MergeRing<long unsigned int, .fixy::concurrent::LaneCells.8, .fixy::concurrent::LaneCount.2, .anonymous.::Owner>::try_pop_freeing\\("
+  "required for the satisfaction of .RepeatGates<Freed, Index>")
 # A batch push keeps its rest in the View of its caller, so it takes no
 # temporary View.
 fixy_neg_compile_test(neg_merge_ring_batch_push_of_a_temporary
@@ -8912,19 +8915,32 @@ fixy_neg_compile_test(neg_lane_ring_drain_keeps_an_item
   "required for the satisfaction of .LentArmStoresNoBorrow<Drop, T>.")
 fixy_neg_compile_test(neg_lane_ring_freed_keeps_a_lane
   "no matching function for call to .fixy::concurrent::LaneRing<long unsigned int, 4, \\(fixy::concurrent::LaneCount\\)2, .anonymous.::LanesOwner>::try_receive_freeing\\("
-  "required for the satisfaction of .LentArmStoresNoBorrow<Freed, ")
+  "required for the satisfaction of .RepeatGates<Freed, Index>")
 fixy_neg_compile_test(neg_lane_ring_next_ready_keeps_a_lane
   "no matching function for call to .fixy::concurrent::LaneRing<long unsigned int, 4, \\(fixy::concurrent::LaneCount\\)2, .anonymous.::LanesOwner>::is_next_ready\\("
-  "required for the satisfaction of .LentArmStoresNoBorrow<Freed, ")
+  "required for the satisfaction of .RepeatGates<Freed, Index>")
 fixy_neg_compile_test(neg_channel_drain_keeps_an_item
   "no matching function for call to .fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::wire, int, 8, .anonymous.::UserTag, .anonymous.::UserBrand>::DrainClaim::drain\\("
   "required for the satisfaction of .LentArmStoresNoBorrow<Drop, T>.")
 fixy_neg_compile_test(neg_channel_freed_keeps_a_lane
   "no matching function for call to .fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::lanes, int, 8, .anonymous.::UserTag, .anonymous.::UserBrand, \\(fixy::concurrent::LaneCount\\)2>::ConsumerEnd::try_receive_freeing\\("
-  "required for the satisfaction of .LentArmStoresNoBorrow<Freed, ")
+  "required for the satisfaction of .RepeatGates<Freed, Index>")
 fixy_neg_compile_test(neg_channel_next_ready_keeps_a_lane
   "no matching function for call to .fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::lanes, int, 8, .anonymous.::UserTag, .anonymous.::UserBrand, \\(fixy::concurrent::LaneCount\\)2>::ConsumerEnd::is_next_ready\\("
-  "required for the satisfaction of .LentArmStoresNoBorrow<Freed, ")
+  "required for the satisfaction of .RepeatGates<Freed, Index>")
+# The gate of freed reads no parameter, so a freed that takes the index by value passes
+# only when it can keep no View (LaneFreedCall of fixy/concurrent/LaneRing.h).
+fixy_neg_compile_test(neg_lane_ring_freed_by_value_keeps_a_view
+  "no matching function for call to .fixy::concurrent::LaneRing<long unsigned int, 4, \\(fixy::concurrent::LaneCount\\)2, .anonymous.::LanesOwner>::try_receive_freeing\\("
+  "required for the satisfaction of .RepeatGates<Freed, Index>")
+# One receive can call freed for each lane, so a ring and an end refuse a freed that can
+# keep a View for its next call (LaneFreedCall).
+fixy_neg_compile_test(neg_lane_ring_freed_keeps_a_view_for_its_next_call
+  "no matching function for call to .fixy::concurrent::LaneRing<long unsigned int, 4, \\(fixy::concurrent::LaneCount\\)2, .anonymous.::LanesOwner>::try_receive_freeing\\("
+  "required for the satisfaction of .RepeatGates<Freed, Index>")
+fixy_neg_compile_test(neg_channel_freed_keeps_a_view_for_its_next_call
+  "no matching function for call to .fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::lanes, int, 8, .anonymous.::UserTag, .anonymous.::UserBrand, \\(fixy::concurrent::LaneCount\\)2>::ConsumerEnd::try_receive_freeing\\("
+  "required for the satisfaction of .RepeatGates<Freed, Index>")
 # The token of a lane: the producer door takes it by move and no channel, a
 # copy is deleted, the mint builds only a lanes channel of its own root, and
 # the token of a parked lanes channel owes a consume.

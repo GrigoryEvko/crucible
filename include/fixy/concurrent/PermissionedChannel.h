@@ -646,8 +646,6 @@ struct channel_form_parts<ChannelForm::merge, T, Capacity, Lanes, ProducerTag, B
     // wakes the producer of that lane there.
     template <class Freed>
         requires MergeFreedCall<Freed, typename ring_type::lane_index>
-              && ::foundation::linear::HoldsNoLinearValue<Freed>
-              && ::foundation::core::LentArmStoresNoBorrow<Freed, typename ring_type::lane_index>
     [[nodiscard, gnu::always_inline]] static Received<T>
     receive_freeing(ring_type& ring, ProducerRoster const& roster, consumer_proof const& proof,
                     ::foundation::effects::cap::Nondet nondet, Freed& freed) noexcept {
@@ -1025,12 +1023,10 @@ class consumer_lane_doors<ChannelForm::lanes, T, Handle, Lane> {
 public:
     // As try_receive, and it calls freed with the index of each lane after it
     // published the tail of that lane.  The parked form wakes the producer of
-    // the lane there.  freed stores no borrow of the index of a lane outside
-    // the call, and the door gives it to the ring in its own category, so the
-    // ring reads the same gate.
+    // the lane there.  The ring reads the same gate of freed (LaneFreedCall of
+    // fixy/concurrent/LaneRing.h).
     template <class Freed>
-        requires LaneFreedCall<Freed, Lane> && ::foundation::linear::HoldsNoLinearValue<Freed>
-              && ::foundation::core::LentArmStoresNoBorrow<Freed, Lane>
+        requires LaneFreedCall<Freed, Lane>
     [[nodiscard, gnu::hot]] Received<T> try_receive_freeing(Freed&& freed) noexcept {
         ::foundation::linear::lend_kept(freed);
         return static_cast<Handle*>(this)->lane_ring_().try_receive_freeing(Handle::prove_lane_consumer_(),
@@ -1041,8 +1037,7 @@ public:
     // Before a false answer it publishes each tail and calls freed, so the
     // caller can park after it.  freed passes the gate of try_receive_freeing.
     template <class Freed>
-        requires LaneFreedCall<Freed, Lane> && ::foundation::linear::HoldsNoLinearValue<Freed>
-              && ::foundation::core::LentArmStoresNoBorrow<Freed, Lane>
+        requires LaneFreedCall<Freed, Lane>
     [[nodiscard]] bool is_next_ready(Freed&& freed) noexcept {
         ::foundation::linear::lend_kept(freed);
         return static_cast<Handle*>(this)->lane_ring_().is_next_ready(Handle::prove_lane_consumer_(),
@@ -1059,11 +1054,10 @@ template <typename T, typename Handle, typename Lane>
 class consumer_lane_doors<ChannelForm::merge, T, Handle, Lane> {
 public:
     // As try_receive, and it calls freed with the index of each lane after it
-    // published the tail of that lane.  freed stores no borrow of the index of
-    // a lane outside the call.
+    // published the tail of that lane (MergeFreedCall of
+    // fixy/concurrent/MergeRing.h).
     template <class Freed>
-        requires MergeFreedCall<Freed, Lane> && ::foundation::linear::HoldsNoLinearValue<Freed>
-              && ::foundation::core::LentArmStoresNoBorrow<Freed, Lane>
+        requires MergeFreedCall<Freed, Lane>
     [[nodiscard, gnu::hot]] Received<T> try_receive_freeing(::foundation::effects::cap::Nondet nondet,
                                                             Freed&& freed) noexcept {
         ::foundation::linear::lend_kept(freed);

@@ -170,14 +170,15 @@ concept TreeValue = std::is_object_v<T> && !std::is_array_v<T> && !std::is_const
 
 // A combine of a tree: it takes the left operand and the right operand in a
 // call as const, gives a value of the same type, does not throw, and passes the
-// gates of a body (FrameGates of foundation/core/DoorGates.h).  It holds no linear value by
-// value: a door calls the combine many times and ends it, and a call is no
-// consume.  It stores no borrow outside the door: an operand can be a partial
-// value of the tree, which ends in the door.
+// gates of a body that a door calls many times as const (RepeatGates of
+// foundation/core/DoorGates.h).  It holds no linear value by value: a door calls the
+// combine many times and ends it, and a call is no consume.  It stores no borrow outside
+// the door, and it keeps none for its next call: an operand can be a partial value of the
+// tree, which ends in the door.
 template <class Combine, class T>
-concept TreeCombine =
-    ::foundation::linear::LentNothrowCall<Combine const&, T const&, T const&>
-    && std::same_as<::foundation::linear::lent_result_t<Combine const&, T const&, T const&>, T> && FrameGates<Combine>;
+concept TreeCombine = ::foundation::linear::LentNothrowCall<Combine const&, T const&, T const&>
+                   && std::same_as<::foundation::linear::lent_result_t<Combine const&, T const&, T const&>, T>
+                   && RepeatGates<Combine const>;
 
 // A combine that holds a linear value by value: the deleted twin of each
 // door of a tree and of a scan binds to it.  The test reads no call, as the
@@ -186,15 +187,17 @@ template <class Combine, class T>
 concept LinearTreeCombine = LinearBody<Combine>;
 
 // A combine that holds no linear value by value and stores a borrow outside
-// the door: the store twin of each door of a tree and of a scan binds to it.
+// the door or for its next call: the store twin of each door of a tree and of a
+// scan binds to it.
 template <class Combine, class T>
-concept StoringTreeCombine = StoringBody<Combine> && ::foundation::linear::LentCall<Combine&, T const&, T const&>;
+concept StoringTreeCombine =
+    StoringRepeatBody<Combine const> && ::foundation::linear::LentCall<Combine&, T const&, T const&>;
 
 // A combine that passes the gates of a body, and whose call that is not const
 // does what no const call of it does: it takes the operands, or it does so with no
 // throw.  The write twin of each door of a tree and of a scan binds to it.
 template <class Combine, class T>
-concept WritingTreeCombine = FrameGates<Combine>
+concept WritingTreeCombine = RepeatGates<Combine const>
                           && ((::foundation::linear::LentCall<Combine&, T const&, T const&>
                                && !::foundation::linear::LentCall<Combine const&, T const&, T const&>)
                               || (::foundation::linear::LentNothrowCall<Combine&, T const&, T const&>

@@ -11,12 +11,15 @@
 #include <foundation/core/BumpArena.h>
 #include <foundation/core/Frame.h>
 #include <foundation/core/List.h>
+#include <foundation/core/Reduce.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Scalar.h>
+#include <foundation/core/Scan.h>
 #include <foundation/core/SlotMap.h>
 #include <foundation/core/Sort.h>
 #include <foundation/core/Strided.h>
 #include <foundation/core/StridedRows.h>
+#include <foundation/core/Walk.h>
 #include <foundation/os/Directory.h>
 
 #include <cstddef>
@@ -693,6 +696,76 @@ using TwoTemplates = ReadsOneOrMore<bool, View<int const>>;
 }
 static_assert(!scans_v<TwoTemplates> && scans_v<ReadsOneOrMore<bool, View<int const> const>>);
 static_assert(scans_v<decltype(wrap_a_body(TwoTemplates{}))>);
+
+// The doors that call a const function for each element: a walk, a chain, a map and a fill
+// of a list, a search that moves an element, and a combine of a tree and of a scan.  A
+// const call still writes a mutable View, and the next call reads it, so each door
+// refuses such a function (RepeatGates of a const type).  Each door takes a function that
+// only reads its View, and one that writes an object of its caller with no borrow slot.
+template <class Result>
+struct WritesItsMutableView {
+    mutable View<int const> kept{};
+    constexpr Result operator()(auto&&... /*lent*/) const noexcept {
+        kept = View<int const>{};
+        return give_a_result<Result>();
+    }
+};
+template <class Result>
+struct CountsForItsCaller {
+    int& count;
+    constexpr Result operator()(auto&&... /*lent*/) const noexcept {
+        ++count;
+        return give_a_result<Result>();
+    }
+};
+inline constexpr auto add_two = [](int sum, int value) noexcept { return sum + value; };
+template <class Body>
+inline constexpr bool maps_a_walk_v =
+    requires(View<int const> run, Body body) { run.walk().map(std::move(body)).fold(0, add_two); };
+template <class Body>
+inline constexpr bool filters_a_walk_v =
+    requires(View<int const> run, Body body) { run.walk().filter(std::move(body)).count(); };
+template <class Body>
+inline constexpr bool folds_a_walk_v =
+    requires(View<int const> run, Body body) { run.walk().fold(0, std::move(body)); };
+template <class Body>
+inline constexpr bool tests_a_walk_v = requires(View<int const> run, Body body, Body second) {
+    run.walk().any_of(std::move(body));
+    run.walk().all_of(std::move(second));
+};
+template <class Body>
+inline constexpr bool walks_a_chain_v = requires(Option<int> first, Body body) { walk_chain(first, std::move(body)); };
+template <class Body>
+inline constexpr bool maps_a_list_v = requires(FixedList<int, 4> list, Body body) { map_list(std::move(list), body); };
+template <class Body>
+inline constexpr bool tries_to_map_a_list_v =
+    requires(FixedList<int, 4> list, Body body) { try_map_list(std::move(list), body); };
+template <class Body>
+inline constexpr bool fills_a_list_v = requires(Body body) { fill_list<4>(body); };
+template <class Body>
+inline constexpr bool moves_to_the_back_v =
+    requires(FixedList<int, 4>& list, Body body) { list.move_to_back_if(body); };
+template <class Body>
+inline constexpr bool reduces_v = requires(View<int const> run, Body body) { reduce_by_tree(run, std::move(body)); };
+template <class Body>
+inline constexpr bool scans_a_run_v =
+    requires(View<int const> run, Frame out, Body body) { scan_inclusive(run, std::move(out), std::move(body)); };
+template <class Result, class Door>
+consteval bool refuses_only_the_memory(Door door) {
+    return !door.template operator()<WritesItsMutableView<Result>>()
+        && door.template operator()<ReadsAtTheEnd<Result>>() && door.template operator()<CountsForItsCaller<Result>>();
+}
+static_assert(refuses_only_the_memory<int>([]<class Body> { return maps_a_walk_v<Body>; }));
+static_assert(refuses_only_the_memory<bool>([]<class Body> { return filters_a_walk_v<Body>; }));
+static_assert(refuses_only_the_memory<int>([]<class Body> { return folds_a_walk_v<Body>; }));
+static_assert(refuses_only_the_memory<bool>([]<class Body> { return tests_a_walk_v<Body>; }));
+static_assert(refuses_only_the_memory<Option<int>>([]<class Body> { return walks_a_chain_v<Body>; }));
+static_assert(refuses_only_the_memory<int>([]<class Body> { return maps_a_list_v<Body>; }));
+static_assert(refuses_only_the_memory<Result<int, Unit>>([]<class Body> { return tries_to_map_a_list_v<Body>; }));
+static_assert(refuses_only_the_memory<Option<int>>([]<class Body> { return fills_a_list_v<Body>; }));
+static_assert(refuses_only_the_memory<bool>([]<class Body> { return moves_to_the_back_v<Body>; }));
+static_assert(refuses_only_the_memory<int>([]<class Body> { return reduces_v<Body>; }));
+static_assert(refuses_only_the_memory<int>([]<class Body> { return scans_a_run_v<Body>; }));
 
 }  // namespace detail::door_gates_checks
 

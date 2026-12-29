@@ -374,8 +374,11 @@ static_assert(BatchBody<ChangesWhatItHolds<int>, int>);
 // in the frame of the access.  So each door refuses a callable that takes that
 // value by reference and captures by reference an Option of a View, which the
 // caller reads after the call.  The same callable with a reference to a count
-// passes, and a drop or a freed that takes its value by value gets a copy, so
-// it passes too (LentArmStoresNoBorrow of foundation/core/Choice.h).
+// passes.  A drop that takes its item by value gets a copy, so it passes too
+// (LentArmStoresNoBorrow of foundation/core/Choice.h).  One receive can call freed
+// for each lane, so the gate of freed reads no parameter, and it refuses each
+// callable that can keep a borrow for its next call (LaneFreedCall of
+// fixy/concurrent/LaneRing.h).
 using KeptView = ::foundation::core::Option<::foundation::core::View<int const>>;
 template <class Kept>
 struct KeepsItemByReference {
@@ -418,10 +421,38 @@ static_assert(!DrainsRingWith<Lanes::ring_type, KeepsItemByReference<KeptView>>
               && DrainsRingWith<Lanes::ring_type, KeepsItemByValue<KeptView>>);
 static_assert(!RingReceivesFreeing<Lanes::ring_type, KeepsLaneByReference<KeptView>>
               && RingReceivesFreeing<Lanes::ring_type, KeepsLaneByReference<int>>
-              && RingReceivesFreeing<Lanes::ring_type, KeepsLaneByValue<KeptView>>);
+              && !RingReceivesFreeing<Lanes::ring_type, KeepsLaneByValue<KeptView>>
+              && RingReceivesFreeing<Lanes::ring_type, KeepsLaneByValue<int>>);
 static_assert(!RingAsksNextReady<Lanes::ring_type, KeepsLaneByReference<KeptView>>
               && RingAsksNextReady<Lanes::ring_type, KeepsLaneByReference<int>>
-              && RingAsksNextReady<Lanes::ring_type, KeepsLaneByValue<KeptView>>);
+              && !RingAsksNextReady<Lanes::ring_type, KeepsLaneByValue<KeptView>>
+              && RingAsksNextReady<Lanes::ring_type, KeepsLaneByValue<int>>);
+
+// The memory of a freed between its calls.  A View that the call can write keeps a local
+// of the call, so each ring refuses it, also behind a const call.  A callable that counts
+// passes, and so does one that reads a View through a const call.
+[[maybe_unused]] inline auto keep_a_view_of_its_own() noexcept {
+    return [kept = ::foundation::core::View<int const>{}](auto) mutable noexcept {
+        kept = ::foundation::core::View<int const>{};
+    };
+}
+[[maybe_unused]] inline auto count_the_lanes() noexcept {
+    return [count = 0](auto) mutable noexcept { ++count; };
+}
+struct WritesAMutableView {
+    mutable ::foundation::core::View<int const> kept{};
+    void operator()(auto /*lane*/) const noexcept { kept = ::foundation::core::View<int const>{}; }
+};
+struct ReadsAView {
+    ::foundation::core::View<int const> seen{};
+    void operator()(auto /*lane*/) const noexcept { static_cast<void>(seen.size()); }
+};
+using LaneAt = Lanes::lane_index;
+static_assert(!LaneFreedCall<decltype(keep_a_view_of_its_own()), LaneAt> && !LaneFreedCall<WritesAMutableView, LaneAt>);
+static_assert(LaneFreedCall<decltype(count_the_lanes()), LaneAt> && LaneFreedCall<ReadsAView, LaneAt>);
+static_assert(!MergeFreedCall<decltype(keep_a_view_of_its_own()), LaneAt>
+              && !MergeFreedCall<WritesAMutableView, LaneAt>);
+static_assert(MergeFreedCall<decltype(count_the_lanes()), LaneAt> && MergeFreedCall<ReadsAView, LaneAt>);
 static_assert(!AccessesWith<Wire, KeepsAccess<KeptView>> && AccessesWith<Wire, KeepsAccess<int>>);
 
 // A door can end a body that it did not call at end_unrun_body of

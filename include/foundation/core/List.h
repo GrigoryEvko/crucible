@@ -307,15 +307,14 @@ using filled_option_t = ::foundation::linear::lent_result_t<Fn const&, Index<N>>
 }  // namespace detail
 
 // A function of map_list: it takes an element by value with no throw, and it
-// gives a value that a FixedList holds.  It holds no linear value by value,
-// because the door ends it with no consume, and it stores no borrow outside
-// the call.
+// gives a value that a FixedList holds.  The door calls it for each element and
+// ends it with no consume, so it passes the gates of a body that a door calls
+// many times as const (RepeatGates of foundation/core/DoorGates.h).
 template <class Fn, class T>
 concept ListMapFunction =
     ::foundation::linear::LentNothrowCall<Fn const&, T&&> && !std::is_reference_v<detail::mapped_element_t<Fn, T>>
     && OwnedElement<detail::mapped_element_t<Fn, T>>
-    && std::is_nothrow_move_constructible_v<detail::mapped_element_t<Fn, T>>
-    && ::foundation::linear::HoldsNoLinearValue<Fn> && StoresNoBorrowOutside<Fn>;
+    && std::is_nothrow_move_constructible_v<detail::mapped_element_t<Fn, T>> && RepeatGates<Fn const>;
 
 // A function of map_list_copies: as a function of map_list, and it reaches no
 // writer of a list of the type of the source and no erased object.  So no call
@@ -333,13 +332,11 @@ concept ListTryMapFunction =
     ::foundation::linear::LentNothrowCall<Fn const&, T&&> && detail::IsResult<detail::mapped_element_t<Fn, T>>
     && OwnedElement<detail::result_value_t<detail::mapped_element_t<Fn, T>>>
     && std::is_nothrow_move_constructible_v<detail::result_value_t<detail::mapped_element_t<Fn, T>>>
-    && std::is_trivially_copyable_v<detail::result_error_t<detail::mapped_element_t<Fn, T>>>
-    && ::foundation::linear::HoldsNoLinearValue<Fn> && StoresNoBorrowOutside<Fn>;
+    && std::is_trivially_copyable_v<detail::result_error_t<detail::mapped_element_t<Fn, T>>> && RepeatGates<Fn const>;
 
 // A function of fill_list: it takes a position of a list of the capacity N by
 // value with no throw, and it gives an Option of a value that a FixedList of N
-// elements holds.  It holds no linear value by value, and it stores no borrow
-// outside the call.
+// elements holds.  It passes the gates of a body as a function of map_list.
 template <class Fn, std::size_t N>
 concept ListFillFunction =
     IndexCount<N> && ::foundation::linear::LentNothrowCall<Fn const&, Index<N>>
@@ -347,7 +344,7 @@ concept ListFillFunction =
     && OwnedElement<detail::option_payload_t<detail::filled_option_t<Fn, N>>>
     && ViewExtent<detail::option_payload_t<detail::filled_option_t<Fn, N>>, N>
     && std::is_nothrow_move_constructible_v<detail::option_payload_t<detail::filled_option_t<Fn, N>>>
-    && ::foundation::linear::HoldsNoLinearValue<Fn> && StoresNoBorrowOutside<Fn>;
+    && RepeatGates<Fn const>;
 
 // The list maps (the definitions below).  FixedList names them as friends,
 // so these declarations stand before the list.
@@ -954,11 +951,12 @@ public:
     // tests no Option of its own.  The pack refuses each explicit argument, so
     // no caller names the brand.  accepts is code of the caller, which can
     // reach the list through a different name, so the door compares the count
-    // after each call, as a value door does.  Complexity: O(size()) calls of
-    // accepts, and O(size()) moves.
+    // after each call, as a value door does.  accepts keeps no borrow for its
+    // next call (RepeatGates of foundation/core/DoorGates.h).  Complexity:
+    // O(size()) calls of accepts, and O(size()) moves.
     template <class... Refused, class Accepts, ::foundation::brand::IsBrand Fresh = CRUCIBLE_FRESH_BRAND>
-        requires(sizeof...(Refused) == 0) && ::foundation::linear::LentNothrowCallTo<bool, Accepts const&, T const&>
-             && ::foundation::linear::HoldsNoLinearValue<Accepts> && StoresNoBorrowOutside<Accepts>
+        requires(sizeof...(Refused) == 0)
+             && ::foundation::linear::LentNothrowCallTo<bool, Accepts const&, T const&> && RepeatGates<Accepts const>
     [[nodiscard]] constexpr Option<Ref<T const, ::foundation::brand::undeducible_brand_t<Fresh>>>
     move_to_back_if(Accepts const& accepts) & noexcept {
         std::size_t const count = size();
