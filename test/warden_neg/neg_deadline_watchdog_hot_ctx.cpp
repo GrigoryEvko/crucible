@@ -19,7 +19,7 @@ int main() {
                                                    ::crucible::warden::PreemptionCounter{}, Policy::production());
 
     ::fixy::HotFgCtx const fg = ::foundation::effects::testing::foreground();
-    ::fixy::Atomic<::crucible::warden::RecordingClaim> const recorder{::crucible::warden::RecordingClaim{}};
+    ::crucible::warden::RecordingClaimCell const recorder{};
     auto v = watchdog.observe(fg, recorder);
     (void)v;
     return 0;

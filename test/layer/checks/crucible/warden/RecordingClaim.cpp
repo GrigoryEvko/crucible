@@ -30,6 +30,13 @@ static_assert(RecordingClaim{}.next(kFirst) != RecordingClaim{}.next(kFirst).nex
 static_assert(RecordingClaim{}.next(kFirst).released().is_none());
 static_assert(RecordingClaim{}.next(kFirst).released().next(kFirst) == RecordingClaim(ClaimNumber{2}, kFirst));
 
+// Only the recorder fills a cell: no cell starts from a claim, and none copies or moves.  So
+// no caller of the watchdog can give it a claim that somebody read before.
+static_assert(!std::is_constructible_v<RecordingClaimCell, RecordingClaim>);
+static_assert(!std::is_copy_constructible_v<RecordingClaimCell> && !std::is_copy_assignable_v<RecordingClaimCell>);
+static_assert(!std::is_move_constructible_v<RecordingClaimCell> && !std::is_move_assignable_v<RecordingClaimCell>);
+static_assert(sizeof(RecordingClaimCell) == 8);
+
 // The number starts again after its largest value, and a claim of a thread stays a claim.
 static_assert(RecordingClaim(ClaimNumber{0xFFFFFFFFU}, kFirst).next(kFirst) == RecordingClaim(ClaimNumber{0}, kFirst));
 static_assert(!RecordingClaim(ClaimNumber{0}, kFirst).is_none());

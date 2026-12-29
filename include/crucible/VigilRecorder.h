@@ -96,8 +96,7 @@ public:
                 op_record_stack_.depth().is_top() && op_record_stack_.held() == 0U
                 && "no nest and no frame of the record stack is open at a release of the producer claim");
         }
-        producer_claim_.release_claim(
-            [this]() noexcept { recording_claim_.store_release(recording_claim_.load_acquire().released()); });
+        producer_claim_.release_claim([this]() noexcept { recording_claim_.release(); });
     }
 
     // The context of the thread that holds this Vigil's producer claim.  The
@@ -192,10 +191,7 @@ private:
     // Vigil.  Only the holder of the claim writes the cell, and the claim orders the writes
     // of two holders.  The release store pairs with the acquire load of an observation on
     // the background thread.  The claim calls this in its cold path.
-    void note_claim_() noexcept {
-        recording_claim_.store_release(
-            recording_claim_.load_acquire().next(read_recording_thread(recording_thread_key_)));
-    }
+    void note_claim_() noexcept { recording_claim_.take(read_recording_thread(recording_thread_key_)); }
     ~VigilRecorder() = default;
 
     // The Vigil whose base this recorder is.  It ends after no use of the
@@ -220,7 +216,7 @@ private:
     // The thread that publishes a region reads it.  It starts a cache line behind the stack.
     // The configuration of the Vigil follows on that line, and no thread writes it after the
     // start of the Vigil.
-    alignas(64)::fixy::Atomic<warden::RecordingClaim> recording_claim_{warden::RecordingClaim{}};
+    alignas(64) warden::RecordingClaimCell recording_claim_{};
     RecordingThreadKey const recording_thread_key_;
 };
 

@@ -1353,11 +1353,18 @@ crucible_neg_compile_test(neg_thread_run_joined_captures_a_vigil
   "static assertion failed: run_joined: the body captures .vigil. \\(field [_a-z]+, type crucible::Vigil&\\)"
   "its type is not Sendable")
 crucible_neg_compile_test(neg_deadline_watchdog_hot_ctx
-  "no matching function for call to .crucible::warden::DeadlineWatchdog::observe\\(const fixy::HotFgCtx&, const foundation::core::Atomic<crucible::warden::RecordingClaim>&\\)."
+  "no matching function for call to .crucible::warden::DeadlineWatchdog::observe\\(const fixy::HotFgCtx&, const crucible::warden::RecordingClaimCell&\\)."
     "required for the satisfaction of .CtxFitsDeadlineWatchdog<Ctx>. .with Ctx = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >.")
 crucible_neg_compile_test(neg_deadline_watchdog_non_ctx
-  "no matching function for call to .crucible::warden::DeadlineWatchdog::observe\\(int, const foundation::core::Atomic<crucible::warden::RecordingClaim>&\\)."
+  "no matching function for call to .crucible::warden::DeadlineWatchdog::observe\\(int, const crucible::warden::RecordingClaimCell&\\)."
     "required for the satisfaction of .IsCtx<Ctx>. .with Ctx = int.")
+# The watchdog reads the claim in the cell of the recorder, two times in a look.
+crucible_neg_compile_test(neg_recording_claim_cell_copied
+  "use of deleted function .crucible::warden::RecordingClaimCell::RecordingClaimCell\\(const crucible::warden::RecordingClaimCell&\\)."
+  "a copy of the cell keeps an old claim, and it misses the release of the recorder")
+crucible_neg_compile_test(neg_recording_claim_cell_from_a_claim
+  "neg_recording_claim_cell_from_a_claim\\.cpp:8:[0-9]+: error: no matching function for call to .crucible::warden::RecordingClaimCell::RecordingClaimCell\\("
+  "candidate expects 0 arguments, 1 provided")
 
 # ─── RdtscPinned witness negative fixtures (mint discipline) ─────────
 #   RdtscPinned is the bench-local move-only proof that the

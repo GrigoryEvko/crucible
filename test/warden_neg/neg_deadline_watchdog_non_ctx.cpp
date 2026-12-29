@@ -17,7 +17,7 @@ int main() {
         ::crucible::warden::mint_deadline_watchdog(::fixy::ColdInitCtx{::foundation::effects::testing::init()},
                                                    ::crucible::warden::PreemptionCounter{}, Policy::production());
 
-    ::fixy::Atomic<::crucible::warden::RecordingClaim> const recorder{::crucible::warden::RecordingClaim{}};
+    ::crucible::warden::RecordingClaimCell const recorder{};
     auto v = watchdog.observe(7, recorder);
     (void)v;
     return 0;

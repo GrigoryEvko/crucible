@@ -70,4 +70,34 @@ private:
     std::uint64_t word_ = 0;
 };
 
+// The cell in which the recording thread of a Vigil tells its claim to the watchdog.  The
+// holder of the producer role writes it, and each thread reads it.
+//
+// The watchdog must see a release that comes while it counts, so it reads the cell and no
+// value from an earlier read.  The type holds that rule: a cell does not copy, and no
+// cell starts from a claim.  So a caller of the watchdog can give it only the cell that the
+// recorder writes.
+class RecordingClaimCell {
+public:
+    RecordingClaimCell() noexcept = default;
+    RecordingClaimCell(RecordingClaimCell const&) =
+        delete("a copy of the cell keeps an old claim, and it misses the release of the recorder");
+    RecordingClaimCell& operator=(RecordingClaimCell const&) =
+        delete("a copy of the cell keeps an old claim, and it misses the release of the recorder");
+    RecordingClaimCell(RecordingClaimCell&&) = delete("the watchdog reads the cell at its place");
+    RecordingClaimCell& operator=(RecordingClaimCell&&) = delete("the watchdog reads the cell at its place");
+    ~RecordingClaimCell() noexcept = default;
+
+    [[nodiscard]] RecordingClaim read() const noexcept { return claim_.load_acquire(); }
+
+    // thread took the producer role.  Only the holder of the role calls this.
+    void take(RecordingThread thread) noexcept { claim_.store_release(read().next(thread)); }
+    // The holder of the producer role gives it up.  Only the holder calls this, before the
+    // role is free.
+    void release() noexcept { claim_.store_release(read().released()); }
+
+private:
+    ::fixy::Atomic<RecordingClaim> claim_{RecordingClaim{}};
+};
+
 }  // namespace crucible::warden

@@ -1234,7 +1234,7 @@ public:
     // gives the id to a thread of this process, whose count the watchdog would take.
     // So a front end releases the claim before its thread ends.
     [[nodiscard]] ::fixy::Option<::fixy::process::ThreadId> watched_thread() const noexcept {
-        ::crucible::warden::RecordingClaim const claim = recording_claim_.load_acquire();
+        ::crucible::warden::RecordingClaim const claim = recording_claim_.read();
         if (claim.is_none()) return ::fixy::none;
         return ::fixy::some(::fixy::process::ThreadId{std::to_underlying(claim.thread())});
     }

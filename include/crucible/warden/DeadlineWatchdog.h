@@ -156,21 +156,22 @@ struct ThreadLook {
     ClockResult after = ::fixy::err(::foundation::os::Errno::enodata);
 };
 
-// The look at the thread of the claim that read_claim gives.  read_count(claim) comes
-// between two calls of read_clock.  The order is the proof of the two spans of
-// ObservedSpan, so it stands in this one place.  read_claim comes again after the count.
-// When the two claims are equal, the claim held for the whole read, so the count holds no
-// preemption from after a release.  When they differ, the look has no count.
-template <class ReadClaim, class ReadClock, class ReadCount>
-    requires std::is_nothrow_invocable_r_v<RecordingClaim, ReadClaim const&>
-          && std::is_nothrow_invocable_r_v<ClockResult, ReadClock const&>
+// The look at the thread of the claim in recorder.  read_count(claim) comes between two
+// calls of read_clock.  The order is the proof of the two spans of ObservedSpan, so it
+// stands in this one place.  The cell is read again after the count.  When the two claims are
+// equal, the claim held for the whole read, so the count holds no preemption from after a
+// release.  When they differ, the look has no count.
+template <class ReadClock, class ReadCount>
+    requires std::is_nothrow_invocable_r_v<ClockResult, ReadClock const&>
           && std::is_nothrow_invocable_r_v<CountResult, ReadCount const&, RecordingClaim>
-[[nodiscard]] constexpr ThreadLook take_look(ReadClaim const& read_claim, ReadClock const& read_clock,
-                                             ReadCount const& read_count) noexcept {
-    RecordingClaim const claim = read_claim();
+[[nodiscard]] ThreadLook take_look(RecordingClaimCell const& recorder, ReadClock const& read_clock,
+                                   ReadCount const& read_count) noexcept {
+    RecordingClaim const claim = recorder.read();
     ClockResult const before = read_clock();
     CountResult counted = read_count(claim);
-    bool const is_same_claim = read_claim() == claim;
+    // The fence keeps the second read of the cell behind the read of the file.
+    ::foundation::core::fence_seq_cst();
+    bool const is_same_claim = recorder.read() == claim;
     ClockResult const after = read_clock();
     if (!is_same_claim)
         return ThreadLook{.before = before, .counted = ::fixy::err(NoPreemptionCount::claim_changed), .after = after};
@@ -342,7 +343,7 @@ public:
     // A policy that is off reads no clock and no file.
     template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsDeadlineWatchdog<Ctx>
-    [[nodiscard]] TimedVerdict observe(Ctx const& ctx, ::fixy::Atomic<RecordingClaim> const& recorder) noexcept {
+    [[nodiscard]] TimedVerdict observe(Ctx const& ctx, RecordingClaimCell const& recorder) noexcept {
         if (window_.is_off()) return TimedVerdict{};
         auto const read_clock = [&ctx]() noexcept {
             // The reader is new on each call, so its clamp never replaces a
@@ -351,15 +352,10 @@ public:
             return ClockResult{boot_clock.read(
                 ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx))};
         };
-        auto const read_claim = [&recorder]() noexcept {
-            // The fence keeps the second read of the cell behind the read of the file.
-            ::foundation::core::fence_seq_cst();
-            return recorder.load_acquire();
-        };
         auto const read_count = [this, &ctx](RecordingClaim claim) noexcept -> CountResult {
             return counter_.read(ctx, claim);
         };
-        return window_.judge(take_look(read_claim, read_clock, read_count));
+        return window_.judge(take_look(recorder, read_clock, read_count));
     }
 
     // Call this after changing the scheduling class, so the next
