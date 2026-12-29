@@ -340,7 +340,7 @@ struct ArenaOwner {
         alloc::mint_epoch_arena<Arena>(core::Quantity<core::unit::Byte, std::size_t>{std::size_t{1} << 20});
 };
 struct RingRecord {
-    std::uint64_t words[4]{};
+    ::fixy::FixedArray<std::uint64_t, 4> words{};
 };
 struct RingOwner {};
 struct ForkCells {
@@ -350,9 +350,9 @@ struct ForkCells {
 // The owners of one kind side by side.
 template <class Owner>
 struct SevenOwners final {
-    Owner left[3];
+    ::fixy::FixedArray<Owner, 3> left;
     ::fixy::Option<Owner> middle;
-    Owner right[3];
+    ::fixy::FixedArray<Owner, 3> right;
 };
 
 // Maps pages until the process has its most mappings, and gives the range that holds them.  Each second page of the
