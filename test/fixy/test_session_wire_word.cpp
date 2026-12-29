@@ -148,13 +148,13 @@ static_assert(s::step_wire_word_v<s::Send<s::PeerMsg<Alice, Bye, int>, s::End>> 
     return c::mint_merge<Shape>(
         ctx.cap().alloc, Shape::producer_count::constant<1>(), [&ctx](auto&, auto consumer, auto producers) noexcept {
             auto producer = producers.take_last().expect("the list holds one producer");
-            std::move(producers).expect_empty("the list held one producer");
             using Table = s::pole_table_t<decltype(consumer)>;
             static_assert(std::is_same_v<typename Table::self_protocol, s::Loop<wire_word_probe::MergeChoice>>);
             const bool is_pushed = producer.try_push(5);
             const bool is_right = Table::read_word(ctx, consumer) == ::fixy::some(s::LabelWord{0});
             static_cast<void>(std::move(producer).close());
             static_cast<void>(std::move(consumer).close());
+            std::move(producers).expect_empty("the list held one producer");
             return is_pushed && is_right;
         });
 }
