@@ -37,6 +37,9 @@
 //   fork_handlers          foundation/os: the registration of the handlers of a
 //                          fork with the C library (Fork.h), before each step
 //                          that adds hooks to the fork door
+//   thread_exit_key        foundation/os: the thread key of the hooks of the end
+//                          of a thread (ThreadExit.h), early, so its index is
+//                          low
 //   vector_moves          foundation/os: the record of the wide moves of
 //                          the core (WideAtomic.h)
 //   spin_arms              foundation/os: the arms of the spin hint
@@ -69,13 +72,14 @@ enum class StartStep : int {
     process_cpu_count = 104,
     process_arguments = 105,
     fork_handlers = 106,
-    vector_moves = 107,
-    spin_arms = 108,
-    span_cache = 109,
-    wait_facts = 110,
-    memory_facts = 111,
-    directory_locks = 112,
-    heap_pad = 113,
+    thread_exit_key = 107,
+    vector_moves = 108,
+    spin_arms = 109,
+    span_cache = 110,
+    wait_facts = 111,
+    memory_facts = 112,
+    directory_locks = 113,
+    heap_pad = 114,
 };
 
 // The priority of step in the constructor attribute of GCC.

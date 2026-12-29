@@ -614,7 +614,7 @@ C_ALLOCATOR_WORDS = ("asan", TSAN_WORD)
 #     failed call.  The C library owns the list of the loaded libraries, their constructors and destructors, and the
 #     lookup of their names.
 DOOR_CALLS = (
-    DoorCall("__cxa_thread_atexit_impl", FOUNDATION, "ThreadExit.cpp.o"),
+    *(DoorCall(symbol, FOUNDATION, "ThreadExit.cpp.o") for symbol in ("pthread_key_create", "pthread_setspecific")),
     *(
         DoorCall(symbol, FOUNDATION, "Heap.cpp.o", C_ALLOCATOR_WORDS)
         for symbol in ("malloc", "calloc", "aligned_alloc", "free")

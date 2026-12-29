@@ -4,12 +4,9 @@
 // foundation/ThreadSlot.h at the end of a thread.  So the hook of the watch
 // clears the record of the thread while the slot still holds the generation
 // of the owner token, and no later owner of the slot sees the record.  The
-// test registers its own hook between the claim of the dense slot and the
-// first use of the watch.  The C library runs the hooks of a thread in the
-// reverse order of their registration, so the hook of the test runs after
-// the hook of the watch and before the hook of the slot.  The hook of the
-// test reads that the watch cleared the owner token of the thread, and that
-// the slot still holds the generation of the token.
+// hook of the test has the place between the two (foundation/os/ThreadExit.h).
+// It reads that the watch cleared the owner token of the thread, and that the
+// slot still holds the generation of the token.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -57,10 +54,9 @@ void on_other_thread(Body body) {
 
 void watch_ends_its_record_before_the_slot_ends(TestRunnerCtx const& test) {
     on_other_thread([] noexcept {
-        // The claim of the dense slot registers the hook of the slot.
-        static_cast<void>(::foundation::current_thread_slot_key());
-        os::run_at_thread_exit(&read_the_order_at_the_end).expect("the C library registers the hook of the test");
-        // The first use of the watch registers the hook of the watch.
+        os::run_at_thread_exit(os::ThreadExitPlace::second_probe, &read_the_order_at_the_end)
+            .expect("the C library registers the hook of the test");
+        // The first use of the watch registers the hook of the slot and the hook of the watch.
         token_of_the_thread.store_release(watch::owner_token());
         return token_of_the_thread.load_acquire() != 0;
     });

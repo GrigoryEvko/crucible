@@ -96,14 +96,14 @@
 // End of a thread
 //     Each thread starts joinable, and the task holds its handle.  Each task
 //     also holds an end word: running, then exited.  A new thread first
-//     registers the hook of its end through run_at_thread_exit of
-//     foundation/os/ThreadExit.h, before any other hook and any destructor of
-//     its thread storage.  The record of the hook lives in the task, beside
-//     the end word, so the borrow of the word stays in the frame of the
+//     registers the hook of its end through run_last_at_thread_exit of
+//     foundation/os/ThreadExit.h.  The record of the hook lives in the task,
+//     beside the end word, so the borrow of the word stays in the frame of the
 //     caller, which lives until the join, and no cell of thread storage holds
-//     it.  The C library runs those records in the reverse
-//     order of their registration, so the hook runs last: after the hook of
-//     the heap, the hook of the thread slot and each later destructor.  So a
+//     it.  The hook runs last: after each destructor of the thread storage, the
+//     hook of the thread slot and the hook of the heap.  When the C library
+//     refuses the registration, the thread runs the hooks that wait and then
+//     this one, as the last act of its function (end_thread_now).  So a
 //     join returns after each piece of state of the base of the thread has
 //     ended, and the slot of the thread is free.  The hook writes exited with
 //     one exchange, and it wakes the joiner when the joiner sleeps on the
@@ -111,14 +111,14 @@
 //     hook takes the address of the word before the exchange, and the wake
 //     uses only that address (the wake at an address of fixy/os/Futex.h).
 //
-//     The registration names the trampoline of the door of the end of a
-//     thread, a hidden function of the library that holds the door, as its
-//     shared object.  glibc keeps that library loaded while the record waits,
-//     so a dlclose cannot unmap the code of the start function or of the hook
-//     under a thread that has not ended.  After the hook, only code of the C
-//     library runs on the thread.
+//     Each library that holds the base stays loaded (nodelete), so a dlclose
+//     cannot unmap the code of the start function or of the hook under a thread
+//     that has not ended.  After the hook, the tail of the thread runs.  A
+//     destructor in the tail can use the base again, and its hooks then run one
+//     more time (the uses after the hooks of foundation/os/ThreadExit.h).  They
+//     touch no memory of the joiner.
 //
-//     That code is the tail of the thread: the destructors of the thread keys,
+//     The tail holds the destructors of the other thread keys,
 //     such as the end of a thread of ThreadSanitizer, and the exit of the
 //     thread in the kernel.  A fork in those destructors is the fork of a
 //     process of two threads for the sanitizer, and the stack cache of glibc

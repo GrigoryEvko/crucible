@@ -77,6 +77,8 @@ rule artifact-symbols
 @build/libcrucible_dispatch.so | libc-ratchet | 1 | free | the heap door of the base, Heap.cpp of libfoundation.a, which the library links, calls the allocator of the C library
 @build/libcrucible_dispatch.so | libc-ratchet | 1 | malloc | the heap door of the base, Heap.cpp of libfoundation.a, which the library links, calls the allocator of the C library
 @build/libcrucible_dispatch.so | libc-ratchet | 1 | memchr | the PyTorch boundary: the inline code of c10 and of libstdc++ in crucible_fallback.cpp calls it in a search of the std::string of an operator name or a schema of PyTorch
+@build/libcrucible_dispatch.so | libc-ratchet | 1 | pthread_key_create | the thread exit door of the base, ThreadExit.cpp of libfoundation.a, runs the hooks of an ending thread through one thread key of the C library, whose value takes no memory for a key below 32
+@build/libcrucible_dispatch.so | libc-ratchet | 1 | pthread_setspecific | the thread exit door of the base, ThreadExit.cpp of libfoundation.a, runs the hooks of an ending thread through one thread key of the C library, whose value takes no memory for a key below 32
 @build/libcrucible_dispatch.so | libc-ratchet | 1 | strlen | the PyTorch boundary: the inline code of c10, torch and libstdc++ in crucible_fallback.cpp and in the 96 register units makes a std::string of a C text of the API of PyTorch, such as an operator name
 @build/libcrucible_dispatch.so | ratchet | 1 | _ZNOSt7__cxx1115basic_stringbufIcSt11char_traitsIcESaIcEE3strEv | the adapter speaks the C++ API of PyTorch, so the boundary keeps the C++ ABI of libstdc++
 @build/libcrucible_dispatch.so | ratchet | 1 | _ZNSo9_M_insertImEERSoT_ | the adapter speaks the C++ API of PyTorch, so the boundary keeps the C++ ABI of libstdc++
@@ -158,7 +160,9 @@ rule artifact-symbols
 @build/libcrucible_vessel.so | libc-ratchet | 1 | pthread_attr_setstacksize | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | libc-ratchet | 1 | pthread_create | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | libc-ratchet | 1 | pthread_join | the join of the thread door sleeps in pthread_join until the kernel ended the thread, and it turns the cancellation of its caller off with pthread_setcancelstate, so a host that cancels the caller leaves no joined thread with borrows of frames that ended
+@build/libcrucible_vessel.so | libc-ratchet | 1 | pthread_key_create | the thread exit door of the base, ThreadExit.cpp of libfoundation.a, runs the hooks of an ending thread through one thread key of the C library, whose value takes no memory for a key below 32
 @build/libcrucible_vessel.so | libc-ratchet | 1 | pthread_setcancelstate | the join of the thread door sleeps in pthread_join until the kernel ended the thread, and it turns the cancellation of its caller off with pthread_setcancelstate, so a host that cancels the caller leaves no joined thread with borrows of frames that ended
+@build/libcrucible_vessel.so | libc-ratchet | 1 | pthread_setspecific | the thread exit door of the base, ThreadExit.cpp of libfoundation.a, runs the hooks of an ending thread through one thread key of the C library, whose value takes no memory for a key below 32
 @build/libcrucible_vessel.so | libc-ratchet | 1 | pthread_tryjoin_np | the memory helper of the allocator joins its last thread with pthread_tryjoin_np, which never blocks, so a thread with the turn of the helper sleeps between two tries on a word that a change of its state wakes
 @build/libcrucible_vessel.so | libc-ratchet | 1 | raise | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | libc-ratchet | 1 | read | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
@@ -201,6 +205,8 @@ rule artifact-symbols
 @build/libfoundation.a | libc-allow | 1 | munmap | -
 @build/libfoundation.a | libc-allow | 1 | prctl | -
 @build/libfoundation.a | libc-allow | 1 | pthread_atfork | -
+@build/libfoundation.a | libc-allow | 1 | pthread_key_create | the thread exit door of the base, ThreadExit.cpp of libfoundation.a, runs the hooks of an ending thread through one thread key of the C library, whose value takes no memory for a key below 32
+@build/libfoundation.a | libc-allow | 1 | pthread_setspecific | the thread exit door of the base, ThreadExit.cpp of libfoundation.a, runs the hooks of an ending thread through one thread key of the C library, whose value takes no memory for a key below 32
 @build/libfoundation.a | libc-allow | 1 | raise | -
 @build/libfoundation.a | libc-allow | 1 | read | -
 @build/libfoundation.a | libc-allow | 1 | sigaction | -

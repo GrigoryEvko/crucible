@@ -757,12 +757,11 @@ void detach_at_thread_exit() noexcept {
     tls_heap_end_ = ThreadHeapEnd::none;
 }
 
-// Registers the exit hook for a claim of a thread that no door ends yet, one
-// time for each life of the hook.
+// Registers the exit hook for a claim of a thread that no door ends yet.
 [[nodiscard]] core::Result<core::Unit, TakeRefusal> register_exit_detach() noexcept {
     if (tls_heap_end_ != ThreadHeapEnd::none) return core::Unit{};
-    CRUCIBLE_TRY(registered,
-                 os::run_at_thread_exit(&detach_at_thread_exit).map_err(RefusedBy<TakePart::thread_exit_hook>{}));
+    CRUCIBLE_TRY(registered, os::run_at_thread_exit(os::ThreadExitPlace::heap, &detach_at_thread_exit)
+                                 .map_err(RefusedBy<TakePart::thread_exit_hook>{}));
     static_cast<void>(registered);
     tls_heap_end_ = ThreadHeapEnd::exit_hook;
     return core::Unit{};

@@ -64,6 +64,9 @@ using ClockResult = core::Result<os::KernelTimespec, os::Errno>;
     return model::detail::futex_wake_(model::Address{word.raw()}, count, site);
 }
 
+// The destructor of the thread key of the base.  Its one write is in a start step.
+constinit void (*destructor_of_key)(void*) = nullptr;
+
 // A zero is the good end of a registration in the C library.
 [[nodiscard]] int hook_in_execution(model::ExitHook hook) noexcept {
     model::detail::add_exit_hook_(hook);
@@ -195,13 +198,21 @@ CRUCIBLE_MODEL_CHECKED(__memcpy_chk, __builtin_memcpy, void const*)
 CRUCIBLE_MODEL_CHECKED(__memmove_chk, __builtin_memmove, void const*)
 CRUCIBLE_MODEL_CHECKED(__memset_chk, __builtin_memset, int)
 
-// The hooks for the end of a thread run at the end of its fiber.
-CRUCIBLE_MODEL_WRAP(int, __cxa_thread_atexit_impl,
-                    (void (*destructor)(void*), void const* object, void* object_symbol)) {
+// The destructor of a thread key runs at the end of the fiber that gave the key a value.
+// The base makes its one key in a start step, before the first execution, so an
+// execution makes none.  A program that gives the key two values in one thread gets two
+// runs, and the door of the base then finds no hook at the second one.
+CRUCIBLE_MODEL_WRAP(int, pthread_key_create, (unsigned int* key, void (*destructor)(void*))) {
+    refuse_in_execution("pthread_key_create");
+    destructor_of_key = destructor;
+    return CRUCIBLE_MODEL_REAL(pthread_key_create)(key, destructor);
+}
+CRUCIBLE_MODEL_WRAP(int, pthread_setspecific, (unsigned int key, void const* value)) {
     return model::detail::is_running_()
-             ? hook_in_execution(model::ExitHook{.call = model::Address{reinterpret_cast<std::uint64_t>(destructor)},
-                                                 .argument = model::address_of(object)})
-             : CRUCIBLE_MODEL_REAL(__cxa_thread_atexit_impl)(destructor, object, object_symbol);
+             ? hook_in_execution(
+                   model::ExitHook{.call = model::Address{reinterpret_cast<std::uint64_t>(destructor_of_key)},
+                                   .argument = model::address_of(value)})
+             : CRUCIBLE_MODEL_REAL(pthread_setspecific)(key, value);
 }
 
 // The one function under each raw system call of the base.

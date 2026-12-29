@@ -148,7 +148,7 @@ public:
     // The body of the fiber that runs, and the end of its thread.
     [[noreturn]] void run_thread() noexcept {
         run_body(threads_.at(current_).body);
-        // The last hook runs first, as in the C library.  A hook can register one more.
+        // A hook can register one more.
         for (::fixy::Option<ExitHook> last = take_hook_(); last.is_some(); last = take_hook_()) {
             for (ExitHook const& hook : last)
                 run_hook(hook);
@@ -160,7 +160,7 @@ public:
         ::fixy::unreachable();
     }
 
-    // Runs hook at the end of the thread that runs, as __cxa_thread_atexit_impl does.
+    // Runs hook at the end of the thread that runs, as the destructor of a thread key does.
     void add_exit_hook(ExitHook const& hook) noexcept {
         HookList hooks = hooks_.at(current_);
         if (hooks.append(hook).is_err()) fail("a thread has too many hooks for its end");

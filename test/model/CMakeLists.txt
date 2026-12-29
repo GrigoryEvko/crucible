@@ -42,7 +42,7 @@ set_target_properties(crucible_model PROPERTIES CXX_VISIBILITY_PRESET hidden VIS
 # fixy/os/Futex.h, the one function under the raw system calls, and the clock doors of
 # foundation/os/Vdso.h.  The runtime links with no wrap, so it calls the first ones.
 add_library(crucible_model_wraps INTERFACE)
-foreach(_name IN ITEMS malloc aligned_alloc calloc free __cxa_thread_atexit_impl
+foreach(_name IN ITEMS malloc aligned_alloc calloc free pthread_key_create pthread_setspecific
                        __memcpy_chk __memmove_chk __memset_chk
                        pthread_create pthread_atfork fork kill dlopen atexit at_quick_exit _exit)
   target_link_options(crucible_model_wraps INTERFACE "LINKER:--wrap=${_name}")

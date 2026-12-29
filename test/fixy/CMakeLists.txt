@@ -3035,6 +3035,30 @@ fixy_test(test_session_watch_cycle)
 # still holds the generation of the owner token.
 fixy_test(test_session_watch_thread_end)
 
+# The end of a thread when the C library refuses its hooks, and at the most
+# mappings of the process.  The C library allocates for the value of a thread
+# key with an index of 32 or more, so the second program takes 40 keys before
+# the base.  The programs link the arm of src/foundation/os/Heap.cpp that takes
+# each block from the allocator of the base, and a wrapper refuses the values
+# of the key.  A child of the test makes each mapping of the limit.
+foreach(_keys_before 0 40)
+  set(_name test_thread_exit_refusals_${_keys_before}_keys)
+  add_executable(${_name} test_thread_exit_refusals.cpp)
+  target_link_libraries(${_name} PRIVATE fixy_on_hearth)
+  target_compile_options(${_name} PRIVATE -UNDEBUG)
+  target_compile_definitions(${_name} PRIVATE CRUCIBLE_TEST_KEYS_BEFORE=${_keys_before})
+  target_link_options(${_name} PRIVATE "-Wl,--wrap=pthread_setspecific")
+  if(CRUCIBLE_SAN_COMPILE_FLAGS)
+    target_compile_options(${_name} PRIVATE ${CRUCIBLE_SAN_COMPILE_FLAGS})
+    target_link_options(${_name} PRIVATE ${CRUCIBLE_SAN_LINK_FLAGS})
+  endif()
+  add_test(NAME ${_name} COMMAND ${_name})
+  set_tests_properties(${_name} PROPERTIES LABELS "fixy")
+  if(CRUCIBLE_TSAN)
+    set_tests_properties(${_name} PROPERTIES ENVIRONMENT "TSAN_OPTIONS=halt_on_error=1")
+  endif()
+endforeach()
+
 # Entry.h holds the context-bound entry points with the empty permission
 # set: mint_session, and with_session, which lends the Resource by move.
 fixy_test(test_session_entry)

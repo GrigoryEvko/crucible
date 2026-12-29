@@ -388,10 +388,6 @@ CRUCIBLE_PROCESS_WIDE
 [[gnu::tls_model("initial-exec")]] inline constinit thread_local std::uint64_t tls_held[held_capacity]{};
 CRUCIBLE_PROCESS_WIDE [[gnu::tls_model("initial-exec")]] inline constinit thread_local bool tls_held_overflowed = false;
 
-// Whether this thread registered the end of its record of the watch with the
-// door of the end of a thread (release_record_at_thread_exit below).
-CRUCIBLE_PROCESS_WIDE [[gnu::tls_model("initial-exec")]] inline constinit thread_local bool tls_has_exit_hook = false;
-
 // The stamp of a thread in the slot `slot` with the live generation
 // `generation`.  A live word is odd and the start and the end of each owner
 // add one each, so the word divided by two counts the owners of the slot.
@@ -530,11 +526,19 @@ inline void store_wait_epoch_(std::uint32_t one_based, std::uint64_t epoch) noex
 // ends: it publishes that the thread waits on nothing, and it clears the
 // owner token and the holder stamp, so a later use on the thread claims
 // again.  The end of the dense slot of the thread (foundation/ThreadSlot.h)
-// ends its generation, so no stale owner token matches it.  The claim below
-// registers this hook after the claim of the dense slot, which registers the
-// hook of the slot, and the C library runs the hooks of a thread in the
-// reverse order of their registration.  So this hook runs first at the end
-// of the thread, while the slot still holds the generation of the token.
+// ends its generation, so no stale owner token matches it.  The place of this
+// hook is before the place of the slot (foundation/os/ThreadExit.h).  So it runs
+// while the slot still holds the generation of the token.
+//
+// The C library can refuse this hook only together with the one of the slot (the
+// end of a thread of foundation/ThreadSlot.h).  The slot then stays held, and the
+// ended thread reads as a live one: its records keep a current owner.  The
+// record of the thread names no wait, because the end of each wait_scope clears
+// it.  So a trace of the wait-for chain ends at that thread, and it finds no
+// cycle there.  Only a thread that ended inside a wait_scope, such as through
+// pthread_exit, still names its wait, and a trace follows it.  Such a thread
+// holds the peer of a waiter for good, so a cycle through it is a wait with no
+// end.
 inline void release_record_at_thread_exit() noexcept {
     const std::uint64_t token = tls_owner_token;
     if (token == 0) return;
@@ -545,25 +549,19 @@ inline void release_record_at_thread_exit() noexcept {
 
 /// Names the dense slot of the calling thread in the thread storage of the
 /// watch, and returns its owner token: the one-based slot and the live
-/// generation of the slot.  The first claim on a thread registers the end of
-/// its record (release_record_at_thread_exit).  Complexity: the claim of the
-/// dense slot, linear in the slots, once for each thread.
+/// generation of the slot.  The claim registers the end of the record of the
+/// thread (release_record_at_thread_exit), and it goes on when the C library
+/// refuses the hook.  Complexity: the claim of the dense slot, linear in the
+/// slots, once for each thread.
 [[gnu::cold, gnu::noinline]] inline std::uint64_t claim_thread_slot() noexcept {
     const ::foundation::ThreadSlotKey key = ::foundation::current_thread_slot_key();
     const std::uint32_t slot = key.slot().raw() + 1;
     const live_generation started = key.generation();
-    if (!tls_has_exit_hook) {
-        ::foundation::os::run_at_thread_exit(&release_record_at_thread_exit)
-            .match([](::foundation::core::Unit) noexcept {},
-                   [](::foundation::os::Errno error) noexcept {
-                       ::foundation::core::fatal(
-                           "a thread cannot register the end of its record of the session watch: the C library "
-                           "refused the hook of the end of a thread with the error {}.  The record would name the "
-                           "thread after its end.",
-                           static_cast<int>(error));
-                   });
-        tls_has_exit_hook = true;
-    }
+    // The count of the refused hooks of the slots tells of a refusal
+    // (refused_slot_ends of foundation/ThreadSlot.h).
+    ::foundation::os::run_at_thread_exit(::foundation::os::ThreadExitPlace::session_watch,
+                                         &release_record_at_thread_exit)
+        .match([](::foundation::core::Unit) noexcept {}, [](::foundation::os::Errno) noexcept {});
     tls_owner_token = pack(slot, started.raw());
     tls_holder_stamp = holder_stamp_of(slot, started);
     return tls_owner_token;

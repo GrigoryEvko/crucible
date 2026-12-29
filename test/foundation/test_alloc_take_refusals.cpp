@@ -5,7 +5,7 @@
 // block from the allocator of the base (cmake/HeapDoor.cmake).  The target also
 // links with the linker option --wrap for each door through which a take asks
 // the host: the reserves, the commits and the advice of the page source, and
-// the registration of the exit hook of a thread.  A plant in the wrappers
+// the value of the thread key of the exit hooks.  A plant in the wrappers
 // refuses the requests that a case names.
 //
 //   - The first take of a process, once for each request that it makes: the
@@ -25,7 +25,8 @@
 //   - A window with no free chunk, and a window whose last chunk ends in the
 //     middle of a refill: the take gives each block of the chunk first.  A
 //     release then serves the next take.
-//   - A heap table with no free heap, on a thread with no heap.
+//   - A heap table with no free heap, on a thread with no heap: the take gives its error, and
+//     the release of a block of another thread brings the block home.
 //   - Eight threads start one root while the host refuses each request.  The
 //     eighth refused take ends the refusals in the middle of the starts of the
 //     other threads, and each thread gets its block in the end.
@@ -102,6 +103,7 @@
 #include <foundation/os/Fork.h>
 #include <foundation/os/PageSource.h>
 #include <foundation/os/Poison.h>
+#include <foundation/os/ThreadExit.h>
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -275,8 +277,8 @@ template <class Ask>
     return ask();
 }
 
-// The answer to the registration of an exit hook.  The C library gives ENOMEM,
-// 12, when it has no room.
+// The answer to the value of a thread key.  The C library gives ENOMEM, 12, when it
+// has no memory for the value of a key above the first 32.
 template <class Ask>
 [[nodiscard]] int answer_hook(Ask ask) noexcept {
     return is_refused_by_plant(kThreadExitHook) ? 12 : ask();
@@ -501,8 +503,7 @@ __real__ZN10foundation2os11Reservation6commitERKNS0_13ReservedRangeE(os::Reserva
                                                                      os::ReservedRange const& range) noexcept;
 core::Result<core::Unit, os::Errno> __real__ZN10foundation2os11Reservation19advise_wipe_on_forkERKNS0_13ReservedRangeE(
     os::Reservation& self, os::ReservedRange const& range) noexcept;
-int __real___cxa_thread_atexit_impl(void (*destructor)(void*), std::uintptr_t object,
-                                    std::uintptr_t object_symbol) noexcept;
+int __real_pthread_setspecific(unsigned int key, std::uintptr_t value) noexcept;
 core::Result<core::Unit, os::Errno> __real__ZN10foundation2os11Reservation9try_unmapEv(os::Reservation& self) noexcept;
 os::DecommitRangeSet
 __real__ZN10foundation2os13decommit_eachERKNS_4core9FixedListINS0_14CommittedRangeELm64EEERKNS1_7CallRefIDoFvmRKNS7_IDoFvRNS0_11ReservationEEEEEEE(
@@ -529,8 +530,7 @@ __wrap__ZN10foundation2os11Reservation6commitERKNS0_13ReservedRangeE(os::Reserva
                                                                      os::ReservedRange const& range) noexcept;
 core::Result<core::Unit, os::Errno> __wrap__ZN10foundation2os11Reservation19advise_wipe_on_forkERKNS0_13ReservedRangeE(
     os::Reservation& self, os::ReservedRange const& range) noexcept;
-int __wrap___cxa_thread_atexit_impl(void (*destructor)(void*), std::uintptr_t object,
-                                    std::uintptr_t object_symbol) noexcept;
+int __wrap_pthread_setspecific(unsigned int key, std::uintptr_t value) noexcept;
 core::Result<core::Unit, os::Errno> __wrap__ZN10foundation2os11Reservation9try_unmapEv(os::Reservation& self) noexcept;
 os::DecommitRangeSet
 __wrap__ZN10foundation2os13decommit_eachERKNS_4core9FixedListINS0_14CommittedRangeELm64EEERKNS1_7CallRefIDoFvmRKNS7_IDoFvRNS0_11ReservationEEEEEEE(
@@ -586,11 +586,8 @@ core::Result<core::Unit, os::Errno> __wrap__ZN10foundation2os11Reservation19advi
         return __real__ZN10foundation2os11Reservation19advise_wipe_on_forkERKNS0_13ReservedRangeE(self, range);
     });
 }
-int __wrap___cxa_thread_atexit_impl(void (*destructor)(void*), std::uintptr_t object,
-                                    std::uintptr_t object_symbol) noexcept {
-    return answer_hook([destructor, object, object_symbol] noexcept {
-        return __real___cxa_thread_atexit_impl(destructor, object, object_symbol);
-    });
+int __wrap_pthread_setspecific(unsigned int key, std::uintptr_t value) noexcept {
+    return answer_hook([key, value] noexcept { return __real_pthread_setspecific(key, value); });
 }
 core::Result<core::Unit, os::Errno> __wrap__ZN10foundation2os11Reservation9try_unmapEv(os::Reservation& self) noexcept {
     return answer_unmap([&self] noexcept { return __real__ZN10foundation2os11Reservation9try_unmapEv(self); });
@@ -693,6 +690,10 @@ constexpr core::TextView kSpanRequest{"the allocator gave no storage for 6291456
 // The rows of the table of the fork hooks that owners took.
 [[nodiscard]] std::uint32_t fork_hook_rows() noexcept { return os::detail::fork_door.rows_taken.load_acquire(); }
 
+// Makes the thread of a child one that registered no exit hook.  The first registration of a
+// thread covers the later ones, and the thread of the test holds a thread slot before the fork.
+void forget_registrations() noexcept { os::detail::thread_exit_bits = 0; }
+
 // In a child with an empty root: a take while the host refuses count requests
 // from first on, and a second take with the plant gone.  The child writes the
 // error of the first take, or that it got its block.  The second take gets its
@@ -702,6 +703,7 @@ template <std::size_t Count>
 void take_with_plant(TestRunnerCtx const& test, std::uint32_t first, std::uint32_t count) {
     CRUCIBLE_TEST_ASSERT(test, !alloc::alloc_root_.is_ready());
     std::uint32_t const rows = fork_hook_rows();
+    forget_registrations();
     plant_refusals(first, count);
     Taken taken = try_take<Count>();
     remove_plant();
@@ -756,6 +758,7 @@ void refuse_each_request(TestRunnerCtx const& test, core::FixedArray<RefusedPart
         require_clean_exit(test, failing);
         if (has_text(failing, kGotItsBlock)) break;
         fp::ChildReport const ending = run_child(test, [first] noexcept {
+            forget_registrations();
             plant_refusals(first, kSameRequest);
             take_or_end<Count>();
         });
@@ -978,6 +981,42 @@ void last_chunk_ends_inside_a_refill(TestRunnerCtx const& test) {
     ::foundation::heap::RootTesting::restore_heap_table(test, claimed);
     Taken again = try_take<kSlotBytes>();
     return had_no_heap && is_refused && has_no_heap && again.is_ok() && !alloc::is_sentinel(alloc::current_heap());
+}
+
+// On a thread with no heap, while the heap table reads full: the release of a block of
+// another thread.  True when the thread has no heap after it.
+[[nodiscard]] bool release_with_a_full_heap_table(Bytes block) noexcept {
+    ::foundation::effects::Test const test = ::foundation::effects::testing::test();
+    std::uint32_t const claimed = ::foundation::heap::RootTesting::fill_heap_table(test);
+    { [[maybe_unused]] Bytes const ended = std::move(block); }
+    bool const has_no_heap = alloc::is_sentinel(alloc::current_heap());
+    ::foundation::heap::RootTesting::restore_heap_table(test, claimed);
+    return has_no_heap;
+}
+
+// The slots that the heap of the calling thread counts as taken, after it took back each
+// block that came home.
+[[nodiscard]] std::size_t taken_slots_of_caller() noexcept {
+    alloc::HeapState& heap = alloc::current_heap();
+    heap.flush_bins();
+    return heap.census().taken_slots().raw();
+}
+
+void release_beside_a_full_heap_table(TestRunnerCtx const& test) {
+    fp::ChildReport const report = run_child(test, [&test] noexcept {
+        Bytes block = try_take<kSlotBytes>().expect("the host gives the first block");
+        CRUCIBLE_TEST_ASSERT(test, taken_slots_of_caller() == 1);
+        ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+        auto const values = ::fixy::thread::run_joined(bg, ::fixy::thread::ThreadOptions{},
+                                                       [owned = std::move(block)]() mutable noexcept {
+                                                           return release_with_a_full_heap_table(std::move(owned));
+                                                       })
+                                .expect("the host starts the thread of the test");
+        CRUCIBLE_TEST_ASSERT(test, values.at(::fixy::index<0>()));
+        CRUCIBLE_TEST_ASSERT(test, taken_slots_of_caller() == 0);
+    });
+    require_clean_exit(test, report);
+    pass(test, "  release_beside_a_full_heap_table: PASSED\n");
 }
 
 void full_heap_table(TestRunnerCtx const& test) {
@@ -1997,6 +2036,7 @@ int main() {
     unmaps_meet_takes_and_gives(test);
     second_request_after_a_refusal_reads_zero(test);
     full_heap_table(test);
+    release_beside_a_full_heap_table(test);
     threads_share_a_refused_start(test);
     pass(test, "test_alloc_take_refusals: PASSED\n");
     return 0;

@@ -4748,7 +4748,7 @@ foreach(_door
     _ZN10foundation2os13decommit_eachERKNS_4core9FixedListINS0_14CommittedRangeELm64EEERKNS1_7CallRefIDoFvmRKNS7_IDoFvRNS0_11ReservationEEEEEEE
     _ZN10foundation2os21monotonic_nanosecondsEv
     _ZN10foundation2os9sleep_forENS0_15RefusalSleepKeyENS_4core8QuantityINS2_4unit10NanosecondEmEE
-    __cxa_thread_atexit_impl)
+    pthread_setspecific)
   target_link_options(test_alloc_take_refusals PRIVATE "-Wl,--wrap=${_door}")
 endforeach()
 if(CRUCIBLE_SAN_COMPILE_FLAGS)

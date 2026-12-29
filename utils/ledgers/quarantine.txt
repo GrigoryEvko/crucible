@@ -404,6 +404,7 @@ test/fixy/ | opted-out | 4 | ORACLE[pytorch-tables-f16c] | the storage float tes
 test/fixy/ | opted-out | 18 | ORACLE[read-calling-thread-facts] | the stack case reads the frame address of a body, the address of the machine, to show which stack of the glibc cache it ran on
 test/fixy/ | opted-out | 1 | ORACLE[sched-getcpu-library] | the raw measurements of the bench harness and of two benches, and the C library as the oracle of the door of the current CPU and of Fixed and Padded
 test/fixy/ | opted-out | 29 | ORACLE[signal-after-stack-end] | the test reads sigaltstack and raises a signal on the stack of the thread, to show that the end of a thread signal stack leaves no alternate stack
+test/fixy/ | opted-out | 24 | ORACLE[thread-key-and-limit] | -
 test/fixy/ | opted-out | 24 | ORACLE[thread-name-of-libc] | A test against the C library and the sanitizer runtimes: the oracle names threads through prctl of the C library, reads the names back, and makes the sanitizer describe the threads, whose names the route of the thread door gives under ThreadSanitizer and AddressSanitizer (the owner decision of 2026-12-21)
 test/fixy/ | opted-out | 3 | PROBE[arrival-outlives-latch] | a test region of a PROBE: a raw thread holds the arrival of a count latch past the scope of the latch, so that ThreadSanitizer sees each touch of the latch after its last step
 test/fixy/ | opted-out | 1 | PROBE[atom-shipped-family](declaration) | a PROBE region holds a declaration that a test plants in a namespace of the base, so that a check of the base can refuse it
@@ -527,6 +528,7 @@ test/fixy/ | region | 1 | ORACLE[pytorch-tables-f16c] | the storage float tests 
 test/fixy/ | region | 1 | ORACLE[read-calling-thread-facts] | -
 test/fixy/ | region | 1 | ORACLE[sched-getcpu-library] | the raw measurements of the bench harness and of two benches, and the C library as the oracle of the door of the current CPU and of Fixed and Padded
 test/fixy/ | region | 1 | ORACLE[signal-after-stack-end] | the test reads sigaltstack and raises a signal on the stack of the thread, to show that the end of a thread signal stack leaves no alternate stack
+test/fixy/ | region | 1 | ORACLE[thread-key-and-limit] | -
 test/fixy/ | region | 1 | ORACLE[thread-name-of-libc] | A test against the C library and the sanitizer runtimes: the oracle names threads through prctl of the C library, reads the names back, and makes the sanitizer describe the threads, whose names the route of the thread door gives under ThreadSanitizer and AddressSanitizer (the owner decision of 2026-12-21)
 test/fixy/ | region | 1 | PROBE[arrival-outlives-latch] | a test region of a PROBE: a raw thread holds the arrival of a count latch past the scope of the latch, so that ThreadSanitizer sees each touch of the latch after its last step
 test/fixy/ | region | 1 | PROBE[atom-shipped-family](declaration) | a PROBE region holds a declaration that a test plants in a namespace of the base, so that a check of the base can refuse it

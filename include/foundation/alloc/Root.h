@@ -134,7 +134,14 @@
 //   refusal of the hook is the refusal of the claim, because a heap that no
 //   detach frees is lost for the life of the process.  A claim that gets the
 //   hook and no heap keeps the hook for its next claim, and the hook of a
-//   thread with no heap does nothing.
+//   thread with no heap does nothing.  A refused take gives its error or ends the
+//   process, and a refused release goes on with no heap (release_with_a_claim_
+//   of foundation/alloc/HeapState.h).
+//   A destructor of a different thread key can claim a heap after the hook ran,
+//   and the hook then runs again.  The C library goes through the keys at most
+//   kThreadExitRounds times, which is 4 for glibc.  So a heap of a claim after the
+//   hook of the last round is lost for the life of the process (the uses after the
+//   hooks of foundation/os/ThreadExit.h).
 //   The detach gives each chunk with no live block to the chunk source (the
 //   empty chunks of foundation/alloc/HeapState.h), and puts the heap on the
 //   orphan stack of the node of its first claim.  The next claim of that node

@@ -20,6 +20,8 @@
 //   slot_generation_at(index)  the same, for the index of a slot that a
 //                              reader keeps, such as a slot of another thread
 //   live_thread_slots()        the count of the slots that a thread holds
+//   refused_slot_ends()        the count of the claims whose hook of the end of
+//                              the thread the C library refused
 //
 // Table
 //   The table is process-wide (CRUCIBLE_PROCESS_WIDE), so two shared
@@ -51,9 +53,18 @@
 //   (foundation/os/ThreadExit.h).  The hook frees the slot and clears the
 //   thread storage, so a later use in the same thread, such as a destructor
 //   of the thread storage of C++, claims again and registers again.  The hook
-//   calls no allocator, so it runs in either order with the hook of the heap
-//   of the thread.  A thread that ends through a fatal end of the process
-//   frees nothing.
+//   calls no allocator.  It runs after the hook of the session watch and before
+//   the one of the heap (the places of foundation/os/ThreadExit.h).  A thread
+//   that ends through a fatal end of the process frees nothing.
+//
+//   The C library can refuse the hook when it has no memory and the process made
+//   32 thread keys before the base (the key of foundation/os/ThreadExit.h).  The
+//   thread then keeps its slot and goes on, and refused_slot_ends() counts the
+//   claim.  A later registration of the thread that succeeds covers the slot
+//   too, and so does the end of a thread of the thread door.  When neither
+//   comes, the slot stays held after the thread ended: one of kMaxThreadSlots for
+//   each such thread, until a fork, whose child frees it.  A process that lost
+//   each slot so meets the full table at its next claim.
 //
 // Fork
 //   A child after a fork holds only the thread that called fork.  The first
@@ -70,9 +81,8 @@
 //   foundation/SlotCell.h holds the cells: the offsets, their mint and their
 //   release, and the cell of the calling thread.
 //
-// A full table ends the process with the reason.  A refusal of the C library
-// to register a hook ends it too, because a slot that no hook frees is lost
-// for good.
+// A full table ends the process with the reason, and so does a refusal of the C
+// library to register the hooks of a fork.
 
 #include <foundation/Platform.h>
 #include <foundation/core/Atomic.h>
@@ -175,6 +185,9 @@ struct ThreadSlotTable {
     // and each other claim waits until it is armed.  A claim in the child of
     // a fork that cut a registration makes the registration again.
     alignas(64) core::Atomic<std::uint64_t> fork_sweep{kForkSweepUnarmed};
+    // The claims whose hook of the end of the thread the C library refused (the
+    // end of a thread).
+    core::Atomic<std::uint32_t> refused_ends{std::uint32_t{0}};
 };
 
 CRUCIBLE_PROCESS_WIDE inline constinit ThreadSlotTable thread_slot_table{};
@@ -262,6 +275,13 @@ bind_thread_slot(core::Index<kMaxThreadSlots> index) noexcept {
 // The count of the slots that a thread holds.  One acquire load.
 [[nodiscard]] inline std::uint32_t live_thread_slots() noexcept {
     return detail::thread_slot_table.live_slots.load_acquire();
+}
+
+// The count of the claims in this process whose hook of the end of the thread
+// the C library refused (the end of a thread).  At most as many slots are held by
+// ended threads.  One acquire load.
+[[nodiscard]] inline std::uint32_t refused_slot_ends() noexcept {
+    return detail::thread_slot_table.refused_ends.load_acquire();
 }
 
 // One past the highest slot that a thread ever held, the bound of a walk of

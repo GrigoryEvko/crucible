@@ -122,9 +122,9 @@ void cancel_started_tasks(::foundation::core::View<thread_task> started, ::found
 
 // The hook of the end of a thread of the door: it writes exited into the end
 // word of its task, and wakes the joiner when the joiner sleeps on the word
-// (the end of a thread of fixy/os/ThreadTasks.h).  The thread registers the
-// hook first, so the C library runs it after each later hook of the end of
-// the thread and each destructor of its thread storage of C++.  The joiner
+// (the end of a thread of fixy/os/ThreadTasks.h).  It is the last hook of the
+// base at the end of the thread (the order of foundation/os/ThreadExit.h).  The
+// joiner
 // can free the frame of the task as soon as it reads exited, and the record
 // of the hook lives in that task.  So the hook takes the address of the word
 // before the exchange, and no code after the exchange reads a field of the
@@ -138,21 +138,13 @@ CRUCIBLE_INLINE void write_end_word(::fixy::futex::StateWord<EndState>& word) no
 }
 
 // Writes the record of the hook of the end of the thread into the task, with
-// the end word as its object, and registers the record before any other hook
-// of the thread (the end of a thread).  The task lives until the join, so the
-// record lives until the hook begins (the record of
-// foundation/os/ThreadExit.h).  A refused registration ends the process,
-// because the joiner would wait for good.
-void register_end_of_thread(thread_task& task) noexcept {
+// the end word as its object, and registers it as the last hook of the thread
+// (the end of a thread).  The task lives until the join, so the record lives
+// until the hook begins (the record of foundation/os/ThreadExit.h).  False when
+// the C library refused the registration.
+[[nodiscard]] bool register_end_of_thread(thread_task& task) noexcept {
     task.end_record = ::foundation::core::ErasedCall::of<&write_end_word>(task.end_word);
-    ::foundation::os::run_at_thread_exit(task.end_record)
-        .match([](::foundation::core::Unit) noexcept {},
-               [](::foundation::os::Errno error) noexcept {
-                   ::foundation::core::fatal("a thread of the thread door cannot register the end of the thread: the "
-                                             "C library refused the hook with the error {}, and the join would wait "
-                                             "for good",
-                                             static_cast<int>(error));
-               });
+    return ::foundation::os::run_last_at_thread_exit(task.end_record).is_ok();
 }
 
 // The task of a new thread.  The thread sets its alternate signal stack, and
@@ -176,13 +168,15 @@ void run_task_on_thread(thread_task& task) noexcept {
 }
 
 // The function of each new thread.  The thread first registers the hook that
-// writes its end word, so the C library runs that hook last at the end of
-// the thread (the end of a thread of fixy/os/ThreadTasks.h).  The task then
-// runs, and the function returns.
+// writes its end word, so the word is written also when a function under the
+// body ends the thread (the end of a thread of fixy/os/ThreadTasks.h).  The task
+// then runs, and the function returns.  After a refused registration, the thread
+// ends itself for the base as its last act, and the word is again the last hook.
 void* start_task(void* argument) noexcept {
     thread_task& task = *static_cast<thread_task*>(argument);
-    register_end_of_thread(task);
+    bool const is_registered = register_end_of_thread(task);
     run_task_on_thread(task);
+    if (!is_registered) ::foundation::os::end_thread_now(task.end_record);
     return nullptr;
 }
 

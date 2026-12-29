@@ -110,33 +110,32 @@ void claim_on_foreign_thread() noexcept {
 // The facts of the end of a thread_local object that is older than the claim of
 // its thread.  The join of the thread orders its writes before each read of the
 // test.
-struct LateEnd {
-    bool had_sentinel = false;
-    bool has_heap = false;
+struct ObjectEnd {
+    alloc::ChunkOwner heap_before = alloc::ChunkOwner::none;
+    alloc::ChunkOwner heap_after = alloc::ChunkOwner::none;
     bool is_hooked = false;
 };
 
-constinit LateEnd late_end{};
+constinit ObjectEnd object_end{};
 
 // An object of a thread that takes a block at the claim of its heap and releases
-// it at its own end.  The C library ends the objects of a thread in the reverse
-// order of their start, so an object that is older than the claim ends after the
-// exit hook of the claim.
+// it at its own end.  The exit hook of the claim runs after the end of each object
+// of the thread, also of an object that is older than the claim.
 struct OlderThanTheClaim {
     alloc::AddressWord block{};
     ~OlderThanTheClaim() {
-        late_end.had_sentinel = &alloc::current_front() == &alloc::sentinel_front_;
+        object_end.heap_before = alloc::current_front().self();
         release_any_raw(alloc::current_heap(), kClass, block);
         alloc::AddressWord const next = allocate_raw(alloc::current_heap(), kClass);
         release_any_raw(alloc::current_heap(), kClass, next);
-        late_end.has_heap = !alloc::is_sentinel(alloc::current_front());
-        late_end.is_hooked = alloc::tls_heap_end_ == alloc::ThreadHeapEnd::exit_hook;
+        object_end.heap_after = alloc::current_front().self();
+        object_end.is_hooked = alloc::tls_heap_end_ == alloc::ThreadHeapEnd::exit_hook;
     }
 };
 
 // A foreign thread starts the object, and then claims its heap with the take of
 // the block that the object keeps.
-void keep_a_block_past_the_detach() noexcept {
+void keep_a_block_to_the_end_of_an_object() noexcept {
     thread_local OlderThanTheClaim older{};
     older.block = allocate_raw(alloc::current_heap(), kClass);
 }
@@ -477,14 +476,15 @@ void foreign_thread_ends_its_heap_at_its_end(TestRunnerCtx const& test) {
     pass(test, "  foreign_thread_ends_its_heap_at_its_end: PASSED\n");
 }
 
-// The destructor finds the sentinel front, so its release and its take claim a
-// heap one more time, and the hook of that claim detaches the heap.
-void object_older_than_the_claim_ends_after_the_detach(TestRunnerCtx const& test) {
+// The destructor finds the heap of its thread, and its release and its take use
+// that heap.  The hook then detaches the heap one time.
+void object_older_than_the_claim_ends_before_the_detach(TestRunnerCtx const& test) {
     std::uint32_t const live_before = alloc::alloc_root_.live_heaps();
-    run_on_foreign_thread<&keep_a_block_past_the_detach>();
-    CRUCIBLE_TEST_ASSERT(test, late_end.had_sentinel && late_end.has_heap && late_end.is_hooked);
+    run_on_foreign_thread<&keep_a_block_to_the_end_of_an_object>();
+    CRUCIBLE_TEST_ASSERT(test, object_end.heap_before != alloc::ChunkOwner::none
+                                   && object_end.heap_after == object_end.heap_before && object_end.is_hooked);
     CRUCIBLE_TEST_ASSERT(test, alloc::alloc_root_.live_heaps() == live_before);
-    pass(test, "  object_older_than_the_claim_ends_after_the_detach: PASSED\n");
+    pass(test, "  object_older_than_the_claim_ends_before_the_detach: PASSED\n");
 }
 
 void scope_lends_its_heap(TestRunnerCtx const& test) {
@@ -517,7 +517,7 @@ int main() {
     adopted_heap_counts_from_its_claim(test);
     short_threads_leave_their_chunks_to_others(test);
     foreign_thread_ends_its_heap_at_its_end(test);
-    object_older_than_the_claim_ends_after_the_detach(test);
+    object_older_than_the_claim_ends_before_the_detach(test);
     scope_lends_its_heap(test);
     detach_in_an_open_scope_dies(test);
     pass(test, "test_alloc_heap_life: PASSED\n");

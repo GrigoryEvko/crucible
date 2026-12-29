@@ -133,15 +133,16 @@ std::uint32_t hooks_that_ran = 0;
 void count_first_hook() noexcept { hooks_that_ran = hooks_that_ran * 10 + 1; }
 void count_second_hook() noexcept { hooks_that_ran = hooks_that_ran * 10 + 2; }
 
-// The hooks of a thread run at its end, and the last one runs first.  The join of the
+// The hooks of a thread run at its end, in the order of their places.  The join of the
 // thread then sees what they did.
 void run_exit_hooks(model::Run run) noexcept {
     run.threads([&]() noexcept {
-        os::run_at_thread_exit(&count_first_hook).expect("the runtime keeps a hook");
-        os::run_at_thread_exit(&count_second_hook).expect("the runtime keeps a hook");
+        os::run_at_thread_exit(os::ThreadExitPlace::second_probe, &count_second_hook)
+            .expect("the runtime keeps a hook");
+        os::run_at_thread_exit(os::ThreadExitPlace::first_probe, &count_first_hook).expect("the runtime keeps a hook");
         run.require(hooks_that_ran == 0, "a hook ran before the end of its thread");
     });
-    run.require(hooks_that_ran == 21, "the hooks of a thread did not run in their order");
+    run.require(hooks_that_ran == 12, "the hooks of a thread did not run in their order");
     run_two_steps(run);
 }
 

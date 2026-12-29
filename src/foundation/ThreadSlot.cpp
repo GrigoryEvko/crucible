@@ -84,6 +84,8 @@ void sweep_slots_in_child() noexcept {
             [] noexcept {});
     }
     thread_slot_table.live_slots.store_release(live);
+    // The sweep freed each slot that a refused hook left held.
+    thread_slot_table.refused_ends.store_release(std::uint32_t{0});
 }
 
 // Ends the process for a refusal of the C library to register the handlers
@@ -156,19 +158,17 @@ void raise_high_water(std::uint32_t index) noexcept {
 
 // Makes the slot at index the slot of the calling thread: its block in the
 // thread storage, one count of the held slots, and the hook of the end of
-// the thread.
+// the thread.  A refused hook counts, and the thread keeps its slot (the end of
+// a thread).
 SlotBlock* own_slot(std::uint32_t index) noexcept {
     SlotBlock* const block = &thread_slot_blocks[index];
     raise_high_water(index);
     thread_slot_block = block;
     static_cast<void>(thread_slot_table.live_slots.fetch_add_acq_rel(std::uint32_t{1}));
-    os::run_at_thread_exit(&release_thread_slot)
+    os::run_at_thread_exit(os::ThreadExitPlace::thread_slot, &release_thread_slot)
         .match([](core::Unit) noexcept {},
-               [](os::Errno error) noexcept {
-                   core::fatal(
-                       "a thread cannot register the end of its slot: the C library refused the hook of the end of "
-                       "a thread with the error {}.  The slot would stay held for good.",
-                       static_cast<int>(error));
+               [](os::Errno) noexcept {
+                   static_cast<void>(thread_slot_table.refused_ends.fetch_add_acq_rel(std::uint32_t{1}));
                });
     return block;
 }
@@ -182,8 +182,9 @@ SlotBlock* ThreadSlotDoor::claim() noexcept {
     }
     core::fatal(
         "the process has no free thread slot: each of the {} slots of foundation/ThreadSlot.h has a live thread or "
-        "retired.  Raise kMaxThreadSlots, or end threads before new ones start.",
-        kMaxThreadSlots);
+        "retired, or its thread ended with no hook.  The C library refused the hook of {} claims.  Raise "
+        "kMaxThreadSlots, or end threads before new ones start.",
+        kMaxThreadSlots, refused_slot_ends());
 }
 
 core::Result<ThreadSlot, SlotBindRefusal> ThreadSlotDoor::bind(core::Index<kMaxThreadSlots> index) noexcept {
