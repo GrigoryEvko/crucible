@@ -3385,7 +3385,7 @@ template <class Calls, class Read>
     return true;
 }
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[replay-calls-aten]: the replay calls the ATen kernels of a region through the dispatcher of PyTorch")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[replay-calls-aten](enum-cast, stale-borrow): the replay calls the ATen kernels of a region through the dispatcher of PyTorch.  The type of a device comes from the record of a device.  The stack and the table own each tensor that they hold, so a read after a change of them reads no freed one")
 
 // The tensors of one call of a plan by their position: first the parameters
 // and the buffers of the bound module, then the n_asked tensors that the forward
@@ -4552,7 +4552,7 @@ extern "C" {
 
 // The C entries take and give the raw pointers of ctypes, and they read and
 // write the TLS state of PyTorch, so the block is in an ABI region.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[entries-give-ctypes]: the C entries give ctypes the TLS state of PyTorch and the names of the schemas")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[entries-give-ctypes](enum-cast): the C entries give ctypes the TLS state of PyTorch and the names of the schemas.  An entry casts a mode only after is_named_mode() found its enumerator")
 
 namespace {
 

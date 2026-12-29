@@ -193,7 +193,7 @@ static_assert(every_row_is_aten(),
 }
 
 // The two functions take the library of PyTorch and give it a kernel.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[register-kernel]: Library::impl of PyTorch registers the kernel of one operator")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[register-kernel](stored-borrow): Library::impl of PyTorch registers the kernel of one operator.  It copies the name of the operator into its own strings inside the call")
 template <uint32_t TableIndex, class Op>
 void register_kernel(torch::Library& library) {
     using Kernel = RecordKernelFor<TableIndex, Op>;

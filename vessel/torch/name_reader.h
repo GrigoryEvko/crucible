@@ -283,7 +283,7 @@ template <class Holder>
 
 }  // namespace crucible::vessel::name_reader
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[name-reader]: the reader stands in a slot of the classes of CPython")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[name-reader](downcast, escaped-borrow): the reader stands in a slot of the classes of CPython.  Each cast is between the struct of a class and the object of the same class.  The list of the reader holds each held class until the end of its trace, so a borrow of one stays right for its reader")
 
 namespace crucible::vessel::name_reader {
 

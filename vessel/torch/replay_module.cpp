@@ -617,7 +617,7 @@ template <typename Fold>
 
 }  // namespace crucible::vessel::replay_module
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[replay-module]: the replay module gives the replay entries to CPython")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[replay-module](downcast, stale-borrow): the replay module gives the replay entries to CPython.  A test of the type comes before each cast to the struct of an object, in the same function or at the prepare.  The pinned tuple holds a strong reference of each object of a watch row")
 
 namespace crucible::vessel::replay_module {
 
