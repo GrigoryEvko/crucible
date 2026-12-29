@@ -4,6 +4,7 @@
 
 #include <foundation/Transfer.h>
 #include <foundation/alloc/ChunkMap.h>
+#include <foundation/alloc/Layout.h>
 #include <foundation/alloc/Metadata.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/Quantity.h>
@@ -55,5 +56,27 @@ static_assert(page_cursor_check::holds(ChunkIndex{0}, kUnitsPerChunk - 1)
               && page_cursor_check::holds(ChunkIndex{7}, 0));
 static_assert(page_cursor_check::holds(page_cursor_check::kLastChunk, kUnitsPerChunk - 1));
 static_assert(sizeof(PageCursor) == 4);
+
+// The slots of the class of 256 KiB fill the chunk, and each one has the pages of four units.  Each free slot
+// frees its own units and no other one (the census of a slab).
+namespace census_check {
+[[nodiscard]] consteval bool frees_its_units(std::uint64_t free_slots) {
+    SlabMeta slab{};
+    slab.set_bitmap_word(BitmapWordIndex::mask(0), SlotBits{free_slots});
+    MediumCensus census{SizeClass::constant<kLastMediumClass>(), ChunkPageIndex::mask(0)};
+    census.extend_to(kPagesPerChunk, slab);
+    for (std::size_t unit = 0; unit < kUnitsPerChunk; ++unit) {
+        bool const is_free = ((free_slots >> (unit / 4)) & 1U) != 0;
+        if (census.of_unit(UnitIndex::mask(unit)) != (is_free ? 0xFFFFU : 0U)) return false;
+    }
+    return true;
+}
+}  // namespace census_check
+static_assert(slot_bytes(SizeClass::constant<kLastMediumClass>()).raw() == std::size_t{256} << 10);
+static_assert(census_check::frees_its_units(0x00) && census_check::frees_its_units(0xFF));
+static_assert(census_check::frees_its_units(0x04) && census_check::frees_its_units(0xA5));
+// A census of no slab knows each page, and none is free.  A new census of a slab knows no page.
+static_assert(MediumCensus{}.has_pages_up_to(kPagesPerChunk) && MediumCensus{}.of_unit(UnitIndex::mask(0)) == 0);
+static_assert(!MediumCensus{SizeClass::constant<kLastMediumClass>(), ChunkPageIndex::mask(0)}.has_pages_up_to(1));
 
 }  // namespace foundation::alloc

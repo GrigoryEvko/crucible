@@ -15,7 +15,8 @@
 //     it back in one envelope.
 //   - A refused decommit keeps its page, and the step after the refusal gives it
 //     back.  When the kernel refuses some runs of a list, two later steps give these runs
-//     back and ask for no other one.
+//     back and ask for no other one.  The same holds for a list that is full in the middle of
+//     a chunk.
 //   - A slice gives back at most the runs of its bound, and the slices of one step
 //     end where one step with no bound ends, also while the kernel refuses.
 //   - A step that stops at the first unit of the first chunk goes on from there.
@@ -1217,6 +1218,40 @@ void refused_page_goes_back_later(TestRunnerCtx const& test) {
     pass(test, "  refused_page_goes_back_later: PASSED\n");
 }
 
+// Each second block of a chunk stays live, so a step finds more runs in it than one list holds.  The
+// kernel answers a full list in the middle of the chunk, and it refuses each run.  A refused page waits
+// one step more, so the next step gives none of these pages back.  Only the unit of the run that finds
+// the list full gets its aged pages behind the answer, so its pages can go back one step earlier.
+void refused_list_in_a_chunk_waits_one_step_more(TestRunnerCtx const& test) {
+    run_with_notes([](TestHeap& heap, Notes& notes) noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        constexpr std::size_t kLiveStep = 2;
+        core::FixedArray<alloc::SizeClass, 2> const classes{page_class_of_test(),
+                                                            class_of(std::uint32_t{alloc::kLastSmallClass} + 1)};
+        for (alloc::SizeClass const size_class : classes) {
+            std::size_t const count = alloc::kChunkBytes / alloc::slot_bytes(size_class).raw();
+            std::size_t const lists = count / kLiveStep / alloc::kMaxFreeRuns;
+            CRUCIBLE_TEST_ASSERT(inner, lists != 0);
+            heap.settle();
+            take_and_mark(heap, notes, size_class, count, kLiveStep);
+            release_marked(heap, notes, size_class, count, kLiveStep, false);
+            heap.step();
+            refuse_host_decommits();
+            heap.step();
+            admit_host_decommits();
+            CRUCIBLE_TEST_ASSERT(inner, frames_agree(notes.uses, true));
+            std::size_t const before = count_used_frames(notes.uses);
+            heap.step();
+            CRUCIBLE_TEST_ASSERT(inner, before - count_used_frames(notes.uses) <= lists * alloc::kPagesPerUnit);
+            heap.step();
+            CRUCIBLE_TEST_ASSERT(inner, frames_agree(notes.uses, false));
+            CRUCIBLE_TEST_ASSERT(inner, live_blocks_hold(heap, notes, size_class, count, kLiveStep));
+            release_marked(heap, notes, size_class, count, kLiveStep, true);
+        }
+    });
+    pass(test, "  refused_list_in_a_chunk_waits_one_step_more: PASSED\n");
+}
+
 // The pages of the next case.  Of each eight pages, the page 1 is a free run of its own, and the pages
 // 3 and 4 and the pages 6 and 7 are free runs of two.  The others stay live.
 struct RunsOfTwoSizes final {
@@ -1937,6 +1972,7 @@ int main() {
     used_page_waits_one_more_step(test);
     full_slab_forgets_its_pages(test);
     refused_page_goes_back_later(test);
+    refused_list_in_a_chunk_waits_one_step_more(test);
     refused_run_of_a_list_goes_back_later(test);
     slices_of_a_step_give_one_run_each(test);
     step_walks_only_chunks_with_a_give(test);

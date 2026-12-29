@@ -4382,6 +4382,9 @@ crucible_test_reads_emulator(test_alloc_chunk_purge)
 # whose takes and returns leave no rest.
 foundation_test(test_alloc_held_memory)
 target_link_libraries(test_alloc_held_memory PRIVATE fixy)
+# The census of a slab (foundation/alloc/FreePages.h) against its definition.
+foundation_test(test_alloc_page_census)
+target_link_libraries(test_alloc_page_census PRIVATE fixy)
 # The turns of foundation/alloc/SegmentTurns.h with one thread.  The search of
 # test/model/test_model_segment_turns.cpp runs the threads.
 foundation_test(test_alloc_segment_turns)

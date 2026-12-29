@@ -334,6 +334,44 @@ enum class PageBits : std::uint64_t {
 inline constexpr std::size_t kPageSetWords = kPagesPerChunk / 64;
 using PageWordIndex = ::foundation::core::Index<kPageSetWords>;
 
+// A set of the pages of a medium slab: bit k of the word w is the page 64 * w + k.
+struct PageWords final {
+    PageBits words[kPageSetWords]{};
+
+    // The pages of the set in a unit, from bit 0 on.  Complexity: O(1).
+    [[nodiscard]] constexpr std::uint32_t of_unit(UnitIndex unit) const noexcept {
+        std::uint64_t const word = static_cast<std::uint64_t>(words[unit.raw() / kUnitsPerWord]);
+        return ::foundation::core::wrapping_narrow<std::uint16_t>(word >> shift_of_(unit));
+    }
+    // Makes the low 16 bits of pages the pages of the set in a unit.  Complexity: O(1).
+    constexpr void set_unit(UnitIndex unit, std::uint32_t pages) noexcept {
+        PageBits& word = words[unit.raw() / kUnitsPerWord];
+        std::uint64_t const others = static_cast<std::uint64_t>(word) & ~(kPagesOfUnit << shift_of_(unit));
+        word = PageBits{others | (std::uint64_t{pages} & kPagesOfUnit) << shift_of_(unit)};
+    }
+    // Adds the pages from first up to end.  A first at or after end adds none.  Complexity: the words
+    // that hold the pages.
+    constexpr void add_run(std::uint64_t first, std::uint64_t end) noexcept {
+        CRUCIBLE_FATAL_INVARIANT(end <= kPagesPerChunk);
+        while (first < end) {
+            std::uint64_t const next_word = (first | 63U) + 1;
+            std::uint64_t const next = next_word < end ? next_word : end;
+            PageBits& word = words[first >> 6];
+            std::uint64_t const added = (~std::uint64_t{0} >> (64 - (next - first))) << (first & 63U);
+            word = PageBits{static_cast<std::uint64_t>(word) | added};
+            first = next;
+        }
+    }
+
+private:
+    static constexpr std::size_t kUnitsPerWord = 64 / kPagesPerUnit;
+    static constexpr std::uint64_t kPagesOfUnit = (std::uint64_t{1} << kPagesPerUnit) - 1;
+
+    [[nodiscard]] static constexpr std::size_t shift_of_(UnitIndex unit) noexcept {
+        return unit.raw() % kUnitsPerWord * kPagesPerUnit;
+    }
+};
+
 // A set of the units of a chunk: bit k is the unit k.
 enum class UnitBits : std::uint32_t {
 };
@@ -706,12 +744,27 @@ public:
             page_marks_ = (page_marks_ & ~(kEachSmallPage << shift)) | (std::uint32_t{bits} << shift);
             return;
         }
-        if (page_marks_ == 0) {
-            for (std::size_t place = kMediumBitmapWords; place < kMediumBitmapWords + 2 * kPageSetWords; ++place) {
-                bitmap_[place] = SlotBits{};
-            }
-        }
+        start_medium_sets_();
         bitmap_[page_word_place_(set, word)] = SlotBits{static_cast<std::uint64_t>(pages)};
+        settle_medium_marks_();
+    }
+    // Each word of the aged or of the clean pages of a medium slab (the page sets).
+    // Complexity: kPageSetWords loads.
+    [[nodiscard]] constexpr PageWords medium_pages(PageSet set) const noexcept {
+        PageWords pages{};
+        if (page_marks_ == 0) return pages;
+        std::size_t place = page_word_place_(set, PageWordIndex::mask(0));
+        for (PageBits& word : pages.words)
+            word = PageBits{static_cast<std::uint64_t>(bitmap_[place++])};
+        return pages;
+    }
+    // Writes each word of the aged or of the clean pages of a medium slab, and the marks one time.
+    // Complexity: kPageSetWords stores, and the loads of both sets.
+    constexpr void set_medium_pages(PageSet set, PageWords const& pages) noexcept {
+        start_medium_sets_();
+        std::size_t place = page_word_place_(set, PageWordIndex::mask(0));
+        for (PageBits const word : pages.words)
+            bitmap_[place++] = SlotBits{static_cast<std::uint64_t>(word)};
         settle_medium_marks_();
     }
     // Makes both page sets empty: each page of the slab held a block since the last
@@ -761,6 +814,14 @@ private:
     constexpr void keep_pages_(PageSet set, PageWordIndex word, std::uint64_t kept) noexcept {
         SlotBits& pages = bitmap_[page_word_place_(set, word)];
         pages = SlotBits{static_cast<std::uint64_t>(pages) & kept};
+    }
+    // Makes both sets of a medium slab empty in the bitmap, when its marks say that they are.  The
+    // words have no meaning until then (the page sets).  Complexity: O(1), or 2 * kPageSetWords stores.
+    constexpr void start_medium_sets_() noexcept {
+        if (page_marks_ != 0) return;
+        for (std::size_t place = kMediumBitmapWords; place < kMediumBitmapWords + 2 * kPageSetWords; ++place) {
+            bitmap_[place] = SlotBits{};
+        }
     }
     // Writes into the marks of a medium slab if one of its two sets holds a page.
     // Complexity: 2 * kPageSetWords loads.

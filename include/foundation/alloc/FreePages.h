@@ -8,6 +8,8 @@
 //   HostPage         the size of a page of the host, and the whole ones of a set
 //   PageCursor       the next unit that a step over the pages of a heap looks at
 //   PageSliceBound   the most work of one slice of a step
+//   free_pages_of_small(slab, size_class)    the free pages of a small slab
+//   MediumCensus     the free pages of a medium slab, run after run
 //
 // Free pages
 //   A heap that freed most of its blocks can hold a live block in each chunk, so
@@ -44,6 +46,14 @@
 //   a later join of a chunk into a huge page gives one to each page that went
 //   back.  Such a page stays resident until a take uses it or its chunk goes back.
 //
+// Census of a slab
+//   The bitmap of a slab tells which pages are free.  A page past the last slot touches
+//   no slot, so it is free too.  A small slab has 16 pages and up to 4096 slots, so its
+//   census goes from page to page and looks at the slots of each one.  A medium slab has
+//   512 pages and at most 204 slots, so its census goes from one run of free slots to the
+//   next one.  A run frees the pages from the first one that starts in it up to the last
+//   one that ends in it.  A page that a taken slot cuts is in no run.
+//
 // Pages of the host
 //   The bitmaps and the page sets count in pages of 4 KiB, and an aarch64 host can have pages of
 //   16 KiB or of 64 KiB.  The kernel takes back only a whole page of the host.  So a step first
@@ -72,6 +82,7 @@
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
 #include <foundation/alloc/ChunkMap.h>
+#include <foundation/alloc/Layout.h>
 #include <foundation/alloc/Metadata.h>
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/Bits.h>
@@ -102,6 +113,7 @@ public:
         : pages_{::foundation::core::wrapping_narrow<std::uint32_t>(bytes.raw() >> kPageShift)} {
         CRUCIBLE_FATAL_INVARIANT(::foundation::core::has_single_bit(bytes.raw()) && pages_ != 0
                                  && pages_ <= kPagesPerUnit);
+        firsts_ = ((std::uint32_t{1} << kPagesPerUnit) - 1) / ((std::uint32_t{1} << pages_) - 1);
     }
 
     // The pages of the host of which each page of 4 KiB is in the set of one unit.
@@ -112,13 +124,138 @@ public:
         std::uint32_t starts = pages;
         for (std::uint32_t step = 1; step < pages_; step *= 2)
             starts &= starts >> step;
-        // One bit for the first page of each page of the host.
-        std::uint32_t const firsts = ((std::uint32_t{1} << kPagesPerUnit) - 1) / each;
-        return (starts & firsts) * each;
+        return (starts & firsts_) * each;
     }
 
 private:
     std::uint32_t pages_ = 1;
+    // One bit for the first page of each page of the host in a unit.  A step reduces each set of each unit,
+    // so the division is in the constructor.
+    std::uint32_t firsts_ = (std::uint32_t{1} << kPagesPerUnit) - 1;
+};
+
+namespace detail {
+
+// True when each slot from first to last of the slab is free.  Complexity: the words of the bitmap that
+// hold them.
+[[nodiscard]] constexpr bool are_slots_free_(SlabMeta const& slab, std::uint64_t first, std::uint64_t last) noexcept {
+    for (std::uint64_t word = first >> 6; word <= last >> 6; ++word) {
+        std::uint64_t wanted = ~std::uint64_t{0};
+        if (word == first >> 6) wanted &= ~std::uint64_t{0} << (first & 63U);
+        if (word == last >> 6) wanted &= ~std::uint64_t{0} >> (63U - (last & 63U));
+        auto const free = static_cast<std::uint64_t>(slab.bitmap_word(BitmapWordIndex::mask(word)));
+        if ((free & wanted) != wanted) return false;
+    }
+    return true;
+}
+
+// What a search of a slab looks for.
+enum class SlotState : std::uint8_t {
+    taken,
+    free,
+};
+
+// The first slot of the state from slot on, or slots when there is none.  Complexity: the words of the
+// bitmap up to that slot.
+[[nodiscard]] constexpr std::uint64_t find_slot_(SlabMeta const& slab, SlotState state, std::uint64_t slot,
+                                                 std::uint64_t slots) noexcept {
+    while (slot < slots) {
+        auto const free = static_cast<std::uint64_t>(slab.bitmap_word(BitmapWordIndex::mask(slot >> 6)));
+        std::uint64_t const rest = (state == SlotState::free ? free : ~free) >> (slot & 63U);
+        // No bit past the last slot is set, so the search finds no slot past slots.
+        if (rest != 0)
+            return slot + ::foundation::core::wrapping_narrow<std::uint32_t>(::foundation::core::countr_zero(rest));
+        slot = (slot | 63U) + 1;
+    }
+    return slots;
+}
+
+}  // namespace detail
+
+// The free pages of a small slab of the class, from bit 0 on (the census of a slab).  The first byte of a
+// page can lie inside a slot.  So the walk keeps the slot of that byte and its place in the slot, and it
+// steps both by one page with one compare.  Complexity: two divisions, and the pages of a unit times the
+// bitmap words of a page, at most five.
+[[nodiscard]] constexpr std::uint32_t free_pages_of_small(SlabMeta const& slab, SizeClass size_class) noexcept {
+    CRUCIBLE_FATAL_INVARIANT(slab_kind_of(size_class) == SlabKind::small);
+    detail::SlotFacts const facts = detail::slot_facts_of(size_class);
+    std::uint64_t const slot_bytes = facts.slot_bytes;
+    std::uint64_t const page_bytes = std::uint64_t{1} << kPageShift;
+    std::uint64_t const page_slots = page_bytes / slot_bytes;
+    std::uint64_t const page_rest = page_bytes % slot_bytes;
+    std::uint64_t first = 0;
+    std::uint64_t place = 0;
+    std::uint32_t free = 0;
+    for (std::uint32_t page = 0; page < kPagesPerUnit; ++page) {
+        std::uint64_t next = first + page_slots;
+        std::uint64_t next_place = place + page_rest;
+        if (next_place >= slot_bytes) {
+            next_place -= slot_bytes;
+            ++next;
+        }
+        // The last byte of the page is in the slot before the next page when that page
+        // starts a slot, else in the slot of its first byte.
+        std::uint64_t last = next_place == 0 ? next - 1 : next;
+        if (last >= facts.slab_slots) last = std::uint64_t{facts.slab_slots} - 1;
+        if (first > last || detail::are_slots_free_(slab, first, last)) free |= std::uint32_t{1} << page;
+        first = next;
+        place = next_place;
+    }
+    return free;
+}
+
+// The free pages of a medium slab, which the census finds from one page on and run after run (the census
+// of a slab).  So a slice that starts or stops in the middle of a chunk pays for the runs that it saw.  The
+// bitmap of the slab does not change while a census of it lives.
+class MediumCensus final {
+public:
+    // A census of no slab, which has no free page.
+    constexpr MediumCensus() noexcept = default;
+    // A census of a slab of the class, from the page first on.  Complexity: O(1), one division.
+    constexpr MediumCensus(SizeClass size_class, ChunkPageIndex first) noexcept
+        : slots_{detail::slot_facts_of(size_class).slab_slots},
+          slot_bytes_{detail::slot_facts_of(size_class).slot_bytes} {
+        CRUCIBLE_FATAL_INVARIANT(slab_kind_of(size_class) == SlabKind::medium);
+        // The slot that holds the first byte of the page.  A page past the last slot gives a slot past it,
+        // and the search from there finds no slot.
+        slot_ = (std::uint64_t{first.raw()} << kPageShift) / slot_bytes_;
+        is_through_ = false;
+    }
+
+    // Finds the free pages up to end, which is at most kPagesPerChunk.  Complexity: the runs of free slots
+    // up to that page that no call found before, at most one for each second slot.
+    constexpr void extend_to(std::uint64_t end, SlabMeta const& slab) noexcept {
+        while (!has_pages_up_to(end)) {
+            std::uint64_t const first = detail::find_slot_(slab, detail::SlotState::free, slot_, slots_);
+            slot_ = detail::find_slot_(slab, detail::SlotState::taken, first, slots_);
+            is_through_ = slot_ == slots_;
+            // The last run goes up to the end of the chunk, because no slot touches a page past the last
+            // slot.  When the last slot is taken, that run has no slot.
+            std::uint64_t const page = (first * slot_bytes_ + (std::uint64_t{1} << kPageShift) - 1) >> kPageShift;
+            pages_.add_run(page, is_through_ ? std::uint64_t{kPagesPerChunk} : page_of_(slot_));
+        }
+    }
+    // True when the census knows each page from its first one up to end.  Each page before the taken slot
+    // that ended the last run is known.
+    [[nodiscard]] constexpr bool has_pages_up_to(std::uint64_t end) const noexcept {
+        return is_through_ || page_of_(slot_) >= end;
+    }
+    // The free pages of a unit that the census found, from bit 0 on.  A page before the first one of the
+    // census has no meaning.  Complexity: O(1).
+    [[nodiscard]] constexpr std::uint32_t of_unit(UnitIndex unit) const noexcept { return pages_.of_unit(unit); }
+
+private:
+    // The page of the first byte of a slot.
+    [[nodiscard]] constexpr std::uint64_t page_of_(std::uint64_t slot) const noexcept {
+        return (slot * slot_bytes_) >> kPageShift;
+    }
+
+    std::uint64_t slots_ = 0;
+    std::uint64_t slot_bytes_ = 0;
+    // The slot where the search goes on: the first one of the census, or the taken one that ended a run.
+    std::uint64_t slot_ = 0;
+    bool is_through_ = true;
+    PageWords pages_{};
 };
 
 // One run of pages of one chunk.  A run alone proves nothing: only a run in a FreePages is free.

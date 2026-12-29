@@ -1,13 +1,15 @@
 // The step over the pages of a heap of the allocator of the base (the free pages
-// of foundation/alloc/FreePages.h): the census of the free pages of a slab from its
-// bitmap, and the give-back of each run of pages that is free, aged and not clean.
-// The decommit is a door of the window in src/foundation/alloc/Root.cpp.  This file
-// holds no variable: each word is a field of a HeapState or of a record of the
-// metadata region.
+// of foundation/alloc/FreePages.h): the walk of the chunks of the heap, and the
+// give-back of each run of pages that is free, aged and not clean.  The decommit is
+// a door of the window in src/foundation/alloc/Root.cpp.  This file holds no
+// variable: each word is a field of a HeapState or of a record of the metadata
+// region.
 //
 // The step runs on the thread that holds the heap, so no take and no give-back of
 // the heap runs beside it.  Another thread that frees a block of the heap posts it
 // to the inbox, and the block stays a taken slot until the owner drains the inbox.
+// The purger writes no bitmap and no page set.  So a step can read the bitmap and
+// the sets of a slab one time, and write a set one time at its end.
 
 #include <foundation/alloc/HeapState.h>
 
@@ -20,6 +22,7 @@
 #include <foundation/alloc/Root.h>
 #include <foundation/core/Bits.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Compare.h>
 #include <foundation/core/Convert.h>
 #include <foundation/core/Index.h>
 #include <foundation/os/PageSource.h>
@@ -33,54 +36,6 @@ namespace foundation::alloc {
 namespace {
 
 constexpr UnitIndex kFirstUnit{core::StaticIndex<0>{}};
-
-// True when each slot from first to last of the slab is free.  Complexity: the
-// words of the bitmap that hold them.
-[[nodiscard]] bool are_slots_free(SlabMeta const& meta, std::uint64_t first, std::uint64_t last) noexcept {
-    for (std::uint64_t word = first >> 6; word <= last >> 6; ++word) {
-        std::uint64_t wanted = ~std::uint64_t{0};
-        if (word == first >> 6) wanted &= ~std::uint64_t{0} << (first & 63U);
-        if (word == last >> 6) wanted &= ~std::uint64_t{0} >> (63U - (last & 63U));
-        auto const free = static_cast<std::uint64_t>(meta.bitmap_word(BitmapWordIndex::mask(word)));
-        if ((free & wanted) != wanted) return false;
-    }
-    return true;
-}
-
-// The free pages of one word of the page set of a slab, from its bitmap: each
-// slot that touches the page is free, or the page lies past the last slot.  The
-// first byte of a page can lie inside a slot.  So the walk keeps the slot of that
-// byte and its place in the slot, and it steps both by one page with one compare.
-// Complexity: two divisions, and the pages of the word times the bitmap words of a
-// page, at most five.
-[[nodiscard]] std::uint64_t free_pages_of(SlabMeta const& meta, detail::SlotFacts const& facts, SlabKind kind,
-                                          PageWordIndex word) noexcept {
-    std::uint32_t const pages = kind == SlabKind::small ? kPagesPerUnit : 64;
-    std::uint64_t const slot_bytes = facts.slot_bytes;
-    std::uint64_t const page_bytes = std::uint64_t{1} << kPageShift;
-    std::uint64_t const page_slots = page_bytes / slot_bytes;
-    std::uint64_t const page_rest = page_bytes % slot_bytes;
-    std::uint64_t const word_start = std::uint64_t{word.raw()} * 64 * page_bytes;
-    std::uint64_t first = word_start / slot_bytes;
-    std::uint64_t place = word_start % slot_bytes;
-    std::uint64_t free = 0;
-    for (std::uint32_t page = 0; page < pages; ++page) {
-        std::uint64_t next = first + page_slots;
-        std::uint64_t next_place = place + page_rest;
-        if (next_place >= slot_bytes) {
-            next_place -= slot_bytes;
-            ++next;
-        }
-        // The last byte of the page is in the slot before the next page when that page
-        // starts a slot, else in the slot of its first byte.
-        std::uint64_t last = next_place == 0 ? next - 1 : next;
-        if (last >= facts.slab_slots) last = std::uint64_t{facts.slab_slots} - 1;
-        if (first > last || are_slots_free(meta, first, last)) free |= std::uint64_t{1} << page;
-        first = next;
-        place = next_place;
-    }
-    return free;
-}
 
 }  // namespace
 
@@ -147,6 +102,17 @@ private:
         std::uint32_t clean = 0;
     };
 
+    // The same sets for the pages of a medium slab.
+    struct MediumPages final {
+        MediumCensus free{};
+        PageWords aged{};
+        PageWords clean{};
+    };
+
+    [[nodiscard]] static UnitIndex unit_at(std::uint32_t unit) noexcept {
+        return UnitIndex::check(unit).expect("a unit below the units of a chunk");
+    }
+
     // The pages of one chunk by unit.  A unit that no slab holds has one bit for all its pages in
     // the record of the chunk.  A small slab holds one unit.  A medium slab holds each unit, and
     // it has the record of the unit 0 only.
@@ -160,9 +126,30 @@ private:
             });
         }
 
-        // Complexity: the census of the pages of a small slab, or of one word of a medium one for
-        // each fourth unit.
-        [[nodiscard]] UnitPages read(UnitIndex unit) noexcept {
+        [[nodiscard]] bool is_medium() const noexcept { return is_medium_; }
+
+        // The two page sets of a medium slab, and a census of its free pages from the first page of a unit
+        // on, which found none yet.  Complexity: the words of the sets.
+        [[nodiscard]] MediumPages start_medium(UnitIndex from) const noexcept {
+            CRUCIBLE_FATAL_INVARIANT(is_medium_);
+            MediumPages pages{};
+            with_slab_(kFirstUnit, [&pages, from](SlabMeta& slab, SizeClass size_class) noexcept {
+                pages = MediumPages{.free = MediumCensus{size_class, ChunkPageIndex::mask(from.raw() * kPagesPerUnit)},
+                                    .aged = slab.medium_pages(PageSet::aged),
+                                    .clean = slab.medium_pages(PageSet::clean)};
+            });
+            return pages;
+        }
+        // Lets the census go on up to the last page of a unit.  Complexity: the runs of free slots up to it.
+        void extend(MediumCensus& census, UnitIndex unit) const noexcept {
+            std::uint64_t const end = (unit.raw() + 1) * kPagesPerUnit;
+            if (census.has_pages_up_to(end)) return;
+            with_slab_(kFirstUnit, [&census, end](SlabMeta& slab, SizeClass) noexcept { census.extend_to(end, slab); });
+        }
+
+        // The pages of a unit of another chunk.  Complexity: the census of the pages of a small slab.
+        [[nodiscard]] UnitPages read(UnitIndex unit) const noexcept {
+            CRUCIBLE_FATAL_INVARIANT(!is_medium_);
             UnitPages pages{};
             if (has_no_slab_(unit)) {
                 auto const record = heap_.chunk_records_.at(built_);
@@ -174,35 +161,49 @@ private:
                     (static_cast<std::uint32_t>(record->unit_set(PageSet::clean)) & bit) != 0 ? kUnitPages : 0;
                 return pages;
             }
-            with_slab_(slab_unit_(unit), [this, unit, &pages](SlabMeta& slab, SizeClass size_class) noexcept {
-                Place const place = place_of_(unit);
-                if (place.shift == 0 || !has_free_word_) {
-                    free_word_ = free_pages_of(slab, slot_facts_of(size_class), kind_(), place.word);
-                    has_free_word_ = true;
-                }
-                pages.free = pages_at_(free_word_, place);
-                pages.aged = pages_at_(slab.page_word(PageSet::aged, kind_(), place.word), place);
-                pages.clean = pages_at_(slab.page_word(PageSet::clean, kind_(), place.word), place);
+            with_slab_(unit, [&pages](SlabMeta& slab, SizeClass size_class) noexcept {
+                auto const pages_in = [&slab](PageSet set) noexcept {
+                    return core::wrapping_narrow<std::uint32_t>(
+                        static_cast<std::uint64_t>(slab.page_word(set, SlabKind::small, PageWordIndex::mask(0))));
+                };
+                pages.free = free_pages_of_small(slab, size_class);
+                pages.aged = pages_in(PageSet::aged);
+                pages.clean = pages_in(PageSet::clean);
             });
             return pages;
         }
 
-        // Writes the pages of replaced in a set of the unit: the ones of pages are then in the set, and the
-        // others are not.  A unit with no slab has one bit, and its pages are all in the set or none.
-        void write(PageSet set, UnitIndex unit, std::uint32_t replaced, std::uint32_t pages) noexcept {
-            if (has_no_slab_(unit)) {
-                auto const record = heap_.chunk_records_.at(built_);
-                std::uint32_t const bit = std::uint32_t{1} << unit.raw();
-                auto const units = static_cast<std::uint32_t>(record->unit_set(set));
-                record->set_unit_set(set, UnitBits{pages != 0 ? units | bit : units & ~bit});
+        // Writes a set for the units from first up to end.  change(unit, pages) takes the pages of the unit
+        // that are in the set, and it gives the ones that are in the set after the call.  A unit with no slab
+        // has one bit, so its pages are all in the set or none.  A medium slab gets each word one time.
+        // Complexity: the units, and the words of the set of a medium slab.
+        template <class Change>
+        void write(PageSet set, std::uint32_t first, std::uint32_t end, Change const& change) noexcept {
+            if (is_medium_) {
+                with_slab_(kFirstUnit, [set, first, end, &change](SlabMeta& slab, SizeClass) noexcept {
+                    PageWords pages = slab.medium_pages(set);
+                    for (std::uint32_t unit = first; unit < end; ++unit)
+                        pages.set_unit(unit_at(unit), change(unit, pages.of_unit(unit_at(unit))));
+                    slab.set_medium_pages(set, pages);
+                });
                 return;
             }
-            with_slab_(slab_unit_(unit), [this, set, unit, replaced, pages](SlabMeta& slab, SizeClass) noexcept {
-                Place const place = place_of_(unit);
-                auto const word = static_cast<std::uint64_t>(slab.page_word(set, kind_(), place.word));
-                std::uint64_t const kept = word & ~(std::uint64_t{replaced} << place.shift);
-                slab.set_page_word(set, kind_(), place.word, PageBits{kept | std::uint64_t{pages} << place.shift});
-            });
+            for (std::uint32_t unit = first; unit < end; ++unit) {
+                if (has_no_slab_(unit_at(unit))) {
+                    auto const record = heap_.chunk_records_.at(built_);
+                    std::uint32_t const bit = std::uint32_t{1} << unit;
+                    auto const units = static_cast<std::uint32_t>(record->unit_set(set));
+                    bool const is_in = change(unit, (units & bit) != 0 ? kUnitPages : 0) != 0;
+                    record->set_unit_set(set, UnitBits{is_in ? units | bit : units & ~bit});
+                    continue;
+                }
+                with_slab_(unit_at(unit), [set, unit, &change](SlabMeta& slab, SizeClass) noexcept {
+                    constexpr PageWordIndex kFirstWord = PageWordIndex::mask(0);
+                    auto const pages = static_cast<std::uint64_t>(slab.page_word(set, SlabKind::small, kFirstWord));
+                    std::uint32_t const after = change(unit, core::wrapping_narrow<std::uint32_t>(pages));
+                    slab.set_page_word(set, SlabKind::small, kFirstWord, PageBits{std::uint64_t{after}});
+                });
+            }
         }
 
         // The step leaves a page of the chunk that is free and not clean (the page sets of
@@ -210,32 +211,12 @@ private:
         void note_free_frames() noexcept { heap_.chunk_records_.at(built_)->note_free_frames(); }
 
     private:
-        // The place of the pages of a unit in the page words of its slab.
-        struct Place final {
-            PageWordIndex word;
-            std::uint32_t shift = 0;
-        };
-
         [[nodiscard]] static bool has_role_(HeapState const& heap, ChunkBuilt built) noexcept {
             return heap.chunk_records_.at(built)->role() == ChunkRole::large_runs;
         }
-        [[nodiscard]] SlabKind kind_() const noexcept { return is_medium_ ? SlabKind::medium : SlabKind::small; }
-        [[nodiscard]] UnitIndex slab_unit_(UnitIndex unit) const noexcept { return is_medium_ ? kFirstUnit : unit; }
-        // The records of the units of a chunk of large runs hold no slab.
+        // The records of the units of a chunk of large runs hold no slab.  A chunk of a medium slab does not ask.
         [[nodiscard]] bool has_no_slab_(UnitIndex unit) const noexcept {
-            return is_large_ || ChunkVoucher::slab_of(heap_.chunk_records_, built_, slab_unit_(unit)).is_none();
-        }
-        [[nodiscard]] Place place_of_(UnitIndex unit) const noexcept {
-            constexpr std::size_t kUnitsPerWord = 64 / kPagesPerUnit;
-            if (!is_medium_) return Place{.word = PageWordIndex::mask(0)};
-            auto const rank = core::wrapping_narrow<std::uint32_t>(unit.raw() % kUnitsPerWord);
-            return Place{.word = PageWordIndex::mask(unit.raw() / kUnitsPerWord), .shift = rank * kPagesPerUnit};
-        }
-        [[nodiscard]] static std::uint32_t pages_at_(std::uint64_t word, Place place) noexcept {
-            return core::wrapping_narrow<std::uint32_t>(word >> place.shift) & kUnitPages;
-        }
-        [[nodiscard]] static std::uint32_t pages_at_(PageBits word, Place place) noexcept {
-            return pages_at_(static_cast<std::uint64_t>(word), place);
+            return is_large_ || ChunkVoucher::slab_of(heap_.chunk_records_, built_, unit).is_none();
         }
 
         // Runs body with the record of the slab of the unit and its class.  A record with no class
@@ -253,9 +234,29 @@ private:
         ChunkBuilt built_;
         bool is_large_ = false;
         bool is_medium_ = false;
-        // The free pages of the last word of a medium slab.
-        bool has_free_word_ = false;
-        std::uint64_t free_word_ = 0;
+    };
+
+    // What a slice reads of a chunk, from the unit of its cursor on and unit after unit.  A medium slab has
+    // one bitmap and two sets for all its units, so the census reads the sets one time, at the start, and it
+    // goes over each run of free slots one time.  The step alone writes a set of the chunk while a census
+    // lives, and only for units that the census gave before.
+    class ChunkCensus final {
+    public:
+        ChunkCensus(ChunkPages const& pages, std::uint32_t from) noexcept : pages_{pages} {
+            if (pages.is_medium()) medium_ = pages.start_medium(unit_at(from));
+        }
+
+        [[nodiscard]] UnitPages read(UnitIndex unit) noexcept {
+            if (!pages_.is_medium()) return pages_.read(unit);
+            pages_.extend(medium_.free, unit);
+            return UnitPages{.free = medium_.free.of_unit(unit),
+                             .aged = medium_.aged.of_unit(unit),
+                             .clean = medium_.clean.of_unit(unit)};
+        }
+
+    private:
+        ChunkPages const& pages_;
+        MediumPages medium_{};
     };
 
     // The pages of a run, from the first byte of its chunk.  An empty run has no page.
@@ -273,10 +274,6 @@ private:
         }
     };
 
-    [[nodiscard]] static UnitIndex unit_at(std::uint32_t unit) noexcept {
-        return UnitIndex::check(unit).expect("a unit below the units of a chunk");
-    }
-
     // Gives the runs back in one call, and ends the list.  The pages of a run are then clean, or
     // they leave the aged set when the kernel refused, so the step goes on past them.
     static void give_back(HeapState& heap, ClaimedHeap const& claimed, FreePages& found) noexcept {
@@ -290,11 +287,12 @@ private:
             if (is_refused) pages.note_free_frames();
             auto const first = core::wrapping_narrow<std::uint32_t>(returned.first.raw());
             PageRun const run{.first = first, .end = first + returned.count};
-            for (std::uint32_t unit = run.first / kPagesPerUnit; unit * kPagesPerUnit < run.end; ++unit) {
-                std::uint32_t const of_unit = run.pages_in(unit);
-                pages.write(is_refused ? PageSet::aged : PageSet::clean, unit_at(unit), of_unit,
-                            is_refused ? 0 : of_unit);
-            }
+            std::uint32_t const end_unit = (run.end + kPagesPerUnit - 1) / kPagesPerUnit;
+            pages.write(is_refused ? PageSet::aged : PageSet::clean, run.first / kPagesPerUnit, end_unit,
+                        [&run, is_refused](std::uint32_t unit, std::uint32_t before) noexcept {
+                            std::uint32_t const of_unit = run.pages_in(unit);
+                            return is_refused ? before & ~of_unit : before | of_unit;
+                        });
         }
         found.clear_();
     }
@@ -308,32 +306,44 @@ private:
                                                   std::uint32_t from, PageSliceBound& left, HostPage host,
                                                   FreePages& found) noexcept {
         ChunkPages pages{heap, chunk};
+        ChunkCensus census{pages, from};
         std::uint32_t free[kUnitsPerChunk]{};
+        // The units before settled have no run that waits, and the units before stored have their aged set.
         std::uint32_t settled = from;
+        std::uint32_t stored = from;
         PageRun run{};
-        // The free pages of a unit are the aged ones of the next step, when no run of the unit waits.
-        auto const settle_below = [&pages, &free, &settled](std::uint32_t unit) noexcept {
-            for (; settled < unit; ++settled)
-                pages.write(PageSet::aged, unit_at(settled), kUnitPages, free[settled]);
+        // The free pages of a unit are the aged ones of the next step.  The step writes them when it leaves
+        // the chunk, and before it reads an answer of the kernel in the middle of a chunk.  The heap runs no
+        // take and no give-back until then, so nothing but such an answer writes the set too.  The unit of
+        // the run that finds the list full is not settled at that answer.  Its write comes behind the
+        // answer, so a refused page of it stays aged.
+        auto const store_settled = [&pages, &free, &settled, &stored]() noexcept {
+            pages.write(PageSet::aged, stored, settled,
+                        [&free](std::uint32_t unit, std::uint32_t) noexcept { return free[unit]; });
+            stored = settled;
         };
         // False when the slice has no room for the run.  The next slice then begins with this run.
-        auto const end_run = [&heap, &claimed, chunk, &run, &left, &found, &settle_below]() noexcept {
+        auto const end_run = [&heap, &claimed, chunk, &run, &left, &found, &settled, &store_settled]() noexcept {
             if (run.is_empty()) return true;
             std::uint32_t const count = run.end - run.first;
             if (left.runs == 0 || left.pages < count) {
-                settle_below(run.first / kPagesPerUnit);
+                settled = core::max(settled, run.first / kPagesPerUnit);
+                store_settled();
                 return false;
             }
             --left.runs;
             left.pages -= count;
             // Only a step of a test has more runs than one call takes.
-            if (found.is_full_()) give_back(heap, claimed, found);
+            if (found.is_full_()) {
+                store_settled();
+                give_back(heap, claimed, found);
+            }
             found.add_(FreeRun{.chunk = chunk, .first = ChunkPageIndex::mask(run.first), .count = count});
             run = PageRun{};
             return true;
         };
         for (std::uint32_t unit = from; unit < kUnitsPerChunk; ++unit) {
-            UnitPages const of_unit = pages.read(unit_at(unit));
+            UnitPages const of_unit = census.read(unit_at(unit));
             // The kernel takes only whole pages of the host.
             UnitPages const sets{
                 .free = host.whole(of_unit.free), .aged = host.whole(of_unit.aged), .clean = host.whole(of_unit.clean)};
@@ -356,10 +366,11 @@ private:
                     page += core::wrapping_narrow<std::uint32_t>(core::countr_zero(others));
                 }
             }
-            settle_below(run.is_empty() ? unit + 1 : run.first / kPagesPerUnit);
+            settled = core::max(settled, run.is_empty() ? unit + 1 : run.first / kPagesPerUnit);
         }
         if (!end_run()) return run.first / kPagesPerUnit;
-        settle_below(kUnitsPerChunk);
+        settled = kUnitsPerChunk;
+        store_settled();
         return kUnitsPerChunk;
     }
 };
