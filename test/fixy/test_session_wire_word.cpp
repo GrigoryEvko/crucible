@@ -11,14 +11,18 @@
 // branch_wire_word_v for one branch of a keyed choice.  Each
 // specialization changes what this file reads through that spelling, and
 // the handle still sends the word of the registry, so no user spelling
-// reaches the wire.  The rule specialization-home of the quarantine plugin
-// makes such a specialization a compile error, so the two stand in an
+// reaches the wire.  A third specialization stands for the choice of the consumer
+// of a merge channel.  That consumer gets no word, and the pole table gives the one
+// of the registry for what the consumer finds.  The rule specialization-home of the quarantine plugin
+// makes such a specialization a compile error, so the three stand in an
 // opt-out region.
 
 #include <fixy/session/Projection.h>
 #include <fixy/session/Crash.h>
 #include <fixy/session/Entry.h>
 #include <fixy/session/Handle.h>
+#include <fixy/channels/SubstrateSessionBridge.h>
+#include <fixy/concurrent/MergeChannel.h>
 
 #include <foundation/Quarantine.h>
 #include <foundation/effects/Ctx.h>
@@ -46,15 +50,19 @@ using KeyedHello = ::fixy::session::Send<::fixy::session::Labelled<Hello, int>, 
 using KeyedPick =
     ::fixy::session::Select<::fixy::session::Send<::fixy::session::Labelled<Hello, void>, ::fixy::session::End>,
                             ::fixy::session::Send<::fixy::session::Labelled<Bye, void>, ::fixy::session::End>>;
+// The choice of the consumer of a merge channel of int.
+using MergeChoice = ::fixy::session::Offer<::fixy::session::Recv<int, ::fixy::session::Continue>, ::fixy::session::End>;
 inline constexpr ::fixy::session::LabelWord forged_word{7};
 }  // namespace wire_word_probe
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[forges-wire-word](specialization): the test forges the wire word of a keyed step and of a branch of a keyed choice")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[forges-wire-word](specialization): the test forges the wire word of a keyed step and of a branch of two choices")
 namespace fixy::session {
 template <>
 inline constexpr LabelWord step_wire_word_v<wire_word_probe::KeyedHello> = wire_word_probe::forged_word;
 template <>
 inline constexpr LabelWord branch_wire_word_v<wire_word_probe::KeyedPick, 0> = wire_word_probe::forged_word;
+template <>
+inline constexpr LabelWord branch_wire_word_v<wire_word_probe::MergeChoice, 0> = wire_word_probe::forged_word;
 }  // namespace fixy::session
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
@@ -131,6 +139,26 @@ static_assert(s::branch_wire_word_v<Menu, 0> == s::branch_wire_word_v<ViewMenu, 
               && s::branch_wire_word_v<Menu, 1> == s::branch_wire_word_v<ViewMenu, 1>);
 static_assert(s::step_wire_word_v<s::Send<s::PeerMsg<Alice, Bye, int>, s::End>> == s::branch_wire_word_v<AliceMenu, 1>);
 
+// Whether the pole table gives the word of the first branch for an item that waits in a merge
+// channel.  A forged word names no branch, or the exit.
+[[nodiscard]] bool does_the_merge_give_the_registry_word() {
+    namespace c = ::fixy::concurrent;
+    const ::fixy::TestRunnerCtx ctx{::foundation::effects::testing::test()};
+    using Shape = c::MergeOf<int, c::LaneCells{2}, c::LaneCount{1}>;
+    return c::mint_merge<Shape>(
+        ctx.cap().alloc, Shape::producer_count::constant<1>(), [&ctx](auto&, auto consumer, auto producers) noexcept {
+            auto producer = producers.take_last().expect("the list holds one producer");
+            std::move(producers).expect_empty("the list held one producer");
+            using Table = s::pole_table_t<decltype(consumer)>;
+            static_assert(std::is_same_v<typename Table::self_protocol, s::Loop<wire_word_probe::MergeChoice>>);
+            const bool is_pushed = producer.try_push(5);
+            const bool is_right = Table::read_word(ctx, consumer) == ::fixy::some(s::LabelWord{0});
+            static_cast<void>(std::move(producer).close());
+            static_cast<void>(std::move(consumer).close());
+            return is_pushed && is_right;
+        });
+}
+
 }  // namespace
 
 int main() {
@@ -159,6 +187,12 @@ int main() {
                      "test_session_wire_word: the select sent %016llx, and a specialization of branch_wire_word_v "
                      "reached the wire\n",
                      static_cast<unsigned long long>(picked));
+        return 1;
+    }
+    if (!does_the_merge_give_the_registry_word()) {
+        ::fixy::report(::fixy::Sink::Err,
+                       "test_session_wire_word: a specialization of branch_wire_word_v reached the consumer of a "
+                       "merge channel\n");
         return 1;
     }
     return 0;
