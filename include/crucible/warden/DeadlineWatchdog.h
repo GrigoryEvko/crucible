@@ -178,8 +178,18 @@ template <class ReadClock, class ReadCount>
     return ThreadLook{.before = before, .counted = std::move(counted), .after = after};
 }
 
-// The window of the watchdog over the looks at one thread.  It reads no clock and no file,
-// so a test gives it each look.
+// The window of the watchdog over the looks at one thread, and its stretch.  It reads no
+// clock and no file, so a test gives it each look.
+//
+// The two are spans of one claim that end at each look, and each has its own start.
+//   window   It starts again at a look that ends a whole window.  A Healthy comes from it,
+//            and so does each Downgrade that its own misses prove.
+//   stretch  It goes on over the end of a window, so a rate over the budget gives a
+//            Downgrade, also when no window alone proves it.  It starts again at a
+//            Downgrade, so it tells the same misses one time.  It also starts again at a
+//            look where its misses are within the budget of the whole windows in it.  That
+//            loses no proof: a later proof from the old start is also a proof from the new
+//            one.
 class PreemptionWindow {
 public:
     constexpr explicit PreemptionWindow(MissLimit const& limit) noexcept : limit_{limit} {}
@@ -188,32 +198,37 @@ public:
     // gives the verdict of no observation.
     [[nodiscard]] constexpr bool is_off() const noexcept { return limit_.budget == 0 || limit_.window.raw() == 0; }
 
-    // The verdict of the time since the window opened.  A read with no count closes the
-    // window, because the counts of a claim must go on unbroken in it.  A look with a failed
-    // clock, or with a clock that goes back, closes it too and gives the verdict of no
-    // observation.  Its count can be the first one of a new claim, and the window of the
-    // claim before must not go on to the next count.
+    // The verdict of the time since the window opened.  Only the next count of the same
+    // claim goes on in a window.  So a first count and a look with no count close it, also
+    // when a clock of the look failed.  A look with a failed clock, or with a clock that goes
+    // back, gives the verdict of no observation.
     [[nodiscard]] constexpr TimedVerdict judge(ThreadLook const& look) noexcept {
         if (is_off()) return TimedVerdict{};
-        CRUCIBLE_LET_ELSE(clocks, clocks_of_(look), close_unobserved_());
-        return TimedVerdict{judge_counted_(look.counted, clocks), clocks.before};
+        if (!goes_on_(look.counted)) close();
+        CRUCIBLE_LET_ELSE(clocks, clocks_of_(look), TimedVerdict{});
+        WatchdogVerdict const verdict = look.counted.match(
+            [this, &clocks](CountedPreemptions const& counted) noexcept {
+                return judge_count_(CountedLook{clocks, count_of_(counted)});
+            },
+            [](NoPreemptionCount) noexcept { return WatchdogVerdict::NoData; });
+        return TimedVerdict{verdict, clocks.before};
     }
 
     // Closes the window, so the next count opens a new one.
-    constexpr void close() noexcept {
-        opened_ = ::fixy::none;
-        baseline_ = PreemptionCount{0};
-    }
+    constexpr void close() noexcept { open_ = ::fixy::none; }
 
     [[nodiscard]] constexpr MissLimit limit() const noexcept { return limit_; }
     // The clock after the count that opened the window, or no value for no open window.
     [[nodiscard]] constexpr ::fixy::Option<BootReading> start() const noexcept {
-        return opened_.match(
-            [](ClockPair const& clocks) noexcept { return ::fixy::Option<BootReading>::some(clocks.after); },
+        return open_.match(
+            [](OpenSpans const& open) noexcept { return ::fixy::Option<BootReading>::some(open.window.clocks.after); },
             []() noexcept { return ::fixy::Option<BootReading>{}; });
     }
     // The count that opened the window, or zero for no open window.
-    [[nodiscard]] constexpr PreemptionCount baseline() const noexcept { return baseline_; }
+    [[nodiscard]] constexpr PreemptionCount baseline() const noexcept {
+        return open_.match([](OpenSpans const& open) noexcept { return open.window.count; },
+                           []() noexcept { return PreemptionCount{0}; });
+    }
 
 private:
     // The two clocks around one count.
@@ -222,10 +237,31 @@ private:
         BootReading after;
     };
 
-    // Closes the window, and gives the verdict of no observation.
-    [[nodiscard]] constexpr TimedVerdict close_unobserved_() noexcept {
-        close();
-        return TimedVerdict{};
+    // A count with its two clocks.  Each maker gives both.
+    struct CountedLook {
+        constexpr CountedLook(ClockPair const& around, PreemptionCount counted) noexcept
+            : clocks{around}, count{counted} {}
+        ClockPair clocks;
+        PreemptionCount count;
+    };
+    // The looks at which the two spans start.
+    struct OpenSpans {
+        CountedLook window;
+        CountedLook stretch;
+    };
+
+    [[nodiscard]] static constexpr PreemptionCount count_of_(CountedPreemptions const& counted) noexcept {
+        return counted.match([](FirstCount const& first) noexcept { return first.count; },
+                             [](NextCount const& next) noexcept { return next.count; });
+    }
+    // True for a count that goes on from the count of the look before it.
+    [[nodiscard]] static constexpr bool goes_on_(CountResult const& read) noexcept {
+        return read.match(
+            [](CountedPreemptions const& counted) noexcept {
+                return counted.match([](FirstCount const&) noexcept { return false; },
+                                     [](NextCount const&) noexcept { return true; });
+            },
+            [](NoPreemptionCount) noexcept { return false; });
     }
 
     // The clocks of look, or no value when a read failed or when the second one is before
@@ -241,34 +277,16 @@ private:
                           [](::foundation::os::Errno const&) noexcept { return ::fixy::Option<BootReading>{}; });
     }
 
-    [[nodiscard]] constexpr WatchdogVerdict judge_counted_(CountResult const& read, ClockPair const& clocks) noexcept {
-        return read.match(
-            [this, &clocks](CountedPreemptions const& counted) noexcept {
-                return counted.match(
-                    [this, &clocks](FirstCount const& first) noexcept {
-                        open_(clocks, first.count);
-                        return WatchdogVerdict::InsufficientData;
-                    },
-                    [this, &clocks](NextCount const& next) noexcept { return judge_next_(clocks, next.count); });
-            },
-            [this](NoPreemptionCount) noexcept {
-                close();
-                return WatchdogVerdict::NoData;
-            });
-    }
+    [[nodiscard]] constexpr WatchdogVerdict judge_count_(CountedLook const& here) noexcept {
+        CRUCIBLE_LET_ELSE(open, ::fixy::Option<OpenSpans>{open_}, open_at_(here));
+        // The kernel never takes a count back, so a count below the baseline is no count of
+        // this window.
+        if (here.count < open.window.count) return open_at_(here);
 
-    [[nodiscard]] constexpr WatchdogVerdict judge_next_(ClockPair const& clocks, PreemptionCount count) noexcept {
-        // A reset or a failed clock closes the window in the middle of a claim.  The kernel
-        // never takes a count back, so a count below the baseline is no count of this
-        // window.
-        if (opened_.is_none() || count < baseline_) {
-            open_(clocks, count);
-            return WatchdogVerdict::InsufficientData;
-        }
-
-        // The boot clock never goes back, so a look before the start of the window is a
-        // look that the caller kept.  It gives no span.
-        CRUCIBLE_LET_ELSE(observed, span_to_(clocks, count), WatchdogVerdict::InsufficientData);
+        // The boot clock never goes back, so a look before the start of a span is a look
+        // that the caller kept.  It gives no span.
+        CRUCIBLE_LET_ELSE(window, span_from_(open.window, here), WatchdogVerdict::InsufficientData);
+        CRUCIBLE_LET_ELSE(stretch, span_from_(open.stretch, here), WatchdogVerdict::InsufficientData);
 
         // A budget already blown mid-window is reported at once rather
         // than a whole window later, which matters during a storm of
@@ -276,36 +294,43 @@ private:
         // further call keeps reporting Downgrade until it closes.  A
         // caller that acts on the verdict calls reset() or rebuilds the
         // watchdog against the new policy.
-        WatchdogVerdict const verdict = judge_span(observed, limit_);
+        WatchdogVerdict const of_window = judge_span(window, limit_);
+        bool const is_over =
+            of_window == WatchdogVerdict::Downgrade || judge_span(stretch, limit_) == WatchdogVerdict::Downgrade;
 
-        // The verdict describes the window that just closed, and this
-        // look opens the next one.
-        if (observed.inner.raw() >= limit_.window.raw()) open_(clocks, count);
-        return verdict;
+        bool const is_whole_window = window.inner.raw() >= limit_.window.raw();
+        bool const starts_stretch = is_over || is_within_whole_windows_(stretch);
+        open_ = ::fixy::some(
+            OpenSpans{.window = is_whole_window ? here : open.window, .stretch = starts_stretch ? here : open.stretch});
+        return is_over ? WatchdogVerdict::Downgrade : of_window;
     }
 
-    // The span from the start of the window to the look of clocks with count, or no value
-    // for a look before the start.
-    [[nodiscard]] constexpr ::fixy::Option<ObservedSpan> span_to_(ClockPair const& clocks,
-                                                                  PreemptionCount count) const noexcept {
-        CRUCIBLE_LET_ELSE(opened, ::fixy::Option<ClockPair>{opened_}, ::fixy::none);
-        CRUCIBLE_LET_ELSE(inner, clocks.before.elapsed_since(opened.after), ::fixy::none);
-        CRUCIBLE_LET_ELSE(outer, clocks.after.elapsed_since(opened.before), ::fixy::none);
-        return ::fixy::some(
-            ObservedSpan{.misses = ::fixy::saturating_sub(std::to_underlying(count), std::to_underlying(baseline_)),
-                         .inner = inner,
-                         .outer = outer});
+    // True when the misses of span are within the budget of the whole windows in it.  Then
+    // span and a time after it hold more than the budget of the windows that cover them only
+    // when the time after it does so alone.
+    [[nodiscard]] constexpr bool is_within_whole_windows_(ObservedSpan const& span) const noexcept {
+        return span.misses <= ::fixy::saturating_mul(limit_.budget, span.inner.raw() / limit_.window.raw());
     }
 
-    // Opens a window at the look of clocks, with count as its baseline.
-    constexpr void open_(ClockPair const& clocks, PreemptionCount count) noexcept {
-        opened_ = ::fixy::some(clocks);
-        baseline_ = count;
+    // The span from the look start to the look here, or no value for a look before start.
+    [[nodiscard]] static constexpr ::fixy::Option<ObservedSpan> span_from_(CountedLook const& start,
+                                                                           CountedLook const& here) noexcept {
+        CRUCIBLE_LET_ELSE(inner, here.clocks.before.elapsed_since(start.clocks.after), ::fixy::none);
+        CRUCIBLE_LET_ELSE(outer, here.clocks.after.elapsed_since(start.clocks.before), ::fixy::none);
+        return ::fixy::some(ObservedSpan{
+            .misses = ::fixy::saturating_sub(std::to_underlying(here.count), std::to_underlying(start.count)),
+            .inner = inner,
+            .outer = outer});
+    }
+
+    // Starts the two spans at the look here, which proves nothing yet.
+    [[nodiscard]] constexpr WatchdogVerdict open_at_(CountedLook const& here) noexcept {
+        open_ = ::fixy::some(OpenSpans{.window = here, .stretch = here});
+        return WatchdogVerdict::InsufficientData;
     }
 
     MissLimit limit_{};
-    ::fixy::Option<ClockPair> opened_{};
-    PreemptionCount baseline_{0};
+    ::fixy::Option<OpenSpans> open_{};
 };
 
 template <::foundation::effects::IsCtx Ctx>

@@ -64,8 +64,7 @@ static_assert(!std::is_copy_assignable_v<DeadlineWatchdog>, "see copy-ctor ratio
 static_assert(std::is_move_constructible_v<DeadlineWatchdog>,
               "A watchdog must be movable into the state struct that owns it.");
 static_assert(std::is_move_assignable_v<DeadlineWatchdog>, "see move-ctor rationale");
-static_assert(sizeof(DeadlineWatchdog) <= 64, "A watchdog must fit in one cache line, because callers place it "
-                                              "on the stack beside other hot state.");
+static_assert(sizeof(DeadlineWatchdog) <= 128, "One background thread uses a watchdog, from a Box: two cache lines");
 
 // The oracle of judge_span tries each placement of the preemptions of a span.
 // The span is a run of cells of one time unit, and a placement gives each cell
@@ -406,33 +405,117 @@ void test_what_ends_a_window() {
     ::fixy::check::pass(kTest, "  test_what_ends_a_window: PASSED\n");
 }
 
-// A failed clock joins no two claims.  The first count of the second claim comes with a
-// failed clock, before it or after it, or with a clock that goes back.  The next count of
-// that claim must not meet the window of the first claim: neither a Healthy for a window
-// that the second claim did not fill, nor a Downgrade for misses that it did not have.
-void test_a_failed_clock_ends_a_window() {
-    BootReading const start = read_boot_clock();
-    BootReading const opened = read_after(start);
+// A failed clock joins no two claims, and it takes no window from its own claim.  Each bad
+// look has a failed clock before its count or after it, or a clock that goes back.  With a
+// first count or with no count, it ends the window.  With the next count of the claim, the
+// window goes on, and the next good look judges all of it.
+void test_a_failed_clock_keeps_only_the_window_of_its_claim() {
+    BootReading const opened = read_after(read_boot_clock());
     BootReading const later = read_after(opened);
     BootReading const last = read_after(later);
+    MissLimit const limit{.budget = kBudget, .window = last.elapsed_since(opened).expect("the readings rise")};
     ClockResult const failed{::fixy::err(::foundation::os::Errno::eio)};
-    // The first claim ended at 0 misses.  The second one starts within the budget of that
-    // count, and then far over it.
+    // The window opens at 0 misses.  The bad look comes within the budget of that count, and
+    // then far over it.
     for (std::uint64_t const count : ::fixy::FixedArray<std::uint64_t, 2>{kBudget, 1000}) {
-        CountResult const first_of_claim{first_count(count)};
-        ::fixy::FixedArray<ThreadLook, 3> const bad_looks{
-            ThreadLook{.before = failed, .counted = first_of_claim, .after = ClockResult{later}},
-            ThreadLook{.before = ClockResult{later}, .counted = first_of_claim, .after = failed},
-            ThreadLook{.before = ClockResult{later}, .counted = first_of_claim, .after = ClockResult{opened}}};
-        for (ThreadLook const& look : bad_looks) {
-            PreemptionWindow window{kShort};
-            static_cast<void>(window.judge(look_at(start, first_count(0), opened)));
-            CRUCIBLE_TEST_ASSERT(kTest, window.judge(look) == TimedVerdict{} && has_no_window(window));
-            CRUCIBLE_TEST_ASSERT(kTest, window.judge(look_at(last, next_count(count), last))
-                                            == TimedVerdict(WatchdogVerdict::InsufficientData, last));
-        }
+        WatchdogVerdict const of_window = count == kBudget ? WatchdogVerdict::Healthy : WatchdogVerdict::Downgrade;
+        auto const judge_after = [&](CountResult const& counted, bool goes_on) noexcept {
+            ::fixy::FixedArray<ThreadLook, 3> const bad_looks{
+                ThreadLook{.before = failed, .counted = counted, .after = ClockResult{later}},
+                ThreadLook{.before = ClockResult{later}, .counted = counted, .after = failed},
+                ThreadLook{.before = ClockResult{later}, .counted = counted, .after = ClockResult{opened}}};
+            for (ThreadLook const& look : bad_looks) {
+                PreemptionWindow window{limit};
+                static_cast<void>(window.judge(look_at(opened, first_count(0), opened)));
+                CRUCIBLE_TEST_ASSERT(kTest, window.judge(look) == TimedVerdict{} && has_no_window(window) != goes_on);
+                CRUCIBLE_TEST_ASSERT(kTest, window.judge(look_at(last, next_count(count), last)).verdict_when_observed()
+                                                == (goes_on ? of_window : WatchdogVerdict::InsufficientData));
+            }
+        };
+        judge_after(CountResult{first_count(count)}, false);
+        judge_after(CountResult{::fixy::err(NoPreemptionCount::claim_changed)}, false);
+        judge_after(CountResult{next_count(count)}, true);
     }
-    ::fixy::check::pass(kTest, "  test_a_failed_clock_ends_a_window: PASSED\n");
+    ::fixy::check::pass(kTest, "  test_a_failed_clock_keeps_only_the_window_of_its_claim: PASSED\n");
+}
+
+constexpr std::uint64_t kPace = 1000;
+
+// The time from start to end in nanoseconds, and the windows of kPace that cover it.
+[[nodiscard]] std::uint64_t time_between(BootReading const& start, BootReading const& end) noexcept {
+    return end.elapsed_since(start).expect("the readings rise").raw();
+}
+[[nodiscard]] std::uint64_t windows_between(BootReading const& start, BootReading const& end) noexcept {
+    return ::fixy::div_ceil(time_between(start, end), kPace);
+}
+
+// The first reading after earlier for which is_right is true.
+template <class IsRight>
+[[nodiscard]] BootReading read_until(BootReading const& earlier, IsRight const& is_right) noexcept {
+    BootReading later = read_after(earlier);
+    while (!is_right(later))
+        later = read_after(later);
+    return later;
+}
+
+// Two looks end a window each, with the most misses that prove nothing in the time of each
+// one.  The two times together need one window less, so the second look gives a Downgrade.
+// It tells these misses one time.  A quiet time before the first look, with one miss over
+// one budget in more than five windows, does not hide the Downgrade.
+void test_a_stretch_goes_on_over_a_window() {
+    for (bool const is_quiet_before : ::fixy::FixedArray<bool, 2>{false, true}) {
+        PreemptionWindow window{MissLimit{.budget = kBudget, .window = BootReading::span_type{kPace}}};
+        BootReading start = read_boot_clock();
+        std::uint64_t count = 0;
+        static_cast<void>(window.judge(look_at(start, first_count(count), start)));
+        if (is_quiet_before) {
+            start = read_until(start, [&](BootReading const& at) { return time_between(start, at) > 5 * kPace; });
+            count = kBudget + 1;
+            CRUCIBLE_TEST_ASSERT(kTest, window.judge(look_at(start, next_count(count), start))
+                                            == TimedVerdict(WatchdogVerdict::InsufficientData, start));
+        }
+        // The first time ends in the first half of a window, so the second one can end in the
+        // same window.
+        BootReading const middle = read_until(start, [&](BootReading const& at) {
+            std::uint64_t const part = time_between(start, at) % kPace;
+            return time_between(start, at) > kPace && part != 0 && part <= kPace / 2;
+        });
+        BootReading const end = read_until(middle, [&](BootReading const& at) {
+            return windows_between(start, at) < windows_between(start, middle) + windows_between(middle, at);
+        });
+        count += kBudget * windows_between(start, middle);
+        CRUCIBLE_TEST_ASSERT(kTest, window.judge(look_at(middle, next_count(count), middle))
+                                        == TimedVerdict(WatchdogVerdict::InsufficientData, middle));
+        count += kBudget * windows_between(middle, end);
+        ThreadLook const last = look_at(end, next_count(count), end);
+        CRUCIBLE_TEST_ASSERT(kTest, window.judge(last) == TimedVerdict(WatchdogVerdict::Downgrade, end));
+        CRUCIBLE_TEST_ASSERT(kTest, window.judge(last).verdict_when_observed() != WatchdogVerdict::Downgrade);
+    }
+    ::fixy::check::pass(kTest, "  test_a_stretch_goes_on_over_a_window: PASSED\n");
+}
+
+// A burst of two budgets lies across the end of a window, with one budget on each side.  The
+// window that ends is Healthy, and the next look gives the Downgrade of the burst.
+void test_a_burst_across_two_windows_is_a_downgrade() {
+    BootReading const start = read_boot_clock();
+    BootReading quiet = read_after(start);
+    BootReading middle = read_after(quiet);
+    BootReading end = read_after(middle);
+    // The burst from quiet to end is no longer than the window from start to middle.
+    while (time_between(quiet, end) > time_between(start, middle)) {
+        quiet = read_after(end);
+        middle = read_after(quiet);
+        end = read_after(middle);
+    }
+    PreemptionWindow window{
+        MissLimit{.budget = kBudget, .window = middle.elapsed_since(start).expect("the readings rise")}};
+    static_cast<void>(window.judge(look_at(start, first_count(0), start)));
+    static_cast<void>(window.judge(look_at(quiet, next_count(0), quiet)));
+    CRUCIBLE_TEST_ASSERT(kTest, window.judge(look_at(middle, next_count(kBudget), middle))
+                                    == TimedVerdict(WatchdogVerdict::Healthy, middle));
+    CRUCIBLE_TEST_ASSERT(kTest, window.judge(look_at(end, next_count(2 * kBudget), end))
+                                    == TimedVerdict(WatchdogVerdict::Downgrade, end));
+    ::fixy::check::pass(kTest, "  test_a_burst_across_two_windows_is_a_downgrade: PASSED\n");
 }
 
 // Each observation counts under its own verdict and under no other one.
@@ -578,7 +661,9 @@ int main() {
     test_a_verdict_takes_its_own_clocks();
     test_a_look_reads_in_its_order();
     test_what_ends_a_window();
-    test_a_failed_clock_ends_a_window();
+    test_a_failed_clock_keeps_only_the_window_of_its_claim();
+    test_a_stretch_goes_on_over_a_window();
+    test_a_burst_across_two_windows_is_a_downgrade();
     test_the_log_counts_each_verdict();
     test_no_count_is_no_data();
     test_a_claim_opens_a_window();

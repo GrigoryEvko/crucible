@@ -4,7 +4,8 @@
 
 namespace crucible::warden {
 
-static_assert(sizeof(DeadlineWatchdog) <= 64, "DeadlineWatchdog must fit in one cache line");
+// One background thread uses a watchdog, from a Box, so the two lines go to no other thread.
+static_assert(sizeof(DeadlineWatchdog) <= 128, "DeadlineWatchdog must fit in two cache lines");
 
 namespace detail::deadline_watchdog_mint_check {
 namespace fe = ::foundation::effects;
