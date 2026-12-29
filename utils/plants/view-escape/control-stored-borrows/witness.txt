@@ -55,6 +55,16 @@ compile whole_stores src/whole_stores.cpp
 flag whole_stores -freflection
 exit whole_stores pass
 
+# In the unit borrows_by_value a function gets a borrow by value, and no View of its own
+# array goes into the target of that borrow.  It goes into the parameter itself, into a
+# copy of the target, into a part of a local table that a View by value finds, and into a
+# local that a Ref names.  A View of the caller goes through a Ref.  A walk that takes the
+# target of the search key for a place of the store refuses the table.
+
+compile borrows_by_value src/borrows_by_value.cpp
+flag borrows_by_value -freflection
+exit borrows_by_value pass
+
 # An object of an empty class goes to a call as a tag, and the result names no
 # object, so a constructor that keeps the result keeps no borrow.
 

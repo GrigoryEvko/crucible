@@ -180,6 +180,12 @@
 //   outside the frame makes the store count.  A name keeps each object that the
 //   body gives it, in no order, so a pointer that first names an object of the
 //   caller and then a local counts as a name of the two (fail closed).
+//   A parameter by value whose type is a pointer or states a borrow, such as a
+//   Ref, names an object of the caller too, and so does such a capture by value
+//   (gets_borrow_by_value).  The parameter itself ends with the frame, so its
+//   target is an origin of its own (is_borrowed_target).  The rule does not
+//   follow a borrow that a parameter of a different class holds, such as an
+//   Option of a Ref (fail open).
 //   The rule does not follow a name that a local class holds: a reference
 //   member of a local object that names a View of the caller, and a store
 //   through that member.  The walk keeps one set of origins for a whole
@@ -1326,6 +1332,23 @@ tree bound_part(tree decl) {
     return is_reference ? DECL_VALUE_EXPR(decl) : NULL_TREE;
 }
 
+// True for a declaration that gets a borrow by value from outside the frame: a
+// parameter, or a capture by value of a closure, whose type is a pointer or a
+// class that states a borrow, such as a Ref.
+bool gets_borrow_by_value(tree decl) {
+    bool const is_parameter = TREE_CODE(decl) == PARM_DECL && !DECL_ARTIFICIAL(decl);
+    if (!is_parameter && !is_value_capture_proxy(decl)) {
+        return false;
+    }
+    return TREE_CODE(TREE_TYPE(decl)) == POINTER_TYPE || is_borrow_class(TREE_TYPE(decl));
+}
+
+// True for an origin that stands for the object that such a declaration borrows,
+// which is an object of the caller.  The declaration itself ends with the frame.
+// The origin is a dereference of the declaration with the type of the borrow
+// (add_borrowed_target), and each other origin is a declaration.
+bool is_borrowed_target(tree origin) { return origin != NULL_TREE && TREE_CODE(origin) == INDIRECT_REF; }
+
 // The origins of the expressions of one function (the origins).
 class OriginWalk {
 public:
@@ -1429,6 +1452,7 @@ public:
                 if (reads_object_parameter_ && is_this_parameter(expression)) {
                     out.push_back(expression);
                 }
+                add_borrowed_target(expression, out);
                 return;
             case VAR_DECL:
             case RESULT_DECL: {
@@ -1441,6 +1465,7 @@ public:
                 if (is_noted) {
                     out.insert(out.end(), found->second.begin(), found->second.end());
                 }
+                add_borrowed_target(expression, out);
                 // A local reference as a value is the address of its object.
                 if (TREE_CODE(TREE_TYPE(expression)) == REFERENCE_TYPE) {
                     add_object(expression, out, depth + 1);
@@ -1971,6 +1996,12 @@ public:
                 out.push_back(origin);
                 continue;
             }
+            if (is_borrowed_target(origin)) {
+                if (is_copy_of_result || could_forward(result, TREE_TYPE(origin), runs_)) {
+                    out.push_back(origin);
+                }
+                continue;
+            }
             tree type = origin != NULL_TREE ? TREE_TYPE(origin) : NULL_TREE;
             if (type != NULL_TREE && TREE_CODE(type) == REFERENCE_TYPE) {
                 type = TREE_TYPE(type);
@@ -2348,12 +2379,27 @@ public:
             add_call_origins(stripped, out, depth + 1, CallRead::address);
         } else if (is_this_parameter(stripped)) {
             out.push_back(stripped);
-        } else if (VAR_P(stripped)) {
+        } else if (VAR_P(stripped) || TREE_CODE(stripped) == PARM_DECL) {
             auto found = pointer_places_.find(DECL_UID(stripped));
             if (found != pointer_places_.end()) {
                 out.insert(out.end(), found->second.begin(), found->second.end());
             }
+            add_borrowed_target(stripped, out);
         }
+    }
+
+    // The object of the caller that the declaration DECL borrows, when DECL gets
+    // the borrow by value (gets_borrow_by_value).  One node stands for it in each
+    // set, so a set that holds the node does not grow.
+    void add_borrowed_target(tree decl, std::vector<tree>& out) {
+        if (!reads_borrowed_targets_ || !gets_borrow_by_value(decl)) {
+            return;
+        }
+        auto const [found, is_new] = borrowed_targets_.try_emplace(DECL_UID(decl), NULL_TREE);
+        if (is_new) {
+            found->second = build1(INDIRECT_REF, TREE_TYPE(decl), decl);
+        }
+        out.push_back(found->second);
     }
 
     // True when the walk gives each parameter by reference that an origin
@@ -2363,6 +2409,9 @@ public:
     // True when the walk gives the object parameter this as the origin of a
     // value of this, for the stores into an object of static or thread storage.
     bool reads_object_parameter_ = false;
+    // True when the walk gives the object that a parameter or a capture by value
+    // borrows, for the places of the stores.
+    bool reads_borrowed_targets_ = false;
 
 private:
     tree function_;
@@ -2373,6 +2422,7 @@ private:
     std::unordered_map<unsigned, std::vector<tree>> reference_objects_;
     std::unordered_map<unsigned, std::vector<tree>> reference_origins_;
     std::unordered_map<unsigned, std::vector<tree>> pointer_places_;
+    std::unordered_map<unsigned, tree> borrowed_targets_;
     // The kept answers about the calls (add_call_answer).  The walk of one body
     // holds them, so no collection runs between two reads of a key.
     std::map<std::pair<tree, CallQuestion>, std::vector<tree>> call_answers_;
@@ -2510,13 +2560,12 @@ bool names_object_of_caller(tree decl) {
 
 // The place that the reference or the pointer value VALUE names: the object of
 // a declaration that names an object of the caller, or the name itself for
-// each other value.  A pointer parameter gives no place.
+// each other value.
 StorePlace place_of_name(tree value) {
     if (names_object_of_caller(value)) {
         return StorePlace{value, NULL_TREE};
     }
-    bool const is_name = value != NULL_TREE && TREE_CODE(value) != PARM_DECL && TREE_TYPE(value) != NULL_TREE
-                      && POINTER_TYPE_P(TREE_TYPE(value));
+    bool const is_name = value != NULL_TREE && TREE_TYPE(value) != NULL_TREE && POINTER_TYPE_P(TREE_TYPE(value));
     return StorePlace{NULL_TREE, is_name ? value : NULL_TREE};
 }
 
@@ -2624,6 +2673,11 @@ std::string place_text(tree place) {
     if (is_beyond_bound(place)) {
         return "an object behind the depth bound of the walk";
     }
+    if (is_borrowed_target(place)) {
+        tree const decl = TREE_OPERAND(place, 0);
+        return (TREE_CODE(decl) == PARM_DECL ? "the target of the parameter " : "the target of the capture ")
+             + (DECL_NAME(decl) != NULL_TREE ? identifier_text(DECL_NAME(decl)) : "(unnamed)");
+    }
     if (is_this_pointer(place)) {
         return "the object of the member function";
     }
@@ -2670,7 +2724,8 @@ tree outer_object_of(OriginWalk& origins, const StorePlace& place) {
     std::vector<tree> named;
     origins.add_places(place.name, named, 0);
     for (tree object : named) {
-        if (is_beyond_bound(object) || names_object_of_caller(object) || is_value_capture_proxy(object)) {
+        if (is_beyond_bound(object) || is_borrowed_target(object) || names_object_of_caller(object)
+            || is_value_capture_proxy(object)) {
             return object;
         }
     }
@@ -2702,7 +2757,9 @@ void check_stores(OriginWalk& origins, const std::vector<Store>& stores, tree fu
         }
         bool const is_static_place = VAR_P(kept_in) && !is_capture_proxy(kept_in);
         for (tree origin : found) {
-            if (origin == NULL_TREE || origin == kept_in) {
+            // The object that a parameter by value borrows is of the caller, and
+            // the walk does not know its storage.
+            if (origin == NULL_TREE || origin == kept_in || is_borrowed_target(origin)) {
                 continue;
             }
             bool const ends_first =
@@ -2848,6 +2905,7 @@ void read_body(tree function) {
         OriginWalk store_origins{function, OutsideRuns::read};
         store_origins.reads_reference_parameters_ = true;
         store_origins.reads_object_parameter_ = true;
+        store_origins.reads_borrowed_targets_ = true;
         store_origins.record_locals(nodes);
         check_stores(store_origins, stores, function);
     }

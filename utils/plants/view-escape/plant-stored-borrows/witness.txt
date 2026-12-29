@@ -189,6 +189,25 @@ finding whole_stores view-escape stored-borrow src/whole_stores.cpp:55:15 | borr
 finding whole_stores view-escape stored-borrow src/whole_stores.cpp:61:13 | borrow of the local local into the parameter out
 finding whole_stores view-escape stored-borrow src/whole_stores.cpp:66:13 | borrow of the local local into the parameter out
 
+# In the unit borrows_by_value a function gets a borrow of an object of the caller by value,
+# and it stores a View of its own array through that borrow: through a Ref (23), its arrow
+# (29), a copy of the Ref (36), a reference to its target (43), the list that it names
+# (49), a pointer (54), a View of Views (60), and a Ref that a closure captures by value
+# (66).  The parameter itself ends with the frame, and its target is of the caller.  A walk
+# that gives no target gives no line of these.  The rule quarantine names the pointer.
+compile borrows_by_value src/borrows_by_value.cpp errors=borrows_by_value
+flag borrows_by_value -freflection
+exit borrows_by_value fail
+finding borrows_by_value quarantine raw-pointer-object src/borrows_by_value.cpp:52:36 | place
+finding borrows_by_value view-escape stored-borrow src/borrows_by_value.cpp:23:12 | borrow of the local local into the target of the parameter place
+finding borrows_by_value view-escape stored-borrow src/borrows_by_value.cpp:29:18 | borrow of the local local into the target of the parameter place
+finding borrows_by_value view-escape stored-borrow src/borrows_by_value.cpp:36:11 | borrow of the local local into the target of the parameter place
+finding borrows_by_value view-escape stored-borrow src/borrows_by_value.cpp:43:23 | borrow of the local local into the target of the parameter place
+finding borrows_by_value view-escape stored-borrow src/borrows_by_value.cpp:49:35 | borrow of the local local into the target of the parameter list
+finding borrows_by_value view-escape stored-borrow src/borrows_by_value.cpp:54:25 | borrow of the local local into the target of the parameter place
+finding borrows_by_value view-escape stored-borrow src/borrows_by_value.cpp:60:28 | borrow of the local local into the target of the parameter places
+finding borrows_by_value view-escape stored-borrow src/borrows_by_value.cpp:66:29 | borrow of the local local into the target of the capture place
+
 # A closure stores a borrow of its own parameter by value or of its own local
 # into an object of its caller that it captures by reference: an arm of an
 # rvalue match of an Option that stores into a keeper (41), a generic arm (52),

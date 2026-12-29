@@ -1,0 +1,80 @@
+// A function gets a borrow of an object of the caller by value, and it stores a View of its
+// own array through that borrow.  The borrow is a Ref, a pointer, a View of Views, a copy of
+// a Ref in a local, or a Ref that a closure captures by value.  A call takes the target of a
+// Ref to a list and the View together.
+#include <foundation/core/Array.h>
+#include <foundation/core/List.h>
+#include <foundation/core/Ref.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using View = fc::View<int const>;
+using Numbers = fc::FixedArray<int, 4>;
+
+struct Notes {
+    View first{};
+};
+
+template <class Brand>
+void store_through_a_ref(fc::Ref<View, Brand> place) noexcept {
+    Numbers const local{};
+    *place = local.view();
+}
+
+template <class Brand>
+void store_in_a_member(fc::Ref<Notes, Brand> place) noexcept {
+    Numbers const local{};
+    place->first = local.view();
+}
+
+template <class Brand>
+void store_through_a_copy(fc::Ref<View, Brand> place) noexcept {
+    Numbers const local{};
+    auto const name = place;
+    *name = local.view();
+}
+
+template <class Brand>
+void store_through_a_reference(fc::Ref<View, Brand> place) noexcept {
+    Numbers const local{};
+    View& name = *place;
+    name = local.view();
+}
+
+template <class Brand>
+void append_through_a_ref(fc::Ref<fc::FixedList<View, 2>, Brand> list) noexcept {
+    Numbers const local{};
+    static_cast<void>(list->append(local.view()));
+}
+
+void store_through_a_pointer(View* place) noexcept {
+    Numbers const local{};
+    *place = local.view();
+}
+
+void store_in_each_element(fc::View<View> places) noexcept {
+    Numbers const local{};
+    for (View& place : places)
+        place = local.view();
+}
+
+void store_through_a_captured_ref(View& out) noexcept {
+    auto const store = [place = fc::to(out)]() noexcept {
+        Numbers const local{};
+        *place = local.view();
+    };
+    store();
+}
+
+unsigned long call_each_template(View& out, Notes& notes, fc::FixedList<View, 2>& list) noexcept {
+    store_through_a_ref(fc::to(out));
+    store_in_a_member(fc::to(notes));
+    store_through_a_copy(fc::to(out));
+    store_through_a_reference(fc::to(out));
+    append_through_a_ref(fc::to(list));
+    return out.size();
+}
+
+}  // namespace planted

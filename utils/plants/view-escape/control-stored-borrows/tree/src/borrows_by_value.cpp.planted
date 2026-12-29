@@ -1,0 +1,87 @@
+// A function gets a borrow by value, and no View of its own array goes into the object that
+// the borrow names.  The parameter itself is a local of the function, so it can hold a View
+// of the array.  A View of the caller goes through a Ref.  A View by value is only a key of a
+// search in a local list, and the place that the search gives is a part of that list.  A Ref
+// to a local gets the View, and so does a copy of the object that a Ref names.
+#include <foundation/core/Array.h>
+#include <foundation/core/List.h>
+#include <foundation/core/Ref.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using View = fc::View<int const>;
+using Numbers = fc::FixedArray<int, 4>;
+
+struct Notes {
+    View first{};
+    unsigned long key = 0;
+};
+
+struct Table {
+    Notes left{};
+    Notes right{};
+
+    Notes& find(View key) noexcept { return key.size() == left.key ? left : right; }
+    Notes& find_named(fc::View<char const> key) noexcept { return key.size() == left.key ? left : right; }
+};
+
+unsigned long store_in_the_parameter(View given) noexcept {
+    Numbers const local{};
+    given = local.view();
+    View& name = given;
+    name = local.view();
+    return given.size();
+}
+
+template <class Brand>
+void store_a_view_of_the_caller(fc::Ref<View, Brand> place, View value) noexcept {
+    *place = value;
+}
+
+template <class Brand>
+unsigned long store_in_a_copy(fc::Ref<Notes, Brand> given) noexcept {
+    Numbers const local{};
+    Notes copy = *given;
+    copy.first = local.view();
+    Notes& name = copy;
+    name.first = local.view();
+    return copy.first.size();
+}
+
+unsigned long store_in_a_found_part(View key, fc::View<char const> name) noexcept {
+    Numbers const local{};
+    Table table{};
+    table.find_named(name).first = local.view();
+    Notes& found = table.find(key);
+    found.key = local.size();
+    return table.left.first.size() + table.right.first.size();
+}
+
+unsigned long store_through_a_ref_to_a_local() noexcept {
+    Numbers const local{};
+    View kept{};
+    auto const store = [place = fc::to(kept)](View value) noexcept { *place = value; };
+    store(local.view());
+    auto const place = fc::to(kept);
+    *place = local.view();
+    Notes notes{};
+    fc::to(notes)->first = local.view();
+    return kept.size() + notes.first.size();
+}
+
+unsigned long store_in_a_local_list(View first) noexcept {
+    Numbers const local{};
+    fc::FixedList<View, 2> list{};
+    static_cast<void>(list.append(first));
+    static_cast<void>(fc::to(list)->append(local.view()));
+    return list.size();
+}
+
+unsigned long call_each_template(View& out, Notes& notes, View value) noexcept {
+    store_a_view_of_the_caller(fc::to(out), value);
+    return store_in_a_copy(fc::to(notes));
+}
+
+}  // namespace planted
