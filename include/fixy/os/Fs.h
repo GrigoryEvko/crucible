@@ -2549,8 +2549,7 @@ template <::fixy::os::RightSet Rights, eff::IsCtx Ctx, class Visitor>
     requires CtxFitsEntryListing<Ctx, Rights>
               && ::foundation::linear::LentCallTo<::foundation::os::Visit, Visitor&,
                                                   ::foundation::os::DirectoryEntry const&>
-              && ::foundation::linear::HoldsNoLinearValue<Visitor>
-              && (!::foundation::core::StoresNoBorrowOutside<Visitor>)
+              && ::foundation::core::StoringRepeatBody<Visitor, ::foundation::os::DirectoryEntry const&>
 void for_each_entry(Ctx const& ctx, DirectoryRef<Rights> dir, Visitor&& visit) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 // The entries of the directory of dir in the byte order of their names (the

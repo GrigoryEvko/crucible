@@ -141,8 +141,9 @@ public:
         requires CtxFitsWaitPolicy<Ctx, Policy> && ::fixy::futex::CtxMayUseFutex<Ctx>
               && ::foundation::core::RepeatGates<Poll>
     void wait(Ctx const& ctx, Poll&& poll) noexcept {
-        auto has_opened = [this, &poll]() noexcept {
-            static_cast<void>(::foundation::linear::call_lent(poll));
+        ::foundation::core::repeat_body_t<Poll>& poll_once = poll;
+        auto has_opened = [this, &poll_once]() noexcept {
+            static_cast<void>(::foundation::linear::call_lent(poll_once));
             return is_open();
         };
         if constexpr (!Policy::should_park) {

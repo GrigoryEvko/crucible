@@ -9,7 +9,9 @@
 //
 // A concept of this header reads the captures of the body and no call of it.
 // It takes the type of the body alone, so it names no brand and no argument
-// of a door.  There are two reasons.  The compiler keeps the answer of a
+// of a door.  RepeatGates is the exception: it takes the arguments of the call,
+// and it reads that call only for a body whose captures the gate refuses.
+// There are two reasons.  The compiler keeps the answer of a
 // concept for its arguments.  A frame door and each of its twins have a fresh
 // brand of their own, so a concept with a brand in its arguments gets one
 // answer for each candidate of each call, and a concept on the body alone gets
@@ -24,8 +26,9 @@
 //   holds none, and stores a borrow      StoringBody   CRUCIBLE_STORING_BODY_REFUSAL
 //   outside the door                                   (foundation/core/CaptureStore.h)
 //   holds none, runs many times, and     StoringRepeatBody
-//   keeps a borrow past one call                       CRUCIBLE_WAIT_BODY_REFUSAL
-//                                                      (foundation/core/CaptureStore.h)
+//   keeps a borrow past one call                       CRUCIBLE_WAIT_BODY_REFUSAL for a wait, and
+//                                                      CRUCIBLE_STORING_BODY_REFUSAL for each other
+//                                                      door (foundation/core/CaptureStore.h)
 //   passes the two gates, and is no      FrameGates    CRUCIBLE_FRAME_BODY_REFUSAL
 //   frame callable
 //
@@ -58,7 +61,11 @@
 #include <foundation/Linear.h>
 #include <foundation/core/CaptureStore.h>
 #include <foundation/core/TypeWalk.h>
+#include <foundation/reflect/Members.h>
 
+#include <concepts>
+#include <cstddef>
+#include <meta>
 #include <type_traits>
 
 namespace foundation::core {
@@ -102,17 +109,153 @@ concept LinearBody = !::foundation::linear::HoldsNoLinearValue<Body>;
 template <class Body>
 concept StoringBody = (!StoresNoBorrowOutside<Body>) && ::foundation::linear::HoldsNoLinearValue<Body>;
 
-// The gates of a body that a door calls many times, such as the condition of a
-// wait.  A call that is not const can store a borrow of its own local in the body
-// itself, and the next call reads it.  So the store gate reads the body as one that
-// the caller names, also when the caller gives an rvalue.
-template <class Body>
-concept RepeatGates = ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body&>;
+namespace detail {
+
+// The calls of a class and of its bases, as reflection tells them.  It tells the const of
+// a function, but not of a template of one.
+struct CallFacts final {
+    // A call that is not const, an implicit conversion that is not const, which can give a
+    // pointer to a function, or a base that no query can read.
+    bool has_writing_call = false;
+    // The const calls and the static calls.
+    std::size_t functions = 0;
+    std::size_t templates = 0;
+};
+
+// Complexity: linear in the members of the class and of its bases.
+[[nodiscard]] consteval CallFacts call_facts_of_(std::meta::info type) {
+    std::meta::access_context const context = std::meta::access_context::current();
+    CallFacts facts{.has_writing_call = std::meta::has_inaccessible_bases(type, context)};
+    std::vector<std::meta::info> const members = std::meta::members_of(type, context);
+    std::size_t const member_count = members.size();
+    for (std::size_t index = 0; index < member_count; ++index) {
+        std::meta::info const member = members[index];
+        bool const is_template = std::meta::is_operator_function_template(member);
+        bool const is_call = (is_template || std::meta::is_operator_function(member))
+                          && std::meta::operator_of(member) == std::meta::operators::op_parentheses;
+        if (is_call && is_template) {
+            ++facts.templates;
+        } else if (is_call) {
+            ++facts.functions;
+            if (!std::meta::is_const(member) && !std::meta::is_static_member(member)) facts.has_writing_call = true;
+        } else if (std::meta::is_conversion_function(member) && !std::meta::is_const(member)
+                   && !std::meta::is_explicit(member)) {
+            facts.has_writing_call = true;
+        }
+    }
+    std::vector<std::meta::info> const bases = std::meta::bases_of(type, context);
+    std::size_t const base_count = bases.size();
+    for (std::size_t index = 0; index < base_count; ++index) {
+        CallFacts const inherited = call_facts_of_(std::meta::dealias(std::meta::type_of(bases[index])));
+        facts.has_writing_call = facts.has_writing_call || inherited.has_writing_call;
+        facts.functions += inherited.functions;
+        facts.templates += inherited.templates;
+    }
+    return facts;
+}
+
+// The rival of the calls of a body.  It derives from the body and adds one const call,
+// which is no template and takes each argument of the door as its own type.  Overload
+// resolution prefers it to each call of the body that takes a const object, because no
+// argument fits better and a function comes before a template.  A call that takes the
+// body for writing fits the object of the rival better, so it wins or makes the call
+// ambiguous.  So the rival answers for a call template, whose const no query tells, and
+// for a call with an explicit object parameter.  A const call makes no instance of the
+// template there.
+struct ConstCallAnswer final {};
+template <class Body, class... Arguments>
+class ConstCallRival final : Body {
+    using Body::operator();
+    ConstCallAnswer operator()(Arguments...) const { return {}; }
+
+public:
+    // True when a call of a rival that is not const selects the added call.
+    [[nodiscard]] static consteval bool wins_() {
+        return requires(ConstCallRival& rival, Arguments&&... arguments) {
+            { rival(static_cast<Arguments&&>(arguments)...) } -> std::same_as<ConstCallAnswer>;
+        };
+    }
+};
+
+// True when the call of a body that is not const is one of its const calls.  Then a const
+// object of the body runs the same function.  No class derives from a final class, so its
+// one call template passes only alone.  Such a template with an explicit object parameter
+// runs its instance for a const object.
+template <class Body, class... Arguments>
+[[nodiscard]] consteval bool is_const_call_its_call_() {
+    constexpr CallFacts facts = call_facts_of_(std::meta::dealias(^^Body));
+    if constexpr (facts.has_writing_call) {
+        return false;
+    } else if constexpr (facts.templates == 0) {
+        return true;
+    } else if constexpr (std::is_final_v<Body>) {
+        return facts.templates == 1 && facts.functions == 0;
+    } else {
+        return ConstCallRival<Body, Arguments...>::wins_();
+    }
+}
+
+// True when a door calls a body as const, although its caller gives it as one that a call
+// can write: the store gate refuses the body as it is and admits a const object of it, the
+// const call is the call that the body runs as it is, and it has the same result and the
+// same promise to throw nothing.  The captures come before the call, so an admitted body
+// gets no second instance.
+template <class Body, class... Arguments>
+[[nodiscard]] consteval bool runs_as_const_() {
+    if constexpr (StoresNoBorrowOutside<Body&> || !StoresNoBorrowOutside<Body const&>) {
+        return false;
+    } else if constexpr (!is_const_call_its_call_<Body, Arguments...>()) {
+        return false;
+    } else if constexpr (!::foundation::linear::LentCall<Body const&, Arguments...>
+                         || !::foundation::linear::LentCall<Body&, Arguments...>) {
+        return false;
+    } else {
+        return std::same_as<::foundation::linear::lent_result_t<Body const&, Arguments...>,
+                            ::foundation::linear::lent_result_t<Body&, Arguments...>>
+            && (::foundation::linear::LentNothrowCall<Body const&, Arguments...>
+                || !::foundation::linear::LentNothrowCall<Body&, Arguments...>);
+    }
+}
+
+}  // namespace detail
+
+// The type through which a door calls a body many times with the arguments Arguments:
+// the type of the body with no reference, and const when only a const object of it passes
+// the store gate and its const call is the call that it runs as it is.  That call writes
+// only mutable members.  A door that asks RepeatGates calls its body only through a
+// reference of this type, so the question and the call read the body in one way.
+//
+// A class with a View and with a call that is not const stays as it is, so the gate refuses
+// it, also when it has a const call too.  The const call can be another function, and the
+// door must not run it in place of the call that the caller means.  The gate also refuses a
+// View in std::not_fn or in std::bind_front, which take their own object for writing.  A
+// lambda takes their place.
+template <class Body, class... Arguments>
+using repeat_body_t = std::conditional_t<detail::runs_as_const_<std::remove_reference_t<Body>, Arguments...>(),
+                                         std::remove_reference_t<Body> const, std::remove_reference_t<Body>>;
+
+// The gates of a body that a door calls many times with the arguments Arguments, such as
+// the condition of a wait, the predicate of a scan or the order of a sort.  A call that is
+// not const can store a borrow of its own local in the body itself, and the next call reads
+// it.  So the store gate reads the body as one that the caller names, also when the caller
+// gives an rvalue, and as const where the door calls it as const (repeat_body_t).
+template <class Body, class... Arguments>
+concept RepeatGates =
+    ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<repeat_body_t<Body, Arguments...>&>;
 
 // A body that holds no linear value by value and does not pass RepeatGates.  The
 // store twin of a door that calls its body many times states it.
+template <class Body, class... Arguments>
+concept StoringRepeatBody =
+    ::foundation::linear::HoldsNoLinearValue<Body> && (!StoresNoBorrowOutside<repeat_body_t<Body, Arguments...>&>);
+
+// A closure that code of the base wrote.  The layer foundation cannot name a class of
+// the layer fixy, such as a pool, so the test reads the namespace of the closure
+// (is_class_of_the_base_ of foundation/reflect/Members.h).  A callable object of the
+// base that a caller fills, such as a CallRef, is no closure, so it does not pass.
 template <class Body>
-concept StoringRepeatBody = (!StoresNoBorrowOutside<Body&>) && ::foundation::linear::HoldsNoLinearValue<Body>;
+concept ClosureOfTheBase = detail::is_closure_class_(std::meta::dealias(^^std::remove_cvref_t<Body>))
+                        && ::foundation::reflect::is_class_of_the_base_(^^std::remove_cvref_t<Body>);
 
 // A body that holds no linear value by value, and that stores a borrow outside
 // the door or gets an element that can keep one (LentElement).  The store twin of

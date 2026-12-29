@@ -1831,24 +1831,25 @@ constexpr void run_walk_(Body& body, std::index_sequence<Is...> rest_views,
 // The arguments of a walk: a body that takes the element of each view with
 // no throw, and holds no linear value by value.  The walk calls the body, and
 // a call is no consume.  The body stores no borrow of an element outside the
-// walk, so a walk of a unique view leaves no second writer of an element
-// after the call (FrameGates of foundation/core/DoorGates.h).  No element that
+// walk and keeps none for its next call, so a walk of a unique view leaves no
+// second writer of an element after the call (RepeatGates of
+// foundation/core/DoorGates.h).  No element that
 // the body writes can keep a borrow of a local of the body (LentElement).
 template <class Body, class... Ts>
 concept CanWalk = ((std::is_const_v<Ts> || LentElement<Ts>) && ...)
-               && ::foundation::linear::LentNothrowCall<Body&, Ts&...> && FrameGates<Body>;
+               && ::foundation::linear::LentNothrowCall<Body&, Ts&...> && RepeatGates<Body, Ts&...>;
 
 // A body of a walk that holds a linear value by value: the deleted twin of
 // each walk binds to it (LinearBody of foundation/core/DoorGates.h).
 template <class Body, class... Ts>
 concept LinearWalkBody = LinearBody<Body>;
 
-// A body of a walk that stores a borrow of an element outside the walk, or that
-// writes an element that can keep a borrow: the store twin of each walk binds to
-// it.  The capture facts come before the call.
+// A body of a walk that stores a borrow outside the walk or keeps one for its next
+// call, or that writes an element that can keep a borrow: the store twin of each
+// walk binds to it.  The capture facts come before the call.
 template <class Body, class... Ts>
 concept StoringWalkBody = ::foundation::linear::HoldsNoLinearValue<Body>
-                       && (!StoresNoBorrowOutside<Body> || !((std::is_const_v<Ts> || LentElement<Ts>) && ...))
+                       && (!RepeatGates<Body, Ts&...> || !((std::is_const_v<Ts> || LentElement<Ts>) && ...))
                        && ::foundation::linear::LentCall<Body&, Ts&...>;
 
 namespace detail {
@@ -1881,7 +1882,7 @@ template <class Body, class First, class... Rest, std::size_t Rank>
     if (!(detail::same_sizes_(shape, detail::strided_lanes_of_(rest)) && ...)) {
         return err(ShapeMismatch{});
     }
-    detail::walk_equal_views_(body, first, rest...);
+    detail::walk_equal_views_(static_cast<repeat_body_t<Body, First&, Rest&...>&>(body), first, rest...);
     return Unit{};
 }
 
@@ -2310,7 +2311,8 @@ template <class Body, class First, class... Rest, std::size_t Rank, ::foundation
     requires CanWalk<Body, First, Rest...>
 constexpr void walk(Body&& body, BrandedStridedView<First, Rank, Brand> const& first,
                     BrandedStridedView<Rest, Rank, Brand> const&... rest) noexcept {
-    detail::walk_equal_views_(body, detail::writable_view_of_(first), detail::writable_view_of_(rest)...);
+    detail::walk_equal_views_(static_cast<repeat_body_t<Body, First&, Rest&...>&>(body),
+                              detail::writable_view_of_(first), detail::writable_view_of_(rest)...);
 }
 
 // A body that holds a linear value by value binds to this overload, so the

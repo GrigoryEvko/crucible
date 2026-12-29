@@ -1142,7 +1142,9 @@ public:
     // Gives each element to body by value, in the order of the appends, and
     // ends the list.  The list moves into the frame of the door before the
     // first call, so it is empty while body runs, and body can append to it.
-    // Complexity: O(size()) moves and calls of body.
+    // body can move an element with a borrow into a second list, so the door asks no
+    // capture of body, and it does not see a body that stores a borrow of its own
+    // local there.  Complexity: O(size()) moves and calls of body.
     template <class Body>
         requires MovedSegmentElement<T> && DrainsSegmentElement<T, Body>
     void drain(Body&& body) && noexcept {

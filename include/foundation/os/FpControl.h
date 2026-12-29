@@ -128,7 +128,6 @@
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/FpMode.h>
 #include <foundation/core/TypeWalk.h>
-#include <foundation/reflect/Members.h>
 
 #include <cstdint>
 #include <meta>
@@ -363,14 +362,6 @@ template <core::FpMode Mode, class Body>
     requires EncodableFpMode<Mode> && FpScopeBody<Body, Mode>
 auto with_fp_scope(Body&& body) noexcept -> ::foundation::linear::lent_result_t<Body&, FpScope<Mode> const&>;
 
-// A closure that code of the base wrote.  The layer foundation cannot name a class of
-// the layer fixy, such as a pool, so the test reads the namespace of the closure
-// (is_class_of_the_base_ of foundation/reflect/Members.h).  A callable object of the
-// base that a caller fills, such as a CallRef, is no closure, so it does not pass.
-template <class Body>
-concept ClosureOfTheBase = core::detail::is_closure_class_(std::meta::dealias(^^std::remove_cvref_t<Body>))
-                        && ::foundation::reflect::is_class_of_the_base_(^^std::remove_cvref_t<Body>);
-
 // The body of a run in a mode with the arguments of the caller.  The door gives
 // the body no scope, so the result cannot name the scope.  The result borrows
 // no part of the body, which can be a temporary (BorrowsNoPart of
@@ -389,7 +380,7 @@ concept FpModeBody =
     ::foundation::linear::LentNothrowCall<Body&, Arguments&&...>
     && core::BorrowsNoPart<::foundation::linear::lent_result_t<Body&, Arguments&&...>, std::remove_cvref_t<Body>>
     && core::StoresNoBorrowOutside<Body> && (core::LentArgument<Arguments> && ...)
-    && (ClosureOfTheBase<Body>
+    && (core::ClosureOfTheBase<Body>
         || core::BorrowsNoRvalueArgument<::foundation::linear::lent_result_t<Body&, Arguments&&...>, Arguments...>);
 
 // A body of a run in a mode that can store a borrow of its own local in a capture
@@ -567,7 +558,7 @@ void run_in_fp_mode(Body&& body, Arguments&&... arguments) = delete(CRUCIBLE_STO
 // A body whose result can borrow a part of an rvalue argument binds to this overload.
 template <core::FpMode Mode, class Body, class... Arguments>
     requires EncodableFpMode<Mode> && ::foundation::linear::LentNothrowCall<Body&, Arguments&&...>
-              && (!StoringFpModeBody<Body, Arguments...>) && (!ClosureOfTheBase<Body>)
+              && (!StoringFpModeBody<Body, Arguments...>) && (!core::ClosureOfTheBase<Body>)
               && (!core::BorrowsNoRvalueArgument<::foundation::linear::lent_result_t<Body&, Arguments && ...>,
                                                  Arguments...>)
 void run_in_fp_mode(Body&& body, Arguments&&... arguments) = delete(CRUCIBLE_RVALUE_ARGUMENT_RESULT_REFUSAL);
@@ -578,7 +569,7 @@ void run_in_fp_mode(Body&& body, Arguments&&... arguments) = delete(CRUCIBLE_RVA
 // pool are the frame of a job and its worker, which hold borrows on purpose, and no
 // gate of the types tells them from another object that keeps one.
 template <class Body, class... Arguments>
-concept FpJobBody = ClosureOfTheBase<Body> && ::foundation::linear::LentNothrowCall<Body const&, Arguments&...>
+concept FpJobBody = core::ClosureOfTheBase<Body> && ::foundation::linear::LentNothrowCall<Body const&, Arguments&...>
                  && std::is_void_v<::foundation::linear::lent_result_t<Body const&, Arguments&...>>;
 
 namespace detail {

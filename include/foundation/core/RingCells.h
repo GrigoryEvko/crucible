@@ -132,12 +132,14 @@ template <class T>
 concept RingLendValue = RingCellValue<T> && copy_kind_v<T> != CopyKind::borrow;
 
 // The body of a lent run of cells: it takes the View of the cells, gives void
-// and throws nothing.  It holds no linear value and stores no borrow outside
-// the call (FrameGates of foundation/core/DoorGates.h), so no code reads a cell
-// through the View after the reader of the ring freed it.
+// and throws nothing.  It holds no linear value, stores no borrow outside the
+// call and keeps none for its next call (RepeatGates of
+// foundation/core/DoorGates.h), so no code reads a cell through the View after
+// the reader of the ring freed it.  A visit can call it for two runs.
 template <class Body, class T>
-concept CellRunBody = ::foundation::linear::LentNothrowCall<Body&, View<T const>>
-                   && std::is_void_v<::foundation::linear::lent_result_t<Body&, View<T const>>> && FrameGates<Body>;
+concept CellRunBody =
+    ::foundation::linear::LentNothrowCall<Body&, View<T const>>
+    && std::is_void_v<::foundation::linear::lent_result_t<Body&, View<T const>>> && RepeatGates<Body, View<T const>>;
 
 // One plain cell of a ring, beside the turn word that orders it.
 template <RingCellValue T>
@@ -306,7 +308,8 @@ public:
     template <class Body>
         requires RingLendValue<T> && CellRunBody<Body, T>
     [[gnu::always_inline]] void lend_all(Body&& body) const noexcept {
-        ::foundation::linear::call_lent(body, View<T const>{detail::view_of_array_<T const, Capacity>(cells_)});
+        ::foundation::linear::call_lent(static_cast<repeat_body_t<Body, View<T const>>&>(body),
+                                        View<T const>{detail::view_of_array_<T const, Capacity>(cells_)});
     }
 
     // Lends the cells from first on to body, in place: at most `most` cells, and
@@ -321,7 +324,7 @@ public:
         View<T const> const run = whole.suffix_after(first.raw()).prefix_up_to(most);
         if (run.size() == 0) [[unlikely]]
             return 0;
-        ::foundation::linear::call_lent(body, run);
+        ::foundation::linear::call_lent(static_cast<repeat_body_t<Body, View<T const>>&>(body), run);
         return run.size();
     }
 

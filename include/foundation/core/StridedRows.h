@@ -408,16 +408,27 @@ template <class Walk, RowRead OutRead, RowRead... InReads, std::size_t... Is, cl
 
 }  // namespace detail
 
+namespace detail {
+
+// The type through which mint_strided_rows calls its body (repeat_body_t of
+// foundation/core/DoorGates.h).
+template <class Body, class Walk, class T, class... Inputs>
+using rows_body_t =
+    repeat_body_t<Body, StridedRow<Walk, 1 + sizeof...(Inputs)> const&, RowView<T, Walk, 0, RowRead::Strided>,
+                  RowView<typename Inputs::element_type const, Walk, 1, RowRead::Strided>...>;
+
+}  // namespace detail
+
 // The arguments of mint_strided_rows: inputs of the rank parameter of the
 // output, and a body that takes a row and a view of each class with no throw,
 // gives no value, holds no linear value by value (HoldsNoLinearValue of
-// foundation/Linear.h), and stores no borrow outside the walk
-// (StoresNoBorrowOutside of foundation/core/CaptureStore.h).  The walk calls
-// the body, and a call is no consume.
+// foundation/Linear.h), stores no borrow outside the walk and keeps none for its
+// next call (StoresNoBorrowOutside of foundation/core/CaptureStore.h, for the type
+// rows_body_t).  The walk calls the body, and a call is no consume.
 template <class Body, class Walk, class T, std::size_t Rank, class... Inputs>
 concept CanWalkRows =
-    LentElement<T> && (PointwiseInput<Inputs, Rank> && ...)
-    && ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body>
+    LentElement<T> && (PointwiseInput<Inputs, Rank> && ...) && ::foundation::linear::HoldsNoLinearValue<Body>
+    && StoresNoBorrowOutside<detail::rows_body_t<Body, Walk, T, Inputs...>&>
     && ::foundation::linear::LentNothrowCall<Body&, StridedRow<Walk, 1 + sizeof...(Inputs)> const&,
                                              RowView<T, Walk, 0, RowRead::Strided>,
                                              RowView<typename Inputs::element_type const, Walk, 1, RowRead::Strided>...>
@@ -489,7 +500,8 @@ template <class... Refused, class T, std::size_t Rank, class Brand, class Body, 
     requires(sizeof...(Refused) == 0 && CanWalkRows<Body, Fresh, T, Rank, Inputs...>)
 [[nodiscard]] constexpr scope_result_t<Fresh, Result<Unit, ShapeMismatch>>
 mint_strided_rows(StridedViewMut<T, Rank, Brand>& out, Body body, Inputs const&... inputs) noexcept {
-    return detail::walk_rows_<Fresh>(body, std::index_sequence_for<Inputs...>{},
+    detail::rows_body_t<Body, Fresh, T, Inputs...>& take_row = body;
+    return detail::walk_rows_<Fresh>(take_row, std::index_sequence_for<Inputs...>{},
                                      detail::apart_inputs_<Brand, Inputs...>, detail::plain_view_of_(out),
                                      detail::plain_view_of_(inputs)...);
 }
@@ -503,10 +515,13 @@ void mint_strided_rows(StridedViewMut<T, Rank, Brand>& out, Body body,
                        Inputs const&... inputs) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 // A body that can store a borrow outside the walk binds to this overload, so
-// the refusal gives its reason.
-template <class... Refused, class T, std::size_t Rank, class Brand, class Body, class... Inputs>
-    requires(sizeof...(Refused) == 0) && ::foundation::linear::HoldsNoLinearValue<Body>
-             && (PointwiseInput<Inputs, Rank> && ...) && (!StoresNoBorrowOutside<Body> || !LentElement<T>)
+// the refusal gives its reason.  It has a brand of its own, because the walk asks the
+// body with the arguments of the call.
+template <class... Refused, class T, std::size_t Rank, class Brand, class Body, class... Inputs,
+          ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
+    requires(sizeof...(Refused) == 0)
+             && ::foundation::linear::HoldsNoLinearValue<Body> && (PointwiseInput<Inputs, Rank> && ...)
+             && (!LentElement<T> || !StoresNoBorrowOutside<detail::rows_body_t<Body, Fresh, T, Inputs...>&>)
 void mint_strided_rows(StridedViewMut<T, Rank, Brand>& out, Body body,
                        Inputs const&... inputs) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 

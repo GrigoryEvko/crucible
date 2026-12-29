@@ -253,12 +253,13 @@ private:
 template <class Predicate, class... Lent>
     requires(::foundation::core::LentArgument<Lent&> && ...)
          && ::foundation::linear::LentNothrowCallTo<bool, Predicate&, Lent&...>
-         && ::foundation::core::RepeatGates<Predicate>
+         && ::foundation::core::RepeatGates<Predicate, Lent&...>
 [[nodiscard]] bool spin_until(eff::cap::Nondet nondet, SpinDeadline const& deadline, Predicate&& predicate,
                               Lent&... lent) noexcept {
     ::foundation::os::SpinArm const arm = ::foundation::os::spin_choice_of_process().plain;
+    ::foundation::core::repeat_body_t<Predicate, Lent&...>& holds = predicate;
     for (;;) {
-        if (::foundation::linear::call_lent(predicate, lent...)) return true;
+        if (::foundation::linear::call_lent(holds, lent...)) return true;
         if (deadline.has_passed(nondet)) return false;
         ::foundation::os::spin_turn(arm);
     }
@@ -276,7 +277,7 @@ void spin_until(eff::cap::Nondet nondet, SpinDeadline const& deadline, Predicate
 // A predicate that keeps a borrow past its call binds to this overload, so the
 // refusal gives its reason (StoringRepeatBody of foundation/core/DoorGates.h).
 template <class Predicate, class... Lent>
-    requires ::foundation::core::StoringRepeatBody<Predicate>
+    requires ::foundation::core::StoringRepeatBody<Predicate, Lent&...>
               && ::foundation::linear::LentNothrowCallTo<bool, Predicate&, Lent&...>
 void spin_until(eff::cap::Nondet nondet, SpinDeadline const& deadline, Predicate&& predicate,
                 Lent&... lent) = delete(CRUCIBLE_WAIT_BODY_REFUSAL);

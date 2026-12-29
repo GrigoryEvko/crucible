@@ -241,8 +241,10 @@ public:
     }
 
     // Calls body with each position and the value there, in order.  The loop walks
-    // the run, so it has no check of a position.  Complexity: size() calls of the
-    // projection and of body.
+    // the run, so it has no check of a position.  A build writes borrows of the owner
+    // into the columns of the dependent that body captures, so the door asks no capture
+    // of body, and it does not see a body that stores a borrow of its own local there.
+    // Complexity: size() calls of the projection and of body.
     template <class Body>
         requires ::foundation::linear::LentNothrowCall<Body&, std::size_t, value_type>
     CRUCIBLE_INLINE void for_each(Body body) const noexcept {

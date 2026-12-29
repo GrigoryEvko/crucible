@@ -85,8 +85,8 @@ struct FileLinesRead final {
 template <class Visitor, std::size_t Capacity>
 concept FileLineVisitor =
     ::foundation::linear::LentNothrowCallTo<::foundation::os::Visit, Visitor&, ::foundation::core::TextView>
-    && !std::is_const_v<std::remove_reference_t<Visitor>> && ::foundation::linear::HoldsNoLinearValue<Visitor>
-    && ::foundation::core::StoresNoBorrowOutside<Visitor> && ReachesNoLineReader<Visitor, Capacity>;
+    && !std::is_const_v<std::remove_reference_t<Visitor>>
+    && ::foundation::core::RepeatGates<Visitor, ::foundation::core::TextView> && ReachesNoLineReader<Visitor, Capacity>;
 
 namespace detail {
 
@@ -110,14 +110,15 @@ for_each_file_line(::foundation::core::IO io, ::foundation::core::Block block, :
     namespace os_door = ::foundation::os;
     ::foundation::linear::lend_kept(visit);
     using ReadLines = core::Result<FileLinesRead, os_door::Errno>;
-    auto read_lines = [&visit](os_door::FileReads& reads) noexcept -> ReadLines {
+    core::repeat_body_t<Visitor, core::TextView>& take_line = visit;
+    auto read_lines = [&take_line](os_door::FileReads& reads) noexcept -> ReadLines {
         LineReader<Capacity> reader{};
         FileLinesRead read{};
         auto step = [&reads](core::View<char> room) noexcept { return reads.read_into(room); };
         while (true) {
             os_door::Visit answer = os_door::Visit::proceed;
-            auto give = [&visit, &answer](core::TextView line) noexcept {
-                answer = ::foundation::linear::call_lent(visit, line);
+            auto give = [&take_line, &answer](core::TextView line) noexcept {
+                answer = ::foundation::linear::call_lent(take_line, line);
             };
             detail::NextLine next = detail::NextLine::end;
             os_door::Errno failure = os_door::Errno::eio;
@@ -166,8 +167,7 @@ void for_each_file_line(::foundation::core::IO io, ::foundation::core::Block blo
                         ::foundation::os::AbsoluteCText path, Visitor&& visit) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 template <std::size_t Capacity, class Visitor>
     requires ::foundation::linear::LentCallTo<::foundation::os::Visit, Visitor&, ::foundation::core::TextView>
-              && ::foundation::linear::HoldsNoLinearValue<Visitor>
-              && (!::foundation::core::StoresNoBorrowOutside<Visitor>)
+              && ::foundation::core::StoringRepeatBody<Visitor, ::foundation::core::TextView>
 void for_each_file_line(::foundation::core::IO io, ::foundation::core::Block block,
                         ::foundation::os::AbsoluteCText path, Visitor&& visit) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 

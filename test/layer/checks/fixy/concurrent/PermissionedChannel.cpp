@@ -359,6 +359,16 @@ static_assert(DrainsWith<Lanes, PlainDrop> && !DrainsWith<Lanes, LinearDrop>);
 static_assert(AccessesWith<Wire, PlainAccess> && !AccessesWith<Wire, LinearAccess>);
 static_assert(DrainsRingWith<Lanes::ring_type, PlainDrop> && !DrainsRingWith<Lanes::ring_type, LinearDrop>);
 
+// A batch receive can call its body for two runs of cells.  So a body that can keep a
+// View of a run for its next call is no body of a batch, and one that counts is one.
+template <class Held>
+struct ChangesWhatItHolds {
+    Held held{};
+    void operator()(::foundation::core::View<int const> /*run*/) noexcept { held = Held{}; }
+};
+static_assert(!BatchBody<ChangesWhatItHolds<::foundation::core::View<int const>>, int>);
+static_assert(BatchBody<ChangesWhatItHolds<int>, int>);
+
 // Each item of a drain is a temporary of the door, the index of a lane that
 // freed gets is a local of the ring, and the ring of a recombined access lives
 // in the frame of the access.  So each door refuses a callable that takes that

@@ -204,6 +204,7 @@
 #include <foundation/core/AtomicBitSet.h>
 #include <foundation/core/CaptureStore.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Id.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/Region.h>
@@ -344,25 +345,24 @@ public:
         // value (the worker).  The call gives that value.  The park flushes
         // the outbox of the heap of the thread, so the call takes the
         // allocation capability.  No capture of the search can keep a borrow
-        // of a local of the search past one of its calls
-        // (StoresNoBorrowOutside of foundation/core/CaptureStore.h, for a body
-        // that a door calls many times).  The form with a mark is for a pool
+        // of a local of the search past one of its calls (RepeatGates of
+        // foundation/core/DoorGates.h).  The form with a mark is for a pool
         // (UnaskedSearch).  It takes the key of the futex call and the tag of
         // Alloc that a context gave, as a pool holds them for its workers (the
         // gate).
         template <class Ctx, WorkSearch Search>
             requires ::fixy::futex::CtxMayUseFutex<Ctx>
                   && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Alloc>
-                  && ::foundation::core::StoresNoBorrowOutside<Search&>
+                  && ::foundation::core::RepeatGates<Search, SearchReach>
         [[nodiscard]] auto find_work(Ctx const& ctx, Search&& search) noexcept {
             ::foundation::linear::lend_kept(search);
             return roster_->search_and_park_(
                 ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex>(ctx),
                 ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx), worker_,
-                static_cast<Search&&>(search));
+                static_cast<::foundation::core::repeat_body_t<Search, SearchReach>&>(search));
         }
         template <class Ctx, WorkSearch Search>
-            requires(!::foundation::core::StoresNoBorrowOutside<Search&>)
+            requires ::foundation::core::StoringRepeatBody<Search, SearchReach>
         void find_work(Ctx const&, Search&&) = delete(CRUCIBLE_WAIT_BODY_REFUSAL);
         template <class Mark, WorkSearch Search>
             requires std::same_as<Mark, detail::UnaskedSearch>

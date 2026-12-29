@@ -1174,7 +1174,9 @@ concept CtxFitsParallelFor =
 // (foundation/Closure.h): the workers run at the same time, and each copies the
 // one body object for itself or for each of its shards.  The loop lends each body
 // the run of its shard, which only this body writes (design note 6).  The shards
-// of a region of const elements write no run.
+// of a region of const elements write no run.  Each shard calls a copy of its own of a
+// body that can write its captures (shares_its_copy_), so no shard reads a borrow that
+// a call of an earlier shard kept in the body.
 template <typename T>
 inline constexpr ::foundation::closure::DoorPolicy parallel_for_body_policy{
     .crossing = ::foundation::closure::Crossing::ConcurrentThreads,

@@ -845,12 +845,13 @@ template <typename ElementType, int Lanes>
 // A body that takes the Views of one register run of each of two Views and
 // does not throw.  It holds no linear value by value (HoldsNoLinearValue of
 // foundation/Linear.h): the walk calls it for each run and ends it, and a
-// call is no consume.  It stores no borrow outside the walk
-// (StoresNoBorrowOutside of foundation/core/CaptureStore.h).
+// call is no consume.  It stores no borrow outside the walk and keeps none for its
+// next call (RepeatGates of foundation/core/DoorGates.h).
 template <typename Body, typename V, typename First, typename Second>
 concept RegisterRunBody = ::foundation::linear::LentNothrowCall<Body&, core::View<First, sizeof(typename V::raw_type)>,
                                                                 core::View<Second, sizeof(typename V::raw_type)>>
-                       && core::StoresNoBorrowOutside<Body>;
+                       && core::RepeatGates<Body, core::View<First, sizeof(typename V::raw_type)>,
+                                            core::View<Second, sizeof(typename V::raw_type)>>;
 
 // Calls body with the Views of each run of the bytes of one register of first
 // and of second, in lockstep, the lowest run first, and gives the two Views of
@@ -864,7 +865,9 @@ template <typename V, typename First, typename Second, typename Body>
 CRUCIBLE_INLINE core::Record<core::View<First>, core::View<Second>>
 for_each_register_run(core::View<First> first, core::View<Second> second, Body body) noexcept {
     ::foundation::linear::lend_kept(body);
-    return core::detail::for_each_chunk_pair_<sizeof(typename V::raw_type)>(first, second, body);
+    core::repeat_body_t<Body, core::View<First, sizeof(typename V::raw_type)>,
+                        core::View<Second, sizeof(typename V::raw_type)>>& take_runs = body;
+    return core::detail::for_each_chunk_pair_<sizeof(typename V::raw_type)>(first, second, take_runs);
 }
 
 // A body that holds a linear value by value binds to this overload, so the
@@ -877,7 +880,8 @@ void for_each_register_run(core::View<First> first, core::View<Second> second,
 // A body that can store a borrow outside the walk binds to this overload, so
 // the refusal gives its reason (RegisterRunBody).
 template <typename V, typename First, typename Second, typename Body>
-    requires ::foundation::linear::HoldsNoLinearValue<Body> && (!core::StoresNoBorrowOutside<Body>)
+    requires core::StoringRepeatBody<Body, core::View<First, sizeof(typename V::raw_type)>,
+                                     core::View<Second, sizeof(typename V::raw_type)>>
 void for_each_register_run(core::View<First> first, core::View<Second> second,
                            Body body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
@@ -917,7 +921,8 @@ void for_each_register_run(core::ViewMut<First, Brand, Extent>&& first, core::Vi
 // the refusal gives its reason (RegisterRunMutBody).
 template <typename V, typename First, ::foundation::brand::IsBrand Brand, std::size_t Extent, typename Second,
           typename Body>
-    requires ::foundation::linear::HoldsNoLinearValue<Body> && (!core::StoresNoBorrowOutside<Body>)
+    requires core::StoringRepeatBody<Body, core::ViewMut<First, Brand, sizeof(typename V::raw_type)>,
+                                     core::View<Second, sizeof(typename V::raw_type)>>
 void for_each_register_run(core::ViewMut<First, Brand, Extent>&& first, core::View<Second> second,
                            Body body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 

@@ -129,16 +129,16 @@ concept TotalOrderOf =
     (!std::same_as<T, float> && !std::same_as<T, double>) || detail::IsKeyOrder<Less> || detail::StatesTotalOrder<Less>;
 
 // A less function of the elements: it takes two elements and gives a bool,
-// with no throw.  It passes the gates of a body (FrameGates of
-// foundation/core/DoorGates.h).  It holds no linear value by value: a sort or
+// with no throw.  It passes the gates of a body that runs many times (RepeatGates
+// of foundation/core/DoorGates.h).  It holds no linear value by value: a sort or
 // a search calls it many times and ends it, and a call is no consume.  It
-// stores no borrow outside the sort: an element that it reads can be a copy
-// in the scratch or on the stack of the sort.  It orders a float or a double
-// totally (TotalOrderOf).
+// stores no borrow outside the sort and keeps none for its next call: an element
+// that it reads can be a copy in the scratch or on the stack of the sort.  It orders
+// a float or a double totally (TotalOrderOf).
 template <class Less, class T>
 concept StrictOrder = ::foundation::linear::LentNothrowCall<Less&, T const&, T const&>
                    && std::same_as<::foundation::linear::lent_result_t<Less&, T const&, T const&>, bool>
-                   && FrameGates<Less> && TotalOrderOf<Less, T>;
+                   && RepeatGates<Less, T const&, T const&> && TotalOrderOf<Less, T>;
 
 // A less function of float or double elements that states no total order:
 // the deleted twin of each sort and each search binds to it, so the refusal
@@ -161,11 +161,13 @@ template <class Less, class T>
 concept LinearStrictOrder = LinearBody<Less>;
 
 // A less function that holds no linear value by value and stores a borrow
-// outside the sort: the store twin of each sort and each search binds to it,
-// so the refusal gives its reason.  The capture facts come before the call.
+// outside the sort or keeps one for its next call: the store twin of each sort and
+// each search binds to it, so the refusal gives its reason.  The capture facts come
+// before the call.
 template <class Less, class T>
-concept StoringStrictOrder = StoringBody<Less> && ::foundation::linear::LentNothrowCall<Less&, T const&, T const&>
-                          && std::same_as<::foundation::linear::lent_result_t<Less&, T const&, T const&>, bool>;
+concept StoringStrictOrder =
+    StoringRepeatBody<Less, T const&, T const&> && ::foundation::linear::LentNothrowCall<Less&, T const&, T const&>
+    && std::same_as<::foundation::linear::lent_result_t<Less&, T const&, T const&>, bool>;
 
 // An element of a sort: an object that a copy and an assignment move, with no
 // throw.
@@ -441,8 +443,9 @@ template <std::size_t N, class T, class Brand, class Less = Ascending>
     requires NetworkCount<N> && SortElement<T> && StrictOrder<Less, T>
 constexpr void sort_by_network(ViewMut<T, Brand, N> elements, Less less = Less{}) noexcept {
     T* const first = first_of_(detail::BaseLayerRead{}, elements);
+    repeat_body_t<Less, T const&, T const&>& is_before = less;
     for (Comparator const step : detail::network_of<N>) {
-        detail::compare_exchange_(first, step, less);
+        detail::compare_exchange_(first, step, is_before);
     }
 }
 
@@ -1480,7 +1483,7 @@ template <class T, class Brand, std::size_t Extent, class ScratchBrand, std::siz
             return Unit{};
         }
     }
-    detail::StableSort<T, Less> sorter{run, room, less};
+    detail::StableSort<T, repeat_body_t<Less, T const&, T const&>> sorter{run, room, less};
     sorter.sort(run);
     if (sorter.has_crossed_merge()) return err(SortError::order_not_strict);
     return Unit{};
@@ -1511,8 +1514,9 @@ template <class T, std::size_t Extent, class Less = Ascending>
                                                      std::type_identity_t<std::remove_const_t<T>> const& value,
                                                      Less less = Less{}) noexcept {
     std::remove_const_t<T> const* const first = first_of_(detail::BaseLayerRead{}, sorted);
-    return detail::first_position_not_below_(sorted.size(), [&less, first, &value](std::size_t position) noexcept {
-        return ::foundation::linear::call_lent(less, first[position], value);
+    repeat_body_t<Less, std::remove_const_t<T> const&, std::remove_const_t<T> const&>& is_before = less;
+    return detail::first_position_not_below_(sorted.size(), [&is_before, first, &value](std::size_t position) noexcept {
+        return ::foundation::linear::call_lent(is_before, first[position], value);
     });
 }
 
@@ -1538,7 +1542,10 @@ template <class T, std::size_t Extent, class Less = Ascending>
                                                             Less less = Less{}) noexcept {
     std::size_t const position = find_lower_bound(sorted, value, less);
     if (position == sorted.size()) return none;
-    if (::foundation::linear::call_lent(less, value, first_of_(detail::BaseLayerRead{}, sorted)[position])) return none;
+    repeat_body_t<Less, std::remove_const_t<T> const&, std::remove_const_t<T> const&>& is_before = less;
+    if (::foundation::linear::call_lent(is_before, value, first_of_(detail::BaseLayerRead{}, sorted)[position])) {
+        return none;
+    }
     return Option<std::size_t>::some(position);
 }
 

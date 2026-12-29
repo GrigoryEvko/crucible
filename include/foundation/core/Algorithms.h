@@ -69,11 +69,12 @@ inline constexpr std::size_t kInlineEqualBytes = 256;
 // bool, does not throw, and holds no linear value by value.  The door calls
 // it many times and ends it, and a call is no consume.  It stores no borrow of
 // an element outside the scan, so the View of the scan stays the one road to
-// its elements (FrameGates of foundation/core/DoorGates.h).
+// its elements, and it keeps none for its next call (RepeatGates of
+// foundation/core/DoorGates.h).
 template <class Predicate, class T>
-concept ElementPredicate =
-    ::foundation::linear::LentNothrowCall<Predicate&, T const&>
-    && std::same_as<::foundation::linear::lent_result_t<Predicate&, T const&>, bool> && FrameGates<Predicate>;
+concept ElementPredicate = ::foundation::linear::LentNothrowCall<Predicate&, T const&>
+                        && std::same_as<::foundation::linear::lent_result_t<Predicate&, T const&>, bool>
+                        && RepeatGates<Predicate, T const&>;
 
 // A predicate or a key function that holds a linear value by value: the
 // deleted twin of find_if and of find_lower_bound_by_key binds to it
@@ -82,12 +83,13 @@ concept ElementPredicate =
 template <class Function, class T>
 concept LinearElementFunction = LinearBody<Function>;
 
-// A predicate or a key function that stores a borrow of an element outside the
-// scan: the deleted twin of find_if and of find_lower_bound_by_key binds to it
-// (StoringBody of foundation/core/DoorGates.h).  The capture facts come before
-// the call.
+// A predicate or a key function that stores a borrow outside the scan or keeps one
+// for its next call: the deleted twin of find_if and of find_lower_bound_by_key
+// binds to it (StoringRepeatBody of foundation/core/DoorGates.h).  The capture
+// facts come before the call.
 template <class Function, class T>
-concept StoringElementFunction = StoringBody<Function> && ::foundation::linear::LentCall<Function&, T const&>;
+concept StoringElementFunction =
+    StoringRepeatBody<Function, T const&> && ::foundation::linear::LentCall<Function&, T const&>;
 
 // A key of an ordered search: an integer or an enumeration, so the order of
 // the keys is total.  A floating key is refused, because a NaN is in no
@@ -100,7 +102,7 @@ concept TotalKey = (std::is_integral_v<K> && !std::same_as<K, bool>) || std::is_
 // an element outside the search, for the reasons of ElementPredicate.
 template <class Key, class T>
 concept KeyOf = ::foundation::linear::LentNothrowCall<Key&, T const&>
-             && TotalKey<::foundation::linear::lent_result_t<Key&, T const&>> && FrameGates<Key>;
+             && TotalKey<::foundation::linear::lent_result_t<Key&, T const&>> && RepeatGates<Key, T const&>;
 
 // The first position from 0 to count at which is_below gives false, for the
 // lower bound of an ordered search.  is_below takes a position below count,
@@ -253,8 +255,9 @@ template <class T, std::size_t Extent, class Predicate>
     requires detail::ElementPredicate<Predicate, std::remove_const_t<T>>
 [[nodiscard]] constexpr Option<std::size_t> find_if(View<T, Extent> view, Predicate predicate) noexcept {
     std::remove_const_t<T> const* const first = first_of_(detail::BaseLayerRead{}, view);
+    repeat_body_t<Predicate, std::remove_const_t<T> const&>& accepts = predicate;
     for (std::size_t index = 0; index < view.size(); ++index) {
-        if (::foundation::linear::call_lent(predicate, first[index])) return Option<std::size_t>::some(index);
+        if (::foundation::linear::call_lent(accepts, first[index])) return Option<std::size_t>::some(index);
     }
     return none;
 }
@@ -341,8 +344,9 @@ template <class T, std::size_t Extent, class Key>
 find_lower_bound_by_key(View<T, Extent> view, Key key,
                         ::foundation::linear::lent_result_t<Key&, std::remove_const_t<T> const&> probe) noexcept {
     std::remove_const_t<T> const* const first = first_of_(detail::BaseLayerRead{}, view);
-    return detail::first_position_not_below_(view.size(), [&key, first, &probe](std::size_t position) noexcept {
-        return ::foundation::linear::call_lent(key, first[position]) < probe;
+    repeat_body_t<Key, std::remove_const_t<T> const&>& key_of = key;
+    return detail::first_position_not_below_(view.size(), [&key_of, first, &probe](std::size_t position) noexcept {
+        return ::foundation::linear::call_lent(key_of, first[position]) < probe;
     });
 }
 

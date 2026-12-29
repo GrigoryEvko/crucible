@@ -6553,7 +6553,10 @@ fixy_neg_compile_test(neg_channel_batch_push_of_a_temporary
 # lends no value that holds an address.
 fixy_neg_compile_test(neg_channel_batch_body_stores_its_view
   "no matching function for call to .fixy::concurrent::ConsumerHandle<fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::wire, "
-  "required for the satisfaction of .StoresNoBorrowOutside<Body>")
+  "required for the satisfaction of .RepeatGates<Body, foundation::core::View<const T")
+fixy_neg_compile_test(neg_channel_batch_body_keeps_a_view_for_its_next_call
+  "no matching function for call to .fixy::concurrent::ConsumerHandle<fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::wire, "
+  "required for the satisfaction of .RepeatGates<Body, foundation::core::View<const T")
 fixy_neg_compile_test(neg_channel_batch_body_reaches_its_consumer
   "no matching function for call to .fixy::concurrent::ConsumerHandle<fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::wire, "
   "required for the satisfaction of .HoldsNoLinearValue<")
@@ -9220,6 +9223,9 @@ fixy_test(test_os_host_reads)
 fixy_neg_compile_test(neg_os_file_lines_keeps_a_line
   "use of deleted function .void fixy::os::for_each_file_line\\(foundation::core::IO, foundation::core::Block, foundation::os::AbsoluteCText, Visitor&&\\)"
   "a body of a frame door stores no borrow outside the frame")
+fixy_neg_compile_test(neg_os_file_lines_keeps_a_line_for_its_next_call
+  "use of deleted function .void fixy::os::for_each_file_line\\(foundation::core::IO, foundation::core::Block, foundation::os::AbsoluteCText, Visitor&&\\)"
+  "refuses a View or a Ref that the body holds by value and that its call can change")
 fixy_test(test_os_io)
 fixy_test(test_os_write_pipe_signal)
 # A step of a reader of lines that holds a token by value: the linear twin of

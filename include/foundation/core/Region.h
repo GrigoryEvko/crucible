@@ -674,13 +674,13 @@ template <class T, ::foundation::brand::IsBrand Brand, std::size_t Extent>
 
 // A body of for_each_chunk: it takes the ViewMut of one part of Width
 // elements with the brand of the run, gives void, does not throw, and holds
-// no linear value by value.  It stores no borrow outside the walk
-// (StoresNoBorrowOutside of foundation/core/CaptureStore.h), so no part has a
-// second writer after the walk.
+// no linear value by value.  It stores no borrow outside the walk and keeps none
+// for its next call (RepeatGates of foundation/core/DoorGates.h), so no part has a
+// second writer after its call.
 template <class Body, class T, class Brand, std::size_t Width>
 concept ChunkBody = LentElement<T> && ::foundation::linear::LentNothrowCall<Body&, ViewMut<T, Brand, Width>>
                  && std::is_void_v<detail::body_result_t<Body&, ViewMut<T, Brand, Width>>>
-                 && ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body>;
+                 && RepeatGates<Body, ViewMut<T, Brand, Width>>;
 
 template <std::size_t Width, class T, ::foundation::brand::IsBrand Brand, std::size_t Extent, class Body>
     requires ViewExtent<T, Width> && (Width != dynamic_extent) && ChunkBody<Body, T, Brand, Width>
@@ -696,7 +696,7 @@ template <class Body, class T, class Brand, class U, std::size_t Width>
 concept ChunkPairMutBody =
     LentElement<T> && ::foundation::linear::LentNothrowCall<Body&, ViewMut<T, Brand, Width>, View<U, Width>>
     && std::is_void_v<::foundation::linear::lent_result_t<Body&, ViewMut<T, Brand, Width>, View<U, Width>>>
-    && ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body>;
+    && RepeatGates<Body, ViewMut<T, Brand, Width>, View<U, Width>>;
 
 template <std::size_t Width, class T, ::foundation::brand::IsBrand Brand, std::size_t Extent, class U, class Body>
     requires ViewExtent<T, Width> && ViewExtent<U, Width> && (Width != dynamic_extent)
@@ -1983,8 +1983,9 @@ template <std::size_t Width, class T, ::foundation::brand::IsBrand Brand, std::s
 [[nodiscard]] constexpr ViewMut<T, Brand> for_each_chunk(ViewMut<T, Brand, Extent>&& whole, Body body) noexcept {
     View<T> const run{detail::take_run_(whole)};
     auto const parts = run.template chunks<Width>();
+    repeat_body_t<Body, ViewMut<T, Brand, Width>>& take_part = body;
     for (View<T, Width> const part : parts) {
-        ::foundation::linear::call_lent(body, ViewMut<T, Brand, Width>{RegionFrameKeyDoor::key_(), part});
+        ::foundation::linear::call_lent(take_part, ViewMut<T, Brand, Width>{RegionFrameKeyDoor::key_(), part});
     }
     return ViewMut<T, Brand>{RegionFrameKeyDoor::key_(), parts.rest()};
 }
@@ -2058,8 +2059,9 @@ template <std::size_t Width, class T, ::foundation::brand::IsBrand Brand, std::s
 [[nodiscard]] CRUCIBLE_INLINE Record<ViewMut<T, Brand>, View<U>>
 for_each_chunk_pair(ViewMut<T, Brand, Extent>&& first, View<U> second, Body body) noexcept {
     detail::FrameKey const key = RegionFrameKeyDoor::key_();
-    auto lend = [&key, &body](View<T, Width> part, View<U, Width> other) noexcept {
-        ::foundation::linear::call_lent(body, ViewMut<T, Brand, Width>{key, part}, other);
+    repeat_body_t<Body, ViewMut<T, Brand, Width>, View<U, Width>>& take_parts = body;
+    auto lend = [&key, &take_parts](View<T, Width> part, View<U, Width> other) noexcept {
+        ::foundation::linear::call_lent(take_parts, ViewMut<T, Brand, Width>{key, part}, other);
     };
     auto const [first_rest, second_rest] =
         detail::for_each_chunk_pair_<Width>(View<T>{detail::take_run_(first)}, second, lend);
@@ -2133,12 +2135,12 @@ void for_each_chunk_pair(ViewMut<T, Brand, Extent> const&, View<U>,
 template <std::size_t Width, class T, ::foundation::brand::IsBrand Brand, std::size_t Extent, class Body>
     requires ViewExtent<T, Width> && (Width != dynamic_extent)
               && ::foundation::linear::LentNothrowCall<Body&, ViewMut<T, Brand, Width>>
-              && ::foundation::linear::HoldsNoLinearValue<Body> && (!StoresNoBorrowOutside<Body>)
+              && StoringRepeatBody<Body, ViewMut<T, Brand, Width>>
 void for_each_chunk(ViewMut<T, Brand, Extent>&& whole, Body body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 template <std::size_t Width, class T, ::foundation::brand::IsBrand Brand, std::size_t Extent, class U, class Body>
     requires ViewExtent<T, Width> && ViewExtent<U, Width> && (Width != dynamic_extent)
               && ::foundation::linear::LentNothrowCall<Body&, ViewMut<T, Brand, Width>, View<U, Width>>
-              && ::foundation::linear::HoldsNoLinearValue<Body> && (!StoresNoBorrowOutside<Body>)
+              && StoringRepeatBody<Body, ViewMut<T, Brand, Width>, View<U, Width>>
 void for_each_chunk_pair(ViewMut<T, Brand, Extent>&& first, View<U> second,
                          Body body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 

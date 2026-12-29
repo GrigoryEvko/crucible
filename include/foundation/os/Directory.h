@@ -182,12 +182,12 @@ private:
     InodeNumber inode_{std::uint64_t{0}};
 };
 
-// A visitor of a listing: it takes each entry, answers Visit, and stores no
-// borrow of an entry outside its call.
+// A visitor of a listing: it takes each entry, answers Visit, stores no borrow
+// outside its call, and keeps none for its next call.
 template <class Visitor>
-concept EntryVisitor = ::foundation::linear::LentNothrowCallTo<Visit, Visitor&, DirectoryEntry const&>
-                    && !std::is_const_v<std::remove_reference_t<Visitor>>
-                    && ::foundation::linear::HoldsNoLinearValue<Visitor> && core::StoresNoBorrowOutside<Visitor>;
+concept EntryVisitor =
+    ::foundation::linear::LentNothrowCallTo<Visit, Visitor&, DirectoryEntry const&>
+    && !std::is_const_v<std::remove_reference_t<Visitor>> && core::RepeatGates<Visitor, DirectoryEntry const&>;
 
 namespace detail {
 
@@ -199,7 +199,8 @@ struct EntryVisit {
 };
 
 // The EntryVisit of the visitor visit of a caller.  The EntryVisit holds the
-// address of visit, so it is valid while visit lives.
+// address of visit, so it is valid while visit lives.  It calls visit in the type
+// that the gate of the listing asked (repeat_body_t of foundation/core/DoorGates.h).
 template <class Visitor>
     requires(::foundation::linear::LentNothrowCallTo<Visit, Visitor&, DirectoryEntry const&>
              && !std::is_const_v<Visitor>)
@@ -207,7 +208,8 @@ template <class Visitor>
     return EntryVisit{
         .visitor = static_cast<void*>(&visit),
         .call = [](void* visitor, DirectoryEntry const& entry) noexcept -> Visit {
-            return ::foundation::linear::call_lent(*static_cast<Visitor*>(visitor), entry);
+            core::repeat_body_t<Visitor, DirectoryEntry const&>& take_entry = *static_cast<Visitor*>(visitor);
+            return ::foundation::linear::call_lent(take_entry, entry);
         },
     };
 }
@@ -290,7 +292,7 @@ void for_each_entry(core::IO, core::Block, core::Nondet, AbsoluteCText path,
 // overload, so the refusal gives its reason.
 template <class Visitor>
     requires ::foundation::linear::LentCallTo<Visit, Visitor&, DirectoryEntry const&>
-              && ::foundation::linear::HoldsNoLinearValue<Visitor> && (!core::StoresNoBorrowOutside<Visitor>)
+              && core::StoringRepeatBody<Visitor, DirectoryEntry const&>
 void for_each_entry(core::IO, core::Block, core::Nondet, AbsoluteCText path,
                     Visitor&& visit) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
@@ -322,11 +324,12 @@ public:
     template <EntryVisitor Visitor>
     void for_each(Visitor&& visit) const& noexcept {
         ::foundation::linear::lend_kept(visit);
+        core::repeat_body_t<Visitor, DirectoryEntry const&>& take_entry = visit;
         for (std::uint32_t const position : order_.view()) {
             auto const held = entries_.get(position).expect("the order names an entry of the list");
             DirectoryEntry const entry =
                 DirectoryRecordDoor::entry_(DirectoryRecordDoor::name_(held->name.c_text()), held->type, held->inode);
-            if (::foundation::linear::call_lent(visit, entry) == Visit::stop) return;
+            if (::foundation::linear::call_lent(take_entry, entry) == Visit::stop) return;
         }
     }
     template <class Visitor>

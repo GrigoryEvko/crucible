@@ -83,6 +83,7 @@
 #include <foundation/Linear.h>
 #include <foundation/core/ByteFacts.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Equatable.h>
 #include <foundation/core/Owner.h>
 #include <foundation/core/StatedValues.h>
@@ -248,6 +249,34 @@ constexpr void visit_fields_([[maybe_unused]] T const& object, [[maybe_unused]] 
                              std::index_sequence<Indexes...> /*indexes*/) noexcept {
     (visit_field_at_<Indexes>(object, visit), ...);
 }
+
+// The argument of the call of visit for the member and for the base at Index.
+template <class T, std::size_t Index>
+using member_argument_t = typename[:member_type_at(^^T, Index):] const&;
+template <class T, std::size_t Index>
+using base_argument_t = typename[:base_type_at(^^T, Index):] const&;
+
+// True when the walk calls visit as const: the store gate refuses visit as it is, and each
+// call takes a const visit (repeat_body_t of foundation/core/DoorGates.h).
+template <class T, class Visit, std::size_t... Indexes>
+[[nodiscard]] consteval bool visits_fields_as_const_(std::index_sequence<Indexes...> /*indexes*/) {
+    return !StoresNoBorrowOutside<Visit&>
+        && (std::is_const_v<repeat_body_t<Visit, member_argument_t<T, Indexes>>> && ...);
+}
+template <class T, class Visit, std::size_t... Indexes>
+[[nodiscard]] consteval bool visits_bases_as_const_(std::index_sequence<Indexes...> /*indexes*/) {
+    return !StoresNoBorrowOutside<Visit&>
+        && (std::is_const_v<repeat_body_t<Visit, base_argument_t<T, Indexes>>> && ...);
+}
+
+// The type through which for_each_field and for_each_base call visit, one type for each part.
+template <class T, class Visit>
+using field_visit_t =
+    std::conditional_t<visits_fields_as_const_<T, Visit>(std::make_index_sequence<member_count(^^T)>{}),
+                       std::remove_reference_t<Visit> const, std::remove_reference_t<Visit>>;
+template <class T, class Visit>
+using base_visit_t = std::conditional_t<visits_bases_as_const_<T, Visit>(std::make_index_sequence<base_count(^^T)>{}),
+                                        std::remove_reference_t<Visit> const, std::remove_reference_t<Visit>>;
 
 // Calls visit with the direct base subobject at Index of object, a private
 // base too.  The splice of a base names the subobject of the base, as a cast
@@ -806,13 +835,15 @@ concept FieldWalkable =
 // member of object, so the walk does not visit it.  A class with no member
 // gives no call.  visit holds no linear value by value (HoldsNoLinearValue
 // of foundation/Linear.h): the walk calls it and ends it, and a call is no
-// consume.  visit stores no borrow of a field outside the walk
-// (StoresNoBorrowOutside of foundation/core/CaptureStore.h).  Complexity: one
-// call of visit for each member.
+// consume.  visit stores no borrow outside the walk and keeps none for its next
+// call (StoresNoBorrowOutside of foundation/core/CaptureStore.h, for the type
+// field_visit_t).  Complexity: one call of visit for each member.
 template <class T, class Visit>
-    requires FieldWalkable<T> && ::foundation::linear::HoldsNoLinearValue<Visit> && StoresNoBorrowOutside<Visit>
+    requires FieldWalkable<T> && ::foundation::linear::HoldsNoLinearValue<Visit>
+          && StoresNoBorrowOutside<detail::field_visit_t<T, Visit>&>
 constexpr void for_each_field(T const& object, Visit&& visit) noexcept {
-    detail::visit_fields_(object, visit, std::make_index_sequence<detail::member_count(^^T)>{});
+    detail::field_visit_t<T, Visit>& take_field = visit;
+    detail::visit_fields_(object, take_field, std::make_index_sequence<detail::member_count(^^T)>{});
 }
 
 // A visit that holds a linear value by value binds to this overload, and to
@@ -825,7 +856,8 @@ void for_each_field(T const& object, Visit&& visit) = delete(CRUCIBLE_LINEAR_BOD
 // overload, and to the same twin of for_each_base, so the refusal gives its
 // reason.
 template <class T, class Visit>
-    requires FieldWalkable<T> && ::foundation::linear::HoldsNoLinearValue<Visit> && (!StoresNoBorrowOutside<Visit>)
+    requires FieldWalkable<T> && ::foundation::linear::HoldsNoLinearValue<Visit>
+              && (!StoresNoBorrowOutside<detail::field_visit_t<T, Visit>&>)
 void for_each_field(T const& object, Visit&& visit) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 // Calls visit(base) for each direct base subobject of object, in the order
@@ -836,9 +868,11 @@ void for_each_field(T const& object, Visit&& visit) = delete(CRUCIBLE_STORING_BO
 // constructor of the class makes them.  Complexity: one call of visit for
 // each direct base.
 template <class T, class Visit>
-    requires FieldWalkable<T> && ::foundation::linear::HoldsNoLinearValue<Visit> && StoresNoBorrowOutside<Visit>
+    requires FieldWalkable<T> && ::foundation::linear::HoldsNoLinearValue<Visit>
+          && StoresNoBorrowOutside<detail::base_visit_t<T, Visit>&>
 constexpr void for_each_base(T const& object, Visit&& visit) noexcept {
-    detail::visit_bases_(object, visit, std::make_index_sequence<detail::base_count(^^T)>{});
+    detail::base_visit_t<T, Visit>& take_base = visit;
+    detail::visit_bases_(object, take_base, std::make_index_sequence<detail::base_count(^^T)>{});
 }
 
 template <class T, class Visit>
@@ -846,7 +880,8 @@ template <class T, class Visit>
 void for_each_base(T const& object, Visit&& visit) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 template <class T, class Visit>
-    requires FieldWalkable<T> && ::foundation::linear::HoldsNoLinearValue<Visit> && (!StoresNoBorrowOutside<Visit>)
+    requires FieldWalkable<T> && ::foundation::linear::HoldsNoLinearValue<Visit>
+              && (!StoresNoBorrowOutside<detail::base_visit_t<T, Visit>&>)
 void for_each_base(T const& object, Visit&& visit) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 }  // namespace foundation::core

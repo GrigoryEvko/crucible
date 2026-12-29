@@ -9364,6 +9364,55 @@ foundation_neg_compile_test(neg_core_for_each_base_keeps_a_view
 foundation_neg_compile_test(neg_os_for_each_entry_keeps_a_name
   "use of deleted function .void foundation::os::for_each_entry\\(foundation::core::IO, foundation::core::Block, foundation::core::Nondet, AbsoluteCText, Visitor&&\\)"
   "a body of a frame door stores no borrow outside the frame")
+# A door that calls its body many times refuses an rvalue that holds a View by value
+# and whose call is not const, because a call could keep a View of its own local for the
+# next one (RepeatGates of foundation/core/DoorGates.h).  The correct twin of each body
+# stands in the check file of that header.
+foundation_neg_compile_test(neg_core_find_if_keeps_a_view_for_its_next_call
+  "use of deleted function .void foundation::core::find_if\\(View<T, Extent>, Predicate\\)"
+  "refuses a View or a Ref that the body holds by value and that its call can change")
+foundation_neg_compile_test(neg_core_lower_bound_key_keeps_a_view_for_its_next_call
+  "use of deleted function .void foundation::core::find_lower_bound_by_key\\(View<T, Extent>, Key, Probe\\)"
+  "refuses a View or a Ref that the body holds by value and that its call can change")
+foundation_neg_compile_test(neg_core_sort_stably_less_keeps_a_view_for_its_next_call
+  "use of deleted function .void foundation::core::sort_stably\\(ViewMut<T, Brand, Extent>, "
+  "refuses a View or a Ref that the body holds by value and that its call can change")
+foundation_neg_compile_test(neg_core_sort_network_less_keeps_a_view_for_its_next_call
+  "use of deleted function .void foundation::core::sort_by_network\\(ViewMut<T, Brand, "
+  "refuses a View or a Ref that the body holds by value and that its call can change")
+foundation_neg_compile_test(neg_core_view_mut_for_each_chunk_keeps_a_view_for_its_next_call
+  "use of deleted function .void foundation::core::for_each_chunk\\(ViewMut<T, Brand, Extent>&&, Body\\)"
+  "refuses a View or a Ref that the body holds by value and that its call can change")
+foundation_neg_compile_test(neg_core_view_mut_for_each_chunk_pair_keeps_a_view_for_its_next_call
+  "use of deleted function .void foundation::core::for_each_chunk_pair\\(ViewMut<T, Brand, Extent>&&, View<U>, Body\\)"
+  "refuses a View or a Ref that the body holds by value and that its call can change")
+foundation_neg_compile_test(neg_simd_register_run_keeps_a_view_for_its_next_call
+  "use of deleted function .void foundation::simd::[a-z0-9_]+::for_each_register_run\\(foundation::core::View<First>, foundation::core::View<Second>, Body\\)"
+  "refuses a View or a Ref that the body holds by value and that its call can change")
+foundation_neg_compile_test(neg_simd_register_run_mut_keeps_a_view_for_its_next_call
+  "use of deleted function .void foundation::simd::[a-z0-9_]+::for_each_register_run\\(foundation::core::ViewMut<T, Brand, Extent>&&, foundation::core::View<U>, Body\\)"
+  "refuses a View or a Ref that the body holds by value and that its call can change")
+foundation_neg_compile_test(neg_core_slot_map_value_walk_keeps_a_view_for_its_next_call
+  "use of deleted function .void foundation::core::SlotMap<T, Tag, Brand, Generation, Place>::for_each_value\\(Body&&\\) &"
+  "refuses a View or a Ref that the body holds by value and that its call can change")
+foundation_neg_compile_test(neg_core_for_each_field_keeps_a_view_for_its_next_call
+  "use of deleted function .void foundation::core::for_each_field\\(const T&, Visit&&\\)"
+  "refuses a View or a Ref that the body holds by value and that its call can change")
+foundation_neg_compile_test(neg_core_for_each_base_keeps_a_view_for_its_next_call
+  "use of deleted function .void foundation::core::for_each_base\\(const T&, Visit&&\\)"
+  "refuses a View or a Ref that the body holds by value and that its call can change")
+foundation_neg_compile_test(neg_core_strided_walk_keeps_a_view_for_its_next_call
+  "use of deleted function .void foundation::core::walk\\(Body&&, StridedView<First, Rank>, StridedView<Rest, Rank>\\.\\.\\.\\)"
+  "refuses a View or a Ref that the body holds by value and that its call can change")
+foundation_neg_compile_test(neg_core_strided_rows_keeps_a_view_for_its_next_call
+  "use of deleted function .void foundation::core::mint_strided_rows\\(StridedViewMut<T, Rank, Brand>&, Body, const Inputs& \\.\\.\\.\\)"
+  "refuses a View or a Ref that the body holds by value and that its call can change")
+foundation_neg_compile_test(neg_core_fixed_list_drain_keeps_a_view_for_its_next_call
+  "use of deleted function .void foundation::core::FixedList<T, N>::drain\\(Body&&\\) &&"
+  "refuses a View or a Ref that the body holds by value and that its call can change")
+foundation_neg_compile_test(neg_os_for_each_entry_keeps_a_name_for_its_next_call
+  "use of deleted function .void foundation::os::for_each_entry\\(foundation::core::IO, foundation::core::Block, foundation::core::Nondet, AbsoluteCText, Visitor&&\\)"
+  "refuses a View or a Ref that the body holds by value and that its call can change")
 # The streaming listing gives the order of the file system, so it takes the
 # tag Nondet, and a call with only IO and Block finds no door.  The name of an
 # entry joins only into a path whose capacity holds its bound.  The visit of a

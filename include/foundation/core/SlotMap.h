@@ -656,6 +656,15 @@ concept SlotKeyBody = requires(Body& body, Key key) {
     { body(key) } noexcept -> std::same_as<void>;
 };
 
+namespace detail {
+
+// The value of a slot as for_each_value lends it: const when it can keep a borrow of a
+// local of the body.
+template <class T>
+using slot_lent_value_t = std::conditional_t<LentElement<T>, T, T const>;
+
+}  // namespace detail
+
 // A body of for_each_value: it takes the value with no throw, and it gives
 // nothing, so no reference to the value leaves the call through its result.
 template <class Body, class Value>
@@ -1024,8 +1033,8 @@ public:
 
     // The walk of the values: body gets each value in place, in the order of
     // the slots, as T& (the walks).  The gate keeps each change of the map out
-    // of body, body stores no borrow of a value outside its call, and the
-    // value reaches no map of its slots.  So each reference that body gets
+    // of body, body stores no borrow outside its call and keeps none for its next
+    // call, and the value reaches no map of its slots.  So each reference that body gets
     // names a live value for the whole call.  body holds no linear value by
     // value, because the walk calls it with no consume.  Complexity: linear in
     // the used slots.
@@ -1037,13 +1046,12 @@ public:
     // its own reason.
     template <class Body>
         requires SlotValueBody<Body, T> && ::foundation::linear::HoldsNoLinearValue<Body>
-              && SlotWalkReach<Body, T, Generation> && SlotWalkReach<T, T, Generation> && StoresNoBorrowOutside<Body>
-              && (LentElement<T> || SlotValueBody<Body, T const>)
+              && SlotWalkReach<Body, T, Generation> && SlotWalkReach<T, T, Generation>
+              && RepeatGates<Body, detail::slot_lent_value_t<T>&> && (LentElement<T> || SlotValueBody<Body, T const>)
     constexpr void for_each_value(Body&& body) & noexcept {
-        // A value that can keep a borrow of a local of body goes to body as const.
-        using Lent = std::conditional_t<LentElement<T>, T, T const>;
+        using Lent = detail::slot_lent_value_t<T>;
         for (Lent& value : SlotWalk<Lent, Generation, Lent&>{this->state_}) {
-            ::foundation::linear::call_lent(body, value);
+            ::foundation::linear::call_lent(static_cast<repeat_body_t<Body, Lent&>&>(body), value);
         }
     }
     template <class Body>
@@ -1060,17 +1068,18 @@ public:
     template <class Body>
         requires SlotValueBody<Body, T> && ::foundation::linear::HoldsNoLinearValue<Body>
                   && SlotWalkReach<Body, T, Generation> && SlotWalkReach<T, T, Generation>
-                  && (!StoresNoBorrowOutside<Body> || (!LentElement<T> && !SlotValueBody<Body, T const>))
+                  && (!RepeatGates<Body, detail::slot_lent_value_t<T>&>
+                      || (!LentElement<T> && !SlotValueBody<Body, T const>))
     void for_each_value(Body&& /*body*/) & = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     // The walk of the values of a const map: body gets each value in place as
     // T const&, with the gates of the walk above, in the same order.
     template <class Body>
         requires SlotValueBody<Body, T const> && ::foundation::linear::HoldsNoLinearValue<Body>
-              && SlotWalkReach<Body, T, Generation> && SlotWalkReach<T, T, Generation> && StoresNoBorrowOutside<Body>
+              && SlotWalkReach<Body, T, Generation> && SlotWalkReach<T, T, Generation> && RepeatGates<Body, T const&>
     constexpr void for_each_value(Body&& body) const& noexcept {
         for (T const& value : SlotWalk<T const, Generation, T const&>{this->state_}) {
-            ::foundation::linear::call_lent(body, value);
+            ::foundation::linear::call_lent(static_cast<repeat_body_t<Body, T const&>&>(body), value);
         }
     }
     template <class Body>
@@ -1087,7 +1096,7 @@ public:
     template <class Body>
         requires SlotValueBody<Body, T const> && ::foundation::linear::HoldsNoLinearValue<Body>
                   && SlotWalkReach<Body, T, Generation> && SlotWalkReach<T, T, Generation>
-                  && (!StoresNoBorrowOutside<Body>)
+                  && (!RepeatGates<Body, T const&>)
     void for_each_value(Body&& /*body*/) const& = delete(CRUCIBLE_STORING_BODY_REFUSAL);
     template <class Body>
     void for_each_value(Body&& /*body*/) && = delete("a value of a temporary SlotMap ends at the end of the full "

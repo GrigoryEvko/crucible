@@ -467,7 +467,7 @@ template <class Policy, class Ctx, class Condition>
 template <class Policy, class Ctx, class Condition>
     requires CtxFitsWaitPolicy<Ctx, Policy> && WaitCondition<Condition> && ::foundation::core::RepeatGates<Condition>
 CRUCIBLE_INLINE void wait_for(Ctx const& ctx, EventCount& events, Condition&& condition) noexcept {
-    detail::wait_unasked_<Policy>(ctx, events, static_cast<Condition&&>(condition));
+    detail::wait_unasked_<Policy>(ctx, events, static_cast<::foundation::core::repeat_body_t<Condition>&>(condition));
 }
 
 // A condition that holds a linear value by value binds to the first overload,
@@ -497,17 +497,18 @@ concept LentWaitCondition =
 // wait of a policy that parks is park_wait_, as in the form above.
 template <class Policy, class Ctx, class Lent, class Condition>
     requires CtxFitsWaitPolicy<Ctx, Policy> && LentWaitCondition<Condition, Lent>
-          && ::foundation::core::RepeatGates<Condition>
+          && ::foundation::core::RepeatGates<Condition, Lent&>
 void wait_for(Ctx const& ctx, EventCount& events, Lent& lent, Condition&& condition) noexcept {
+    ::foundation::core::repeat_body_t<Condition, Lent&>& holds = condition;
     if constexpr (!Policy::should_park) {
         static_cast<void>(ctx);
         static_cast<void>(events);
         ::foundation::os::SpinArm const arm = ::foundation::os::spin_choice_of_process().plain;
-        while (!::foundation::linear::call_lent(condition, lent)) {
+        while (!::foundation::linear::call_lent(holds, lent)) {
             ::foundation::os::spin_turn(arm);
         }
     } else {
-        ::foundation::os::WaitOutcome const outcome = detail::park_wait_lent_<Policy>(ctx, events, lent, condition);
+        ::foundation::os::WaitOutcome const outcome = detail::park_wait_lent_<Policy>(ctx, events, lent, holds);
         CRUCIBLE_FATAL_INVARIANT(outcome == ::foundation::os::WaitOutcome::held);
     }
 }
@@ -522,11 +523,12 @@ void wait_for(Ctx const& ctx, EventCount& events, Lent& lent,
 
 // An object of the caller or a capture of the condition that can keep a borrow of
 // a local of the condition binds to this overload, so the refusal gives its reason
-// (LentArgument and StoresNoBorrowOutside of foundation/core/CaptureStore.h).  The
-// tests of the two come first, so the overload reads no call of an admitted pair.
+// (LentArgument of foundation/core/CaptureStore.h and RepeatGates of
+// foundation/core/DoorGates.h).  The tests of the two come first, so the overload reads
+// no call of an admitted pair.
 template <class Policy, class Ctx, class Lent, class Condition>
     requires CtxFitsWaitPolicy<Ctx, Policy>
-              && (!::foundation::core::LentArgument<Lent&> || !::foundation::core::StoresNoBorrowOutside<Condition&>)
+              && (!::foundation::core::LentArgument<Lent&> || !::foundation::core::RepeatGates<Condition, Lent&>)
               && ::foundation::linear::LentNothrowCallTo<bool, Condition&, Lent&>
               && ::foundation::linear::HoldsNoLinearValue<Condition>
 void wait_for(Ctx const& ctx, EventCount& events, Lent& lent,
@@ -540,7 +542,8 @@ template <class Policy, class Ctx, class Condition>
           && ::foundation::core::RepeatGates<Condition>
 [[nodiscard]] CRUCIBLE_INLINE EventWaitEnd wait_for(Ctx const& ctx, EventCount& events, Condition&& condition,
                                                     ::fixy::futex::Deadline const& deadline) noexcept {
-    return detail::wait_unasked_<Policy>(ctx, events, static_cast<Condition&&>(condition), deadline);
+    return detail::wait_unasked_<Policy>(
+        ctx, events, static_cast<::foundation::core::repeat_body_t<Condition>&>(condition), deadline);
 }
 
 // The two overloads of a refused condition, as above.

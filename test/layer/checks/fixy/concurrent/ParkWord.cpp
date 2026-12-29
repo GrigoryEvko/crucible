@@ -175,9 +175,24 @@ static_assert(is_taken_v<ByReference<core::View<int const> const>> && is_taken_v
 static_assert(is_taken_v<ByReference<WordRef const>> && is_taken_v<ByValue<WordRef>>);
 static_assert(is_taken_v<decltype(count_its_calls())>);
 static_assert(is_taken_v<decltype(std::declval<OwnerWithARef const&>().read_as_const())>);
-// The gate cannot see which call of a class writes its members, so a functor with a View
-// goes in as a const object.
-static_assert(is_taken_by_name_v<HoldsAView const> && !waits_v<HoldsAView>);
+// A functor with a View and a const call.  Each wait that calls its body many times runs
+// the const call, so it takes the functor as an rvalue and as a named body.  A functor with
+// a second call that is not const, such as a claim of a word beside a look at it, can mean
+// the second call, so each wait refuses it (repeat_body_t of foundation/core/DoorGates.h).
+// A named const object of it states the const call.  The wait engine and a park take each
+// named functor only as a const object.
+struct HasASecondCall {
+    core::View<int const> seen;
+    bool operator()() const noexcept { return seen.size() == 0; }
+    bool operator()() noexcept { return seen.size() == 0; }
+};
+template <class Body>
+inline constexpr bool is_taken_many_times_v =
+    waits_v<Body> && spins_v<Body> && polls_v<Body> && waits_v<Body&> && spins_v<Body&> && polls_v<Body&>;
+static_assert(is_taken_many_times_v<HoldsAView> && !waits_v<HasASecondCall> && !waits_v<HasASecondCall&>);
+static_assert(!spins_v<HasASecondCall> && !spins_v<HasASecondCall&> && !polls_v<HasASecondCall>);
+static_assert(parks_v<HoldsAView> && !parks_v<HoldsAView&> && !spins_in_the_engine_v<HoldsAView>);
+static_assert(is_taken_by_name_v<HoldsAView const> && is_taken_by_name_v<HasASecondCall const>);
 
 // A CallRef hides the captures of its callable, so no wait takes one: as an rvalue, as a
 // named body, as a const one, or in a capture.

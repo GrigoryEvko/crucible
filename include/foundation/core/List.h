@@ -736,6 +736,11 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
         ReachesNoErasedObject<Body> && ReachesNoWriterOf<std::remove_cvref_t<Body>, FixedList>
         && ReachesNoErasedObject<T> && ReachesNoWriterOf<T, FixedList>;
 
+    // The type through which a drain calls its body (repeat_body_t of
+    // foundation/core/DoorGates.h).
+    template <class Body>
+    using drain_body_t_ = repeat_body_t<Body, T>;
+
     // Ends the process when code of a caller changed the list that a drain
     // empties.  The list counts no element in that time.
     constexpr void require_drained_() const noexcept {
@@ -985,8 +990,9 @@ public:
     // body does not end the drain early.  Only an element that a holder can drop
     // has drain(): a body that takes the element by reference would drop a
     // linear value.  The door ends each element, so a body that takes it by
-    // reference stores no borrow outside the call (LentArmStoresNoBorrow of
-    // foundation/core/Choice.h).
+    // reference stores no borrow outside the call and keeps none for its next call
+    // (drain_body_t_).  A body that takes it by value can move an element with a borrow
+    // into a second list, so the door asks no capture of such a body.
     //
     // No other name has an element while body runs.  When neither body nor an
     // element holds a name that writes a list of this type (drains_in_place_),
@@ -1003,13 +1009,15 @@ public:
     // Complexity: O(size()) moves and calls of body.
     template <class Body>
         requires DroppablePayload<T> && ::foundation::linear::LentNothrowCallTo<void, Body&, T>
-              && ::foundation::linear::HoldsNoLinearValue<Body> && LentArmStoresNoBorrow<Body, T>
+              && ::foundation::linear::HoldsNoLinearValue<Body> && LentArmStoresNoBorrow<drain_body_t_<Body>&, T>
     CRUCIBLE_INLINE constexpr void drain(Body&& body) && noexcept {
+        drain_body_t_<Body>& take_element = body;
         if constexpr (drains_in_place_<Body>) {
             std::size_t const count = size();
             count_ = 0;
             for (std::size_t position = 0; position != count; ++position) {
-                static_cast<void>(::foundation::linear::call_lent(body, static_cast<T&&>(*slots_.slot(position))));
+                static_cast<void>(
+                    ::foundation::linear::call_lent(take_element, static_cast<T&&>(*slots_.slot(position))));
                 require_drained_();
                 end_slot_(*slots_.slot(position));
                 if constexpr (EndRunsCode<T>) {
@@ -1021,7 +1029,8 @@ public:
             // The move of elements that copy as their bytes leaves the count.
             count_ = 0;
             for (std::size_t position = 0; position != held.count_; ++position) {
-                static_cast<void>(::foundation::linear::call_lent(body, static_cast<T&&>(*held.slots_.slot(position))));
+                static_cast<void>(
+                    ::foundation::linear::call_lent(take_element, static_cast<T&&>(*held.slots_.slot(position))));
             }
         }
     }
@@ -1030,7 +1039,7 @@ public:
     void drain(Body&& body) && = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <class Body>
         requires DroppablePayload<T> && ::foundation::linear::LentNothrowCallTo<void, Body&, T>
-                  && ::foundation::linear::HoldsNoLinearValue<Body> && (!LentArmStoresNoBorrow<Body, T>)
+                  && ::foundation::linear::HoldsNoLinearValue<Body> && (!LentArmStoresNoBorrow<drain_body_t_<Body>&, T>)
     void drain(Body&& body) && = delete(CRUCIBLE_STORING_BODY_REFUSAL);
     template <class Body>
     void drain(Body&& body) & = delete("drain gives each element away and ends the list: drain std::move(list)");

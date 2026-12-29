@@ -3,16 +3,26 @@
 #include <foundation/core/DoorGates.h>
 
 #include <foundation/Brand.h>
+#include <foundation/Simd.h>
 #include <foundation/alloc/EpochArena.h>
+#include <foundation/core/Algorithms.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Branded.h>
 #include <foundation/core/BumpArena.h>
 #include <foundation/core/Frame.h>
+#include <foundation/core/List.h>
 #include <foundation/core/Region.h>
+#include <foundation/core/Scalar.h>
+#include <foundation/core/SlotMap.h>
+#include <foundation/core/Sort.h>
+#include <foundation/core/Strided.h>
+#include <foundation/core/StridedRows.h>
+#include <foundation/os/Directory.h>
 
 #include <cstddef>
 #include <meta>
 #include <type_traits>
+#include <utility>
 
 namespace foundation::core {
 
@@ -327,6 +337,312 @@ struct TakesNothing {
     void operator()() const noexcept {}
 };
 static_assert(probe_door(PlainBody{}) == 1 && probe_door(TakesNothing{}) == 2);
+
+// The doors that call their body many times (RepeatGates).  A body that holds a View by
+// value and whose call is not const can keep a View of its own local for its next call,
+// so each door refuses it.  Each door takes the correct twin, which holds the same View
+// and has a const call, and a body that counts its calls.  The three bodies take one to
+// three arguments, and the lists of the doors below give the type of the result.
+template <class Result>
+[[nodiscard]] constexpr Result give_a_result() noexcept {
+    if constexpr (!std::is_void_v<Result>) return Result{};
+}
+template <class Result>
+[[maybe_unused]] auto keep_a_view_for_the_next_call() noexcept {
+    return [kept = View<int const>{}](auto&&... /*lent*/) mutable noexcept -> Result {
+        kept = View<int const>{};
+        return give_a_result<Result>();
+    };
+}
+template <class Result>
+[[maybe_unused]] auto count_its_calls() noexcept {
+    return [calls = 0](auto&&... /*lent*/) mutable noexcept -> Result {
+        ++calls;
+        return give_a_result<Result>();
+    };
+}
+template <std::size_t Arguments, class Result>
+[[maybe_unused]] auto read_its_view() noexcept {
+    View<int const> const start{};
+    if constexpr (Arguments == 1) {
+        return [seen = start](auto&& /*lent*/) noexcept -> Result {
+            static_cast<void>(seen.size());
+            return give_a_result<Result>();
+        };
+    } else if constexpr (Arguments == 2) {
+        return [seen = start](auto&& /*first*/, auto&& /*second*/) noexcept -> Result {
+            static_cast<void>(seen.size());
+            return give_a_result<Result>();
+        };
+    } else {
+        return [seen = start](auto&& /*row*/, auto&& /*out*/, auto&& /*in*/) noexcept -> Result {
+            static_cast<void>(seen.size());
+            return give_a_result<Result>();
+        };
+    }
+}
+template <class Result>
+using KeepsItsView = decltype(keep_a_view_for_the_next_call<Result>());
+template <class Result>
+using CountsItsCalls = decltype(count_its_calls<Result>());
+template <std::size_t Arguments, class Result>
+using ReadsItsView = decltype(read_its_view<Arguments, Result>());
+static_assert(FrameGates<KeepsItsView<void>> && !RepeatGates<KeepsItsView<void>>);
+static_assert(StoringRepeatBody<KeepsItsView<void>> && !StoringBody<KeepsItsView<void>>);
+static_assert(RepeatGates<CountsItsCalls<void>> && RepeatGates<ReadsItsView<1, void>>);
+
+struct ScratchBrand final {};
+struct RowsBrand final {};
+struct HandleTag final {};
+struct[[= ::foundation::brand::arena_member_brand{}]] MapTag final {};
+using Map = SlotMap<int, HandleTag, MapTag>;
+using Bytes = ::foundation::simd::vec<unsigned char, 16>;
+struct Fields {
+    int first = 1;
+};
+struct Derived : Fields {
+    int second = 2;
+};
+
+template <class Body>
+inline constexpr bool scans_v = requires(View<int const> run, Body body) { find_if(run, std::move(body)); };
+template <class Body>
+inline constexpr bool searches_by_key_v =
+    requires(View<int const> run, Body body) { find_lower_bound_by_key(run, std::move(body), 1); };
+template <class Body>
+inline constexpr bool sorts_v = requires(Frame run, ViewMut<int, ScratchBrand> room, Body body) {
+    sort_stably(std::move(run), std::move(room), std::move(body));
+};
+template <class Body>
+inline constexpr bool sorts_by_network_v =
+    requires(ViewMut<int, FrameBrand, 4> run, Body body) { sort_by_network(std::move(run), std::move(body)); };
+template <class Body>
+inline constexpr bool searches_v =
+    requires(View<int const> run, Body body) { find_lower_bound(run, 1, std::move(body)); };
+template <class Body>
+inline constexpr bool finds_an_equal_v =
+    requires(View<int const> run, Body body) { find_equivalent(run, 1, std::move(body)); };
+template <class Body>
+inline constexpr bool walks_chunks_v =
+    requires(Frame run, Body body) { for_each_chunk<4>(std::move(run), std::move(body)); };
+template <class Body>
+inline constexpr bool walks_chunk_pairs_v = requires(Frame run, View<int const> other, Body body) {
+    for_each_chunk_pair<4>(std::move(run), other, std::move(body));
+};
+template <class Body>
+inline constexpr bool walks_registers_v = requires(View<std::byte const> run, Body body) {
+    ::foundation::simd::for_each_register_run<Bytes>(run, run, std::move(body));
+};
+template <class Body>
+inline constexpr bool writes_registers_v =
+    requires(ViewMut<std::byte, FrameBrand> run, View<std::byte const> other, Body body) {
+        ::foundation::simd::for_each_register_run<Bytes>(std::move(run), other, std::move(body));
+    };
+template <class Body>
+inline constexpr bool walks_values_v = requires(Map& map, Map const& read, Body body) {
+    map.for_each_value(std::move(body));
+    read.for_each_value(std::move(body));
+};
+template <class Body>
+inline constexpr bool walks_fields_v =
+    requires(Fields const& object, Body body) { for_each_field(object, std::move(body)); };
+template <class Body>
+inline constexpr bool walks_bases_v =
+    requires(Derived const& object, Body body) { for_each_base(object, std::move(body)); };
+template <class Body>
+inline constexpr bool walks_a_tensor_v =
+    requires(StridedView<int const, 2> view, Body body) { walk(std::move(body), view); };
+template <class Body>
+inline constexpr bool walks_rows_v = requires(StridedViewMut<int, 2, RowsBrand>& out, StridedView<int const, 2> in,
+                                              Body body) { mint_strided_rows(out, std::move(body), in); };
+template <class Body>
+inline constexpr bool drains_v =
+    requires(FixedList<int, 4> list, Body body) { std::move(list).drain(std::move(body)); };
+template <class Body>
+inline constexpr bool lists_entries_v =
+    requires(IO io, Block block, Nondet nondet, ::foundation::os::AbsoluteCText path, Body body) {
+        ::foundation::os::for_each_entry(io, block, nondet, path, std::move(body));
+    };
+
+static_assert(!scans_v<KeepsItsView<bool>> && scans_v<ReadsItsView<1, bool>> && scans_v<CountsItsCalls<bool>>);
+static_assert(!searches_by_key_v<KeepsItsView<int>> && searches_by_key_v<ReadsItsView<1, int>>
+              && searches_by_key_v<CountsItsCalls<int>>);
+static_assert(!sorts_v<KeepsItsView<bool>> && sorts_v<ReadsItsView<2, bool>> && sorts_v<CountsItsCalls<bool>>);
+static_assert(!sorts_by_network_v<KeepsItsView<bool>> && sorts_by_network_v<ReadsItsView<2, bool>>
+              && sorts_by_network_v<CountsItsCalls<bool>>);
+static_assert(!searches_v<KeepsItsView<bool>> && searches_v<ReadsItsView<2, bool>> && searches_v<CountsItsCalls<bool>>);
+static_assert(!finds_an_equal_v<KeepsItsView<bool>> && finds_an_equal_v<ReadsItsView<2, bool>>
+              && finds_an_equal_v<CountsItsCalls<bool>>);
+static_assert(!walks_chunks_v<KeepsItsView<void>> && walks_chunks_v<ReadsItsView<1, void>>
+              && walks_chunks_v<CountsItsCalls<void>>);
+static_assert(!walks_chunk_pairs_v<KeepsItsView<void>> && walks_chunk_pairs_v<ReadsItsView<2, void>>
+              && walks_chunk_pairs_v<CountsItsCalls<void>>);
+static_assert(!walks_registers_v<KeepsItsView<void>> && walks_registers_v<ReadsItsView<2, void>>
+              && walks_registers_v<CountsItsCalls<void>>);
+static_assert(!writes_registers_v<KeepsItsView<void>> && writes_registers_v<ReadsItsView<2, void>>
+              && writes_registers_v<CountsItsCalls<void>>);
+static_assert(!walks_values_v<KeepsItsView<void>> && walks_values_v<ReadsItsView<1, void>>
+              && walks_values_v<CountsItsCalls<void>>);
+static_assert(!walks_fields_v<KeepsItsView<void>> && walks_fields_v<ReadsItsView<1, void>>
+              && walks_fields_v<CountsItsCalls<void>>);
+static_assert(!walks_bases_v<KeepsItsView<void>> && walks_bases_v<ReadsItsView<1, void>>
+              && walks_bases_v<CountsItsCalls<void>>);
+static_assert(!walks_a_tensor_v<KeepsItsView<void>> && walks_a_tensor_v<ReadsItsView<1, void>>
+              && walks_a_tensor_v<CountsItsCalls<void>>);
+static_assert(!walks_rows_v<KeepsItsView<void>> && walks_rows_v<ReadsItsView<3, void>>
+              && walks_rows_v<CountsItsCalls<void>>);
+static_assert(!drains_v<KeepsItsView<void>> && drains_v<ReadsItsView<1, void>> && drains_v<CountsItsCalls<void>>);
+static_assert(!lists_entries_v<KeepsItsView<::foundation::os::Visit>>
+              && lists_entries_v<ReadsItsView<1, ::foundation::os::Visit>>
+              && lists_entries_v<CountsItsCalls<::foundation::os::Visit>>);
+
+// The const bodies that a caller of another project writes, each with a View by value: a
+// pack of parameters, an explicit const object, a template of a final class, two
+// templates, and a conversion beside the call.  Reflection reads the const of no template,
+// so each door asks the call with its own arguments (ConstCallRival), and it runs the const
+// call (repeat_body_t).
+template <class Result>
+[[maybe_unused]] auto take_a_pack() noexcept {
+    View<int const> const start{};
+    return [seen = start](auto&&... /*lent*/) noexcept -> Result {
+        static_cast<void>(seen.size());
+        return give_a_result<Result>();
+    };
+}
+template <class Result>
+[[maybe_unused]] auto take_itself_as_const() noexcept {
+    return [seen = View<int const>{}](this auto const& self, auto&&... /*lent*/) noexcept -> Result {
+        static_cast<void>(&self);
+        return give_a_result<Result>();
+    };
+}
+template <class Result>
+struct ReadsAtTheEnd final {
+    View<int const> seen{};
+    Result operator()(auto&&... /*lent*/) const noexcept { return give_a_result<Result>(); }
+};
+template <class Result>
+struct ReadsOneOrMore {
+    View<int const> seen{};
+    Result operator()(auto&& /*lent*/) const noexcept { return give_a_result<Result>(); }
+    Result operator()(auto&& /*first*/, auto&& /*second*/, auto&&... /*rest*/) const noexcept {
+        return give_a_result<Result>();
+    }
+};
+template <class Result>
+struct ReadsAndConverts {
+    View<int const> seen{};
+    Result operator()(auto&&... /*lent*/) const noexcept { return give_a_result<Result>(); }
+    explicit operator bool() const noexcept { return seen.size() != 0; }
+};
+template <class Result, class Door>
+consteval bool takes_each_const_body(Door door) {
+    return door.template operator()<decltype(take_a_pack<Result>())>()
+        && door.template operator()<decltype(take_itself_as_const<Result>())>()
+        && door.template operator()<ReadsAtTheEnd<Result>>() && door.template operator()<ReadsOneOrMore<Result>>()
+        && door.template operator()<ReadsAndConverts<Result>>();
+}
+static_assert(takes_each_const_body<bool>([]<class Body> { return scans_v<Body>; }));
+static_assert(takes_each_const_body<int>([]<class Body> { return searches_by_key_v<Body>; }));
+static_assert(takes_each_const_body<bool>([]<class Body> { return sorts_v<Body> && sorts_by_network_v<Body>; }));
+static_assert(takes_each_const_body<bool>([]<class Body> { return searches_v<Body> && finds_an_equal_v<Body>; }));
+static_assert(takes_each_const_body<void>([]<class Body> { return walks_chunks_v<Body>; }));
+static_assert(takes_each_const_body<void>([]<class Body> { return walks_chunk_pairs_v<Body>; }));
+static_assert(takes_each_const_body<void>([]<class Body> { return walks_registers_v<Body>; }));
+static_assert(takes_each_const_body<void>([]<class Body> { return writes_registers_v<Body>; }));
+static_assert(takes_each_const_body<void>([]<class Body> { return walks_values_v<Body> && drains_v<Body>; }));
+static_assert(takes_each_const_body<void>([]<class Body> { return walks_fields_v<Body> && walks_bases_v<Body>; }));
+static_assert(takes_each_const_body<void>([]<class Body> { return walks_a_tensor_v<Body> && walks_rows_v<Body>; }));
+static_assert(takes_each_const_body<::foundation::os::Visit>([]<class Body> { return lists_entries_v<Body>; }));
+
+// A door runs the const call only where the gate refuses the body as it is, and only when
+// that call is the one that the body runs as it is.  A const call that writes a mutable
+// View, or a View of the caller, stays refused.
+template <class Call>
+struct ReadsOneTypeAsConst {
+    View<int const> seen{};
+    bool operator()(Call /*number*/) const noexcept { return seen.size() != 0; }
+};
+struct WritesAMutableView {
+    mutable View<int const> seen{};
+    bool operator()(int const& /*number*/) const noexcept { return false; }
+};
+struct WritesAViewOfItsCaller {
+    View<int const>& seen;
+    bool operator()(int const& /*number*/) const noexcept { return false; }
+};
+template <class Body>
+inline constexpr bool runs_as_const_v = std::is_const_v<repeat_body_t<Body, int const&>>;
+static_assert(runs_as_const_v<ReadsOneTypeAsConst<int const&>> && runs_as_const_v<ReadsOneTypeAsConst<int>>);
+static_assert(runs_as_const_v<ReadsOneTypeAsConst<long>> && scans_v<ReadsOneTypeAsConst<long>>);
+static_assert(!runs_as_const_v<CountsItsCalls<bool>> && !runs_as_const_v<KeepsItsView<bool>>);
+static_assert(!scans_v<WritesAMutableView> && !scans_v<WritesAViewOfItsCaller>);
+
+// A const call can be another function than the call of the body as it is.  Each body here
+// holds a View by value, and a const object of it takes the call of the door.  One forgotten
+// const gives a caller such a body, so each door refuses it and runs no call in place of
+// the call that the caller means.
+struct AnswersForAnotherType {
+    View<int const> seen{};
+    bool operator()(int const& /*number*/) noexcept { return seen.size() != 0; }
+    bool operator()(bool /*is_set*/) const noexcept { return true; }
+};
+struct CountsOnlyForWriting {
+    View<int const> seen{};
+    int& calls;
+    bool operator()(int const& /*number*/) noexcept { return ++calls == 3; }
+    bool operator()(int const& /*number*/) const noexcept { return seen.size() != 0; }
+};
+struct CallsATemplateForWriting {
+    View<int const> seen{};
+    bool operator()(auto const& /*number*/) noexcept { return seen.size() != 0; }
+    bool operator()(long /*number*/) const noexcept { return true; }
+};
+struct WritesInItsBase {
+    View<int const> seen{};
+    bool operator()(int const& /*number*/) noexcept { return seen.size() != 0; }
+};
+struct TakesTheCallOfItsBase : WritesInItsBase {
+    using WritesInItsBase::operator();
+    bool operator()(long /*number*/) const noexcept { return true; }
+};
+// A conversion that is not const can give a pointer to a function, which a call then runs.
+// The question reads no result type of a conversion, so each such conversion counts.
+struct ConvertsForWriting {
+    View<int const> seen{};
+    bool operator()(long /*number*/) const noexcept { return true; }
+    operator bool() noexcept { return seen.size() != 0; }
+};
+static_assert(!runs_as_const_v<AnswersForAnotherType> && !scans_v<AnswersForAnotherType>);
+static_assert(!runs_as_const_v<CountsOnlyForWriting> && !scans_v<CountsOnlyForWriting>);
+static_assert(!runs_as_const_v<CallsATemplateForWriting> && !scans_v<CallsATemplateForWriting>);
+static_assert(!runs_as_const_v<TakesTheCallOfItsBase> && !scans_v<TakesTheCallOfItsBase>);
+static_assert(!runs_as_const_v<ConvertsForWriting> && !scans_v<ConvertsForWriting>);
+struct CountsTheFieldsOfEachType {
+    View<int const> seen{};
+    int& ints;
+    int& doubles;
+    void operator()(int const& /*field*/) noexcept { ++ints; }
+    void operator()(double const& /*field*/) const noexcept { ++doubles; }
+};
+static_assert(!walks_fields_v<CountsTheFieldsOfEachType>);
+
+// A lambda that takes itself for writing, such as a cursor, stops no build: the question
+// makes no instance of its body for a const object, and the door refuses it with its reason.
+[[maybe_unused]] inline auto move_a_cursor() noexcept {
+    return [seen = View<int const>{}, at = 0](this auto& self, int const& number) noexcept {
+        static_cast<void>(&self);
+        return ++at == number && seen.size() == 0;
+    };
+}
+[[maybe_unused]] inline auto move_a_cursor_of_each_kind() noexcept {
+    return [seen = View<int const>{}, at = 0](this auto&& self, auto&&... /*numbers*/) noexcept {
+        static_cast<void>(&self);
+        return ++at == 3 && seen.size() == 0;
+    };
+}
+static_assert(!scans_v<decltype(move_a_cursor())> && !scans_v<decltype(move_a_cursor_of_each_kind())>);
+static_assert(StoringRepeatBody<decltype(move_a_cursor()), int const&>);
 
 }  // namespace detail::door_gates_checks
 

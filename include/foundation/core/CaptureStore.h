@@ -1345,7 +1345,9 @@ constexpr void call_with_arguments_(Body&& body,
     "a body of a frame door stores no borrow outside the frame: capture a View or a Ref by value or by a const " \
     "reference, and capture only the part of an object that the body writes (StoresNoBorrowOutside of "          \
     "foundation/core/CaptureStore.h).  A CallRef hides the captures of its callable, so give the door the "      \
-    "callable itself, and capture no CallRef.  The door also lends no element that can keep a borrow of a "      \
+    "callable itself, and capture no CallRef.  A door that calls its body many times also refuses a View or a "  \
+    "Ref that the body holds by value and that its call can change: make each call const, or name a const View " \
+    "outside the body and capture that name.  The door also lends no element that can keep a borrow of a "       \
     "local of the body: give the element its value with set or exchange (LentElement of "                        \
     "foundation/core/CaptureStore.h).  The same holds for an argument that the door forwards to "                \
     "the body: " CRUCIBLE_LENT_ARGUMENT_CURE
@@ -1357,9 +1359,10 @@ constexpr void call_with_arguments_(Body&& body,
     "a body of a wait keeps no borrow of its own local past the call, but a capture of this body can hold one: " \
     "a View, a Ref, a pointer, or an object with such a part, that the body captures by reference, or by value " \
     "with a call that is not const.  Capture the object as const, as in [&name = std::as_const(object)], or "    \
-    "capture only the part that the body reads or writes, or copy the View into a local of the body, or give a " \
-    "functor as a const object (StoresNoBorrowOutside of foundation/core/CaptureStore.h).  A CallRef hides the " \
-    "captures of its callable, so give the wait the callable itself, and capture no CallRef.  The same holds "   \
-    "for an object that the wait lends to the body: " CRUCIBLE_LENT_ARGUMENT_CURE
+    "capture only the part that the body reads or writes, or name a const View outside the body and capture "    \
+    "that name, or make the call of the body const and give a functor as const, as std::as_const(functor) "      \
+    "(StoresNoBorrowOutside of foundation/core/CaptureStore.h).  A CallRef hides the captures of its callable, " \
+    "so give the wait the callable itself, and capture no CallRef.  The same holds for an object that the wait " \
+    "lends to the body: " CRUCIBLE_LENT_ARGUMENT_CURE
 
 }  // namespace foundation::core
