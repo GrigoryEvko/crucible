@@ -308,17 +308,18 @@ private:
     [[nodiscard, gnu::cold, gnu::noinline]] AddressWord refill_(SizeClass size_class) noexcept;
     [[nodiscard, gnu::cold, gnu::noinline]] AddressWord try_refill_(SizeClass size_class) noexcept;
 
-    // The body of a full bin: claims a heap for the sentinel, or gives back
+    // The body of a full bin: releases the word with a claim for the sentinel
+    // (release_with_a_claim_ of foundation/alloc/HeapState.h), or gives back
     // the older half of the bin with each check and pushes the word (Flush.cpp).
     // It is cold, so the call of each release stands in the cold part of its
     // caller.  It holds the test of the sentinel alone, and flush_bin_ of
     // foundation/alloc/HeapState.h holds the give-back.
     [[gnu::cold, gnu::noinline]] void flush_(SizeClass size_class, AddressWord word) noexcept;
 
-    // The cold post of the ambient free (Remote.cpp): claims a heap for the
-    // sentinel, else posts the open envelope of the slot of (owner, class),
-    // opens an envelope of the key and writes the block into it.  An envelope
-    // of a class with one word (envelope_words_of) posts at once.
+    // The cold post of the ambient free (Remote.cpp): releases the block with a
+    // claim for the sentinel, else posts the open envelope of the slot of (owner,
+    // class), opens an envelope of the key and writes the block into it.  An
+    // envelope of a class with one word (envelope_words_of) posts at once.
     [[gnu::cold, gnu::noinline]] void post_and_open_(SizeClass size_class, AddressWord block) noexcept;
 
     BiasedChunkMap chunk_map_{};

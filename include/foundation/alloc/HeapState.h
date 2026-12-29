@@ -1299,15 +1299,22 @@ CRUCIBLE_PROCESS_WIDE inline constinit HeapState sentinel_heap_{};
 
 namespace detail {
 
-// The claim of the cold paths of the engine: the refill, the flush and the
-// post of a thread on the sentinel claim its heap and run the call again on
-// it.  Each door that reaches those paths holds the allocation capability at
-// its own call site.  A refusal of the root or of the heap ends the process:
-// a release has no way to give an error.  An allocation that can fail claims
-// through try_claim_calling_heap_ of foundation/alloc/Root.h.
+// The claim of a door that cannot go on without a heap, such as the open of a
+// scope.  A refusal of the root or of the heap ends the process.  An allocation
+// that can fail claims through try_claim_calling_heap_ of foundation/alloc/Root.h,
+// and a release through release_with_a_claim_ below.  Each door that reaches those
+// paths holds the allocation capability at its own call site.
 // src/foundation/alloc/Root.cpp holds the body (the life of a heap of
 // foundation/alloc/Root.h).
 [[nodiscard, gnu::cold, gnu::noinline]] HeapState& claim_calling_heap_() noexcept;
+
+// The release of a block by a thread on the sentinel, from the flush and from the
+// post.  It claims the heap of the thread and runs the release again on it.  A
+// release has no way to give an error.  So at a refusal of the heap it goes on
+// with no heap: the block goes onto the list of the blocks of its owner
+// (foundation/alloc/ReturnedBlocks.h), and the next release claims again.
+// src/foundation/alloc/Remote.cpp holds the body.
+[[gnu::cold, gnu::noinline]] void release_with_a_claim_(SizeClass size_class, AddressWord block) noexcept;
 
 // The repair after a fork (the repair after a fork of
 // foundation/alloc/Root.h): the child hook of the root runs it at once after

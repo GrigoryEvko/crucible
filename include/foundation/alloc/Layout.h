@@ -131,11 +131,12 @@
 //   free spans (the refusals of foundation/alloc/Spans.h).
 //
 //   A release has no try form, and it gives no error.  The allocator of the
-//   base needs a heap for each thread that releases a block of at most 2 MiB.
+//   base gives a heap to each thread that releases a block of at most 2 MiB.
 //   A thread that took no such block has none, so its first release claims
-//   one.  When the host refuses that heap, or the heap table is full, the
-//   release ends the process with the text of the refusal, also for a block of
-//   a door that can fail.  A thread that holds a heap claims none.
+//   one.  When the host or the C library refuses a part of that heap, or the heap
+//   table is full, the release goes on with no heap.  The block goes onto a list
+//   of its owner, which takes no memory (foundation/alloc/ReturnedBlocks.h).  A
+//   thread that holds a heap claims none.
 //
 // Size classes
 //   Classes 1 to 8 hold 16 to 128 bytes in steps of 16.  Above 128 bytes each

@@ -30,7 +30,8 @@
 //   process has the room.
 //
 //   A release takes no part of this path.  It has no way to give an error, so
-//   a release that needs a heap for its thread ends the process at a refusal.
+//   a release whose thread gets no heap goes on with none (release_with_a_claim_
+//   of foundation/alloc/HeapState.h).
 //
 // This header is in the layer F0_doors of utils/rule-table.txt.
 // src/foundation/alloc/Root.cpp holds the texts.

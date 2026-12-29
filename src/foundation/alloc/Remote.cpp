@@ -18,6 +18,8 @@
 //   (foundation/alloc/ReturnedBlocks.h).  A heap that took many fresh envelopes
 //   keeps an envelope with few words, and its blocks go onto that list as one run
 //   (few words in an envelope of foundation/alloc/Envelope.h).
+//   A thread that can get no heap has no outbox, and each block that it releases
+//   goes onto the list of its owner too.
 //   An envelope of a class whose words are one block (envelope_words_of of
 //   foundation/alloc/Envelope.h) posts at once: a class above 32 KiB.  The cost
 //   of a post is small beside the use of such a block.
@@ -227,6 +229,31 @@ struct RemoteDoor {
         push_run_to_inbox_(owner, ReturnedBlock{block, size_class}, block);
     }
 
+    // The release of a block by a thread that has its heap now.
+    static void release_on_calling_heap(SizeClass size_class, AddressWord block) noexcept {
+        HeapState::release_any(current_front(), size_class, block);
+    }
+
+    // The release of a block by a thread that can get no heap (release_with_a_claim_
+    // of foundation/alloc/HeapState.h).  The block goes onto the list of the blocks
+    // of its owner, which takes no memory.  An address outside the window and a chunk
+    // with no heap end the process, as in post_block_.  A process with no ready root
+    // has no window, so each address is outside of it.  Complexity: the push of
+    // foundation/alloc/ReturnedBlocks.h.
+    [[gnu::cold, gnu::noinline]] static void release_with_no_heap(SizeClass size_class, AddressWord block) noexcept {
+        AddressWord const word = strip_tag(block);
+        if (!alloc_root_.is_ready()) die_outside_window(word, ChunkOwner::none);
+        WindowRecord const window = alloc_root_.window(kHostWindow);
+        if (static_cast<std::uint64_t>(word) - static_cast<std::uint64_t>(window.base()) >= window.length().raw()) {
+            die_outside_window(word, ChunkOwner::none);
+        }
+        // A child of a fork with no hook repairs first, so the push knows the sealed heaps.
+        repair_after_fork_();
+        ChunkOwner const owner = window.chunk_map().owner_of(word);
+        if (heap_of(owner).is_none()) die_no_owner(word, owner);
+        push_block(owner, size_class, word);
+    }
+
     // A fresh envelope of the table, which the heap counts, or none.  Complexity:
     // O(1).
     [[nodiscard, gnu::cold, gnu::noinline]] static core::Option<EnvelopeBuilt> claim_fresh(HeapState& heap) noexcept {
@@ -327,10 +354,18 @@ void HeapState::release_any_cold_(HeapFront& front, SizeClass size_class, Addres
 
 void HeapFront::post_and_open_(SizeClass size_class, AddressWord block) noexcept {
     if (is_sentinel(*this)) {
-        HeapState::release_any(detail::claim_calling_heap_().front_, size_class, block);
+        detail::release_with_a_claim_(size_class, block);
         return;
     }
     HeapState::behind(*this).post_block_(size_class, block);
+}
+
+void detail::release_with_a_claim_(SizeClass size_class, AddressWord block) noexcept {
+    if (try_claim_calling_heap_().is_ok()) {
+        RemoteDoor::release_on_calling_heap(size_class, block);
+        return;
+    }
+    RemoteDoor::release_with_no_heap(size_class, block);
 }
 
 void HeapState::post_block_(SizeClass size_class, AddressWord block) noexcept {

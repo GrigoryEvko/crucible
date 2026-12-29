@@ -145,7 +145,7 @@ constexpr UnitIndex kFirstUnit{core::StaticIndex<0>{}};
 
 void HeapFront::flush_(SizeClass size_class, AddressWord word) noexcept {
     if (is_sentinel(*this)) {
-        detail::claim_calling_heap_().front_.release_word_(size_class, word);
+        detail::release_with_a_claim_(size_class, word);
         return;
     }
     HeapState::behind(*this).flush_bin_(size_class, word);
