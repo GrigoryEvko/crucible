@@ -10986,6 +10986,13 @@ fixy_test(test_heap_scope_use)
 # of reads(), and it shows that an input that shares a byte with the region of
 # the shards ends the process before a shard starts.
 fixy_test(test_concurrent_parallel_reads)
+# test_concurrent_shard_results sums the windows of a run on independent shards,
+# and each shard writes its sum into its own element of a region of the results.
+fixy_test(test_concurrent_shard_results)
+# test_nested_independent_loops runs a loop inside each part of an outer loop on
+# one host, and the parts of both loops add their progress to a tally.
+fixy_test(test_nested_independent_loops)
+set_tests_properties(test_nested_independent_loops PROPERTIES PROCESSORS 8)
 # Each fixture gives reads() an input whose run the compare does not see, or a
 # Reads that outlives its call.
 fixy_neg_compile_test(neg_spawn_reads_class_of_two_owners

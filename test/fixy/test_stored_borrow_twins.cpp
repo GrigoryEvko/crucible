@@ -4,7 +4,6 @@
 //
 //   A grain reads a cell of its caller through a reference to const.
 //   A named body with a View runs on a host, because its call is const.
-//   A body of a loop of shards owns a Ref by value, also with independent parts.
 //   Each shard calls a copy of its own of a mutable lambda, so it reads nothing that
 //   a shard before it left there.
 //   The one shard of a loop can have a body that does not copy.
@@ -79,32 +78,32 @@ void test_a_named_body_with_a_view_runs_on_a_host() {
     ::fixy::check::pass(kTestRunner, "  a named body with a View runs two times on one host\n");
 }
 
-// Each call adds the calls that its object saw to the sum, so the sum is the
-// count of the shards when each shard has an object of its own.  The Ref of the
-// sum lies in the body by value.
+// Each call writes one more than the calls that its object saw into each element of
+// its shard.  The items start at one, so each element holds two after the loop when
+// each shard has a call and an object of its own.
 void test_each_shard_calls_a_copy_of_its_own() {
     ::fixy::Box<Host> const host = mint_host();
     rig::PoolCtx const ctx{rig::eff::testing::bg()};
-    Count fixed_sum{0};
-    Count counted_sum{0};
-    auto const count_calls = [](Count& sum) noexcept {
-        return [total = rig::core::erase_brand(rig::core::to(sum)), calls = 0](auto, auto) mutable noexcept {
-            ++calls;
-            static_cast<void>(total->fetch_add_acq_rel(calls));
-        };
+    auto const count_calls = [calls = 0](auto shard, auto) mutable noexcept {
+        ++calls;
+        for (float& element : shard)
+            element = 1.0F + static_cast<float>(calls);
     };
-    auto const fixed = ::fixy::with_region<rig::Written>(
-        rig::make_items(), [&ctx, &host, body = count_calls(fixed_sum)](auto region) noexcept {
+    auto const fixed =
+        ::fixy::with_region<rig::Written>(rig::make_items(), [&ctx, &host, count_calls](auto region) noexcept {
             return spawn::mint_parallel_for<kShards>(ctx, spawn::independent_parts(*host), kSmallBudget,
-                                                     std::move(region), spawn::reads(), body);
+                                                     std::move(region), spawn::reads(), count_calls);
         });
-    auto const counted = ::fixy::with_region<rig::Written>(
-        rig::make_items(), [&ctx, &host, body = count_calls(counted_sum)](auto region) noexcept {
+    auto const counted =
+        ::fixy::with_region<rig::Written>(rig::make_items(), [&ctx, &host, count_calls](auto region) noexcept {
             return spawn::mint_parallel_for_n(ctx, spawn::independent_parts(*host), kSmallBudget, std::move(region),
-                                              spawn::ShardCount{kShards}, spawn::reads(), body);
+                                              spawn::ShardCount{kShards}, spawn::reads(), count_calls);
         });
     CRUCIBLE_FATAL_INVARIANT(fixed.size() == counted.size());
-    CRUCIBLE_FATAL_INVARIANT(fixed_sum.load_acquire() == int{kShards} && counted_sum.load_acquire() == int{kShards});
+    for (float const element : fixed)
+        CRUCIBLE_FATAL_INVARIANT(!(element < 2.0F) && !(element > 2.0F));
+    for (float const element : counted)
+        CRUCIBLE_FATAL_INVARIANT(!(element < 2.0F) && !(element > 2.0F));
     ::fixy::check::pass(kTestRunner, "  each shard calls a copy of the body of its own\n");
 }
 
