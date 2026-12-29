@@ -107,13 +107,16 @@ enum class MapPlacement : std::uint8_t {
 }
 
 // Unmaps a map of the door of TOTAL bytes from FIRST.  OWNER names the class of
-// the region in the report of a refused unmap, which ends the process.
+// the region in the report of a refused unmap, which ends the process.  A region
+// whose usable bytes have access has two kinds of pages, so it lies in no single
+// mapping, and its unmap splits none.  A region after a refused access has one kind.
 void unmap_whole(char* first, std::size_t total, core::TextView owner) noexcept {
     core::Result<std::uint64_t, Errno> const unmapped =
         result_of(raw_syscall(detail::GuardedRegionKey::make_<Syscall::munmap>(), first, total));
     if (unmapped.is_err()) {
-        core::fatal("{}: the unmap of a map that the door made failed with the error {}.  The kernel refuses an "
-                    "unmap only for an address or a count that no map of the door has",
+        core::fatal("{}: the unmap of a map that the door made failed with the error {}.  The error 12 tells that the "
+                    "process has its most mappings: raise vm.max_map_count, or lower the count of the mappings.  Each "
+                    "other error names an address or a count that no map of the door has",
                     owner, static_cast<std::uint16_t>(unmapped.err().value_or(Errno::einval)));
     }
 }

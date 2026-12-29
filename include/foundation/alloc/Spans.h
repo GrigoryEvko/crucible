@@ -150,8 +150,10 @@
 // Kept spans
 //   The give of a span with no stack unmaps it.  When the kernel refuses that unmap at the
 //   most mappings of the process, the source keeps the span as a free one.  Its pages go back
-//   with a decommit, which needs no mapping more, so a kept span costs address space alone.
-//   When the kernel refuses the decommit too, the pages stay with the span.
+//   with a decommit, which needs no mapping more.  A kept span then costs address space and its
+//   page tables.  With vm.overcommit_memory=2 its bytes also count as committed, because the
+//   range stays writable.  When the kernel refuses the decommit too, the pages stay with the
+//   span.
 //     - A later take with no stack gets the smallest kept span that holds its bytes, and it
 //       maps a fresh one only when none does.  So a program that takes and gives such a span
 //       in turns keeps one range, also while the kernel refuses each unmap.

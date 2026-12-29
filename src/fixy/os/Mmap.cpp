@@ -145,7 +145,9 @@ void unmap_region_(UnmapKey key, void* address, std::size_t length) noexcept {
         .match([](std::uint64_t) noexcept {},
                [length](os::Errno error) noexcept {
                    core::fatal("OwnedMmap: the unmap of {} bytes that a door mapped failed with the error {}.  The "
-                               "kernel refuses an unmap only for an address or a length that no map gave",
+                               "error 12 tells that the process has its most mappings: raise vm.max_map_count, or "
+                               "lower the count of the mappings.  Each other error names an address or a length that "
+                               "no map gave",
                                length, os::error_number(error));
                });
 }
