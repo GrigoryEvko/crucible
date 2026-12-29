@@ -72,6 +72,7 @@ void test_divergence_drops_the_unobserved_region();
 void test_divergence_drops_the_regions_of_the_backlog();
 void test_divergence_drops_a_half_finished_alignment();
 void test_rollback_drops_the_region_in_the_slot();
+void test_rollback_drops_the_region_on_its_way();
 void test_rollback_closes_an_open_alignment();
 void test_region_store_stays_bounded();
 void test_small_region_store_discards_and_counts();

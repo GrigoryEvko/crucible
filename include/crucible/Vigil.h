@@ -782,7 +782,11 @@ public:
     // restored region, because a transaction pointer belongs to the owning
     // thread and a later publication can recycle its slot.  It also requests
     // a mark at the point of the rollback, so no region cut before the
-    // rollback replaces the restored region.  The foreground part then acts
+    // rollback replaces the restored region.  A region that packs at the
+    // rollback has no transaction yet.  So the rollback takes back the last
+    // published region, and the region in hand ends with no publish.  With no
+    // region before the last published one, the rollback gives false and sets
+    // no mark, so it changes nothing.  The foreground part then acts
     // on that copy alone, on the producer thread (adopt_region_).  The body
     // is in src/Vigil.cpp.  The log stamps the two transactions with places of
     // its own count and reads no clock, so the rollback takes no tag.

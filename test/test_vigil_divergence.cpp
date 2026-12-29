@@ -332,6 +332,48 @@ void test_rollback_drops_the_region_in_the_slot() {
     ::fixy::check::pass(kTest, "  test_rollback_drops_the_region_in_the_slot: PASSED\n");
 }
 
+// A rollback while the pipeline works on a region that it cut.
+//
+// The iterations are long, so the region is in the build stage, or the publish
+// stage packs it, at the rollback.  It has no transaction yet, so the rollback takes
+// back the last published region, and no publish of the region may follow.  A
+// rollback after that publish takes back the region itself.  So the count of the
+// publishes stays after the rollback in each schedule.
+void test_rollback_drops_the_region_on_its_way() {
+    constexpr uint32_t kLongPeriod = 12000;
+    crucible::Vigil vigil = crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {});
+    const auto record_ops = [&vigil](uint32_t first, uint32_t count) {
+        for (uint32_t op = first; op < first + count; ++op) {
+            const uint32_t place = op % kLongPeriod;
+            crucible::TraceRing::Entry entry{};
+            entry.schema_hash = crucible::SchemaHash{0x5000ULL + place};
+            entry.shape_hash = crucible::ShapeHash{0x9000ULL + place};
+            entry.num_outputs = 1;
+            const ::fixy::FixedArray<crucible::TensorMeta, 1> output{divrig::meta_at(divrig::fake_ptr(place, 0))};
+            CRUCIBLE_TEST_ASSERT(kTest, crucible::test::record_synthetic(vigil, entry, output, 1));
+        }
+    };
+    // Four iterations and the start of the next one give at least two published regions, so
+    // the log of the transactions holds one to restore.
+    record_ops(0, 4 * kLongPeriod + divrig::K);
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.flush(kTest).is_ok());
+    const uint64_t step_before = vigil.current_step();
+    CRUCIBLE_TEST_ASSERT(kTest, step_before >= 2 && "each whole iteration after the first ones gives a region");
+
+    const uint32_t cuts_before = vigil.bg_iterations_completed();
+    record_ops(4 * kLongPeriod + divrig::K, kLongPeriod);
+    while (vigil.bg_iterations_completed() == cuts_before)
+        CRUCIBLE_SPIN_PAUSE;
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.rollback() && "two published regions leave a superseded transaction");
+    const uint64_t step_after = vigil.current_step();
+    CRUCIBLE_TEST_ASSERT(kTest, step_after == step_before || step_after == step_before + 1);
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.flush(kTest).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.current_step() == step_after
+                                    && "a region that was cut before the rollback came after it");
+
+    ::fixy::check::pass(kTest, "  test_rollback_drops_the_region_on_its_way: PASSED\n");
+}
+
 // A rollback closes an open alignment walk.
 //
 // The walk is two ops deep in the region that the rollback rolls back.  The

@@ -12,6 +12,7 @@
 
 #include <crucible/BackgroundThread.h>
 #include <crucible/CommitMarkers.h>
+#include <crucible/IterationDetector.h>
 #include <crucible/ScalarTail.h>
 #include <crucible/ValidatedOp.h>
 #include <fixy/Aliases.h>
@@ -260,10 +261,10 @@ struct Published final {
     }
 };
 
-// Records some iterations of the loop.  Each op makes one tensor, which the next op reads.  The program
-// waits while the ring is full, so the ring refuses no op.
-void record_iterations(crucible::test::TraceRig& rig, uint64_t iterations) {
-    for (uint64_t op = 0; op < iterations * kPeriod; ++op) {
+// Records some ops of the loop, from the op first on.  Each op makes one tensor, which the next op reads.
+// The program waits while the ring is full, so the ring refuses no op.
+void record_ops(crucible::test::TraceRig& rig, uint64_t first, uint64_t count) {
+    for (uint64_t op = first; op < first + count; ++op) {
         uint64_t const place = op % kPeriod;
         ::fixy::FixedArray<crucible::TensorMeta, 2> const records{
             crucible::test::synthetic_meta(crucible::SyntheticAddress{(place == 0 ? 1 : place) << 24}),
@@ -281,6 +282,9 @@ void record_iterations(crucible::test::TraceRig& rig, uint64_t iterations) {
                                         }));
     }
 }
+
+// Records some whole iterations of the loop.
+void record_iterations(crucible::test::TraceRig& rig, uint64_t iterations) { record_ops(rig, 0, iterations * kPeriod); }
 
 // Runs the body with a running pipeline that counts its published regions.
 template <class Body>
@@ -329,6 +333,43 @@ void test_a_reset_of_the_pipeline_counts_each_op() {
         });
 }
 
+// A job that sets a mark while the stage packs a region, as a rollback does.  The region was cut before the
+// mark, so its publish after the job would undo the rollback.  The stage reads the point of the mark before
+// each step, so it drops the region in hand.  The build stage ends the region first, and each empty job
+// runs between two messages or two steps, so the stage has the region in hand at the job of the mark.
+// The count of the regions holds in each schedule.
+void test_a_mark_of_a_job_drops_the_region_in_hand() {
+    with_counted_regions(
+        [](crucible::test::TraceRig& rig, BackgroundThread const& bt, Published& published, auto running) noexcept {
+            const auto run_empty_job = [&running]() noexcept {
+                running.run_on_publish_stage(
+                    [](BackgroundThread::PublishStageView&, BackgroundThread::PublishStage const&) noexcept {});
+            };
+            uint64_t next = kPeriod + crucible::IterationDetector::K;
+            record_ops(rig, 0, next);
+            for (uint64_t round = 0; round < kIterations; ++round) {
+                uint64_t const built = bt.works_built();
+                record_ops(rig, next, kPeriod);
+                next += kPeriod;
+                while (bt.works_built() == built && bt.total_processed.load_acquire() < rig.ring_total_produced())
+                    CRUCIBLE_SPIN_PAUSE;
+                run_empty_job();
+                run_empty_job();
+                uint64_t const ops_before = rig.ring_total_produced();
+                running.run_on_publish_stage(
+                    [ops_before](BackgroundThread::PublishStageView& view,
+                                 BackgroundThread::PublishStage const&) noexcept { view.request_mark(ops_before); });
+                uint32_t const at_the_mark = published.regions.load_acquire();
+                CRUCIBLE_TEST_ASSERT(kTest, bt.flush(kTest).is_ok());
+                CRUCIBLE_TEST_ASSERT(kTest, published.regions.load_acquire() == at_the_mark
+                                                && "a region that was cut before the mark came after the job");
+                CRUCIBLE_TEST_ASSERT(kTest, bt.total_processed.load_acquire() == rig.ring_total_produced());
+            }
+            CRUCIBLE_TEST_ASSERT(kTest, bt.works_built() >= kIterations - 1);
+            static_cast<void>(std::move(running).stop());
+        });
+}
+
 // A stop while the stage packs a region.  The end of the stream waits behind the regions and the
 // markers, so the pipeline publishes each region that it cut, and each op that left the ring counts.
 void test_a_stop_publishes_each_region_that_was_cut() {
@@ -352,6 +393,7 @@ int main() {
     test_an_end_between_two_steps_waits_for_the_publish();
     test_a_flush_waits_for_each_region();
     test_a_reset_of_the_pipeline_counts_each_op();
+    test_a_mark_of_a_job_drops_the_region_in_hand();
     test_a_stop_publishes_each_region_that_was_cut();
     ::fixy::report(::fixy::Sink::Out, "test_commit_markers: all tests passed\n");
     return 0;
