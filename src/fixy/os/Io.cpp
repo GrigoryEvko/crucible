@@ -8,9 +8,11 @@
 
 #include <fixy/os/Fs.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Quantity.h>
 #include <foundation/os/Errno.h>
 #include <foundation/os/MapWords.h>
 #include <foundation/os/PipeSignal.h>
+#include <foundation/os/RangeEnd.h>
 #include <foundation/os/Syscall.h>
 
 #include <linux/io_uring.h>
@@ -54,8 +56,12 @@ constexpr int kRingFlags = os::kMapShared | os::kMapPopulate;
     return __builtin_bit_cast(void*, address);
 }
 
+// Ends one map of a ring through the door of foundation/os/RangeEnd.h.  A range whose unmap
+// the kernel refuses with enomem waits there.  Each other refusal names a range that the ring
+// did not map, and it ends the process.
 void unmap_part(detail::RingUnmapKey key, void* address, std::size_t bytes) noexcept {
-    static_cast<void>(os::raw_syscall(::fixy::granted_call(key), address, bytes));
+    os::end_range(::fixy::granted_call(key), address, core::ByteCount{bytes}, os::RangeBacking::may_be_file,
+                  "RingMaps");
 }
 
 // True when a word of four bytes at OFFSET lies inside the first BYTES bytes.
