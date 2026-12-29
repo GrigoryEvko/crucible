@@ -17,6 +17,7 @@ judge, and the bounds are 0, so each model gets such a walk.
     own code        the walk and the refusal run no code of the program: no property for __class__ or for
                     __dict__, no __getattribute__, no __iter__, no items(), no __repr__ and no
                     hash of a class
+    changed class   a class gets an own __getattribute__ between two walks, and the second walk asks the class again
     type variable   a global typing.TypeVar gives no error and a plan
     other path      a forward that takes another path after its plan gets a plan of that path, because
                     the walk keeps the code of the forwards before
@@ -256,6 +257,22 @@ other.rate = 2.0
     return problems + ([f"the calls {wrong} are wrong"] if wrong else [])
 
 
+def judge_changed_class() -> list[str]:
+    """Give a class an own __getattribute__ between two walks, and look that the second one runs none of that code.  So what
+    a walk knows of a class ends with the walk."""
+    space = make_space(Case(
+        "RUNS = []\nclass Kind: pass\nthing = Kind()\nthing.rate = Kind.rates = [2.0]\ndef tell(self, name):\n    RUNS.append(name)\n"
+        "    return object.__getattribute__(self, name)", "thing.rate[0]", "None"))
+    problems = []
+    for step in ("first", "second"):
+        pins = ReplayPins(space["model"], frozenset())
+        problems += [f"the {step} walk runs __getattribute__ of the program for {space['RUNS']}"] if space["RUNS"] else []
+        if not any(held.parts[0][0] is vars(space["Kind"])["rates"] for held in pins.held_lists):
+            problems.append(f"the {step} walk does not hold the list of the object")
+        space["Kind"].__getattribute__ = space["tell"]
+    return problems
+
+
 def judge_type_variable() -> list[str]:
     """Let a helper of the forward read a type variable, as generic code does."""
     pins, replays = pins_of(Case("T = typing.TypeVar('T')\ndef same(value): return typing.cast(T, value)", "same(2.0)", "None"))
@@ -288,7 +305,8 @@ def main(names: list[str]) -> int:
     torch.set_num_threads(1)
     return run_cases("test_ran_code", {**{f"ran {name}": functools.partial(judge_ran, name) for name in CASES},
                                        "switch": judge_switch, "own code": judge_own_code,
-                                       "type variable": judge_type_variable, "other path": judge_other_path}, names)
+                                       "type variable": judge_type_variable, "changed class": judge_changed_class,
+                                       "other path": judge_other_path}, names)
 
 
 if __name__ == "__main__":

@@ -286,8 +286,8 @@ _C_READERS = frozenset({"attrgetter", "methodcaller"})
 # place for one forward, and puts these back.
 _ATTRIBUTE_READERS: dict[str, Any] = {name: getattr(builtins, name) for name in ("getattr", "hasattr")}
 # The fields of a class, which a metaclass of a program cannot hide.
-_CLASS_FIELDS = {name: vars(type)[name] for name in ("__dict__", "__flags__", "__module__", "__mro__", "__name__",
-                                                     "__qualname__")}
+_CLASS_FIELDS = {name: vars(type)[name] for name in ("__dict__", "__dictoffset__", "__flags__", "__module__", "__mro__",
+                                                     "__name__", "__qualname__")}
 # The methods of a module that call getattr with the names of a text.
 _MODULE_LOOKUPS = frozenset({"get_submodule", "get_parameter", "get_buffer"})
 # The functions that give a whole namespace, which code can then read by a
@@ -1778,6 +1778,30 @@ def _slots_of(cls: type) -> tuple[str, ...]:
                  for name, value in _class_field(base, "__dict__").items() if _is_a(value, types.MemberDescriptorType))
 
 
+class _ClassFacts(NamedTuple):
+    """What a walk asks a class for each of its objects.  A program can change a class, so one walk keeps the facts, and
+    the next one asks again.
+
+    Attributes:
+        slots: The names of its slots (_slots_of)
+        is_code: True when _follow_code can take its objects
+        has_dict: True when its objects have a __dict__
+        is_usual: True when CPython alone gives that __dict__, so vars() runs no code of the program
+    """
+
+    slots: tuple[str, ...]
+    is_code: bool
+    has_dict: bool
+    is_usual: bool
+
+
+def _facts_of_class(cls: type) -> _ClassFacts:
+    """The facts of a class.  Linear in the names of its bases."""
+    is_usual = (_is_a(_find_in_class(cls, "__getattribute__"), types.WrapperDescriptorType)
+                and _is_a(_find_in_class(cls, "__dict__"), types.GetSetDescriptorType))
+    return _ClassFacts(_slots_of(cls), issubclass(cls, _CODE_KINDS), _class_field(cls, "__dictoffset__") != 0, is_usual)
+
+
 def _has_only_dict_state(cls: type) -> bool:
     """True when the __dict__ of an object of a class holds its whole state.
 
@@ -2783,6 +2807,11 @@ class _Holder(NamedTuple):
     is_module: bool = False
 
 
+# The classes of the values that _PinWalk._follow_code takes, beside sys.modules.
+_CODE_KINDS = (torch.nn.Module, torch.Tensor, types.ModuleType, type, logging.Logger, *_CALLERS, *_WRAPPERS, *_C_CALLABLES,
+               *_FIXED_OBJECTS)
+
+
 class _LargeWalkError(Exception):
     """The walk reached more values or functions than one of all code takes (_MOST_VALUES, _MOST_FUNCTIONS)."""
 
@@ -2868,8 +2897,9 @@ class _PinWalk:
         # Each value that the walk followed for a read, by its id and the read.  This table holds the value, so no later
         # object gets the id, also when the walk made the value itself, such as the arguments of an itemgetter.
         self._seen: dict[tuple[int, Read | types.CodeType], Any] = {}
-        # The slots of a class, by its id.
-        self._slots: dict[int, tuple[str, ...]] = {}
+        # The facts of each class, and the names that the code of its library classes reads, by its id.
+        self._class_facts: dict[int, _ClassFacts] = {}
+        self._read_in_library: dict[int, tuple[str, ...]] = {}
         # The special methods of each class of the program that code of C gives, by the id of the class, and each
         # class that a read reached.
         self._specials: dict[int, tuple[tuple[str, Any], ...]] = {}
@@ -2881,7 +2911,7 @@ class _PinWalk:
             place = places[id(module)]
             self._add_class(type(module), _LAYER_READ)
             self.unwatched.extend(UnwatchedState(Read(ReadKind.ATTRIBUTE, name), f"{place}.{name}, a slot")
-                                  for name in _slots_of(type(module)))
+                                  for name in self._facts_for(type(module)).slots)
             self.objects[id(module)] = ObjectPin(place, module, type(module), module.__dict__)
             self.holders.append(_Holder(module.__dict__, place, _MODULE_FIELDS, set(), None, True))
             self._hold_lists_of_layer(type(module), module.__dict__, place)
@@ -2923,6 +2953,14 @@ class _PinWalk:
             self._follow_library_reads(type(cls), cls)
         self._pending.extend(filter(self._has_run, _functions_of_class(cls)))
         self.holders.append(_Holder(vars(cls), cls.__qualname__, frozenset(), set(), None))
+
+    def _facts_for(self, cls: type) -> _ClassFacts:
+        """The facts of a class, which this walk asks one time.  A table with the class as the key would ask a metaclass
+        of the program for a hash."""
+        facts = self._class_facts.get(id(cls))
+        if facts is None:
+            facts = self._class_facts[id(cls)] = _facts_of_class(cls)
+        return facts
 
     def _look_at_size(self) -> None:
         """Raise _LargeWalkError when a walk of all code passes a bound."""
@@ -3004,10 +3042,15 @@ class _PinWalk:
             self._held.add(id(value))
             self.holders.append(_Holder(namespace, place, frozenset(), set(), value if is_lazy else None))
 
+    def _dict_for(self, value: Any) -> dict[str, Any] | None:
+        """The __dict__ of an object as _dict_of gives it, with one question for each class."""
+        facts = self._facts_for(type(value))
+        return None if not facts.has_dict else vars(value) if facts.is_usual else _dict_of(value)
+
     def _hold_lazily(self, value: Any, place: str) -> None:
         """Hold the __dict__ of a tensor or of a function, and pin it only when the walked code reads a name of it.
         Most of them have no attribute of a program."""
-        if namespace := _dict_of(value):
+        if namespace := self._dict_for(value):
             self._hold(value, namespace, place, is_lazy=True)
 
     def _pin_object(self, value: Any, namespace: dict[str, Any], place: str) -> None:
@@ -3028,19 +3071,18 @@ class _PinWalk:
         self._count += 1
         self._look_at_size()
         cls = type(value)
-        if id(cls) not in self._slots:
-            # A table with the class as the key would ask a metaclass of the program for a hash.
-            self._slots[id(cls)] = _slots_of(cls)
-        if self._slots[id(cls)]:
+        facts = self._facts_for(cls)
+        if facts.slots:
             self.unwatched.append(UnwatchedState(reader, f"{place}, a value of the type {cls.__qualname__} with slots"))
-        if _is_a(value, _WRAPPERS) and (namespace := _dict_of(value)) is not None:
+        is_code = facts.is_code or value is sys.modules
+        if is_code and _is_a(value, _WRAPPERS) and (namespace := self._dict_for(value)) is not None:
             self._pin_object(value, namespace, place)
             self._hold(value, namespace, place)
-        if self._follow_code(value, reader, place):
+        if is_code and self._follow_code(value, reader, place):
             return
         self._add_class(cls, reader)
-        namespace = _dict_of(value) if cls.__dictoffset__ != 0 else None
-        if namespace is None and cls.__dictoffset__ != 0:
+        namespace = self._dict_for(value)
+        if namespace is None and facts.has_dict:
             self.unwatched.append(UnwatchedState(reader, f"{place}, a value of the type {cls.__qualname__} with an own __dict__"))
         if namespace is not None:
             self._pin_object(value, namespace, place)
@@ -3048,8 +3090,11 @@ class _PinWalk:
             # The walk takes no code of a library, but a method of a library class reads the object of the program.
             # A log changes no result, so the filters of a handler do not count.
             if not _is_a(value, logging.Filterer):
-                for name in sorted(_names_in_library(cls) & namespace.keys()):
-                    self._follow(namespace[name], reader, f"{place}.{name}")
+                if id(cls) not in self._read_in_library:
+                    self._read_in_library[id(cls)] = tuple(sorted(_names_in_library(cls)))
+                for name in self._read_in_library[id(cls)]:
+                    if name in namespace:
+                        self._follow(namespace[name], reader, f"{place}.{name}")
             if issubclass(cls, types.SimpleNamespace):
                 self.has_space = True
         if _is_a(value, (tuple, frozenset)):
