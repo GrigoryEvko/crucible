@@ -217,9 +217,13 @@
 //     - an algorithm of std over a local run whose closure captures an object of
 //       that class by a reference with no const.  A const reference is enough
 //       to read it
-//     - a chain that stores into the local after a call that takes an object of
-//       the caller, as `node.under(above).with_inputs(run)`, because live.cpp
-//       reads the borrows of a call with no question about const
+//     - a local that holds a link to the caller with no const, when a call gives
+//       a part of the local itself, as `helper.row().kept` with a member
+//       `Table* table`.  With a member `Table const* table` it compiles
+//   A name of a structured binding over a reference stands for its part when
+//   the walk cannot name the object of the part, such as an element behind a
+//   cursor (add_bound_objects).  The object can be a local, so the borrow
+//   counts as one of the frame (fail closed).
 //   An object of static or thread storage also outlives each caller.  So for a
 //   store into such an object, the walk gives the objects of the caller as
 //   origins too: a parameter by reference, a capture by reference and the
@@ -1710,6 +1714,9 @@ public:
                 tree const part = bound_part(object);
                 if (part != NULL_TREE) {
                     add_object(part, out, depth + 1);
+                    if (!names_places_) {
+                        add_bound_objects(object, reference_value(DECL_DECOMP_BASE(object)), out, depth + 1);
+                    }
                     return;
                 }
                 // A capture by reference names an object of the caller, as a
@@ -1773,6 +1780,71 @@ public:
                 return;
             default:
                 return;
+        }
+    }
+
+    // The initializer of the local reference DECL, or null when the walk noted none.  GCC
+    // keeps an initializer with a call in the statement, and not in the declaration.
+    tree reference_value(tree decl) const {
+        auto const found = reference_values_.find(DECL_UID(decl));
+        return found != reference_values_.end() ? found->second : NULL_TREE;
+    }
+
+    // True when the lvalue NODE names an object of the caller or of static storage by a path
+    // of members, elements and references, through no call.  A pointer can name a local, so a
+    // path through a pointer other than the object parameter this proves nothing.  A local
+    // reference binds one time, so its initializer goes on with the path.  Complexity: linear
+    // in the path.
+    bool names_outer_path(tree node) const {
+        for (int step = 0; step < kEscapeDepth; ++step) {
+            node = strip_conversions(node);
+            if (node == NULL_TREE || is_this_parameter(node) || is_reference_capture(node)) {
+                return node != NULL_TREE;
+            }
+            bool const is_reference = TREE_TYPE(node) != NULL_TREE && TREE_CODE(TREE_TYPE(node)) == REFERENCE_TYPE;
+            if (TREE_CODE(node) == ADDR_EXPR || TREE_CODE(node) == COMPONENT_REF || TREE_CODE(node) == ARRAY_REF) {
+                node = TREE_OPERAND(node, 0);
+            } else if (TREE_CODE(node) == INDIRECT_REF) {
+                node = strip_conversions(TREE_OPERAND(node, 0));
+                if (node == NULL_TREE || (TREE_CODE(TREE_TYPE(node)) != REFERENCE_TYPE && !is_this_parameter(node))) {
+                    return false;
+                }
+            } else if (VAR_P(node) && is_reference && !DECL_HAS_VALUE_EXPR_P(node)) {
+                node = reference_value(node);
+            } else {
+                bool const is_static = VAR_P(node) && (TREE_STATIC(node) || DECL_EXTERNAL(node));
+                return TREE_CODE(node) == PARM_DECL ? is_reference : is_static;
+            }
+        }
+        return false;
+    }
+
+    // The objects that NAME, a name of a structured binding over a reference, can name through
+    // the arm VALUE of the initializer of that reference.  The part can end with the frame
+    // when the walk cannot name its object, such as an element behind a cursor, so NAME stands
+    // for it (fail closed).  An object of the caller or of static storage is no such object
+    // when VALUE names it by its path (names_outer_path).  The initializer of
+    // `auto& [first, second] = *pointer` is the pointer itself, and it can name each object.
+    // Complexity: the walk of VALUE.
+    void add_bound_objects(tree name, tree value, std::vector<tree>& out, int depth) {
+        value = strip_conversions(value);
+        if (value != NULL_TREE && TREE_CODE(value) == COND_EXPR && depth <= kEscapeDepth) {
+            add_bound_objects(name, TREE_OPERAND(value, 1), out, depth + 1);
+            add_bound_objects(name, TREE_OPERAND(value, 2), out, depth + 1);
+            return;
+        }
+        bool const is_address = value != NULL_TREE && TREE_CODE(value) == ADDR_EXPR;
+        bool const is_pointer = value != NULL_TREE && !is_address && TREE_CODE(value) != CALL_EXPR
+                             && !is_this_parameter(value) && TREE_CODE(TREE_TYPE(value)) == POINTER_TYPE;
+        if (!is_pointer && names_outer_path(value)) {
+            return;
+        }
+        std::size_t const before = out.size();
+        if (!is_pointer) {
+            add_object(is_address ? TREE_OPERAND(value, 0) : value, out, depth + 1);
+        }
+        if (out.size() == before) {
+            out.push_back(name);
         }
     }
 
@@ -2394,6 +2466,7 @@ private:
             return;
         }
         if (TREE_CODE(TREE_TYPE(decl)) == REFERENCE_TYPE) {
+            reference_values_.emplace(DECL_UID(decl), value);
             std::vector<tree> objects;
             std::vector<tree> origins;
             add_reference_value(value, objects, origins);
@@ -2631,6 +2704,7 @@ private:
     std::unordered_map<unsigned, std::vector<tree>> local_origins_;
     std::unordered_map<unsigned, std::vector<tree>> reference_objects_;
     std::unordered_map<unsigned, std::vector<tree>> reference_origins_;
+    std::unordered_map<unsigned, tree> reference_values_;
     std::unordered_map<unsigned, std::vector<tree>> pointer_places_;
     std::unordered_map<unsigned, tree> borrowed_targets_;
     // The kept answers about the calls (add_call_answer).  The walk of one body
@@ -3254,6 +3328,11 @@ bool has_static_constant_initializer(tree decl) {
 void note_body_store(location_t location) { body_stores.insert(location); }
 
 bool holds_borrow(tree type) { return can_hold_borrow(type); }
+
+bool gives_place_for_writing(tree type) {
+    ReadClasses visited;
+    return gives_writable_place(type, visited, 0);
+}
 
 OwnedPositions held_owner_arguments(tree type) {
     type = TYPE_MAIN_VARIANT(type);

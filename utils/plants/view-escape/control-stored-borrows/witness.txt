@@ -98,6 +98,23 @@ finding const_links quarantine std-entity src/const_links.cpp:75:55 | std::initi
 finding const_links quarantine std-entity src/const_links.cpp:75:55 | std::initializer_list::end
 finding const_links quarantine raw-pointer-object src/const_links.cpp:93:17 | pointer
 
+# In the unit const_setters a setter stores a View of a local in a row of a local table or in
+# a local record, and the call that finds the row takes an object of the caller only for
+# reading.  A walk that takes each object of that call for the place of the store refuses
+# it.  A name of a structured binding over an object of the caller gives a borrow of a part of
+# that object.
+
+compile const_setters src/const_setters.cpp
+flag const_setters -freflection
+exit const_setters pass
+finding const_setters quarantine raw-pointer-object src/const_setters.cpp:33:27 | key
+finding const_setters quarantine raw-pointer-object src/const_setters.cpp:34:12 | find
+finding const_setters quarantine raw-pointer-object src/const_setters.cpp:38:19 | parent
+finding const_setters lifetime-twin unmarked-store src/const_setters.cpp:56:29 | planted::put() parameter 2 into parameter 1
+finding const_setters quarantine raw-pointer-object src/const_setters.cpp:58:86 | address
+finding const_setters quarantine raw-pointer-object src/const_setters.cpp:67:18 | found
+finding const_setters lifetime-twin unmarked-store src/const_setters.cpp:81:55 | planted::store_a_part_of_the_caller() parameter 2 into parameter 1
+
 # In the unit marked_values a mark on a parameter by value states that the callee keeps the
 # borrow of the View.  Each View that goes into a place of the caller names an array of the
 # caller or of static storage, and a View of a local goes into a local.  An object that

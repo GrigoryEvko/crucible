@@ -336,8 +336,10 @@
 //     of a View or a Ref, by a constructor that makes a View or a Ref from another one, or by
 //     a value that goes into the result.  Each other chain gives no
 //     finding, as a free function with no mark that returns a View of its argument, or a
-//     constructor with no mark (fail open).  The kind stale-borrow keeps its reading of the
-//     types for a holder that is a local.
+//     constructor with no mark (fail open).  A borrow that such a constructor changed gives
+//     none for an object that a call got only for reading, as the key of
+//     `table.for_key(key).set(run)` (loans_into).  The kind stale-borrow keeps its reading of
+//     the types for a holder that is a local.
 //     The walk does not read whether the local moves into the object of the caller after
 //     the store, so such a call is a finding (fail closed), as a marked one is.  A callee
 //     with no body in the unit tells nothing with no mark (fail open).  The units
@@ -1508,6 +1510,7 @@ struct Loan {
     bool is_class_borrow = false;  // a borrow class that a door gave, as a View or a Ref, and no reference
     bool is_self = false;  // a loan of an object that holds a borrow of itself (stores_own_part)
     bool is_guess = false;  // only the types tell that a call carried the borrow on (the borrows of a local)
+    bool is_changed = false;  // a View or a Ref took the borrow from a different View or Ref (changes_borrow)
     bool is_lent = false;  // a call proves that its result names storage of its argument (the temporaries)
     unsigned closure = 0;  // the closure and the field of a capture
     unsigned field = 0;
@@ -1520,8 +1523,8 @@ struct Loan {
 
     auto key(location_t location) const {
         return std::make_tuple(place, named, static_cast<int>(source), is_unique, is_erased, is_moved, is_class_borrow,
-                               is_guess, is_lent, closure, field, route, direct, targets, types, store.tied(),
-                               static_cast<unsigned>(location));
+                               is_guess, is_changed, is_lent, closure, field, route, direct, targets, types,
+                               store.tied(), static_cast<unsigned>(location));
     }
 };
 
@@ -2661,22 +2664,29 @@ private:
         if (is_guessed_borrow(result, held)) {
             return Guess::direct;
         }
-        return is_sure_borrow(callee, index, result, held, parameter) ? Guess::none : Guess::types;
+        bool const is_sure = is_sure_borrow(callee, index, result, held, parameter)
+                          || changes_borrow(callee, index, result, held, parameter);
+        return is_sure ? Guess::none : Guess::types;
+    }
+
+    // True when only this proves the borrow of the argument at INDEX: CALLEE is a constructor
+    // of a View or a Ref, and the argument is a View or a Ref too.  The target of the new one
+    // comes from it, as the View of a run comes from the View of a run with a fixed count.
+    static bool changes_borrow(tree callee, int index, tree result, tree held, tree parameter) {
+        return index > 0 && callee != NULL_TREE && held != NULL_TREE && DECL_CONSTRUCTOR_P(callee)
+            && is_borrow_class(held) && is_borrow_class(DECL_CONTEXT(callee))
+            && !is_marked_argument(callee, static_cast<std::size_t>(index))
+            && !is_sure_borrow(callee, index, result, held, parameter);
     }
 
     // True when the types prove that the result borrows an argument with no mark (the
     // borrows of a local).  A door of an object that can hold no borrow gives a borrow of
     // that object, and a door of a View or a Ref gives a borrow of its target.  An object
-    // that a door consumes gives a borrow that it holds.  A constructor of a View or a Ref
-    // takes its target from the View or the Ref that it gets, as the View of a run does
-    // from the View of a run with a fixed count.  A result that can hold an object of the
-    // class of a value takes the value into itself, as some() does.
+    // that a door consumes gives a borrow that it holds.  A result that can hold an object
+    // of the class of a value takes the value into itself, as some() does.
     static bool is_sure_borrow(tree callee, int index, tree result, tree held, tree parameter) {
         if (callee == NULL_TREE || held == NULL_TREE) {
             return false;
-        }
-        if (index > 0 && DECL_CONSTRUCTOR_P(callee) && is_borrow_class(held) && is_borrow_class(DECL_CONTEXT(callee))) {
-            return true;
         }
         if (index == 0 && DECL_IOBJ_MEMBER_FUNCTION_P(callee) && !DECL_CONSTRUCTOR_P(callee)) {
             bool const is_consumed = FUNCTION_RVALUE_QUALIFIED(TREE_TYPE(callee));
@@ -2901,7 +2911,8 @@ private:
             // A door of an object and a constructor carry on the borrow that they get.  Of
             // each other call, only a mark tells which argument its result names.
             bool const is_carried = is_lent || is_constructor || is_door_object(callee, index);
-            add_indices(found, passed_loans(lent, result, is_guess, is_carried));
+            bool const is_changed = !lent.empty() && changes_borrow(callee, index, result, held, parameter_type);
+            add_indices(found, passed_loans(lent, result, is_guess, is_carried, is_changed));
         }
         return found;
     }
@@ -2938,18 +2949,21 @@ private:
     // tell that it carries them (the borrows of a local).  Without IS_CARRIED, the result
     // can name a different argument, so no loan keeps the fact is_lent.  A loan that can
     // name no target of RESULT loses it too: a door of a Ref in a temporary gives the
-    // object behind the Ref, and no storage of the temporary.
-    std::vector<int> passed_loans(const std::vector<int>& lent, tree result, bool is_guess, bool is_carried) {
+    // object behind the Ref, and no storage of the temporary.  With IS_CHANGED, the call
+    // changes a View or a Ref into a different one (changes_borrow).
+    std::vector<int> passed_loans(const std::vector<int>& lent, tree result, bool is_guess, bool is_carried,
+                                  bool is_changed) {
         std::vector<int> found;
         for (int source : lent) {
             Loan passed = loans_[source];
             bool const is_named = passed.types.empty() || can_name_one_object(types_named_by(result), passed.types);
             bool const is_kept = is_carried && is_named;
-            if (!is_guess && (is_kept || !passed.is_lent)) {
+            if (!is_guess && (is_kept || !passed.is_lent) && (passed.is_changed || !is_changed)) {
                 add_index(found, source);
                 continue;
             }
             passed.is_guess = passed.is_guess || is_guess;
+            passed.is_changed = passed.is_changed || is_changed;
             passed.is_lent = passed.is_lent && is_kept;
             add_index(found, add_derived_loan(std::move(passed), source));
         }
@@ -7497,6 +7511,38 @@ private:
         }
     }
 
+    // True when a call gave the argument KEPT, and that call got the object at PLACE only for
+    // reading, as the key of `table.for_key(key).set(run)`.  Then the result names a different
+    // object, unless a const object of the class can give a place for writing
+    // (gives_place_for_writing).  A mark or a door that proves the borrow of the object keeps
+    // it.  Complexity: linear in the loans of the argument, and the walk of the class.
+    bool is_lent_for_reading(const Argument& kept, int place) const {
+        bool is_found = false;
+        for (int index : kept.loans) {
+            const Loan& loan = loans_[index];
+            if (loan.place == kNoPlace || !places_.holds(loan.place, place)) {
+                continue;
+            }
+            if (loan.is_unique || loan.is_lent) {
+                return false;
+            }
+            is_found = true;
+        }
+        return is_found && !gives_place_for_writing(places_.type(place));
+    }
+
+    // The loans of LENT that a store through KEPT can give to the object at PLACE.  An object
+    // that a call got only for reading takes no borrow that a View or a Ref took from a
+    // different one.  The rule keeps each other loan there, so a const_cast in the callee
+    // still gives a finding for a borrow with a direct proof (fail closed).
+    std::vector<int> loans_into(const Argument& kept, int place, std::vector<int> lent) const {
+        auto const is_changed = [this](int loan) { return loans_[loan].is_changed; };
+        if (std::any_of(lent.begin(), lent.end(), is_changed) && is_lent_for_reading(kept, place)) {
+            lent.erase(std::remove_if(lent.begin(), lent.end(), is_changed), lent.end());
+        }
+        return lent;
+    }
+
     // A call that can store a borrow of one argument in the object of a different
     // argument, a holder (the stores of a borrow).  A holder of the caller, through a
     // parameter by a reference or a pointer, gives the effect on that parameter a
@@ -7535,7 +7581,7 @@ private:
                     if (is_object_of_caller(place)) {
                         std::vector<int> const lent =
                             loans_of_argument(given.node, given.parameter, kept.held, false, -1, false);
-                        note_frame_stores(place, lent, given, call);
+                        note_frame_stores(place, loans_into(kept, place, lent), given, call);
                         if (holder_parameter(place) >= 0) {
                             add_store_steps(place, steps);
                             note_sibling_borrows(place, lent, call);

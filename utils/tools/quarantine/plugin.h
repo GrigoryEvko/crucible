@@ -2292,7 +2292,8 @@ void note_body_store(location_t location);
 // class of the base that states names_data_bytes{} of foundation/core/Frame.h
 // and has no public member function that can give an object back, the class
 // whose statement the walk of an erased object trusts: its pointers to void name
-// data bytes and no object of the program.
+// data bytes and no object of the program.  gives_place_for_writing() is true when a const
+// object of TYPE can give a place that the code can write (gives_writable_place).
 bool holds_borrow(tree type);
 OwnedPositions held_owner_arguments(tree type);
 bool is_borrow_class(tree type);
@@ -2306,6 +2307,7 @@ bool is_outside_owner(tree type);
 tree outside_run_core(tree type);
 bool states_its_storage(tree type);
 bool states_data_bytes(tree type);
+bool gives_place_for_writing(tree type);
 void set_wide_borrows(bool is_wide);
 
 // route.cpp: the family borrow route, how a borrow of one type reaches an object

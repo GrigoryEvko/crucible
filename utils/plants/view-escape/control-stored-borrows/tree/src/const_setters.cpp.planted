@@ -1,0 +1,92 @@
+// A setter stores a View of a local in a row of a local table, and the call that finds the row
+// takes an object of the caller only for reading: a key, an entry, an address and the parent
+// of a record.  The row is no part of that object, so each store is correct.  And a name of a
+// structured binding names a part of an object of the caller or of static storage by its
+// path, so a borrow of the part can go to the caller.
+#include <foundation/core/Array.h>
+#include <foundation/core/Region.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using View = fc::View<int const>;
+using Numbers = fc::FixedArray<int, 4>;
+
+struct Entry {
+    View kept{};
+    unsigned long key = 0;
+
+    void set(View run) noexcept { kept = run; }
+};
+
+struct Key {
+    int number = 0;
+};
+
+struct Table {
+    Entry left{};
+    Entry right{};
+
+    Entry& for_key(Key const& key) noexcept { return key.number == 0 ? left : right; }
+    Entry& like(Entry const& entry) noexcept { return left.key == entry.key ? left : right; }
+    Entry& at(void const* key) noexcept { return key == this ? left : right; }
+    Entry* find(Entry const& entry) noexcept { return left.key == entry.key ? &left : &right; }
+};
+
+struct Record {
+    Record const* parent = nullptr;
+    View inputs{};
+
+    Record& under(Record const& above) noexcept {
+        parent = &above;
+        return *this;
+    }
+    Record& with_inputs(View run) noexcept {
+        inputs = run;
+        return *this;
+    }
+};
+
+struct Row {
+    Numbers numbers{};
+    View note{};
+};
+
+void put(Entry& entry, View run) noexcept { entry.kept = run; }
+
+unsigned long set_a_row_beside_a_key(Key const& key, Entry const& given, void const* address) noexcept {
+    Numbers const local{};
+    Table table{};
+    table.for_key(key).set(local.view());
+    table.like(given).set(local.view());
+    table.at(address).set(local.view());
+    put(table.like(given), local.view());
+    Entry& row = table.like(given);
+    row.set(local.view());
+    Entry* const found = table.find(given);
+    found->set(local.view());
+    return table.left.kept.size();
+}
+
+unsigned long set_a_record_below_its_parent(Record& above) noexcept {
+    Numbers const local{};
+    Record record{};
+    record.under(above).with_inputs(local.view()).under(above);
+    Record& name = record.under(above);
+    name.with_inputs(local.view());
+    return record.inputs.size();
+}
+
+void store_a_part_of_the_caller(View& out, Row const& given) noexcept {
+    auto const& [numbers, note] = given;
+    out = numbers.view();
+    Row const& row = given;
+    auto const& [again, more] = row;
+    out = again.view();
+    static constexpr Row fixed{};
+    auto const& [first, last] = fixed;
+    out = first.view();
+}
+
+}  // namespace planted
