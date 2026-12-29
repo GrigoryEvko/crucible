@@ -5,14 +5,16 @@
 // The cases commit a file with each commit, keep an entry with the keep
 // commit, end a file after a failed sync with no entry and no second sync,
 // end a file after a failed link, abandon a file, run two writers of one
-// name in two processes, one of which ends before its commit, and link a
-// file with no name through the magic link of its descriptor.  Each case
-// lists the directory, so a case also finds a name that a step left.
+// name in two processes, one of which ends before its commit, run two writers
+// of one name at the same time, and link a file with no name through the magic
+// link of its descriptor.  Each case lists the directory, so a case also finds
+// a name that a step left.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <fixy/os/Fs.h>
+#include <fixy/os/Process.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/Directory.h>
 #include <foundation/os/EntryName.h>
@@ -313,6 +315,52 @@ write_whole(fs::TemporaryDirectory const& owner, fixy::CText name, fixy::View<st
     return 0;
 }
 
+// Two processes write one entry at the same time, again and again, and each
+// removes the entry before each write.  A write keeps an entry that it finds,
+// and then replaces it, as the store does with an object that another writer
+// put there.  Each write passes, for each order of the steps of the two.  A
+// reader sees the whole bytes of one of the two, or no entry.  After the two end,
+// the directory holds the entry and no other name.
+[[nodiscard]] int check_two_writers_at_one_time() {
+    fs::TemporaryDirectory const dir = make_owner();
+    Contents const old_bytes = contents_of(kOldText);
+    Contents const new_bytes = contents_of(kNewText);
+    auto const is_whole = [&dir, &old_bytes, &new_bytes] {
+        fixy::Option<Contents> const entry = read_entry(dir.ref(), "object");
+        return entry.is_none_or([&old_bytes, &new_bytes](Contents const& read) {
+            return fixy::equal(read.view(), old_bytes.view()) || fixy::equal(read.view(), new_bytes.view());
+        });
+    };
+    auto const write_again_and_again = [&dir, &is_whole](Contents const& bytes) {
+        for (std::size_t round = 0; round < 40; ++round) {
+            static_cast<void>(fs::unlink_at(kCtx, dir.ref(), "object").is_ok());
+            fixy::Result<fs::ReplaceOutcome, fs::DurableFault> const placed =
+                write_whole<Keep>(dir, "object", bytes.view());
+            bool const is_kept =
+                placed.is_ok_and([](fs::ReplaceOutcome outcome) { return outcome == fs::ReplaceOutcome::kept_entry; });
+            if (placed.is_err()) fixy::fatal("a write of one of two writers failed");
+            if (is_kept && write_whole<Rename>(dir, "object", bytes.view()).is_err()) {
+                fixy::fatal("a replace of one of two writers failed");
+            }
+            if (!is_whole()) fixy::fatal("the entry of two writers holds other bytes");
+        }
+    };
+    fixy::process::Child first = fixy::process::spawn_child(kCtx, [&write_again_and_again, &old_bytes] {
+                                     write_again_and_again(old_bytes);
+                                 }).expect("the test starts a child");
+    fixy::process::Child second = fixy::process::spawn_child(kCtx, [&write_again_and_again, &new_bytes] {
+                                      write_again_and_again(new_bytes);
+                                  }).expect("the test starts a child");
+    bool const is_first_good =
+        fixy::process::wait(std::move(first)).expect("the test waits for its child").is_exit_with(0);
+    bool const is_second_good =
+        fixy::process::wait(std::move(second)).expect("the test waits for its child").is_exit_with(0);
+    if (!is_first_good || !is_second_good) return 67;
+    if (read_entry(dir.ref(), "object").is_none() || !is_whole()) return 68;
+    if (entry_count(dir) != 1) return 69;
+    return 0;
+}
+
 }  // namespace
 
 int main() {
@@ -323,6 +371,7 @@ int main() {
     if (failed == 0) failed = check_name_is_one_final_name();
     if (failed == 0) failed = check_abandon_leaves_no_entry();
     if (failed == 0) failed = check_two_writers_of_one_name();
+    if (failed == 0) failed = check_two_writers_at_one_time();
     if (failed == 0) failed = check_links_through_the_descriptor();
     if (failed != 0) {
         fixy::report(fixy::Sink::Err, "test_os_durable_file: check {} failed\n", failed);
