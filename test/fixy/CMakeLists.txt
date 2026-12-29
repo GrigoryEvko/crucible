@@ -8980,7 +8980,7 @@ fixy_neg_compile_test(neg_channel_freed_captures_this
   "use of deleted function .void fixy::concurrent::detail::consumer_lane_doors<fixy::concurrent::ChannelForm::lanes, T, Handle, Lane>::try_receive_freeing\\(Freed&&\\)"
   "\\].: if the body captures this, capture only the member that it needs, as in \\[&count = count_\\]")
 fixy_neg_compile_test(neg_merge_channel_freed_captures_this
-  "use of deleted function .void fixy::concurrent::MergeConsumer<Channel>::try_receive_freeing\\("
+  "use of deleted function .void fixy::concurrent::MergeConsumer<Channel, Scope>::try_receive_freeing\\("
   "\\].: if the body captures this, capture only the member that it needs, as in \\[&count = count_\\]")
 # The gate of freed reads no parameter, so a freed that takes the index by value passes
 # only when it can keep no View (LaneFreedCall of fixy/concurrent/LaneRing.h).
