@@ -14,6 +14,7 @@
 #include "PlanPacking.h"
 
 #include <crucible/CKernel.h>
+#include <crucible/CommitMarkers.h>
 #include <crucible/HostPurgeTurn.h>
 #include <crucible/SchemaTable.h>
 #include <crucible/ValidatedOp.h>
@@ -1373,10 +1374,11 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
     detail::HostPurgeTurn purge{ctx};
 
     // The packing in hand: one while the step of the loop is Pack, and else none.  The
-    // stage takes no message before the publish of its region, so the regions and the
-    // markers keep their order.
+    // markers that come in that time stand behind its region.  The stage joins them,
+    // and it commits them after the publish (crucible/CommitMarkers.h).
     using detail::bg_pipeline::RunningPacking;
     ::fixy::Option<RunningPacking> running{};
+    detail::CommitMarkers markers{};
     // Keeps a packing that is not finished, or publishes the region.
     const auto keep_or_publish = [&owner, &ctx, &running](RegionPacker::Step packed, StreamPoint reset_point,
                                                           IterationDetector::ForwardOwner forward) noexcept {
@@ -1391,20 +1393,38 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
                 return StageStep::Next;
             });
     };
-    // Takes one step of the packing in hand.  A reset makes its region stale, and the
-    // memory of the region then ends here.
+    // Takes one step of the packing in hand, and it is true while the packing goes on.  A
+    // reset makes its region stale, and the memory of the region then ends here.
     const auto pack_on = [&owner, &ctx, &running, &keep_or_publish]() noexcept {
         RunningPacking in_hand = running.take().expect("the step Pack comes with a packing in hand");
-        if (in_hand.reset_point != owner.requested_reset()) return StageStep::Next;
+        if (in_hand.reset_point != owner.requested_reset()) return false;
         const ::foundation::effects::cap::Nondet nondet =
             ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx);
         return keep_or_publish(
-            RegionPacker::step(std::move(in_hand.packing), ctx.cap().alloc, nondet,
-                               ::fixy::time::SpinDeadline::after(nondet, detail::bg_pipeline::kPackingStep)),
-            in_hand.reset_point, in_hand.forward);
+                   RegionPacker::step(std::move(in_hand.packing), ctx.cap().alloc, nondet,
+                                      ::fixy::time::SpinDeadline::after(nondet, detail::bg_pipeline::kPackingStep)),
+                   in_hand.reset_point, in_hand.forward)
+            == StageStep::Pack;
     };
 
-    const auto publish_message = [&owner, &idle, &ctx, &keep_or_publish](::fixy::Box<BgGraphPublish> item) noexcept {
+    // The marker sits strictly after every publish message from the same and earlier
+    // batches, so the release and the bump happen after every publish before it.  A
+    // reset does not drop a marker, so its floor releases records on each side of a
+    // reset.  The release comes first, so a caller that sees the count after a flush
+    // sees the tail too.  The bump's release pairs with the foreground's acquire load.
+    const auto commit_marker = [&owner, &ctx](BgGraphCommit const& commit) noexcept {
+        owner.release_meta_log(PublishStage{}, commit.meta_floor);
+        owner.release_tails(PublishStage{}, commit.tail_floor);
+        (void)owner.total_processed.bump_by(PublishStage{}.prove_sole_writer<PublishStageTag>(), commit.commit_count);
+        // The count comes first, and then the notify wakes each flush that parks, only
+        // when the count reaches the target of the flushes (BackgroundThread::flush).
+        // So a flush over many batches pays one wake.
+        owner.notify_settled_flushes_(ctx);
+        owner.provision_meta_log(PublishStage{});
+    };
+
+    const auto publish_message = [&owner, &idle, &ctx, &keep_or_publish,
+                                  &commit_marker](::fixy::Box<BgGraphPublish> item) noexcept {
         idle.reset();
 
         // The stage takes the message out of its Box, so it holds the message
@@ -1436,24 +1456,8 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
                     return keep_or_publish(RegionPacker::start(ctx.cap().alloc, std::move(parts)), reset_point,
                                            forward);
                 },
-                [&owner, &ctx](BgGraphCommit commit) noexcept {
-                    // The marker sits strictly after every publish message from
-                    // the same and earlier batches, so the release and the bump
-                    // happen after every publish above.  A reset does not drop a
-                    // marker, so its floor releases records on each side of a
-                    // reset.  The release comes first, so a caller that sees the
-                    // count after a flush sees the tail too.  The bump's release
-                    // pairs with the foreground's acquire load.
-                    owner.release_meta_log(PublishStage{}, commit.meta_floor);
-                    owner.release_tails(PublishStage{}, commit.tail_floor);
-                    (void)owner.total_processed.bump_by(PublishStage{}.prove_sole_writer<PublishStageTag>(),
-                                                        commit.commit_count);
-                    // The count comes first, and then the notify wakes each flush
-                    // that parks, only when the count reaches the target of the
-                    // flushes (BackgroundThread::flush).  So a flush over many
-                    // batches pays one wake.
-                    owner.notify_settled_flushes_(ctx);
-                    owner.provision_meta_log(PublishStage{});
+                [&commit_marker](BgGraphCommit commit) noexcept {
+                    commit_marker(commit);
                     return StageStep::Next;
                 });
     };
@@ -1464,7 +1468,8 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
     // created the log (MetaLog::FIRST_SEGMENTS).
     owner.provision_meta_log(PublishStage{});
     // A receive in the check of a park can take an item or the end of the
-    // channel.  The stage keeps it here, and the next turn handles it first.
+    // channel, and a turn with a packing in hand can take a region or the end.
+    // The stage keeps it here, and the next turn with no packing handles it first.
     using Received = decltype(in.try_receive(ctx));
     ::fixy::Option<Received> stashed{};
     // The check of a park, after the stage stores parked and runs the heavy
@@ -1481,7 +1486,7 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
                            &mailbox = std::as_const(owner.owner_mailbox_)](decltype(in.inner_)& consumer) noexcept {
         Received received = consumer.try_receive(ctx);
         const bool is_item_or_end = !received.template is<::fixy::concurrent::RingEmpty>();
-        // The stage took the receive of its last park before this one, so the stash is empty.
+        // The step Park comes only from an empty channel, after the turn that took the stash.
         if (is_item_or_end) stashed.fill(std::move(received));
         return is_item_or_end || has_owner_job_(PublishStage{}, mailbox);
     };
@@ -1489,11 +1494,12 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
     while (step != StageStep::End) {
         owner.serve_owner_mailbox_(PublishStage{});
         if (step == StageStep::Pack) {
-            step = pack_on();
+            // A region or the end of the input that comes now stays in the stash.
+            const bool goes_on = detail::take_packing_turn(ctx, in, markers, stashed, pack_on, commit_marker);
+            step = goes_on ? StageStep::Pack : StageStep::Next;
         } else {
             // The receive wakes the build stage when that stage waits for room.
-            step = (stashed.is_some() ? stashed.take().expect("the stage kept a receive of its park")
-                                      : in.try_receive(ctx))
+            step = (stashed.is_some() ? stashed.take().expect("the stage kept a receive") : in.try_receive(ctx))
                        .match(publish_message, park, end);
         }
         // Each message and each step of a packing ends a batch of the publish stage.

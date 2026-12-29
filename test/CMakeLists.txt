@@ -421,6 +421,9 @@ crucible_test(test_background_thread_refused_ops)
 crucible_test(test_background_thread_refused_works)
 crucible_test(test_background_thread_start_stop)
 crucible_test(test_background_thread_long_forward)
+# The publish stage takes the commit markers between two steps of a packing, and it
+# commits them after the publish of the region in hand.
+crucible_test(test_commit_markers)
 # A steady loop of records wakes no drain, and a record after a park of the
 # drain pays one wake, which the drain counts.
 crucible_test(test_background_thread_record_wakes)

@@ -1,0 +1,348 @@
+// The commit markers that wait while the publish stage packs a region
+// (crucible/CommitMarkers.h).
+//
+// The first tests drive the turn of the stage with a script in the place of the channel, so
+// each marker, a region, the end of the stream and a reset come at a stated turn.  A
+// commit must hold the count of each marker that the stage took, and it must come after the
+// publish of the region in front of the markers.
+//
+// The last tests run the pipeline over regions whose packing takes many steps.  A flush
+// returns after the publish of each region that the detect stage cut, also when a reset or a
+// stop comes while the stage packs.
+
+#include <crucible/BackgroundThread.h>
+#include <crucible/CommitMarkers.h>
+#include <crucible/ScalarTail.h>
+#include <crucible/ValidatedOp.h>
+#include <fixy/Aliases.h>
+#include <fixy/Core.h>
+#include <fixy/Ctx.h>
+#include <fixy/check/Check.h>
+#include <fixy/concurrent/ChannelEnd.h>
+#include <foundation/effects/Effect.h>
+
+#include "test_harness.h"
+#include "trace_rig.h"
+
+#include <cstdint>
+#include <utility>
+
+namespace {
+
+using crucible::BackgroundThread;
+using crucible::BgGraphCommit;
+using crucible::MetaIndex;
+using crucible::TailRecord;
+using crucible::detail::CommitMarkers;
+
+constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
+
+// The marker with a number, from 1.  Each count is different, so a marker that is lost, or that
+// counts two times, changes the sum.
+[[nodiscard]] constexpr BgGraphCommit marker_of(uint32_t number) noexcept {
+    return BgGraphCommit{
+        .commit_count = number, .meta_floor = MetaIndex{uint64_t{number} * 10}, .tail_floor = TailRecord{number * 3}};
+}
+
+// The sum of the counts of the first markers.
+[[nodiscard]] constexpr uint64_t count_of_first(uint32_t markers) noexcept {
+    return uint64_t{markers} * (uint64_t{markers} + 1) / 2;
+}
+
+// A region of a script holds no graph.
+struct ScriptRegion final {};
+struct ScriptMessage final {
+    ::fixy::OneOf<ScriptRegion, BgGraphCommit> payload;
+};
+using Item = ::fixy::Box<ScriptMessage>;
+using Received = ::fixy::concurrent::Received<Item>;
+
+// The input of a script: some markers, then perhaps a region and more markers, and then the end
+// of the stream, or an empty channel.
+struct Script final {
+    uint32_t markers_before = 0;
+    bool has_region = false;
+    uint32_t markers_after = 0;
+    bool has_end = false;
+};
+
+class ScriptInput final {
+public:
+    explicit ScriptInput(Script const& script) noexcept : script_{script} {}
+
+    template <class Ctx>
+    [[nodiscard]] Received try_receive(Ctx const& /*ctx*/) noexcept {
+        if (markers_ < script_.markers_before) return give_marker_();
+        if (script_.has_region && !gave_region_) {
+            gave_region_ = true;
+            return Received{
+                ::fixy::mint_box<ScriptMessage>(kTest.cap().alloc, ScriptMessage{.payload = ScriptRegion{}})};
+        }
+        if (markers_ < script_.markers_before + script_.markers_after) return give_marker_();
+        if (script_.has_end) return Received{::fixy::concurrent::StreamEnded{}};
+        return Received{::fixy::concurrent::RingEmpty{}};
+    }
+
+    // The markers that the stage took.
+    [[nodiscard]] uint32_t taken_markers() const noexcept { return markers_; }
+
+private:
+    [[nodiscard]] Received give_marker_() noexcept {
+        ++markers_;
+        return Received{
+            ::fixy::mint_box<ScriptMessage>(kTest.cap().alloc, ScriptMessage{.payload = marker_of(markers_)})};
+    }
+
+    Script script_;
+    uint32_t markers_ = 0;
+    bool gave_region_ = false;
+};
+
+// What the stage of a script did.
+struct Ledger final {
+    uint64_t processed = 0;
+    uint32_t published = 0;
+    uint32_t stale = 0;
+    uint32_t turns = 0;
+    MetaIndex meta_floor{0};
+    TailRecord tail_floor{};
+    bool is_ended = false;
+};
+
+// Runs the loop of the publish stage over a script, with a packing in hand at its start.  A packing
+// takes a number of steps.  A reset comes before a step of the first packing, or never with none.
+// Each commit has the count of all markers that the stage took, so no marker is lost or late.
+[[nodiscard]] Ledger run_script(Script const& script, uint32_t steps, ::fixy::Option<uint32_t> reset_before) {
+    ScriptInput input{script};
+    CommitMarkers markers{};
+    ::fixy::Option<Received> stashed{};
+    Ledger ledger{};
+    uint32_t steps_left = steps;
+    bool is_packing = true;
+
+    auto const commit = [&ledger, &input, &is_packing, &script](BgGraphCommit const& marker) noexcept {
+        CRUCIBLE_TEST_ASSERT(kTest, !is_packing && "a marker waits for the publish of the region in hand");
+        uint32_t const regions_before = input.taken_markers() > script.markers_before ? 2 : 1;
+        CRUCIBLE_TEST_ASSERT(kTest, ledger.published + ledger.stale >= regions_before
+                                        && "a marker waits for each region in front of it");
+        ledger.processed += marker.commit_count;
+        ledger.meta_floor = marker.meta_floor;
+        ledger.tail_floor = marker.tail_floor;
+        CRUCIBLE_TEST_ASSERT(kTest, ledger.processed == count_of_first(input.taken_markers()));
+        CRUCIBLE_TEST_ASSERT(kTest, marker.meta_floor == marker_of(input.taken_markers()).meta_floor);
+        CRUCIBLE_TEST_ASSERT(kTest, marker.tail_floor == marker_of(input.taken_markers()).tail_floor);
+    };
+    auto const pack_on = [&ledger, &steps_left, &is_packing, reset_before, steps]() noexcept {
+        for (uint32_t const step : reset_before) {
+            if (ledger.published + ledger.stale == 0 && steps - steps_left == step) {
+                ++ledger.stale;
+                is_packing = false;
+                return false;
+            }
+        }
+        if (--steps_left != 0) return true;
+        ++ledger.published;
+        is_packing = false;
+        return false;
+    };
+
+    for (;;) {
+        ++ledger.turns;
+        if (is_packing) {
+            static_cast<void>(crucible::detail::take_packing_turn(kTest, input, markers, stashed, pack_on, commit));
+            continue;
+        }
+        Received received =
+            stashed.is_some() ? stashed.take().expect("the test above found the stash") : input.try_receive(kTest);
+        bool const goes_on = std::move(received).match(
+            [&commit, &is_packing, &steps_left, steps](Item item) noexcept {
+                item->payload.match(
+                    [&is_packing, &steps_left, steps](ScriptRegion const&) noexcept {
+                        is_packing = true;
+                        steps_left = steps;
+                    },
+                    [&commit](BgGraphCommit const& marker) noexcept { commit(marker); });
+                return true;
+            },
+            [](::fixy::concurrent::RingEmpty) noexcept { return false; },
+            [&ledger](::fixy::concurrent::StreamEnded) noexcept {
+                ledger.is_ended = true;
+                return false;
+            });
+        if (!goes_on) return ledger;
+    }
+}
+
+// The counts of waiting markers around the ones that matter: none, one, one turn, one past a turn,
+// and more than the channel holds.
+constexpr ::fixy::FixedArray<uint32_t, 6> kWaiting{0U, 1U, 63U, 64U, 65U, 200U};
+constexpr ::fixy::FixedArray<uint32_t, 3> kSteps{1U, 2U, 119U};
+
+// Each marker counts one time, for each count of waiting markers and each length of a packing.
+void test_the_count_is_right_after_each_marker() {
+    for (uint32_t const waiting : kWaiting.view()) {
+        for (uint32_t const steps : kSteps.view()) {
+            Ledger const ledger = run_script(Script{.markers_before = waiting}, steps, ::fixy::none);
+            CRUCIBLE_TEST_ASSERT(kTest, ledger.processed == count_of_first(waiting));
+            CRUCIBLE_TEST_ASSERT(kTest, ledger.published == 1 && ledger.stale == 0 && !ledger.is_ended);
+        }
+    }
+}
+
+// With enough steps, the stage takes all markers of a long packing, and one commit holds them.  So
+// the build stage never waits for room behind the packing: a turn of a packing for each step, one
+// turn that finds the channel empty, and no turn for a marker.
+void test_a_long_packing_leaves_no_marker_in_the_channel() {
+    Ledger const ledger = run_script(Script{.markers_before = 200}, 119, ::fixy::none);
+    CRUCIBLE_TEST_ASSERT(kTest, ledger.turns == 119 + 1);
+}
+
+// A region that comes while the stage packs keeps its place: the markers before it count before its
+// publish, and the markers after it count after the publish.
+void test_a_region_keeps_its_place() {
+    for (uint32_t const before : kWaiting.view()) {
+        for (uint32_t const after : kWaiting.view()) {
+            for (uint32_t const steps : kSteps.view()) {
+                Script const script{.markers_before = before, .has_region = true, .markers_after = after};
+                Ledger const ledger = run_script(script, steps, ::fixy::none);
+                CRUCIBLE_TEST_ASSERT(kTest, ledger.published == 2);
+                CRUCIBLE_TEST_ASSERT(kTest, ledger.processed == count_of_first(before + after));
+            }
+        }
+    }
+}
+
+// A reset before any step ends the first packing with no publish.  The markers count, and the region
+// after them gets its own packing.
+void test_a_reset_between_two_steps_keeps_the_markers() {
+    constexpr uint32_t kPackingSteps = 5;
+    for (uint32_t const waiting : kWaiting.view()) {
+        for (uint32_t step = 0; step < kPackingSteps; ++step) {
+            Script const script{.markers_before = waiting, .has_region = true, .markers_after = waiting};
+            Ledger const ledger = run_script(script, kPackingSteps, ::fixy::some(step));
+            CRUCIBLE_TEST_ASSERT(kTest, ledger.stale == 1 && ledger.published == 1);
+            CRUCIBLE_TEST_ASSERT(kTest, ledger.processed == count_of_first(2 * waiting));
+        }
+    }
+}
+
+// The end of the stream that comes while the stage packs waits for the publish and the markers.
+void test_an_end_between_two_steps_waits_for_the_publish() {
+    for (uint32_t const waiting : kWaiting.view()) {
+        for (uint32_t const steps : kSteps.view()) {
+            Script const script{.markers_before = waiting, .has_end = true};
+            Ledger const ledger = run_script(script, steps, ::fixy::none);
+            CRUCIBLE_TEST_ASSERT(kTest, ledger.is_ended && ledger.published == 1);
+            CRUCIBLE_TEST_ASSERT(kTest, ledger.processed == count_of_first(waiting));
+        }
+    }
+}
+
+// The ops of one iteration.  The packing of its slots takes many steps in each build.
+constexpr uint64_t kPeriod = 12000;
+constexpr uint64_t kIterations = 6;
+
+struct Published final {
+    ::fixy::Atomic<uint32_t> regions{0U};
+    void on_region_ready(crucible::MakeRegionCtx const& /*ctx*/, BackgroundThread::PublishStage const& /*stage*/,
+                         BackgroundThread::PublishedRegion const& /*ready*/) noexcept {
+        static_cast<void>(regions.fetch_add_acq_rel(1U));
+    }
+};
+
+// Records some iterations of the loop.  Each op makes one tensor, which the next op reads.  The program
+// waits while the ring is full, so the ring refuses no op.
+void record_iterations(crucible::test::TraceRig& rig, uint64_t iterations) {
+    for (uint64_t op = 0; op < iterations * kPeriod; ++op) {
+        uint64_t const place = op % kPeriod;
+        ::fixy::FixedArray<crucible::TensorMeta, 2> const records{
+            crucible::test::synthetic_meta(crucible::SyntheticAddress{(place == 0 ? 1 : place) << 24}),
+            crucible::test::synthetic_meta(crucible::SyntheticAddress{(place + 1) << 24})};
+        crucible::TraceRing::Entry entry{};
+        entry.schema_hash = crucible::SchemaHash{0x1000 + place};
+        entry.shape_hash = crucible::ShapeHash{0x9000 + place};
+        entry.num_inputs = 1;
+        entry.num_outputs = 1;
+        while (!rig.has_room())
+            CRUCIBLE_SPIN_PAUSE;
+        CRUCIBLE_TEST_ASSERT(kTest, crucible::test::with_synthetic_op(
+                                        entry, records, 2, [&rig](crucible::ValidatedOp const& op_to_record) noexcept {
+                                            return rig.record(op_to_record);
+                                        }));
+    }
+}
+
+// Runs the body with a running pipeline that counts its published regions.
+template <class Body>
+void with_counted_regions(Body const& body) {
+    Published published{};
+    BackgroundThread::RegionReadyCall const on_ready =
+        BackgroundThread::RegionReadyCall::bind<&Published::on_region_ready>(published);
+    crucible::test::TraceRig rig{};
+    crucible::with_background_thread(
+        kTest.cap().alloc, rig.ring_side(), rig.log_side(),
+        {.on_region_ready = ::fixy::some(::fixy::erase_brand(::fixy::to(on_ready)))},
+        [&body, &rig, &published](BackgroundThread const& bt, auto stopped) noexcept {
+            body(rig, bt, published,
+                 std::move(stopped).start(::fixy::InitLoadCtx{::foundation::effects::testing::init()}));
+        });
+}
+
+// A flush returns after the publish of each region that the detect stage cut, and with each op
+// counted.  A commit before the publish would let the flush return too early.
+void test_a_flush_waits_for_each_region() {
+    with_counted_regions(
+        [](crucible::test::TraceRig& rig, BackgroundThread const& bt, Published& published, auto running) noexcept {
+            for (uint64_t round = 0; round < kIterations; ++round) {
+                record_iterations(rig, 1);
+                CRUCIBLE_TEST_ASSERT(kTest, bt.flush(kTest).is_ok());
+                CRUCIBLE_TEST_ASSERT(kTest, published.regions.load_acquire() == bt.iterations_completed.get());
+                CRUCIBLE_TEST_ASSERT(kTest, bt.total_processed.load_acquire() == rig.ring_total_produced());
+            }
+            CRUCIBLE_TEST_ASSERT(kTest, published.regions.load_acquire() >= kIterations - 2);
+            static_cast<void>(std::move(running).stop());
+        });
+}
+
+// A reset while regions wait and the stage packs one.  The regions of the old ops end with no
+// publish, and each op counts.
+void test_a_reset_of_the_pipeline_counts_each_op() {
+    with_counted_regions(
+        [](crucible::test::TraceRig& rig, BackgroundThread const& bt, Published& published, auto running) noexcept {
+            record_iterations(rig, kIterations);
+            bt.request_restart(rig.ring_total_produced(), crucible::SchemaHash{0x77}, crucible::ShapeHash{0x78});
+            record_iterations(rig, 1);
+            CRUCIBLE_TEST_ASSERT(kTest, bt.flush(kTest).is_ok());
+            CRUCIBLE_TEST_ASSERT(kTest, bt.total_processed.load_acquire() == rig.ring_total_produced());
+            CRUCIBLE_TEST_ASSERT(kTest, published.regions.load_acquire() <= bt.iterations_completed.get());
+            static_cast<void>(std::move(running).stop());
+        });
+}
+
+// A stop while the stage packs a region.  The end of the stream waits behind the regions and the
+// markers, so the pipeline publishes each region that it cut, and each op that left the ring counts.
+void test_a_stop_publishes_each_region_that_was_cut() {
+    with_counted_regions([](crucible::test::TraceRig& rig, BackgroundThread const& bt, Published& published,
+                            auto running) noexcept {
+        record_iterations(rig, kIterations);
+        static_cast<void>(std::move(running).stop());
+        CRUCIBLE_TEST_ASSERT(kTest, published.regions.load_acquire() == bt.iterations_completed.get());
+        CRUCIBLE_TEST_ASSERT(kTest,
+                             bt.total_processed.load_acquire() + rig.ring_size().peek() == rig.ring_total_produced());
+    });
+}
+
+}  // namespace
+
+int main() {
+    test_the_count_is_right_after_each_marker();
+    test_a_long_packing_leaves_no_marker_in_the_channel();
+    test_a_region_keeps_its_place();
+    test_a_reset_between_two_steps_keeps_the_markers();
+    test_an_end_between_two_steps_waits_for_the_publish();
+    test_a_flush_waits_for_each_region();
+    test_a_reset_of_the_pipeline_counts_each_op();
+    test_a_stop_publishes_each_region_that_was_cut();
+    ::fixy::report(::fixy::Sink::Out, "test_commit_markers: all tests passed\n");
+    return 0;
+}
