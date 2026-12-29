@@ -1,5 +1,5 @@
-// The wait of the consumer handle of fixy/concurrent/PermissionedChannel.h:
-// receive_waiting waits by its policy while the channel is empty and open,
+// The wait of the consumer of fixy/concurrent/PermissionedChannel.h and of
+// fixy/concurrent/MergeChannel.h: receive_waiting waits by its policy while the channel is empty and open,
 // and it gives each item in order and then the end.  The producers push on
 // threads of their own with a random delay of a Philox stream, and they
 // notify the event count after each push and after their close.  Each
@@ -16,6 +16,7 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/concurrent/EventCount.h>
+#include <fixy/concurrent/MergeChannel.h>
 #include <fixy/concurrent/PermissionedChannel.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/Linear.h>
@@ -39,7 +40,6 @@ using SpinFirst = cc::SpinThenPark<2000>;
 using Item = std::uint64_t;
 
 struct WireTag {};
-struct MergeTag {};
 struct LanesTag {};
 
 constexpr std::uint64_t kItems = 4000;
@@ -79,23 +79,29 @@ using LaneRooms = cc::EventCountRow<2>;
     return rooms.at(::fixy::Index<2>::check(static_cast<std::size_t>(lane)).expect("a lane is below two"));
 }
 
-// The body of a producer of kItems items.  The body owns the handle, pushes
-// each item with push_waiting on the room of its lane, notifies after each
-// push, and closes the stream at its end.  The item is its count shifted left
-// by one, with the bit of the lane.  It takes the context of the call of
-// run_beside.
+// Pushes the kItems items of a lane with push_waiting on the room of the lane,
+// and notifies after each push.  The item is its count shifted left by one, with
+// the bit of the lane.
+template <class Ctx, class Producer>
+void push_each_item(Ctx const& ctx, cc::EventCount& events, LaneRooms& rooms, Producer& producer, Lane lane,
+                    std::uint64_t seed) noexcept {
+    auto const lane_bit = static_cast<Item>(lane);
+    ::crucible::test::PhiloxStream delays{seed + lane_bit};
+    cc::EventCount& room = room_of(rooms, lane);
+    for (Item item = 0; item < kItems; ++item) {
+        delay(delays);
+        cc::push_waiting<SpinFirst>(ctx, producer, room, (item << 1) | lane_bit);
+        events.notify_one(ctx);
+    }
+}
+
+// The body of a producer of a lane.  It owns the handle, and it closes the stream
+// after its items.  It takes the context of the call of run_beside.
 template <class Producer>
 [[nodiscard]] auto make_producer(cc::EventCount& events, LaneRooms& rooms, Producer&& producer, Lane lane,
                                  std::uint64_t seed) noexcept {
     return [&events, &rooms, lane, seed, handle = std::move(producer)](auto const& ctx) mutable noexcept {
-        auto const lane_bit = static_cast<Item>(lane);
-        ::crucible::test::PhiloxStream delays{seed + lane_bit};
-        cc::EventCount& room = room_of(rooms, lane);
-        for (Item item = 0; item < kItems; ++item) {
-            delay(delays);
-            cc::push_waiting<SpinFirst>(ctx, handle, room, (item << 1) | lane_bit);
-            events.notify_one(ctx);
-        }
+        push_each_item(ctx, events, rooms, handle, lane, seed);
         std::move(handle).close();
         events.notify_one(ctx);
     };
@@ -136,7 +142,7 @@ template <class Policy, class Consumer, typename... PopTag>
     return result;
 }
 
-// Ends the test when the producer door of a merge or of a lanes channel lent
+// Ends the test when the producer door of a lanes channel lent
 // no producer.  No root is out of the pool in these tests.  The door of a
 // lanes channel gives the token back in its refusal, and the token ends with
 // the process.
@@ -176,17 +182,15 @@ void expect_each_item_then_the_end_of_a_wire(::fixy::BgLoadCtx const& ctx, std::
                   });
 }
 
-// Receives each item of a merge or of two lanes beside the second producer,
-// which runs through run_beside, and ends the consumer end.  The pack holds
-// the tag of Nondet for a merge and no value for lanes.
-template <class Consumer, class Producer, typename... PopTag>
+// Receives each item of two lanes beside the second producer, which runs through
+// run_beside, and ends the consumer end.
+template <class Consumer, class Producer>
 [[nodiscard]] Received receive_beside(::fixy::BgLoadCtx const& ctx, cc::EventCount& events, LaneRooms& rooms,
-                                      Consumer&& consumer, Producer&& producer, PopTag... tag) noexcept {
+                                      Consumer&& consumer, Producer&& producer) noexcept {
     auto values =
         ::fixy::thread::run_beside(ctx, ::fixy::thread::ThreadOptions{}, std::move(producer),
-                                   [&ctx, &events, &rooms, receiving = std::move(consumer), tag...]() mutable noexcept {
-                                       Received const got =
-                                           receive_each<ParkAtOnce>(ctx, events, rooms, receiving, tag...);
+                                   [&ctx, &events, &rooms, receiving = std::move(consumer)]() mutable noexcept {
+                                       Received const got = receive_each<ParkAtOnce>(ctx, events, rooms, receiving);
                                        ::foundation::linear::drop(std::move(receiving));
                                        return got;
                                    })
@@ -196,13 +200,12 @@ template <class Consumer, class Producer, typename... PopTag>
 
 // The continuation of the first producer: it owns the consumer end and the
 // second producer, and it receives beside the second producer.
-template <class Consumer, class Producer, typename... PopTag>
+template <class Consumer, class Producer>
 [[nodiscard]] auto make_receive_beside(::fixy::BgLoadCtx const& ctx, cc::EventCount& events, LaneRooms& rooms,
-                                       Consumer&& consumer, Producer&& producer, PopTag... tag) noexcept {
-    return
-        [&ctx, &events, &rooms, owned = std::move(consumer), second = std::move(producer), tag...]() mutable noexcept {
-            return receive_beside(ctx, events, rooms, std::move(owned), std::move(second), tag...);
-        };
+                                       Consumer&& consumer, Producer&& producer) noexcept {
+    return [&ctx, &events, &rooms, owned = std::move(consumer), second = std::move(producer)]() mutable noexcept {
+        return receive_beside(ctx, events, rooms, std::move(owned), std::move(second));
+    };
 }
 
 // The gate of the wait of a push: a hot context takes Spin and no policy that
@@ -268,44 +271,34 @@ void expect_each_item_through_a_full_wire(::fixy::BgLoadCtx const& ctx, std::uin
 
 // A merge of two lanes of 8 cells: two producers, one consumer, each item of
 // each producer in the order of that producer, then the end when both
-// producers closed.  Both producers open the channel before their threads
-// start, so the channel closes only after the second close.
+// producers closed.
 void expect_each_item_then_the_end_of_a_merge(::fixy::BgLoadCtx const& ctx, std::uint64_t seed) {
-    auto root = perm::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::merge, MergeTag>>();
-    using Merge = cc::channel_t<Item, 8, decltype(root), cc::LaneCount{2}>;
-    auto [producer_root, consumer_perm] =
-        perm::mint_permission_split<Merge::producer_tag, Merge::consumer_tag>(std::move(root));
-    Merge channel{std::move(producer_root)};
+    using Shape = cc::MergeOf<Item, cc::LaneCells{8}, cc::LaneCount{2}>;
     cc::EventCount events{};
     LaneRooms rooms{};
-    eff::cap::Nondet const merge = eff::extract_bare_from_ctx<eff::Effect::Nondet>(ctx);
-    // The frame of each producer opens in the frame of the one before it, and
-    // the innermost body takes the consumer and the first producer by move.
-    cc::with_consumer(
-        channel, std::move(consumer_perm), [&ctx, &channel, &events, &rooms, merge, seed](auto consumer) noexcept {
-            expect_lent(cc::with_producer(
-                channel, merge,
-                [&ctx, &channel, &events, &rooms, merge, seed,
-                 consumer = std::move(consumer)](auto first_producer) mutable noexcept {
-                    expect_lent(cc::with_producer(
-                        channel, merge,
-                        [&ctx, &events, &rooms, merge, seed, consumer = std::move(consumer),
-                         first_producer = std::move(first_producer)](auto second_producer) mutable noexcept {
-                            auto receive_beside_second = make_receive_beside(
-                                ctx, events, rooms, std::move(consumer),
-                                make_producer(events, rooms, std::move(second_producer), Lane::second, seed), merge);
-                            auto values =
-                                ::fixy::thread::run_beside(
-                                    ctx, ::fixy::thread::ThreadOptions{},
-                                    make_producer(events, rooms, std::move(first_producer), Lane::first, seed),
-                                    std::move(receive_beside_second))
-                                    .expect("the thread door starts the first producer");
-                            Received const received = values.at(::fixy::index<1>());
-                            CRUCIBLE_FATAL_INVARIANT(received.is_ordered);
-                            CRUCIBLE_FATAL_INVARIANT(received.count == 2 * kItems);
-                        }));
-                }));
-        });
+    auto const push_and_close = [&events, &rooms, seed](::fixy::thread::BesideIndex index, auto producer,
+                                                        auto const& own_ctx) noexcept {
+        push_each_item(own_ctx, events, rooms, producer, index.raw() == 0 ? Lane::first : Lane::second, seed);
+        auto proof = std::move(producer).close();
+        events.notify_one(own_ctx);
+        return proof;
+    };
+    auto body = [&ctx, &events, &rooms, &push_and_close](auto&, auto consumer, auto producers) noexcept {
+        auto receive = [&ctx, &events, &rooms, own = std::move(consumer)]() mutable noexcept {
+            Received const got =
+                receive_each<ParkAtOnce>(ctx, events, rooms, own, eff::extract_bare_from_ctx<eff::Effect::Nondet>(ctx));
+            static_cast<void>(std::move(own).close());
+            return got;
+        };
+        return ::fixy::thread::run_beside_rights(ctx, ::fixy::thread::ThreadOptions{}, std::move(producers),
+                                                 push_and_close, std::move(receive))
+            .match([](Received got) noexcept { return got; },
+                   [](auto /*refusal*/) noexcept -> Received { ::fixy::fatal("the door starts each producer"); });
+    };
+    Received const received =
+        cc::mint_merge<Shape>(eff::testing::test().alloc, Shape::producer_count::constant<2>(), body);
+    CRUCIBLE_FATAL_INVARIANT(received.is_ordered);
+    CRUCIBLE_FATAL_INVARIANT(received.count == 2 * kItems);
 }
 
 // A lanes channel of two lanes of 8 cells: the producer of each lane on a

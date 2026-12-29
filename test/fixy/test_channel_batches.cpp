@@ -1,5 +1,6 @@
-// The batch doors of the ends of a wire and of a merge (the batches of
-// fixy/concurrent/PermissionedChannel.h).
+// The batch doors of the ends of a wire (the batches of
+// fixy/concurrent/PermissionedChannel.h) and of a merge channel
+// (fixy/concurrent/MergeChannel.h).
 //
 //   - A batch push into a channel with too little room keeps its rest in the
 //     View of the caller, and a push of that View again sends no item two
@@ -31,6 +32,7 @@
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <fixy/concurrent/EventCount.h>
+#include <fixy/concurrent/MergeChannel.h>
 #include <fixy/concurrent/PermissionedChannel.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/Linear.h>
@@ -54,13 +56,10 @@ using ::fixy::check::pass;
 constexpr eff::cap::Nondet kNondet = eff::testing::test().nondet;
 
 using Item = std::uint64_t;
-using WorkerCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
 // A wait spins for 2 us, and then it parks (fixy/concurrent/EventCount.h).
 using WaitPolicy = cc::SpinThenPark<2000>;
 
 struct WireTag final {};
-struct MergeTag final {};
-struct ThreadedTag final {};
 
 // ── The walks on one thread ────────────────────────────────────────────
 
@@ -142,7 +141,7 @@ struct WalkBatches {
         ::fixy::FixedArray<Item, 5> const last{19, 20, 21, 22, 23};
         ::fixy::View<Item const> left = last.view();
         is_right = is_right && producer.try_push_batch(left) == 5;
-        std::move(producer).close();
+        static_cast<void>(std::move(producer).close());
         is_right = is_right && holds(receive(consumer, tag...), ::fixy::FixedArray<Item, 4>{19, 20, 21, 22});
         is_right = is_right && holds(receive(consumer, tag...), ::fixy::FixedArray<Item, 1>{23});
         is_right = is_right && gives<cc::StreamEnded>(receive(consumer, tag...));
@@ -186,7 +185,7 @@ struct WalkEachOffset {
             ++next_pushed;
             ++next_taken;
         }
-        std::move(producer).close();
+        static_cast<void>(std::move(producer).close());
         return is_right && gives<cc::StreamEnded>(receive(consumer, tag...));
     }
 };
@@ -205,7 +204,7 @@ struct WalkCloseOverTheWrap {
         ::fixy::FixedArray<Item, 5> const last{14, 15, 16, 17, 18};
         ::fixy::View<Item const> left = last.view();
         is_right = is_right && producer.try_push_batch(left) == 5;
-        std::move(producer).close();
+        static_cast<void>(std::move(producer).close());
         is_right = is_right && holds(receive(consumer, tag...), ::fixy::FixedArray<Item, 2>{14, 15});
         is_right = is_right && holds(receive(consumer, tag...), ::fixy::FixedArray<Item, 3>{16, 17, 18});
         is_right = is_right && gives<cc::StreamEnded>(receive(consumer, tag...));
@@ -230,23 +229,22 @@ template <class Walk>
                          });
 }
 
-// Runs a walk on one producer and the consumer of a merge of three lanes.
+// Runs a walk on one producer and the consumer of a merge of three lanes.  The two other lanes
+// stay empty, and their producers close first.
 template <class Walk>
 [[nodiscard]] bool walk_a_merge() noexcept {
-    auto root = perm::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::merge, MergeTag>>();
-    using Merge = cc::channel_t<Item, kCells, decltype(root), cc::LaneCount{3}>;
-    auto [producer_root, consumer_perm] =
-        perm::mint_permission_split<typename Merge::producer_tag, typename Merge::consumer_tag>(std::move(root));
-    Merge channel{std::move(producer_root)};
-    return cc::with_consumer(channel, std::move(consumer_perm), [&channel](auto consumer) noexcept {
-        return cc::with_producer(channel, kNondet,
-                                 [owned = std::move(consumer)](auto producer) mutable noexcept {
-                                     bool const is_right = Walk::walk(std::move(producer), owned, kNondet);
-                                     ::foundation::linear::drop(std::move(owned));
-                                     return is_right;
-                                 })
-            .value_or(false);
-    });
+    using Shape = cc::MergeOf<Item, cc::LaneCells{kCells}, cc::LaneCount{3}>;
+    return cc::mint_merge<Shape>(
+        eff::testing::test().alloc, Shape::producer_count::constant<3>(),
+        [](auto&, auto consumer, auto producers) noexcept {
+            auto producer = producers.take_last().expect("the list holds three producers");
+            static_cast<void>(producers.take_last().expect("the list holds three producers").close());
+            static_cast<void>(producers.take_last().expect("the list holds three producers").close());
+            std::move(producers).expect_empty("the list held three producers");
+            bool const is_right = Walk::walk(std::move(producer), consumer, kNondet);
+            static_cast<void>(std::move(consumer).close());
+            return is_right;
+        });
 }
 
 void the_batches_keep_the_order(TestRunnerCtx const& test) {
@@ -264,9 +262,6 @@ void a_run_ends_at_the_end_of_the_cells(TestRunnerCtx const& test) {
 }
 
 // ── The producers on threads of their own ──────────────────────────────
-
-inline constexpr std::size_t kMostProducers = 16;
-using ProducerCount = ::fixy::thread::BesideCount<kMostProducers>;
 
 // The item of a producer: its index in the high word and its place in the low
 // word.
@@ -306,35 +301,31 @@ void receive_next(::fixy::BgLoadCtx const& bg, cc::EventCount& events, Consumer&
     });
 }
 
-// Runs a copy of feed(bg, producer end, index) on a thread for each producer,
-// and drain(bg, consumer end) on the calling thread, over a merge with a lane
-// of Cells cells for each producer.  It gives the result of drain.
+// Runs feed(bg, producer end, index) on a thread for each producer, and
+// drain(bg, consumer end) on the calling thread, over a merge with a lane of
+// Cells cells for each producer.  feed gives the proof of the close of its end.
+// The result is that of drain.
 template <std::size_t Cells, std::size_t Producers, class Feed, class Drain>
 [[nodiscard]] auto run_a_merge(Feed const& feed, Drain const& drain) noexcept {
-    auto root = perm::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::merge, ThreadedTag>>();
-    using Merge = cc::channel_t<Item, Cells, decltype(root), cc::LaneCount{Producers}>;
-    auto [producer_root, consumer_perm] =
-        perm::mint_permission_split<typename Merge::producer_tag, typename Merge::consumer_tag>(std::move(root));
-    Merge channel{std::move(producer_root)};
-    return cc::with_consumer(channel, std::move(consumer_perm), [&channel, &feed, &drain](auto consumer) noexcept {
-        return ::fixy::thread::run_beside_each(
-                   WorkerCtx{eff::testing::bg()}, ::fixy::thread::ThreadOptions{},
-                   ProducerCount::check(Producers).expect("the count of producers is at most the bound"),
-                   [&channel, feed](::fixy::thread::BesideIndex index) noexcept {
-                       ::fixy::BgLoadCtx const bg{eff::testing::bg()};
-                       std::uint64_t const producer = index.raw();
-                       static_cast<void>(cc::with_producer(channel, kNondet, [&feed, &bg, producer](auto end) noexcept {
-                                             feed(bg, std::move(end), producer);
-                                         }).expect("the merge lends a lane to each producer"));
-                   },
-                   [owned = std::move(consumer), &drain]() mutable noexcept {
-                       ::fixy::BgLoadCtx const bg{eff::testing::bg()};
-                       auto const result = drain(bg, owned);
-                       ::foundation::linear::drop(std::move(owned));
-                       return result;
-                   })
-            .expect("the host starts the threads of the test");
-    });
+    using Shape = cc::MergeOf<Item, cc::LaneCells{Cells}, cc::LaneCount{Producers}>;
+    return cc::mint_merge<Shape>(
+        eff::testing::test().alloc, Shape::producer_count::template constant<Producers>(),
+        [&feed, &drain](auto&, auto consumer, auto producers) noexcept {
+            ::fixy::BgLoadCtx const bg{eff::testing::bg()};
+            auto const run_feed = [feed](::fixy::thread::BesideIndex index, auto end, auto const& own_bg) noexcept {
+                return feed(own_bg, std::move(end), std::uint64_t{index.raw()});
+            };
+            auto receive = [&bg, &drain, owned = std::move(consumer)]() mutable noexcept {
+                auto const result = drain(bg, owned);
+                static_cast<void>(std::move(owned).close());
+                return result;
+            };
+            using Result = decltype(drain(bg, consumer));
+            return ::fixy::thread::run_beside_rights(bg, ::fixy::thread::ThreadOptions{}, std::move(producers),
+                                                     run_feed, std::move(receive))
+                .match([](Result result) noexcept { return result; },
+                       [](auto /*refusal*/) noexcept -> Result { ::fixy::fatal("the host starts each producer"); });
+        });
 }
 
 // ── Producers that act while a body runs ───────────────────────────────
@@ -365,7 +356,7 @@ template <InBody Act>
     constexpr std::size_t before = Act == InBody::meets_a_full_lane ? kCells : 2;
     constexpr std::size_t during = 6;
     Steps steps{};
-    auto const feed = [&steps](::fixy::BgLoadCtx const& bg, auto end, std::uint64_t producer) noexcept {
+    auto const feed = [&steps](auto const& bg, auto end, std::uint64_t producer) noexcept {
         ::fixy::FixedArray<Item, before + during> items{};
         for (::fixy::Index<before + during> const at : items.indices())
             items.set(at, item_of(producer, at.raw()));
@@ -383,22 +374,22 @@ template <InBody Act>
             steps.events.notify_all(bg);
             while (rest.size() != 0) {
                 std::size_t taken = 0;
-                cc::wait_for<WaitPolicy>(bg, steps.events, [&end, rest, &taken]() noexcept {
+                cc::wait_for<WaitPolicy>(bg, steps.events, end, [rest, &taken](auto& producer_end) noexcept {
                     ::fixy::View<Item const> left = rest;
-                    taken = end.try_push_batch(left);
+                    taken = producer_end.try_push_batch(left);
                     return taken != 0;
                 });
                 rest = rest.suffix_after(taken);
                 steps.events.notify_all(bg);
             }
-            std::move(end).close();
         } else {
             is_right = is_right && pushed == during && rest.size() == 0;
-            std::move(end).close();
-            static_cast<void>(steps.acted.fetch_add_acq_rel(1));
         }
+        auto proof = std::move(end).close();
+        if constexpr (Act == InBody::pushes_and_closes) static_cast<void>(steps.acted.fetch_add_acq_rel(1));
         if (!is_right) static_cast<void>(steps.wrong.fetch_add_acq_rel(1));
         steps.events.notify_all(bg);
+        return proof;
     };
     auto const drain = [&steps](::fixy::BgLoadCtx const& bg, auto& consumer) noexcept {
         cc::wait_for<WaitPolicy>(bg, steps.events,
@@ -441,13 +432,10 @@ inline constexpr std::uint64_t kItemsEach = 40000;
 inline constexpr std::size_t kMostBatch = 40;
 
 // The waits of the race.  The consumer waits on items, and each producer on
-// room.  Each producer also waits until each one opened its frame, so no
-// producer closes the stream before the last one opened.
+// room.
 struct RaceWaits {
     cc::EventCount items{};
     cc::EventCount room{};
-    cc::EventCount opened{};
-    ::fixy::Atomic<std::uint64_t> open_count{0};
 };
 
 template <std::size_t Producers>
@@ -455,10 +443,7 @@ template <std::size_t Producers>
     RaceWaits waits{};
     // The batches of a producer have 1 to kMostBatch items, and each one goes in
     // over as many pushes as the room of the lane asks for.
-    auto const feed = [&waits](::fixy::BgLoadCtx const& bg, auto end, std::uint64_t producer) noexcept {
-        if (waits.open_count.fetch_add_acq_rel(1) + 1 == Producers) waits.opened.notify_all(bg);
-        cc::wait_for<WaitPolicy>(bg, waits.opened,
-                                 [&waits]() noexcept { return waits.open_count.load_acquire() >= Producers; });
+    auto const feed = [&waits](auto const& bg, auto end, std::uint64_t producer) noexcept {
         std::size_t size = 1 + producer % kMostBatch;
         for (std::uint64_t place = 0; place < kItemsEach;) {
             ::fixy::FixedArray<Item, kMostBatch> batch{};
@@ -468,9 +453,9 @@ template <std::size_t Producers>
             ::fixy::View<Item const> rest = batch.view().prefix_up_to(count);
             while (rest.size() != 0) {
                 std::size_t taken = 0;
-                cc::wait_for<WaitPolicy>(bg, waits.room, [&end, rest, &taken]() noexcept {
+                cc::wait_for<WaitPolicy>(bg, waits.room, end, [rest, &taken](auto& producer_end) noexcept {
                     ::fixy::View<Item const> left = rest;
-                    taken = end.try_push_batch(left);
+                    taken = producer_end.try_push_batch(left);
                     return taken != 0;
                 });
                 rest = rest.suffix_after(taken);
@@ -479,8 +464,9 @@ template <std::size_t Producers>
             place += count;
             size = 1 + (size * 7) % kMostBatch;
         }
-        std::move(end).close();
+        auto proof = std::move(end).close();
         waits.items.notify_one(bg);
+        return proof;
     };
     auto const drain = [&waits](::fixy::BgLoadCtx const& bg, auto& consumer) noexcept {
         Seen<Producers> seen{};
