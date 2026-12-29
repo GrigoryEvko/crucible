@@ -203,17 +203,23 @@ struct ProductWhole {
     using scope_door = ::fixy::RegionScopeDoor;
 };
 
+// One piece of the work, and the CPU of the thread that ran it last.
+struct Piece {
+    std::uint32_t index = 0;
+    ::fixy::Option<::fixy::CpuIndex> cpu{};
+};
+
 // The piece table that the rule arm splits.  Element i names piece i
 // of the work, and a shard runs the pieces of its slice.  The table is a heap
 // array, so the rule arm opens it through the frame door of an owner, whose
 // body can reach the host of the arm.  The door of a keyed holder refuses a
 // body that reaches the host, because the pool of the host holds erased jobs.
-using PieceTable = ::fixy::HeapArray<std::uint32_t>;
+using PieceTable = ::fixy::HeapArray<Piece>;
 
 [[nodiscard]] PieceTable make_piece_table() noexcept {
-    return ::fixy::mint_heap_array_with<std::uint32_t>(
-        eff::testing::test().alloc, ::fixy::HeapCount<std::uint32_t>::constant<kPieces>(),
-        [](std::size_t piece) noexcept { return static_cast<std::uint32_t>(piece); });
+    return ::fixy::mint_heap_array_with<Piece>(
+        eff::testing::test().alloc, ::fixy::HeapCount<Piece>::constant<kPieces>(),
+        [](std::size_t piece) noexcept { return Piece{.index = static_cast<std::uint32_t>(piece)}; });
 }
 
 }  // namespace
@@ -357,51 +363,59 @@ void run_sequential(WorkloadInputs const& inputs, Sink& sink, ::fixy::ViewMut<Pr
 // The matrix multiply splits the rows of its product, so each shard writes
 // only its own whole rows.  Each other workload splits the piece table, one
 // shard for each piece.  Each shard reads the runs of the inputs through
-// reads() of the mint, and notes its CPU in the tally.  The seats take the
+// reads() of the mint.  An independent shard reaches no object that a second one
+// writes, so it folds into a sink of its own, and a shard of the piece table
+// writes its CPU into its pieces.  The seats take the
 // cores of rule_thread_options.  ROWS is the ViewMut of the rows of the product in the
 // frame of measure_once.  A region scope door covers the rows for the matrix
 // multiply, and the function gives ROWS back.  A region scope door covers
 // the run that the frame door of the piece table lends.
 template <typename RowsBrand>
-[[nodiscard]] ::fixy::ViewMut<ProductRow, RowsBrand>
-run_rule(WorkloadInputs const& inputs, fc::WorkBudget budget, ::fixy::ViewMut<ProductRow, RowsBrand> rows, Sink& sink,
-         PieceTable& pieces, bench::CpuTally& tally, Host const& host) noexcept {
+[[nodiscard]] ::fixy::ViewMut<ProductRow, RowsBrand> run_rule(WorkloadInputs const& inputs, fc::WorkBudget budget,
+                                                              ::fixy::ViewMut<ProductRow, RowsBrand> rows,
+                                                              PieceTable& pieces, Host const& host) noexcept {
     const BgCtx ctx{eff::testing::bg()};
     auto const parts = ::fixy::spawn::independent_parts(host);
     if (inputs.kind == WorkloadKind::L2MatrixMultiply) {
+        auto const write_rows = [matrix_n = inputs.matrix_n](auto shard, auto place, auto matrix_a,
+                                                             auto matrix_b) noexcept {
+            if (shard.size() == 0) return;
+            WorkloadRuns const runs{.kind = WorkloadKind::L2MatrixMultiply,
+                                    .matrix_a = matrix_a,
+                                    .matrix_b = matrix_b,
+                                    .matrix_n = matrix_n};
+            Sink sink{};
+            run_l2_rows(runs, Range{place.first(), place.first() + shard.size()}, sink,
+                        ::foundation::core::foreign_first(shard));
+            bench::do_not_optimize(sink.load_acquire());
+        };
         return ::fixy::with_region<ProductWhole>(
-            std::move(rows), [&ctx, &parts, budget, &inputs, &sink, &tally](auto region) noexcept {
-                return ::fixy::spawn::mint_parallel_for<kPieces>(
-                    ctx, parts, budget, std::move(region), ::fixy::spawn::reads(inputs.matrix_a, inputs.matrix_b),
-                    [matrix_n = inputs.matrix_n, &sink, &tally](auto shard, auto place, auto matrix_a,
-                                                                auto matrix_b) noexcept {
-                        tally.note_calling_thread();
-                        if (shard.size() == 0) return;
-                        WorkloadRuns const runs{.kind = WorkloadKind::L2MatrixMultiply,
-                                                .matrix_a = matrix_a,
-                                                .matrix_b = matrix_b,
-                                                .matrix_n = matrix_n};
-                        run_l2_rows(runs, Range{place.first(), place.first() + shard.size()}, sink,
-                                    ::foundation::core::foreign_first(shard));
-                    });
+            std::move(rows), [&ctx, &parts, budget, &inputs, write_rows](auto region) noexcept {
+                return ::fixy::spawn::mint_parallel_for<kPieces>(ctx, parts, budget, std::move(region),
+                                                                 ::fixy::spawn::reads(inputs.matrix_a, inputs.matrix_b),
+                                                                 write_rows);
             });
     }
-    pieces = ::fixy::with_mut(std::move(pieces), [&ctx, &parts, budget, &inputs, &sink, &tally](auto run) noexcept {
-        static_cast<void>(::fixy::with_region<PieceTableWhole>(std::move(run), [&ctx, &parts, budget, &inputs, &sink,
-                                                                                &tally](auto region) noexcept {
-            return ::fixy::spawn::mint_parallel_for<kPieces>(
-                ctx, parts, budget, std::move(region), ::fixy::spawn::reads(inputs.l1, inputs.graph_next, inputs.dram),
-                [kind = inputs.kind, units = inputs.units, &sink, &tally](auto shard, auto place, auto l1,
-                                                                          auto graph_next, auto dram) noexcept {
-                    static_cast<void>(place);
-                    tally.note_calling_thread();
-                    WorkloadRuns const runs{
-                        .kind = kind, .units = units, .l1 = l1, .graph_next = graph_next, .dram = dram};
-                    for (const std::uint32_t piece : shard) {
-                        run_range(runs, split_range(units, piece, kPieces), sink, nullptr);
-                    }
-                });
-        }));
+    auto const run_pieces = [kind = inputs.kind, units = inputs.units](auto shard, auto place, auto l1, auto graph_next,
+                                                                       auto dram) noexcept {
+        static_cast<void>(place);
+        WorkloadRuns const runs{.kind = kind, .units = units, .l1 = l1, .graph_next = graph_next, .dram = dram};
+        Sink sink{};
+        for (Piece& piece : shard) {
+            run_range(runs, split_range(units, piece.index, kPieces), sink, nullptr);
+            // The read of the CPU takes about half of the time of the smallest workload, and
+            // it costs less after the work than before it.
+            piece.cpu = bench::detail::calling_cpu();
+        }
+        bench::do_not_optimize(sink.load_acquire());
+    };
+    pieces = ::fixy::with_mut(std::move(pieces), [&ctx, &parts, budget, &inputs, run_pieces](auto run) noexcept {
+        static_cast<void>(::fixy::with_region<PieceTableWhole>(
+            std::move(run), [&ctx, &parts, budget, &inputs, run_pieces](auto region) noexcept {
+                return ::fixy::spawn::mint_parallel_for<kPieces>(
+                    ctx, parts, budget, std::move(region),
+                    ::fixy::spawn::reads(inputs.l1, inputs.graph_next, inputs.dram), run_pieces);
+            }));
     });
     return rows;
 }
@@ -617,7 +631,7 @@ namespace {
                                  run_sequential(inputs, sink, rows);
                                  break;
                              case Strategy::Rule:
-                                 rows = run_rule(inputs, budget, std::move(rows), sink, pieces, tally, host);
+                                 rows = run_rule(inputs, budget, std::move(rows), pieces, host);
                                  break;
                              case Strategy::ForcedParallel:
                                  run_forced_parallel(inputs, workers, rows, sink, tally, cores);
@@ -628,6 +642,13 @@ namespace {
                          bench::do_not_optimize(sink.load_acquire());
                      });
     });
+    // The rule arm notes the CPUs of its last sample, which its shards wrote into the
+    // pieces.  The matrix multiply splits its rows, so its shards write no piece, and the
+    // table then holds the CPUs of an earlier workload.
+    if (strategy == Strategy::Rule && inputs.kind != WorkloadKind::L2MatrixMultiply) {
+        for (Piece const& piece : pieces)
+            tally.note(piece.cpu);
+    }
     if (is_threaded) tally.print(name.view());
     return report;
 }

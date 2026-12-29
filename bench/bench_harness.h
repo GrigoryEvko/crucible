@@ -2606,9 +2606,14 @@ public:
     CpuTally& operator=(CpuTally const&) = delete("the threads of a body note into one tally");
 
     // Notes the CPU of the calling thread.
-    void note_calling_thread() noexcept {
+    void note_calling_thread() noexcept { note(detail::calling_cpu()); }
+
+    // Notes a CPU that a thread of the body read, or none when it read no CPU.  A
+    // body of independent parts gives its CPU back as a value, because it reaches no
+    // counter (design note 4 of fixy/concurrent/Spawn.h).
+    void note(::fixy::Option<::fixy::CpuIndex> const& read) noexcept {
         std::size_t position = kSpreadCpus - 1;
-        for (::fixy::CpuIndex const cpu : detail::calling_cpu()) {
+        for (::fixy::CpuIndex const cpu : read) {
             if (cpu.raw() < kSpreadCpus) position = cpu.raw();
         }
         // Each count is an atomic counter, which each thread of the bench
