@@ -10386,12 +10386,13 @@ fixy_neg_compile_test(neg_os_tracepoint_event_ctx_lacks_io
   "no matching function for call"
   "mint_tracepoint_event\\(\\{anonymous\\}::BlockOnlyCtx&, fixy::perf::TracepointId\\)")
 fixy_neg_compile_test(neg_os_tracepoint_event_has_no_count
-  "no matching function for call to .read_count"
+  "no matching function for call to .read_timed_count"
   "required for the satisfaction of .HoldsRights<Rights, fixy::os::RightSet::read>. .with Rights = fixy::os::RightSet::ioctl_perf.")
+# A count shows itself only through whole() or partial().
+fixy_neg_compile_test(neg_os_perf_event_count_with_no_question
+  "class fixy::perf::TimedCount. has no member named .count."
+  "neg_os_perf_event_count_with_no_question\\.cpp:11:[0-9]+: error:")
 # The read of a count needs a context that admits the row of a read.
-fixy_neg_compile_test(neg_os_perf_event_read_count_ctx_lacks_block
-  "no matching function for call"
-  "read_count\\(\\{anonymous\\}::IoOnlyCtx&, fixy::os::HandleRef<fixy::os::kind::PerfEvent, ")
 fixy_neg_compile_test(neg_os_perf_event_read_timed_count_ctx_lacks_block
   "no matching function for call"
   "read_timed_count\\(\\{anonymous\\}::IoOnlyCtx&, fixy::os::HandleRef<fixy::os::kind::PerfEvent, ")

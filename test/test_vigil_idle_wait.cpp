@@ -124,13 +124,20 @@ void wait_for_pipeline(BackgroundThread const& bt, TraceRig const& rig) {
         || error == Errno::eopnotsupp;
 }
 
+// The count of counter, or no value when it had to wait for its turn.  The test checks
+// an upper bound, so a count of a part of the time would pass it with no proof.
+[[nodiscard]] fixy::Option<uint64_t> whole_count_of(fixy::TestRunnerCtx const& runner,
+                                                    fixy::perf::PerfEventRef<fixy::perf::perf_event_rights> counter) {
+    return fixy::perf::read_timed_count(runner, counter).expect("the counter of the process gives a count").whole();
+}
+
 // Starts the pipeline after the open of counter, gives it the ops of some
 // iterations, and counts the instructions of the process in a fixed number
 // of sleeps of the test thread.
 void check_idle_count(fixy::TestRunnerCtx const& runner,
                       fixy::perf::PerfEventRef<fixy::perf::perf_event_rights> counter) {
     TraceRig rig{};
-    const uint64_t count = crucible::with_background_thread(
+    fixy::Option<uint64_t> counted = crucible::with_background_thread(
         ::foundation::effects::testing::test().alloc, rig.ring_side(), rig.log_side(), {},
         [&rig, &runner, &counter](BackgroundThread const& bt, auto stopped) noexcept {
             auto running = std::move(stopped).start(::fixy::InitLoadCtx{::foundation::effects::testing::init()});
@@ -138,14 +145,20 @@ void check_idle_count(fixy::TestRunnerCtx const& runner,
                 CRUCIBLE_TEST_ASSERT(kTest, record(rig, index));
             wait_for_pipeline(bt, rig);
             idle_for(kSettleSleeps);
-            const uint64_t before =
-                fixy::perf::read_count(runner, counter).expect("the counter of the process gives a count");
+            const fixy::Option<uint64_t> before = whole_count_of(runner, counter);
             idle_for(kCountedSleeps);
-            const uint64_t after =
-                fixy::perf::read_count(runner, counter).expect("the counter of the process gives a count");
+            const fixy::Option<uint64_t> after = whole_count_of(runner, counter);
             static_cast<void>(std::move(running).stop());
-            return after - before;
+            for (uint64_t const first : before)
+                for (uint64_t const last : after)
+                    return fixy::some(last - first);
+            return fixy::Option<uint64_t>{};
         });
+    if (counted.is_none()) {
+        ::fixy::report(::fixy::Sink::Out, "[skipped] the counter had to wait for its turn on this host\n");
+        return;
+    }
+    const uint64_t count = std::move(counted).value_or(0);
     if (count == 0) {
         ::fixy::report(::fixy::Sink::Out, "[skipped] the counter gave no instruction of the process\n");
         return;

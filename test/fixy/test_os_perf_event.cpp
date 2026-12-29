@@ -9,11 +9,15 @@
 // type that no PMU has is refused on each host.  A counter that includes the
 // children of the thread counts a thread that starts after the open, and a
 // counter of the thread alone does not.  The times of a count tell an event
-// that had to wait for a counter from one that did not.
+// that had to wait for a counter from one that did not.  The event of the CPU
+// migrations counts each forced move, or the kernel refuses it.
+
+#include "../door_keys.h"
 
 #include <fixy/Core.h>
 #include <fixy/os/PerfEvent.h>
 #include <fixy/os/Process.h>
+#include <fixy/os/Sched.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/Quarantine.h>
 
@@ -74,8 +78,22 @@ static_assert(perf::cache_read_miss(perf::Cache::data_tlb).config.raw()
 
 // A count is whole only when its event had a counter for the whole enabled time.
 // The test of the kernel below needs a host with a counter, and these need none.
-static_assert(!perf::TimedCount{.count = 0, .enabled = perf::EventTime{2}, .running = perf::EventTime{1}}.is_whole());
-static_assert(perf::TimedCount{.count = 0, .enabled = perf::EventTime{2}, .running = perf::EventTime{2}}.is_whole());
+inline constexpr perf::TimedCount kSharedCount{
+    perf::PartialCount{.count = 7, .enabled = perf::EventTime{2}, .running = perf::EventTime{1}}};
+inline constexpr perf::TimedCount kWholeCount{
+    perf::PartialCount{.count = 7, .enabled = perf::EventTime{2}, .running = perf::EventTime{2}}};
+static_assert(kSharedCount.whole().is_none() && kWholeCount.whole() == fixy::some(std::uint64_t{7}));
+static_assert(kSharedCount.partial().count == 7 && kSharedCount.partial().running == perf::EventTime{1});
+
+// An event that the kernel raises from its own code, and an event of a dynamic PMU,
+// count both spaces.  Each other event counts user space alone.
+static_assert(perf::software_event(perf::SoftwareEvent::cpu_migrations).space == perf::EventSpace::user_and_kernel);
+static_assert(perf::dynamic_event(perf::PmuType{11}).space == perf::EventSpace::user_and_kernel);
+static_assert(perf::software_event(perf::SoftwareEvent::major_page_faults).space == perf::EventSpace::user);
+static_assert(perf::software_event(perf::SoftwareEvent::alignment_faults).space == perf::EventSpace::user);
+static_assert(perf::hardware_event(perf::HardwareEvent::instructions).space == perf::EventSpace::user);
+static_assert(perf::cache_read_miss(perf::Cache::last_level).space == perf::EventSpace::user);
+static_assert(perf::processor_event(perf::EventConfig{0xCA}).space == perf::EventSpace::user);
 
 // The record of the attributes has the first published layout of the kernel
 // struct.
@@ -108,9 +126,9 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE[kernel-header-library]: the kernel header 
     kernel.sample_period = period.raw();
     kernel.read_format = PERF_FORMAT_TOTAL_TIME_ENABLED | PERF_FORMAT_TOTAL_TIME_RUNNING;
     kernel.inherit = children == perf::Children::included ? 1 : 0;
-    kernel.exclude_kernel = 1;
-    kernel.exclude_hv = 1;
-    perf::detail::EventAttributes const door = perf::detail::user_sample_attributes(event, period, children);
+    kernel.exclude_kernel = event.space == perf::EventSpace::user ? 1 : 0;
+    kernel.exclude_hv = event.space == perf::EventSpace::user ? 1 : 0;
+    perf::detail::EventAttributes const door = perf::detail::sample_attributes(event, period, children);
     return std::memcmp(&kernel, &door, PERF_ATTR_SIZE_VER0) == 0;
 }
 
@@ -132,9 +150,9 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
         return 2;
     }
     if (!attributes_match_the_kernel(perf::cache_read_miss(perf::Cache::last_level), Period{10000}, alone)) return 3;
-    if (!attributes_match_the_kernel(perf::Event{.type = perf::PmuType{11}, .config = perf::EventConfig{0}},
-                                     Period{100000}, alone)) {
-        return 4;
+    if (!attributes_match_the_kernel(perf::dynamic_event(perf::PmuType{11}), Period{100000}, alone)) return 4;
+    if (!attributes_match_the_kernel(perf::software_event(perf::SoftwareEvent::cpu_migrations), Period{1}, alone)) {
+        return 7;
     }
     if (!attributes_match_the_kernel(perf::hardware_event(perf::HardwareEvent::instructions), Period{0},
                                      with_children)) {
@@ -161,12 +179,12 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
         || error == Errno::eopnotsupp;
 }
 
-// The software event of the CPU migrations of the own process.  An open
+// The software event of the major page faults of the own process.  An open
 // descriptor does not survive execve.
 [[nodiscard]] int check_open_or_refusal() noexcept {
     IoBlockCtx ctx{eff::testing::test()};
-    perf::Event const migrations = perf::software_event(perf::SoftwareEvent::cpu_migrations);
-    return perf::mint_perf_event(ctx, migrations, perf::SamplePeriod{1}, process::current_process(ctx))
+    perf::Event const faults = perf::software_event(perf::SoftwareEvent::major_page_faults);
+    return perf::mint_perf_event(ctx, faults, perf::SamplePeriod{1}, process::current_process(ctx))
         .match(
             [](fixy::Linear<perf::PerfEventHandle> opened) -> int {
                 perf::PerfEventHandle const handle = std::move(opened).consume();
@@ -198,6 +216,16 @@ void run_counted_steps() noexcept {
     }
 }
 
+// The count of counter at this moment, also when it had to wait for its turn.  The
+// callers look for one large count, and a wait only lowers a count.
+[[nodiscard]] foundation::core::Result<std::uint64_t, Errno>
+count_so_far(perf::PerfEventRef<perf::perf_event_rights> counter) noexcept {
+    IoBlockCtx const ctx{eff::testing::test()};
+    return perf::read_timed_count(ctx, counter).map([](perf::TimedCount read) noexcept {
+        return read.partial().count;
+    });
+}
+
 // The counter of the instructions of the calling thread in user space.  A
 // host whose perf_event_paranoid is 2 or less opens it with no privilege,
 // unless it has no hardware PMU, as some virtual machines do.  A counted loop
@@ -207,13 +235,13 @@ void run_counted_steps() noexcept {
     perf::Event const instructions = perf::hardware_event(perf::HardwareEvent::instructions);
     return perf::mint_perf_event(ctx, instructions, perf::SamplePeriod{0}, process::current_thread(ctx))
         .match(
-            [&ctx](fixy::Linear<perf::PerfEventHandle> opened) -> int {
+            [](fixy::Linear<perf::PerfEventHandle> opened) -> int {
                 perf::PerfEventHandle const handle = std::move(opened).consume();
                 auto const counter = handle.ref();
-                std::uint64_t before = perf::read_count(ctx, counter).value_or(0);
+                std::uint64_t before = count_so_far(counter).value_or(0);
                 for (std::uint32_t run = 0; run < kCountRuns; ++run) {
                     run_counted_steps();
-                    auto read = perf::read_count(ctx, counter);
+                    auto read = count_so_far(counter);
                     if (read.is_err()) return 41;
                     std::uint64_t const after = std::move(read).expect("the read of the counter gave its count");
                     if (after < before) return 44;
@@ -242,7 +270,7 @@ void run_counted_steps() noexcept {
                 auto child = []() noexcept { run_counted_steps(); };
                 fixy::thread::run_joined(ctx, fixy::thread::ThreadOptions{}, std::move(child))
                     .expect("the thread door starts the child thread");
-                return perf::read_count(ctx, counter.ref()).expect("the read of the counter gave its count");
+                return count_so_far(counter.ref()).expect("the read of the counter gave its count");
             },
             [](Errno error) -> Count { return foundation::core::err(error); });
 }
@@ -275,17 +303,52 @@ void run_counted_steps() noexcept {
 // turn, and its count is whole.
 [[nodiscard]] int check_whole_count() noexcept {
     IoBlockCtx ctx{eff::testing::test()};
-    perf::Event const migrations = perf::software_event(perf::SoftwareEvent::cpu_migrations);
-    return perf::mint_perf_event(ctx, migrations, perf::SamplePeriod{0}, process::current_thread(ctx))
+    perf::Event const faults = perf::software_event(perf::SoftwareEvent::major_page_faults);
+    return perf::mint_perf_event(ctx, faults, perf::SamplePeriod{0}, process::current_thread(ctx))
         .match(
             [&ctx](fixy::Linear<perf::PerfEventHandle> opened) -> int {
                 perf::PerfEventHandle const handle = std::move(opened).consume();
                 run_counted_steps();
                 auto const read = perf::read_timed_count(ctx, handle.ref()).expect("the read gives a count");
-                if (read.enabled == perf::EventTime{0}) return 81;
-                return read.is_whole() ? 0 : 82;
+                if (read.partial().enabled == perf::EventTime{0}) return 81;
+                return read.whole().is_some() ? 0 : 82;
             },
             [](Errno error) -> int { return is_refusal(error) ? 0 : 83; });
+}
+
+// The forced moves of the calling thread between two CPUs.
+constexpr std::uint64_t kMoves = 20;
+
+// Moves the calling thread to the CPU 0 and to the CPU 1 in turns.  False on a host
+// that does not let it run on both.
+[[nodiscard]] bool force_moves() noexcept {
+    namespace ml = ::foundation::algebra::lattices;
+    constexpr auto key = crucible::test::door_key_v<crucible::test::DoorCall::sched_setaffinity>;
+    ::fixy::BgDrainCtx const ctx{::foundation::effects::testing::bg()};
+    for (std::uint64_t move = 0; move < kMoves; move += 2) {
+        if (::fixy::sched::mint_affinity<ml::AffinityMask::single(0)>(ctx, key).is_err()) return false;
+        if (::fixy::sched::mint_affinity<ml::AffinityMask::single(1)>(ctx, key).is_err()) return false;
+    }
+    return true;
+}
+
+// The event of the CPU migrations of the calling thread counts each forced move.  The
+// first move can find the thread on its CPU.  A process with no right to count the
+// kernel gets the refusal of the kernel, and never an event that counts nothing.  This
+// check leaves the thread on one CPU, so it runs last.
+[[nodiscard]] int check_migrations() noexcept {
+    IoBlockCtx ctx{eff::testing::test()};
+    perf::Event const migrations = perf::software_event(perf::SoftwareEvent::cpu_migrations);
+    return perf::mint_perf_event(ctx, migrations, perf::SamplePeriod{0}, process::current_thread(ctx))
+        .match(
+            [&ctx](fixy::Linear<perf::PerfEventHandle> opened) -> int {
+                perf::PerfEventHandle const handle = std::move(opened).consume();
+                if (!force_moves()) return 0;
+                auto const read = perf::read_timed_count(ctx, handle.ref()).expect("the read gives a count");
+                return read.whole().match([](std::uint64_t count) -> int { return count + 1 >= kMoves ? 0 : 101; },
+                                          []() -> int { return 102; });
+            },
+            [](Errno error) -> int { return error == Errno::eacces || error == Errno::eperm ? 0 : 103; });
 }
 
 // The events of one thread that ask for a counter at the same time.  No PMU has
@@ -313,8 +376,8 @@ constexpr std::size_t kSharedEvents = 64;
     std::size_t waiting = 0;
     for (perf::PerfEventHandle const& event : events) {
         auto const read = perf::read_timed_count(ctx, event.ref()).expect("the read gives a count");
-        if (read.running.raw() > read.enabled.raw()) return 92;
-        if (!read.is_whole()) ++waiting;
+        if (read.partial().running.raw() > read.partial().enabled.raw()) return 92;
+        if (read.whole().is_none()) ++waiting;
     }
     return waiting != 0 ? 0 : 93;
 }
@@ -323,8 +386,7 @@ constexpr std::size_t kSharedEvents = 64;
 [[nodiscard]] int check_read_of_a_closed_handle() noexcept {
     IoBlockCtx ctx{eff::testing::test()};
     perf::PerfEventHandle const closed{};
-    if (perf::read_timed_count(ctx, closed.ref()).err().value_or(Errno{}) != Errno::ebadf) return 52;
-    return perf::read_count(ctx, closed.ref()).err().value_or(Errno{}) == Errno::ebadf ? 0 : 51;
+    return perf::read_timed_count(ctx, closed.ref()).err().value_or(Errno{}) == Errno::ebadf ? 0 : 51;
 }
 
 // No PMU of a host has the largest type, so each host refuses the event:
@@ -377,6 +439,7 @@ int main() {
     if (failed == 0) failed = check_read_of_a_closed_handle();
     if (failed == 0) failed = check_refusal_of_an_unknown_type();
     if (failed == 0) failed = check_refusal_of_an_unknown_tracepoint();
+    if (failed == 0) failed = check_migrations();
     if (failed != 0) {
         fixy::report(fixy::Sink::Err, "test_os_perf_event: check {} failed\n", failed);
         return failed;

@@ -74,9 +74,10 @@ enum class Events : std::uint8_t {
     system_calls,
     futex_waits,
     voluntary_switches,
-    // The samples of an event of the perf event door.  No test proves this count:
-    // the test makes no sample, because a program of this kind has no event of its
-    // own that the loader can attach it to.
+    // The samples of an event of the perf event door.  A program of this kind names
+    // no event that the loader can attach it to, so this test makes no sample.
+    // test_perf_pmu_sample_smoke moves its thread between two CPUs and counts the
+    // samples of the moves.
     samples,
 };
 
@@ -99,7 +100,6 @@ constexpr ::fixy::FixedArray<ObjectCount, 7> kCounts{
     ObjectCount{.function = "lock_contention_bpf_object", .map = "lock_wait_count", .events = Events::futex_waits},
     ObjectCount{.function = "sched_switch_bpf_object", .map = "sched_timeline", .events = Events::voluntary_switches},
     ObjectCount{.function = "sched_tp_btf_bpf_object", .map = "sched_timeline", .events = Events::voluntary_switches},
-    // The row names the count, and nothing here proves it (Events::samples).
     ObjectCount{.function = "pmu_sample_bpf_object", .map = "pmu_sample_buf", .events = Events::samples},
 };
 

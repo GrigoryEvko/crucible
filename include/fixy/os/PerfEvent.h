@@ -6,23 +6,36 @@
 // mint_tracepoint_event opens the event of a tracepoint, which takes a BPF
 // program and has no count to read.
 //
-// mint_perf_event opens one event of the user space of one task, on each CPU
-// that runs the task.  A Task can include the children that the task starts
-// after the open, and the count then sums them.  An event with a period takes a sample at each period
+// mint_perf_event opens one event of one task, on each CPU that runs the task.
+// A Task can include the children that the task starts after the open, and the
+// count then sums them.  An event with a period takes a sample at each period
 // events, and a consumer, such as a BPF program that the kernel runs at each
 // sample, reads its descriptor.  An event with no period is a counter, and
-// read_count gives its count.  The event starts enabled, so the door sends no
-// ioctl.  The descriptor does not survive execve (PERF_FLAG_FD_CLOEXEC).
+// read_timed_count gives its count.  The event starts enabled, so the door sends
+// no ioctl.  The descriptor does not survive execve (PERF_FLAG_FD_CLOEXEC).
+//
+// Space of an event
+//   An event states the space whose events it counts (EventSpace).  Most events
+//   count user space alone, which needs no privilege where perf_event_paranoid
+//   is 2 or less.  Two kinds of event count nothing that way:
+//     - The kernel raises a CPU migration from its own code.  With the kernel
+//       excluded, the open succeeds and the count stays zero.
+//     - The driver of a dynamic PMU can refuse each filter of the space, as the
+//       IBS driver of AMD does up to Linux 6.12, and then the open fails.
+//   Such an event has the space user_and_kernel.  It needs CAP_PERFMON where
+//   perf_event_paranoid is 2 or more, and the open gives the error of the kernel
+//   without it.  The door never opens a smaller space in its place.
 //
 // Times of a count
 //   A processor has few counters.  When more events ask for one, the kernel
 //   gives it to them in turns, and an event with no counter counts nothing.
 //   Its count is then too small, and the count alone does not tell it.
-//   read_timed_count gives the count with the time that the event was enabled
-//   and the time that it had a counter.  is_whole() is true when the two are
-//   equal, so the event had a counter from its open to the read.  The kernel
-//   knows only its own turns: the host of a virtual machine can take the events
-//   of some time away with no sign.
+//   So read_timed_count gives a TimedCount, which shows no count by itself.
+//   whole() gives the count only when the event had a counter from its open to
+//   the read.  partial() gives the count with the time that the event was
+//   enabled and the time that it had a counter.  The kernel knows only its own
+//   turns: the host of a virtual machine can take the events of some time away
+//   with no sign.
 //
 // The door file src/fixy/os/PerfEvent.cpp issues the calls with the raw
 // primitive of foundation/os/Syscall.h, so this header includes no system
@@ -67,10 +80,18 @@ using EventConfig = ::foundation::core::Id<EventConfigTag, std::uint64_t>;
 // that takes no sample.
 using SamplePeriod = ::foundation::core::Quantity<::foundation::core::unit::Element, std::uint64_t>;
 
-// An event: the type word and the config word of struct perf_event_attr.
+// The space whose events an event counts (the space of an event).
+enum class EventSpace : std::uint32_t {
+    user = 0,
+    user_and_kernel = 1,
+};
+
+// An event: the type word and the config word of struct perf_event_attr, and the
+// space that it counts.
 struct Event final {
     PmuType type{0};
     EventConfig config{0};
+    EventSpace space = EventSpace::user;
 };
 
 // The children that an event follows beside its task.  included is the
@@ -163,19 +184,21 @@ struct EventAttributes final {
     std::uint64_t config1 = 0;
 };
 
-// The attributes of event in user space, with one sample each period events,
-// or no sample for a period of zero.  The event starts enabled, and it counts
-// no event of the kernel and of the hypervisor.  An event whose children are
-// included has the inherit bit.  A read gives the count and its two times.
-[[nodiscard]] constexpr EventAttributes user_sample_attributes(Event event, SamplePeriod period,
-                                                               Children children) noexcept {
+// The attributes of event, with one sample each period events, or no sample for a
+// period of zero.  The event starts enabled.  An event of user space excludes the
+// kernel and the hypervisor, and an event of both spaces has no filter at all,
+// because a driver can refuse each one.  An event whose children are included has
+// the inherit bit.  A read gives the count and its two times.
+[[nodiscard]] constexpr EventAttributes sample_attributes(Event event, SamplePeriod period,
+                                                          Children children) noexcept {
     std::uint64_t const inherit = children == Children::included ? kInherit : 0;
+    std::uint64_t const excluded = event.space == EventSpace::user ? kExcludeKernel | kExcludeHypervisor : 0;
     return EventAttributes{
         .type = event.type.raw(),
         .config = event.config.raw(),
         .sample_period = period.raw(),
         .read_format = kReadTimes,
-        .flags = kExcludeKernel | kExcludeHypervisor | inherit,
+        .flags = excluded | inherit,
     };
 }
 
@@ -184,15 +207,30 @@ struct EventAttributes final {
 // A time of an event on the clock of the kernel.
 using EventTime = ::foundation::core::Quantity<::foundation::core::unit::Nanosecond, std::uint64_t>;
 
-// The count of an event and its two times (the times of a count).
-struct TimedCount final {
+// A count that can miss the events of some time: the time that the event was enabled,
+// and the time that it had a counter.  A reader that shows count shows the two times
+// beside it.
+struct PartialCount final {
     std::uint64_t count = 0;
-    // The time that the event was enabled, and the time that it had a counter.
     EventTime enabled{0};
     EventTime running{0};
+};
 
-    // True when the event had a counter from its open to the read.
-    [[nodiscard]] constexpr bool is_whole() const noexcept { return enabled == running; }
+// The count of an event at one read (the times of a count).  It shows its count only
+// through whole() or partial(), so each reader says which of the two it needs.
+class TimedCount final {
+    PartialCount read_{};
+
+public:
+    constexpr explicit TimedCount(PartialCount read) noexcept : read_{read} {}
+
+    // The count, or no value when the event waited for a counter for some of its time.
+    [[nodiscard]] constexpr ::foundation::core::Option<std::uint64_t> whole() const noexcept {
+        if (read_.enabled != read_.running) return ::foundation::core::none;
+        return ::foundation::core::some(read_.count);
+    }
+
+    [[nodiscard]] constexpr PartialCount partial() const noexcept { return read_; }
 };
 
 namespace detail {
@@ -231,9 +269,19 @@ read_count_(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::read> key,
     return Event{.type = PmuType{detail::kTypeHardware}, .config = EventConfig{std::to_underlying(event)}};
 }
 
-// A software event.
+// A software event.  The kernel raises a CPU migration from its own code, so that
+// event counts both spaces.  It raises the two faults at the user code that took them.
 [[nodiscard]] constexpr Event software_event(SoftwareEvent event) noexcept {
-    return Event{.type = PmuType{detail::kTypeSoftware}, .config = EventConfig{std::to_underlying(event)}};
+    return Event{.type = PmuType{detail::kTypeSoftware},
+                 .config = EventConfig{std::to_underlying(event)},
+                 .space = event == SoftwareEvent::cpu_migrations ? EventSpace::user_and_kernel : EventSpace::user};
+}
+
+// The event of config zero of a dynamic PMU, such as an IBS unit of AMD.  Its driver
+// can refuse a filter of the space, so the event counts both spaces, and its consumer
+// drops the samples of the kernel that it does not want.
+[[nodiscard]] constexpr Event dynamic_event(PmuType type) noexcept {
+    return Event{.type = type, .config = EventConfig{0}, .space = EventSpace::user_and_kernel};
 }
 
 // A read that misses cache.  The config packs the cache in its first byte,
@@ -316,20 +364,20 @@ class PerfEventDoor final : ::foundation::NoObject<PerfEventDoor> {
     open_(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::perf_event_open> key, Event event, SamplePeriod period,
           Task task) noexcept {
         return ::fixy::fs::detail::OpenedDescriptorDoor::admit<::fixy::fs::OpenedType::of_call>(
-            detail::open_event_(key, detail::user_sample_attributes(event, period, task.children()), task.id()),
+            detail::open_event_(key, detail::sample_attributes(event, period, task.children()), task.id()),
             [](::fixy::fs::OpenedDescriptor<::fixy::fs::OpenedType::of_call> descriptor) noexcept {
                 return PerfEventHandle{std::move(descriptor)};
             });
     }
 };
 
-// Opens event in the user space of task, on each CPU that runs it.  A period
-// above zero takes one sample each period events, and a period of zero opens
+// Opens event for task, on each CPU that runs it, in the space of the event.  A
+// period above zero takes one sample each period events, and a period of zero opens
 // a counter that takes no sample.  The error of the kernel tells why an open
-// failed: eacces or eperm for a host whose perf_event_paranoid or
-// capabilities refuse the event, enoent or eopnotsupp for an event that no
-// PMU of the host has, esrch for no such task, and enosys for a kernel with
-// no perf events.
+// failed: eacces or eperm for a host whose perf_event_paranoid or capabilities
+// refuse the event or its space, enoent or eopnotsupp for an event that no PMU of
+// the host has, esrch for no such task, and enosys for a kernel with no perf
+// events.
 template <eff::IsCtx Ctx>
     requires CtxFitsPerfEventMint<Ctx>
 [[nodiscard]] inline ::foundation::core::Result<Linear<PerfEventHandle>, ::foundation::os::Errno>
@@ -364,24 +412,15 @@ using perf_count_row_t = eff::lift_row_t<::fixy::atom::syscall::per<::fixy::atom
 template <typename Ctx>
 concept CtxFitsPerfCountRead = eff::IsCtx<Ctx> && eff::CtxAdmits<Ctx, perf_count_row_t>;
 
-// The count of a counter that mint_perf_event opened with a period of zero,
-// and its two times (the times of a count): the events of its task in user space
-// since the open.  The borrow of an empty handle gives ebadf.
+// The count of a counter that mint_perf_event opened with a period of zero (the times
+// of a count): the events of its task in its space since the open.  The borrow of an
+// empty handle gives ebadf.
 template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsPerfCountRead<Ctx> && ::fixy::os::HoldsRights<Rights, ::fixy::os::RightSet::read>
 [[nodiscard]] inline ::foundation::core::Result<TimedCount, ::foundation::os::Errno>
 read_timed_count(Ctx const& ctx, PerfEventRef<Rights> counter) noexcept {
     CRUCIBLE_TRY(descriptor, ::fixy::os::detail::HandleDoor::number_of(counter));
     return detail::read_count_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::read>(ctx), descriptor);
-}
-
-// The count of read_timed_count alone.  A caller that needs each event of the
-// time since the open reads the times too.
-template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
-    requires CtxFitsPerfCountRead<Ctx> && ::fixy::os::HoldsRights<Rights, ::fixy::os::RightSet::read>
-[[nodiscard]] inline ::foundation::core::Result<std::uint64_t, ::foundation::os::Errno>
-read_count(Ctx const& ctx, PerfEventRef<Rights> counter) noexcept {
-    return read_timed_count(ctx, counter).map([](TimedCount read) noexcept { return read.count; });
 }
 
 }  // namespace fixy::perf

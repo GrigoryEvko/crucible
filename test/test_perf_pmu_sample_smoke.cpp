@@ -3,10 +3,12 @@
 #include <cstdint>
 #include <type_traits>
 #include <utility>
+#include "door_keys.h"
 #include "perf_capabilities.h"
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/os/Sched.h>
 #include <foundation/effects/Effect.h>
 
 namespace {
@@ -76,6 +78,51 @@ static_assert(sizeof(crucible::perf::PmuSample) == sizeof(::fixy::Option<::fixy:
 
 }  // namespace
 
+#if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
+namespace {
+
+using crucible::perf::PmuEventType;
+
+constexpr ::fixy::FixedArray<PmuEventType, 8> kEachType{
+    PmuEventType::LlcMiss,  PmuEventType::BranchMiss,     PmuEventType::DtlbMiss,     PmuEventType::IbsOp,
+    PmuEventType::IbsFetch, PmuEventType::MajorPageFault, PmuEventType::CpuMigration, PmuEventType::AlignmentFault};
+
+// The forced moves of the calling thread between two CPUs.
+constexpr std::uint64_t kMoves = 20;
+
+// Moves the calling thread to the CPU 0 and to the CPU 1 in turns.  False on a host
+// that does not let it run on both.
+[[nodiscard]] bool force_moves() noexcept {
+    namespace ml = ::foundation::algebra::lattices;
+    constexpr auto key = crucible::test::door_key_v<crucible::test::DoorCall::sched_setaffinity>;
+    ::fixy::BgDrainCtx const ctx{::foundation::effects::testing::bg()};
+    for (std::uint64_t move = 0; move < kMoves; move += 2) {
+        if (::fixy::sched::mint_affinity<ml::AffinityMask::single(0)>(ctx, key).is_err()) return false;
+        if (::fixy::sched::mint_affinity<ml::AffinityMask::single(1)>(ctx, key).is_err()) return false;
+    }
+    return true;
+}
+
+// The migration samples with the address zero among the records from the ticket first on.
+[[nodiscard]] std::uint64_t count_migrations(crucible::perf::PmuSample const& hub, std::uint64_t first) noexcept {
+    using Event = crucible::perf::PmuSampleEvent;
+    std::uint64_t const end = hub.timeline_write_index();
+    std::uint64_t found = 0;
+    for (auto const ring : hub.timeline_view().window<crucible::perf::PMU_SAMPLE_CAPACITY>(0)) {
+        for (std::uint64_t position = first; position < end; ++position) {
+            for (Event const event :
+                 ring.template read_ticket<&Event::commit>(::fixy::mmap::RingTicket::mask(position))) {
+                bool const is_migration = event.event_type == static_cast<uint8_t>(PmuEventType::CpuMigration);
+                if (is_migration && event.ip == 0) ++found;
+            }
+        }
+    }
+    return found;
+}
+
+}  // namespace
+#endif
+
 int main() {
 #if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
     ::fixy::Option<crucible::perf::PmuSample> loaded = crucible::perf::load_pmu_sample(
@@ -126,6 +173,47 @@ int main() {
             return 1;
         }
 
+        // Each event type tells what the load reached for it, and the counts agree.
+        std::size_t types_attached = 0;
+        for (PmuEventType const type : kEachType) {
+            const crucible::perf::EventAttach attach = hub.attach_of(type);
+            const bool is_attached = attach.reach == crucible::perf::EventReach::attached;
+            const int error = ::foundation::os::error_number(attach.error);
+            if (is_attached) ++types_attached;
+            ::fixy::report(::fixy::Sink::Out, "  event type {}: reach {}, error {}\n", static_cast<unsigned>(type),
+                           static_cast<unsigned>(attach.reach), error);
+            if (is_attached != (error == 0)) {
+                ::fixy::report(::fixy::Sink::Err, "PmuSample::attach_of gives an error that does not fit its reach\n");
+                return 1;
+            }
+        }
+        if (types_attached != attached) {
+            ::fixy::report(::fixy::Sink::Err, "PmuSample::attach_of names {} attached types, and the count is {}\n",
+                           types_attached, attached);
+            return 1;
+        }
+
+        // The migration event samples each forced move of the loading thread, with no
+        // user address.  A load of the programs needs CAP_PERFMON, which gives the
+        // right to this event too, so a refusal of it is a defect.
+        if (hub.attach_of(PmuEventType::CpuMigration).reach != crucible::perf::EventReach::attached) {
+            ::fixy::report(::fixy::Sink::Err, "PmuSample loaded, and the kernel refused its migration event\n");
+            return 1;
+        }
+        // The first move can find the thread on its CPU.
+        const std::uint64_t first = hub.timeline_write_index();
+        if (force_moves()) {
+            const std::uint64_t moves = count_migrations(hub, first);
+            ::fixy::report(::fixy::Sink::Out, "  {} migration samples for {} forced moves\n", moves, kMoves);
+            if (moves + 1 < kMoves) {
+                ::fixy::report(::fixy::Sink::Err, "PmuSample lost migrations of the loading thread\n");
+                return 1;
+            }
+        } else {
+            ::fixy::report(::fixy::Sink::Out,
+                           "  no forced move, because the thread cannot run on both CPU 0 and CPU 1\n");
+        }
+
         const uint64_t write_idx = hub.timeline_write_index();
         static_assert(std::is_same_v<decltype(write_idx), const uint64_t>);
         (void)write_idx;
@@ -171,6 +259,10 @@ int main() {
                            "PmuSample accessors on moved-from — expected 0, got "
                            "attached={} failures={}\n",
                            attached_after.value(), failures_after.value());
+            return 1;
+        }
+        if (hub.attach_of(PmuEventType::LlcMiss).error != ::foundation::os::Errno::ebadf) {
+            ::fixy::report(::fixy::Sink::Err, "PmuSample::attach_of() on moved-from — expected ebadf\n");
             return 1;
         }
         if (moved_into.attached_programs().value() != attached) {

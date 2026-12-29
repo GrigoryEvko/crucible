@@ -158,8 +158,8 @@ template <typename T>
         return answered(name, "bind_netlink");
     }
     fixy::perf::PerfEventHandle const empty_event{};
-    if (!refuses_with(fixy::perf::read_count(ctx, empty_event.ref()), Errno::ebadf))
-        return answered(name, "read_count");
+    if (!refuses_with(fixy::perf::read_timed_count(ctx, empty_event.ref()), Errno::ebadf))
+        return answered(name, "read_timed_count");
     if (fixy::net::bind_netlink(ctx, live.ref()).is_err()) {
         return answered(name, "nothing, and its new owner refused");
     }

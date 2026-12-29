@@ -431,9 +431,8 @@ void check_a_bpf_array() {
 }
 
 void check_a_perf_ring() {
-    ::fixy::perf::Event const migrations = ::fixy::perf::software_event(::fixy::perf::SoftwareEvent::cpu_migrations);
-    ::fixy::perf::mint_perf_event(kCtx, migrations, ::fixy::perf::SamplePeriod{0},
-                                  ::fixy::process::current_thread(kCtx))
+    ::fixy::perf::Event const faults = ::fixy::perf::software_event(::fixy::perf::SoftwareEvent::major_page_faults);
+    ::fixy::perf::mint_perf_event(kCtx, faults, ::fixy::perf::SamplePeriod{0}, ::fixy::process::current_thread(kCtx))
         .match(
             [](::fixy::Linear<::fixy::perf::PerfEventHandle> opened) noexcept {
                 ::fixy::perf::PerfEventHandle const event = std::move(opened).consume();

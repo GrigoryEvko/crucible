@@ -71,8 +71,8 @@ core::Result<TimedCount, os::Errno> read_count_(::fixy::GrantKey<::fixy::atom::s
            })
         .and_then([&words](std::uint64_t bytes) noexcept -> Count {
             if (bytes != sizeof(words)) return core::err(os::Errno::eio);
-            return TimedCount{
-                .count = words.count, .enabled = EventTime{words.enabled}, .running = EventTime{words.running}};
+            return TimedCount{PartialCount{
+                .count = words.count, .enabled = EventTime{words.enabled}, .running = EventTime{words.running}}};
         });
 }
 

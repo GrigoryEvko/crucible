@@ -10,9 +10,11 @@
 #include <foundation/core/Array.h>
 #include <foundation/os/Errno.h>
 #include <foundation/os/File.h>
+#include <foundation/reflect/ReflectionList.h>
 
 #include <cstddef>
 #include <cstdint>
+#include <meta>
 #include <utility>
 
 namespace crucible::perf {
@@ -59,17 +61,33 @@ enum class PeriodClass : uint8_t {
     return text.window(0, newline).value_or(::fixy::TextView{});
 }
 
+using ::foundation::os::Errno;
+
+[[nodiscard]] EventAttach refused_with(Errno error) noexcept {
+    return EventAttach{.error = error, .reach = EventReach::refused};
+}
+
+// What an error of the open of an event tells: these four name a host with no such
+// unit, and each other one is a refusal.
+[[nodiscard]] EventAttach attach_of_open_error(Errno error) noexcept {
+    bool const has_no_unit =
+        error == Errno::enoent || error == Errno::enodev || error == Errno::enxio || error == Errno::eopnotsupp;
+    return has_no_unit ? EventAttach{.error = error, .reach = EventReach::no_unit} : refused_with(error);
+}
+
 // An IBS event carries a dynamic PMU type id that the kernel allocates at
 // boot when the driver registers, and publishes through sysfs.  A system
-// without that driver has no such file, and the type then has no value.
-[[nodiscard]] ::fixy::Option<uint32_t> read_dynamic_pmu_type(::fixy::InitLoadCtx const& ctx,
-                                                             ::foundation::os::AbsoluteCText path) noexcept {
+// without that driver has no such file.
+[[nodiscard]] ::fixy::Result<uint32_t, EventAttach>
+read_dynamic_pmu_type(::fixy::InitLoadCtx const& ctx, ::foundation::os::AbsoluteCText path) noexcept {
     ::fixy::FixedText<32> text{};
-    if (::foundation::os::read_file(ctx.cap().io, ctx.cap().block, path, text).is_err()) return ::fixy::none;
-    return ::fixy::parse<uint32_t>(first_line(text.view())).ok();
+    CRUCIBLE_TRY(_,
+                 ::foundation::os::read_file(ctx.cap().io, ctx.cap().block, path, text).map_err(attach_of_open_error));
+    return ::fixy::parse<uint32_t>(first_line(text.view())).ok().ok_or(refused_with(Errno::einval));
 }
 
 struct PmuEventSpec {
+    PmuEventType type{};
     ::fixy::TextView prog_name{};
     // The event of a fixed PMU.  A dynamic event takes its type from sysfs
     // at the load, and its config is zero.
@@ -89,24 +107,28 @@ constexpr int kEventLinks = 8;
 
 constexpr ::fixy::FixedArray<PmuEventSpec, static_cast<std::size_t>(kEventLinks)> kEventSpecs{
     PmuEventSpec{
+        .type = PmuEventType::LlcMiss,
         .prog_name = "pmu_llc",
         .event = ::fixy::perf::cache_read_miss(::fixy::perf::Cache::last_level),
         .sample_period = 10000,
         .friendly_name = "LLC-miss",
     },
     PmuEventSpec{
+        .type = PmuEventType::BranchMiss,
         .prog_name = "pmu_branch",
         .event = ::fixy::perf::hardware_event(::fixy::perf::HardwareEvent::branch_misses),
         .sample_period = 10000,
         .friendly_name = "branch-miss",
     },
     PmuEventSpec{
+        .type = PmuEventType::DtlbMiss,
         .prog_name = "pmu_dtlb",
         .event = ::fixy::perf::cache_read_miss(::fixy::perf::Cache::data_tlb),
         .sample_period = 10000,
         .friendly_name = "DTLB-miss",
     },
     PmuEventSpec{
+        .type = PmuEventType::IbsOp,
         .prog_name = "pmu_ibs_op",
         .period_class = PeriodClass::dynamic,
         .sample_period = 100000,
@@ -115,6 +137,7 @@ constexpr ::fixy::FixedArray<PmuEventSpec, static_cast<std::size_t>(kEventLinks)
         .friendly_name = "IBS-op",
     },
     PmuEventSpec{
+        .type = PmuEventType::IbsFetch,
         .prog_name = "pmu_ibs_fetch",
         .period_class = PeriodClass::dynamic,
         .sample_period = 100000,
@@ -123,6 +146,7 @@ constexpr ::fixy::FixedArray<PmuEventSpec, static_cast<std::size_t>(kEventLinks)
         .friendly_name = "IBS-fetch",
     },
     PmuEventSpec{
+        .type = PmuEventType::MajorPageFault,
         .prog_name = "pmu_sw_pagefault_maj",
         .event = ::fixy::perf::software_event(::fixy::perf::SoftwareEvent::major_page_faults),
         .period_class = PeriodClass::software,
@@ -130,6 +154,7 @@ constexpr ::fixy::FixedArray<PmuEventSpec, static_cast<std::size_t>(kEventLinks)
         .friendly_name = "major-pagefault",
     },
     PmuEventSpec{
+        .type = PmuEventType::CpuMigration,
         .prog_name = "pmu_sw_cpu_migration",
         .event = ::fixy::perf::software_event(::fixy::perf::SoftwareEvent::cpu_migrations),
         .period_class = PeriodClass::software,
@@ -139,6 +164,7 @@ constexpr ::fixy::FixedArray<PmuEventSpec, static_cast<std::size_t>(kEventLinks)
     // The alignment-fault counter reports events only on an architecture
     // that raises them.  x86-64 always reads back zero.
     PmuEventSpec{
+        .type = PmuEventType::AlignmentFault,
         .prog_name = "pmu_sw_alignment_fault",
         .event = ::fixy::perf::software_event(::fixy::perf::SoftwareEvent::alignment_faults),
         .period_class = PeriodClass::software,
@@ -149,11 +175,30 @@ constexpr ::fixy::FixedArray<PmuEventSpec, static_cast<std::size_t>(kEventLinks)
 
 }  // namespace
 
+// Each event type has exactly one row, so attach_of finds each type.
+namespace {
+consteval bool has_one_row_for_each_type() {
+    constexpr ::foundation::reflect::ReflectionList types =
+        ::foundation::reflect::reflection_list(std::meta::enumerators_of(^^PmuEventType));
+    for (std::size_t place = 0; place < types.size(); ++place) {
+        PmuEventType const type = std::meta::extract<PmuEventType>(types[place]);
+        std::size_t rows = 0;
+        for (PmuEventSpec const& spec : kEventSpecs)
+            if (spec.type == type) ++rows;
+        if (rows != 1) return false;
+    }
+    return types.size() == kEventSpecs.size();
+}
+static_assert(has_one_row_for_each_type(), "each event type needs exactly one row of kEventSpecs");
+}  // namespace
+
 // The object owns the event of each attached program.
 struct PmuSample::State : ::foundation::NonMovable<PmuSample::State> {
     static constexpr int kMaxLinks = kEventLinks;
 
     detail::BpfObject<kMaxLinks> object{};
+    // What the load reached for each row of kEventSpecs.
+    ::fixy::FixedArray<EventAttach, static_cast<std::size_t>(kEventLinks)> attaches{};
     ::fixy::Option<detail::ReadOnlyMapping<PmuSampleRingTag>> timeline{};
 };
 
@@ -165,23 +210,22 @@ PmuSample::~PmuSample() = default;
 
 namespace {
 
-// Opens the event of spec in the user space of process, and attaches the
-// program of spec to it.  The BPF program filters kernel addresses out anyway,
-// but an event of user space alone saves the run of the program entirely.  The
+// Opens the event of spec for process, and attaches the program of spec to it.  Most
+// events count user space alone, which saves the run of the program for the kernel.
+// The program drops the kernel addresses of an event that counts both spaces.  The
 // event follows the first thread of the process on every CPU that the kernel
-// schedules it on.  A dynamic PMU that the host lacks gives enodev.
-[[nodiscard]] ::fixy::Result<detail::AttachedProgram, ::foundation::os::Errno>
+// schedules it on.
+[[nodiscard]] ::fixy::Result<detail::AttachedProgram, EventAttach>
 attach_event(::fixy::InitLoadCtx const& ctx, detail::BpfObject<kEventLinks> const& object, PmuEventSpec const& spec,
              PmuPeriods const& periods, ::fixy::process::ProcessId process) noexcept {
     ::fixy::perf::Event event = spec.event;
     if (spec.is_dynamic) {
-        CRUCIBLE_LET_ELSE(type, read_dynamic_pmu_type(ctx, spec.dynamic_path),
-                          ::fixy::err(::foundation::os::Errno::enodev));
-        event = ::fixy::perf::Event{.type = ::fixy::perf::PmuType{type}, .config = ::fixy::perf::EventConfig{0}};
+        CRUCIBLE_TRY(type, read_dynamic_pmu_type(ctx, spec.dynamic_path));
+        event = ::fixy::perf::dynamic_event(::fixy::perf::PmuType{type});
     }
     ::fixy::perf::SamplePeriod const period{resolve_period(spec.period_class, spec.sample_period, periods)};
-    CRUCIBLE_TRY(opened, ::fixy::perf::mint_perf_event(ctx, event, period, process));
-    return object.attach_to_event(ctx, spec.prog_name, std::move(opened).consume());
+    CRUCIBLE_TRY(opened, ::fixy::perf::mint_perf_event(ctx, event, period, process).map_err(attach_of_open_error));
+    return object.attach_to_event(ctx, spec.prog_name, std::move(opened).consume()).map_err(refused_with);
 }
 
 // Loads the object, opens one perf event for each spec, attaches the
@@ -210,14 +254,18 @@ attach_event(::fixy::InitLoadCtx const& ctx, detail::BpfObject<kEventLinks> cons
     // the IBS driver has no dynamic type, and a restrictive
     // perf_event_paranoid setting blocks the hardware events while still
     // permitting the software ones.
-    for (const PmuEventSpec& event : kEventSpecs) {
-        ::fixy::Result<detail::AttachedProgram, ::foundation::os::Errno> outcome =
+    for (auto const row : kEventSpecs.indices()) {
+        PmuEventSpec const& event = kEventSpecs.at(row);
+        ::fixy::Result<detail::AttachedProgram, EventAttach> outcome =
             attach_event(ctx, loaded.object, event, options.pmu_periods, process);
+        EventAttach const attach = outcome.err().value_or(EventAttach{.error = Errno{}, .reach = EventReach::attached});
+        loaded.attaches.set(row, attach);
         if (detail::reports_each_step(options.reports)) {
             ::fixy::report(::fixy::Sink::Err, "[crucible::perf] pmu_sample {}: error {}\n", event.friendly_name,
-                           outcome.err().map(::foundation::os::error_number).value_or(0));
+                           ::foundation::os::error_number(attach.error));
         }
-        static_cast<void>(loaded.object.settle(ctx.cap().alloc, std::move(outcome)));
+        static_cast<void>(loaded.object.settle(
+            ctx.cap().alloc, std::move(outcome).map_err([](EventAttach refusal) noexcept { return refusal.error; })));
     }
 
     if (!loaded.object.require_attached(spec)) return false;
@@ -259,6 +307,14 @@ uint64_t PmuSample::timeline_write_index() const noexcept {
 uint64_t PmuSample::timeline_dropped() const noexcept {
     return detail::read_held(state_, uint64_t{0},
                              [](State const& state) noexcept { return PmuSampleRing::dropped(state.timeline); });
+}
+
+EventAttach PmuSample::attach_of(PmuEventType type) const noexcept {
+    return detail::read_held(state_, EventAttach{}, [type](State const& state) noexcept {
+        for (auto const row : kEventSpecs.indices())
+            if (kEventSpecs.at(row).type == type) return state.attaches.at(row);
+        return EventAttach{};
+    });
 }
 
 ::fixy::Refined<::fixy::bounded_above<8>, std::size_t> PmuSample::attached_programs() const noexcept {

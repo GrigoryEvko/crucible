@@ -10,6 +10,7 @@
 #include <foundation/core/Array.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Row.h>
+#include <foundation/os/Errno.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -30,13 +31,37 @@ enum class PmuEventType : uint8_t {
     LlcMiss = 2,
     BranchMiss = 3,
     DtlbMiss = 4,
-    IbsOp = 5,  // AMD only, skipped elsewhere
-    IbsFetch = 6,  // AMD only, skipped elsewhere
+    // The two units of the instruction-based sampling (IBS) of AMD.  Only an AMD
+    // processor with IBS has them, and a virtual machine has them only when its host
+    // gives them to the guest.
+    IbsOp = 5,
+    IbsFetch = 6,
     MajorPageFault = 7,
     CpuMigration = 8,
     AlignmentFault = 9,
 };
 
+// What a load reached for one event type.  An event type that is not attached gives
+// no sample, and that tells nothing about the program.
+enum class EventReach : uint8_t {
+    // The kernel refused the event or its program.
+    refused = 0,
+    // The host has no unit that counts the event.
+    no_unit = 1,
+    attached = 2,
+};
+
+struct EventAttach {
+    // The error of the kernel, or zero for an attached event.  The default is the
+    // error of a facade that holds no load.
+    ::foundation::os::Errno error = ::foundation::os::Errno::ebadf;
+    EventReach reach = EventReach::refused;
+    ::fixy::FixedArray<uint8_t, 3> _pad{};
+};
+
+// ip is the user address of the event.  A CPU migration has none, because the
+// scheduler moves the task, so its ip is zero.
+//
 // commit is the commit word of a slot, and it holds the ticket of the write
 // (the ring ticket of fixy/os/OwnedMmap.h).  The other fields of a slot are
 // a record only for a reader that asks for that ticket.
@@ -101,9 +126,11 @@ public:
     // with each lap of the ring shows a slot that a program never left.
     [[nodiscard]] uint64_t timeline_dropped() const noexcept;
 
-    // The count is coarse and does not say which event types
-    // attached.  A load with the reports each_step gives that per-type
-    // detail on stderr at load time.
+    // What the load reached for type.  A reader that finds no sample of type asks
+    // this first.  Complexity: linear in the event types.
+    [[nodiscard]] EventAttach attach_of(PmuEventType type) const noexcept;
+
+    // The count of the event types that attached.  attach_of tells which ones.
     [[nodiscard]] ::fixy::Refined<::fixy::bounded_above<8>, std::size_t> attached_programs() const noexcept;
 
     [[nodiscard]] ::fixy::Refined<::fixy::bounded_above<8>, std::size_t> attach_failures() const noexcept;
@@ -130,7 +157,10 @@ private:
 };
 
 // An event type the machine does not support is skipped, so a partial
-// attach still yields a usable facade.  Returns none only when
+// attach still yields a usable facade, and attach_of tells each type.  The
+// IBS events and the CPU migration count the kernel too (the space of an
+// event of fixy/os/PerfEvent.h), so they need CAP_PERFMON where
+// perf_event_paranoid is 2 or more.  Returns none only when
 // perf_event_open refuses every event type, when CAP_PERFMON is missing on
 // a host with perf_event_paranoid above 2, or when the verifier rejects
 // the program.

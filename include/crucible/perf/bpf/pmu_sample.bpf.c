@@ -28,12 +28,8 @@ struct {
  * This runs in NMI context, so it may call only the BPF helpers that are safe
  * to call there.
  */
-static __always_inline int emit_pmu_sample(struct bpf_perf_event_data* ctx, __u8 etype) {
+static __always_inline int emit_sample(__u64 ip, __u8 etype) {
     if (!is_target()) return 0;
-
-    __u64 ip = SAMPLE_IP(ctx);
-
-    if (ip >= KERNEL_ADDR_MIN) return 0;
 
     __u32 zero = 0;
     struct pmu_sample_timeline* tl = bpf_map_lookup_elem(&pmu_sample_buf, &zero);
@@ -56,6 +52,17 @@ static __always_inline int emit_pmu_sample(struct bpf_perf_event_data* ctx, __u8
     }
 
     return 0;
+}
+
+/*
+ * The sample of an event that user code caused. An event that counts the kernel
+ * too, such as an IBS event, also samples kernel code, and this drops it.
+ */
+static __always_inline int emit_pmu_sample(struct bpf_perf_event_data* ctx, __u8 etype) {
+    __u64 ip = SAMPLE_IP(ctx);
+
+    if (ip >= KERNEL_ADDR_MIN) return 0;
+    return emit_sample(ip, etype);
 }
 
 SEC("perf_event")
@@ -90,14 +97,15 @@ int pmu_ibs_fetch(struct bpf_perf_event_data* ctx) {
 /*
  * These three attach to kernel software events rather than to hardware
  * counters. The instruction pointer means the faulting load or store for a
- * major page fault, the place the task was running when it moved for a CPU
- * migration, and the misaligned access for an alignment fault.
+ * major page fault, and the misaligned access for an alignment fault. The
+ * scheduler raises a CPU migration from kernel code, so its sample has no user
+ * address, and its instruction pointer is zero.
  */
 SEC("perf_event")
 int pmu_sw_pagefault_maj(struct bpf_perf_event_data* ctx) { return emit_pmu_sample(ctx, 7); /* Major page fault */ }
 
 SEC("perf_event")
-int pmu_sw_cpu_migration(struct bpf_perf_event_data* ctx) { return emit_pmu_sample(ctx, 8); /* CPU migration */ }
+int pmu_sw_cpu_migration(struct bpf_perf_event_data* ctx) { return emit_sample(0, 8); /* CPU migration */ }
 
 SEC("perf_event")
 int pmu_sw_alignment_fault(struct bpf_perf_event_data* ctx) { return emit_pmu_sample(ctx, 9); /* Alignment fault */ }

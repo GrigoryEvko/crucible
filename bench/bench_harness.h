@@ -3651,8 +3651,9 @@ inline constexpr double kCycleFloor = 0.75;
 // between two samples then decide the share, and not the body.
 //
 // The counters follow the measuring thread, so the count holds no other thread of
-// the bench.  The events are events of AMD.  On a host of another vendor, and on a
-// host whose kernel refuses a counter, a report counts zero branches.
+// the bench.  The events are events of AMD.  On a host of another vendor, on a host
+// whose kernel refuses a counter, and in a run where a counter had to wait for its
+// turn, a report counts zero branches.
 inline constexpr double kIndirectMissBound = 0.01;
 inline constexpr double kCallsOfOneBranch = 100.0;
 inline constexpr std::uint64_t kLeastBranches = 1000;
@@ -3705,16 +3706,22 @@ open_processor_counter(::fixy::perf::EventConfig code) noexcept {
     });
 }
 
-// The counts of the two counters since their open, or no value with no counter or
-// after a read that failed.  Costs two system calls.
+// The counts of the two counters since their open.  No value with no counter, after a
+// read that failed, or when a counter had to wait for its turn, because the share of
+// two parts of a time tells nothing.  Costs two system calls.
 [[nodiscard]] inline ::fixy::Option<IndirectBranches>
 read_indirect_branches(::fixy::Option<IndirectCounters> const& counters) noexcept {
     return counters.match(
         [](IndirectCounters const& open) noexcept -> ::fixy::Option<IndirectBranches> {
             const ::fixy::TestRunnerCtx runner{::foundation::effects::testing::test()};
-            auto retired = ::fixy::perf::read_count(runner, open.retired.ref());
-            auto mispredicted = ::fixy::perf::read_count(runner, open.mispredicted.ref());
-            if (retired.is_err() || mispredicted.is_err()) return ::fixy::none;
+            auto const whole_count = [&runner](::fixy::perf::PerfEventHandle const& counter) noexcept {
+                return ::fixy::perf::read_timed_count(runner, counter.ref())
+                    .ok()
+                    .and_then([](::fixy::perf::TimedCount read) noexcept { return read.whole(); });
+            };
+            auto retired = whole_count(open.retired);
+            auto mispredicted = whole_count(open.mispredicted);
+            if (retired.is_none() || mispredicted.is_none()) return ::fixy::none;
             return ::fixy::some(IndirectBranches{.retired = std::move(retired).value_or(0),
                                                  .mispredicted = std::move(mispredicted).value_or(0)});
         },

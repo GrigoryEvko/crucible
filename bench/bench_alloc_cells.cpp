@@ -332,7 +332,7 @@ public:
         bool const is_whole =
             handle_.is_open() && !is_lost_ && counts_known_loops_()
             && ::fixy::perf::read_timed_count(kCtx, handle_.ref())
-                   .is_ok_and([](::fixy::perf::TimedCount const& read) noexcept { return read.is_whole(); });
+                   .is_ok_and([](::fixy::perf::TimedCount const& read) noexcept { return read.whole().is_some(); });
         if (!is_whole || take_counts.count() == 0) return ::fixy::none;
         std::uint64_t const sum = take_counts.sum() + give_counts.sum();
         return ::fixy::some(Instructions{.take = take_counts.median(),
@@ -341,10 +341,14 @@ public:
     }
 
 private:
-    // The count of this moment.  The read is not inline, so a pair of reads adds
-    // the same count around each call.
+    // The count of this moment, or zero after a wait for a counter.  A wait stays in
+    // the times of the event, so finish() then gives no value.  The read is not inline,
+    // so a pair of reads adds the same count around each call.
     [[nodiscard, gnu::noinline]] std::uint64_t read_() const noexcept {
-        return ::fixy::perf::read_count(kCtx, handle_.ref()).value_or(0);
+        return ::fixy::perf::read_timed_count(kCtx, handle_.ref())
+            .ok()
+            .and_then([](::fixy::perf::TimedCount read) noexcept { return read.whole(); })
+            .value_or(0);
     }
 
     // A pair of reads around a call counts more than an empty pair.  A smaller count
