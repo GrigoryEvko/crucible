@@ -4,9 +4,8 @@
 // bodies, and the publish stage of src/BackgroundThread.cpp runs the steps.
 //
 // The search of a large region takes some hundred milliseconds.  The publish stage also
-// serves the jobs of the owner and makes the pages of the metadata log.  So the stage
-// takes the search in steps of about a millisecond, and it does its other work between
-// two steps.
+// serves the jobs of the owner.  So the stage takes the search in steps of about a
+// millisecond, and it serves a job between two steps.
 //
 // The steps change no plan.  A step ends between two slots, and each slot gets its
 // offset from the slots before it in one fixed order.  So the count of the steps and

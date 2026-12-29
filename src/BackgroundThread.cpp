@@ -265,9 +265,10 @@ private:
 };
 
 // The time of one step of a packing on the publish stage.  Between two steps the
-// stage serves the jobs of the owner and makes the pages of the metadata log, so
-// neither waits for the packing of a large region.  A turn of the stage beside a
-// step costs less than a microsecond.
+// stage serves the jobs of the owner, so no job waits for the whole packing of a
+// large region.  The stage makes no page of the metadata log there: the pages of the
+// whole lead of the log take some tens of milliseconds, and the region would come
+// later by that time.
 inline constexpr ::fixy::time::SpinBudget kPackingStep{1000000};
 
 // The region whose packing the publish stage has in hand, with the point and the
@@ -1482,7 +1483,6 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
     const auto pack_on = [&owner, &ctx, &running, &keep_or_publish]() noexcept {
         RunningPacking in_hand = running.take().expect("the stage tests for a packing in hand");
         if (in_hand.reset_point != owner.requested_reset()) return StageStep::Next;
-        owner.provision_meta_log(PublishStage{});
         const ::foundation::effects::cap::Nondet nondet =
             ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx);
         keep_or_publish(
