@@ -62,11 +62,11 @@ using ::fixy::strict_pole_t;
 // static_assert holds the wire format to no padding, and the atom
 // repr<Packed> states the same layout at the type level.
 struct [[gnu::packed]] CntpHeader {
-    std::uint32_t magic;  // 'CNTP' = 0x434E5450
-    std::uint8_t flags;  // bit0 = ack, bit1 = fragment
-    std::uint16_t version;  // the version of the wire format
-    std::uint16_t length;  // the length of the frame, with the header
-    std::uint64_t checksum;  // FNV-1a over magic thru length, without the checksum itself
+    std::uint32_t magic = 0;  // 'CNTP' = 0x434E5450
+    std::uint8_t flags = 0;  // bit0 = ack, bit1 = fragment
+    std::uint16_t version = 0;  // the version of the wire format
+    std::uint16_t length = 0;  // the length of the frame, with the header
+    std::uint64_t checksum = 0;  // FNV-1a over magic thru length, without the checksum itself
 };
 
 static_assert(sizeof(CntpHeader) == 17, "CntpHeader must be exactly 17 bytes.  The packed layout is what repr<Packed> "

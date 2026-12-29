@@ -4517,11 +4517,14 @@ inline constexpr std::size_t kRowHomeBytes = 4096;
 // The state of a row and the step of its body, at the start of a page.  The
 // step takes the state as an lvalue in each call of the body.  The home
 // lives in a Box (build_row_home), so a state that cannot move, such as a
-// Vigil, is built in place.
+// Vigil, is built in place: the constructor takes the call that gives it.
 template <typename State, typename Step>
 struct alignas(kRowHomeBytes) RowHome {
     State state;
     Step step;
+
+    template <typename Build>
+    RowHome(Build& build, Step const& body_step) noexcept : state(build()), step(body_step) {}
 };
 
 // A step of a home: a call on the state as an lvalue that does not throw,
@@ -4579,7 +4582,7 @@ template <typename Build, typename Step>
 [[nodiscard]] ::fixy::Box<RowHome<std::invoke_result_t<Build&>, Step>> build_row_home(Build build, Step step) noexcept {
     using Home = RowHome<std::invoke_result_t<Build&>, Step>;
     return ::fixy::mint_box_built<Home>(::foundation::effects::testing::test().alloc,
-                                        [&build, &step]() noexcept { return Home{build(), step}; });
+                                        [&build, &step]() noexcept { return Home(build, step); });
 }
 
 // ── Run: fluent builder + measurement loop ─────────────────────────
@@ -5993,6 +5996,9 @@ template <typename State, typename Body>
 struct StateBody {
     State state;
     Body body;
+
+    StateBody(State&& row_state, Body&& row_body) noexcept
+        : state(static_cast<State&&>(row_state)), body(static_cast<Body&&>(row_body)) {}
 
     [[gnu::always_inline]] void operator()() noexcept(noexcept(body(state))) { body(state); }
 

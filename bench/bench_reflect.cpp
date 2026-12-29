@@ -48,20 +48,20 @@
 namespace {
 
 struct[[= ::fixy::derive_protocol{}]] Small {
-    uint32_t id;
-    uint16_t kind;
-    uint16_t flags;
-    int64_t payload;
+    uint32_t id = 0;
+    uint16_t kind = 0;
+    uint16_t flags = 0;
+    int64_t payload = 0;
 };
 
 struct[[= ::fixy::derive_protocol{}]] Wide {
-    uint64_t schema;
-    uint64_t shape;
-    uint64_t scope;
-    uint64_t callsite;
-    uint32_t num_inputs;
-    uint32_t num_outputs;
-    uint8_t op_flags;
+    uint64_t schema = 0;
+    uint64_t shape = 0;
+    uint64_t scope = 0;
+    uint64_t callsite = 0;
+    uint32_t num_inputs = 0;
+    uint32_t num_outputs = 0;
+    uint8_t op_flags = 0;
     ::fixy::FixedArray<uint8_t, 7> pad{};
     ::fixy::FixedArray<int64_t, 5> scalars{};
 };
@@ -311,14 +311,14 @@ uint64_t loopterm_hash_packed(crucible::LoopTermKind term_kind, uint32_t repeat_
 // mixes it one time.  The hash of the family packs the eight bytes of the
 // image into one block and folds it one time.
 struct[[= ::fixy::derive_protocol{}]] RecipeSpec {
-    crucible::ScalarType accum_dtype;
-    crucible::ScalarType out_dtype;
-    crucible::ReductionAlgo reduction_algo;
-    ::foundation::core::RoundingMode rounding;
-    crucible::ScalePolicy scale_policy;
-    crucible::SoftmaxRecurrence softmax;
-    crucible::ReductionDeterminism determinism;
-    uint8_t flags;
+    crucible::ScalarType const accum_dtype;
+    crucible::ScalarType const out_dtype;
+    crucible::ReductionAlgo const reduction_algo;
+    ::foundation::core::RoundingMode const rounding;
+    crucible::ScalePolicy const scale_policy;
+    crucible::SoftmaxRecurrence const softmax;
+    crucible::ReductionDeterminism const determinism;
+    uint8_t const flags;
 };
 
 uint64_t compute_recipe_hash_reflected(const crucible::NumericalRecipe& r) noexcept {
