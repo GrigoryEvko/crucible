@@ -3,6 +3,7 @@
 #include <fixy/session/Admission.h>
 
 #include <fixy/Core.h>
+#include <fixy/Qtt.h>
 
 namespace fixy::session::detail::admission_checks {
 
@@ -87,6 +88,25 @@ static_assert(std::is_same_v<ShownResource<HoldsAView>, HoldsAView const>
 static_assert(std::is_same_v<ShownResource<Pole>, Pole const>);
 // The form of the loan is its own form, so a function that takes it can ask it.
 static_assert(IsLentForm<Counts> && IsLentForm<HoldsAView const> && !IsLentForm<HoldsAView>);
+
+// A struct that holds a token owes nothing, because the end of the token is a door.  An Option of
+// a token and a struct inside a struct state no such end, so a session gives them back.
+struct TokenTag {
+    using permission_row = ::foundation::effects::Row<>;
+};
+using Token = ::foundation::permissions::Permission<TokenTag, SomeBrand>;
+template <class Held>
+struct Holds {
+    Held held;
+    int count = 0;
+};
+static_assert(::foundation::linear::LinearValue<Holds<Token>> && EndsWithNoConsumer<Holds<Token>>);
+static_assert(EndsWithNoConsumer<Token> && EndsWithNoConsumer<Counts> && EndsWithNoConsumer<Holds<Token>&>);
+static_assert(!EndsWithNoConsumer<Holds<::fixy::Option<Token>>> && !EndsWithNoConsumer<::fixy::Option<Token>>);
+static_assert(!EndsWithNoConsumer<Holds<Holds<Token>>>);
+// A fork takes no linear Resource, also none that owes nothing.
+static_assert(ForkTakesResource<Counts> && ForkTakesResource<Holds<Token>&> && !ForkTakesResource<Holds<Token>>);
+static_assert(!EndsWithNoConsumer<::fixy::Linear<int>> && !EndsWithNoConsumer<Holds<::fixy::Linear<int>>>);
 
 // A session takes a Resource that keeps no borrow behind const: a View in the
 // Resource itself, a Ref of plain values, of const or of an object whose View

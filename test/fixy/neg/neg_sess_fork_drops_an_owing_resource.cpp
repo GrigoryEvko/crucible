@@ -3,7 +3,7 @@
 // Each side of a forked channel runs on a thread that drops its Resource at End.  This Resource owes
 // a consume, as a socket does, so the caller could never close it.
 //
-// Expected diagnostic: the deleted mint of a fork over a Resource that owes a consume.
+// Expected diagnostic: the deleted mint of a fork over a linear Resource.
 
 #include <fixy/Ctx.h>
 #include <fixy/session/Mint.h>

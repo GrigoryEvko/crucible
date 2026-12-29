@@ -299,6 +299,33 @@ struct EntryThread final {};
     return 0;
 }
 
+// A wire that holds a token.  The token states its own end, so the wire owes nothing, and a detach
+// can end it with the session.
+struct RegionTag {
+    using permission_row = eff::Row<>;
+};
+template <class Token>
+struct TokenWire {
+    static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
+    Token token;
+    int written = 0;
+};
+
+[[nodiscard]] int detach_ends_a_wire_with_a_token() {
+    const BgCtx ctx{eff::testing::bg()};
+    using Proto = s::Send<int, s::Send<int, s::End>>;
+    auto head = s::mint_session<Proto>(ctx, TokenWire{::foundation::permissions::mint_permission_root<RegionTag>()});
+    int written = 0;
+    auto next = std::move(head).send(4, [&written](auto& wire, int& value) noexcept {
+        wire.written = value;
+        written = wire.written;
+        return true;
+    });
+    std::move(next).detach(s::detach_reason::TestInstrumentation{});
+    CRUCIBLE_TEST_ASSERT(kTest, written == 4);
+    return 0;
+}
+
 }  // namespace
 
 int main() {
@@ -307,6 +334,7 @@ int main() {
     if (const int rc = callback_lends_the_resource(); rc != 0) return rc;
     if (const int rc = callback_under_calling_thread_keeps_the_holder_check(); rc != 0) return rc;
     if (const int rc = body_consumes_a_linear_capture(); rc != 0) return rc;
+    if (const int rc = detach_ends_a_wire_with_a_token(); rc != 0) return rc;
     ::fixy::check::pass(kTest, "test_session_entry: OK\n");
     return 0;
 }

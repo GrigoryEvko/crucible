@@ -6895,7 +6895,7 @@ fixy_neg_compile_test(neg_channel_foreign_brand_permission
 # handle to a context, and the stage mints consume endpoints by move.
 fixy_test(test_endpoint)
 # A session over the ends of a merge channel runs to its exit, where each end comes back for its
-# close.  No door ends a session and drops a Resource that owes a consume.
+# close.  A detach, a cancel, the cancel policy and a fork refuse a Resource that owes a consume.
 fixy_test(test_merge_session)
 fixy_test(test_merge_session_race)
 set_tests_properties(test_merge_session_race PROPERTIES PROCESSORS 16)
@@ -6913,7 +6913,13 @@ fixy_neg_compile_test(neg_sess_cancel_policy_over_an_owing_resource
   "drops its Resource, and the Resource owes a consume")
 fixy_neg_compile_test(neg_sess_fork_drops_an_owing_resource
   "use of deleted function .void fixy::session::mint_forked_channel\\("
+  "so the fork takes no linear Resource, such as a socket")
+fixy_neg_compile_test(neg_sess_detach_loses_the_file_of_a_log_pole
+  "use of deleted function .void fixy::session::detail::handle_core<.*>::detach\\("
   "this door ends the session and drops its Resource, and the Resource owes a consume")
+fixy_neg_compile_test(neg_recording_endpoint_over_a_merge
+  "no matching function for call to .mint_recording_endpoint\\("
+  "satisfaction of .RecordableEndpoint<Substr, Dir, Ctx, Handle>.")
 fixy_neg_compile_test(neg_substrate_session_over_a_merge_of_boxes
   "no matching function for call to .mint_substrate_session<"
   "satisfaction of .HasEndFor<Substr, Dir>.")

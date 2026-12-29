@@ -334,13 +334,15 @@ report_dropped_protocol(::foundation::core::TextView wrapper, ::foundation::core
         core::report(core::Sink::Err, "  policy: check::Cancel, but no class sent the cancellation.  A decorator must "
                                       "mark itself consumed so that its inner handle cancels.\n");
     }
-    core::fatal("fixy::session: the destructor of the handle ran, and no consumer method of its protocol consumed it.  "
-                "Call .{} to consume it, or advance the protocol to End, or abandon it with "
-                "std::move(handle).detach(reason).  The reasons of detach_reason are InfiniteLoopProtocol for a Loop "
-                "with no close branch, TransportClosedOutOfBand for a crash of the peer, TestInstrumentation for a "
-                "drop of a test, AsyncCancellation for a stop of the thread, and OwnerLifetimeBoundEarlyExit for the "
-                "destructor of an owner.  The protocol cannot go on.",
-                hint);
+    core::fatal(
+        "fixy::session: the destructor of the handle ran, and no consumer method of its protocol consumed it.  "
+        "Call .{} to consume it, or advance the protocol to End, or abandon it with "
+        "std::move(handle).detach(reason).  When the Resource owes a consume, such as a socket or an end of a "
+        "merge channel, call detach_with_resource(reason) and end the Resource.  The reasons of detach_reason are InfiniteLoopProtocol for a Loop "
+        "with no close branch, TransportClosedOutOfBand for a crash of the peer, TestInstrumentation for a "
+        "drop of a test, AsyncCancellation for a stop of the thread, and OwnerLifetimeBoundEarlyExit for the "
+        "destructor of an owner.  The protocol cannot go on.",
+        hint);
 }
 
 // The liveness check's diagnostic.  A consumed handle holds no protocol
@@ -3819,8 +3821,8 @@ concept CtxFitsForkedEnds =
     CtxFitsForkedChannel<Ctx, SelfProto, PeerProto, Parent, SelfTag, PeerTag> && PlainSessionResource<ResourceSelf>
     && PlainSessionResource<ResourcePeer> && CarrierFitsReach<ResourceSelf, SelfProto>
     && CarrierFitsReach<ResourcePeer, PeerProto> && ChannelEndsShareAPriority<ResourceSelf, ResourcePeer>
-    && ChannelSidesAgree<SelfProto, PeerProto, ResourceSelf, ResourcePeer> && EndsWithNoConsumer<ResourceSelf>
-    && EndsWithNoConsumer<ResourcePeer>;
+    && ChannelSidesAgree<SelfProto, PeerProto, ResourceSelf, ResourcePeer> && ForkTakesResource<ResourceSelf>
+    && ForkTakesResource<ResourcePeer>;
 
 // The whole gate of a fork-shaped channel: the gate of its ends, and a
 // body for each side that returns its endpoint at End.  Each side runs on a

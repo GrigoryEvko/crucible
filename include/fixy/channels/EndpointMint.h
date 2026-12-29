@@ -25,11 +25,17 @@ namespace fixy::channels {
 // The mint takes the one writer of a log, so each side of a channel
 // records into a log of its own, on its own thread.  merge_session_logs of
 // fixy/session/EventLog.h reads the two logs as one ordered record of the
-// exchange.  The requires-clause restates what the parameter type already
-// asks, so that the gate of this mint is one named concept.
+// exchange.
+
+// An endpoint whose session a recorder takes.  A recorder takes no session over
+// an end of a merge channel (RecordableHandle of fixy/session/Recording.h).
+template <class Substr, Direction Dir, class Ctx, class Handle>
+concept RecordableEndpoint =
+    IsBridgeableDirection<Substr, Dir>
+    && ::fixy::session::RecordableHandle<decltype(std::declval<Endpoint<Substr, Dir, Ctx, Handle>>().into_session())>;
 
 template <class Substr, Direction Dir, ::foundation::effects::IsCtx Ctx, class Handle>
-    requires IsBridgeableDirection<Substr, Dir>
+    requires RecordableEndpoint<Substr, Dir, Ctx, Handle>
 [[nodiscard]] constexpr auto
 mint_recording_endpoint(Endpoint<Substr, Dir, Ctx, Handle>&& ep, ::fixy::session::SessionEventWriter writer,
                         ::fixy::session::RoleTagId self_role, ::fixy::session::RoleTagId peer_role) noexcept {

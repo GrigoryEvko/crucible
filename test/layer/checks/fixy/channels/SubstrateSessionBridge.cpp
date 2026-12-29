@@ -68,11 +68,11 @@ static_assert(!IsBridgeableDirection<MergeOf<::foundation::core::Box<int>>, Dire
 static_assert(
     std::is_same_v<default_proto_for_t<Spsc, Direction::Producer>, proto::Loop<proto::Send<int, proto::Continue>>>);
 
-// The short answer of a pole is the answer of the walk of its members (EndsWithNoConsumer of
-// fixy/session/Admission.h).
+// The short answer of a pole of the base is the answer of the walk of its members
+// (EndsWithNoConsumer of fixy/session/Admission.h).
 template <class Pole>
 concept AnswersAsItsMembers =
-    proto::ChannelPole<Pole>
+    proto::PoleOfTheBase<Pole>
     && (proto::EndsWithNoConsumer<Pole>
         == (!::foundation::linear::LinearValue<Pole> || ::foundation::linear::DroppableLinear<Pole>));
 static_assert(AnswersAsItsMembers<SpscProducer> && AnswersAsItsMembers<MpscConsumer>

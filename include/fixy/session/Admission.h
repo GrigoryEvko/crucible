@@ -17,6 +17,7 @@
 #include <fixy/session/Watch.h>
 #include <fixy/session/Wire.h>
 
+#include <foundation/Linear.h>
 #include <foundation/Pinned.h>
 #include <foundation/Transfer.h>
 #include <foundation/core/CaptureStore.h>
@@ -30,6 +31,7 @@
 #include <foundation/reflect/Anchor.h>
 #include <foundation/reflect/ConstevalText.h>
 #include <foundation/reflect/Instance.h>
+#include <foundation/reflect/Members.h>
 #include <foundation/reflect/Refusal.h>
 #include <foundation/reflect/TypeComponents.h>
 
@@ -746,27 +748,55 @@ concept ChannelPole = !std::is_reference_v<Resource> && detail::is_channel_pole(
 template <ChannelPole Pole>
 using pole_channel_t = typename[:detail::pole_channel_of(^^Pole):];
 
-// A Resource that can end with its session and with no consumer: a reference, a
-// value that is not linear, or a linear value whose class states its own end
-// (DroppableLinear of foundation/Linear.h).  A socket, a fixy::Linear and an end
-// of a merge channel owe a consume, so a session gives such a Resource back and
-// never drops it.
+// A pole whose class and whose channel are classes of the base.  Such a class states what it
+// owes with an annotation, also for each value that it holds.
+template <typename Resource>
+concept PoleOfTheBase = ChannelPole<Resource> && ::foundation::reflect::is_class_of_the_base_(^^Resource)
+                     && ::foundation::reflect::is_class_of_the_base_(detail::pole_channel_of(^^Resource));
+
+// A Resource that can end with its session and with no consumer.  It is one of these:
+//   - a reference
+//   - a value that is not linear
+//   - a linear value whose class states its own end (DroppableLinear of foundation/Linear.h)
+//   - a value that is linear only by its members, when each linear member states its own end,
+//     such as a struct that holds a Permission (parts_state_own_end of foundation/Linear.h)
+// A socket, a fixy::Linear and an end of a merge channel owe a consume.  detach, cancel and the
+// policy check::Cancel ask this concept, so a running session gives such a Resource back.
+// mint_versioned_session of fixy/session/VersionedSession.h does not ask it: each of its
+// refusals ends the carrier.
 //
-// A pole answers by the annotation of its class, which costs the build less than
-// the walk of its members.  Only a pole table of the base opens a session over a
-// pole, so each such class is a class of the base that states what it owes.
+// A pole of the base answers by its annotation, which costs the build less than the walk of its
+// members.  A pole that a different layer declares, or whose channel a different layer
+// declares, answers by its members, as each other Resource does.
 template <typename Resource>
 concept EndsWithNoConsumer =
-    std::is_reference_v<Resource> || (ChannelPole<Resource> && !::foundation::linear::owes_consume_at_end(^^Resource))
-    || (!ChannelPole<Resource>
-        && (!::foundation::linear::LinearValue<Resource> || ::foundation::linear::DroppableLinear<Resource>));
+    std::is_reference_v<Resource> || (PoleOfTheBase<Resource> && !::foundation::linear::owes_consume_at_end(^^Resource))
+    || (!PoleOfTheBase<Resource>
+        && (!::foundation::linear::LinearValue<Resource> || ::foundation::linear::DroppableLinear<Resource>
+            || (!::foundation::linear::is_marked_linear(^^Resource)
+                && ::foundation::linear::parts_state_own_end(^^Resource))));
+
+// A Resource that a fork of two Resources takes.  The body of a thread holds the Resource of
+// its side by value and ends it, and a thread door takes no body with a linear value
+// (HoldsNoLinearValue of foundation/Linear.h).  So the fork takes no linear Resource, also none
+// that owes nothing.
+template <typename Resource>
+concept ForkTakesResource = std::is_reference_v<Resource> || (!::foundation::linear::LinearValue<Resource>);
+
+// The refusal of each fork of two Resources.
+#define CRUCIBLE_FORK_OF_A_LINEAR_RESOURCE_REFUSAL                                                                    \
+    "[Fork_Takes_No_Linear_Resource] the body of a thread holds the Resource of its side and ends it, so the fork "   \
+    "takes no linear Resource, such as a socket, an end of a merge channel or a struct that holds a token.  Start "   \
+    "each side with run_beside of fixy/os/ThreadTasks.h, whose body can own a linear value, and open the session in " \
+    "that body (ForkTakesResource of fixy/session/Admission.h)."
 
 // The refusal of each door that ends a session and drops its Resource.
 #define CRUCIBLE_SESSION_DROPS_RESOURCE_REFUSAL                                                                       \
     "[Session_Drops_Its_Resource] this door ends the session and drops its Resource, and the Resource owes a "        \
     "consume, such as the close of an end of a merge channel or of a socket.  Run the protocol to its exit, where "   \
     "close() gives the Resource back, or leave with detach_with_resource(reason).  Then end the Resource at its own " \
-    "consumer (EndsWithNoConsumer of fixy/session/Admission.h)."
+    "consumer.  A struct that holds only tokens owes nothing when each token is a direct member of it "               \
+    "(EndsWithNoConsumer of fixy/session/Admission.h)."
 
 // The Resource is a pole, or holds or names one.
 template <typename Resource>
