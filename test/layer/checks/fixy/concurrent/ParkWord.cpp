@@ -239,6 +239,13 @@ static_assert(!parks_with_a_part_v<KeepsAView> && !parks_with_a_part_v<KeepsAVie
 static_assert(!parks_with_a_part_v<KeepsItsOwnView> && !parks_with_a_part_v<core::CallRef<bool() noexcept> const>);
 static_assert(!parks_with_a_part_v<HoldsAView> && !parks_with_a_part_v<core::Option<core::View<int const>>>);
 static_assert(!parks_with_a_part_v<Stage<core::View<int const>>> && !parks_with_a_part_v<KeepsAView[2]>);
+template <class Part>
+inline constexpr bool parks_briefly_with_a_part_v =
+    requires(Ctx ctx, ParkWord const& word, BriefDeadline end, Part& part) {
+        word.park_at_briefly(ctx, WakePosition{0}, end, [](auto& /*part*/) noexcept { return true; }, part);
+    };
+static_assert(parks_briefly_with_a_part_v<int> && parks_briefly_with_a_part_v<HoldsAView const>);
+static_assert(!parks_briefly_with_a_part_v<HoldsAView> && !parks_briefly_with_a_part_v<KeepsItsOwnView>);
 // A class with no name has the shape of a lambda, and its members are open to each reader.
 struct HoldsAPartWithNoName {
     struct {
@@ -281,7 +288,7 @@ using Erased = core::CallRef<bool() noexcept>;
 template <class Body>
 inline constexpr bool is_taken_somewhere_v =
     waits_v<Body> || waits_to_a_deadline_v<Body> || waits_in_a_group_v<Body> || spins_v<Body> || polls_v<Body>
-    || parks_v<Body> || parks_to_a_deadline_v<Body> || parks_at_a_position_v<Body>;
+    || parks_v<Body> || parks_to_a_deadline_v<Body> || parks_at_a_position_v<Body> || parks_briefly_v<Body>;
 static_assert(!is_taken_somewhere_v<Erased> && !is_taken_somewhere_v<Erased&> && !is_taken_somewhere_v<Erased const&>);
 static_assert(!is_taken_somewhere_v<ByReference<Erased const>>);
 static_assert(!spins_in_the_engine_v<Erased> && !spins_in_the_engine_v<Erased const>);
