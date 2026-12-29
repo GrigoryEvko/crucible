@@ -241,10 +241,11 @@ void Vigil::on_region_ready(MakeRegionCtx const& ctx, BackgroundThread::PublishS
     // no byte of wd_.  The foreground reads only the word of wd_
     // (watchdog_enabled), which the constructor wrote before the thread started,
     // and the log with acquire loads, and it never reaches the watchdog.  The
-    // recording thread writes recording_claim_ before its first op, and this
-    // thread reads it with an acquire load.  The body captures the log, and not
-    // the Vigil, so it writes no borrow of its frame into the Vigil.
-    wd_.with_mut([&ctx, recorder = recording_claim_.load_acquire(),
+    // recording thread writes recording_claim_ before its first op and at a
+    // release, and the watchdog reads it with acquire loads.  The body captures
+    // the cell and the log, and not the Vigil, so it writes no borrow of its
+    // frame into the Vigil.
+    wd_.with_mut([&ctx, &recorder = recording_claim_,
                   &log = watchdog_log_](auto watchdog) noexcept { log.add(watchdog->observe(ctx, recorder)); },
                  [] noexcept {});
 }

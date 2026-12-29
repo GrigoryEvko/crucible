@@ -67,6 +67,9 @@ enum class NoPreemptionCount : std::uint8_t {
     // The file belongs to a different thread, whose id in the namespace of the
     // folder is the id that the read asked for.
     other_thread,
+    // The claim changed while the read ran, so the count can hold preemptions from outside
+    // it.
+    claim_changed,
 };
 
 // The involuntary switches of one thread since its start.

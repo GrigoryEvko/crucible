@@ -145,12 +145,13 @@ void test_enabled_watchdog() {
             crucible::Vigil& carried = ::crucible::test::thread_bound_at<crucible::Vigil>(address.load_acquire());
             drive_one_region(carried);
             wait_for_an_observation(carried);
+            CRUCIBLE_TEST_ASSERT(kTest, carried.watched_thread() == ::fixy::some(recorder.load_acquire()));
             carried.release_producer_claim();
         }).is_ok();
     CRUCIBLE_TEST_ASSERT(kTest, is_run);
     ::fixy::process::ThreadId const builder = ::fixy::process::current_thread(kTest);
-    CRUCIBLE_TEST_ASSERT(kTest, vigil.watched_thread() == ::fixy::some(recorder.load_acquire()));
-    CRUCIBLE_TEST_ASSERT(kTest, vigil.watched_thread() != ::fixy::some(builder));
+    CRUCIBLE_TEST_ASSERT(kTest, recorder.load_acquire() != builder);
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.watched_thread().is_none() && "no thread holds the claim after a release");
 
     // The recorder waited for the observation, so the kernel gave the count of a live
     // thread.  The first count of a thread opens the window.
@@ -226,6 +227,7 @@ void test_a_claim_that_returns_opens_a_window(bool is_taken_between) {
 
     vigil.release_producer_claim();
     if (is_taken_between) claim_on_another_thread(vigil);
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.watched_thread().is_none());
     planted.plant(self, 2000);
     drive_to_an_observation(vigil, 0xCC00);
     CRUCIBLE_TEST_ASSERT(kTest, vigil.watched_thread() == ::fixy::some(::fixy::process::current_thread(kTest)));
@@ -233,6 +235,35 @@ void test_a_claim_that_returns_opens_a_window(bool is_taken_between) {
     CRUCIBLE_TEST_ASSERT(kTest, log.count_of(WatchdogVerdict::Downgrade) == downgrades
                                     && log.count_of(WatchdogVerdict::Healthy) == 0
                                     && log.count_of(WatchdogVerdict::NoData) == 0);
+}
+
+// The publish stage can observe a region after the recorder released its claim.  The
+// preemptions of the thread after the release are no work of a recorder, so they make no
+// Downgrade.  The stage can also observe before the release, and then it finds a count
+// within the budget.  Each other time is a time of no recorder or of a changed claim, and it
+// gives NoData, also when it meets the file while this thread plants it.
+void test_a_region_after_a_release_is_no_downgrade() {
+    constexpr int kRounds = 8;
+    for (int round = 0; round < kRounds; ++round) {
+        crucible::test::PlantedThreadCounts const planted{};
+        ::fixy::InitLoadCtx const startup{::foundation::effects::testing::init()};
+        ::foundation::os::RootSet const roots = ::fixy::fs::mint_test_root_set(kTest, ::fixy::fs::RootPlan{});
+        crucible::Vigil vigil = crucible::mint_vigil_with_deadline_watchdog(
+            startup, {}, roots.ref(), ::crucible::warden::Policy::production(), planted.folder());
+        ::crucible::warden::RecordingThread const self = crucible::test::this_recording_thread();
+        planted.plant(self, 0);
+        drive_to_an_observation(vigil, 0xAA00);
+
+        constexpr int kIterations = 6;
+        for (int iteration = 0; iteration < kIterations; ++iteration)
+            record_iteration(vigil, 0xBB00);
+        vigil.release_producer_claim();
+        planted.plant(self, 1000);
+        CRUCIBLE_TEST_ASSERT(kTest, vigil.flush(kTest).is_ok());
+        VerdictLog const& log = vigil.watchdog_log();
+        CRUCIBLE_TEST_ASSERT(kTest, log.count_of(WatchdogVerdict::Downgrade) == 0
+                                        && log.count_of(WatchdogVerdict::Healthy) == 0);
+    }
 }
 
 }  // anonymous namespace
@@ -243,6 +274,7 @@ int main() {
     test_each_door_of_the_claim_notes_its_thread();
     test_a_claim_that_returns_opens_a_window(false);
     test_a_claim_that_returns_opens_a_window(true);
+    test_a_region_after_a_release_is_no_downgrade();
     ::fixy::check::pass(kTest, "test_vigil_deadline_watchdog: all tests passed\n");
     return 0;
 }

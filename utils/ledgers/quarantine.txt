@@ -268,7 +268,7 @@ src/foundation/ | base-std-entity | 7 | - | -
 src/foundation/ | base-std-object | 4 | - | -
 src/foundation/ | replace-pending:<csignal> | 1 | - | -
 src/foundation/os/ | base-std-entity | 28 | - | -
-test/ | c-array-object | 48 | - | -
+test/ | c-array-object | 47 | - | -
 test/ | c-library-call | 84 | - | -
 test/ | c-library-object | 5 | - | -
 test/ | door-header | 2 | - | -

@@ -1223,8 +1223,9 @@ public:
     [[nodiscard]] ::crucible::warden::VerdictLog const& watchdog_log() const& noexcept { return watchdog_log_; }
     void watchdog_log() const&& = delete("the log of a temporary Vigil ends at the end of the full expression");
 
-    // The thread that took the producer claim last, which the watchdog follows,
-    // or no value before the first claim and for a Vigil with no watchdog.
+    // The thread that holds the producer claim, which the watchdog follows, or no
+    // value: before the first claim, after a release, and for a Vigil with no
+    // watchdog.  A region that is published after a release gets the verdict NoData.
     //
     // A thread that ends with no release leaves its claim (ProducerClaim of
     // foundation/effects/Ctx.h).  A new thread at the same address of the thread

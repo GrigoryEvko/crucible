@@ -206,6 +206,12 @@ using crucible::warden::VerdictLog;
     return ThreadLook{.before = ClockResult{before}, .counted = CountResult{counted}, .after = ClockResult{after}};
 }
 
+// The verdict of an observation while the cell of the recorder holds claim.
+[[nodiscard]] TimedVerdict observe_claim(DeadlineWatchdog& watchdog, RecordingClaim claim) noexcept {
+    ::fixy::Atomic<RecordingClaim> const cell{claim};
+    return watchdog.observe(runner, cell);
+}
+
 // True when no window is open, as at the start of a watchdog.
 [[nodiscard]] bool has_no_window(PreemptionWindow const& window) noexcept {
     return window.start().is_none() && window.baseline() == PreemptionCount{0};
@@ -335,21 +341,42 @@ void test_a_verdict_takes_its_own_clocks() {
     ::fixy::check::pass(kTest, "  test_a_verdict_takes_its_own_clocks: PASSED\n");
 }
 
-// A look reads the clock, the count and the clock again, and each part goes to its place.
+// A look reads the claim, the clock, the count, the claim and the clock.  Each part goes to
+// its place, and the count is the one of the claim.  A release or a new claim during the
+// count takes the count away.
 void test_a_look_reads_in_its_order() {
     BootReading const first = read_boot_clock();
     BootReading const second = read_after(first);
-    ::fixy::Atomic<std::uint32_t> calls{};
-    ::fixy::Atomic<std::uint32_t> count_was_call{};
-    ThreadLook look = crucible::warden::take_look(
-        [&]() noexcept { return ClockResult{calls.fetch_add_acq_rel(std::uint32_t{1}) == 0 ? first : second}; },
-        [&]() noexcept {
-            count_was_call.store_release(calls.fetch_add_acq_rel(std::uint32_t{1}));
-            return CountResult{first_count(7)};
-        });
-    CRUCIBLE_TEST_ASSERT(kTest, calls.load_acquire() == 3 && count_was_call.load_acquire() == 1);
-    CRUCIBLE_TEST_ASSERT(kTest, std::move(look.before).ok() == ::fixy::some(first)
-                                    && std::move(look.after).ok() == ::fixy::some(second));
+    RecordingClaim const claim = claim_of(RecordingThread{700});
+    for (RecordingClaim const last :
+         ::fixy::FixedArray<RecordingClaim, 3>{claim, claim.released(), claim.next(RecordingThread{700})}) {
+        ::fixy::FixedText<8> calls{};
+        auto const note = [&calls](char call) noexcept { CRUCIBLE_TEST_ASSERT(kTest, calls.append(call).is_ok()); };
+        std::uint32_t claim_reads = 0;
+        std::uint32_t clock_reads = 0;
+        ThreadLook look = crucible::warden::take_look(
+            [&]() noexcept {
+                note('r');
+                return claim_reads++ == 0 ? claim : last;
+            },
+            [&]() noexcept {
+                note('t');
+                return ClockResult{clock_reads++ == 0 ? first : second};
+            },
+            [&](RecordingClaim read) noexcept {
+                note('c');
+                CRUCIBLE_TEST_ASSERT(kTest, read == claim);
+                return CountResult{first_count(7)};
+            });
+        CRUCIBLE_TEST_ASSERT(kTest, calls.view() == "rtcrt");
+        CRUCIBLE_TEST_ASSERT(kTest, std::move(look.before).ok() == ::fixy::some(first)
+                                        && std::move(look.after).ok() == ::fixy::some(second));
+        CRUCIBLE_TEST_ASSERT(kTest, look.counted.is_ok() == (last == claim));
+        if (last != claim) {
+            CRUCIBLE_TEST_ASSERT(kTest,
+                                 std::move(look.counted).err() == ::fixy::some(NoPreemptionCount::claim_changed));
+        }
+    }
     ::fixy::check::pass(kTest, "  test_a_look_reads_in_its_order: PASSED\n");
 }
 
@@ -439,17 +466,17 @@ void test_no_count_is_no_data() {
     Policy const policy = Policy::production();
 
     DeadlineWatchdog idle = mint_deadline_watchdog(startup, open_counter(), policy);
-    TimedVerdict const no_recorder = idle.observe(runner, RecordingClaim{});
+    TimedVerdict const no_recorder = observe_claim(idle, RecordingClaim{});
     CRUCIBLE_TEST_ASSERT(kTest,
                          no_recorder.verdict_when_observed() == WatchdogVerdict::NoData && no_recorder.is_observed());
     CRUCIBLE_TEST_ASSERT(kTest, has_no_window(idle.window()));
 
-    TimedVerdict const ended = idle.observe(runner, claim_of(id_of_an_ended_thread()));
+    TimedVerdict const ended = observe_claim(idle, claim_of(id_of_an_ended_thread()));
     CRUCIBLE_TEST_ASSERT(kTest, ended.verdict_when_observed() == WatchdogVerdict::NoData && ended.is_observed());
 
     DeadlineWatchdog blind = mint_deadline_watchdog(startup, PreemptionCounter{}, policy);
     for (int turn = 0; turn < 5; ++turn) {
-        CRUCIBLE_TEST_ASSERT(kTest, blind.observe(runner, self).verdict_when_observed() == WatchdogVerdict::NoData);
+        CRUCIBLE_TEST_ASSERT(kTest, observe_claim(blind, self).verdict_when_observed() == WatchdogVerdict::NoData);
     }
     CRUCIBLE_TEST_ASSERT(kTest, has_no_window(blind.window()));
 
@@ -459,7 +486,7 @@ void test_no_count_is_no_data() {
     no_window.watchdog_window_sec = 0;
     for (Policy const& off : ::fixy::FixedArray<Policy, 2>{no_budget, no_window}) {
         DeadlineWatchdog watchdog = mint_deadline_watchdog(startup, open_counter(), off);
-        CRUCIBLE_TEST_ASSERT(kTest, watchdog.observe(runner, self) == TimedVerdict{});
+        CRUCIBLE_TEST_ASSERT(kTest, observe_claim(watchdog, self) == TimedVerdict{});
         CRUCIBLE_TEST_ASSERT(kTest, has_no_window(watchdog.window()));
     }
     ::fixy::check::pass(kTest, "  test_no_count_is_no_data: PASSED\n");
@@ -478,17 +505,23 @@ void test_a_claim_opens_a_window() {
         PlantedThreadCounts const planted{};
         DeadlineWatchdog watchdog = mint_deadline_watchdog(startup, open_planted(planted), Policy::production());
         planted.plant(thread, 0);
-        CRUCIBLE_TEST_ASSERT(kTest, watchdog.observe(runner, first).verdict_when_observed()
+        CRUCIBLE_TEST_ASSERT(kTest, observe_claim(watchdog, first).verdict_when_observed()
                                         == WatchdogVerdict::InsufficientData);
         ::fixy::Option<BootReading> const opened = watchdog.window().start();
         CRUCIBLE_TEST_ASSERT(kTest, opened.is_some());
         planted.plant(thread, 1000);
         CRUCIBLE_TEST_ASSERT(kTest,
-                             watchdog.observe(runner, first).verdict_when_observed() == WatchdogVerdict::Downgrade);
+                             observe_claim(watchdog, first).verdict_when_observed() == WatchdogVerdict::Downgrade);
         CRUCIBLE_TEST_ASSERT(kTest, watchdog.window().start() == opened);
 
+        // After the release, no count of the thread is the count of a recorder.
+        planted.plant(thread, 1500);
+        CRUCIBLE_TEST_ASSERT(kTest, observe_claim(watchdog, first.released()).verdict_when_observed()
+                                        == WatchdogVerdict::NoData);
+        CRUCIBLE_TEST_ASSERT(kTest, has_no_window(watchdog.window()));
+
         planted.plant(thread, 2000);
-        CRUCIBLE_TEST_ASSERT(kTest, watchdog.observe(runner, second).verdict_when_observed()
+        CRUCIBLE_TEST_ASSERT(kTest, observe_claim(watchdog, second).verdict_when_observed()
                                         == WatchdogVerdict::InsufficientData);
         CRUCIBLE_TEST_ASSERT(kTest, watchdog.window().start().is_some() && watchdog.window().start() != opened
                                         && watchdog.window().baseline() == PreemptionCount{2000});

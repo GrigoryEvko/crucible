@@ -25,6 +25,11 @@ static_assert(RecordingClaim(ClaimNumber{0xFFFFFFFFU}, kSecond).thread() == kSec
 static_assert(RecordingClaim{}.next(kFirst) != RecordingClaim{}.next(kFirst).next(kFirst));
 static_assert(RecordingClaim{}.next(kFirst) != RecordingClaim{}.next(kFirst).next(kSecond).next(kFirst));
 
+// A released claim is no claim, and the next claim of the same thread is not the one before
+// the release.
+static_assert(RecordingClaim{}.next(kFirst).released().is_none());
+static_assert(RecordingClaim{}.next(kFirst).released().next(kFirst) == RecordingClaim(ClaimNumber{2}, kFirst));
+
 // The number starts again after its largest value, and a claim of a thread stays a claim.
 static_assert(RecordingClaim(ClaimNumber{0xFFFFFFFFU}, kFirst).next(kFirst) == RecordingClaim(ClaimNumber{0}, kFirst));
 static_assert(!RecordingClaim(ClaimNumber{0}, kFirst).is_none());

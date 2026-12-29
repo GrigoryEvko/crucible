@@ -1192,6 +1192,21 @@ public:
         holder_.release_by_caller();
     }
 
+    // The release above, for an owner that keeps a fact of the thread that holds the
+    // claim.  When the calling thread holds the claim, the call calls on_release one time
+    // before it gives the claim up.  So no other thread holds the claim during on_release,
+    // and each write of on_release happens before each access of the next holder.  With no
+    // claim, it calls nothing.
+    template <class OnRelease>
+        requires ::foundation::linear::LentNothrowCallTo<void, OnRelease const&>
+    [[gnu::cold, gnu::noinline]] void release_claim(OnRelease on_release) noexcept {
+        if (holder_.is_held_by_caller()) ::foundation::linear::call_lent(on_release);
+        release_claim();
+    }
+    template <class OnRelease>
+        requires(!::foundation::linear::HoldsNoLinearValue<OnRelease>)
+    void release_claim(OnRelease on_release) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+
     // True when no thread holds the claim yet, or the calling thread
     // holds it.  Two threads that both ask before either claims both read
     // true, and the loser of the claim then ends the process.

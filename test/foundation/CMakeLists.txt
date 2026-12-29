@@ -2672,6 +2672,10 @@ foreach(_claim_library producer_claim_winner producer_claim_owner)
   add_library(test_${_claim_library} SHARED ${_claim_library}.cpp)
   target_link_libraries(test_${_claim_library} PRIVATE foundation)
 endforeach()
+# Each door of a producer claim calls the closure of the owner one time, on the thread of the
+# claim and while that thread holds it.
+foundation_test(test_producer_claim_calls)
+target_link_libraries(test_producer_claim_calls PRIVATE fixy)
 foundation_test(test_producer_claim_across_libraries)
 target_link_libraries(test_producer_claim_across_libraries PRIVATE
   test_producer_claim_winner test_producer_claim_owner fixy)
@@ -2711,6 +2715,9 @@ foundation_neg_compile_test(neg_producer_claim_default_built
 # The two doors of a claim with a closure refuse a closure that holds a linear value.
 foundation_neg_compile_test(neg_producer_claim_try_body_holds_linear
   "use of deleted function .void foundation::effects::host::ProducerClaim<Brand>::try_claim\\(OnClaim\\)"
+  "the body holds a linear value by value, and the door calls it with no consume")
+foundation_neg_compile_test(neg_producer_claim_release_body_holds_linear
+  "use of deleted function .void foundation::effects::host::ProducerClaim<Brand>::release_claim\\(OnRelease\\)"
   "the body holds a linear value by value, and the door calls it with no consume")
 foundation_neg_compile_test(neg_producer_claim_mint_body_holds_linear
   "use of deleted function .void foundation::effects::host::ProducerClaim<Brand>::mint_producer_context\\(OnClaim\\)"

@@ -96,7 +96,8 @@ public:
                 op_record_stack_.depth().is_top() && op_record_stack_.held() == 0U
                 && "no nest and no frame of the record stack is open at a release of the producer claim");
         }
-        producer_claim_.release_claim();
+        producer_claim_.release_claim(
+            [this]() noexcept { recording_claim_.store_release(recording_claim_.load_acquire().released()); });
     }
 
     // The context of the thread that holds this Vigil's producer claim.  The
@@ -214,7 +215,8 @@ private:
     // the Vigil on.
     OpRecordStack op_record_stack_{};
 
-    // The claim of the thread that took the producer role last, or no claim with no key.
+    // The claim of the thread that holds the producer role, or no claim: before the first
+    // one, after a release, and with no key.
     // The thread that publishes a region reads it.  It starts a cache line behind the stack.
     // The configuration of the Vigil follows on that line, and no thread writes it after the
     // start of the Vigil.

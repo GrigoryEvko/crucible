@@ -6,7 +6,8 @@
 // give the claim up and take it again later, and a different thread can record between
 // the two.  That time is no time of the first recorder, so no window of the watchdog may
 // go on over it.  The id of the thread cannot tell the two claims apart, and the number
-// can.
+// can.  A release keeps the number and takes the thread away.  So an observation after it
+// finds no recorder, and it does not count what the thread does outside its claim.
 //
 // The number
 //   It counts the claims of one Vigil in 32 bits, beside the 32 bits of the id, so one
@@ -33,7 +34,7 @@ enum class ClaimNumber : std::uint32_t {
 };
 
 // A default claim is no claim: before the first one, and for a Vigil that no watchdog
-// follows.
+// follows.  A released claim is no claim either, and it keeps its number.
 class RecordingClaim {
 public:
     constexpr RecordingClaim() noexcept = default;
@@ -45,6 +46,12 @@ public:
         if (thread == kNoRecordingThread) return RecordingClaim{};
         return RecordingClaim{ClaimNumber{::fixy::wrapping_add(std::to_underlying(number()), std::uint32_t{1})},
                               thread};
+    }
+
+    // This claim after its release: no thread, and the number from which the next claim
+    // counts on.
+    [[nodiscard]] constexpr RecordingClaim released() const noexcept {
+        return RecordingClaim{number(), kNoRecordingThread};
     }
 
     [[nodiscard]] constexpr bool is_none() const noexcept { return thread() == kNoRecordingThread; }
