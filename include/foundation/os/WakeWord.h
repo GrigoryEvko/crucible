@@ -61,8 +61,12 @@
 //   A park can end by a deadline between the load of a notifier and its cold
 //   wake, and the consumer can park again at a later position.  The cold wake
 //   takes only the mark that the notifier read, so the late notifier leaves the
-//   later park.  No wake is lost: the notifier stored its cause before it read
-//   the old mark, so the test of the later park reads the cause.
+//   later park.  The notifier stored its cause before it read the old mark.  So
+//   the test of the later park reads the cause, and no wake is lost, when a
+//   fence of the notifier or the barrier of the later park orders the two.  A
+//   later park with neither one can miss the cause.  It has a deadline, and
+//   that deadline or a later notifier ends it (the brief park of
+//   fixy/concurrent/ParkWord.h).
 //
 // Parked and asleep
 //   "Parked" means that the consumer marked the word.  The consumer marks the

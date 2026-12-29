@@ -736,8 +736,9 @@ public:
     // Parks the consumer while the ring holds fewer published entries than the
     // bound names, its deadline did not pass, and stop() does not hold
     // (fixy/concurrent/ParkWord.h, the position).  Each publish of the producer
-    // reads the word of the park, and only the publish that reaches the count
-    // wakes the consumer.  A cause that no publish carries, such as a stop,
+    // reads the word of the park, and the publish that reaches the count wakes
+    // the consumer.  That publish can miss a park with a deadline, and then a
+    // later one wakes the consumer.  A cause that no publish carries, such as a stop,
     // ends the park through wake_consumer.  The end tells whether the consumer
     // waited, and whether a notifier paid a futex wake that the test of the
     // consumer raced (ParkEnd of fixy/concurrent/ParkWord.h).  Stop goes to the

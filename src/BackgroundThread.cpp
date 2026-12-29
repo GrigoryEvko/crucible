@@ -87,9 +87,10 @@ struct GraphPublishTag {};
 //     ring (TraceRing::park_consumer, fixy/concurrent/ParkWord.h).  While ops
 //     come, it parks for kWaitOps ops with a deadline, and an idle drain parks
 //     for one op with none (DrainWait).  The record of each op reads the word
-//     with one load after its publish, and only the record that reaches the
-//     position of the park makes a system call, which wakes the stage.  The
-//     drain counts such wakes (BackgroundThread::drain_record_wakes).
+//     with one load after its publish.  One record at or past the position of
+//     the park makes a system call, which wakes the stage: the record that
+//     reaches the position, or a later one when that record misses the park.
+//     The drain counts such wakes (BackgroundThread::drain_record_wakes).
 //   - The exit of a forward and a flush ask the drain stage for the ops of the
 //     ring, and they wake it at once (BackgroundThread::ask_drain_).
 //   - The detect stage and the build stage receive with receive_waiting of
@@ -201,13 +202,14 @@ inline constexpr ::foundation::os::WakeWeight kRecordPathWakeWeight{std::uint32_
 // and the wake of the drain, which the kernel can delay on a loaded host.
 inline constexpr uint64_t kOpAgeLimitNanos = 1000000;
 
-// The most ops that wait in the ring for a drain that takes ops.  Ops that all
-// hold the most tensors then fill at most one segment of the metadata log.
-// That is half of the smallest log, and it is less than the lead of the
-// provisioner of the log, so no wait of the drain fills the log or passes its
-// resident part.  A larger count saves no wake at a pace of 2 microseconds an
-// op or more, because the age limit ends the wait first, and a fast program
-// gets its regions later, because the stages start later.
+// The ops for which a drain that takes ops parks.  When a record misses the park,
+// the ops up to the next record that ends it wait too.  This count of ops that all
+// hold the most tensors fills at most one segment of the metadata log.  That is
+// half of the smallest log, and it is less than the lead of the provisioner of the
+// log, so the log keeps room for the ops of a missed park.  A larger count saves
+// no wake at a pace of 2 microseconds an op or more, because the age limit ends the
+// wait first, and a fast program gets its regions later, because the stages start
+// later.
 inline constexpr uint32_t kWaitOps = 512;
 static_assert(uint64_t{kWaitOps} * kMaxOpRecords <= MetaLog::SEGMENT_RECORDS
                   && MetaLog::SEGMENT_RECORDS <= MetaLog::MIN_CAPACITY / 2,
