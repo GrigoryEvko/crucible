@@ -10304,6 +10304,7 @@ fixy_test(test_os_durable_log)
 # The framed log: frames with a length on each side and a checksum, and the
 # recovery of each form of a torn tail.
 fixy_test(test_os_framed_log)
+fixy_test(test_os_log_aside)
 # The mint of a durable file takes a context with IO and Block, and a
 # directory with the rights of each step.  A commit takes only a synced file,
 # a fault holds no file to sync again, and a synced file ends at a door.

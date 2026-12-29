@@ -107,13 +107,22 @@ namespace {
     }));
 }
 
-// The rename above, which gives eexist for a file at the target (renameat2
-// with RENAME_NOREPLACE).
-[[nodiscard]] UnitResult rename_no_replace_entry(::fixy::GrantKey<sc::SyscallId::renameat2> key, int from_directory,
-                                                 char const* from, int to_directory, char const* to) noexcept {
+// What renameat2 does with an entry at the target.
+enum class RenameFlag : std::uint32_t {
+    // The call gives eexist and changes nothing.
+    no_replace = RENAME_NOREPLACE,
+    // The two entries change their names in one step.  A target with no entry
+    // gives enoent.
+    exchange = RENAME_EXCHANGE,
+};
+
+// The rename above with the flag FLAG (renameat2).
+[[nodiscard]] UnitResult rename_with_flag_entry(::fixy::GrantKey<sc::SyscallId::renameat2> key, RenameFlag flag,
+                                                int from_directory, char const* from, int to_directory,
+                                                char const* to) noexcept {
     auto const call = ::fixy::granted_call(key);
-    return os::unit_of(os::result_of_restarted([call, from_directory, from, to_directory, to] {
-        return os::raw_syscall(call, from_directory, from, to_directory, to, RENAME_NOREPLACE);
+    return os::unit_of(os::result_of_restarted([call, flag, from_directory, from, to_directory, to] {
+        return os::raw_syscall(call, from_directory, from, to_directory, to, std::to_underlying(flag));
     }));
 }
 
@@ -204,13 +213,27 @@ UnitResult rename_replacing_beneath_(RenameKeys keys, int directory, core::CText
                           });
 }
 
-UnitResult rename_no_replace_beneath_(RenameNoReplaceKeys keys, int directory, core::CText from,
-                                      core::CText to) noexcept {
+namespace {
+
+// The rename of FROM to TO beneath DIRECTORY with the flag FLAG.
+[[nodiscard]] UnitResult rename_with_flag_beneath(RenameFlagKeys keys, RenameFlag flag, int directory, core::CText from,
+                                                  core::CText to) noexcept {
     auto const rename_key = keys.key<sc::SyscallId::renameat2>();
-    return rename_beneath(keys.key<sc::SyscallId::openat2>(), directory, from, to,
-                          [rename_key](int from_parent, char const* from_name, int to_parent, char const* to_name) {
-                              return rename_no_replace_entry(rename_key, from_parent, from_name, to_parent, to_name);
-                          });
+    return rename_beneath(
+        keys.key<sc::SyscallId::openat2>(), directory, from, to,
+        [rename_key, flag](int from_parent, char const* from_name, int to_parent, char const* to_name) {
+            return rename_with_flag_entry(rename_key, flag, from_parent, from_name, to_parent, to_name);
+        });
+}
+
+}  // namespace
+
+UnitResult rename_no_replace_beneath_(RenameFlagKeys keys, int directory, core::CText from, core::CText to) noexcept {
+    return rename_with_flag_beneath(keys, RenameFlag::no_replace, directory, from, to);
+}
+
+UnitResult exchange_names_beneath_(RenameFlagKeys keys, int directory, core::CText first, core::CText second) noexcept {
+    return rename_with_flag_beneath(keys, RenameFlag::exchange, directory, first, second);
 }
 
 UnitResult link_beneath_(LinkKeys keys, os::OpenNumber number, int directory, os::EntryName name) noexcept {
@@ -698,11 +721,28 @@ void arm_write_fault_(core::ByteCount budget, WriteFailure failure) noexcept {
 void end_write_fault_() noexcept { write_fault = WriteFaultCell{}; }
 
 // The call that a commit fault of a test refuses: the call that makes an
-// entry, or the sync of a durable file.
+// entry, the exchange of two names, the sync of a durable file, or the sync of
+// the directory after an exchange.
 enum class CommitFaultStep : std::uint8_t {
     rename,
+    exchange,
     sync,
+    exchange_sync,
 };
+
+namespace {
+
+// The step of a rename fault on call.
+[[nodiscard]] constexpr CommitFaultStep step_of(RenameCall call) noexcept {
+    return call == RenameCall::entry ? CommitFaultStep::rename : CommitFaultStep::exchange;
+}
+
+// The step of a sync fault on call.
+[[nodiscard]] constexpr CommitFaultStep step_of(SyncCall call) noexcept {
+    return call == SyncCall::file ? CommitFaultStep::sync : CommitFaultStep::exchange_sync;
+}
+
+}  // namespace
 
 // The commit fault of a thread: the rename fault and the sync fault of a test
 // of fixy/os/Fs.h.  A thread holds one of the two at a time.
@@ -750,19 +790,19 @@ void arm_commit_fault_(CommitFaultStep step, os::Errno failure) noexcept {
 
 }  // namespace
 
-void arm_rename_fault_(RenameFailure failure) noexcept {
-    arm_commit_fault_(CommitFaultStep::rename, errno_of_(failure));
+void arm_rename_fault_(RenameFailure failure, RenameCall call) noexcept {
+    arm_commit_fault_(step_of(call), errno_of_(failure));
 }
 
 void end_rename_fault_() noexcept { commit_fault = CommitFaultCell{}; }
 
-void arm_sync_fault_() noexcept { arm_commit_fault_(CommitFaultStep::sync, os::Errno::eio); }
+void arm_sync_fault_(SyncCall call) noexcept { arm_commit_fault_(step_of(call), os::Errno::eio); }
 
 void end_sync_fault_() noexcept { commit_fault = CommitFaultCell{}; }
 
-UnitResult take_rename_fault_() noexcept { return take_commit_fault_(CommitFaultStep::rename); }
+UnitResult take_rename_fault_(RenameCall call) noexcept { return take_commit_fault_(step_of(call)); }
 
-UnitResult take_sync_fault_() noexcept { return take_commit_fault_(CommitFaultStep::sync); }
+UnitResult take_sync_fault_(SyncCall call) noexcept { return take_commit_fault_(step_of(call)); }
 
 core::Result<FileStatus, os::Errno> file_status_(StatusReadKey key, os::OpenNumber number) noexcept {
     int const descriptor = number.raw();

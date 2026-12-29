@@ -200,6 +200,8 @@ enum class KernelFlag : std::uint8_t {
     thp_refusal_flags,
     // RENAME_NOREPLACE of the commit of fixy/os/Fs.h.
     rename_no_replace,
+    // RENAME_EXCHANGE of the log aside door of fixy/os/Fs.h.
+    rename_exchange,
     // PERF_FLAG_FD_CLOEXEC of fixy/os/PerfEvent.h.
     perf_close_on_exec,
     // SOCK_CLOEXEC of the socket doors of fixy/os/Socket.h.
@@ -507,6 +509,12 @@ inline constexpr KernelVersion kBpfAtomics{5, 12, 0};
                              .word = "RENAME_NOREPLACE",
                              .fallback = "The commit gives the error of the kernel. The caller commits with a "
                                          "rename that can replace the target."};
+        case KernelFlag::rename_exchange:
+            return FlagFloor{.release = {3, 15, 0},
+                             .need = FlagNeed::fallback,
+                             .word = "RENAME_EXCHANGE",
+                             .fallback = "The log aside door gives the error of the kernel. The damaged log keeps "
+                                         "its name."};
         case KernelFlag::perf_close_on_exec:
             return FlagFloor{.release = {3, 14, 0},
                              .need = FlagNeed::fallback,

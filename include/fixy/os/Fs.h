@@ -320,7 +320,7 @@ using MadeRootKeys =
                         ::fixy::atom::syscall::SyscallId::fsync>;
 using RenameKeys =
     ::fixy::GrantKeySet<::fixy::atom::syscall::SyscallId::openat2, ::fixy::atom::syscall::SyscallId::renameat>;
-using RenameNoReplaceKeys =
+using RenameFlagKeys =
     ::fixy::GrantKeySet<::fixy::atom::syscall::SyscallId::openat2, ::fixy::atom::syscall::SyscallId::renameat2>;
 using FileRightsKeys =
     ::fixy::GrantKeySet<::fixy::atom::syscall::SyscallId::fchown, ::fixy::atom::syscall::SyscallId::fchmod>;
@@ -437,6 +437,20 @@ judge_immutable_seals(unsigned int seals) noexcept {
     }
     return ::foundation::core::Unit{};
 }
+
+// The call that a rename fault of a test refuses: the call that makes the entry
+// of a commit, or the exchange of two names of set_log_aside_at.
+enum class RenameCall : std::uint8_t {
+    entry,
+    exchange,
+};
+
+// The call that a sync fault of a test refuses: the sync of a durable file, or
+// the sync of the directory after the exchange of set_log_aside_at.
+enum class SyncCall : std::uint8_t {
+    file,
+    exchange,
+};
 
 namespace detail {
 
@@ -621,8 +635,16 @@ using RenameKeysOf = ::fixy::GrantKeySet<::fixy::atom::syscall::SyscallId::opena
 // The rename of rename_replacing_beneath_, which gives eexist when a file is
 // at to (renameat2 with RENAME_NOREPLACE).
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-rename_no_replace_beneath_(RenameNoReplaceKeys keys, int directory, ::foundation::core::CText from,
+rename_no_replace_beneath_(RenameFlagKeys keys, int directory, ::foundation::core::CText from,
                            ::foundation::core::CText to) noexcept;
+
+// Exchanges the names of the entries first and second beneath directory in one
+// step (renameat2 with RENAME_EXCHANGE).  Each of the two files keeps a name at
+// each time.  A name with no entry gives enoent, and a file system with no
+// exchange gives einval.  An error changes nothing.
+[[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
+exchange_names_beneath_(RenameFlagKeys keys, int directory, ::foundation::core::CText first,
+                        ::foundation::core::CText second) noexcept;
 
 // True when path names an entry beneath directory, and false when no entry
 // has the name.  The door opens the whole path with O_PATH and O_NOFOLLOW
@@ -661,18 +683,21 @@ write_full_(WriteKey key, ::foundation::os::OpenNumber descriptor, void const* f
 write_full_test_(WriteKey key, ::foundation::os::OpenNumber descriptor, void const* first, std::size_t count,
                  ::fixy::os::detail::PipeSignal signal) noexcept;
 
-// Gives the error of the rename fault of the calling thread when the fault is
-// due, and spends the fault, or gives Unit (the rename fault of a test).  Only
-// commit_atomic_at_ and the commit of a durable file, for a context of the
-// test source, call it, before the call that makes the entry.
+// Gives the error of the rename fault of the calling thread on call when the
+// fault is due, and spends the fault, or gives Unit (the rename fault of a
+// test).  Only commit_atomic_at_, the commit of a durable file and the exchange
+// of set_log_aside_at, for a context of the test source, call it, before their
+// call.
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-take_rename_fault_() noexcept;
+take_rename_fault_(RenameCall call) noexcept;
 
-// Gives the error of the sync fault of the calling thread when the fault is
-// due, and spends the fault, or gives Unit (the sync fault of a test).  Only
-// the sync of a durable file, for a context of the test source, calls it,
-// before its fdatasync.
-[[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> take_sync_fault_() noexcept;
+// Gives the error of the sync fault of the calling thread on call when the
+// fault is due, and spends the fault, or gives Unit (the sync fault of a test).
+// Only the sync of a durable file and the sync after the exchange of
+// set_log_aside_at, for a context of the test source, call it, before their
+// call.
+[[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
+take_sync_fault_(SyncCall call) noexcept;
 
 // Links the file of descriptor, a file with no name, to the entry name under
 // directory (linkat with AT_EMPTY_PATH).  The kernel refuses the empty path
@@ -2311,7 +2336,7 @@ commit_atomic_at_(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::
         return ::foundation::core::err(::foundation::os::Errno::ebadf);
     }
     if constexpr (CtxHasTestSource<Ctx>) {
-        CRUCIBLE_TRY(_, take_rename_fault_());
+        CRUCIBLE_TRY(_, take_rename_fault_(RenameCall::entry));
     }
     auto const keys = ::fixy::mint_grant_keys<::fixy::atom::syscall::SyscallId::openat2, rename_call_v<Atomicity>>(ctx);
     if constexpr (std::is_same_v<Atomicity, atomicity::Rename>) {
@@ -3233,7 +3258,9 @@ private:
 //   thread.  The next commit of a durable file gives the errno of failure
 //   before its link or its rename, and makes no system call.  The fault is
 //   then spent, so a commit after it runs as before.  The end of the scope
-//   ends a fault that no commit spent.
+//   ends a fault that no commit spent.  RenameFaultScope::arm(test, failure,
+//   RenameCall::exchange) lets each commit pass, and refuses the next exchange
+//   of two names (set_log_aside_at).
 //
 //   Only a context of the test source reaches the fault (CtxHasTestSource), as
 //   for the write fault of a test: the commit reads the fault only for such a
@@ -3245,7 +3272,7 @@ private:
 
 // The error of the next rename under the rename fault of a test.
 enum class RenameFailure : std::uint8_t {
-    // EINVAL: the file system has no RENAME_NOREPLACE.
+    // EINVAL: the file system has no RENAME_NOREPLACE and no RENAME_EXCHANGE.
     not_supported,
     // ENOSPC: the file system has no room for the new entry.
     no_space,
@@ -3255,9 +3282,9 @@ enum class RenameFailure : std::uint8_t {
 
 namespace detail {
 
-// Starts the rename fault of the calling thread with failure.  A thread that
-// holds a rename fault ends the process.
-void arm_rename_fault_(RenameFailure failure) noexcept;
+// Starts the rename fault of the calling thread on call with failure.  A thread
+// that holds a rename fault ends the process.
+void arm_rename_fault_(RenameFailure failure, RenameCall call) noexcept;
 
 // Ends the rename fault of the calling thread.
 void end_rename_fault_() noexcept;
@@ -3272,8 +3299,9 @@ public:
     // rename fault ends the process.
     template <eff::IsCtx Ctx>
         requires eff::CtxOwnsCapability<Ctx, eff::Effect::Test>
-    [[nodiscard]] static RenameFaultScope arm(Ctx const&, RenameFailure failure) noexcept {
-        detail::arm_rename_fault_(failure);
+    [[nodiscard]] static RenameFaultScope arm(Ctx const&, RenameFailure failure,
+                                              RenameCall call = RenameCall::entry) noexcept {
+        detail::arm_rename_fault_(failure, call);
         return RenameFaultScope{};
     }
 
@@ -3295,7 +3323,9 @@ private:
 //   durable file after a failed sync.  SyncFaultScope::arm(test) starts the
 //   fault on the calling thread.  The next sync of a durable file gives eio
 //   and makes no system call, and the fault is then spent.  The end of the
-//   scope ends a fault that no sync spent.
+//   scope ends a fault that no sync spent.  SyncFaultScope::arm(test,
+//   SyncCall::exchange) lets each sync of a durable file pass, and refuses the
+//   next sync of the directory after an exchange (set_log_aside_at).
 //
 //   The fault and the rename fault of a test share one cell of the thread, so
 //   a thread holds one of the two at a time, and a second arm while a scope
@@ -3304,9 +3334,9 @@ private:
 
 namespace detail {
 
-// Starts the sync fault of the calling thread.  A thread that holds a rename
-// fault or a sync fault ends the process.
-void arm_sync_fault_() noexcept;
+// Starts the sync fault of the calling thread on call.  A thread that holds a
+// rename fault or a sync fault ends the process.
+void arm_sync_fault_(SyncCall call) noexcept;
 
 // Ends the sync fault of the calling thread.
 void end_sync_fault_() noexcept;
@@ -3321,8 +3351,8 @@ public:
     // rename fault or a sync fault ends the process.
     template <eff::IsCtx Ctx>
         requires eff::CtxOwnsCapability<Ctx, eff::Effect::Test>
-    [[nodiscard]] static SyncFaultScope arm(Ctx const&) noexcept {
-        detail::arm_sync_fault_();
+    [[nodiscard]] static SyncFaultScope arm(Ctx const&, SyncCall call = SyncCall::file) noexcept {
+        detail::arm_sync_fault_(call);
         return SyncFaultScope{};
     }
 
@@ -3501,8 +3531,11 @@ concept DurableWritable = std::is_same_v<State, durable_state::Open> || std::is_
 
 // The step of a durable file or of a durable log that gave an error.  cut is
 // the cut of a log, and poisoned is the refusal of the file of a log that a
-// failed sync of the process poisoned (the durable log).  format, corrupt and
-// frame_size are the refusals of a framed log (the framed log).
+// failed sync of the process poisoned (the durable log).  format, corrupt,
+// frame_size and log_size are the refusals of a framed log (the framed log).
+// format gives ebadmsg for a file of another form, and eopnotsupp for a log of a
+// later version.  log_size is the refusal of a read past damage for a log above
+// the bound of its caller.
 enum class DurableStep : std::uint8_t {
     open,
     write,
@@ -3515,6 +3548,7 @@ enum class DurableStep : std::uint8_t {
     format,
     corrupt,
     frame_size,
+    log_size,
 };
 
 // The end of a durable file that a step refused: the step, the errno of the
@@ -3673,6 +3707,20 @@ public:
                 [](Errno error) noexcept -> Opened { return core::err(DurableFault{DurableStep::open, error}); });
     }
 
+    // Gives file the owner, the group and the permission bits of from
+    // (set_file_rights).  The file is open and holds no byte, so no reader takes
+    // a byte under other rights.
+    template <ReplaceCommit Commit, class Ctx>
+    [[nodiscard]] static ::foundation::core::Result<DurableFile<durable_state::Open, Commit>, DurableFault>
+    take_rights_(Ctx const& ctx, DurableFile<durable_state::Open, Commit>&& file, FileStatus const& from) noexcept {
+        DurableFile<durable_state::Open, Commit> held{std::move(file)};
+        ::foundation::os::Errno const failure = failure_of_(set_file_rights(ctx, held.file_.ref(), from));
+        if (failure != kStepPassed) {
+            return ::foundation::core::err(end_(std::move(held), DurableFault{DurableStep::open, failure}));
+        }
+        return held;
+    }
+
     // The write of bytes, a View of bytes or a TextView, into file.
     template <class State, ReplaceCommit Commit, class Ctx, class Bytes>
     [[nodiscard]] static ::foundation::core::Result<DurableFile<durable_state::Written, Commit>, DurableFault>
@@ -3694,7 +3742,7 @@ public:
         ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> synced{
             ::foundation::core::Unit{}};
         if constexpr (CtxHasTestSource<Ctx>) {
-            synced = take_sync_fault_();
+            synced = take_sync_fault_(SyncCall::file);
         }
         if (synced.is_ok()) {
             SyncDataKey const key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::fdatasync>(ctx);
@@ -3737,7 +3785,9 @@ public:
         if (entry.is_none()) placed = core::err(Errno::einval);
         if constexpr (CtxHasTestSource<Ctx>) {
             if (placed.is_ok()) {
-                placed = take_rename_fault_().map([](core::Unit) noexcept { return ReplaceOutcome::written; });
+                placed = take_rename_fault_(RenameCall::entry).map([](core::Unit) noexcept {
+                    return ReplaceOutcome::written;
+                });
             }
         }
         for (::foundation::os::EntryName const& checked : entry) {
@@ -4054,6 +4104,10 @@ inline void abandon(Ctx const&, DurableFile<State, Commit>&& file) noexcept {
 //   the new file too.  So the set fails closed: it refuses a file that is
 //   sound, and it never admits a file that a failed sync left.
 //
+//   The set ends with its process.  A failed sync of a process that ended is a
+//   limit of Linux: the pages are clean, so no later process can see that their
+//   bytes are not on the disk.
+//
 //   A store with three file contexts compiles each door of the durable file
 //   and the durable log one time for each context.  The context of a door
 //   only selects the fault of a test, so a later change can erase it to that
@@ -4283,7 +4337,7 @@ private:
         ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> synced{
             ::foundation::core::Unit{}};
         if constexpr (CtxHasTestSource<Ctx>) {
-            synced = take_sync_fault_();
+            synced = take_sync_fault_(SyncCall::file);
         }
         if (synced.is_ok()) {
             synced =
@@ -4423,8 +4477,8 @@ check_durable_log_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::cor
 //      and a load finds such damage there.
 //   2. Else the mint reads each frame from the header.  The bytes from the
 //      first frame that fails a check to the end of the file are the rest.  The
-//      rest is a torn tail when one stopped append can leave it
-//      (is_cut_append_), or when each of its bytes after a length word in
+//      rest is a torn tail when one stopped append can leave it (is_cut_append
+//      of src/fixy/os/FramedLog.cpp), or when each of its bytes after a length word in
 //      range, or each of its bytes, is zero.  A stop can leave zero blocks at
 //      the end of a file.  The mint cuts a torn tail (cut_log).
 //   3. Else the frame is damage with data after it.  The mint refuses the log
@@ -4470,6 +4524,101 @@ inline constexpr std::size_t kMaxFrameBytes = kMaxFramePayload + kFrameOverheadB
 struct [[nodiscard]] FramesRead {
     FileOffset whole_end{0};
     ::foundation::core::ByteCount torn_bytes{0};
+};
+
+// A mark of the file of a log, made from the device and the inode of the file
+// (log_mark_of).
+enum class LogMark : std::uint64_t {
+};
+
+// The mark of the file with identity.  The number of a device has 32 bits, so
+// two files with inode numbers below 2^32 have two marks.
+[[nodiscard]] constexpr LogMark log_mark_of(FileIdentity identity) noexcept {
+    return LogMark{identity.inode.raw() ^ ::foundation::core::rotl(identity.device, 32)};
+}
+
+// The first damage of a framed log: the mark of its file, and the offset of the
+// first damaged byte.  So the damage of one log is no damage of another log with
+// a damage at the same offset.
+struct LogDamage {
+    LogMark log{};
+    FileOffset offset{0};
+};
+
+// What a read past the damage of a framed log found (read_frames_past_damage_at):
+// the count of the bytes of the torn tail, the count of the bytes before it that
+// are in no whole frame, and the first damage, or no value for a log with none.
+// A torn frame with a damage directly before it is a part of that damage, because
+// no whole frame tells where the damage ends.  A last frame that rotted can look
+// like a torn one, so the torn bytes of a log with a damage can be damage too.
+struct [[nodiscard]] FramesPastDamage {
+    ::foundation::core::ByteCount torn_bytes{0};
+    ::foundation::core::ByteCount damaged_bytes{0};
+    ::foundation::core::Option<LogDamage> first_damage{};
+};
+
+// The second name of a log (log_aside_name).
+using LogAsideName = ::foundation::os::PathText<::foundation::os::kMaxEntryNameBytes>;
+
+// The second name of the log name with its first damage at damaged_at: name,
+// ".damaged-", the sixteen hexadecimal digits of the offset, "-" and the two
+// digits of number.  A name that does not fit one entry gives enametoolong.
+[[nodiscard]] constexpr ::foundation::core::Result<LogAsideName, ::foundation::os::Errno>
+log_aside_name(::foundation::core::CText name, FileOffset damaged_at, std::uint8_t number) noexcept {
+    LogAsideName aside{};
+    bool const is_named =
+        aside.append(name.view()).is_ok() && aside.append(::foundation::core::TextView{".damaged-"}).is_ok()
+        && aside.append_hex<16>(::foundation::core::bit_cast<std::uint64_t>(damaged_at.raw())).is_ok()
+        && aside.append(::foundation::core::TextView{"-"}).is_ok() && aside.append_hex<2>(number).is_ok();
+    if (!is_named) return ::foundation::core::err(::foundation::os::Errno::enametoolong);
+    return aside;
+}
+
+// What set_log_aside_at did: the name that keeps the damaged file, the count of
+// its bytes that are in no whole frame, and the count of the bytes of its torn
+// tail.  The new log holds none of the two.
+struct [[nodiscard]] SetAsideLog {
+    LogAsideName name{};
+    ::foundation::core::ByteCount damaged_bytes{0};
+    ::foundation::core::ByteCount torn_bytes{0};
+};
+
+// The reason that set_log_aside_at refused its call.  With each of the first
+// four, the door changed no byte of the log and no name of it.  A copy of its
+// whole frames can stay at a second name after changed and not_exchanged.
+enum class LogAsideRefusal : std::uint8_t {
+    // The log does not open or does not read, or the host has no memory for the
+    // new log.
+    unreadable,
+    // A failed sync of this process poisoned the file of the log.
+    poisoned,
+    // The log is not the one of the damage of the caller: another file, another
+    // first damage, no damage, no framed log, or a log that another process
+    // changed before the exchange.
+    changed,
+    // The new log did not get its name, the last look at the log failed, or the
+    // kernel refused the exchange.  A file system with no exchange gives einval.
+    not_exchanged,
+    // The door exchanged the names and exchanged them back, because the file
+    // that came out was not the log that it read.  Another process changed the
+    // log after the last look of the door (estale), or the look at the file
+    // failed with its errno.  Each of the two files keeps a name, name and the
+    // second name of the fault, and the other process can have appended to each
+    // of them.
+    exchanged_back,
+    // The new log is at name and the damaged log is at the second name of the
+    // fault, but the sync of the directory failed.  After a stop of the host, the
+    // two names can stand as before the call.
+    exchange_not_synced,
+};
+
+// The refusal of set_log_aside_at: the reason, the errno, and the number of the
+// second name for the last two reasons (log_aside_name).
+struct LogAsideFault {
+    LogAsideRefusal reason = LogAsideRefusal::unreadable;
+    std::uint8_t name_number = 0;
+    std::uint16_t pad_after_number = 0;
+    ::foundation::os::Errno error = ::foundation::os::Errno::eio;
 };
 
 namespace detail {
@@ -4579,83 +4728,11 @@ template <FramePayload Payload>
     });
 }
 
-// True when a payload can hold length bytes.
-[[nodiscard]] constexpr bool is_payload_length_(std::uint64_t length) noexcept {
-    return length != 0 && length <= kMaxFramePayload;
-}
-
 // The count of the bytes of the payload of the whole frame that held starts
 // with, or no value when a check of the frame fails or held ends inside it.
 // held holds bytes of the file from the offset at.
-[[nodiscard]] inline ::foundation::core::Option<std::size_t>
-whole_frame_length_(::foundation::core::View<std::byte const> held, FileOffset at) noexcept {
-    namespace core = ::foundation::core;
-    if (held.size() <= kFrameOverheadBytes) return core::none;
-    std::uint64_t const word = load_le_(held, 0, 4);
-    if (!is_payload_length_(word)) return core::none;
-    std::size_t const length = core::saturating_narrow<std::size_t>(word);
-    if (held.size() < length + kFrameOverheadBytes) return core::none;
-    if (load_le_(held, 4 + length, 4) != word) return core::none;
-    core::View<std::byte const> const payload = held.window(4, length).expect("the frame holds its payload");
-    if (load_le_(held, 8 + length, 8) != frame_checksum_(core::bit_cast<std::uint64_t>(at.raw()), payload)) {
-        return core::none;
-    }
-    return core::Option<std::size_t>::some(length);
-}
-
-// True when a whole frame starts in rest after its first byte.  rest holds at
-// most kMaxFrameBytes bytes of the file from the offset at.  Complexity: two
-// length words for each byte of rest.  A checksum runs only where the two words
-// agree, so at most one runs for each byte.  The checksum has 64 bits and holds
-// the offset, so bytes that are no frame pass it with a chance of 2^-64 for
-// each byte, and of less than 2^-51 for a rest.
-[[nodiscard]] inline bool holds_whole_frame_(::foundation::core::View<std::byte const> rest, FileOffset at) noexcept {
-    for (std::size_t start = 1; start + kFrameOverheadBytes < rest.size(); ++start) {
-        ::foundation::core::View<std::byte const> const held =
-            rest.window(start, rest.size() - start).expect("the start is inside the rest");
-        FileOffset const offset{at.raw() + ::foundation::core::saturating_narrow<std::int64_t>(start)};
-        if (whole_frame_length_(held, offset).is_some()) return true;
-    }
-    return false;
-}
-
-// True when word can be what a stop left of the length word length: each of its
-// four bytes is the byte of length, or zero for a lost byte.
-[[nodiscard]] constexpr bool is_rest_of_length_(std::uint64_t word, std::uint64_t length) noexcept {
-    bool is_rest = true;
-    for (std::uint64_t shift = 0; shift < 32; shift += 8) {
-        std::uint64_t const byte = (word >> shift) & 0xFFU;
-        is_rest = is_rest && (byte == 0 || byte == ((length >> shift) & 0xFFU));
-    }
-    return is_rest;
-}
-
-// The page of a file: a size of a file that a stop left inside a frame is a
-// multiple of it.
-inline constexpr std::size_t kFilePageBytes = 4096;
-
-// True when one append that a stop of the host cut can leave rest, the bytes of
-// the file from the offset at to its end, at most kMaxFrameBytes of them.  No
-// whole frame starts in such a rest, and one of these holds:
-// 1. The file ends inside the length word of the frame.
-// 2. The length word names a frame that ends at the end of the file or past it.
-// 3. The frame ends at the end of the file, and each of its two length words is
-//    whole or lost.
-// 4. The length word is lost, and the file ends at a page boundary inside the
-//    frame.
-// Complexity: that of holds_whole_frame_.
-[[nodiscard]] inline bool is_cut_append_(::foundation::core::View<std::byte const> rest, FileOffset at) noexcept {
-    std::size_t const count = rest.size();
-    if (count < 4) return true;
-    if (holds_whole_frame_(rest, at)) return false;
-    std::uint64_t const word = load_le_(rest, 0, 4);
-    if (is_payload_length_(word) && word + kFrameOverheadBytes >= count) return true;
-    std::size_t const file_size = ::foundation::core::saturating_narrow<std::size_t>(at.raw()) + count;
-    if (word == 0 && file_size % kFilePageBytes == 0) return true;
-    if (count <= kFrameOverheadBytes) return false;
-    std::size_t const length = count - kFrameOverheadBytes;
-    return is_rest_of_length_(word, length) && is_rest_of_length_(load_le_(rest, 4 + length, 4), length);
-}
+[[nodiscard]] ::foundation::core::Option<std::size_t>
+whole_frame_length_(::foundation::core::View<std::byte const> held, FileOffset at) noexcept;
 
 // The end of the whole frames of a framed log that a walk finds, whether the
 // file needs the header, and the count of the bytes of the torn tail.
@@ -4673,6 +4750,50 @@ template <class Body>
 concept FrameReadBody = ::foundation::linear::LentCall<Body&, ::foundation::core::View<std::byte const>>
                      && ::foundation::core::HoldsNoBorrow<
                             ::foundation::linear::lent_result_t<Body&, ::foundation::core::View<std::byte const>>>;
+
+// The file that a walk of a framed log reads: the number of its descriptor and
+// the keys of its two calls.  No type here depends on the context, so a unit
+// with three contexts compiles the walk one time for each visit.  The number is
+// open while the file that frame_source_ took lives, and each door of the
+// framed log keeps that file for the whole walk.
+struct FrameSource {
+    ::foundation::os::OpenNumber number;
+    ReadAtKey read_key;
+    StatusReadKey status_key;
+
+    // The size of the file.
+    [[nodiscard]] ::foundation::core::Result<FileOffset, ::foundation::os::Errno> size() const noexcept {
+        return file_size_(status_key, number).map([](std::int64_t bytes) noexcept { return FileOffset{bytes}; });
+    }
+
+    // The status of the file.
+    [[nodiscard]] ::foundation::core::Result<FileStatus, ::foundation::os::Errno> status() const noexcept {
+        return file_status_(status_key, number);
+    }
+};
+
+// The keys of the exchange of two logs (exchange_log_).  No type here depends on
+// the context, so a unit with three contexts compiles the exchange one time.
+struct LogExchangeKeys {
+    OwnerReadKeys status;
+    RenameFlagKeys rename;
+    UnlinkKeys removal;
+    SyncAllKey sync;
+    // True for a context of the test source, which reads the faults of a test.
+    bool reads_test_faults = false;
+};
+
+// The source of the reads of file, with the keys of ctx.
+template <class Ctx>
+[[nodiscard]] ::foundation::core::Result<FrameSource, ::foundation::os::Errno>
+frame_source_(Ctx const& ctx, FileOf<read_only> const& file) noexcept {
+    ReadAtKey const read_key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::pread>(ctx);
+    StatusReadKey const status_key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::fstat>(ctx);
+    return ::fixy::os::detail::HandleDoor::number_of(file.ref())
+        .map([read_key, status_key](::foundation::os::OpenNumber number) noexcept {
+            return FrameSource{.number = number, .read_key = read_key, .status_key = status_key};
+        });
+}
 
 // The doors of the framed log.
 class FramedLogDoor;
@@ -4775,14 +4896,201 @@ public:
             .match(
                 [&ctx, &visit](Linear<FileOf<read_only>> opened) noexcept -> Read {
                     FileOf<read_only> const reader = std::move(opened).consume();
-                    return walk_(ctx, reader, visit).map([](FrameScan scan) noexcept {
+                    CRUCIBLE_TRY(source, frame_source_(ctx, reader).map_err(open_fault_));
+                    return walk_(source, visit).map([](FrameScan scan) noexcept {
                         return FramesRead{.whole_end = scan.whole_end, .torn_bytes = scan.torn_bytes};
                     });
                 },
                 [](Errno error) noexcept -> Read { return core::err(DurableFault{DurableStep::open, error}); });
     }
 
+    // Reads each whole frame of the file at name under dir, before and behind
+    // each damage, and gives its payload to visit.  A log above most gives the
+    // step log_size, and no frame of it goes to visit.
+    template <class Ctx, ::fixy::os::RightSet Rights, class Visit>
+    [[nodiscard]] static ::foundation::core::Result<FramesPastDamage, DurableFault>
+    read_past_damage_(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText name,
+                      ::foundation::core::ByteCount most, Visit& visit) noexcept {
+        namespace core = ::foundation::core;
+        CRUCIBLE_TRY(opened, mint_file_at<read_only>(ctx, dir, name).map_err(open_fault_));
+        FileOf<read_only> const reader = std::move(opened).consume();
+        CRUCIBLE_TRY(source, frame_source_(ctx, reader).map_err(open_fault_));
+        CRUCIBLE_TRY(is_above, is_above_(source, most).map_err(open_fault_));
+        if (is_above) return core::err(DurableFault{DurableStep::log_size, ::foundation::os::Errno::efbig});
+        return walk_past_damage_(source, visit);
+    }
+
+    // The steps of set_log_aside_at on the open file of the log.  reader keeps
+    // the file open to the end of the call, so no other file gets its inode.
+    template <class Ctx, ::fixy::os::RightSet Rights, class Marker>
+    [[nodiscard]] static ::foundation::core::Result<SetAsideLog, LogAsideFault>
+    set_aside_(Ctx const& ctx, Marker allocation, ProcRootRef proc, DirectoryRef<Rights> dir,
+               ::foundation::core::CText name, LogDamage damage) noexcept {
+        namespace core = ::foundation::core;
+        CRUCIBLE_TRY(opened, mint_file_at<read_only>(ctx, dir, name).map_err(refuse_as_<LogAsideRefusal::unreadable>));
+        FileOf<read_only> const reader = std::move(opened).consume();
+        CRUCIBLE_TRY(source, frame_source_(ctx, reader).map_err(refuse_as_<LogAsideRefusal::unreadable>));
+        CRUCIBLE_TRY(read_log, source.status().map_err(refuse_as_<LogAsideRefusal::unreadable>));
+        CRUCIBLE_TRY(rebuilt, rebuild_(source, allocation, read_log, damage));
+        core::View<std::byte const> const image =
+            rebuilt.image.view().window(0, rebuilt.size).expect("the image holds its frames");
+        CRUCIBLE_TRY(number, put_new_log_(ctx, proc, dir, name, damage.offset, read_log, image)
+                                 .map_err(refuse_as_<LogAsideRefusal::not_exchanged>));
+        CRUCIBLE_TRY(aside,
+                     log_aside_name(name, damage.offset, number).map_err(refuse_as_<LogAsideRefusal::not_exchanged>));
+        LogExchangeKeys const keys{
+            .status = ::fixy::mint_grant_keys<::fixy::atom::syscall::SyscallId::openat2,
+                                              ::fixy::atom::syscall::SyscallId::fstat>(ctx),
+            .rename = ::fixy::mint_grant_keys<::fixy::atom::syscall::SyscallId::openat2,
+                                              ::fixy::atom::syscall::SyscallId::renameat2>(ctx),
+            .removal = ::fixy::mint_grant_keys<::fixy::atom::syscall::SyscallId::openat2,
+                                               ::fixy::atom::syscall::SyscallId::unlinkat>(ctx),
+            .sync = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::fsync>(ctx),
+            .reads_test_faults = CtxHasTestSource<Ctx>,
+        };
+        CRUCIBLE_TRY(directory, ::fixy::os::detail::HandleDoor::number_of(dir).map_err(
+                                    refuse_as_<LogAsideRefusal::not_exchanged>));
+        CRUCIBLE_TRY(_, exchange_log_(keys, directory, name, aside.c_text(), read_log)
+                            .map_err([number](LogAsideFault fault) noexcept {
+                                fault.name_number = number;
+                                return fault;
+                            }));
+        return SetAsideLog{.name = aside, .damaged_bytes = rebuilt.damaged_bytes, .torn_bytes = rebuilt.torn_bytes};
+    }
+
 private:
+    // The fault of the step open for an errno.
+    static constexpr auto open_fault_ = [](::foundation::os::Errno error) noexcept {
+        return DurableFault{DurableStep::open, error};
+    };
+
+    // The refusal Reason of set_log_aside_at for an errno.
+    template <LogAsideRefusal Reason>
+    static constexpr auto refuse_as_ =
+        [](::foundation::os::Errno error) noexcept { return LogAsideFault{.reason = Reason, .error = error}; };
+
+    // The bytes of the new log of set_log_aside_at, the first size bytes of
+    // image, and the counts of the damaged and of the torn bytes of the old log.
+    template <class Marker>
+    struct RebuiltLog {
+        ::foundation::core::HeapArray<std::byte, alignof(std::byte), Marker> image;
+        std::size_t size = 0;
+        ::foundation::core::ByteCount damaged_bytes{0};
+        ::foundation::core::ByteCount torn_bytes{0};
+    };
+
+    // The new log of each whole frame of source, the log of the status read_log
+    // whose first damage is damage (step 1 of set_log_aside_at).
+    template <class Marker>
+    [[nodiscard]] static ::foundation::core::Result<RebuiltLog<Marker>, LogAsideFault>
+    rebuild_(FrameSource source, Marker allocation, FileStatus const& read_log, LogDamage damage) noexcept {
+        namespace core = ::foundation::core;
+        using ::foundation::os::Errno;
+        if (is_log_poisoned_(read_log.identity)) {
+            return core::err(refuse_as_<LogAsideRefusal::poisoned>(Errno::eio));
+        }
+        if (log_mark_of(read_log.identity) != damage.log) {
+            return core::err(refuse_as_<LogAsideRefusal::changed>(Errno::estale));
+        }
+
+        // Each frame of the new log has the size of its frame in the damaged
+        // log, so the new log is not longer.  A log that grows in the call has
+        // a second writer, and the door then refuses it as changed.
+        core::ElementCount const room{core::saturating_narrow<std::size_t>(read_log.size.raw())};
+        CRUCIBLE_TRY(image, core::try_mint_heap_array_zeroed<std::byte>(allocation, room)
+                                .map_err([](::foundation::alloc::AllocError) noexcept {
+                                    return refuse_as_<LogAsideRefusal::unreadable>(Errno::enomem);
+                                }));
+        std::size_t end = 0;
+        bool has_room = true;
+        auto const put = [&image, &end, &has_room](core::View<std::byte const> bytes) noexcept {
+            has_room = has_room && bytes.size() <= image.size() - end;
+            if (!has_room) return;
+            for (std::byte const byte : bytes) {
+                image.set(end, byte);
+                ++end;
+            }
+        };
+        auto const header = framed_log_header_();
+        put(header.view());
+        auto put_frame = [&put, &end](core::View<std::byte const> payload) noexcept {
+            auto const frame = encode_frame_(end, payload);
+            put(frame.view().window(0, payload.size() + kFrameOverheadBytes).expect("the frame fits its buffer"));
+            return ::foundation::os::Visit::proceed;
+        };
+        CRUCIBLE_TRY(found, walk_past_damage_(source, put_frame).map_err([](DurableFault fault) noexcept {
+            return fault.step == DurableStep::format ? refuse_as_<LogAsideRefusal::changed>(fault.error)
+                                                     : refuse_as_<LogAsideRefusal::unreadable>(fault.error);
+        }));
+        bool const is_same = found.first_damage.is_some_and(
+            [damage](LogDamage const& now) noexcept { return now.offset == damage.offset; });
+        if (!is_same || !has_room) return core::err(refuse_as_<LogAsideRefusal::changed>(Errno::estale));
+        return RebuiltLog<Marker>{.image = std::move(image),
+                                  .size = end,
+                                  .damaged_bytes = found.damaged_bytes,
+                                  .torn_bytes = found.torn_bytes};
+    }
+
+    // Puts a new file of image durably at the first free second name of the log
+    // name under dir, with the rights of read_log, and gives the number of that
+    // name (step 2 of set_log_aside_at).  An entry at a second name stays, also
+    // one of an earlier call that a stop ended.  Complexity: one lookup for each
+    // name that it tries, at most kReplaceTries, and the steps of one durable
+    // file for a name that is free.
+    template <class Ctx, ::fixy::os::RightSet Rights>
+    [[nodiscard]] static ::foundation::core::Result<std::uint8_t, ::foundation::os::Errno>
+    put_new_log_(Ctx const& ctx, ProcRootRef proc, DirectoryRef<Rights> dir, ::foundation::core::CText name,
+                 FileOffset damaged_at, FileStatus const& read_log,
+                 ::foundation::core::View<std::byte const> image) noexcept {
+        using ::foundation::os::Errno;
+        for (std::uint8_t number = 0; number < kReplaceTries; ++number) {
+            CRUCIBLE_TRY(aside, log_aside_name(name, damaged_at, number));
+            CRUCIBLE_TRY(is_taken, has_entry_at(ctx, dir, aside.c_text()));
+            if (is_taken) continue;
+            CRUCIBLE_TRY(outcome, write_new_log_(ctx, proc, dir, aside.c_text(), read_log, image));
+            if (outcome == ReplaceOutcome::written) return number;
+        }
+        return ::foundation::core::err(Errno::eexist);
+    }
+
+    // A durable file of image at aside under dir, with the rights of read_log.
+    // The file opens for its owner alone, so no other user reads a byte of it
+    // before it has its rights.  An entry at aside gives kept_entry.
+    template <class Ctx, ::fixy::os::RightSet Rights>
+    [[nodiscard]] static ::foundation::core::Result<ReplaceOutcome, ::foundation::os::Errno>
+    write_new_log_(Ctx const& ctx, ProcRootRef proc, DirectoryRef<Rights> dir, ::foundation::core::CText aside,
+                   FileStatus const& read_log, ::foundation::core::View<std::byte const> image) noexcept {
+        using Keep = atomicity::RenameAt2NoReplace;
+        return DurableFileDoor::open_<Keep>(ctx, dir, FileMode::owner_read_write)
+            .and_then([&ctx, &read_log](DurableFile<durable_state::Open, Keep> opened) noexcept {
+                return DurableFileDoor::take_rights_(ctx, std::move(opened), read_log);
+            })
+            .and_then([&ctx, image](DurableFile<durable_state::Open, Keep> opened) noexcept {
+                return DurableFileDoor::write_(ctx, std::move(opened), image);
+            })
+            .and_then([&ctx](DurableFile<durable_state::Written, Keep> written) noexcept {
+                return DurableFileDoor::sync_(ctx, std::move(written));
+            })
+            .and_then([&ctx, proc, aside](DurableFile<durable_state::Synced, Keep> synced) noexcept {
+                return DurableFileDoor::commit_(ctx, proc, std::move(synced), aside);
+            })
+            .map_err([](DurableFault fault) noexcept { return fault.error; });
+    }
+
+    // Exchanges the names name and aside under directory, where name is the log
+    // of the status read_log and aside is its new log, and syncs the directory
+    // (step 3 and 4 of set_log_aside_at).
+    [[nodiscard]] static ::foundation::core::Result<::foundation::core::Unit, LogAsideFault>
+    exchange_log_(LogExchangeKeys const& keys, ::foundation::os::OpenNumber directory, ::foundation::core::CText name,
+                  ::foundation::core::CText aside, FileStatus const& read_log) noexcept;
+
+    // True when the file of source holds a byte that is not zero behind its
+    // header and the bytes of most.  A stop of the host can leave zeros at the
+    // end of a file, and they hold no frame, so they do not count.  Complexity:
+    // linear in the bytes behind most.
+    [[nodiscard]] static ::foundation::core::Result<bool, ::foundation::os::Errno>
+    is_above_(FrameSource source, ::foundation::core::ByteCount most) noexcept;
+
     // The durable log that log holds.  The door ends log here.
     [[= ::foundation::linear::drop_door{}]] [[nodiscard]] static DurableLog take_log_(FramedLog&& log) noexcept {
         FramedLog held{std::move(log)};
@@ -4804,7 +5112,8 @@ private:
                 .match(
                     [&ctx](Linear<FileOf<read_only>> opened) noexcept -> core::Result<FrameScan, DurableFault> {
                         FileOf<read_only> const reader = std::move(opened).consume();
-                        return scan_(ctx, reader);
+                        CRUCIBLE_TRY(source, frame_source_(ctx, reader).map_err(open_fault_));
+                        return scan_(source);
                     },
                     [](Errno error) noexcept -> core::Result<FrameScan, DurableFault> {
                         return core::err(DurableFault{DurableStep::open, error});
@@ -4855,7 +5164,7 @@ private:
         return DurableLogDoor::sync_log_(ctx, std::move(held));
     }
 
-    // The value of body for the wanted bytes of the file of reader from at,
+    // The value of body for the wanted bytes of the file of source from at,
     // read into a buffer of Bytes bytes.  The caller keeps wanted at most
     // Bytes.  A read that gives fewer bytes than wanted gives eio, and body
     // does not run.  The buffer stays in the call, so no array of bytes moves
@@ -4863,20 +5172,20 @@ private:
     // (FrameReadBody).  The body of the read stays out of line
     // (CRUCIBLE_NOINLINE): a copy inlined through read_frames_at gives a false
     // maybe-uninitialized warning in the ThreadSanitizer build of GCC 16.
-    template <std::size_t Bytes, class Ctx, class Body>
+    template <std::size_t Bytes, class Body>
         requires FrameReadBody<Body>
     CRUCIBLE_NOINLINE [[nodiscard]] static ::foundation::core::Result<
         ::foundation::linear::lent_result_t<Body&, ::foundation::core::View<std::byte const>>, ::foundation::os::Errno>
-    read_with_(Ctx const& ctx, FileOf<read_only> const& reader, FileOffset at, std::size_t wanted,
-               Body&& body) noexcept {
+    read_with_(FrameSource source, FileOffset at, std::size_t wanted, Body&& body) noexcept {
         std::size_t count = 0;
         ::foundation::core::FixedArray<std::byte, Bytes> const bytes =
-            ::foundation::core::build_fixed_array<std::byte, Bytes>([&ctx, &reader, at, wanted,
-                                                                     &count](auto run) noexcept {
-                count =
-                    read_full_at(ctx, reader.ref(), ::foundation::core::take_prefix_up_to(std::move(run), wanted), at)
-                        .match([](std::size_t taken) noexcept { return taken; },
-                               [](::foundation::os::Errno) noexcept { return std::size_t{0}; });
+            ::foundation::core::build_fixed_array<std::byte, Bytes>([source, at, wanted, &count](auto run) noexcept {
+                auto prefix = ::foundation::core::take_prefix_up_to(std::move(run), wanted);
+                count = read_full_at_(source.read_key, source.number,
+                                      first_of_(::foundation::core::detail::BaseLayerRead{}, prefix), prefix.size(),
+                                      at.raw())
+                            .match([](std::size_t taken) noexcept { return taken; },
+                                   [](::foundation::os::Errno) noexcept { return std::size_t{0}; });
             });
         using Read = ::foundation::core::Result<
             ::foundation::linear::lent_result_t<Body&, ::foundation::core::View<std::byte const>>,
@@ -4885,19 +5194,18 @@ private:
         return Read{::foundation::linear::call_lent(body, bytes.view().window(0, wanted).expect("the read fits"))};
     }
 
-    // The count of the bytes of the payload of the frame of the file of reader
+    // The count of the bytes of the payload of the frame of the file of source
     // at at, in a file of size bytes, or no value for a frame that is not
     // whole.  A whole frame gives its payload to on_whole, which holds no
     // linear value by value, in the call.
-    template <class Ctx, class OnWhole>
+    template <class OnWhole>
     [[nodiscard]] static ::foundation::core::Result<::foundation::core::Option<std::size_t>, ::foundation::os::Errno>
-    read_frame_(Ctx const& ctx, FileOf<read_only> const& reader, FileOffset at, FileOffset size,
-                OnWhole& on_whole) noexcept {
+    read_frame_(FrameSource source, FileOffset at, FileOffset size, OnWhole& on_whole) noexcept {
         namespace core = ::foundation::core;
         std::size_t const wanted =
             core::min(core::saturating_narrow<std::size_t>(size.raw() - at.raw()), kMaxFrameBytes);
         return read_with_<kMaxFrameBytes>(
-            ctx, reader, at, wanted, [at, &on_whole](core::View<std::byte const> held) noexcept {
+            source, at, wanted, [at, &on_whole](core::View<std::byte const> held) noexcept {
                 core::Option<std::size_t> const length = whole_frame_length_(held, at);
                 for (std::size_t const count : length) {
                     ::foundation::linear::call_lent(on_whole,
@@ -4907,106 +5215,44 @@ private:
             });
     }
 
-    // True when the bytes of the file of reader from at, where a frame fails a
+    // True when the bytes of the file of source from at, where a frame fails a
     // check, to size are a torn tail, as step 2 of the recovery tells.
     // Complexity: linear in the bytes from at to size, and the search of
-    // is_cut_append_ for a rest of at most one frame.
-    template <class Ctx>
+    // is_cut_append for a rest of at most one frame.
     [[nodiscard]] static ::foundation::core::Result<bool, ::foundation::os::Errno>
-    is_torn_tail_(Ctx const& ctx, FileOf<read_only> const& reader, FileOffset at, FileOffset size) noexcept {
-        namespace core = ::foundation::core;
-        // What the first bytes of the rest tell.
-        struct FirstLook {
-            bool is_cut = false;
-            bool has_length = false;
-        };
-        std::size_t const rest_bytes = core::saturating_narrow<std::size_t>(size.raw() - at.raw());
-        CRUCIBLE_TRY(look, read_with_<kMaxFrameBytes>(ctx, reader, at, core::min(rest_bytes, kMaxFrameBytes),
-                                                      [at, rest_bytes](core::View<std::byte const> held) noexcept {
-                                                          bool const is_all = held.size() == rest_bytes;
-                                                          return FirstLook{
-                                                              .is_cut = is_all && is_cut_append_(held, at),
-                                                              .has_length = held.size() >= 4
-                                                                         && is_payload_length_(load_le_(held, 0, 4)),
-                                                          };
-                                                      }));
-        if (look.is_cut) return true;
-        return is_zero_from_(ctx, reader, FileOffset{at.raw() + (look.has_length ? 4 : 0)}, size);
-    }
+    is_torn_tail_(FrameSource source, FileOffset at, FileOffset size) noexcept;
 
-    // True when each byte of the file of reader from at to size is zero.
+    // True when each byte of the file of source from at to size is zero.
     // Complexity: linear in the bytes from at to size.
-    template <class Ctx>
     [[nodiscard]] static ::foundation::core::Result<bool, ::foundation::os::Errno>
-    is_zero_from_(Ctx const& ctx, FileOf<read_only> const& reader, FileOffset at, FileOffset size) noexcept {
-        namespace core = ::foundation::core;
-        std::int64_t next = at.raw();
-        while (next < size.raw()) {
-            std::size_t const wanted =
-                core::min(core::saturating_narrow<std::size_t>(size.raw() - next), kMaxFrameBytes);
-            core::Result<bool, ::foundation::os::Errno> const read = read_with_<kMaxFrameBytes>(
-                ctx, reader, FileOffset{next}, wanted, [](core::View<std::byte const> held) noexcept {
-                    for (std::byte const byte : held) {
-                        if (byte != std::byte{0}) return false;
-                    }
-                    return true;
-                });
-            if (read.is_err()) return read;
-            if (!read.is_ok_and([](bool is_zero) noexcept { return is_zero; })) return false;
-            next += core::saturating_narrow<std::int64_t>(wanted);
-        }
-        return true;
-    }
+    is_zero_from_(FrameSource source, FileOffset at, FileOffset size) noexcept;
 
-    // The state of the header of the file of reader, of size bytes: the end
+    // The state of the header of the file of source, of size bytes: the end
     // of the header, or no value for a file that needs its header, or the
     // fault of the step format.
-    template <class Ctx>
-    [[nodiscard]] static ::foundation::core::Result<FrameScan, DurableFault>
-    read_header_(Ctx const& ctx, FileOf<read_only> const& reader, FileOffset size) noexcept {
-        namespace core = ::foundation::core;
-        using ::foundation::os::Errno;
-        std::size_t const wanted = core::min(core::saturating_narrow<std::size_t>(size.raw()), kFramedLogHeaderBytes);
-        core::Result<bool, Errno> const read = read_with_<kFramedLogHeaderBytes>(
-            ctx, reader, FileOffset{0}, wanted, [wanted](core::View<std::byte const> held) noexcept {
-                auto const header = framed_log_header_();
-                return core::equal(held, header.view().window(0, wanted).expect("the header holds the prefix"));
-            });
-        Errno const failure = failure_of_(read);
-        if (failure != kStepPassed) return core::err(DurableFault{DurableStep::open, failure});
-        bool const is_prefix = read.is_ok_and([](bool is_equal) noexcept { return is_equal; });
-        if (is_prefix && wanted == kFramedLogHeaderBytes) return FrameScan{.whole_end = kHeaderEnd};
-        if (!is_prefix) {
-            // A stop in the append of the header can leave a file of zeros.
-            core::Result<bool, Errno> const zero = is_zero_from_(ctx, reader, FileOffset{0}, size);
-            Errno const zero_failure = failure_of_(zero);
-            if (zero_failure != kStepPassed) return core::err(DurableFault{DurableStep::open, zero_failure});
-            if (!zero.is_ok_and([](bool is_zero) noexcept { return is_zero; })) {
-                return core::err(DurableFault{DurableStep::format, Errno::ebadmsg, FileOffset{0}});
-            }
-        }
-        return FrameScan{
-            .needs_header = true,
-            .torn_bytes = core::ByteCount{core::saturating_narrow<std::size_t>(size.raw())},
-        };
-    }
+    [[nodiscard]] static ::foundation::core::Result<FrameScan, DurableFault> read_header_(FrameSource source,
+                                                                                          FileOffset size) noexcept;
 
-    // The end of the whole frames of the file of reader from the header, as
+    // The end of the whole frames of the file of source from the header, as
     // step 2 and 3 of the recovery tell.  Each whole payload goes to visit,
     // which gives Visit::stop to end the walk.
-    template <class Ctx, class Visit>
+    template <class Visit>
+    [[nodiscard]] static ::foundation::core::Result<FrameScan, DurableFault> walk_(FrameSource source,
+                                                                                   Visit& visit) noexcept {
+        CRUCIBLE_TRY(size, source.size().map_err(open_fault_));
+        CRUCIBLE_TRY(scan, read_header_(source, size));
+        if (scan.needs_header) return scan;
+        return walk_from_(source, scan.whole_end, size, visit);
+    }
+
+    // The walk of walk_ from a frame that starts at first, in a file of size
+    // bytes.
+    template <class Visit>
     [[nodiscard]] static ::foundation::core::Result<FrameScan, DurableFault>
-    walk_(Ctx const& ctx, FileOf<read_only> const& reader, Visit& visit) noexcept {
+    walk_from_(FrameSource source, FileOffset first, FileOffset size, Visit& visit) noexcept {
         namespace core = ::foundation::core;
         using ::foundation::os::Errno;
-        core::Result<FileOffset, Errno> sized = file_size(ctx, reader.ref());
-        Errno const size_failure = failure_of_(sized);
-        if (size_failure != kStepPassed) return core::err(DurableFault{DurableStep::open, size_failure});
-        FileOffset const size = std::move(sized).value_or(FileOffset{0});
-        core::Result<FrameScan, DurableFault> headed = read_header_(ctx, reader, size);
-        if (headed.is_err()) return core::err(fault_of_(headed));
-        FrameScan scan = std::move(headed).value_or(FrameScan{});
-        if (scan.needs_header) return scan;
+        FrameScan scan{.whole_end = first};
         bool is_stopped = false;
         auto give_payload = [&visit, &is_stopped](core::View<std::byte const> payload) noexcept {
             is_stopped = ::foundation::linear::call_lent(visit, payload) == ::foundation::os::Visit::stop;
@@ -5014,9 +5260,9 @@ private:
         while (scan.whole_end < size) {
             FileOffset const at = scan.whole_end;
             auto const open_fault = [at](Errno error) noexcept { return DurableFault{DurableStep::open, error, at}; };
-            CRUCIBLE_TRY(length, read_frame_(ctx, reader, at, size, give_payload).map_err(open_fault));
+            CRUCIBLE_TRY(length, read_frame_(source, at, size, give_payload).map_err(open_fault));
             if (length.is_none()) {
-                CRUCIBLE_TRY(is_torn, is_torn_tail_(ctx, reader, at, size).map_err(open_fault));
+                CRUCIBLE_TRY(is_torn, is_torn_tail_(source, at, size).map_err(open_fault));
                 if (!is_torn) return core::err(DurableFault{DurableStep::corrupt, Errno::ebadmsg, at});
                 scan.torn_bytes = core::ByteCount{core::saturating_narrow<std::size_t>(size.raw() - at.raw())};
                 return scan;
@@ -5028,51 +5274,80 @@ private:
         return scan;
     }
 
-    // The end of the whole frames of the file of reader for the mint: step 1
-    // of the recovery, and the walk of step 2 and 3 when the last frame fails.
-    template <class Ctx>
-    [[nodiscard]] static ::foundation::core::Result<FrameScan, DurableFault>
-    scan_(Ctx const& ctx, FileOf<read_only> const& reader) noexcept {
+    // The offset of the first whole frame that starts at from or behind it in the
+    // file of source, of size bytes, or no value.  Complexity: linear in the
+    // bytes from from to the frame, with at most one checksum for each byte.
+    // For a log of 256 MiB, the chance of a false frame is less than 2^-36.
+    [[nodiscard]] static ::foundation::core::Result<::foundation::core::Option<FileOffset>, ::foundation::os::Errno>
+    find_whole_frame_(FrameSource source, FileOffset from, FileOffset size) noexcept;
+
+    // Gives the payload of each whole frame of the file of source to visit, in
+    // order, and goes on behind each damage at the next whole frame.  A file
+    // with another header and with no whole frame gives the step format, and a
+    // log of a later version gives it too.
+    //
+    // The walk has one limit.  A payload can hold the bytes of a frame of
+    // another framed log.  When that frame stood in its log at the offset at
+    // which its bytes stand here, its checksum passes here too.  A walk that a
+    // damage of the outer frame sends into its payload takes such bytes for a
+    // frame.  A length word of a frame holds a zero byte, and a record of the
+    // Cipher is text with no zero byte, so no log of the Cipher has such a
+    // payload.
+    template <class Visit>
+    [[nodiscard]] static ::foundation::core::Result<FramesPastDamage, DurableFault>
+    walk_past_damage_(FrameSource source, Visit& visit) noexcept {
         namespace core = ::foundation::core;
-        using ::foundation::os::Errno;
-        core::Result<FileOffset, Errno> sized = file_size(ctx, reader.ref());
-        Errno const size_failure = failure_of_(sized);
-        if (size_failure != kStepPassed) return core::err(DurableFault{DurableStep::open, size_failure});
-        FileOffset const size = std::move(sized).value_or(FileOffset{0});
-        std::int64_t const smallest_log =
-            kHeaderEnd.raw() + core::saturating_narrow<std::int64_t>(kFrameOverheadBytes) + 1;
-        if (size.raw() >= smallest_log && is_last_frame_whole_(ctx, reader, size)) {
-            // The last frame holds no zero length, so a file of zeros does not
-            // come here, and the header is whole or the fault of its read.
-            return read_header_(ctx, reader, size).map([size](FrameScan) noexcept {
-                return FrameScan{.whole_end = size};
-            });
+        CRUCIBLE_TRY(status, source.status().map_err(open_fault_));
+        FileOffset const size = status.size;
+        LogMark const mark = log_mark_of(status.identity);
+        FramesPastDamage found{};
+        core::Result<FrameScan, DurableFault> headed = read_header_(source, size);
+        DurableFault const header_fault = fault_of_(headed);
+        bool const is_header_damaged = headed.is_err() && header_fault.step == DurableStep::format
+                                    && header_fault.error == ::foundation::os::Errno::ebadmsg;
+        if (headed.is_err() && !is_header_damaged) return core::err(header_fault);
+        FrameScan const header = std::move(headed).value_or(FrameScan{});
+        if (header.needs_header) {
+            found.torn_bytes = header.torn_bytes;
+            return found;
         }
-        auto visit_nothing = [](core::View<std::byte const>) noexcept { return ::foundation::os::Visit::proceed; };
-        return walk_(ctx, reader, visit_nothing);
+        FileOffset next = is_header_damaged ? kHeaderEnd : header.whole_end;
+        // The offset of a damage whose end the walk did not find yet.
+        core::Option<FileOffset> open_damage{};
+        if (is_header_damaged) open_damage = core::Option<FileOffset>::some(FileOffset{0});
+        while (true) {
+            for (FileOffset const damaged_at : open_damage) {
+                CRUCIBLE_TRY(frame, find_whole_frame_(source, next, size).map_err(open_fault_));
+                if (frame.is_none() && is_header_damaged && found.first_damage.is_none()) {
+                    return core::err(header_fault);
+                }
+                next = core::Option<FileOffset>{frame}.value_or(size);
+                found.damaged_bytes = core::ByteCount{
+                    found.damaged_bytes.raw() + core::saturating_narrow<std::size_t>(next.raw() - damaged_at.raw())};
+                if (found.first_damage.is_none()) {
+                    found.first_damage = core::Option<LogDamage>::some(LogDamage{.log = mark, .offset = damaged_at});
+                }
+            }
+            core::Result<FrameScan, DurableFault> const walked = walk_from_(source, next, size, visit);
+            DurableFault const fault = fault_of_(walked);
+            if (walked.is_ok()) {
+                found.torn_bytes = walked.match([](FrameScan const& scan) noexcept { return scan.torn_bytes; },
+                                                [](DurableFault const&) noexcept { return core::ByteCount{0}; });
+                return found;
+            }
+            if (fault.step != DurableStep::corrupt) return core::err(fault);
+            open_damage = core::Option<FileOffset>::some(fault.offset);
+            next = FileOffset{fault.offset.raw() + 1};
+        }
     }
+
+    // The end of the whole frames of the file of source for the mint: step 1
+    // of the recovery, and the walk of step 2 and 3 when the last frame fails.
+    [[nodiscard]] static ::foundation::core::Result<FrameScan, DurableFault> scan_(FrameSource source) noexcept;
 
     // True when the frame that the trailing length of the file names ends at
     // the end of the file and passes each check (step 1 of the recovery).
-    template <class Ctx>
-    [[nodiscard]] static bool is_last_frame_whole_(Ctx const& ctx, FileOf<read_only> const& reader,
-                                                   FileOffset size) noexcept {
-        namespace core = ::foundation::core;
-        // The trailing length of the file: the u32 before the checksum.
-        std::uint64_t const length =
-            read_with_<12>(ctx, reader, FileOffset{size.raw() - 12}, 12,
-                           [](core::View<std::byte const> trailer) noexcept { return load_le_(trailer, 0, 4); })
-                .match([](std::uint64_t read) noexcept { return read; },
-                       [](::foundation::os::Errno) noexcept { return std::uint64_t{0}; });
-        if (!is_payload_length_(length)) return false;
-        std::int64_t const start = size.raw() - core::saturating_narrow<std::int64_t>(length + kFrameOverheadBytes);
-        if (start < kHeaderEnd.raw()) return false;
-        auto take_nothing = [](core::View<std::byte const>) noexcept {};
-        return read_frame_(ctx, reader, FileOffset{start}, size, take_nothing)
-            .is_ok_and([length](core::Option<std::size_t> const& found) noexcept {
-                return found.is_some_and([length](std::size_t count) noexcept { return count == length; });
-            });
-    }
+    [[nodiscard]] static bool is_last_frame_whole_(FrameSource source, FileOffset size) noexcept;
 };
 
 }  // namespace detail
@@ -5145,6 +5420,41 @@ template <::fixy::os::RightSet Rights, eff::IsCtx Ctx, class Visit>
     requires CtxFitsFileMintAt<Ctx, Rights, read_only> && ::foundation::core::LinearBody<Visit>
 void read_frames_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText name,
                     Visit&& visit) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+
+// Reads the framed log name under dir as read_frames_at does, and goes on behind
+// each damage at the next whole frame (the framed log).  The checksum of a frame
+// holds its offset, so a whole frame behind a damage is a frame that an append
+// put there.  The result holds the count of the damaged bytes, and a caller that
+// takes the payloads as the whole log reads that count first.  A damaged header
+// is a damage at the offset zero.  A file with another header and with no whole
+// frame is no framed log, and it gives the step format with ebadmsg.  A log of a
+// later version gives that step with eopnotsupp, also before whole frames,
+// because its header is no damage.
+//
+// most bounds the bytes of the frames, because the search behind a damage reads
+// each byte of a file of each size.  The header and the zeros at the end of the
+// file do not count.  A file above most gives the step log_size, and no frame of
+// it goes to visit.  Complexity: linear in the bytes of the file, with at most
+// one checksum for each damaged byte.
+template <::fixy::os::RightSet Rights, eff::IsCtx Ctx, class Visit>
+    requires CtxFitsFileMintAt<Ctx, Rights, read_only>
+          && CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::fstat, ::fixy::atom::syscall::SyscallId::pread>
+          && ::foundation::linear::LentCallTo<::foundation::os::Visit, Visit&,
+                                              ::foundation::core::View<std::byte const>>
+          && ::foundation::linear::HoldsNoLinearValue<Visit>
+[[nodiscard]] inline ::foundation::core::Result<FramesPastDamage, DurableFault>
+read_frames_past_damage_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText name,
+                           ::foundation::core::ByteCount most, Visit&& visit) noexcept {
+    return detail::FramedLogDoor::read_past_damage_(ctx, dir, name, most, visit);
+}
+
+// The refusal of a visit that holds a linear value by value, as for
+// read_frames_at.
+template <::fixy::os::RightSet Rights, eff::IsCtx Ctx, class Visit>
+    requires CtxFitsFileMintAt<Ctx, Rights, read_only> && ::foundation::core::LinearBody<Visit>
+void read_frames_past_damage_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText name,
+                                ::foundation::core::ByteCount most,
+                                Visit&& visit) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 namespace detail {
 
@@ -5223,6 +5533,68 @@ template <ReplaceCommit Commit, ::fixy::os::RightSet Rights, eff::IsCtx Ctx>
                                                            ::foundation::core::TextView text) noexcept {
     return detail::replace_result_<Commit>(detail::replace_file_steps_<Commit>(
         ctx, proc, dir, name, [&ctx, text](auto file) noexcept { return write_full(ctx, std::move(file), text); }));
+}
+
+// The gate of set_log_aside_at under a directory with the rights Held: the read
+// of the framed log, the durable file of the new log with the rights of the old
+// one, and the exchange of the two names.
+template <typename Ctx, ::fixy::os::RightSet Held>
+concept CtxFitsLogAsideAt =
+    CtxFitsFramedLogAt<Ctx, Held> && CtxFitsDurableFileAt<Ctx, atomicity::RenameAt2NoReplace, Held>
+    && CtxFitsDurableCommit<Ctx, atomicity::RenameAt2NoReplace>
+    && CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::fdatasync, ::fixy::atom::syscall::SyscallId::write,
+                       ::fixy::atom::syscall::SyscallId::fchown, ::fixy::atom::syscall::SyscallId::fchmod>;
+
+// Sets the damaged framed log name under dir aside, and puts a new log with each
+// of its whole frames at name.  damage is the first damage that
+// read_frames_past_damage_at gave for the log.  Another file at name, or a log
+// with another first damage or with none, gives the refusal changed.
+//
+// The steps, and what a stop in each of them leaves:
+//   1. The door builds the new log in memory: the header, and each whole frame
+//      before and behind the damage at its new offset.  A stop leaves the
+//      damaged log at name.
+//   2. It writes the new log as a durable file at a second name
+//      (log_aside_name), with the owner, the group and the permission bits of
+//      the damaged log.  A stop leaves the damaged log at name.  The second name
+//      then has no file or the new log, and not the damaged log.  The next call
+//      does not read that file, and it takes the next number.
+//   3. It makes sure that name is still the file that step 1 read, with the same
+//      size, and exchanges the two names in one step.  A stop leaves the names as
+//      before the exchange or as after it.
+//   4. It makes sure that the file at the second name is the file that step 1
+//      read, with the same size, and syncs dir.  A stop leaves the new log at
+//      name and the damaged log at the second name, and the next read of name
+//      finds no damage.
+// So a file at a second name can be the damaged log or a new log.  When name
+// reads with a damage, the damaged log is at name.  A file at a second name of
+// that damage then holds the whole frames that the door read, and it can hold a
+// frame that no other file holds: an append of another process reaches it between
+// an exchange and the exchange back.  So a caller reads each file at a second
+// name before it removes one.
+//
+// No step removes a byte that the door did not read, and none removes the last
+// name of a file.  The door removes its new log only before an exchange, when
+// name holds each frame of it.  A torn tail of the damaged log stays only in that
+// file, because no append reported it.
+//
+// Only the one owner of the log calls the door.  Another process that appends in
+// step 3 gives the refusal changed or exchanged_back, and each file keeps a
+// name.  Two cases stay, and only a lock for the owner closes them.  A process
+// that holds the damaged log open can append to it after step 4.  A stop between
+// the exchange and the exchange back leaves the new log at name, and the log at
+// the second name can hold a frame that the new log does not hold.
+//
+// A file system with no exchange gives the refusal not_exchanged with einval, and
+// the door never uses a plain rename in its place.  An access control list of the
+// damaged log does not go to the new log.  Complexity: one allocation of the size
+// of the log, and linear in the size of the log, as read_frames_past_damage_at is.
+template <class Marker, ::fixy::os::RightSet Rights, eff::IsCtx Ctx>
+    requires CtxFitsLogAsideAt<Ctx, Rights> && ::foundation::core::AllocationCapability<Marker>
+[[nodiscard]] inline ::foundation::core::Result<SetAsideLog, LogAsideFault>
+set_log_aside_at(Ctx const& ctx, Marker allocation, ProcRootRef proc, DirectoryRef<Rights> dir,
+                 ::foundation::core::CText name, LogDamage damage) noexcept {
+    return detail::FramedLogDoor::set_aside_(ctx, allocation, proc, dir, name, damage);
 }
 
 // The directory part and the final name of an absolute path.  A door that
