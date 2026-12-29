@@ -300,15 +300,6 @@ template <std::size_t Width>
 // The count of the vector accumulators of the raw dot.
 constexpr std::size_t kDotAccumulators = 8;
 
-// The lanes at an address, with no proof that a run holds them: the load of a C
-// kernel.  Each load of the base takes a View, which holds the count.
-template <class Vector>
-[[nodiscard, gnu::always_inline]] inline Vector raw_load(float const* first) noexcept {
-    typename Vector::raw_type raw;
-    __builtin_memcpy(&raw, first, sizeof(raw));
-    return Vector{raw};
-}
-
 // The raw dot of 8 vector accumulators: the form of the dot kernel of a BLAS.
 // Accumulator j takes the vectors j, j + 8, j + 16 and on of the products, and
 // a fold of the accumulators and of their lanes gives the sum, with other bits
@@ -319,14 +310,22 @@ template <class Vector>
 [[gnu::noipa, gnu::hot]] float raw_dot_roof(View<float const> left, View<float const> right) noexcept {
     using Vector = ::foundation::simd::vec<float, ::foundation::simd::native_lanes<float>>;
     constexpr auto lanes = static_cast<std::size_t>(::foundation::simd::native_lanes<float>);
-    float const* const first = &*left.begin();
-    float const* const second = &*right.begin();
+    constexpr std::size_t block_lanes = kDotAccumulators * lanes;
     Vector sums[kDotAccumulators]{};
-    for (std::size_t block = 0; block + kDotAccumulators * lanes <= left.size(); block += kDotAccumulators * lanes) {
-        for (std::size_t accumulator = 0; accumulator < kDotAccumulators; ++accumulator) {
-            std::size_t const at = block + accumulator * lanes;
-            sums[accumulator] = sums[accumulator] + raw_load<Vector>(first + at) * raw_load<Vector>(second + at);
+    auto const right_blocks = right.chunks<block_lanes>();
+    auto right_block = right_blocks.begin();
+    for (View<float const, block_lanes> const left_block : left.chunks<block_lanes>()) {
+        auto const left_vectors = left_block.chunks<lanes>();
+        auto const right_vectors = (*right_block).chunks<lanes>();
+        auto left_vector = left_vectors.begin();
+        auto right_vector = right_vectors.begin();
+        for (Vector& sum : sums) {
+            sum =
+                sum + ::foundation::simd::load<Vector>(*left_vector) * ::foundation::simd::load<Vector>(*right_vector);
+            ++left_vector;
+            ++right_vector;
         }
+        ++right_block;
     }
     Vector const total = ((sums[0] + sums[1]) + (sums[2] + sums[3])) + ((sums[4] + sums[5]) + (sums[6] + sums[7]));
     float sum = 0.0f;
