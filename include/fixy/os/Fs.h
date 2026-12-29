@@ -89,6 +89,7 @@
 #include <foundation/effects/Row.h>
 #include <foundation/os/Directory.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/MapWords.h>
 #include <foundation/os/OpenFlags.h>
 #include <foundation/os/PathText.h>
 #include <foundation/os/ProcessPath.h>
@@ -336,6 +337,7 @@ using ReadKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::read>;
 using WriteKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::write>;
 using ReadAtKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::pread>;
 using StatusReadKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::fstat>;
+using FileSystemKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::fstatfs>;
 using SizeSetKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::ftruncate>;
 using LinkKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::linkat>;
 
@@ -761,6 +763,10 @@ file_identity_(StatusReadKey key, ::foundation::os::OpenNumber descriptor) noexc
 // The status of the entry path beneath directory (file_status_at).
 [[nodiscard]] ::foundation::core::Result<FileStatus, ::foundation::os::Errno>
 file_status_beneath_(OwnerReadKeys keys, int directory, ::foundation::core::CText path) noexcept;
+
+// The type of the file system of the file of descriptor, from one fstatfs.
+[[nodiscard]] ::foundation::core::Result<::foundation::os::FileSystemType, ::foundation::os::Errno>
+file_system_type_(FileSystemKey key, ::foundation::os::OpenNumber descriptor) noexcept;
 
 // Gives the file of descriptor the owner, the group and the permission bits of
 // from (set_file_rights).

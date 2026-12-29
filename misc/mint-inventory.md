@@ -293,6 +293,7 @@ that the axis does not apply to the row.
 | `mint_character_device_at` | `include/fixy/os/Fs.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_clock_reader` | `include/fixy/os/Time.h` | Y | Y | Y | Y | ctx | Y | HS14: 9 |
 | `mint_counter_trap` | `include/fixy/os/CounterTrap.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
+| `mint_directory_lock` | `include/fixy/os/DirectoryLock.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_duplicate` | `include/fixy/os/Handle.h` | Y | - | Y | Y | ctx | Y | HS14: 6 |
 | `mint_durable_file_at` | `include/fixy/os/Fs.h` | Y | - | Y | Y | ctx | Y | HS14: 4 |
 | `mint_durable_log_at` | `include/fixy/os/Fs.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
@@ -518,4 +519,4 @@ that the axis does not apply to the row.
 | layer | mints | ctx | token | member | ctx with no fit | under the HS14 floor |
 |---|---|---|---|---|---|---|
 | crucible (`include/crucible/`) | 86 | 49 | 29 | 8 | 0 | 0 |
-| substrate (`include/foundation/`, `include/fixy/`) | 268 | 108 | 156 | 4 | 0 | 0 |
+| substrate (`include/foundation/`, `include/fixy/`) | 269 | 109 | 156 | 4 | 0 | 0 |

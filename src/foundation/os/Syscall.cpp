@@ -166,7 +166,25 @@ static_assert(sizeof(::statfs) == kFileSystemRecordWords * sizeof(std::uint64_t)
               "kFileSystemRecordWords is not the size of struct statfs of <asm/statfs.h>");
 static_assert(offsetof(::statfs, f_type) == 0 && sizeof(::statfs::f_type) == sizeof(std::uint64_t),
               "the word f_type of struct statfs of <asm/statfs.h> is not the first word of 8 bytes");
-static_assert(kHugetlbfsMagic == HUGETLBFS_MAGIC, "kHugetlbfsMagic is not HUGETLBFS_MAGIC of <linux/magic.h>");
+// <linux/magic.h> does not name zfs, so FileSystemType::zfs has no check here.
+static_assert(static_cast<std::uint64_t>(FileSystemType::hugetlbfs) == HUGETLBFS_MAGIC,
+              "FileSystemType::hugetlbfs is not HUGETLBFS_MAGIC of <linux/magic.h>");
+static_assert(static_cast<std::uint64_t>(FileSystemType::tmpfs) == TMPFS_MAGIC,
+              "FileSystemType::tmpfs is not TMPFS_MAGIC of <linux/magic.h>");
+static_assert(static_cast<std::uint64_t>(FileSystemType::xfs) == XFS_SUPER_MAGIC,
+              "FileSystemType::xfs is not XFS_SUPER_MAGIC of <linux/magic.h>");
+static_assert(static_cast<std::uint64_t>(FileSystemType::ext4) == EXT4_SUPER_MAGIC,
+              "FileSystemType::ext4 is not EXT4_SUPER_MAGIC of <linux/magic.h>");
+static_assert(static_cast<std::uint64_t>(FileSystemType::btrfs) == BTRFS_SUPER_MAGIC,
+              "FileSystemType::btrfs is not BTRFS_SUPER_MAGIC of <linux/magic.h>");
+static_assert(static_cast<std::uint64_t>(FileSystemType::f2fs) == F2FS_SUPER_MAGIC,
+              "FileSystemType::f2fs is not F2FS_SUPER_MAGIC of <linux/magic.h>");
+static_assert(static_cast<std::uint64_t>(FileSystemType::overlay) == OVERLAYFS_SUPER_MAGIC,
+              "FileSystemType::overlay is not OVERLAYFS_SUPER_MAGIC of <linux/magic.h>");
+static_assert(static_cast<int>(LockOperation::exclusive_at_once) == (LOCK_EX | LOCK_NB),
+              "LockOperation::exclusive_at_once is not LOCK_EX | LOCK_NB of <linux/fcntl.h>");
+static_assert(static_cast<int>(LockOperation::unlock) == LOCK_UN,
+              "LockOperation::unlock is not LOCK_UN of <linux/fcntl.h>");
 static_assert(sizeof(KernelMemoryRecord) == sizeof(::sysinfo),
               "KernelMemoryRecord does not have the size of struct sysinfo of <linux/sysinfo.h>");
 static_assert(offsetof(KernelMemoryRecord, memory) == offsetof(::sysinfo, totalram),
@@ -514,6 +532,8 @@ constexpr long kNoCall = -1;
             return __NR_fchown;
         case Syscall::fchmod:
             return __NR_fchmod;
+        case Syscall::flock:
+            return __NR_flock;
         default:
             return kNoCall;
     }
@@ -747,7 +767,8 @@ constexpr KernelVersion kFirstRelease{3, 7, 0};
 // AT_EMPTY_PATH, which came in 2.6.39.  execve came before 2.6.0, and
 // close_range came in 5.9.  membarrier came in 4.3, and the membarrier door
 // uses MEMBARRIER_CMD_PRIVATE_EXPEDITED and its registration, which came in
-// 4.14.  sched_yield, sysinfo, wait4, fchown and fchmod came before 2.6.0.
+// 4.14.  sched_yield, sysinfo, wait4, fchown, fchmod and flock came before
+// 2.6.0.
 // process_madvise came in 5.10, and the row advise_ranges of flag_floor gives
 // the release that takes the words of the page source door.  bpf came in 3.18,
 // and the release of each command and flag of the bpf door is a row of
@@ -882,6 +903,7 @@ constexpr KernelVersion kFirstRelease{3, 7, 0};
         case Syscall::wait4:
         case Syscall::fchown:
         case Syscall::fchmod:
+        case Syscall::flock:
         default:
             break;
     }

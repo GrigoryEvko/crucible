@@ -529,6 +529,12 @@ struct HandleDoor final : ::foundation::NoObject<HandleDoor> {
     template <class Kind, RightSet Rights>
     [[nodiscard]] static int owned_descriptor_of(Handle<Kind, Rights> const& owner) noexcept;
 
+    // Empties owner, whose number a child closed in its fork.  The call closes
+    // nothing and advances no generation, because the number can belong to a later
+    // open of the child.
+    template <class Kind, RightSet Rights>
+    static void forget_closed_number(Handle<Kind, Rights>& owner) noexcept;
+
     template <class Kind, RightSet Rights>
     [[nodiscard]] static ::fixy::fs::DescriptorStamp stamp_of(HandleRef<Kind, Rights> borrow) noexcept;
 
@@ -781,6 +787,11 @@ private:
 template <class Kind, RightSet Rights>
 [[nodiscard]] int detail::HandleDoor::owned_descriptor_of(Handle<Kind, Rights> const& owner) noexcept {
     return owner.descriptor_.number();
+}
+
+template <class Kind, RightSet Rights>
+void detail::HandleDoor::forget_closed_number(Handle<Kind, Rights>& owner) noexcept {
+    static_cast<void>(owner.descriptor_.release());
 }
 
 // A Handle, or a half of a stream socket, on its way to another thread (the

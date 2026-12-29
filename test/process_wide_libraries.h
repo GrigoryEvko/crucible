@@ -85,6 +85,10 @@ using ObjectKey = ::fixy::Option<::fixy::AddressKey>;
 [[nodiscard]] std::uint16_t own_heap_id() noexcept;
 void mint_blocks(CrossingBlocks& blocks, std::uint64_t value) noexcept;
 [[nodiscard]] bool end_blocks(CrossingBlocks& blocks, std::uint64_t value) noexcept;
+// True when the mint of the lock of a directory (fixy/os/DirectoryLock.h) refuses a
+// handle that holds none.  Its definition makes each party hold the door of the locks,
+// whose start step adds a fork hook.
+[[nodiscard]] bool refuses_the_lock_of_no_directory() noexcept;
 
 }  // namespace process_wide_libraries
 

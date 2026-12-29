@@ -599,6 +599,7 @@ add_library(fixy STATIC
   src/fixy/os/MemoryHelper.cpp
   src/fixy/os/CounterTrap.cpp
   src/fixy/os/CpuPinned.cpp
+  src/fixy/os/DirectoryLock.cpp
   src/fixy/os/ExitHooks.cpp
   src/fixy/os/Fd.cpp
   src/fixy/os/FramedLog.cpp

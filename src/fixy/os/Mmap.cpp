@@ -108,9 +108,10 @@ core::Result<bool, os::Errno> is_huge_page_file_(FileSystemKey key, int descript
     if (descriptor < 0) {
         return false;
     }
-    std::uint64_t record[os::kFileSystemRecordWords]{};
-    CRUCIBLE_TRY(_, os::result_of(os::raw_syscall(::fixy::granted_call(key), descriptor, record)));
-    return record[0] == os::kHugetlbfsMagic;
+    CRUCIBLE_TRY(number, os::OpenNumber::admit(descriptor));
+    return ::fixy::fs::detail::file_system_type_(key, number).map([](os::FileSystemType type) noexcept {
+        return type == os::FileSystemType::hugetlbfs;
+    });
 }
 
 core::Result<void*, os::Errno> map_sealed_region_(SealedMapKeys keys, std::size_t length, int protection, int flags,

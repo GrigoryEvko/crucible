@@ -232,6 +232,10 @@ enum class SyscallId : std::uint16_t {
     // descriptor, which set_file_rights of fixy/os/Fs.h sets.
     fchown = 89,
     fchmod = 90,
+
+    // The lock of the open file of a directory, which mint_directory_lock of
+    // fixy/os/DirectoryLock.h takes.
+    flock = 91,
 };
 
 }  // namespace fixy::atom::syscall
@@ -311,6 +315,9 @@ inline constexpr SyscallFamilyRow syscall_family_table[] = {
     {sc::SyscallId::unlinkat, sc::SyscallFamily::FileMutation},
     {sc::SyscallId::fchown, sc::SyscallFamily::FileMutation},
     {sc::SyscallId::fchmod, sc::SyscallFamily::FileMutation},
+    // A lock of an open file changes no byte, but each other open of the file
+    // meets it.
+    {sc::SyscallId::flock, sc::SyscallFamily::FileMutation},
 
     {sc::SyscallId::mmap, sc::SyscallFamily::MemoryMapping},
     {sc::SyscallId::munmap, sc::SyscallFamily::MemoryMapping},
@@ -661,7 +668,7 @@ using syscall_call_atom_roster = Pack<
     syscall::per<sc::SyscallId::dup3>, syscall::per<sc::SyscallId::close_range>, syscall::per<sc::SyscallId::getrlimit>,
     syscall::per<sc::SyscallId::fstatfs>, syscall::per<sc::SyscallId::membarrier>,
     syscall::per<sc::SyscallId::process_madvise>, syscall::per<sc::SyscallId::fchown>,
-    syscall::per<sc::SyscallId::fchmod>>;
+    syscall::per<sc::SyscallId::fchmod>, syscall::per<sc::SyscallId::flock>>;
 
 // Every family, in the order of the chain.  The check file holds this
 // list to the enumerators of SyscallFamily in the same way.

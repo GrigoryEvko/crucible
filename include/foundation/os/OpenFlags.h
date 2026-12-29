@@ -28,6 +28,15 @@ namespace foundation::os {
 // src/foundation/os/ProcessPath.cpp names it, and each of its calls gives an
 // absolute path (foundation/os/ProcessPath.h).
 
+// The operation of flock on an open file.  Each lock has LOCK_NB, so no call
+// waits for another owner.
+enum class LockOperation : int {
+    // LOCK_EX | LOCK_NB: the one owner, or EWOULDBLOCK at once.
+    exclusive_at_once = 6,
+    // LOCK_UN.
+    unlock = 8,
+};
+
 // A status read of the *at family reads a symbolic link itself, and does not
 // follow it (AT_SYMLINK_NOFOLLOW).
 inline constexpr int kAtSymlinkNoFollow = 0x100;

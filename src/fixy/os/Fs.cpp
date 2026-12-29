@@ -835,6 +835,12 @@ core::Result<FileStatus, os::Errno> file_status_beneath_(OwnerReadKeys keys, int
         });
 }
 
+core::Result<os::FileSystemType, os::Errno> file_system_type_(FileSystemKey key, os::OpenNumber number) noexcept {
+    std::uint64_t record[os::kFileSystemRecordWords]{};
+    CRUCIBLE_TRY(_, os::result_of(os::raw_syscall(::fixy::granted_call(key), number.raw(), record)));
+    return static_cast<os::FileSystemType>(record[0]);
+}
+
 UnitResult set_file_rights_(FileRightsKeys keys, os::OpenNumber number, FileStatus const& from) noexcept {
     int const descriptor = number.raw();
     std::uint32_t const group = std::to_underlying(from.group);

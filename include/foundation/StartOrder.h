@@ -52,6 +52,9 @@
 //                          past the caches.  Each copy of a step before it
 //                          stores through the caches, which gives the same
 //                          bytes
+//   directory_locks        fixy/os: the fork hook that closes the numbers of the
+//                          locks of directories in each child
+//                          (DirectoryLock.h), after the handlers of a fork
 //   heap_pad               fixy/check: the pad of the heap of a test
 //                          (Digest.h), after each step of the base, so the
 //                          reserved argument of the pad is read
@@ -71,7 +74,8 @@ enum class StartStep : int {
     span_cache = 109,
     wait_facts = 110,
     memory_facts = 111,
-    heap_pad = 112,
+    directory_locks = 112,
+    heap_pad = 113,
 };
 
 // The priority of step in the constructor attribute of GCC.

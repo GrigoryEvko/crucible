@@ -247,6 +247,10 @@ enum class Syscall : std::uint8_t {
     // descriptor, which set_file_rights of fixy/os/Fs.h gives a file.
     fchown,
     fchmod,
+    // The lock of the open file of a directory, which mint_directory_lock of
+    // fixy/os/DirectoryLock.h takes and the end of its owner gives back.  The door
+    // passes LOCK_NB with each lock, so no call waits for another owner.
+    flock,
 };
 
 // True when the call can wait for a long time: for another thread or process

@@ -10,6 +10,9 @@
 #include <crucible/CKernel.h>
 #include <crucible/SchemaTable.h>
 #include <crucible/warden/Registry.h>
+#include <fixy/Ctx.h>
+#include <fixy/os/DirectoryLock.h>
+#include <fixy/os/Fs.h>
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/HeapFront.h>
 #include <foundation/alloc/HeapState.h>
@@ -104,6 +107,12 @@ bool end_blocks(CrossingBlocks& blocks, std::uint64_t value) noexcept {
     auto const is_stamp = [value](auto byte) noexcept { return *byte == (value & 0xffu); };
     return is_right && bytes.size() == kCrossingSpanBytes && bytes.first().is_some_and(is_stamp)
         && bytes.last().is_some_and(is_stamp);
+}
+
+bool refuses_the_lock_of_no_directory() noexcept {
+    constexpr ::fixy::TestRunnerCtx ctx{::foundation::effects::testing::test()};
+    ::fixy::fs::DirectoryHandle const none{};
+    return ::fixy::fs::mint_directory_lock(ctx, none.ref(), ::fixy::fs::LockReach::local_file_system).is_err();
 }
 
 }  // namespace process_wide_libraries

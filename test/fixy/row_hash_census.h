@@ -2606,6 +2606,11 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::fs::DurableFile, kDescriptor},
     {^^::fixy::fs::DurableFault, kPayload},
     {^^::fixy::fs::DurableLog, kDescriptor},
+    {^^::fixy::fs::DirectoryLock, kDescriptor},
+    {^^::fixy::fs::DirectoryLockFault, kPayload},
+    {^^::fixy::fs::DirectoryLockFaultScope,
+     "the scope of the lock fault of a test: it holds nothing, its end ends the fault of its thread, and it is "
+     "never a value in a signature"},
     {^^::fixy::fs::FramedLog, kDescriptor},
     {^^::fixy::fs::FramesRead, kPayload},
     {^^::fixy::fs::FramesPastDamage, kPayload},

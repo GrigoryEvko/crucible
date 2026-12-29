@@ -113,9 +113,19 @@ inline constexpr unsigned kRemapFixed = 0x02;
 // first word (f_type).
 inline constexpr unsigned kFileSystemRecordWords = 15;
 
-// The type of the file system of hugetlbfs in the word f_type.  HUGETLBFS_MAGIC
-// of <linux/magic.h>.
-inline constexpr unsigned long kHugetlbfsMagic = 0x958458f6;
+// The type of a file system in the word f_type.  Each enumerator is a word of
+// <linux/magic.h>, and zfs is ZFS_SUPER_MAGIC of OpenZFS.  The word of ext4 is the
+// word of ext2 and ext3 too.  A file system with no enumerator gives its own word.
+enum class FileSystemType : std::uint64_t {
+    hugetlbfs = 0x958458f6,
+    tmpfs = 0x01021994,
+    xfs = 0x58465342,
+    ext4 = 0xef53,
+    btrfs = 0x9123683e,
+    f2fs = 0xf2f52010,
+    overlay = 0x794c7630,
+    zfs = 0x2fc12fc1,
+};
 
 // The record of sysinfo: struct sysinfo of <linux/sysinfo.h>.  The memory and the
 // swap of the host are counts of unit bytes.  The kernel compares one commit with

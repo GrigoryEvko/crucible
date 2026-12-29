@@ -10053,6 +10053,9 @@ fixy_neg_compile_test(neg_os_handle_ref_after_a_departure
 # The status of a file by its path and by its open file, and the owner, the group
 # and the permission bits that one file takes from another.
 fixy_test(test_os_file_rights)
+# The lock of a directory: one owner among the opens of all processes, a child
+# that shares the lock, a killed owner, and a file system that is not local.
+fixy_test(test_os_directory_lock)
 # The copy of a file holds its range after the file changes, and refuses a range
 # outside the file.  The control shows the two risks of a private map.
 fixy_test(test_os_file_copy)
@@ -10703,6 +10706,16 @@ fixy_neg_compile_test(neg_os_framed_log_mint_ctx_lacks_block
 
 fixy_neg_compile_test(neg_os_framed_log_mint_lacks_create
   "no matching function for call to .mint_framed_log_at\\(\\{anonymous\\}::IoBlockCtx&"
+  "the expression .\\(.*\\) == .* \\[with Held = fixy::os::RightSet::sync; Needed = .*\\]. evaluated to .false.")
+
+# The lock of a directory: a context without Block, and the borrow of a
+# directory with the sync right alone.
+fixy_neg_compile_test(neg_os_directory_lock_ctx_lacks_block
+  "no matching function for call"
+  "mint_directory_lock\\(\\{anonymous\\}::IoOnlyCtx&")
+
+fixy_neg_compile_test(neg_os_directory_lock_lacks_lookup
+  "no matching function for call to .mint_directory_lock\\(\\{anonymous\\}::IoBlockCtx&"
   "the expression .\\(.*\\) == .* \\[with Held = fixy::os::RightSet::sync; Needed = .*\\]. evaluated to .false.")
 
 fixy_neg_compile_test(neg_os_program_child_dropped

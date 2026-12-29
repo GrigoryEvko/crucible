@@ -34,6 +34,7 @@
 #include <foundation/effects/Effect.h>
 #include <foundation/os/Auxiliary.h>
 #include <foundation/os/ChildProcess.h>
+#include <foundation/os/Fork.h>
 #include <foundation/os/KernelFallbacks.h>
 #include <foundation/os/KernelFloor.h>
 #include <foundation/os/PrctlWords.h>
@@ -601,6 +602,63 @@ void test_static_tls_holds_the_rule_threshold() {
 
 }  // namespace
 
+namespace {
+
+constexpr ::fixy::TextView kOneRow{"one free row of the fork table\n"};
+
+// Adds hooks to the table of foundation/os/Fork.h until it is full, which ends the
+// process, and writes one line for each row that was free.
+[[noreturn]] void take_each_free_fork_row() noexcept {
+    for (;;) {
+        static_cast<void>(::foundation::os::register_fork_hooks(::foundation::os::ForkHooks{}).is_ok());
+        ::fixy::report(::fixy::Sink::Err, "{}", kOneRow);
+    }
+}
+
+// The count of the lines of take_each_free_fork_row in the output of a child that a
+// full table ended.
+[[nodiscard]] std::size_t count_free_fork_rows(::fixy::process::ChildReport const& report) noexcept {
+    if (::fixy::find(report.output(), ::fixy::TextView{"register_fork_hooks finds no free row"}).is_none()) {
+        fail_claim("a full table of the fork hooks ends the process");
+    }
+    std::size_t count = 0;
+    ::fixy::TextView rest = report.output();
+    for (bool is_found = true; is_found;) {
+        is_found = ::fixy::find(rest, kOneRow)
+                       .match(
+                           [&rest, &count](std::size_t place) noexcept {
+                               std::size_t const next = place + kOneRow.size();
+                               rest = rest.window(next, rest.size() - next).expect("the rest is in the output");
+                               ++count;
+                               return true;
+                           },
+                           [] noexcept { return false; });
+    }
+    return count;
+}
+
+// A start step of the base that adds a fork hook adds it one time for the process,
+// however many libraries hold the base.  So a process with the two libraries has as many
+// free rows in its table as the program alone.  A step with no such guard ends the
+// process at the load of a later library.
+void test_the_libraries_take_no_fork_row(::fixy::TestRunnerCtx const& test) {
+    if (!pwl::refuses_the_lock_of_no_directory()) fail_claim("a handle with no directory gives no lock");
+    ::fixy::process::ChildReport const alone =
+        ::fixy::process::wait(::fixy::process::spawn_child(test, &take_each_free_fork_row).expect("a child starts"))
+            .expect("the test waits for its child");
+    ::fixy::process::ChildReport const beside =
+        run_with_libraries(test, [](auto const&, auto const&) { take_each_free_fork_row(); });
+    std::size_t const free_rows = count_free_fork_rows(alone);
+    if (free_rows == 0 || count_free_fork_rows(beside) != free_rows) {
+        ::fixy::report(::fixy::Sink::Err, "  {} free rows alone, and {} with the two libraries\n", free_rows,
+                       count_free_fork_rows(beside));
+        fail_claim("the two libraries take no row of the fork table");
+    }
+    ::fixy::check::pass(test, "  test_the_libraries_take_no_fork_row: PASSED ({} free rows)\n", free_rows);
+}
+
+}  // namespace
+
 // With no argument, every case runs.  One argument names the one case to run,
 // so that each case can be seen to fail on its own.  The argument door of
 // fixy/os/Args.h reads the argument.
@@ -612,10 +670,11 @@ int main() {
                                       [] noexcept { return true; });
     };
     ::fixy::report(::fixy::Sink::Out, "test_process_wide_across_libraries:\n");
-    // The children of these two cases load the two libraries themselves, so they
+    // The children of these three cases load the two libraries themselves, so they
     // run before this process loads them.
     if (is_selected(::fixy::TextView{"start_facts"})) test_a_library_reads_the_start_facts(test);
     if (is_selected(::fixy::TextView{"fallbacks"})) test_one_fallback_report_for_the_process(test);
+    if (is_selected(::fixy::TextView{"fork_rows"})) test_the_libraries_take_no_fork_row(test);
     if (is_selected(::fixy::TextView{"closes"})) test_a_closed_library_stays_loaded();
     auto run_cases = [&test, &is_selected](auto const& writer, auto const& reader) noexcept {
         if (is_selected(::fixy::TextView{"addresses"})) test_each_object_has_one_address(writer, reader);
