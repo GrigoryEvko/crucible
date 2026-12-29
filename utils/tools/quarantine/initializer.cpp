@@ -91,6 +91,8 @@
 //     `X x;` at the end, so the class gives no finding, also for an object from before.  After
 //     a collection GCC takes the later answer.  C++ calls a program with two answers to one
 //     constraint ill-formed, and no compiler has to say so.
+//     A constraint with an endless depth of templates ends the compile at the question with the
+//     text "compilation terminated." and with no cause, also when the program never asks it.
 //
 // Errors
 //     Each finding is a compile error in each build and each mode
@@ -207,15 +209,19 @@ diagnostics::context& silent_context() {
 // same error, so the constraint then does not hold, and the error goes to no person
 // (silent_context).  GCC turns off the warnings of the function after such an error, so
 // holds_now gives them the state from before.
+//
+// The count of errors starts at one.  A question can read a tree that an earlier error left
+// behind, of the program or of a different question.  GCC gives no second error for it, and it
+// stops when its context has no error at all (seen_error).
 bool holds_now(tree function) {
     bool const has_no_warnings = warning_suppressed_p(function);
     diagnostics::context& silent = silent_context();
-    silent.diagnostic_count(diagnostics::kind::error) = 0;
+    silent.diagnostic_count(diagnostics::kind::error) = 1;
     diagnostics::context* const outer = std::exchange(global_dc, &silent);
     bool const holds = constraints_satisfied_p(function);
     global_dc = outer;
     suppress_warning(function, all_warnings, has_no_warnings);
-    return holds && silent.diagnostic_count(diagnostics::kind::error) == 0;
+    return holds && silent.diagnostic_count(diagnostics::kind::error) == 1;
 }
 
 // True when the constraint of a default constructor holds, or when the constructor has none.

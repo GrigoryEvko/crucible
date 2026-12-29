@@ -155,3 +155,15 @@ flag asked_collected --param ggc-min-expand=0 --param ggc-min-heapsize=0
 exit asked_collected fail
 finding asked_collected escape-doors public-member src/asked.cpp:16:8 | planted::Slot::next
 finding asked_collected open-field open-field src/asked.cpp:23:9 | planted::List::count
+
+# A mistake of a person that GCC refuses.  The compile ends with that error, and the question of
+# the rule about a constraint does not stop the compiler.
+compile mistake src/mistake.cpp open-field=on
+exit mistake fail
+finding mistake escape-doors public-member src/mistake.cpp:16:14 | planted::Word::raw
+finding mistake escape-doors public-member src/mistake.cpp:25:7 | planted::Cell::value
+error mistake src/mistake.cpp:13 | 'first' is not a member of 'planted::SlotTag'
+compile mistake_collected src/mistake.cpp open-field=on findings=mistake
+flag mistake_collected --param ggc-min-expand=0 --param ggc-min-heapsize=0
+exit mistake_collected fail
+error mistake_collected src/mistake.cpp:13 | 'first' is not a member of 'planted::SlotTag'

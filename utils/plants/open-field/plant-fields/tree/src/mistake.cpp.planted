@@ -1,0 +1,39 @@
+// A usual mistake of a person: the tag has no member `first`.  GCC gives its error for the
+// constant, and the question of the rule about the cell then reads what that error left behind.
+// The compile ends with the error of the person.
+
+namespace planted {
+
+struct SlotTag {
+    static constexpr unsigned begin = 0;
+};
+
+template <class Tag>
+struct Word {
+    static constexpr unsigned kFirst = Tag::first;
+    constexpr Word() noexcept(kFirst == 0) : raw{kFirst} {}
+    explicit constexpr Word(unsigned given) noexcept : raw{given} {}
+    unsigned raw;
+};
+
+template <class T>
+struct Cell {
+    Cell()
+        requires(__is_nothrow_constructible(T))
+    = default;
+    explicit constexpr Cell(T given) : value{given} {}
+    T value{};
+};
+
+template <class Tag>
+struct Ring {
+    Cell<Word<Tag>> head;
+    int count;
+};
+
+int read(int turn) {
+    Ring<SlotTag> const ring{Cell<Word<SlotTag>>{Word<SlotTag>{Word<SlotTag>::kFirst}}, turn};
+    return ring.count;
+}
+
+}  // namespace planted

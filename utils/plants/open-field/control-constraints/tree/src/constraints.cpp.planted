@@ -281,6 +281,42 @@ struct BesideNumber {
     int count;
 };
 
+// Two constraints that read one class which does not compile.  GCC gives its error at the first
+// question only.
+template <class T>
+struct Fact {
+    static constexpr bool value = T::missing;
+};
+template <class T>
+struct Quiet {
+    Quiet() noexcept(Fact<T>::value) {}
+    explicit Quiet(int) {}
+};
+template <class T>
+struct ByFact {
+    ByFact()
+        requires(Fact<T>::value)
+    = default;
+    explicit constexpr ByFact(T given) : value{given} {}
+    T value{};
+};
+template <class T>
+struct ByQuiet {
+    ByQuiet()
+        requires(noexcept(Quiet<T>()))
+    = default;
+    explicit constexpr ByQuiet(T given) : value{given} {}
+    T value{};
+};
+struct BesideFact {
+    ByFact<char> fact;
+    int count;
+};
+struct BesideQuiet {
+    ByQuiet<char> quiet;
+    int count;
+};
+
 int count_beside(int turn) {
     BesideHandle const handle{Handle<NeverComplete*>{nullptr}, turn};
     BesideOwner const owner{Owner<Hidden>{nullptr}, turn};
@@ -288,7 +324,9 @@ int count_beside(int turn) {
     BesideEither const either{EitherSize<PickedLater>{nullptr}, turn};
     BesideOpen const open{WhileOpen<ClosedLater>{turn}, turn};
     BesideNumber const number{Kept<Number<SlotTag>>{Number<SlotTag>{4}}, turn};
-    return handle.count + owner.count + limited.count + either.count + open.count + number.count + first_open.number;
+    BesideFact const fact{ByFact<char>{'a'}, turn};
+    BesideQuiet const quiet{ByQuiet<char>{'b'}, turn};
+    return fact.count + quiet.count + handle.count + owner.count + limited.count + either.count + open.count + number.count + first_open.number;
 }
 
 int read(int turn) {
