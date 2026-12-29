@@ -518,8 +518,6 @@ test/fixy/ | opted-out | 1 | PROBE[write-fp-register] | the owner decision of 20
 test/fixy/ | raw-function-pointer | 30 | - | -
 test/fixy/ | raw-new-delete | 9 | - | -
 test/fixy/ | raw-pointer-object | 108 | - | -
-test/fixy/ | region | 1 | ABI[const-region-of-held-array] | -
-test/fixy/ | region | 1 | ABI[const-region-of-held-run] | -
 test/fixy/ | region | 1 | ORACLE[half-casts-gcc] | the storage float tests read the PyTorch tables through #embed, run the conversion instructions and the half casts of the host, and take the arguments of main
 test/fixy/ | region | 1 | ORACLE[kernel-header-library] | the test of the perf event door compares the record of its attributes with struct perf_event_attr of <linux/perf_event.h>, and it reads the close-on-exec flag of a descriptor through fcntl of the C library
 test/fixy/ | region | 1 | ORACLE[library-reports-attributes] | -
@@ -555,6 +553,8 @@ test/fixy/ | region | 1 | PROBE[cheat-55-forges](specialization) | each forged s
 test/fixy/ | region | 1 | PROBE[check-old-name](two-names) | the kind two-names of the rule view-escape makes each call that gives one linear object or one unique view to two parameters a compile error, so a test of such a call stands in a PROBE region
 test/fixy/ | region | 1 | PROBE[code-value-slotmap](loan-key-static) | The element code test reaches its SlotMap through a static on purpose. The state of a map carries loan_key_mark, so loan-key-static asks a PROBE region there
 test/fixy/ | region | 1 | PROBE[cold-copy-write-race] | Two raw copies of cold code into one block with no order test that ThreadSanitizer sees each copy of the base.
+test/fixy/ | region | 1 | PROBE[const-region-of-held-array] | -
+test/fixy/ | region | 1 | PROBE[const-region-of-held-run] | -
 test/fixy/ | region | 1 | PROBE[cycle-endpoint](loan-key-static, static-borrow, static-linear) | the attacks of test_session_handle_attacks move a session handle through six global slots, where no fork put it, in one PROBE region of each attack.  A session handle holds a borrow, so the kind static-borrow of the rule view-escape refuses each slot outside the region, with std::mutex and std::optional of the slot
 test/fixy/ | region | 1 | PROBE[departure-makes-borrow-stale](stale-borrow) | the kind stale-borrow of the rule view-escape makes each read of a borrow of a Handle after an assignment, a departure or a split of the Handle a compile error, and the tests of the generation read such a borrow to show that each door gives ebadf
 test/fixy/ | region | 1 | PROBE[element-input-views](stale-borrow) | a test of the plain loop of write_pointwise reads out through an element of an input that views it, a borrow from before the frame that the kind stale-borrow refuses

@@ -443,7 +443,7 @@ constexpr fixy::concurrent::HostFacts kHugeCaches{
     ::fixy::FixedArray<::fixy::Atomic<std::uint64_t>, kShards> sums{};
     ::fixy::FixedArray<::fixy::Atomic<std::uint64_t>, kShards> firsts{};
     ::fixy::ElementCount const run_count{run.size()};
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[const-region-of-held-array]: the region covers an array that the test holds, as a foreign caller gives one")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[const-region-of-held-array]: only the foreign door gives a region of const elements, and the test probes the loop over one")
     auto region = fixy::mint_foreign_owned_region(::foundation::core::foreign_first(run), run_count,
                                                   perm::mint_permission_root<ReadRegion>());
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
