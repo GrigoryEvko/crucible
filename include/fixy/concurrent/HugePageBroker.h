@@ -954,6 +954,9 @@ private:
     ::foundation::os::BookingFloor const floor_;
     ::foundation::permissions::SingletonClaim<HugePageBrokerTag> const claim_;
     ::foundation::os::WipeOnForkBox<StashCells> const cells_;
+    // Each waker of the word is rare and outside of the record path: a take that finds no span, a demand of
+    // the owner, and the stop.  So the word can take the fence on both sides (fixy/concurrent/ParkWord.h).
+    // It keeps the expedited kind, because the broker parks rarely too.
     WordParker const parker_;
     mutable ::foundation::core::Tally misses_{};
     // The refused rounds in the high half and the delay of the next try in
