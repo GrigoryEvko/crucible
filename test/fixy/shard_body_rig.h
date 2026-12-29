@@ -73,8 +73,8 @@ struct CountsInABox {
     void operator()(auto shard, auto) const noexcept { write_calls(shard, calls->add_one()); }
 };
 
-// The Ref names an Atomic, on which a body can wait.  The constructor reads only the brand
-// of its argument.
+// The Ref names an Atomic, on which a body can wait, so only waiting parts take it.  The
+// constructor reads only the brand of its argument.
 template <::foundation::brand::IsBrand Brand>
 struct CountsInItself {
     Count calls{0};

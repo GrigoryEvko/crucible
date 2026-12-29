@@ -1,5 +1,6 @@
 // A body that waits for a sibling ends on waiting parts, in each of the four loops of
-// fixy/concurrent/Spawn.h.  The bodies wait with the helpers of sibling_wait_rig.h.
+// fixy/concurrent/Spawn.h.  The bodies wait as those of the fixtures do that refuse
+// independent parts (sibling_wait_rig.h), so such a fixture fails for its parts alone.
 // A loop that runs fewer parts than the call states never ends here.  The reduce of a
 // combine that waits gives an error for fewer grains than ranges.
 

@@ -7,10 +7,13 @@
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Branded.h>
+#include <foundation/core/CallRef.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/HandoffSlot.h>
 #include <foundation/core/Record.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
+#include <foundation/core/StaticText.h>
 #include <foundation/core/Text.h>
 #include <foundation/effects/Ctx.h>
 
@@ -411,6 +414,49 @@ static_assert(passes<AddsProgress>(LentTo::EachBody) && !passes<AddsProgress, Re
 static_assert(!passes<ReadsProgress>(LentTo::EachBody));
 static_assert(!passes<AddsProgress>(LentTo::OneBody, SiblingWaits::RefusedWithNondet));
 static_assert(passes<PartWithACell>(LentTo::EachBody, SiblingWaits::Open));
+
+// An element that one body writes can hold a cell of its own beside a borrow that leads to
+// no cell.  The rule asks where each borrow leads: a member, a reference, a pointer, an
+// element of an owner, and a borrow behind a borrow.
+struct OwnCellAndARun {
+    Atomic<int> own{0};
+    View<int const> run;
+};
+struct NamesACellByReference {
+    Atomic<int>& cell;
+};
+struct KeepsTheBorrowInside {
+    View<int const> run;
+    BorrowsACell inner;
+};
+static_assert(passes<OwnCellAndARun>(LentTo::OneBody) && !passes<OwnCellAndARun>(LentTo::EachBody));
+static_assert(passes<::foundation::core::HeapArray<Atomic<int>>>(LentTo::OneBody));
+static_assert(!passes<::foundation::core::HeapArray<Atomic<int>>>(LentTo::EachBody));
+static_assert(!passes<NamesACellByReference>(LentTo::OneBody) && !passes<Atomic<int>*>(LentTo::OneBody));
+static_assert(!passes<KeepsTheBorrowInside>(LentTo::OneBody));
+static_assert(!passes<View<BorrowsACell const>>(LentTo::OneBody) && !passes<Atomic<int>* [2]>(LentTo::OneBody));
+// An owner leads where its elements lead, and its own pointer leads nowhere.
+using ::foundation::core::Box;
+using ::foundation::core::HeapArray;
+static_assert(passes<HeapArray<OwnCellAndARun>>(LentTo::OneBody) && passes<Box<OwnCellAndARun>>(LentTo::OneBody));
+static_assert(!passes<HeapArray<BorrowsACell>>(LentTo::OneBody) && !passes<Box<BorrowsACell>>(LentTo::OneBody));
+// An erased borrow names no target, so it can lead to a cell.
+struct HidesWhatItCalls {
+    ::foundation::core::ErasedCall const call;
+};
+static_assert(!passes<HidesWhatItCalls>(LentTo::OneBody) && passes<::foundation::core::StaticText>(LentTo::OneBody));
+// A borrow can name its target by the bytes of the target, so only its statement shows it.
+template <class Target>
+struct[[= ::foundation::transfer::refers{^^Target}]] NamesItByItsBytes {
+    View<unsigned char const> bytes;
+};
+static_assert(!passes<NamesItByItsBytes<Atomic<int>>>(LentTo::OneBody));
+static_assert(passes<NamesItByItsBytes<int const>>(LentTo::OneBody));
+// A slot keeps its value in plain bytes, so only its type argument shows the borrow.
+template <class Value>
+using Slot = ::foundation::core::HandoffSlot<Value, HeldBrand, KeepsTheBorrowInside>;
+static_assert(!passes<Slot<BorrowsACell>>(LentTo::OneBody) && passes<Slot<View<int const>>>(LentTo::OneBody));
+static_assert(passes<BorrowsACell>(LentTo::OneBody, SiblingWaits::Open));
 
 // A body that shares only objects that nobody writes, and a body that owns its state,
 // have nothing to wait on.

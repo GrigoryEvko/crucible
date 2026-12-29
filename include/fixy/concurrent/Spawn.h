@@ -108,7 +108,26 @@
 //     private cache of one core pay for N workers, and it runs slower than a
 //     loop.
 //
-//     A body on waiting parts can wait for a sibling.  Such a body counts
+//     The parts also give the gate of the body.  A loop of independent parts
+//     refuses each body that reaches an object that two threads can write, as
+//     mint_spawn does, and the body writes its result into the part that the
+//     loop lends.  A region of const elements lends no part to write.  Shards
+//     that only read then give one result each through a loop over a region of
+//     the results, with the run in reads().  The loop also refuses its own
+//     elements where two parts reach such an object through them (rule 14 of
+//     foundation/Closure.h): an element of an input, of a window, of the run or
+//     of a CheckedSegments that holds a cell, and an element of a shard or of
+//     another output that holds a borrow that leads to one.  Two classes pass
+//     both rules, because their state shows a body with no tag of Nondet nothing
+//     of its siblings.  A body adds its progress to a cell of
+//     foundation/Sharded.h, and it runs a loop of its own on a PoolHost, also on
+//     the host of the outer loop.  The loops give their body no context, and a
+//     capture of one is refused, so the inner loop names a context of namespace
+//     scope.  Limit: the gate does not ask the work that a body gives to the
+//     host.  Two halves of a join there can wait for each other, and so can two
+//     grains of a loop of a worker.  Some parts that each do so can hold each
+//     seat, so the loop never ends.
+//     A loop of waiting parts admits each such body.  That body counts
 //     on its siblings, so a loop never gives it fewer parts than the call
 //     states.  The call of a loop of shards states their count, and each waiting
 //     shard gets a call, also one with no element.  waiting_parts(
@@ -1295,18 +1314,20 @@ inline constexpr ::foundation::closure::SiblingWaits loop_waits =
 // of a region of const elements write no run.  Each shard calls a copy of its own of a
 // body that can write its captures (shares_its_copy_), so no shard reads a borrow that
 // a call of an earlier shard kept in the body.
-template <typename T>
+template <typename T, ::foundation::closure::SiblingWaits Waits>
 inline constexpr ::foundation::closure::DoorPolicy parallel_for_body_policy{
     .crossing = ::foundation::closure::Crossing::ConcurrentThreads,
     .calls = ::foundation::closure::QttGrade::Omega,
     .stores = ::foundation::closure::BodyStores::Refused,
     .calls_one_object_concurrently = true,
     .lends_runs = std::is_const_v<T> ? ::foundation::closure::RunLoan::None : ::foundation::closure::RunLoan::Exclusive,
+    .waits = Waits,
 };
 
 // The policy of the body of a grain loop (design note 7): the policy of the
 // body of mint_parallel_for over elements that are not const, and the bodies
 // read the run argument of the loop through their ranges.
+template <::foundation::closure::SiblingWaits Waits>
 inline constexpr ::foundation::closure::DoorPolicy grain_loop_body_policy{
     .crossing = ::foundation::closure::Crossing::ConcurrentThreads,
     .calls = ::foundation::closure::QttGrade::Omega,
@@ -1314,10 +1335,12 @@ inline constexpr ::foundation::closure::DoorPolicy grain_loop_body_policy{
     .calls_one_object_concurrently = true,
     .lends_runs = ::foundation::closure::RunLoan::Exclusive,
     .read_runs = ::foundation::closure::ReadRuns::InRunArgument,
+    .waits = Waits,
 };
 
 // The policy of the body of a loop of cuts (design note 8): the policy of the
 // body of a grain loop, and the bodies read their runs through windows().
+template <::foundation::closure::SiblingWaits Waits>
 inline constexpr ::foundation::closure::DoorPolicy cut_loop_body_policy{
     .crossing = ::foundation::closure::Crossing::ConcurrentThreads,
     .calls = ::foundation::closure::QttGrade::Omega,
@@ -1325,6 +1348,7 @@ inline constexpr ::foundation::closure::DoorPolicy cut_loop_body_policy{
     .calls_one_object_concurrently = true,
     .lends_runs = ::foundation::closure::RunLoan::Exclusive,
     .read_runs = ::foundation::closure::ReadRuns::InWindows,
+    .waits = Waits,
 };
 
 // Declared before the runner so that its friend declaration names this mint
@@ -1429,6 +1453,15 @@ template <class T, class Out>
 struct cut_part_<::foundation::core::CheckedSegments<T, Out>> {
     using type = ::foundation::core::CheckedSegments<T, ::foundation::core::ViewMut<T, typename Out::brand_type>>;
 };
+
+// Which parts of a loop reach an element of a cut output (rule 14 of
+// foundation/Closure.h).  One part writes each element of a ViewMut and of a
+// StridedViewMut.  Each part of a CheckedSegments reads the whole run of the elements.
+template <CutOutput Out>
+inline constexpr ::foundation::closure::LentTo cut_elements_lent_to_ =
+    ::foundation::reflect::IsInstanceOf<Out, ^^::foundation::core::CheckedSegments>
+        ? ::foundation::closure::LentTo::EachBody
+        : ::foundation::closure::LentTo::OneBody;
 
 // The count of the units that the type of a cut output or of the slots states, or
 // dynamic_extent.
@@ -1796,13 +1829,55 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
         static_assert(detail::refuse_borrow_element_(^^T, "mint_parallel_for"));
     }
 
+    // The loop doors, whose names the refusal of an element gives.
+    enum class LoopDoor : std::uint8_t {
+        ParallelFor = 0,
+        ParallelForN = 1,
+        GrainRange = 2,
+        Cut = 3,
+    };
+    [[nodiscard]] static consteval ::foundation::core::TextView name_of_(LoopDoor door) noexcept {
+        switch (door) {
+            case LoopDoor::ParallelFor:
+                return "mint_parallel_for";
+            case LoopDoor::ParallelForN:
+                return "mint_parallel_for_n";
+            case LoopDoor::GrainRange:
+                return "for_each_grain_range";
+            case LoopDoor::Cut:
+                return "for_each_cut";
+            default:
+                return "a parallel loop";
+        }
+    }
+
+    // Refuses the elements through which two independent parts reach one object that two
+    // threads can write (rule 14 of foundation/Closure.h).  Waits is the answer of the call
+    // (loop_waits), and Bodies tells which parts reach an element.  The assertion stands in
+    // a function of its own, so a refused element gives no second error.
+    template <LoopDoor Door, ::foundation::closure::SiblingWaits Waits, typename Body,
+              ::foundation::closure::LentTo Bodies, typename Element>
+    static void check_lent_element_() noexcept {
+        constexpr ::foundation::closure::ClosureVerdict verdict =
+            ::foundation::closure::check_lent_element(^^Element, Bodies, ^^Body, Waits, name_of_(Door));
+        static_assert(verdict.is_admitted(), verdict);
+    }
+    template <LoopDoor Door, ::foundation::closure::SiblingWaits Waits, typename Body, typename... Elements>
+    static void check_written_elements_() noexcept {
+        (check_lent_element_<Door, Waits, Body, ::foundation::closure::LentTo::OneBody, Elements>(), ...);
+    }
+    template <LoopDoor Door, ::foundation::closure::SiblingWaits Waits, typename Body, typename... Elements>
+    static void check_read_elements_() noexcept {
+        (check_lent_element_<Door, Waits, Body, ::foundation::closure::LentTo::EachBody, Elements>(), ...);
+    }
+
     // Refuses a body that the policy of the loop refuses, with the message of
     // the verdict.  The assertion stands in a function of its own, so a refused
     // body gives no second error in the function that splits the region.
-    template <typename T, typename Body>
+    template <typename T, ::foundation::closure::SiblingWaits Waits, typename Body>
     static void check_body_() noexcept {
         constexpr ::foundation::closure::ClosureVerdict verdict =
-            ::foundation::closure::check_closure(^^Body, parallel_for_body_policy<T>, "mint_parallel_for");
+            ::foundation::closure::check_closure(^^Body, parallel_for_body_policy<T, Waits>, "mint_parallel_for");
         static_assert(verdict.is_admitted(), verdict);
     }
 
@@ -2027,7 +2102,11 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
     run_(Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBudget budget,
          ::fixy::OwnedRegion<T, Whole, Brand>&& region, Reads<Inputs...> const& inputs, Body& body) noexcept {
         check_elements_<T>();
-        check_body_<T, Body>();
+        constexpr ::foundation::closure::SiblingWaits waits =
+            loop_waits<Parts::coupling, T, typename read_run_t<Inputs>::element_type...>;
+        check_body_<T, waits, Body>();
+        check_written_elements_<LoopDoor::ParallelFor, waits, Body, T>();
+        check_read_elements_<LoopDoor::ParallelFor, waits, Body, typename read_run_t<Inputs>::element_type...>();
         auto const runs = open_inputs_(inputs, std::index_sequence_for<Inputs...>{});
         check_inputs_apart_<T, Inputs...>(runs, ::fixy::mint_borrowed(region), std::index_sequence_for<Inputs...>{});
         using Runs = std::remove_cvref_t<decltype(runs)>;
@@ -2035,7 +2114,8 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
         // of an element that two shards could share or that can keep a borrow,
         // and of a body that keeps one, so the split stays out of such a build.
         if constexpr (!detail::is_shard_element_(^^T) || detail::can_keep_borrow_(^^T)
-                      || !::foundation::closure::check_closure(^^Body, parallel_for_body_policy<T>, "mint_parallel_for")
+                      || !::foundation::closure::check_closure(^^Body, parallel_for_body_policy<T, waits>,
+                                                               "mint_parallel_for")
                               .is_admitted()) {
             return std::move(region);
         } else {
@@ -2144,9 +2224,13 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
             CRUCIBLE_PRE(shards.raw() <= ::fixy::concurrent::parallelism_rule_detail::kMaxFactor);
         }
         check_elements_<T>();
+        constexpr ::foundation::closure::SiblingWaits waits =
+            loop_waits<Parts::coupling, T, typename read_run_t<Inputs>::element_type...>;
         constexpr ::foundation::closure::ClosureVerdict verdict =
-            ::foundation::closure::check_closure(^^Body, parallel_for_body_policy<T>, "mint_parallel_for_n");
+            ::foundation::closure::check_closure(^^Body, parallel_for_body_policy<T, waits>, "mint_parallel_for_n");
         static_assert(verdict.is_admitted(), verdict);
+        check_written_elements_<LoopDoor::ParallelForN, waits, Body, T>();
+        check_read_elements_<LoopDoor::ParallelForN, waits, Body, typename read_run_t<Inputs>::element_type...>();
         auto const runs = open_inputs_(inputs, std::index_sequence_for<Inputs...>{});
         check_inputs_apart_<T, Inputs...>(runs, ::fixy::mint_borrowed(region), std::index_sequence_for<Inputs...>{});
         using Runs = std::remove_reference_t<decltype(runs)>;
@@ -2289,10 +2373,10 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
 
     // Refuses a body of a grain loop that the policy of the loop refuses, with
     // the message of the verdict.  The ranges write their slots or outputs.
-    template <typename Body>
+    template <::foundation::closure::SiblingWaits Waits, typename Body>
     static void check_grain_body_() noexcept {
         constexpr ::foundation::closure::ClosureVerdict verdict =
-            ::foundation::closure::check_closure(^^Body, grain_loop_body_policy, "for_each_grain_range");
+            ::foundation::closure::check_closure(^^Body, grain_loop_body_policy<Waits>, "for_each_grain_range");
         static_assert(verdict.is_admitted(), verdict);
     }
 
@@ -2407,10 +2491,10 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
 
     // Refuses a body of a loop of cuts that the policy of the loop refuses,
     // with the message of the verdict.  The ranges write their outputs.
-    template <typename Body>
+    template <::foundation::closure::SiblingWaits Waits, typename Body>
     static void check_cut_body_() noexcept {
         constexpr ::foundation::closure::ClosureVerdict verdict =
-            ::foundation::closure::check_closure(^^Body, cut_loop_body_policy, "for_each_cut");
+            ::foundation::closure::check_closure(^^Body, cut_loop_body_policy<Waits>, "for_each_cut");
         static_assert(verdict.is_admitted(), verdict);
     }
 
@@ -2598,7 +2682,11 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
                 Body& body) noexcept {
         check_stated_counts_<Parts, ::foundation::core::ViewMut<T, SlotBrand, SlotExtent>>();
         check_grain_elements_<T, Outs...>();
-        check_grain_body_<Body>();
+        constexpr ::foundation::closure::SiblingWaits waits =
+            loop_waits<Parts::coupling, T, typename Outs::element_type...>;
+        check_grain_body_<waits, Body>();
+        check_written_elements_<LoopDoor::GrainRange, waits, Body, typename Outs::element_type...>();
+        check_read_elements_<LoopDoor::GrainRange, waits, Body, T>();
         std::size_t const grains = plan.grain_count();
         auto checked = check_grain_call_<Inputs>(plan, run, slots, outputs.outs_, std::index_sequence_for<Outs...>{});
         if (checked.is_ok()) checked = check_range_count_(parts, grains);
@@ -2649,7 +2737,13 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
               Cuts<Outs...>&& outputs, Windows<Ins...> const& inputs, Body& body) noexcept {
         check_stated_counts_<Parts, Outs...>();
         check_cut_elements_(outputs, inputs);
-        check_cut_body_<Body>();
+        constexpr ::foundation::closure::SiblingWaits waits =
+            loop_waits<Parts::coupling, typename Outs::element_type..., typename Ins::element_type...>;
+        check_cut_body_<waits, Body>();
+        (check_lent_element_<LoopDoor::Cut, waits, Body, detail::cut_elements_lent_to_<Outs>,
+                             typename Outs::element_type>(),
+         ...);
+        check_read_elements_<LoopDoor::Cut, waits, Body, typename Ins::element_type...>();
         std::size_t const units = plan.units().raw();
         auto checked = check_cut_call_(plan, outputs.outs_, inputs.ins_, std::index_sequence_for<Outs...>{},
                                        std::index_sequence_for<Ins...>{});

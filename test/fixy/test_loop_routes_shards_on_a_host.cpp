@@ -1,6 +1,7 @@
-// The two loops of shards on the independent parts of a host, with each body and
-// each input of loop_routes_rig.h.  On a host of more than one CPU, the shards run as
-// one call of the pool, where the calling thread or a seat takes each shard.
+// The two loops of shards on the independent parts of a host, with each input of
+// loop_routes_rig.h and the body that owns nothing.  On a host of more than one CPU, the
+// shards run as one call of the pool, where the calling thread or a seat takes each
+// shard.
 
 #include <cstddef>
 
@@ -15,10 +16,7 @@ int main() {
         routes::cc::ParallelismRule::load_host_facts(::fixy::InitLoadCtx{routes::rig::eff::testing::init()}));
     ::fixy::Box<pool_host_rig::Host> const host = pool_host_rig::mint_host();
     auto const make_parts = [&host]() noexcept { return routes::spawn::independent_parts(*host); };
-    routes::Count total{0};
     routes::check_shard_routes(make_parts, routes::OwnsNothing{});
-    routes::check_shard_routes(make_parts, routes::OwnsARef{routes::core::erase_brand(routes::core::to(total))});
-    CRUCIBLE_FATAL_INVARIANT(total.load_acquire() == 4 * int{routes::kUnits});
     ::fixy::check::pass(routes::kTestRunner, "test_loop_routes_shards_on_a_host: ALL PASSED\n");
     return 0;
 }

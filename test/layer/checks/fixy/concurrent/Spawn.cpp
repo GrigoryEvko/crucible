@@ -220,8 +220,16 @@ static_assert(independent_body_policy<SpawnCtx<eff::Effect::Bg, eff::Effect::All
 
 // ── The parts that can wait on each other ───────────────────────────
 
+// Each loop refuses a wait with independent parts and admits it with waiting parts.
 // An element that gives the tag of Nondet gives it to the whole call.
 using ::foundation::closure::SiblingWaits;
+template <SiblingWaits Waits>
+consteval bool has_each_loop_the_answer() {
+    return parallel_for_body_policy<float, Waits>.waits == Waits
+        && parallel_for_body_policy<float const, Waits>.waits == Waits && grain_loop_body_policy<Waits>.waits == Waits
+        && cut_loop_body_policy<Waits>.waits == Waits;
+}
+static_assert(has_each_loop_the_answer<SiblingWaits::Refused>() && has_each_loop_the_answer<SiblingWaits::Open>());
 struct GivesTheTag {
     float value = 0.0F;
     ::foundation::effects::cap::Nondet tag;

@@ -146,7 +146,9 @@
 //     that a mark names as an object (an owned position, the payload of a
 //     cell, the target of a borrow) reaches a class that states
 //     thread_bound{}, at each depth, with no statement of a part honored.  A part that does stops the build, and the
-//     diagnostic names the class and the bound class.  shareable{} and
+//     diagnostic names the class and the bound class.  Limit: the walk follows one
+//     pointer, so it does not see what a pointer to a pointer or an array of
+//     pointers names (first_reached_class).  shareable{} and
 //     not_shareable{} state Shareable: two threads read an object of the
 //     class through a reference to const at the same time.  shareable{} does
 //     not state a write.  synchronized{} states that two threads can write an
@@ -454,11 +456,14 @@ struct payload_cell final {};
 // of it.
 struct handoff_cell final {};
 struct synchronized final {};
-// A class that two threads can write, but on which no body waits for a sibling.  Its
-// doors keep two facts.  A wait inside a door ends by itself, because the door runs the
-// work that it waits for.  A door that shows what another thread did takes the tag of
-// Nondet.  first_shared_cell passes such a class for a body with no such tag.  Only a
-// class of the base states the mark, and a class outside it stops the build.
+// A class that two threads can write, but whose state shows no body what a sibling did.
+// Its doors keep two facts.  A door that shows what another thread did takes the tag of
+// Nondet.  A door that waits runs the work that it waits for, so its wait ends when that
+// work ends.  Limit: the door does not ask that work.  Two halves of a join on a PoolHost
+// can wait for each other, and so can two grains of a loop of a worker.  Some parts that
+// each do so can hold each member of the pool for ever.
+// first_shared_cell passes such a class for a body with no tag of Nondet.
+// Only a class of the base states the mark, and a class outside it stops the build.
 struct lends_no_wait final {};
 struct shares final {};
 // An owner of a resource of the kernel by its number, and a borrow of such a
@@ -2162,24 +2167,31 @@ struct ReferenceAnswer {
     return true;
 }
 
+// Puts each type argument that a mark names as an object of the class on the list: an
+// owned position of by_arguments, and the payload of a cell.
+consteval void push_owned_objects(std::meta::info type, GoalList& pending) {
+    if (!std::meta::has_template_arguments(type)) return;
+    const StatedMarks marks{type};
+    for (const ::foundation::reflect::TypeNode& argument : owned_argument_nodes(type, marks.owned())) {
+        pending.push(Goal{argument.type});
+    }
+    if (marks.has(^^payload_cell) && payload_of_cell(type) != std::meta::info{}) {
+        pending.push(Goal{payload_of_cell(type)});
+    }
+}
+
 // Puts the parts of the class that the check of a statement of sendable{}
-// reads on the list: each base and each member, and each type argument that a
-// mark names as an object of the class: an owned position of by_arguments, the
-// payload of a cell and the target of a borrow.  Each other type argument can
-// name no object, as the proof type of the doors of a transaction log does.
+// reads on the list: each base and each member, each type argument that is an
+// object of the class (push_owned_objects), and the target of a borrow.  Each
+// other type argument can name no object, as the proof type of the doors of a
+// transaction log does.
 consteval void push_held_parts(std::meta::info type, GoalList& pending) {
     namespace refl = ::foundation::reflect;
     for (const refl::TypeNode& part : refl::member_components_of(refl::TypeNode{type, true})) {
         pending.push(Goal{part.type});
     }
     if (!std::meta::has_template_arguments(type)) return;
-    const StatedMarks marks{type};
-    for (const refl::TypeNode& argument : owned_argument_nodes(type, marks.owned())) {
-        pending.push(Goal{argument.type});
-    }
-    if (marks.has(^^payload_cell) && payload_of_cell(type) != std::meta::info{}) {
-        pending.push(Goal{payload_of_cell(type)});
-    }
+    push_owned_objects(type, pending);
     const BorrowTarget target = borrow_target_of(type);
     if (target.is_found) pending.push(Goal{target.node.type});
 }
@@ -2196,7 +2208,9 @@ consteval void push_held_parts(std::meta::info type, GoalList& pending) {
 // value of its type argument in raw bytes and states no mark of an owner hides that
 // argument from the walk.  The fail-closed test of such storage (holds_raw_words_ of
 // foundation/core/TypeParts.h) is in a higher layer, which this header cannot
-// include.  Outside the base such storage is a finding of the rule quarantine.
+// include.  The walk also follows one pointer of each goal, so what a pointer to a
+// pointer or an array of pointers names stays hidden.
+// Outside the base such storage and such pointers are findings of the rule quarantine.
 // The walk reads no class that is_passed admits, and no part of it.
 // Complexity: linear in the distinct types that the walk reaches, times the
 // scan of the visited list.

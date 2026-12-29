@@ -11218,6 +11218,11 @@ fixy_neg_compile_test(neg_spawn_grain_loop_named_cut_output
 fixy_neg_compile_test(neg_spawn_cut_loop_body_reads_a_capture
   "static assertion failed: for_each_cut: the body captures .read. \\(field __read"
   "Give the run to the door in windows\\(\\)")
+# On independent parts the text of a race also tells that the door takes no Atomic, which
+# the text names as a cure for the other doors.
+fixy_neg_compile_test(neg_spawn_independent_cut_loop_body_reads_a_capture
+  "static assertion failed: for_each_cut: the body captures .read. \\(field __read"
+  "This door runs independent bodies, so it takes no Atomic and no channel")
 # A body of a parallel loop stores a Ref of its own local in an atomic cell of
 # its caller (rule 11 of foundation/Closure.h).
 fixy_neg_compile_test(neg_spawn_cut_loop_body_stores_a_ref
@@ -11249,6 +11254,100 @@ fixy_neg_compile_test(neg_spawn_grain_loop_element_keeps_a_ref
   "static assertion failed: for_each_grain_range: each range reads the run while a second range writes its slots"
   "non-constant condition for static assertion"
   "error: .__builtin_unreachable\\(\\). is not a constant expression")
+# One thread can run two independent parts of a loop one after another, so a body that
+# waits there for a sibling never ends.  Each loop refuses a body that reaches an object
+# on which it can wait, at each depth and behind a Ref, and it names the cures (design
+# note 4 of fixy/concurrent/Spawn.h).
+fixy_neg_compile_test(neg_spawn_parallel_for_body_waits_on_an_atomic
+  "mint_parallel_for: the body captures `word` .field __word, type foundation::core::Atomic<int>&.*a body that waits there for a sibling never ends"
+  "write it into the part that the loop lends the body.  Count progress in a ShardedTally .* give a loop waiting_parts")
+fixy_neg_compile_test(neg_spawn_parallel_for_body_owns_a_ref_of_an_atomic
+  "mint_parallel_for: the body captures `signal` .field __signal, type const foundation::core::Ref<foundation::core::Atomic<int>"
+  "a body that waits there for a sibling never ends")
+fixy_neg_compile_test(neg_spawn_parallel_for_n_body_waits_on_an_atomic
+  "mint_parallel_for_n: the body captures `word` .field __word, type foundation::core::Atomic<int>&"
+  "a body that waits there for a sibling never ends")
+fixy_neg_compile_test(neg_spawn_parallel_for_n_body_waits_on_a_holder
+  "mint_parallel_for_n: the body captures `signals` .field __signals, type sibling_wait_rig::Signals&"
+  "The first part that refuses it: foundation::core::Atomic<int>")
+fixy_neg_compile_test(neg_spawn_grain_loop_body_waits_on_an_atomic
+  "for_each_grain_range: the body captures `word` .field __word, type foundation::core::Atomic<int>&"
+  "a body that waits there for a sibling never ends")
+fixy_neg_compile_test(neg_spawn_grain_loop_body_waits_on_a_holder
+  "for_each_grain_range: the body captures `signals` .field __signals, type sibling_wait_rig::Signals&"
+  "The first part that refuses it: foundation::core::Atomic<int>")
+fixy_neg_compile_test(neg_spawn_cut_loop_body_waits_on_an_atomic
+  "for_each_cut: the body captures `word` .field __word, type foundation::core::Atomic<int>&"
+  "a body that waits there for a sibling never ends")
+fixy_neg_compile_test(neg_spawn_cut_loop_body_owns_a_ref_of_an_atomic
+  "for_each_cut: the body captures `signal` .field __signal, type const foundation::core::Ref<foundation::core::Atomic<int>"
+  "a body that waits there for a sibling never ends")
+# The loop also refuses its own elements when two parts reach a cell through them (rule 14
+# of foundation/Closure.h), and a body that reads a tally with the tag of Nondet.
+fixy_neg_compile_test(neg_spawn_parallel_for_input_holds_a_cell
+  "static assertion failed: mint_parallel_for: each body reads the elements const sibling_wait_rig::Flag"
+  "The first class that two threads can write: foundation::core::Atomic<int>")
+fixy_neg_compile_test(neg_spawn_parallel_for_n_element_names_a_cell
+  "static assertion failed: mint_parallel_for_n: the elements sibling_wait_rig::Named hold a borrow"
+  "Give the door elements that nobody writes")
+fixy_neg_compile_test(neg_spawn_cut_loop_window_holds_a_cell
+  "static assertion failed: for_each_cut: each body reads the elements const sibling_wait_rig::Flag"
+  "a body that waits on such an object for a sibling never ends")
+fixy_neg_compile_test(neg_spawn_grain_loop_run_holds_a_cell
+  "static assertion failed: for_each_grain_range: each body reads the elements sibling_wait_rig::Flag"
+  "a body that waits on such an object for a sibling never ends")
+fixy_neg_compile_test(neg_spawn_parallel_for_n_input_holds_a_cell
+  "static assertion failed: mint_parallel_for_n: each body reads the elements const sibling_wait_rig::Flag"
+  "The first class that two threads can write: foundation::core::Atomic<int>")
+fixy_neg_compile_test(neg_spawn_parallel_for_element_names_a_cell
+  "static assertion failed: mint_parallel_for: the elements Status hold a borrow that leads to an object"
+  "The first class that two threads can write: foundation::core::Atomic<int>")
+fixy_neg_compile_test(neg_spawn_parallel_for_table_names_a_cell
+  "static assertion failed: mint_parallel_for: the elements Table hold a borrow that leads to an object"
+  "The first class that two threads can write: foundation::core::Atomic<int>")
+fixy_neg_compile_test(neg_spawn_parallel_for_body_captures_a_box_of_a_host
+  "mint_parallel_for: the body captures `host` .field __host, type const foundation::core::Box<fixy::concurrent::PoolHost"
+  "Capture a reference to the object, as in .&seats = .host. for a Box of a PoolHost")
+fixy_neg_compile_test(neg_spawn_cut_loop_segments_hold_a_cell
+  "static assertion failed: for_each_cut: each body reads the elements sibling_wait_rig::Counted, which hold an object"
+  "The first class that two threads can write: foundation::core::Atomic<int>")
+fixy_neg_compile_test(neg_spawn_cut_loop_output_names_a_cell
+  "static assertion failed: for_each_cut: the elements sibling_wait_rig::NamedOutput hold a borrow that leads to"
+  "a body that waits on such an object for a sibling never ends")
+fixy_neg_compile_test(neg_spawn_grain_loop_output_names_a_cell
+  "static assertion failed: for_each_grain_range: the elements sibling_wait_rig::NamedOutput hold a borrow that leads to"
+  "a body that waits on such an object for a sibling never ends")
+# One tag of Nondet counts for the whole call, wherever it comes from.
+fixy_neg_compile_test(neg_spawn_parallel_for_input_gives_the_tag
+  "mint_parallel_for: the body captures `tally` .field __tally, type const foundation::ShardedCell"
+  "The tag comes from a capture, from the context of the body or from an element of the loop")
+fixy_neg_compile_test(neg_spawn_parallel_for_n_input_gives_the_tag
+  "mint_parallel_for_n: the body captures `seats` .field __seats, type const fixy::concurrent::PoolHost"
+  "The tag comes from a capture, from the context of the body or from an element of the loop")
+fixy_neg_compile_test(neg_spawn_parallel_for_element_gives_the_tag
+  "mint_parallel_for: the body captures `tally` .field __tally, type const foundation::ShardedCell"
+  "The body has the tag of Nondet, for which the doors of this class show what another thread did")
+fixy_neg_compile_test(neg_spawn_parallel_for_n_element_gives_the_tag
+  "mint_parallel_for_n: the body captures `tally` .field __tally, type const foundation::ShardedCell"
+  "The body has the tag of Nondet, for which the doors of this class show what another thread did")
+fixy_neg_compile_test(neg_spawn_cut_loop_output_gives_the_tag
+  "for_each_cut: the body captures `tally` .field __tally, type const foundation::ShardedCell"
+  "The body has the tag of Nondet, for which the doors of this class show what another thread did")
+fixy_neg_compile_test(neg_spawn_grain_loop_output_gives_the_tag
+  "for_each_grain_range: the body captures `tally` .field __tally, type const foundation::ShardedCell"
+  "The body has the tag of Nondet, for which the doors of this class show what another thread did")
+fixy_neg_compile_test(neg_spawn_parallel_for_two_inputs_make_a_wait
+  "static assertion failed: mint_parallel_for: each body reads the elements const foundation::ShardedCell"
+  "a body that waits on such an object for a sibling never ends")
+fixy_neg_compile_test(neg_spawn_cut_loop_window_gives_the_tag
+  "for_each_cut: the body captures `tally` .field __tally, type const foundation::ShardedCell"
+  "The body has the tag of Nondet, for which the doors of this class show what another thread did")
+fixy_neg_compile_test(neg_spawn_grain_loop_run_gives_the_tag
+  "for_each_grain_range: the body captures `tally` .field __tally, type const foundation::ShardedCell"
+  "The body has the tag of Nondet, for which the doors of this class show what another thread did")
+fixy_neg_compile_test(neg_spawn_parallel_for_body_reads_a_tally
+  "mint_parallel_for: the body captures `tally` .field __tally, type const foundation::ShardedCell"
+  "The body has the tag of Nondet, for which the doors of this class show what another thread did")
 # A body on waiting ranges counts on each sibling.  So a loop of ranges takes only a stated
 # count, and it does not compile when the types show more ranges than grains.
 fixy_neg_compile_test(neg_spawn_grain_loop_waiting_parts_with_no_count

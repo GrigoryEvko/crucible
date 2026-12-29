@@ -1,6 +1,6 @@
 // Each shard calls a body that no other shard wrote, on waiting parts, which give each
-// shard a thread of its own.  The bodies are those of shard_body_rig.h.  One more
-// body reaches an Atomic through a Ref.
+// shard a thread of its own.  The bodies are those of shard_body_rig.h.  Only waiting
+// parts take the body that reaches an Atomic, because a body can wait on it.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>

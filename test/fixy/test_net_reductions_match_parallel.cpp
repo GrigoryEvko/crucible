@@ -9,7 +9,10 @@
 //
 //   The symbolic run   reduce_by_tree_in_parallel on symbols combines each
 //                      step of the tree plan of the run one time, in port
-//                      order, and gives the root
+//                      order, and gives the root.  Its combine counts in atomic
+//                      cells, on which a body can wait, so only waiting parts take
+//                      it.  The digest of the reduce with a mix gives the same
+//                      order on independent parts
 //   The bits           sum_by_tree_in_parallel, scan_sums_in_parallel and
 //                      sum_segments_by_tree_in_parallel give the bits of the
 //                      evaluation of the plan with an add, on Philox draws
@@ -63,14 +66,20 @@ inline constexpr std::size_t kGrain = ::fixy::concurrent::parallel_tree_grain;
 inline constexpr ::fixy::FixedArray<std::size_t, 3> kCounts{kGrain + 1, 3 * kGrain + 37, 8 * kGrain + 7};
 inline constexpr std::size_t kLongest = 8 * kGrain + 7;
 
+// Gives true when body gives true for the waiting parts with 1, 3 and 8 shards and
+// ranges.
+template <class Body>
+[[nodiscard]] bool is_on_each_waiting_parts(Body const& body) noexcept {
+    return body.template operator()<1>(tree::waiting_ranges(1)) && body.template operator()<3>(tree::waiting_ranges(3))
+        && body.template operator()<8>(tree::waiting_ranges(8));
+}
+
 // Gives true when body gives true for each kind of parts and count of shards
-// of the test: the waiting parts with 1, 3 and 8 shards and ranges, and the
-// independent parts on the host with 8 shards and ranges.
+// of the test: the waiting parts, and the independent parts on the host with 8
+// shards and ranges.
 template <class Body>
 [[nodiscard]] bool is_on_each_parts(pool_host_rig::Host const& host, Body const& body) noexcept {
-    return body.template operator()<1>(tree::waiting_ranges(1)) && body.template operator()<3>(tree::waiting_ranges(3))
-        && body.template operator()<8>(tree::waiting_ranges(8))
-        && body.template operator()<8>(tree::independent_ranges(host, 8));
+    return is_on_each_waiting_parts(body) && body.template operator()<8>(tree::independent_ranges(host, 8));
 }
 
 template <class T, std::size_t Count>
@@ -204,8 +213,8 @@ struct PlanCombine {
 
 // reduce_by_tree_in_parallel on the symbols of the run takes each step of the
 // tree plan of the run one time, makes no stray combine, and gives the root,
-// on each kind of parts.
-[[nodiscard]] bool does_parallel_reduce_follow(pool_host_rig::Host const& host, View<Symbol const> run) noexcept {
+// on each count of waiting parts.
+[[nodiscard]] bool does_parallel_reduce_follow(View<Symbol const> run) noexcept {
     HeapArray<core::TreeStep> const steps = plan_tree_of(run);
     View<core::TreeStep const> const planned{steps.view()};
     HeapArray<Atomic<std::uint32_t>> right_of_step = ::foundation::core::mint_heap_array_with<Atomic<std::uint32_t>>(
@@ -233,7 +242,7 @@ struct PlanCombine {
     });
     auto const leaves = static_cast<std::uint32_t>(run.size());
     std::uint32_t const root = leaves + step - 1;
-    return is_on_each_parts(host, [&]<std::size_t Shards, class Parts>(Parts const& parts) noexcept {
+    return is_on_each_waiting_parts([&]<std::size_t Shards, class Parts>(Parts const& parts) noexcept {
         tree::BgCtx const ctx{tree::eff::testing::bg()};
         HeapArray<Atomic<std::uint32_t>> fired = ::foundation::core::mint_heap_array_with<Atomic<std::uint32_t>>(
             tree::test_alloc(),
@@ -271,7 +280,7 @@ struct PlanCombine {
     });
 }
 
-[[nodiscard]] bool does_each_parallel_reduce_follow(pool_host_rig::Host const& host) noexcept {
+[[nodiscard]] bool does_each_parallel_reduce_follow() noexcept {
     std::uint32_t node = 0;
     HeapArray<Symbol> const symbols = ::fixy::mint_heap_array_with<Symbol>(
         tree::test_alloc(), ::fixy::HeapCount<Symbol>::constant<kLongest>(), [&node](std::size_t) noexcept {
@@ -283,7 +292,7 @@ struct PlanCombine {
     for (std::size_t const count : kCounts) {
         is_each = is_each
                && does_parallel_reduce_follow(
-                      host, View<Symbol const>{symbols.view()}.window(0, count).expect("the run fits the symbols"));
+                      View<Symbol const>{symbols.view()}.window(0, count).expect("the run fits the symbols"));
     }
     return is_each;
 }
@@ -483,7 +492,7 @@ template <std::size_t Shards, class Parts>
 int main() {
     PhiloxStream stream{0x7E570B01u};
     ::fixy::Box<pool_host_rig::Host> const host = pool_host_rig::mint_host();
-    bool const is_reduce = does_each_parallel_reduce_follow(*host);
+    bool const is_reduce = does_each_parallel_reduce_follow();
     bool const is_float = does_each_parallel_sum_and_scan_follow<float>(*host, stream);
     bool const is_double = does_each_parallel_sum_and_scan_follow<double>(*host, stream);
     bool const is_segment = does_parallel_segment_sum_follow(*host, stream);

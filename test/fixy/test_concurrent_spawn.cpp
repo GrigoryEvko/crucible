@@ -430,12 +430,12 @@ constexpr fixy::concurrent::HostFacts kHugeCaches{
 // first position in the cells of its own index, so no two shards write one
 // cell.  The split cuts 4099 elements into 1025, 1025, 1025 and 1024.  The
 // region covers an array that the test holds, whose elements hold their
-// positions.
+// positions.  Such a loop lends no run to write, so its body gives its result
+// through an Atomic, and only waiting parts take a body that reaches one.
 [[nodiscard]] int parallel_for_of_const_elements_reads_each_shard() {
     constexpr std::size_t kCount = 4099;
     constexpr std::size_t kShards = 4;
     BgCtx ctx{eff::testing::bg()};
-    ::fixy::Box<pool_host_rig::Host> const host = pool_host_rig::mint_host();
     fixy::HeapArray<int> const positions =
         fixy::mint_heap_array_with<int>(test_alloc(), fixy::HeapCount<int>::constant<kCount>(),
                                         [](std::size_t position) noexcept { return static_cast<int>(position); });
@@ -448,7 +448,7 @@ constexpr fixy::concurrent::HostFacts kHugeCaches{
                                                   perm::mint_permission_root<ReadRegion>());
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     auto whole = spawn::mint_parallel_for<kShards>(
-        ctx, spawn::independent_parts(*host), dram_bound_budget(), std::move(region), spawn::reads(),
+        ctx, spawn::waiting_parts(), dram_bound_budget(), std::move(region), spawn::reads(),
         [&sums, &firsts](auto shard, auto place) noexcept {
             std::uint64_t sum = 0;
             for (int const element : shard) {

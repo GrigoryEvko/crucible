@@ -8,7 +8,9 @@
 // refuses a right loop.  Only a program with that loop, those parts, that body and
 // those inputs shows it.  So the tests run each loop with each of these:
 //   Independent parts of a host, and waiting parts
-//   A body that owns a Ref by value, and a body that owns nothing
+//   A body that owns nothing, and on waiting parts also a body that owns a Ref by
+//   value.  The Ref names an Atomic, and a body can wait on it, so independent parts
+//   refuse it
 //   No input, and an input of each kind that the loop admits
 // One object with each route is larger than an object of the build may be, so each
 // test takes some of the routes.
