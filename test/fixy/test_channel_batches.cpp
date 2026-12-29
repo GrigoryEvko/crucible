@@ -240,9 +240,9 @@ template <class Walk>
             auto producer = producers.take_last().expect("the list holds three producers");
             static_cast<void>(producers.take_last().expect("the list holds three producers").close());
             static_cast<void>(producers.take_last().expect("the list holds three producers").close());
-            std::move(producers).expect_empty("the list held three producers");
             bool const is_right = Walk::walk(std::move(producer), consumer, kNondet);
             static_cast<void>(std::move(consumer).close());
+            std::move(producers).expect_empty("the list held three producers");
             return is_right;
         });
 }

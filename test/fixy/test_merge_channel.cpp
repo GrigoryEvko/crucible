@@ -257,7 +257,6 @@ void lend_the_ends() noexcept {
         eff::testing::test().alloc, Shape::producer_count::constant<1>(),
         [&ctx](auto&, auto consumer, auto producers) noexcept {
             auto producer = producers.take_last().expect("the list holds one producer");
-            std::move(producers).expect_empty("the list held one producer");
             Waits waits{};
             auto send = [&waits](auto const& own_ctx, auto end) noexcept {
                 send_by_waiting(own_ctx, waits, end, count);
@@ -291,6 +290,7 @@ void lend_the_ends() noexcept {
                     [&send_here]() noexcept { send_here(); });
                 static_cast<void>(std::move(producer).close());
             }
+            std::move(producers).expect_empty("the list held one producer");
         }));
 }
 

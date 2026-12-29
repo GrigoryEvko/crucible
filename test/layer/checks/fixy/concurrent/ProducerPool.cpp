@@ -51,9 +51,9 @@ template <int Which>
 using FreshParked = ParkedMergeChannel<Item, LaneCells{64}, LaneCount{8}, FreshBrand<Which>, Joins::while_a_pool_lives>;
 static_assert(sizeof(ProducerPool<FreshPlain<0>, Generation::first>) == 8);
 static_assert(sizeof(ProducersAtRest<ProducerPool<FreshPlain<1>, Generation::first>>) == 8);
-static_assert(sizeof(MergeProducer<FreshPlain<2>, next_generation(Generation::first)>) == 40);
+static_assert(sizeof(MergeProducer<FreshPlain<2>, next_generation(Generation::first), FreshBrand<2>>) == 40);
 static_assert(sizeof(ProducerPool<FreshParked<0>, Generation::first>) == 16);
-static_assert(sizeof(ParkedMergeProducer<FreshParked<1>, next_generation(Generation::first)>) == 64);
+static_assert(sizeof(ParkedMergeProducer<FreshParked<1>, next_generation(Generation::first), FreshBrand<1>>) == 64);
 
 // A pool and the proof of its withdrawal are linear and owe a consume, the drop door does not end
 // them, and a thread can own them.
