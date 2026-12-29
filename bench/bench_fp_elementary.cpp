@@ -29,7 +29,9 @@
 #include <fixy/fp/Erf.h>
 #include <fixy/fp/ErfBounded.h>
 #include <fixy/fp/Exp.h>
+#include <fixy/fp/ExpBounded.h>
 #include <fixy/fp/Log.h>
+#include <fixy/fp/LogBounded.h>
 #include <foundation/Quarantine.h>
 #include <foundation/effects/Effect.h>
 
@@ -76,6 +78,8 @@ constexpr std::size_t kRowWallMs = 1000;
 //   fixy log float      6    1    1    3   35   5.83, the dispatch
 //   fixy erf double    15    9   24    1   80   13.33, the dispatch
 //   erf_bounded_v1     11    2    4    2   33   6.5, the fma pipes
+//   exp_bounded_v1      7    3    3    0   33   5.5, the dispatch
+//   log_bounded_v1      6    4    7    1   44   7.33, the dispatch
 //   fixy erf float      8    4    1    4   32   6.0, the fma pipes
 //   cr_expf             6    2    1    3   30   5.0, the dispatch
 //   cr_logf             5    1    1    3   34   5.67, the dispatch
@@ -104,6 +108,7 @@ constexpr std::size_t kRowWallMs = 1000;
 //   fixy exp float  29 + 6 = 35   fixy log float  30 + 6 = 36   fixy erf float  33 + 6 = 39
 //   cr_expf         28 + 6 = 34   cr_logf         26 + 6 = 32   cr_erff         33 + 6 = 39
 //   erf_bounded_v1  72 + 6 = 78, with a Horner chain of 11 dependent fma
+//   exp_bounded_v1  33 + 6 = 39   log_bounded_v1  34 + 6 = 40
 // On a row, fixy erf double takes an Estrin form for the terms of degree 4 to
 // 10, then four levels of an exact product and a FastTwoSum, then its
 // rounding test.  fixy erf float and cr_erff take an Estrin form of degree 7.
@@ -132,7 +137,10 @@ struct Floor {
     }
 }
 
-// The floor of the code of erf_bounded_v1, on its path of the intervals.
+// The floors of the codes of the bounded recipes: the table paths of exp and
+// log, and the path of the intervals of erf.
+constexpr Floor kExpBoundedFloor{33.0 / 6.0, 39.0};
+constexpr Floor kLogBoundedFloor{44.0 / 6.0, 40.0};
 constexpr Floor kErfBoundedFloor{13.0 / 2.0, 78.0};
 
 [[nodiscard]] ::fixy::TextView name_of(Function function) noexcept {
@@ -200,7 +208,19 @@ struct FixyKernel {
     }
 };
 
-// The bounded recipe of erf of double.
+// The bounded recipes of the double functions.
+struct ExpBoundedKernel {
+    [[nodiscard, gnu::always_inline]] double operator()(double value) const noexcept {
+        return ::fixy::fp::exp_bounded_v1(value);
+    }
+};
+
+struct LogBoundedKernel {
+    [[nodiscard, gnu::always_inline]] double operator()(double value) const noexcept {
+        return ::fixy::fp::log_bounded_v1(value);
+    }
+};
+
 struct ErfBoundedKernel {
     [[nodiscard, gnu::always_inline]] double operator()(double value) const noexcept {
         return ::fixy::fp::erf_bounded_v1(value);
@@ -274,9 +294,9 @@ struct Pair {
 };
 
 // The reports of the two floor rows of each type, of the two rows of four
-// implementations for three functions of two types, and of the two rows of the
-// bounded recipe of erf.
-using RowReports = ::fixy::FixedList<bench::Report, 54>;
+// implementations for three functions of two types, and of the two rows of each
+// bounded recipe.
+using RowReports = ::fixy::FixedList<bench::Report, 58>;
 
 // The names in a report of a pair: the implementation, the function and the
 // type.
@@ -435,7 +455,9 @@ int main() {
     run_floor<double>(reports, exp_doubles.view(), zero);
     run_floor<float>(reports, exp_floats.view(), zero_float);
     run_function<double, Function::Exp>(reports, exp_doubles.view(), zero);
+    run_bounded<ExpBoundedKernel>(reports, "exp_bounded_v1", kExpBoundedFloor, exp_doubles.view(), zero);
     run_function<double, Function::Log>(reports, log_doubles.view(), zero);
+    run_bounded<LogBoundedKernel>(reports, "log_bounded_v1", kLogBoundedFloor, log_doubles.view(), zero);
     run_function<double, Function::Erf>(reports, erf_doubles.view(), zero);
     run_bounded<ErfBoundedKernel>(reports, "erf_bounded_v1", kErfBoundedFloor, erf_doubles.view(), zero);
     run_function<float, Function::Exp>(reports, exp_floats.view(), zero_float);
