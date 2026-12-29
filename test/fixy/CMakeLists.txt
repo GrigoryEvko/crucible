@@ -11943,7 +11943,7 @@ fixy_neg_compile_test(neg_spawn_mint_spawn_ctx_lacks_bg
 # is refused with each coupling.
 fixy_neg_compile_test(neg_spawn_independent_body_captures_an_atomic
   "mint_spawn: the body captures `ping` .field __ping, type foundation::core::Atomic<int>&.*a body that waits there for a sibling never ends"
-  "Give a count or a sum back as the value of the body, or state WaitOnEachOther at the door")
+  "Give a count or a sum back as the value of the body, .* takes a thread of its own: state WaitOnEachOther at a spawn")
 fixy_neg_compile_test(neg_spawn_independent_body_captures_a_holder_of_an_atomic
   "mint_spawn: the body captures `signals` .field __signals, type .*Signals&"
   "The first part that refuses it: foundation::core::Atomic<int>")

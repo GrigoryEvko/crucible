@@ -454,6 +454,12 @@ struct payload_cell final {};
 // of it.
 struct handoff_cell final {};
 struct synchronized final {};
+// A class that two threads can write, but on which no body waits for a sibling.  Its
+// doors keep two facts.  A wait inside a door ends by itself, because the door runs the
+// work that it waits for.  A door that shows what another thread did takes the tag of
+// Nondet.  first_shared_cell passes such a class for a body with no such tag.  Only a
+// class of the base states the mark, and a class outside it stops the build.
+struct lends_no_wait final {};
 struct shares final {};
 // An owner of a resource of the kernel by its number, and a borrow of such a
 // resource by its number.  The quarantine plugin reads the two marks, and the
@@ -2178,6 +2184,9 @@ consteval void push_held_parts(std::meta::info type, GoalList& pending) {
     if (target.is_found) pending.push(Goal{target.node.type});
 }
 
+// The answer of a walk that reads each class.
+[[nodiscard]] consteval bool passes_none(std::meta::info /*type*/) { return false; }
+
 // The first class that is_sought admits and that a goal of the list reaches, or a
 // null reflection.  The walk honors no statement: it reads each base, each member,
 // the target of a reference and of a pointer, the element of an array and each type
@@ -2188,10 +2197,11 @@ consteval void push_held_parts(std::meta::info type, GoalList& pending) {
 // argument from the walk.  The fail-closed test of such storage (holds_raw_words_ of
 // foundation/core/TypeParts.h) is in a higher layer, which this header cannot
 // include.  Outside the base such storage is a finding of the rule quarantine.
+// The walk reads no class that is_passed admits, and no part of it.
 // Complexity: linear in the distinct types that the walk reaches, times the
 // scan of the visited list.
-[[nodiscard]] consteval std::meta::info first_reached_class(GoalList& pending,
-                                                            bool (*is_sought)(std::meta::info type)) {
+[[nodiscard]] consteval std::meta::info first_reached_class(GoalList& pending, bool (*is_sought)(std::meta::info type),
+                                                            bool (*is_passed)(std::meta::info type) = &passes_none) {
     namespace refl = ::foundation::reflect;
     GoalList visited;
     while (!pending.is_empty()) {
@@ -2200,6 +2210,7 @@ consteval void push_held_parts(std::meta::info type, GoalList& pending) {
         if (std::meta::is_array_type(type)) type = refl::bare_type(std::meta::remove_all_extents(type));
         if (!is_class_or_union(type) || visited.holds(Goal{type})) continue;
         visited.push(Goal{type});
+        if (is_passed(type)) continue;
         if (is_sought(type)) return type;
         if (std::meta::is_complete_type(type)) push_held_parts(type, pending);
     }
@@ -2227,6 +2238,17 @@ consteval void push_held_parts(std::meta::info type, GoalList& pending) {
     if (states(type, ^^synchronized) || states(type, ^^payload_cell)) return true;
     const bool is_borrow = states(type, ^^refers) || states(type, ^^refers_unique) || states(type, ^^refers_deep);
     return is_borrow && !borrow_target_of(type).is_found;
+}
+
+// This function has no constant definition, so a call to it stops the constant
+// evaluation, and the diagnostic names the fault.
+void a_class_outside_the_base_states_lends_no_wait() noexcept;
+
+// True for a class of the base that states lends_no_wait{}.
+[[nodiscard]] consteval bool is_no_wait_class(std::meta::info type) {
+    if (!std::meta::is_complete_type(type) || !states(type, ^^lends_no_wait)) return false;
+    if (!::foundation::reflect::is_class_of_the_base_(type)) a_class_outside_the_base_states_lends_no_wait();
+    return true;
 }
 
 // The refusal of a statement of sendable{} over a part that reaches a class
@@ -2472,17 +2494,26 @@ consteval void check_sendable_statement(std::meta::info type) {
     return detail::first_shared_write_refusal(type, Property::SendBeside, open);
 }
 
+// Whether a body holds the tag of Nondet, which the doors of a class with the mark
+// lends_no_wait{} ask before they show what another thread did.
+enum class NondetTag : unsigned char {
+    Absent = 0,
+    Held = 1,
+};
+
 // The first class that two threads can write at the same time and that a value of the
 // type reaches, or a null reflection (is_shared_cell).  The value reaches the objects
-// that it owns, the targets of its borrows and the type itself, at each depth.  An
+// that it owns, the targets of its borrows and the type itself, at each depth.  With no
+// tag of Nondet, the walk passes a class that states lends_no_wait{}.  An
 // object of static storage, a file, a socket and other state of the kernel are no part
 // of a type, so the walk does not see them.  Complexity: the walk of
 // first_reached_class.
-[[nodiscard]] consteval std::meta::info first_shared_cell(std::meta::info type) {
+[[nodiscard]] consteval std::meta::info first_shared_cell(std::meta::info type, NondetTag tag) {
     detail::GoalList pending;
     pending.push(detail::Goal{type});
     return detail::first_reached_class(
-        pending, [](std::meta::info reached) consteval { return detail::is_shared_cell(reached); });
+        pending, [](std::meta::info reached) consteval { return detail::is_shared_cell(reached); },
+        tag == NondetTag::Absent ? &detail::is_no_wait_class : &detail::passes_none);
 }
 
 // A value of T can move to another thread.

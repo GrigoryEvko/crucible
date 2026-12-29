@@ -121,7 +121,7 @@ fixy/concurrent/Pipeline.cpp | 0.9 | ::foundation::transfer::door_probe_contexts
 fixy/concurrent/ProducerPool.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 fixy/concurrent/SequenceCells.cpp | 0.4 | ::foundation::transfer::door_probe_contexts, unknown
 fixy/concurrent/SlotScope.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-fixy/concurrent/Spawn.cpp | 0.4 | ::foundation::transfer::door_probe_contexts, unknown
+fixy/concurrent/Spawn.cpp | 0.4 | ::foundation::effects::cap, ::foundation::transfer::door_probe_contexts, unknown
 fixy/concurrent/SpscEnds.cpp | 1.1 | ::foundation::transfer::door_probe_contexts, unknown
 fixy/concurrent/Stage.cpp | 3.2 | ::foundation::transfer::door_probe_contexts, unknown
 fixy/concurrent/TurnWire.cpp | 0.1 | ::foundation::transfer::door_probe_contexts, unknown

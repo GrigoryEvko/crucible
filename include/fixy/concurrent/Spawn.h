@@ -71,7 +71,9 @@
 //     that two threads can write, such as an Atomic or a channel (rule 13 of
 //     foundation/Closure.h).  Such a body could wait there for a sibling that
 //     runs after it.  A count or a sum comes back as the value of its body.
-//     The gate reads types, so it does not see a wait on an object of static
+//     A PoolHost and a cell of foundation/Sharded.h pass, unless the context of
+//     the spawn owns Nondet, which their doors ask before they show what another
+//     thread did.  The gate reads types, so it does not see a wait on an object of static
 //     storage, a file, a socket or other state of the kernel.
 //     For independent bodies, fixy/concurrent/ParallelismRule.h chooses
 //     from the budget and the count of the children (its shape child_threads).
@@ -436,19 +438,23 @@ inline constexpr bool no_callable_throws_v = !(::fixy::type_tree_contains_throws
 // The policy of a body of a spawn of independent bodies (design note 4).  The inline
 // arm runs the bodies one after another on the calling thread, so no body can wait for
 // a sibling.  The arm of threads asks its own policy, and the store gate of each arm
-// is in the constraint of its mint.
+// is in the constraint of its mint.  Each body takes the context of its thread, so a
+// context that owns Nondet gives the body the tag of rule 13 of foundation/Closure.h.
+template <typename Ctx>
 inline constexpr ::foundation::closure::DoorPolicy independent_body_policy{
     .crossing = ::foundation::closure::Crossing::SameThread,
     .calls = ::foundation::closure::QttGrade::One,
     .stores = ::foundation::closure::BodyStores::AskedByTheDoor,
-    .waits = ::foundation::closure::SiblingWaits::Refused};
+    .waits = ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Nondet>
+               ? ::foundation::closure::SiblingWaits::RefusedWithNondet
+               : ::foundation::closure::SiblingWaits::Refused};
 
 // The check of one body of a spawn of independent bodies, as a static_assert whose
 // message is the verdict.
-template <typename Body>
+template <typename Body, typename Ctx>
 consteval void check_independent_body_() noexcept {
     constexpr ::foundation::closure::ClosureVerdict verdict =
-        ::foundation::closure::check_closure(^^Body, independent_body_policy, "mint_spawn");
+        ::foundation::closure::check_closure(^^Body, independent_body_policy<Ctx>, "mint_spawn");
     static_assert(verdict.is_admitted(), verdict);
 }
 
@@ -752,7 +758,7 @@ spawn_on_host_(Ctx const& ctx, SpawnArm arm, perm::Permission<Parent, Brand>&& p
         "mint_spawn: the value of a body crosses from the thread of the body to the caller.  So each borrow in "
         "it is a loan of a call, an Option takes it by assignment, and it is Sendable (foundation/Transfer.h).");
     if constexpr (Coupling == BodyCoupling::Independent) {
-        (check_independent_body_<std::decay_t<Callables>>(), ...);
+        (check_independent_body_<std::decay_t<Callables>, Ctx>(), ...);
         if (arm == SpawnArm::Inline) {
             // The inline arm starts no thread, so it has no refusal.
             return ::fixy::concurrent::thread_fork_result_t<Ctx, Parent, Brand, perm::detail::fork_pack_<Children...>,

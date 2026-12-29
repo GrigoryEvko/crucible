@@ -137,10 +137,21 @@
 //        (first_shared_cell of foundation/Transfer.h).  Such an object is an
 //        Atomic, a channel or an end of one.  Two bodies that share only objects
 //        that nobody writes have nothing to wait on.  The rule reads types, so it
-//        also refuses a body that only adds to a counter and never waits.  Such a
-//        body gives its count back as its value.  Limit: the rule does not see an
-//        object of static storage, a file, a socket and other state of the kernel.
-//        A body can wait on each of them.
+//        also refuses a body that only adds to an Atomic or that only reads a stop
+//        flag, and never waits.  A read of a flag is what a wait is, and no type
+//        tells who sets the flag.  A class of the base that states lends_no_wait{}
+//        passes: a PoolHost, on which a body runs a loop of its own, and a cell of
+//        foundation/Sharded.h, to which a body adds its progress.  Their doors show
+//        what another thread did only for the tag of Nondet.  So a body that holds
+//        this tag, or that the door gives it to, gets no such pass.
+//    14. At such a door, no element that the door lends reaches such an object that
+//        a second body reaches too (check_lent_element).  Each body reads each
+//        element of an input, so two bodies share a cell inside such an element.
+//        An element that one body writes is its own, with the cells inside it, so
+//        only its borrows count.  Limit: the rule also refuses an element of one
+//        body that holds a borrow of plain values beside a cell of its own.
+//     Limit of the rules 13 and 14: they do not see an object of static storage, a
+//     file, a socket and other state of the kernel.  A body can wait on each of them.
 //     The properties are those of foundation/Transfer.h.
 //
 // Cost
@@ -224,6 +235,16 @@ enum class SiblingWaits : unsigned char {
     Open = 0,
     // The door can run its bodies one after another on one thread.
     Refused = 1,
+    // The same, and the door gives its bodies the tag of Nondet, as a context does.
+    RefusedWithNondet = 2,
+};
+
+// Which bodies of a door reach an element that the door lends (rule 14).
+enum class LentTo : unsigned char {
+    // Each body reads the element, such as an element of an input of a loop.
+    EachBody = 0,
+    // One body writes the element, such as an element of a shard.
+    OneBody = 1,
 };
 
 // The initializer of the field stores of a policy that does not state its
@@ -360,6 +381,10 @@ class ClosureVerdict;
 [[nodiscard]] consteval auto check_closure(std::meta::info callable, DoorPolicy policy,
                                            ::foundation::core::TextView door) -> ClosureVerdict;
 
+[[nodiscard]] consteval auto check_lent_element(std::meta::info element, LentTo bodies, std::meta::info callable,
+                                                SiblingWaits waits, ::foundation::core::TextView door)
+    -> ClosureVerdict;
+
 // The verdict of a door on a body: the reason of a refusal, the index of the
 // field, and the message of the refusal.  data() and size() give the text,
 // which static_assert prints as its message.  An admitted body has an empty
@@ -375,9 +400,11 @@ public:
 private:
     friend consteval auto check_closure(std::meta::info callable, DoorPolicy policy, ::foundation::core::TextView door)
         -> ClosureVerdict;
+    friend consteval auto check_lent_element(std::meta::info element, LentTo bodies, std::meta::info callable,
+                                             SiblingWaits waits, ::foundation::core::TextView door) -> ClosureVerdict;
 
     // The last byte of the buffer stays zero, so a zero follows the text.
-    static constexpr std::size_t capacity_ = 1024;
+    static constexpr std::size_t capacity_ = 1280;
     // The letters of one type in the text.  The type of the field, the longest cause
     // and the type of the part that refuses fit the buffer together.
     static constexpr std::size_t type_capacity_ = 256;
@@ -580,10 +607,26 @@ private:
                         "it.  Keep a value there that owns its parts, or a borrow of an Atomic or a channel");
                 break;
             case Refusal::SharedCell:
+                if (::foundation::transfer::detail::is_no_wait_class(part)) {
+                    append_("The body has the tag of Nondet, for which the doors of this class show what another "
+                            "thread did, so the body could wait for a sibling there.  The door can run its bodies "
+                            "one after another on one thread, and such a wait never ends.  Read these doors after "
+                            "the bodies ended, and give the body no tag of Nondet");
+                    break;
+                }
                 append_("The door can run its bodies one after another on one thread, and a body that waits there for "
-                        "a sibling never ends.  Two threads can write this object, so a body can wait on it.  Give a "
-                        "count or a sum back as the value of the body, or state WaitOnEachOther at the door, which "
-                        "gives each body a thread of its own");
+                        "a sibling never ends.  Two threads can write this object, so a body can wait on it.  ");
+                if (policy.crossing == Crossing::ConcurrentThreads && !lends_exclusive_runs) {
+                    append_("This loop lends the body only elements to read.  For one result of each shard, open the "
+                            "loop over a region of the results and give the run to it in reads().  For one result of "
+                            "all, take a reduce of fixy/concurrent/ParallelTree.h.  ");
+                } else {
+                    append_("Give a count or a sum back as the value of the body, or write it into the part that the "
+                            "loop lends the body.  ");
+                }
+                append_("Count progress in a ShardedTally of foundation/Sharded.h.  Read a stop flag between two "
+                        "loops, or give the loop fewer grains.  ");
+                append_waiting_cure_();
                 break;
             // A field with no refusal, a field that the walk cannot read, and
             // a linear field take no explanation of a transfer.
@@ -593,10 +636,43 @@ private:
             default:
                 return;
         }
+        // The texts of a race name an Atomic and a channel as a cure, and such a door
+        // refuses both (rule 13).
+        if (policy.waits != SiblingWaits::Open && reason_ != Refusal::SharedCell) {
+            append_(".  This door runs independent bodies, so it takes no Atomic and no channel");
+        }
         if (part != std::meta::info{}) {
             append_(".  The first part that refuses it: ");
             append_type_(part);
         }
+    }
+
+    // The cure of a body that must wait for a sibling.
+    consteval void append_waiting_cure_() noexcept {
+        append_("A body that must wait takes a thread of its own: state WaitOnEachOther at a spawn, or give a loop "
+                "waiting_parts");
+    }
+
+    // The refusal of an element that the door lends (rule 14).
+    consteval void refuse_element_(std::meta::info element, LentTo bodies, std::meta::info cell,
+                                   ::foundation::core::TextView door) noexcept {
+        reason_ = Refusal::SharedCell;
+        append_(door);
+        if (bodies == LentTo::EachBody) {
+            append_(": each body reads the elements ");
+            append_type_(std::meta::dealias(element));
+            append_(", which hold an object that two threads can write");
+        } else {
+            append_(": the elements ");
+            append_type_(std::meta::dealias(element));
+            append_(" hold a borrow, and they reach an object that two threads can write");
+        }
+        append_(".  The door can run its bodies one after another on one thread, and a body that waits on such an "
+                "object for a sibling never ends.  Give the door elements that nobody writes, such as a run of the "
+                "values of the cells that the caller read before.  ");
+        append_waiting_cure_();
+        append_(".  The first class that two threads can write: ");
+        append_type_(cell);
     }
 
     char text_[capacity_]{};
@@ -730,13 +806,37 @@ struct FieldRefusal {
     return std::meta::has_template_arguments(bare) && std::meta::template_of(bare) == ^^::foundation::core::CallRef;
 }
 
+// True when a value of the type reaches the tag of Nondet, which a class with the mark
+// lends_no_wait{} asks (rule 13).  Such a class can keep a tag of its own, as the pool of a
+// PoolHost does, and the walk passes it.  The pass is safe while the tag stays private: no
+// door of such a class gives its tag to a caller, and the pool uses it only in its own
+// calls.  A new door that gives the tag out takes the mark away from its class.
+// Complexity: the walk of first_reached_class of foundation/Transfer.h.
+[[nodiscard]] consteval bool reaches_nondet(std::meta::info type) {
+    namespace walk = ::foundation::transfer::detail;
+    walk::GoalList pending;
+    pending.push(walk::Goal{type});
+    const std::meta::info tag = walk::first_reached_class(
+        pending, [](std::meta::info reached) consteval { return reached == ^^::foundation::core::Nondet; },
+        &walk::is_no_wait_class);
+    return tag != std::meta::info{};
+}
+
+// The tag of Nondet that a body has: from a capture, or from the door.
+[[nodiscard]] consteval ::foundation::transfer::NondetTag nondet_tag_of(std::meta::info callable, SiblingWaits waits) {
+    return waits == SiblingWaits::RefusedWithNondet || reaches_nondet(callable)
+             ? ::foundation::transfer::NondetTag::Held
+             : ::foundation::transfer::NondetTag::Absent;
+}
+
 // The refusal of one field: the rules 2 to 10, and then the rules 13, 12 and 11.
 [[nodiscard]] consteval FieldRefusal refusal_of_field(CaptureFact const& fact, DoorPolicy policy,
-                                                      ::foundation::core::detail::StoreRegion region) {
+                                                      ::foundation::core::detail::StoreRegion region,
+                                                      ::foundation::transfer::NondetTag tag) {
     const FieldRefusal refusal = transfer_refusal_of_field(fact, policy);
     if (refusal.reason != Refusal::None) return refusal;
-    if (policy.waits == SiblingWaits::Refused) {
-        const std::meta::info cell = ::foundation::transfer::first_shared_cell(fact.target);
+    if (policy.waits != SiblingWaits::Open) {
+        const std::meta::info cell = ::foundation::transfer::first_shared_cell(fact.target, tag);
         if (cell != std::meta::info{}) return FieldRefusal{Refusal::SharedCell, cell};
     }
     if (policy.stores != BodyStores::Refused) return FieldRefusal{};
@@ -787,7 +887,7 @@ consteval void check_stated_stores(DoorPolicy policy, std::meta::info answers) {
     // Rules 3, 11 and 13, a body that the door cannot read.
     if (!facts.is_readable()
         && (policy.crossing != Crossing::SameThread || policy.stores == BodyStores::Refused
-            || policy.waits == SiblingWaits::Refused)) {
+            || policy.waits != SiblingWaits::Open)) {
         verdict.reason_ = Refusal::Unreadable;
         verdict.append_(door);
         verdict.append_(": the body has state that reflection does not show.  A lambda with captures needs the sixth "
@@ -820,9 +920,12 @@ consteval void check_stated_stores(DoorPolicy policy, std::meta::info answers) {
         return verdict;
     }
     const ::foundation::core::detail::StoreRegion region = detail::region_of_body(callable);
+    const ::foundation::transfer::NondetTag tag = policy.waits == SiblingWaits::Open
+                                                    ? ::foundation::transfer::NondetTag::Absent
+                                                    : detail::nondet_tag_of(callable, policy.waits);
     std::size_t index = 0;
     for (const CaptureFact& fact : facts) {
-        const detail::FieldRefusal refusal = detail::refusal_of_field(fact, policy, region);
+        const detail::FieldRefusal refusal = detail::refusal_of_field(fact, policy, region, tag);
         if (refusal.reason != Refusal::None) {
             verdict.refuse_field_(refusal.reason, index, door, fact);
             verdict.explain_(fact, refusal.part, policy);
@@ -830,6 +933,23 @@ consteval void check_stated_stores(DoorPolicy policy, std::meta::info answers) {
         }
         ++index;
     }
+    return verdict;
+}
+
+// The verdict of a door on an element that it lends to its bodies (rule 14).  callable
+// is the body, whose tag of Nondet counts.  door is the name of the door, at the start
+// of the message.  Complexity: the walk of first_shared_cell of foundation/Transfer.h.
+[[nodiscard]] consteval auto check_lent_element(std::meta::info element, LentTo bodies, std::meta::info callable,
+                                                SiblingWaits waits, ::foundation::core::TextView door)
+    -> ClosureVerdict {
+    ClosureVerdict verdict;
+    if (waits == SiblingWaits::Open) return verdict;
+    if (bodies == LentTo::OneBody && !::foundation::core::detail::holds_borrow_(element)) return verdict;
+    const ::foundation::transfer::NondetTag tag = detail::reaches_nondet(element)
+                                                    ? ::foundation::transfer::NondetTag::Held
+                                                    : detail::nondet_tag_of(callable, waits);
+    const std::meta::info cell = ::foundation::transfer::first_shared_cell(element, tag);
+    if (cell != std::meta::info{}) verdict.refuse_element_(element, bodies, cell, door);
     return verdict;
 }
 

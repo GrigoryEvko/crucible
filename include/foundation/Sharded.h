@@ -146,9 +146,13 @@ concept ShardMonoid = std::same_as<Monoid, ShardSum> || std::same_as<Monoid, Sha
 // Many threads add to one cell at the same time (synchronized).  Each add
 // writes only the shard of its own thread in the slot blocks, and no member
 // of the cell, so each door is const.  The one private part is the offset,
-// which the constructor writes and the destructor gives back.
+// which the constructor writes and the destructor gives back.  An add shows nothing,
+// and a read takes the tag of Nondet, so the cell states lends_no_wait{}: an
+// independent part of a loop counts its progress here (rule 13 of
+// foundation/Closure.h).
 template <ShardMonoid Monoid, ShardWordType T>
-class[[= ::foundation::transfer::synchronized{}]] ShardedCell : public ::foundation::Pinned<ShardedCell<Monoid, T>> {
+class[[= ::foundation::transfer::synchronized{}]][[= ::foundation::transfer::lends_no_wait{}]] ShardedCell
+    : public ::foundation::Pinned<ShardedCell<Monoid, T>> {
     SlotOffset<T> offset_;
 
 public:

@@ -6821,6 +6821,9 @@ foundation_neg_compile_test(neg_closure_policy_answer_is_no_enumerator
 foundation_neg_compile_test(neg_closure_index_of_a_call_at_escaping_door
   "static assertion failed: run_later: the body captures .position. \\(field position, type foundation::core::BrandedIndex<"
   "The type names the brand of a call, and the door runs the body past the end of that call")
+foundation_neg_compile_test(neg_transfer_lends_no_wait_outside_the_base
+  "a_class_outside_the_base_states_lends_no_wait"
+  "non-constant condition for static assertion")
 foundation_neg_compile_test(neg_transfer_statement_outside_its_seal
   "a_statement_of_transfer_facts_stands_outside_its_seal"
   "foundation::transfer::detail::statement_of"

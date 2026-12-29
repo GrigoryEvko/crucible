@@ -2,6 +2,7 @@
 
 #include <fixy/concurrent/Spawn.h>
 
+#include <foundation/Sharded.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
@@ -183,5 +184,27 @@ consteval bool does_each_other_body_copy() {
         && !shares_its_copy(PlainCallable{});
 }
 static_assert(does_each_other_body_copy());
+
+// ── The classes that lend no wait ───────────────────────────────────
+
+// The gate passes a host and a tally for a body with no tag of Nondet, which the counts of
+// the host and the read of the tally take.  A body of a spawn takes the context of its
+// thread, so a context that owns Nondet gives it the tag.
+template <class Shared>
+consteval bool lends_a_wait(::foundation::transfer::NondetTag tag) {
+    return ::foundation::transfer::first_shared_cell(^^Shared const&, tag) != std::meta::info{};
+}
+using ::foundation::transfer::NondetTag;
+using SmallHost = ::fixy::concurrent::PoolHost<8, 1>;
+static_assert(!lends_a_wait<SmallHost>(NondetTag::Absent) && lends_a_wait<SmallHost>(NondetTag::Held));
+static_assert(!lends_a_wait<IndependentParts<SmallHost>>(NondetTag::Absent));
+static_assert(!lends_a_wait<::foundation::ShardedTally>(NondetTag::Absent)
+              && lends_a_wait<::foundation::ShardedTally>(NondetTag::Held));
+template <::foundation::effects::Effect... Effects>
+using SpawnCtx = eff::Ctx<eff::Bg, eff::Row<Effects...>>;
+static_assert(independent_body_policy<SpawnCtx<eff::Effect::Bg, eff::Effect::Alloc>>.waits
+              == ::foundation::closure::SiblingWaits::Refused);
+static_assert(independent_body_policy<SpawnCtx<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::Nondet>>.waits
+              == ::foundation::closure::SiblingWaits::RefusedWithNondet);
 
 }  // namespace fixy::spawn::detail::spawn_self_test

@@ -331,7 +331,8 @@ struct ReadsTheDeclaredClass {
 };
 static_assert(refusal_in_turn<AddsToCell>() == Refusal::SharedCell);
 static_assert(refusal_in_turn<ReadsOneCell>() == Refusal::SharedCell);
-static_assert(::foundation::transfer::first_shared_cell(^^Atomic<int>*) == ^^Atomic<int>);
+static_assert(::foundation::transfer::first_shared_cell(^^Atomic<int>*, ::foundation::transfer::NondetTag::Absent)
+              == ^^Atomic<int>);
 static_assert(refusal_in_turn<ReadsPartWithACell>() == Refusal::SharedCell);
 static_assert(refusal_in_turn<OwnsCellOnTheHeap>() == Refusal::SharedCell);
 static_assert(refusal_in_turn<HoldsOptionOfCellRef>() == Refusal::SharedCell);
@@ -341,6 +342,75 @@ static_assert(refusal_in_turn<ReadsTheDeclaredClass>() == Refusal::SharedCell);
 static_assert(refusal_in_turn<CapturesErased>() == Refusal::SharedCell);
 static_assert(refusal_in_turn<HoldsOnlyABitField>() == Refusal::Unreadable);
 static_assert(check_closure(^^AddsToCell, walk_policy, "walk").is_admitted());
+
+// A class that states lends_no_wait{} passes rule 13, also behind a second class, for a
+// body with no tag of Nondet.  A body gets the tag from a capture or from the door.
+struct[[= ::foundation::transfer::synchronized{}]][[= ::foundation::transfer::lends_no_wait{}]] LendsNoWait {
+    ::foundation::effects::cap::Nondet own_tag;
+};
+struct AddsProgress {
+    LendsNoWait const& progress;
+    void operator()() const noexcept {}
+};
+struct BorrowsTheHolder {
+    AddsProgress const& holder;
+    void operator()() const noexcept {}
+};
+struct ReadsProgress {
+    LendsNoWait const& progress;
+    ::foundation::effects::cap::Nondet nondet;
+    void operator()() const noexcept {}
+};
+struct AddsToBoth {
+    LendsNoWait const& progress;
+    Atomic<int>& cell;
+    void operator()() const noexcept {}
+};
+// The tag comes from a context inside the class of a second capture, by value and by a
+// borrow.
+struct KeepsAContext {
+    int before = 0;
+    ::foundation::effects::Ctx<::foundation::effects::Bg,
+                               ::foundation::effects::Row<::foundation::effects::Effect::Nondet>>
+        ctx;
+};
+template <class Holder>
+struct ReadsThroughAHolder {
+    LendsNoWait const& progress;
+    Holder holder;
+    void operator()() const noexcept {}
+};
+inline constexpr DoorPolicy in_turn_with_nondet_policy{.crossing = Crossing::SameThread,
+                                                       .calls = QttGrade::One,
+                                                       .stores = asked,
+                                                       .waits = SiblingWaits::RefusedWithNondet};
+static_assert(refusal_in_turn<AddsProgress>() == Refusal::None);
+static_assert(refusal_in_turn<BorrowsTheHolder>() == Refusal::None);
+static_assert(refusal_in_turn<ReadsProgress>() == Refusal::SharedCell);
+static_assert(refusal_in_turn<AddsToBoth>() == Refusal::SharedCell);
+static_assert(refusal_in_turn<ReadsThroughAHolder<KeepsAContext>>() == Refusal::SharedCell);
+static_assert(refusal_in_turn<ReadsThroughAHolder<KeepsAContext const&>>() == Refusal::SharedCell);
+static_assert(refusal_in_turn<ReadsThroughAHolder<PartWithACell>>() == Refusal::SharedCell);
+static_assert(refusal_in_turn<ReadsThroughAHolder<int>>() == Refusal::None);
+static_assert(check_closure(^^AddsProgress, in_turn_with_nondet_policy, "in turn").reason() == Refusal::SharedCell);
+
+// Rule 14: a cell inside an element is shared when each body reads the element, and it is
+// the own cell of a body that writes the element.  A borrow leads each of them to one cell.
+struct BorrowsACell {
+    ::foundation::core::Ref<Atomic<int>, HeldBrand> const cell;
+};
+template <class Element, class Body = AddsProgress>
+consteval bool passes(LentTo bodies, SiblingWaits waits = SiblingWaits::Refused) {
+    return check_lent_element(^^Element, bodies, ^^Body, waits, "loop").is_admitted();
+}
+static_assert(passes<float const>(LentTo::EachBody) && passes<View<int const>>(LentTo::EachBody));
+static_assert(!passes<PartWithACell>(LentTo::EachBody) && passes<PartWithACell>(LentTo::OneBody));
+static_assert(!passes<BorrowsACell>(LentTo::EachBody) && !passes<BorrowsACell>(LentTo::OneBody));
+static_assert(passes<View<int const>>(LentTo::OneBody) && passes<Atomic<int>>(LentTo::OneBody));
+static_assert(passes<AddsProgress>(LentTo::EachBody) && !passes<AddsProgress, ReadsProgress>(LentTo::EachBody));
+static_assert(!passes<ReadsProgress>(LentTo::EachBody));
+static_assert(!passes<AddsProgress>(LentTo::OneBody, SiblingWaits::RefusedWithNondet));
+static_assert(passes<PartWithACell>(LentTo::EachBody, SiblingWaits::Open));
 
 // A body that shares only objects that nobody writes, and a body that owns its state,
 // have nothing to wait on.
@@ -472,6 +542,24 @@ static_assert(starts_with(check_closure(^^ReadsLimit, loop_policy, "loop"),
                           "can lie in a run that a second body of this door writes"));
 static_assert(holds_text(check_closure(^^ReadsLimit, loop_policy, "loop"), "Give the run to the door in reads()"));
 static_assert(holds_text(check_closure(^^ReadsCallable, loop_policy, "loop"), "The first part that refuses it: "));
+
+// A loop that refuses a wait names the place of a result: the part that it lends, or a
+// region of the results when its elements are const.  The text of a race there tells that
+// an Atomic is no cure.
+inline constexpr DoorPolicy independent_loop_policy{.crossing = Crossing::ConcurrentThreads,
+                                                    .calls = QttGrade::Omega,
+                                                    .stores = asked,
+                                                    .lends_runs = RunLoan::Exclusive,
+                                                    .waits = SiblingWaits::Refused};
+inline constexpr DoorPolicy independent_reads_policy{
+    .crossing = Crossing::ConcurrentThreads, .calls = QttGrade::Omega, .stores = asked, .waits = SiblingWaits::Refused};
+static_assert(holds_text(check_closure(^^AddsToCell, independent_loop_policy, "loop"),
+                         "write it into the part that the loop lends the body"));
+static_assert(holds_text(check_closure(^^AddsToCell, independent_reads_policy, "loop"),
+                         "open the loop over a region of the results and give the run to it in reads()"));
+static_assert(holds_text(check_closure(^^ReadsLimit, independent_loop_policy, "loop"),
+                         "This door runs independent bodies, so it takes no Atomic and no channel"));
+static_assert(!holds_text(check_closure(^^ReadsLimit, loop_policy, "loop"), "This door runs independent bodies"));
 
 // The text of a type of about 900 letters nearly fills the message.  It ends with three
 // dots, so the cause, the fix and the part that refuses stay in the message.  GCC also writes
