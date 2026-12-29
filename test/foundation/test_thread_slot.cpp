@@ -300,7 +300,7 @@ struct ForkCells {
 [[nodiscard]] ForkCells read_fork_cells(std::uint32_t holder) noexcept {
     ForkCells cells{};
     std::uint32_t slot = 0;
-    ::foundation::for_each_slot_cell(fork_offset(), [&cells, &slot, holder](std::uint64_t const& cell) noexcept {
+    ::foundation::for_each_slot_word(fork_offset(), [&cells, &slot, holder](std::uint64_t cell) noexcept {
         if (slot == holder) cells.holder = cell;
         cells.sum += cell;
         ++slot;

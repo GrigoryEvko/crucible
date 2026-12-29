@@ -10541,6 +10541,10 @@ foundation_neg_compile_test(neg_thread_slot_offset_of_a_nonzero_default
 foundation_neg_compile_test(neg_thread_slot_offset_of_a_wide_cell
   "no matching function for call to .mint_slot_offset<.anonymous.::WideCell>"
   "required for the satisfaction of .SlotCell<T>.")
+# The walk over the slots gives the value of one word, and no reference.
+foundation_neg_compile_test(neg_thread_slot_walk_of_two_words
+  "no matching function for call to .for_each_slot_word"
+  "required for the satisfaction of .RawAtomicWord<T>.")
 
 # The cells with one shard for each thread: the serial sum of 1, 8 and 64
 # threads, the maximum, the minimum and the or, the value of an ended thread

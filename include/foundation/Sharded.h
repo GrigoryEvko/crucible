@@ -140,18 +140,8 @@ template <class Monoid>
 concept ShardMonoid = std::same_as<Monoid, ShardSum> || std::same_as<Monoid, ShardMax> || std::same_as<Monoid, ShardMin>
                    || std::same_as<Monoid, ShardBitOr>;
 
-namespace detail {
-
-// The shard of a cell in one slot block.  Its value-initialized object is
-// zero bytes, so a new offset holds the identity of each monoid.
-template <ShardWordType T>
-struct ShardWord {
-    T word{};
-};
-
-}  // namespace detail
-
-// One shard of T for each thread slot (the shards), combined by Monoid.
+// One shard of T for each thread slot (the shards), combined by Monoid.  A new
+// offset holds zero in each block, which is the identity of each monoid.
 // The cell does not copy and does not move: each adder names it in place.
 // Many threads add to one cell at the same time (synchronized).  Each add
 // writes only the shard of its own thread in the slot blocks, and no member
@@ -159,10 +149,10 @@ struct ShardWord {
 // which the constructor writes and the destructor gives back.
 template <ShardMonoid Monoid, ShardWordType T>
 class[[= ::foundation::transfer::synchronized{}]] ShardedCell : public ::foundation::Pinned<ShardedCell<Monoid, T>> {
-    SlotOffset<detail::ShardWord<T>> offset_;
+    SlotOffset<T> offset_;
 
 public:
-    ShardedCell() noexcept : offset_{mint_slot_offset<detail::ShardWord<T>>()} {}
+    ShardedCell() noexcept : offset_{mint_slot_offset<T>()} {}
 
     // Gives the offset back, and zeroes the shard in each block (the end).
     ~ShardedCell() { release_slot_offset(std::move(offset_)); }
@@ -172,7 +162,7 @@ public:
     // one load and one store of the shard.
     CRUCIBLE_INLINE void add(T value) const noexcept {
         using core::detail::WordOrder;
-        T& word = own_slot_cell(offset_).word;
+        T& word = own_slot_cell(offset_);
         T const before = core::detail::load_word<WordOrder::relaxed>(word);
         core::detail::store_word<WordOrder::release>(word, Monoid::combine(before, Monoid::encode(value)));
     }
@@ -181,9 +171,7 @@ public:
     // read).  Complexity: linear in those slots.
     [[nodiscard]] T read(::foundation::effects::cap::Nondet /*nondet*/) const noexcept {
         T total{};
-        for_each_slot_cell(offset_, [&total](detail::ShardWord<T> const& shard) noexcept {
-            total = Monoid::combine(total, core::detail::load_word<core::detail::WordOrder::acquire>(shard.word));
-        });
+        for_each_slot_word(offset_, [&total](T shard) noexcept { total = Monoid::combine(total, shard); });
         return Monoid::decode(total);
     }
 };

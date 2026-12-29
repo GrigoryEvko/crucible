@@ -12,10 +12,10 @@
 //   own_slot_cell(offset)        the cell of T in the block of the calling
 //                                thread, which writes it with no other writer
 //   release_slot_offset(offset)  gives the run back.  Cold
-//   for_each_slot_cell(offset, body)
-//                                gives body the cell of each slot that a
-//                                thread ever held, for a read of a sharded
-//                                object (foundation/Sharded.h)
+//   for_each_slot_word(offset, body)
+//                                gives body the value of the word of each
+//                                slot that a thread ever held, for a read of
+//                                a sharded object (foundation/Sharded.h)
 //   StaticSlotCell<T>            a cell of each block for an object of static
 //                                storage, which takes its run at its first
 //                                use and keeps it for the process
@@ -200,20 +200,23 @@ void release_slot_offset(SlotOffset<T>&& offset) noexcept {
     detail::SlotCellDoor::give_run(offset.byte_offset(), detail::SlotCellDoor::units_of<T>);
 }
 
-// Calls body with the cell of T at the offset in the block of each slot that
-// a thread ever held, as T const&, in the order of the slots.  Another
-// thread can write a cell while body reads it, so body reads each word of a
-// cell with an atomic load.  The door gives no reference to its caller.
+// Calls body with the value of the word at the offset in the block of each
+// slot that a thread ever held, in the order of the slots.  Another thread can
+// write its word at the same time, so the door loads each word with acquire
+// order, and body gets no reference to a cell.  A cell of more than one word
+// has no walk, because no one load reads it.
 // Complexity: linear in the slots that a thread ever held.
 template <SlotCell T, class Body>
-void for_each_slot_cell(SlotOffset<T> const& offset, Body&& body) noexcept {
+    requires core::detail::RawAtomicWord<T>
+void for_each_slot_word(SlotOffset<T> const& offset, Body&& body) noexcept {
     std::uint32_t const high_water = thread_slot_high_water();
     for (std::uint32_t slot = 0; slot < high_water; ++slot) {
         void const* const cell =
             __builtin_assume_aligned(&detail::thread_slot_blocks[slot].bytes[offset.byte_offset()], alignof(T));
         [[assume(cell != nullptr)]];
-        ::foundation::linear::call_lent(body, *::foundation::lifetime::detail::start_over_own_bytes_<T>(
-                                                  static_cast<unsigned char const*>(cell), 1));
+        T const& word =
+            *::foundation::lifetime::detail::start_over_own_bytes_<T>(static_cast<unsigned char const*>(cell), 1);
+        ::foundation::linear::call_lent(body, core::detail::load_word<core::detail::WordOrder::acquire>(word));
     }
 }
 

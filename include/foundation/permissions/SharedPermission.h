@@ -208,13 +208,6 @@ public:
 
 namespace detail {
 
-// The count of the shares of a pool in the block of one thread slot (the
-// reader indicator).  Its value-initialized object is zero bytes, so a new
-// cell counts no share.
-struct SlotShareCount {
-    std::uint64_t count{};
-};
-
 // The count that a share of a guard is on (the reader indicator): the count of
 // the slot of a thread, or the count of the state of the pool, which a lend
 // takes while an upgrade scans.  A word wide, so the guard holds no padding
@@ -260,7 +253,7 @@ protected:
     // sees each read of the share before an end.  The first use of a thread
     // claims its slot.
     CRUCIBLE_INLINE void add_own_shares_(std::uint64_t delta) const noexcept {
-        std::uint64_t& own = own_slot_cell(shares_).count;
+        std::uint64_t& own = own_slot_cell(shares_);
         ::foundation::core::detail::store_word<::foundation::core::detail::WordOrder::release>(
             own, ::foundation::core::detail::load_word<::foundation::core::detail::WordOrder::relaxed>(own) + delta);
     }
@@ -270,9 +263,7 @@ protected:
     // has acquire order.  Complexity: linear in those slots.
     [[nodiscard]] std::uint64_t sum_shares_() const noexcept {
         std::uint64_t total = 0;
-        for_each_slot_cell(shares_, [&total](SlotShareCount const& slot) noexcept {
-            total += ::foundation::core::detail::load_word<::foundation::core::detail::WordOrder::acquire>(slot.count);
-        });
+        for_each_slot_word(shares_, [&total](std::uint64_t count) noexcept { total += count; });
         return total;
     }
 
@@ -284,7 +275,7 @@ protected:
     // The cell of the counts of the shares in the slot blocks.  A guard adds
     // to it through its Ref to const: the count is a word of the block of its
     // thread, and no part of the pool.
-    SlotOffset<SlotShareCount> shares_{mint_slot_offset<SlotShareCount>()};
+    SlotOffset<std::uint64_t> shares_{mint_slot_offset<std::uint64_t>()};
 
     friend class SharedPermissionGuard<Tag, Brand>;
 };
