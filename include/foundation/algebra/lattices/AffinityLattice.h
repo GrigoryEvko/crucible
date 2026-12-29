@@ -192,7 +192,7 @@ private:
     // subscript of std::array, whose assertion of a debug build calls a
     // function of libstdc++.  Each caller keeps the position below kWords.
     struct Words {
-        std::uint64_t word[kWords];
+        std::uint64_t word[kWords]{};
     };
 
     [[nodiscard]] constexpr Words words_() const noexcept { return __builtin_bit_cast(Words, *this); }

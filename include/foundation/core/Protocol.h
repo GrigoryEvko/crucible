@@ -511,7 +511,7 @@ struct ImageMembers final {
     static constexpr std::size_t count = image_member_count_at(^^T);
 
     struct List final {
-        std::size_t at[count == 0 ? 1 : count];
+        std::size_t at[count == 0 ? 1 : count]{};
     };
 
     static constexpr List list = [] consteval {

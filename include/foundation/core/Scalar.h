@@ -595,7 +595,7 @@ struct HidesState {
 // The bytes of a value of Size bytes.
 template <std::size_t Size>
 struct ByteImage final {
-    unsigned char bytes[Size];
+    unsigned char bytes[Size]{};
 };
 
 // The part of type T at offset, made from its bytes.  The caller makes sure

@@ -249,7 +249,7 @@ inline void blake3_load_partial_rows_(std::byte const* first, std::size_t count,
 [[nodiscard]] inline Blake3Cv blake3_chunk_cv_(Blake3Cv key, std::byte const* first, std::uint64_t chunk) noexcept {
     Blake3Cv value = key;
     for (std::size_t block = 0; block < blake3_chunk_bytes / blake3_block_bytes; ++block) {
-        Blake3Row words[4];
+        Blake3Row words[4]{};
         blake3_load_rows_(first + block * blake3_block_bytes, words);
         value = blake3_compress_cv_(value, words, chunk, blake3_block_bytes, blake3_chunk_flags_(block));
     }
@@ -803,7 +803,7 @@ inline void blake3_run_inputs_(Blake3Cv key, Blake3Input const* inputs, std::siz
         Blake3Input const& input = inputs[done];
         Blake3Cv value = key;
         for (std::size_t block = 0; block < input.blocks; ++block) {
-            Blake3Row words[4];
+            Blake3Row words[4]{};
             blake3_load_rows_(input.first + block * blake3_block_bytes, words);
             std::uint32_t const block_flags =
                 flags | (block == 0 ? input.start_flags : 0) | (block + 1 == input.blocks ? input.end_flags : 0);
@@ -1011,7 +1011,7 @@ template <std::size_t Batch>
     node.cv = key_cv;
     if (full_chunks == 0) {
         for (std::size_t block = 0; block + 1 < blocks; ++block) {
-            Blake3Row words[4];
+            Blake3Row words[4]{};
             blake3_load_rows_(first + at + block * blake3_block_bytes, words);
             node.cv = blake3_compress_cv_(node.cv, words, full_chunks, blake3_block_bytes,
                                           blake3_keyed_hash | (block == 0 ? blake3_chunk_start : 0));

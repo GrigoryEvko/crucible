@@ -397,7 +397,7 @@ concept DetSafeSimd = requires { typename V::value_type; } && std::integral<type
 template <typename V>
 [[nodiscard]] CRUCIBLE_INLINE V load(core::detail::BaseLayerRead const& /*tag*/,
                                      const typename V::value_type* ptr) noexcept {
-    typename V::raw_type raw;
+    typename V::raw_type raw{};
     std::memcpy(&raw, ptr, sizeof(raw));
     return V{raw};
 }
@@ -405,7 +405,7 @@ template <typename V>
 template <typename V>
 [[nodiscard]] CRUCIBLE_INLINE V load_aligned(core::detail::BaseLayerRead const& /*tag*/,
                                              const typename V::value_type* ptr) noexcept {
-    typename V::raw_type raw;
+    typename V::raw_type raw{};
     std::memcpy(&raw, __builtin_assume_aligned(ptr, alignof(typename V::raw_type)), sizeof(raw));
     return V{raw};
 }
