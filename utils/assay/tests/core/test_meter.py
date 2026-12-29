@@ -7,6 +7,7 @@ case holds, else 1.
 """
 
 import os
+import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Sequence
@@ -163,34 +164,35 @@ def written_blocks(folder: str, *nodes: int) -> str:
 
 
 def room_cases(expect: testing.Expect) -> None:
-    """Check that a compile asks for huge pages only on a host whose poorest node has room for them."""
+    """Check that a compile gets huge pages only on a host whose poorest node has room for them."""
     enough = meter.HUGE_ROOM_BYTES >> 22
-    with tempfile.TemporaryDirectory() as folder, mock.patch.object(meter, "ALLOCATOR", os.devnull):
-        for name, nodes, settings in (
-            ("room on each node gives huge pages", (enough, enough), meter.ALLOCATOR_SETTINGS),
-            ("a node with only small free blocks gives small pages", (enough, 0), meter.SMALL_PAGES),
-            ("the first node with too few blocks gives small pages", (enough // 2, enough), meter.SMALL_PAGES),
+    # A process tells in its status file whether it can get huge pages.
+    ask = [sys.executable, "-I", "-S", "-c", "print(open('/proc/self/status').read())"]
+    waits, defers = "always defer defer+madvise [madvise] never", "always [defer] defer+madvise madvise never"
+    with tempfile.TemporaryDirectory() as folder:
+        faults = os.path.join(folder, "defrag")
+        for name, nodes, mode, has_pages in (
+            ("room on each node gives huge pages", (enough, enough), waits, "1"),
+            ("a node with only small free blocks gives none", (enough, 0), waits, "0"),
+            ("a host whose faults do not wait gives them with no room", (enough, 0), defers, "1"),
+            ("the first node with too few blocks gives none", (enough // 2, enough), waits, "0"),
+            ("room after a time with no room gives them again", (enough, enough), waits, "1"),
         ):
-            with mock.patch.object(meter, "FREE_BLOCKS", written_blocks(folder, *nodes)):
-                here = meter.compiler_environment({})[meter.ALLOCATOR_ENV]
-                far = [
-                    meter.far_environment({meter.ALLOCATOR_ENV: sent})[meter.ALLOCATOR_ENV]
-                    for sent in (meter.ALLOCATOR_SETTINGS, meter.SMALL_PAGES)
-                ]
-                own = meter.far_environment({meter.ALLOCATOR_ENV: "narenas:1"})
-            expect(name, here == settings)
-            expect(f"{name}, and also to a compile that a different host sent", far == [settings, settings])
-            expect(f"{name}, and settings of the caller stay", own == {meter.ALLOCATOR_ENV: "narenas:1"})
+            with open(faults, "w", encoding="ascii") as handle:
+                handle.write(f"{mode}\n")
+            blocks = mock.patch.object(meter, "FREE_BLOCKS", written_blocks(folder, *nodes))
+            with blocks, mock.patch.object(meter, "HUGE_FAULTS", faults):
+                meter.fit_pages()
+                status = subprocess.run(ask, capture_output=True, text=True, check=True).stdout
+            expect(name, f"THP_enabled:\t{has_pages}\n" in status)
         with mock.patch.object(meter, "FREE_BLOCKS", os.path.join(folder, "no-such-file")):
-            expect("a host that does not tell its free blocks gives small pages", not meter.has_huge_room())
-    expect(
-        "a far compile with no settings gets none", meter.far_environment({"HOME": "/planted"}) == {"HOME": "/planted"}
-    )
+            expect("a host that does not tell its free blocks has no room", not meter.has_huge_room())
+    expect("a call that the kernel does not have gives a negative result", meter.call_kernel(100_000) == -1)
 
 
 def heap_cases(expect: testing.Expect) -> None:
     """Check the heap of a compiler process on a host with the allocator and on a host without it."""
-    with mock.patch.object(meter, "ALLOCATOR", os.devnull), mock.patch.object(meter, "has_huge_room", lambda: True):
+    with mock.patch.object(meter, "ALLOCATOR", os.devnull):
         preloaded = meter.compiler_environment({"HOME": "/planted"})
         own = meter.compiler_environment({meter.PRELOAD_ENV: "own.so"})
     expect(

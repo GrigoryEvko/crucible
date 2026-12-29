@@ -732,6 +732,7 @@ def called(step: cost_record.Step, arguments: list[str], output: str, is_ccache:
         environment = dict(os.environ, CCACHE_STATSLOG=stats_path, **extra)
         if not is_ccache:
             environment = cost_meter.compiler_environment(environment)
+            cost_meter.fit_pages()
     if is_ccache and environment is not None:
         removed_count_files(output)
         count_path = f"{output}{cost_meter.COMPILER_COUNT_SUFFIX}.{os.getpid()}"

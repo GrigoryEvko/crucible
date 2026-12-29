@@ -1129,6 +1129,7 @@ def run_compile(argv: list[str], directory: Path, env: Mapping[str, str]) -> Com
             cost = reply.cost
             return CompileResult(reply.exit_code, proc.decoded(reply.out) + proc.decoded(reply.err), cost["user_s"],
                                  cost["system_s"], cost["instructions"], peak_rss_kb=cost["peak_rss_kb"])
+        meter.fit_pages()
         counter = meter.open_instruction_counter()
         before = resource.getrusage(resource.RUSAGE_CHILDREN)
         try:

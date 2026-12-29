@@ -311,6 +311,7 @@ COUNT_AGREEMENT_FLOOR = 10_000_000
 STABLE_COUNT_RUNS = 6
 # The number of the system call perf_event_open on each architecture of the tree.
 PERF_EVENT_OPEN = {"x86_64": 298, "aarch64": 241}
+PRCTL = {"x86_64": 157, "aarch64": 167}
 # The fields of struct perf_event_attr that the counter sets, in the layout of
 # PERF_ATTR_SIZE_VER0, which each kernel accepts: PERF_TYPE_HARDWARE,
 # PERF_COUNT_HW_INSTRUCTIONS, and a read of the count with the time that the
@@ -340,18 +341,23 @@ CCACHE_PREFIX_ENV = "CCACHE_PREFIX"
 TUNABLES_ENV = "GLIBC_TUNABLES"
 HUGE_HEAP = "glibc.malloc.hugetlb=1"
 # The allocator of a compiler process on a host that has it, its variable, and its settings: huge pages, and no return
-# of a freed page to the kernel (compiler_environment()).  SMALL_PAGES has the same settings with no huge pages, for a
-# host with no room for them (has_huge_room()).
+# of a freed page to the kernel (compiler_environment()).  fit_pages() turns the huge pages off on a host with no room.
 PRELOAD_ENV = "LD_PRELOAD"
 ALLOCATOR = "/usr/lib64/libjemalloc.so.2"
 ALLOCATOR_ENV = "MALLOC_CONF"
 ALLOCATOR_SETTINGS = "thp:always,metadata_thp:always,dirty_decay_ms:-1,muzzy_decay_ms:-1"
-SMALL_PAGES = "thp:default,dirty_decay_ms:-1,muzzy_decay_ms:-1"
 # The free blocks of each NUMA node by their order, the order of a block of 2 MiB, and the free bytes in such blocks
-# that each node must have before a compile asks for huge pages (has_huge_room()).
+# that each node must have before a compile gets huge pages (has_huge_room()).  A build starts some hundred compiles
+# in the same seconds, and each one takes about 0.6 GiB, so the room must hold a part of such a group.
 FREE_BLOCKS = "/proc/buddyinfo"
 HUGE_ORDER = 9
-HUGE_ROOM_BYTES = 8 << 30
+HUGE_ROOM_BYTES = 32 << 30
+# What a fault does when no huge page is free, with the chosen word in brackets, and the words with which it does not
+# wait (waits_for_huge_pages()).
+HUGE_FAULTS = "/sys/kernel/mm/transparent_hugepage/defrag"
+FAULTS_WITH_NO_WAIT = ("[defer]", "[never]")
+# The option of prctl that turns huge pages off for a process and each process that it starts (fit_pages()).
+PR_SET_THP_DISABLE = 41
 # The variable that names the socket of the farm (SOCKET_ENV of assay.loop.farm).  This module reads it before it
 # imports that module, because most compiles have no farm.
 FARM_ENV = "CRUCIBLE_FARM"
@@ -485,6 +491,41 @@ def limit_cpu(seconds: float) -> int | None:
     return limit
 
 
+def call_kernel(number: int, *arguments: int | bytes) -> int | None:
+    """Make one system call through _ctypes, which costs a compile approximately 0.5 ms to import.
+
+    Args:
+        number: The number of the call on this architecture
+        arguments: An integer for each long, and bytes for a pointer to them
+
+    Returns:
+        The result, negative after an error, or None when this interpreter cannot make the call
+    """
+    try:
+        import _ctypes
+    except ImportError:
+        return None
+
+    class CLong(_ctypes._SimpleCData):
+        _type_ = "l"
+
+    class Function(_ctypes.CFuncPtr):
+        _flags_ = _ctypes.FUNCFLAG_CDECL | _ctypes.FUNCFLAG_USE_ERRNO
+        _restype_ = CLong
+
+    class Library:
+        _handle = _ctypes.dlopen(None, os.RTLD_NOW)
+
+    try:
+        syscall = Function(("syscall", Library()))
+        words = [value if isinstance(value, bytes) else CLong(value) for value in arguments]
+        result = syscall(CLong(number), *words)
+    except (AttributeError, OSError, TypeError, ValueError):
+        return None
+    # ctypes gives a C long result as an int, because CLong derives directly from _SimpleCData.
+    return result if isinstance(result, int) else result.value
+
+
 def open_instruction_counter(own: bool = False) -> int | None:
     """Open a counter of the user instructions of each process that this process starts after the call.
 
@@ -501,33 +542,12 @@ def open_instruction_counter(own: bool = False) -> int | None:
     number = PERF_EVENT_OPEN.get(os.uname().machine)
     if number is None or os.environ.get(INSTRUCTIONS_ENV) == "0":
         return None
-    try:
-        import _ctypes
-    except ImportError:
-        return None
-
-    class CLong(_ctypes._SimpleCData):
-        _type_ = "l"
-
-    class Function(_ctypes.CFuncPtr):
-        _flags_ = _ctypes.FUNCFLAG_CDECL | _ctypes.FUNCFLAG_USE_ERRNO
-        _restype_ = CLong
-
-    class Library:
-        _handle = _ctypes.dlopen(None, os.RTLD_NOW)
-
     fields = ((PERF_TYPE_HARDWARE, 4), (PERF_ATTR_SIZE, 4), (PERF_COUNT_HW_INSTRUCTIONS, 8), (0, 8), (0, 8),
               (PERF_READ_TIMES, 8), (PERF_OWN_FLAGS if own else PERF_ATTR_FLAGS, 8))
     attr = b"".join(value.to_bytes(width, "little") for value, width in fields)
     attr += bytes(PERF_ATTR_SIZE - len(attr))
-    try:
-        syscall = Function(("syscall", Library()))
-        result = syscall(CLong(number), attr, CLong(0), CLong(-1), CLong(-1), CLong(PERF_FLAG_FD_CLOEXEC))
-    except (AttributeError, OSError, TypeError, ValueError):
-        return None
-    # ctypes gives a C long result as an int, because CLong derives directly from _SimpleCData.
-    descriptor = result if isinstance(result, int) else result.value
-    return descriptor if descriptor >= 0 else None
+    descriptor = call_kernel(number, attr, 0, -1, -1, PERF_FLAG_FD_CLOEXEC)
+    return descriptor if descriptor is not None and descriptor >= 0 else None
 
 
 def host_gives_counter() -> bool:
@@ -768,14 +788,42 @@ def has_huge_room() -> bool:
     return bool(free) and min(free.values()) >= HUGE_ROOM_BYTES
 
 
+def waits_for_huge_pages() -> bool:
+    """Tell whether a fault on this host waits until the kernel made a huge page, when none is free (HUGE_FAULTS)."""
+    try:
+        with open(HUGE_FAULTS, encoding="ascii") as handle:
+            words = handle.read().split()
+    except OSError:
+        return True
+    return not any(word in words for word in FAULTS_WITH_NO_WAIT)
+
+
+def fit_pages() -> None:
+    """Turn huge pages on or off for each process that this process starts after the call, by the room of this host.
+
+    A process that runs a compiler on this host calls it directly before the start.  On 2026-12-29, one large unit took
+    17.4 s to 18.8 s with huge pages and 21.6 s to 23.1 s without them while the host had room, and 43 s to 59 s with
+    them and 31 s to 36 s without them while it had none.  So a compile gets them on a host with room, and on a host
+    whose faults do not wait for them.
+
+    The setting of ALLOCATOR is not enough: the garbage collector of GCC 16 asks for huge pages with calls of its own,
+    315 for that unit.  The kernel ignores each such call of a process with the switch, and a process inherits the
+    switch across fork and exec (PR_SET_THP_DISABLE of prctl).  It needs no right.  On an architecture that is not in
+    PRCTL nothing changes.
+    """
+    number = PRCTL.get(os.uname().machine)
+    if number is not None:
+        has_pages = not waits_for_huge_pages() or has_huge_room()
+        call_kernel(number, PR_SET_THP_DISABLE, 0 if has_pages else 1, 0, 0, 0)
+
+
 def compiler_environment(environment: Mapping[str, str]) -> dict[str, str]:
     """Return the environment of a compiler process: the given one, with the fastest heap of this host.
 
     A compile of the tree takes hundreds of megabytes from its heap and frees them only at its end.  With huge pages,
     it has fewer page faults and TLB misses.  On 2026-12-26, eight compiles of the gate took 0.967 of their time on
-    ALLOCATOR and 0.974 on glibc with HUGE_HEAP, and each object had the same bytes.  ALLOCATOR asks for them only on a
-    host with room for them (has_huge_room()).  A host with no ALLOCATOR uses glibc, which asks for them always.  A
-    variable that the environment already holds stays.
+    ALLOCATOR and 0.974 on glibc with HUGE_HEAP, and each object had the same bytes.  A host with no ALLOCATOR uses
+    glibc.  A variable that the environment already holds stays.
 
     Args:
         environment: The environment of the caller
@@ -785,26 +833,8 @@ def compiler_environment(environment: Mapping[str, str]) -> dict[str, str]:
     """
     heap = {TUNABLES_ENV: HUGE_HEAP}
     if os.path.exists(ALLOCATOR):
-        heap |= {PRELOAD_ENV: ALLOCATOR, ALLOCATOR_ENV: ALLOCATOR_SETTINGS if has_huge_room() else SMALL_PAGES}
+        heap |= {PRELOAD_ENV: ALLOCATOR, ALLOCATOR_ENV: ALLOCATOR_SETTINGS}
     return {**heap, **environment}
-
-
-def far_environment(environment: Mapping[str, str]) -> dict[str, str]:
-    """Return the environment of a compile that a different host sent here, with the pages that this host has room for.
-
-    The sender chose the settings of ALLOCATOR for its own memory (compiler_environment()).  Settings that a caller
-    chose stay.
-
-    Args:
-        environment: The environment that the sender gave
-
-    Returns:
-        A copy of the environment
-    """
-    chosen = dict(environment)
-    if chosen.get(ALLOCATOR_ENV) in (ALLOCATOR_SETTINGS, SMALL_PAGES):
-        chosen[ALLOCATOR_ENV] = ALLOCATOR_SETTINGS if has_huge_room() else SMALL_PAGES
-    return chosen
 
 
 def compiler_meter_environment(environment: dict[str, str], count_path: str) -> dict[str, str] | None:
@@ -877,6 +907,7 @@ def measure_placed(command: list[str]) -> Measurement:
     """
     environment = compiler_environment(os.environ)
     if not os.environ.get(FARM_ENV):
+        fit_pages()
         return measure(command, environment, None, count_instructions=True)
     import resource
 
@@ -887,6 +918,7 @@ def measure_placed(command: list[str]) -> Measurement:
     with farm.placed(command, os.getcwd(), environment, limit) as place:
         reply = place.reply
         if reply is None:
+            fit_pages()
             here = measure(command, environment, None, count_instructions=True)
             place.note(here.exit_code, here.peak_rss_kb, here.cpu_s)
             return here

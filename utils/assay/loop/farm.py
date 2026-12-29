@@ -1558,7 +1558,8 @@ def run_one(tree: str) -> int:
 
     job = json.load(sys.stdin)
     lower_priority(int(job["nice"]))
-    run = meter.measure(job["command"], meter.far_environment(os.environ), job["cpu_limit_s"], count_instructions=True)
+    meter.fit_pages()
+    run = meter.measure(job["command"], None, job["cpu_limit_s"], count_instructions=True)
     cost = {name: getattr(run, name) for name in COST_NAMES}
     sys.stdout.write("\n" + json.dumps({"exit": run.exit_code, "cost": cost}) + "\n")
     return 0

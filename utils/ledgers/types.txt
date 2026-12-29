@@ -6,10 +6,10 @@ utils/assay/core/cache.py | func-returns-value | 1 | self_test | An error of myp
 utils/assay/core/cache.py | no-untyped-def | 1 | _walk | An error of mypy of today.  The change that gives the code its types lowers the count
 utils/assay/core/cache.py | no-untyped-def | 1 | estimated_bytes | An error of mypy of today.  The change that gives the code its types lowers the count
 utils/assay/core/cache.py | type-arg | 2 | _walk | An error of mypy of today.  The change that gives the code its types lowers the count
+utils/assay/core/meter.py | arg-type | 1 | call_kernel | The findings of _ctypes move with the code from open_instruction_counter() into call_kernel(), and the count stays
+utils/assay/core/meter.py | arg-type | 1 | call_kernel.Library | The findings of _ctypes move with the code from open_instruction_counter() into call_kernel(), and the count stays
 utils/assay/core/meter.py | arg-type | 1 | finding_text | An error of mypy of today.  The change that gives the code its types lowers the count
-utils/assay/core/meter.py | arg-type | 1 | open_instruction_counter | An error of mypy of today.  The change that gives the code its types lowers the count
-utils/assay/core/meter.py | arg-type | 1 | open_instruction_counter.Library | An error of mypy of today.  The change that gives the code its types lowers the count
-utils/assay/core/meter.py | type-arg | 1 | open_instruction_counter.CLong | An error of mypy of today.  The change that gives the code its types lowers the count
+utils/assay/core/meter.py | type-arg | 1 | call_kernel.CLong | The findings of _ctypes move with the code from open_instruction_counter() into call_kernel(), and the count stays
 utils/assay/core/rows.py | no-redef | 1 | split_row | An error of mypy of today.  The change that gives the code its types lowers the count
 utils/assay/core/ruletable.py | call-overload | 1 | parse_admit | An error of mypy of today.  The change that gives the code its types lowers the count
 utils/assay/loop/affected.py | var-annotated | 1 | run | An error of mypy of today.  The change that gives the code its types lowers the count

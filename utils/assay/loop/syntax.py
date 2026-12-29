@@ -564,6 +564,7 @@ def parse_unit(unit: Unit, words: list[str], key: str, report_dir: Path) -> Pars
 
 def parse_here(unit: Unit, words: list[str], environment: dict[str, str]) -> tuple[Parsed, int]:
     """Run the parse of one unit on this host, and give its result and its peak memory in KiB."""
+    meter.fit_pages()
     try:
         done = proc.run(
             proc.Command(
