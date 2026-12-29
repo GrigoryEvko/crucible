@@ -2,10 +2,10 @@
 
 // The argument words of the prctl calls of the doors: the dumpable flag of
 // the child door (foundation/os/ChildProcess.h), the setting of the
-// transparent huge pages of the page door (fixy/os/Pages.h), the name of a
-// thread of the thread door (fixy/os/ThreadTasks.h), the read of the
-// timestamp counter of the trap door (fixy/os/CounterTrap.h), and the read of
-// the auxiliary vector (foundation/os/Auxiliary.h).
+// transparent huge pages of the page door (fixy/os/Pages.h), the name and the
+// timer slack of a thread of the thread door (fixy/os/ThreadTasks.h), the read
+// of the timestamp counter of the trap door (fixy/os/CounterTrap.h), and the
+// read of the auxiliary vector (foundation/os/Auxiliary.h).
 //
 // The options are the values of <linux/prctl.h> on x86_64 and aarch64.  The
 // door file src/foundation/os/Syscall.cpp compares each one with that header,
@@ -37,6 +37,12 @@ inline constexpr int kPrctlGetThpDisable = 42;
 // The kernel copies at most 15 characters and a zero, as the comm of the
 // thread.
 inline constexpr int kPrctlSetName = 15;
+
+// The option of prctl that sets the timer slack of the calling thread in
+// nanoseconds (PR_SET_TIMERSLACK).  A slack of zero gives the thread the slack
+// that it had at its start, so one nanosecond is the least one.
+inline constexpr int kPrctlSetTimerSlack = 29;
+inline constexpr unsigned long kLeastTimerSlackNanos = 1;
 
 // The options of prctl that read and set what a read of the timestamp counter
 // does (PR_GET_TSC and PR_SET_TSC), and its two states: the read gives the

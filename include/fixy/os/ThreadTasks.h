@@ -163,6 +163,18 @@
 //     thread six system calls: mmap, mprotect, three calls of sigaltstack and
 //     munmap.
 //
+// Timer slack
+//     The kernel can end a sleep later than its deadline by the timer slack of
+//     the thread, so that one interrupt ends more than one sleep.  The preset of
+//     Linux is 50 microseconds, which is long beside a deadline of the base.  So
+//     each thread of the door takes a slack of one nanosecond before its task
+//     runs, with one call of prctl.  Threads that sleep together on one CPU then
+//     take more interrupts.  A thread that the base does not start keeps its
+//     slack.  A new thread has the slack of the thread that starts it, so a
+//     thread that a body starts through another library has the slack of the
+//     body.  A thread of a real-time policy has no slack, and the call changes
+//     nothing for it.
+//
 // Owned thread
 //     start_thread_task starts the thread of one task, and join_thread_task
 //     joins it later through the handle in the task.  The two are the door

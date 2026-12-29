@@ -231,6 +231,8 @@ static_assert(kPrctlSetThpDisable == PR_SET_THP_DISABLE,
 static_assert(kPrctlGetThpDisable == PR_GET_THP_DISABLE,
               "kPrctlGetThpDisable is not PR_GET_THP_DISABLE of <linux/prctl.h>");
 static_assert(kPrctlSetName == PR_SET_NAME, "kPrctlSetName is not PR_SET_NAME of <linux/prctl.h>");
+static_assert(kPrctlSetTimerSlack == PR_SET_TIMERSLACK,
+              "kPrctlSetTimerSlack is not PR_SET_TIMERSLACK of <linux/prctl.h>");
 static_assert(kPrctlGetCounterRead == PR_GET_TSC, "kPrctlGetCounterRead is not PR_GET_TSC of <linux/prctl.h>");
 static_assert(kPrctlSetCounterRead == PR_SET_TSC, "kPrctlSetCounterRead is not PR_SET_TSC of <linux/prctl.h>");
 static_assert(kPrctlGetAuxiliaryVector == PR_GET_AUXV,

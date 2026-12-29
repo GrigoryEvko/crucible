@@ -33,8 +33,8 @@ namespace fixy::thread::detail {
 
 // The calls that the door issues with no context: the read of the policy of
 // the starter at each start, the wait and the wake of a start gate (the wait
-// at a start gate of fixy/os/ThreadTasks.h), and the name of a thread at its
-// start.  The keys come from this grant set.
+// at a start gate of fixy/os/ThreadTasks.h), and the name and the timer slack of
+// a thread at its start.  The keys come from this grant set.
 using start_syscall_atoms =
     ::foundation::reflect::Pack<::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::sched_getattr>,
                                 ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::futex>,
@@ -119,17 +119,29 @@ void cancel_started_tasks(::foundation::core::View<thread_task> started, ::found
     join_thread_tasks(started, alloc);
 }
 
-// The task of a new thread.  The thread sets its alternate signal stack, and
-// it takes its name, so its task reads the name of the call.  It runs its
-// task when the door opens its start gate, and it ends with no task when the
-// door closes the gate.  The thread holds the duty to end its heap for the
-// time of its task (the life of a heap of foundation/alloc/Root.h), and the
-// end of the duty detaches the heap, as the last act of the task.  The stack
-// object ends after the task, and it puts back the alternate stack that the
-// thread had before (the alternate stack of fixy/os/ThreadTasks.h).
+// Gives the calling thread the least timer slack (the timer slack of
+// fixy/os/ThreadTasks.h).  The kernel gives no error for this option.
+void take_least_timer_slack() noexcept {
+    ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::prctl> const key =
+        ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::prctl, start_syscall_atoms>();
+    static_cast<void>(::foundation::os::raw_syscall(::fixy::granted_call(key), ::foundation::os::kPrctlSetTimerSlack,
+                                                    ::foundation::os::kLeastTimerSlackNanos));
+}
+
+// The task of a new thread.  The thread sets its alternate signal stack, and it
+// takes its timer slack before it waits at its start gate, so the call adds
+// nothing to the time from the open gate to the task.  It ends with no task when
+// the door closes the gate.  When the door opens it, the thread takes its name,
+// so its task reads the name of the call, and it runs the task.  The thread
+// holds the duty to end its heap for the time of its task (the life of a heap of
+// foundation/alloc/Root.h), and the end of the duty detaches the heap, as the
+// last act of the task.  The stack object ends after the task, and it puts back
+// the alternate stack that the thread had before (the alternate stack of
+// fixy/os/ThreadTasks.h).
 void run_task_on_thread(thread_task& task) noexcept {
     [[maybe_unused]] ::fixy::signal::ThreadSignalStack const signal_stack =
         ::fixy::signal::ThreadSignalStack::install_on_calling_thread();
+    take_least_timer_slack();
     if (wait_at_start_gate(task) == StartGate::cancel) return;
     if (task.name != nullptr && task.name->is_named()) {
         name_calling_thread(*task.name);

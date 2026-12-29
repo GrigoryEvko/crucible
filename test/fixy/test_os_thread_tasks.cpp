@@ -37,6 +37,7 @@
 #include <foundation/os/File.h>
 #include <foundation/os/PageSource.h>
 #include <foundation/os/PathText.h>
+#include <foundation/os/PrctlWords.h>
 #include <foundation/os/SchedWords.h>
 #include <foundation/Transfer.h>
 #include <foundation/core/Region.h>
@@ -61,12 +62,14 @@ struct ThreadFacts {
     std::uint64_t first_cpu = 0;
     // The second CPU of the mask, or the first one when the mask holds one.
     std::uint64_t second_cpu = 0;
+    std::uint64_t timer_slack_nanos = 0;
 };
 
 }  // namespace
 
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE[read-calling-thread-facts]: the C library reports the attributes of the calling thread")
 #include <pthread.h>
+#include <sys/prctl.h>
 
 namespace {
 
@@ -93,6 +96,8 @@ ThreadFacts read_calling_thread_facts() noexcept {
             ++found;
         }
     }
+    facts.timer_slack_nanos =
+        ::fixy::narrow<std::uint64_t>(::prctl(PR_GET_TIMERSLACK, 0, 0, 0, 0)).expect("a thread has a timer slack");
     return facts;
 }
 
@@ -710,6 +715,21 @@ void test_default_options() {
     CRUCIBLE_FATAL_INVARIANT(worker_facts.first_cpu == main_facts.first_cpu);
 }
 
+// Each thread of the door has the least timer slack, and the thread that starts it keeps its
+// own.  Linux gives the first thread of a process a slack of 50 microseconds, or the one of
+// the thread that started the process.
+void test_each_thread_has_the_least_timer_slack() {
+    std::uint64_t const own_slack = read_calling_thread_facts().timer_slack_nanos;
+    auto first = []() noexcept { return read_calling_thread_facts(); };
+    auto second = []() noexcept { return read_calling_thread_facts(); };
+    auto [first_facts, second_facts] =
+        ::fixy::thread::run_joined(WorkerCtx{eff::testing::bg()}, ThreadOptions{}, std::move(first), std::move(second))
+            .expect("the door starts two threads with the default options");
+    CRUCIBLE_FATAL_INVARIANT(first_facts.timer_slack_nanos == ::foundation::os::kLeastTimerSlackNanos);
+    CRUCIBLE_FATAL_INVARIANT(second_facts.timer_slack_nanos == ::foundation::os::kLeastTimerSlackNanos);
+    CRUCIBLE_FATAL_INVARIANT(read_calling_thread_facts().timer_slack_nanos == own_slack);
+}
+
 // The facts of a thread that the options below started.
 void expect_probe_options(ThreadFacts const& facts, ThreadOptions const& options, ThreadFacts const& main_facts) {
     ThreadFacts expected_name{};
@@ -1225,6 +1245,7 @@ int main() {
     test_each_index_runs_beside_the_continuation();
     test_a_count_past_the_padded_list_limit_runs_each_index();
     test_default_options();
+    test_each_thread_has_the_least_timer_slack();
     test_each_option_reaches_each_thread();
     test_each_stage_takes_its_name();
     test_one_cpu_each();
