@@ -16,9 +16,9 @@ enum class Kind : std::uint8_t {
     second = 2
 };
 struct Header {
-    Kind kind;
-    bool is_final;
-    std::uint16_t count;
+    Kind kind = Kind::first;
+    bool is_final = false;
+    std::uint16_t count = 0;
 };
 }  // namespace
 
