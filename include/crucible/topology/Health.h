@@ -1,5 +1,41 @@
 #pragma once
 
+// The health of the peers of a node, from the samples that the node got.
+//
+// No evidence is not health
+//   A peer has up to five sources: its heartbeat, its temperature, its ECC
+//   counters, its drop counters and its wear.  The scorer needs a sample of each
+//   source that the peer has and that the policy weighs.  While one is missing, the
+//   score has no value.  The state is then the worst one that the samples prove
+//   whatever the missing ones would say, and Unknown when they prove none.  So no
+//   peer reads as healthy because nobody measured it.
+//
+//   A source with no sample yet and a source that the device does not have are two
+//   facts.  A new peer has each source, so a missing sample shows.  declare_sources
+//   states the sources of a device that has fewer, such as a port with no wear.
+//   A policy that gives a source the weight 0 does not ask for it at any peer.  A
+//   sample of such a source still counts when it shows a critical fault.
+//
+// Evidence of a source
+//   A temperature and a wear level tell a fact at their first sample.  A counter
+//   counts since the start of its device, so its first sample is only a baseline,
+//   and the next ones tell what happened after it.  A counter that goes back comes
+//   from a device that started again, so it is a new baseline.  A compute reads what
+//   the counters counted since the last compute that gave a state, over each sample
+//   after it.  Thus a compute that ends as Unknown loses no error.  Drop counters with
+//   no packet and no drop in that time tell nothing about the link.  With drops and no
+//   packet, the link lost everything.
+//
+// Grade of a snapshot
+//   The grade is the age of the oldest sample that the score uses, in positions of
+//   the sequence of the producer.  A compute makes no sample younger.  It reads the
+//   suspicion value anew from the time, so that value has the position of the compute.
+//
+//   The scorer does not decide which grade is too old.  Its consumer does, because it
+//   knows the period of its samples.  An old grade takes away good news only: Healthy
+//   and Recovered count as Unknown then.  A bad state counts at each grade, because a
+//   peer that died gives no more samples, and its old ones are the last word about it.
+
 #include <crucible/cog/CogIdentity.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -23,12 +59,35 @@ namespace crucible::topology {
 
 // foundation::core::enum_name_text gives the log spelling of both enums.
 enum class HealthState : std::uint8_t {
-    Healthy = 0,
-    Suspect = 1,
-    Quarantined = 2,
-    Recovered = 3,
-    Permanent = 4,
+    Unknown = 0,
+    Healthy = 1,
+    Suspect = 2,
+    Quarantined = 3,
+    Recovered = 4,
+    Permanent = 5,
 };
+
+// A source of evidence about a peer.
+enum class HealthSource : std::uint32_t {
+    Heartbeat = 1u << 0,
+    Thermal = 1u << 1,
+    Ecc = 1u << 2,
+    Drops = 1u << 3,
+    Wear = 1u << 4,
+};
+
+using HealthSources = ::fixy::Bits<HealthSource>;
+
+// Each source.
+[[nodiscard]] constexpr HealthSources each_health_source() noexcept {
+    HealthSources sources{};
+    sources.set(HealthSource::Heartbeat);
+    sources.set(HealthSource::Thermal);
+    sources.set(HealthSource::Ecc);
+    sources.set(HealthSource::Drops);
+    sources.set(HealthSource::Wear);
+    return sources;
+}
 
 enum class HealthIssue : std::uint32_t {
     PhiSuspect = 1u << 0,
@@ -70,11 +129,12 @@ public:
     constexpr auto operator<=>(PhiMilli const&) const noexcept = default;
 };
 
+// The score of a peer, from 0 for a failed one to 1000 for a perfect one.  It has no
+// default, so each score comes from evidence or from a policy.
 class [[nodiscard]] HealthScore {
-    std::uint16_t value_ = 1000;
+    std::uint16_t value_;
 
 public:
-    constexpr HealthScore() noexcept = default;
     explicit constexpr HealthScore(std::uint16_t value) noexcept
         : value_{value > 1000u ? std::uint16_t{1000} : value} {}
 
@@ -140,22 +200,25 @@ struct WearSample {
     std::uint64_t sequence = 0;
 };
 
+// The state of a peer at one compute.  A measure with no evidence has no value.
 struct HealthSnapshot {
     cog::Uuid cog_uuid{};
-    HealthState state = HealthState::Healthy;
-    HealthScore score{};
-    PhiMilli phi{};
+    HealthState state = HealthState::Unknown;
+    ::fixy::Option<HealthScore> score{};
+    ::fixy::Option<PhiMilli> phi{};
     ::fixy::Bits<HealthIssue> issues{};
-    std::uint32_t drop_rate_ppm = 0;
-    std::uint32_t wear_used_ppm = 0;
+    // The sources that the score needs and that gave no evidence yet.
+    HealthSources missing{};
+    ::fixy::Option<std::uint32_t> drop_rate_ppm{};
+    ::fixy::Option<std::uint32_t> wear_used_ppm{};
     std::uint64_t sequence = 0;
 };
 
 struct HealthDeltaEvent {
     cog::Uuid cog_uuid{};
-    HealthState from = HealthState::Healthy;
-    HealthState to = HealthState::Healthy;
-    HealthScore score{};
+    HealthState from = HealthState::Unknown;
+    HealthState to = HealthState::Unknown;
+    ::fixy::Option<HealthScore> score{};
     ::fixy::Bits<HealthIssue> issues{};
     std::uint64_t sequence = 0;
 };
@@ -197,13 +260,46 @@ namespace detail {
     return static_cast<std::uint32_t>(scaled_quotient + scaled_remainder);
 }
 
-[[nodiscard]] constexpr std::uint16_t normalized_weight(HealthWeights weights) noexcept {
-    std::uint32_t const sum =
-        static_cast<std::uint32_t>(weights.phi) + weights.thermal + weights.ecc + weights.drop + weights.wear;
-    if (sum == 0) {
-        return std::uint16_t{1};
+// The weight of source in weights.
+[[nodiscard]] constexpr std::uint16_t weight_of(HealthWeights const& weights, HealthSource source) noexcept {
+    switch (source) {
+        case HealthSource::Heartbeat:
+            return weights.phi;
+        case HealthSource::Thermal:
+            return weights.thermal;
+        case HealthSource::Ecc:
+            return weights.ecc;
+        case HealthSource::Drops:
+            return weights.drop;
+        case HealthSource::Wear:
+            return weights.wear;
+        default:
+            return 0;
     }
-    return static_cast<std::uint16_t>(clamp_u32(sum, UINT16_MAX));
+}
+
+// The five sources, for a walk over them.
+inline constexpr ::fixy::FixedArray<HealthSource, 5> kHealthSources{
+    HealthSource::Heartbeat, HealthSource::Thermal, HealthSource::Ecc, HealthSource::Drops, HealthSource::Wear};
+
+// The sources of owned that weights gives a weight above zero: the ones that a score
+// needs.
+[[nodiscard]] constexpr HealthSources weighed_sources(HealthWeights const& weights, HealthSources owned) noexcept {
+    HealthSources weighed{};
+    for (HealthSource const source : kHealthSources) {
+        if (owned.test(source) && weight_of(weights, source) != 0) weighed.set(source);
+    }
+    return weighed;
+}
+
+// The share of the drops in all that a link got between two samples, in parts of a
+// million, or no value when it got nothing.  Drops with no packet give the whole
+// million.
+[[nodiscard]] constexpr ::fixy::Option<std::uint32_t> drop_share_ppm(std::uint64_t dropped,
+                                                                     std::uint64_t packets) noexcept {
+    std::uint64_t const all = ::fixy::saturating_add(dropped, packets);
+    if (all == 0) return ::fixy::none;
+    return ::fixy::some(scale_ppm(dropped, all));
 }
 
 [[nodiscard]] constexpr std::uint32_t risk_component(std::uint32_t risk, std::uint16_t weight) noexcept {
@@ -288,27 +384,105 @@ template <class Counters>
     return !(is_counter_behind(sample_members, stored_members) || ...);
 }
 
-// Moves `stored` to its peer `sample`.  A monotone counter advances,
-// which a Monotonic admits only forward, and any other member is copied.
-template <class Member>
-constexpr void take_member(Member& stored, Member const& sample) noexcept {
-    if constexpr (IsMonotoneCount<Member>) {
-        stored.advance(sample.get());
-    } else {
-        stored = sample;
+// The last sample of a source that tells a fact at its first sample, and its
+// position in the sequence of the producer.
+template <class Sample>
+struct LevelTrack {
+    ::fixy::Option<Sample> latest{};
+
+    // Takes sample.  False for a sample that is older than the last one.
+    [[nodiscard]] constexpr bool take(Sample const& sample) noexcept {
+        if (is_older(sample.sequence)) return false;
+        static_cast<void>(latest.replace(sample));
+        return true;
     }
+
+    [[nodiscard]] constexpr bool is_older(std::uint64_t sequence) const noexcept {
+        return latest.match([sequence](Sample const& held) noexcept { return sequence < held.sequence; },
+                            []() noexcept { return false; });
+    }
+
+    // The position of the last sample, or no value.
+    [[nodiscard]] constexpr ::fixy::Option<std::uint64_t> position() const noexcept {
+        return latest.match([](Sample const& held) noexcept { return ::fixy::some(held.sequence); },
+                            []() noexcept { return ::fixy::Option<std::uint64_t>{}; });
+    }
+};
+
+// What two counters of a source counted between two samples.
+struct EccChange {
+    std::uint64_t corrected = 0;
+    std::uint64_t uncorrected = 0;
+};
+
+struct DropChange {
+    std::uint64_t packets = 0;
+    std::uint64_t dropped = 0;
+};
+
+// The change from before to after, two samples with no counter behind.  Each sum
+// saturates, so counters of any size give no small change by a wrap.
+[[nodiscard]] constexpr EccChange change_between(EccCounters const& before, EccCounters const& after) noexcept {
+    return EccChange{.corrected = after.corrected.get() - before.corrected.get(),
+                     .uncorrected = after.uncorrected.get() - before.uncorrected.get()};
 }
 
-// Moves every member of `stored` to its peer in `sample`.  The caller
-// proves no_counter_behind(sample, stored) first, so each counter advance
-// holds its precondition.  The structured bindings take every member, as
-// in no_counter_behind.
-template <class Counters>
-constexpr void take_counters(Counters& stored, Counters const& sample) noexcept {
-    auto& [... stored_members] = stored;
-    auto const& [... sample_members] = sample;
-    (take_member(stored_members, sample_members), ...);
+[[nodiscard]] constexpr DropChange change_between(DropCounters const& before, DropCounters const& after) noexcept {
+    return DropChange{.packets =
+                          ::fixy::saturating_add<std::uint64_t>(after.rx_packets.get() - before.rx_packets.get(),
+                                                                after.tx_packets.get() - before.tx_packets.get()),
+                      .dropped = ::fixy::saturating_add<std::uint64_t>(
+                          ::fixy::saturating_add<std::uint64_t>(after.rx_dropped.get() - before.rx_dropped.get(),
+                                                                after.tx_dropped.get() - before.tx_dropped.get()),
+                          after.rx_fifo_errors.get() - before.rx_fifo_errors.get())};
 }
+
+// The sum of two changes.
+[[nodiscard]] constexpr EccChange joined(EccChange const& first, EccChange const& second) noexcept {
+    return EccChange{.corrected = ::fixy::saturating_add(first.corrected, second.corrected),
+                     .uncorrected = ::fixy::saturating_add(first.uncorrected, second.uncorrected)};
+}
+
+[[nodiscard]] constexpr DropChange joined(DropChange const& first, DropChange const& second) noexcept {
+    return DropChange{.packets = ::fixy::saturating_add(first.packets, second.packets),
+                      .dropped = ::fixy::saturating_add(first.dropped, second.dropped)};
+}
+
+// The last sample of a source that counts since the start of its device, and what the
+// source counted since the last compute that gave a state.  With one sample, the track
+// holds a baseline and no change.
+//
+// Samples can come faster than computes.  The change is thus a sum over each sample
+// since that compute, and an error between two of them does not get lost.
+template <class Counters, class Change>
+struct CounterTrack {
+    LevelTrack<Counters> last{};
+    ::fixy::Option<Change> change{};
+    // True when a compute gave a state from the change.  The next sample then starts a new
+    // sum.  A compute with no sample after the last one reads the same change again.
+    bool is_read = false;
+
+    // Takes sample.  False for a sample that is not after the last one: one sample that
+    // comes two times proves nothing about the time after it.  A counter behind its last
+    // value comes from a device that started again.  The sample is then a new baseline,
+    // and it adds nothing to the change.
+    [[nodiscard]] constexpr bool take(Counters const& sample) noexcept {
+        bool const is_after =
+            last.latest.match([&sample](Counters const& held) noexcept { return sample.sequence > held.sequence; },
+                              []() noexcept { return true; });
+        if (!is_after) return false;
+        if (is_read) static_cast<void>(change.take());
+        is_read = false;
+        ::fixy::Option<Counters> const held = last.latest.replace(sample);
+        for (Counters const& prior : held) {
+            if (!no_counter_behind(sample, prior)) continue;
+            Change const step = change_between(prior, sample);
+            change = ::fixy::some(change.match([&step](Change const& sum) noexcept { return joined(sum, step); },
+                                               [&step]() noexcept { return step; }));
+        }
+        return true;
+    }
+};
 
 // Internal to the scorer: it owns the only instance, and the scorer's
 // mint is the only way to reach one.
@@ -325,6 +499,8 @@ class PhiAccrualDetector : ::foundation::Pinned<PhiAccrualDetector<MaxPeers, Win
         ::fixy::FixedArray<std::uint64_t, Window> intervals{};
         std::uint16_t count = 0;
         ::fixy::Index<Window> next = ::fixy::index<0>();
+        // The time of the last heartbeat.  has_heartbeat is false before the first one.
+        bool has_heartbeat = false;
         MonotoneCount last_heartbeat_ns = ::fixy::mint_monotonic<std::uint64_t>(0);
         MonotoneCount sequence = ::fixy::mint_monotonic<std::uint64_t>(0);
     };
@@ -374,10 +550,15 @@ public:
                 [] { return false; });
     }
 
-    [[nodiscard]] PhiMilli suspicion_phi(cog::CogIdentity const& peer, std::uint64_t now_ns) const noexcept {
-        return find_peer_slot(slots_, peer.uuid)
-            .map([&](::fixy::Index<MaxPeers> index) { return suspicion_phi_of(slots_.at(index), now_ns); })
-            .value_or(PhiMilli{0});
+    // The suspicion value of peer at now_ns, or no value for a peer that never gave a
+    // heartbeat.
+    [[nodiscard]] constexpr ::fixy::Option<PhiMilli> suspicion_phi(cog::CogIdentity const& peer,
+                                                                   std::uint64_t now_ns) const noexcept {
+        return find_peer_slot(slots_, peer.uuid).and_then([&](::fixy::Index<MaxPeers> index) {
+            Slot const& slot = slots_.at(index);
+            if (!slot.has_heartbeat) return ::fixy::Option<PhiMilli>{};
+            return ::fixy::some(suspicion_phi_of(slot, now_ns));
+        });
     }
 
 private:
@@ -387,21 +568,22 @@ private:
         if (observed_ns < prior) {
             return false;
         }
-        if (prior != 0 && observed_ns > prior) {
+        if (slot.has_heartbeat && observed_ns > prior) {
             slot.intervals.set(slot.next, observed_ns - prior);
             slot.next = slot.next.next_cyclic();
             if (slot.count < Window) {
                 ++slot.count;
             }
         }
+        slot.has_heartbeat = true;
         slot.last_heartbeat_ns.advance(observed_ns);
         static_cast<void>(slot.sequence.try_advance(sequence));
         return true;
     }
 
-    [[nodiscard]] PhiMilli suspicion_phi_of(Slot const& slot, std::uint64_t now_ns) const noexcept {
+    [[nodiscard]] constexpr PhiMilli suspicion_phi_of(Slot const& slot, std::uint64_t now_ns) const noexcept {
         std::uint64_t const last = slot.last_heartbeat_ns.get();
-        if (last == 0 || now_ns <= last) {
+        if (now_ns <= last) {
             return PhiMilli{0};
         }
 
@@ -436,19 +618,16 @@ class CompositeHealthScorer : ::foundation::Pinned<CompositeHealthScorer<MaxPeer
     struct Slot {
         bool occupied = false;
         cog::CogIdentity peer{};
-        HealthState state = HealthState::Healthy;
+        // The sources that the peer has.
+        HealthSources sources = each_health_source();
+        HealthState state = HealthState::Unknown;
+        // The last state other than Unknown, from which a recovery is judged.
+        HealthState known_state = HealthState::Unknown;
         HealthSnapshot last_snapshot{};
-        ThermalSample thermal{};
-        EccCounters ecc{};
-        EccCounters prior_ecc{};
-        DropCounters drops{};
-        DropCounters prior_drops{};
-        WearSample wear{};
-        bool has_thermal = false;
-        bool has_ecc = false;
-        bool has_drops = false;
-        bool has_wear = false;
-        MonotoneCount sequence = ::fixy::mint_monotonic<std::uint64_t>(0);
+        detail::LevelTrack<ThermalSample> thermal{};
+        detail::CounterTrack<EccCounters, detail::EccChange> ecc{};
+        detail::CounterTrack<DropCounters, detail::DropChange> drops{};
+        detail::LevelTrack<WearSample> wear{};
         MonotoneCount transition_count = ::fixy::mint_monotonic<std::uint64_t>(0);
     };
 
@@ -476,27 +655,51 @@ class CompositeHealthScorer : ::foundation::Pinned<CompositeHealthScorer<MaxPeer
         return claimed;
     }
 
-    // The snapshot for a peer the scorer has no slot for: quarantined,
-    // scored zero and flagged as missing.  No sample of the peer exists, so
-    // the snapshot has the infinite grade.
+    // The snapshot for a peer the scorer has no slot for: unknown, with each source
+    // missing.  No sample of the peer exists, so the snapshot has the infinite grade.
     [[nodiscard]] static constexpr ::fixy::Stale<HealthSnapshot>
     missing_snapshot(cog::CogIdentity const& peer, ::fixy::SequenceSource const& sequences) noexcept {
         HealthSnapshot missing{};
         missing.cog_uuid = peer.uuid;
-        missing.state = HealthState::Quarantined;
-        missing.score = HealthScore{0};
         missing.issues.set(HealthIssue::MissingSample);
+        missing.missing = each_health_source();
         missing.sequence = sequences.stamp().position();
         return ::fixy::Stale<HealthSnapshot>::at_infinity(missing);
     }
 
-    // The last snapshot of the slot, at the grade of its newest sample: the
+    // The position of the oldest sample of slot that the score uses (the grade of a
+    // snapshot), or no value when it uses none.
+    [[nodiscard]] constexpr ::fixy::Option<std::uint64_t> oldest_position(Slot const& slot) const noexcept {
+        HealthSources const used = detail::weighed_sources(policy_.weights, slot.sources);
+        ::fixy::Option<std::uint64_t> oldest{};
+        auto const take = [&used, &oldest](HealthSource source, ::fixy::Option<std::uint64_t> position) noexcept {
+            if (!used.test(source)) return;
+            for (std::uint64_t const sampled : position) {
+                oldest = ::fixy::some(
+                    oldest.match([sampled](std::uint64_t held) noexcept { return ::fixy::min(held, sampled); },
+                                 [sampled]() noexcept { return sampled; }));
+            }
+        };
+        // The last compute read the suspicion value, so its position is the one of the value.
+        take(HealthSource::Heartbeat,
+             slot.last_snapshot.phi.match(
+                 [position = slot.last_snapshot.sequence](PhiMilli) noexcept { return ::fixy::some(position); },
+                 []() noexcept { return ::fixy::Option<std::uint64_t>{}; }));
+        take(HealthSource::Thermal, slot.thermal.position());
+        take(HealthSource::Ecc, slot.ecc.last.position());
+        take(HealthSource::Drops, slot.drops.last.position());
+        take(HealthSource::Wear, slot.wear.position());
+        return oldest;
+    }
+
+    // The last snapshot of the slot, at the grade of its oldest sample: the
     // distance from the position of the sample to the current position of
     // the source.  A sample of a position that the source has not reached
-    // has the infinite grade.
-    [[nodiscard]] static constexpr ::fixy::Stale<HealthSnapshot>
-    graded_last_snapshot(Slot const& slot, ::fixy::SequenceSource const& sequences) noexcept {
-        return sequences.stamp_at(slot.sequence.get())
+    // has the infinite grade, and so has a slot with no sample.
+    [[nodiscard]] constexpr ::fixy::Stale<HealthSnapshot>
+    graded_last_snapshot(Slot const& slot, ::fixy::SequenceSource const& sequences) const noexcept {
+        return oldest_position(slot)
+            .and_then([&sequences](std::uint64_t position) noexcept { return sequences.stamp_at(position); })
             .match(
                 [&](::fixy::SequenceStamp sampled) {
                     return ::fixy::Stale<HealthSnapshot>::at(slot.last_snapshot, sequences, sampled);
@@ -513,120 +716,138 @@ class CompositeHealthScorer : ::foundation::Pinned<CompositeHealthScorer<MaxPeer
         }
     }
 
-    [[nodiscard]] constexpr std::uint32_t thermal_risk(Slot const& slot,
-                                                       ::fixy::Bits<HealthIssue>& issues) const noexcept {
-        if (!slot.has_thermal) {
-            issues.set(HealthIssue::MissingSample);
-            return 0;
+    using Issues = ::fixy::Bits<HealthIssue>;
+
+    // The risk of a source is a value from 0 to 1000, or no value for no evidence.
+    using Risk = ::fixy::Option<std::uint32_t>;
+
+    // The risk of a suspicion value.
+    [[nodiscard]] constexpr std::uint32_t phi_risk(PhiMilli phi, Issues& issues) const noexcept {
+        if (phi.raw() >= policy_.quarantine_phi.raw()) {
+            issues.set(HealthIssue::PhiQuarantine);
+        } else if (phi.raw() >= policy_.suspect_phi.raw()) {
+            issues.set(HealthIssue::PhiSuspect);
         }
+        std::uint32_t const quarantine_milli = ::fixy::max(policy_.quarantine_phi.raw(), std::uint32_t{1});
+        return detail::clamp_u32((std::uint64_t{phi.raw()} * 1000u) / quarantine_milli, 1000u);
+    }
+
+    [[nodiscard]] constexpr std::uint32_t thermal_risk(ThermalSample const& thermal, Issues& issues) const noexcept {
         std::uint32_t risk = 0;
-        if (slot.thermal.temperature_millicelsius >= policy_.thermal_critical_millicelsius) {
+        if (thermal.temperature_millicelsius >= policy_.thermal_critical_millicelsius) {
             issues.set(HealthIssue::ThermalCritical);
             risk = 1000;
-        } else if (slot.thermal.temperature_millicelsius >= policy_.thermal_warn_millicelsius) {
+        } else if (thermal.temperature_millicelsius >= policy_.thermal_warn_millicelsius) {
             issues.set(HealthIssue::ThermalWarn);
             auto const delta =
-                static_cast<std::uint32_t>(slot.thermal.temperature_millicelsius - policy_.thermal_warn_millicelsius);
+                static_cast<std::uint32_t>(thermal.temperature_millicelsius - policy_.thermal_warn_millicelsius);
             auto const thermal_band = policy_.thermal_critical_millicelsius - policy_.thermal_warn_millicelsius;
             auto const span = static_cast<std::uint32_t>(thermal_band < 1 ? 1 : thermal_band);
             risk = detail::clamp_u32(500u + detail::clamp_u32((static_cast<std::uint64_t>(delta) * 500u) / span, 500u),
                                      1000u);
         }
-        if (slot.thermal.clock_degraded_pct >= policy_.clock_degraded_pct) {
+        if (thermal.clock_degraded_pct >= policy_.clock_degraded_pct) {
             issues.set(HealthIssue::ClockDegraded);
             std::uint32_t const clock_risk =
-                detail::clamp_u32(static_cast<std::uint32_t>(slot.thermal.clock_degraded_pct) * 10u, 1000u);
+                detail::clamp_u32(static_cast<std::uint32_t>(thermal.clock_degraded_pct) * 10u, 1000u);
             risk = risk < clock_risk ? clock_risk : risk;
         }
         return risk;
     }
 
-    [[nodiscard]] constexpr std::uint32_t ecc_risk(Slot const& slot, ::fixy::Bits<HealthIssue>& issues) const noexcept {
-        if (!slot.has_ecc) {
-            issues.set(HealthIssue::MissingSample);
-            return 0;
-        }
-        std::uint64_t const uncorrected = slot.ecc.uncorrected.get();
-        if (uncorrected > slot.prior_ecc.uncorrected.get()) {
+    // The risk of the errors that the counters counted.
+    [[nodiscard]] constexpr std::uint32_t ecc_risk(detail::EccChange const& change, Issues& issues) const noexcept {
+        if (change.uncorrected != 0) {
             issues.set(HealthIssue::UncorrectedEcc);
             return 1000;
         }
-        std::uint64_t const corrected_delta = slot.ecc.corrected.get() - slot.prior_ecc.corrected.get();
-        if (corrected_delta >= policy_.corrected_ecc_warn_delta) {
+        if (change.corrected >= policy_.corrected_ecc_warn_delta) {
             issues.set(HealthIssue::CorrectedEccTrend);
             // The sum saturates in 64 bits before the clamp.  A delta of any
             // size then gives the maximum risk, and no wrap gives a low one.
             std::uint64_t const trend_risk = ::fixy::saturating_add<std::uint64_t>(
-                400u, ::fixy::saturating_mul<std::uint64_t>(corrected_delta, 10u));
+                400u, ::fixy::saturating_mul<std::uint64_t>(change.corrected, 10u));
             return detail::clamp_u32(trend_risk, 1000u);
         }
         return 0;
     }
 
-    [[nodiscard]] constexpr std::uint32_t drop_risk(Slot const& slot, ::fixy::Bits<HealthIssue>& issues,
-                                                    std::uint32_t& out_ppm) const noexcept {
-        if (!slot.has_drops) {
-            issues.set(HealthIssue::MissingSample);
-            out_ppm = 0;
-            return 0;
-        }
-        std::uint64_t const packets = (slot.drops.rx_packets.get() - slot.prior_drops.rx_packets.get())
-                                    + (slot.drops.tx_packets.get() - slot.prior_drops.tx_packets.get());
-        std::uint64_t const dropped = (slot.drops.rx_dropped.get() - slot.prior_drops.rx_dropped.get())
-                                    + (slot.drops.tx_dropped.get() - slot.prior_drops.tx_dropped.get())
-                                    + (slot.drops.rx_fifo_errors.get() - slot.prior_drops.rx_fifo_errors.get());
-        out_ppm = detail::scale_ppm(dropped, packets);
-        if (out_ppm >= policy_.drop_critical_ppm) {
+    [[nodiscard]] constexpr std::uint32_t drop_risk(std::uint32_t drop_ppm, Issues& issues) const noexcept {
+        if (drop_ppm >= policy_.drop_critical_ppm) {
             issues.set(HealthIssue::DropRateCritical);
             return 1000;
         }
-        if (out_ppm >= policy_.drop_warn_ppm) {
+        if (drop_ppm >= policy_.drop_warn_ppm) {
             issues.set(HealthIssue::DropRateWarn);
             std::uint32_t const drop_band = policy_.drop_critical_ppm - policy_.drop_warn_ppm;
             std::uint32_t const span = drop_band == 0 ? 1u : drop_band;
-            return detail::clamp_u32(400u + ((out_ppm - policy_.drop_warn_ppm) * 600u) / span, 1000u);
+            return detail::clamp_u32(400u + ((drop_ppm - policy_.drop_warn_ppm) * 600u) / span, 1000u);
         }
         return 0;
     }
 
-    [[nodiscard]] constexpr std::uint32_t wear_risk(Slot const& slot,
-                                                    ::fixy::Bits<HealthIssue>& issues) const noexcept {
-        if (!slot.has_wear) {
-            return 0;
-        }
-        if (slot.wear.used_ppm >= policy_.wear_critical_ppm) {
+    [[nodiscard]] constexpr std::uint32_t wear_risk(WearSample const& wear, Issues& issues) const noexcept {
+        if (wear.used_ppm >= policy_.wear_critical_ppm) {
             issues.set(HealthIssue::WearCritical);
             return 1000;
         }
-        if (slot.wear.used_ppm >= policy_.wear_warn_ppm) {
+        if (wear.used_ppm >= policy_.wear_warn_ppm) {
             issues.set(HealthIssue::WearWarn);
             std::uint32_t const wear_band = policy_.wear_critical_ppm - policy_.wear_warn_ppm;
             std::uint32_t const span = wear_band == 0 ? 1u : wear_band;
-            return detail::clamp_u32(300u + ((slot.wear.used_ppm - policy_.wear_warn_ppm) * 700u) / span, 1000u);
+            return detail::clamp_u32(300u + ((wear.used_ppm - policy_.wear_warn_ppm) * 700u) / span, 1000u);
         }
         return 0;
     }
 
-    [[nodiscard]] constexpr HealthState next_state(HealthState current, HealthSnapshot const& snapshot) const noexcept {
-        if (current == HealthState::Permanent) {
+    // The sum of the risks of the sources that a score needs.  A source with no
+    // evidence counts as no risk in best_score, so no evidence that comes later can
+    // give a higher score than best_score.
+    struct RiskSum {
+        HealthSources needed{};
+        HealthSources missing{};
+        std::uint64_t weighted = 0;
+        std::uint32_t weight = 0;
+
+        constexpr void add(HealthSource source, HealthWeights const& weights, Risk risk) noexcept {
+            if (!needed.test(source)) return;
+            std::uint16_t const source_weight = detail::weight_of(weights, source);
+            weight += source_weight;
+            risk.match([this, source_weight](
+                           std::uint32_t value) noexcept { weighted += detail::risk_component(value, source_weight); },
+                       [this, source]() noexcept { missing.set(source); });
+        }
+
+        [[nodiscard]] constexpr HealthScore best_score() const noexcept {
+            std::uint64_t const risk = weight == 0 ? 0 : weighted / weight;
+            return HealthScore{static_cast<std::uint16_t>(1000u - detail::clamp_u32(risk, 1000u))};
+        }
+    };
+
+    // The state that the evidence of snapshot proves.  best is the highest score that
+    // the missing sources leave open.  A bad state needs only the evidence for it, and
+    // Healthy and Recovered need a score.
+    [[nodiscard]] constexpr HealthState next_state(HealthState known, HealthSnapshot const& snapshot,
+                                                   HealthScore best) const noexcept {
+        if (known == HealthState::Permanent) {
             return HealthState::Permanent;
         }
         if (snapshot.issues.test(HealthIssue::UncorrectedEcc) || snapshot.issues.test(HealthIssue::ThermalCritical)
             || snapshot.issues.test(HealthIssue::WearCritical)) {
             return HealthState::Permanent;
         }
-        if (snapshot.phi.raw() >= policy_.quarantine_phi.raw()
-            || snapshot.score.raw() < policy_.quarantine_below.raw()) {
+        if (snapshot.issues.test(HealthIssue::PhiQuarantine) || best.raw() < policy_.quarantine_below.raw()) {
             return HealthState::Quarantined;
         }
-        if (snapshot.phi.raw() >= policy_.suspect_phi.raw() || snapshot.score.raw() < policy_.suspect_below.raw()) {
+        if (snapshot.issues.test(HealthIssue::PhiSuspect) || best.raw() < policy_.suspect_below.raw()) {
             return HealthState::Suspect;
         }
-        if ((current == HealthState::Suspect || current == HealthState::Quarantined)
-            && snapshot.score.raw() >= policy_.recovered_at_or_above.raw()) {
-            return HealthState::Recovered;
+        if (snapshot.score.is_none()) {
+            return HealthState::Unknown;
         }
-        return HealthState::Healthy;
+        bool const was_bad = known == HealthState::Suspect || known == HealthState::Quarantined;
+        return was_bad && best.raw() >= policy_.recovered_at_or_above.raw() ? HealthState::Recovered
+                                                                            : HealthState::Healthy;
     }
 
 public:
@@ -637,20 +858,32 @@ public:
         return phi_.record_heartbeat(ctx, peer, observed_ns, sequence) && claim(peer).is_some();
     }
 
+    // States the sources that the device of peer has.  A source that it does not have
+    // is no missing sample, and the score weighs the others alone.  False when each
+    // slot holds another peer.
+    template <::foundation::effects::IsCtx Ctx>
+        requires CtxFitsHealthUpdate<Ctx>
+    [[nodiscard]] constexpr bool declare_sources(Ctx const&, cog::CogIdentity const& peer,
+                                                 HealthSources sources) noexcept {
+        return claim(peer).match(
+            [&](::fixy::Index<MaxPeers> index) {
+                slots_.update(index, [sources](Slot& slot) noexcept { slot.sources = sources; });
+                return true;
+            },
+            [] { return false; });
+    }
+
+    // Each update gives false for a sample that is older than the last one of its
+    // source, and when each slot holds another peer.  A counter sample must be after the
+    // last one, so the same position gives false too.  The positions of two sources are
+    // independent.
     template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsHealthUpdate<Ctx>
     [[nodiscard]] constexpr bool update_thermal(Ctx const&, cog::CogIdentity const& peer,
                                                 ThermalSample sample) noexcept {
         return claim(peer).match(
             [&](::fixy::Index<MaxPeers> index) {
-                return slots_.update(index, [&sample](Slot& slot) noexcept {
-                    if (!slot.sequence.try_advance(sample.sequence)) {
-                        return false;
-                    }
-                    slot.thermal = sample;
-                    slot.has_thermal = true;
-                    return true;
-                });
+                return slots_.update(index, [&sample](Slot& slot) noexcept { return slot.thermal.take(sample); });
             },
             [] { return false; });
     }
@@ -660,16 +893,7 @@ public:
     [[nodiscard]] constexpr bool update_ecc(Ctx const&, cog::CogIdentity const& peer, EccCounters sample) noexcept {
         return claim(peer).match(
             [&](::fixy::Index<MaxPeers> index) {
-                return slots_.update(index, [&sample](Slot& slot) noexcept {
-                    if (!detail::no_counter_behind(sample, slot.ecc) || !slot.sequence.try_advance(sample.sequence)) {
-                        return false;
-                    }
-                    // The prior sample trails the current one, so both only advance.
-                    detail::take_counters(slot.prior_ecc, slot.ecc);
-                    detail::take_counters(slot.ecc, sample);
-                    slot.has_ecc = true;
-                    return true;
-                });
+                return slots_.update(index, [&sample](Slot& slot) noexcept { return slot.ecc.take(sample); });
             },
             [] { return false; });
     }
@@ -679,15 +903,7 @@ public:
     [[nodiscard]] constexpr bool update_drops(Ctx const&, cog::CogIdentity const& peer, DropCounters sample) noexcept {
         return claim(peer).match(
             [&](::fixy::Index<MaxPeers> index) {
-                return slots_.update(index, [&sample](Slot& slot) noexcept {
-                    if (!detail::no_counter_behind(sample, slot.drops) || !slot.sequence.try_advance(sample.sequence)) {
-                        return false;
-                    }
-                    detail::take_counters(slot.prior_drops, slot.drops);
-                    detail::take_counters(slot.drops, sample);
-                    slot.has_drops = true;
-                    return true;
-                });
+                return slots_.update(index, [&sample](Slot& slot) noexcept { return slot.drops.take(sample); });
             },
             [] { return false; });
     }
@@ -700,14 +916,7 @@ public:
         }
         return claim(peer).match(
             [&](::fixy::Index<MaxPeers> index) {
-                return slots_.update(index, [&sample](Slot& slot) noexcept {
-                    if (!slot.sequence.try_advance(sample.sequence)) {
-                        return false;
-                    }
-                    slot.wear = sample;
-                    slot.has_wear = true;
-                    return true;
-                });
+                return slots_.update(index, [&sample](Slot& slot) noexcept { return slot.wear.take(sample); });
             },
             [] { return false; });
     }
@@ -759,44 +968,58 @@ private:
     // transition event, which the caller puts in the ring.
     [[nodiscard]] constexpr HealthStep compute_in(Slot& slot, cog::CogIdentity const& peer, std::uint64_t now_ns,
                                                   ::fixy::SequenceSource const& sequences) const noexcept {
-        std::uint64_t const sequence = sequences.stamp().position();
-        ::fixy::Bits<HealthIssue> issues{};
-        PhiMilli const phi = phi_.suspicion_phi(peer, now_ns);
-        if (phi.raw() >= policy_.quarantine_phi.raw()) {
-            issues.set(HealthIssue::PhiQuarantine);
-        } else if (phi.raw() >= policy_.suspect_phi.raw()) {
-            issues.set(HealthIssue::PhiSuspect);
-        }
+        Issues issues{};
+        ::fixy::Option<PhiMilli> const phi = phi_.suspicion_phi(peer, now_ns);
+        ::fixy::Option<std::uint32_t> const drop_ppm = slot.drops.change.match(
+            [](detail::DropChange const& change) noexcept {
+                return detail::drop_share_ppm(change.dropped, change.packets);
+            },
+            []() noexcept { return ::fixy::Option<std::uint32_t>{}; });
+        ::fixy::Option<std::uint32_t> const wear_ppm =
+            slot.wear.latest.match([](WearSample const& wear) noexcept { return ::fixy::some(wear.used_ppm); },
+                                   []() noexcept { return ::fixy::Option<std::uint32_t>{}; });
 
-        std::uint32_t drop_ppm = 0;
-        std::uint32_t const quarantine_milli = policy_.quarantine_phi.raw();
-        std::uint32_t const phi_risk =
-            detail::clamp_u32((phi.raw() * 1000u) / (quarantine_milli == 0 ? 1u : quarantine_milli), 1000u);
-        std::uint32_t const thermal = thermal_risk(slot, issues);
-        std::uint32_t const ecc = ecc_risk(slot, issues);
-        std::uint32_t const drop = drop_risk(slot, issues, drop_ppm);
-        std::uint32_t const wear = wear_risk(slot, issues);
+        RiskSum sum{.needed = detail::weighed_sources(policy_.weights, slot.sources)};
+        sum.add(HealthSource::Heartbeat, policy_.weights,
+                phi.match([&](PhiMilli value) noexcept { return Risk::some(phi_risk(value, issues)); },
+                          []() noexcept { return Risk{}; }));
+        sum.add(HealthSource::Thermal, policy_.weights,
+                slot.thermal.latest.match(
+                    [&](ThermalSample const& thermal) noexcept { return Risk::some(thermal_risk(thermal, issues)); },
+                    []() noexcept { return Risk{}; }));
+        sum.add(HealthSource::Ecc, policy_.weights,
+                slot.ecc.change.match(
+                    [&](detail::EccChange const& change) noexcept { return Risk::some(ecc_risk(change, issues)); },
+                    []() noexcept { return Risk{}; }));
+        sum.add(HealthSource::Drops, policy_.weights,
+                drop_ppm.match([&](std::uint32_t rate) noexcept { return Risk::some(drop_risk(rate, issues)); },
+                               []() noexcept { return Risk{}; }));
+        sum.add(
+            HealthSource::Wear, policy_.weights,
+            slot.wear.latest.match([&](WearSample const& wear) noexcept { return Risk::some(wear_risk(wear, issues)); },
+                                   []() noexcept { return Risk{}; }));
+        bool const has_each = sum.missing.none() && !sum.needed.none();
+        if (!has_each) issues.set(HealthIssue::MissingSample);
 
-        std::uint32_t const weighted = detail::risk_component(phi_risk, policy_.weights.phi)
-                                     + detail::risk_component(thermal, policy_.weights.thermal)
-                                     + detail::risk_component(ecc, policy_.weights.ecc)
-                                     + detail::risk_component(drop, policy_.weights.drop)
-                                     + detail::risk_component(wear, policy_.weights.wear);
-        std::uint32_t const risk = weighted / detail::normalized_weight(policy_.weights);
-        HealthScore const score{static_cast<std::uint16_t>(1000u - detail::clamp_u32(risk, 1000u))};
-
+        HealthScore const best = sum.best_score();
         HealthSnapshot snapshot{
             .cog_uuid = peer.uuid,
             .state = slot.state,
-            .score = score,
+            .score = has_each ? ::fixy::some(best) : ::fixy::Option<HealthScore>{},
             .phi = phi,
             .issues = issues,
+            .missing = sum.missing,
             .drop_rate_ppm = drop_ppm,
-            .wear_used_ppm = slot.wear.used_ppm,
-            .sequence = sequence,
+            .wear_used_ppm = wear_ppm,
+            .sequence = sequences.stamp().position(),
         };
-        HealthState const new_state = next_state(slot.state, snapshot);
+        HealthState const new_state = next_state(slot.known_state, snapshot, best);
         snapshot.state = new_state;
+        if (new_state != HealthState::Unknown) {
+            slot.known_state = new_state;
+            slot.ecc.is_read = true;
+            slot.drops.is_read = true;
+        }
         ::fixy::Option<HealthDeltaEvent> event{::fixy::none};
         if (new_state != slot.state) {
             event = ::fixy::Option<HealthDeltaEvent>::some(HealthDeltaEvent{
@@ -811,7 +1034,6 @@ private:
             slot.state = new_state;
         }
         slot.last_snapshot = snapshot;
-        static_cast<void>(slot.sequence.try_advance(sequence));
         return HealthStep{.graded = graded_last_snapshot(slot, sequences), .event = event};
     }
 };

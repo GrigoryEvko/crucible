@@ -2,6 +2,7 @@
 
 #include <cstdlib>
 #include <type_traits>
+#include <utility>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
@@ -47,10 +48,11 @@ void run_test(::fixy::TextView name, Body body) {
 
 topology::HealthSnapshot sample_snapshot() noexcept {
     topology::HealthSnapshot snapshot{};
-    snapshot.score = topology::HealthScore{777};
-    snapshot.phi = topology::PhiMilli{1234};
-    snapshot.drop_rate_ppm = 456;
-    snapshot.wear_used_ppm = 789000;
+    snapshot.state = topology::HealthState::Suspect;
+    snapshot.score = ::fixy::some(topology::HealthScore{777});
+    snapshot.phi = ::fixy::some(topology::PhiMilli{1234});
+    snapshot.drop_rate_ppm = ::fixy::some(std::uint32_t{456});
+    snapshot.wear_used_ppm = ::fixy::some(std::uint32_t{789000});
     snapshot.sequence = 42;
     return snapshot;
 }
@@ -134,6 +136,19 @@ void test_snapshot_maps_to_fixed_observation_batch() {
     CRUCIBLE_REQUIRE(batch.at(::fixy::index<2>()).value == 456);
     CRUCIBLE_REQUIRE(batch.at(::fixy::index<3>()).kind == observe::ObservationKind::WearUsedPpm);
     CRUCIBLE_REQUIRE(batch.at(::fixy::index<3>()).value == 789000);
+    CRUCIBLE_REQUIRE(batch.at(::fixy::index<4>()).kind == observe::ObservationKind::HealthState);
+    CRUCIBLE_REQUIRE(batch.at(::fixy::index<4>()).value == std::to_underlying(topology::HealthState::Suspect));
+}
+
+// A measure with no evidence gives the worst number of its kind, so a reader of one slot
+// never takes the peer for healthy.
+void test_no_evidence_gives_the_worst_numbers() {
+    auto const batch = observe::topology_health_observations(7, topology::HealthSnapshot{});
+    CRUCIBLE_REQUIRE(batch.at(::fixy::index<0>()).value == 0);
+    CRUCIBLE_REQUIRE(batch.at(::fixy::index<1>()).value == 1000000);
+    CRUCIBLE_REQUIRE(batch.at(::fixy::index<2>()).value == 1000000);
+    CRUCIBLE_REQUIRE(batch.at(::fixy::index<3>()).value == 1000000);
+    CRUCIBLE_REQUIRE(batch.at(::fixy::index<4>()).value == std::to_underlying(topology::HealthState::Unknown));
 }
 
 void test_publish_updates_dedicated_latest_value_sinks() {
@@ -159,6 +174,7 @@ int main() {
     run_test("metric_id_keeps_each_bit_of_the_peer", test_metric_id_keeps_each_bit_of_the_peer);
     run_test("random_peers_never_share_an_id", test_random_peers_never_share_an_id);
     run_test("snapshot_maps_to_fixed_observation_batch", test_snapshot_maps_to_fixed_observation_batch);
+    run_test("no_evidence_gives_the_worst_numbers", test_no_evidence_gives_the_worst_numbers);
     run_test("publish_updates_dedicated_latest_value_sinks", test_publish_updates_dedicated_latest_value_sinks);
 
     ::fixy::check::pass(kTest, "\n{} passed, {} failed\n", total_passed, total_failed);

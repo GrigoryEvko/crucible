@@ -30,6 +30,7 @@ enum class ObservationKind : std::uint8_t {
     PhiMilli = 7,
     DropRatePpm = 8,
     WearUsedPpm = 9,
+    HealthState = 10,
 };
 
 enum class ObservationSource : std::uint8_t {

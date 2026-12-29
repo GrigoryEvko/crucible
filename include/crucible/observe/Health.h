@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 
 namespace crucible::observe {
 
@@ -16,10 +17,11 @@ enum class HealthMetricSlot : std::uint8_t {
     PhiMilli = 1,
     DropRatePpm = 2,
     WearUsedPpm = 3,
+    State = 4,
 };
 
 // One observation for each slot.
-inline constexpr std::size_t kTopologyHealthObservationCount = 4;
+inline constexpr std::size_t kTopologyHealthObservationCount = 5;
 
 using TopologyHealthObservationSet = ObservationSinks<kTopologyHealthObservationCount>;
 using TopologyHealthObservationBatch = ::fixy::FixedArray<Observation, kTopologyHealthObservationCount>;
@@ -32,22 +34,38 @@ using TopologyHealthObservationBatch = ::fixy::FixedArray<Observation, kTopology
     return pack_metric_id(MetricFamily::TopologyHealth, peer_slot, static_cast<std::uint8_t>(slot));
 }
 
+// The value of a measure of the snapshot that has no evidence.  An observation holds a
+// number and no Option, so such a measure gives the worst number of its kind: the
+// score 0, the largest suspicion value, and the whole million of the two rates.  So
+// no reader of one slot takes the peer for healthy, and the slot State tells Unknown.
+inline constexpr std::uint16_t kNoEvidenceScore = 0;
+inline constexpr std::uint32_t kNoEvidencePhiMilli = 1000000;
+inline constexpr std::uint32_t kNoEvidencePpm = 1000000;
+
 [[nodiscard]] constexpr TopologyHealthObservationBatch
 topology_health_observations(std::uint16_t peer_slot, topology::HealthSnapshot const& snapshot,
                              ObservationSource source = ObservationSource::Runtime) noexcept {
+    auto const score = snapshot.score.match([](topology::HealthScore value) noexcept { return value.raw(); },
+                                            []() noexcept { return kNoEvidenceScore; });
+    auto const phi = snapshot.phi.match([](topology::PhiMilli value) noexcept { return value.raw(); },
+                                        []() noexcept { return kNoEvidencePhiMilli; });
+    auto const ppm_of = [](::fixy::Option<std::uint32_t> rate) noexcept {
+        return std::move(rate).value_or(kNoEvidencePpm);
+    };
     return TopologyHealthObservationBatch{
         make_observation(ObservationKind::HealthScore, source,
-                         topology_health_metric_id(peer_slot, HealthMetricSlot::Score), snapshot.score.raw(),
-                         snapshot.sequence),
+                         topology_health_metric_id(peer_slot, HealthMetricSlot::Score), score, snapshot.sequence),
         make_observation(ObservationKind::PhiMilli, source,
-                         topology_health_metric_id(peer_slot, HealthMetricSlot::PhiMilli), snapshot.phi.raw(),
-                         snapshot.sequence),
+                         topology_health_metric_id(peer_slot, HealthMetricSlot::PhiMilli), phi, snapshot.sequence),
         make_observation(ObservationKind::DropRatePpm, source,
-                         topology_health_metric_id(peer_slot, HealthMetricSlot::DropRatePpm), snapshot.drop_rate_ppm,
-                         snapshot.sequence),
+                         topology_health_metric_id(peer_slot, HealthMetricSlot::DropRatePpm),
+                         ppm_of(snapshot.drop_rate_ppm), snapshot.sequence),
         make_observation(ObservationKind::WearUsedPpm, source,
-                         topology_health_metric_id(peer_slot, HealthMetricSlot::WearUsedPpm), snapshot.wear_used_ppm,
-                         snapshot.sequence),
+                         topology_health_metric_id(peer_slot, HealthMetricSlot::WearUsedPpm),
+                         ppm_of(snapshot.wear_used_ppm), snapshot.sequence),
+        make_observation(ObservationKind::HealthState, source,
+                         topology_health_metric_id(peer_slot, HealthMetricSlot::State),
+                         std::to_underlying(snapshot.state), snapshot.sequence),
     };
 }
 

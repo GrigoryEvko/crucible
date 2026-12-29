@@ -60,7 +60,7 @@ static ::fixy::Stale<topology::HealthSnapshot> graded(topology::HealthSnapshot c
 static ::fixy::Stale<topology::HealthSnapshot> health(std::uint16_t score, topology::HealthState state,
                                                       std::uint64_t sequence, std::uint64_t age = 0) {
     topology::HealthSnapshot out{};
-    out.score = topology::HealthScore{score};
+    out.score = ::fixy::some(topology::HealthScore{score});
     out.state = state;
     out.sequence = sequence;
     return graded(out, age);
@@ -110,14 +110,22 @@ static void test_health_hysteresis() {
 }
 
 // No news is not good news.  A Cog that no fact named is Unknown and gets no work.  A
-// good snapshot that is older than the configuration admits, or that has the infinite
-// grade, changes no state and signals that no data came.
+// snapshot with no evidence changes no state, and neither does a good one that is older
+// than the configuration admits or has the infinite grade.  Each signals that no data
+// came.
 static void test_no_health_data_changes_no_state() {
     warden::QuarantineConfig config = test_config();
     config.most_health_staleness = 5;
     auto policy = warden::mint_quarantine_policy<4>(init_ctx(), config);
     auto target = peer(60);
     CRUCIBLE_TEST_ASSERT(kTest, policy.state(target) == warden::QuarantineState::Unknown);
+    CRUCIBLE_TEST_ASSERT(kTest, policy.current(target).admitted_load_ppm == 0);
+
+    topology::HealthSnapshot unknown{};
+    unknown.sequence = 1;
+    CRUCIBLE_TEST_ASSERT(kTest, policy.on_health_event(bg_ctx(), target, graded(unknown), 100));
+    CRUCIBLE_TEST_ASSERT(kTest, policy.state(target) == warden::QuarantineState::Unknown);
+    CRUCIBLE_TEST_ASSERT(kTest, policy.current(target).signals.test(warden::QuarantineSignal::NoHealthData));
     CRUCIBLE_TEST_ASSERT(kTest, policy.current(target).admitted_load_ppm == 0);
 
     CRUCIBLE_TEST_ASSERT(
@@ -167,6 +175,35 @@ static void test_old_bad_news_still_counts() {
     CRUCIBLE_TEST_ASSERT(kTest, policy.current(target).admitted_load_ppm == 0);
     CRUCIBLE_TEST_ASSERT(kTest, !policy.current(target).signals.test(warden::QuarantineSignal::NoHealthData));
     ::fixy::check::pass(kTest, "  test_old_bad_news_still_counts:          PASSED\n");
+}
+
+// The scorer and the policy together.  A peer is healthy, and then each of its sources
+// stops.  Its samples grow old, its suspicion value grows, and the policy takes its work.
+static void test_a_dead_peer_gets_no_work() {
+    auto scorer = topology::mint_topology_health<::fixy::ColdInitCtx, 1, 4>(init_ctx());
+    auto policy = warden::mint_quarantine_policy<1>(init_ctx(), test_config());
+    ::fixy::SequenceSource sequences = ::fixy::mint_sequence_source(init_ctx());
+    auto target = peer(63);
+    topology::HealthSources sources{};
+    sources.set(topology::HealthSource::Heartbeat);
+    sources.set(topology::HealthSource::Thermal);
+    CRUCIBLE_TEST_ASSERT(kTest, scorer.declare_sources(bg_ctx(), target, sources));
+    CRUCIBLE_TEST_ASSERT(kTest, scorer.record_heartbeat(bg_ctx(), target, 1000));
+    CRUCIBLE_TEST_ASSERT(
+        kTest, scorer.update_thermal(bg_ctx(), target, topology::ThermalSample{.temperature_millicelsius = 40000}));
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         policy.on_health_event(bg_ctx(), target, scorer.compute(target, 1001, sequences), 1001));
+    CRUCIBLE_TEST_ASSERT(kTest, policy.current(target).admitted_load_ppm == 1000000);
+
+    for (unsigned step = 0; step < 100; ++step)
+        static_cast<void>(sequences.advance());
+    std::uint64_t const much_later = 1000000000000;
+    auto const last_word = scorer.compute(target, much_later, sequences);
+    CRUCIBLE_TEST_ASSERT(kTest, last_word.staleness().value == 100);
+    CRUCIBLE_TEST_ASSERT(kTest, policy.on_health_event(bg_ctx(), target, last_word, much_later));
+    CRUCIBLE_TEST_ASSERT(kTest, policy.state(target) == warden::QuarantineState::Quarantined);
+    CRUCIBLE_TEST_ASSERT(kTest, policy.current(target).admitted_load_ppm == 0);
+    ::fixy::check::pass(kTest, "  test_a_dead_peer_gets_no_work:           PASSED\n");
 }
 
 static void test_asymmetric_failure_policy() {
@@ -290,6 +327,7 @@ int main() {
     test_health_hysteresis();
     test_no_health_data_changes_no_state();
     test_old_bad_news_still_counts();
+    test_a_dead_peer_gets_no_work();
     test_asymmetric_failure_policy();
     test_recovery_canary();
     test_permanent_requires_operator_permission();

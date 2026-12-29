@@ -10,10 +10,11 @@
 //
 // No news is not good news. A Cog that no fact named is Unknown and
 // gets no work, and so is a Cog whose facts never proved a state. A
-// good snapshot whose oldest sample is older than the configuration
-// admits is no evidence: the policy keeps what it knew and signals
-// NoHealthData. A bad snapshot counts at each age, because a Cog
-// that died gives no more samples.
+// snapshot with no evidence changes no state: the policy keeps what
+// it knew and signals NoHealthData. A good snapshot whose oldest
+// sample is older than the configuration admits is no evidence
+// either. A bad snapshot counts at each age, because a Cog that died
+// gives no more samples.
 
 #include <crucible/cog/CogIdentity.h>
 #include <crucible/observe/SyntheticProbe.h>
@@ -344,16 +345,20 @@ class QuarantinePolicy : public ::foundation::Pinned<QuarantinePolicy<MaxCogs, M
             signals.set(QuarantineSignal::CriticalHealthIssue);
             return QuarantineState::Quarantined;
         }
-        if (health.state == topology::HealthState::Quarantined
-            || health.score.raw() <= config_.quarantine_at_or_below.raw()) {
+        auto const is_at_or_below = [&health](topology::HealthScore limit) noexcept {
+            return health.score.match(
+                [limit](topology::HealthScore score) noexcept { return score.raw() <= limit.raw(); },
+                []() noexcept { return false; });
+        };
+        if (health.state == topology::HealthState::Quarantined || is_at_or_below(config_.quarantine_at_or_below)) {
             signals.set(QuarantineSignal::HealthQuarantine);
             return QuarantineState::Quarantined;
         }
-        if (health.state == topology::HealthState::Suspect || health.score.raw() <= config_.suspect_at_or_below.raw()) {
+        if (health.state == topology::HealthState::Suspect || is_at_or_below(config_.suspect_at_or_below)) {
             signals.set(QuarantineSignal::HealthSuspect);
             return QuarantineState::Suspect;
         }
-        if (is_too_old_for_good_news(graded)) {
+        if (health.state == topology::HealthState::Unknown || is_too_old_for_good_news(graded)) {
             signals.set(QuarantineSignal::NoHealthData);
             return slot.state;
         }
@@ -386,8 +391,7 @@ public:
                         slot.signals = {};
                         QuarantineState const decided = self.state_from_health(slot, graded, slot.signals);
                         bool const has_data = !slot.signals.test(QuarantineSignal::NoHealthData);
-                        slot.health_score =
-                            has_data ? ::fixy::some(graded.peek().score) : ::fixy::Option<topology::HealthScore>{};
+                        slot.health_score = has_data ? graded.peek().score : ::fixy::Option<topology::HealthScore>{};
                         return decided;
                     });
                     transition_to(index, next, now_ns);
