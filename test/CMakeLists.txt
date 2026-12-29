@@ -936,6 +936,9 @@ crucible_test(test_vessel_entry_slots)
 # on steps that fail at each step in turn: a failed open leaves no live Vigil,
 # no attached allocator and no TLS state.
 crucible_test(test_vessel_session_steps)
+# The positions of the tensors of a call by their storage, against a search
+# through each tensor, on random calls with shared storages.
+crucible_test(test_vessel_storage_positions)
 # The bits of the packed words of the record path: the generation of a
 # storage, the words of a recipe and of a numerics policy, the word of a
 # tensor, the placement word of the overflow digest, the header of the guard

@@ -22,6 +22,7 @@
 #include "replay_api.h"
 #include "session_steps.h"
 #include "storage_generation.h"
+#include "storage_positions.h"
 #include "vigil_handles.h"
 
 #include <fixy/Core.h>
@@ -3014,8 +3015,8 @@ static void list_released_values(CopiedRegion const& region, BoundSources& sourc
 // live_key_of gives the key of the address that the Vigil gives for a slot,
 // storage_at the storage key of the tensor at a position of the call, facts_at
 // its facts, and are_same tells whether two positions hold one tensor.  counts
-// tells how the positions of the call divide (CallTensors).  Linear in the inputs
-// of the ops times the tensors of the call and the views of one slot, and in the
+// tells how the positions of the call divide (CallTensors).  Linear in the tensors
+// of the call, in the inputs of the ops times the views of one slot, and in the
 // asked tensors times the sources.
 template <class LiveKeyOf, class StorageAt, class FactsAt, class AreSame>
 [[nodiscard]] static uint32_t
@@ -3042,6 +3043,11 @@ bind_sources_with(CopiedRegion const& region, CallCounts counts, ReturnedTensor 
         .result_value = 0,
         .result_slot = returned.slot};
     RegionValues values{alloc, region.slot_count, input_total + output_total + more};
+    const StoragePositions storages{alloc, counts.tensors, [&counts, &storage_at](uint32_t position) noexcept {
+                                        return counts.is_asked(position)
+                                                 ? ::fixy::Option<::fixy::AddressKey>{::fixy::none}
+                                                 : storage_at(position);
+                                    }};
     // True when the returned tensor views the storage of a tensor of the call.
     bool is_returned_outside = false;
     // The source that is the returned tensor itself.
@@ -3067,19 +3073,9 @@ bind_sources_with(CopiedRegion const& region, CallCounts counts, ReturnedTensor 
             CRUCIBLE_LET_ELSE(live, vigil.read_external_data(fg, crucible::SlotId{slot}),
                               uint32_t{CRUCIBLE_REPLAY_BINDING});
             const ::fixy::AddressKey live_key = live_key_of(live);
-            uint32_t matches = 0;
-            uint32_t found = 0;
-            for (uint32_t candidate = 0; candidate < counts.tensors; ++candidate) {
-                if (counts.is_asked(candidate)) continue;
-                const ::fixy::Option<::fixy::AddressKey> key = storage_at(candidate);
-                const bool is_match =
-                    key.is_some_and([&live_key](::fixy::AddressKey const& held) noexcept { return held == live_key; });
-                if (!is_match) continue;
-                ++matches;
-                found = candidate;
-            }
-            if (matches == 0) return CRUCIBLE_REPLAY_BINDING;
-            if (matches > 1) return CRUCIBLE_REPLAY_AMBIGUOUS;
+            CRUCIBLE_LET_ELSE(match, storages.find(live_key), uint32_t{CRUCIBLE_REPLAY_BINDING});
+            if (!match.is_only) return CRUCIBLE_REPLAY_AMBIGUOUS;
+            const uint32_t found = match.position;
             const CallTensorFacts facts = facts_at(found);
             if (!facts.is_described || !has_same_view(facts.layout, view)) return CRUCIBLE_REPLAY_BINDING;
             if ((facts.place.scalars.grad_bits & grad_state::HAS_TANGENT) != 0) return CRUCIBLE_REPLAY_BINDING;
@@ -4132,7 +4128,7 @@ static void drop_plan(PlanPlace place) noexcept {
 // The values of the ops of a region, the sources of the values that no op
 // makes, and the value of the returned tensor, into out, and DONE.
 // bind_sources_with decides, and this function reads the tensors of the call
-// for it.  Linear in the inputs of the ops times the tensors of the call.
+// for it, with the bounds of that function.
 [[nodiscard]] static uint32_t bind_sources(CopiedRegion const& region, CallTensors const& block, crucible::Vigil& vigil,
                                            crucible::VigilFgCtx const& fg, ::foundation::effects::Alloc alloc,
                                            BoundSources& out) {
@@ -4153,8 +4149,8 @@ static void drop_plan(PlanPlace place) noexcept {
 // The plan of the active region for the tensors of one call (prepare_replay)
 // into plan, and DONE, or the outcome that refuses it.  draws tells of the
 // generator across the followed forward.  status takes the refused op and
-// whether an op of the plan can draw.  Linear in the ops of the region, the
-// arguments of each, and the inputs times the tensors of the call.
+// whether an op of the plan can draw.  Linear in the ops of the region and the
+// arguments of each, and then the bounds of bind_sources_with.
 [[nodiscard]] static uint32_t prepare_plan(CopiedRegion const& region, CallTensors const& block, crucible::Vigil& vigil,
                                            crucible::VigilFgCtx const& fg, ::foundation::effects::Alloc alloc,
                                            ForwardDraws draws, ReplayPlan& plan, ReplayStatus& status) {
