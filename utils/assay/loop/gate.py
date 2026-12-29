@@ -184,7 +184,11 @@ Vessel
          configuration makes these three.  The build makes no test library
          of the target all, so a check with no target does not apply to it.
          A finding is a problem, and so is the exit 77, because the build
-         made the libraries of the targets
+         made the libraries of the targets.  Then the same command with no
+         target for the rule step-cost (VESSEL_COST_RULES), which judges the
+         compile of each unit of the build.  No other configuration compiles
+         the units of vessel/torch.  The author of a change writes a raised
+         row with `guard write --rule step-cost --raise` over a vessel build
       6. `ctest --label-regex` of VESSEL_LABEL, with the jobs of the lease.
          Each red test runs one more time apart from the suite, as in step 3
          of the run of a configuration.  A disabled test, and a run in which
@@ -1171,6 +1175,10 @@ VESSEL_LIBRARY_RULES = ("artifact-symbols", "static-tls")
 # codegen-shapes compiles the hot operations of the core headers, which hold no unit of the vessel.  Each rule of the
 # engine elf is in one of the two tuples, and the test of the gate holds that.
 VESSEL_UNREAD_LIBRARY_RULES = ("artifacts", "codegen-shapes")
+# The rule that judges the cost of each compile of the vessel build (the vessel).  Only this build compiles the units of
+# vessel/torch, so no other configuration judges them.  The rule reads the record of each step of the build, so it takes
+# no targets.
+VESSEL_COST_RULES = ("step-cost",)
 VESSEL_LABEL = "vessel"
 VESSEL_PREFIX = "vessel/"
 TORCH_VENVS = (".venv-torch", ".venv-torch-gen", ".venv-torch-216")
@@ -4646,6 +4654,7 @@ class Step:
             return [self.fixed_problem(problem, log, status)], (), ()
         rules = (*vessel_rules(self.gate.tree), *vessel_library_rules(self.gate.tree))
         checked = self.checked(configuration, rules, share, is_again, VESSEL_TARGETS)
+        checked += self.checked(configuration, VESSEL_COST_RULES, share, is_again)
         if checked:
             return checked, (), ()
         if is_read_by_vessel(self.candidate.built):

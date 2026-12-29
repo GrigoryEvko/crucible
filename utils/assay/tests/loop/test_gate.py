@@ -394,6 +394,8 @@ if words[0] == "check":
         sys.exit(1)
     if mode == "vessel-unread" and words[2] == "static-tls":
         sys.exit(77)
+    if mode == "vessel-cost" and words[2] == "step-cost":
+        sys.exit(1)
     if "--target" in words:
         sys.exit(0)
     if words[2] == "static-tls":
@@ -4175,6 +4177,12 @@ def vessel_check_cases(expect: testing.Expect) -> None:
             for problem in unread.problems
         )
         label = f"a rule that reads no library of the vessel targets rejects the commit: {unread.problems}"
+        expect(label if holds else f"{label}.  The output of the gate:\n{printed}", holds)
+        costly, printed = checked("vessel-cost")
+        holds = not costly.is_accepted and any(
+            problem.startswith("vessel: the rule step-cost gives findings, see ") for problem in costly.problems
+        )
+        label = f"a compile of the vessel above its row rejects the commit: {costly.problems}"
         expect(label if holds else f"{label}.  The output of the gate:\n{printed}", holds)
 
 
