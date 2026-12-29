@@ -459,6 +459,35 @@ void traced_child_stops_at_its_system_calls(::fixy::TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, has_seen_the_id);
 }
 
+// A visit that gives Visit::stop ends the child at that stop.  The child of the
+// case exits with 5 behind its getpid, and it never gets there.
+void traced_child_ends_at_a_stop_of_its_visit(::fixy::TestRunnerCtx const& test) {
+    ::fixy::Option<fp::TracedChild> started = start_traced(test, fp::TracedMemory::sealed, [&test] noexcept {
+        static_cast<void>(fp::current_process(test));
+        fp::exit_now(test, 5);
+    });
+    if (started.is_none()) return;
+    int exits_of_getpid = 0;
+    bool is_in_getpid = false;
+    fp::ChildReport const report =
+        fp::trace_within(std::move(started).expect("the host traces the child"), kLongLimit,
+                         [&](fp::SyscallStop const& stop) noexcept {
+                             return stop.match(
+                                 [&is_in_getpid](fp::SyscallEntry const& entry) noexcept {
+                                     is_in_getpid = entry.number() == kGetpidNumber;
+                                     return is_in_getpid ? ::foundation::os::Visit::stop
+                                                         : ::foundation::os::Visit::proceed;
+                                 },
+                                 [&is_in_getpid, &exits_of_getpid](fp::SyscallExit const&) noexcept {
+                                     if (is_in_getpid) ++exits_of_getpid;
+                                     return ::foundation::os::Visit::proceed;
+                                 });
+                         })
+            .expect("the test traces its child");
+    CRUCIBLE_TEST_ASSERT(test, report.is_signaled_by(fp::kLimitSignal) && report.is_ended_at_limit());
+    CRUCIBLE_TEST_ASSERT(test, is_in_getpid && exits_of_getpid == 0);
+}
+
 // The reads of the path of each open of a traced child: the count that gave
 // the path of the child, and the count that the kernel refused with eio.
 struct PathReads {
@@ -664,6 +693,7 @@ int main() {
     counted_bytes_read_the_last_line(test);
     child_on_a_full_pipe_ends_at_the_limit(test);
     traced_child_stops_at_its_system_calls(test);
+    traced_child_ends_at_a_stop_of_its_visit(test);
     traced_child_gives_a_text_of_its_memory(test);
     traced_child_ends_by_its_signal(test);
     traced_child_ends_at_the_limit(test);

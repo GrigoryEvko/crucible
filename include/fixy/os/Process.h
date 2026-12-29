@@ -118,6 +118,8 @@
 //   wait_within(std::move(traced), limit) runs the traced child to its end.
 //   trace_within(std::move(traced), limit, visit) also stops the child at
 //   each entry and each exit of a system call, and calls visit with the stop.
+//   A visit that gives Visit::stop of foundation/os/Directory.h ends the child
+//   there with SIGKILL, so the system call of an entry stop does not run.
 //   Each wait of a traced child delivers each signal of the child, so a
 //   signal ends a traced child as it ends a child with no tracer.  The one
 //   exception is a stop signal: the tracer drops it, so a traced child never
@@ -193,6 +195,7 @@
 #include <foundation/effects/Lift.h>
 #include <foundation/effects/Row.h>
 #include <foundation/os/ChildProcess.h>
+#include <foundation/os/Directory.h>
 #include <foundation/os/Errno.h>
 #include <foundation/reflect/TypeList.h>
 
@@ -432,8 +435,9 @@ public:
         return end_.kind == ::foundation::os::ChildEndKind::exited && end_.number == code;
     }
 
-    // True when the child ran to the limit of a wait with a limit, and the
-    // door ended it with kLimitSignal (the wait with a limit).
+    // True when the child ran to the limit of a wait with a limit, or a visit of
+    // its trace gave Visit::stop, and the door ended it with kLimitSignal (the
+    // wait with a limit).
     [[nodiscard]] bool is_ended_at_limit() const noexcept { return wait_end_ == detail::WaitEnd::at_limit; }
 
     [[nodiscard]] ::foundation::core::TextView output() const& noexcept { return output_.view(); }
@@ -1095,30 +1099,41 @@ wait_within(TracedChild&& child, WaitLimit limit) noexcept {
 
 // Runs the traced child to its end for at most limit, as wait_within does,
 // and stops it at each entry and each exit of a system call.  visit gets each
-// stop, while the child stays in it.  The empty TracedChild gives echild
-// with no system call.  The run calls visit for each stop with no consume, so
-// visit holds no linear value by value (HoldsNoLinearValue of
-// foundation/Linear.h).  Complexity: two stops for each system call of the
-// child.
-template <typename Visit>
-    requires ::foundation::linear::LentCall<Visit&, SyscallStop const&>
-          && ::foundation::linear::HoldsNoLinearValue<Visit>
+// stop, while the child stays in it.  A visit that gives an os::Visit ends the
+// child with Visit::stop, and the system call of an entry stop then does not
+// run.  The empty TracedChild gives echild with no system call.  The run calls
+// visit for each stop with no consume, so visit holds no linear value by value
+// (HoldsNoLinearValue of foundation/Linear.h).  Complexity: two stops for each
+// system call of the child.
+template <typename Visitor>
+    requires ::foundation::linear::LentCall<Visitor&, SyscallStop const&>
+          && ::foundation::linear::HoldsNoLinearValue<Visitor>
 [[nodiscard]] ::foundation::core::Result<ChildReport, ::foundation::os::Errno>
-trace_within(TracedChild&& child, WaitLimit limit, Visit&& visit) noexcept {
+trace_within(TracedChild&& child, WaitLimit limit, Visitor&& visit) noexcept {
     detail::ChildParts const parts = detail::ChildDoor::take(child);
     if (parts.child <= 0) {
         return ::foundation::core::err(::foundation::os::Errno::echild);
     }
     detail::TraceRun run = detail::begin_trace_(detail::ChildDoor::key_of(child), detail::ChildDoor::clocks_of(child),
                                                 parts, detail::TraceStops::system_calls, limit);
-    for (;;) {
+    using ::foundation::os::Visit;
+    Visit answer = Visit::proceed;
+    while (answer == Visit::proceed) {
         ::foundation::core::Option<SyscallStop> stop = detail::next_syscall_stop_(run);
         if (stop.is_none()) {
             break;
         }
-        stop.match([&visit](SyscallStop const& seen) noexcept { ::foundation::linear::call_lent(visit, seen); },
-                   [] noexcept {});
+        stop.match(
+            [&visit, &answer](SyscallStop const& seen) noexcept {
+                if constexpr (::foundation::linear::LentCallTo<Visit, Visitor&, SyscallStop const&>) {
+                    answer = ::foundation::linear::call_lent(visit, seen);
+                } else {
+                    ::foundation::linear::call_lent(visit, seen);
+                }
+            },
+            [] noexcept {});
     }
+    // The end of a run that did not finish ends the child with SIGKILL.
     return detail::end_trace_(run);
 }
 
