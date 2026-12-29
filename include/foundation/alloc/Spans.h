@@ -159,11 +159,15 @@
 //       in turns keeps one range, also while the kernel refuses each unmap.
 //     - A take of any class whose mapping the kernel refused gets such a span too, after each
 //       free span of the stacks (the refusals).
-//     - Each later unmap of a span with no stack, each flip of the purge and each refused take
-//       tries the unmap of each kept span one time.  A refusal says nothing about the next
-//       span: a span at the edge of its mapping needs no mapping more, and its unmap makes its
-//       neighbor an edge.  A span whose unmap the kernel refuses again gives its pages back,
-//       when the kernel refused them before.
+//     - Each flip of the purge and each refused take tries the unmap of each kept span, and
+//       each later unmap of a span with no stack tries at most kKeptTriesOfOneGive of them.  A
+//       refusal says nothing about the next span: a span at the edge of its mapping needs no
+//       mapping more, and its unmap makes its neighbor an edge.  A span whose unmap the kernel
+//       refuses again gives its pages back, when the kernel refused them before.
+//     - The kept spans stand on two stacks.  A try takes a span from the one stack, and a
+//       refused span goes onto the other one at once.  When the first stack is empty, the two
+//       change their parts.  So a try hides one span from the takes of other threads, and the
+//       gives go through all kept spans in turns.
 //   Spans of up to 32 MiB with no stack lie side by side, and the kernel joins them.  A longer
 //   span has a gap beside it (the places of spans of foundation/os/PageSource.h), so its
 //   unmap needs no mapping more.
@@ -475,6 +479,16 @@ inline constexpr ::foundation::core::ByteCount kSpanPurgeBytesPerStep{std::size_
 // The longest wait of a take for the end of a flip (the purge): 200 us.  A flip took less than 30 us
 // on the development host, for each count of spans.  Only a purger that loses its CPU takes longer.
 inline constexpr ::foundation::os::Nanoseconds kSpanFlipWait{std::uint64_t{200} * 1000};
+
+// The most kept spans whose unmap one give tries again (the kept spans).
+inline constexpr std::size_t kKeptTriesOfOneGive = 4;
+
+// The two stacks of the kept spans (the kept spans).
+enum class KeptStack : std::uint8_t {
+    first,
+    second,
+};
+inline constexpr std::size_t kKeptStackCount = 2;
 
 // The two stacks of a class on a node that only the purge fills (the purge).
 enum class AgedStack : std::uint8_t {
@@ -1115,15 +1129,25 @@ private:
     // The pieces of the kept spans.  keep_span_ takes a span whose unmap the kernel just
     // refused, and it gives the pages back.  return_kept_pages_ asks the kernel to take the
     // pages of such a span, unless it has them.  hold_kept_ is the push of such a span with its
-    // poison.  unmap_kept_ tries each unmap one time.  Complexity: at most one unmap and one
-    // decommit for each kept span.  pop_kept_ gives the smallest kept span that holds the bytes,
-    // or none.  Complexity: linear in the kept spans.
+    // poison.  pop_kept_ gives the smallest kept span that holds the bytes, or none.
+    // Complexity: linear in the kept spans.
     [[gnu::cold, gnu::noinline]] void keep_span_(SpanBuilt record) noexcept;
     void return_kept_pages_(SpanBuilt record) noexcept;
-    void hold_kept_(SpanBuilt record) noexcept;
-    [[gnu::cold, gnu::noinline]] void unmap_kept_() noexcept;
+    void hold_kept_(SpanBuilt record, KeptStack stack) noexcept;
     [[nodiscard, gnu::cold, gnu::noinline]] ::foundation::core::Option<FreeSpan>
     pop_kept_(::foundation::core::ByteCount wanted) noexcept;
+    // The stacks of the kept spans.  A search reads the stack of the next tries first, because a
+    // refused span moves from that one to the other one.
+    [[nodiscard]] ::foundation::core::Atomic<StackHead>& kept_stack_(KeptStack stack) noexcept;
+    [[nodiscard]] bool holds_kept_(KeptStack stack) const noexcept;
+    [[nodiscard]] bool has_kept_() const noexcept;
+    // The tries of the unmaps.  start_kept_round_ gives the stack of the next tries, after the two
+    // changed their parts when it was empty.  unmap_kept_of_ tries at most most spans of a stack.
+    // Complexity: one unmap and one decommit for each tried span.
+    [[nodiscard]] KeptStack start_kept_round_() noexcept;
+    void unmap_kept_of_(KeptStack stack, std::size_t most) noexcept;
+    [[gnu::cold, gnu::noinline]] void unmap_some_kept_() noexcept;
+    [[gnu::cold, gnu::noinline]] void unmap_each_kept_() noexcept;
     // The policy of a request on the range of a record whose pages went back.  A refused bind
     // keeps the policy that the range has (the fallbacks of foundation/os/PageSource.h).
     void bind_range_(SpanBuilt record, ::foundation::os::Placement const& placement) noexcept;
@@ -1305,8 +1329,9 @@ private:
     ::foundation::core::Atomic<AgedStacks*> aged_first_{nullptr};
     ::foundation::core::Atomic<std::uint32_t> aged_nodes_{0U};
     ::foundation::core::Atomic<std::uint32_t> next_record_{0U};
-    // The kept spans, which no other stack holds.
-    ::foundation::core::Atomic<StackHead> kept_{};
+    // The kept spans, which no other stack holds, and the stack of the next tries.
+    ::foundation::core::Atomic<StackHead> kept_[kKeptStackCount]{};
+    ::foundation::core::Atomic<KeptStack> kept_turn_{KeptStack::first};
     ::foundation::core::CacheLine<SpanTallies> tallies_{};
     // The word on which a broker that feeds the source parks.  A miss of a
     // huge stack wakes it after it raised a demand word (the demand).  The

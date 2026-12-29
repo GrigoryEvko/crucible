@@ -41,6 +41,8 @@
 //     system calls refuses it, so the unmap of a sanitizer runs up to the kernel.
 //   - A take that unmaps free spans gets a span that another thread gives in that
 //     time, and it unmaps no more of them.
+//   - A try of the kept spans hides one of them at a time, so a take of another thread gets one of
+//     the others.
 //   - A step of the purge beside a take that has the turn holds one span at a time, so the
 //     take finds each of the others.
 //   - Two refused takes that both fit are both served, because the second one waits
@@ -307,7 +309,8 @@ enum class UnmapPlan : std::uint8_t {
     hold,
     // Asks the kernel, and then takes and gives a span of 2 MiB, which takes the room again.
     refill,
-    // Asks the kernel, takes the gift of another thread, and then follows kernel.
+    // Asks the kernel.  After unmaps_left more unmaps, it takes the gift of another thread before it
+    // returns, and then follows kernel.
     gift,
 };
 constinit core::Atomic<UnmapPlan> unmap_plan{UnmapPlan::kernel};
@@ -364,8 +367,13 @@ template <class Ask>
                               .expect("the room of the case holds a span of 2 MiB"));
     }
     if (plan == UnmapPlan::gift) {
-        unmap_plan.store_release(UnmapPlan::kernel);
-        take_gift();
+        std::uint32_t const left = unmaps_left.load_acquire();
+        if (left != 0) {
+            unmaps_left.store_release(left - 1);
+        } else {
+            unmap_plan.store_release(UnmapPlan::kernel);
+            take_gift();
+        }
     }
     return unmapped;
 }
@@ -1189,6 +1197,49 @@ void given_span_serves_in_place_of_an_unmap(TestRunnerCtx const& test) {
     });
     require_clean_exit(test, report);
     pass(test, "  given_span_serves_in_place_of_an_unmap: PASSED\n");
+}
+
+// The kernel refuses the unmaps of two kept spans again.  The unmap of the second one stands still, and a
+// take of another thread gets the first one in that time.
+void take_beside_a_refused_unmap_gets_a_kept_span(TestRunnerCtx const& test) {
+    constexpr std::size_t kKept = os::kSpanPlacePeriod.raw() + 4 * kMiB;
+    constexpr std::size_t kOther = os::kSpanPlacePeriod.raw() + 8 * kMiB;
+    fp::ChildReport const report = run_child(test, [&test](fp::ForkedChild const& /*forked*/) noexcept {
+        ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+        auto taker = ::fixy::thread::mint_owned_thread(bg, ::fixy::thread::ThreadOptions{}, [] noexcept {
+                         TestRunnerCtx const context{::foundation::effects::testing::test()};
+                         static_cast<void>(takers_ready.fetch_add_acq_rel(1));
+                         wait_for(is_gift_due);
+                         std::uint64_t const fresh_maps = alloc::process_span_counts().fresh_maps;
+                         CRUCIBLE_TEST_ASSERT(context, take_interleaved(kKept).is_ok());
+                         CRUCIBLE_TEST_ASSERT(context, alloc::process_span_counts().fresh_maps == fresh_maps);
+                         is_gift_given.store_release(1);
+                     }).expect("the host starts the thread of the case");
+        wait_for(takers_ready);
+        // The thread of the case started before, so it has no filter.
+        refused_bytes.store_release(core::narrow<std::uint32_t>(kKept).expect("the bytes fit the word of a filter"));
+        refuse_unmaps_from_now();
+        {
+            SpanTaken const first = take_interleaved(kKept);
+            SpanTaken const second = take_interleaved(kKept);
+            CRUCIBLE_TEST_ASSERT(test, first.is_ok() && second.is_ok());
+        }
+        {
+            // The unmap of this span works at the end of the scope, and the two after it are refused.
+            SpanTaken const other = take_interleaved(kOther);
+            CRUCIBLE_TEST_ASSERT(test, other.is_ok());
+            unmaps_left.store_release(2);
+            unmap_plan.store_release(UnmapPlan::gift);
+        }
+        CRUCIBLE_TEST_ASSERT(test, is_gift_given.load_acquire() == 1);
+        std::move(taker).join();
+    });
+    if (report.is_exit_with(kNoFilter)) {
+        core::report(core::Sink::Err, "[skipped] the host refuses a filter of the system calls of a child\n");
+        return;
+    }
+    require_clean_exit(test, report);
+    pass(test, "  take_beside_a_refused_unmap_gets_a_kept_span: PASSED\n");
 }
 
 // A refused take has the turn and unmaps a free span.  A step of the purge runs on another thread in
@@ -2017,6 +2068,7 @@ int main() {
         pass(test, "  refused_unmap_keeps_each_span: PASSED\n");
         given_span_serves_in_place_of_an_unmap(test);
         step_beside_a_refused_take_holds_one_span(test);
+        take_beside_a_refused_unmap_gets_a_kept_span(test);
         refused_takes_take_turns(test);
         stopped_holder_delays_for_the_stated_time(test);
         given_span_ends_the_wait_for_the_turn(test);

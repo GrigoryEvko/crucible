@@ -53,6 +53,11 @@ void clear_old_bytes(core::detail::owner::UnwrittenSpanState const& held) noexce
     }
 }
 
+// The other one of the two stacks of the kept spans.
+[[nodiscard]] constexpr KeptStack other_of(KeptStack stack) noexcept {
+    return stack == KeptStack::first ? KeptStack::second : KeptStack::first;
+}
+
 // The bytes of a span from the offset on, for a decommit.  The source commits each span that it
 // maps whole (map_fresh_), so the commit of a part issues no call.
 [[nodiscard]] os::CommittedRange committed_part(os::Reservation& span, core::ByteCount offset,
@@ -570,7 +575,7 @@ core::Result<UnwrittenSpan, AllocError> SpanSource::take_fresh_(SpanRequest cons
     SpanRequest const placed{request.bytes, fresh_placement_of(request.placement, node)};
     core::ByteCount const mapped_bytes = mapped_bytes_of(stack, units.raw());
     // A request with no stack takes a kept span before it maps, so the kept spans stay few.
-    if (stack.is_none() && !kept_.load_acquire().link().is_none()) [[unlikely]] {
+    if (stack.is_none() && has_kept_()) [[unlikely]] {
         for (FreeSpan const free : pop_kept_(request.bytes)) {
             bind_range_(free.record, placed.placement);
             return reused_span_of_(free, request.bytes);
@@ -710,7 +715,7 @@ core::Result<UnwrittenSpan, AllocError> SpanSource::serve_refused_(SpanRequest c
             return reused_span_of_(free, request.bytes);
     }
     // No kept span holds the bytes, and the unmap of one can make the room.
-    if (!kept_.load_acquire().link().is_none()) unmap_kept_();
+    if (has_kept_()) unmap_each_kept_();
     // The unmaps that the take can still do.  The first refusal in the turn asks for them.
     bool has_asked = false;
     std::uint32_t left = 0;
@@ -747,7 +752,7 @@ core::Option<SpanSource::FreeSpan> SpanSource::pop_from_each_node_(core::Option<
         for (FreeSpan const free : pop_fitting_(own.span_class))
             return core::some(free);
     }
-    if (kept_.load_acquire().link().is_none()) return core::none;
+    if (!has_kept_()) return core::none;
     return pop_kept_(wanted);
 }
 
@@ -997,8 +1002,8 @@ void SpanSource::settle_part_(PurgePart const& part, bool is_refused, PurgeCensu
 void SpanSource::flip_() noexcept {
     detail::RefusalTurn turn{refusal_turn_, os::Nanoseconds{std::uint64_t{0}}};
     static_cast<void>(turn.try_take());
-    if (!kept_.load_acquire().link().is_none()) [[unlikely]] {
-        unmap_kept_();
+    if (has_kept_()) [[unlikely]] {
+        unmap_each_kept_();
     }
     bool is_flipping = false;
     for (NodeStackIndex const node : core::IndexRange<kNodeStackCount>{}) {
@@ -1094,8 +1099,8 @@ void SpanSource::unmap_span_(SpanBuilt record) noexcept {
     }
     free_record_(record);
     // The kernel took this unmap, so it can take the refused ones too.
-    if (!kept_.load_acquire().link().is_none()) [[unlikely]] {
-        unmap_kept_();
+    if (has_kept_()) [[unlikely]] {
+        unmap_some_kept_();
     }
 }
 
@@ -1129,7 +1134,7 @@ bool SpanSource::try_unmap_span_(SpanBuilt record) noexcept {
 void SpanSource::keep_span_(SpanBuilt record) noexcept {
     records_.view().at(record)->purged_bytes_ = core::ByteCount{std::size_t{0}};
     return_kept_pages_(record);
-    hold_kept_(record);
+    hold_kept_(record, other_of(kept_turn_.load_acquire()));
 }
 
 void SpanSource::return_kept_pages_(SpanBuilt record) noexcept {
@@ -1144,54 +1149,81 @@ void SpanSource::return_kept_pages_(SpanBuilt record) noexcept {
     kept->purged_bytes_ = is_returned ? mapped : core::ByteCount{std::size_t{0}};
 }
 
-void SpanSource::hold_kept_(SpanBuilt record) noexcept {
+void SpanSource::hold_kept_(SpanBuilt record, KeptStack stack) noexcept {
     auto const kept = records_.view().at(record);
     os::poison_bytes(bytes_at(kept->first_), kept->mapped_bytes_.raw());
-    push_(kept_, record);
+    push_(kept_stack_(stack), record);
 }
 
-void SpanSource::unmap_kept_() noexcept {
-    // The refused spans stay in the hand of this thread up to the end, so it tries each one at
-    // most one time.  The spans that it did not try yet stay free for the takes of other threads.
-    core::Atomic<StackHead> refused{};
-    for (;;) {
-        core::Option<SpanBuilt> popped = pop_(kept_);
-        if (popped.is_none()) break;
+core::Atomic<StackHead>& SpanSource::kept_stack_(KeptStack stack) noexcept { return kept_[std::to_underlying(stack)]; }
+
+bool SpanSource::holds_kept_(KeptStack stack) const noexcept {
+    return !kept_[std::to_underlying(stack)].load_acquire().link().is_none();
+}
+
+bool SpanSource::has_kept_() const noexcept {
+    KeptStack const next = kept_turn_.load_acquire();
+    return holds_kept_(next) || holds_kept_(other_of(next));
+}
+
+KeptStack SpanSource::start_kept_round_() noexcept {
+    KeptStack const next = kept_turn_.load_acquire();
+    if (holds_kept_(next)) return next;
+    kept_turn_.store_release(other_of(next));
+    return other_of(next);
+}
+
+void SpanSource::unmap_kept_of_(KeptStack stack, std::size_t most) noexcept {
+    for (std::size_t left = most; left != 0; --left) {
+        core::Option<SpanBuilt> popped = pop_(kept_stack_(stack));
+        if (popped.is_none()) return;
         SpanBuilt const record = std::move(popped).expect("the test above found a record");
         if (!try_end_range_(record)) {
             return_kept_pages_(record);
-            push_(refused, record);
+            hold_kept_(record, other_of(stack));
             continue;
         }
         // A free record holds no purged byte.
         records_.view().at(record)->purged_bytes_ = core::ByteCount{std::size_t{0}};
         free_record_(record);
     }
-    for (;;) {
-        core::Option<SpanBuilt> popped = pop_(refused);
-        if (popped.is_none()) return;
-        hold_kept_(std::move(popped).expect("the test above found a record"));
-    }
+}
+
+void SpanSource::unmap_some_kept_() noexcept { unmap_kept_of_(start_kept_round_(), kKeptTriesOfOneGive); }
+
+void SpanSource::unmap_each_kept_() noexcept {
+    KeptStack const next = start_kept_round_();
+    KeptStack const other = other_of(next);
+    // The spans that earlier gives tried stand below the ones that this call refuses first, so a
+    // second pass goes over that whole stack.  A pass takes no span that comes in after its count.
+    bool const has_tried_ones = holds_kept_(other);
+    unmap_kept_of_(next, count_from_(kept_stack_(next)));
+    if (has_tried_ones) unmap_kept_of_(other, count_from_(kept_stack_(other)));
 }
 
 core::Option<SpanSource::FreeSpan> SpanSource::pop_kept_(core::ByteCount wanted) noexcept {
     core::Option<SpanBuilt> best{core::none};
+    KeptStack best_stack = KeptStack::first;
     std::size_t best_bytes = ~std::size_t{0};
-    // The chain is in the hand of this thread, so it reads each record and pushes the others back.
-    core::Option<SpanBuilt> next = detach_chain_(kept_).built();
-    while (next.is_some()) {
-        SpanBuilt const record = std::move(next).expect("the test above found a record");
-        auto const free = records_.view().at(record);
-        next = free->link_.load_acquire().built();
-        std::size_t const bytes = free->mapped_bytes_.raw();
-        if (bytes < wanted.raw() || bytes >= best_bytes) {
-            push_(kept_, record);
-            continue;
+    KeptStack const next_tries = kept_turn_.load_acquire();
+    for (KeptStack const stack : core::FixedArray<KeptStack, kKeptStackCount>{next_tries, other_of(next_tries)}) {
+        // The chain is in the hand of this thread, so it reads each record and pushes the others back.
+        core::Option<SpanBuilt> next = detach_chain_(kept_stack_(stack)).built();
+        while (next.is_some()) {
+            SpanBuilt const record = std::move(next).expect("the test above found a record");
+            auto const free = records_.view().at(record);
+            next = free->link_.load_acquire().built();
+            std::size_t const bytes = free->mapped_bytes_.raw();
+            if (bytes < wanted.raw() || bytes >= best_bytes) {
+                push_(kept_stack_(stack), record);
+                continue;
+            }
+            for (SpanBuilt const longer : best)
+                push_(kept_stack_(best_stack), longer);
+            best = core::Option<SpanBuilt>::some(record);
+            best_stack = stack;
+            best_bytes = bytes;
         }
-        for (SpanBuilt const longer : best)
-            push_(kept_, longer);
-        best = core::Option<SpanBuilt>::some(record);
-        best_bytes = bytes;
     }
     for (SpanBuilt const record : best) {
         auto taken = records_.view().at(record);
@@ -1261,7 +1293,9 @@ core::ElementCount SpanSource::aged_on(NodeStackIndex node, SpanClass span_class
         count_from_(stack == AgedStack::older ? aged.older[span_class.raw()] : aged.purged[span_class.raw()])};
 }
 
-core::ElementCount SpanSource::kept() const noexcept { return core::ElementCount{count_from_(kept_)}; }
+core::ElementCount SpanSource::kept() const noexcept {
+    return core::ElementCount{count_from_(kept_[0]) + count_from_(kept_[1])};
+}
 
 StackHead SpanSource::stack_head(NodeStackIndex node, SpanClass span_class) const noexcept {
     return nodes_[node.raw()].heads[span_class.raw()].load_acquire();
