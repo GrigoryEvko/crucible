@@ -2556,19 +2556,17 @@ class ReplayPins:
     def pinned_state(self) -> tuple[tuple[Any, ...], ...]:
         """The state for the replay module, in the order of its PinnedPart: the watched dicts, globals, types and
         functions, then False, a closure cell and its content in turn, with the names (_hold_names) after them, each
-        object, its class and its __dict__ in turn, the sets whose counts must hold, the pairs of a probe and its value,
-        and the pairs of a list and its items.
+        object, its class and its __dict__ in turn, the pairs of a probe and its value, and the pairs of a list and its
+        items.
 
-        The sets are the names of the kernels that Python registered with the
-        dispatcher, and the libraries that registered theirs in C++.  A replay
-        calls each op at the key of the CPU, so it would run no new kernel at a
-        key above it.  Linear in the cells and the objects.
+        The kernels of the ops are no part of the state, because the plan compares them (KernelPlaces of
+        crucible_fallback.cpp).  Linear in the cells and the objects.
         """
         cells = tuple(item for _, cell, content in self.cells for item in (False, cell, content))
         objects = tuple(item for pin in self.objects for item in (pin.holder, pin.cls, pin.namespace))
         attributes = tuple((owner, self.known | self.asked_attributes) for owner in self.attribute_dicts)
         return (self.dicts + self.memos, self.globals + attributes, self.types, self.functions, cells + self.names_of, objects,
-                (torch.library._impls, torch.ops.loaded_libraries), self.probes, self.lists)
+                self.probes, self.lists)
 
     def holds_any(self, arguments: Iterable[Any]) -> bool:
         """True when an argument of a call is an object of the pins, such as a buffer of the module.

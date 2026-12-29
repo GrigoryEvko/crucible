@@ -557,7 +557,12 @@ enum {
     CRUCIBLE_REPLAY_HIDDEN_TENSOR = 17,
     // CPython gives no event for a change of a class that the forward reads, so
     // no watch would end the plan (is_silent_type of replay_module.cpp).
-    CRUCIBLE_REPLAY_SILENT_TYPE = 18
+    CRUCIBLE_REPLAY_SILENT_TYPE = 18,
+    // An op of the region has no kernel at one of the keys of the dispatcher at
+    // which a replay looks for another kernel (KernelPlaces of
+    // crucible_fallback.cpp).  PyTorch gives each op a kernel or a fallback there.
+    // The prepare gives the op.
+    CRUCIBLE_REPLAY_MISSING_KERNEL = 19
 };
 
 // Extended dispatch with scalar arguments and op flags, with its arguments in

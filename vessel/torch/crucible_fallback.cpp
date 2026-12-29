@@ -30,6 +30,7 @@
 #include <foundation/SlotCell.h>
 #include <foundation/ThreadSlot.h>
 #include <foundation/core/WindowStack.h>
+#include <foundation/reflect/Members.h>
 
 #include <c10/core/CPUAllocator.h>
 #include <c10/core/CrucibleState.h>
@@ -64,6 +65,16 @@
 #include <span>
 #include <type_traits>
 #include <utility>
+
+namespace crucible::vessel {
+
+// The count of the operators whose last definition went, in this process.  A plan holds
+// handles and places of kernels in the entries of its ops, and an entry can end with
+// its operator.  So a replay compares this count before it reads an entry.  The
+// listener writes it with release, and a replay reads it with acquire.
+CRUCIBLE_PROCESS_WIDE inline constinit ::fixy::Atomic<uint64_t> ended_operators{0};
+
+}  // namespace crucible::vessel
 
 namespace {
 
@@ -651,10 +662,17 @@ static void retire_schema_slots(::fixy::AddressKey const& key) noexcept {
     }
 }
 
+// Ends each fact of the operator with a key: the slots of its schema, and each plan.
+static void note_ended_operator(::fixy::AddressKey const& key) noexcept {
+    retire_schema_slots(key);
+    static_cast<void>(crucible::vessel::ended_operators.fetch_add_acq_rel(1));
+}
+
 // The dispatcher calls onOperatorDeregistered when the last definition of an
 // operator goes, before it removes the schema and before it can free the
 // entry.  The listener retires the slots of the operator, so a later schema
-// at the address of the same operator name gets its facts computed again.
+// at the address of the same operator name gets its facts computed again.  It
+// also ends each plan (ended_operators).
 // The dispatcher holds its lock during each call, so the calls of the
 // listener run one at a time.
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[dispatcher-pytorch-calls]: the dispatcher of PyTorch calls a listener through its virtual functions")
@@ -662,7 +680,7 @@ class SchemaCacheListener final : public c10::OpRegistrationListener {
 public:
     void onOperatorRegistered(const c10::OperatorHandle&) override {}
     void onOperatorDeregistered(const c10::OperatorHandle& op) override {
-        retire_schema_slots(operator_key_of(op.operator_name()));
+        note_ended_operator(operator_key_of(op.operator_name()));
     }
 };
 
@@ -2664,6 +2682,20 @@ enum class DrawSource : uint8_t {
     return source == DrawSource::argument || forward == ForwardDraws::some || !is_on_cpu(pod);
 }
 
+// Whether an op has a kernel or a fallback at each key of the dispatcher at which a
+// replay looks for another kernel (KernelPlaces).  PyTorch registers a fallback for each
+// key above the CPU, and a library registers into the same table, so the prepare asks.
+struct KernelPresence {
+    bool backend_select = false;
+    bool autograd = false;
+    bool inplace_or_view = false;
+    bool cpu = false;
+
+    [[nodiscard]] constexpr bool is_whole() const noexcept {
+        return backend_select && autograd && inplace_or_view && cpu;
+    }
+};
+
 // What the dispatcher and the followed forward tell of one op.
 struct OperatorFacts {
     // The schema hash names an operator of the dispatcher.
@@ -2672,10 +2704,12 @@ struct OperatorFacts {
     bool draws_random = false;
     // The sizes of an output depend on the values of the inputs.
     bool has_dynamic_shape = false;
+    KernelPresence kernels{};
 };
 
 // The outcome of the facts of one op for the scan of scan_refused_ops:
-// HOST_READ, RANDOM, MUTATES_INPUT, DYNAMIC_SHAPE or DONE.  A forward can read
+// HOST_READ, RANDOM, MUTATES_INPUT, DYNAMIC_SHAPE, MISSING_KERNEL or DONE.  Only an op
+// of depth zero gives MISSING_KERNEL, because a plan holds no other one.  A forward can read
 // a size of an output as a Python number, as x.nonzero().size(0) does, and no
 // op tells it.  So an op whose sizes depend on its inputs gives DYNAMIC_SHAPE,
 // also when the forward reads no size.
@@ -2698,7 +2732,8 @@ struct OperatorFacts {
         depth == OpDepth::nested && write == InputWrite::unknown && writes_any_argument(shapes);
     if (write == InputWrite::external || is_unknown_write || writes_statistics(pod, shapes))
         return CRUCIBLE_REPLAY_MUTATES_INPUT;
-    return facts.has_dynamic_shape ? CRUCIBLE_REPLAY_DYNAMIC_SHAPE : CRUCIBLE_REPLAY_DONE;
+    if (facts.has_dynamic_shape) return CRUCIBLE_REPLAY_DYNAMIC_SHAPE;
+    return depth == OpDepth::top && !facts.kernels.is_whole() ? CRUCIBLE_REPLAY_MISSING_KERNEL : CRUCIBLE_REPLAY_DONE;
 }
 
 // DONE when a replay can run each op of the region, else the outcome of the
@@ -2706,7 +2741,8 @@ struct OperatorFacts {
 // HOST_READ for a read of a tensor value on the host, RANDOM for an op that
 // draws random numbers, MUTATES_INPUT for an op that writes an external slot,
 // and DYNAMIC_SHAPE for an op whose output sizes depend on values, each at any
-// depth.  refusal_at gives the outcome of one op at its depth (refusal_of).
+// depth, and MISSING_KERNEL for an op of depth zero with no kernel at a watched
+// key.  refusal_at gives the outcome of one op at its depth (refusal_of).
 // An op with no operator of the dispatcher passes the scan, and check_calls
 // refuses it after.  Linear in the ops of the region and their arguments.
 template <class RefusalAt>
@@ -3310,6 +3346,45 @@ template <class Body>
         [] noexcept { return uint32_t{CRUCIBLE_HANDLE_REFUSED}; });
 }
 
+// The addresses that make a kernel, as numbers: its functor, its boxed function and
+// its unboxed one.  They hold no part of the kernel, because a library can go from
+// the process with its kernels before a plan does.
+struct KernelWords {
+    uint64_t functor = 0;
+    uint64_t boxed = 0;
+    uint64_t unboxed = 0;
+
+    [[nodiscard]] bool operator==(KernelWords const&) const noexcept = default;
+};
+
+// The words of the kernels of an op, one for each key of KernelPlaces.
+struct OpKernelWords {
+    KernelWords backend_select{};
+    KernelWords autograd{};
+    KernelWords inplace_or_view{};
+    KernelWords cpu{};
+
+    [[nodiscard]] bool operator==(OpKernelWords const&) const noexcept = default;
+};
+
+// True when a plan of the Vigil of owner can answer a call of the Vigil of caller: no
+// operator of the process ended since the prepare, and each op of the plan finds the
+// kernels of the prepare.  read gives the words of the kernels of one op of now.  It
+// reads the entry of the op, which can end with its operator, so the compare of the
+// count comes first.  Linear in the ops.
+//
+// The compare and the read are two steps.  So no thread can unload the library of an op
+// while a forward runs.  Eager has the same limit, because a call holds a handle to the
+// same entry.
+template <class Calls, class Read>
+[[nodiscard]] static bool is_live_plan(CrucibleHandle owner, CrucibleHandle caller, uint64_t ended_at_prepare,
+                                       Calls const& calls, Read&& read) {
+    if (owner != caller || ended_at_prepare != ended_operators.load_acquire()) return false;
+    for (auto const& call : calls)
+        if (!(read(call) == call.kernels)) return false;
+    return true;
+}
+
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[replay-calls-aten]: the replay calls the ATen kernels of a region through the dispatcher of PyTorch")
 
 // The tensors of one call of a plan by their position: first the parameters
@@ -3468,6 +3543,77 @@ struct DispatchState {
                          .function_modes = at::impl::PythonTorchFunctionTLS::stack_len(),
                          .default_dtype = static_cast<int8_t>(c10::get_default_dtype_as_scalartype()),
                          .is_recording = keys.included_.has(c10::DispatchKey::Crucible)};
+}
+
+// A private member of a class of PyTorch, for a fact that no function of it gives.  The
+// names are the ones of PyTorch 2.16.  A version with another name stops the build.
+[[nodiscard]] static consteval std::meta::info private_member_of(std::meta::info type, char const* name) {
+    return ::foundation::reflect::member_named_in(type, std::meta::access_context::unchecked(), name);
+}
+
+[[nodiscard]] CRUCIBLE_INLINE static KernelWords words_of(c10::KernelFunction const& kernel) noexcept {
+    c10::BoxedKernel const& boxed = kernel.[:private_member_of(^^c10::KernelFunction, "boxed_kernel_func_"):];
+    return KernelWords{
+        .functor = std::bit_cast<uint64_t>(boxed.[:private_member_of(^^c10::BoxedKernel, "functor_"):].get()),
+        .boxed = std::bit_cast<uint64_t>(boxed.[:private_member_of(^^c10::BoxedKernel, "boxed_kernel_func_"):]),
+        .unboxed =
+            std::bit_cast<uint64_t>(kernel.[:private_member_of(^^c10::KernelFunction, "unboxed_kernel_func_"):])};
+}
+
+// The places of the kernels of an op in its table, for each key at which a plain
+// forward on the CPU can find one.  Eager starts at a key above the CPU, and a replay
+// at the CPU.  So a kernel that a library of C++ or of Python registers after the
+// prepare can move the one and not the other, and a plan compares all four.
+//
+// No other key counts.  One that a thread turns on, such as autocast, Functionalize or
+// PythonDispatcher, is a part of the state that each call compares, and a thread with
+// such a key gets no plan (is_plain_state).  A tensor with another key gets none
+// either (classify_tensor).  An op that the kernel of this one runs goes through the
+// dispatcher in a replay too, so only the ops that a plan holds count.
+//
+// The table is a part of the entry of the op, and the dispatcher holds each entry in a
+// node of a list, so no registration moves it.  The entry can end only after the last
+// definition of the op went, and the plan ends before that (is_live_plan).
+struct KernelPlaces {
+    c10::KernelFunction const* backend_select = nullptr;
+    c10::KernelFunction const* autograd = nullptr;
+    c10::KernelFunction const* inplace_or_view = nullptr;
+    c10::KernelFunction const* cpu = nullptr;
+};
+
+// The words of the kernels that stand in the places of now.  O(1): sixteen loads.
+[[nodiscard]] CRUCIBLE_INLINE static OpKernelWords read_kernels(KernelPlaces const& places) noexcept {
+    return OpKernelWords{.backend_select = words_of(*places.backend_select),
+                         .autograd = words_of(*places.autograd),
+                         .inplace_or_view = words_of(*places.inplace_or_view),
+                         .cpu = words_of(*places.cpu)};
+}
+
+// Whether an op has a kernel or a fallback for a key.
+[[nodiscard]] static bool has_kernel(c10::OperatorHandle const& handle, c10::DispatchKey key) {
+    return handle.hasComputedKernelForDispatchKey(key);
+}
+
+[[nodiscard]] static KernelPresence kernels_present(c10::OperatorHandle const& handle) {
+    return KernelPresence{.backend_select = has_kernel(handle, c10::DispatchKey::BackendSelect),
+                          .autograd = has_kernel(handle, c10::DispatchKey::AutogradCPU),
+                          .inplace_or_view = has_kernel(handle, c10::DispatchKey::ADInplaceOrView),
+                          .cpu = has_kernel(handle, c10::DispatchKey::CPU)};
+}
+
+// The place of the kernel of an op for a key of KernelPlaces.  The scan of the prepare
+// gave no plan for an op with no kernel there (MISSING_KERNEL), so the check holds.
+[[nodiscard]] static c10::KernelFunction const* place_of_kernel(c10::OperatorHandle const& handle,
+                                                                c10::DispatchKey key) {
+    CRUCIBLE_FATAL_INVARIANT(has_kernel(handle, key));
+    return &handle.lookup(c10::DispatchKeySet{key});
+}
+
+[[nodiscard]] static KernelPlaces places_of_kernels(c10::OperatorHandle const& handle) {
+    return KernelPlaces{.backend_select = place_of_kernel(handle, c10::DispatchKey::BackendSelect),
+                        .autograd = place_of_kernel(handle, c10::DispatchKey::AutogradCPU),
+                        .inplace_or_view = place_of_kernel(handle, c10::DispatchKey::ADInplaceOrView),
+                        .cpu = place_of_kernel(handle, c10::DispatchKey::CPU)};
 }
 
 // Whether the ops of the calling thread reach the recording kernels.
@@ -3644,6 +3790,9 @@ struct OpCall {
     uint32_t num_outputs = 0;
     bool gives_list = false;
     KernelState state{};
+    // The kernels of the op, and their words at the prepare (is_live_plan).
+    KernelPlaces places{};
+    OpKernelWords kernels{};
 };
 
 // The kernels of a plan, which no call changes.
@@ -3747,7 +3896,8 @@ struct ReplayKernels {
     const DrawSource source = has_operator ? draw_source_of(*handle) : DrawSource::none;
     const OperatorFacts facts{.has_operator = has_operator,
                               .draws_random = draws_in_forward(pod, source, forward, can_draw),
-                              .has_dynamic_shape = has_operator && has_dynamic_shape(*handle)};
+                              .has_dynamic_shape = has_operator && has_dynamic_shape(*handle),
+                              .kernels = has_operator ? kernels_present(*handle) : KernelPresence{}};
     return refusal_of(pod, depth, facts, shapes.view());
 }
 
@@ -3796,7 +3946,9 @@ struct ReplayKernels {
                                 .has_cpu = handle->hasKernelForDispatchKey(c10::DispatchKey::CPU),
                                 .makes_view = handle->hasKernelForDispatchKey(c10::DispatchKey::ADInplaceOrView),
                                 .is_inference_mode = c10::InferenceMode::is_enabled()},
-                    is_view_of_result(pod, result_slot))};
+                    is_view_of_result(pod, result_slot)),
+                .places = places_of_kernels(*handle),
+                .kernels = read_kernels(places_of_kernels(*handle))};
         });
 }
 
@@ -3901,7 +4053,9 @@ static void empty_lists(OpCall const& call) {
 
 // The plan of the replay of the active region of one Vigil (prepare_replay).
 // The dispatch state of the prepare is a part of its key too: a call under
-// another state gives DISPATCH_STATE.
+// another state gives DISPATCH_STATE.  A call after a library registered a kernel
+// for an op of the plan gives STALE (KernelPlaces), and so does one after the last
+// definition of any operator went (ended_operators).
 //
 // The binding reads the live tensors that the wrapper passes on each call,
 // never an address cached in the plan.  The storage of each bound source is
@@ -3927,6 +4081,7 @@ static void empty_lists(OpCall const& call) {
 struct ReplayPlan {
     PlanKey key{};
     DispatchState state{};
+    uint64_t ended_operators = 0;
     uint32_t n_bound = 0;
     uint32_t n_args = 0;
     BoundSources sources{};
@@ -4118,8 +4273,14 @@ static void drop_plan(PlanPlace place) noexcept {
             [](std::size_t /*slot*/) noexcept { return ::fixy::Option<ReplayPlan>{::fixy::none}; });
     drop_plan(key.place);
     CRUCIBLE_LET_ELSE(region, copy_replayed_region(vigil, fg, alloc), uint32_t{CRUCIBLE_REPLAY_NO_REGION});
-    ReplayPlan plan{
-        .key = key, .state = {}, .n_bound = 0, .n_args = 0, .sources = {}, .kernels = {}, .warm_inputs = {}};
+    ReplayPlan plan{.key = key,
+                    .state = {},
+                    .ended_operators = ended_operators.load_acquire(),
+                    .n_bound = 0,
+                    .n_args = 0,
+                    .sources = {},
+                    .kernels = {},
+                    .warm_inputs = {}};
     const uint32_t outcome = prepare_plan(region, block, vigil, fg, alloc, draws, plan, status);
     if (outcome != CRUCIBLE_REPLAY_DONE) return outcome;
     plan.kernels.bound.assign(block.bound.begin(), block.bound.end());
@@ -4129,7 +4290,8 @@ static void drop_plan(PlanPlace place) noexcept {
 }
 
 // One forward through the plan at the place of key, or STALE for a plan of
-// another Vigil and for a place with no plan.  After an error of PyTorch, the
+// another Vigil, for one whose ops have other kernels now (is_live_plan), and for a
+// place with no plan.  After an error of PyTorch, the
 // next call is STALE (with_taken_value).
 //
 // A replay does not ask which region the background published last.  A plan is
@@ -4141,8 +4303,11 @@ static void drop_plan(PlanPlace place) noexcept {
                                            crucible::Vigil const& vigil, at::Tensor& result) {
     return with_taken_value(replay_plans, key.place.raw(), uint32_t{CRUCIBLE_REPLAY_STALE},
                             [key, args, use, &vigil, &result](ReplayPlan& plan) {
-                                return plan.key.handle == key.handle ? run_plan(plan, args, use, vigil, result)
-                                                                     : uint32_t{CRUCIBLE_REPLAY_STALE};
+                                return is_live_plan(plan.key.handle, key.handle, plan.ended_operators,
+                                                    plan.kernels.calls,
+                                                    [](OpCall const& call) { return read_kernels(call.places); })
+                                         ? run_plan(plan, args, use, vigil, result)
+                                         : uint32_t{CRUCIBLE_REPLAY_STALE};
                             });
 }
 

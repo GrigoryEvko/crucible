@@ -642,6 +642,8 @@ class ReplayOutcome(enum.IntEnum):
     HIDDEN_TENSOR = 17
     # Python gives no event for a change of a class that the forward reads.
     SILENT_TYPE = 18
+    # An op of the region has no kernel at a key of the dispatcher at which a replay looks for another kernel.
+    MISSING_KERNEL = 19
 
 
 class ForwardMark(enum.IntEnum):
@@ -685,6 +687,8 @@ REFUSED_OP_REASONS: dict[ReplayOutcome, str] = {
                                  "read such a size as a number",
     ReplayOutcome.HIDDEN_TENSOR: "has more than 32 inputs and results, or an argument that can hold a tensor, such as a "
                                  "storage, so the record does not name each of its tensors",
+    ReplayOutcome.MISSING_KERNEL: "has no kernel and no fallback at a key of the dispatcher where PyTorch gives each op "
+                                  "one, so a replay cannot see a kernel that a library registers there",
 }
 
 

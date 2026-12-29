@@ -573,6 +573,7 @@ class Net(Linear):
     def forward(self, x):
 {body}
 
+{before}
 model = Net().eval()
 twin = copy.deepcopy(model)
 inputs = torch.randn({shape})
@@ -595,11 +596,67 @@ print("the child ended", flush=True)
 """
 
 
-def torch_change(body: str, change: str, replays: int, shape: str = "8, 16") -> tuple[str, tuple[str, ...]]:
-    """The case of a change in torch between two calls of a forward with a body."""
+# A kernel for an op that no forward of the cases runs, as the registration that goes.
+KERNEL_THAT_GOES = """
+def make(name):
+    library = torch._C._dispatch_library('IMPL', 'aten', 'AutogradCPU', 'the test', 0)
+    library.impl_t_t(name, 'AutogradCPU')
+    return library
+
+library = make('relu6')
+"""
+PYTHON_KERNEL_THAT_GOES = """
+def make(name, kernel):
+    library = torch.library.Library('aten', 'IMPL')
+    library.impl(name, kernel, 'AutogradCPU', allow_override=True)
+    return library
+
+library = make('relu6', lambda y: y)
+"""
+
+
+# The definition of an op goes after the prepare, and another library keeps its kernel, so the entry of the op stays.
+# Eager then raises an error, and a replay that went on would give a result.
+ENDED_OP = PRELUDE + """
+definition = torch._C._dispatch_library('DEF', 'crucible_ended', '', 'the test', 0)
+definition.def_('same(Tensor x) -> Tensor', '')
+kernels = torch._C._dispatch_library('IMPL', 'crucible_ended', 'CPU', 'the test', 0)
+kernels.impl_t_t('same', 'CPU')
+
+class Net(Linear):
+    def forward(self, x):
+        return torch.ops.crucible_ended.same(self.lin(x)) + 1.0
+
+def raises(call, *args):
+    try:
+        call(*args)
+    except RuntimeError:
+        return True
+    return False
+
+model = Net().eval()
+inputs = torch.randn(8, 16)
+with CrucibleNative() as ctx, torch.no_grad():
+    print(f"the session replays: {wrap_and_verify(ctx, model, inputs)}", flush=True)
+    definition.reset()
+    before = done(ctx)
+    print(f"the call raises an error: {raises(model, inputs)}", flush=True)
+    print(f"no replay ran: {done(ctx) == before}", flush=True)
+    with ctx.unrecorded():
+        print(f"eager raises an error: {raises(torch.ops.crucible_ended.same, inputs)}", flush=True)
+print("the child ended", flush=True)
+"""
+
+
+def torch_change(body: str, change: str, replays: int, shape: str = "8, 16", before: str = "",
+                 moves: bool = True) -> tuple[str, tuple[str, ...]]:
+    """The case of a change in torch between two calls of a forward with a body, after some lines before the model.
+
+    moves tells whether the change moves the bits of eager.
+    """
     lines = "".join(f"        {line}\n" for line in body.splitlines())
-    return TORCH_CHANGE.format(body=lines, change=change, replays=replays, shape=shape), (
-        "the session replays: True", "the change moves the bits: True", "each call gives the eager result: True",
+    return TORCH_CHANGE.format(body=lines, change=change, replays=replays, shape=shape, before=before), (
+        "the session replays: True", f"the change moves the bits: {moves}", "each call gives the eager result: True",
         "the count of the replays is right: True")
 
 
@@ -1642,6 +1699,46 @@ CASES = {
     "kernel above the key of the CPU": torch_change(
         "return self.lin(x).relu().sigmoid()",
         "library = torch.library.Library('aten', 'IMPL'); library.impl('relu', lambda y: y * 3.0, 'AutogradCPU')", 0),
+    "kernel at the key of the CPU": torch_change(
+        "return self.lin(x).relu().sigmoid()",
+        "library = torch.library.Library('aten', 'IMPL'); library.impl('relu', lambda y: y * 3.0, 'CPU', allow_override=True)", 0),
+    "kernel at the alias of the keys of autograd": torch_change(
+        "return self.lin(x).relu().sigmoid()",
+        "library = torch.library.Library('aten', 'IMPL'); library.impl('relu', lambda y: y * 3.0, 'Autograd')", 0),
+    "kernel at the key BackendSelect": torch_change(
+        "return self.lin(x).relu().sigmoid()",
+        "library = torch.library.Library('aten', 'IMPL'); library.impl('relu', lambda y: y * 3.0, 'BackendSelect')", 0),
+    "kernel at the key ADInplaceOrView": torch_change(
+        "return self.lin(x).relu().sigmoid()",
+        "library = torch.library.Library('aten', 'IMPL'); library.impl('relu', lambda y: y * 3.0, 'ADInplaceOrView')", 0),
+    "composite kernel in the place of another one": torch_change(
+        "return torch.selu(self.lin(x)).sigmoid()", "library = torch.library.Library('aten', 'IMPL'); "
+        "library.impl('selu', lambda y: y * 3.0, 'CompositeImplicitAutograd', allow_override=True)", 0),
+    "op whose definition goes": (ENDED_OP, ("the session replays: True", "the call raises an error: True", "no replay ran: True",
+                                            "eager raises an error: True")),
+    # Eager finds the composite kernel of PyTorch at the key of autograd.  Only the key of the CPU finds the new one.
+    "kernel that only the key of the CPU finds": torch_change(
+        "return torch.selu(self.lin(x)).sigmoid()", "library = torch.library.Library('aten', 'IMPL'); "
+        "library.impl('selu', lambda y: y * 3.0, 'CompositeExplicitAutograd')", 0, moves=False),
+    # The kernel of C++ gives its argument, and torch.library holds no name of it.
+    "kernel of C++ above the key of the CPU": torch_change(
+        "return self.lin(x).relu().sigmoid()",
+        "library = torch._C._dispatch_library('IMPL', 'aten', 'AutogradCPU', 'the test', 0); "
+        "library.impl_t_t('relu', 'AutogradCPU')", 0),
+    # The plan holds selu.  The elu that selu runs goes through the dispatcher in a replay too, so its kernel ends no plan.
+    "kernel of C++ for an op that runs another op": torch_change(
+        "return torch.selu(self.lin(x)).sigmoid()",
+        "library = torch._C._dispatch_library('IMPL', 'aten', 'AutogradCPU', 'the test', 0); "
+        "library.impl_t_t('selu', 'AutogradCPU')", 0),
+    "kernel of an op that an op of the plan runs": torch_change(
+        "return torch.selu(self.lin(x)).sigmoid()",
+        "library = torch.library.Library('aten', 'IMPL'); library.impl('elu', lambda y, *_: y * 3.0, 'AutogradCPU')", 8),
+    # One kernel goes and another one comes between two calls, so no count of the kernels shows the change.
+    "kernel of C++ in the place of another one": torch_change(
+        "return self.lin(x).relu().sigmoid()", "library.reset(); library = make('relu')", 0, before=KERNEL_THAT_GOES),
+    "kernel of Python in the place of another one": torch_change(
+        "return self.lin(x).relu().sigmoid()", "del library; library = make('relu', lambda y: y * 3.0)", 0,
+        before=PYTHON_KERNEL_THAT_GOES),
     "buffer as an argument": known_tensor_case("self.table", "model.table"),
     "global as an argument": known_tensor_case("EMPTY", "EMPTY"),
     "attribute as an argument": known_tensor_case("self.empty", "model.empty"),
