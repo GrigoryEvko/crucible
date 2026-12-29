@@ -222,6 +222,11 @@ _CALLABLES = (types.FunctionType, types.MethodType, types.BuiltinFunctionType, t
               types.MethodWrapperType, types.WrapperDescriptorType)
 # The descriptor of the __dict__ of a module.
 _MODULE_DICT = vars(types.ModuleType)["__dict__"]
+# The objects of C around a function, on which a program can keep a value.
+_WRAPPERS = (functools.partial, functools._lru_cache_wrapper, functools.cached_property, property, staticmethod, classmethod)
+# The objects of a library that call an object of the program.
+_CALLERS = (types.FunctionType, types.MethodType, functools.partial, functools._lru_cache_wrapper, operator.attrgetter,
+            operator.methodcaller)
 # The classes of the objects that can read a tensor and ask no slot
 # (ForwardTrace._judge_direct_read).
 _DIRECT_KINDS = (type, functools.partial, types.MethodWrapperType, types.WrapperDescriptorType)
@@ -302,8 +307,13 @@ _ABC_CHECKS = frozenset({"_abc_instancecheck", "_abc_subclasscheck", "get_cache_
 _STEP_ERRORS = frozenset({AssertionError, AttributeError, IndexError, KeyError, MemoryError, NameError, NotImplementedError,
                           OverflowError, RecursionError, ReferenceError, RuntimeError, StopIteration, SystemError, TypeError,
                           UnboundLocalError, ValueError, ZeroDivisionError, ctypes.ArgumentError})
-# The names of a class and of a function, whose write gives no event.
-_OWN_NAMES = ("__name__", "__qualname__")
+# The fields of a class and of a function whose write gives no event.
+_OWN_NAMES = ("__name__", "__qualname__", "__module__", "__doc__", "__annotations__")
+# The ones of a class among them.
+_NAMES_OF_CLASS = _OWN_NAMES[:2]
+# The code of libraries that copies these fields of a function to a new object.  A read of the copy has the name in the
+# code that reads it, and it counts there.
+_COPYING_CODES = frozenset({contextlib._GeneratorContextManagerBase.__init__.__code__, functools.update_wrapper.__code__})
 # The code of libraries that names a class only in the text of an error.
 _ERROR_CODES = frozenset({torch.nn.Module.__getattr__.__code__, enum.Enum.__new__.__code__,
                           enum.Flag.__contains__.__code__})
@@ -381,6 +391,9 @@ class Read(NamedTuple):
 _COMPUTED_READ = Read(ReadKind.COMPUTED, "")
 _NAMESPACE_READ = Read(ReadKind.NAMESPACE, "")
 _WHOLE_READ = Read(ReadKind.WHOLE, "")
+_ANNOTATIONS_READ = Read(ReadKind.ATTRIBUTE, "__annotations__")
+# The read of a special method of a class, such as __len__, which the interpreter makes with no name in any code.
+_SPECIAL_READ = Read(ReadKind.WHOLE, "a special method")
 # The instructions that make a text of an object.
 _TEXT_OPCODES = frozenset({"FORMAT_SIMPLE", "FORMAT_WITH_SPEC", "CONVERT_VALUE"})
 
@@ -1631,11 +1644,15 @@ def is_library_code(code: types.CodeType) -> bool:
     return _is_library_file(code.co_filename)
 
 
+def _reads_a_state(function: Any) -> bool:
+    """True for a function of C that reads a state of the process, such as sys.getrecursionlimit."""
+    return _is_a(function, _C_CALLABLES) and _unseen_state_of(function) is not None
+
+
 def _is_unseen_read(code: types.CodeType, function: Any) -> bool:
     """True for a function that code gives to code of C and that reads a tensor (_is_hidden_read), or a state of the
-    process for a program, as sys.getrecursionlimit does.  No event tells its call."""
-    return _is_hidden_read(function) or (
-        _is_a(function, _C_CALLABLES) and not is_library_code(code) and _unseen_state_of(function) is not None)
+    process for a program.  No event tells its call."""
+    return _is_hidden_read(function) or (not is_library_code(code) and _reads_a_state(function))
 
 
 def _is_generated(code: types.CodeType, namespace: dict[str, Any]) -> bool:
@@ -1694,18 +1711,57 @@ def _functions_of_class(cls: type) -> list[Any]:
 
 
 @functools.lru_cache(maxsize=1024)
-def _names_in_library_class(cls: type) -> frozenset[str]:
+def _readers_in_library_class(cls: type) -> dict[str, tuple[types.CodeType, ...]]:
     """Each attribute name that the Python functions of a class of a library read, such as data for
-    collections.UserDict.  Linear in the instructions of the functions."""
-    codes = [code for function in filter(inspect.isfunction, _functions_of_class(cls)) for code in nested_codes(function.__code__)]
-    return frozenset().union(*(_names_of(code).attributes for code in codes))
+    collections.UserDict, with the code objects that read it.  Linear in the instructions of the functions."""
+    readers: dict[str, tuple[types.CodeType, ...]] = {}
+    for function in filter(inspect.isfunction, _functions_of_class(cls)):
+        for code in nested_codes(function.__code__):
+            for name in _names_of(code).attributes:
+                readers[name] = (*readers.get(name, ()), code)
+    return readers
+
+
+def _find_readers_in_bases(cls: type) -> dict[str, tuple[types.CodeType, ...]]:
+    """The code objects of the library classes among the bases of a class, by the attribute name that they read.  The
+    pins hold what torch.nn.Module reads, and a name with two underscores at its start belongs to the interpreter or to
+    the library itself.  Linear in the names."""
+    readers: dict[str, tuple[types.CodeType, ...]] = {}
+    for base in cls.__mro__:
+        if base is not torch.nn.Module and base.__flags__ & _HEAP_CLASS and _is_library(base):
+            for name, codes in _readers_in_library_class(base).items():
+                if name not in _MODULE_FIELDS and not name.startswith("__"):
+                    readers[name] = (*readers.get(name, ()), *codes)
+    return readers
+
+
+# The same for a class of a library, which lives as long as the process.
+_find_readers_in_library = functools.lru_cache(maxsize=1024)(_find_readers_in_bases)
+
+
+def _annotations_of(value: Any) -> dict[str, Any] | None:
+    """The annotations of a function or of a class that something asked for before, or None.  The first question runs
+    the code of the annotations, so only the forward may ask it."""
+    if _is_a(value, type):
+        space = _class_field(value, "__dict__")
+        return space.get("__annotations_cache__", space.get("__annotations__"))
+    # The collector shows the dict, which the function holds after the first question.
+    fields = (value.__globals__, value.__kwdefaults__, vars(value), value.__builtins__)
+    return next((held for held in gc.get_referents(value)
+                 if type(held) is dict and not any(held is field for field in fields)), None)
 
 
 def _names_in_library(cls: type) -> set[str]:
     """Each attribute name that the functions of the library classes among a class and its bases read.  Linear in the
     bases."""
     return {name for base in _class_field(cls, "__mro__") if base.__flags__ & _HEAP_CLASS and _is_library(base)
-            for name in _names_in_library_class(base)}
+            for name in _readers_in_library_class(base)}
+
+
+def _has_slots(cls: type) -> bool:
+    """True for a class of the program with a slot, whose write gives no event.  Linear in the names of its bases."""
+    return any(_is_a(value, types.MemberDescriptorType) for base in _class_field(cls, "__mro__")
+               if base.__flags__ & _HEAP_CLASS and not _is_library(base) for value in _class_field(base, "__dict__").values())
 
 
 def _has_only_dict_state(cls: type) -> bool:
@@ -2010,11 +2066,13 @@ class ForwardTrace:
             if code in _READS_FRAME:
                 self.unknown_call = self.unknown_call or Seen(
                     f"numpy.{code.co_name}, which reads the names in a text from a frame, so use np.concatenate", None)
-            if names.own_names and code not in _ERROR_CODES and not _is_vessel_file(code.co_filename):
+            if names.own_names and code not in _ERROR_CODES | _COPYING_CODES and not _is_vessel_file(code.co_filename):
                 self.name_readers.append(code)
             if names.shows_objects and not self.shows:
                 # The code of torch makes texts of its own values alone, and compares only these.
                 self.shows = not str(namespace.get("__name__")).startswith("torch")
+            if "__annotations__" in names.attributes:
+                self.asked_names.add("__annotations__")
             if names.reads_namespace and not self.reads_whole:
                 # The walk finds such code of the program.
                 self.reads_whole = is_library_code(code) and not _is_vessel_file(code.co_filename)
@@ -2648,7 +2706,9 @@ class NameRecorder:
                 # The watch of the replay module compares the names and runs no
                 # Python code, so a name of a subclass of str goes in as a str.
                 name = str.__str__(args[1])
-                if name == "__dataclass_fields__" and is_library_code(sys._getframe(1).f_code):
+                caller = sys._getframe(1).f_code
+                if (name == "__dataclass_fields__" and is_library_code(caller)) or (
+                        name in _OWN_NAMES and caller in _COPYING_CODES):
                     # The functions of dataclasses take the names of the fields alone.
                     return original(*args, **kwargs)
                 if _is_a(args[0], torch.Tensor) or args[0] is torch.Tensor:
@@ -2773,11 +2833,14 @@ class _PinWalk:
         self.holders: list[_Holder] = []
         self._held: set[int] = set()
         self._seen: set[tuple[int, Read | types.CodeType]] = set()
+        # Whether a class has a slot, by its id.
+        self._with_slots: dict[int, bool] = {}
         for module in modules:
             place = places[id(module)]
             self._add_class(type(module))
             self.objects[id(module)] = ObjectPin(place, module, type(module), module.__dict__)
             self.holders.append(_Holder(module.__dict__, place, _MODULE_FIELDS, set(), None, True))
+            self._hold_lists_of_layer(type(module), module.__dict__, place)
             for owner in (module._parameters, module._buffers):
                 for name, tensor in owner.items():
                     if tensor is not None:
@@ -2799,13 +2862,43 @@ class _PinWalk:
                 continue
             self.classes.append(base)
             self._add_class(type(base))
+            if type(base) is not type:
+                self._follow_library_reads(type(base), base)
             self._pending.extend(_functions_of_class(base))
             for name, value in vars(base).items():
                 # The interpreter looks a special name up with no name in any code, such as an __enter__ that is a partial.
-                if name.startswith("__") and callable(value) and not isinstance(
-                        value, (type, types.FunctionType, *_C_CALLABLES)):
-                    self._follow(value, Read(ReadKind.ATTRIBUTE, name), f"{base.__qualname__}.{name}")
+                if name.startswith("__") and callable(value) and not isinstance(value, (type, types.FunctionType)):
+                    self._follow_called(value, _SPECIAL_READ, f"{base.__qualname__}.{name}")
             self.holders.append(_Holder(vars(base), base.__qualname__, frozenset(), set(), None))
+
+    def _hold_lists_of_layer(self, cls: type, namespace: Mapping[str, Any], place: str) -> None:
+        """Hold each list of plain values that the Python code of a library reads in a layer of it, such as output_size of
+        a pooling layer.  The reader is the code object, so the list counts only for a forward that ran the code.  Any
+        other value there is state of the library.  Linear in the names of the layer."""
+        names = sorted(name for name in namespace.keys() - _MODULE_FIELDS if type(namespace[name]) is list)
+        readers = {} if not names else _find_readers_in_library(cls) if _is_library(cls) else _find_readers_in_bases(cls)
+        for name in names:
+            if name in readers and _lists_in(namespace[name]) is not None:
+                for code in readers[name]:
+                    self._follow(namespace[name], code, f"{place}.{name}")
+
+    def _follow_library_reads(self, cls: type, base: type) -> None:
+        """Follow each value of a class of the program that the Python code of its metaclass reads, when that is one of a
+        library, such as the members of an enum.  Linear in the names of the class."""
+        readers = _find_readers_in_library(cls) if _is_library(cls) else _find_readers_in_bases(cls)
+        for name in sorted(readers.keys() & vars(base).keys()):
+            for code in () if is_constant(vars(base)[name]) else readers[name]:
+                self._follow(vars(base)[name], code, f"{base.__qualname__}.{name}")
+
+    def _follow_called(self, function: Any, reader: Read | types.CodeType, place: str) -> None:
+        """Follow a function that code of C calls with no event, such as the accessor of a property.  A function of C
+        that the table does not hold for each argument, or that reads a state of the process, has no watch."""
+        inner = _unwrap_call(function, None)[0]
+        kind = _kind_of_call(inner)
+        is_known = kind is CallKind.KEYED or (kind in _KINDS_OF_READS and kind is not CallKind.TEMPLATE)
+        if not is_known or _reads_a_state(inner):
+            self.unwatched.append(UnwatchedState(reader, f"{place}, a function of C that can read another state"))
+        self._follow(function, reader, place)
 
     def _follow_holders(self) -> bool:
         """Follow each name of the walked code that a namespace binds and that the walk did not follow yet, and return
@@ -2862,9 +2955,17 @@ class _PinWalk:
         if id(type(value)) in _PLAIN_CONSTANTS or id(value) in self._tree or (id(value), reader) in self._seen:
             return
         self._seen.add((id(value), reader))
+        cls = type(value)
+        if id(cls) not in self._with_slots:
+            # A table with the class as the key would ask a metaclass of the program for a hash.
+            self._with_slots[id(cls)] = _has_slots(cls)
+        if self._with_slots[id(cls)]:
+            self.unwatched.append(UnwatchedState(reader, f"{place}, a value of the type {cls.__qualname__} with slots"))
+        if _is_a(value, _WRAPPERS) and cls.__dictoffset__ != 0:
+            self._pin_object(value, place)
+            self._hold(value, vars(value), place)
         if self._follow_code(value, reader, place):
             return
-        cls = type(value)
         self._add_class(cls)
         if cls.__dictoffset__ != 0:
             self._pin_object(value, place)
@@ -2884,8 +2985,8 @@ class _PinWalk:
             return
         elif isinstance(value, dict):
             self._watch(value, place)
-            if isinstance(value, collections.defaultdict):
-                self._follow(value.default_factory, reader, place)
+            if isinstance(value, collections.defaultdict) and value.default_factory is not None:
+                self._follow_called(value.default_factory, reader, f"the function of {place}")
             for key, item in list(value.items()):
                 self._follow(item, reader, f"{place}[{key!r}]")
         elif cls is list and (id(value) in self.lists or (parts := _lists_in(value)) is not None):
@@ -2916,15 +3017,19 @@ class _PinWalk:
             self._hold(value, vars(value), place)
             # A module can get a class with properties of its own.
             self.objects.setdefault(id(value), ObjectPin(place, value, type(value), vars(value)))
+            if "__getattr__" in vars(value):
+                self._follow_called(vars(value)["__getattr__"], reader, f"{place}.__getattr__")
             self.namespaces.add(id(vars(value)))
             self.globals.setdefault(id(vars(value)), (vars(value), set()))
         elif isinstance(value, type):
             self._add_class(type(value))
             self._add_class(value)
+            self._follow_annotations(value, place)
         elif inspect.isfunction(value):
             self._pending.append(value)
+            self._follow_annotations(value, place)
         elif inspect.ismethod(value):
-            self._pending.append(value.__func__)
+            self._follow(value.__func__, reader, place)
             self._follow(value.__self__, reader, place)
         elif isinstance(value, functools.partial):
             texts = [part for part in value.args if type(part) is str]
@@ -2939,6 +3044,11 @@ class _PinWalk:
                                                          f"of it or its identity"))
         elif _is_a(value, (types.BuiltinFunctionType, types.MethodWrapperType)):
             self._follow_bound(value, reader, place)
+        elif isinstance(value, (property, functools.cached_property)):
+            accessors = (value.func,) if isinstance(value, functools.cached_property) else (value.fget, value.fset, value.fdel)
+            for accessor in accessors:
+                if accessor is not None:
+                    self._follow_called(accessor, reader, place)
         elif isinstance(value, (staticmethod, classmethod)):
             self._follow(value.__func__, reader, place)
         else:
@@ -2946,11 +3056,13 @@ class _PinWalk:
                 self.readers.add(reader)
             if isinstance(value, (operator.attrgetter, operator.methodcaller)):
                 self._add_getter(reader, frozenset(map(_read_of, _names_of_getter(value))))
-            if isinstance(value, operator.methodcaller):
-                self._follow(_parts_of_caller(value)[1], reader, f"the arguments of {place}")
+            if isinstance(value, (operator.methodcaller, operator.itemgetter)):
+                # It gives the arguments that it holds to a method.
+                given = _parts_of_caller(value)[1] if isinstance(value, operator.methodcaller) else value.__reduce__()[1]
+                self._follow(given, reader, f"the arguments of {place}")
             # A logger changes no result.  A descriptor of C belongs to a class of C, which no program can write, and
             # the judge of the calls takes the function of each call.
-            return isinstance(value, (logging.Logger, property, functools.cached_property, *_DESCRIPTORS, *_FIXED_OBJECTS))
+            return isinstance(value, (logging.Logger, *_DESCRIPTORS, *_FIXED_OBJECTS))
         return True
 
     def _follow_bound(self, function: Any, reader: Read | types.CodeType, place: str) -> None:
@@ -2964,6 +3076,12 @@ class _PinWalk:
             self._add_getter(reader, frozenset({_read_of(function.__self__.__name__)}))
         if _is_bound(function) and not _is_a(function.__self__, _DESCRIPTORS):
             self._follow(function.__self__, reader, f"the object of {place}")
+
+    def _follow_annotations(self, value: Any, place: str) -> None:
+        """Follow the annotations of a function or of a class, when the walked code or the forward before asked for some."""
+        annotations = _annotations_of(value) if "__annotations__" in self.names else None
+        if annotations is not None:
+            self._follow(annotations, _ANNOTATIONS_READ, f"the annotations of {place}")
 
     def _add_getter(self, reader: Read | types.CodeType, reads: frozenset[Read]) -> None:
         """Keep what an object of C reads.  No code holds these names, and the walk follows an object by the names that
@@ -3005,6 +3123,8 @@ class _PinWalk:
                 if function.__kwdefaults__:
                     # The function watcher sees another dict, and no change in this one.
                     self._watch(function.__kwdefaults__, f"the keyword defaults of {function.__qualname__}")
+            if not is_library or not (_is_library(function) or _is_vessel_file(function.__code__.co_filename)):
+                # A wrapper of a library, such as the one of torch.no_grad, has the module of the function of the program.
                 self._hold_lazily(function, function.__qualname__)
             self._follow_cells(function, is_library)
             function = getattr(function, "__wrapped__", None)
@@ -3047,7 +3167,7 @@ class _PinWalk:
 
     def _follow_cells(self, function: Any, is_library: bool) -> None:
         """Follow the content of each closure cell.  A wrapper of a library, such as the one of torch.no_grad, holds
-        the function that it wraps, and its other state is state of the library.  A function of
+        the function or the object that it calls, and its other state is state of the library.  A function of
         functools.singledispatch also holds the table of its functions, which a register() writes."""
         has_table = function.__code__.co_filename == functools.singledispatch.__code__.co_filename
         for name, cell in zip(function.__code__.co_freevars, function.__closure__ or (), strict=True):
@@ -3061,7 +3181,10 @@ class _PinWalk:
                 continue
             if not is_library:
                 self.cells.append((name, cell, content))
-            if not is_library or inspect.isfunction(content) or (has_table and type(content) is dict):
+            is_called = inspect.isfunction(content) or (
+                callable(content) and not _is_a(content, type) and not _is_vessel_file(function.__code__.co_filename)
+                and (_is_bound(content) or _is_a(content, _CALLERS) or not _is_library(type(content))))
+            if not is_library or is_called or (has_table and type(content) is dict):
                 self._follow(content, read, place)
 
 
@@ -3265,14 +3388,14 @@ class ReplayPins:
 
     def pinned_state(self) -> tuple[tuple[Any, ...], ...]:
         """The state for the replay module, in the order of its PinnedPart: the watched dicts, globals, types and
-        functions, then False, a closure cell and its content in turn, with the names (_hold_names) after them, each
+        functions, then 0, a closure cell and its content in turn, with the names (_hold_names) after them, each
         object, its class and its __dict__ in turn, the pairs of a probe and its value, and the pairs of a list and its
         items.
 
         The kernels of the ops are no part of the state, because the plan compares them (KernelPlaces of
         crucible_fallback.cpp).  Linear in the cells and the objects.
         """
-        cells = tuple(item for _, cell, content in self.cells for item in (False, cell, content))
+        cells = tuple(item for _, cell, content in self.cells for item in (0, cell, content))
         objects = tuple(item for pin in self.objects for item in (pin.holder, pin.cls, pin.namespace))
         attributes = tuple((owner, self.known | self.asked_attributes) for owner in self.attribute_dicts)
         return (self.dicts + self.memos, self.globals + attributes, self.types, self.functions, cells + self.names_of, objects,
@@ -3297,6 +3420,9 @@ class ReplayPins:
         the plan.  Linear in the namespaces for each name.
         """
         new = asked - self.known
+        # The walk follows the annotations of a function only when it knows that something asks for them.
+        if "__annotations__" in new:
+            return False
         for name, (space, skipped, is_lazy) in itertools.product(sorted(new), self.spaces):
             if name in space and name not in skipped and (is_lazy or _lists_in(space[name]) != ()):
                 return False
@@ -3324,7 +3450,7 @@ class ReplayPins:
 
     def _hold_names(self, trace: ForwardTrace, most: int, ran: list[types.CodeType]) -> Refusal | None:
         """Take each name of a class or of a function that the forward can read into the state of the plan, or tell that
-        they are too many: whether it is the __qualname__, the holder, and the name.  No event tells a write of one.
+        they are too many: its place in _OWN_NAMES, the holder, and the name.  No event tells a write of one.
 
         The names of functions count only when some code can read them, which
         type(x).__name__ cannot.  Linear in the classes and the functions of the walk.
@@ -3337,13 +3463,16 @@ class ReplayPins:
         is_told = all(map(_names_only_classes, readers)) and self.read_names.isdisjoint(_OWN_NAMES) and not any(
             "__class__" in vars(cls) for cls in self.types)
         functions = () if is_told else [value for value in self.functions if not is_library_code(value.__code__)]
+        # CPython gives an event for each other field of a class.
+        # The first question for annotations runs their code, so the ones count that something asked for before.
         found = [(field, holder, vars(kind)[field].__get__(holder)) for field in fields
-                 for kind, holders in ((type, self.types), (types.FunctionType, functions)) for holder in holders]
+                 for kind, holders in ((type, self.types if field in _NAMES_OF_CLASS else ()), (types.FunctionType, functions))
+                 for holder in holders if field != "__annotations__" or _annotations_of(holder) is not None]
         if len(found) > most:
             return Refusal(f"the forward reads {fields[0]}, which can be the one of {len(found)} classes and functions, and each "
                            f"replay would compare them, which is too much for the ops of the forward, so ask "
                            f"type(x).{fields[0]} or keep the value in an attribute", place_of_name(ran, fields[0]))
-        self.names_of = tuple(part for field, holder, value in found for part in (field == "__qualname__", holder, value))
+        self.names_of = tuple(part for field, holder, value in found for part in (_OWN_NAMES.index(field), holder, value))
         return None
 
     def hold_library_names(self, trace: ForwardTrace) -> None:
@@ -3532,6 +3661,10 @@ class ReplayPins:
             readers |= reads_of(code)
         # The constructor of a dataclass holds the functions of its fields in its closure.
         readers.update(read for code in trace.own_codes() for read in reads_of(code) if read.kind is ReadKind.CELL)
+        # The code of a library that reads a value which can change, such as the list of a pooling layer.
+        held_for = (*(state.reader for state in self.unwatched), *(part for held in self.held_lists for part in held.readers))
+        readers.update(reader for reader in held_for if not isinstance(reader, Read) and reader in trace.namespaces)
+        readers.add(_SPECIAL_READ)
         if self.has_library_read:
             readers.add(_NAMESPACE_READ)
         reads = {reader.name for reader in readers if isinstance(reader, Read)}

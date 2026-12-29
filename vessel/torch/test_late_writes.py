@@ -22,7 +22,8 @@ tell the name.
     key ...         a function of C calls the key that the code names or makes
     stored ...      the program keeps a method of C of an object, or a reader of names
     unknown ...     code of C calls a function of C that no table holds, so no plan comes
-    factory         code of C calls a function of the program that no code names
+    accessor, factory
+                    code of C calls a function of the program that no code names
     class ...       the write is one of a class, of a base or of a metaclass, or it
                     changes the class, the flags of it or the __dict__ of an object
     dict ...        the write reaches the number by another change of a dict
@@ -560,6 +561,15 @@ CASES: dict[str, Case] = {
                                     "float(next(map(make, [config])).itemsize)", "setattr(config, 'dtype', np.dtype('float64'))",
                                     has_plan=False),
     "function map in a map": of_config("next(next(map(map, [getter], [[config]])))", setup=GETTER),
+    "function behind a method": Case(
+        "config.rate = types.MethodType(functools.partial(lambda held, _: held.inner.scale, config), 1)\nconfig.inner = Config()",
+        "config.rate()", "setattr(config.inner, LATE, 5.0)"),
+    "function behind a wrapper of torch": Case(
+        "config.inner = Config()\nload = torch.no_grad()(functools.partial(lambda held: held.inner.scale, config))", "load()",
+        "setattr(config.inner, LATE, 5.0)"),
+    "function behind a __getattr__ of C": Case(
+        "settings, table = types.ModuleType('settings'), {'scale': 2.0}\nsettings.__getattr__ = table.__getitem__",
+        "settings.scale", "table.update({LATE: 5.0})"),
     "function by a partial of a key": Case(
         ROWS_OF_INNER, "next(map(functools.partial(max, key=operator.attrgetter('in' + 'ner.' + LATE)), [rows])).rate",
         "setattr(rows[0].inner, LATE, 9.0)"),
@@ -584,6 +594,17 @@ CASES: dict[str, Case] = {
         "load = functools.lru_cache(lambda: config.scale)\nfunctools.update_wrapper(load, load)", "load()", "None", has_plan=False),
     "function of a memo with no name of its function": Case(
         "load = functools.lru_cache(lambda: config.scale)\ndel load.__wrapped__", "load()", "None", has_plan=False),
+    "class of dicts with a slot": Case(
+        "class Table(dict):\n    __slots__ = ('scale',)\ntable = Table()\ntable.scale = 2.0", "table.scale",
+        "setattr(table, LATE, 5.0)", has_plan=False),
+    "class of a number for an item": Case(
+        "class Place:\n    at = 0\n    def __index__(self): return self.at\nplace, known = Place(), Place()\n"
+        "pick = operator.itemgetter(place)", "pick((2.0, 5.0)) * (1.0 if known.at == 0 else 2.0)", "setattr(place, 'a' + 't', 1)"),
+    "name on a memo": Case(
+        "@functools.cache\ndef load():\n    return 1.0\nload.scale = 2.0", "load() * load.scale", "setattr(load, LATE, 5.0)"),
+    "name on a partial": Case("call = functools.partial(float, 1)\ncall.scale = 2.0", "call() * call.scale", "setattr(call, LATE, 5.0)"),
+    "name on a wrapper of torch": Case(
+        "@torch.no_grad()\ndef load():\n    return 1.0\nload.scale = 2.0", "load() * load.scale", "setattr(load, LATE, 5.0)"),
     "function map of a stored list of functions": Case(
         "config.inner, calls = Config(), ['{0.inner.scale}'.format]", "float(next(next(map(map, calls, [[config]]))))",
         "setattr(config.inner, LATE, 5.0)", has_plan=False),
@@ -607,6 +628,9 @@ CASES: dict[str, Case] = {
     "stored reader of any object": Case(
         "ask, config.rates, key = object.__getattribute__, [2.0], 'ra' + 'tes'", "ask(config, key)[0]",
         "vars(config)['rates'].__setitem__(0, 5.0)"),
+    "special method that reads names": Case(
+        "config.rates, key = [2.0], 'ra' + 'tes'\nclass Kind:\n    __getitem__ = config.__getattribute__\nthing = Kind()",
+        "thing[key][0]", "vars(config)['rates'].__setitem__(0, 5.0)"),
     "function map in a reduce": of_config("next(functools.reduce(map, ([config],), getter))", setup=GETTER),
     "function map by its constructor": of_config("next(map.__new__(map, getter, [config]))", setup=GETTER),
     "function methodcaller by a name of the data": Case(
@@ -736,16 +760,47 @@ CASES: dict[str, Case] = {
     "stored method up to an end": Case("rows = [1.0, 2.0]", "float(len(list(iter(rows.copy().pop, 1.0))))", "rows.append(3.0)"),
     **{f"unknown function {name}": Case(UNKNOWN_SETUP, f"2.0 if {read} else 1.0", "None", has_plan=False)
        for name, read in UNKNOWN.items()},
+    "accessor that is a getter": Case(
+        "class Kind(Config):\n    rate = property(operator.attrgetter('ro' + 'ws'))\nthing = Kind()\nthing.rows = [2.0]",
+        "thing.rate[0]", "vars(thing)['ro' + 'ws'].__setitem__(0, 5.0)"),
+    "accessor that is a partial": Case(
+        "inner = Config()\nclass Kind(Config):\n    rate = property(functools.partial(getattr, inner, LATE))\nthing = Kind()",
+        "thing.rate", "setattr(inner, LATE, 5.0)"),
+    "accessor that is a memo": Case(
+        "class Kind(Config):\n    @property\n    @functools.cache\n    def rates(self): return [2.0]\nthing = Kind()",
+        "thing.rates[0]", "thing.rates.__setitem__(0, 5.0)", has_plan=False),
+    "accessor that is a memo of a number": Case(
+        "class Kind(Config):\n    @property\n    @functools.cache\n    def rate(self): return config.scale\nthing = Kind()\nthing.rate\n"
+        "config.scale = 5.0", "thing.rate", "Kind.rate.fget.cache_clear()"),
+    "accessor that no table holds": Case(
+        "text = '{0.' + LATE + '}'\nclass Kind(Config):\n    rate = property(text.format)\nthing = Kind()", "float(thing.rate)",
+        "setattr(thing, LATE, 5.0)", has_plan=False),
+    "special method that is one of a list": Case(
+        "rows = [2.0, 3.0]\nclass Kind:\n    __len__ = rows.__len__\nthing = Kind()", "float(len(thing))", "rows.append(4.0)"),
     "factory of a field": Case(
         "rows = [2.0]\n@dataclasses.dataclass\nclass Row:\n    rates: list = dataclasses.field(default_factory=rows.copy)",
         "Row().rates[0]", "rows.__setitem__(0, 5.0)"),
     "factory of a field that is a partial": Case(
         "rows = [2.0]\n@dataclasses.dataclass\nclass Row:\n    rates: list = dataclasses.field("
         "default_factory=functools.partial(list, rows))", "Row().rates[0]", "rows.__setitem__(0, 5.0)"),
+    "factory of a dict that reads a state": Case(
+        "import sys\nlimit, table = sys.getrecursionlimit(), collections.defaultdict(sys.getrecursionlimit)",
+        "2.0 if table.copy()['late'] == limit else 5.0", "sys.setrecursionlimit(limit + 1)", has_plan=False),
     "factory of a dict that is a method": Case(
         "rows = [2.0]\ntable = collections.defaultdict(rows.copy)", "table.copy()['late'][0]", "rows.__setitem__(0, 5.0)"),
+    "enum by its name": Case("class Mode(enum.Enum):\n    FIRST = [2.0]\nkey = 'FIR' + 'ST'", "Mode[key].value[0]",
+                             "Mode.FIRST.value.__setitem__(0, 5.0)"),
+    "layer of torch with a list": Case(
+        LAYERED.replace("nn.LSTM(8, 8)", "nn.AdaptiveAvgPool1d([2])").replace("(source @ self.weight)[0]", "(source @ self.weight)"),
+        "1.0", "vars(model.layer)['output_' + 'size'].__setitem__(0, 4)", "Layered(read)"),
+    "annotations of a function": Case(
+        "def helper(rate: 2.0 = 1.0): return rate\nhelper.__annotations__", "float(helper.__annotations__['rate']) * helper()",
+        "helper.__annotations__.update(rate=5.0)"),
     "annotations of a class": Case("class Kind:\n    rate: 2.0\nKind.__annotations__", "float(Kind.__annotations__['rate'])",
                                    "Kind.__annotations__.update(rate=5.0)"),
+    "annotations of a signature": Case(
+        "def helper(rate: 2.0 = 1.0): return rate", "float(inspect.signature(helper).parameters['rate'].annotation) * helper()",
+        "helper.__annotations__.update(rate=5.0)"),
     "globals of a frame": Case("rate, key = 2.0, 'ra' + 'te'", "inspect.currentframe().f_globals[key]", "globals().update({key: 5.0})",
                                has_plan=False),
     "text of a namespace": Case(
@@ -833,6 +888,11 @@ CASES: dict[str, Case] = {
                                    "setattr(Config, '__na' + 'me__', 'Other')"),
     "silent name of a nested class": Case("first = 'Config'", "2.0 if type(config).__qualname__ == first else 3.0",
                                           "setattr(Config, '__qualna' + 'me__', 'Other')"),
+    "silent module of a function": Case(
+        "def helper():\n    return 1.0\nfirst = helper.__module__", "2.0 if helper.__module__ == first else 3.0",
+        "setattr(helper, '__module__', 'other')"),
+    "silent text of a function": Case(
+        "def helper():\n    '2.0'\n    return 1.0", "float(helper.__doc__) * helper()", "setattr(helper, '__do' + 'c__', '5.0')"),
     "silent name of a function": Case(
         "def helper():\n    return 1.0", "2.0 if helper.__name__ == 'helper' else 3.0", "setattr(helper, '__na' + 'me__', 'x')"),
     "silent end of a memo": Case(
@@ -1254,6 +1314,25 @@ def judge_two_keys() -> list[str]:
     return [] if "a memo that is full" in refusal and not stale else [f"{stale} calls find another state: {refusal}"]
 
 
+def judge_copied_names() -> list[str]:
+    """Let a scope of contextlib and functools.wraps copy the names of a function, and look that no plan compares names."""
+    space = make_space(Case(
+        "import contextlib\n@contextlib.contextmanager\ndef scope():\n    yield 2.0\ndef load():\n    @functools.wraps(scope)\n"
+        "    def give():\n        return 1.0\n    with scope() as rate:\n        return rate * give()", "load()", "None"))
+    with CrucibleNative() as ctx, torch.no_grad():
+        ctx.enable_region_replay(space["model"])
+        states, make_state = [], ReplayPins.pinned_state
+        ReplayPins.pinned_state = lambda pins: states.append(make_state(pins)) or states[-1]
+        try:
+            for _ in range(CALLS_BEFORE):
+                space["model"](torch.rand(4, WIDTH))
+                ctx.flush()
+        finally:
+            ReplayPins.pinned_state = make_state
+    has_names = not states or any(type(item) is not types.CellType for item in states[-1][4][1::3])
+    return ["the plan compares the names that a library copied"] if has_names else []
+
+
 def judge_unread_memo() -> list[str]:
     """Let the program fill a memo that the forward names and does not call, and look that the plan stays."""
     space = make_space(Case("@functools.lru_cache(maxsize=None)\ndef recall(key): return [key]",
@@ -1311,7 +1390,8 @@ def main(names: list[str]) -> int:
                                           "handler with no code": judge_handler_with_no_code,
                                           "two keys of a memo with one entry": judge_two_keys,
                                           "list that nobody reads": judge_unread_list,
-                                          "memo that nobody calls": judge_unread_memo}, names)
+                                          "memo that nobody calls": judge_unread_memo,
+                                          "names that a library copies": judge_copied_names}, names)
 
 
 if __name__ == "__main__":

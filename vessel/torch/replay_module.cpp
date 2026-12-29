@@ -22,11 +22,11 @@
 //       globals for the names of its set, each type of the tuple types, and
 //       each function of the tuple functions.  Each replay also compares the
 //       parts references and objects, which no watcher of CPython sees.
-//       references is a flat tuple of a bool, a holder and an object for each
-//       reference: False, a closure cell and its content, or a bool, a class
-//       or a function, and its name.  The bool tells a __qualname__ from a
-//       __name__.  objects is a flat tuple of an object, its class and its
-//       __dict__ for each object.  A replay compares the value of each probe too.
+//       references is a flat tuple of a number, a holder and an object for each
+//       reference: 0, a closure cell and its content, or the number of a field
+//       (_OWN_NAMES of replay_pins.py), a class or a function, and what the field
+//       holds.  objects is a flat tuple of an object, its class and its __dict__ for
+//       each object.  A replay compares the value of each probe too.
 //       probes holds a pair of a function of C and the value of its call for each
 //       fact with no event.
 //       lists holds pairs of a list and a tuple of its items, and a replay
@@ -162,13 +162,10 @@
 //     and the object of the new one gets its address.
 //   - Another name of a class or of a function, when the forward takes the text of
 //     it, or of an object with no __repr__ of its own.
-//   - A value behind a property whose accessor is no function of Python, such as
-//     property(operator.attrgetter("rates")).
-//   - The text, the module and the annotations of a function or of a class, and
-//     what inspect gives of a function.
-//   - A list that only code of torch reads, such as nn.Upsample(size=[16]).size.
-//   - A value on a memo or on a partial, and one in a slot of a dict, of a number or
-//     of a text.
+//   - The __name__ of a property, of a function of torch and of a function of C, and
+//     a change inside a name that is an object of a class of str.
+//   - A list in a layer of torch that only code of torch reads, when it holds other
+//     values than numbers and texts.
 //   - The level and each other attribute of a logger, because a log changes no
 //     result.
 //   - The arguments of a functools.partial after a call of its __setstate__.
@@ -482,8 +479,8 @@ enum class PinnedPart : uint8_t {
     // The watched functions.
     functions,
     // A flat tuple with three items for each content of a closure cell and for each
-    // name of a class or of a function: whether it is a qualified name, the holder,
-    // and the content or the name.
+    // field of a class or of a function: the number of the field, the holder, and the
+    // content or the value.
     references,
     // A flat tuple of an object, its class and its __dict__ for each object.
     objects,
@@ -567,6 +564,15 @@ template <class IsInRun, class Counts>
     for (std::size_t place = first; is_in_run(place); ++place)
         count += counts(place) ? 1U : 0U;
     return count;
+}
+
+// The value at a place among some values, or other for a place outside of them.
+// Linear in the values.
+template <class Value, class... Values>
+[[nodiscard]] constexpr Value value_at(std::ptrdiff_t place, Value other, Values... values) noexcept {
+    std::ptrdiff_t next = 0;
+    ((other = next++ == place ? values : other), ...);
+    return other;
 }
 
 // Body on the place of the first item of each entry of a flat run of size items,
@@ -767,18 +773,21 @@ using CellPointer = PyCellObject*;
 using HeapTypePointer = PyHeapTypeObject*;
 
 // The place where a closure cell keeps its content, or where a function or a class of
-// the heap keeps its __qualname__ or its __name__, or null for another holder.  A
-// write replaces the reference there, and CPython gives no event for it.
-[[nodiscard]] static PyObject* const* place_of_reference(PyObject* holder, bool is_qualified) noexcept {
+// the heap keeps a field, or null for another holder and for another number.  The
+// numbers follow _OWN_NAMES of replay_pins.py.  A write replaces the reference there,
+// and CPython gives no event for it.
+[[nodiscard]] static PyObject* const* place_of_reference(PyObject* holder, std::ptrdiff_t field) noexcept {
     if (PyCell_Check(holder)) return &_Py_CAST(CellPointer, holder)->ob_ref;
     if (is_function(holder)) {
         PyFunctionObject const& function = *_PyFunction_CAST(holder);
-        return is_qualified ? &function.func_qualname : &function.func_name;
+        return value_at<PyObject* const*>(field, nullptr, &function.func_name, &function.func_qualname,
+                                          &function.func_module, &function.func_doc, &function.func_annotations);
     }
     if (!is_type(holder)) return nullptr;
     PyHeapTypeObject const& type = *_Py_CAST(HeapTypePointer, holder);
     if ((type.ht_type.tp_flags & Py_TPFLAGS_HEAPTYPE) == 0) return nullptr;
-    return is_qualified ? &type.ht_qualname : &type.ht_name;
+    // A write of each other field of a class gives an event.
+    return value_at<PyObject* const*>(field, nullptr, &type.ht_name, &type.ht_qualname);
 }
 
 // The pinned state of the tuple of a prepare (is_pinned_state), which the
@@ -789,7 +798,7 @@ using HeapTypePointer = PyHeapTypeObject*;
         count_of(part_of(tuple, PinnedPart::references)), kReferenceItems, [&pinned, tuple](std::ptrdiff_t place) {
             pinned.references.push_back(PinnedReference{
                 .place = place_of_reference(item_of(part_of(tuple, PinnedPart::references), place + 1),
-                                            item_of(part_of(tuple, PinnedPart::references), place) == Py_True),
+                                            PyLong_AsLong(item_of(part_of(tuple, PinnedPart::references), place))),
                 .object = item_of(part_of(tuple, PinnedPart::references), place + 2)});
         });
     for_each_entry(count_of(part_of(tuple, PinnedPart::objects)), kObjectItems, [&pinned, tuple](std::ptrdiff_t place) {
