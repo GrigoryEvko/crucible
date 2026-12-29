@@ -2006,7 +2006,7 @@ consteval void push_capture_(StoreWalk& walk, std::meta::info declared) {
 // walk of each end for each listed target, at compile time only.
 [[nodiscard]] consteval bool stores_borrow_of_part_(std::meta::info body, BodyForm form, std::meta::info ends) {
     std::meta::info const root = ::foundation::reflect::bare_type(body);
-    if (!std::meta::is_class_type(root)) return false;
+    if (!is_class_or_union_(root)) return false;
     StoreWalk walk;
     StoreRegion const region = region_of_body_(body, form);
     if (region != StoreRegion::owned) {

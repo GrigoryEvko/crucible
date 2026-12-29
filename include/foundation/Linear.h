@@ -516,14 +516,15 @@ inline constexpr bool is_consumable_borrow_v = is_consumable_borrow(^^Part);
 // not const.  The target of such a class comes from its statement
 // (borrow_target_of of foundation/BorrowStatement.h).  The rule
 // linear-capture of the quarantine plugin reads the test of a reference at
-// the place of each closure.  The test judges only a complete class.  It
-// reads no raw pointer member: the rule quarantine refuses a raw pointer
+// the place of each closure.  The test judges only a complete class or union.
+// It reads no raw pointer member: the rule quarantine refuses a raw pointer
 // outside the base, and the base owns each pointer inside it.  Complexity:
 // linear in the members and the annotations of the class, and one walk of
 // each new target type.
 [[nodiscard]] consteval bool borrows_linear_to_consume(std::meta::info body) {
     const std::meta::info bare = ::foundation::reflect::bare_type(body);
-    if (!std::meta::is_class_type(bare) || !std::meta::is_complete_type(bare)) return false;
+    if (!std::meta::is_class_type(bare) && !std::meta::is_union_type(bare)) return false;
+    if (!std::meta::is_complete_type(bare)) return false;
     for (const ::foundation::reflect::TypeNode& part :
          ::foundation::reflect::member_components_of(::foundation::reflect::TypeNode{bare, true})) {
         const std::meta::info object =
@@ -814,7 +815,8 @@ using once_result_t = decltype(std::declval<Closure>()(std::declval<Arguments>()
 [[nodiscard]] consteval bool holds_in_storage(std::meta::info owner, std::meta::info part) {
     const std::meta::info bare = std::meta::dealias(std::meta::remove_cv(std::meta::remove_all_extents(owner)));
     if (bare == part) return true;
-    if (!std::meta::is_class_type(bare) || !std::meta::is_complete_type(bare)) return false;
+    if (!std::meta::is_class_type(bare) && !std::meta::is_union_type(bare)) return false;
+    if (!std::meta::is_complete_type(bare)) return false;
     for (const ::foundation::reflect::TypeNode& component :
          ::foundation::reflect::member_components_of(::foundation::reflect::TypeNode{bare, true})) {
         if (!component.was_reference && holds_in_storage(component.type, part)) return true;
@@ -859,16 +861,16 @@ using once_result_t = decltype(std::declval<Closure>()(std::declval<Arguments>()
 
 // True when the argument at POSITION, of the reflected type ARGUMENT, is an
 // rvalue whose storage can hold the object that the reference RESULT names:
-// an argument of a class type that holds an object of the type of the result,
-// or a scalar of that type that the body takes by a reference.  A scalar that
-// the body takes by value, such as an index, is a copy, so the result cannot
-// name it.
+// an argument of a class or a union that holds an object of the type of the
+// result, or a scalar of that type that the body takes by a reference.  A
+// scalar that the body takes by value, such as an index, is a copy, so the
+// result cannot name it.
 [[nodiscard]] consteval bool is_rvalue_storage_of(std::meta::info body, std::size_t position, std::meta::info argument,
                                                   std::meta::info result) {
     if (std::meta::is_lvalue_reference_type(argument)) return false;
     const std::meta::info bare = std::meta::dealias(std::meta::remove_cvref(argument));
     if (!holds_in_storage(bare, result)) return false;
-    return std::meta::is_class_type(bare) || takes_reference_at(body, position);
+    return std::meta::is_class_type(bare) || std::meta::is_union_type(bare) || takes_reference_at(body, position);
 }
 
 // The test of ReturnsIntoRvalueArgument for a body whose result is a

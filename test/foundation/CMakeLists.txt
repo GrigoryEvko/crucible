@@ -1812,6 +1812,14 @@ foundation_neg_compile_test(neg_linear_call_lent_reference_into_temporary
 foundation_neg_compile_test(neg_linear_call_lent_reference_into_temporary_scalar
   "use of deleted function .constexpr void foundation::linear::call_lent"
   "the body returns a reference into the storage of an argument that the caller passes as an rvalue")
+# A union gets the answer of a class with the same members: as an argument that holds the
+# result, and as a body that can consume a linear value.
+foundation_neg_compile_test(neg_linear_call_lent_reference_into_temporary_union
+  "use of deleted function .constexpr void foundation::linear::call_lent"
+  "the body returns a reference into the storage of an argument that the caller passes as an rvalue")
+foundation_neg_compile_test(neg_linear_call_lent_union_borrows_linear_to_consume
+  "use of deleted function .constexpr void foundation::linear::call_lent"
+  "the body holds a linear value by value, and the door calls it with no consume")
 # The lent check lend_kept of a door that keeps a body refuses the same two
 # bodies.
 foundation_neg_compile_test(neg_linear_lend_kept_closure_holds_linear
@@ -9388,6 +9396,9 @@ foundation_neg_compile_test(neg_os_for_each_entry_keeps_a_name
 # next one (RepeatGates of foundation/core/DoorGates.h).  The correct twin of each body
 # stands in the check file of that header.
 foundation_neg_compile_test(neg_core_find_if_keeps_a_view_for_its_next_call
+  "use of deleted function .void foundation::core::find_if\\(View<T, Extent>, Predicate\\)"
+  "refuses a View or a Ref that the body holds by value and that its call can change")
+foundation_neg_compile_test(neg_core_find_if_union_keeps_a_view_for_its_next_call
   "use of deleted function .void foundation::core::find_if\\(View<T, Extent>, Predicate\\)"
   "refuses a View or a Ref that the body holds by value and that its call can change")
 foundation_neg_compile_test(neg_core_lower_bound_key_keeps_a_view_for_its_next_call

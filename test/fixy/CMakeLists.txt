@@ -8436,6 +8436,9 @@ fixy_neg_compile_test(neg_handle_proof_cell_outside_proof
 fixy_neg_compile_test(neg_handle_proof_cell_body_stores_part
   "no matching function for call to .fixy::handle::ProofCell<Tally, OwnerProof>::with"
   "required for the satisfaction of .StoresNoBorrowOfPart<")
+fixy_neg_compile_test(neg_handle_proof_cell_union_body_stores_part
+  "no matching function for call to .fixy::handle::ProofCell<Tally, OwnerProof>::with"
+  "required for the satisfaction of .StoresNoBorrowOfPart<")
 fixy_neg_compile_test(neg_handle_proof_cell_result_borrows
   "no matching function for call to .fixy::handle::ProofCell<int, OwnerProof>::with"
   "required for the satisfaction of .ProofCellResult<")

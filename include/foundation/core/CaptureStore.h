@@ -1198,11 +1198,12 @@ inline constexpr bool calls_as_const_v = calls_as_const_<Closure, TwinArgument>(
 // writable region.  body is the class of the body with no reference.  The class
 // of a body with no name is most often unique to its lambda, so the walk reads
 // its captures here and asks the memo for each of them.  The class of a named
-// body is the start of the memo itself.
+// body is the start of the memo itself.  A union can have a call operator, so
+// it is a body as a class is.
 [[nodiscard]] consteval bool stores_borrow_outside_(std::meta::info body, BodyForm form,
                                                     StoreFacts facts = StoreFacts::each_borrow) {
     std::meta::info const root = ::foundation::reflect::bare_type(body);
-    if (!std::meta::is_class_type(root)) return false;
+    if (!is_class_or_union_(root)) return false;
     // A body that hides its callable, such as a CallRef, is a specialization, and no
     // closure is one, so a closure costs no read of its parts here.
     if (std::meta::has_template_arguments(root) && std::meta::is_complete_type(root)
