@@ -575,10 +575,12 @@ concept FrameConsumerHandleOf = requires {
 } && std::same_as<Pole, typename Channel::template consumer_handle<typename Pole::scope_type>>;
 
 // A producer that a pool of the channel opened (fixy/concurrent/ProducerPool.h).  Its type
-// names its generation, and the channel names the producer of each generation.
+// names its generation, and the channel names the producer of each generation.  The
+// names stand inside one requires expression, so a channel with no such member gives
+// no, and no error, also when the caller names the channel.
 template <class Pole, class Channel>
 concept PoolProducerOf =
-    requires { Pole::generation; } && std::same_as<Pole, typename Channel::template producer_of<Pole::generation>>;
+    requires { requires std::same_as<Pole, typename Channel::template producer_of<Pole::generation>>; };
 
 // The producer pole of a channel: its producer end, a frame handle of that end,
 // or a producer that a pool of the channel opened.  A gate of a session reads

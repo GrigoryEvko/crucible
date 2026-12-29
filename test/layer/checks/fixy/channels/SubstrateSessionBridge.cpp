@@ -40,6 +40,11 @@ static_assert(FrameHandleOfDirection<MpscConsumer, Mpsc, Direction::Consumer>);
 static_assert(PoleOfDirection<typename Spsc::ProducerEnd, Spsc, Direction::Producer>
               && PoleOfDirection<SpscProducer, Spsc, Direction::Producer>);
 
+// A concept that names a channel with no pool gives an answer for each pole, and no error.
+template <class Pole>
+concept ProducerOfTheWire = ::fixy::concurrent::ProducerPoleOf<Pole, Spsc>;
+static_assert(ProducerOfTheWire<SpscProducer> && !ProducerOfTheWire<typename Spsc::ConsumerEnd>);
+
 // The ends of a merge channel with a pool: the first producer, a late one and the consumer.
 struct MergeBrand {};
 template <class T>

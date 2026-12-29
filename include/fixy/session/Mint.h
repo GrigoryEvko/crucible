@@ -133,12 +133,13 @@ mint_forked_channel(Ctx const& ctx, ::foundation::permissions::Permission<Parent
         std::move(self_body), std::move(peer_body), site);
 }
 
-// A Resource that owes a consume binds to this overload, so the refusal gives
-// its reason: the thread of a side drops its Resource at End.
+// A plain Resource that owes a consume binds to this overload, so the refusal
+// gives its reason: the thread of a side drops its Resource at End.
 template <typename Proto, typename SelfTag, typename PeerTag, AbandonmentPolicy Policy = DefaultAbandonmentPolicy,
           typename Ctx, typename Parent, typename Brand, typename ResourceSelf, typename ResourcePeer,
           typename SelfBody, typename PeerBody>
-    requires(!EndsWithNoConsumer<ResourceSelf> || !EndsWithNoConsumer<ResourcePeer>)
+    requires PlainSessionResource<ResourceSelf> && PlainSessionResource<ResourcePeer>
+              && (!EndsWithNoConsumer<ResourceSelf> || !EndsWithNoConsumer<ResourcePeer>)
 void mint_forked_channel(Ctx const& ctx, ::foundation::permissions::Permission<Parent, Brand>&& parent,
                          ResourceSelf self_resource, ResourcePeer peer_resource, SelfBody self_body, PeerBody peer_body,
                          MintSite site = {}) = delete(CRUCIBLE_SESSION_DROPS_RESOURCE_REFUSAL);
