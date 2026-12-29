@@ -6894,6 +6894,30 @@ fixy_neg_compile_test(neg_channel_foreign_brand_permission
 # A channel handle bridges to a session of its role, an endpoint binds the
 # handle to a context, and the stage mints consume endpoints by move.
 fixy_test(test_endpoint)
+# A session over the ends of a merge channel runs to its exit, where each end comes back for its
+# close.  No door ends a session and drops a Resource that owes a consume.
+fixy_test(test_merge_session)
+fixy_neg_compile_test(neg_merge_session_detach_loses_the_producer
+  "use of deleted function .void fixy::session::detail::handle_core<.*>::detach\\("
+  "this door ends the session and drops its Resource, and the Resource owes a consume")
+fixy_neg_compile_test(neg_merge_session_close_gives_an_end_to_nobody
+  "ignoring return value of .constexpr Resource fixy::session::SessionHandle<fixy::session::End"
+  "neg_merge_session_close_gives_an_end_to_nobody\\.cpp:[0-9]+:[0-9]+: error")
+fixy_neg_compile_test(neg_sess_cancel_loses_an_owing_resource
+  "use of deleted function .void fixy::session::detail::handle_core<.*>::cancel\\("
+  "this door ends the session and drops its Resource, and the Resource owes a consume")
+fixy_neg_compile_test(neg_sess_cancel_policy_over_an_owing_resource
+  "static assertion failed: fixy::session::diagnostic \\[Cancel_Drops_Its_Resource\\]"
+  "drops its Resource, and the Resource owes a consume")
+fixy_neg_compile_test(neg_sess_fork_drops_an_owing_resource
+  "use of deleted function .void fixy::session::mint_forked_channel\\("
+  "this door ends the session and drops its Resource, and the Resource owes a consume")
+fixy_neg_compile_test(neg_substrate_session_over_a_merge_of_boxes
+  "no matching function for call to .mint_substrate_session<"
+  "satisfaction of .HasEndFor<Substr, Dir>.")
+fixy_neg_compile_test(neg_recorded_session_over_a_merge
+  "use of deleted function .void fixy::session::mint_recorded_session\\("
+  "The recorder has no event for either step")
 
 # The session of a channel handle admits each effect that its payload
 # carries, it owns the handle, and the table names only its two channels.

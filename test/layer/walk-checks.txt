@@ -94,11 +94,11 @@ fixy/atoms/Stack.cpp | 0.1 | ::fixy::atom::stack, unknown
 fixy/atoms/Stdio.cpp | 0.1 | ::fixy::atom::stdio, unknown
 fixy/atoms/Sync.cpp | 0.3 | ::fixy::atom::sync, unknown
 fixy/atoms/Syscall.cpp | 3.2 | ::fixy::atom::syscall, unknown
-fixy/channels/Endpoint.cpp | 1.3 | ::fixy::session::combinators, ::fixy::session::pole_tables, ::fixy::session::side_relations, unknown
+fixy/channels/Endpoint.cpp | 1.3 | ::fixy::session::combinators, ::fixy::session::pole_tables, ::fixy::session::side_relations, ::foundation::transfer::door_probe_contexts, unknown
 fixy/channels/LazyEstablishedChannel.cpp | 0.1 | ::fixy::session::combinators
 fixy/channels/LocalLogSession.cpp | 0.4 | ::fixy::session::combinators, ::fixy::session::pole_tables, ::fixy::session::side_relations, unknown
 fixy/channels/StageEndpointBridge.cpp | 9.4 | ::fixy::session::combinators, ::fixy::session::pole_tables, ::fixy::session::side_relations, ::foundation::transfer::door_probe_contexts, unknown
-fixy/channels/SubstrateSessionBridge.cpp | 1.6 | ::fixy::session::combinators, ::fixy::session::pole_tables, ::fixy::session::side_relations, unknown
+fixy/channels/SubstrateSessionBridge.cpp | 1.6 | ::fixy::session::combinators, ::fixy::session::pole_tables, ::fixy::session::side_relations, ::foundation::transfer::door_probe_contexts, unknown
 fixy/channels/SwmrSession.cpp | 6.1 | ::fixy::session::combinators, ::fixy::session::pole_tables, ::fixy::session::side_relations, ::foundation::permissions::permission_rows, ::foundation::transfer::door_probe_contexts, unknown
 fixy/collision/Report.cpp | 5.2 | ::fixy::atom::detail, ::fixy::atom::dispatch, ::fixy::atom::spawn
 fixy/concurrent/ArrivalGuess.cpp | 15.2 | ::foundation::transfer::door_probe_contexts, unknown

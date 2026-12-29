@@ -1,6 +1,10 @@
 // The compile-time checks of fixy/channels/SubstrateSessionBridge.h.
 
 #include <fixy/channels/SubstrateSessionBridge.h>
+#include <fixy/concurrent/ProducerPool.h>
+
+#include <foundation/Linear.h>
+#include <foundation/core/Ref.h>
 
 namespace fixy::channels {
 
@@ -36,8 +40,42 @@ static_assert(FrameHandleOfDirection<MpscConsumer, Mpsc, Direction::Consumer>);
 static_assert(PoleOfDirection<typename Spsc::ProducerEnd, Spsc, Direction::Producer>
               && PoleOfDirection<SpscProducer, Spsc, Direction::Producer>);
 
+// The ends of a merge channel with a pool: the first producer, a late one and the consumer.
+struct MergeBrand {};
+template <class T>
+using MergeOf = typename ::fixy::concurrent::Late<::fixy::concurrent::MergeOf<
+    T, ::fixy::concurrent::LaneCells{4}, ::fixy::concurrent::LaneCount{2}>>::template channel<MergeBrand>;
+using Merge = MergeOf<int>;
+using LateProducer = Merge::producer_of<::fixy::concurrent::next_generation(::fixy::concurrent::Generation::first)>;
+static_assert(!std::is_same_v<LateProducer, Merge::ProducerEnd>);
+static_assert(FrameHandleOfDirection<Merge::ProducerEnd, Merge, Direction::Producer>
+              && FrameHandleOfDirection<LateProducer, Merge, Direction::Producer>
+              && FrameHandleOfDirection<Merge::ConsumerEnd, Merge, Direction::Consumer>);
+static_assert(!FrameHandleOfDirection<LateProducer, Merge, Direction::Consumer>);
+// The protocol of a merge channel has an exit, and that of a channel whose ends owe no close has none.
+using MergeSends = proto::Loop<proto::Select<proto::Send<int, proto::Continue>, proto::End>>;
+static_assert(std::is_same_v<default_proto_for_t<Merge, Direction::Producer>, MergeSends>);
+static_assert(std::is_same_v<default_proto_for_t<Merge, Direction::Consumer>, proto::dual_of_t<MergeSends>>);
+static_assert(std::is_same_v<proto::pole_protocol_t<LateProducer>, MergeSends>);
+// A merge channel of Boxes is not in the table.
+static_assert(!IsBridgeableDirection<MergeOf<::foundation::core::Box<int>>, Direction::Producer>);
+
 static_assert(
     std::is_same_v<default_proto_for_t<Spsc, Direction::Producer>, proto::Loop<proto::Send<int, proto::Continue>>>);
+
+// The short answer of a pole is the answer of the walk of its members (EndsWithNoConsumer of
+// fixy/session/Admission.h).
+template <class Pole>
+concept AnswersAsItsMembers =
+    proto::ChannelPole<Pole>
+    && (proto::EndsWithNoConsumer<Pole>
+        == (!::foundation::linear::LinearValue<Pole> || ::foundation::linear::DroppableLinear<Pole>));
+static_assert(AnswersAsItsMembers<SpscProducer> && AnswersAsItsMembers<MpscConsumer>
+              && AnswersAsItsMembers<::fixy::concurrent::ProducerHandle<Mpsc, CheckScope>>
+              && AnswersAsItsMembers<::fixy::concurrent::ConsumerHandle<Spsc, CheckScope>>);
+static_assert(AnswersAsItsMembers<Merge::ProducerEnd> && AnswersAsItsMembers<LateProducer>
+              && AnswersAsItsMembers<Merge::ConsumerEnd>);
+static_assert(proto::EndsWithNoConsumer<SpscProducer> && !proto::EndsWithNoConsumer<Merge::ConsumerEnd>);
 static_assert(
     std::is_same_v<default_proto_for_t<Spsc, Direction::Consumer>, proto::Loop<proto::Recv<int, proto::Continue>>>);
 static_assert(

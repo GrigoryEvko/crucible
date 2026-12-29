@@ -165,6 +165,50 @@ void receive_to_the_end_of_the_stream(fixy::TestRunnerCtx const& test) noexcept 
     CRUCIBLE_TEST_ASSERT(test, live_parcels.load_acquire() == 0);
 }
 
+// A push that waits takes the room that a pop makes.  The ring holds two Boxes, so the third push
+// waits for the first pop.
+void waiting_push_takes_the_next_room(fixy::TestRunnerCtx const& test) noexcept {
+    {
+        auto root = perm::mint_permission_root<c::channel_tag::Whole<c::ChannelForm::wire, ParcelTag>>();
+        using Channel = c::box_channel_t<Parcel, 2, decltype(root)>;
+        Channel channel{};
+        auto [producer_perm, consumer_perm] =
+            perm::mint_permission_split<Channel::producer_tag, Channel::consumer_tag>(std::move(root));
+        c::EventCount room{};
+        fixy::BgLoadCtx const ctx{eff::testing::bg()};
+        std::uint64_t const labels =
+            c::with_ends(channel, std::move(producer_perm), std::move(consumer_perm),
+                         [&ctx, &room](auto producer, auto consumer) noexcept {
+                             auto push = [&room, own = std::move(producer)](auto const& own_ctx) mutable noexcept {
+                                 for (std::uint64_t label = 1; label <= 4; ++label)
+                                     own.template push_waiting<c::SpinThenPark<0>>(own_ctx, room, make_parcel(label));
+                                 std::move(own).close();
+                             };
+                             auto pop = [&ctx, &room, own = std::move(consumer)]() mutable noexcept {
+                                 std::uint64_t seen = 0;
+                                 for (std::uint64_t count = 0; count < 4;) {
+                                     fixy::Option<fixy::Box<Parcel>> const box = own.try_pop();
+                                     if (box.is_none()) {
+                                         CRUCIBLE_SPIN_PAUSE;
+                                         continue;
+                                     }
+                                     room.notify_one(ctx);
+                                     seen = seen * 10 + label_of(box);
+                                     ++count;
+                                 }
+                                 ::foundation::linear::drop(std::move(own));
+                                 return seen;
+                             };
+                             auto const values = fixy::thread::run_beside(ctx, fixy::thread::ThreadOptions{},
+                                                                          std::move(push), std::move(pop))
+                                                     .expect("the thread door starts the producer");
+                             return values.at(fixy::index<1>());
+                         });
+        CRUCIBLE_TEST_ASSERT(test, labels == 1234);
+    }
+    CRUCIBLE_TEST_ASSERT(test, live_parcels.load_acquire() == 0);
+}
+
 // The end of the channel ends each object that the ring still holds.  The
 // handles end first, so no handle lives at the drain.
 void end_of_channel_ends_each_object(fixy::TestRunnerCtx const& test) noexcept {
@@ -305,6 +349,7 @@ int main() {
     ::fixy::TestRunnerCtx const test{eff::testing::test()};
     push_pop_and_full_ring(test);
     receive_to_the_end_of_the_stream(test);
+    waiting_push_takes_the_next_room(test);
     end_of_channel_ends_each_object(test);
     two_threads_move_many_boxes(test);
     ::fixy::check::pass(test, "test_spsc_box_channel: each Box moves one time and each object ends one time\n");

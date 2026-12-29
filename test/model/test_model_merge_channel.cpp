@@ -330,6 +330,60 @@ void run_a_parked_consumer(model::Run run) noexcept {
     });
 }
 
+// How a consumer that looks before each receive learns the end of the stream.
+enum class LookForm : std::uint8_t {
+    looks,
+    reads_the_end_first,
+};
+
+// Each producer sends one item and closes.  The consumer looks, and it receives only when an item
+// waits.  So a look that says the end before the last item loses that item.
+template <LookForm Form, std::uint32_t Producers>
+void run_a_consumer_that_looks(model::Run run) noexcept {
+    using Shape = cc::MergeOf<Item, cc::LaneCells{1}, cc::LaneCount{2}>;
+    with_merge<Shape>(Shape::producer_count::template constant<Producers>(), [run](auto& channel, auto consumer,
+                                                                                   auto producers) noexcept {
+        auto receive = [run, &channel, own = std::move(consumer)]() mutable noexcept {
+            std::uint32_t count = 0;
+            bool has_ended = false;
+            while (!has_ended) {
+                if constexpr (Form == LookForm::reads_the_end_first) {
+                    if (channel.has_ended()) break;
+                }
+                bool const is_waiting = own.look(kNondet).match([](cc::ItemWaits) noexcept { return true; },
+                                                                [](cc::RingEmpty) noexcept {
+                                                                    CRUCIBLE_SPIN_PAUSE;
+                                                                    return false;
+                                                                },
+                                                                [&has_ended](cc::StreamEnded) noexcept {
+                                                                    has_ended = true;
+                                                                    return false;
+                                                                });
+                if (!is_waiting) continue;
+                run.require(own.try_pop(kNondet).is_some(), "a look found an item that no receive gives");
+                ++count;
+            }
+            run.require(count == Producers, "the stream ended before an item");
+            static_cast<void>(std::move(own).close());
+        };
+        auto const send = [run](auto producer) noexcept {
+            run.require(producer.try_push(1), "the lane has room");
+            static_cast<void>(std::move(producer).close());
+        };
+        auto first = producers.take_last().expect("the channel has a producer");
+        if constexpr (Producers == 1) {
+            model::run_owning_threads(run, std::move(receive),
+                                      [send, own = std::move(first)]() mutable noexcept { send(std::move(own)); });
+        } else {
+            auto second = producers.take_last().expect("the channel has two producers");
+            model::run_owning_threads(
+                run, std::move(receive), [send, own = std::move(first)]() mutable noexcept { send(std::move(own)); },
+                [send, own = std::move(second)]() mutable noexcept { send(std::move(own)); });
+        }
+        std::move(producers).expect_empty("each producer has a thread");
+    });
+}
+
 void run_each_program(model::Run run) noexcept {
     switch (run.pick(6)) {
         case 0:
@@ -371,6 +425,10 @@ int main() {
                    run_a_consumer_that_closes<SendUntilGone<SendForm::batch>, 2, 1>);
     expect_success("Boxes to a consumer that closes", run_boxes<1, 1>);
     expect_success("Boxes to a consumer that takes nothing", run_boxes<2, 0>);
+    expect_success("a consumer that looks at one producer", run_a_consumer_that_looks<LookForm::looks, 1>);
+    expect_success("a consumer that looks at two producers", run_a_consumer_that_looks<LookForm::looks, 2>);
+    expect_failure("a consumer that reads the end before the items", "the stream ended before an item",
+                   run_a_consumer_that_looks<LookForm::reads_the_end_first, 1>);
     // A push does not tell a full lane from a consumer that is gone.
     expect_failure("a loop of pushes", "a spin waits for a store that no thread does",
                    run_a_consumer_that_closes<PushEachItem, 1, 1>);
