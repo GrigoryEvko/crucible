@@ -66,8 +66,7 @@ struct RingOwner {
     // keeps no record, so the ring has room for each run of its type.
     template <std::size_t Extent>
     static void put(Ring& ring, std::uint64_t position, ::fixy::View<Record const, Extent> run) noexcept {
-        CRUCIBLE_TEST_ASSERT(
-            kTest, ring.try_put_run(position, position, Run::of(run), [position] noexcept { return position; }));
+        ring.put_run(position, Run::of(run));
     }
     // Writes the run at head beside the records from released on, or gives
     // false when the ring has no room.  later is the answer of the refresh,
@@ -419,8 +418,7 @@ struct CountedOwner {
     using Ring = alloc::ReservedRing<CountedRecord, CountedOwner, 4>;
 
     static void put(Ring& ring, std::uint64_t position, ::fixy::View<CountedRecord const, 4> run) noexcept {
-        CRUCIBLE_TEST_ASSERT(kTest, ring.try_put_run(position, position, alloc::RingRun<CountedRecord, 4>::of(run),
-                                                     [position] noexcept { return position; }));
+        ring.put_run(position, alloc::RingRun<CountedRecord, 4>::of(run));
     }
     // The value and the count of copies of the record in the slot of position.
     // A copy of the record would count one more copy, so the doors give the

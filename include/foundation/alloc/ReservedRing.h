@@ -28,6 +28,9 @@
 //                          slots.  False when the ring has no room for the run
 //                          (the room).  When released shows no room, refresh
 //                          gives a later position
+//   ring.put_run(position, run)
+//                          the write alone, for an Owner that proves the room
+//                          with counters of its own
 //   ring.window_parts(position, count)
 //                          the count records from the slot of position, as the
 //                          View before the end of the slots and the View after
@@ -56,9 +59,11 @@
 //   destructor unmaps the whole range.
 //
 // Room
-//   try_put_run is the one door that writes a slot.  It tests the room and
-//   writes in one call: head less released is the count of the records that the
-//   writer keeps, and the ring has room for a run when the two counts together
+//   Two doors of the Owner write a slot.  put_run tests nothing: the Owner proves
+//   that the slots of the run hold no record that it keeps, such as a buffer that
+//   gives each run of positions a segment of its own.  try_put_run tests the room
+//   and writes in one call: head less released is the count of the records that
+//   the writer keeps, and the ring has room for a run when the two counts together
 //   are at most the capacity.  The test is a fact of the run, so it stays, and
 //   the write tests no count again:
 //     - The run fits the slots by its type.  A run has at most Most records,
@@ -370,9 +375,19 @@ private:
         return true;
     }
 
+    // Writes the run into the slots from the slot of position on, with no test, for
+    // an Owner that proved with its own counters that these slots hold no kept
+    // record.  The bound Most of the run keeps the write in the slots, as for
+    // try_put_run.  Complexity: O(1) for each record.
+    template <std::uint64_t Most>
+        requires(Most <= Least)
+    CRUCIBLE_INLINE void put_run(std::uint64_t position, RingRun<T, Most> const& run) noexcept {
+        copy_run_(position, run.view());
+    }
+
     // Copy-constructs each record of run into the slots from the slot of
-    // position on, and wraps at the end of the slots.  Only try_put_run calls
-    // it, so the run holds at most Least records.  Complexity: O(run.size()).
+    // position on, and wraps at the end of the slots.  Only try_put_run and put_run
+    // call it, so the run holds at most Least records.  Complexity: O(run.size()).
     //
     // The copy is a function of its own.  Its loop holds more registers than
     // the code around a call of it, and a function that inlines the loop saves

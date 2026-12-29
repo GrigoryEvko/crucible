@@ -4382,6 +4382,10 @@ crucible_test_reads_emulator(test_alloc_chunk_purge)
 # whose takes and returns leave no rest.
 foundation_test(test_alloc_held_memory)
 target_link_libraries(test_alloc_held_memory PRIVATE fixy)
+# The turns of foundation/alloc/SegmentTurns.h with one thread.  The search of
+# test/model/test_model_segment_turns.cpp runs the threads.
+foundation_test(test_alloc_segment_turns)
+target_link_libraries(test_alloc_segment_turns PRIVATE fixy)
 # The ring of foundation/alloc/ReservedRing.h: a run and a wrap, a window, the
 # populate of each segment, and a populate thread beside a writer thread that
 # wraps the ring.  The tsan preset runs it with no suppression.
