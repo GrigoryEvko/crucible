@@ -1,0 +1,39 @@
+// Each body calls a door of the log of its caller 200 times in one chain, and each call gives
+// the log back.  The walk of the origins asks two questions about the inner call at each
+// link, so a walk with no memory doubles its reads at each link.  The first chain puts a View
+// of the caller, which is correct.  The second one puts a View of a local at its first link,
+// and it is a finding.
+#include <foundation/core/List.h>
+#include <foundation/core/Region.h>
+
+#define PLANTED_PUT_10(log) \
+    log.put(run).put(run).put(run).put(run).put(run).put(run).put(run).put(run).put(run).put(run)
+#define PLANTED_PUT_50(log) PLANTED_PUT_10(PLANTED_PUT_10(PLANTED_PUT_10(PLANTED_PUT_10(PLANTED_PUT_10(log)))))
+#define PLANTED_PUT_200(log) PLANTED_PUT_50(PLANTED_PUT_50(PLANTED_PUT_50(PLANTED_PUT_50(log))))
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::FixedList<int, 4>;
+using Run = fc::View<int const>;
+
+struct Log {
+    Run last{};
+    Log& put(Run run) noexcept;
+};
+
+// A local names the end of each chain, so the finding has a place outside the macros.
+void put_views_of_the_caller(Log& log, Run run CRUCIBLE_LIFETIMEBOUND) noexcept {
+    Log& end = PLANTED_PUT_200(log);
+    end.last = run;
+}
+
+void put_a_view_of_a_local(Log& log, Run run CRUCIBLE_LIFETIMEBOUND) noexcept {
+    Items const items{};
+    Log& start = log.put(items.view());
+    Log& end = PLANTED_PUT_200(start);
+    end.last = run;
+}
+
+}  // namespace planted

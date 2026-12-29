@@ -162,6 +162,11 @@
 //                    error when the new answer differs (route.cpp, the
 //                    answers, and the kept answers of escape.cpp).  A unit
 //                    of a plant gives it, and no compile of the tree does
+//     call-reads-limit=N
+//                    give an error for a body when one walk of its origins
+//                    reads more than N calls (add_call_answer of
+//                    escape.cpp).  A unit of a plant gives it, and no compile
+//                    of the tree does
 //
 // Dependencies
 //     The plugin adds the fact file of each file of the tree that the unit
@@ -1679,11 +1684,18 @@ int plugin_init(plugin_name_args* plugin_info, plugin_gcc_version* version) {
                 return 1;
             }
             is_kept_check = true;
+        } else if (key == "call-reads-limit") {
+            if (!crucible_rows::number(value, UINT64_MAX, state.call_reads_limit) || state.call_reads_limit == 0) {
+                error("quarantine: call-reads-limit is %qs, and the most calls of one walk must be a whole number of "
+                      "1 or more",
+                      value.c_str());
+                return 1;
+            }
         } else {
             error("quarantine: unknown argument %qs; the arguments are root, build, rules, mode, out, stamps, stamp, "
                   "kinds, sentinel, not-standalone, padded-list-limit, library-records, must-consume, "
                   "linear-shapes, specialization-home, base-namespace, fresh-brand, definition-home, narrowing-cast, "
-                  "abi-boundary and kept-check",
+                  "abi-boundary, kept-check and call-reads-limit",
                   key.c_str());
             return 1;
         }

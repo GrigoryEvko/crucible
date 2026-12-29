@@ -1540,6 +1540,53 @@ public:
         }
     }
 
+    // The answer of QUESTION about CALL.  The walk keeps each answer until a set of
+    // the locals grows (add_new).  The answer about a call asks two questions about a
+    // call inside it, so a chain out.put(a).put(b) would double the walk at each link
+    // with no memory.  An answer holds each origin one time, because two answers about
+    // one call can hold the same origins.  An answer that ends at the depth bound stays
+    // as it is, also for a later question from a smaller depth (fail closed).
+    // Complexity: each call of the body one time for each question and each growth,
+    // times the square of the origins of the call.
+    enum class CallQuestion : std::uint8_t {
+        objects,
+        value,
+        address,
+    };
+    void add_call_answer(tree call, CallQuestion question, std::vector<tree>& out, int depth) {
+        std::pair const key{call, question};
+        auto found = call_answers_.find(key);
+        if (found == call_answers_.end()) {
+            note_call_read();
+            std::vector<tree> read;
+            if (question == CallQuestion::objects) {
+                read_call_objects(call, read, depth);
+            } else {
+                read_call_origins(call, read, depth,
+                                  question == CallQuestion::value ? CallRead::value : CallRead::address);
+            }
+            std::vector<tree> answer;
+            for (tree origin : read) {
+                if (std::find(answer.begin(), answer.end(), origin) == answer.end()) {
+                    answer.push_back(origin);
+                }
+            }
+            found = call_answers_.emplace(key, std::move(answer)).first;
+        }
+        out.insert(out.end(), found->second.begin(), found->second.end());
+    }
+
+    // Counts one read of a call.  The count above the argument call-reads-limit of
+    // plugin.cpp is an error of the body, so a plant can hold the cost of the walk.
+    void note_call_read() {
+        ++call_reads_;
+        if (state.call_reads_limit != 0 && call_reads_ == state.call_reads_limit + 1) {
+            error_at(DECL_SOURCE_LOCATION(function_),
+                     "quarantine: the walk of the origins reads more than %wu calls of this body",
+                     state.call_reads_limit);
+        }
+    }
+
     // The objects that a call that gives a reference names: the object of each
     // argument by reference whose type holds a part of the type of the result
     // (holds_own_part), such as the parts of a local that a door of a part
@@ -1547,6 +1594,9 @@ public:
     // through its type arguments (holds_part).  A member names only its object.
     // A call that gives a value names the origins of the value.
     void add_call_objects(tree call, std::vector<tree>& out, int depth) {
+        add_call_answer(call, CallQuestion::objects, out, depth);
+    }
+    void read_call_objects(tree call, std::vector<tree>& out, int depth) {
         tree callee = cp_get_callee_fndecl_nofold(call);
         if (callee == NULL_TREE || TREE_CODE(callee) != FUNCTION_DECL || DECL_CONSTRUCTOR_P(callee)) {
             add_call_origins(call, out, depth);
@@ -1658,6 +1708,9 @@ public:
     // outside the base can pass a borrow on as a door of the base does, so the
     // walk reads the call of each function.
     void add_call_origins(tree call, std::vector<tree>& out, int depth, CallRead read = CallRead::value) {
+        add_call_answer(call, read == CallRead::value ? CallQuestion::value : CallQuestion::address, out, depth);
+    }
+    void read_call_origins(tree call, std::vector<tree>& out, int depth, CallRead read) {
         tree callee = cp_get_callee_fndecl_nofold(call);
         if (callee == NULL_TREE || TREE_CODE(callee) != FUNCTION_DECL) {
             add_unknown_call_origins(call, out, depth, read);
@@ -2201,12 +2254,14 @@ private:
     }
 
     // Adds each tree of ADDED that HELD does not hold to HELD, and notes the
-    // growth for record_locals.  Complexity: the product of the two sizes.
+    // growth for record_locals.  An answer about a call can read HELD, so a growth
+    // drops the kept answers.  Complexity: the product of the two sizes.
     void add_new(std::vector<tree>& held, const std::vector<tree>& added) {
         for (tree origin : added) {
             if (std::find(held.begin(), held.end(), origin) == held.end()) {
                 held.push_back(origin);
                 is_grown_ = true;
+                call_answers_.clear();
             }
         }
     }
@@ -2228,6 +2283,10 @@ private:
     std::unordered_map<unsigned, std::vector<tree>> local_origins_;
     std::unordered_map<unsigned, std::vector<tree>> reference_objects_;
     std::unordered_map<unsigned, std::vector<tree>> reference_origins_;
+    // The kept answers about the calls (add_call_answer).  The walk of one body
+    // holds them, so no collection runs between two reads of a key.
+    std::map<std::pair<tree, CallQuestion>, std::vector<tree>> call_answers_;
+    std::uint64_t call_reads_ = 0;
 };
 
 // The data of the walk of the returns of one function.

@@ -16,6 +16,12 @@
 # reads a chain of 3 calls (29) and of 16 calls (36) in full, and each names the
 # local items.  It stops at the bound of its stack in a chain of 4096 calls
 # (42), and it gives the object behind the bound, which can end with the frame.
+#
+# In the unit chains each body calls a door of a log 200 times in one chain.  The
+# argument call-reads-limit gives an error for a body whose walk reads more than
+# 1600 calls, which is eight reads for each call of the chain.  A walk with no
+# memory doubles its reads at each link.  Only the View of the local items (34)
+# is a finding.
 
 compile locals src/locals.cpp
 flag locals -freflection
@@ -34,6 +40,12 @@ finding calls view-escape escaped-borrow src/calls.cpp:42:12 | borrow of an obje
 error calls src/calls.cpp:29 | this function gives back a borrow of the local items, and that object ends with the frame of the function
 error calls src/calls.cpp:36 | this function gives back a borrow of the local items, and that object ends with the frame of the function
 error calls src/calls.cpp:42 | this function gives back a borrow of an object behind the depth bound of the walk, and that object ends with the frame of the function
+
+compile chains src/chains.cpp
+flag chains -freflection -fplugin-arg-crucible_quarantine-call-reads-limit=1600
+exit chains fail
+finding chains view-escape stored-borrow src/chains.cpp:34:25 | borrow of the local items into the parameter log
+error chains src/chains.cpp:34 | this function stores a borrow of the local items into the parameter log, and the borrowed object can end before the object that keeps the borrow
 
 compile types src/types.cpp
 flag types -freflection

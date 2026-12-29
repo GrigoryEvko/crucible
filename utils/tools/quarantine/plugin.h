@@ -1179,6 +1179,9 @@ struct State {
     // fewer or the same number gives none (declaration.cpp, the rule
     // padded-list).
     std::uint64_t padded_list_limit = 0;
+    // The most calls that the walk of the origins of one body can read (the argument
+    // call-reads-limit of plugin.cpp), or 0 for no bound.
+    std::uint64_t call_reads_limit = 0;
 
     // One entry for each real path.  The empty path holds the entry of each
     // scratch buffer.  A node of an unordered map keeps its address, so the
