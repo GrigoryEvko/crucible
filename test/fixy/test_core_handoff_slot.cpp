@@ -31,13 +31,13 @@ namespace c = ::fixy::concurrent;
 
 constexpr std::uint64_t kTickets = 20000;
 
-// A party that finds the slot full or empty spins for kWaitSpinNanos, and
+// A party that finds the slot full or empty spins for 20 microseconds, and
 // then parks on the event count that the other side notifies.  The spin is
 // longer than the time between two fills when each party has a core, so a
 // taker that lost a ticket reads the next ticket with no park.  A party
 // whose peer has no core parks after the spin, and its core runs the peer.
-constexpr std::uint32_t kWaitSpinNanos = 20000;
-using WaitPolicy = c::SpinThenPark<kWaitSpinNanos>;
+using c::operator""_us;
+using WaitPolicy = c::SpinFor<20_us>;
 
 // A value that moves and does not copy.  Its number is never zero, and a
 // moved-from ticket holds zero.

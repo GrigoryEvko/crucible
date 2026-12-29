@@ -42,8 +42,10 @@ constexpr std::uint64_t kLongDeadlineNanos = 10000U * kMillisecond;
 
 // The policy of the stress test that parks at once, and the policy that
 // spins for 2 microseconds first.
-using ParkAtOnce = cc::SpinThenPark<0>;
-using SpinFirst = cc::SpinThenPark<2000>;
+using cc::operator""_ns;
+using cc::operator""_us;
+using ParkAtOnce = cc::SpinFor<0_us>;
+using SpinFirst = cc::SpinFor<2_us>;
 
 [[nodiscard]] Deadline deadline_after(auto const& ctx, std::uint64_t bound_nanos) noexcept {
     auto const clock = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(ctx);
@@ -55,18 +57,23 @@ using SpinFirst = cc::SpinThenPark<2000>;
     return events.has_waiters(eff::extract_bare_from_ctx<eff::Effect::Nondet>(ctx));
 }
 
-// The gate: each context takes Spin, and only a context that owns Block and
-// Nondet takes a policy that parks.
+// The gate: only a context that owns Block, Nondet and Alloc waits, whatever the
+// time of the policy is.  So the hot path never waits here.
 struct AlwaysHolds {
     [[nodiscard]] bool operator()() const noexcept { return true; }
 };
-static_assert(cc::CtxFitsWaitPolicy<::fixy::HotFgCtx, cc::Spin>);
+static_assert(!cc::CtxFitsWaitPolicy<::fixy::HotFgCtx, SpinFirst>);
 static_assert(!cc::CtxFitsWaitPolicy<::fixy::HotFgCtx, ParkAtOnce>);
 static_assert(!cc::CtxFitsWaitPolicy<BlockOnlyCtx, ParkAtOnce>);
 static_assert(!cc::CtxFitsWaitPolicy<::fixy::BgObserveCtx, ParkAtOnce>);
 static_assert(cc::CtxFitsWaitPolicy<::fixy::BgLoadCtx, ParkAtOnce>);
-static_assert(cc::CtxFitsWaitPolicy<::fixy::BgLoadCtx, cc::Spin>);
-static_assert(!cc::WaitPolicy<int>);
+static_assert(cc::CtxFitsWaitPolicy<::fixy::BgLoadCtx, SpinFirst>);
+static_assert(!cc::WaitPolicy<int> && !cc::WaitPolicy<cc::SpinTime>);
+
+// The time is a part of the type, so two times are two policies, and the unit of
+// the literal does not matter.
+static_assert(!std::is_same_v<SpinFirst, ParkAtOnce>);
+static_assert(std::is_same_v<SpinFirst, cc::SpinFor<2000_ns>> && SpinFirst::time == 2_us);
 
 // The entry is in the count for its scope, and it leaves at the end.
 void test_the_entry_leaves_at_its_end(::fixy::BgLoadCtx const& ctx) {
@@ -152,11 +159,10 @@ void test_a_row_of_64_counts_holds_one_line_each(::fixy::BgLoadCtx const& ctx) {
                              == EventWaitEnd::notified);
 }
 
-// Spin waits on the foreground, and a condition that holds ends each wait
-// at once.
+// A condition that holds ends each wait at once.
 void test_a_condition_that_holds_ends_each_wait(::fixy::BgLoadCtx const& ctx) {
     EventCount events{};
-    cc::wait_for<cc::Spin>(eff::testing::foreground(), events, AlwaysHolds{});
+    cc::wait_for<SpinFirst>(ctx, events, AlwaysHolds{});
     cc::wait_for<ParkAtOnce>(ctx, events, AlwaysHolds{});
     CRUCIBLE_FATAL_INVARIANT(cc::wait_for<ParkAtOnce>(ctx, events, AlwaysHolds{}, deadline_after(ctx, 0))
                              == EventWaitEnd::notified);
@@ -179,9 +185,6 @@ struct HoldsAtTheSecondTurn {
 // when the condition holds, with each policy.
 void test_a_lent_object_reaches_each_call(::fixy::BgLoadCtx const& ctx) {
     EventCount events{};
-    Turns spun{};
-    cc::wait_for<cc::Spin>(eff::testing::foreground(), events, spun, HoldsAtTheSecondTurn{});
-    CRUCIBLE_FATAL_INVARIANT(spun.count == 2U);
     Turns parked{};
     cc::wait_for<ParkAtOnce>(ctx, events, parked, HoldsAtTheSecondTurn{});
     CRUCIBLE_FATAL_INVARIANT(parked.count == 2U);

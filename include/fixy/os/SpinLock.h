@@ -238,7 +238,7 @@ private:
     ::foundation::core::Atomic<bool> is_held_{false};
 };
 
-// A lock whose waiter spins one wake cost and then sleeps on a futex until
+// A lock whose waiter spins for kShortSpin and then sleeps on a futex until
 // the holder releases (lock_contended_).  The state word is the three-state
 // mutex from Drepper's "Futexes Are Tricky": free, held with no waiter, and
 // held with a waiter that the release must wake.  An uncontended acquisition
@@ -307,8 +307,9 @@ private:
     static constexpr std::uint32_t kHeld = 1;
     static constexpr std::uint32_t kContended = 2;
 
-    // The contended path first spins by the wait budget of the process on
-    // the engine of foundation/os/WaitEngine.h, one wake cost.  The spin reads
+    // The contended path first spins for kShortSpin of foundation/os/WaitBudget.h
+    // on the engine of foundation/os/WaitEngine.h, about one wake cost, because a
+    // longer spin behind a holder that lost its core buys nothing.  The spin reads
     // the word, and it takes the lock with a compare-exchange only when a read
     // finds the word free.  A holder of a short section thus gives the lock
     // to a waiter with no system call on either side.  A read that finds the
@@ -335,7 +336,8 @@ private:
         };
         auto const ends_the_spin = []() noexcept { return ::foundation::os::ParkOutcome::gave_up; };
         static_cast<void>(::foundation::os::WaitEngine::spin_then_park(
-            ::foundation::os::detail::process_wait_facts.read_budget(), takes_a_free_lock, ends_the_spin));
+            ::foundation::os::detail::process_wait_facts.read_stated_budget(::foundation::os::kShortSpin),
+            takes_a_free_lock, ends_the_spin));
         if (is_taken) return;
         before_sleep();
         std::uint32_t observed = state_.exchange_acq_rel(kContended);

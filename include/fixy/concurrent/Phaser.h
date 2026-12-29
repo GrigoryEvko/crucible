@@ -349,12 +349,7 @@ private:
         completion_.phase.store_release(phase + 1);
         for (std::uint32_t shard = 0; shard < shape_.groups(); ++shard) {
             release_[shard].phase.store_release(phase + 1);
-            if constexpr (Policy::should_park) {
-                shard_events_[shard].notify_all(ctx);
-            }
-        }
-        if constexpr (!Policy::should_park) {
-            static_cast<void>(ctx);
+            shard_events_[shard].notify_all(ctx);
         }
         if (is_leaver) static_cast<void>(completion_.finishing_leavers.fetch_sub_acq_rel(1));
     }

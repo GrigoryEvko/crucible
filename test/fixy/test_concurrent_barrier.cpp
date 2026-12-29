@@ -7,17 +7,17 @@
 // episode and reads the count after it: a barrier that lets one participant
 // pass early reads a count other than the full one.  The shapes hold one
 // group, groups of uneven sizes, and more groups than one level of the tree
-// over the groups holds.  Each primitive runs with Spin and with SpinThenPark
-// of fixy/concurrent/EventCount.h, so the parks and the wakes run too.  The
-// tsan preset runs the same binary.
+// over the groups holds.  Each primitive runs with a short spin and with no spin
+// (SpinFor of fixy/concurrent/EventCount.h), so the parks and the wakes run too.
+// The tsan preset runs the same binary.
 //
 // Spinners on one word
 //   ThreadSanitizer guards the atomics of one address with a lock that many
 //   spinning readers can hold against the one writer.  A run of the central
 //   barrier with 24 spinners on its one release word stopped under tsan, with
 //   the last arrival in its store.  So the central barrier spins only in a
-//   run of 8 participants, and parks in the runs of more.  The tree spreads
-//   its spinners over the words of its groups and of its leaders.
+//   run of 4 participants, and parks at once in the runs of more.  The tree
+//   spreads its spinners over the words of its groups and of its leaders.
 //
 // Planted defects
 //   Each stress test also runs against a planted defect, and it must see the
@@ -131,7 +131,7 @@ template <Form Kind, class Policy>
 template <Form Kind>
 void walk_barrier_alone() noexcept {
     WorkerCtx const ctx{eff::testing::bg()};
-    with_barrier<Kind, c::Spin>(sizes_of(1U), [&ctx](auto& /*barrier*/, auto seats) noexcept {
+    with_barrier<Kind, ShortSpin>(sizes_of(1U), [&ctx](auto& /*barrier*/, auto seats) noexcept {
         auto seat = seats.take_last().expect("the one slot has a seat");
         for (std::uint32_t round = 0; round < 5; ++round)
             seat.arrive_and_wait(ctx);
@@ -259,7 +259,7 @@ void walk_latch_alone(Sizes const& shape) noexcept {
 void arrive_from_two_closures() noexcept {
     WorkerCtx const ctx{eff::testing::bg()};
     static_cast<void>(
-        c::mint_count_latch<c::Spin, 2>(ctx, sizes_of(2U).view(), [&ctx](auto& latch, auto arrivals) noexcept {
+        c::mint_count_latch<ShortSpin, 2>(ctx, sizes_of(2U).view(), [&ctx](auto& latch, auto arrivals) noexcept {
             auto beside =
                 [arrival = arrivals.take_last().expect("slot 1 has an arrival")](auto const& own_ctx) mutable noexcept {
                     static_cast<void>(std::move(arrival).arrive(own_ctx));
@@ -279,7 +279,7 @@ template <Form Kind>
 void end_two_seats_from_two_closures() noexcept {
     WorkerCtx const ctx{eff::testing::bg()};
     Atomic<std::uint32_t> count{0};
-    with_barrier<Kind, c::Spin>(sizes_of(2U), [&ctx, &count](auto& /*barrier*/, auto seats) noexcept {
+    with_barrier<Kind, ShortSpin>(sizes_of(2U), [&ctx, &count](auto& /*barrier*/, auto seats) noexcept {
         auto beside = [&count,
                        seat = seats.take_last().expect("slot 1 has a seat")](auto const& own_ctx) mutable noexcept {
             seat.arrive_and_wait(own_ctx);
@@ -329,14 +329,14 @@ void run_a_body_that_counts_its_moves() noexcept {
         arrive_alone(ctx, std::move(arrivals));
         return count.moves();
     };
-    std::uint32_t const moves = c::mint_count_latch<c::Spin, 1>(ctx, sizes_of(1U).view(), std::move(body));
+    std::uint32_t const moves = c::mint_count_latch<ShortSpin, 1>(ctx, sizes_of(1U).view(), std::move(body));
     CRUCIBLE_TEST_ASSERT(kTest, moves == 0);
 }
 
 // So a body can also hold a value that cannot move.
 void run_a_body_that_cannot_move() noexcept {
     WorkerCtx const ctx{eff::testing::bg()};
-    std::uint32_t const calls = c::mint_count_latch<c::Spin, 1>(
+    std::uint32_t const calls = c::mint_count_latch<ShortSpin, 1>(
         ctx, sizes_of(1U).view(),
         [&ctx, count = Atomic<std::uint32_t>{0}](auto& /*latch*/, auto arrivals) mutable noexcept {
             arrive_alone(ctx, std::move(arrivals));
@@ -366,32 +366,32 @@ int main() {
 
     // The children of these runs start before each other thread of the test.
     for (std::uint32_t const ending_slot : ::fixy::FixedArray<std::uint32_t, 2>{0U, 1U}) {
-        end_a_seat_beside_a_wait<Form::tree, c::Spin>(ending_slot);
+        end_a_seat_beside_a_wait<Form::tree, ShortSpin>(ending_slot);
         end_a_seat_beside_a_wait<Form::tree, ParkAtOnce>(ending_slot);
-        end_a_seat_beside_a_wait<Form::central, c::Spin>(ending_slot);
+        end_a_seat_beside_a_wait<Form::central, ShortSpin>(ending_slot);
         end_a_seat_beside_a_wait<Form::central, ParkAtOnce>(ending_slot);
     }
 
     walk_barrier_alone<Form::tree>();
     walk_barrier_alone<Form::central>();
-    // A Spin run takes at most 4 participants (spinners and cores), and the
-    // larger shapes run under the policy that parks.
-    CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<Form::tree, c::Spin>(spin_group, Plant::none));
-    CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<Form::tree, c::Spin>(small_uneven, Plant::none));
+    // A run that spins first takes at most 4 participants (spins and parks of
+    // slot_rig.h), and the larger shapes park at once.
+    CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<Form::tree, ShortSpin>(spin_group, Plant::none));
+    CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<Form::tree, ShortSpin>(small_uneven, Plant::none));
     CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<Form::tree, ParkAtOnce>(one_group, Plant::none));
     CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<Form::tree, ParkAtOnce>(uneven, Plant::none));
     CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<Form::tree, ParkAtOnce>(many_groups, Plant::none));
     // The central barrier spins with at most 4 participants, as the words of
     // the tree do, and parks with more (spinners on one word).
-    CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<Form::central, c::Spin>(spin_group, Plant::none));
+    CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<Form::central, ShortSpin>(spin_group, Plant::none));
     CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<Form::central, ParkAtOnce>(one_group, Plant::none));
     CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<Form::central, ParkAtOnce>(uneven, Plant::none));
     CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<Form::central, ParkAtOnce>(many_groups, Plant::none));
 
-    walk_latch_alone<c::Spin>(small_uneven);
+    walk_latch_alone<ShortSpin>(small_uneven);
     walk_latch_alone<ParkAtOnce>(many_groups);
     for (std::uint64_t seed = 1; seed <= 4; ++seed) {
-        CRUCIBLE_TEST_ASSERT(kTest, !run_latch<c::Spin>(small_uneven, Plant::none, seed));
+        CRUCIBLE_TEST_ASSERT(kTest, !run_latch<ShortSpin>(small_uneven, Plant::none, seed));
         CRUCIBLE_TEST_ASSERT(kTest, !run_latch<ParkAtOnce>(uneven, Plant::none, seed));
         CRUCIBLE_TEST_ASSERT(kTest, !run_latch<ParkAtOnce>(many_groups, Plant::none, seed));
     }
@@ -404,10 +404,10 @@ int main() {
     ::fixy::check::pass(kTest, "  the barrier and the latch pass each stress run\n");
 
     // The planted defects (planted defects): each stress test sees its plant.
-    CRUCIBLE_TEST_ASSERT(kTest, run_barrier<Form::tree, c::Spin>(small_uneven, Plant::one_short));
+    CRUCIBLE_TEST_ASSERT(kTest, run_barrier<Form::tree, ShortSpin>(small_uneven, Plant::one_short));
     CRUCIBLE_TEST_ASSERT(kTest, run_barrier<Form::tree, ParkAtOnce>(many_groups, Plant::one_short));
     CRUCIBLE_TEST_ASSERT(kTest, run_barrier<Form::central, ParkAtOnce>(uneven, Plant::one_short));
-    std::uint64_t const latch_seed = seed_that_sees_the_short_latch<c::Spin>(small_uneven);
+    std::uint64_t const latch_seed = seed_that_sees_the_short_latch<ShortSpin>(small_uneven);
     CRUCIBLE_TEST_ASSERT(kTest, latch_seed != 0);
     ::fixy::check::pass(kTest, "  each stress run sees its planted defect, the short latch by seed {}\n", latch_seed);
     return 0;

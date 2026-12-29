@@ -35,8 +35,10 @@ namespace eff = ::foundation::effects;
 namespace cc = ::fixy::concurrent;
 namespace perm = ::foundation::permissions;
 
-using ParkAtOnce = cc::SpinThenPark<0>;
-using SpinFirst = cc::SpinThenPark<2000>;
+using cc::operator""_us;
+using ParkAtOnce = cc::SpinFor<0_us>;
+using SpinFirst = cc::SpinFor<2_us>;
+using LongSpinFirst = cc::SpinFor<1000_us>;
 using Item = std::uint64_t;
 
 struct WireTag {};
@@ -54,8 +56,8 @@ void delay(::crucible::test::PhiloxStream& delays) noexcept {
     }
 }
 
-// The gate: a hot context takes Spin through the handle and no policy that
-// parks.
+// The gate: a hot context takes no policy through the handle, because each wait
+// can park.
 template <class Handle, class Policy, class Ctx>
 concept CanReceiveWaiting = requires(Handle& handle, Ctx const& ctx, cc::EventCount& events) {
     handle.template receive_waiting<Policy>(ctx, events);
@@ -164,7 +166,7 @@ void expect_each_item_then_the_end_of_a_wire(::fixy::BgLoadCtx const& ctx, std::
         perm::mint_permission_split<Wire::producer_tag, Wire::consumer_tag>(std::move(root));
     cc::with_ends(channel, std::move(producer_perm), std::move(consumer_perm),
                   [&ctx, &events, &rooms, seed](auto producer, auto consumer) noexcept {
-                      static_assert(CanReceiveWaiting<decltype(consumer), cc::Spin, ::fixy::HotFgCtx>);
+                      static_assert(!CanReceiveWaiting<decltype(consumer), SpinFirst, ::fixy::HotFgCtx>);
                       static_assert(!CanReceiveWaiting<decltype(consumer), ParkAtOnce, ::fixy::HotFgCtx>);
                       static_assert(CanReceiveWaiting<decltype(consumer), ParkAtOnce, ::fixy::BgLoadCtx>);
                       auto values = ::fixy::thread::run_beside(
@@ -208,8 +210,8 @@ template <class Consumer, class Producer>
     };
 }
 
-// The gate of the wait of a push: a hot context takes Spin and no policy that
-// parks.
+// The gate of the wait of a push: a hot context takes no policy, because each
+// wait can park.
 template <class Handle, class Policy, class Ctx>
 concept CanPushWaiting = requires(Handle& handle, Ctx const& ctx, cc::EventCount& room, Item const& item) {
     cc::push_waiting<Policy>(ctx, handle, room, item);
@@ -231,7 +233,7 @@ void expect_each_item_through_a_full_wire(::fixy::BgLoadCtx const& ctx, std::uin
         perm::mint_permission_split<Wire::producer_tag, Wire::consumer_tag>(std::move(root));
     cc::with_ends(channel, std::move(producer_perm), std::move(consumer_perm),
                   [&ctx, &items, &room, seed](auto producer, auto consumer) noexcept {
-                      static_assert(CanPushWaiting<decltype(producer), cc::Spin, ::fixy::HotFgCtx>);
+                      static_assert(!CanPushWaiting<decltype(producer), SpinFirst, ::fixy::HotFgCtx>);
                       static_assert(!CanPushWaiting<decltype(producer), ParkAtOnce, ::fixy::HotFgCtx>);
                       static_assert(CanPushWaiting<decltype(producer), ParkAtOnce, ::fixy::BgLoadCtx>);
                       auto push_each = [&items, &room, handle = std::move(producer)](auto const& bg) mutable noexcept {
@@ -357,7 +359,7 @@ int main() {
     ::fixy::BgLoadCtx const ctx{eff::testing::bg()};
     expect_each_item_then_the_end_of_a_wire<ParkAtOnce>(ctx, 11);
     expect_each_item_then_the_end_of_a_wire<SpinFirst>(ctx, 12);
-    expect_each_item_then_the_end_of_a_wire<cc::Spin>(ctx, 13);
+    expect_each_item_then_the_end_of_a_wire<LongSpinFirst>(ctx, 13);
     expect_each_item_through_a_full_wire<ParkAtOnce>(ctx, 14);
     expect_each_item_through_a_full_wire<SpinFirst>(ctx, 15);
     expect_each_item_then_the_end_of_a_merge(ctx, 21);

@@ -17,11 +17,13 @@
 
 int main() {
     namespace cc = ::fixy::concurrent;
+    using ParkAtOnce = cc::SpinFor<cc::SpinTime{}>;
     ::fixy::BgLoadCtx const ctx{::foundation::effects::testing::bg()};
     ::fixy::FixedArray<std::uint32_t, 1> const sizes{1u};
-    static_cast<void>(cc::mint_count_latch<cc::Spin, 2>(ctx, sizes.view(), [](auto& /*latch*/, auto arrivals) noexcept {
-        auto forgotten = arrivals.take_last();
-        std::move(arrivals).expect_empty("the latch has one slot");
-    }));
+    static_cast<void>(
+        cc::mint_count_latch<ParkAtOnce, 2>(ctx, sizes.view(), [](auto& /*latch*/, auto arrivals) noexcept {
+            auto forgotten = arrivals.take_last();
+            std::move(arrivals).expect_empty("the latch has one slot");
+        }));
     return 0;
 }

@@ -3,8 +3,8 @@
 // Each run of many threads counts the writes of each party before a phase and
 // reads the count after it: a phaser that lets one party pass early reads a
 // count other than the full one.  The shapes hold shards of uneven sizes and
-// many shards.  The phaser runs with Spin and with SpinThenPark of
-// fixy/concurrent/EventCount.h, so the parks and the wakes run too.  The tsan
+// many shards.  The phaser runs with a short spin and with no spin (SpinFor of
+// fixy/concurrent/EventCount.h), so the parks and the wakes run too.  The tsan
 // preset runs the same binary.  The runs and the shapes are those of slot_rig.h.
 //
 // Planted defect
@@ -94,7 +94,7 @@ template <class Policy>
 // phase alone.
 void walk_phaser_split() noexcept {
     WorkerCtx const ctx{eff::testing::bg()};
-    static_cast<void>(c::mint_phaser<c::Spin, 4>(sizes_of(1U).view(), [&ctx](auto& phaser, auto seats) noexcept {
+    static_cast<void>(c::mint_phaser<ShortSpin, 4>(sizes_of(1U).view(), [&ctx](auto& phaser, auto seats) noexcept {
         auto seat = seats.take_last().expect("the one first slot has a seat");
         seat.arrive_and_wait(ctx);
         CRUCIBLE_TEST_ASSERT(kTest, phaser.phase() == 1);
@@ -139,7 +139,7 @@ void run_phaser_children(Sizes const& shape) noexcept {
 // passes one phase on the thread that owns it.
 void send_two_generations_to_a_thread() noexcept {
     WorkerCtx const ctx{eff::testing::bg()};
-    static_cast<void>(c::mint_phaser<c::Spin, 1>(sizes_of(1U).view(), [&ctx](auto& phaser, auto seats) noexcept {
+    static_cast<void>(c::mint_phaser<ShortSpin, 1>(sizes_of(1U).view(), [&ctx](auto& phaser, auto seats) noexcept {
         auto first = seats.take_last().expect("the one first slot has a seat");
         auto beside = [seat = first.split()](auto const& own_ctx) mutable noexcept {
             auto grandchild = seat.split();
@@ -168,15 +168,15 @@ int main() {
     walk_phaser_split();
     for (LeavesFirst const order :
          ::fixy::FixedArray<LeavesFirst, 2>{LeavesFirst::first_slot, LeavesFirst::last_slot}) {
-        CRUCIBLE_TEST_ASSERT(kTest, !run_phaser<c::Spin>(small_uneven, Plant::none, order));
+        CRUCIBLE_TEST_ASSERT(kTest, !run_phaser<ShortSpin>(small_uneven, Plant::none, order));
         CRUCIBLE_TEST_ASSERT(kTest, !run_phaser<ParkAtOnce>(uneven, Plant::none, order));
         CRUCIBLE_TEST_ASSERT(kTest, !run_phaser<ParkAtOnce>(many_groups, Plant::none, order));
     }
-    run_phaser_children<c::Spin>(small_uneven);
+    run_phaser_children<ShortSpin>(small_uneven);
     run_phaser_children<ParkAtOnce>(uneven);
     ::fixy::check::pass(kTest, "  the phaser passes each stress run\n");
 
-    CRUCIBLE_TEST_ASSERT(kTest, run_phaser<c::Spin>(small_uneven, Plant::one_short, LeavesFirst::first_slot));
+    CRUCIBLE_TEST_ASSERT(kTest, run_phaser<ShortSpin>(small_uneven, Plant::one_short, LeavesFirst::first_slot));
     ::fixy::check::pass(kTest, "  the stress run sees its planted defect\n");
     return 0;
 }

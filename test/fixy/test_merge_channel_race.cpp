@@ -45,7 +45,8 @@ using Shape = cc::ParkedMergeOf<Item, cc::LaneCells{256}, cc::LaneCount{kProduce
 // A side that finds its lane full or the channel empty spins for 2 us, and then parks
 // (fixy/concurrent/EventCount.h).  So a thread whose peer does not run sleeps in the kernel, and
 // the race does not grow with the load of the host.
-using WaitPolicy = cc::SpinThenPark<2000>;
+using cc::operator""_us;
+using WaitPolicy = cc::SpinFor<2_us>;
 
 // What the consumer saw: the items, and those that came out of the order of their producer.
 struct RaceCount {

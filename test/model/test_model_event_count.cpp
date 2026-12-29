@@ -41,7 +41,8 @@ using model::expect_success;
 using model::is_large_run;
 using model::is_part_run;
 
-using ParkAtOnce = cc::SpinThenPark<0>;
+using cc::operator""_us;
+using ParkAtOnce = cc::SpinFor<0_us>;
 
 [[nodiscard]] ::fixy::BgLoadCtx const& context() noexcept {
     static constexpr ::fixy::BgLoadCtx ctx{eff::testing::bg()};

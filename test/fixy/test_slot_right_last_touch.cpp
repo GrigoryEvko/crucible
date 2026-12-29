@@ -73,6 +73,11 @@ constexpr ::fixy::TestRunnerCtx kTest{eff::testing::test()};
 using WorkerCtx =
     eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::Block, eff::Effect::Nondet>>;
 
+// A spin of 10 milliseconds, so a wait for a thread that has a core sees the last
+// step with no park.
+using c::operator""_us;
+using LongSpin = c::SpinFor<10000_us>;
+
 // The count of the objects of one scene and one policy.
 constexpr std::uint32_t kObjects = 2000;
 // The words of the frame that writes over the frame of an object.
@@ -191,7 +196,7 @@ void read_a_body_after_its_return() noexcept {
     ::fixy::FixedArray<std::uint32_t, 1> const one_slot{1U};
     OutsideThread outside{};
     racing_turns::Steps returned{0};
-    static_cast<void>(c::mint_count_latch<c::Spin, 1>(
+    static_cast<void>(c::mint_count_latch<LongSpin, 1>(
         ctx, one_slot.view(), [mark = BodyMark{}, &outside, &returned](auto& /*latch*/, auto arrivals) noexcept {
             auto read_late = [&mark, &returned](auto arrival) noexcept {
                 racing_turns::wait_for_steps(returned, 1);
@@ -210,9 +215,9 @@ void read_a_body_after_its_return() noexcept {
 template <Scene Object>
 void outlive_each_object() noexcept {
     for (std::uint32_t turn = 0; turn < kObjects; ++turn) {
-        outlive_an_object<Object, c::Spin>(turn, AfterRight::ends);
-        outlive_an_object<Object, c::SpinThenPark<100000>>(turn, AfterRight::ends);
-        outlive_an_object<Object, c::SpinThenPark<0>>(turn, AfterRight::ends);
+        outlive_an_object<Object, LongSpin>(turn, AfterRight::ends);
+        outlive_an_object<Object, c::SpinFor<100_us>>(turn, AfterRight::ends);
+        outlive_an_object<Object, c::SpinFor<0_us>>(turn, AfterRight::ends);
     }
 }
 
@@ -220,7 +225,7 @@ void outlive_each_object() noexcept {
 // The run of a thread that reads the object after the write of its old frame, in a child process.
 template <Scene Object>
 void see_the_planted_read() noexcept {
-    auto planted_read = []() noexcept { outlive_an_object<Object, c::Spin>(1, AfterRight::reads_the_object); };
+    auto planted_read = []() noexcept { outlive_an_object<Object, LongSpin>(1, AfterRight::reads_the_object); };
     ::fixy::process::Child child = ::fixy::process::spawn_child(kTest, planted_read).expect("the test starts a child");
     ::fixy::process::ChildReport const report =
         ::fixy::process::wait(std::move(child)).expect("the test collects the child");

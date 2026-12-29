@@ -43,7 +43,8 @@ namespace cc = ::fixy::concurrent;
 namespace eff = ::foundation::effects;
 
 using Item = std::uint64_t;
-using WaitPolicy = cc::SpinThenPark<2000>;
+using cc::operator""_us;
+using WaitPolicy = cc::SpinFor<2_us>;
 
 // The tag of a snapshot of a ring and of a pop of the MPSC ring.  The test
 // context holds Nondet.

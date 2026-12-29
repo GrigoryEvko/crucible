@@ -430,8 +430,8 @@ public:
             return refuse_owner_(std::move(refused), channel_->refusal_of_full_());
         }
 
-        // Pushes item, and waits by Policy while the ring is full: Spin spins,
-        // and SpinThenPark spins for its budget and then parks on room.  The
+        // Pushes item, and waits by Policy while the ring is full: the wait
+        // spins for the time of the policy and then parks on room.  The
         // condition of the wait is a push, or the close of the consumer, so
         // the call ends with ConsumerGone when the consumer closes.
         template <WaitPolicy Policy, class Ctx>
@@ -458,10 +458,9 @@ public:
         }
 
         // As push_waiting, but the wait ends at deadline with
-        // PushRefusal::Full.  A deadline needs the park, so Policy parks.
+        // PushRefusal::Full.
         template <WaitPolicy Policy, class Ctx>
-            requires CtxFitsWaitPolicy<Ctx, Policy> && (Policy::should_park)
-                  && ::fixy::futex::CtxMayUseFutex<Ctx> && (!moves_its_items)
+            requires CtxFitsWaitPolicy<Ctx, Policy> && ::fixy::futex::CtxMayUseFutex<Ctx> && (!moves_its_items)
         [[nodiscard]] push_result push_waiting_until(Ctx const& ctx, value_type const& item,
                                                      ::fixy::futex::Deadline const& deadline) noexcept {
             auto attempt = [this, &item]() noexcept { return inner_.try_push(item); };
@@ -474,8 +473,7 @@ public:
         // As push_waiting_until of a wire of values, for a wire that moves its
         // items: the refusal gives the item back.
         template <WaitPolicy Policy, class Ctx>
-            requires CtxFitsWaitPolicy<Ctx, Policy> && (Policy::should_park)
-                  && ::fixy::futex::CtxMayUseFutex<Ctx> && moves_its_items
+            requires CtxFitsWaitPolicy<Ctx, Policy> && ::fixy::futex::CtxMayUseFutex<Ctx> && moves_its_items
         [[nodiscard]] push_result push_waiting_until(Ctx const& ctx, value_type&& item,
                                                      ::fixy::futex::Deadline const& deadline) noexcept {
             ::foundation::core::Option<value_type> refused = inner_.try_push(std::move(item));
@@ -684,11 +682,11 @@ public:
             return receive_after_wait_<Policy>(ctx);
         }
 
-        // As receive_waiting, but the wait ends at deadline with RingEmpty.  A
-        // deadline needs the park, so Policy parks.  The wait keeps the answer
-        // of its last receive, so that answer alone tells the result.
+        // As receive_waiting, but the wait ends at deadline with RingEmpty.  The
+        // wait keeps the answer of its last receive, so that answer alone tells
+        // the result.
         template <WaitPolicy Policy, class Ctx>
-            requires CtxFitsWaitPolicy<Ctx, Policy> && (Policy::should_park) && ::fixy::futex::CtxMayUseFutex<Ctx>
+            requires CtxFitsWaitPolicy<Ctx, Policy> && ::fixy::futex::CtxMayUseFutex<Ctx>
         [[nodiscard]] Received<value_type> receive_waiting_until(Ctx const& ctx,
                                                                  ::fixy::futex::Deadline const& deadline) noexcept {
             Received<value_type> received{RingEmpty{}};
@@ -710,10 +708,10 @@ public:
         // deadline_passed when the ring is still empty and the stream is still
         // open.  A lanes channel waits for an item of the lane of its turn or
         // for the end of the stream, and it publishes its tails before it waits
-        // (the lanes form).  A deadline needs the park, so Policy parks.  The
-        // call is out of line, so its caller holds no code of the wait.
+        // (the lanes form).  The call is out of line, so its caller holds no code
+        // of the wait.
         template <WaitPolicy Policy, class Ctx>
-            requires CtxFitsWaitPolicy<Ctx, Policy> && (Policy::should_park) && ::fixy::futex::CtxMayUseFutex<Ctx>
+            requires CtxFitsWaitPolicy<Ctx, Policy> && ::fixy::futex::CtxMayUseFutex<Ctx>
         [[nodiscard]] CRUCIBLE_COLD EventWaitEnd wait_for_item_until(Ctx const& ctx,
                                                                      ::fixy::futex::Deadline const& deadline) noexcept {
             if constexpr (is_lanes) {

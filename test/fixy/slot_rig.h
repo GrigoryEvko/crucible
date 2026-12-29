@@ -5,16 +5,12 @@
 // test_concurrent_phaser.  A run gives each right of the object to a thread.
 // Beside those threads it can start one planted thread, which has no right.
 //
-// Spinners and cores
-//   A spin-only wait with more spinners than free cores ends only at the
-//   edges of a slice of the scheduler, so its count of instructions follows
-//   the load of the host.  So each Spin run takes at most 4 participants,
-//   and the shapes of 8, 16 and 24 participants run under SpinThenPark,
-//   which parks.  Each shape and each plant keeps a run.  The same hazard in
-//   product code, a spinner that waits for a thread that lost its core, is
-//   the work of the preemption sign and the back-off of the spin-only waits
-//   of the wait budget, so the smaller Spin runs hide nothing that the base
-//   leaves open.
+// Spins and parks
+//   A run under ParkAtOnce sleeps at each wait, so its count of instructions
+//   does not follow the load of the host, and each shape takes it.  A run under
+//   ShortSpin sees most of its events in the spin, when each participant has a
+//   core, and it takes at most 4 participants for that reason.  Each shape and
+//   each plant keeps a run.
 
 #include <fixy/Core.h>
 #include <fixy/concurrent/EventCount.h>
@@ -32,14 +28,19 @@ namespace slot_rig {
 
 namespace eff = ::foundation::effects;
 
-// The context of the bodies: Block and Nondet admit the park of SpinThenPark
-// and the futex of its wake, and Alloc admits the flush of the outbox before
-// the park.
+// The context of the bodies: Block and Nondet admit the spin and the park of a
+// wait and the futex of its wake, and Alloc admits the flush of the outbox
+// before the park.
 using WorkerCtx =
     eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::Block, eff::Effect::Nondet>>;
 
-// A budget of no spin, so each wait of the parking runs parks at once.
-using ParkAtOnce = ::fixy::concurrent::SpinThenPark<0>;
+// A time of zero, so each wait of the parking runs parks at once.
+using ::fixy::concurrent::operator""_us;
+using ParkAtOnce = ::fixy::concurrent::SpinFor<0_us>;
+
+// The policy of the runs that spin first.  A wait that finds its event in the
+// 10 microseconds parks no time.
+using ShortSpin = ::fixy::concurrent::SpinFor<10_us>;
 
 inline constexpr std::size_t kMaxThreads = 32;
 using Count = ::fixy::thread::BesideCount<kMaxThreads>;

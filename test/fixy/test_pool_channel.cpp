@@ -39,12 +39,12 @@ using ::foundation::core::Atomic;
 constexpr ::fixy::TestRunnerCtx kTest{eff::testing::test()};
 constexpr eff::cap::Nondet kNondet = eff::testing::test().nondet;
 
-// A thread of the run spins for kWaitSpinNanos, and then parks on the event
+// A thread of the run spins for 20 microseconds, and then parks on the event
 // count that a peer notifies after its step.  The spin is longer than a step
 // when each thread has a core, so the threads race with no park.  A thread
 // whose peer has no core parks, and its core runs the peer.
-constexpr std::uint32_t kWaitSpinNanos = 20000;
-using WaitPolicy = cc::SpinThenPark<kWaitSpinNanos>;
+using cc::operator""_us;
+using WaitPolicy = cc::SpinFor<20_us>;
 
 // The code of a receive: the item, which is not negative in each test, or one
 // of these two codes.

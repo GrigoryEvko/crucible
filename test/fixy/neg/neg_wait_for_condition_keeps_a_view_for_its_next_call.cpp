@@ -17,7 +17,7 @@ int main() {
     ::fixy::concurrent::EventCount events{};
     ::fixy::BgLoadCtx const ctx{::foundation::effects::testing::bg()};
     int sum = 0;
-    ::fixy::concurrent::wait_for<::fixy::concurrent::SpinThenPark<1000>>(
+    ::fixy::concurrent::wait_for<::fixy::concurrent::SpinFor<::fixy::concurrent::SpinTime{}>>(
         ctx, events, [&sum, kept = ::fixy::View<int const>{}, turn = 0]() mutable noexcept {
             for (int const number : kept)
                 sum += number;

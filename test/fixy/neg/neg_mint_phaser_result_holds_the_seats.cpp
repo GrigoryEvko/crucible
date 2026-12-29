@@ -13,7 +13,8 @@
 
 int main() {
     namespace cc = ::fixy::concurrent;
+    using ParkAtOnce = cc::SpinFor<cc::SpinTime{}>;
     ::fixy::FixedArray<std::uint32_t, 1> const sizes{1u};
-    cc::mint_phaser<cc::Spin, 2>(sizes.view(), [](auto& /*phaser*/, auto seats) noexcept { return seats; });
+    cc::mint_phaser<ParkAtOnce, 2>(sizes.view(), [](auto& /*phaser*/, auto seats) noexcept { return seats; });
     return 0;
 }

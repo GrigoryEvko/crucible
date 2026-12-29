@@ -2,6 +2,7 @@
 
 #include <fixy/concurrent/Barrier.h>
 
+#include <fixy/Ctx.h>
 #include <fixy/concurrent/EventCount.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/EndProof.h>
@@ -16,12 +17,12 @@
 
 namespace fixy::concurrent::detail::barrier_checks {
 
-// A context that a barrier with the policy Spin admits.
-using CheckCtx = ::foundation::effects::Ctx<::foundation::effects::Bg,
-                                            ::foundation::effects::Row<::foundation::effects::Effect::Bg>>;
+// A context that each wait of a barrier admits, and a policy of its waits.
+using CheckCtx = ::fixy::BgLoadCtx;
+using Policy = SpinFor<10_us>;
 struct CheckBrand final {};
-using Tree = TreeBarrier<Spin, 4, CheckBrand>;
-using Central = CentralBarrier<Spin, 4, CheckBrand>;
+using Tree = TreeBarrier<Policy, 4, CheckBrand>;
+using Central = CentralBarrier<Policy, 4, CheckBrand>;
 
 // A seat ends only at an arrival (the end of a seat): it is linear, it owes a consume, and
 // the drop door does not end it.  It has the size of its binding, its slot and its count.
@@ -62,11 +63,11 @@ static_assert(sizeof(Tree) == (4 + 5 + 5) * 64 + 128 && sizeof(Central) == 4 * 6
 // A barrier with the most slots fits a frame, and no barrier has more (the count of the slots
 // of fixy/concurrent/SlotScope.h).
 template <std::size_t Slots>
-concept HasATree = requires { typename TreeBarrier<Spin, Slots, CheckBrand>; };
+concept HasATree = requires { typename TreeBarrier<Policy, Slots, CheckBrand>; };
 template <std::size_t Slots>
-concept HasACentral = requires { typename CentralBarrier<Spin, Slots, CheckBrand>; };
+concept HasACentral = requires { typename CentralBarrier<Policy, Slots, CheckBrand>; };
 static_assert(HasATree<1024> && !HasATree<1025> && !HasATree<0>);
 static_assert(HasACentral<1024> && !HasACentral<1025> && !HasACentral<0>);
-static_assert(sizeof(TreeBarrier<Spin, 1024, CheckBrand>) < std::size_t{256} << 10);
+static_assert(sizeof(TreeBarrier<Policy, 1024, CheckBrand>) < std::size_t{256} << 10);
 
 }  // namespace fixy::concurrent::detail::barrier_checks

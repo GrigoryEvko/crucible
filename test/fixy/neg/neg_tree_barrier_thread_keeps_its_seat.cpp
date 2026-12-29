@@ -18,14 +18,16 @@
 
 int main() {
     namespace cc = ::fixy::concurrent;
+    using ParkAtOnce = cc::SpinFor<cc::SpinTime{}>;
     ::fixy::BgLoadCtx const ctx{::foundation::effects::testing::bg()};
     ::fixy::FixedArray<std::uint32_t, 1> const sizes{2u};
-    static_cast<void>(cc::mint_tree_barrier<cc::Spin, 2>(sizes.view(), [&ctx](auto& /*barrier*/, auto seats) noexcept {
-        auto participant = [](::fixy::thread::BesideIndex, auto seat, auto const& own_ctx) noexcept {
-            seat.arrive_and_wait(own_ctx);
-        };
-        ::fixy::thread::run_beside_rights(ctx, ::fixy::thread::ThreadOptions{}, std::move(seats), participant,
-                                          []() noexcept {});
-    }));
+    static_cast<void>(
+        cc::mint_tree_barrier<ParkAtOnce, 2>(sizes.view(), [&ctx](auto& /*barrier*/, auto seats) noexcept {
+            auto participant = [](::fixy::thread::BesideIndex, auto seat, auto const& own_ctx) noexcept {
+                seat.arrive_and_wait(own_ctx);
+            };
+            ::fixy::thread::run_beside_rights(ctx, ::fixy::thread::ThreadOptions{}, std::move(seats), participant,
+                                              []() noexcept {});
+        }));
     return 0;
 }

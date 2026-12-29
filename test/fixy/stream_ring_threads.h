@@ -11,6 +11,8 @@
 
 namespace fixy_test::stream_ring {
 
+using ::fixy::concurrent::operator""_us;
+
 // The waits of two threads.  A side whose ring is full or empty spins for a short
 // time and then parks on the event count that the other side notifies after each of
 // its calls.
@@ -19,7 +21,7 @@ namespace fixy_test::stream_ring {
 // items than one line, so that pop goes on to a line after the published tail.  So
 // a parked producer always gets its room.
 struct Waits final {
-    using Policy = ::fixy::concurrent::SpinThenPark<2000>;
+    using Policy = ::fixy::concurrent::SpinFor<2_us>;
     ::fixy::concurrent::EventCount items{};
     ::fixy::concurrent::EventCount room{};
 };

@@ -82,9 +82,9 @@ using ProducerCount = ::fixy::thread::BesideCount<kMostProducers>;
 using WorkerCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
 
 // A side of the race that finds its lane full or the ring empty spins for
-// kWaitSpinNanos, and then parks (fixy/concurrent/EventCount.h).
-inline constexpr std::uint32_t kWaitSpinNanos = 2000;
-using WaitPolicy = c::SpinThenPark<kWaitSpinNanos>;
+// 2 microseconds, and then parks (fixy/concurrent/EventCount.h).
+using c::operator""_us;
+using WaitPolicy = c::SpinFor<2_us>;
 
 // The event counts of the race: the room of each lane, which its producer
 // waits on and the consumer notifies after it publishes the tail of the lane,

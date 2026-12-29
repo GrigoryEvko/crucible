@@ -83,9 +83,9 @@
 //     one time.
 //
 // Wait at a start gate
-//     A new thread spins at its gate by the wait budget of the process
-//     (foundation/os/WaitBudget.h), one wake cost, so a gate that opens at once
-//     costs no call of the kernel.  Then it sleeps on the word of the gate
+//     A new thread spins at its gate for kShortSpin of
+//     foundation/os/WaitBudget.h, about one wake cost, so a gate that opens at
+//     once costs no call of the kernel.  Then it sleeps on the word of the gate
 //     with a futex wait (fixy/os/Futex.h).  A start can take long while the
 //     door starts the other threads of the call, such as under
 //     ThreadSanitizer or on a loaded host, and a spin for that whole time
@@ -151,8 +151,8 @@
 //     such as through OneCpuEach over one CPU for each body.  On a CPU that
 //     two bodies share, a spin holds the CPU until the scheduler ends its time
 //     slice, some milliseconds, while the body that it waits for cannot run.
-//     Bodies that can share a CPU wait with SpinThenPark of
-//     fixy/concurrent/EventCount.h.
+//     Bodies that can share a CPU wait with SpinFor of
+//     fixy/concurrent/EventCount.h, which parks after its time.
 //
 // Alternate stack
 //     Each thread that the door starts holds a ThreadSignalStack of

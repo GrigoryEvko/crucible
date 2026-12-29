@@ -32,7 +32,7 @@ struct Sink {
 
 template <class Input, class Ctx>
 void drain(Input&& in, Sink&& /*out*/, Ctx const& ctx) noexcept {
-    while (!in.template receive_waiting<cc::SpinThenPark<0>>(ctx).template is<cc::StreamEnded>()) {}
+    while (!in.template receive_waiting<cc::SpinFor<cc::SpinTime{}>>(ctx).template is<cc::StreamEnded>()) {}
     ::foundation::linear::drop(std::move(in).release());
 }
 

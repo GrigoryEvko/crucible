@@ -47,7 +47,8 @@ using ::crucible::SchemaHash;
 using ::crucible::ScopeHash;
 using ::crucible::TraceRing;
 
-using ParkAtOnce = cc::SpinThenPark<0>;
+using cc::operator""_us;
+using ParkAtOnce = cc::SpinFor<0_us>;
 
 struct StartTag {};
 struct BatchTag {};

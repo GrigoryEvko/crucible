@@ -26,11 +26,12 @@ template <class Value>
 int main() {
     ::fixy::BgLoadCtx const ctx{::foundation::effects::testing::bg()};
     using Shape = c::MergeOf<int, c::LaneCells{4}, c::LaneCount{1}>;
+    using ParkAtOnce = c::SpinFor<c::SpinTime{}>;
     static_cast<void>(
         c::mint_merge<Shape>(::foundation::effects::testing::test().alloc, Shape::producer_count::constant<1>(),
                              [&ctx](auto&, auto consumer, auto producers) noexcept {
                                  c::EventCount items{};
-                                 c::wait_for<c::SpinThenPark<0>>(ctx, items, consumer, [](auto& lent) noexcept {
+                                 c::wait_for<ParkAtOnce>(ctx, items, consumer, [](auto& lent) noexcept {
                                      slot_of<std::remove_cvref_t<decltype(lent)>>().fill(std::move(lent));
                                      return true;
                                  });

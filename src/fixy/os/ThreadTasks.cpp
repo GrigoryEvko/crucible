@@ -79,9 +79,9 @@ void write_start_gate(thread_task& task, StartGate gate) noexcept {
 // The state of the start gate of a task once the door has opened or closed
 // it (the wait at a start gate of fixy/os/ThreadTasks.h).  The door opens or
 // closes each gate when the last start of the call returns.  The thread
-// first spins by the wait budget of the process on the engine of
-// foundation/os/WaitEngine.h: one wake cost, or less when the engine reads
-// the sign of a lost core.  A start can take much longer, such as under
+// first spins for kShortSpin on the engine of foundation/os/WaitEngine.h: about
+// one wake cost, or less when the engine reads the sign of a lost core.  A
+// start can take much longer, such as under
 // ThreadSanitizer or on a loaded host, while each early thread of a call of
 // many threads waits for the last start.  A spin for that whole time burns
 // the CPU that the door needs to start the rest.  So the thread then moves
@@ -107,7 +107,8 @@ void write_start_gate(thread_task& task, StartGate gate) noexcept {
         return ::foundation::os::ParkOutcome::woke;
     };
     static_cast<void>(::foundation::os::WaitEngine::spin_then_park(
-        ::foundation::os::detail::process_wait_facts.read_budget(), is_decided, park));
+        ::foundation::os::detail::process_wait_facts.read_stated_budget(::foundation::os::kShortSpin), is_decided,
+        park));
     return read_start_gate(task);
 }
 

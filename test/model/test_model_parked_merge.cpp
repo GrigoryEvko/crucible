@@ -29,7 +29,8 @@ namespace model = crucible::test::model;
 namespace cc = ::fixy::concurrent;
 namespace eff = ::foundation::effects;
 using Item = std::uint32_t;
-using ParkAtOnce = cc::SpinThenPark<0>;
+using cc::operator""_us;
+using ParkAtOnce = cc::SpinFor<0_us>;
 using WaitCtx =
     eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::Block, eff::Effect::Nondet>>;
 using Box = ::fixy::Box<Item>;

@@ -36,7 +36,8 @@ namespace cc = ::fixy::concurrent;
 namespace eff = ::foundation::effects;
 using Item = std::uint32_t;
 using Box = ::fixy::Box<Item>;
-using ParkAtOnce = cc::SpinThenPark<0>;
+using cc::operator""_us;
+using ParkAtOnce = cc::SpinFor<0_us>;
 using WaitCtx =
     eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::Block, eff::Effect::Nondet>>;
 constexpr eff::cap::Nondet kNondet = eff::testing::test().nondet;

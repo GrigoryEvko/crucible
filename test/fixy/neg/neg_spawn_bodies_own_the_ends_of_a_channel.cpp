@@ -49,7 +49,7 @@ int main() {
                       fixy::spawn::mint_spawn<fixy::spawn::BodyCoupling::Independent, Left, Right>(
                           ctx, cc::WorkBudget{.read_bytes = 64}, perm::mint_permission_root<Whole>(),
                           [handle = std::move(consumer)](auto const& /*left_view*/, auto const& bg) mutable noexcept {
-                              static_cast<void>(handle.template receive_waiting<cc::SpinThenPark<0>>(bg));
+                              static_cast<void>(handle.template receive_waiting<cc::SpinFor<cc::SpinTime{}>>(bg));
                               std::move(handle).close(bg);
                           },
                           [handle = std::move(producer)](auto const& /*right_view*/, auto const& bg) mutable noexcept {

@@ -45,8 +45,8 @@
 //   ends with no arrive, the mint waits for ever.
 //
 // Waits
-//   wait spins or parks by the Policy of the latch (fixy/concurrent/
-//   EventCount.h).  Any count of threads can wait.  The word of the groups is
+//   wait spins for the time of the Policy of the latch and then parks
+//   (fixy/concurrent/EventCount.h).  Any count of threads can wait.  The word of the groups is
 //   also the futex word of the waiters: its top bit says that a waiter sleeps.  A
 //   waiter sets that bit while the count is not zero, and it then sleeps while
 //   the word holds what it read.  The last arrival finds the bit in the word that
@@ -66,7 +66,6 @@
 #include <fixy/concurrent/EventCount.h>
 #include <fixy/concurrent/SlotScope.h>
 #include <fixy/os/Futex.h>
-#include <fixy/os/SpinBudget.h>
 
 #include <foundation/Brand.h>
 #include <foundation/ByteSeal.h>
@@ -84,7 +83,6 @@
 #include <foundation/core/Region.h>
 #include <foundation/core/ScopeMint.h>
 #include <foundation/effects/Ctx.h>
-#include <foundation/os/SpinHint.h>
 #include <foundation/os/WaitBudget.h>
 #include <foundation/os/WaitEngine.h>
 
@@ -169,15 +167,7 @@ public:
         requires CtxFitsWaitPolicy<Ctx, Policy>
     void wait(Ctx const& ctx) noexcept {
         if (is_open()) return;
-        if constexpr (Policy::should_park) {
-            park_until_open_(ctx);
-        } else {
-            static_cast<void>(ctx);
-            ::foundation::os::SpinArm const arm = ::foundation::os::spin_choice_of_process().plain;
-            while (!is_open()) {
-                ::foundation::os::spin_turn(arm);
-            }
-        }
+        park_until_open_(ctx);
     }
 
     // A latch of groups of the sizes that group_sizes gives (the shards).  Only
@@ -219,13 +209,8 @@ public:
         ::fixy::futex::WordAddress const address = ::fixy::futex::address_of_word(open_.remaining);
         std::uint32_t const groups_before = open_.remaining.fetch_sub_acq_rel(1);
         CRUCIBLE_FATAL_INVARIANT(!is_zero_(groups_before));
-        if constexpr (Policy::should_park) {
-            if (groups_before == (detail::count_latch::parked_bit | 1U)) [[unlikely]]
-                wake_(ctx, address);
-        } else {
-            static_cast<void>(ctx);
-            static_cast<void>(address);
-        }
+        if (groups_before == (detail::count_latch::parked_bit | 1U)) [[unlikely]]
+            wake_(ctx, address);
     }
 
 private:
@@ -243,14 +228,13 @@ private:
             ::fixy::futex::wake_all_at(ctx, address).expect("the kernel refused the futex wake of a count latch"));
     }
 
-    // The wait of a policy that parks: a spin by the wait budget of the process,
-    // capped at the budget of the policy, and then a sleep on the word of the
-    // groups after each test that finds the latch closed.  Each sleep posts the
+    // The wait: a spin of the time of the policy, and then a sleep on the word of
+    // the groups after each test that finds the latch closed.  Each sleep posts the
     // open envelopes of the thread first (foundation/alloc/Outbox.h).
     template <class Ctx>
     void park_until_open_(Ctx const& ctx) noexcept {
-        ::foundation::os::WaitBudget const budget = ::fixy::time::wait_budget_capped_at(
-            ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx), Policy::budget);
+        ::foundation::os::WaitBudget const budget = ::foundation::os::stated_budget_of_process(
+            ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx), Policy::time);
         auto held = [this]() noexcept { return is_open(); };
         auto park = [this, &ctx]() noexcept {
             ::foundation::alloc::OutboxFlushed const flushed = ::foundation::alloc::flush_thread_outbox(

@@ -2,6 +2,7 @@
 
 #include <fixy/concurrent/Phaser.h>
 
+#include <fixy/Ctx.h>
 #include <fixy/concurrent/EventCount.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/EndProof.h>
@@ -17,11 +18,11 @@
 
 namespace fixy::concurrent::detail::phaser_checks {
 
-// A context that a phaser with the policy Spin admits.
-using CheckCtx = ::foundation::effects::Ctx<::foundation::effects::Bg,
-                                            ::foundation::effects::Row<::foundation::effects::Effect::Bg>>;
+// A context that each wait of a phaser admits, and a policy of its waits.
+using CheckCtx = ::fixy::BgLoadCtx;
+using Policy = SpinFor<10_us>;
 struct CheckBrand final {};
-using CheckPhaser = Phaser<Spin, 4, CheckBrand>;
+using CheckPhaser = Phaser<Policy, 4, CheckBrand>;
 using Seat = CheckPhaser::Seat;
 using Child = decltype(std::declval<Seat&>().split());
 using Grandchild = decltype(std::declval<Child&>().split());
@@ -69,8 +70,8 @@ static_assert(sizeof(CheckPhaser) == (4 + 1 + 1 + 4 + 4) * 64 + 64);
 // A phaser with the most first parties fits a frame, and no phaser has more (the count of the
 // slots of fixy/concurrent/SlotScope.h).
 template <std::size_t Parties>
-concept HasAPhaser = requires { typename Phaser<Spin, Parties, CheckBrand>; };
+concept HasAPhaser = requires { typename Phaser<Policy, Parties, CheckBrand>; };
 static_assert(HasAPhaser<1024> && !HasAPhaser<1025> && !HasAPhaser<0>);
-static_assert(sizeof(Phaser<Spin, 1024, CheckBrand>) < std::size_t{256} << 10);
+static_assert(sizeof(Phaser<Policy, 1024, CheckBrand>) < std::size_t{256} << 10);
 
 }  // namespace fixy::concurrent::detail::phaser_checks

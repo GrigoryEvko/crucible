@@ -58,6 +58,9 @@
 
 namespace crucible {
 
+// The literal of the spin of a wait, such as 10_us.
+using ::fixy::concurrent::operator""_us;
+
 // The limits of the memory of a background pipeline.  The owner gives them at
 // construction, and they stay for the life of the pipeline.  Vigil::Config
 // holds one, with these defaults.
@@ -1042,8 +1045,8 @@ private:
 
     // True when the pipeline has a reserved core of the process for each
     // stage, beside the producer (has_reserved_core_for_each_stage of
-    // fixy/concurrent/Pipeline.h), so an idle stage spins for SPIN_BUDGET
-    // before it parks.  When it is false, a stage can share a CPU with another
+    // fixy/concurrent/Pipeline.h), so an idle stage spins before it parks.
+    // When it is false, a stage can share a CPU with another
     // thread or another process, and an idle stage parks with no spin.  The
     // pipeline thread writes it before it starts the stage threads, and each
     // stage thread reads it.
@@ -1801,10 +1804,10 @@ public:
     using TotalProcessedCell = ::fixy::handle::PublishCommitCell<PublishStageTag, PublishStage>;
     TotalProcessedCell total_processed;
 
-    // The wait of a flush: a spin of 50 microseconds, and then a park on the
+    // The wait of a flush: a spin of 10 microseconds, and then a park on the
     // event count of the processed ops.  The context of the caller owns
     // Block and Nondet, so a context of the hot path cannot flush.
-    using FlushPolicy = ::fixy::concurrent::SpinThenPark<50000>;
+    using FlushPolicy = ::fixy::concurrent::SpinFor<10_us>;
 
     // Waits until the pipeline has fully processed each op that the ring held
     // at the call, or until no pipeline thread runs.  Fully processed means

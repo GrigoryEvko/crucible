@@ -32,6 +32,7 @@ namespace eff = ::foundation::effects;
 using model::expect_failure;
 using model::expect_orders;
 using model::expect_success;
+using cc::operator""_us;
 
 using Item = std::uint32_t;
 constexpr eff::cap::Nondet kNondet = eff::testing::test().nondet;
@@ -319,7 +320,7 @@ void run_a_parked_consumer(model::Run run) noexcept {
                 Taken<1> taken{run};
                 bool has_ended = false;
                 while (!has_ended) {
-                    own.template receive_waiting<cc::SpinThenPark<0>>(ctx, events, kNondet)
+                    own.template receive_waiting<cc::SpinFor<0_us>>(ctx, events, kNondet)
                         .match([&taken](Item item) noexcept { taken.take(item); },
                                [&has_ended](cc::StreamEnded) noexcept { has_ended = true; });
                 }

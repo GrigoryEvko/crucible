@@ -1,9 +1,9 @@
 // Negative compile test.  This file must fail to compile.
 //
-// A wait policy that parks spins for its budget first, and the spin reads the
+// A wait spins for the time of its policy first, and the spin reads the
 // counter of the core, a source of nondeterminism.  A background context that
 // owns Block and no Nondet can block, but it cannot read the counter, so
-// wait_for refuses the policy SpinThenPark and names the gate.
+// wait_for refuses the context and names the gate.
 //
 // Expected diagnostic: no candidate of wait_for, with a note on the gate of
 // the wait policy.
@@ -23,6 +23,8 @@ using BlockOnlyCtx =
 int main() {
     BlockOnlyCtx const ctx{eff::testing::bg()};
     ::fixy::concurrent::EventCount events{};
-    ::fixy::concurrent::wait_for<::fixy::concurrent::SpinThenPark<1000>>(ctx, events, []() noexcept { return true; });
+    using ::fixy::concurrent::operator""_us;
+    using ShortSpin = ::fixy::concurrent::SpinFor<1_us>;
+    ::fixy::concurrent::wait_for<ShortSpin>(ctx, events, []() noexcept { return true; });
     return 0;
 }

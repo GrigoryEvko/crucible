@@ -90,13 +90,13 @@ public:
 // ── The waits of the threaded cases ──────────────────────────────────
 //
 // A side that finds its ring full or empty waits by WaitPolicy: a spin of
-// kWaitSpinNanos, and then a park on an event count that the other side
+// 2 microseconds, and then a park on an event count that the other side
 // notifies after each of its ops (fixy/concurrent/EventCount.h).  A side
 // whose peer does not run then sleeps in the kernel and runs no instruction.
 // So the work of a case is the same at each load of the host, and the count
 // of its instructions does not grow with the load.
-constexpr std::uint32_t kWaitSpinNanos = 2000;
-using WaitPolicy = c::SpinThenPark<kWaitSpinNanos>;
+using c::operator""_us;
+using WaitPolicy = c::SpinFor<2_us>;
 
 // The two event counts of a case, and its stop.  A consumer waits on items,
 // and each producer notifies it after each push and at its end.  A producer

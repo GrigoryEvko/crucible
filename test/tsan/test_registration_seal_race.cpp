@@ -111,14 +111,13 @@ void pause_for(uint32_t pause_count) {
         CRUCIBLE_SPIN_PAUSE;
 }
 
-// The nanoseconds that a thread spins at the latch of a round before it
+// The time that a thread spins at the latch of a round before it
 // sleeps.  A thread that sleeps starts late when the latch opens, and a late
 // writer moves the seal ahead of the writes.  With the spin, each thread
 // that has a CPU sees the latch open at once.  On a busy host the spin is
 // short, compared with the time to wake a thread that sleeps.
-constexpr uint32_t LATCH_SPIN_NANOS = 100000;
-
-using LatchWait = ::fixy::concurrent::SpinThenPark<LATCH_SPIN_NANOS>;
+using ::fixy::concurrent::operator""_us;
+using LatchWait = ::fixy::concurrent::SpinFor<100_us>;
 
 // The latch of one round.  The writers and the sealer count it down, and
 // each thread of the round waits until the count is zero: it spins, and then

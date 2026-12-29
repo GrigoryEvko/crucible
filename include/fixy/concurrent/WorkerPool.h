@@ -1617,8 +1617,8 @@ private:
     // of fixy/concurrent/SleepRoster.h): the wait budget of the process, and no
     // spin for more than kMostSpinningWorkers workers.  When no host profile
     // gave the wake cost, the first call in the process probes it, which takes
-    // some milliseconds (fixy/os/WakeProbe.h).  Each other budgeted wait of the
-    // process reads that cost, so the probe runs for each count of workers.  The
+    // some milliseconds (fixy/os/WakeProbe.h).  The probe runs for each count of
+    // workers, so a later pool with fewer workers finds the cost.  The
     // spin is at most that of a joiner, so a probe on a host that wakes its
     // threads late gives no long spin.
     template <class Ctx>

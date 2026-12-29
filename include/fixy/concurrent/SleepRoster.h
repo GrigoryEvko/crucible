@@ -54,7 +54,8 @@
 //   cost the poster a system call.  So a worker that parks between two calls
 //   that follow each other starts each call late.  After the search of step 3,
 //   the worker spins for the spin of a wait budget, which the constructor
-//   takes: about the time of one wake (the rule of foundation/os/WaitBudget.h).
+//   takes: about the time of one wake (the measured rule of
+//   foundation/os/WaitBudget.h).
 //   So a wait costs at most two times the best choice, for each time to the
 //   next post: a post inside the budget finds the worker awake, and a worker
 //   that parks spun for no longer than its wake takes.

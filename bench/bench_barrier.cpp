@@ -93,14 +93,19 @@ using RowReports = ::fixy::FixedList<bench::Report, 2 * kMostRows>;
     return sizes;
 }
 
+// The policy of each wait of the bench.  An episode takes some microseconds, so a
+// wait ends in its spin while each thread keeps its core.
+using cc::operator""_ms;
+using LongSpin = cc::SpinFor<1_ms>;
+
 // Runs the body in the scope of a barrier of the form Kind, with the sizes of its
 // groups, and gives the value of the body.
 template <Form Kind, class Body>
 [[nodiscard]] bool with_barrier(::fixy::View<std::uint32_t const> sizes, Body const& body) noexcept {
     if constexpr (Kind == Form::tree) {
-        return cc::mint_tree_barrier<cc::Spin, kMostThreads>(sizes, body);
+        return cc::mint_tree_barrier<LongSpin, kMostThreads>(sizes, body);
     } else {
-        return cc::mint_central_barrier<cc::Spin, kMostThreads>(sizes, body);
+        return cc::mint_central_barrier<LongSpin, kMostThreads>(sizes, body);
     }
 }
 

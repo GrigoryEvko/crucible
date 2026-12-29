@@ -67,14 +67,14 @@ namespace eff = ::foundation::effects;
 // the waits of the test take.
 using BgCtx = ::fixy::BgLoadCtx;
 
-// A thread that waits for a step of its peer spins for kWaitSpinNanos, and
+// A thread that waits for a step of its peer spins for 20 microseconds, and
 // then parks on the event count that the peer notifies after the step.  The
 // spin is longer than a round when each thread has a core, so in most rounds
 // the reader reads the plain value with no park, and only the mode cell
 // orders the read.  A thread whose peer has no core parks, and its core runs
 // the peer.
-constexpr std::uint32_t kWaitSpinNanos = 20000;
-using WaitPolicy = ::fixy::concurrent::SpinThenPark<kWaitSpinNanos>;
+using ::fixy::concurrent::operator""_us;
+using WaitPolicy = ::fixy::concurrent::SpinFor<20_us>;
 
 // The rounds of each phase of the writer.  Each session takes the edges of
 // kRoundsInASession rounds, so the recursion of take_edges below is that

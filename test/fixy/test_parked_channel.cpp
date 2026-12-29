@@ -38,7 +38,8 @@ namespace eff = ::foundation::effects;
 namespace cc = ::fixy::concurrent;
 namespace perm = ::foundation::permissions;
 
-using ParkAtOnce = cc::SpinThenPark<0>;
+using cc::operator""_us;
+using ParkAtOnce = cc::SpinFor<0_us>;
 using Item = std::uint64_t;
 using PushResult = ::fixy::Result<::fixy::Unit, cc::PushRefusal>;
 using ReceiveResult = cc::Received<Item>;

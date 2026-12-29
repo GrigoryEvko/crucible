@@ -77,12 +77,11 @@
 //
 // Waits and order
 //   Each wait is wait_for of fixy/concurrent/EventCount.h with the Policy of
-//   the barrier: Spin spins, and SpinThenPark spins for its budget and then
-//   parks on an event count.  A child that arrives notifies the event count
+//   the barrier: it spins for the time of the policy and then parks on an
+//   event count.  A child that arrives notifies the event count
 //   of the group of its parent, the root notifies the count of the leaders,
-//   and each leader notifies the count of its group after its release.  The
-//   policy is a parameter of the type, so each participant notifies when a
-//   waiter can park.  Each arrival and release store has release order and
+//   and each leader notifies the count of its group after its release.
+//   Each arrival and release store has release order and
 //   each test has acquire order.  So the writes of each participant before
 //   its arrival happen before the reads of each participant after its wait.
 //
@@ -167,10 +166,9 @@ struct BarrierSlotTag final {};
 using BarrierSlot = ::foundation::core::Id<BarrierSlotTag, std::uint32_t>;
 
 // A context that the waits and the notifies of a barrier with the policy
-// Policy admit: each context for Spin, and a context that may park and use
-// the futex for SpinThenPark.
+// Policy admit: a context that may wait by the policy and use the futex.
 template <class Ctx, class Policy>
-concept CtxFitsBarrier = CtxFitsWaitPolicy<Ctx, Policy> && (!Policy::should_park || ::fixy::futex::CtxMayUseFutex<Ctx>);
+concept CtxFitsBarrier = CtxFitsWaitPolicy<Ctx, Policy> && ::fixy::futex::CtxMayUseFutex<Ctx>;
 
 namespace detail::barrier {
 
@@ -425,17 +423,17 @@ public:
         }
         if (plan.parent == detail::barrier::no_parent) {
             root_release_.episode.store_release(episode);
-            notify_(ctx, leader_events_);
+            leader_events_.notify_all(ctx);
         } else {
             arrival_[plan.parent].words[plan.word_in_parent].store_release(episode);
-            notify_(ctx, group_events_[shape_.plan_of(plan.parent).group]);
+            group_events_[shape_.plan_of(plan.parent).group].notify_all(ctx);
         }
         if (plan.is_leader) {
             wait_for<Policy>(ctx, leader_events_, [this, episode]() noexcept {
                 return detail::barrier::has_reached(root_release_.episode.load_acquire(), episode);
             });
             group_release_[plan.group].episode.store_release(episode);
-            notify_(ctx, own_events);
+            own_events.notify_all(ctx);
         } else {
             detail::barrier::ReleaseLine const& release = group_release_[plan.group];
             wait_for<Policy>(ctx, own_events, [&release, episode]() noexcept {
@@ -454,17 +452,6 @@ private:
             if (!detail::barrier::has_reached(line.words[word].load_acquire(), episode)) return false;
         }
         return true;
-    }
-
-    // Wakes each waiter of the event count, when a waiter can park.
-    template <class Ctx>
-    static void notify_(Ctx const& ctx, EventCount& events) noexcept {
-        if constexpr (Policy::should_park) {
-            events.notify_all(ctx);
-        } else {
-            static_cast<void>(ctx);
-            static_cast<void>(events);
-        }
     }
 
     // The lines that the threads write: the arrival line of each slot, the
@@ -520,7 +507,7 @@ public:
         if (arrived == participants_) {
             count_.arrived.store_release(0);
             release_.episode.store_release(episode);
-            if constexpr (Policy::should_park) events_.notify_all(ctx);
+            events_.notify_all(ctx);
             return;
         }
         wait_for<Policy>(ctx, events_, [this, episode]() noexcept {

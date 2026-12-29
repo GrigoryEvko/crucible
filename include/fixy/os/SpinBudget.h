@@ -59,9 +59,9 @@
 //
 // Wait facts of the process
 //   The facts of the process of foundation/os/WaitBudget.h hold the rate and
-//   the three facts, and a wait of the base that has no budget of its own,
-//   such as the start gate of a thread or the futex wait of a blocking lock,
-//   reads the budget there at its start.  This file names the one door of
+//   the three facts.  Each wait that states its time reads the rate and the
+//   pause there at its start, and the roster of a pool reads the budget of the
+//   measured wake cost.  This file names the one door of
 //   their writes (WaitFactsDoor), and its sources are the start-up hook, the
 //   probe and the load of the host profile.  The start-up hook of the first
 //   library measures two of the facts, after the rate, and the hook of a
@@ -154,11 +154,12 @@ namespace detail {
     return ::foundation::os::WaitBudget::of(spin, budget.check_pauses(), budget.gap_ticks());
 }
 
-// The wait budget of the process with a spin of at most cap, for a waiter
-// that names a bound of its own, such as the policy SpinThenPark of
-// fixy/concurrent/EventCount.h.  So the facts of the host shorten the spin,
-// and the sign of a lost core ends it, but no spin passes the cap.  The
-// budget is a fact of the host, so the read takes the bare tag of Nondet.
+// The wait budget of the measured facts of the process with a spin of at most
+// cap, for the roster of a pool (fixy/concurrent/WorkerPool.h).  So the facts of
+// the host shorten the spin, and the sign of a lost core ends it, but no spin
+// passes the cap.  A wait that states its time takes stated_budget_of_process of
+// foundation/os/WaitBudget.h, which no fact shortens.  The budget is a fact of
+// the host, so the read takes the bare tag of Nondet.
 [[nodiscard]] inline ::foundation::os::WaitBudget wait_budget_capped_at(eff::cap::Nondet nondet,
                                                                         SpinBudget cap) noexcept {
     return capped_spin_of(::foundation::os::wait_budget_of_process(nondet),
@@ -187,8 +188,7 @@ public:
     // The deadline budget after now.  A sum past the last value of the
     // counter gives the last value.  The read takes the bare tag of Nondet
     // (the gate).  A budget of zero gives passed() with no read of the
-    // counter or of the rate, so a policy of no spin, such as
-    // SpinThenPark<0> of fixy/concurrent/EventCount.h, parks after one read
+    // counter or of the rate, so a waiter with no spin goes on after one read
     // of its condition.
     [[nodiscard]] static SpinDeadline after(eff::cap::Nondet nondet, SpinBudget budget) noexcept {
         if (budget.raw() == 0) return passed();

@@ -40,7 +40,8 @@ namespace cc = ::fixy::concurrent;
 namespace eff = ::foundation::effects;
 namespace perm = ::foundation::permissions;
 
-using ParkAtOnce = cc::SpinThenPark<0>;
+using cc::operator""_us;
+using ParkAtOnce = cc::SpinFor<0_us>;
 
 struct StartTag {};
 struct ParcelTag {};

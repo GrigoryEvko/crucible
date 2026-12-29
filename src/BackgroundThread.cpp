@@ -75,13 +75,14 @@ struct GraphPublishTag {};
         ::fixy::concurrent::channel_tag::Whole<::fixy::concurrent::ChannelForm::wire, GraphPublishTag>>();
 }
 
-// The idle wait of a stage.  A stage with no work polls for SPIN_BUDGET, and
-// then it parks until work comes.  The budget is a time, so it is the same on
-// each core: a PAUSE takes from about 10 cycles to about 140 cycles across
-// x86_64 cores.  80 microseconds are about 2048 pauses of an AMD Zen 4 core.
-// The end of the spin decides only when the stage parks, and each item comes
-// out of its channel in the same order.  Only the drain stage waits with a
-// deadline:
+// The idle wait of a stage.  The publish stage with no work polls for
+// SPIN_BUDGET, and then it parks until work comes.  The budget is a time, so it
+// is the same on each core: a PAUSE takes from about 10 cycles to about 140
+// cycles across x86_64 cores.  80 microseconds are about 2048 pauses of an AMD
+// Zen 4 core.  The detect stage and the build stage spin for the time of
+// StagePolicy, and the drain stage by a budget of its own.  The end of the spin
+// decides only when the stage parks, and each item comes out of its channel in
+// the same order.  Only the drain stage waits with a deadline:
 //   - The drain stage spins kRecordPathWakeWeight wake costs on the engine of
 //     foundation/os/WaitEngine.h, and then it parks on the word of the trace
 //     ring (TraceRing::park_consumer, fixy/concurrent/ParkWord.h).  While ops
@@ -121,16 +122,18 @@ struct GraphPublishTag {};
 // builds no region that holds the gap, and the whole iterations after it give
 // regions again (test_background_thread_refused_ops).
 //
-// The wait policy of a stage: a spin of 80 microseconds, then a park.  The
+// The wait policy of a stage: a spin of 10 microseconds, then a park.  The
 // load context of each stage owns Block and Nondet, so it takes the policy.
-using StagePolicy = ::fixy::concurrent::SpinThenPark<80000>;
+using StagePolicy = ::fixy::concurrent::SpinFor<10_us>;
 static_assert(::fixy::concurrent::CtxFitsWaitPolicy<::fixy::BgLoadCtx, StagePolicy>,
               "a stage of the pipeline spins and then parks, so its context must own Block and Nondet");
-inline constexpr ::fixy::time::SpinBudget SPIN_BUDGET = StagePolicy::budget;
+
+// The time that the publish stage polls with no work (StageIdle).
+inline constexpr ::fixy::time::SpinBudget SPIN_BUDGET{80000};
 
 // The wait policy of a receive with no spin, for a stage that may share its
 // CPU with another thread.
-using ParkAtOnce = ::fixy::concurrent::SpinThenPark<0>;
+using ParkAtOnce = ::fixy::concurrent::SpinFor<0_us>;
 
 // The spin of one stage with no work: the end of the spin since the last work.
 // A stage that may share its CPU with another thread
@@ -1583,8 +1586,9 @@ BackgroundThread::~BackgroundThread() = default;
 
 void BackgroundThread::start_(::fixy::InitLoadCtx const& startup, PlanTarget const& target) {
     // The first start of a pipeline in the process probes the wake cost, when
-    // no host profile gave it, so each stage reads a measured budget
-    // (fixy/os/WakeProbe.h).  The start is no part of the record path.
+    // no host profile gave it, so a pool that starts later finds it
+    // (fixy/os/WakeProbe.h).  No stage reads it: each one states its time.  The
+    // start is no part of the record path.
     ::fixy::time::probe_wake_cost_once(startup);
     // The store comes before the thread starts, so a flush after this start
     // waits for the pipeline, and the thread stores stopped at its end.

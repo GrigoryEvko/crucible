@@ -2710,9 +2710,8 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::concurrent::EventWait,
      "the entry of one waiter in an event count: it lives in one frame, its destructor leaves the count, and it is "
      "never a template argument of a kernel signature"},
-    {^^::fixy::concurrent::Spin, "a wait policy: a tag that names how a consumer waits, and it is never a value"},
-    {^^::fixy::concurrent::SpinThenPark,
-     "a wait policy: a tag that names the spin budget of a consumer before its park, and it is never a value"},
+    {^^::fixy::concurrent::SpinFor,
+     "a wait policy: a tag that names the time that a consumer spins before its park, and it is never a value"},
     {^^::fixy::concurrent::SequenceCells,
      "the cells of a bounded queue with a turn word in each cell: a part of a ring, whose own row folds the claims, "
      "and it is never a template argument of a kernel signature"},

@@ -3475,31 +3475,31 @@
       "header": "fixy/concurrent/EventCount.h"
     },
     {
-      "type": "fixy::concurrent::TreeBarrier<fixy::concurrent::Spin, 4, forge::brand>",
+      "type": "fixy::concurrent::TreeBarrier<fixy::concurrent::SpinFor<fixy::concurrent::SpinTime{}>, 4, forge::brand>",
       "header": "fixy/concurrent/Barrier.h"
     },
     {
-      "type": "fixy::concurrent::CentralBarrier<fixy::concurrent::Spin, 4, forge::brand>",
+      "type": "fixy::concurrent::CentralBarrier<fixy::concurrent::SpinFor<fixy::concurrent::SpinTime{}>, 4, forge::brand>",
       "header": "fixy/concurrent/Barrier.h"
     },
     {
-      "type": "fixy::concurrent::BarrierSeat<fixy::concurrent::TreeBarrier<fixy::concurrent::Spin, 4, forge::brand>>",
+      "type": "fixy::concurrent::BarrierSeat<fixy::concurrent::TreeBarrier<fixy::concurrent::SpinFor<fixy::concurrent::SpinTime{}>, 4, forge::brand>>",
       "header": "fixy/concurrent/Barrier.h"
     },
     {
-      "type": "fixy::concurrent::CountLatch<fixy::concurrent::Spin, 4, forge::brand>",
+      "type": "fixy::concurrent::CountLatch<fixy::concurrent::SpinFor<fixy::concurrent::SpinTime{}>, 4, forge::brand>",
       "header": "fixy/concurrent/CountLatch.h"
     },
     {
-      "type": "fixy::concurrent::LatchArrival<fixy::concurrent::CountLatch<fixy::concurrent::Spin, 4, forge::brand>>",
+      "type": "fixy::concurrent::LatchArrival<fixy::concurrent::CountLatch<fixy::concurrent::SpinFor<fixy::concurrent::SpinTime{}>, 4, forge::brand>>",
       "header": "fixy/concurrent/CountLatch.h"
     },
     {
-      "type": "fixy::concurrent::Phaser<fixy::concurrent::Spin, 4, forge::brand>",
+      "type": "fixy::concurrent::Phaser<fixy::concurrent::SpinFor<fixy::concurrent::SpinTime{}>, 4, forge::brand>",
       "header": "fixy/concurrent/Phaser.h"
     },
     {
-      "type": "fixy::concurrent::Phaser<fixy::concurrent::Spin, 4, forge::brand>::PartySeat<fixy::concurrent::PartyJoin::first>",
+      "type": "fixy::concurrent::Phaser<fixy::concurrent::SpinFor<fixy::concurrent::SpinTime{}>, 4, forge::brand>::PartySeat<fixy::concurrent::PartyJoin::first>",
       "header": "fixy/concurrent/Phaser.h"
     },
     {

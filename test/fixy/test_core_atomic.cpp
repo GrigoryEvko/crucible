@@ -175,13 +175,13 @@ enum class Phase : std::uint8_t {
 
 constexpr std::uint64_t steps_per_worker = 20000;
 
-// A thread of a case with many waits for its peers spins for kWaitSpinNanos,
+// A thread of a case with many waits for its peers spins for 20 microseconds,
 // and then parks on the event count that a peer notifies after its step.
 // The spin is longer than a step when each thread has a core, so the threads
 // race with no park.  A thread whose peer has no core parks, and its core
 // runs the peer.
-constexpr std::uint32_t kWaitSpinNanos = 20000;
-using WaitPolicy = ::fixy::concurrent::SpinThenPark<kWaitSpinNanos>;
+using ::fixy::concurrent::operator""_us;
+using WaitPolicy = ::fixy::concurrent::SpinFor<20_us>;
 
 // The value that a compare-and-swap read: the value of its refusal, or the
 // expected value of a swap that stored.

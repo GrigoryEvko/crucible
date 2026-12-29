@@ -180,8 +180,9 @@ void waiting_push_takes_the_next_room(fixy::TestRunnerCtx const& test) noexcept 
             c::with_ends(channel, std::move(producer_perm), std::move(consumer_perm),
                          [&ctx, &room](auto producer, auto consumer) noexcept {
                              auto push = [&room, own = std::move(producer)](auto const& own_ctx) mutable noexcept {
+                                 using ParkAtOnce = c::SpinFor<c::SpinTime{}>;
                                  for (std::uint64_t label = 1; label <= 4; ++label)
-                                     own.template push_waiting<c::SpinThenPark<0>>(own_ctx, room, make_parcel(label));
+                                     own.template push_waiting<ParkAtOnce>(own_ctx, room, make_parcel(label));
                                  std::move(own).close();
                              };
                              auto pop = [&ctx, &room, own = std::move(consumer)]() mutable noexcept {
@@ -232,12 +233,12 @@ void end_of_channel_ends_each_object(fixy::TestRunnerCtx const& test) noexcept {
 
 constexpr std::uint64_t kBulkParcels = 100000;
 
-// A thread of the bulk test spins for kWaitSpinNanos, and then parks on the
+// A thread of the bulk test spins for 20 microseconds, and then parks on the
 // event count that the other thread notifies after its step.  The spin is
 // longer than a step when each thread has a core, so the threads race with no
 // park.  A thread whose peer has no core parks, and its core runs the peer.
-constexpr std::uint32_t kWaitSpinNanos = 20000;
-using WaitPolicy = c::SpinThenPark<kWaitSpinNanos>;
+using c::operator""_us;
+using WaitPolicy = c::SpinFor<20_us>;
 
 // The event counts of the bulk test: the consumer notifies room after each
 // pop, and the producer notifies parcels after each push.

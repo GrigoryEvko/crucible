@@ -16,9 +16,10 @@
 
 int main() {
     namespace cc = ::fixy::concurrent;
+    using ParkAtOnce = cc::SpinFor<cc::SpinTime{}>;
     ::fixy::BgLoadCtx const ctx{::foundation::effects::testing::bg()};
     ::fixy::FixedArray<std::uint32_t, 1> const sizes{1u};
-    cc::mint_count_latch<cc::Spin, 2>(ctx, sizes.view(),
-                                      [](auto& /*latch*/, auto arrivals) noexcept { return arrivals; });
+    cc::mint_count_latch<ParkAtOnce, 2>(ctx, sizes.view(),
+                                        [](auto& /*latch*/, auto arrivals) noexcept { return arrivals; });
     return 0;
 }

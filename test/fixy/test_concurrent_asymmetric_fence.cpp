@@ -37,13 +37,13 @@ using RaceCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Block>>
 
 constexpr std::uint32_t kRounds = 20000;
 
-// A thread that waits for a step of its peer spins for kWaitSpinNanos, and
+// A thread that waits for a step of its peer spins for 20 microseconds, and
 // then parks on the event count that the peer notifies after the step.  The
 // spin is longer than a round when each thread has a core, so the threads
 // race with no park.  A thread whose peer has no core parks, and its core
 // runs the peer.
-constexpr std::uint32_t kWaitSpinNanos = 20000;
-using WaitPolicy = ::fixy::concurrent::SpinThenPark<kWaitSpinNanos>;
+using ::fixy::concurrent::operator""_us;
+using WaitPolicy = ::fixy::concurrent::SpinFor<20_us>;
 
 // The words of the race, and the handshake of its rounds.  The heavy thread
 // clears A and B, then opens the round, and the light thread runs the round

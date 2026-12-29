@@ -57,7 +57,8 @@ constexpr eff::cap::Nondet kNondet = eff::testing::test().nondet;
 
 using Item = std::uint64_t;
 // A wait spins for 2 us, and then it parks (fixy/concurrent/EventCount.h).
-using WaitPolicy = cc::SpinThenPark<2000>;
+using cc::operator""_us;
+using WaitPolicy = cc::SpinFor<2_us>;
 
 struct WireTag final {};
 

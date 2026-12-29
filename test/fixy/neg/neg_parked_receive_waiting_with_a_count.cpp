@@ -24,8 +24,8 @@ int main() {
         ::foundation::permissions::mint_permission_split<Parked::producer_tag, Parked::consumer_tag>(std::move(root));
     auto token = ::fixy::concurrent::with_consumer(
         channel, std::move(tokens.at(::foundation::core::index<1>())), [&events, &ctx](auto consumer) noexcept {
-            [[maybe_unused]] auto got =
-                consumer.template receive_waiting<::fixy::concurrent::SpinThenPark<0>>(ctx, events);
+            using ParkAtOnce = ::fixy::concurrent::SpinFor<::fixy::concurrent::SpinTime{}>;
+            [[maybe_unused]] auto got = consumer.template receive_waiting<ParkAtOnce>(ctx, events);
             return std::move(consumer).release();
         });
     return 0;

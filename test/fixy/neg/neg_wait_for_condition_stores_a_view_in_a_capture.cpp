@@ -16,7 +16,7 @@ int main() {
     ::fixy::concurrent::EventCount events{};
     ::fixy::BgLoadCtx const ctx{::foundation::effects::testing::bg()};
     ::foundation::core::View<int const> outer{};
-    ::fixy::concurrent::wait_for<::fixy::concurrent::SpinThenPark<1000>>(
-        ctx, events, [&outer]() noexcept { return outer.is_empty(); });
+    using ParkAtOnce = ::fixy::concurrent::SpinFor<::fixy::concurrent::SpinTime{}>;
+    ::fixy::concurrent::wait_for<ParkAtOnce>(ctx, events, [&outer]() noexcept { return outer.is_empty(); });
     return static_cast<int>(outer.size());
 }

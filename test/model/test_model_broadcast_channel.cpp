@@ -21,6 +21,7 @@ namespace {
 namespace model = crucible::test::model;
 namespace cc = ::fixy::concurrent;
 namespace eff = ::foundation::effects;
+using cc::operator""_us;
 using Item = std::uint32_t;
 using WaitCtx =
     eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::Block, eff::Effect::Nondet>>;
@@ -118,7 +119,7 @@ void take_parked(model::Run run, Consumer consumer, cc::GroupEventCount& events)
     WaitCtx const ctx{eff::testing::bg()};
     Item count = 0;
     for (bool has_ended = false; !has_ended;)
-        consumer.template receive_waiting<cc::SpinThenPark<0>>(ctx, events)
+        consumer.template receive_waiting<cc::SpinFor<0_us>>(ctx, events)
             .match([&count](Item item) noexcept { count += item + 1; },
                    [&has_ended](cc::StreamEnded) noexcept { has_ended = true; });
     run.require(count == 1, "the consumer gets the item 0 and then the end");

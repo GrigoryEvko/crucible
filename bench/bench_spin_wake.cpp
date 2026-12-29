@@ -81,6 +81,7 @@ namespace eff = ::foundation::effects;
 namespace os = ::foundation::os;
 namespace spin = ::fixy::time;
 
+using cc::operator""_ms;
 using core::HeapArray;
 
 constexpr eff::Alloc kAlloc = eff::testing::test().alloc;
@@ -663,15 +664,14 @@ int main() {
     }
     // Park.
     cc::EventCount events{};
-    RowMedians const event_spin =
-        report_wake_row(reports, ctx, row_cores, "EventCount spin then park, 1 ms",
-                        EventCountWait<cc::SpinThenPark<1000000>>{.ctx = ctx, .events = events},
-                        EventCountNotify{.ctx = ctx, .events = events});
+    RowMedians const event_spin = report_wake_row(reports, ctx, row_cores, "EventCount spin then park, 1 ms",
+                                                  EventCountWait<cc::SpinFor<1_ms>>{.ctx = ctx, .events = events},
+                                                  EventCountNotify{.ctx = ctx, .events = events});
     print_ratio(RowPair{.row = event_spin, .reference = plain});
     RowMedians const futex_park = report_wake_row(reports, ctx, row_cores, "futex wait and wake", FutexWait{ctx},
                                                   FutexWake{ctx}, DelayWindow::park);
     RowMedians const event_park = report_wake_row(reports, ctx, row_cores, "EventCount park",
-                                                  EventCountWait<cc::SpinThenPark<0>>{.ctx = ctx, .events = events},
+                                                  EventCountWait<cc::SpinFor<0_ms>>{.ctx = ctx, .events = events},
                                                   EventCountNotify{.ctx = ctx, .events = events}, DelayWindow::park);
     print_ratio(RowPair{.row = event_park, .reference = futex_park});
     report_notify_rows(reports, ctx);

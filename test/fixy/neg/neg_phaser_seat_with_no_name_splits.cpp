@@ -17,9 +17,10 @@
 
 int main() {
     namespace cc = ::fixy::concurrent;
+    using ParkAtOnce = cc::SpinFor<cc::SpinTime{}>;
     ::fixy::BgLoadCtx const ctx{::foundation::effects::testing::bg()};
     ::fixy::FixedArray<std::uint32_t, 1> const sizes{1u};
-    static_cast<void>(cc::mint_phaser<cc::Spin, 2>(sizes.view(), [&ctx](auto& /*phaser*/, auto seats) noexcept {
+    static_cast<void>(cc::mint_phaser<ParkAtOnce, 2>(sizes.view(), [&ctx](auto& /*phaser*/, auto seats) noexcept {
         auto child = seats.take_last().expect("the one slot has a seat").split();
         child.arrive_and_wait(ctx);
         static_cast<void>(std::move(child).arrive_and_leave(ctx));

@@ -1,8 +1,8 @@
 // Written by `loop derive witness-fixtures --write` from the witness row of
-// fixy::concurrent::Phaser<fixy::concurrent::Spin, 4, forge::brand>::PartySeat<fixy::concurrent::PartyJoin::first> in utils/rule-table.txt.  Edit the row, not this file.
+// fixy::concurrent::Phaser<fixy::concurrent::SpinFor<fixy::concurrent::SpinTime{}>, 4, forge::brand>::PartySeat<fixy::concurrent::PartyJoin::first> in utils/rule-table.txt.  Edit the row, not this file.
 // clang-format off: the writer owns this layout, and --check compares it byte for byte.
 //
-// fixy::concurrent::Phaser<fixy::concurrent::Spin, 4, forge::brand>::PartySeat<fixy::concurrent::PartyJoin::first> attests to a fact that it cannot see.  The expression below is
+// fixy::concurrent::Phaser<fixy::concurrent::SpinFor<fixy::concurrent::SpinTime{}>, 4, forge::brand>::PartySeat<fixy::concurrent::PartyJoin::first> attests to a fact that it cannot see.  The expression below is
 // the raw data that a forger gives its constructor, and the fixture keeps the door
 // shut: the compiler must refuse the construction with "is private within this context".
 //
@@ -28,6 +28,6 @@ struct brand {};
 }  // namespace forge
 
 int main() {
-    [[maybe_unused]] auto forged = fixy::concurrent::Phaser<fixy::concurrent::Spin, 4, forge::brand>::PartySeat<fixy::concurrent::PartyJoin::first>{forge::lvalue<fixy::concurrent::Phaser<fixy::concurrent::Spin, 4, forge::brand>>(), std::uint32_t{0}, std::uint32_t{0}};
+    [[maybe_unused]] auto forged = fixy::concurrent::Phaser<fixy::concurrent::SpinFor<fixy::concurrent::SpinTime{}>, 4, forge::brand>::PartySeat<fixy::concurrent::PartyJoin::first>{forge::lvalue<fixy::concurrent::Phaser<fixy::concurrent::SpinFor<fixy::concurrent::SpinTime{}>, 4, forge::brand>>(), std::uint32_t{0}, std::uint32_t{0}};
     return 0;
 }

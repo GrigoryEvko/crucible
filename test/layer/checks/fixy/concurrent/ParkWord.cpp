@@ -23,7 +23,7 @@ namespace fixy::concurrent::detail::wait_capture_checks {
 
 namespace core = ::foundation::core;
 using Ctx = ::fixy::BgLoadCtx;
-using Policy = SpinThenPark<1000>;
+using Policy = SpinFor<1_us>;
 using Nondet = ::foundation::effects::cap::Nondet;
 using ::fixy::futex::Deadline;
 using ::fixy::time::SpinDeadline;

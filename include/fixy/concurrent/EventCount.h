@@ -2,7 +2,15 @@
 
 // An event count: a wait on a condition that costs the notifier one fence and
 // one load when no thread waits, and that sleeps in the kernel after a spin
-// budget (the event count of Vyukov, as Eigen and folly give it).
+// (the event count of Vyukov, as Eigen and folly give it).
+//
+//   using ::fixy::concurrent::operator""_us;
+//   wait_for<SpinFor<500_us>>(ctx, events, condition)  spins for 500 microseconds
+//                                                      and then sleeps
+//   wait_for<SpinFor<0_us>>(ctx, events, condition)    sleeps at once
+//
+//   Each other wait of the base takes the same policy, such as
+//   receive_waiting<SpinFor<500_us>>(ctx) of a channel (the policy).
 //
 // Protocol
 //   A waiter takes four steps:
@@ -62,15 +70,18 @@
 //   path, as CLAUDE.md asks.
 //
 // Policy
-//   A wait policy names how a consumer waits.  Spin spins with the plain arm
-//   of the process and never parks, so each context takes it.
-//   SpinThenPark<BudgetNanos> spins by the wait budget of the process, at
-//   most BudgetNanos (wait_budget_capped_at of fixy/os/SpinBudget.h), on the
-//   engine of foundation/os/WaitEngine.h, and then it parks on an event
-//   count.  So the facts of the host shorten the spin, and the sign of a lost
-//   core ends it.  The spin reads the counter of the core and the park
-//   blocks, so the policy needs a context that owns Nondet and Block.  A
-//   context of the hot path owns neither, so it cannot take the policy.
+//   A wait has one number: the time that it spins before it sleeps.  The policy
+//   SpinFor<TIME> states it as a constant with its unit, such as SpinFor<10_us>.
+//   The wait spins for exactly that time on the engine of
+//   foundation/os/WaitEngine.h, and then it parks on an event count.  No fact
+//   of the host changes the time, and only the sign of a lost core ends the spin
+//   earlier (stated time of foundation/os/WaitBudget.h).  A time of zero parks
+//   at once.
+//
+//   The spin reads the counter of the core and the park blocks, so a wait needs
+//   a context that owns Nondet, Block and Alloc.  A context of the hot path owns
+//   none of them, so it cannot wait here.  No policy spins with no end: a spin
+//   burns its core, and a waiter that sleeps gives the core away.
 //
 // Group
 //   GroupEventCount is for waiters that each wait for the same event, such as the consumers of a
@@ -86,7 +97,6 @@
 //   waiter holds: threads share an event count by design.
 
 #include <fixy/os/Futex.h>
-#include <fixy/os/SpinBudget.h>
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
 #include <foundation/alloc/Outbox.h>
@@ -99,7 +109,6 @@
 #include <foundation/core/Scalar.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
-#include <foundation/os/SpinHint.h>
 #include <foundation/os/WaitBudget.h>
 #include <foundation/os/WaitEngine.h>
 
@@ -312,43 +321,41 @@ private:
                   "named member");
 };
 
-// The wait policy that spins and never parks (the policy).
-struct Spin final {
-    static constexpr bool should_park = false;
-};
+// The time that a wait states for its spin, and the literals that give it.
+using ::foundation::os::SpinTime;
+using ::foundation::os::operator""_ns;
+using ::foundation::os::operator""_us;
+using ::foundation::os::operator""_ms;
 
-// The wait policy that spins by the wait budget of the process for at most
-// BudgetNanos, and then parks (the policy).  A budget of zero parks at once.
-template <std::uint32_t BudgetNanos>
-struct SpinThenPark final {
-    static constexpr bool should_park = true;
-    static constexpr ::fixy::time::SpinBudget budget{BudgetNanos};
+// The wait policy that spins for exactly TIME and then parks (the policy).
+template <SpinTime Time>
+struct SpinFor final {
+    static constexpr SpinTime time = Time;
 };
 
 namespace detail {
 
 template <class Policy>
-inline constexpr bool is_wait_policy = std::is_same_v<Policy, Spin>;
+inline constexpr bool is_wait_policy = false;
 
-template <std::uint32_t BudgetNanos>
-inline constexpr bool is_wait_policy<SpinThenPark<BudgetNanos>> = true;
+template <SpinTime Time>
+inline constexpr bool is_wait_policy<SpinFor<Time>> = true;
 
 }  // namespace detail
 
-// Spin, or SpinThenPark with a budget.
+// SpinFor with a time.
 template <class Policy>
 concept WaitPolicy = detail::is_wait_policy<Policy>;
 
-// A context that may wait by POLICY: each context for Spin, and a context
-// that owns Nondet, Block and Alloc for a policy that parks.  A park flushes
-// the outbox of the heap of the thread first, and Alloc is the capability of
-// that flush.  So a thread that sleeps strands no envelope of a remote free.
+// A context that may wait by POLICY: a context that owns Nondet, Block and
+// Alloc.  A park flushes the outbox of the heap of the thread first, and Alloc
+// is the capability of that flush.  So a thread that sleeps strands no envelope
+// of a remote free.
 template <class Ctx, class Policy>
-concept CtxFitsWaitPolicy = ::foundation::effects::IsCtx<Ctx> && WaitPolicy<Policy>
-                         && (!Policy::should_park
-                             || ::foundation::effects::CtxOwnsAllOf<Ctx, ::foundation::effects::Effect::Block,
-                                                                    ::foundation::effects::Effect::Nondet,
-                                                                    ::foundation::effects::Effect::Alloc>);
+concept CtxFitsWaitPolicy =
+    ::foundation::effects::IsCtx<Ctx> && WaitPolicy<Policy>
+    && ::foundation::effects::CtxOwnsAllOf<Ctx, ::foundation::effects::Effect::Block,
+                                           ::foundation::effects::Effect::Nondet, ::foundation::effects::Effect::Alloc>;
 
 // A condition of a wait: a call with no argument that gives a bool and does
 // not throw.
@@ -357,11 +364,10 @@ concept WaitCondition = ::foundation::linear::LentNothrowCallTo<bool, Condition&
 
 namespace detail {
 
-// The wait of a policy that parks (the policy): a spin by the wait budget of
-// the process, capped at the budget of the policy, through the engine of
-// foundation/os/WaitEngine.h, and then a park on events after each test that
-// finds the condition false.  The sign of a lost core ends the spin early,
-// and a cap of zero parks at once.  Each park posts the open envelopes of the
+// The wait of a policy (the policy): a spin of the time of the policy through
+// the engine of foundation/os/WaitEngine.h, and then a park on events after each
+// test that finds the condition false.  The sign of a lost core ends the spin
+// early, and a time of zero parks at once.  Each park posts the open envelopes of the
 // thread first, so no remote free waits in its outbox while it sleeps
 // (foundation/alloc/Outbox.h).  A test that held in a park is not called
 // again, because a condition can take what it tests, such as an item of a
@@ -371,8 +377,8 @@ template <class Policy, class Ctx, class Test>
 [[nodiscard]] ::foundation::os::WaitOutcome
 park_wait_(Ctx const& ctx, EventCount& events, Test& test,
            ::foundation::core::Option<::fixy::futex::Deadline> deadline) noexcept {
-    ::foundation::os::WaitBudget const budget = ::fixy::time::wait_budget_capped_at(
-        ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx), Policy::budget);
+    ::foundation::os::WaitBudget const budget = ::foundation::os::stated_budget_of_process(
+        ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx), Policy::time);
     bool is_held = false;
     auto held = [&is_held, &test]() noexcept {
         if (!is_held) is_held = test();
@@ -397,8 +403,8 @@ park_wait_(Ctx const& ctx, EventCount& events, Test& test,
 template <class Policy, class Ctx, class Lent, class Condition>
 [[nodiscard]] ::foundation::os::WaitOutcome park_wait_lent_(Ctx const& ctx, EventCount& events, Lent& lent,
                                                             Condition& condition) noexcept {
-    ::foundation::os::WaitBudget const budget = ::fixy::time::wait_budget_capped_at(
-        ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx), Policy::budget);
+    ::foundation::os::WaitBudget const budget = ::foundation::os::stated_budget_of_process(
+        ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx), Policy::time);
     bool is_held = false;
     auto held = [&is_held, &condition](Lent& object) noexcept {
         if (!is_held) is_held = ::foundation::linear::call_lent(condition, object);
@@ -426,23 +432,14 @@ template <class Policy, class Ctx, class Condition>
     requires CtxFitsWaitPolicy<Ctx, Policy> && WaitCondition<Condition>
           && ::foundation::linear::HoldsNoLinearValue<Condition>
 void wait_unasked_(Ctx const& ctx, EventCount& events, Condition&& condition) noexcept {
-    if constexpr (!Policy::should_park) {
-        static_cast<void>(ctx);
-        static_cast<void>(events);
-        ::foundation::os::SpinArm const arm = ::foundation::os::spin_choice_of_process().plain;
-        while (!::foundation::linear::call_lent(condition)) {
-            ::foundation::os::spin_turn(arm);
-        }
-    } else {
-        auto test = [&condition]() noexcept { return ::foundation::linear::call_lent(condition); };
-        ::foundation::os::WaitOutcome const outcome = park_wait_<Policy>(ctx, events, test, ::foundation::core::none);
-        CRUCIBLE_FATAL_INVARIANT(outcome == ::foundation::os::WaitOutcome::held);
-    }
+    auto test = [&condition]() noexcept { return ::foundation::linear::call_lent(condition); };
+    ::foundation::os::WaitOutcome const outcome = park_wait_<Policy>(ctx, events, test, ::foundation::core::none);
+    CRUCIBLE_FATAL_INVARIANT(outcome == ::foundation::os::WaitOutcome::held);
 }
 
 // The same wait with a deadline (wait_for with a deadline).
 template <class Policy, class Ctx, class Condition>
-    requires CtxFitsWaitPolicy<Ctx, Policy> && WaitCondition<Condition> && (Policy::should_park)
+    requires CtxFitsWaitPolicy<Ctx, Policy> && WaitCondition<Condition>
           && ::foundation::linear::HoldsNoLinearValue<Condition>
 [[nodiscard]] EventWaitEnd wait_unasked_(Ctx const& ctx, EventCount& events, Condition&& condition,
                                          ::fixy::futex::Deadline const& deadline) noexcept {
@@ -454,10 +451,9 @@ template <class Policy, class Ctx, class Condition>
 
 }  // namespace detail
 
-// Waits by POLICY until CONDITION holds.  Spin spins with the plain arm of
-// the process.  SpinThenPark spins by the wait budget of the process, at most
-// its own budget, and then it parks on EVENTS, whose notifier stores the
-// condition before each notify (park_wait_).  The wait calls the condition
+// Waits by POLICY until CONDITION holds: a spin of the time of the policy, and
+// then a park on EVENTS, whose notifier stores the condition before each notify
+// (park_wait_).  The wait calls the condition
 // many times with no consume, so the condition holds no linear value by value
 // (HoldsNoLinearValue of foundation/Linear.h).  No capture of the condition can
 // keep a borrow of a local of the condition past one call, neither for the caller
@@ -494,23 +490,14 @@ concept LentWaitCondition =
 // object of its caller, such as the handle of a channel, takes the object
 // as a parameter here.  The body gate refuses a condition that captures
 // such an object, and the caller keeps the object as its own value.  The
-// wait of a policy that parks is park_wait_, as in the form above.
+// wait is park_wait_lent_, the twin of park_wait_.
 template <class Policy, class Ctx, class Lent, class Condition>
     requires CtxFitsWaitPolicy<Ctx, Policy> && LentWaitCondition<Condition, Lent>
           && ::foundation::core::RepeatGates<Condition, Lent&>
 void wait_for(Ctx const& ctx, EventCount& events, Lent& lent, Condition&& condition) noexcept {
     ::foundation::core::repeat_body_t<Condition, Lent&>& holds = condition;
-    if constexpr (!Policy::should_park) {
-        static_cast<void>(ctx);
-        static_cast<void>(events);
-        ::foundation::os::SpinArm const arm = ::foundation::os::spin_choice_of_process().plain;
-        while (!::foundation::linear::call_lent(holds, lent)) {
-            ::foundation::os::spin_turn(arm);
-        }
-    } else {
-        ::foundation::os::WaitOutcome const outcome = detail::park_wait_lent_<Policy>(ctx, events, lent, holds);
-        CRUCIBLE_FATAL_INVARIANT(outcome == ::foundation::os::WaitOutcome::held);
-    }
+    ::foundation::os::WaitOutcome const outcome = detail::park_wait_lent_<Policy>(ctx, events, lent, holds);
+    CRUCIBLE_FATAL_INVARIANT(outcome == ::foundation::os::WaitOutcome::held);
 }
 
 // A condition that holds a linear value by value, or a reference that can
@@ -534,12 +521,11 @@ template <class Policy, class Ctx, class Lent, class Condition>
 void wait_for(Ctx const& ctx, EventCount& events, Lent& lent,
               Condition&& condition) = delete(CRUCIBLE_WAIT_BODY_REFUSAL);
 
-// Waits by POLICY until CONDITION holds or DEADLINE passes.  A deadline needs
-// the park, so POLICY parks (park_wait_).  The result is notified when the
-// condition holds.  The condition passes the same two gates as above.
+// Waits by POLICY until CONDITION holds or DEADLINE passes (park_wait_).  The
+// result is notified when the condition holds.  The condition passes the same two
+// gates as above.
 template <class Policy, class Ctx, class Condition>
-    requires CtxFitsWaitPolicy<Ctx, Policy> && WaitCondition<Condition> && (Policy::should_park)
-          && ::foundation::core::RepeatGates<Condition>
+    requires CtxFitsWaitPolicy<Ctx, Policy> && WaitCondition<Condition> && ::foundation::core::RepeatGates<Condition>
 [[nodiscard]] CRUCIBLE_INLINE EventWaitEnd wait_for(Ctx const& ctx, EventCount& events, Condition&& condition,
                                                     ::fixy::futex::Deadline const& deadline) noexcept {
     return detail::wait_unasked_<Policy>(
@@ -548,12 +534,12 @@ template <class Policy, class Ctx, class Condition>
 
 // The two overloads of a refused condition, as above.
 template <class Policy, class Ctx, class Condition>
-    requires CtxFitsWaitPolicy<Ctx, Policy> && (Policy::should_park) && ::foundation::core::LinearBody<Condition>
+    requires CtxFitsWaitPolicy<Ctx, Policy> && ::foundation::core::LinearBody<Condition>
 void wait_for(Ctx const& ctx, EventCount& events, Condition&& condition,
               ::fixy::futex::Deadline const& deadline) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 template <class Policy, class Ctx, class Condition>
-    requires CtxFitsWaitPolicy<Ctx, Policy> && (Policy::should_park)
-              && ::foundation::core::StoringRepeatBody<Condition> && WaitCondition<Condition>
+    requires CtxFitsWaitPolicy<Ctx, Policy> && ::foundation::core::StoringRepeatBody<Condition>
+              && WaitCondition<Condition>
 void wait_for(Ctx const& ctx, EventCount& events, Condition&& condition,
               ::fixy::futex::Deadline const& deadline) = delete(CRUCIBLE_WAIT_BODY_REFUSAL);
 

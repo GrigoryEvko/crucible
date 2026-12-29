@@ -90,6 +90,7 @@ namespace core = ::foundation::core;
 using ::fixy::TestRunnerCtx;
 using ::fixy::check::expect_dies;
 using ::fixy::check::pass;
+using ::fixy::concurrent::operator""_us;
 
 // The allocation capability of the test, for each claim of a heap.
 [[nodiscard]] ::foundation::core::Alloc grant_alloc() noexcept { return ::foundation::effects::testing::test().alloc; }
@@ -1128,7 +1129,7 @@ void adopted_heap_forgets_the_used_classes(TestRunnerCtx const& test) {
     auto waiter = [&latch, &blocks, &is_flushed]() noexcept {
         free_open(blocks);
         ParkCtx const ctx{::foundation::effects::testing::bg()};
-        latch.wait<::fixy::concurrent::SpinThenPark<0>>(ctx, []() noexcept {});
+        latch.wait<::fixy::concurrent::SpinFor<0_us>>(ctx, []() noexcept {});
         is_flushed = open_envelopes_of_thread() == 0;
     };
     auto opener = [&latch]() noexcept {
@@ -1207,7 +1208,7 @@ void parks_post_each_open_envelope(TestRunnerCtx const& test) {
                 // flush.  The next call comes after the flush.
                 std::size_t calls = 0;
                 std::size_t open_after = kClasses;
-                ::fixy::concurrent::wait_for<::fixy::concurrent::SpinThenPark<0>>(
+                ::fixy::concurrent::wait_for<::fixy::concurrent::SpinFor<0_us>>(
                     ctx, events, [&calls, &open_after]() noexcept {
                         ++calls;
                         if (calls == 1) return false;
@@ -1228,7 +1229,7 @@ void parks_post_each_open_envelope(TestRunnerCtx const& test) {
                 ::fixy::concurrent::EventCount events{};
                 std::size_t calls = 0;
                 std::size_t open_after = kClasses;
-                ::fixy::concurrent::wait_for<::fixy::concurrent::SpinThenPark<0>>(
+                ::fixy::concurrent::wait_for<::fixy::concurrent::SpinFor<0_us>>(
                     ctx, events, calls, [&open_after](std::size_t& lent_calls) noexcept {
                         ++lent_calls;
                         if (lent_calls == 1) return false;
@@ -1258,7 +1259,7 @@ void parks_post_each_open_envelope(TestRunnerCtx const& test) {
                 std::size_t calls = 0;
                 std::size_t open_after = kClasses;
                 ::fixy::concurrent::EventWaitEnd const end =
-                    ::fixy::concurrent::wait_for<::fixy::concurrent::SpinThenPark<0>>(
+                    ::fixy::concurrent::wait_for<::fixy::concurrent::SpinFor<0_us>>(
                         ctx, events,
                         [&calls, &open_after]() noexcept {
                             ++calls;

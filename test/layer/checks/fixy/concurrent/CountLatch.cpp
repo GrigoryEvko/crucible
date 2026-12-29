@@ -2,6 +2,7 @@
 
 #include <fixy/concurrent/CountLatch.h>
 
+#include <fixy/Ctx.h>
 #include <fixy/concurrent/EventCount.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/EndProof.h>
@@ -17,11 +18,11 @@
 
 namespace fixy::concurrent::detail::count_latch_checks {
 
-// A context that a latch with the policy Spin admits.
-using CheckCtx = ::foundation::effects::Ctx<::foundation::effects::Bg,
-                                            ::foundation::effects::Row<::foundation::effects::Effect::Bg>>;
+// A context that each wait of a latch admits, and a policy of its waits.
+using CheckCtx = ::fixy::BgLoadCtx;
+using Policy = SpinFor<10_us>;
 struct CheckBrand final {};
-using Latch = CountLatch<Spin, 4, CheckBrand>;
+using Latch = CountLatch<Policy, 4, CheckBrand>;
 using Arrival = Latch::Arrival;
 
 // An arrival ends only where it arrives (the end of an arrival): it is linear, it owes a
@@ -42,7 +43,7 @@ static_assert(Arrives<Arrival&&> && !Arrives<Arrival&>);
 // The proof of an arrival at a latch of a different brand has a different type.
 struct OtherBrand final {};
 static_assert(
-    !std::same_as<::foundation::EndProof<Arrival>, ::foundation::EndProof<CountLatch<Spin, 4, OtherBrand>::Arrival>>);
+    !std::same_as<::foundation::EndProof<Arrival>, ::foundation::EndProof<CountLatch<Policy, 4, OtherBrand>::Arrival>>);
 
 // Only the scope mint builds a latch, and no door of a latch gives an arrival (the scope of a
 // latch).
@@ -55,7 +56,7 @@ static_assert(sizeof(count_latch::CountLine) == 64 && sizeof(Latch) == 5 * 64 + 
 // No latch has more slots than the scope admits (the count of the slots of
 // fixy/concurrent/SlotScope.h).
 template <std::size_t Slots>
-concept HasALatch = requires { typename CountLatch<Spin, Slots, CheckBrand>; };
+concept HasALatch = requires { typename CountLatch<Policy, Slots, CheckBrand>; };
 static_assert(HasALatch<1024> && !HasALatch<1025> && !HasALatch<0>);
 
 }  // namespace fixy::concurrent::detail::count_latch_checks

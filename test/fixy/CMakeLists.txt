@@ -6710,7 +6710,7 @@ fixy_neg_compile_test(neg_stage_body_names_another_ctx
   "no matching function for call to .mint_stage<neg_stage_body_names_another_ctx_types::body>"
   "required for the satisfaction of .StageBodyTakesCtx<FnPtr, Ctx>.")
 fixy_neg_compile_test(neg_stage_parks_with_no_block
-  "no matching function for call to .fixy::concurrent::ParkedConsumerHandle<.*receive_waiting<fixy::concurrent::SpinThenPark<0> >\\(const foundation::effects::Ctx<foundation::effects::ctx_cap::OnThread<foundation::effects::Bg, fixy::concurrent::stage_thread<neg_stage_parks_with_no_block_types::DrainStage> >, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc> >&\\)"
+  "no matching function for call to .fixy::concurrent::ParkedConsumerHandle<.*receive_waiting<fixy::concurrent::SpinFor<foundation::os::SpinTime.0.> >\\(const foundation::effects::Ctx<foundation::effects::ctx_cap::OnThread<foundation::effects::Bg, fixy::concurrent::stage_thread<neg_stage_parks_with_no_block_types::DrainStage> >, foundation::effects::Row<foundation::effects::Effect::Bg, foundation::effects::Effect::Alloc> >&\\)"
   "required from .void neg_stage_parks_with_no_block_types::drain\\(Input&&, Sink&&, const Ctx&\\)")
 # A handle that reaches a context or a bare tag is no handle of a stage, so a
 # body takes no effect that the context of its stage does not own.
@@ -6748,10 +6748,10 @@ fixy_neg_compile_test(neg_parked_box_refusal_dropped
 # No door of a parked end takes an event count, and a parked handle keeps the
 # scope brand of its frame.
 fixy_neg_compile_test(neg_parked_receive_waiting_with_a_count
-  "no matching function for call to .*receive_waiting<fixy::concurrent::SpinThenPark<0> >"
+  "no matching function for call to .*receive_waiting<ParkAtOnce>"
   "candidate expects 1 argument, 2 provided")
 fixy_neg_compile_test(neg_parked_push_waiting_with_a_count
-  "no matching function for call to .*push_waiting<fixy::concurrent::SpinThenPark<0> >"
+  "no matching function for call to .*push_waiting<ParkAtOnce>"
   "candidate expects 2 arguments, 3 provided")
 fixy_neg_compile_test(neg_parked_handle_leaves_its_frame
   "no matching function for call to .with_producer\\("
@@ -7157,9 +7157,9 @@ fixy_neg_compile_test(neg_recording_endpoint_wrong_log_type
 # test_concurrent_event_count holds the entry of a waiter, the wait that a
 # notify or a deadline ends, and no lost wake in 3000 rounds with random
 # delays of a Philox stream, for one waiter and for two.  A foreground context
-# takes Spin.  It takes no policy that parks and no notify, because each of
-# them makes a system call, and a context with no Nondet takes no policy that
-# parks, because the spin before the park reads the counter of the core.
+# takes no policy and no notify, because each of them can make a system call,
+# and a context with no Nondet takes no policy, because the spin before the park
+# reads the counter of the core.
 fixy_test(test_concurrent_event_count)
 set_tests_properties(test_concurrent_event_count PROPERTIES PROCESSORS 3)
 
@@ -7541,6 +7541,16 @@ fixy_neg_compile_test(neg_event_count_park_without_nondet
 fixy_neg_compile_test(neg_event_count_park_without_alloc
   "no matching function for call to .wait_for"
   "required for the satisfaction of .CtxFitsWaitPolicy<")
+# A wait policy states its time with a unit, and the time fits its word.
+fixy_neg_compile_test(neg_spin_for_a_number_with_no_unit
+  "could not convert .10. from .int. to .foundation::os::SpinTime."
+  "neg_spin_for_a_number_with_no_unit\\.cpp:[0-9]+:[0-9]+: error")
+fixy_neg_compile_test(neg_spin_time_from_a_number_with_no_unit
+  "SpinTime\\(uint32_t\\). is private within this context"
+  "neg_spin_time_from_a_number_with_no_unit\\.cpp:[0-9]+:[0-9]+: error")
+fixy_neg_compile_test(neg_spin_time_past_its_word
+  "a stated spin is shorter than 2.32 nanoseconds, about 4.3 seconds"
+  "call to non-.constexpr. function .void foundation::core::fatal\\(")
 # A condition of wait_for that holds a token by value: the linear twin of the
 # wait refuses it at the call with its reason.
 fixy_neg_compile_test(neg_event_count_wait_condition_holds_a_linear_value
@@ -7570,10 +7580,10 @@ fixy_neg_compile_test(neg_event_count_prepare_wait_of_a_temporary
 # Option, in a discarded temporary or in an expression would leave the other side in a wait
 # that never ends.
 fixy_neg_compile_test(neg_count_latch_arrival_ends_in_its_option
-  "a linear sum can end with a payload that no consumer took: .*forgotten .foundation::core::Option<fixy::concurrent::LatchArrival<fixy::concurrent::CountLatch<fixy::concurrent::Spin, 2, .*>"
+  "a linear sum can end with a payload that no consumer took: .*forgotten .foundation::core::Option<fixy::concurrent::LatchArrival<fixy::concurrent::CountLatch<fixy::concurrent::SpinFor<foundation::os::SpinTime.0.>, 2, .*>"
   "neg_count_latch_arrival_ends_in_its_option\\.cpp:[0-9]+:[0-9]+: error")
 fixy_neg_compile_test(neg_count_latch_arrival_discarded
-  "the code discards a temporary linear sum, so its payload can drop: .*temporary .foundation::core::Option<fixy::concurrent::LatchArrival<fixy::concurrent::CountLatch<fixy::concurrent::Spin, 2, .*>"
+  "the code discards a temporary linear sum, so its payload can drop: .*temporary .foundation::core::Option<fixy::concurrent::LatchArrival<fixy::concurrent::CountLatch<fixy::concurrent::SpinFor<foundation::os::SpinTime.0.>, 2, .*>"
   "neg_count_latch_arrival_discarded\\.cpp:[0-9]+:[0-9]+: error")
 # The four scope mints of fixy/concurrent/SlotScope.h: a body leaves no value of the scope, stores no
 # borrow and takes each right by value, and the context of a latch can wait.
@@ -7587,7 +7597,7 @@ fixy_neg_compile_test(neg_mint_count_latch_result_holds_the_arrivals
   "use of deleted function .void fixy::concurrent::mint_count_latch\\("
   "Its result holds no right and no borrow, because the object ends with the call")
 fixy_neg_compile_test(neg_mint_count_latch_ctx_cannot_park
-  "no matching function for call to .mint_count_latch<fixy::concurrent::SpinThenPark<0>, 2>"
+  "no matching function for call to .mint_count_latch<ParkAtOnce, 2>"
   "constraints not satisfied")
 fixy_neg_compile_test(neg_mint_tree_barrier_body_stores_the_barrier
   "use of deleted function .void fixy::concurrent::mint_tree_barrier\\("
@@ -7610,16 +7620,16 @@ fixy_neg_compile_test(neg_mint_phaser_result_holds_the_seats
 # The ways to lose a seat: in its Option, in a discarded temporary, in an expression, at the end of
 # its thread, and behind the proof of a child of the first or of a later generation.
 fixy_neg_compile_test(neg_tree_barrier_seat_ends_in_its_option
-  "a linear sum can end with a payload that no consumer took: .*forgotten .foundation::core::Option<fixy::concurrent::BarrierSeat<fixy::concurrent::TreeBarrier<fixy::concurrent::Spin, 2, .*>"
+  "a linear sum can end with a payload that no consumer took: .*forgotten .foundation::core::Option<fixy::concurrent::BarrierSeat<fixy::concurrent::TreeBarrier<fixy::concurrent::SpinFor<foundation::os::SpinTime.0.>, 2, .*>"
   "neg_tree_barrier_seat_ends_in_its_option\\.cpp:[0-9]+:[0-9]+: error")
 fixy_neg_compile_test(neg_central_barrier_seat_ends_in_its_option
-  "a linear sum can end with a payload that no consumer took: .*forgotten .foundation::core::Option<fixy::concurrent::BarrierSeat<fixy::concurrent::CentralBarrier<fixy::concurrent::Spin, 2, .*>"
+  "a linear sum can end with a payload that no consumer took: .*forgotten .foundation::core::Option<fixy::concurrent::BarrierSeat<fixy::concurrent::CentralBarrier<fixy::concurrent::SpinFor<foundation::os::SpinTime.0.>, 2, .*>"
   "neg_central_barrier_seat_ends_in_its_option\\.cpp:[0-9]+:[0-9]+: error")
 fixy_neg_compile_test(neg_phaser_seat_ends_in_its_option
-  "a linear sum can end with a payload that no consumer took: .*forgotten .foundation::core::Option<fixy::concurrent::Phaser<fixy::concurrent::Spin, 2, .*>::PartySeat<.*>"
+  "a linear sum can end with a payload that no consumer took: .*forgotten .foundation::core::Option<fixy::concurrent::Phaser<fixy::concurrent::SpinFor<foundation::os::SpinTime.0.>, 2, .*>::PartySeat<.*>"
   "neg_phaser_seat_ends_in_its_option\\.cpp:[0-9]+:[0-9]+: error")
 fixy_neg_compile_test(neg_phaser_seat_discarded
-  "the code discards a temporary linear sum, so its payload can drop: .*temporary .foundation::core::Option<fixy::concurrent::Phaser<fixy::concurrent::Spin, 2, .*>::PartySeat<.*>"
+  "the code discards a temporary linear sum, so its payload can drop: .*temporary .foundation::core::Option<fixy::concurrent::Phaser<fixy::concurrent::SpinFor<foundation::os::SpinTime.0.>, 2, .*>::PartySeat<.*>"
   "neg_phaser_seat_discarded\\.cpp:[0-9]+:[0-9]+: error")
 fixy_neg_compile_test(neg_tree_barrier_seat_with_no_name_arrives
   "use of deleted function .void fixy::concurrent::BarrierSeat<Barrier>::arrive_and_wait\\(.*Barrier = fixy::concurrent::TreeBarrier<"

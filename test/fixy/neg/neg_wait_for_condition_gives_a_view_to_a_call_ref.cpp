@@ -20,7 +20,8 @@ int main() {
     ::fixy::View<int const> outer{};
     auto keep = [&outer](::fixy::View<int const> given) noexcept { outer = given; };
     ::fixy::CallRef<void(::fixy::View<int const>) noexcept> const taker{keep};
-    ::fixy::concurrent::wait_for<::fixy::concurrent::SpinThenPark<1000>>(ctx, events, [&taker]() noexcept {
+    using ParkAtOnce = ::fixy::concurrent::SpinFor<::fixy::concurrent::SpinTime{}>;
+    ::fixy::concurrent::wait_for<ParkAtOnce>(ctx, events, [&taker]() noexcept {
         ::fixy::FixedArray<int, 4> const local{7, 7, 7, 7};
         taker(local.view());
         return true;

@@ -32,7 +32,7 @@ public:
     WaitingConsumer(::fixy::BgLoadCtx const& ctx, ::fixy::Ref<cc::EventCount, Brand> items) noexcept
         : ctx_{ctx}, items_{items} {}
     [[nodiscard]] ::fixy::Option<int> try_pop() noexcept {
-        cc::wait_for<cc::SpinThenPark<0>>(ctx_, *items_, []() noexcept { return false; });
+        cc::wait_for<cc::SpinFor<cc::SpinTime{}>>(ctx_, *items_, []() noexcept { return false; });
         return {};
     }
 

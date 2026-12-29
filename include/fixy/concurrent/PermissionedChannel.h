@@ -977,12 +977,12 @@ public:
 // The wait of a consumer handle of payload T.  The oldest item, or
 // StreamEnded after the last item of a closed channel.  While the channel
 // is empty and open, the call waits by Policy (the policy of
-// fixy/concurrent/EventCount.h): Spin spins, and SpinThenPark spins for its
-// budget and then parks on events.  The condition of the wait is a receive,
+// fixy/concurrent/EventCount.h): it spins for the time of the policy and then
+// parks on events.  The condition of the wait is a receive,
 // so the receive after the entry of a park in the count takes each item and
 // the end that came before the entry.  A channel whose producers notify
 // events after each push and after their close then loses no wake.  The gate
-// of the policy refuses a policy that parks to a context of the hot path,
+// of the policy refuses a context of the hot path,
 // because that context owns no Block.  A merge gives the tag of Nondet after
 // events, as its pops do.  The handle gives the body of each receive in its
 // private receive_, and it befriends its own specialization of this base.
@@ -3247,13 +3247,13 @@ concept ValueProducer =
     || std::same_as<Producer, ProducerHandle<typename Producer::channel_type, typename Producer::scope_type>>;
 
 // Pushes item through the producer.  While the channel is full, the
-// call waits by Policy (the policy of fixy/concurrent/EventCount.h): Spin
-// spins, and SpinThenPark spins for its budget and then parks on room.  The
+// call waits by Policy (the policy of fixy/concurrent/EventCount.h): it spins
+// for the time of the policy and then parks on room.  The
 // condition of the wait is a push, so the push after the entry of a park in
 // the count takes each cell that a pop freed before the entry.  A consumer
 // that notifies room after each receive then loses no wake of this producer.
-// The gate of the policy refuses a policy that parks to a context of the hot
-// path, because that context owns no Block.  The call is a free function, and
+// The gate of the policy refuses a context of the hot path, because that
+// context owns no Block.  The call is a free function, and
 // it reaches the channel only through the push of the end, so an end has
 // no door that the check of foundation/Transfer.h cannot read.
 template <WaitPolicy Policy, class Ctx, class Producer>

@@ -9,9 +9,9 @@
 //             writes of the opener before the open reach the waiter.  A word
 //             that held parked takes a futex wake of the waiter.
 //     waiter  is_open() reads the word with acquire order.  wait<Policy>()
-//             calls its poll and tests the word until the spin budget of the
-//             policy passes.  The poll is the work that the waiter does in
-//             the meantime, such as a steal of a pool.  A policy that parks
+//             calls its poll and tests the word until the time of the policy
+//             passes.  The poll is the work that the waiter does in
+//             the meantime, such as a steal of a pool.  The waiter
 //             then moves the word from closed to parked with a CAS of acq_rel
 //             order and sleeps on the word while it holds parked.  It first
 //             posts the outbox of the heap of the thread.  A CAS that
@@ -43,17 +43,16 @@
 //   the next.
 //
 // Gate
-//   The wait takes the policy types Spin and SpinThenPark of
-//   fixy/concurrent/EventCount.h.  An open that wakes and a wait that parks
+//   The wait takes the policy SpinFor of fixy/concurrent/EventCount.h.  An
+//   open that wakes and a wait that parks
 //   make a system call, so the doors take a context that may use the futex,
 //   or, for the open, the key of the futex call that such a context minted,
 //   as ParkWord holds it.  The spin reads the counter of the core, and the
-//   park flushes the outbox, so a wait that parks takes a context that owns
-//   Nondet and Alloc.
+//   park flushes the outbox, so a wait takes a context that owns Nondet and
+//   Alloc.
 
 #include <fixy/concurrent/EventCount.h>
 #include <fixy/os/Futex.h>
-#include <fixy/os/SpinBudget.h>
 #include <foundation/Linear.h>
 #include <foundation/alloc/Outbox.h>
 #include <foundation/Pinned.h>
@@ -63,7 +62,6 @@
 #include <foundation/core/Choice.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/effects/Effect.h>
-#include <foundation/os/SpinHint.h>
 #include <foundation/os/WaitBudget.h>
 #include <foundation/os/WaitEngine.h>
 
@@ -128,10 +126,10 @@ public:
         word_.store_release(LatchState::closed);
     }
 
-    // The waiter: polls and tests until the latch opens (the protocol).  A
-    // policy that parks posts the open envelopes of the heap of the thread
-    // before it sleeps, so no remote free waits in its outbox while it sleeps
-    // (foundation/alloc/Outbox.h).  The context owns Alloc for that policy
+    // The waiter: polls and tests until the latch opens (the protocol).  The
+    // wait posts the open envelopes of the heap of the thread before it sleeps,
+    // so no remote free waits in its outbox while it sleeps
+    // (foundation/alloc/Outbox.h).  The context owns Alloc for that
     // (CtxFitsWaitPolicy).  No capture of the poll can keep a borrow of a
     // local of the poll past one call (RepeatGates of
     // foundation/core/DoorGates.h).  The wait calls the poll from a closure of
@@ -146,39 +144,29 @@ public:
             static_cast<void>(::foundation::linear::call_lent(poll_once));
             return is_open();
         };
-        if constexpr (!Policy::should_park) {
-            ::foundation::os::SpinArm const arm = ::foundation::os::spin_choice_of_process().plain;
-            while (!has_opened()) {
-                ::foundation::os::spin_turn(arm);
-            }
-        } else {
-            // The spin is the one of the engine of foundation/os/WaitEngine.h,
-            // by the wait budget of the process capped at the budget of the
-            // policy.  The park posts the outbox, moves the latch to parked,
-            // and sleeps on the word until the opener moves it to open.
-            ::foundation::os::WaitBudget const budget = ::fixy::time::wait_budget_capped_at(
-                ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx),
-                Policy::budget);
-            auto park = [this, &ctx]() noexcept {
-                ::foundation::alloc::OutboxFlushed const flushed = ::foundation::alloc::flush_thread_outbox(
-                    ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx));
-                static_cast<void>(flushed);
-                if (!word_.try_move_acq_rel(LatchState::closed, LatchState::parked)) {
-                    return ::foundation::os::ParkOutcome::woke;
-                }
-                ::fixy::futex::FutexKey const key =
-                    ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex>(ctx);
-                while (word_.load_acquire() == LatchState::parked) {
-                    static_cast<void>(
-                        ::fixy::futex::detail::wait_on(key, word_, LatchState::parked, ::foundation::core::none)
-                            .expect("the kernel refused the futex wait of a latch on its own word"));
-                }
+        // The spin is the one of the engine of foundation/os/WaitEngine.h, for
+        // the time of the policy.  The park posts the outbox, moves the latch
+        // to parked, and sleeps on the word until the opener moves it to open.
+        ::foundation::os::WaitBudget const budget = ::foundation::os::stated_budget_of_process(
+            ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx), Policy::time);
+        auto park = [this, &ctx]() noexcept {
+            ::foundation::alloc::OutboxFlushed const flushed = ::foundation::alloc::flush_thread_outbox(
+                ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx));
+            static_cast<void>(flushed);
+            if (!word_.try_move_acq_rel(LatchState::closed, LatchState::parked)) {
                 return ::foundation::os::ParkOutcome::woke;
-            };
-            ::foundation::os::WaitOutcome const outcome =
-                ::foundation::os::detail::UnaskedWait::spin_then_park(budget, has_opened, park);
-            CRUCIBLE_FATAL_INVARIANT(outcome == ::foundation::os::WaitOutcome::held);
-        }
+            }
+            ::fixy::futex::FutexKey const key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex>(ctx);
+            while (word_.load_acquire() == LatchState::parked) {
+                static_cast<void>(
+                    ::fixy::futex::detail::wait_on(key, word_, LatchState::parked, ::foundation::core::none)
+                        .expect("the kernel refused the futex wait of a latch on its own word"));
+            }
+            return ::foundation::os::ParkOutcome::woke;
+        };
+        ::foundation::os::WaitOutcome const outcome =
+            ::foundation::os::detail::UnaskedWait::spin_then_park(budget, has_opened, park);
+        CRUCIBLE_FATAL_INVARIANT(outcome == ::foundation::os::WaitOutcome::held);
     }
 
     // A poll that keeps a borrow past its call binds to this overload, so the

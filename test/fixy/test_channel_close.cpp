@@ -279,10 +279,10 @@ constexpr int kItemsOfProducer = 64;
 constexpr int kMpscProducers = 3;
 
 // A thread of a parked round that finds the ring full or empty spins for
-// kWaitSpinNanos, and then parks.  A drain that waits for an item wakes at
+// 2 microseconds, and then parks.  A drain that waits for an item wakes at
 // kItemWaitNanos at the latest, and then it receives again.
-constexpr std::uint32_t kWaitSpinNanos = 2000;
-using WaitPolicy = cc::SpinThenPark<kWaitSpinNanos>;
+using cc::operator""_us;
+using WaitPolicy = cc::SpinFor<2_us>;
 constexpr std::uint64_t kItemWaitNanos = 1000000000;
 
 // The producer of one round, on a thread of its own: it pushes base + i for

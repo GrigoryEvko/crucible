@@ -220,11 +220,9 @@ public:
         return without_full_(send_after_wait_<Policy>(ctx, std::move(refused)));
     }
 
-    // As send_waiting, and the wait ends at deadline with LaneFull.  A deadline needs the park, so
-    // Policy parks.
+    // As send_waiting, and the wait ends at deadline with LaneFull.
     template <WaitPolicy Policy, class Ctx>
-        requires CtxFitsWaitPolicy<Ctx, Policy> && (Policy::should_park)
-              && ::fixy::futex::CtxMayUseFutex<Ctx> && ChannelValue<item_type>
+        requires CtxFitsWaitPolicy<Ctx, Policy> && ::fixy::futex::CtxMayUseFutex<Ctx> && ChannelValue<item_type>
     [[nodiscard]] Tried send_waiting_until(Ctx const& ctx, item_type const& item,
                                            ::fixy::futex::Deadline const& deadline) & noexcept {
         if (try_push(ctx, item)) [[likely]]
@@ -232,8 +230,7 @@ public:
         return send_after_wait_<Policy>(ctx, item, deadline);
     }
     template <WaitPolicy Policy, class Ctx>
-        requires CtxFitsWaitPolicy<Ctx, Policy> && (Policy::should_park)
-              && ::fixy::futex::CtxMayUseFutex<Ctx> && ChannelBox<item_type>
+        requires CtxFitsWaitPolicy<Ctx, Policy> && ::fixy::futex::CtxMayUseFutex<Ctx> && ChannelBox<item_type>
     [[nodiscard]] Tried send_waiting_until(Ctx const& ctx, item_type&& box,
                                            ::fixy::futex::Deadline const& deadline) & noexcept {
         ::foundation::core::Option<item_type> refused = try_push(ctx, std::move(box));
@@ -402,10 +399,9 @@ public:
                                                              [this, &ctx]() noexcept { return try_receive(ctx); });
     }
 
-    // As receive_waiting, and the wait ends at deadline with RingEmpty.  A deadline needs the park,
-    // so Policy parks.
+    // As receive_waiting, and the wait ends at deadline with RingEmpty.
     template <WaitPolicy Policy, CtxReceivesParked Ctx>
-        requires CtxFitsWaitPolicy<Ctx, Policy> && (Policy::should_park)
+        requires CtxFitsWaitPolicy<Ctx, Policy>
     [[nodiscard]] Received<item_type> receive_waiting_until(Ctx const& ctx,
                                                             ::fixy::futex::Deadline const& deadline) & noexcept {
         ::foundation::core::Option<Received<item_type>> got{::foundation::core::none};
@@ -424,7 +420,7 @@ public:
     // snapshot of the lanes.  After a receive with no item the snapshot counts only items, and
     // after a receive with an item the wait can end at once (the room of a lane).
     template <WaitPolicy Policy, CtxReceivesParked Ctx>
-        requires CtxFitsWaitPolicy<Ctx, Policy> && (Policy::should_park)
+        requires CtxFitsWaitPolicy<Ctx, Policy>
     [[nodiscard]] CRUCIBLE_COLD EventWaitEnd wait_for_item_until(Ctx const& ctx,
                                                                  ::fixy::futex::Deadline const& deadline) & noexcept {
         Channel const& channel = *channel_;

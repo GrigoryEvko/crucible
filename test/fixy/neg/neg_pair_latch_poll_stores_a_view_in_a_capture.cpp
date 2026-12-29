@@ -16,7 +16,8 @@ int main() {
     ::fixy::BgLoadCtx const ctx{::foundation::effects::testing::bg()};
     ::fixy::concurrent::PairLatch latch{};
     ::fixy::View<int const> outer{};
-    latch.wait<::fixy::concurrent::SpinThenPark<0>>(ctx, [&outer, &latch, &ctx]() noexcept {
+    using ParkAtOnce = ::fixy::concurrent::SpinFor<::fixy::concurrent::SpinTime{}>;
+    latch.wait<ParkAtOnce>(ctx, [&outer, &latch, &ctx]() noexcept {
         outer = ::fixy::View<int const>{};
         latch.open(ctx);
     });

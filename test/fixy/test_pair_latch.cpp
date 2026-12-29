@@ -31,8 +31,13 @@ using LatchCtx =
     eff::Ctx<eff::Bg,
              eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
 
-// A spin budget of 2 microseconds, so a delay of some milliseconds parks.
-using ShortSpin = cc::SpinThenPark<2000>;
+// A spin of 2 microseconds, so a delay of some milliseconds parks, and a spin of
+// 10 milliseconds, which sees a prompt open with no park.
+using cc::operator""_ns;
+using cc::operator""_us;
+using cc::operator""_ms;
+using ShortSpin = cc::SpinFor<2_us>;
+using LongSpin = cc::SpinFor<10_ms>;
 
 // One round: the opener writes a value, waits delay pauses and opens.  The
 // waiter waits with Policy and reads the value.  Gives true when the waiter
@@ -86,15 +91,15 @@ void test_opens_race_waits() {
         CRUCIBLE_FATAL_INVARIANT(run_round<ShortSpin>(round % 64, round + 1));
     }
     for (std::uint64_t round = 0; round < 200; ++round) {
-        CRUCIBLE_FATAL_INVARIANT(run_round<cc::Spin>(round % 64, round + 1));
+        CRUCIBLE_FATAL_INVARIANT(run_round<LongSpin>(round % 64, round + 1));
     }
-    ::fixy::check::pass(kTestRunner, "  {} opens race a wait that parks, and 200 race a spin, with no lost open\n",
+    ::fixy::check::pass(kTestRunner, "  {} opens race a short spin, and 200 race a long one, with no lost open\n",
                         kRounds);
 }
 
-// A spin budget of 1 ns, so the waiter tries its CAS right after its first
-// test of the word.
-using NoSpin = cc::SpinThenPark<1>;
+// A spin of 1 ns, so the waiter tries its CAS right after its first
+// tests of the word.
+using NoSpin = cc::SpinFor<1_ns>;
 
 // The waiter reads a plain value that the opener wrote before its open, and
 // it reads the value before its rearm.  The waiter starts each round, and its
