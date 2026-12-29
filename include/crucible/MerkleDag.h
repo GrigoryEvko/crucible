@@ -1242,20 +1242,22 @@ using RecipeChoice = ::fixy::Option<FoldableRecipeHash>;
     return SchemaHash{};
 }
 
-[[nodiscard, gnu::pure]] inline MerkleHash compute_merkle_hash(TraceNode& node) noexcept {
-    uint64_t merkle_hash_state = 0;
+// The hash of the content of a node, with no continuation.  Each kind returns its
+// own hash.  A terminal node has no content, so the caller does not ask for it.
+// The function is a part of its one caller, so it does not change what GCC puts
+// into the callers of the caller.
+[[nodiscard, gnu::pure, gnu::always_inline]] inline uint64_t compute_own_hash(TraceNode& node) noexcept {
     switch (node.kind) {
         case TraceNodeKind::REGION:
-            merkle_hash_state = node.expect_region()->content_hash.raw();
-            break;
+            return node.expect_region()->content_hash.raw();
         case TraceNodeKind::BRANCH: {
             const DagRef<BranchNode> branch = node.expect_branch();
-            merkle_hash_state = ::foundation::reflect::fmix64(::fixy::hash(branch->guard).raw());
+            uint64_t own_hash = ::foundation::reflect::fmix64(::fixy::hash(branch->guard).raw());
             for (const BranchNode::Arm& arm : branch->arms()) {
-                merkle_hash_state ^= ::foundation::reflect::fmix64(arm.resolved_target().merkle_hash.raw());
-                merkle_hash_state *= 0x9E3779B97F4A7C15ULL;
+                own_hash ^= ::foundation::reflect::fmix64(arm.resolved_target().merkle_hash.raw());
+                own_hash *= 0x9E3779B97F4A7C15ULL;
             }
-            break;
+            return own_hash;
         }
         case TraceNodeKind::LOOP: {
             const DagRef<LoopNode> loop = node.expect_loop();
@@ -1265,18 +1267,19 @@ using RecipeChoice = ::fixy::Option<FoldableRecipeHash>;
             // and has no absorbing value.
             constexpr uint64_t kLoopSalt = 0x4C4F4F504E4F4445ULL;  // "LOOPNODE"
             constexpr uint64_t kFbSalt = 0x6665656462616B00ULL;  // "feedbak\0"
-            merkle_hash_state = ::foundation::reflect::fmix64(loop->body_content_hash.raw() ^ kLoopSalt);
-            merkle_hash_state ^=
-                ::foundation::reflect::fmix64(feedback_signature(loop->feedback_edges.view()) ^ kFbSalt);
-            merkle_hash_state ^= loopterm_hash(*loop);
-            break;
+            return ::foundation::reflect::fmix64(loop->body_content_hash.raw() ^ kLoopSalt)
+                 ^ ::foundation::reflect::fmix64(feedback_signature(loop->feedback_edges.view()) ^ kFbSalt)
+                 ^ loopterm_hash(*loop);
         }
         case TraceNodeKind::TERMINAL:
-            return MerkleHash{};
         default:
             ::fixy::unreachable();
     }
+}
 
+[[nodiscard, gnu::pure]] inline MerkleHash compute_merkle_hash(TraceNode& node) noexcept {
+    if (node.kind == TraceNodeKind::TERMINAL) return MerkleHash{};
+    uint64_t merkle_hash_state = compute_own_hash(node);
     for (const DagRef<TraceNode>& continuation : node.next)
         merkle_hash_state = ::foundation::reflect::fmix64(merkle_hash_state ^ continuation->merkle_hash.raw());
 
