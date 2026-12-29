@@ -6917,6 +6917,9 @@ fixy_neg_compile_test(neg_sess_fork_drops_an_owing_resource
 fixy_neg_compile_test(neg_sess_detach_loses_the_file_of_a_log_pole
   "use of deleted function .void fixy::session::detail::handle_core<.*>::detach\\("
   "this door ends the session and drops its Resource, and the Resource owes a consume")
+fixy_neg_compile_test(neg_sess_detach_loses_a_wire_that_owes_its_close
+  "use of deleted function .void fixy::session::detail::handle_core<.*>::detach\\("
+  "this door ends the session and drops its Resource, and the Resource owes a consume")
 fixy_neg_compile_test(neg_recording_endpoint_over_a_merge
   "no matching function for call to .mint_recording_endpoint\\("
   "satisfaction of .RecordableEndpoint<Substr, Dir, Ctx, Handle>.")

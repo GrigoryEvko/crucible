@@ -754,7 +754,8 @@ template <typename Resource>
 concept PoleOfTheBase = ChannelPole<Resource> && ::foundation::reflect::is_class_of_the_base_(^^Resource)
                      && ::foundation::reflect::is_class_of_the_base_(detail::pole_channel_of(^^Resource));
 
-// A Resource that can end with its session and with no consumer.  It is one of these:
+// A Resource that can end with its session and with no consumer.  A class that carries
+// owes_consume{} never can.  Each other Resource can when it is one of these:
 //   - a reference
 //   - a value that is not linear
 //   - a linear value whose class states its own end (DroppableLinear of foundation/Linear.h)
@@ -765,16 +766,16 @@ concept PoleOfTheBase = ChannelPole<Resource> && ::foundation::reflect::is_class
 // mint_versioned_session of fixy/session/VersionedSession.h does not ask it: each of its
 // refusals ends the carrier.
 //
-// A pole of the base answers by its annotation, which costs the build less than the walk of its
+// A pole of the base answers by that annotation alone, which costs the build less than the walk of its
 // members.  A pole that a different layer declares, or whose channel a different layer
 // declares, answers by its members, as each other Resource does.
 template <typename Resource>
-concept EndsWithNoConsumer =
-    std::is_reference_v<Resource> || (PoleOfTheBase<Resource> && !::foundation::linear::owes_consume_at_end(^^Resource))
-    || (!PoleOfTheBase<Resource>
-        && (!::foundation::linear::LinearValue<Resource> || ::foundation::linear::DroppableLinear<Resource>
-            || (!::foundation::linear::is_marked_linear(^^Resource)
-                && ::foundation::linear::parts_state_own_end(^^Resource))));
+concept EndsWithNoConsumer = std::is_reference_v<Resource>
+                          || (!::foundation::linear::owes_consume_at_end(^^Resource)
+                              && (PoleOfTheBase<Resource> || !::foundation::linear::LinearValue<Resource>
+                                  || ::foundation::linear::DroppableLinear<Resource>
+                                  || (!::foundation::linear::is_marked_linear(^^Resource)
+                                      && ::foundation::linear::parts_state_own_end(^^Resource))));
 
 // A Resource that a fork of two Resources takes.  The body of a thread holds the Resource of
 // its side by value and ends it, and a thread door takes no body with a linear value
@@ -791,12 +792,13 @@ concept ForkTakesResource = std::is_reference_v<Resource> || (!::foundation::lin
     "that body (ForkTakesResource of fixy/session/Admission.h)."
 
 // The refusal of each door that ends a session and drops its Resource.
-#define CRUCIBLE_SESSION_DROPS_RESOURCE_REFUSAL                                                                       \
-    "[Session_Drops_Its_Resource] this door ends the session and drops its Resource, and the Resource owes a "        \
-    "consume, such as the close of an end of a merge channel or of a socket.  Run the protocol to its exit, where "   \
-    "close() gives the Resource back, or leave with detach_with_resource(reason).  Then end the Resource at its own " \
-    "consumer.  A struct that holds only tokens owes nothing when each token is a direct member of it "               \
-    "(EndsWithNoConsumer of fixy/session/Admission.h)."
+#define CRUCIBLE_SESSION_DROPS_RESOURCE_REFUSAL                                                                      \
+    "[Session_Drops_Its_Resource] this door ends the session and drops its Resource, and the Resource owes a "       \
+    "consume, such as the close of an end of a merge channel or of a socket.  Leave with "                           \
+    "detach_with_resource(reason), which gives back each Resource, or run the protocol to its exit, where close() "  \
+    "gives it back.  Then end the Resource at its own consumer.  A struct with tokens can end here when it carries " \
+    "no linear{} of its own and each token is a direct member of it (EndsWithNoConsumer of "                         \
+    "fixy/session/Admission.h)."
 
 // The Resource is a pole, or holds or names one.
 template <typename Resource>

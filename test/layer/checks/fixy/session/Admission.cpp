@@ -104,6 +104,13 @@ static_assert(::foundation::linear::LinearValue<Holds<Token>> && EndsWithNoConsu
 static_assert(EndsWithNoConsumer<Token> && EndsWithNoConsumer<Counts> && EndsWithNoConsumer<Holds<Token>&>);
 static_assert(!EndsWithNoConsumer<Holds<::fixy::Option<Token>>> && !EndsWithNoConsumer<::fixy::Option<Token>>);
 static_assert(!EndsWithNoConsumer<Holds<Holds<Token>>>);
+// A struct that states that it owes a consume owes it, also with no annotation linear and with
+// members that owe nothing.
+template <class Held>
+struct[[= ::foundation::linear::owes_consume{}]] Owes {
+    Held held;
+};
+static_assert(!EndsWithNoConsumer<Owes<Token>> && !EndsWithNoConsumer<Owes<int>> && EndsWithNoConsumer<Owes<Token>&>);
 // A fork takes no linear Resource, also none that owes nothing.
 static_assert(ForkTakesResource<Counts> && ForkTakesResource<Holds<Token>&> && !ForkTakesResource<Holds<Token>>);
 static_assert(!EndsWithNoConsumer<::fixy::Linear<int>> && !EndsWithNoConsumer<Holds<::fixy::Linear<int>>>);

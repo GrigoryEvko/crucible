@@ -35,9 +35,11 @@
 //     fixy/session/Recording.h).
 //   - A send and a branch over a merge pole have no form with a stop test.  Only
 //     the channel ends their wait: room, an item, or the close of the other side.
-//   - A step waits for the other side.  So one thread that runs two sessions of one
-//     merge channel can wait for itself, such as at a send into a full lane that only
-//     this thread empties.
+//   - A thread that must wait at a step holds no second session, also none of a
+//     different channel, because a pole states no priority.  The watch ends the process
+//     before such a wait (the order of the waits of fixy/session/Watch.h).  A step that
+//     finds its item or its room does not wait, so a thread can run two sessions while
+//     no step waits.
 //   - try_send of an endpoint over a merge producer answers only true or false.  After
 //     the close of the consumer it says false for ever and tells no reason.  A caller
 //     that must learn the close takes the session or the producer out of the endpoint.
