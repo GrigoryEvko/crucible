@@ -432,11 +432,13 @@ void push_some(auto const& ctx, Producer& producer, ::fixy::Option<::fixy::Box<T
                                             BgGraphPublish{.payload = commit, .reset_point = reset_point});
 }
 
-// The step of the loop of a stage after one receive: the next receive, a
-// park of a stage that found no item, or the end of the stream, after which
-// the stage closes its ends.
+// The step of the loop of a stage after one receive: the next receive, the
+// next step of a packing that the publish stage has in hand, a park of a
+// stage that found no item, or the end of the stream, after which the stage
+// closes its ends.
 enum class StageStep : uint8_t {
     Next,
+    Pack,
     Park,
     End,
 };
@@ -1462,34 +1464,36 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
     // The turns of the purge of the host (crucible/HostPurgeTurn.h).
     detail::HostPurgeTurn purge{ctx};
 
-    // The packing in hand.  The stage takes no message before the publish of its
-    // region, so the regions and the markers keep their order.
+    // The packing in hand: one while the step of the loop is Pack, and else none.  The
+    // stage takes no message before the publish of its region, so the regions and the
+    // markers keep their order.
     using detail::bg_pipeline::RunningPacking;
     ::fixy::Option<RunningPacking> running{};
     // Keeps a packing that is not finished, or publishes the region.
     const auto keep_or_publish = [&owner, &ctx, &running](RegionPacker::Step packed, StreamPoint reset_point,
                                                           IterationDetector::ForwardOwner forward) noexcept {
-        std::move(packed).match(
+        return std::move(packed).match(
             [&running, reset_point, forward](PlanPacking packing) noexcept {
                 running.fill(
                     RunningPacking{.packing = std::move(packing), .reset_point = reset_point, .forward = forward});
+                return StageStep::Pack;
             },
             [&owner, &ctx, reset_point, forward](PlannedRegion planned) noexcept {
                 owner.publish_region(ctx, PublishStage{}, std::move(planned), reset_point, forward);
+                return StageStep::Next;
             });
     };
     // Takes one step of the packing in hand.  A reset makes its region stale, and the
     // memory of the region then ends here.
     const auto pack_on = [&owner, &ctx, &running, &keep_or_publish]() noexcept {
-        RunningPacking in_hand = running.take().expect("the stage tests for a packing in hand");
+        RunningPacking in_hand = running.take().expect("the step Pack comes with a packing in hand");
         if (in_hand.reset_point != owner.requested_reset()) return StageStep::Next;
         const ::foundation::effects::cap::Nondet nondet =
             ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx);
-        keep_or_publish(
+        return keep_or_publish(
             RegionPacker::step(std::move(in_hand.packing), ctx.cap().alloc, nondet,
                                ::fixy::time::SpinDeadline::after(nondet, detail::bg_pipeline::kPackingStep)),
             in_hand.reset_point, in_hand.forward);
-        return StageStep::Next;
     };
 
     const auto publish_message = [&owner, &idle, &ctx, &keep_or_publish](::fixy::Box<BgGraphPublish> item) noexcept {
@@ -1521,8 +1525,8 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
                         ++owner.regions_dropped_full_;
                         return StageStep::Next;
                     }
-                    keep_or_publish(RegionPacker::start(ctx.cap().alloc, std::move(parts)), reset_point, forward);
-                    return StageStep::Next;
+                    return keep_or_publish(RegionPacker::start(ctx.cap().alloc, std::move(parts)), reset_point,
+                                           forward);
                 },
                 [&owner, &ctx](BgGraphCommit commit) noexcept {
                     // The marker sits strictly after every publish message from
@@ -1576,7 +1580,7 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
     StageStep step = StageStep::Next;
     while (step != StageStep::End) {
         owner.serve_owner_mailbox_(PublishStage{});
-        if (running.is_some()) {
+        if (step == StageStep::Pack) {
             step = pack_on();
         } else {
             // The receive wakes the build stage when that stage waits for room.
@@ -1586,6 +1590,7 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
         }
         // Each message and each step of a packing ends a batch of the publish stage.
         detail::bg_pipeline::post_open_envelopes(ctx);
+        // The purge takes its turn after a message, and not between two steps of a packing.
         if (step == StageStep::Next) static_cast<void>(purge.take(ctx));
         if (step == StageStep::Park && !idle.spins(ctx)) {
             // A carried generation takes its next step at once, after one more
