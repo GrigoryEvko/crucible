@@ -61,13 +61,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from case_runner import run_cases
 from crucible_native import CrucibleNative, ReplayFollow, ReplayOutcome, _DispatchLib
-from replay_pins import _MOST_ITEMS, ForwardTrace, NameRecorder, ReplayPins, _lists_in
+from replay_pins import _MOST_ITEMS, ForwardTrace, NameRecorder, ReplayPins, _lists_in, _PinWalk
 
 WIDTH = 8
 # The name of the module of the program of a case.
 MODULE = "late_writes_of_the_program"
 # The calls up to a plan that answers some, and the calls after the write.
 CALLS_BEFORE, CALLS_AFTER = 24, 12
+
+# The objects of the chain and the weights of judge_counts, and the looks that each object can cost.
+CHAIN, MOST_LOOKS = 300, 20
 
 # What each case can use.  LATE is the name of the number, which no code of a forward gets from here.
 PRELUDE = '''
@@ -1307,6 +1310,39 @@ def judge_unread_list() -> list[str]:
     return problems + ([] if is_usual else ["a usual plan has a probe, a name or a list"])
 
 
+def judge_counts() -> list[str]:
+    """Walk a chain of objects behind a model with many weights, and count the looks of the walk at a name of a namespace
+    and the joins of the names for the watch.  Each object costs some looks, and all weights together cost one join."""
+    space = make_space(Case(
+        f"first = config\nfor place in range({CHAIN}):\n    first, first.inner = Config(), first\n"
+        f"layers = nn.ParameterList(torch.rand(1) for place in range({CHAIN}))\n"
+        "def make(read):\n    model = BareNet(read)\n    model.layers = layers\n    return model",
+        "first.inner.scale", "None", "make(read)"))
+    looks, joins, look = [], [], _PinWalk._reads_of_name
+
+    class CountedNames(frozenset):
+        """Names that count their joins."""
+
+        def __or__(self, other: Any) -> frozenset:
+            """Join the names, and keep that it happened."""
+            joins.append(other)
+            return frozenset(self) | other
+
+    _PinWalk._reads_of_name = lambda walk, *asked: looks.append(asked) or look(walk, *asked)
+    try:
+        pins = ReplayPins(space["model"], frozenset())
+    finally:
+        _PinWalk._reads_of_name = look
+    pins.known = CountedNames(pins.known)
+    state = pins.pinned_state()
+    problems = [] if len(pins.objects) > CHAIN else [f"the walk reaches {len(pins.objects)} objects of the chain"]
+    if len(looks) > MOST_LOOKS * CHAIN:
+        problems.append(f"the walk looks {len(looks)} times at a name for a chain of {CHAIN} objects")
+    if len(joins) != 1 or len(state[1]) < CHAIN:
+        problems.append(f"{len(joins)} joins of the names for {len(state[1])} dicts")
+    return problems
+
+
 def judge_no_path() -> list[str]:
     """Let a forward run code whose file name has no real path, in a current folder that is gone, and look that no call
     raises."""
@@ -1456,7 +1492,8 @@ def main(names: list[str]) -> int:
                                           "two keys of a memo with one entry": judge_two_keys,
                                           "list that nobody reads": judge_unread_list,
                                           "memo that nobody calls": judge_unread_memo,
-                                          "names that a library copies": judge_copied_names}, names)
+                                          "names that a library copies": judge_copied_names,
+                                          "counts of the walk": judge_counts}, names)
 
 
 if __name__ == "__main__":

@@ -2842,6 +2842,9 @@ class _PinWalk:
         # class that a read reached.
         self._specials: dict[int, tuple[tuple[str, Any], ...]] = {}
         self._reached: set[tuple[int, Read | types.CodeType]] = set()
+        # The holders that _follow_holders looked at, and the names that it looked for there.
+        self._looked = 0
+        self._looked_for: tuple[int, bool, bool] | None = None
         for module in modules:
             place = places[id(module)]
             self._add_class(type(module), _LAYER_READ)
@@ -2922,9 +2925,12 @@ class _PinWalk:
 
     def _follow_holders(self) -> bool:
         """Follow each name of the walked code that a namespace binds and that the walk did not follow yet, and return
-        True when there was one."""
-        found = False
-        for holder in list(self.holders):
+        True when there was one.  A namespace that an earlier round looked at gives more only for a new name, so a chain
+        of objects costs one look at each."""
+        found, wanted_now = False, (len(self.names), self.has_whole_read, self.reads_namespaces)
+        holders = self.holders[self._looked if wanted_now == self._looked_for else 0:]
+        self._looked, self._looked_for = len(self.holders), wanted_now
+        for holder in holders:
             wanted = [(name, read) for name in holder.namespace if name not in holder.skipped
                       for read in self._reads_of_name(name, holder.is_module or holder.lazy is not None) if (name, read) not in holder.followed]
             if wanted and holder.lazy is not None:
@@ -3418,7 +3424,9 @@ class ReplayPins:
         """
         cells = tuple(item for _, cell, content in self.cells for item in (0, cell, content))
         objects = tuple(item for pin in self.objects for item in (pin.holder, pin.cls, pin.namespace))
-        attributes = tuple((owner, self.known | self.asked_attributes) for owner in self.attribute_dicts)
+        # A model with many weights has many such dicts, and each of them has the same names.
+        asked = self.known | self.asked_attributes
+        attributes = tuple((owner, asked) for owner in self.attribute_dicts)
         return (self.dicts + self.memos, self.globals + attributes, self.types, self.functions, cells + self.names_of, objects,
                 self.probes, self.lists)
 
