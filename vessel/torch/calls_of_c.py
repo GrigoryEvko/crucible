@@ -298,15 +298,17 @@ CALLED_PARAMETERS = {CallKind.LATER: (1, ("func", "key")), CallKind.SUBSTITUTE: 
 FRAME_NAMES = frozenset({"f_back", "f_builtins", "f_globals", "f_locals", "tb_frame", "gi_frame", "cr_frame", "ag_frame"})
 # The names that give the whole __dict__ of an object, or any name of it.
 WHOLE_NAMES = frozenset({"__dict__", "__getattribute__", "__getstate__", "__reduce__", "__reduce_ex__", "__dir__"})
-# The functions that take each entry of a mapping, which they ask for keys, items or get.
-_ASKS_KEYS = frozenset(map(id, (
+# The functions that take each entry of a mapping, which they ask for keys, items or get, by the id.  This table and _KINDS
+# hold the functions, so no later object gets an id of them, also when a program drops one from its module.
+_ASKS_KEYS = {id(function): function for function in (
     dict, collections.OrderedDict, collections.defaultdict, types.MappingProxyType, types.SimpleNamespace,
     _collections._count_elements,
     *(vars(cls)[name] for cls in (dict, collections.OrderedDict, collections.defaultdict)
-      for name in ("__init__", "__ior__", "__or__", "__ror__", "update") if name in vars(cls)))))
+      for name in ("__init__", "__ior__", "__or__", "__ror__", "update") if name in vars(cls)))}
 _MAPPING_NAMES = frozenset({"get", "items", "keys"})
 
-_KINDS = {id(vars(group.owner)[name]): group.kind for group in GROUPS for name in group.names.split()}
+# The kind of each function of the groups with the function itself, by the id.
+_KINDS = {id(vars(group.owner)[name]): (group.kind, vars(group.owner)[name]) for group in GROUPS for name in group.names.split()}
 
 # The methods of C that a methodcaller can call with plain arguments and with an unknown object.  A name of the whole state
 # is none, and each function of C has a __call__.
@@ -323,7 +325,7 @@ def _calls_of_torch() -> frozenset[str]:
 
 def kind_of(function: Any) -> CallKind | None:
     """The kind of a function, a descriptor or a class of C that the table holds, or None for another one."""
-    return _KINDS.get(id(function))
+    return _KINDS.get(id(function), (None, None))[0]
 
 
 def kind_in_torch(name: str) -> CallKind | None:

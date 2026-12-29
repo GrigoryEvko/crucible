@@ -3149,8 +3149,9 @@ class _PinWalk:
                 if function.__kwdefaults__:
                     # The function watcher sees another dict, and no change in this one.
                     self._watch(function.__kwdefaults__, f"the keyword defaults of {function.__qualname__}")
-            if not is_library or not (_is_library(function) or _is_vessel_file(function.__code__.co_filename)):
-                # A wrapper of a library, such as the one of torch.no_grad, has the module of the function of the program.
+            if not _is_vessel_file(function.__code__.co_filename):
+                # A program can keep a value on a function of a library too.  The module of a function does not tell whose
+                # it is: a wrapper of torch.no_grad has the module of what it wraps, and a partial has the one of functools.
                 self._hold_lazily(function, function.__qualname__)
             self._follow_cells(function, is_library)
             function = getattr(function, "__wrapped__", None)
@@ -3395,10 +3396,10 @@ class ReplayPins:
               for key, (name, tensor) in tensors.items() if key not in walk.objects))
         self._hold_attributes([(f"the tensor {name}", tensor) for name, tensor in tensors.values()]
                               + [(f"the function {function.__qualname__}", function) for function in self.functions
-                                 if not is_library_code(function.__code__)], walk.reads_namespaces)
+                                 if not _is_vessel_file(function.__code__.co_filename)], walk.reads_namespaces)
 
     def _hold_attributes(self, holders: list[tuple[str, Any]], is_whole: bool) -> None:
-        """Keep the __dict__ of each tensor and of each function of the program, with its place.
+        """Keep the __dict__ of each tensor and of each function, with its place.
 
         Most of them hold no attribute, but a forward can ask for one that the
         program sets later, such as getattr(self.weight, "scale", 1.0).  The

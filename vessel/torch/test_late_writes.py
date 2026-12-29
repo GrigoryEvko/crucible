@@ -40,6 +40,7 @@ Exit 0 when each case passes, 1 otherwise.
 
 from __future__ import annotations
 
+import ast
 import ctypes
 import functools
 import gc
@@ -631,6 +632,18 @@ CASES: dict[str, Case] = {
     "name on a memo": Case(
         "@functools.cache\ndef load():\n    return 1.0\nload.scale = 2.0", "load() * load.scale", "setattr(load, LATE, 5.0)"),
     "name on a partial": Case("call = functools.partial(float, 1)\ncall.scale = 2.0", "call() * call.scale", "setattr(call, LATE, 5.0)"),
+    "name on a wrapper of torch over a partial": Case(
+        "load = torch.no_grad()(functools.partial(float, 1))\nload.scale = 2.0", "load() * load.scale", "setattr(load, LATE, 5.0)"),
+    "function under a wrapper of torch": Case(
+        "rows = [2.0]\nload = torch.no_grad()(functools.partial(lambda held: held[0], rows))", "load.__wrapped__()",
+        "rows.__setitem__(0, 5.0)"),
+    "function under a wrapper of torch by inspect": Case(
+        "rows = [2.0]\nload = torch.no_grad()(functools.partial(lambda held: held[0], rows))", "inspect.unwrap(load)()",
+        "rows.__setitem__(0, 5.0)"),
+    "late name on a wrapper of torch over a partial": Case(
+        "load = torch.no_grad()(functools.partial(float, 2))", "load() * getattr(load, 'scale', 1.0)", "setattr(load, LATE, 5.0)"),
+    "late name on a wrapper of torch": Case(
+        "@torch.no_grad()\ndef load(): return 2.0", "load() * getattr(load, 'scale', 1.0)", "setattr(load, LATE, 5.0)"),
     "name on a wrapper of torch": Case(
         "@torch.no_grad()\ndef load():\n    return 1.0\nload.scale = 2.0", "load() * load.scale", "setattr(load, LATE, 5.0)"),
     "function map of a stored list of functions": Case(
@@ -866,7 +879,7 @@ CASES: dict[str, Case] = {
     "annotations by a computed name": Case(
         "def helper(rate: 2.0 = 1.0): return rate\nfield = '__annota' + 'tions__'", "float(getattr(helper, field)['rate']) * helper()",
         "helper.__annotations__.update(rate=5.0)"),
-    "annotations of a class": Case(
+    "annotations that a class gets": Case(
         "class Kind: pass\nKind.__annotations__ = {'rate': [2.0]}", "Kind.__annotations__['rate'][0]",
         "Kind.__annotations__['rate'].__setitem__(0, 5.0)"),
     "annotations beside ones that raise": Case(
@@ -1317,6 +1330,15 @@ def judge_unread_list() -> list[str]:
     return problems + ([] if is_usual else ["a usual plan has a probe, a name or a list"])
 
 
+def judge_titles() -> list[str]:
+    """Look that no title stands two times in CASES, because the second case would take the place of the first one."""
+    tables = [node.value for node in ast.parse(Path(__file__).read_text()).body
+              if isinstance(node, ast.AnnAssign) and ast.unparse(node.target) == "CASES"]
+    titles = [ast.literal_eval(key) for table in tables for key in table.keys if key is not None]
+    problems = [] if len(titles) > 300 else [f"the table has {len(titles)} titles"]
+    return problems + [f"the title {title!r} stands two times" for title in sorted(set(titles)) if titles.count(title) > 1]
+
+
 def judge_counts() -> list[str]:
     """Walk a chain of objects behind a model with many weights, and count the looks of the walk at a name of a namespace
     and the joins of the names for the watch.  Each object costs some looks, and all weights together cost one join."""
@@ -1500,7 +1522,7 @@ def main(names: list[str]) -> int:
                                           "list that nobody reads": judge_unread_list,
                                           "memo that nobody calls": judge_unread_memo,
                                           "names that a library copies": judge_copied_names,
-                                          "counts of the walk": judge_counts}, names)
+                                          "counts of the walk": judge_counts, "titles of the cases": judge_titles}, names)
 
 
 if __name__ == "__main__":
