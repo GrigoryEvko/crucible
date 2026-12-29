@@ -39,7 +39,7 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::ch
         test, plan, "Serialize header write/read round-trip", RunCount{1000},
         [](Draw& draw) noexcept {
             struct Triple {
-                TraceNodeKind kind;
+                TraceNodeKind kind{};
                 MerkleHash mh;
                 ContentHash ch;
             };

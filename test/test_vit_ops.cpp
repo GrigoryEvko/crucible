@@ -33,8 +33,8 @@ constexpr SchemaHash CONV{0xD001}, RESHAPE{0xD002}, ADD{0xD003}, LN{0xD004}, MM{
 constexpr uint8_t P = 0x80;
 
 struct TSpec {
-    uint8_t ref, ndim;
-    int64_t d[4];
+    uint8_t const ref, ndim;
+    int64_t const d[4];
 };
 
 constexpr TSpec pr(uint8_t id, uint8_t n, int64_t a = 0, int64_t b = 0, int64_t c = 0, int64_t e = 0) {
@@ -45,10 +45,10 @@ constexpr TSpec ac(uint8_t id, uint8_t n, int64_t a = 0, int64_t b = 0, int64_t 
 }
 
 struct OpDef {
-    SchemaHash schema;
-    ShapeHash shape;
-    uint8_t n_in, n_out;
-    TSpec t[6];  // max: sdpa_bwd has 4 inputs + 1 output = 5
+    SchemaHash const schema;
+    ShapeHash const shape;
+    uint8_t const n_in, n_out;
+    TSpec const t[6];  // max: sdpa_bwd has 4 inputs + 1 output = 5
 };
 
 // Parameters (16):

@@ -17,7 +17,7 @@
 
 namespace crucible {
 struct FakeTraceEntry {
-    int dummy;
+    int dummy = 0;
 };
 }  // namespace crucible
 

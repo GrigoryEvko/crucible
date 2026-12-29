@@ -174,7 +174,7 @@ static void test_external_registration() {
     CRUCIBLE_TEST_ASSERT(kTest, pool.slot_ptr(SlotId{1}, pv).is_none());
 
     // This buffer stands in for a parameter tensor the pool does not own.
-    alignas(256) char fake_param[512];
+    alignas(256) char fake_param[512]{};
     pool.register_external(SlotId{1}, host_data(fake_param), pv);
 
     CRUCIBLE_TEST_ASSERT(kTest, host_ptr(pool.slot_ptr(SlotId{1}, pv)) == fake_param);
@@ -298,8 +298,8 @@ static void test_all_external() {
     CRUCIBLE_TEST_ASSERT(kTest, pool.slot_ptr(SlotId{0}, pv).is_none());
     CRUCIBLE_TEST_ASSERT(kTest, pool.slot_ptr(SlotId{1}, pv).is_none());
 
-    alignas(256) char buf_a[1024];
-    alignas(256) char buf_b[2048];
+    alignas(256) char buf_a[1024]{};
+    alignas(256) char buf_b[2048]{};
     pool.register_external(SlotId{0}, host_data(buf_a), pv);
     pool.register_external(SlotId{1}, host_data(buf_b), pv);
     CRUCIBLE_TEST_ASSERT(kTest, host_ptr(pool.slot_ptr(SlotId{0}, pv)) == buf_a);
@@ -462,7 +462,7 @@ static void test_integration_with_sweep_line() {
 
     CRUCIBLE_TEST_ASSERT(kTest, pool.slot_ptr(SlotId{3}, pv).is_none());
 
-    alignas(256) char fake_param[512];
+    alignas(256) char fake_param[512]{};
     pool.register_external(SlotId{3}, host_data(fake_param), pv);
     CRUCIBLE_TEST_ASSERT(kTest, host_ptr(pool.slot_ptr(SlotId{3}, pv)) == fake_param);
 

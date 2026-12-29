@@ -44,7 +44,7 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::ch
             // holds the hashes, and the property builds the ops.
             struct Triple {
                 ::foundation::core::FixedArray<SchemaHash, MAX> schemas;
-                uint8_t count;
+                uint8_t count = 0;
                 NumericalRecipe recipe_a;
                 NumericalRecipe recipe_b;
             };

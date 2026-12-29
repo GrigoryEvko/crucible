@@ -110,7 +110,7 @@ static crucible::TensorMeta make_meta() {
 }
 
 static std::filesystem::path object_path_for(const std::filesystem::path& root, crucible::ContentHash hash) {
-    char hex[16];
+    char hex[16]{};
     uint64_t value = hash.raw();
     static constexpr char kHex[] = "0123456789abcdef";
     for (std::size_t i = 0; i < 16; ++i) {

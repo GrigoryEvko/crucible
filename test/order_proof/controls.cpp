@@ -37,7 +37,7 @@ constexpr std::size_t kChains = 4;
 }
 
 void multiply_in_chains(float const* a, float const* b, float* out) noexcept {
-    float chains[kChains][kRows][kColumns];
+    float chains[kChains][kRows][kColumns]{};
     for (std::size_t chain = 0; chain < kChains; ++chain) {
         std::size_t const base = chain * ::fixy::fused_chain_length;
         for (std::size_t row = 0; row < kRows; ++row) {

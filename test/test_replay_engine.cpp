@@ -766,7 +766,7 @@ static void test_integration_with_pool() {
     crucible::test::LeaseRig rig{test.alloc, region};
     CrucibleContext ctx{test.alloc, rig.held};
     CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()).is_ok());
-    alignas(256) char fake_param[128];
+    alignas(256) char fake_param[128]{};
     const crucible::TensorData param_data = crucible::test::host_data(fake_param);
     const auto registered = ctx.with_compiled([param_data](crucible::CompiledScope& scope) noexcept {
         scope.register_external(SlotId{2}, param_data).expect("the plan marks slot 2 external");

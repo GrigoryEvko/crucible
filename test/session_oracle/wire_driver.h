@@ -355,9 +355,9 @@ template <typename A, typename B, unsigned Seed>
 }
 
 struct Row {
-    const char* label;
-    std::string_view (*run)();
-    const char* pinned;
+    const char* const label;
+    std::string_view (*const run)();
+    const char* const pinned;
 };
 
 // Run one row.  With should_measure, print its outcome and return false.

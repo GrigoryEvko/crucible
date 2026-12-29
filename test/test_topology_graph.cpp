@@ -70,8 +70,8 @@ static void test_link_layer_for_runtime() {
     using LL = topology::LinkLayer;
 
     struct Pair {
-        LK kind;
-        LL expected;
+        LK const kind;
+        LL const expected;
     };
     constexpr Pair pairs[] = {
         {LK::Unknown, LL::Unknown},

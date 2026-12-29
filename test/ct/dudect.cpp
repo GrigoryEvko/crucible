@@ -164,8 +164,8 @@ struct FixyCt {
 };
 
 struct Target {
-    ::fixy::TextView name;
-    Probe probe;
+    ::fixy::TextView const name;
+    Probe const probe;
 };
 
 constexpr std::array kTargets{

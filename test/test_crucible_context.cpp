@@ -462,7 +462,7 @@ static void test_external_slots() {
     CrucibleContext ctx{::foundation::effects::testing::test().alloc, rig.held};
     CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()).is_ok());
 
-    alignas(256) char fake_param[128];
+    alignas(256) char fake_param[128]{};
     const crucible::TensorData param_data = crucible::test::host_data(fake_param);
     const auto status = ctx.with_compiled([param_data](crucible::CompiledScope& scope) noexcept {
         scope.register_external(SlotId{1}, param_data).expect("the plan marks slot 1 external");
@@ -805,7 +805,7 @@ static void test_integration_sweep_line() {
     CrucibleContext ctx{::foundation::effects::testing::test().alloc, rig.held};
     CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()).is_ok());
 
-    alignas(256) char fake_param[128];
+    alignas(256) char fake_param[128]{};
     std::memset(fake_param, 0xEE, 128);
     const auto pv = ctx.pool().mint_initialized_view(kVigilForeground);
 

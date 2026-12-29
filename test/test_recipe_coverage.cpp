@@ -119,9 +119,9 @@ enum class RecipeRelevance : uint8_t {
 // One row per op. An op added without a row here trips the size assertion
 // below, which is what keeps coverage from drifting silently.
 struct OpCategory {
-    CKernelId id;
-    RecipeRelevance rel;
-    std::string_view note;  // brief rationale
+    CKernelId const id;
+    RecipeRelevance const rel;
+    std::string_view const note;  // brief rationale
 };
 
 constexpr OpCategory kCategorization[] = {
@@ -336,11 +336,11 @@ static_assert(std::size(kCategorization) == kExpectedCategorizationSize,
 // fails the assertions in main.
 
 struct CoverageCell {
-    ScalarType out_dtype;
-    ReductionDeterminism det;
-    bool covered;
-    ::fixy::TextView starter_name{};  // empty if !covered
-    std::string_view gap_reason;  // empty if covered; rationale otherwise
+    ScalarType const out_dtype;
+    ReductionDeterminism const det;
+    bool const covered;
+    ::fixy::TextView const starter_name;  // empty if !covered
+    std::string_view const gap_reason;  // empty if covered; rationale otherwise
 };
 
 constexpr CoverageCell kCoverageMatrix[] = {

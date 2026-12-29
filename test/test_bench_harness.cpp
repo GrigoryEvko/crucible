@@ -871,8 +871,7 @@ void test_run_in_home_times_a_home() {
 // The number of CPUs in the affinity of the calling thread, or zero when
 // the kernel refuses the query.
 std::size_t affinity_cpu_count() {
-    cpu_set_t set;
-    CPU_ZERO(&set);
+    cpu_set_t set{};
     if (::sched_getaffinity(0, sizeof(set), &set) != 0) return 0;
     return static_cast<std::size_t>(CPU_COUNT(&set));
 }

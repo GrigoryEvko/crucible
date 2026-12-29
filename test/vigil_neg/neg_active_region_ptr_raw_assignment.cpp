@@ -20,7 +20,7 @@
 
 namespace crucible {
 struct FakeRegionNode {
-    int dummy;
+    int dummy = 0;
 };
 }  // namespace crucible
 

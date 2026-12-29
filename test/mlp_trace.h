@@ -32,11 +32,11 @@ inline constexpr crucible::SchemaHash OP_ACCUM_GRAD{0xA007};  // aten::add_ (gra
 // trailing comments on each row give the shapes the hash stands for,
 // since the hash itself is opaque.
 struct MlpOp {
-    ::fixy::TextView name;
-    crucible::SchemaHash schema_hash;
-    crucible::ShapeHash shape_hash;
-    uint16_t num_inputs;
-    uint16_t num_outputs;
+    ::fixy::TextView const name;
+    crucible::SchemaHash const schema_hash;
+    crucible::ShapeHash const shape_hash;
+    uint16_t const num_inputs;
+    uint16_t const num_outputs;
 };
 
 inline constexpr uint32_t NUM_OPS = 10;

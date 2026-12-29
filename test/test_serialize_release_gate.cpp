@@ -138,9 +138,9 @@ constexpr size_t kMetaFlags = kMetaGrad + 1;  // flags byte
     // value the predicate rejects, and assert the malformed input is
     // rejected.  Each case copies the pristine bytes first.
     struct Corruption {
-        ::fixy::TextView name;
-        size_t off;
-        uint8_t bad;
+        ::fixy::TextView const name;
+        size_t const off;
+        uint8_t const bad;
     };
     const ::fixy::FixedArray<Corruption, 11> cases{
         // The node kind runs to a terminal value, so 99 is far out of range.

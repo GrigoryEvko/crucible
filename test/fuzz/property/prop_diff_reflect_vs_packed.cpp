@@ -63,8 +63,8 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::ch
             struct Pair {
                 ::foundation::core::FixedArray<FeedbackEdge, 16> a_edges;
                 ::foundation::core::FixedArray<FeedbackEdge, 16> b_edges;
-                uint8_t a_count;
-                uint8_t b_count;
+                uint8_t a_count = 0;
+                uint8_t b_count = 0;
             };
             Pair p{};
             p.a_count = draw.integer<std::uint8_t>(1, 16);

@@ -35,16 +35,16 @@ namespace {
 
 // 32-byte spec — enough fields to give the avalanche room to spread.
 struct[[= ::fixy::derive_protocol{}]] AvalancheSpec {
-    uint64_t a;
-    uint64_t b;
-    uint64_t c;
-    uint64_t d;
+    uint64_t a = 0;
+    uint64_t b = 0;
+    uint64_t c = 0;
+    uint64_t d = 0;
 };
 
 struct PerturbedPair {
-    AvalancheSpec base;
-    AvalancheSpec perturbed;
-    uint8_t bit_idx;  // [0, 256)
+    AvalancheSpec base{};
+    AvalancheSpec perturbed{};
+    uint8_t bit_idx = 0;  // [0, 256)
 };
 
 }  // namespace

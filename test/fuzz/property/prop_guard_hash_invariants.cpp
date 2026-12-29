@@ -161,7 +161,7 @@ inline constexpr uint8_t kGuardPerturbSites = 7;
 struct Payload {
     Guard base;
     Guard perturbed;
-    uint8_t site;  // [0, kGuardPerturbSites) — which field was
+    uint8_t site = 0;  // [0, kGuardPerturbSites) — which field was
     //                          perturbed (for repro).
 };
 

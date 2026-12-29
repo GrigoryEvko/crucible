@@ -21,16 +21,16 @@ constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 }  // namespace
 
 struct[[= ::fixy::derive_protocol{}]] Point {
-    int32_t x;
-    int32_t y;
-    float z;
+    int32_t x = 0;
+    int32_t y = 0;
+    float z = 0.0F;
 };
 
 // Covers the array-member case, which the fold has to walk element by
 // element rather than hash whole.
 struct[[= ::fixy::derive_protocol{}]] Dims {
-    int64_t values[4];
-    uint8_t count;
+    int64_t values[4]{};
+    uint8_t count = 0;
 };
 
 // The fields of Dims, with the values in a FixedArray.
@@ -42,21 +42,21 @@ struct[[= ::fixy::derive_protocol{}]] FixedDims {
 // Classes with a base.  Each base holds a field that the class does not
 // repeat, so a fold that skips a base gives one hash for two values.
 struct[[= ::fixy::derive_protocol{}]] LowWord {
-    uint32_t low;
+    uint32_t low = 0;
 };
 struct[[= ::fixy::derive_protocol{}]] HighWord {
-    uint32_t high;
+    uint32_t high = 0;
 };
 struct[[= ::fixy::derive_protocol{}]] WithBase : LowWord {
-    uint32_t own;
+    uint32_t own = 0;
 };
 struct[[= ::fixy::derive_protocol{}]] WithTwoBases : LowWord, HighWord {
-    uint32_t own;
+    uint32_t own = 0;
 };
 // The fields of WithBase, with the base as a member.
 struct[[= ::fixy::derive_protocol{}]] WithLeadingMember {
-    LowWord low;
-    uint32_t own;
+    LowWord low{};
+    uint32_t own = 0;
 };
 // A private base keeps its value in a private field, as a strong id does.
 // The annotation consents to the walk of the private state.
@@ -74,7 +74,7 @@ struct[[= ::fixy::derive_protocol{}]] WithPrivateBase : private PrivateWord {
 };
 
 struct[[= ::fixy::derive_protocol{}]] AvalancheSpec {
-    uint64_t a, b, c, d;
+    uint64_t a = 0, b = 0, c = 0, d = 0;
 };
 
 // The raw hash of a value.

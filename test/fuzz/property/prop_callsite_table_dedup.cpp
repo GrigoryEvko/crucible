@@ -123,15 +123,15 @@ using Ident = ::fixy::FixedText<kMaxIdentChars>;
 constexpr unsigned kRecords = 48;
 
 struct Record {
-    uint64_t hash_raw;
+    uint64_t hash_raw = 0;
     Ident filename;
     Ident funcname;
-    int32_t lineno;
+    int32_t lineno = 0;
 };
 
 struct Batch {
     ::fixy::FixedArray<Record, kRecords> recs{};
-    unsigned count;
+    unsigned count = 0;
 };
 
 // The record at position of a batch.  Each position that the test reads

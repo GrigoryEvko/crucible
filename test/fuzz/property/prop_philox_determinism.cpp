@@ -40,10 +40,10 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::ch
         test, plan, "Philox determinism + decorrelation", RunCount{1000},
         [](Draw& draw) noexcept {
             struct Pair {
-                uint64_t offset_a;
-                uint64_t key_a;
-                uint64_t offset_b;
-                uint64_t key_b;
+                uint64_t offset_a = 0;
+                uint64_t key_a = 0;
+                uint64_t offset_b = 0;
+                uint64_t key_b = 0;
             };
             Pair p{};
             p.offset_a = draw.word();

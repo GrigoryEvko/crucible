@@ -41,7 +41,7 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::ch
             struct Pair {
                 NumericalRecipe a;
                 NumericalRecipe b;
-                uint8_t field_idx;
+                uint8_t field_idx = 0;
             };
             Pair p{};
             p.a = random_recipe(draw);

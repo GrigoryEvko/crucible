@@ -74,8 +74,8 @@ namespace {
 // decide which branch of sat_* the saturating function should follow.
 template <typename T>
 struct RefResult {
-    T value;
-    bool overflowed;
+    T const value;
+    bool const overflowed;
 };
 
 // The overflow builtins of GCC are the reference.  They stand apart from
@@ -291,10 +291,10 @@ template <typename T>
 // provides coverage for four distinct instantiations.
 
 struct Input {
-    uint64_t u64_a, u64_b;
-    int64_t i64_a, i64_b;
-    uint32_t u32_a, u32_b;
-    int32_t i32_a, i32_b;
+    uint64_t u64_a = 0, u64_b = 0;
+    int64_t i64_a = 0, i64_b = 0;
+    uint32_t u32_a = 0, u32_b = 0;
+    int32_t i32_a = 0, i32_b = 0;
 };
 
 [[nodiscard]] Input generate(crucible::fuzz::prop::Draw& draw) noexcept {

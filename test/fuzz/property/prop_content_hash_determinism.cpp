@@ -39,7 +39,7 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::ch
             // holds the hashes, and the property builds the ops.
             struct OpsBatch {
                 ::foundation::core::FixedArray<SchemaHash, MAX> schemas;
-                uint8_t count;
+                uint8_t count = 0;
             };
             OpsBatch b{};
             b.count = draw.integer<std::uint8_t>(1, MAX);
