@@ -124,8 +124,8 @@ struct seal_reading {
 
 // The two ends of an edge variable, each read through its aliases.
 struct edge_ends {
-    std::meta::info from;
-    std::meta::info to;
+    std::meta::info const from;
+    std::meta::info const to;
 };
 
 [[nodiscard]] consteval edge_ends ends_of(std::meta::info edge_variable) noexcept {

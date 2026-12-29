@@ -32,11 +32,12 @@ namespace foundation::reflect {
 // One expected enumerator: the identifier as it is written, and the value
 // the format pins it to.  The identifier is a string literal.  The value has
 // the underlying type of E, so a value that E cannot hold is a narrowing error
-// in the table itself.
+// in the table itself.  Each row gives the two fields, so each field is const,
+// and a row that leaves one out is an error.
 template <ScopedEnum E>
 struct enum_pin {
-    char const* name;
-    std::underlying_type_t<E> value;
+    char const* const name;
+    std::underlying_type_t<E> const value;
 };
 
 // True when the enumerators of E are exactly the entries of `expected`.
@@ -93,8 +94,8 @@ template <ScopedEnum E, std::size_t N>
 // moves no value.
 template <ScopedEnum E>
 struct enum_value_pin {
-    E enumerator;
-    std::underlying_type_t<E> value;
+    E const enumerator;
+    std::underlying_type_t<E> const value;
 };
 
 // True when the enumerators of E are exactly the entries of `expected`, by
@@ -116,7 +117,7 @@ struct enum_value_pin {
 template <class Table>
 [[nodiscard]] consteval bool pin_enum_values(Table const& expected) noexcept {
     using Pin = std::remove_cvref_t<decltype(*expected.begin())>;
-    using E = decltype(Pin::enumerator);
+    using E = std::remove_const_t<decltype(Pin::enumerator)>;
     static_assert(std::is_same_v<Pin, enum_value_pin<E>>, "a value pin table holds enum_value_pin entries");
     using Underlying = std::underlying_type_t<E>;
     static constexpr ReflectionList enumerators =

@@ -584,11 +584,11 @@ enum class CodeEvent : unsigned char {
 // The types that a walk of parts is inside of, from the innermost one, each with
 // the event that the walk asks of it.  A statement and a bare owner change the
 // event in the middle of a walk, so a type stands in the path one time for each
-// event.
+// event.  A step of the walk gives each field, so each field is const.
 struct PartPath final {
-    std::meta::info type;
-    CodeEvent event;
-    PartPath const* outer;
+    std::meta::info const type;
+    CodeEvent const event;
+    PartPath const* const outer;
 };
 
 // True when the event of an object of the type runs no code that a class outside

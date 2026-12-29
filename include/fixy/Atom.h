@@ -142,7 +142,7 @@ namespace detail {
 // One admitted namespace, and the header that seals it, as a path below
 // the directory of this header.
 struct atom_family {
-    std::meta::info family;
+    std::meta::info const family;
     const char* header = nullptr;
 };
 

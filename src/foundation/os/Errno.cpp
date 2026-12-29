@@ -16,10 +16,11 @@ namespace foundation::os {
 namespace {
 
 // One name of the enumeration, and the value of its macro.  The two fields
-// have 16 bits each, so a row has no padding.
+// have 16 bits each, so a row has no padding.  Each row gives the two fields, so
+// each field is const.
 struct KernelErrno {
-    Errno name;
-    std::uint16_t value;
+    Errno const name;
+    std::uint16_t const value;
 };
 
 constexpr KernelErrno kKernelErrnos[] = {

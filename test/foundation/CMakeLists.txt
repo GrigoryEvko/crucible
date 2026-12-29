@@ -1116,6 +1116,10 @@ foundation_neg_compile_test(neg_reflect_bits_to_string_null_buffer_with_capacity
   "call to non-.constexpr. function .void foundation::detail::fail_invariant"
   "foundation::reflect::bits_to_string<\\{anonymous\\}::Signal>\\(.*, 0, 100\\)"
   "foundation/reflect/Enumerate\\.h:[0-9]+:[0-9]+: note: in expansion of macro .CRUCIBLE_FATAL_INVARIANT.")
+# A row of a pin table gives each of its fields, which are const.
+foundation_neg_compile_test(neg_reflect_enum_value_pin_leaves_out_value
+  "missing initializer for member .foundation::reflect::enum_value_pin<neg_reflect_enum_value_pin_leaves_out_value_types::Phase>::value."
+  "Werror=.*missing-field-initializers")
 
 # The namespace-member relation of foundation/diag/FailClosed.h.
 foundation_test(test_fail_closed)
