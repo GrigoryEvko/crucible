@@ -1,0 +1,57 @@
+// A local of a coroutine lives in the frame that GCC makes, and a read after a
+// suspension can find no value in it.
+
+#include <coroutine>
+
+namespace planted {
+
+struct Task {
+    struct promise_type {
+        Task get_return_object() { return {}; }
+        std::suspend_never initial_suspend() noexcept { return {}; }
+        std::suspend_never final_suspend() noexcept { return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+};
+
+struct Pair {
+    int left = 0;
+    int right = 0;
+};
+
+int count_words(int turn) { return turn + 1; }
+
+Task read_open_locals(bool is_set, int& out) {
+    int value;
+    int cells[2];
+    if (is_set) value = cells[0] = 4;
+    co_await std::suspend_never{};
+    out = value + cells[0];
+}
+
+Task read_closed_locals(int turn, int& out) {
+    int known = 4;
+    int counted = count_words(turn);
+    Pair pair{turn, 2};
+    auto [left, right] = pair;
+    int cells[2]{};
+    for (int const cell : cells) counted += cell;
+    co_await std::suspend_never{};
+    out = known + counted + left + right;
+}
+
+int run(int turn) {
+    int out = 0;
+    auto const closure = [turn](int& result) -> Task {
+        int doubled = turn * 2;
+        co_await std::suspend_never{};
+        result += doubled + turn;
+    };
+    read_open_locals(turn > 0, out);
+    read_closed_locals(turn, out);
+    closure(out);
+    return out;
+}
+
+}  // namespace planted

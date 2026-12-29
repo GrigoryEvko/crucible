@@ -2371,7 +2371,7 @@ using ProbeToken = ::foundation::permissions::Permission<ProbeRegion, ProbeBrand
 
 // ── The raw forms ───────────────────────────────────────────────────────────
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE[raw-form-shape](enum-cast): the raw form that the shape of each family probe is compared with")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE[raw-form-shape](enum-cast, open-field): the raw form that the shape of each family probe is compared with, whose fields have no initializer, because a first value can add a store to the raw form")
 
 struct RawWindow final {
     std::uint32_t const* first;

@@ -2,6 +2,7 @@
 
 #include <foundation/core/ByteFacts.h>
 
+#include <foundation/Quarantine.h>
 #include <foundation/Transfer.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
@@ -399,12 +400,14 @@ static_assert(!OutsideData<std::uint32_t> && !OutsideData<Box<Carrier<true>>>);
 
 // ── The movement ───────────────────────────────────────────────────────
 
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[no-copy-starts-with-bytes](open-field): the life of a class with a deleted copy starts with its bytes only with a trivial default constructor, so its field has no initializer")
 struct NoCopy {
     int value;
     NoCopy() = default;
     NoCopy(NoCopy const&) = delete;
     NoCopy& operator=(NoCopy const&) = default;
 };
+CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 // Only its holder can copy the part.  So the part alone has no copy that a door
 // can call, and the holder copies as bytes.
 struct CopiesItsPart;

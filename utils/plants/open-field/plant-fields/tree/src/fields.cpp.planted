@@ -1,0 +1,76 @@
+// Each class leaves a field with no value after a default initialization.
+
+namespace planted {
+
+enum class Kind : unsigned char {
+    none,
+};
+
+struct Scalars {
+    int count;
+    Kind kind;
+    int* first;
+    double weights[4];
+    unsigned flag : 3;
+    int size = 0;
+};
+
+// A member and a base of an open class are open too.
+struct Holder {
+    Scalars part;
+};
+struct Derived : Scalars {
+    int extra;
+};
+
+// No user writes a default constructor, so the defaulted one gives no value.
+class Defaulted {
+public:
+    Defaulted() = default;
+    int read() const { return word_; }
+
+private:
+    int word_;
+};
+
+// The constructors in the source.  The first one names no field, the second one
+// writes a field only in its body, and the third one calls the second one.
+class Built {
+public:
+    Built() {}
+    explicit Built(int word) : other_{word} { word_ = word; }
+    Built(int left, int right) : Built{left + right} {}
+    int read() const { return word_ + other_; }
+
+private:
+    int word_;
+    int other_;
+};
+
+// A template is judged for each instance.  Only the instance with a scalar leaves the
+// field open.
+struct Closed {
+    int value = 1;
+};
+template <class T>
+struct Box {
+    T value;
+};
+template <class T>
+struct Outer {
+    struct Inner {
+        T value;
+        int count;
+    };
+    Inner inner{};
+};
+
+int use(int turn) {
+    Box<Closed> closed{};
+    Box<int> open{turn};
+    Outer<Closed> outer{};
+    return closed.value.value + open.value + outer.inner.count + Built{turn}.read() + Built{}.read()
+         + Built{turn, turn}.read() + Defaulted{}.read() + Holder{}.part.count + Derived{}.extra;
+}
+
+}  // namespace planted

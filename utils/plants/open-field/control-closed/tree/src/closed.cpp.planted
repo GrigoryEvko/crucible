@@ -1,0 +1,157 @@
+// Each field has a value after each constructor, so no line gives a finding.
+
+#include <foundation/core/MustBeGiven.h>
+
+namespace planted {
+
+struct Empty {};
+
+// A class whose constructor gives each byte a value closes a field of its type.
+class Word {
+public:
+    constexpr Word() : raw_{0} {}
+    constexpr explicit Word(int raw) : raw_{raw} {}
+    constexpr int raw() const { return raw_; }
+
+private:
+    int raw_;
+};
+
+struct Closed {
+    int count = 0;
+    int cells[4]{};
+    Word word;
+    Word words[2];
+    [[no_unique_address]] Empty nothing;
+    unsigned flag : 3 = 0;
+    unsigned : 5;
+};
+
+struct Holder {
+    Closed part;
+    Word word;
+};
+
+// A reference always has an initializer, and a const field has one in the constructor.
+class Named {
+public:
+    explicit Named(int& target) : target_{target}, limit_{4}, cells_{} {}
+    Named(int& target, int limit) : target_{target}, limit_{limit}, cells_{limit, limit} {}
+    int read() const { return target_ + limit_ + cells_[0]; }
+
+private:
+    int& target_;
+    int const limit_;
+    int cells_[2];
+};
+
+// A constructor that calls a different one names each field through it.
+class Delegates {
+public:
+    explicit Delegates(int word) : word_{word} {}
+    Delegates() : Delegates{7} {}
+    int read() const { return word_; }
+
+private:
+    int word_;
+};
+
+// A constructor of a derived class names its own fields, and the constructor of the
+// base names the fields of the base.
+class Derived : public Delegates {
+public:
+    Derived() : Delegates{}, extra_{1} {}
+    int extra() const { return extra_; }
+
+private:
+    int extra_;
+};
+
+// The constructor of a union chooses its member.
+union Either {
+    constexpr Either() : left{0} {}
+    int left;
+    float right;
+};
+
+// A class that cannot start bare: a const field, and a field of a class with no default
+// constructor.  Its caller gives each field a value.
+struct Limits {
+    int const least;
+    int most;
+};
+class Sized {
+public:
+    explicit Sized(int size) : size_{size} {}
+    int size() const { return size_; }
+
+private:
+    int size_;
+};
+struct Request {
+    Sized size;
+    int offset;
+};
+struct Nested {
+    Limits limits;
+    int count;
+};
+
+// No instance of the template holds a scalar in the field.
+template <class T>
+struct Box {
+    T value;
+};
+
+// Each builder of the template gives each field, and code assigns the object.
+template <class Mark>
+struct Frame {
+    int* cell = ::foundation::core::must_be_given<Mark, int*>();
+    int count = ::foundation::core::must_be_given<Mark, int>();
+};
+
+// Each case returns its value, so no local waits for one.
+enum class Turn : unsigned char {
+    left,
+    right,
+};
+int read_turn(Turn turn) {
+    switch (turn) {
+        case Turn::left:
+            return 4;
+        case Turn::right:
+            return 5;
+    }
+    __builtin_unreachable();
+}
+
+// Each level holds the level below it two times, so 2 to the power of 48 paths lead to
+// the word.  The rule keeps its answer for each class, and thus it visits 48 classes.
+template <class Below>
+struct Level {
+    Below left;
+    Below right;
+};
+template <class T>
+using Four = Level<Level<Level<Level<T>>>>;
+using Deep = Four<Four<Four<Four<Four<Four<Four<Four<Four<Four<Four<Four<Word>>>>>>>>>>>>;
+static_assert(sizeof(Deep) > sizeof(Word));
+
+int read(int turn) {
+    Holder holder;
+    Box<Word> box;
+    Either either;
+    int number = turn;
+    auto const add = [number](int other) { return number + other; };
+    int word = 2;
+    Limits const limits{1, turn};
+    Request const request{Sized{turn}, 4};
+    Nested const nested{{1, 2}, turn};
+    Frame<Empty> frame{&word, 3};
+    frame = Frame<Empty>{&number, turn};
+    return limits.most + request.size.size() + request.offset + nested.limits.least + nested.count + holder.part.count
+         + box.value.raw() + either.left + add(word) + Named{word}.read() + Named{word, 3}.read() + Delegates{}.read()
+         + Derived{}.extra() + *frame.cell + frame.count + read_turn(Turn::right);
+}
+
+}  // namespace planted

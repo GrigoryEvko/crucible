@@ -1,0 +1,123 @@
+# Each form of a field that an object can keep with no value.  With no argument
+# open-field=on, the unit compiles.
+#
+# The unit fields has a scalar, an enumeration, a pointer, an array and a bit-field (10
+# to 14), a member of an open class (20), a field beside an open base (23) and a class
+# with a defaulted constructor (33).  A constructor names no field (40), and a second one
+# writes a field only in its body (41).  The third constructor calls the second one, so it
+# gives no line.  Two templates have an open instance (57 and 63).  The instance of the
+# first one with a closed class, and the field of the second one with that class, give no
+# line.  An object with an initializer of each kind gives no line.
+compile open src/fields.cpp
+exit open pass
+
+compile fields src/fields.cpp open-field=on errors=fields
+exit fields fail
+finding fields open-field open-field src/fields.cpp:10:9 | planted::Scalars::count
+finding fields open-field open-field src/fields.cpp:11:10 | planted::Scalars::kind
+finding fields open-field open-field src/fields.cpp:12:10 | planted::Scalars::first
+finding fields open-field open-field src/fields.cpp:13:12 | planted::Scalars::weights
+finding fields open-field open-field src/fields.cpp:14:14 | planted::Scalars::flag
+finding fields open-field open-field src/fields.cpp:20:13 | planted::Holder::part
+finding fields open-field open-field src/fields.cpp:23:9 | planted::Derived::extra
+finding fields open-field open-field src/fields.cpp:33:9 | planted::Defaulted::word_
+finding fields open-field open-field src/fields.cpp:40:5 | planted::Built::word_, planted::Built::other_ after this constructor
+finding fields open-field open-field src/fields.cpp:41:14 | planted::Built::word_ after this constructor
+finding fields open-field open-field src/fields.cpp:57:7 | planted::Box::value of planted::Box<int>
+finding fields open-field open-field src/fields.cpp:63:13 | planted::Outer::Inner::count of planted::Outer<planted::Closed>::Inner
+text fields | name each field and each base in the member initializers, before the body
+text fields | plain class: write a constructor that takes the value.  Class template: write 'must_be_given'
+text fields | a test of this refusal is a fixture that must not compile
+
+# The header of C has a region that names the kind open-field, so its fields are
+# opted out.  Each object of its class with no initializer is an error: a local (11), an
+# array (17) and a local of an instance of a template (24).
+compile objects src/objects.cpp open-field=on errors=objects
+exit objects fail
+finding objects quarantine region include/record.h:5:1 | C-HEADER[record-of-c](open-field)
+finding objects quarantine opted-out include/record.h:7:9 | open-field record_of_c::size
+finding objects quarantine opted-out include/record.h:8:9 | open-field record_of_c::offset
+finding objects open-field open-object src/objects.cpp:11:17 | record of record_of_c
+finding objects open-field open-object src/objects.cpp:17:17 | records of record_of_c
+finding objects open-field open-object src/objects.cpp:24:7 | record of record_of_c
+finding objects process-wide-state unmarked-static src/objects.cpp:33:24 | planted::read_closed_objects()::kept
+text objects | so that each byte has a value before the first read
+
+# A local with a value on one path (10), an array of scalars (16) and a local of a
+# template (23).  The two instances of the template give one line, because the key of
+# the kind is its place.
+compile locals src/locals.cpp open-field=on errors=locals
+exit locals fail
+finding locals open-field open-local src/locals.cpp:10:9 | value of int
+finding locals open-field open-local src/locals.cpp:16:9 | cells of int
+finding locals open-field open-local src/locals.cpp:23:7 | value of int
+text locals | declare the local where its value is known, or give it a first value that is right on each path
+text locals | When each case of a switch fills it, return the value from each case of a function of its own
+
+# A coroutine with a scalar (26) and an array (27) that a branch fills.  The locals of the
+# second coroutine and of the closure have a value: a constant, a call, an aggregate, the
+# names of a structured binding, the variable of a loop and a capture.  The lines of the
+# names of std are of the rule quarantine.
+compile coroutines src/coroutines.cpp open-field=on errors=coroutines
+exit coroutines fail
+finding coroutines open-field open-local src/coroutines.cpp:26:9 | value of int
+finding coroutines open-field open-local src/coroutines.cpp:27:9 | cells of int
+finding coroutines quarantine base-std-object src/coroutines.cpp:11:28 | std::suspend_never
+finding coroutines quarantine base-std-object src/coroutines.cpp:12:28 | std::suspend_never
+finding coroutines quarantine base-std-entity src/coroutines.cpp:25:6 | std::__coroutine_traits_impl::promise_type
+finding coroutines quarantine base-std-entity src/coroutines.cpp:29:19 | std::suspend_never
+finding coroutines quarantine base-std-entity src/coroutines.cpp:33:6 | std::__coroutine_traits_impl::promise_type
+finding coroutines quarantine base-std-entity src/coroutines.cpp:40:19 | std::suspend_never
+finding coroutines quarantine base-std-entity src/coroutines.cpp:48:23 | std::suspend_never
+
+# Constructors: an inherited one leaves the field of the class open (25), one that the
+# source defaults out of the class gives no value (34), and a copy constructor forgets a
+# field (39).  A base stays open after a constructor (63), a copy constructor (65), one
+# that the source defaults out of the class (70) and the inherited constructor of a
+# different base (73).  An array of a class with a constructor of GCC stays open (79).  The
+# constructor that GCC calls for an object fills only the part with a constructor of a
+# user (85).  The same parts with an initializer give no line.  The lines of escape-doors
+# are of the public fields.
+compile constructors src/constructors.cpp open-field=on errors=constructors
+exit constructors fail
+text constructors | When the constructor copies each field, write '= default'
+text constructors | An array that a loop fills takes '{}' there
+text constructors | write a constructor that names each base in place of the inherited one
+finding constructors open-field open-field src/constructors.cpp:25:9 | planted::Inherits::extra
+finding constructors open-field open-field src/constructors.cpp:34:1 | planted::Defaulted::count after this constructor
+finding constructors open-field open-field src/constructors.cpp:39:5 | planted::Copied::right after this copy constructor
+finding constructors open-field open-field src/constructors.cpp:63:5 | the base record_of_c after this constructor
+finding constructors open-field open-field src/constructors.cpp:65:5 | the base record_of_c after this copy constructor
+finding constructors open-field open-field src/constructors.cpp:70:1 | the base record_of_c after this constructor
+finding constructors open-field open-field src/constructors.cpp:73:8 | the base record_of_c of planted::InheritsBeside after an inherited constructor
+finding constructors open-field open-field src/constructors.cpp:79:5 | planted::HoldsCells::cells after this constructor
+finding constructors open-field open-object src/constructors.cpp:85:11 | open of planted::Mixed
+finding constructors quarantine region include/record.h:5:1 | C-HEADER[record-of-c](open-field)
+finding constructors quarantine opted-out include/record.h:7:9 | open-field record_of_c::size
+finding constructors quarantine opted-out include/record.h:8:9 | open-field record_of_c::offset
+finding constructors escape-doors public-member src/constructors.cpp:21:9 | planted::Base::first_
+finding constructors escape-doors public-member src/constructors.cpp:25:9 | planted::Inherits::extra
+finding constructors escape-doors public-member src/constructors.cpp:26:9 | planted::Inherits::closed
+finding constructors escape-doors public-member src/constructors.cpp:32:9 | planted::Defaulted::count
+finding constructors escape-doors public-member src/constructors.cpp:40:9 | planted::Copied::left
+finding constructors escape-doors public-member src/constructors.cpp:41:9 | planted::Copied::right
+finding constructors escape-doors public-member src/constructors.cpp:47:9 | planted::Moved::left
+finding constructors escape-doors public-member src/constructors.cpp:48:9 | planted::Moved::right
+finding constructors escape-doors public-member src/constructors.cpp:62:8 | planted::OverRecord via record_of_c::offset
+finding constructors escape-doors public-member src/constructors.cpp:62:8 | planted::OverRecord via record_of_c::size
+finding constructors escape-doors public-member src/constructors.cpp:67:8 | planted::LaterOverRecord via record_of_c::offset
+finding constructors escape-doors public-member src/constructors.cpp:67:8 | planted::LaterOverRecord via record_of_c::size
+finding constructors escape-doors public-member src/constructors.cpp:73:8 | planted::InheritsBeside via record_of_c::offset
+finding constructors escape-doors public-member src/constructors.cpp:73:8 | planted::InheritsBeside via record_of_c::size
+finding constructors escape-doors public-member src/constructors.cpp:81:11 | planted::HoldsCells::cells
+
+# Classes below two levels of templates: a member template (10), a class (13) and a
+# template (17) inside it, its partial specialization (22), and a template of a class of a
+# class template (27).
+compile members src/members.cpp open-field=on errors=members
+exit members fail
+finding members open-field open-field src/members.cpp:10:12 | planted::Pool::Slot::next of planted::Pool<int>::Slot<int>
+finding members open-field open-field src/members.cpp:13:15 | planted::Pool::Slot::Deep::deep of planted::Pool<int>::Slot<int>::Deep
+finding members open-field open-field src/members.cpp:17:15 | planted::Pool::Slot::Deeper::deeper of planted::Pool<int>::Slot<int>::Deeper<int>
+finding members open-field open-field src/members.cpp:22:12 | planted::Pool::Slot::address of planted::Pool<int>::Slot<int*>
+finding members open-field open-field src/members.cpp:27:15 | planted::Pool::Plain::Below::below of planted::Pool<int>::Plain::Below<int>

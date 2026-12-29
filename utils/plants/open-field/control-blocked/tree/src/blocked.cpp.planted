@@ -1,0 +1,164 @@
+// Classes that no object can start bare, for one reason each, and arrays of an open class
+// with an initializer.  No line gives a finding, whatever GCC computed before it.
+
+#include "../include/record.h"
+
+namespace planted {
+
+template <class T>
+inline constexpr bool can_start_bare = __is_constructible(T);
+
+// The constructor of a part is private, and the holder is no friend.  An assertion makes
+// GCC compute the constructor of the holder, and a collection comes between the two
+// questions, so an answer that reads what GCC computed changes with the collection.
+class Key {
+    Key() = default;
+    friend struct KeyMaker;
+
+public:
+    int raw = 0;
+};
+struct KeyMaker {
+    static Key make() { return Key{}; }
+};
+struct Holder {
+    Key key;
+};
+static_assert(!can_start_bare<Holder>);
+inline int between(int turn) { return turn + 1; }
+template <class T>
+T also_between(T turn) {
+    return turn;
+}
+template int also_between<int>(int);
+struct Outer {
+    Holder holder;
+    int count;
+};
+static_assert(!can_start_bare<Outer>);
+template <class T>
+struct Request {
+    Key key;
+    T count;
+};
+
+// The constructor of a passkey is private, and a user wrote it.
+class DoorKey {
+    constexpr DoorKey() {}
+    friend class Door;
+};
+struct Grant {
+    DoorKey key;
+    int slot;
+};
+class Door {
+public:
+    static constexpr Grant give(int slot) { return Grant{DoorKey{}, slot}; }
+};
+
+// A protected constructor of a field, a deleted destructor, and a private one.
+class Shy {
+protected:
+    Shy() = default;
+    Shy(int given) : raw{given} {}
+    friend struct ShyMaker;
+
+public:
+    int raw = 0;
+};
+struct ShyMaker {
+    static Shy make() { return Shy{4}; }
+};
+struct HoldsShy {
+    Shy part;
+    int count;
+};
+struct NoEnd {
+    ~NoEnd() = delete;
+};
+struct HoldsNoEnd {
+    NoEnd part;
+    int count;
+};
+
+// A const field of a class of a C header, and a const union.
+struct Snapshot {
+    record_of_c const start;
+    int count;
+};
+struct ConstCells {
+    record_of_c const cells[2];
+    int count;
+};
+
+// Two constructors that `X x;` can call, and a constraint that does not hold.
+struct Ambiguous {
+    Ambiguous(int given = 4) : raw{given} {}
+    Ambiguous(char const* text = nullptr) : raw{text != nullptr} {}
+    int raw;
+};
+struct HoldsAmbiguous {
+    Ambiguous part;
+    int count;
+};
+template <class T>
+struct Small {
+    Small()
+        requires(sizeof(T) == 1)
+    = default;
+    explicit Small(T given) : value{given} {}
+    T value;
+};
+struct HoldsSmall {
+    Small<int> part;
+    int count;
+};
+
+// A closure with a capture.
+template <class Body>
+struct HoldsBody {
+    Body body;
+    int count;
+};
+template <class Body>
+HoldsBody(Body, int) -> HoldsBody<Body>;
+
+// GCC fills each array through a pointer of its own.
+class Word {
+public:
+    Word() : raw_{0} {}
+    explicit Word(int raw) : raw_{raw} {}
+    int raw() const { return raw_; }
+
+private:
+    int raw_;
+};
+struct Mixed : record_of_c {
+    Word word;
+};
+struct HoldsCells {
+    HoldsCells() : cells{} {}
+    explicit HoldsCells(int given) : cells{{{given, 2}, Word{}}, {}} {}
+    Mixed cells[2];
+};
+Mixed make_mixed() { return Mixed{}; }
+
+int read(int turn) {
+    Mixed zeroed[2]{};
+    Mixed equal[2] = {};
+    Mixed given[2] = {{{turn, 2}, Word{}}, {{3, 4}, Word{4}}};
+    Mixed partly[2] = {make_mixed()};
+    Mixed nested[2][2]{};
+    HoldsBody const holds_body{[turn] { return turn; }, 4};
+    Snapshot const snapshot{{1, 2}, turn};
+    ConstCells const cells{{{1, 2}, {3, 4}}, turn};
+    HoldsShy const shy{ShyMaker::make(), turn};
+    HoldsAmbiguous const ambiguous{Ambiguous{turn}, turn};
+    HoldsSmall const small{Small<int>{turn}, turn};
+    Request<int> const request{KeyMaker::make(), turn};
+    return zeroed[1].size + equal[1].size + given[1].size + partly[1].size + nested[1][1].size + holds_body.count + snapshot.count
+         + cells.count + shy.count + ambiguous.count + small.count + request.count + Outer{{KeyMaker::make()}, 4}.count
+         + Door::give(turn).slot + HoldsCells{}.cells[1].size + HoldsCells{turn}.cells[1].size + also_between(turn) + between(turn);
+}
+
+}  // namespace planted

@@ -159,6 +159,7 @@ CRUCIBLE_RULE(brand_reentry, "brand-reentry", family, counted)
 CRUCIBLE_RULE(specialization_home, "specialization-home", family, uncounted)
 CRUCIBLE_RULE(base_namespace, "base-namespace", plain, uncounted)
 CRUCIBLE_RULE(fresh_brand, "fresh-brand", plain, uncounted)
+CRUCIBLE_RULE(open_field_rule, "open-field", plain, uncounted)
 CRUCIBLE_RULE(definition_home, "definition-home", family, uncounted)
 CRUCIBLE_RULE(narrowing_cast, "narrowing-cast", family, counted)
 CRUCIBLE_RULE(abi_boundary, "abi-boundary", family, uncounted)
@@ -754,6 +755,21 @@ CRUCIBLE_KIND(fresh_deduced_brand, "deduced-brand", fresh_brand, each_mode, enti
 // Such a parameter with no parameter pack before it, so an explicit template
 // argument reaches it.
 CRUCIBLE_KIND(fresh_named_brand, "named-brand", fresh_brand, each_mode, entity, directory, no_owner, by_name)
+
+// ── Family open field (initializer.cpp) ─────────────────────────────────
+//
+// Each finding of the rule open-field is an error in each mode.  A region covers
+// it only by the name of the kind, such as the region of a header that a C compiler
+// reads too.
+
+// A field with no initializer that an object of its class can keep with no value: no
+// user wrote the default constructor of the class, or a constructor does not name the
+// field before its body.
+CRUCIBLE_KIND(open_field, "open-field", open_field_rule, each_mode, place, directory, no_owner, by_name)
+// A local with no initializer of a class that has such a field.
+CRUCIBLE_KIND(open_object, "open-object", open_field_rule, each_mode, place, directory, no_owner, by_name)
+// A local with no initializer of a scalar type, or of an array of one.
+CRUCIBLE_KIND(open_local, "open-local", open_field_rule, each_mode, place, directory, no_owner, by_name)
 
 // ── Family definition home (definition.cpp) ─────────────────────────────
 //

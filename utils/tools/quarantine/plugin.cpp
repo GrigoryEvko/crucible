@@ -138,6 +138,11 @@
 //                    Quarantine.cmake gives it to each compile of the tree,
 //                    and a compile of a plant of a different rule has no such
 //                    argument
+//     open-field=on  run the rule open-field of the family open field on each
+//                    class, each constructor and each local
+//                    (initializer.cpp).  Quarantine.cmake gives it to each
+//                    compile of the tree, and a compile of a plant of a
+//                    different rule has no such argument
 //     definition-home=on
 //                    run the rule definition-home of the family definition
 //                    home on the header of the argument sentinel, and give
@@ -834,6 +839,7 @@ void walk_unit() {
     finish_live_borrows();
     finish_base_namespace();
     walk_fresh_brands();
+    finish_open_fields();
     finish_door_gates();
     finish_definition_home();
     judge_folded_names();
@@ -1468,6 +1474,8 @@ void report(bool can_add_dependencies) {
             report_option_end(finding);
         } else if (rule_of_finding == Rule::fresh_brand && !is_out) {
             report_fresh_brand(finding);
+        } else if (rule_of_finding == Rule::open_field_rule && !is_out) {
+            report_open_field(finding);
         } else if ((finding.kind == Kind::thread_bound_static || finding.kind == Kind::loan_key_static) && !is_out) {
             report_static_reach(finding);
         } else if (is_each_mode_kind(finding.kind) && !is_out) {
@@ -1564,6 +1572,7 @@ int plugin_init(plugin_name_args* plugin_info, plugin_gcc_version* version) {
     bool checks_specialization_home = false;
     bool checks_base_namespace = false;
     bool checks_fresh_brand = false;
+    bool checks_open_field = false;
     bool checks_definition_home = false;
     bool checks_narrowing_cast = false;
     bool checks_abi_boundary = false;
@@ -1652,6 +1661,14 @@ int plugin_init(plugin_name_args* plugin_info, plugin_gcc_version* version) {
                 return 1;
             }
             checks_fresh_brand = true;
+        } else if (key == "open-field") {
+            if (value != "on") {
+                error("quarantine: open-field is %qs; give open-field=on to run the rule open-field, or no such "
+                      "argument",
+                      value.c_str());
+                return 1;
+            }
+            checks_open_field = true;
         } else if (key == "definition-home") {
             if (value != "on") {
                 error("quarantine: definition-home is %qs; give definition-home=on to run the rule definition-home, "
@@ -1770,6 +1787,9 @@ int plugin_init(plugin_name_args* plugin_info, plugin_gcc_version* version) {
     }
     if (checks_fresh_brand) {
         register_fresh_brand(plugin_info->base_name);
+    }
+    if (checks_open_field) {
+        register_open_field(plugin_info->base_name);
     }
     if (checks_definition_home) {
         register_definition_home(plugin_info->base_name);

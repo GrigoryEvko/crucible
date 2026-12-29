@@ -1,0 +1,38 @@
+// An object with no initializer of a record of a C header.  The region of the header
+// covers the fields, and no region covers the object.
+
+#include "../include/record.h"
+
+namespace planted {
+
+void fill(record_of_c* record);
+
+int read_open_object() {
+    record_of_c record;
+    fill(&record);
+    return record.size;
+}
+
+int read_open_array() {
+    record_of_c records[2];
+    fill(&records[0]);
+    return records[1].size;
+}
+
+template <class T>
+int read_open_instance() {
+    T record;
+    fill(&record);
+    return record.size;
+}
+
+int read_closed_objects(int turn) {
+    record_of_c zeroed{};
+    record_of_c named = {.size = turn, .offset = 0};
+    record_of_c copied = zeroed;
+    static record_of_c kept;
+    fill(&kept);
+    return zeroed.size + named.size + copied.size + kept.size + read_open_instance<record_of_c>();
+}
+
+}  // namespace planted

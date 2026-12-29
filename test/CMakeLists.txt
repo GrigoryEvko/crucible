@@ -5934,6 +5934,12 @@ crucible_neg_compile_test(neg_vessel_meta_records_are_not_tensor_meta
     "no matching function for call to .raw_grad_fn_hash\\(const CrucibleMeta&\\)."
     "neg_vessel_meta_records_are_not_tensor_meta.cpp:22")
 
+# A field of a class of the C header has no initializer, so each object of it
+# must have one.
+crucible_neg_compile_test(neg_vessel_c_object_without_value
+    "this object has no initializer, and its class leaves a field with no value"
+    "scalar of CrucibleBoundScalar")
+
 # Only mint_gil_held makes the proof that the calling thread holds the GIL,
 # and the read of a storage by its address takes the proof.
 crucible_neg_compile_test(neg_vessel_gil_held_direct_construction

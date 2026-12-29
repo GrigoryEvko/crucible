@@ -1,0 +1,24 @@
+# Classes that no object can start bare: GCC deletes the default constructor, or two
+# constructors are ambiguous.  Such a class keeps no byte with no value, so none of its
+# fields is a finding.  Each array of an open class has an initializer.  The compile
+# collected collects at each chance, and it gives the same lines: no answer of the rule
+# depends on what GCC computed before or on the moment of a collection.  The lines are of
+# other rules: the header of C, the public fields and the private constructors.
+
+compile blocked src/blocked.cpp open-field=on
+exit blocked pass
+finding blocked quarantine region include/record.h:5:1 | C-HEADER[record-of-c](open-field)
+finding blocked quarantine opted-out include/record.h:7:9 | open-field record_of_c::size
+finding blocked quarantine opted-out include/record.h:8:9 | open-field record_of_c::offset
+finding blocked witness-roster unrostered-witness src/blocked.cpp:14:7 | planted::Key
+finding blocked escape-doors public-member src/blocked.cpp:19:9 | planted::Key::raw
+finding blocked proof-routes explicit-instantiation src/blocked.cpp:33:1 | explicit-instantiation: planted::also_between<int>(int)
+finding blocked witness-roster unrostered-witness src/blocked.cpp:46:7 | planted::DoorKey
+finding blocked witness-roster unrostered-witness src/blocked.cpp:60:7 | planted::Shy
+finding blocked escape-doors public-member src/blocked.cpp:67:9 | planted::Shy::raw
+finding blocked escape-doors public-member src/blocked.cpp:98:9 | planted::Ambiguous::raw
+finding blocked escape-doors public-member src/blocked.cpp:110:7 | planted::Small::value
+finding blocked escape-doors public-member src/blocked.cpp:142:11 | planted::HoldsCells::cells
+compile collected src/blocked.cpp open-field=on findings=blocked
+flag collected --param ggc-min-expand=0 --param ggc-min-heapsize=0
+exit collected pass

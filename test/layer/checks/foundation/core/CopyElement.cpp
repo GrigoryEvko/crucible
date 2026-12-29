@@ -2,6 +2,7 @@
 
 #include <foundation/core/CopyElement.h>
 
+#include <foundation/Quarantine.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/DataAddress.h>
 #include <foundation/core/HandoffSlot.h>
@@ -53,12 +54,14 @@ struct Empty {};
 using HoldsAddress = Record<int*, int>;
 // A class that is trivially copyable, although it deletes its copy
 // constructor or its assignment.
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[life-starts-with-bytes](open-field): the life of a class with a deleted copy starts with its bytes only with a trivial default constructor, so its field has no initializer")
 struct NoCopy {
     int value;
     NoCopy() = default;
     NoCopy(NoCopy const&) = delete;
     NoCopy& operator=(NoCopy const&) = default;
 };
+CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 struct NoAssignment {
     int const value = 0;
 };

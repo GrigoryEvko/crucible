@@ -1,0 +1,16 @@
+# Fields that need no initializer, because their type or each constructor gives each
+# byte a value: a class with a constructor, a reference, an empty class, a union with a
+# constructor, a delegating constructor, a base, a const field and the initializer
+# must_be_given.  An object of such a class, a closure and a scalar with a run-time
+# initializer give no line either.  A function that returns from each case of a switch has
+# no local.  A class with 48 levels of two equal fields ends in a short time, because the
+# rule keeps its answer for each class.  The five lines are of other rules, for the union
+# and for must_be_given.
+
+compile closed src/closed.cpp open-field=on
+exit closed pass
+finding closed proof-routes union src/closed.cpp:71:7 | union: Either
+finding closed escape-doors public-member src/closed.cpp:73:9 | planted::Either::left
+finding closed escape-doors public-member src/closed.cpp:74:11 | planted::Either::right
+finding closed quarantine base-std-entity src/closed.cpp:109:37 | foundation::core::must_be_given
+finding closed quarantine base-std-entity src/closed.cpp:110:37 | foundation::core::must_be_given

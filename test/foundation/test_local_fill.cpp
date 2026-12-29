@@ -18,6 +18,7 @@
 
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <foundation/Quarantine.h>
 #include <foundation/core/Report.h>
 #include <foundation/effects/Effect.h>
 
@@ -30,11 +31,13 @@ using ::local_fill_test::Parity;
 
 // The word of a local with no initializer that the writer left alone or
 // wrote.  The local has no initializer on purpose (the fill).
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[local-with-no-value](open-local): the test reads the fill that the build gives a local with no initializer")
 [[gnu::noipa]] std::uint32_t read_local(Parity parity) noexcept {
     std::uint32_t word;
     ::local_fill_test::write_when_odd(word, parity);
     return word;
 }
+CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 // The writer writes the local for an odd key, so the read gives its value.
 void test_a_written_local_holds_its_value(TestRunnerCtx const& test) {

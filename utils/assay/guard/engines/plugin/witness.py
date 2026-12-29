@@ -50,8 +50,8 @@ Keys of a compile
                     of utils/registry.txt, as for each compile of the tree
       build=PATH, stamps=PATH, stamp=TEXT, sentinel=PATH, not-standalone=PATH,
       library-records=on, must-consume=on, linear-shapes=on, specialization-home=on,
-      base-namespace=on, fresh-brand=on, definition-home=on, narrowing-cast=on,
-      abi-boundary=on
+      base-namespace=on, fresh-brand=on, open-field=on, definition-home=on,
+      narrowing-cast=on, abi-boundary=on
                     the plugin arguments, with no default.  A sentinel is
                     relative to the root, and each other PATH is a path of
                     the manifest.  Only a compile with library-records=on has
@@ -59,9 +59,9 @@ Keys of a compile
                     linear-shapes=on has the lines of the rules of the shapes
                     of the family linear, and only a compile with
                     must-consume=on, specialization-home=on,
-                    base-namespace=on, fresh-brand=on, definition-home=on,
-                    narrowing-cast=on or abi-boundary=on has the lines of
-                    that rule
+                    base-namespace=on, fresh-brand=on, open-field=on,
+                    definition-home=on, narrowing-cast=on or abi-boundary=on
+                    has the lines of that rule
     The value "-" gives no argument.
       out=no        no argument out.  By default the witness gives out=DIR, a
                     directory of its own, and reads the report file there
@@ -125,8 +125,8 @@ Derived diagnostics
     contract-specifier gives the error of the contract rule, a finding of the
     rules binding-hook, borrow-match and view-escape gives the start of its
     error, and a
-    finding of the rules specialization-home, base-namespace and fresh-brand,
-    of a scope kind of the rule brand-escape, of a sum kind or the kind
+    finding of the rules specialization-home, base-namespace, fresh-brand and
+    open-field, of a scope kind of the rule brand-escape, of a sum kind or the kind
     self-move of the rule must-consume, or of a kind of process-wide-state
     that is an error in each mode gives the text of its kind.  A
     finding at the line 0, a fact of all the unit, gives an error with no
@@ -254,6 +254,7 @@ PLUGIN_KEYS = (
     "specialization-home",
     "base-namespace",
     "fresh-brand",
+    "open-field",
     "definition-home",
     "narrowing-cast",
     "abi-boundary",
@@ -369,6 +370,14 @@ FRESH_ERRORS = {
     "that it holds: {entity}",
     "named-brand": "no parameter pack stands before a fresh brand, so an explicit template argument names a brand that "
     "the caller holds: {entity}",
+}
+# The rule open-field, and the start of the error of each of its kinds (the errors of
+# utils/tools/quarantine/initializer.cpp).  Each finding of the rule is an error in each mode.
+OPEN_FIELD_RULE = "open-field"
+OPEN_ERRORS = {
+    "open-field": "this field has no initializer, and an object of the class can keep it with no value: {entity}",
+    "open-object": "this object has no initializer, and its class leaves a field with no value: {entity}",
+    "open-local": "this local has no initializer, so a read can find no value: {entity}",
 }
 # The error of the plugin after a refused rule table.
 FAILED_PLUGIN = "failed to initialize plugin"
@@ -920,6 +929,8 @@ def derived_errors(findings: Iterable[plugin_sections.Finding], is_error_mode: b
             errors.append((place, STATIC_ERRORS[finding.kind].format(entity=finding.entity)))
         elif finding.rule == FRESH_BRAND_RULE and finding.kind in FRESH_ERRORS:
             errors.append((place, FRESH_ERRORS[finding.kind].format(entity=finding.entity)))
+        elif finding.rule == OPEN_FIELD_RULE and finding.kind in OPEN_ERRORS:
+            errors.append((place, OPEN_ERRORS[finding.kind].format(entity=finding.entity)))
         else:
             errors.append((place, f"{QUARANTINE_PREFIX}{finding.kind} {finding.entity};"))
     return errors

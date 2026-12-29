@@ -677,10 +677,13 @@ Every edit checks all eight. No exceptions. No "fix it later." The axiom violate
 
 **Cost of violation:** undefined behavior, heisenbug, info leak.
 
-**Compiler enforcement:** P2795R5 erroneous behavior + `-ftrivial-auto-var-init=zero` + `-Werror=uninitialized` + `-Wanalyzer-use-of-uninitialized-value`.
+**Compiler enforcement:** P2795R5 erroneous behavior + `-ftrivial-auto-var-init=zero` + `-Werror=uninitialized` + `-Wanalyzer-use-of-uninitialized-value` + the rule `open-field`.
+
+**The rule `open-field`.** The quarantine plugin refuses a field that can keep a byte with no value (`utils/tools/quarantine/initializer.cpp`). The type of such a field is a scalar, or a class with such a field. The field has no initializer. No user wrote the default constructor of its class, or a constructor does not name the field before its body. The plugin judges a template for each instance. It also refuses a local such as `Header header;` of a class with such a field, because a class of a C header can hold no initializer. It refuses a local such as `int value;` too, because GCC does not see a read of it on each path. A field whose type gives each byte a value needs no initializer: a reference, an empty class, and a class whose constructor does so. Each finding is an error in each build, and a region covers it only by the name of the kind. The rule does not judge a padding byte, the second half of this axiom, and it does not judge a union or raw memory.
 
 **Discipline:**
-- Every struct field has NSDMI (non-static data-member initializer): `T field = sentinel_value;`.
+- A field that can keep a byte with no value has one of three forms: `must_be_given` or a constructor that takes the value, `const`, and a first value. The header `include/foundation/core/MustBeGiven.h` tells what each one refuses and when each one is right.
+- A local that each case of a switch fills takes no first value, because `= 0` hides a case that forgets it. Return the value from each case of a function of its own, and GCC refuses a case with no return (`compute_own_hash` of `include/crucible/MerkleDag.h`).
 - Padding is explicit: `uint8_t pad[N]{};` never bare arrays.
 - Stack aggregates: `RegionNode r{};` always, never `RegionNode r;`.
 - C arrays of strong IDs: default ctor of the strong ID initializes (e.g. `MetaIndex::none()` → `UINT64_MAX`).

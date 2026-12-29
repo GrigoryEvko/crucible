@@ -1,0 +1,37 @@
+// A local of a scalar type with no initializer.
+
+namespace planted {
+
+enum class Turn : unsigned char {
+    none,
+};
+
+int read_on_one_path(bool is_set) {
+    int value;
+    if (is_set) value = 4;
+    return value;
+}
+
+int read_open_array(bool is_set) {
+    int cells[3];
+    if (is_set) cells[1] = 4;
+    return cells[1];
+}
+
+template <class T>
+T read_open_instance(bool is_set) {
+    T value;
+    if (is_set) value = T{};
+    return value;
+}
+
+int read_closed_locals(bool is_set) {
+    int given = 4;
+    int zeroed{};
+    int cells[2] = {1, 2};
+    int const* first = cells;
+    for (int position = 0; position < 2; ++position) zeroed += first[position];
+    return given + zeroed + read_open_instance<int>(is_set) + static_cast<int>(read_open_instance<Turn>(is_set));
+}
+
+}  // namespace planted

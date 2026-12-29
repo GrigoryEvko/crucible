@@ -1,0 +1,98 @@
+// Constructors that leave a field with no value, although the class cannot start bare
+// or although GCC calls a constructor for the object.
+
+#include "../include/record.h"
+
+namespace planted {
+
+class Word {
+public:
+    Word() : raw_{0} {}
+    explicit Word(int raw) : raw_{raw} {}
+    int raw() const { return raw_; }
+
+private:
+    int raw_;
+};
+
+// An inherited constructor fills the base only.
+struct Base {
+    explicit Base(int first) : first_{first} {}
+    int first_;
+};
+struct Inherits : Base {
+    using Base::Base;
+    int extra;
+    int closed = 0;
+};
+
+// The source defaults the constructor out of the class, so GCC gives no value.
+struct Defaulted {
+    Defaulted();
+    int count;
+};
+Defaulted::Defaulted() = default;
+
+// A copy constructor of the source forgets a field.
+struct Copied {
+    Copied() : right{0} {}
+    Copied(Copied const& other) : left{other.left} {}
+    int left = 0;
+    int right;
+};
+struct Moved {
+    Moved() = default;
+    Moved(Moved const&) = default;
+    Moved(Moved&& other) : left{other.left}, right{other.right} { other.left = 0; }
+    int left = 0;
+    int right = 0;
+};
+
+// GCC calls the constructor that no user wrote, and it fills only the word.
+struct WithRecord {
+    Word word;
+    record_of_c record{};
+};
+struct Mixed : record_of_c {
+    Word word;
+};
+
+// A constructor leaves the base open, also a copy constructor and one that the source
+// defaults out of the class.
+struct OverRecord : record_of_c {
+    OverRecord() {}
+    explicit OverRecord(int given) : record_of_c{given, 4} {}
+    OverRecord(OverRecord const&) {}
+};
+struct LaterOverRecord : record_of_c {
+    LaterOverRecord();
+};
+LaterOverRecord::LaterOverRecord() = default;
+
+// The inherited constructor fills its own base and not the one beside it.
+struct InheritsBeside : Base, record_of_c {
+    using Base::Base;
+};
+
+// GCC calls the constructor that no user wrote for each element of the field.
+struct HoldsCells {
+    HoldsCells() {}
+    explicit HoldsCells(Mixed const& given) : cells{given, given} {}
+    Mixed cells[2];
+};
+
+int use(int turn) {
+    Mixed open;
+    Mixed zeroed{};
+    Mixed built = Mixed();
+    Mixed const cells[2]{};
+    WithRecord closed;
+    Moved from;
+    Moved const moved{static_cast<Moved&&>(from)};
+    Copied const copied{Copied{}};
+    return open.size + zeroed.size + built.size + cells[1].size + closed.record.size + moved.right + copied.right
+         + Inherits{turn}.extra + Defaulted{}.count + OverRecord{}.size + OverRecord{turn}.size + LaterOverRecord{}.size
+         + InheritsBeside{turn}.size + HoldsCells{}.cells[1].size + HoldsCells{zeroed}.cells[1].size;
+}
+
+}  // namespace planted

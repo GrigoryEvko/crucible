@@ -1,0 +1,10 @@
+#pragma once
+
+// A record that a C compiler reads too, so its fields hold no initializer.
+#include <foundation/Quarantine.h>
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("C-HEADER[record-of-c](open-field): a C compiler reads the record, and C has no initializer of a field.  The rule refuses each object of it with no initializer")
+struct record_of_c {
+    int size;
+    int offset;
+};
+CRUCIBLE_END_I_KNOW_WHAT_IM_DOING

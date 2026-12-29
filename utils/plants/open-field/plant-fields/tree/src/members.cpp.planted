@@ -1,0 +1,50 @@
+// Classes below two levels of templates.  GCC lists the instance of a member template
+// below an instance of the class around it.
+
+namespace planted {
+
+template <class T>
+struct Pool {
+    template <class U>
+    struct Slot {
+        U* next;
+        T held = T{};
+        struct Deep {
+            U deep;
+        };
+        template <class V>
+        struct Deeper {
+            V deeper;
+        };
+    };
+    template <class U>
+    struct Slot<U*> {
+        U* address;
+    };
+    struct Plain {
+        template <class U>
+        struct Below {
+            U below;
+        };
+    };
+};
+
+template <class T>
+struct Closed {
+    template <class U>
+    struct Slot {
+        U value{};
+    };
+};
+
+int use(int turn) {
+    Pool<int>::Slot<int> const slot{&turn};
+    Pool<int>::Slot<int*> const address{&turn};
+    Pool<int>::Slot<int>::Deep const deep{turn};
+    Pool<int>::Slot<int>::Deeper<int> const deeper{turn};
+    Pool<int>::Plain::Below<int> const below{turn};
+    Closed<int>::Slot<int> const closed{};
+    return *slot.next + *address.address + deep.deep + deeper.deeper + below.below + closed.value;
+}
+
+}  // namespace planted

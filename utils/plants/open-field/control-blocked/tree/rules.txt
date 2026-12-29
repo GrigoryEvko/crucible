@@ -1,0 +1,8 @@
+# The rule table of the control control-blocked of the rule open-field.  The files are of a
+# base layer, so no other rule reads their raw types, and the header of C has a region.
+
+layer low 0 src/ include/
+
+allow low <foundation/Quarantine.h>
+
+region C-HEADER: include/ | the planted header that a C compiler reads too

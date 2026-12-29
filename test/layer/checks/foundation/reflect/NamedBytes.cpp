@@ -3,6 +3,7 @@
 #include <foundation/reflect/NamedBytes.h>
 
 #include <foundation/ByteSeal.h>
+#include <foundation/Quarantine.h>
 
 #include <cstdint>
 
@@ -49,10 +50,12 @@ struct Sealed {
 static_assert(NamedBytes<Sealed>);
 
 // A member with no initializer breaks the second half of the gate.
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[member-with-no-value](open-field): the gate must refuse a member with no initializer, so this class has one, and no code builds an object of it")
 struct Uninitialized {
     std::uint64_t word;
     std::uint64_t other = 0;
 };
+CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 static_assert(names_each_byte<Uninitialized>() && !initializes_each_member<Uninitialized>());
 static_assert(!NamedBytes<Uninitialized>);
 

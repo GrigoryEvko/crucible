@@ -1116,6 +1116,25 @@ foundation_neg_compile_test(neg_reflect_bits_to_string_null_buffer_with_capacity
   "call to non-.constexpr. function .void foundation::detail::fail_invariant"
   "foundation::reflect::bits_to_string<\\{anonymous\\}::Signal>\\(.*, 0, 100\\)"
   "foundation/reflect/Enumerate\\.h:[0-9]+:[0-9]+: note: in expansion of macro .CRUCIBLE_FATAL_INVARIANT.")
+# The rule open-field refuses a field, an object and a local that can keep a byte
+# with no value (utils/tools/quarantine/initializer.cpp).  The fixture
+# neg_vessel_c_object_without_value holds the object of a class of the C header.
+foundation_neg_compile_test(neg_open_field_of_a_class_with_no_constructor
+  "neg_open_field_of_a_class_with_no_constructor\\.cpp:8:[0-9]+: error: this field has no initializer, and an object of the class can keep it with no value: .*Limit::count"
+  "plain class: write a constructor that takes the value.  Class template: write .must_be_given."
+  "Do not write .= nullptr. only to end this error.  foundation/core/MustBeGiven\\.h tells what each form")
+foundation_neg_compile_test(neg_open_field_after_a_constructor
+  "neg_open_field_after_a_constructor\\.cpp:8:[0-9]+: error: this field has no initializer, and an object of the class can keep it with no value: .*Limit::count_ after this constructor"
+  "name each field and each base in the member initializers, before the body")
+foundation_neg_compile_test(neg_open_object_in_an_instance
+  "neg_open_object_in_an_instance\\.cpp:18:[0-9]+: error: this object has no initializer, and its class leaves a field with no value: records of RecordOfC"
+  "so that each byte has a value before the first read")
+foundation_neg_compile_test(neg_open_local_on_one_path
+  "neg_open_local_on_one_path\\.cpp:7:[0-9]+: error: this local has no initializer, so a read can find no value: limit of int"
+  "declare the local where its value is known")
+foundation_neg_compile_test(neg_open_local_array
+  "neg_open_local_array\\.cpp:7:[0-9]+: error: this local has no initializer, so a read can find no value: cells of"
+  "declare the local where its value is known")
 # must_be_given is the initializer of a field that each builder gives.  A builder
 # that leaves the field out, an object with no initializer, and a use in a class
 # that is no template do not compile.
@@ -1127,7 +1146,7 @@ foundation_neg_compile_test(neg_core_must_be_given_no_initializer
   "a caller gives this field")
 foundation_neg_compile_test(neg_core_must_be_given_in_a_plain_class
   "neg_core_must_be_given_in_a_plain_class\\.cpp:10:[0-9]+: error: use of deleted function .consteval Field foundation::core::must_be_given\\(\\)"
-  "In a class that is no template, make the field const, or give the class a constructor")
+  "In a class that is no template, write a constructor that takes the value")
 # A row of a pin table gives each of its fields, which are const.
 foundation_neg_compile_test(neg_reflect_enum_value_pin_leaves_out_value
   "missing initializer for member .foundation::reflect::enum_value_pin<neg_reflect_enum_value_pin_leaves_out_value_types::Phase>::value."

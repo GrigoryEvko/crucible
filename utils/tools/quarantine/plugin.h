@@ -46,6 +46,9 @@
 //         fresh_brand.cpp  the family fresh brand: the template parameters of a
 //                          mint whose default is a closure, for the rule
 //                          fresh-brand
+//         initializer.cpp  the family open field: each field and each local that
+//                          can keep a byte with no value, for the rule
+//                          open-field
 //         binding.cpp      the family binding hook: each call of the hook
 //                          of a structured binding, for the rule
 //                          binding-hook
@@ -2523,6 +2526,14 @@ void report_specialization(const Finding& finding);
 void register_fresh_brand(const char* plugin_name);
 void walk_fresh_brands();
 void report_fresh_brand(const Finding& finding);
+
+// initializer.cpp: the family open field, the rule open-field.
+// finish_open_fields() reads each instance of each class template of the unit at its
+// end, and report_open_field() gives the error of one finding of the rule that no
+// region opts out (the errors).
+void register_open_field(const char* plugin_name);
+void finish_open_fields();
+void report_open_field(const Finding& finding);
 
 // gate.cpp: the family door gate, the kind ungated-body of the rule
 // must-consume.  finish_door_gates() reads each door that the sentinel unit
