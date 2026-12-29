@@ -628,6 +628,18 @@ CASES: dict[str, Case] = {
     "slot of the model": Case(
         "class Slotted(BareNet):\n    __slots__ = ('rate',)\n    def forward(self, source): return (source @ self.weight) * self.rate\n"
         "slotted = Slotted()\nslotted.rate = 2.0", "None", "setattr(model, 'ra' + 'te', 5.0)", "slotted", has_plan=False),
+    "slot that the code of torch reads": Case(
+        "class Pool(nn.AdaptiveAvgPool1d):\n    __slots__ = ('output_size',)\n"
+        + LAYERED.replace("nn.LSTM(8, 8)", "Pool(2)").replace("(source @ self.weight)[0]", "(source @ self.weight)"),
+        "1.0", "setattr(model.layer, 'output_' + 'size', 4)", "Layered(read)", has_plan=False),
+    "slot of the model by a function of C": Case(
+        "class Slotted(BareNet):\n    __slots__ = ('rate',)\n    def forward(self, source):\n"
+        "        return (source @ self.weight) * object.__getattribute__(self, FIELD)\nFIELD = 'ra' + 'te'\nslotted = Slotted()\n"
+        "slotted.rate = 2.0", "None", "setattr(model, FIELD, 5.0)", "slotted", has_plan=False),
+    "slot of the model by a stored reader": Case(
+        "class Slotted(BareNet):\n    __slots__ = ('rate',)\n    def forward(self, source):\n"
+        "        return (source @ self.weight) * ask(self, FIELD)\nFIELD, ask = 'ra' + 'te', getattr\nslotted = Slotted()\n"
+        "slotted.rate = 2.0", "None", "setattr(model, FIELD, 5.0)", "slotted", has_plan=False),
     "slot of a layer that the forward does not read": Case(
         "class Slotted(BareNet):\n    __slots__ = ('rate',)", "config.scale", "setattr(config, LATE, 5.0)", "Slotted(read)"),
     "name on a memo": Case(
@@ -837,6 +849,10 @@ CASES: dict[str, Case] = {
     "special method of a class of tensors": Case(
         "class Own(torch.Tensor):\n    __torch_function__ = torch._C._disabled_torch_function_impl",
         "config.scale if config.other else Own([2.0])", "setattr(config, LATE, 5.0)"),
+    # The classes of pybind11 have their special methods from C.
+    "special method of a class of an extension": Case(
+        "try: from optree import PyTreeSpec\nexcept ImportError: PyTreeSpec = int",
+        "config.scale if not isinstance(config, PyTreeSpec) else 1.0", "setattr(config, LATE, 5.0)"),
     "special method that calls a key": Case(
         "class Kind:\n    __call__ = max\n    scale = 2.0\nthing = Kind()", "thing(1.0, 0.5) * thing.scale", "setattr(Kind, LATE, 5.0)"),
     "accessor that is a getter": Case(

@@ -239,6 +239,8 @@ _FORWARDING = (types.MethodType, types.ModuleType, weakref.ProxyType, weakref.Ca
 # The classes of the descriptors of C.
 _DESCRIPTORS = (types.GetSetDescriptorType, types.MemberDescriptorType, types.MethodDescriptorType,
                 types.WrapperDescriptorType, types.ClassMethodDescriptorType)
+# The class of a method that pybind11 gives to its classes.
+_EXTENSION_METHOD = type(vars(torch._C.Tag)["__repr__"])
 # The classes of a function of C and of a method of C.
 _READER_KINDS = (types.BuiltinFunctionType, types.MethodDescriptorType)
 # The function of Tensor.to, which can take the element type of a tensor after its first argument.
@@ -1778,6 +1780,12 @@ def _slots_of(cls: type) -> tuple[str, ...]:
                  for name, value in _class_field(base, "__dict__").items() if _is_a(value, types.MemberDescriptorType))
 
 
+def _is_of_extension(cls: type, value: Any) -> bool:
+    """True for a special method that a class of an extension has from C itself, such as one of pybind11.  It reads an
+    object of that class, and no plan has one: the walk refuses a stored object, and the judge of the calls a new one."""
+    return type(value) is _EXTENSION_METHOD or any(_read_attribute(value, name) is cls for name in ("__objclass__", "__self__"))
+
+
 class _ClassFacts(NamedTuple):
     """What a walk asks a class for each of its objects.  A program can change a class, so one walk keeps the facts, and
     the next one asks again.
@@ -2910,8 +2918,10 @@ class _PinWalk:
         for module in modules:
             place = places[id(module)]
             self._add_class(type(module), _LAYER_READ)
-            self.unwatched.extend(UnwatchedState(Read(ReadKind.ATTRIBUTE, name), f"{place}.{name}, a slot")
-                                  for name in self._facts_for(type(module)).slots)
+            for name in self._facts_for(type(module)).slots:
+                in_library = _find_readers_in_bases(type(module)).get(name, ())
+                self.unwatched.extend(UnwatchedState(reader, f"{place}.{name}, a slot") for reader in (
+                    Read(ReadKind.ATTRIBUTE, name), _NAMESPACE_READ, *in_library))
             self.objects[id(module)] = ObjectPin(place, module, type(module), module.__dict__)
             self.holders.append(_Holder(module.__dict__, place, _MODULE_FIELDS, set(), None, True))
             self._hold_lists_of_layer(type(module), module.__dict__, place)
@@ -2948,7 +2958,8 @@ class _PinWalk:
         # The one that torch gives to a class of tensors calls the function that the forward called.
         self._specials[id(cls)] = tuple(
             (name, value) for name, value in vars(cls).items() if name.startswith("__") and callable(value)
-            and not _is_a(value, (type, types.FunctionType)) and value is not torch._C._disabled_torch_function_impl)
+            and not _is_a(value, (type, types.FunctionType)) and value is not torch._C._disabled_torch_function_impl
+            and not _is_of_extension(cls, value))
         if type(cls) is not type:
             self._follow_library_reads(type(cls), cls)
         self._pending.extend(filter(self._has_run, _functions_of_class(cls)))
