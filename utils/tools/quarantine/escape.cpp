@@ -1033,7 +1033,7 @@ enum class Lend : std::uint8_t {
 // (is_one_byte_type) names the bytes of an object.  Under the byte reading
 // each_object it names the bytes of each object: at a parameter that takes an
 // object of each class (takes_object_of_each_class), as bytes(local) does, at
-// a byte borrow that a call carries on, as mint_foreign_text(bytes(local))
+// a byte borrow that a call carries on, as mint_text_of_bytes(bytes(local))
 // does, and at a char or byte pointer that a cast makes from the address of an
 // object of another type.  At each other place a character target names
 // characters, so a text or a format names no int.  But it names no object of
