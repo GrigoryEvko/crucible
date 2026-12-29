@@ -278,8 +278,8 @@ class Sub(Base):
 """
 
 
-# A class with 1,000 functions, and one of them.
-MANY_FUNCTIONS = ("class Kind:\n    pass\nfor place in range(1000): setattr(Kind, f'step{place}', lambda self: 1.0)\n"
+# A class with 900 functions, and one of them.
+MANY_FUNCTIONS = ("class Kind:\n    pass\nfor place in range(900): setattr(Kind, f'step{place}', lambda self: 1.0)\n"
                   "read = Kind.step3")
 # A model with many ops that reads the name of that function.
 DEEP = ("\nclass Deep(BareNet):\n    def forward(self, source):\n"
@@ -989,8 +989,9 @@ CASES: dict[str, Case] = {
         MANY_FUNCTIONS, "2.0 if read.__name__ == '<lambda>' and Kind else 3.0", "setattr(read, '__na' + 'me__', 'x')", has_plan=False),
     "silent name of one of many functions beside many ops": Case(
         MANY_FUNCTIONS + DEEP, "None", "setattr(read, '__na' + 'me__', 'x')", "Deep()"),
+    # Such a model gets a walk of the code that ran, and a function that did not run and that nothing reads has no name there.
     "silent name of one of too many functions": Case(
-        MANY_FUNCTIONS.replace("1000", "4200") + DEEP, "None", "setattr(read, '__na' + 'me__', 'x')", "Deep()", has_plan=False),
+        MANY_FUNCTIONS.replace("900", "4200") + DEEP, "None", "setattr(read, '__na' + 'me__', 'x')", "Deep()"),
     "memo that is full": Case(
         "@functools.lru_cache(maxsize=2)\ndef recall(_key):\n    return config.scale\nrecall(0), recall(1)", "recall(0)",
         "setattr(config, LATE, 5.0), recall(1), recall(2)", has_plan=False),

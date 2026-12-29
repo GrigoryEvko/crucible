@@ -844,6 +844,8 @@ EAGER_REASONS: dict[str, EagerReason] = {
     "recorder": EagerReason("another trace of Python code runs, such as a debugger or a coverage tool, and the forward "
                             "computes a name for getattr", CALLS_TO_REASON),
     "getattr": EagerReason("the forward computes another name for getattr in each call", CALLS_TO_REASON),
+    "unknown code": EagerReason("the forward runs other code in each call, and the walk of its Python state takes only the "
+                                "code that an earlier call ran", CALLS_TO_REASON),
     "missed names": EagerReason("a class of tensors came into the process during the forward, or code changed how "
                                 "Python reads a tensor, so the session did not see each name that the forward asks of "
                                 "its tensors", CALLS_TO_REASON),
@@ -4006,6 +4008,8 @@ class CrucibleNative:
         # True once code of a library computed a name with no recorder, and once such code read a whole namespace.
         needs_recorder: list[bool] = [False]
         needs_namespaces: list[bool] = [False]
+        # The code that the traced forwards ran, for a model whose walk of all code is too large, else None.
+        known_codes: list[frozenset[types.CodeType] | None] = [None]
         # True once the first plan of the session wrote its warning, and once an error of the session did.
         is_announced: list[bool] = [False]
         has_told_error: list[bool] = [False]
@@ -4236,8 +4240,8 @@ class CrucibleNative:
                 if has_missed[0] and not pace_of_misses.should_verify(0):
                     return run(*args)
             session_hooks = frozenset(handle.id for handle in self._hook_handles)
-            pins = (ReplayPins(model, session_hooks, frozenset(learned), needs_namespaces[0]) if region != 0
-                    else None)
+            pins = (ReplayPins(model, session_hooks, frozenset(learned), needs_namespaces[0], known_codes[0])
+                    if region != 0 else None)
             if pins is not None and not module.has_plain_classes(*pins.bound):
                 reasons.note("subclass")
                 return run(*args)
@@ -4313,6 +4317,12 @@ class CrucibleNative:
             region_inputs.note_iteration(region, call_input)
             if ReplayPins.has_foreign_hooks(model, session_hooks):
                 reasons.note("hooks")
+                return result
+            known_codes[0] = pins.ran
+            unknown = pins.unknown_codes(trace)
+            if unknown:
+                known_codes[0] |= unknown
+                reasons.note("unknown code")
                 return result
             if not pins.learn(asked):
                 reasons.note("getattr")
