@@ -286,3 +286,28 @@ error captures src/captures.cpp:93 | this function stores a borrow of the local 
 error captures src/captures.cpp:101 | this function stores a borrow of the parameter part into the capture keeper, and the borrowed object can end before the object that keeps the borrow
 error captures src/captures.cpp:133 | this function stores a borrow of the parameter part into the closure object, and the borrowed object can end before the object that keeps the borrow
 error captures src/captures.cpp:143 | this function stores a borrow of the local local into the closure object, and the borrowed object can end before the object that keeps the borrow
+
+# In the unit pointer_names a pointer names the place of the store, and a call or an address
+# gave that pointer: a row that a table finds, the address of a member, a name of a structured
+# binding, a door behind a door and a table behind a local pointer.  A const std::unique_ptr
+# gives its object for writing too.  Each store of a View of a local is an error.
+
+compile pointer_names src/pointer_names.cpp errors=pointer_names
+flag pointer_names -freflection
+exit pointer_names fail
+finding pointer_names quarantine raw-pointer-object src/pointer_names.cpp:27:12 | find
+finding pointer_names quarantine raw-pointer-object src/pointer_names.cpp:34:12 | point_table
+finding pointer_names quarantine std-object src/pointer_names.cpp:37:43 | std::unique_ptr
+finding pointer_names quarantine std-entity src/pointer_names.cpp:37:69 | std::unique_ptr::operator*
+finding pointer_names quarantine raw-pointer-object src/pointer_names.cpp:41:18 | found
+finding pointer_names view-escape stored-borrow src/pointer_names.cpp:43:27 | borrow of the local local into the parameter table
+finding pointer_names quarantine raw-pointer-object src/pointer_names.cpp:48:17 | pointer
+finding pointer_names view-escape stored-borrow src/pointer_names.cpp:50:23 | borrow of the local local into the parameter table
+finding pointer_names quarantine raw-pointer-object src/pointer_names.cpp:55:18 | row
+finding pointer_names view-escape stored-borrow src/pointer_names.cpp:57:23 | borrow of the local local into the parameter table
+finding pointer_names view-escape stored-borrow src/pointer_names.cpp:63:53 | borrow of the local local into the parameter outer
+finding pointer_names view-escape stored-borrow src/pointer_names.cpp:68:50 | borrow of the local local into the parameter outer
+finding pointer_names quarantine raw-pointer-object src/pointer_names.cpp:73:18 | table
+finding pointer_names view-escape stored-borrow src/pointer_names.cpp:74:36 | borrow of the local local into the parameter outer
+finding pointer_names quarantine std-object src/pointer_names.cpp:77:63 | std::unique_ptr
+finding pointer_names view-escape stored-borrow src/pointer_names.cpp:79:35 | borrow of the local local into the parameter owner

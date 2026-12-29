@@ -1,0 +1,90 @@
+// A call takes a const local and gives a reference or a pointer with no const to a part of
+// it: a class that owns its run through a std::unique_ptr, a const_cast in the callee, a
+// const std::unique_ptr, an element with a mutable member and a closure that owns its
+// object.  The part ends with the local, whatever the const says.  So each return of it and
+// each store of it into an object of the caller is an error.
+#include <memory>
+#include <vector>
+
+namespace planted {
+
+struct Numbers {
+    std::unique_ptr<int[]> run{};
+
+    int* data() const noexcept { return run.get(); }
+    int& first() const noexcept { return run[0]; }
+};
+
+struct Counter {
+    mutable int count = 7;
+
+    int& cell() const noexcept { return count; }
+};
+
+struct Plain {
+    int count = 7;
+};
+
+struct Kept {
+    int* at = nullptr;
+};
+
+int& thaw(Plain const& plain) noexcept { return const_cast<int&>(plain.count); }
+
+int* address_of(Plain const& plain) noexcept { return const_cast<int*>(&plain.count); }
+
+int& open(std::unique_ptr<int> const& owner) noexcept { return *owner; }
+
+int& first_of(std::vector<Counter> const& counters) noexcept { return counters[0].cell(); }
+
+int& give_the_target_of_a_member() noexcept {
+    Numbers const numbers{};
+    return *numbers.data();
+}
+
+int& give_an_element_of_a_member() noexcept {
+    Numbers const numbers{};
+    return numbers.first();
+}
+
+int& give_a_thawed_member() noexcept {
+    Plain const plain{};
+    return thaw(plain);
+}
+
+int& give_the_object_of_an_owner() noexcept {
+    std::unique_ptr<int> const owner{};
+    return open(owner);
+}
+
+int& give_a_mutable_member() noexcept {
+    std::vector<Counter> const counters(1);
+    return first_of(counters);
+}
+
+int& give_the_object_of_a_closure() noexcept {
+    auto const owned = [owner = std::unique_ptr<int>{}]() noexcept -> int& { return *owner; };
+    return owned();
+}
+
+int* give_the_run_of_a_member() noexcept {
+    Numbers const numbers{};
+    return numbers.data();
+}
+
+int* give_a_thawed_address() noexcept {
+    Plain const plain{};
+    return address_of(plain);
+}
+
+void keep_the_run_of_a_member(Kept& kept) noexcept {
+    Numbers const numbers{};
+    kept.at = numbers.data();
+}
+
+void keep_a_thawed_address(Kept& kept) noexcept {
+    Plain const plain{};
+    kept.at = address_of(plain);
+}
+
+}  // namespace planted

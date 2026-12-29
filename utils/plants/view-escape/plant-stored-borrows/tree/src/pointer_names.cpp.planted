@@ -1,0 +1,82 @@
+// A pointer names the place of the store, and a call or an address gave that pointer: the
+// row that a table finds, the address of a member, a name of a structured binding over the
+// row, a door behind a door, and a table behind a local pointer.  A const std::unique_ptr
+// gives its object for writing too.  A View of the own array of the body goes into each
+// place.
+#include <foundation/core/Array.h>
+#include <foundation/core/Region.h>
+
+#include <memory>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using View = fc::View<int const>;
+using Numbers = fc::FixedArray<int, 4>;
+
+struct Entry {
+    View kept{};
+    unsigned long key = 0;
+};
+
+struct Table {
+    Entry left{};
+    Entry right{};
+
+    Entry* find(unsigned long key) noexcept { return left.key == key ? &left : &right; }
+    Entry& at(unsigned long key) noexcept { return left.key == key ? left : right; }
+};
+
+struct Outer {
+    Table table{};
+
+    Table* point_table() noexcept { return &table; }
+};
+
+Entry& open(std::unique_ptr<Entry> const& owner) noexcept { return *owner; }
+
+void store_in_a_found_row(Table& table) noexcept {
+    Numbers const local{};
+    Entry* const found = table.find(1);
+    Entry& row = *found;
+    row.kept = local.view();
+}
+
+void store_behind_an_address(Table& table) noexcept {
+    Numbers const local{};
+    View* const pointer = &table.left.kept;
+    View& name = *pointer;
+    name = local.view();
+}
+
+void store_in_a_bound_member(Table& table) noexcept {
+    Numbers const local{};
+    Entry* const row = &table.left;
+    auto& [kept, key] = *row;
+    kept = local.view();
+    key = 1;
+}
+
+void store_behind_two_arrows(Outer& outer) noexcept {
+    Numbers const local{};
+    outer.point_table()->find(1)->kept = local.view();
+}
+
+void store_behind_a_door_of_a_pointer(Outer& outer) noexcept {
+    Numbers const local{};
+    outer.point_table()->at(1).kept = local.view();
+}
+
+void store_in_a_table_behind_a_local_pointer(Outer& outer) noexcept {
+    Numbers const local{};
+    Table* const table = &outer.table;
+    table->at(1).kept = local.view();
+}
+
+void store_behind_a_const_owner(std::unique_ptr<Entry> const& owner) noexcept {
+    Numbers const local{};
+    open(owner).kept = local.view();
+}
+
+}  // namespace planted

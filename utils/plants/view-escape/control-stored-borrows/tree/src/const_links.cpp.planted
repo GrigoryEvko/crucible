@@ -1,0 +1,99 @@
+// A View of a local goes into a local, which is correct, and a call beside the store takes an
+// object of the caller through a const link.  A record keeps a pointer to its const parent
+// and gives itself back.  A key keeps a const reference to an entry.  A closure captures an
+// entry by a const reference.  A table takes an entry that the caller gives up.  No such
+// argument gives a place for writing.
+#include <foundation/core/Array.h>
+#include <foundation/core/Region.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using View = fc::View<int const>;
+using Numbers = fc::FixedArray<int, 4>;
+
+struct Record {
+    Record const* parent = nullptr;
+    View inputs{};
+
+    Record& under(Record const& above) noexcept {
+        parent = &above;
+        return *this;
+    }
+    Record& beside(Record const* other) noexcept {
+        parent = other->parent;
+        return *this;
+    }
+};
+
+struct Pair {
+    Record left{};
+    Record right{};
+};
+
+struct Entry {
+    View kept{};
+    unsigned long key = 0;
+};
+
+struct Query {
+    Entry const& like;
+};
+
+struct Table {
+    Entry left{};
+    Entry right{};
+
+    Entry& at(Query const& query) noexcept { return left.key == query.like.key ? left : right; }
+    Entry& at_value(Query query) noexcept { return left.key == query.like.key ? left : right; }
+};
+
+Entry& put(Table& table, Entry&& entry) noexcept {
+    table.left = std::move(entry);
+    return table.left;
+}
+
+Record& left_child(Pair& pair, Record const& above) noexcept { return pair.left.under(above); }
+
+template <class Accepts>
+Entry& find_entry(Table& table, Accepts accepts) noexcept {
+    return accepts(table.left) ? table.left : table.right;
+}
+
+unsigned long store_in_a_linked_record(Record& above) noexcept {
+    Numbers const local{};
+    Record record{};
+    record.under(above).inputs = local.view();
+    record.beside(&above).inputs = local.view();
+    Record& name = record.under(above);
+    name.inputs = local.view();
+    Pair pair{};
+    left_child(pair, above).inputs = local.view();
+    for (Record* const each : {&pair.left, &pair.right})
+        each->under(above).inputs = local.view();
+    return record.inputs.size() + pair.right.inputs.size();
+}
+
+unsigned long store_beside_a_key_with_a_reference(Entry const& like, Entry& entry) noexcept {
+    Numbers const local{};
+    Table table{};
+    table.at(Query{like}).kept = local.view();
+    table.at_value(Query{like}).kept = local.view();
+    put(table, std::move(entry)).kept = local.view();
+    find_entry(table, [&like](Entry const& row) { return row.key == like.key; }).kept = local.view();
+    return table.left.kept.size();
+}
+
+unsigned long store_behind_a_local_pointer(View value) noexcept {
+    Numbers const local{};
+    View mine = value;
+    View* const pointer = &mine;
+    View& name = *pointer;
+    name = local.view();
+    return mine.size();
+}
+
+}  // namespace planted

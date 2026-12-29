@@ -246,3 +246,42 @@ flag own_parts -freflection
 exit own_parts fail
 finding own_parts view-escape escaped-borrow src/own_parts.cpp:28:18 | borrow of the local parts
 error own_parts src/own_parts.cpp:28 | this function gives back a borrow of the local parts, and that object ends with the frame of the function
+
+# In the unit const_lends a call takes a const local and gives a reference or a pointer with
+# no const to a part of it.  The part ends with the local, whatever the const says.  So the
+# walk of the returns and the walk of the stored values ask no question about const, which
+# only the place of a store needs.  Eight returns and two stores into an object of the
+# caller are an error.  The four callees with a body in the unit lack a mark.
+
+compile const_lends src/const_lends.cpp errors=const_lends
+flag const_lends -freflection
+exit const_lends fail
+finding const_lends quarantine std-object src/const_lends.cpp:12:28 | std::unique_ptr
+finding const_lends quarantine raw-pointer-object src/const_lends.cpp:14:10 | data
+finding const_lends quarantine std-entity src/const_lends.cpp:14:48 | std::unique_ptr::get
+finding const_lends quarantine std-entity src/const_lends.cpp:15:47 | std::unique_ptr::operator[]
+finding const_lends quarantine raw-pointer-object src/const_lends.cpp:29:10 | at
+finding const_lends lifetime-twin missing-mark src/const_lends.cpp:32:24 | planted::thaw() parameter 1
+finding const_lends quarantine raw-pointer-object src/const_lends.cpp:34:6 | address_of
+finding const_lends lifetime-twin missing-mark src/const_lends.cpp:34:30 | planted::address_of() parameter 1
+finding const_lends lifetime-twin missing-mark src/const_lends.cpp:36:39 | planted::open() parameter 1
+finding const_lends quarantine std-object src/const_lends.cpp:36:39 | std::unique_ptr
+finding const_lends quarantine std-entity src/const_lends.cpp:36:65 | std::unique_ptr::operator*
+finding const_lends lifetime-twin missing-mark src/const_lends.cpp:38:43 | planted::first_of() parameter 1
+finding const_lends quarantine std-object src/const_lends.cpp:38:43 | std::vector
+finding const_lends quarantine std-entity src/const_lends.cpp:38:81 | std::vector::operator[]
+finding const_lends view-escape escaped-borrow src/const_lends.cpp:42:26 | borrow of the local numbers
+finding const_lends view-escape escaped-borrow src/const_lends.cpp:47:26 | borrow of the local numbers
+finding const_lends view-escape escaped-borrow src/const_lends.cpp:52:22 | borrow of the local plain
+finding const_lends quarantine std-object src/const_lends.cpp:56:32 | std::unique_ptr
+finding const_lends view-escape escaped-borrow src/const_lends.cpp:57:22 | borrow of the local owner
+finding const_lends quarantine std-object src/const_lends.cpp:61:32 | std::vector
+finding const_lends view-escape escaped-borrow src/const_lends.cpp:62:29 | borrow of the local counters
+finding const_lends quarantine std-entity src/const_lends.cpp:66:86 | std::unique_ptr::operator*
+finding const_lends view-escape escaped-borrow src/const_lends.cpp:67:18 | borrow of the local owned
+finding const_lends quarantine raw-pointer-object src/const_lends.cpp:70:6 | give_the_run_of_a_member
+finding const_lends view-escape escaped-borrow src/const_lends.cpp:72:25 | borrow of the local numbers
+finding const_lends quarantine raw-pointer-object src/const_lends.cpp:75:6 | give_a_thawed_address
+finding const_lends view-escape escaped-borrow src/const_lends.cpp:77:28 | borrow of the local plain
+finding const_lends view-escape stored-borrow src/const_lends.cpp:82:13 | borrow of the local numbers into the parameter kept
+finding const_lends view-escape stored-borrow src/const_lends.cpp:87:13 | borrow of the local plain into the parameter kept
