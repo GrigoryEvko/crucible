@@ -1520,7 +1520,8 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
                            &mailbox = std::as_const(owner.owner_mailbox_)](decltype(in.inner_)& consumer) noexcept {
         Received received = consumer.try_receive(ctx);
         const bool is_item_or_end = !received.template is<::fixy::concurrent::RingEmpty>();
-        if (is_item_or_end) stashed = ::fixy::some(std::move(received));
+        // The stage took the receive of its last park before this one, so the stash is empty.
+        if (is_item_or_end) stashed.fill(std::move(received));
         return is_item_or_end || has_owner_job_(PublishStage{}, mailbox);
     };
     StageStep step = StageStep::Next;
