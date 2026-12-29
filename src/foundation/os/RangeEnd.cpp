@@ -39,7 +39,8 @@ public:
 
 // The count of the ranges with frames, which the libraries of a process share.
 CRUCIBLE_PROCESS_WIDE inline constinit core::Atomic<std::uint32_t> ranges_with_frames{std::uint32_t{0}};
-// The bytes with guard marks of the ranges that wait, at most kMarkedBytes (the late access).
+// The bytes that the door gave to guard marks since the table was empty the last time, at most
+// kMarkedBytes (the late access).
 CRUCIBLE_PROCESS_WIDE inline constinit core::Atomic<std::uint64_t> marked_bytes{std::uint64_t{0}};
 
 }  // namespace detail
@@ -59,7 +60,8 @@ namespace {
     return has_locked_advice && advise(first, bytes, kAdviseDontNeedLocked);
 }
 
-// Takes at most wanted bytes from the ones that the waiting ranges can still mark.
+// Takes at most wanted bytes from the ones that the door can still mark before the table is empty
+// again.  Nothing gives them back earlier, also no refused advice.
 [[nodiscard]] std::uint64_t claim_marked_bytes(std::uint64_t wanted) noexcept {
     std::uint64_t seen = detail::marked_bytes.load_acquire();
     for (;;) {
@@ -115,7 +117,7 @@ void detail::try_waiting_ranges() noexcept {
         if (refused != Errno::enomem) die_refused_unmap(range.bytes(), "RangeEnd", refused);
         return false;
     });
-    // No range waits, so no mark is left, and the next ones can have each byte again.
+    // No range waits, so the next ones can have each byte of the marks again.
     if (detail::range_table.count_waiting() == 0) detail::marked_bytes.store_release(0);
 }
 

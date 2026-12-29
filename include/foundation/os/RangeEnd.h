@@ -68,10 +68,13 @@
 //   pointer into the ended owner faults there, as after an unmap.  Past the marks,
 //   and on an older kernel, a late read gives zero and a late write gets a fresh
 //   page, when the range had access.
-//   The marks take 8 bytes of page table for each page of 4 KiB.  So the ranges that
-//   wait together get marks on kMarkedBytes, which are 2 MiB of page table, and the
-//   count starts again when no range waits.  An end beside the one that finds the
-//   table empty can pass this bound by its own marks.  A lost range keeps its marks.
+//   The marks take 8 bytes of page table for each page of 4 KiB.  So the door counts
+//   the bytes that it marks, and it marks at most kMarkedBytes since the table was
+//   empty the last time, which are 2 MiB of page table.  The count only grows while a
+//   range waits: the unmap of a range with marks and a refused advice give nothing
+//   back.  So beside one range that waits for a long time, later ranges get no marks,
+//   and a late read of them gives zero.  An end beside the one that finds the table
+//   empty can pass the bound by its own marks.  A lost range keeps its marks.
 //
 // Range of a file
 //   A range that waits or that the process lost keeps its file open.  The space of
@@ -119,7 +122,7 @@ inline constexpr std::size_t kFilePlaces = 8;
 // The most ranges that one end tries again.
 inline constexpr std::uint32_t kTriesOfOneEnd = 4;
 
-// The most bytes with guard marks of the ranges that wait together (the late access).
+// The most bytes that get guard marks from one empty table to the next (the late access).
 inline constexpr core::ByteCount kMarkedBytes{std::size_t{1} << 30};
 
 // The unit of a range in a place: the smallest page of the two architectures.
