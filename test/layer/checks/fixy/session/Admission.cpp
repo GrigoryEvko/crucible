@@ -110,7 +110,8 @@ template <class Held>
 struct[[= ::foundation::linear::owes_consume{}]] Owes {
     Held held;
 };
-static_assert(!EndsWithNoConsumer<Owes<Token>> && !EndsWithNoConsumer<Owes<int>> && EndsWithNoConsumer<Owes<Token>&>);
+static_assert(!EndsWithNoConsumer<Owes<Token>> && !EndsWithNoConsumer<Owes<Counts>>
+              && EndsWithNoConsumer<Owes<Token>&>);
 // A fork takes no linear Resource, also none that owes nothing.
 static_assert(ForkTakesResource<Counts> && ForkTakesResource<Holds<Token>&> && !ForkTakesResource<Holds<Token>>);
 static_assert(!EndsWithNoConsumer<::fixy::Linear<int>> && !EndsWithNoConsumer<Holds<::fixy::Linear<int>>>);
