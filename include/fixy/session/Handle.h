@@ -1991,7 +1991,7 @@ public:
                      Stop) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <typename T, typename R, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
               typename Source, typename Stop>
-        requires(!is_keyed_step_v<Recv<T, R>>) && ::foundation::core::StoringBody<Stop>
+        requires(!is_keyed_step_v<Recv<T, R>>) && StoringStepBody<Stop>
     static void recv(SessionHandle<Recv<T, R>, Resource, LoopCtx, Policy, PS>&&, Source&&,
                      Stop) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
@@ -2090,7 +2090,7 @@ public:
                      Stop) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <typename T, typename R, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
               typename Transport, typename Stop>
-        requires is_keyed_step_v<Recv<T, R>> && ::foundation::core::StoringBody<Stop>
+        requires is_keyed_step_v<Recv<T, R>> && StoringStepBody<Stop>
     static void recv(SessionHandle<Recv<T, R>, Resource, LoopCtx, Policy, PS>&&, Transport,
                      Stop) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
@@ -2711,17 +2711,18 @@ public:
     void send(detail::sent_value_t<T>, Transport) && = delete(CRUCIBLE_LINEAR_WRITE_REFUSAL);
 
     // A write of a write shape that holds a linear value by value binds to
-    // the first overload, and one that stores a borrow outside the call to
-    // the second, so each refusal gives its reason (LinearBody and
-    // StoringBody of foundation/core/DoorGates.h).  The step calls the write
-    // again while it waits for room, and a call is no consume.
+    // the first overload, and one that stores a borrow outside the call or
+    // keeps one for its next try to the second, so each refusal gives its
+    // reason (LinearBody of foundation/core/DoorGates.h and StoringWrite).
+    // The step calls the write again while it waits for room, and a call is
+    // no consume.
     template <typename Transport>
         requires(!is_keyed) && (slot_form != SlotForm::Token) && (!ChannelPole<Resource>)
                  && ::foundation::core::LinearBody<Transport> && WriteShape<Transport, Resource, T>
     void send(detail::sent_value_t<T>, Transport) && = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <typename Transport>
         requires(!is_keyed) && (slot_form != SlotForm::Token) && (!ChannelPole<Resource>)
-                 && ::foundation::core::StoringBody<Transport> && WriteShape<Transport, Resource, T>
+                 && StoringWrite<Transport, Resource, T>
     void send(detail::sent_value_t<T>, Transport) && = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     // A session over a pole of a channel sends through the write of the pole
@@ -2774,7 +2775,7 @@ public:
     void send(Transport) && = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <typename Transport>
         requires(!is_keyed) && (slot_form == SlotForm::Token) && (!ChannelPole<Resource>)
-                 && ::foundation::core::StoringBody<Transport> && WriteShape<Transport, Resource, T>
+                 && StoringWrite<Transport, Resource, T>
     void send(Transport) && = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     template <typename Arg>
@@ -2818,8 +2819,7 @@ public:
                   && ::foundation::core::LinearBody<Transport> && WriteShape<Transport, Resource, LabelWord>
     void send(Transport) && = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <typename Transport>
-        requires is_keyed && (!ChannelPole<Resource>)
-                  && ::foundation::core::StoringBody<Transport> && WriteShape<Transport, Resource, LabelWord>
+        requires is_keyed && (!ChannelPole<Resource>) && StoringWrite<Transport, Resource, LabelWord>
     void send(Transport) && = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     template <typename U, typename Transport>
@@ -2880,16 +2880,16 @@ public:
                                      "it." CRUCIBLE_LENT_RESOURCE_CURE);
 
     // A read of a read shape that holds a linear value by value binds to the
-    // first overload, and one that stores a borrow outside the call to the
-    // second, so each refusal gives its reason (LinearBody and StoringBody of
-    // foundation/core/DoorGates.h).  The step calls the read again while
-    // nothing is there, and a call is no consume.
+    // first overload, and one that stores a borrow outside the call or keeps
+    // one for its next try to the second, so each refusal gives its reason
+    // (LinearBody of foundation/core/DoorGates.h and StoringRead).  The step
+    // calls the read again while nothing is there, and a call is no consume.
     template <typename Source>
         requires(!is_keyed) && (!ChannelPole<Resource>) && ::foundation::core::LinearBody<std::remove_cvref_t<Source>>
                  && ReadShape<std::remove_cvref_t<Source>, Resource, T>
     void recv(Source&&) && = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <typename Source>
-        requires(!is_keyed) && (!ChannelPole<Resource>) && ::foundation::core::StoringBody<std::remove_cvref_t<Source>>
+        requires(!is_keyed) && (!ChannelPole<Resource>) && StoringRead<std::remove_cvref_t<Source>, Resource, T>
                  && ReadShape<std::remove_cvref_t<Source>, Resource, T>
     void recv(Source&&) && = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
@@ -2931,7 +2931,7 @@ public:
     void recv(Transport) && = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <typename Transport>
         requires is_keyed && (!ChannelPole<Resource>)
-                  && ::foundation::core::StoringBody<Transport> && ReadShape<Transport, Resource, LabelWord>
+                  && StoringRead<Transport, Resource, LabelWord> && ReadShape<Transport, Resource, LabelWord>
     void recv(Transport) && = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 };
 
@@ -3003,17 +3003,17 @@ public:
     void select(Transport) && = delete(CRUCIBLE_WORD_WRITE_SHAPE_REFUSAL);
 
     // A write of a write shape that holds a linear value by value binds to
-    // the first overload, and one that stores a borrow outside the call to
-    // the second, so each refusal gives its reason (LinearBody and
-    // StoringBody of foundation/core/DoorGates.h).  The step calls the write
-    // again while it waits for room, and a call is no consume.
+    // the first overload, and one that stores a borrow outside the call or
+    // keeps one for its next try to the second, so each refusal gives its
+    // reason (LinearBody of foundation/core/DoorGates.h and StoringWrite).
+    // The step calls the write again while it waits for room, and a call is
+    // no consume.
     template <std::size_t I, typename Transport>
         requires(I < Select<Branches...>::branch_count)
                  && ::foundation::core::LinearBody<Transport> && WriteShape<Transport, Resource, LabelWord>
     void select(Transport) && = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <std::size_t I, typename Transport>
-        requires(I < Select<Branches...>::branch_count)
-                 && ::foundation::core::StoringBody<Transport> && WriteShape<Transport, Resource, LabelWord>
+        requires(I < Select<Branches...>::branch_count) && StoringWrite<Transport, Resource, LabelWord>
     void select(Transport) && = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     template <std::size_t I, typename Transport>
@@ -3163,16 +3163,17 @@ public:
 
     // A read of a read shape that holds a linear value by value binds to the
     // first overload of each step, and one that stores a borrow outside the
-    // call to the second, so each refusal gives its reason (LinearBody and
-    // StoringBody of foundation/core/DoorGates.h).  The step calls the read
-    // again while no word is there, and a call is no consume.
+    // call or keeps one for its next try to the second, so each refusal gives
+    // its reason (LinearBody of foundation/core/DoorGates.h and StoringRead).
+    // The step calls the read again while no word is there, and a call is no
+    // consume.
     template <typename Transport, typename Handler>
         requires(!ChannelPole<Resource>)
                  && ::foundation::core::LinearBody<Transport> && ReadShape<Transport, Resource, LabelWord>
     void branch(Transport, Handler) && = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <typename Transport, typename Handler>
         requires(!ChannelPole<Resource>)
-                 && ::foundation::core::StoringBody<Transport> && ReadShape<Transport, Resource, LabelWord>
+                 && StoringRead<Transport, Resource, LabelWord> && ReadShape<Transport, Resource, LabelWord>
     void branch(Transport, Handler) && = delete(CRUCIBLE_STORING_BODY_REFUSAL);
     template <typename Transport, typename Handler>
         requires(!ChannelPole<Resource>)
@@ -3180,7 +3181,7 @@ public:
     void branch_indexed(Transport, Handler) && = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <typename Transport, typename Handler>
         requires(!ChannelPole<Resource>)
-                 && ::foundation::core::StoringBody<Transport> && ReadShape<Transport, Resource, LabelWord>
+                 && StoringRead<Transport, Resource, LabelWord> && ReadShape<Transport, Resource, LabelWord>
     void branch_indexed(Transport, Handler) && = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     // Assumes branch I without receiving the peer's label.  The context

@@ -27,9 +27,10 @@ consteval bool is_watched_word_write_owned() {
     bool is_written = false;
     auto watched = crash_transport::watched_word_write<Port>(nullptr, write, is_written);
     return ::foundation::core::StoresNoBorrowOutside<HoldingWrite>
-        && ::foundation::core::StoresNoBorrowOutside<decltype(watched)>;
+        && ::foundation::core::StoresNoBorrowOutside<decltype(watched)>
+        && WriteTransport<decltype(watched), Port, LabelWord>;
 }
 static_assert(is_watched_word_write_owned(),
-              "watched_word_write holds the transport by value, so the store check admits it");
+              "watched_word_write holds the transport by value, so the gates of a step admit it");
 
 }  // namespace fixy::session::detail::crash_transport_checks

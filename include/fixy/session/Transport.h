@@ -65,11 +65,47 @@ namespace fixy::session {
 // (StoresNoBorrowOutside of foundation/core/CaptureStore.h).  A step lends
 // the Resource and the message to the transport for one call.  So a
 // transport that writes a borrow of either into an object that it captures
-// by reference keeps the borrow past the step, and each gate refuses it.
+// by reference keeps the borrow past the step, and each gate refuses it.  A
+// call that is not const could keep a borrow of its own local in the transport
+// for its next try, and each gate refuses that too.
 //
-// The two facts are the gates of a body (FrameGates of
-// foundation/core/DoorGates.h), and each concept below states them under
-// that name.
+// The two facts are the gates of a body that runs many times (RepeatGates of
+// foundation/core/DoorGates.h), and each concept below states them under the
+// name StepGates.  A declared call runs one time, so it passes the gates of a body
+// that runs one time (FrameGates of that header).
+//
+// The gates read types, so they also refuse a correct transport that only reads its
+// View and changes something else, such as a count of its tries.  No type tells such a
+// call from one that writes the View.  A transport with a View that is const passes:
+// name a const View outside the lambda and capture that name, or hold it in a class as
+// a const member.  One limit stays: the gates read the captures of a transport, so they
+// do not see a View of static storage that its body names.
+
+// The gates of a transport and of a stop test that a step calls with the arguments
+// Arguments.  A closure of the base, such as the one of observed_write below, holds a
+// transport that its own door asked, and its call is not const, because the call of
+// that transport can be.  So such a closure passes the gates of a body that runs one
+// time (FrameGates), which read each capture of the transport as a capture of the
+// closure.
+template <typename F, typename... Arguments>
+concept StepGates = ::foundation::core::RepeatGates<F, Arguments...>
+                 || (::foundation::core::ClosureOfTheBase<F> && ::foundation::core::FrameGates<F>);
+
+// A transport or a stop test that holds no linear value by value and does not pass
+// StepGates: the store twin of each step binds to it.
+template <typename F, typename... Arguments>
+concept StoringStepBody = ::foundation::linear::HoldsNoLinearValue<F> && (!StepGates<F, Arguments...>);
+
+namespace detail {
+
+// The type through which a step tries a transport or calls a stop test, which can be const
+// (repeat_body_t of foundation/core/DoorGates.h).  Each try casts its transport to this
+// type inside call_lent, so the gate and the call read the transport in one way.  A
+// declared call takes the transport as it is.
+template <typename F, typename... Arguments>
+using step_body_t = ::foundation::core::repeat_body_t<F, Arguments...>;
+
+}  // namespace detail
 
 // A trying write of a copyable payload reads the value through a reference,
 // and the caller keeps it while the write has no room.  A trying write of a
@@ -81,7 +117,7 @@ namespace fixy::session {
 //
 // Each shape below reads the call alone, as a requires-expression, as
 // StepStop and TryWriteByMove do.  WriteTransport and ReadTransport add the
-// gates of a body (FrameGates), so a transport that holds a linear value
+// gates of a step (StepGates), so a transport that holds a linear value
 // meets the gates, and no twin of a shape refuses it with a reason of a shape.
 template <typename F, typename Resource, typename T>
 concept TryWriteByReference = requires(F& write, LentResource<Resource>& resource, T& value) {
@@ -112,8 +148,36 @@ concept DeclaredWrite = !TryWrite<F, Resource, T>
 template <typename F, typename Resource, typename T>
 concept WriteShape = TryWrite<F, Resource, T> || DeclaredWrite<F, Resource, T>;
 
+namespace detail {
+
+// The answer of WriteGates.  A trying write gets the gates of a step with the arguments of
+// its shape.  A declared write runs one time and ends with its step, and a write of no
+// shape does not run, so each one gets the gates of a body that runs one time.  The door of
+// a write of no shape then gives the reason of the shape.
 template <typename F, typename Resource, typename T>
-concept WriteTransport = WriteShape<F, Resource, T> && ::foundation::core::FrameGates<F>;
+[[nodiscard]] consteval bool passes_write_gates_() {
+    using Lent = LentResource<Resource>;
+    if constexpr (TryWrite<F, Resource, T> && ::foundation::linear::LinearValue<T>) {
+        return StepGates<F, Lent&, T>;
+    } else if constexpr (TryWrite<F, Resource, T>) {
+        return StepGates<F, Lent&, T&>;
+    } else {
+        return ::foundation::core::FrameGates<F>;
+    }
+}
+
+}  // namespace detail
+
+// The gates of a write of T, and a write of a write shape that holds no linear value and
+// does not pass them.
+template <typename F, typename Resource, typename T>
+concept WriteGates = detail::passes_write_gates_<F, Resource, T>();
+template <typename F, typename Resource, typename T>
+concept StoringWrite =
+    WriteShape<F, Resource, T> && ::foundation::linear::HoldsNoLinearValue<F> && (!WriteGates<F, Resource, T>);
+
+template <typename F, typename Resource, typename T>
+concept WriteTransport = WriteShape<F, Resource, T> && WriteGates<F, Resource, T>;
 
 // The way out for a transport that takes a Resource with a borrow slot for
 // writing.  The reason of each refused shape ends with it.
@@ -137,7 +201,7 @@ concept WriteTransport = WriteShape<F, Resource, T> && ::foundation::core::Frame
 // gives the handle back.  A step with a stop test calls the test and the
 // transport as plain calls, so each is a callable object.
 template <typename F>
-concept StepStop = ::foundation::core::FrameGates<F> && requires(F& stop) {
+concept StepStop = StepGates<F> && requires(F& stop) {
     { stop() } -> std::same_as<bool>;
 };
 
@@ -166,8 +230,30 @@ concept DeclaredRead =
 template <typename F, typename Resource, typename T>
 concept ReadShape = PollRead<F, Resource, T> || DeclaredRead<F, Resource, T>;
 
+namespace detail {
+
+// The answer of ReadGates, as passes_write_gates_ gives it for a write.  Each step takes
+// its read by value or makes a copy of a named read, so no call writes the object of the
+// caller.
 template <typename F, typename Resource, typename T>
-concept ReadTransport = ReadShape<F, Resource, T> && ::foundation::core::FrameGates<F>;
+[[nodiscard]] consteval bool passes_read_gates_() {
+    if constexpr (PollRead<F, Resource, T>) {
+        return StepGates<F, LentResource<Resource>&>;
+    } else {
+        return ::foundation::core::FrameGates<F>;
+    }
+}
+
+}  // namespace detail
+
+// The gates of a read of T, and a read that holds no linear value and does not pass them.
+template <typename F, typename Resource, typename T>
+concept ReadGates = detail::passes_read_gates_<F, Resource, T>();
+template <typename F, typename Resource, typename T>
+concept StoringRead = ::foundation::linear::HoldsNoLinearValue<F> && (!ReadGates<F, Resource, T>);
+
+template <typename F, typename Resource, typename T>
+concept ReadTransport = ReadShape<F, Resource, T> && ReadGates<F, Resource, T>;
 
 // The reason of the deleted twin of each step that writes a word, for a
 // write that has no write shape.
@@ -240,9 +326,10 @@ wait_for_arrival(Transport& transport, Stop& stop, Resource& resource,
     for (;;) {
         wait.poll();
         if constexpr (can_stop) {
-            if (::foundation::linear::call_lent(stop)) return ::fixy::Option<T>{};
+            if (::foundation::linear::call_lent(static_cast<step_body_t<Stop>&>(stop))) return ::fixy::Option<T>{};
         }
-        ::fixy::Option<T> arrived = ::foundation::linear::call_lent(transport, resource);
+        ::fixy::Option<T> arrived =
+            ::foundation::linear::call_lent(static_cast<step_body_t<Transport, Resource&>&>(transport), resource);
         if (arrived.is_some()) {
             if constexpr (can_stop) {
                 return arrived;
@@ -269,9 +356,11 @@ wait_for_room(Transport& transport, Stop& stop, Resource& resource, T& value, wa
     watch::wait_scope wait{endpoint};
     for (;;) {
         if constexpr (can_stop) {
-            if (::foundation::linear::call_lent(stop)) return ::fixy::Option<T>::some(std::move(value));
+            if (::foundation::linear::call_lent(static_cast<step_body_t<Stop>&>(stop)))
+                return ::fixy::Option<T>::some(std::move(value));
         }
-        if (::foundation::linear::call_lent(transport, resource, value)) {
+        if (::foundation::linear::call_lent(static_cast<step_body_t<Transport, Resource&, T&>&>(transport), resource,
+                                            value)) {
             if constexpr (can_stop) {
                 return ::fixy::Option<T>{};
             } else {
@@ -310,10 +399,11 @@ template <typename Transport, typename Stop, typename Resource, typename T>
     ::fixy::Option<T> back = ::fixy::Option<T>::some(static_cast<T&&>(value));
     for (;;) {
         if constexpr (can_stop) {
-            if (::foundation::linear::call_lent(stop)) return back;
+            if (::foundation::linear::call_lent(static_cast<step_body_t<Stop>&>(stop))) return back;
         }
         ::fixy::Option<T> returned =
-            ::foundation::linear::call_lent(transport, resource, back.take().expect("the wait holds the value"));
+            ::foundation::linear::call_lent(static_cast<step_body_t<Transport, Resource&, T>&>(transport), resource,
+                                            back.take().expect("the wait holds the value"));
         if (returned.is_none()) {
             if constexpr (can_stop) {
                 return ::fixy::Option<T>{};
@@ -338,18 +428,20 @@ write_unless(Transport& transport, Stop& stop, Resource& resource, T&& value,
              watch::endpoint_id endpoint) noexcept(write_is_nothrow<Transport, Resource, T>()
                                                    && ::foundation::linear::LentNothrowCall<Stop&>
                                                    && std::is_nothrow_move_constructible_v<T>) {
-    if (::foundation::linear::call_lent(stop)) [[unlikely]]
+    if (::foundation::linear::call_lent(static_cast<step_body_t<Stop>&>(stop))) [[unlikely]]
         return ::fixy::Option<T>::some(std::move(value));
     if constexpr (::foundation::linear::LinearValue<T>) {
         // The expect stands right after the test of the same Option, so the
         // compiler folds its check.
-        ::fixy::Option<T> back = ::foundation::linear::call_lent(transport, resource, std::move(value));
+        ::fixy::Option<T> back = ::foundation::linear::call_lent(
+            static_cast<step_body_t<Transport, Resource&, T>&>(transport), resource, std::move(value));
         if (back.is_none()) [[likely]]
             return back;
         return ::fixy::session::detail::wait_for_room_moved(
             transport, stop, resource, std::move(back).expect("the write gave the value back"), endpoint);
     } else {
-        if (::foundation::linear::call_lent(transport, resource, value)) [[likely]]
+        if (::foundation::linear::call_lent(static_cast<step_body_t<Transport, Resource&, T&>&>(transport), resource,
+                                            value)) [[likely]]
             return ::fixy::none;
         return wait_for_room(transport, stop, resource, value, endpoint);
     }
@@ -369,14 +461,16 @@ write_through(Transport& transport, Resource& resource, T&& value,
         // overload of a different file, and a gate that reads this body
         // reads no open template.  The expect stands right after the test of
         // the same Option, so the compiler folds its check.
-        ::fixy::Option<T> back = ::foundation::linear::call_lent(transport, resource, std::move(value));
+        ::fixy::Option<T> back = ::foundation::linear::call_lent(
+            static_cast<step_body_t<Transport, Resource&, T>&>(transport), resource, std::move(value));
         if (back.is_some()) [[unlikely]] {
             no_stop never{};
             ::fixy::session::detail::wait_for_room_moved(
                 transport, never, resource, std::move(back).expect("the write gave the value back"), endpoint);
         }
     } else if constexpr (TryWrite<Transport, Resource, T>) {
-        if (!::foundation::linear::call_lent(transport, resource, value)) [[unlikely]] {
+        if (!::foundation::linear::call_lent(static_cast<step_body_t<Transport, Resource&, T&>&>(transport), resource,
+                                             value)) [[unlikely]] {
             no_stop never{};
             wait_for_room(transport, never, resource, value, endpoint);
         }
@@ -396,7 +490,8 @@ template <typename T, typename Transport, typename Resource>
 read_through(Transport& transport, Resource& resource,
              watch::endpoint_id endpoint) noexcept(read_is_nothrow<Transport, Resource, T>()) {
     if constexpr (PollRead<Transport, Resource, T>) {
-        ::fixy::Option<T> arrived = ::foundation::linear::call_lent(transport, resource);
+        ::fixy::Option<T> arrived =
+            ::foundation::linear::call_lent(static_cast<step_body_t<Transport, Resource&>&>(transport), resource);
         if (arrived.is_none()) [[unlikely]] {
             no_stop never{};
             return ::fixy::session::detail::wait_for_arrival<T>(transport, never, resource, endpoint);
@@ -419,9 +514,10 @@ template <typename T, typename Transport, typename Stop, typename Resource>
 read_unless(Transport& transport, Stop& stop, Resource& resource,
             watch::endpoint_id endpoint) noexcept(read_is_nothrow<Transport, Resource, T>()
                                                   && ::foundation::linear::LentNothrowCall<Stop&>) {
-    if (::foundation::linear::call_lent(stop)) [[unlikely]]
+    if (::foundation::linear::call_lent(static_cast<step_body_t<Stop>&>(stop))) [[unlikely]]
         return ::fixy::Option<T>{};
-    ::fixy::Option<T> arrived = ::foundation::linear::call_lent(transport, resource);
+    ::fixy::Option<T> arrived =
+        ::foundation::linear::call_lent(static_cast<step_body_t<Transport, Resource&>&>(transport), resource);
     if (arrived.is_some()) [[likely]]
         return arrived;
     return ::fixy::session::detail::wait_for_arrival<T>(transport, stop, resource, endpoint);
@@ -437,7 +533,8 @@ template <typename T, typename Resource, typename Read, typename Seen>
     if constexpr (PollRead<Read, Resource, T>) {
         return [read = std::move(read),
                 seen](Lent& resource) mutable noexcept(read_is_nothrow<Read, Resource, T>()) -> ::fixy::Option<T> {
-            ::fixy::Option<T> got = ::foundation::linear::call_lent(read, resource);
+            ::fixy::Option<T> got =
+                ::foundation::linear::call_lent(static_cast<step_body_t<Read, Lent&>&>(read), resource);
             for (T const& value : got)
                 ::foundation::linear::call_lent(seen, value);
             return got;
@@ -461,14 +558,16 @@ template <typename T, typename Resource, typename Write, typename Taken>
     if constexpr (TryWrite<Write, Resource, T> && ::foundation::linear::LinearValue<T>) {
         return [write = std::move(write), taken](Lent& resource, T&& value) mutable noexcept(
                    write_is_nothrow<Write, Resource, T>()) -> ::fixy::Option<T> {
-            ::fixy::Option<T> back = ::foundation::linear::call_lent(write, resource, std::move(value));
+            ::fixy::Option<T> back = ::foundation::linear::call_lent(static_cast<step_body_t<Write, Lent&, T>&>(write),
+                                                                     resource, std::move(value));
             if (back.is_none()) ::foundation::linear::call_lent(taken);
             return back;
         };
     } else if constexpr (TryWrite<Write, Resource, T>) {
         return [write = std::move(write),
                 taken](Lent& resource, T& value) mutable noexcept(write_is_nothrow<Write, Resource, T>()) -> bool {
-            const bool is_taken = ::foundation::linear::call_lent(write, resource, value);
+            const bool is_taken =
+                ::foundation::linear::call_lent(static_cast<step_body_t<Write, Lent&, T&>&>(write), resource, value);
             if (is_taken) ::foundation::linear::call_lent(taken);
             return is_taken;
         };

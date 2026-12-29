@@ -666,16 +666,16 @@ template <typename Position, typename Peer, typename Sender, typename Read, type
 [[nodiscard]] constexpr Payload read_payload_once(Read& read, Resource& resource, const CrashCellCore& cell,
                                                   std::uint64_t received) {
     if constexpr (!std::is_same_v<Sender, Peer>) {
-        return ::foundation::linear::call_lent(read, resource);
+        return ::foundation::linear::call_lent(static_cast<step_body_t<Read, Resource&>&>(read), resource);
     } else if constexpr (std::is_same_v<Position, between_messages>) {
         if (queue_is_drained(cell, received)) [[unlikely]]
             abort_on_reliable_peer_crash();
-        return ::foundation::linear::call_lent(read, resource);
+        return ::foundation::linear::call_lent(static_cast<step_body_t<Read, Resource&>&>(read), resource);
     } else {
-        auto payload = ::foundation::linear::call_lent(read, resource);
+        auto payload = ::foundation::linear::call_lent(static_cast<step_body_t<Read, Resource&>&>(read), resource);
         if (payload.is_some()) return payload;
         if (!cell.has_crashed()) return payload;
-        auto last_payload = ::foundation::linear::call_lent(read, resource);
+        auto last_payload = ::foundation::linear::call_lent(static_cast<step_body_t<Read, Resource&>&>(read), resource);
         if (last_payload.is_none()) abort_on_split_message();
         return last_payload;
     }
@@ -765,7 +765,8 @@ wait_for_word(Poll& poll, Resource& resource, const CrashCellCore& cell, std::ui
         if constexpr (IsFromPeer) {
             if (queue_is_drained(cell, received)) return ::fixy::none;
         }
-        ::fixy::Option<LabelWord> word = ::foundation::linear::call_lent(poll, resource);
+        ::fixy::Option<LabelWord> word =
+            ::foundation::linear::call_lent(static_cast<step_body_t<Poll, Resource&>&>(poll), resource);
         if (word.is_some()) return word;
         wait.poll();
     }
@@ -781,7 +782,8 @@ template <bool IsFromPeer, typename Poll, typename Resource>
         if (queue_is_drained(cell, received)) [[unlikely]]
             return ::fixy::none;
     }
-    ::fixy::Option<LabelWord> word = ::foundation::linear::call_lent(poll, resource);
+    ::fixy::Option<LabelWord> word =
+        ::foundation::linear::call_lent(static_cast<step_body_t<Poll, Resource&>&>(poll), resource);
     if (word.is_some()) [[likely]]
         return word;
     return ::fixy::session::detail::crash_transport::wait_for_word<IsFromPeer>(poll, resource, cell, received,
@@ -921,7 +923,8 @@ template <typename Resource, typename Transport>
                LabelWord& word) mutable noexcept(::foundation::linear::LentNothrowCall<Transport&, Lent&, LabelWord&>)
                -> bool {
         if (receiver_cell != nullptr && receiver_cell->has_crashed()) return true;
-        is_written = ::foundation::linear::call_lent(transport, resource, word);
+        is_written = ::foundation::linear::call_lent(static_cast<step_body_t<Transport, Lent&, LabelWord&>&>(transport),
+                                                     resource, word);
         return is_written;
     };
 }
@@ -1061,7 +1064,7 @@ public:
               typename Transport>
         requires is_send_v<typename Handle::protocol> && (!is_keyed_step_v<typename Handle::protocol>)
               && TryWrite<Transport, typename Handle::resource_type, typename Handle::protocol::message_type>
-              && ::foundation::core::FrameGates<Transport>
+              && WriteGates<Transport, typename Handle::resource_type, typename Handle::protocol::message_type>
     [[nodiscard]] static constexpr auto send(CrashWatched<Handle, Self, Peer, Reliable, Ctx, Position>&& watched,
                                              detail::sent_value_t<typename Handle::protocol::message_type> value,
                                              Transport transport) {
@@ -1079,12 +1082,15 @@ public:
             if constexpr (::foundation::linear::LinearValue<T>) {
                 return [transport = std::move(transport)](Lent& resource, T&& payload) mutable noexcept(
                            ::foundation::linear::LentNothrowCall<Transport&, Lent&, T&&>) -> ::fixy::Option<T> {
-                    return ::foundation::linear::call_lent(transport, resource, std::move(payload));
+                    return ::foundation::linear::call_lent(
+                        static_cast<detail::step_body_t<Transport, Lent&, T>&>(transport), resource,
+                        std::move(payload));
                 };
             } else {
                 return [transport = std::move(transport)](Lent& resource, T& payload) mutable noexcept(
                            ::foundation::linear::LentNothrowCall<Transport&, Lent&, T&>) -> bool {
-                    return ::foundation::linear::call_lent(transport, resource, payload);
+                    return ::foundation::linear::call_lent(
+                        static_cast<detail::step_body_t<Transport, Lent&, T&>&>(transport), resource, payload);
                 };
             }
         }();
@@ -1110,7 +1116,7 @@ public:
               typename Transport>
         requires is_send_v<typename Handle::protocol> && is_keyed_step_v<typename Handle::protocol>
               && TryWrite<Transport, typename Handle::resource_type, LabelWord>
-              && ::foundation::core::FrameGates<Transport>
+              && WriteGates<Transport, typename Handle::resource_type, LabelWord>
     [[nodiscard]] static constexpr auto send(CrashWatched<Handle, Self, Peer, Reliable, Ctx, Position>&& watched,
                                              Transport transport) {
         ::foundation::linear::lend_kept(transport);
@@ -1140,7 +1146,7 @@ public:
               typename Position, typename Transport>
         requires is_select_v<typename Handle::protocol>
               && TryWrite<Transport, typename Handle::resource_type, LabelWord>
-              && ::foundation::core::FrameGates<Transport>
+              && WriteGates<Transport, typename Handle::resource_type, LabelWord>
     [[nodiscard]] static constexpr auto select(CrashWatched<Handle, Self, Peer, Reliable, Ctx, Position>&& watched,
                                                Transport transport) {
         ::foundation::linear::lend_kept(transport);
@@ -1188,7 +1194,8 @@ public:
     template <typename Handle, typename Self, typename Peer, typename Reliable, typename Ctx, typename Position,
               typename Read>
         requires is_recv_v<typename Handle::protocol> && (!is_keyed_step_v<typename Handle::protocol>)
-              && (!is_crash_payload_v<typename Handle::protocol::message_type>) && ::foundation::core::FrameGates<Read>
+              && (!is_crash_payload_v<typename Handle::protocol::message_type>)
+              && ReadGates<Read, typename Handle::resource_type, typename Handle::protocol::message_type>
     [[nodiscard]] static constexpr auto recv(CrashWatched<Handle, Self, Peer, Reliable, Ctx, Position>&& watched,
                                              Read read) {
         using T = typename Handle::protocol::message_type;
@@ -1201,22 +1208,25 @@ public:
         using Sender = typename detail::crash_transport::payload_sender<Position, Peer>::type;
         // The read of the inner recv waits for the payload and gives it by its
         // result: await_payload gives a full Option, so the first read ends
-        // the reception.  The read takes no linear value of this frame.  A read
-        // of another shape already failed the assertion above, and the build
-        // gives no second error for it.
+        // the reception.  It holds the read of the caller, so the inner recv
+        // reads each capture of that read as its own.  The read takes no linear
+        // value of this frame.  A read of another shape already failed the
+        // assertion above, and the build gives no second error for it.
         auto const& cell = *watched.frame_.peer_cell;
         auto const received = watched.counts_.received;
         auto const endpoint = watched.inner_.watch_endpoint();
-        auto [value, next] = std::move(watched.inner_)
-                                 .recv([&read, &cell, received, endpoint](LentResource<Resource>& resource) noexcept(
-                                           std::is_nothrow_move_constructible_v<T>) -> ::fixy::Option<T> {
-                                     if constexpr (PollRead<Read, Resource, T>) {
-                                         return detail::crash_transport::await_payload<Position, Peer, Sender>(
-                                             read, resource, cell, received, endpoint);
-                                     } else {
-                                         return ::fixy::none;
-                                     }
-                                 });
+        auto [value, next] =
+            std::move(watched.inner_)
+                .recv([read = std::move(read), &cell, received, endpoint](
+                          LentResource<Resource>& resource) mutable noexcept(std::is_nothrow_move_constructible_v<T>)
+                          -> ::fixy::Option<T> {
+                    if constexpr (PollRead<Read, Resource, T>) {
+                        return detail::crash_transport::await_payload<Position, Peer, Sender>(read, resource, cell,
+                                                                                              received, endpoint);
+                    } else {
+                        return ::fixy::none;
+                    }
+                });
         // A bare reception is a new message.  The payload of a label is part
         // of the label's message, which the branch counted.
         constexpr bool is_new_message = std::is_same_v<Position, detail::crash_transport::between_messages>;
@@ -1231,7 +1241,7 @@ public:
     template <typename Handle, typename Self, typename Peer, typename Reliable, typename Ctx, typename Position,
               typename Poll>
         requires is_recv_v<typename Handle::protocol> && is_keyed_step_v<typename Handle::protocol>
-              && ::foundation::core::FrameGates<Poll>
+              && ReadGates<Poll, typename Handle::resource_type, LabelWord>
     [[nodiscard]] static constexpr auto recv(CrashWatched<Handle, Self, Peer, Reliable, Ctx, Position>&& watched,
                                              Poll poll) {
         using P = typename Handle::protocol;
@@ -1332,7 +1342,7 @@ public:
     // once door, so the handler can hold a linear value by move.
     template <typename Handle, typename Self, typename Peer, typename Reliable, typename Ctx, typename Position,
               typename Poll, typename Handler>
-        requires is_offer_v<typename Handle::protocol> && ::foundation::core::FrameGates<Poll>
+        requires is_offer_v<typename Handle::protocol> && ReadGates<Poll, typename Handle::resource_type, LabelWord>
     static constexpr auto branch(CrashWatched<Handle, Self, Peer, Reliable, Ctx, Position>&& watched, Poll poll,
                                  Handler handler) {
         using P = typename Handle::protocol;
@@ -1457,7 +1467,7 @@ public:
     // the slots of the inner handle (the slot form of fixy/session/Flow.h).
     template <typename Transport, typename P = protocol>
         requires is_send_v<P> && (!is_keyed_step_v<P>) && TryWrite<Transport, resource_type, typename P::message_type>
-              && ::foundation::core::FrameGates<Transport>
+              && WriteGates<Transport, resource_type, typename P::message_type>
     [[nodiscard]] constexpr auto send(detail::sent_value_t<typename P::message_type> value, Transport transport) && {
         ::foundation::linear::lend_kept(transport);
         return CrashSessionDoor::send(std::move(*this), std::move(value), std::move(transport));
@@ -1474,16 +1484,18 @@ public:
         "reference." CRUCIBLE_LENT_RESOURCE_CURE);
 
     // A trying write that holds a linear value by value binds to the first
-    // overload, and one that stores a borrow outside the call to the second,
-    // so each refusal gives its reason (LinearBody and StoringBody of
-    // foundation/core/DoorGates.h).  The step calls the write again while it
+    // overload, and one that stores a borrow outside the call or keeps one for
+    // its next try to the second, so each refusal gives its reason (LinearBody
+    // of foundation/core/DoorGates.h and StoringWrite of
+    // fixy/session/Transport.h).  The step calls the write again while it
     // waits for room, and a call is no consume.
     template <typename Transport, typename P = protocol>
         requires is_send_v<P> && (!is_keyed_step_v<P>) && ::foundation::core::LinearBody<Transport>
                   && TryWrite<Transport, resource_type, typename P::message_type>
     void send(detail::sent_value_t<typename P::message_type>, Transport) && = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <typename Transport, typename P = protocol>
-        requires is_send_v<P> && (!is_keyed_step_v<P>) && ::foundation::core::StoringBody<Transport>
+        requires is_send_v<P> && (!is_keyed_step_v<P>)
+                  && StoringWrite<Transport, resource_type, typename P::message_type>
                   && TryWrite<Transport, resource_type, typename P::message_type>
     void send(detail::sent_value_t<typename P::message_type>, Transport) && = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
@@ -1495,7 +1507,7 @@ public:
     // holds the word.
     template <typename Transport, typename P = protocol>
         requires is_send_v<P> && is_keyed_step_v<P> && TryWrite<Transport, resource_type, LabelWord>
-              && ::foundation::core::FrameGates<Transport>
+              && WriteGates<Transport, resource_type, LabelWord>
     [[nodiscard]] constexpr auto send(Transport transport) && {
         ::foundation::linear::lend_kept(transport);
         return CrashSessionDoor::send(std::move(*this), std::move(transport));
@@ -1515,7 +1527,7 @@ public:
                   && TryWrite<Transport, resource_type, LabelWord>
     void send(Transport) && = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <typename Transport, typename P = protocol>
-        requires is_send_v<P> && is_keyed_step_v<P> && ::foundation::core::StoringBody<Transport>
+        requires is_send_v<P> && is_keyed_step_v<P> && StoringWrite<Transport, resource_type, LabelWord>
                   && TryWrite<Transport, resource_type, LabelWord>
     void send(Transport) && = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
@@ -1529,7 +1541,7 @@ public:
     // the successor stands past it.
     template <std::size_t I, typename Transport, typename P = protocol>
         requires is_select_v<P> && TryWrite<Transport, resource_type, LabelWord>
-              && ::foundation::core::FrameGates<Transport>
+              && WriteGates<Transport, resource_type, LabelWord>
     [[nodiscard]] constexpr auto select(Transport transport) && {
         ::foundation::linear::lend_kept(transport);
         return CrashSessionDoor::template select<I>(std::move(*this), std::move(transport));
@@ -1549,7 +1561,7 @@ public:
                   && TryWrite<Transport, resource_type, LabelWord>
     void select(Transport) && = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <std::size_t I, typename Transport, typename P = protocol>
-        requires is_select_v<P> && ::foundation::core::StoringBody<Transport>
+        requires is_select_v<P> && StoringWrite<Transport, resource_type, LabelWord>
                   && TryWrite<Transport, resource_type, LabelWord>
     void select(Transport) && = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
@@ -1568,7 +1580,7 @@ public:
     // Crash_Of_Reliable_Peer or with Crash_Splits_A_Message.
     template <typename Read, typename P = protocol>
         requires is_recv_v<P> && (!is_keyed_step_v<P>) && (!is_crash_payload_v<typename P::message_type>)
-              && ::foundation::core::FrameGates<Read>
+              && ReadGates<Read, resource_type, typename P::message_type>
     [[nodiscard]] constexpr auto recv(Read read) && {
         return CrashSessionDoor::recv(std::move(*this), std::move(read));
     }
@@ -1579,29 +1591,30 @@ public:
     // then stands at the value step, inside the message, and its recv reads
     // the value.
     template <typename Poll, typename P = protocol>
-        requires is_recv_v<P> && is_keyed_step_v<P> && ::foundation::core::FrameGates<Poll>
+        requires is_recv_v<P> && is_keyed_step_v<P> && ReadGates<Poll, resource_type, LabelWord>
     [[nodiscard]] constexpr auto recv(Poll poll) && {
         return CrashSessionDoor::recv(std::move(*this), std::move(poll));
     }
 
     // A read that holds a linear value by value binds to the first overload
-    // of each reception, and one that stores a borrow outside the call to the
-    // second, so each refusal gives its reason (LinearBody and StoringBody of
-    // foundation/core/DoorGates.h).  The step calls the read again while
-    // nothing is there, and a call is no consume.
+    // of each reception, and one that stores a borrow outside the call or keeps
+    // one for its next try to the second, so each refusal gives its reason
+    // (LinearBody of foundation/core/DoorGates.h and StoringRead of
+    // fixy/session/Transport.h).  The step calls the read again while nothing
+    // is there, and a call is no consume.
     template <typename Read, typename P = protocol>
         requires is_recv_v<P> && (!is_keyed_step_v<P>) && (!is_crash_payload_v<typename P::message_type>)
                   && ::foundation::core::LinearBody<Read>
     void recv(Read) && = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <typename Read, typename P = protocol>
         requires is_recv_v<P> && (!is_keyed_step_v<P>) && (!is_crash_payload_v<typename P::message_type>)
-                  && ::foundation::core::StoringBody<Read>
+                  && StoringRead<Read, resource_type, typename P::message_type>
     void recv(Read) && = delete(CRUCIBLE_STORING_BODY_REFUSAL);
     template <typename Poll, typename P = protocol>
         requires is_recv_v<P> && is_keyed_step_v<P> && ::foundation::core::LinearBody<Poll>
     void recv(Poll) && = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <typename Poll, typename P = protocol>
-        requires is_recv_v<P> && is_keyed_step_v<P> && ::foundation::core::StoringBody<Poll>
+        requires is_recv_v<P> && is_keyed_step_v<P> && StoringRead<Poll, resource_type, LabelWord>
     void recv(Poll) && = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     // A crash branch head gives the crash record.  No transport runs.
@@ -1639,13 +1652,13 @@ public:
     // The handler stores no borrow outside its call, as in the branch of the
     // inner handle.
     template <typename Poll, typename Handler, typename P = protocol>
-        requires is_offer_v<P> && ::foundation::core::FrameGates<Poll>
+        requires is_offer_v<P> && ReadGates<Poll, resource_type, LabelWord>
               && ::foundation::core::StoresNoBorrowOutside<Handler>
     constexpr auto branch(Poll poll, Handler handler) && {
         return CrashSessionDoor::branch(std::move(*this), std::move(poll), std::move(handler));
     }
     template <typename Poll, typename Handler, typename P = protocol>
-        requires is_offer_v<P> && ::foundation::core::FrameGates<Poll>
+        requires is_offer_v<P> && ReadGates<Poll, resource_type, LabelWord>
                   && (!::foundation::core::StoresNoBorrowOutside<Handler>)
     void branch(Poll, Handler) && = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
@@ -1654,7 +1667,7 @@ public:
         requires is_offer_v<P> && ::foundation::core::LinearBody<Poll>
     void branch(Poll, Handler) && = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <typename Poll, typename Handler, typename P = protocol>
-        requires is_offer_v<P> && ::foundation::core::StoringBody<Poll>
+        requires is_offer_v<P> && StoringRead<Poll, resource_type, LabelWord>
     void branch(Poll, Handler) && = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     // ── close ────────────────────────────────────────────────────────

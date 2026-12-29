@@ -4405,6 +4405,52 @@ fixy_neg_compile_test(neg_sess_crash_branch_read_holds_linear
 fixy_neg_compile_test(neg_sess_crash_branch_read_keeps_a_view_of_the_resource
   "use of deleted function .void fixy::session::CrashWatched<Handle, Self, Peer, Reliable, Ctx, Position>::branch\\(Poll, Handler\\) &&"
   "a body of a frame door stores no borrow outside the frame")
+# A step calls its transport again while it waits, so it refuses a transport whose call
+# can keep a View of its own local for the next try (StepGates of
+# fixy/session/Transport.h).  The correct twins stand in the check file of that header, and
+# the test runs correct sessions with such a View.
+fixy_test(test_session_view_transport)
+fixy_neg_compile_test(neg_sess_send_write_keeps_a_view_for_its_next_try
+  "use of deleted function .void fixy::session::SessionHandle<fixy::session::Send<T, R>, Resource, LoopCtx, Policy, PS>::send\\(fixy::session::detail::sent_value_t<T>, Transport\\) &&"
+  "refuses a View or a Ref that the body holds by value and that its call can change")
+fixy_neg_compile_test(neg_sess_recv_read_keeps_a_view_for_its_next_try
+  "use of deleted function .void fixy::session::SessionHandle<fixy::session::Recv<T, R>, Resource, LoopCtx, Policy, PS>::recv\\(Source&&\\) &&"
+  "refuses a View or a Ref that the body holds by value and that its call can change")
+fixy_neg_compile_test(neg_sess_select_write_keeps_a_view_for_its_next_try
+  "use of deleted function .void fixy::session::SessionHandle<fixy::session::Select<Branches \\.\\.\\.>, Resource, LoopCtx, Policy, PS>::select\\(Transport\\) &&"
+  "refuses a View or a Ref that the body holds by value and that its call can change")
+fixy_neg_compile_test(neg_sess_branch_read_keeps_a_view_for_its_next_try
+  "use of deleted function .void fixy::session::SessionHandle<fixy::session::Offer<Branches \\.\\.\\.>, Resource, LoopCtx, Policy, PS>::branch\\(Transport, Handler\\) &&"
+  "refuses a View or a Ref that the body holds by value and that its call can change")
+fixy_neg_compile_test(neg_sess_crash_send_write_keeps_a_view_for_its_next_try
+  "use of deleted function .void fixy::session::CrashWatched<Handle, Self, Peer, Reliable, Ctx, Position>::send\\(fixy::session::detail::sent_value_t<typename P::message_type>, Transport\\) &&"
+  "refuses a View or a Ref that the body holds by value and that its call can change")
+fixy_neg_compile_test(neg_sess_crash_recv_read_keeps_a_view_for_its_next_try
+  "use of deleted function .void fixy::session::CrashWatched<Handle, Self, Peer, Reliable, Ctx, Position>::recv\\(Read\\) &&"
+  "refuses a View or a Ref that the body holds by value and that its call can change")
+fixy_neg_compile_test(neg_sess_crash_keyed_send_write_keeps_a_view_for_its_next_try
+  "use of deleted function .void fixy::session::CrashWatched<Handle, Self, Peer, Reliable, Ctx, Position>::send\\(Transport\\) &&"
+  "refuses a View or a Ref that the body holds by value and that its call can change")
+fixy_neg_compile_test(neg_sess_crash_select_write_keeps_a_view_for_its_next_try
+  "use of deleted function .void fixy::session::CrashWatched<Handle, Self, Peer, Reliable, Ctx, Position>::select\\(Transport\\) &&"
+  "refuses a View or a Ref that the body holds by value and that its call can change")
+fixy_neg_compile_test(neg_sess_crash_keyed_recv_read_keeps_a_view_for_its_next_try
+  "use of deleted function .void fixy::session::CrashWatched<Handle, Self, Peer, Reliable, Ctx, Position>::recv\\(Poll\\) &&"
+  "refuses a View or a Ref that the body holds by value and that its call can change")
+fixy_neg_compile_test(neg_sess_crash_branch_read_keeps_a_view_for_its_next_try
+  "use of deleted function .void fixy::session::CrashWatched<Handle, Self, Peer, Reliable, Ctx, Position>::branch\\(Poll, Handler\\) &&"
+  "refuses a View or a Ref that the body holds by value and that its call can change")
+fixy_neg_compile_test(neg_sess_token_send_write_keeps_a_view_for_its_next_try
+  "use of deleted function .void fixy::session::SessionHandle<fixy::session::Send<T, R>, Resource, LoopCtx, Policy, PS>::send\\(Transport\\) &&"
+  "refuses a View or a Ref that the body holds by value and that its call can change")
+# A declared write runs one time, and it still stores no View in an object of its caller.
+fixy_neg_compile_test(neg_sess_declared_write_stores_a_view_outside
+  "use of deleted function .void fixy::session::SessionHandle<fixy::session::Send<T, R>, Resource, LoopCtx, Policy, PS>::send\\(fixy::session::detail::sent_value_t<T>, Transport\\) &&"
+  "a body of a frame door stores no borrow outside the frame")
+# A class with no name can have a second call, so it is no lambda whose call is const.
+fixy_neg_compile_test(neg_sess_send_write_of_a_class_with_no_name
+  "use of deleted function .void fixy::session::SessionHandle<fixy::session::Send<T, R>, Resource, LoopCtx, Policy, PS>::send\\(fixy::session::detail::sent_value_t<T>, Transport\\) &&"
+  "refuses a View or a Ref that the body holds by value and that its call can change")
 fixy_neg_compile_test(neg_sess_send_view
   "no matching function for call to .mint_session<neg_sess_send_view_types::Proto>"
   "Payload_Not_Owned.: a payload of the protocol cannot move to another thread, or it holds a borrow"
@@ -4736,6 +4782,13 @@ fixy_neg_compile_test(neg_sess_crash_recv_blocking_read
   "fixy::session::diagnostic \\[Crash_Read_Must_Poll\\]: recv\\(\\)"
   "CrashWatched<Handle, Self, Peer, Reliable, Ctx, Position>::recv\\(Read\\)")
 fixy_neg_compile_test(neg_sess_crash_branch_blocking_poll
+  "fixy::session::diagnostic \\[Crash_Read_Must_Poll\\]: branch\\(\\)"
+  "CrashWatched<Handle, Self, Peer, Reliable, Ctx, Position>::branch\\(Poll, Handler\\)")
+# A read of a wrong shape that also holds a View gets the reason of its shape.
+fixy_neg_compile_test(neg_sess_crash_recv_blocking_read_with_a_view
+  "fixy::session::diagnostic \\[Crash_Read_Must_Poll\\]: recv\\(\\)"
+  "CrashWatched<Handle, Self, Peer, Reliable, Ctx, Position>::recv\\(Read\\)")
+fixy_neg_compile_test(neg_sess_crash_branch_blocking_poll_with_a_view
   "fixy::session::diagnostic \\[Crash_Read_Must_Poll\\]: branch\\(\\)"
   "CrashWatched<Handle, Self, Peer, Reliable, Ctx, Position>::branch\\(Poll, Handler\\)")
 fixy_neg_compile_test(neg_sess_crash_token_send_without_refusal
