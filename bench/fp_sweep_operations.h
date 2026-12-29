@@ -1,7 +1,7 @@
 #pragma once
 
 // The operations of a pair hi + lo of a fast path of fixy/fp, changed one at a
-// time (`bench_fp_sweep operations erf`).
+// time (`bench_fp_sweep operations log|erf`).
 //
 // A form is a copy of the function that computes the pair.  Its Steps count each
 // place that has another form: a fused step as two rounds, two rounds as one,

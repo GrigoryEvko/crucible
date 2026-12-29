@@ -31,6 +31,9 @@ mpmath`, so it reads no mpmath of the Python of the user.
                                              the coverage table of the correct round of exp(double) in Exp.h,
                                              from the list exp.wc of the pinned CORE-MATH and an own check
     python3 utils/tools/fp_tables.py log     the tables of Log.h, double
+    python3 utils/tools/fp_tables.py log-bounded-v1
+                                             the proof of the bound of LogBounded.h, and of the tables of
+                                             Log.h that it reads
     python3 utils/tools/fp_tables.py logf    the tables of Log.h, float
     python3 utils/tools/fp_tables.py erf     the tables and the error budgets of the correctly rounded
                                              erf(double), and the exact scan of its tiny range
@@ -1183,6 +1186,96 @@ def print_log() -> None:
     )
 
 
+# The coefficients P2 to P6 and B1 to B5 of version 1 of the bounded log.  The version is these numbers, so they never
+# change.
+LOG_BOUNDED_V1_FAST = tuple(
+    float.fromhex(text)
+    for text in (
+        "-0x1.0000000000000p-1",
+        "0x1.5555555550a05p-2",
+        "-0x1.ffffffffeb74ap-3",
+        "0x1.999a067d18eefp-3",
+        "-0x1.5555d963a45dbp-3",
+    )
+)
+LOG_BOUNDED_V1_NEAR = tuple(
+    float.fromhex(text)
+    for text in (
+        "0x1.5555555555555p-2",
+        "-0x1.fffffffff7c33p-3",
+        "0x1.999999998d7dep-3",
+        "-0x1.5555b49c593f1p-3",
+        "0x1.2492ac22f3a02p-3",
+    )
+)
+
+
+def check_log_bounded_v1() -> None:
+    """Prove the bound of log_bounded_v1, and compare the tables and constants that it reads with those of version 1.
+
+    The recipe is the round of the pair h + l of log(double) of Log.h.  So the budgets of the two pairs give its error
+    before that round.  The error of the fast pair is absolute, and it costs most units at the smallest |log(x)| of its
+    range.  The error of the pair near 1 is relative.  O(512) logs.
+
+    Raises:
+        SystemExit: If a table or a constant is not that of version 1, or the header states another bound
+    """
+    headers = ROOT / "include" / "fixy" / "fp"
+    tables, header = (headers / "LogTables.h").read_text(), (headers / "Log.h").read_text()
+    rows = log_first_table()
+    ln2 = mp.log(2)
+    ln2_high = round_to_multiple(ln2, -42)
+    ln2_low = round_double(ln2 - ln2_high)
+    scalars = {"kLogLn2High": round_double(ln2_high), "kLogLn2Low": ln2_low}
+    scalars |= {f"kLogP{order}": value for order, value in enumerate(LOG_BOUNDED_V1_FAST, 2)}
+    scalars |= {f"kLogB{order}": value for order, value in enumerate(LOG_BOUNDED_V1_NEAR, 1)}
+    for name, value in scalars.items():
+        if header_doubles(tables, name) != [value]:
+            raise SystemExit(f"fp_tables: {name} of LogTables.h is not that of log_bounded_v1, {hex_double(value)}")
+    words = {
+        "kLogNearLow": bits_of(float(1 - LOG_NEAR)),
+        "kLogNearHigh": bits_of(float(1 + LOG_NEAR)),
+        "kLogOffset": bits_of(float(LOG_START)),
+        "kLogRowMask": len(rows) - 1,
+    }
+    for name, value in words.items():
+        found = re.findall(rf"{name} = (0x[0-9A-F]+|\d+)(?:ULL)?;", header)
+        if [int(word, 0) for word in found] != [value]:
+            raise SystemExit(f"fp_tables: {name} of Log.h is not that of log_bounded_v1, {value:#x}")
+    lines = [
+        f"    {{{hex_double(float(inverse))}, {hex_double(part1)}, {hex_double(part2)}, {hex_double(part3)}}},"
+        for _, inverse, part1, part2, part3 in rows
+    ]
+    if f"kLogFirst[{len(rows)}] = {{\n" + "\n".join(lines) + "\n};" not in tables:
+        raise SystemExit("fp_tables: kLogFirst of LogTables.h is not the table of log_bounded_v1")
+    u = Fraction(1, 2**53)
+    width, is_exact = log_reduction_width(rows)
+    if not is_exact:
+        raise SystemExit("fp_tables: the reduction of log_bounded_v1 is not exact")
+    reach = width * (1 + Fraction(1, 2**20))
+    ln2_gap = dyadic_above(abs(ln2 - ln2_high - mp.mpf(ln2_low)))
+    table_error = max(
+        dyadic_above(abs(-mp.log(mpf_of(inverse)) - mp.mpf(part1) - mp.mpf(part2)))
+        for _, inverse, part1, part2, _ in rows
+        if inverse != 1
+    )
+    fast_poly = rigorous_log1p_error([0.0, 1.0, *LOG_BOUNDED_V1_FAST], reach, relative=False)
+    near_poly = rigorous_log1p_error([0.0, 1.0, -0.5, *LOG_BOUNDED_V1_NEAR], LOG_NEAR, relative=True)
+    fast = log_fast_budget(LOG_BOUNDED_V1_FAST, reach, fast_poly, rows, u, ln2_low, ln2_gap, table_error)
+    near = log_near_budget(LOG_BOUNDED_V1_NEAR, LOG_NEAR, near_poly, u)
+    # The smallest |log(x)| of the fast pair is at one of the two edges of the path near 1, and log1p(t) > t - t^2/2.
+    smallest = LOG_NEAR - LOG_NEAR**2 / 2
+    at_edge = Fraction(1, 2) + fast / (2 * half_unit(smallest))
+    away = Fraction(1, 2) + fast / (2 * half_unit(Fraction(1, 16)))
+    near_one = Fraction(1, 2) + near * 2**53
+    print(
+        f"// error in units: {float(at_edge):.6f} at 1 + 2^-9, {float(away):.6f} for |log(x)| >= 2^-4,"
+        f" {float(near_one):.6f} on the path near 1"
+    )
+    check_stated_units("LogBounded.h", "kLogBoundedV1Units", max(at_edge, near_one))
+    print("// Log.h and LogTables.h hold the tables and the constants of log_bounded_v1")
+
+
 def log_fast_budget(
     coefficients: Sequence[float],
     reach: Fraction,
@@ -1192,8 +1285,10 @@ def log_fast_budget(
     ln2_low: float,
     ln2_gap: Fraction,
     table_error: Fraction,
-) -> None:
-    """Print the absolute error budget of the fast path, in the order of its operations.  Exact.
+) -> Fraction:
+    """Print the absolute error budget of the fast path, in the order of its operations, and return the sum.
+
+    Exact.
 
     p = RN(RN(z2 a) + z4 c), the Estrin form, with a = RN(P2 + P3 z), z2 = RN(z^2), z4 = RN(z2^2) and
     c = RN(RN(P4 + P5 z) + P6 z2).  l = RN(p + RN(l + RN(e ln2_low + l2))): e ln2_low + l2 does not wait for z,
@@ -1236,10 +1331,13 @@ def log_fast_budget(
     print(
         f"// log eps_fast = 2^{log2_of_fraction(total)} absolute, the test needs a margin of 2^{log2_of_fraction(needed)}"
     )
+    return total
 
 
-def log_near_budget(coefficients: Sequence[float], reach: Fraction, poly_error: Fraction, u: Fraction) -> None:
-    """Print the relative error budget of the path near 1, in the order of its operations.  Exact.
+def log_near_budget(coefficients: Sequence[float], reach: Fraction, poly_error: Fraction, u: Fraction) -> Fraction:
+    """Print the relative error budget of the path near 1, in the order of its operations, and return the sum.
+
+    Exact.
 
     r = x - 1 is exact, r^2 is an exact pair (q_hi, q_lo), R is a Horner sum of B1..B5 in r, c = RN(RN(r q_hi) R),
     (h, l0) = Fast2Sum(r, -q_hi / 2), and l = RN(l0 + RN(-q_lo / 2 + c)).  Each term is relative to |r|, and
@@ -1266,6 +1364,7 @@ def log_near_budget(coefficients: Sequence[float], reach: Fraction, poly_error: 
         f"// log eps_near = 2^{log2_of_fraction(total)} relative (polynomial 2^{log2_of_fraction(poly_error)}),"
         f" the test eps |r| needs eps >= 2^{log2_of_fraction(total * (1 + reach) + u * (l_most + total))}"
     )
+    return total
 
 
 def log_slow_budget(
@@ -2613,6 +2712,7 @@ SUBCOMMANDS: dict[str, Callable[[], None]] = {
     "exp-bounded-v1": check_exp_bounded_v1,
     "exp-coverage": print_exp_coverage,
     "log": print_log,
+    "log-bounded-v1": check_log_bounded_v1,
     "logf": print_logf,
     "erf": print_erf,
     "erf-margins": check_erf_margins,

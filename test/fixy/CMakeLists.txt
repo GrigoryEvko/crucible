@@ -10814,6 +10814,8 @@ fixy_test(test_fp_erf_double)
 # and fixy/fp/ExpBounded.h must state it.  The recipe reads its table and its
 # constants from fixy/fp/Exp.h, and the test compares each of them with those of
 # version 1.  So a change of Exp.h cannot change the bits of version 1.
+# fp_tables_log_bounded_v1 does the same for log_bounded_v1 and the tables of
+# fixy/fp/Log.h.
 #
 # The tests need the pinned mpmath and core-math, and a build without them has
 # no such test.
@@ -10829,15 +10831,15 @@ foreach(_fp_tables_pin mpmath core-math)
   endif()
 endforeach()
 if(_fp_tables_has_pins)
-  foreach(_fp_tables_check erf-scan erf-margins exp-bounded-v1)
+  foreach(_fp_tables_check erf-scan erf-margins exp-bounded-v1 log-bounded-v1)
     string(REPLACE "-" "_" _fp_tables_name "fp_tables_${_fp_tables_check}")
     crucible_script_test(NAME ${_fp_tables_name}
       COMMAND "${CRUCIBLE_PYTHON3}" -I "${CMAKE_SOURCE_DIR}/utils/tools/fp_tables.py" ${_fp_tables_check})
     set_tests_properties(${_fp_tables_name} PROPERTIES LABELS "fixy")
   endforeach()
 else()
-  message(STATUS "fp_tables_erf_scan, fp_tables_erf_margins, fp_tables_exp_bounded_v1: the tests need the pinned "
-                 "mpmath and core-math.  Install them with: python3 ${CMAKE_SOURCE_DIR}/utils/bin/setup install mpmath core-math")
+  message(STATUS "The tests fp_tables_* need the pinned mpmath and core-math.  Install them with: python3 "
+                 " ${CMAKE_SOURCE_DIR}/utils/bin/setup install mpmath core-math")
 endif()
 
 # test_fp_erf_float_exhaustive runs erf of float of fixy/fp on each of the

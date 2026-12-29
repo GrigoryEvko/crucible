@@ -11,10 +11,11 @@
 //                                    that are not the correctly rounded result
 //                                    of CORE-MATH.  For a correctly rounded
 //                                    function that count must be zero
-//   bench_fp_sweep bounded exp|erf   the sample of the sweep `double` through
-//                                    exp_bounded_v1 or erf_bounded_v1 against
-//                                    MPFR: the largest error must be at most the
-//                                    bound of the header of the recipe
+//   bench_fp_sweep bounded FUNCTION  the sample of the sweep `double` through
+//                                    the bounded recipe of the function, such as
+//                                    exp_bounded_v1, against MPFR: the largest
+//                                    error must be at most the bound of the
+//                                    header of the recipe
 //   bench_fp_sweep margins erf       a search with a fixed seed for the input of
 //                                    each row of erf(double), and below 1/16,
 //                                    where the error of the fast path takes the
@@ -22,11 +23,12 @@
 //                                    test.  Each share must be at most 1.  The
 //                                    inputs are kErfWorstInputs of
 //                                    test/fixy/fp_erf_margins.h
-//   bench_fp_sweep operations erf    each operation of the pairs of the fast path
-//                                    of erf(double), changed one at a time: the
-//                                    list kPairWitnesses of
-//                                    test/fixy/fp_erf_margins.h must name each
-//                                    change.  For a change with no name, the
+//   bench_fp_sweep operations log|erf
+//                                    each operation of the pairs of the fast path
+//                                    of log(double) or erf(double), changed one at
+//                                    a time: the list of test/fixy/
+//                                    fp_log_witnesses.h or fp_erf_margins.h must
+//                                    name each change.  For a change with no name, the
 //                                    sweep searches an input with a fixed seed
 //                                    and writes the right list
 //                                    (bench/fp_sweep_operations.h)
@@ -101,6 +103,7 @@
 #include <fixy/fp/Exp.h>
 #include <fixy/fp/ExpBounded.h>
 #include <fixy/fp/Log.h>
+#include <fixy/fp/LogBounded.h>
 #include <fixy/os/Args.h>
 #include <fixy/os/Stdio.h>
 #include <foundation/Quarantine.h>
@@ -108,8 +111,10 @@
 #include <foundation/os/Errno.h>
 
 #include "../test/fixy/fp_erf_margins.h"
+#include "../test/fixy/fp_log_witnesses.h"
 #include "fp_sweep_erf_forms.h"
 #include "fp_sweep_fma.h"
+#include "fp_sweep_log_forms.h"
 #include "fp_sweep_operations.h"
 #include "fp_sweep_oracles.h"
 
@@ -349,7 +354,7 @@ template <std::size_t Count, class Evaluate>
     ::fixy::report(::fixy::Sink::Out,
                    "bench_fp_sweep: {} of double: largest error {} ulp, bound {} ulp, {} of {} inputs not correctly "
                    "rounded\n",
-                   form.name, ::fixy::Fixed<4>{largest}, ::fixy::Fixed<2>{form.bound}, not_correctly_rounded,
+                   form.name, ::fixy::Fixed<4>{largest}, ::fixy::Fixed<3>{form.bound}, not_correctly_rounded,
                    kRegionCount * Count);
     return holds ? 0 : 1;
 }
@@ -369,17 +374,23 @@ template <std::size_t Count, class Evaluate>
     }
 }
 
-// The bounded recipe of exp on the regions of exp, with its proven bound.
-[[nodiscard]] int sweep_bounded_exp() noexcept {
-    DoubleForm const form{Function::Exp, "exp_bounded_v1", ::fixy::fp::detail::kExpBoundedV1Units, false};
-    return sweep_regions(form, kExpRegions, [](double input) noexcept { return ::fixy::fp::exp_bounded_v1(input); });
-}
-
-// The bounded recipe of erf on the regions of erf, with the bound of the
-// comment of fixy/fp/ErfBounded.h.
-[[nodiscard]] int sweep_bounded_erf() noexcept {
-    DoubleForm const form{Function::Erf, "erf_bounded_v1", 0.8, false};
-    return sweep_regions(form, kErfRegions, [](double input) noexcept { return ::fixy::fp::erf_bounded_v1(input); });
+// The bounded recipe of a function on the regions of the function, with the
+// bound of its header.  The generator proves the bounds of exp and log.
+[[nodiscard]] int sweep_bounded(Function function) noexcept {
+    namespace fd = ::fixy::fp::detail;
+    switch (function) {
+        case Function::Exp:
+            return sweep_regions(DoubleForm{function, "exp_bounded_v1", fd::kExpBoundedV1Units, false}, kExpRegions,
+                                 [](double input) noexcept { return ::fixy::fp::exp_bounded_v1(input); });
+        case Function::Log:
+            return sweep_regions(DoubleForm{function, "log_bounded_v1", fd::kLogBoundedV1Units, false}, kLogRegions,
+                                 [](double input) noexcept { return ::fixy::fp::log_bounded_v1(input); });
+        case Function::Erf:
+            return sweep_regions(DoubleForm{function, "erf_bounded_v1", 0.8, false}, kErfRegions,
+                                 [](double input) noexcept { return ::fixy::fp::erf_bounded_v1(input); });
+        default:
+            ::fixy::unreachable();
+    }
 }
 
 // The count of the inputs of the sweep margins on each row.
@@ -430,7 +441,14 @@ constexpr std::uint64_t kMarginCount = std::uint64_t{1} << 20;
     return largest <= 1.0 ? 0 : 1;
 }
 
-// The changes of the pairs of erf(double) against kPairWitnesses.
+// The verdict of a sweep of the operations, as the exit status.
+[[nodiscard]] int report_operations(::fixy::TextView function, bool is_right) noexcept {
+    ::fixy::report(::fixy::Sink::Out, "bench_fp_sweep: the witnesses of {} {} each change of an operation\n", function,
+                   is_right ? ::fixy::TextView{"name"} : ::fixy::TextView{"do not name"});
+    return is_right ? 0 : 1;
+}
+
+// The changes of the pairs of erf(double) against the list of its test.
 [[nodiscard]] int sweep_operations_erf() noexcept {
     bool const is_near_right = operations::prove_operations<operations::NearForm>(
         ::test_fp_erf::kPairWitnesses, [](std::uint64_t index) noexcept { return margin_input_of(0, index); });
@@ -438,9 +456,32 @@ constexpr std::uint64_t kMarginCount = std::uint64_t{1} << 20;
         ::test_fp_erf::kPairWitnesses, [](std::uint64_t index) noexcept {
             return margin_input_of(1 + static_cast<std::uint32_t>(index % 94), index / 94);
         });
-    ::fixy::report(::fixy::Sink::Out, "bench_fp_sweep: the witnesses of erf {} each change of an operation\n",
-                   is_near_right && is_row_right ? ::fixy::TextView{"name"} : ::fixy::TextView{"do not name"});
-    return is_near_right && is_row_right ? 0 : 1;
+    return report_operations("erf", is_near_right && is_row_right);
+}
+
+// An input of the walk of the sweep operations log, from a step of splitmix64:
+// a bit pattern of the path near 1, or of the fast path.  Three of four inputs of
+// the fast path have the exponent 0, where the rounds of the polynomial weigh
+// most.
+[[nodiscard]] double log_input_of(bool is_near, std::uint64_t index) noexcept {
+    namespace fd = ::fixy::fp::detail;
+    std::uint64_t word = (index + 1) * 0x9E3779B97F4A7C15ULL;
+    word = (word ^ (word >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    word = (word ^ (word >> 27)) * 0x94D049BB133111EBULL;
+    word ^= word >> 31;
+    if (is_near) return ::fixy::bit_cast<double>(fd::kLogNearLow + word % (fd::kLogNearHigh - fd::kLogNearLow));
+    std::uint64_t const exponent = (index & 3u) == 0 ? ((word & 511u) + 1) << 52 : 0;
+    double const input = ::fixy::bit_cast<double>(fd::kLogOffset + (word >> 12) + exponent);
+    return operations::LogNearForm::is_input(input) ? 0.75 : input;
+}
+
+// The changes of the pairs of log(double) against the list of its test.
+[[nodiscard]] int sweep_operations_log() noexcept {
+    bool const is_near_right = operations::prove_operations<operations::LogNearForm>(
+        ::test_fp_log::kPairWitnesses, [](std::uint64_t index) noexcept { return log_input_of(true, index); });
+    bool const is_fast_right = operations::prove_operations<operations::LogFastForm>(
+        ::test_fp_log::kPairWitnesses, [](std::uint64_t index) noexcept { return log_input_of(false, index); });
+    return report_operations("log", is_near_right && is_fast_right);
 }
 
 // The bound of the sweep fast-bound: eps_fast = 2^-65.17 of the budget of
@@ -1063,22 +1104,22 @@ constexpr std::uint64_t kErfTinyCount = std::uint64_t{1} << 20;
     ::fixy::Option<::fixy::CText> const name = arguments.get(2);
     if (arguments.size() != 3 || kind.is_none() || name.is_none()) {
         ::fixy::report(::fixy::Sink::Err, "usage: bench_fp_sweep float|double exp|log|erf, bench_fp_sweep fma "
-                                          "float|double, bench_fp_sweep hard|fast-bound exp|log|erf, bench_fp_sweep "
-                                          "subnormal log, bench_fp_sweep bounded exp|erf, or bench_fp_sweep "
-                                          "margins|operations|slow|tiny erf\n");
+                                          "float|double, bench_fp_sweep hard|fast-bound|bounded exp|log|erf, "
+                                          "bench_fp_sweep subnormal log, bench_fp_sweep operations log|erf, or "
+                                          "bench_fp_sweep margins|slow|tiny erf\n");
         return 2;
     }
     ::fixy::TextView const kind_text = ::fixy::Option<::fixy::CText>{kind}.expect("the count is three").view();
     ::fixy::TextView const name_text = ::fixy::Option<::fixy::CText>{name}.expect("the count is three").view();
-    if (kind_text == "hard" || kind_text == "fast-bound") {
+    if (kind_text == "hard" || kind_text == "fast-bound" || kind_text == "bounded") {
         ::fixy::Option<Function> const chosen = function_of(name_text);
         if (chosen.is_none()) {
-            ::fixy::report(::fixy::Sink::Err, "usage: bench_fp_sweep hard exp|log|erf, or bench_fp_sweep "
-                                              "fast-bound exp|log|erf\n");
+            ::fixy::report(::fixy::Sink::Err, "usage: bench_fp_sweep hard|fast-bound|bounded exp|log|erf\n");
             return 2;
         }
         Function const function = ::fixy::Option<Function>{chosen}.expect("the name is a function");
         if (kind_text == "hard") return sweep_hard(function);
+        if (kind_text == "bounded") return sweep_bounded(function);
         if (function == Function::Exp) return sweep_fast_bound_exp();
         if (function == Function::Log) return sweep_fast_bound_log();
         return sweep_fast_bound_erf();
@@ -1091,11 +1132,10 @@ constexpr std::uint64_t kErfTinyCount = std::uint64_t{1} << 20;
         return kind_text == "slow" ? sweep_slow_erf() : sweep_tiny_erf();
     }
     if (kind_text == "operations") {
-        if (name_text != "erf") {
-            ::fixy::report(::fixy::Sink::Err, "usage: bench_fp_sweep operations erf\n");
-            return 2;
-        }
-        return sweep_operations_erf();
+        if (name_text == "log") return sweep_operations_log();
+        if (name_text == "erf") return sweep_operations_erf();
+        ::fixy::report(::fixy::Sink::Err, "usage: bench_fp_sweep operations log|erf\n");
+        return 2;
     }
     if (kind_text == "subnormal") {
         if (name_text != "log") {
@@ -1103,12 +1143,6 @@ constexpr std::uint64_t kErfTinyCount = std::uint64_t{1} << 20;
             return 2;
         }
         return sweep_subnormal_log();
-    }
-    if (kind_text == "bounded") {
-        if (name_text == "exp") return sweep_bounded_exp();
-        if (name_text == "erf") return sweep_bounded_erf();
-        ::fixy::report(::fixy::Sink::Err, "usage: bench_fp_sweep bounded exp|erf\n");
-        return 2;
     }
     if (kind_text == "margins") {
         if (name_text != "erf") {

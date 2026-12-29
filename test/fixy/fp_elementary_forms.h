@@ -32,6 +32,7 @@
 #include <fixy/fp/Exp.h>
 #include <fixy/fp/ExpBounded.h>
 #include <fixy/fp/Log.h>
+#include <fixy/fp/LogBounded.h>
 
 #include "fp_exp_hard_cases.h"
 #include "fp_log_hard_cases.h"
@@ -59,6 +60,7 @@ struct FpDigests {
     std::uint64_t erf_float = 0;
     std::uint64_t erf_bounded_v1 = 0;
     std::uint64_t exp_bounded_v1 = 0;
+    std::uint64_t log_bounded_v1 = 0;
 };
 
 // The count of each part of the sample of one function.
@@ -206,6 +208,11 @@ template <FpUnit Unit>
 }
 
 template <FpUnit Unit>
+[[gnu::noinline, nodiscard]] double probe_log_bounded_v1(double value) noexcept {
+    return ::fixy::fp::log_bounded_v1(value);
+}
+
+template <FpUnit Unit>
 [[nodiscard]] FpDigests fp_digests_of_this_unit() noexcept {
     FpDigests digests{};
     digests.exp_double = digest_of_exp_double<Unit>();
@@ -216,6 +223,7 @@ template <FpUnit Unit>
     digests.erf_float = digest_of_float<Unit>(probe_erf_float<Unit>, kErfFloatDomain);
     digests.erf_bounded_v1 = digest_of_double<Unit>(probe_erf_bounded_v1<Unit>, kErfDomain);
     digests.exp_bounded_v1 = digest_of_double<Unit>(probe_exp_bounded_v1<Unit>, kExpDomain);
+    digests.log_bounded_v1 = digest_of_double<Unit>(probe_log_bounded_v1<Unit>, kLogDomain);
     return digests;
 }
 

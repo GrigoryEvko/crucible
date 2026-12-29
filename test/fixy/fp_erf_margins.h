@@ -15,6 +15,8 @@
 #include <fixy/Core.h>
 #include <fixy/fp/Erf.h>
 
+#include "fp_pair_witness.h"
+
 #include <cstddef>
 #include <cstdint>
 
@@ -73,13 +75,7 @@ struct MeasuredPair {
     return measured;
 }
 
-// An input whose pair moves when the operation changes, and its right pair.
-struct PairWitness {
-    std::uint64_t input = 0;
-    std::uint64_t high = 0;
-    std::uint64_t low = 0;
-    ::fixy::TextView operation{};
-};
+using ::test_fp::PairWitness;
 
 // The margins are proven for the operations of erf_near_pair_ and erf_row_pair_
 // of fixy/fp/Erf.h, and no share below 1 proves them for others.  So this list

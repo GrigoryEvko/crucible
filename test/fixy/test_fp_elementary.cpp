@@ -31,11 +31,11 @@ namespace fe = ::test_fp_elementary;
 constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
 // The digests of each function on its sample, on each level and each target.
-// The digests of erf_bounded_v1 and exp_bounded_v1 belong to version 1 of each
-// bounded recipe, so they never change.
+// The digests of erf_bounded_v1, exp_bounded_v1 and log_bounded_v1 belong to
+// version 1 of each bounded recipe, so they never change.
 constexpr fe::FpDigests kDigests{
-    0x10BAF092FEFD09FDULL, 0x48B3390E0E753230ULL, 0x81567B07633715BFULL, 0x578109E55FF5FA19ULL,
-    0xFBE93239CFDEE804ULL, 0x466D780B813F634AULL, 0x13CAEAE827152888ULL, 0xC9A19D6863AD9898ULL,
+    0x10BAF092FEFD09FDULL, 0x48B3390E0E753230ULL, 0x81567B07633715BFULL, 0x578109E55FF5FA19ULL, 0xFBE93239CFDEE804ULL,
+    0x466D780B813F634AULL, 0x13CAEAE827152888ULL, 0xC9A19D6863AD9898ULL, 0x04835A4F1CFC461FULL,
 };
 
 // One input and its expected result, as bits.
@@ -214,6 +214,8 @@ void test_the_special_values() {
                        [](double value) noexcept { return ::fixy::fp::erf_bounded_v1(value); });
     check_double_cases("exp_bounded_v1", kExpDoubleCases,
                        [](double value) noexcept { return ::fixy::fp::exp_bounded_v1(value); });
+    check_double_cases("log_bounded_v1", kLogDoubleCases,
+                       [](double value) noexcept { return ::fixy::fp::log_bounded_v1(value); });
     check_float_cases("exp", kExpFloatCases, [](float value) noexcept { return ::fixy::fp::exp(value); });
     check_float_cases("log", kLogFloatCases, [](float value) noexcept { return ::fixy::fp::log(value); });
     check_float_cases("erf", kErfFloatCases, [](float value) noexcept { return ::fixy::fp::erf(value); });
@@ -246,15 +248,17 @@ void test_erf_is_odd() {
                       && digests.log_double == kDigests.log_double && digests.log_float == kDigests.log_float
                       && digests.erf_double == kDigests.erf_double && digests.erf_float == kDigests.erf_float
                       && digests.erf_bounded_v1 == kDigests.erf_bounded_v1
-                      && digests.exp_bounded_v1 == kDigests.exp_bounded_v1;
+                      && digests.exp_bounded_v1 == kDigests.exp_bounded_v1
+                      && digests.log_bounded_v1 == kDigests.log_bounded_v1;
     if (!is_same) {
         ::fixy::report(::fixy::Sink::Err,
                        "test_fp_elementary: the unit {} gives the digests 0x{}, 0x{}, 0x{}, 0x{}, 0x{}, 0x{}, "
-                       "0x{} and 0x{}\n",
+                       "0x{}, 0x{} and 0x{}\n",
                        unit, ::fixy::Hex<16>{digests.exp_double}, ::fixy::Hex<16>{digests.exp_float},
                        ::fixy::Hex<16>{digests.log_double}, ::fixy::Hex<16>{digests.log_float},
                        ::fixy::Hex<16>{digests.erf_double}, ::fixy::Hex<16>{digests.erf_float},
-                       ::fixy::Hex<16>{digests.erf_bounded_v1}, ::fixy::Hex<16>{digests.exp_bounded_v1});
+                       ::fixy::Hex<16>{digests.erf_bounded_v1}, ::fixy::Hex<16>{digests.exp_bounded_v1},
+                       ::fixy::Hex<16>{digests.log_bounded_v1});
     }
     return is_same;
 }
