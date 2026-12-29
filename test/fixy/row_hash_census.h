@@ -797,10 +797,6 @@ using LanesWitness =
 struct SpscBoxWitnessTag {};
 using SpscBoxWitness = ::fixy::concurrent::PermissionedBoxChannel<::fixy::concurrent::ChannelForm::wire, int, 8,
                                                                   SpscBoxWitnessTag, ChannelWitnessBrand>;
-struct MpscBoxWitnessTag {};
-using MpscBoxWitness =
-    ::fixy::concurrent::PermissionedBoxChannel<::fixy::concurrent::ChannelForm::merge, int, 8, MpscBoxWitnessTag,
-                                               ChannelWitnessBrand, ::fixy::concurrent::LaneCount{2}>;
 struct PureRegionBrand {};
 // The owner and the role of the one writer of the snapshot witness.  No code
 // makes its proof.

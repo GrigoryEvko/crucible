@@ -26,6 +26,6 @@ struct Parcel {
 
 int main() {
     auto root = ::foundation::permissions::mint_permission_root<
-        ::fixy::concurrent::channel_tag::Whole<::fixy::concurrent::ChannelForm::merge, ParcelTag>>();
-    return cc::box_channel_t<Parcel, 2, decltype(root), cc::LaneCount{1}>::capacity() == 2 ? 0 : 1;
+        ::fixy::concurrent::channel_tag::Whole<::fixy::concurrent::ChannelForm::wire, ParcelTag>>();
+    return cc::box_channel_t<Parcel, 2, decltype(root)>::capacity() == 2 ? 0 : 1;
 }

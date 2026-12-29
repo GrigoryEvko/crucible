@@ -155,6 +155,19 @@ void deposit_during_a_drain() {
     claim.drain([](int) noexcept {});
 }
 
+// A consumer handle that lives can pop beside the drain, so the claim of the
+// drain takes the claim of the consumer role too.
+void drain_beside_a_live_consumer() {
+    auto [producer_root, consumer_perm] = mpsc_halves();
+    Mpsc channel{std::move(producer_root)};
+    c::with_consumer(channel, std::move(consumer_perm), [&channel](auto consumer) noexcept {
+        auto lease = channel.try_withdraw_producer_root(kNondet).expect("the root comes out with no producer out");
+        lease.claim_drain().drain([](int) noexcept {});
+        std::move(lease).deposit();
+        foundation::linear::drop(std::move(consumer));
+    });
+}
+
 void second_swmr_writer() {
     Swmr session{reader_root(), 0};
     auto token = ses::with_writer(session, writer_root(), [&session](auto held) noexcept {
@@ -255,11 +268,13 @@ void attacks_end_the_process(::fixy::TestRunnerCtx const& test) {
         test, deposit_during_a_drain,
         ::fixy::TextView{
             "a deposit of the producer root of a merge channel while a recombined access or a drain runs"});
+    ::fixy::check::expect_dies(test, drain_beside_a_live_consumer,
+                               ::fixy::TextView{"a drain of a merge channel while its consumer handle lives."});
     ::fixy::check::expect_dies(test, second_swmr_writer, kSecondSwmrWriter);
     ::fixy::check::expect_dies(test, writer_move_keeps_the_source_claim, kSecondSwmrWriter);
     ::fixy::check::expect_dies(test, pipeline_joins_two_links_of_one_type,
                                ::fixy::TextView{"a pipeline joins two channels of one type"});
-    ::fixy::check::pass(test, "  8 attacks refused\n");
+    ::fixy::check::pass(test, "  9 attacks refused\n");
 }
 
 // True when the reader door lends a reader of the session and the reader

@@ -4,7 +4,10 @@
 //   walk_the_boxes   A push, a push into a full lane, a receive and the end of the stream, in
 //                    a fixed order of the steps.  A full lane gives the same object back.
 //   walk_the_rest    The consumer closes before it received each Box.  on_rest gets the Boxes
-//                    that are left, also one that a lane took after the close.
+//                    that are left, also one that a lane took after the close.  They come lane
+//                    by lane, and those of one lane in the order of their pushes.
+//   wait_in_a_pool   A pool withdraws and comes back while a Box waits in a lane.  That Box and
+//                    the one of a later producer reach on_rest.
 //   lose_an_end      A producer or the consumer ends with no close, and the mint ends the
 //                    process before it touches a lane.
 //   race_the_end     Each producer is on a thread of its own and gives each of its Boxes.  The
@@ -23,6 +26,7 @@
 #include <fixy/concurrent/EventCount.h>
 #include <fixy/concurrent/HandleTraits.h>
 #include <fixy/concurrent/MergeChannel.h>
+#include <fixy/concurrent/ProducerPool.h>
 #include <fixy/os/ThreadTasks.h>
 
 #include <foundation/Platform.h>
@@ -166,6 +170,34 @@ void walk_the_rest() noexcept {
     // The cursor of the consumer stood at the first lane.
     CRUCIBLE_TEST_ASSERT(kTest, rest == 2546);
     CRUCIBLE_TEST_ASSERT(kTest, live_parcels.load_acquire() == 0);
+}
+
+void wait_in_a_pool() noexcept {
+    using Shape = c::Late<c::MergeOf<Box, c::LaneCells{2}, c::LaneCount{1}>>;
+    std::uint64_t rest = 0;
+    static_cast<void>(c::mint_merge<Shape>(
+        eff::testing::test().alloc, kNondet, Shape::producer_count::constant<1, 1>(),
+        [&rest](Box box) noexcept { rest = rest * 10 + label_of(box); },
+        [](auto&, auto consumer, auto producers, auto minted_pool) noexcept {
+            using Pool = decltype(minted_pool);
+            auto first = producers.take_last().expect("the list holds one producer");
+            CRUCIBLE_TEST_ASSERT(kTest, code_of(first.try_send(make_parcel(1))) == SendCode{});
+            static_cast<void>(std::move(first).close());
+            Pool pool =
+                std::move(minted_pool)
+                    .withdraw()
+                    .match([](typename Pool::AtRest at_rest) noexcept { return std::move(at_rest).give_back(); },
+                           [](Pool) noexcept -> Pool { ::fixy::fatal("no producer lives"); });
+            CRUCIBLE_TEST_ASSERT(kTest, live_parcels.load_acquire() == 1);
+            auto late = pool.open(kNondet).expect("the lane is free");
+            CRUCIBLE_TEST_ASSERT(kTest, code_of(late.try_send(make_parcel(2))) == SendCode{});
+            CRUCIBLE_TEST_ASSERT(kTest, (code_of(late.try_send(make_parcel(3))) == SendCode{Went::full, 3}));
+            static_cast<void>(std::move(late).close());
+            static_cast<void>(std::move(pool).close());
+            static_cast<void>(std::move(consumer).close());
+            std::move(producers).expect_empty("the list held one producer");
+        }));
+    CRUCIBLE_TEST_ASSERT(kTest, rest == 12 && live_parcels.load_acquire() == 0);
 }
 
 // A holder whose member returns early, so its end is lost and no rule sees it (the ends of
@@ -323,6 +355,7 @@ int main() {
                                ::fixy::TextView{"fatal invariant failed: has_consumer_ended()"});
     walk_the_boxes();
     walk_the_rest();
+    wait_in_a_pool();
     ::fixy::check::pass(kTest, "  each Box goes to a receive, back to its producer or to the taker of the rest\n");
     struct Run {
         std::uint32_t producers = 0;

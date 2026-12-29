@@ -432,11 +432,6 @@
       "constructor": "(?<!~)\\bProducerEnd\\("
     },
     {
-      "name": "neg_witness_concurrent_carrierchannel_producerlease_direct_construction",
-      "reason": "is private within this context",
-      "constructor": "(?<!~)\\bProducerLease\\("
-    },
-    {
       "name": "neg_witness_concurrent_centralbarrier_direct_construction",
       "reason": "no matching function for call",
       "constructor": "(?<!~)\\bCentralBarrier\\("
@@ -4102,10 +4097,6 @@
     },
     {
       "type": "fixy::concurrent::CarrierChannel<fixy::concurrent::ChannelForm::wire, fixy::concurrent::BoxWordCarrier<int>, 8, fixy::concurrent::detail::channel_witness::WitnessTag, fixy::concurrent::detail::channel_witness::WitnessBrand>::ConsumerEnd",
-      "header": "fixy/concurrent/PermissionedBoxChannel.h"
-    },
-    {
-      "type": "fixy::concurrent::CarrierChannel<fixy::concurrent::ChannelForm::merge, fixy::concurrent::BoxWordCarrier<int>, 8, fixy::concurrent::drain_claim_witness::WitnessTag, fixy::concurrent::drain_claim_witness::WitnessBrand, fixy::concurrent::LaneCount{2}>::ProducerLease",
       "header": "fixy/concurrent/PermissionedBoxChannel.h"
     },
     {

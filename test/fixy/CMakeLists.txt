@@ -6478,12 +6478,6 @@ fixy_neg_compile_test(neg_spsc_ends_held_ends_body_holds_a_linear_value
 fixy_neg_compile_test(neg_spsc_box_channel_of_linear_payload
   "template constraint failure for .template<class T, long unsigned int Capacity, class Root, fixy::concurrent::LaneCount ?\\.\\.\\. ?Lanes>  requires  DroppableBoxPayload<T> using fixy::concurrent::box_channel_t"
   "required for the satisfaction of .DroppableBoxPayload<T>. \\[with T = foundation::core::Hole<8, 8, foundation::core::Alloc>\\]")
-# The MPSC channel of Box values, and the drain of the MPSC channel under it.
-# The tsan preset runs its producer threads and its consumer thread.
-fixy_test(test_mpsc_box_channel)
-fixy_neg_compile_test(neg_mpsc_box_channel_of_linear_payload
-  "template constraint failure for .template<class T, long unsigned int Capacity, class Root, fixy::concurrent::LaneCount ?\\.\\.\\. ?Lanes>  requires  DroppableBoxPayload<T> using fixy::concurrent::box_channel_t"
-  "required for the satisfaction of .DroppableBoxPayload<T>. \\[with T = foundation::core::Hole<8, 8, foundation::core::Alloc>\\]")
 # A value of a channel and the payload of a Box channel move to another
 # thread, so each is Sendable (foundation/Transfer.h).  A raw pointer is not,
 # and neither is a payload that refers to a plain int.
@@ -7601,6 +7595,9 @@ fixy_neg_compile_test(neg_merge_box_batch_receive
 fixy_neg_compile_test(neg_merge_box_of_a_borrow
   "required for the satisfaction of .MergeItem<T>. .with T = foundation::core::Box<Letter"
   "neg_merge_box_of_a_borrow\\.cpp:[0-9]+:[0-9]+: error")
+fixy_neg_compile_test(neg_merge_box_of_a_linear_object
+  "required for the satisfaction of .MergeItem<T>. .with T = foundation::core::Box<foundation::core::Hole<8, 8"
+  "neg_merge_box_of_a_linear_object\\.cpp:[0-9]+:[0-9]+: error")
 
 # The mint of a broadcast channel.  No end fits another channel, no side opens a second time, and
 # no thread and no code loses an end.
@@ -8802,11 +8799,6 @@ fixy_neg_compile_test(neg_channel_lease_named_option_returned
 fixy_neg_compile_test(neg_channel_lease_binding_of_a_record_returned
   "neg_channel_lease_binding_of_a_record_returned\\.cpp:35:[0-9]+: error: this function gives back a borrow of the local channel"
   "and that object ends with the frame of the function")
-# The lease of a Box channel gives only its deposit, so no drop of a drain
-# gets a cell of a word that it does not open.
-fixy_neg_compile_test(neg_box_channel_lease_reaches_the_inner_drain
-  "neg_box_channel_lease_reaches_the_inner_drain\\.cpp:[0-9]+:[0-9]+: error: "
-  "class fixy::concurrent::CarrierChannel<fixy::concurrent::ChannelForm::merge, fixy::concurrent::BoxWordCarrier<int>, 8, .anonymous.::UserTag, .anonymous.::UserBrand, \\(fixy::concurrent::LaneCount\\)2>::ProducerLease. has no member named .claim_drain.")
 # A cell of the Box carrier is trivially copyable, so only a carrier channel
 # opens a cell, with its key.  An open with no key gives the reason.
 fixy_neg_compile_test(neg_box_word_carrier_open_outside_a_channel

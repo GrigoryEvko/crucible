@@ -30,9 +30,9 @@
 //             Capacity is the capacity of each lane.  A push is the push of
 //             one SPSC ring, so no two producers write one line.
 //             A producer that opens after the last one ended can lose its items.
-//             So a merge of values takes mint_merge of fixy/concurrent/
-//             MergeChannel.h.  This form stands only for the Box channel and the
-//             parked channel, which hold it inside.
+//             So a merge of values or of Boxes takes mint_merge of
+//             fixy/concurrent/MergeChannel.h, and no channel of the base holds
+//             this form inside.
 //     lanes   Producer shares that a pool lends, each with one lane of the
 //             ring of lanes of fixy/concurrent/LaneRing.h, and one linear
 //             consumer token.  The consumer reads the lanes in one fixed
@@ -889,8 +889,7 @@ struct channel_form_parts<ChannelForm::lanes, T, Capacity, Lanes, ProducerTag, B
 // declaration of each pop, so fixy/concurrent/HandleTraits.h reads the
 // consumer pole and its payload off the address of the member.  The handle
 // gives the body of each pop in its private pop_ and receive_, and it
-// befriends its own specialization of this base.  The consumer handle of a
-// Box channel has the same shape in fixy/concurrent/PermissionedBoxChannel.h.
+// befriends its own specialization of this base.
 template <ChannelForm Form, typename T, typename Handle>
 class consumer_pops;
 
@@ -2461,8 +2460,8 @@ public:
     // form are its callers, so no thread builds a claim past the two claims
     // (the build of a token of foundation/Transfer.h).  The claim of a merge
     // or a lanes channel comes from the lease of its producer root
-    // (ProducerLease).  A holder of a pooled channel with no tag, such as the
-    // end of a Box channel, takes the lease with claim_producer_root_at_rest.
+    // (ProducerLease).  A holder of a pooled channel with no tag, such as a
+    // destructor, takes the lease with claim_producer_root_at_rest.
     // The claim holds a Ref of its channel, so the rule view-escape refuses a
     // claim that a function gives back from a frame that owns the channel.
     class [[nodiscard]][[= ::foundation::transfer::thread_bound{}]][[= ::foundation::transfer::not_shareable{}]]
@@ -2675,9 +2674,9 @@ public:
 
     // The producer root of a merge or a lanes channel at rest, as the lease
     // of this channel, for an owner of the channel that ends with no context,
-    // such as the end of a channel of Box objects that drains its ring
+    // such as a destructor that drains the ring
     // (SharedPermissionPool::claim_exclusive_at_rest).  The door has no
-    // context because the end of the Box channel has none.  It ends the
+    // context because a destructor has none.  It ends the
     // process only on a live producer handle or a root out, which correct
     // code never has: the owner holds the fact that each producer handle
     // ended before its end, so the outcome is certain.  A caller with a tag of

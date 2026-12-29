@@ -269,7 +269,7 @@ src/foundation/ | base-std-object | 4 | - | -
 src/foundation/ | replace-pending:<csignal> | 1 | - | -
 src/foundation/os/ | base-std-entity | 28 | - | -
 test/ | c-array-object | 48 | - | -
-test/ | c-library-call | 85 | - | -
+test/ | c-library-call | 84 | - | -
 test/ | c-library-object | 5 | - | -
 test/ | door-header | 2 | - | -
 test/ | enum-cast | 29 | - | a cast of a number into an enumeration with enumerators that a test makes on purpose: the kind enum-cast of the plugin counts each one
@@ -391,7 +391,7 @@ test/dag_neg/ | region | 1 | PROBE[main] | -
 test/dag_neg/ | region | 1 | PROBE[raw-pointer-typed] | -
 test/dag_neg/ | region | 1 | PROBE[reads-typed-result] | -
 test/fixy/ | c-array-object | 57 | - | -
-test/fixy/ | c-library-call | 871 | - | -
+test/fixy/ | c-library-call | 867 | - | -
 test/fixy/ | c-library-object | 6 | - | -
 test/fixy/ | door-header | 7 | - | -
 test/fixy/ | enum-cast | 5 | - | a cast of a number into an enumeration with enumerators that a test makes on purpose: the kind enum-cast of the plugin counts each one
