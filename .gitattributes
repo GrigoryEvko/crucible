@@ -20,7 +20,6 @@ test/fixy/storage_float/*.bin binary linguist-generated=true
 test/data/*.crtrace binary linguist-generated=true
 
 # The times of each landed commit, which the gate writes (utils/assay/loop/metrics.py).  Each one is a database.
-metrics/**/*.sqlite binary linguist-generated=true
 test/metrics/**/*.sqlite binary linguist-generated=true
 
 # The generated files merge by the keys of their rows in a rebase, a merge and

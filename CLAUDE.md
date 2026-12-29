@@ -65,7 +65,7 @@ Tests and benches move onto the base after step 1. They do not stop step 2.
 | `bench/` | Benches |
 | `utils/` | The build and check tools: `utils/bin/guard`, `utils/bin/loop`, `utils/bin/setup` |
 | `misc/` | Design documents: `misc/CRUCIBLE.md`, `misc/FORGE.md`, `misc/MIMIC.md`, `misc/GUIDE.md` |
-| `metrics/` | The times of each landed commit, which the gate writes. `loop metrics OUTPUT` joins them |
+| `test/metrics/` | The times of each landed commit, which the gate writes. `loop metrics OUTPUT` joins them |
 
 ### The toolchain
 

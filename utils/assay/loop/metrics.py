@@ -20,9 +20,6 @@ Files
     A file never changes after its commit, because git keeps each version of a file.  No build and no test reads the
     folder, and the farm does not send it to a second host (SKIPPED_FOLDERS of assay.loop.farm).
 
-    A revision can also hold files in EARLIER_FOLDER.  Each reader takes the files of both folders, in the sequence of
-    their names.  So a commit can move the files, and no landing writes one of them again.
-
 Names of a day
     The names are more than half of the bytes of a round, and two rounds have nearly the same names.  So a file holds
     only the names that no earlier file of its day holds, and the files of one day have one set of numbers.  On
@@ -64,7 +61,6 @@ from assay.core.exit import ExitCode
 from assay.loop import database
 
 FOLDER = "test/metrics"
-EARLIER_FOLDER = "metrics"
 SUFFIX = ".sqlite"
 # The letters of a day at the start of the name of a file, such as 2026-12-27.
 DAY_LETTERS = 10
@@ -140,9 +136,8 @@ def file_names(root: Path, revision: str) -> list[str]:
     Raises:
         git.GitError: If the revision names no commit, or git fails
     """
-    folders = (f"{FOLDER}/", f"{EARLIER_FOLDER}/")
-    listed = git.null_separated(git.run(root, "ls-tree", "-r", "-z", "--name-only", revision, "--", *folders))
-    return sorted((name for name in listed if name.endswith(SUFFIX)), key=os.path.basename)
+    listed = git.null_separated(git.run(root, "ls-tree", "-r", "-z", "--name-only", revision, "--", f"{FOLDER}/"))
+    return sorted(name for name in listed if name.endswith(SUFFIX))
 
 
 @contextlib.contextmanager
@@ -296,8 +291,8 @@ def missing_files(root: Path, work: Path, revision: str) -> dict[str, bytes]:
         ValueError: As names_of()
     """
     held = file_names(root, revision)
-    known = frozenset(map(os.path.basename, held))
-    missing = [item for item in held_rounds(root, landed_rounds(work)) if os.path.basename(item.path) not in known]
+    known = frozenset(held)
+    missing = [item for item in held_rounds(root, landed_rounds(work)) if item.path not in known]
     files: dict[str, bytes] = {}
     for day, rounds in itertools.groupby(sorted(missing, key=lambda item: item.path), lambda item: day_of(item.path)):
         earlier = [f"{revision}:{name}" for name in held if day_of(name) == day]
