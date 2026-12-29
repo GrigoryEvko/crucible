@@ -865,9 +865,10 @@ static void test_failed_log_append_moves_no_head(::fixy::fs::TemporaryDirectory 
 static void test_log_that_does_not_read_refuses_the_open(::fixy::fs::TemporaryDirectory const& scratch) {
     static_cast<void>(open_store(scratch, "log_directory/log"));
     const ::foundation::os::PathText<Cipher::MAX_ROOT_PATH_BYTES> path = store_path_of(scratch, "log_directory");
-    CRUCIBLE_TEST_ASSERT(kTest, open_result_of(path.c_text().view()).is_err_and([](Cipher::OpenError reason) noexcept {
-        return reason == Cipher::OpenError::log_unreadable;
-    }));
+    CRUCIBLE_TEST_ASSERT(
+        kTest, open_result_of(path.c_text().view()).is_err_and([](Cipher::OpenRefusal const& refusal) noexcept {
+            return refusal.reason() == Cipher::OpenError::log_unreadable;
+        }));
 
     ::fixy::check::pass(kTest, "  log_that_does_not_read_refuses_the_open: PASSED\n");
 }
@@ -925,9 +926,10 @@ static void test_failed_log_sync_poisons_the_log(::fixy::fs::TemporaryDirectory 
     }
 
     const ::foundation::os::PathText<Cipher::MAX_ROOT_PATH_BYTES> path = store_path_of(scratch, "log_poison");
-    CRUCIBLE_TEST_ASSERT(kTest, open_result_of(path.c_text().view()).is_err_and([](Cipher::OpenError reason) noexcept {
-        return reason == Cipher::OpenError::log_poisoned;
-    }));
+    CRUCIBLE_TEST_ASSERT(
+        kTest, open_result_of(path.c_text().view()).is_err_and([](Cipher::OpenRefusal const& refusal) noexcept {
+            return refusal.reason() == Cipher::OpenError::log_poisoned;
+        }));
 
     ::fixy::check::pass(kTest, "  failed_log_sync_poisons_the_log:        PASSED\n");
 }

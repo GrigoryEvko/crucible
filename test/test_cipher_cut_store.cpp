@@ -11,20 +11,21 @@
 // A log that lost a commit opens too when its last record is the damaged one,
 // because a cut record and a damaged last record look the same.  HEAD then
 // names the lost commit, and the open states it.  Damage with a whole record
-// after it refuses the open, and the open keeps each byte.
+// after it refuses the open, and the open keeps each byte.  The owner of the
+// store can go on past such a damage with Cipher::open_past_damage, which keeps
+// the damaged log under a second name.  The load of a session goes on past a
+// damage of its index, and its account states the damage.
 
-#include "cipher_root.h"
 #include "cipher_session_log.h"
+#include "cipher_store_files.h"
 #include "scratch_dir.h"
 
 #include <crucible/Cipher.h>
 #include <fixy/Core.h>
-#include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <fixy/os/Fs.h>
 #include <fixy/os/Process.h>
 #include <fixy/session/EventLog.h>
-#include <foundation/effects/Effect.h>
 #include <foundation/os/PathText.h>
 
 #include <cstddef>
@@ -36,65 +37,25 @@ namespace {
 namespace fs = ::fixy::fs;
 using crucible::Cipher;
 using crucible::ContentHash;
+using crucible::test::commit;
+using crucible::test::damage_of;
+using crucible::test::hash_of;
+using crucible::test::kCommitOverhead;
+using crucible::test::kSmallRecord;
+using crucible::test::kTest;
+using crucible::test::make_damaged_store;
+using crucible::test::open_directory;
+using crucible::test::open_past;
+using crucible::test::open_result;
+using crucible::test::open_store;
+using crucible::test::put_bytes;
+using crucible::test::read_bytes;
+using crucible::test::record_at;
+using Bytes = crucible::test::StoreBytes;
 using StepId = ::fixy::session::StepId;
-using Bytes = ::fixy::HeapArray<std::byte>;
 
-// The context of each door of the test.
-constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
-
-// The boundary of a page of a file that the records of the cases cross, and a
-// size that holds each file of a case.
+// The boundary of a page of a file that the records of the cases cross.
 constexpr std::size_t kPageBytes = 4096;
-constexpr std::size_t kFileBytes = 8192;
-
-// The hash of the commit at a place of the order.
-[[nodiscard]] ContentHash hash_of(std::uint64_t order) { return ContentHash{0xC000000000000000ULL + order}; }
-
-// The path of the store name under scratch.
-[[nodiscard]] ::foundation::os::PathText<Cipher::MAX_ROOT_PATH_BYTES> store_path(fs::TemporaryDirectory const& scratch,
-                                                                                 ::fixy::TextView name) {
-    ::foundation::os::PathText<Cipher::MAX_ROOT_PATH_BYTES> path{};
-    path.append(scratch.path().view()).expect("the scratch directory fits the path of a store");
-    path.append('/').expect("the path of a store holds its slash");
-    path.append(name).expect("the name fits the path of a store");
-    return path;
-}
-
-// The result of the open of the store name under scratch.
-[[nodiscard]] crucible::CipherOpenResult open_result(fs::TemporaryDirectory const& scratch, ::fixy::TextView name) {
-    const ::foundation::os::PathText<Cipher::MAX_ROOT_PATH_BYTES> path = store_path(scratch, name);
-    return crucible::test::open_cipher_at(kTest, kTest.cap().alloc, path.c_text().view());
-}
-
-// The store name under scratch.  A refused open ends the test.
-[[nodiscard]] Cipher open_store(fs::TemporaryDirectory const& scratch, ::fixy::TextView name) {
-    return open_result(scratch, name).expect("the test opens its store");
-}
-
-// The directory at path under scratch.
-[[nodiscard]] fs::DirectoryHandle open_directory(fs::TemporaryDirectory const& scratch, ::fixy::CText path) {
-    return fs::open_directory_at(kTest, scratch.ref(), path).expect("the test opens a directory of its store");
-}
-
-// The bytes of the file name under dir, at most kFileBytes of them.
-[[nodiscard]] Bytes read_bytes(fs::DirectoryHandle const& dir, ::fixy::CText name) {
-    const fs::FileOf<fs::read_only> file =
-        fs::mint_file_at<fs::read_only>(kTest, dir.ref(), name).expect("the test opens a file of its store").consume();
-    const auto [count, buffer] = ::fixy::with_mut(
-        ::fixy::mint_heap_array(kTest.cap().alloc, ::fixy::HeapCount<std::byte>::constant<kFileBytes>(), std::byte{0}),
-        [&file](auto run) noexcept { return fs::read_full(kTest, file.ref(), std::move(run)).value_or(0); });
-    CRUCIBLE_TEST_ASSERT(kTest, count < kFileBytes && "a file of the test fits its buffer");
-    return ::fixy::mint_heap_array_copy<std::byte>(kTest.cap().alloc,
-                                                   buffer.view().window(0, count).expect("the read fills its buffer"));
-}
-
-// Puts bytes in place of the file name under dir.
-void put_bytes(fs::DirectoryHandle const& dir, ::fixy::CText name, ::fixy::View<std::byte const> bytes) {
-    const ::foundation::os::RootSet roots = fs::mint_test_root_set(kTest, fs::RootPlan{});
-    const fs::ProcRoot proc = fs::open_proc_root(kTest, roots.ref()).expect("the set of the test holds the proc root");
-    CRUCIBLE_TEST_ASSERT(kTest,
-                         fs::replace_file_at<fs::atomicity::Rename>(kTest, proc.ref(), dir.ref(), name, bytes).is_ok());
-}
 
 // A copy of bytes with zeros from first to end.
 [[nodiscard]] Bytes with_zeros(Bytes const& bytes, std::size_t first, std::size_t end) {
@@ -103,12 +64,6 @@ void put_bytes(fs::DirectoryHandle const& dir, ::fixy::CText name, ::fixy::View<
         copy.set(place, std::byte{0});
     }
     return copy;
-}
-
-// Commits the hash of the place order of the order at step.
-void commit(Cipher& cipher, std::uint64_t order, std::uint64_t step) {
-    const auto view = cipher.mint_open_view(kTest);
-    CRUCIBLE_TEST_ASSERT(kTest, cipher.record_event(kTest, view, hash_of(order), StepId{step}).is_ok());
 }
 
 // The number with one and then digits - 1 zeros: a step of digits characters.
@@ -130,9 +85,6 @@ constexpr std::uint64_t kLongCommits = 8;
 constexpr std::uint64_t kLastOrder = kShortCommits + kLongCommits + 1;
 constexpr std::size_t kStepDigits = 19;
 
-// The bytes of a frame of a commit other than the digits of its step and of its
-// order: the frame, two commas and the hash.
-constexpr std::size_t kCommitOverhead = fs::kFrameOverheadBytes + 2 + 16;
 constexpr std::size_t kShortEnd =
     fs::kFramedLogHeaderBytes + 9 * (kCommitOverhead + 1 + 1) + 90 * (kCommitOverhead + 1 + 2);
 
@@ -313,10 +265,10 @@ void test_a_damaged_length_refuses_the_open(fs::TemporaryDirectory const& scratc
     Bytes damaged = read_bytes(dir, "log");
     damaged.set(fs::kFramedLogHeaderBytes + 1, std::byte{0x0F});
     put_bytes(dir, "log", damaged.view());
-    CRUCIBLE_TEST_ASSERT(kTest,
-                         open_result(scratch, ::fixy::TextView{"length"}).is_err_and([](Cipher::OpenError reason) {
-                             return reason == Cipher::OpenError::log_damaged;
-                         }) && "a damaged length does not hide the records after it");
+    CRUCIBLE_TEST_ASSERT(
+        kTest, open_result(scratch, ::fixy::TextView{"length"}).is_err_and([](Cipher::OpenRefusal const& refusal) {
+            return refusal.reason() == Cipher::OpenError::log_damaged;
+        }) && "a damaged length does not hide the records after it");
     const Bytes kept = read_bytes(dir, "log");
     CRUCIBLE_TEST_ASSERT(kTest, ::fixy::equal(kept.view(), damaged.view()) && "the open keeps each byte of the log");
 }
@@ -335,6 +287,32 @@ void test_a_log_of_zeros_opens(fs::TemporaryDirectory const& scratch) {
         commit(cipher, 1, 1);
     }
     CRUCIBLE_TEST_ASSERT(kTest, open_store(scratch, ::fixy::TextView{"zeros"}).head() == hash_of(1));
+}
+
+// Puts a byte that is not zero behind the last byte that a framed log of
+// most bytes of frames holds, in the file name under dir.  The file holds no
+// block of the disk between its own bytes and that byte.
+void grow_past(fs::DirectoryHandle const& dir, ::fixy::CText name, std::size_t most) {
+    using WriteAppend = ::fixy::atom::fs::mode<fs::open_mode::WriteAppend>;
+    const fs::FileOf<WriteAppend> file =
+        fs::mint_file_at<WriteAppend>(kTest, dir.ref(), name).expect("the test opens the log").consume();
+    const fs::FileOffset ceiling{::fixy::saturating_narrow<std::int64_t>(fs::kFramedLogHeaderBytes + most)};
+    CRUCIBLE_TEST_ASSERT(kTest, fs::set_file_size(kTest, file.ref(), ceiling).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, fs::write_full(kTest, file.ref(), ::fixy::TextView{"x"}).is_ok());
+}
+
+// A log with a byte past MAX_LOG_BYTES refuses the open, and the open reads no
+// frame of it.
+void test_a_log_past_the_ceiling_refuses_the_open(fs::TemporaryDirectory const& scratch) {
+    {
+        Cipher cipher = open_store(scratch, ::fixy::TextView{"long"});
+        commit(cipher, 1, 1);
+    }
+    grow_past(open_directory(scratch, "long"), "log", Cipher::MAX_LOG_BYTES);
+    CRUCIBLE_TEST_ASSERT(
+        kTest, open_result(scratch, ::fixy::TextView{"long"}).is_err_and([](Cipher::OpenRefusal const& refusal) {
+            return refusal.reason() == Cipher::OpenError::log_unreadable && refusal.damaged_log().is_none();
+        }));
 }
 
 // The account of a load of the events of the session of the tests, and the count
@@ -382,6 +360,401 @@ void test_a_cut_index_line(fs::TemporaryDirectory const& scratch) {
         CRUCIBLE_TEST_ASSERT(kTest, again.event_count == 10 && again.account.cut_index_bytes.raw() == 0
                                         && again.account.skipped_batches == 0);
     }
+
+    // An index with a byte past MAX_INDEX_BYTES refuses the load, and the load
+    // gives no event of it.
+    grow_past(dir, "index", Cipher::MAX_INDEX_BYTES);
+    const LoadedSession past_ceiling = load_session(cipher);
+    CRUCIBLE_TEST_ASSERT(kTest, past_ceiling.event_count == 0
+                                    && past_ceiling.account.index_read == Cipher::IndexRead::refused);
+}
+
+// The report of a child that runs body.
+template <class Body>
+[[nodiscard]] ::fixy::process::ChildReport report_of(Body const& body) {
+    return ::fixy::process::wait(::fixy::process::spawn_child(kTest, body).expect("the test starts a child"))
+        .expect("the test waits for its child");
+}
+
+// True when the output of a child holds text.
+[[nodiscard]] bool holds_text(::fixy::process::ChildReport const& report, ::fixy::TextView text) {
+    return ::fixy::find(report.output(), text).is_some();
+}
+
+// A damaged record in the middle refuses the open with its place.  The owner
+// goes on past it: the store has each other commit, the damaged log stays whole
+// under its second name, and the value and the report tell the loss.  A later
+// open reads a whole log, and only the missing place tells of the loss.
+void test_the_owner_goes_on_past_a_damage(fs::TemporaryDirectory const& scratch) {
+    const Bytes damaged = make_damaged_store(scratch, "past", "past", record_at(2) + 4, std::byte{'7'});
+    const crucible::cipher::DamagedLog damage = damage_of(scratch, "past");
+    CRUCIBLE_TEST_ASSERT(kTest, damage.offset() == fs::FileOffset{record_at(2)});
+    const fs::DirectoryHandle dir = open_directory(scratch, "past");
+    const Bytes refused = read_bytes(dir, "log");
+    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::equal(refused.view(), damaged.view()) && "a refused open changes no byte");
+    {
+        Cipher cipher = open_past(scratch, "past", damage).expect("the owner goes on past the damage");
+        const auto view = cipher.mint_open_view(kTest);
+        CRUCIBLE_TEST_ASSERT(kTest, cipher.head() == hash_of(5) && cipher.hash_at_step(view, StepId{1}) == hash_of(1)
+                                        && cipher.hash_at_step(view, StepId{2}) == hash_of(1)
+                                        && cipher.hash_at_step(view, StepId{3}) == hash_of(3)
+                                        && cipher.hash_at_step(view, StepId{4}) == hash_of(4)
+                                        && "the store has each commit but the damaged one");
+        CRUCIBLE_TEST_ASSERT(
+            kTest, cipher.log_loss().damaged_bytes.raw() == kSmallRecord && cipher.log_loss().missing_places == 1
+                       && cipher.log_loss().lost_behind_last == 0 && cipher.log_loss().unlogged_head.is_none());
+        const Bytes kept = read_bytes(dir, "log.damaged-0000000000000034-00");
+        CRUCIBLE_TEST_ASSERT(kTest, ::fixy::equal(kept.view(), damaged.view()) && "the door keeps the damaged log");
+        commit(cipher, 6, 6);
+    }
+    const Cipher reopened = open_store(scratch, "past");
+    CRUCIBLE_TEST_ASSERT(kTest, reopened.head() == hash_of(6) && reopened.log_loss().damaged_bytes.raw() == 0
+                                    && reopened.log_loss().missing_places == 1);
+
+    static_cast<void>(make_damaged_store(scratch, "told", "told", record_at(2) + 4, std::byte{'7'}));
+    const crucible::cipher::DamagedLog told = damage_of(scratch, "told");
+    const ::fixy::process::ChildReport report =
+        ::fixy::process::wait(
+            ::fixy::process::spawn_child(
+                kTest, [&scratch, &told] noexcept { static_cast<void>(open_past(scratch, "told", told).is_ok()); })
+                .expect("the test starts a child"))
+            .expect("the test waits for its child");
+    CRUCIBLE_TEST_ASSERT(kTest, report.is_exit_with(0));
+    const ::fixy::TextView kept_as{"log.damaged-0000000000000034-00: 36 bytes"};
+    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::find(report.output(), kept_as).is_some());
+    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::find(report.output(), ::fixy::TextView{"lost at most 1 commits"}).is_some());
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         ::fixy::find(report.output(), ::fixy::TextView{"at most 0 commits behind it"}).is_some());
+}
+
+// The door takes the lock of the root before it reads the log.  Beside an owner it
+// gives store_in_use, and the log keeps each byte.  A plain open beside the owner of a
+// log that rotted gives store_in_use too, and no damage.  After the end of the owner
+// the door goes on, and the store has each commit that the owner reported.
+void test_the_door_beside_an_owner(fs::TemporaryDirectory const& scratch) {
+    const auto is_in_use = [](crucible::CipherOpenResult const& opened) {
+        return opened.is_err_and([](Cipher::OpenRefusal const& refusal) {
+            return refusal.reason() == Cipher::OpenError::store_in_use && refusal.damaged_log().is_none();
+        });
+    };
+    static_cast<void>(make_damaged_store(scratch, "owned", "owned", record_at(2) + 4, std::byte{'7'}));
+    const crucible::cipher::DamagedLog damage = damage_of(scratch, "owned");
+    const fs::DirectoryHandle dir = open_directory(scratch, "owned");
+    {
+        Cipher owner = open_past(scratch, "owned", damage).expect("the first call goes on past the damage");
+        commit(owner, 6, 6);
+        const Bytes before = read_bytes(dir, "log");
+        CRUCIBLE_TEST_ASSERT(kTest, is_in_use(open_past(scratch, "owned", damage)));
+        const Bytes after = read_bytes(dir, "log");
+        CRUCIBLE_TEST_ASSERT(kTest, ::fixy::equal(before.view(), after.view()));
+
+        // One byte of the third record rots while the owner has the store open.
+        Bytes rotten = read_bytes(dir, "log");
+        rotten.set(record_at(3) + 4, std::byte{'8'});
+        put_bytes(dir, "log", rotten.view());
+        CRUCIBLE_TEST_ASSERT(kTest, is_in_use(open_result(scratch, "owned")));
+        commit(owner, 7, 7);
+    }
+    const Cipher reopened =
+        open_past(scratch, "owned", damage_of(scratch, "owned")).expect("the door goes on after the end of the owner");
+    const auto view = reopened.mint_open_view(kTest);
+    CRUCIBLE_TEST_ASSERT(kTest, reopened.head() == hash_of(7) && reopened.hash_at_step(view, StepId{6}) == hash_of(6)
+                                    && reopened.hash_at_step(view, StepId{5}) == hash_of(5)
+                                    && reopened.hash_at_step(view, StepId{4}) == hash_of(3)
+                                    && reopened.hash_at_step(view, StepId{1}) == hash_of(1)
+                                    && reopened.log_loss().missing_places == 2);
+}
+
+// A last record that rotted looks like a cut one.  The count of the damaged bytes
+// holds it beside the damaged record in the middle, the limit of the loss behind the
+// last record holds its commit, and HEAD names it.
+void test_the_count_holds_a_rotten_last_record(fs::TemporaryDirectory const& scratch) {
+    Bytes log = make_damaged_store(scratch, "rotten", "rotten", record_at(2) + 4, std::byte{'7'});
+    log.set(record_at(5) + 4, std::byte{'7'});
+    put_bytes(open_directory(scratch, "rotten"), "log", log.view());
+    const Cipher cipher =
+        open_past(scratch, "rotten", damage_of(scratch, "rotten")).expect("the owner goes on past the damage");
+    CRUCIBLE_TEST_ASSERT(
+        kTest, cipher.head() == hash_of(4) && cipher.log_loss().damaged_bytes.raw() == 2 * kSmallRecord
+                   && cipher.log_loss().missing_places == 1 && cipher.log_loss().lost_behind_last == 1
+                   && cipher.log_loss().unlogged_head.is_some_and([](ContentHash lost) { return lost == hash_of(5); }));
+
+    // A last record without its last bytes counts as one commit too.
+    const Bytes whole = make_damaged_store(scratch, "short", "short", record_at(2) + 4, std::byte{'7'});
+    put_bytes(open_directory(scratch, "short"), "log",
+              whole.view().window(0, whole.size() - 3).expect("the log holds its start"));
+    const Cipher shorter =
+        open_past(scratch, "short", damage_of(scratch, "short")).expect("the owner goes on past the damage");
+    CRUCIBLE_TEST_ASSERT(kTest, shorter.head() == hash_of(4) && shorter.log_loss().lost_behind_last == 1);
+}
+
+// The damage of one store does not open another store with a damage at the same
+// offset, and that store keeps each byte.
+void test_the_damage_of_another_store(fs::TemporaryDirectory const& scratch) {
+    static_cast<void>(make_damaged_store(scratch, "first", "first", record_at(2) + 4, std::byte{'7'}));
+    const Bytes damaged = make_damaged_store(scratch, "second", "second", record_at(2) + 4, std::byte{'7'});
+    const crucible::cipher::DamagedLog first = damage_of(scratch, "first");
+    CRUCIBLE_TEST_ASSERT(kTest, first.offset() == damage_of(scratch, "second").offset());
+    CRUCIBLE_TEST_ASSERT(kTest, open_past(scratch, "second", first).is_err_and([](Cipher::OpenRefusal const& refusal) {
+        return refusal.reason() == Cipher::OpenError::log_changed;
+    }));
+    const Bytes kept = read_bytes(open_directory(scratch, "second"), "log");
+    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::equal(kept.view(), damaged.view()));
+    CRUCIBLE_TEST_ASSERT(kTest, open_past(scratch, "first", first).is_ok());
+}
+
+// A sync that fails after the exchange gives its own reason, because the new log
+// is at the name of the log already.  The next open reads it.
+void test_a_failed_sync_after_the_exchange(fs::TemporaryDirectory const& scratch) {
+    static_cast<void>(make_damaged_store(scratch, "sync", "sync", record_at(2) + 4, std::byte{'7'}));
+    const crucible::cipher::DamagedLog damage = damage_of(scratch, "sync");
+    {
+        const fs::SyncFaultScope fault = fs::SyncFaultScope::arm(kTest, fs::SyncCall::exchange);
+        CRUCIBLE_TEST_ASSERT(kTest,
+                             open_past(scratch, "sync", damage).is_err_and([](Cipher::OpenRefusal const& refusal) {
+                                 return refusal.reason() == Cipher::OpenError::log_exchange_not_synced;
+                             }));
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, open_store(scratch, "sync").head() == hash_of(5));
+
+    // The report names the damaged log, also when another file holds the first number.
+    static_cast<void>(make_damaged_store(scratch, "named", "named", record_at(2) + 4, std::byte{'7'}));
+    const crucible::cipher::DamagedLog named = damage_of(scratch, "named");
+    const Bytes other = read_bytes(open_directory(scratch, "named"), "HEAD");
+    put_bytes(open_directory(scratch, "named"), "log.damaged-0000000000000034-00", other.view());
+    const ::fixy::process::ChildReport report = report_of([&scratch, &named] noexcept {
+        const fs::SyncFaultScope fault = fs::SyncFaultScope::arm(kTest, fs::SyncCall::exchange);
+        static_cast<void>(open_past(scratch, "named", named).is_ok());
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, holds_text(report, "log.damaged-0000000000000034-01 is the damaged log"));
+}
+
+// The log of another user, whose owner this process may not give to a new log.  The
+// open changes nothing, and the report names the user.  An error of the device in the
+// same step has a reason and a report of its own, which name no user.
+void test_the_log_of_another_user(fs::TemporaryDirectory const& scratch) {
+    const Bytes damaged = make_damaged_store(scratch, "user", "user", record_at(2) + 4, std::byte{'7'});
+    const crucible::cipher::DamagedLog damage = damage_of(scratch, "user");
+    const fs::DirectoryHandle dir = open_directory(scratch, "user");
+    const auto owner_now = [&dir] {
+        return fs::file_status_at(kTest, dir.ref(), "log").expect("the test reads the status").owner;
+    };
+    const auto report_with = [&scratch, &damage](fs::RightsFailure failure, Cipher::OpenError reason) {
+        return report_of([&scratch, &damage, failure, reason] noexcept {
+            const fs::RightsFaultScope fault = fs::RightsFaultScope::arm(kTest, failure);
+            const crucible::CipherOpenResult opened = open_past(scratch, "user", damage);
+            CRUCIBLE_TEST_ASSERT(kTest,
+                                 opened.is_ok() || opened.is_err_and([reason](Cipher::OpenRefusal const& refusal) {
+                                     return refusal.reason() == reason;
+                                 }));
+        });
+    };
+    const ::fixy::process::ChildReport failed =
+        report_with(fs::RightsFailure::device_error, Cipher::OpenError::log_not_set_aside);
+    CRUCIBLE_TEST_ASSERT(kTest, failed.is_exit_with(0) && holds_text(failed, "fails with the errno 5")
+                                    && !holds_text(failed, "belongs to the user"));
+
+    const ::fixy::process::UserId owner = owner_now();
+    const ::fixy::process::ChildReport report =
+        report_with(fs::RightsFailure::other_user, Cipher::OpenError::log_of_another_user);
+    CRUCIBLE_TEST_ASSERT(kTest, report.is_exit_with(0));
+    // A process of root may give each owner, so its door passes.
+    if (owner_now() != owner) return;
+    ::fixy::FixedText<64> user{};
+    const ::fixy::TextView named =
+        ::fixy::format(user, "belongs to the user {}: run", std::to_underlying(owner)).expect("the text fits");
+    CRUCIBLE_TEST_ASSERT(kTest, holds_text(report, named));
+    const Bytes kept = read_bytes(dir, "log");
+    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::equal(kept.view(), damaged.view()));
+}
+
+// The owner of the log is not in its group.  The door passes, and the report names the
+// group that lost its right.
+void test_a_lost_group_is_told(fs::TemporaryDirectory const& scratch) {
+    static_cast<void>(make_damaged_store(scratch, "group", "group", record_at(2) + 4, std::byte{'7'}));
+    const crucible::cipher::DamagedLog damage = damage_of(scratch, "group");
+    const fs::DirectoryHandle dir = open_directory(scratch, "group");
+    const auto group_now = [&dir] {
+        return fs::file_status_at(kTest, dir.ref(), "log").expect("the test reads the status").group;
+    };
+    const fs::GroupId group = group_now();
+    const ::fixy::process::ChildReport report = report_of([&scratch, &damage] noexcept {
+        const fs::RightsFaultScope fault = fs::RightsFaultScope::arm(kTest, fs::RightsFailure::other_group);
+        CRUCIBLE_TEST_ASSERT(kTest, open_past(scratch, "group", damage).is_ok());
+    });
+    ::fixy::FixedText<64> text{};
+    const ::fixy::TextView named =
+        ::fixy::format(text, "no right for the group {} of", std::to_underlying(group)).expect("the text fits");
+    // A process of root may give each group, and then none is lost.
+    CRUCIBLE_TEST_ASSERT(kTest, report.is_exit_with(0) && holds_text(report, named) == (group_now() == group));
+}
+
+// Two reported records at the end turned into zeros, beside a damage in the middle.
+// They look like the zeros of a stop, so no limit counts them, and the report says so
+// with their count.  A log with no zeros at its end reports none.
+void test_records_that_turned_into_zeros(fs::TemporaryDirectory const& scratch) {
+    static_cast<void>(make_damaged_store(scratch, "plain", "plain", record_at(2) + 4, std::byte{'7'}));
+    const crucible::cipher::DamagedLog plain = damage_of(scratch, "plain");
+    const ::fixy::process::ChildReport without =
+        report_of([&scratch, &plain] noexcept { static_cast<void>(open_past(scratch, "plain", plain).is_ok()); });
+    CRUCIBLE_TEST_ASSERT(kTest, without.is_exit_with(0) && !holds_text(without, "zero bytes"));
+
+    const Bytes log = make_damaged_store(scratch, "blank", "blank", record_at(2) + 4, std::byte{'7'});
+    const Bytes blank = with_zeros(log, record_at(4), log.size());
+    put_bytes(open_directory(scratch, "blank"), "log", blank.view());
+    const crucible::cipher::DamagedLog damage = damage_of(scratch, "blank");
+    const ::fixy::process::ChildReport report = report_of([&scratch, &damage] noexcept {
+        const Cipher opened = open_past(scratch, "blank", damage).expect("the door passes");
+        CRUCIBLE_TEST_ASSERT(kTest, opened.head() == hash_of(3) && opened.log_loss().lost_behind_last == 0
+                                        && opened.log_loss().zero_bytes.raw() == 2 * kSmallRecord);
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, report.is_exit_with(0)
+                                    && holds_text(report, "ends with 72 zero bytes, which no limit counts"));
+}
+
+// A file at each second name closes the door.  The text of the reason gives the cause
+// and the cure, and the door goes on when a person moved the files away.
+void test_a_file_at_each_second_name(fs::TemporaryDirectory const& scratch) {
+    static_cast<void>(make_damaged_store(scratch, "names", "names", record_at(2) + 4, std::byte{'7'}));
+    const crucible::cipher::DamagedLog damage = damage_of(scratch, "names");
+    const fs::DirectoryHandle dir = open_directory(scratch, "names");
+    const auto each_name = [&dir, &damage](auto const& take) {
+        for (std::uint8_t number = 0; number < 64; ++number) {
+            const fs::LogAsideName name = fs::log_aside_name("log", damage.offset(), number).expect("the name fits");
+            CRUCIBLE_TEST_ASSERT(kTest, take(name.c_text()));
+        }
+    };
+    const Bytes other = read_bytes(dir, "HEAD");
+    each_name([&dir, &other](::fixy::CText name) {
+        put_bytes(dir, name, other.view());
+        return true;
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, open_past(scratch, "names", damage).is_err_and([](Cipher::OpenRefusal const& refusal) {
+        const ::fixy::TextView text = Cipher::open_error_text(refusal.reason());
+        return refusal.reason() == Cipher::OpenError::log_names_taken && ::fixy::find(text, "log.damaged-*").is_some()
+            && ::fixy::find(text, "move them away").is_some();
+    }));
+    each_name([&dir](::fixy::CText name) { return fs::unlink_at(kTest, dir.ref(), name).is_ok(); });
+    CRUCIBLE_TEST_ASSERT(kTest, open_past(scratch, "names", damage).is_ok());
+}
+
+// A log of a later version is no damaged log, also with whole records behind its
+// header, so no caller can open the door for it.
+void test_a_log_of_a_later_version(fs::TemporaryDirectory const& scratch) {
+    constexpr std::size_t kVersionPlace = 8;
+    static_cast<void>(make_damaged_store(scratch, "later", "later", kVersionPlace, std::byte{2}));
+    CRUCIBLE_TEST_ASSERT(kTest, open_result(scratch, "later").is_err_and([](Cipher::OpenRefusal const& refusal) {
+        return refusal.reason() == Cipher::OpenError::log_not_framed && refusal.damaged_log().is_none();
+    }));
+}
+
+// The damage of an earlier refusal does not open a log that changed since.
+void test_a_changed_log_refuses_the_door(fs::TemporaryDirectory const& scratch) {
+    static_cast<void>(make_damaged_store(scratch, "stale", "stale", record_at(2) + 4, std::byte{'7'}));
+    const crucible::cipher::DamagedLog stale = damage_of(scratch, "stale");
+    CRUCIBLE_TEST_ASSERT(kTest, open_past(scratch, "stale", stale).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, open_past(scratch, "stale", stale).is_err_and([](Cipher::OpenRefusal const& refusal) {
+        return refusal.reason() == Cipher::OpenError::log_changed;
+    }) && "a second call finds a whole log and refuses");
+    CRUCIBLE_TEST_ASSERT(kTest, open_store(scratch, "stale").head() == hash_of(5));
+}
+
+// A damaged header before whole records is a damage at the offset zero, and the
+// door keeps each commit.  A file of another kind has a wrong header too: it
+// gives log_not_framed and no damage, so no caller can open the door for it.
+void test_a_damaged_header(fs::TemporaryDirectory const& scratch) {
+    static_cast<void>(make_damaged_store(scratch, "header", "header", 0, std::byte{'x'}));
+    const crucible::cipher::DamagedLog damage = damage_of(scratch, "header");
+    CRUCIBLE_TEST_ASSERT(kTest, damage.offset() == fs::FileOffset{0});
+    {
+        const Cipher cipher = open_past(scratch, "header", damage).expect("the owner goes on past the header");
+        CRUCIBLE_TEST_ASSERT(kTest, cipher.head() == hash_of(5) && cipher.log_loss().missing_places == 0
+                                        && cipher.log_loss().damaged_bytes.raw() == fs::kFramedLogHeaderBytes);
+    }
+    const fs::DirectoryHandle dir = open_directory(scratch, "header");
+    const Bytes other =
+        ::fixy::mint_heap_array(kTest.cap().alloc, ::fixy::HeapCount<std::byte>::constant<300>(), std::byte{'x'});
+    put_bytes(dir, "log", other.view());
+    CRUCIBLE_TEST_ASSERT(
+        kTest, open_result(scratch, ::fixy::TextView{"header"}).is_err_and([](Cipher::OpenRefusal const& refusal) {
+            return refusal.reason() == Cipher::OpenError::log_not_framed && refusal.damaged_log().is_none();
+        }));
+    CRUCIBLE_TEST_ASSERT(kTest, open_past(scratch, "header", damage).is_err_and([](Cipher::OpenRefusal const& refusal) {
+        return refusal.reason() == Cipher::OpenError::log_changed;
+    }));
+    const Bytes kept = read_bytes(dir, "log");
+    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::equal(kept.view(), other.view()) && "no door touches a file of another kind");
+}
+
+// A commit whose append fails takes a place with no record.  The next open gives
+// the count of such places as a value, and it reports no loss.
+void test_a_failed_append_is_no_loss(fs::TemporaryDirectory const& scratch) {
+    {
+        Cipher cipher = open_store(scratch, ::fixy::TextView{"gap"});
+        const auto view = cipher.mint_open_view(kTest);
+        commit(cipher, 1, 1);
+        {
+            const fs::WriteFaultScope fault =
+                fs::WriteFaultScope::arm(kTest, ::fixy::ByteCount{0}, fs::WriteFailure::no_space);
+            CRUCIBLE_TEST_ASSERT(kTest, cipher.record_event(kTest, view, hash_of(2), StepId{2}).is_err());
+        }
+        commit(cipher, 3, 3);
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, open_store(scratch, ::fixy::TextView{"gap"}).log_loss().missing_places == 1);
+    const ::fixy::process::ChildReport report =
+        ::fixy::process::wait(
+            ::fixy::process::spawn_child(
+                kTest,
+                [&scratch] noexcept { static_cast<void>(open_result(scratch, ::fixy::TextView{"gap"}).is_ok()); })
+                .expect("the test starts a child"))
+            .expect("the test waits for its child");
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         report.is_exit_with(0) && report.output().size() == 0 && "a healthy store reports no loss");
+}
+
+// One changed byte in the first line of the index of a session, and then the
+// persist of a third batch.  The load gives the second and the third batch, and
+// its account says that the index is damaged.  With a torn last line, the
+// persist refuses the index and keeps each byte.
+void test_a_damaged_index_line(fs::TemporaryDirectory const& scratch) {
+    ::fixy::session::PersistedSessionEventLog log{cipher_session_log::kSession};
+    cipher_session_log::record_ticks(kTest, kTest.cap().alloc, log, 20);
+    Cipher cipher = open_store(scratch, ::fixy::TextView{"middle"});
+    const auto view = cipher.mint_open_view(kTest);
+    const auto persist = [&](std::uint64_t first, std::uint64_t last) {
+        return cipher.persist_session_events(kTest, view, kTest.cap().alloc, log,
+                                             Cipher::SessionEventWindow{.first = StepId{first}, .last = StepId{last}});
+    };
+    CRUCIBLE_TEST_ASSERT(kTest, persist(1, 5).is_ok());
+    ::foundation::os::PathText<64> path{};
+    path.append(::fixy::TextView{"middle/session_events/"}).expect("the path of the session fits its text");
+    path.append_hex<16>(cipher_session_log::kSession.raw()).expect("the path of the session fits its text");
+    const fs::DirectoryHandle dir = open_directory(scratch, path.c_text());
+    const std::size_t first_line = read_bytes(dir, "index").size() - fs::kFramedLogHeaderBytes;
+    CRUCIBLE_TEST_ASSERT(kTest, persist(6, 10).is_ok());
+    Bytes index = read_bytes(dir, "index");
+    index.set(fs::kFramedLogHeaderBytes + 4, std::byte{'9'});
+    put_bytes(dir, "index", index.view());
+    CRUCIBLE_TEST_ASSERT(kTest, persist(11, 15).is_ok());
+    const LoadedSession loaded = load_session(cipher);
+    CRUCIBLE_TEST_ASSERT(kTest, loaded.event_count == 10 && loaded.account.skipped_batches == 0
+                                    && loaded.account.index_read == Cipher::IndexRead::damaged
+                                    && loaded.account.damaged_index_bytes.raw() == first_line
+                                    && loaded.account.cut_index_bytes.raw() == 0
+                                    && "the load gives each batch but the one of the damaged line");
+
+    const Bytes three_lines = read_bytes(dir, "index");
+    put_bytes(dir, "index",
+              three_lines.view().window(0, three_lines.size() - 3).expect("the index holds its first bytes"));
+    CRUCIBLE_TEST_ASSERT(kTest, persist(16, 20).is_err_and([](Cipher::PersistError const& error) {
+        return error.match(
+            [](Cipher::PersistRefusal refusal) { return refusal == Cipher::PersistRefusal::index_damaged; },
+            [](crucible::LoadError) { return false; });
+    }));
+    CRUCIBLE_TEST_ASSERT(kTest, read_bytes(dir, "index").size() == three_lines.size() - 3);
+    const LoadedSession after = load_session(cipher);
+    CRUCIBLE_TEST_ASSERT(kTest, after.event_count == 5 && after.account.index_read == Cipher::IndexRead::damaged
+                                    && after.account.cut_index_bytes.raw() != 0);
 }
 
 }  // namespace
@@ -394,7 +767,22 @@ int main() {
     test_a_lagging_head_is_no_loss(scratch);
     test_a_damaged_length_refuses_the_open(scratch);
     test_a_log_of_zeros_opens(scratch);
+    test_a_log_past_the_ceiling_refuses_the_open(scratch);
     test_a_cut_index_line(scratch);
+    test_the_owner_goes_on_past_a_damage(scratch);
+    test_the_door_beside_an_owner(scratch);
+    test_the_count_holds_a_rotten_last_record(scratch);
+    test_the_damage_of_another_store(scratch);
+    test_a_failed_sync_after_the_exchange(scratch);
+    test_the_log_of_another_user(scratch);
+    test_a_lost_group_is_told(scratch);
+    test_records_that_turned_into_zeros(scratch);
+    test_a_file_at_each_second_name(scratch);
+    test_a_log_of_a_later_version(scratch);
+    test_a_changed_log_refuses_the_door(scratch);
+    test_a_damaged_header(scratch);
+    test_a_failed_append_is_no_loss(scratch);
+    test_a_damaged_index_line(scratch);
     ::fixy::check::pass(kTest, "test_cipher_cut_store: all tests passed\n");
     return 0;
 }

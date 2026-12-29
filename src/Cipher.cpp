@@ -168,12 +168,18 @@ append_entry_at_(Ctx const& ctx, ::fixy::fs::DirectoryHandle const& dir, EntryNa
     return fault.step == ::fixy::fs::DurableStep::open && fault.error == ::foundation::os::Errno::enoent;
 }
 
-// The count of the bytes of the torn tail that a read of a framed log found,
-// or zero for a read that gave a fault.
-[[nodiscard]] ::fixy::ByteCount
-torn_bytes_of_(::fixy::Result<::fixy::fs::FramesRead, ::fixy::fs::DurableFault> const& read) noexcept {
-    return read.match([](::fixy::fs::FramesRead const& found) noexcept { return found.torn_bytes; },
-                      [](::fixy::fs::DurableFault const&) noexcept { return ::fixy::ByteCount{0}; });
+// True when fault is the refusal of a framed log for its bytes: a damaged
+// frame, or a header that is no header of a framed log.
+[[nodiscard]] bool is_damaged_(::fixy::fs::DurableFault const& fault) noexcept {
+    return fault.step == ::fixy::fs::DurableStep::corrupt || fault.step == ::fixy::fs::DurableStep::format;
+}
+
+// What a read past the damage of a framed log found, or no byte and no damage
+// for a read that gave a fault.
+[[nodiscard]] ::fixy::fs::FramesPastDamage
+past_damage_of_(::fixy::Result<::fixy::fs::FramesPastDamage, ::fixy::fs::DurableFault> const& read) noexcept {
+    return read.match([](::fixy::fs::FramesPastDamage const& found) noexcept { return found; },
+                      [](::fixy::fs::DurableFault const&) noexcept { return ::fixy::fs::FramesPastDamage{}; });
 }
 
 // Opens the directory at path under dir, and gives an empty handle when it
@@ -305,6 +311,10 @@ struct LogLine {
     std::uint64_t hash = 0;
     std::uint64_t order = 0;
 };
+
+// The bytes of the smallest frame of a commit: a step of one digit, a comma, the
+// hash, a comma, and an order of one digit.
+constexpr std::size_t kSmallestRecordBytes = ::fixy::fs::kFrameOverheadBytes + 1 + 1 + 16 + 1 + 1;
 
 [[nodiscard]] ::fixy::Option<LogLine> parse_log_line_(::fixy::TextView line) noexcept {
     CRUCIBLE_TRY(first_split, split_at_comma_(line));
@@ -771,7 +781,8 @@ Cipher::PersistResult Cipher::persist_session_events_(FileCtx const& file_ctx, O
         }
         return append_entry_at_(ctx, session_dir, EntryName{"index"}, index_line)
             .map_err([](::fixy::fs::DurableFault fault) noexcept -> PersistError {
-                return is_poisoned_(fault) ? PersistRefusal::index_poisoned : PersistRefusal::index_append_failed;
+                if (is_poisoned_(fault)) return PersistRefusal::index_poisoned;
+                return is_damaged_(fault) ? PersistRefusal::index_damaged : PersistRefusal::index_append_failed;
             });
     });
     CRUCIBLE_TRY(_, std::move(indexed));
@@ -857,9 +868,10 @@ Cipher::SessionEventLoad Cipher::load_session_events_(FileCtx const& file_ctx, O
     SessionEventLoad account{};
     // A session with no directory or no index holds no event, and the index
     // reads whole.  Each other error of the open or of the read refuses the
-    // load: a read that stops gives a part of the index, and a load of a part
-    // gives the events of some batches as the whole session.  A damaged frame
-    // with data after it, and an index of another form, refuse the load too.
+    // load: a read that stops gives a part of the index, and the account
+    // cannot tell which part.  An index of another form refuses the load too.
+    // The read goes on behind a damage, because each whole line names a batch
+    // that proves itself, and the account then says that the index is damaged.
     // A torn last frame is no error of the read: the read stops before it.
     const auto is_missing = [](::foundation::os::Errno error) noexcept {
         return error == ::foundation::os::Errno::enoent;
@@ -876,26 +888,33 @@ Cipher::SessionEventLoad Cipher::load_session_events_(FileCtx const& file_ctx, O
 
     // The lines of the index that parse, in the order of the file.  A line
     // that does not parse names no batch: the next persist of its batch
-    // appends the line again.  The read takes at most MAX_INDEX_BYTES of the
-    // frames, and it ends at the first frame past them.
+    // appends the line again.  The read refuses an index above MAX_INDEX_BYTES
+    // before its first frame.
     ::fixy::SegmentList<IndexLine> index_lines{};
-    std::size_t index_bytes = 0;
-    const auto take_record = [&index_lines, &index_bytes, allocation](::fixy::View<std::byte const> payload) noexcept {
-        index_bytes += payload.size() + ::fixy::fs::kFrameOverheadBytes;
-        if (index_bytes > MAX_INDEX_BYTES) return ::foundation::os::Visit::stop;
+    const auto take_record = [&index_lines, allocation](::fixy::View<std::byte const> payload) noexcept {
         for (IndexLine const& index_line : parse_index_line_(record_text_(payload)))
             index_lines.append(allocation, index_line);
         return ::foundation::os::Visit::proceed;
     };
-    const ::fixy::Result<::fixy::fs::FramesRead, ::fixy::fs::DurableFault> read =
+    const ::fixy::Result<::fixy::fs::FramesPastDamage, ::fixy::fs::DurableFault> read =
         with_file_ctx_(file_ctx, [&](auto const& ctx) {
-            return ::fixy::fs::read_frames_at(ctx, session_dir.ref(), "index", take_record);
+            return ::fixy::fs::read_frames_past_damage_at(ctx, session_dir.ref(), "index",
+                                                          ::fixy::ByteCount{MAX_INDEX_BYTES}, take_record);
         });
-    if (read.is_err() || index_bytes > MAX_INDEX_BYTES) {
+    if (read.is_err()) {
         if (!read.is_err_and(is_missing_file_)) account.index_read = IndexRead::refused;
         return account;
     }
-    account.cut_index_bytes = torn_bytes_of_(read);
+    const ::fixy::fs::FramesPastDamage found = past_damage_of_(read);
+    account.cut_index_bytes = found.torn_bytes;
+    account.damaged_index_bytes = found.damaged_bytes;
+    for (const ::fixy::fs::LogDamage damage : found.first_damage) {
+        account.index_read = IndexRead::damaged;
+        ::fixy::report(::fixy::Sink::Err,
+                       "[crucible] the index of a session of the Cipher store holds {} damaged bytes, the first at the "
+                       "offset {}: the load gives the batches of its whole lines, and it can miss a stored batch\n",
+                       found.damaged_bytes.raw(), damage.offset.raw());
+    }
     if (account.cut_index_bytes.raw() != 0) {
         ::fixy::report(::fixy::Sink::Err,
                        "[crucible] the index of a session of the Cipher store ends with {} bytes of a cut line: a stop "
@@ -1319,12 +1338,13 @@ Cipher::CommitResult Cipher::advance_head(FileCtx const& file_ctx, OpenView cons
             return ::fixy::TextView{"the log of the commits does not read whole: a read error, no memory for it, or "
                                     "more than MAX_LOG_BYTES"};
         case OpenError::log_not_framed:
-            return ::fixy::TextView{"the log of the commits is not a framed log: a store that predates the framed "
-                                    "form of the log, or a file of another kind at the name of the log"};
+            return ::fixy::TextView{"the log of the commits is no framed log that this version reads: a store that "
+                                    "predates the framed form of the log, a log of a later version, or a file of "
+                                    "another kind at the name of the log"};
         case OpenError::log_damaged:
-            return ::fixy::TextView{"the log of the commits holds a damaged record that no stop of the host can leave, "
-                                    "so the open keeps each byte of the log and takes no head from it, and no door "
-                                    "of the store repairs the log"};
+            return ::fixy::TextView{"the log of the commits holds a damage that no stop of the host can leave, so the "
+                                    "open keeps each byte of the log and takes no head from it, and only "
+                                    "Cipher::open_past_damage goes on"};
         case OpenError::log_poisoned:
             return ::fixy::TextView{"a sync of the log failed in this process, so its records are not sure to be "
                                     "on the disk"};
@@ -1343,6 +1363,27 @@ Cipher::CommitResult Cipher::advance_head(FileCtx const& file_ctx, OpenView cons
                 "opens the root through one mount"};
         case OpenError::root_not_lockable:
             return ::fixy::TextView{"the lock of the root fails, so nothing keeps a second store out"};
+        case OpenError::log_changed:
+            return ::fixy::TextView{"the log of the commits is not the log of the refusal, or another process changed "
+                                    "it in the call.  The names of the files did not change"};
+        case OpenError::log_changed_in_exchange:
+            return ::fixy::TextView{"another process wrote the log of the commits while the store set it aside, or the "
+                                    "look at it failed.  log is the new log now, and the next open passes.  Read the "
+                                    "second file, which the report names, before you open the store again"};
+        case OpenError::log_of_another_user:
+            return ::fixy::TextView{"the log of the commits belongs to another user, and this process may not give the "
+                                    "new log that owner.  Run the call as the user that the report names, or as root"};
+        case OpenError::log_names_taken:
+            return ::fixy::TextView{"a file stands at each second name of the damaged log.  Read the files "
+                                    "log.damaged-* of the root, because one of them can hold a commit that log does "
+                                    "not hold.  Then move them away"};
+        case OpenError::log_not_set_aside:
+            return ::fixy::TextView{"the new log of the commits was not written, or the file system did not exchange "
+                                    "it with the damaged log, so the damaged log keeps its name and each byte"};
+        case OpenError::log_exchange_not_synced:
+            return ::fixy::TextView{"the new log of the commits is at the name of the log and the damaged log is at "
+                                    "its second name, but the sync of the root failed, so a stop of the host can "
+                                    "still change the two names back"};
         default:
             ::fixy::unreachable();
     }
@@ -1369,6 +1410,9 @@ Cipher::CommitResult Cipher::advance_head(FileCtx const& file_ctx, OpenView cons
                                     "sure to be on the disk"};
         case PersistRefusal::forked_child:
             return ::fixy::TextView{"the process is a child after a fork, and its parent owns the store"};
+        case PersistRefusal::index_damaged:
+            return ::fixy::TextView{"the index of the session holds a damage and does not end with a whole line, or "
+                                    "its header is damaged, so the append keeps each byte of it and writes no line"};
         default:
             ::fixy::unreachable();
     }
@@ -1419,8 +1463,85 @@ Cipher::open_proc_root_(FileCtx const& file_ctx, ::foundation::os::RootSetRef co
     });
 }
 
-::fixy::Result<::fixy::Unit, Cipher::OpenError> Cipher::read_root_state_(FileCtx const& file_ctx,
-                                                                         ::foundation::effects::Alloc allocation) {
+::fixy::Result<::fixy::Unit, Cipher::OpenError> Cipher::set_log_aside_(FileCtx const& file_ctx,
+                                                                       ::foundation::effects::Alloc allocation,
+                                                                       cipher::DamagedLog const& damaged_log) {
+    using ::fixy::fs::LogAsideRefusal;
+    const auto open_error_of_fault = [&damaged_log](::fixy::fs::LogAsideFault fault) noexcept {
+        // The second name is one that the door made, so it fits.
+        const ::fixy::fs::LogAsideName aside =
+            ::fixy::fs::log_aside_name("log", damaged_log.offset(), fault.name_number)
+                .expect("the second name of the log fits one entry");
+        const auto report_second_file = [&aside, fault]() noexcept {
+            if (!fault.keeps_second_file) return;
+            ::fixy::report(::fixy::Sink::Err,
+                           "[crucible] the Cipher store did not set its damaged log aside: the files log and {} both "
+                           "stay, and one of them can hold a record that the other one does not hold\n",
+                           aside.c_text().view());
+        };
+        switch (fault.reason) {
+            case LogAsideRefusal::unreadable:
+                return OpenError::log_unreadable;
+            case LogAsideRefusal::poisoned:
+                return OpenError::log_poisoned;
+            case LogAsideRefusal::other_owner:
+                ::fixy::report(::fixy::Sink::Err,
+                               "[crucible] the log of the Cipher store belongs to the user {}: run the call as that "
+                               "user or as root\n",
+                               std::to_underlying(fault.owner));
+                return OpenError::log_of_another_user;
+            case LogAsideRefusal::names_taken:
+                return OpenError::log_names_taken;
+            case LogAsideRefusal::changed:
+                report_second_file();
+                return OpenError::log_changed;
+            case LogAsideRefusal::changed_in_exchange:
+                ::fixy::report(::fixy::Sink::Err,
+                               "[crucible] log is the new log of the Cipher store now, and the next open passes.  Read "
+                               "{} before you open the store again: it can hold a commit that log does not hold, or "
+                               "have other rights\n",
+                               aside.c_text().view());
+                return OpenError::log_changed_in_exchange;
+            case LogAsideRefusal::not_locked:
+            case LogAsideRefusal::not_exchanged:
+                ::fixy::report(::fixy::Sink::Err,
+                               "[crucible] a call for the new log of the Cipher store fails with the errno {}\n",
+                               ::foundation::os::error_number(fault.error));
+                report_second_file();
+                return OpenError::log_not_set_aside;
+            case LogAsideRefusal::exchange_not_synced:
+                ::fixy::report(::fixy::Sink::Err,
+                               "[crucible] log is the new log of the Cipher store now, and {} is the damaged log, but "
+                               "the sync of the root failed\n",
+                               aside.c_text().view());
+                return OpenError::log_exchange_not_synced;
+            default:
+                ::fixy::unreachable();
+        }
+    };
+    CRUCIBLE_TRY(aside, with_file_ctx_(file_ctx, [&](auto const& ctx) {
+                            return ::fixy::fs::set_log_aside_at(ctx, allocation, root_lock_, proc_root_.ref(),
+                                                                root_directory_.ref(), "log", damaged_log.damage_);
+                        }).map_err(open_error_of_fault));
+    log_loss_.damaged_bytes =
+        ::fixy::ByteCount{::fixy::saturating_add(aside.damaged_bytes.raw(), aside.torn_bytes.raw())};
+    log_loss_.lost_behind_last = ::fixy::div_ceil(aside.tail_bytes.raw(), kSmallestRecordBytes);
+    log_loss_.zero_bytes = aside.zero_bytes;
+    for (const ::fixy::fs::GroupId group : aside.lost_group) {
+        ::fixy::report(::fixy::Sink::Err,
+                       "[crucible] the new log of the Cipher store has no right for the group {} of the damaged log, "
+                       "because this process may not give that group: set the group and the mode of log by hand\n",
+                       std::to_underlying(group));
+    }
+    ::fixy::report(::fixy::Sink::Err,
+                   "[crucible] the Cipher store keeps its damaged log as {}: {} bytes of it are in no whole record, "
+                   "and the new log holds each whole record\n",
+                   aside.name.c_text().view(), log_loss_.damaged_bytes.raw());
+    return ::fixy::Unit{};
+}
+
+::fixy::Result<::fixy::Unit, Cipher::OpenRefusal> Cipher::read_root_state_(FileCtx const& file_ctx,
+                                                                           ::foundation::effects::Alloc allocation) {
     // The open makes objects when it is missing and syncs the root, which
     // holds it.  A store opens objects again, so a failure here shows in
     // the first store.
@@ -1467,6 +1588,20 @@ void Cipher::report_log_loss_() const noexcept {
                        "cut its append, and the next commit removes the bytes\n",
                        log_loss_.cut_bytes.raw());
     }
+    // A place with no record is a loss only beside a damage, because a failed
+    // append takes a place too.
+    if (log_loss_.damaged_bytes.raw() != 0) {
+        ::fixy::report(::fixy::Sink::Err,
+                       "[crucible] the Cipher store lost at most {} commits before the last record of its log, and at "
+                       "most {} commits behind it\n",
+                       log_loss_.missing_places, log_loss_.lost_behind_last);
+    }
+    if (log_loss_.zero_bytes.raw() != 0) {
+        ::fixy::report(::fixy::Sink::Err,
+                       "[crucible] the damaged log of the Cipher store ends with {} zero bytes, which no limit counts: "
+                       "each commit whose record turned into zeros is lost too\n",
+                       log_loss_.zero_bytes.raw());
+    }
     for (const ContentHash lost : log_loss_.unlogged_head) {
         const ::fixy::FixedText<16> hash_digits = hex_digits_(lost.raw());
         ::fixy::report(::fixy::Sink::Err,
@@ -1476,14 +1611,15 @@ void Cipher::report_log_loss_() const noexcept {
     }
 }
 
-::fixy::Result<::fixy::Unit, Cipher::OpenError> Cipher::load_log(FileCtx const& file_ctx,
-                                                                 ::foundation::effects::Alloc allocation) {
-    // The read takes at most MAX_LOG_BYTES of the frames.  A missing log is
-    // the empty log of a new store.  Each other error of the read refuses the
+::fixy::Result<::fixy::Unit, Cipher::OpenRefusal> Cipher::load_log(FileCtx const& file_ctx,
+                                                                   ::foundation::effects::Alloc allocation) {
+    // The read takes a log of at most MAX_LOG_BYTES.  A missing log is the
+    // empty log of a new store.  Each other error of the read refuses the
     // open: a read that stops gives a part of the log, and an open on a part
-    // of the log takes an older head.  A torn last frame is no error of the
-    // read: the read stops before it.  The load replays the lines only after
-    // the read gave each frame.
+    // of the log takes an older head.  The read goes on past a damage only to
+    // tell a damaged log from a file of another kind, and a damage refuses the
+    // open.  A torn last frame is no error of the read: the read stops before
+    // it.  The load replays the lines only after the read gave each frame.
     //
     // A log that a failed sync of this process poisoned refuses the open,
     // also for a store other than the one that saw the failure.  Linux marks
@@ -1493,37 +1629,34 @@ void Cipher::report_log_loss_() const noexcept {
         return ::fixy::fs::check_durable_log_at(ctx, root_directory_.ref(), "log").is_err_and(is_poisoned_);
     });
     if (is_poisoned) {
-        return ::fixy::err(OpenError::log_poisoned);
+        return ::fixy::err(OpenRefusal{OpenError::log_poisoned});
     }
     // The parse of each frame of the log, in the order of the file: the line,
     // or no value for a line that does not parse.
     ::fixy::SegmentList<::fixy::Option<LogLine>> parsed_lines{};
-    std::size_t log_bytes = 0;
-    const auto take_record = [&parsed_lines, &log_bytes, allocation](::fixy::View<std::byte const> payload) noexcept {
-        log_bytes += payload.size() + ::fixy::fs::kFrameOverheadBytes;
-        if (log_bytes > MAX_LOG_BYTES) return ::foundation::os::Visit::stop;
+    const auto take_record = [&parsed_lines, allocation](::fixy::View<std::byte const> payload) noexcept {
         parsed_lines.append(allocation, parse_log_line_(record_text_(payload)));
         return ::foundation::os::Visit::proceed;
     };
-    const ::fixy::Result<::fixy::fs::FramesRead, ::fixy::fs::DurableFault> read = with_file_ctx_(
-        file_ctx, [&](auto ctx) { return ::fixy::fs::read_frames_at(ctx, root_directory_.ref(), "log", take_record); });
+    const ::fixy::Result<::fixy::fs::FramesPastDamage, ::fixy::fs::DurableFault> read =
+        with_file_ctx_(file_ctx, [&](auto const& ctx) {
+            return ::fixy::fs::read_frames_past_damage_at(ctx, root_directory_.ref(), "log",
+                                                          ::fixy::ByteCount{MAX_LOG_BYTES}, take_record);
+        });
     if (read.is_err_and(is_missing_file_)) {
         return ::fixy::Unit{};
     }
-    const bool is_damaged = read.is_err_and(
-        [](::fixy::fs::DurableFault const& fault) noexcept { return fault.step == ::fixy::fs::DurableStep::corrupt; });
-    if (is_damaged) {
-        return ::fixy::err(OpenError::log_damaged);
+    if (read.is_err_and(is_damaged_)) {
+        return ::fixy::err(OpenRefusal{OpenError::log_not_framed});
     }
-    const bool is_unframed = read.is_err_and(
-        [](::fixy::fs::DurableFault const& fault) noexcept { return fault.step == ::fixy::fs::DurableStep::format; });
-    if (is_unframed) {
-        return ::fixy::err(OpenError::log_not_framed);
+    if (read.is_err()) {
+        return ::fixy::err(OpenRefusal{OpenError::log_unreadable});
     }
-    if (read.is_err() || log_bytes > MAX_LOG_BYTES) {
-        return ::fixy::err(OpenError::log_unreadable);
+    const ::fixy::fs::FramesPastDamage found = past_damage_of_(read);
+    for (const ::fixy::fs::LogDamage damage : found.first_damage) {
+        return ::fixy::err(OpenRefusal{damage});
     }
-    log_loss_.cut_bytes = torn_bytes_of_(read);
+    log_loss_.cut_bytes = found.torn_bytes;
     // Appends the commit of one line that parsed, or gives the reason that
     // the load skips the line.
     const auto replay_line = [this, allocation](LogLine const& line) noexcept -> ::fixy::Option<LogLineSkip> {
@@ -1549,6 +1682,7 @@ void Cipher::report_log_loss_() const noexcept {
         // line.  The test keeps the count from going back.
         if (line.order <= commits_.get()) return ::fixy::some(LogLineSkip::order_not_growing);
 
+        log_loss_.missing_places += line.order - commits_.get() - 1;
         commits_.advance(line.order);
         log_.append(allocation, SessionEvent::cipher_event(::fixy::session::SessionOp::StoreCommitted,
                                                            ::fixy::session::StepId{line.step},

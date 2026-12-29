@@ -658,7 +658,7 @@ static void replace_log(::fixy::fs::DirectoryHandle const& dir, ::fixy::View<std
     path.append('/').expect("the root of the test fits its path");
     path.append(name).expect("the root of the test fits its path");
     return crucible::test::open_cipher_at(store_ctx(), g_test.alloc, path.c_text().view())
-        .is_err_and([reason](crucible::Cipher::OpenError given) noexcept { return given == reason; });
+        .is_err_and([reason](crucible::Cipher::OpenRefusal const& given) noexcept { return given.reason() == reason; });
 }
 
 // A log of the text form, which the store wrote before the framed form,

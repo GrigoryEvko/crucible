@@ -246,8 +246,10 @@ inline void run_cipher_store(::fixy::View<std::byte const> bytes) noexcept {
         // Frames and a torn last frame always open.  Raw bytes can refuse the
         // store, and the refusal names the log.
         CRUCIBLE_FUZZ_CLAIM("cipher_store", log_form != detail::LogForm::frames_and_torn_tail);
-        CRUCIBLE_FUZZ_CLAIM("cipher_store", opened.is_err_and([](Cipher::OpenError const& reason) noexcept {
-            return detail::is_refusal_of_raw_log(reason);
+        // Only log_damaged gives a damage.
+        CRUCIBLE_FUZZ_CLAIM("cipher_store", opened.is_err_and([](Cipher::OpenRefusal const& refusal) noexcept {
+            return detail::is_refusal_of_raw_log(refusal.reason())
+                && refusal.damaged_log().is_some() == (refusal.reason() == Cipher::OpenError::log_damaged);
         }));
         return;
     }

@@ -55,7 +55,7 @@ FoldableNumericsHash Vigil::prepare_start_(::fixy::InitLoadCtx const& startup,
     // The body of the match captures only the parts that it writes, the step
     // and the store, and the startup context by a const reference.
     cfg_.cipher_root.match(
-        [&startup, &step = step_, &cipher = cipher_, &refusal = store_refusal_](CipherRoot const& root) {
+        [&startup, &step = step_, &cipher = cipher_, &store_refusal = store_refusal_](CipherRoot const& root) {
             ::fixy::TextView const path = root.roots.path_of(root.key.slot()).view();
             Cipher::open(startup, startup.cap().alloc, root.roots, root.key, root.reach)
                 .match(
@@ -71,10 +71,15 @@ FoldableNumericsHash Vigil::prepare_start_(::fixy::InitLoadCtx const& startup,
                         }
                         cipher = ::fixy::some(::fixy::mint_box<Cipher>(startup.cap().alloc, std::move(opened)));
                     },
-                    [path, &refusal](Cipher::OpenError reason) {
-                        refusal = ::fixy::some(reason);
+                    [path, &store_refusal](Cipher::OpenRefusal refusal) {
+                        store_refusal = ::fixy::some(refusal.reason());
                         ::fixy::report(::fixy::Sink::Err, "[crucible] the Cipher store at {} does not open: {}\n", path,
-                                       Cipher::open_error_text(reason));
+                                       Cipher::open_error_text(refusal.reason()));
+                        for (const cipher::DamagedLog damaged_log : refusal.damaged_log()) {
+                            ::fixy::report(::fixy::Sink::Err,
+                                           "[crucible] the damage of the log starts at the offset {}\n",
+                                           damaged_log.offset().raw());
+                        }
                     });
         },
         [] noexcept {});

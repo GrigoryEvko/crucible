@@ -172,7 +172,7 @@ using PathBuffer = foundation::os::PathText<fixy::kPathBytes>;
 // True when the open gives no store, with the reason.
 [[nodiscard]] bool refuses_with(crucible::CipherOpenResult const& opened, crucible::Cipher::OpenError reason) {
     return opened.match([](crucible::Cipher const&) { return false; },
-                        [reason](crucible::Cipher::OpenError given) { return given == reason; });
+                        [reason](crucible::Cipher::OpenRefusal const& given) { return given.reason() == reason; });
 }
 
 // True when the Cipher made the object directory of its root at path.

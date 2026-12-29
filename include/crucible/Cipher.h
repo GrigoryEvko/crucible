@@ -159,6 +159,24 @@ content_addressed_payload(::fixy::Option<::fixy::Ref<const T, Brand>> value) noe
     return ContentAddressedPayload<T, Brand>{value};
 }
 
+// The damage of the log of a store that an open refused.  Only the refusal of
+// an open makes one, and Cipher::open_past_damage takes one, so no caller goes
+// on past a damage that it did not see.  It holds the mark of the file of the
+// log, so it does not open another store with a damage at the same offset.
+class [[nodiscard]] DamagedLog {
+public:
+    // The offset in the log of the first damaged byte.
+    [[nodiscard]] constexpr ::fixy::fs::FileOffset offset() const noexcept { return damage_.offset; }
+
+private:
+    constexpr explicit DamagedLog(::fixy::fs::LogDamage damage) noexcept : damage_{damage} {}
+
+    friend class ::crucible::Cipher;
+
+    // No initializer: the one constructor sets it from the read of the log.
+    ::fixy::fs::LogDamage damage_;
+};
+
 // A region whose lifetime band is at least Scope.  A commit entry point
 // persists into a tier that lives as long as its scope, so a narrower
 // band would leak its region into storage that outlives it.  The band
@@ -188,15 +206,17 @@ public:
     static constexpr std::size_t MAX_HEAD_BYTES = 32;
 
     // The largest log of the commits that the open reads: 256 MiB of frames.
-    // A frame of the log is at most 74 bytes, so the log holds more than three
-    // million commits.  A longer log, a read error, and a host with no memory
+    // The header of the log and the zeros at its end do not count.  A frame of
+    // the log is at most 74 bytes, so the log holds more than three million
+    // commits.  A longer log, a read error, and a host with no memory
     // for the log each refuse the open with OpenError::log_unreadable, so the
     // store never opens on a part of its log.
     static constexpr std::size_t MAX_LOG_BYTES = std::size_t{256} << 20;
 
     // The largest index of the batches of one session that a load of its
-    // events reads: 256 MiB of frames.  A frame of the index is at most 95
-    // bytes, so the index holds more than two million batches.  A longer index, a read
+    // events reads: 256 MiB of frames, counted as the log counts them.  A frame
+    // of the index is at most 95 bytes, so the index holds more than two million
+    // batches.  A longer index, whose bytes the load does not read, a read
     // error, and a host with no memory for the index each refuse the load
     // with IndexRead::refused and no event, so the load never gives the
     // events of a part of the index.
@@ -245,6 +265,42 @@ public:
     // The text of a reason, for a report to a person.
     [[nodiscard]] static ::fixy::TextView open_error_text(OpenError reason) noexcept;
 
+    // The refusal of an open: its reason, and for log_damaged the damage of the
+    // log.  Only the store makes one, and only with a damage it makes
+    // log_damaged.  An error of a Result holds at most 16 bytes, so the class
+    // keeps the parts of the damage and not an Option of it.
+    class [[nodiscard]] OpenRefusal {
+    public:
+        [[nodiscard]] constexpr OpenError reason() const noexcept { return reason_; }
+
+        // The damage of the log, which opens open_past_damage, or no value for
+        // each reason other than log_damaged.
+        [[nodiscard]] constexpr ::fixy::Option<cipher::DamagedLog> damaged_log() const noexcept {
+            if (reason_ != OpenError::log_damaged) return ::fixy::none;
+            return ::fixy::some(cipher::DamagedLog{::fixy::fs::LogDamage{
+                .log = log_, .offset = ::fixy::fs::FileOffset{::fixy::widen<std::int64_t>(damaged_at_)}}});
+        }
+
+    private:
+        friend class Cipher;
+
+        constexpr explicit OpenRefusal(OpenError reason) noexcept : reason_{reason} {}
+
+        // The refusal log_damaged of a log with the first damage damage.  The
+        // open reads no log above MAX_LOG_BYTES, so 32 bits hold the offset of
+        // each damage.
+        constexpr explicit OpenRefusal(::fixy::fs::LogDamage damage) noexcept
+            : log_{damage.log},
+              damaged_at_{::fixy::saturating_narrow<std::uint32_t>(damage.offset.raw())},
+              reason_{OpenError::log_damaged} {}
+
+        ::fixy::fs::LogMark log_{};
+        std::uint32_t damaged_at_ = 0;
+        OpenError reason_ = OpenError::open_failed;
+        std::uint8_t pad_after_reason_ = 0;
+        std::uint16_t pad_to_end_ = 0;
+    };
+
     // What the log of the commits lost, as the open found it.  The open
     // reports each part one time on the standard error, and this value tells
     // it to the caller.
@@ -259,6 +315,26 @@ public:
         // hash only after the record of its commit is durable, so that commit
         // was on the disk, and the log lost it.
         ::fixy::Option<ContentHash> unlogged_head{};
+        // The bytes of the damaged log that are in no whole record, so the new
+        // log does not hold them.  They include the bytes of a cut last record,
+        // because a last record that rotted can look like a cut one.  Only
+        // open_past_damage gives them, and each other open gives zero.
+        ::fixy::ByteCount damaged_bytes{0};
+        // The places of the order of the commits before the last record that no
+        // record of the log has: the upper limit of the count of the lost
+        // commits before it.  A commit whose append failed takes a place too,
+        // so a healthy store can have such a place, and only open_past_damage
+        // reports the count.
+        std::uint64_t missing_places = 0;
+        // The upper limit of the count of the lost commits behind the last record
+        // of the log: the bytes there, divided by the size of the smallest record
+        // and rounded up.  It holds for a log that kept its size, and it does not
+        // count the zero_bytes.  Only open_past_damage gives it.
+        std::uint64_t lost_behind_last = 0;
+        // The zeros at the end of the damaged log.  A stop of the host leaves such
+        // zeros behind the last record, and records that turned into zeros look the
+        // same.  So a commit there is in no count.  Only open_past_damage gives it.
+        ::fixy::ByteCount zero_bytes{0};
     };
 
     // What the open of this store found lost.  A commit does not change it.
@@ -287,6 +363,11 @@ public:
         // The calling process is a child after a fork, and its parent owns the
         // store.  The persist writes nothing.
         forked_child,
+        // The index of the session holds a damage and does not end with a
+        // whole line, or its header is damaged.  The append cannot tell where
+        // the next line starts, so it writes nothing.  The batch file is in
+        // the store, and no line names it.
+        index_damaged,
     };
 
     // The text of a refusal, for a report to a person.
@@ -330,18 +411,54 @@ public:
     [[gnu::cold]] static auto open(CtxT const& ctx, ::foundation::effects::Alloc allocation,
                                    ::foundation::os::RootSetRef const& roots, RootKey key,
                                    ::fixy::fs::LockReach reach = ::fixy::fs::LockReach::local_file_system) {
-        using Opened = ::fixy::Result<Cipher, OpenError>;
-        return open_root_directory_(file_ctx_(ctx), roots, key)
-            .match(
-                [&](::fixy::fs::DirectoryHandle directory) -> Opened {
-                    CRUCIBLE_TRY(lock, lock_root_(file_ctx_(ctx), directory, reach));
-                    CRUCIBLE_TRY(proc_root, open_proc_root_(file_ctx_(ctx), roots));
-                    Cipher c{allocation, std::move(lock), roots.path_of(key.slot()), std::move(directory),
-                             std::move(proc_root)};
-                    CRUCIBLE_TRY(_, c.read_root_state_(file_ctx_(ctx), allocation));
-                    return c;
-                },
-                [](OpenError reason) -> Opened { return ::fixy::err(reason); });
+        return open_after_(ctx, allocation, roots, key, reach,
+                           [](Cipher&) noexcept -> ::fixy::Result<::fixy::Unit, OpenError> { return ::fixy::Unit{}; });
+    }
+
+    // Opens a store whose open gave log_damaged with the damage damaged_log.
+    // Only the owner of the store calls it, and no open of the store does.  The
+    // door keeps the damaged log whole under a second name, "log.damaged-", the
+    // offset of the damage and a number, and it puts a new log with each whole
+    // record before and behind the damage at the name of the log
+    // (set_log_aside_at of fixy/os/DirectoryLock.h).  Then it opens the store as
+    // open does, and log_loss() gives the damaged bytes, the missing places, and the
+    // limit of the loss behind the last record.  It reports the second name and the
+    // three counts one time on the standard error.  The commits of the damaged
+    // records are gone from the new log, and their objects stay in the store.
+    //
+    // The door takes the lock of the root as open does, so beside an open store it
+    // gives store_in_use and changes nothing.  Another log, and a log with another
+    // first damage, give log_changed.  After log_changed_in_exchange, log is the new
+    // log, and the next open passes.  Read the second file, which the door reports,
+    // before you open the store again.
+    //
+    // Only the owner of the log or root can run the door, also when a shared group
+    // may write the log.  Another user gets log_of_another_user, because a new log of
+    // that user would lock the owner out.  An owner that is not in the group of the
+    // log cannot give that group.  The new log then has no right for a group, and the
+    // report names the group that lost it.
+    //
+    // A stop in the door leaves the damaged log or the whole new log at the name of
+    // the log.  With the damaged log there, the next open gives log_damaged again, and
+    // a file at a second name holds the whole records that the door read.  With the
+    // new log there, the next open passes and reports no damage: its damaged_bytes is
+    // zero, and only its missing_places and the file at the second name show the
+    // damage.
+    //
+    // An open does not look for a file at a second name.  So a commit of a writer
+    // that does not take the lock can stand in such a file alone, and no open names
+    // it.  Only a person calls this door, who reads the report.  A program can call
+    // it only when each open reads the files log.damaged-* and names each commit
+    // that log lacks.
+    template <typename CtxT>
+        requires ::crucible::CtxFitsCipherPersistence<CtxT>
+    [[gnu::cold]] static auto open_past_damage(CtxT const& ctx, ::foundation::effects::Alloc allocation,
+                                               ::foundation::os::RootSetRef const& roots, RootKey key,
+                                               cipher::DamagedLog const& damaged_log,
+                                               ::fixy::fs::LockReach reach = ::fixy::fs::LockReach::local_file_system) {
+        return open_after_(ctx, allocation, roots, key, reach, [&](Cipher& cipher) noexcept {
+            return cipher.set_log_aside_(file_ctx_(ctx), allocation, damaged_log);
+        });
     }
 
     Cipher(const Cipher&) = delete("Cipher holds mutable log state; move instead");
@@ -602,22 +719,30 @@ public:
     // its LoadError.  A second index line of a batch that the load holds is
     // no skip, because a writer that stores a batch again appends its line
     // again.  A batch whose steps overlap the events of the load is a skip.
-    // An index that does not read whole (a read error, no memory of the host
-    // for it, or more than MAX_INDEX_BYTES) gives IndexRead::refused and no
-    // event.  A session with no index gives IndexRead::whole and no event.
+    // An index with a damage gives IndexRead::damaged and the batches of its
+    // whole lines, before and behind the damage, so the events are a part of
+    // the session.  An index that does not read (a read error, no memory of the
+    // host for it, more than MAX_INDEX_BYTES, or a file of another kind) gives
+    // IndexRead::refused and no event.  A session with no index gives
+    // IndexRead::whole and no event.
     enum class IndexRead : std::uint8_t {
         whole,
+        damaged,
         refused,
     };
 
     // The account of a load: the count of the batches that it skips, how the
-    // index read, and the bytes of a line at the end of the index that a stop
-    // of the host cut in its append.  The persist of the batch of a cut line
-    // reported no hash.  The load reports the cut bytes on the standard error.
+    // index read, the bytes of a line at the end of the index that a stop of
+    // the host cut in its append, and the bytes of the index before it that are
+    // in no whole line.  The persist of the batch of a cut line reported no
+    // hash.  A damaged line can name a batch that its persist reported.  The
+    // load reports the cut bytes and the damaged bytes, each one time, on the
+    // standard error.
     struct SessionEventLoad {
         std::size_t skipped_batches = 0;
         IndexRead index_read = IndexRead::whole;
         ::fixy::ByteCount cut_index_bytes{0};
+        ::fixy::ByteCount damaged_index_bytes{0};
     };
 
     // Restores the events of one session from the step from_step on, in step
@@ -856,9 +981,38 @@ private:
     [[nodiscard]] static ::fixy::Result<::fixy::fs::ProcRoot, OpenError>
     open_proc_root_(FileCtx const& file_ctx, ::foundation::os::RootSetRef const& roots);
 
+    // The open of the root of key in roots: the store on its directory, then
+    // prepare on that store, and then the read of its log and of HEAD.
+    template <typename CtxT, typename Prepare>
+        requires ::crucible::CtxFitsCipherPersistence<CtxT>
+    [[gnu::cold]] static auto open_after_(CtxT const& ctx, ::foundation::effects::Alloc allocation,
+                                          ::foundation::os::RootSetRef const& roots, RootKey key,
+                                          ::fixy::fs::LockReach reach, Prepare const& prepare) {
+        using Opened = ::fixy::Result<Cipher, OpenRefusal>;
+        const auto refuse = [](OpenError reason) noexcept { return OpenRefusal{reason}; };
+        return open_root_directory_(file_ctx_(ctx), roots, key)
+            .match(
+                [&](::fixy::fs::DirectoryHandle directory) -> Opened {
+                    CRUCIBLE_TRY(lock, lock_root_(file_ctx_(ctx), directory, reach).map_err(refuse));
+                    CRUCIBLE_TRY(proc_root, open_proc_root_(file_ctx_(ctx), roots).map_err(refuse));
+                    Cipher c{allocation, std::move(lock), roots.path_of(key.slot()), std::move(directory),
+                             std::move(proc_root)};
+                    CRUCIBLE_TRY(_, prepare(c).map_err(refuse));
+                    CRUCIBLE_TRY(_, c.read_root_state_(file_ctx_(ctx), allocation));
+                    return c;
+                },
+                [&refuse](OpenError reason) -> Opened { return ::fixy::err(refuse(reason)); });
+    }
+
+    // Sets the log aside for open_past_damage, and puts the damaged bytes into
+    // log_loss_.
+    [[nodiscard]] ::fixy::Result<::fixy::Unit, OpenError> set_log_aside_(FileCtx const& file_ctx,
+                                                                         ::foundation::effects::Alloc allocation,
+                                                                         cipher::DamagedLog const& damaged_log);
+
     // Makes the object directory under the root, and reads the log and HEAD.
-    [[nodiscard]] ::fixy::Result<::fixy::Unit, OpenError> read_root_state_(FileCtx const& file_ctx,
-                                                                           ::foundation::effects::Alloc allocation);
+    [[nodiscard]] ::fixy::Result<::fixy::Unit, OpenRefusal> read_root_state_(FileCtx const& file_ctx,
+                                                                             ::foundation::effects::Alloc allocation);
 
     // The log is a file, so it is data from outside the process, and this
     // load is its one check.  Each line is the payload of one frame of the
@@ -874,16 +1028,16 @@ private:
     // log of a new store.  A read that does not give each frame of the log (a
     // read error, no memory of the host, or more than MAX_LOG_BYTES) gives
     // OpenError::log_unreadable, so the open never takes a part of the log.
-    // A log with no header of a framed log gives OpenError::log_not_framed,
-    // and a damaged record with records after it gives
-    // OpenError::log_damaged.
-    [[nodiscard]] ::fixy::Result<::fixy::Unit, OpenError> load_log(FileCtx const& file_ctx,
-                                                                   ::foundation::effects::Alloc allocation);
+    // A log with no header of a framed log and no whole record gives
+    // OpenError::log_not_framed, and a damage of a framed log gives
+    // OpenError::log_damaged with its offset.
+    [[nodiscard]] ::fixy::Result<::fixy::Unit, OpenRefusal> load_log(FileCtx const& file_ctx,
+                                                                     ::foundation::effects::Alloc allocation);
 };
 
-// The result of Cipher::open: an open store, or the reason that the open
-// gives no store.
-using CipherOpenResult = ::fixy::Result<Cipher, Cipher::OpenError>;
+// The result of Cipher::open and of Cipher::open_past_damage: an open store, or
+// the refusal of the open.
+using CipherOpenResult = ::fixy::Result<Cipher, Cipher::OpenRefusal>;
 
 // Type-level witness that a caller validated a head hash at its source.
 // Zero is the sentinel for "no commit yet", so a zero head is
