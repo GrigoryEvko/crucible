@@ -219,7 +219,12 @@
 //   parameter that CRUCIBLE_LIFETIMEBOUND marks is stored itself, also when the
 //   holder keeps it only through a Ref: the mark states the store, and the kind
 //   unmarked-store of the rule lifetime-twin asks a body that stores a parameter
-//   for the mark.  A local holder takes those origins, and a holder outside the
+//   for the mark.  A marked parameter by value ends with the call, so its mark
+//   states that the callee keeps the borrow that the value holds.  Then a holder
+//   that can carry this borrow on takes it, as a View that gets a second View
+//   does.  The same mark can also state that only the result borrows the value,
+//   and the rule cannot tell the two apart (fail closed).
+//   A local holder takes those origins, and a holder outside the
 //   frame is a store (the stores).  The holder itself is no origin of its own
 //   store, because the call writes that storage.  The cost: a callee that
 //   keeps the address of an argument by a reference in a raw pointer member
@@ -2129,7 +2134,11 @@ public:
             if (is_marked && is_reference && POINTER_TYPE_P(type)) {
                 add_object(argument_object(argument), out, depth + 1);
             }
-            if (!is_carried) {
+            // A parameter by value ends with the call.  So the mark on it states
+            // that the callee keeps the borrow that the value holds, also when
+            // HOLDER is a borrow itself and carries_type finds no value in it.
+            bool const is_marked_value = is_marked && !is_reference && could_forward(holder, kept, runs_);
+            if (!is_carried && !is_marked_value) {
                 continue;
             }
             // A value by a reference gives the borrows that it holds, and a

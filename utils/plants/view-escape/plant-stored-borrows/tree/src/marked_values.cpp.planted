@@ -1,0 +1,38 @@
+// A callee has no body in the unit, and the mark on its parameter by value states that it
+// keeps the borrow of the View.  The unit of its body must have that mark.  So a call that
+// gives it a View of a local, and a View of the caller for the place, stores that borrow.
+#include <foundation/Lifetime.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/Region.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using View = fc::View<int const>;
+using Numbers = fc::FixedArray<int, 4>;
+
+struct Notes {
+    View first{};
+};
+
+void put(View& place, View value CRUCIBLE_LIFETIMEBOUND) noexcept;
+void put_first(Notes& place, View value CRUCIBLE_LIFETIMEBOUND) noexcept;
+
+void store_a_view(View& out) noexcept {
+    Numbers const local{};
+    put(out, local.view());
+}
+
+void store_a_named_view(View& out) noexcept {
+    Numbers const local{};
+    View const named = local.view();
+    put(out, named);
+}
+
+void store_in_a_member(Notes& out) noexcept {
+    Numbers const local{};
+    put_first(out, local.view());
+}
+
+}  // namespace planted

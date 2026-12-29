@@ -208,6 +208,17 @@ finding borrows_by_value view-escape stored-borrow src/borrows_by_value.cpp:54:2
 finding borrows_by_value view-escape stored-borrow src/borrows_by_value.cpp:60:28 | borrow of the local local into the target of the parameter places
 finding borrows_by_value view-escape stored-borrow src/borrows_by_value.cpp:66:29 | borrow of the local local into the target of the capture place
 
+# In the unit marked_values a callee has no body in the unit, and a mark on its parameter
+# by value states that it keeps the borrow of the View.  A call gives it a View of a local
+# (24), the same View through a name (30), and a View for a member (35).  A reading that
+# takes only a mark on a reference gives the line 35 alone, by its type.
+compile marked_values src/marked_values.cpp errors=marked_values
+flag marked_values -freflection
+exit marked_values fail
+finding marked_values view-escape stored-borrow src/marked_values.cpp:24:8 | borrow of the local local into the parameter out
+finding marked_values view-escape stored-borrow src/marked_values.cpp:30:8 | borrow of the local local into the parameter out
+finding marked_values view-escape stored-borrow src/marked_values.cpp:35:14 | borrow of the local local into the parameter out
+
 # A closure stores a borrow of its own parameter by value or of its own local
 # into an object of its caller that it captures by reference: an arm of an
 # rvalue match of an Option that stores into a keeper (41), a generic arm (52),

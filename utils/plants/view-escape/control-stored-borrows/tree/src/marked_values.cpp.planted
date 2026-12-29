@@ -1,0 +1,44 @@
+// A callee has no body in the unit, and the mark on its parameter by value states that it
+// keeps the borrow of the View.  Each borrow here lives as long as the place: a View of the
+// caller goes into a View of the caller, a View of a local into a local, and a View of an
+// array of static storage into each place.  A place that holds no View of numbers keeps no
+// such View, so a View of a local can go beside it.
+#include <foundation/Lifetime.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/Region.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using View = fc::View<int const>;
+using Numbers = fc::FixedArray<int, 4>;
+
+struct Total {
+    double sum = 0.0;
+};
+
+void put(View& place, View value CRUCIBLE_LIFETIMEBOUND) noexcept;
+View add_up(Total& total, View value CRUCIBLE_LIFETIMEBOUND) noexcept;
+
+inline void store_a_view_of_the_caller(View& out, View value) noexcept { put(out, value); }
+
+unsigned long store_in_a_local() noexcept {
+    Numbers const local{};
+    View kept{};
+    put(kept, local.view());
+    return kept.size();
+}
+
+void store_a_view_of_static_storage(View& out) noexcept {
+    static constexpr Numbers numbers{};
+    put(out, numbers.view());
+}
+
+unsigned long give_a_view_beside_a_number(Total& out) noexcept {
+    Numbers const local{};
+    View const rest = add_up(out, local.view());
+    return rest.size();
+}
+
+}  // namespace planted

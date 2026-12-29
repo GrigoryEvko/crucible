@@ -65,6 +65,15 @@ compile borrows_by_value src/borrows_by_value.cpp
 flag borrows_by_value -freflection
 exit borrows_by_value pass
 
+# In the unit marked_values a mark on a parameter by value states that the callee keeps the
+# borrow of the View.  Each View that goes into a place of the caller names an array of the
+# caller or of static storage, and a View of a local goes into a local.  An object that
+# holds only a number can carry no such borrow, so a View of a local can go beside it.
+
+compile marked_values src/marked_values.cpp
+flag marked_values -freflection
+exit marked_values pass
+
 # An object of an empty class goes to a call as a tag, and the result names no
 # object, so a constructor that keeps the result keeps no borrow.
 
