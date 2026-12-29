@@ -10,7 +10,7 @@ Files
 
     The name gives the start of the call, its host, its tree and its build directory.  The file is on the host of the
     person who called, also for a call that ran on a second host (assay.loop.away).  A round of a landing has the
-    database of the gate and the folder metrics/ in place of this file (assay.loop.metrics).
+    database of the gate and the folder test/metrics/ in place of this file (assay.loop.metrics).
 
 Format
     The file holds lines of JSON, compressed with zstd.  The first line is an object with the facts of the call (FACTS):

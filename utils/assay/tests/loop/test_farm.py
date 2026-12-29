@@ -27,7 +27,7 @@ from unittest import mock
 
 from assay.core import jobserver, meter, paths, testing
 from assay.guard.engines.plugin import runner as plugin_runner
-from assay.loop import database, desk, farm, farm_near, gate, heavy, machine
+from assay.loop import database, desk, farm, farm_near, gate, heavy, machine, metrics
 from assay.readers import sections
 
 # The peak memory in KiB that each compile of a case here gives, and its cost as the desk keeps it: MB and seconds.
@@ -275,8 +275,16 @@ def report_cases(expect: testing.Expect) -> None:
         reply = compiled(tree, handed, words)
         found = sorted(path.name for path in folder.iterdir())
         expect(f"a far parse gives its report: {found}", reply is not None and found == [f"a.0{farm.REPORT_SUFFIX}"])
+        times = tree / metrics.FOLDER / "2026-12" / "27" / f"one{metrics.SUFFIX}"
+        times.parent.mkdir(parents=True)
+        times.write_bytes(b"the times of a round")
+        (tree / "test" / "test_a.cpp").write_text("test a\n", encoding="utf-8")
         seen = {path for path, _ in farm.Inputs(str(tree)).walk(["build"])}
         expect("no scan reads a report", bool(seen) and not any(farm.REPORT_FOLDER in path for path in seen))
+        expect(
+            "no scan reads the times of a landed round, and a scan reads each test",
+            str(times) not in seen and str(tree / "test" / "test_a.cpp") in seen,
+        )
     names = (farm.REPORT_WORD, farm.REPORT_SUFFIX, farm.REPORT_FOLDER)
     owned = (f"{plugin_runner.PLUGIN_ARGUMENT}out=", sections.REPORT_SUFFIX, str(sections.SYNTAX_DIRECTORY))
     expect(f"the farm has the names of the reports of the plugin: {names}", names == owned)

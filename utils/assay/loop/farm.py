@@ -242,7 +242,7 @@ INPUT_SUFFIXES = (".h", ".hpp", ".inc", ".def", ".cpp", ".cc", ".c", ".ipp", ".b
 # of each launch (assay.loop.teststep).
 LEVEL_FILE = "x86-host-level.txt"
 HOST_PROFILES_FOLDER = "test-host-profiles"
-SKIPPED_FOLDERS = frozenset({"__pycache__", ".git", ".cmake", "affected-tests", "Testing"})
+SKIPPED_FOLDERS = frozenset({"__pycache__", ".git", ".cmake", "affected-tests", "Testing", "metrics"})
 # The bytes of the files of one message.  A larger set goes in some messages.
 FILES_PER_MESSAGE_BYTES = 32 << 20
 # The threads that write the files of one message on the far host (store_files()).

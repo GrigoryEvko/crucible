@@ -151,7 +151,7 @@ def file_cases(expect: testing.Expect, work: Path, root: Path) -> None:
     files = metrics.missing_files(root, work, "HEAD")
     expect(
         f"a red round and a round with no job get no file: {list(files)}",
-        list(files) == [f"metrics/2026-12/26/2026-12-26T200001Z-{commit[:12]}.sqlite"],
+        list(files) == [f"test/metrics/2026-12/26/2026-12-26T200001Z-{commit[:12]}.sqlite"],
     )
     image = next(iter(files.values()))
     strange = [text for text in (str(Path.home()), "test_red", "red-host") if text.encode() in image]
@@ -232,6 +232,32 @@ def day_cases(expect: testing.Expect, work: Path, root: Path) -> None:
     expect(f"the names stay right after the database of the gate starts again: {rows}", rows == wanted)
 
 
+def moved_cases(expect: testing.Expect, work: Path, root: Path) -> None:
+    """Hold a revision whose first files stand in the earlier folder, before and after a commit moves them."""
+    ours = [add_round(work, root, 1, (job("test_a"), job("test_b")))]
+    top = files_of(work, root)
+    name = metrics.file_names(root, top)[0]
+    earlier = f"{metrics.EARLIER_FOLDER}{name.removeprefix(metrics.FOLDER)}"
+    held: dict[str, bytes | None] = {earlier: git.show(root, top, name), name: None}
+    before = git.replaced_commit(root, top, held)
+    expect("a file in the earlier folder is not missing", metrics.missing_files(root, work, before) == {})
+    ours.append(add_round(work, root, 2, (job("test_b"), job("test_c"))))
+    added = metrics.missing_files(root, work, before)
+    names = [sorted(metrics.names_of([image])) for image in added.values()]
+    expect(
+        f"a later round gets a file in the present folder, with the new names of the day: {list(added)}, {names}",
+        [path.startswith(f"{metrics.FOLDER}/") for path in added] == [True] and names == [["test_c"]],
+    )
+    both = files_of(work, root, before)
+    moved = git.replaced_commit(root, both, {name: git.show(root, both, earlier), earlier: None})
+    wanted = rows_of(work / database.FILE_NAME, ours)
+    for title, revision in (("two folders", both), ("the moved files", moved)):
+        output = work / "all.sqlite"
+        counts = metrics.join(root, revision, output)
+        expect(f"the join of {title} gives each row: {counts}", counts == (2, 4) and rows_of(output, ours) == wanted)
+        expect(f"a revision with {title} lacks no file", metrics.missing_files(root, work, revision) == {})
+
+
 def source_cases(expect: testing.Expect, work: Path, root: Path) -> None:
     """Hold a database that a different process replaces, and the rounds of a different repository."""
     add_round(work, root, 1, (job("test_a"),))
@@ -283,7 +309,7 @@ def main(argv: list[str]) -> int:
 
     def in_scratch(expect: testing.Expect) -> None:
         """Run the groups."""
-        for group in (file_cases, join_cases, day_cases, source_cases, failure_cases):
+        for group in (file_cases, join_cases, day_cases, moved_cases, source_cases, failure_cases):
             with git.scratch_repository({"a.txt": b"a\n"}) as root, tempfile.TemporaryDirectory(prefix="work-") as work:
                 git.commit_all(root, "The first commit")
                 group(expect, Path(work), root)

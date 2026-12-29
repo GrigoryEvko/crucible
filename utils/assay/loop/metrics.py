@@ -5,7 +5,7 @@ usage: loop metrics OUTPUT [--revision REVISION]
 Files
     FOLDER in the tree holds one small database of SQLite for each landed round of the gate that ran a job:
 
-        metrics/2026-12/27/2026-12-27T101840Z-196dd152e243.sqlite
+        test/metrics/2026-12/27/2026-12-27T101840Z-196dd152e243.sqlite
 
     The name gives the end of the round and the landed commit.  The file holds each measurement of the round, and no
     row is left out or summed up:
@@ -18,11 +18,14 @@ Files
     history stays when a host goes away, and it moves with the repository.
 
     A file never changes after its commit, because git keeps each version of a file.  No build and no test reads the
-    folder.
+    folder, and the farm does not send it to a second host (SKIPPED_FOLDERS of assay.loop.farm).
+
+    A revision can also hold files in EARLIER_FOLDER.  Each reader takes the files of both folders, in the sequence of
+    their names.  So a commit can move the files, and no landing writes one of them again.
 
 Names of a day
     The names are more than half of the bytes of a round, and two rounds have nearly the same names.  So a file holds
-    only the names that no earlier file of its folder holds, and the folder of one day has one set of numbers.  On
+    only the names that no earlier file of its day holds, and the files of one day have one set of numbers.  On
     2026-12-27, the 28 landings of a day with 300,000 jobs took 6.9 MB.  With all names in each file they took 18 MB.
 
 Write
@@ -60,8 +63,11 @@ from assay.core import git, paths
 from assay.core.exit import ExitCode
 from assay.loop import database
 
-FOLDER = "metrics"
+FOLDER = "test/metrics"
+EARLIER_FOLDER = "metrics"
 SUFFIX = ".sqlite"
+# The letters of a day at the start of the name of a file, such as 2026-12-27.
+DAY_LETTERS = 10
 # The bytes of one page.  A file has about 25 tables and indexes, and each one takes a page or more.
 PAGE_BYTES = 1024
 # The tables whose first column is the number of a round, and those whose first column is the number of a run.
@@ -92,14 +98,15 @@ class Landed:
     commit: str
 
     @property
-    def folder(self) -> str:
-        """Return the folder of the day of the round (the names of a day)."""
-        return f"{FOLDER}/{self.time[:7]}/{self.time[8:10]}"
-
-    @property
     def path(self) -> str:
         """Return the path of the file of the round.  The paths stand in the sequence of the landings."""
-        return f"{self.folder}/{self.time.replace(':', '')}-{self.commit[:12]}{SUFFIX}"
+        name = f"{self.time.replace(':', '')}-{self.commit[:12]}{SUFFIX}"
+        return f"{FOLDER}/{self.time[:7]}/{self.time[8:10]}/{name}"
+
+
+def day_of(path: str) -> str:
+    """Return the day of a file, such as 2026-12-27, from its name (the names of a day)."""
+    return os.path.basename(path)[:DAY_LETTERS]
 
 
 def landed_rounds(work: Path) -> list[Landed]:
@@ -133,8 +140,9 @@ def file_names(root: Path, revision: str) -> list[str]:
     Raises:
         git.GitError: If the revision names no commit, or git fails
     """
-    listed = git.null_separated(git.run(root, "ls-tree", "-r", "-z", "--name-only", revision, "--", f"{FOLDER}/"))
-    return sorted(name for name in listed if name.endswith(SUFFIX))
+    folders = (f"{FOLDER}/", f"{EARLIER_FOLDER}/")
+    listed = git.null_separated(git.run(root, "ls-tree", "-r", "-z", "--name-only", revision, "--", *folders))
+    return sorted((name for name in listed if name.endswith(SUFFIX)), key=os.path.basename)
 
 
 @contextlib.contextmanager
@@ -288,11 +296,11 @@ def missing_files(root: Path, work: Path, revision: str) -> dict[str, bytes]:
         ValueError: As names_of()
     """
     held = file_names(root, revision)
-    known = frozenset(held)
-    missing = [item for item in held_rounds(root, landed_rounds(work)) if item.path not in known]
+    known = frozenset(map(os.path.basename, held))
+    missing = [item for item in held_rounds(root, landed_rounds(work)) if os.path.basename(item.path) not in known]
     files: dict[str, bytes] = {}
-    for folder, rounds in itertools.groupby(sorted(missing, key=lambda item: item.path), lambda item: item.folder):
-        earlier = [f"{revision}:{name}" for name in held if name.startswith(f"{folder}/")]
+    for day, rounds in itertools.groupby(sorted(missing, key=lambda item: item.path), lambda item: day_of(item.path)):
+        earlier = [f"{revision}:{name}" for name in held if day_of(name) == day]
         numbers = names_of(image or b"" for image in git.blobs(root, earlier)) if earlier else {}
         for item in rounds:
             files[item.path] = image_of(work, item, numbers)
@@ -378,7 +386,7 @@ def join(root: Path, revision: str, output: Path) -> tuple[int, int]:
     try:
         with contextlib.closing(sqlite3.connect(f"{staging.as_uri()}?mode=rwc", uri=True, autocommit=True)) as whole:
             database.write_schema(whole)
-            for _, day in itertools.groupby(every, os.path.dirname):
+            for _, day in itertools.groupby(every, day_of):
                 images = [image or b"" for image in git.blobs(root, [f"{revision}:{name}" for name in day])]
                 names = {number: name for name, number in names_of(images).items()}
                 for image in images:
