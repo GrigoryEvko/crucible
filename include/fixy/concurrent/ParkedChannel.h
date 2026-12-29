@@ -766,10 +766,12 @@ public:
 
         // The callable that a receive of a lanes channel calls after it published
         // the tail of a lane: it notifies the count of room of that lane, on
-        // which at most one producer waits.
+        // which at most one producer waits.  It names the counts and not the
+        // end, which holds a Ref of the channel (LaneFreedCall of
+        // fixy/concurrent/LaneRing.h).
         template <class Ctx>
         [[nodiscard]] auto wake_lane_producer_(Ctx const& ctx) noexcept {
-            return [this, &ctx](lane_index lane) noexcept { channel_->rooms_.at(lane).notify_one(ctx); };
+            return [&rooms = channel_->rooms_, &ctx](lane_index lane) noexcept { rooms.at(lane).notify_one(ctx); };
         }
 
         // The pop and the receive of the inner end.
