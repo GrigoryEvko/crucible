@@ -1216,10 +1216,11 @@ public:
     // The verdict of the last observation with its time, and the count of the
     // observations of each verdict.  An observation runs at each region
     // transition, and a steady replay makes none, so a caller reads the age of
-    // the verdict (TimedVerdict::verdict_at) before it acts on it.  The log
-    // holds no observation when no region transition has happened yet, and when
-    // the watchdog is disabled.  Each observation counts under exactly one
-    // verdict.
+    // the verdict (TimedVerdict::verdict_at) before it acts on it.  Each
+    // observation counts under exactly one verdict.  The log is empty before the
+    // first region transition, and for a Vigil with no watchdog.  The last verdict
+    // is one of no observation in two more cases, and each counts as NoData: a read
+    // of the clock failed, or the policy has a budget or a window of zero.
     [[nodiscard]] ::crucible::warden::VerdictLog const& watchdog_log() const& noexcept { return watchdog_log_; }
     void watchdog_log() const&& = delete("the log of a temporary Vigil ends at the end of the full expression");
 

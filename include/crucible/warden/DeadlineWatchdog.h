@@ -37,6 +37,14 @@
 // last part of its claim, also when that part was over the budget. A Downgrade
 // for work outside the claim would be the other choice, and it would be false.
 //
+// The limits. A count does not tell when each preemption came. So one burst over
+// the budget between two looks more than a window apart can give
+// InsufficientData, and the quiet time after it is Healthy again. A rate over
+// the budget that goes on does give a Downgrade.
+// The watchdog looks only when its caller observes. A Vigil observes at each
+// region that it publishes, and a steady replay publishes none. So no verdict
+// judges a steady replay, whatever its preemptions are.
+//
 // One observer only. observe() and reset() mutate the window without
 // atomics, so a caller with more than one thread serializes outside.
 // Do not add atomics inside.
