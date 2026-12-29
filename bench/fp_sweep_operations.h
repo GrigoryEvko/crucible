@@ -184,7 +184,18 @@ template <class Form, class Witnesses, class InputOf>
         bool const has_name = naming.name_with(input).match(
             [&witness](::fixy::TextView name) noexcept { return name == witness.operation; },
             []() noexcept { return false; });
-        is_right = is_right && has_name && bits_of(pair.high) == witness.high && bits_of(pair.low) == witness.low;
+        if (!has_name) {
+            ::fixy::report(::fixy::Sink::Out,
+                           "  the row 0x{} does not give the name `{}`: the rows before it name each change that "
+                           "moves it, or changes of two names move it.  Put it at another place, or take it out\n",
+                           ::fixy::Hex<16>{witness.input}, witness.operation);
+        }
+        bool const has_pair = bits_of(pair.high) == witness.high && bits_of(pair.low) == witness.low;
+        if (!has_pair) {
+            ::fixy::report(::fixy::Sink::Out, "  the row 0x{} does not hold the pair of the header\n",
+                           ::fixy::Hex<16>{witness.input});
+        }
+        is_right = is_right && has_name && has_pair;
     }
     if (naming.left() == 0) return is_right;
     ::fixy::report(::fixy::Sink::Out, "  the list has no name for {} changes: the search adds rows\n",

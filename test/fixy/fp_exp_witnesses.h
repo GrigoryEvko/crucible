@@ -28,8 +28,8 @@ using ::test_fp::PairWitness;
 
 inline constexpr ::fixy::FixedArray<PairWitness, 20> kBoundedWitnesses{
     PairWitness{0xC08628550F0A4B0FULL, 0x000864C5CD8A1C97ULL, 0, "a subnormal result: low or rest left out"},
-    PairWitness{0xBCA8000000000000ULL, 0x3FEFFFFFFFFFFFFFULL, 0, "tiny_top: a larger limit"},
     PairWitness{0xBE3FFDBC9C001E40ULL, 0x3FEFFFFFFC00486DULL, 0, "tiny_top: a larger limit"},
+    PairWitness{0xBCA8000000000000ULL, 0x3FEFFFFFFFFFFFFFULL, 0, "tiny_top: a larger limit"},
     PairWitness{0x4082F098219EABAEULL, 0x7694D3A2920AFFE1ULL, 0, "past the range up: two rounds"},
     PairWitness{0xBF6561C0A4209F8AULL, 0x3FEFEAA562808E1DULL, 0, "sum: the second sum with two rounds"},
     PairWitness{0xC060E7BA17C277E6ULL, 0x33BD9B1493875FC8ULL, 0, "sum: tail after the first sum"},
