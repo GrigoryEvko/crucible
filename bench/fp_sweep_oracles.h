@@ -17,6 +17,9 @@
 //                                    and the sum at 300 bits
 //   error_of_triple(function, x, t)  |t.high + t.middle + t.low - f(x)| /
 //                                    f(x), with f(x) and the sum at 400 bits
+//   start_of_places, start_of_inputs, input_near_place, midpoint_near_input
+//                                    the values of MPFR at 256 bits for the walk
+//                                    of bench/fp_sweep_midpoints.h
 //
 // bench/fp_sweep_oracles.cpp holds the doors in a region of the C ABI of the
 // two libraries.  Only the preset bench builds them (CRUCIBLE_FP_SWEEP), and
@@ -69,5 +72,32 @@ struct Triple {
 
 [[nodiscard]] double error_of_triple(Function function, ::fixy::Side<side::Input, double> input,
                                      Triple triple) noexcept;
+
+// The start of a block of the walk of the midpoints: the value at j = 0, and the
+// factors of j and of j^2.  Each one is modulo 1 and rounded to nearest, in units
+// of 2^-64.
+struct BlockStart {
+    std::uint64_t value = 0;
+    std::uint64_t first = 0;
+    std::uint64_t second = 0;
+};
+
+// M = 2^1074 exp(-(place + 1/2) 2^-43), M 2^-43 and M 2^-87.
+[[nodiscard]] BlockStart start_of_places(std::uint64_t place) noexcept;
+
+// 2^43 (1074 ln2 - ln input), 2^43 / input and 2^42 / input^2.
+[[nodiscard]] BlockStart start_of_inputs(std::uint64_t input) noexcept;
+
+// The integer nearest M of a place.
+[[nodiscard]] std::uint64_t input_near_place(std::uint64_t place) noexcept;
+
+// The midpoint nearest log(input 2^-1074): its place, and its distance in units
+// of 2^-43.
+struct Midpoint {
+    std::uint64_t place = 0;
+    double distance = 0.0;
+};
+
+[[nodiscard]] Midpoint midpoint_near_input(std::uint64_t input) noexcept;
 
 }  // namespace fp_sweep

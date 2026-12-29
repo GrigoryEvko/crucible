@@ -60,6 +60,10 @@
 //                                    nearest midpoint, from the three doubles
 //                                    of the slow path: the sweep gives the
 //                                    closest input
+//   bench_fp_sweep midpoints CHUNK   one chunk of the walk of the subnormal inputs
+//                                    of log(double) that are close to a midpoint,
+//                                    against the list log.wc on standard input
+//                                    (bench/fp_sweep_midpoints.h)
 //   bench_fp_sweep fast-bound erf    on a sample, the relative errors of the
 //                                    pair near 0 and of the pair of the rows
 //                                    of erf(double) against MPFR: each must
@@ -119,6 +123,7 @@
 #include "fp_sweep_exp_forms.h"
 #include "fp_sweep_fma.h"
 #include "fp_sweep_log_forms.h"
+#include "fp_sweep_midpoints.h"
 #include "fp_sweep_operations.h"
 #include "fp_sweep_oracles.h"
 
@@ -716,30 +721,33 @@ void check_hard_input(Function function, double input, HardCounts& counts) noexc
     }
 }
 
-// Each input of the list on standard input.  O(the count of the lines).
-[[nodiscard]] int sweep_hard(Function function) noexcept {
+// Gives each input of a list .wc on standard input to the body.  Returns false,
+// with a line on standard error, when the read fails.  O(the count of the
+// lines).
+template <class Body>
+[[nodiscard]] bool read_list(Body const& body) noexcept {
     ::fixy::InitLoadCtx const ctx{::foundation::effects::host::InitOwner::mint_init_context()};
-    HardCounts counts{};
-    // The reader of the list: a line of a list .wc holds far fewer than 256
-    // characters.  A local reader is out of the reach of each body.
+    // A line of a list .wc holds far fewer than 256 characters.  A local reader is
+    // out of the reach of each body.
     ::fixy::os::LineReader<256> list_reader;
     bool has_ended = false;
     bool has_failed = false;
     while (!has_ended && !has_failed) {
         list_reader
-            .with_next_line(ctx,
-                            [&](::fixy::TextView text) noexcept {
-                                parse_hex_double(text).match(
-                                    [&](double input) noexcept { check_hard_input(function, input, counts); },
-                                    []() noexcept {});
-                            })
+            .with_next_line(
+                ctx, [&body](::fixy::TextView text) noexcept { parse_hex_double(text).match(body, []() noexcept {}); })
             .match([&](::fixy::Option<::fixy::Unit> line) noexcept { has_ended = line.is_none(); },
                    [&](::fixy::os::LineError) noexcept { has_failed = true; });
     }
-    if (has_failed) {
+    if (has_failed)
         ::fixy::report(::fixy::Sink::Err, "bench_fp_sweep: the read of the list on standard input failed\n");
-        return 2;
-    }
+    return !has_failed;
+}
+
+// Each input of the list on standard input.  O(the count of the lines).
+[[nodiscard]] int sweep_hard(Function function) noexcept {
+    HardCounts counts{};
+    if (!read_list([&](double input) noexcept { check_hard_input(function, input, counts); })) return 2;
     ::fixy::report(::fixy::Sink::Out,
                    "bench_fp_sweep: {} of the hard list: {} inputs, {} not correctly rounded through {}, {} through "
                    "the slow path, {} where CORE-MATH and MPFR differ\n",
@@ -1073,14 +1081,8 @@ constexpr std::uint64_t kErfTinyCount = std::uint64_t{1} << 20;
 // of the list below 2^-1022, and 2^20 inputs over the bits below 2^-61, with
 // their negations.  O(961 times the count of the lines).
 [[nodiscard]] int sweep_tiny_erf() noexcept {
-    ::fixy::InitLoadCtx const ctx{::foundation::effects::host::InitOwner::mint_init_context()};
     TinyCounts counts{};
     std::uint64_t listed = 0;
-    // The reader of the list: a line of a list .wc holds far fewer than 256
-    // characters.  A local reader is out of the reach of each body.
-    ::fixy::os::LineReader<256> list_reader;
-    bool has_ended = false;
-    bool has_failed = false;
     auto const check_listed = [&](double input) noexcept {
         if (input >= 0x1p-61 && input < 0x1p-60) {
             ++listed;
@@ -1094,18 +1096,7 @@ constexpr std::uint64_t kErfTinyCount = std::uint64_t{1} << 20;
             check_tiny_input(input, counts);
         }
     };
-    while (!has_ended && !has_failed) {
-        list_reader
-            .with_next_line(
-                ctx,
-                [&](::fixy::TextView text) noexcept { parse_hex_double(text).match(check_listed, []() noexcept {}); })
-            .match([&](::fixy::Option<::fixy::Unit> line) noexcept { has_ended = line.is_none(); },
-                   [&](::fixy::os::LineError) noexcept { has_failed = true; });
-    }
-    if (has_failed) {
-        ::fixy::report(::fixy::Sink::Err, "bench_fp_sweep: the read of the list on standard input failed\n");
-        return 2;
-    }
+    if (!read_list(check_listed)) return 2;
     Region const region = bits(0x0000000000000001ULL, 0x3C1FFFFFFFFFFFFFULL);
     for (std::uint64_t index = 0; index < kErfTinyCount; ++index)
         check_tiny_input(input_of(region, index), counts);
@@ -1116,6 +1107,46 @@ constexpr std::uint64_t kErfTinyCount = std::uint64_t{1} << 20;
     return listed > 0 && counts.wrong == 0 ? 0 : 1;
 }
 
+// The number of a text of one to nine decimal digits.
+[[nodiscard]] ::fixy::Option<std::uint64_t> parse_number(::fixy::TextView text) noexcept {
+    if (text.size() == 0 || text.size() > 9) return ::fixy::none;
+    std::uint64_t number = 0;
+    for (char const character : text) {
+        if (character < '0' || character > '9') return ::fixy::none;
+        number = 10 * number + static_cast<std::uint64_t>(character - '0');
+    }
+    return ::fixy::some(number);
+}
+
+// One chunk of the walk of the midpoints of log, with the list on standard
+// input.
+[[nodiscard]] int sweep_midpoints(::fixy::TextView text) noexcept {
+    midpoints::Range const places = midpoints::all_places();
+    std::uint64_t const count = midpoints::chunk_count(places);
+    std::uint64_t const chunk = parse_number(text).match([](std::uint64_t number) noexcept { return number; },
+                                                         [count]() noexcept { return count; });
+    if (chunk >= count) {
+        ::fixy::report(::fixy::Sink::Err, "usage: bench_fp_sweep midpoints CHUNK, with CHUNK below {}\n", count);
+        return 2;
+    }
+    midpoints::Inputs listed{};
+    std::uint64_t subnormal = 0;
+    auto const note_listed = [&](double value) noexcept {
+        if (!(value > 0.0 && value < 0x1p-1022)) return;
+        ++subnormal;
+        std::uint64_t const input = ::fixy::bit_cast<std::uint64_t>(value);
+        if (midpoints::chunk_of(input, places) != chunk || midpoints::holds(listed, input)) return;
+        if (midpoint_near_input(input).distance < midpoints::kListedDistance)
+            static_cast<void>(listed.append(input).expect("the list has few inputs in a chunk"));
+    };
+    if (!read_list(note_listed)) return 2;
+    if (subnormal == 0) {
+        ::fixy::report(::fixy::Sink::Err, "bench_fp_sweep: standard input must be the list log.wc of CORE-MATH\n");
+        return 2;
+    }
+    return midpoints::sweep_chunk(chunk, places, listed);
+}
+
 [[nodiscard]] int run_sweep(::fixy::os::Args const& arguments) noexcept {
     ::fixy::Option<::fixy::CText> const kind = arguments.get(1);
     ::fixy::Option<::fixy::CText> const name = arguments.get(2);
@@ -1123,7 +1154,7 @@ constexpr std::uint64_t kErfTinyCount = std::uint64_t{1} << 20;
         ::fixy::report(::fixy::Sink::Err, "usage: bench_fp_sweep float|double exp|log|erf, bench_fp_sweep fma "
                                           "float|double, bench_fp_sweep hard|fast-bound|bounded exp|log|erf, "
                                           "bench_fp_sweep subnormal log, bench_fp_sweep operations exp|log|erf, or "
-                                          "bench_fp_sweep margins|slow|tiny erf\n");
+                                          "bench_fp_sweep margins|slow|tiny erf, or bench_fp_sweep midpoints CHUNK\n");
         return 2;
     }
     ::fixy::TextView const kind_text = ::fixy::Option<::fixy::CText>{kind}.expect("the count is three").view();
@@ -1155,6 +1186,7 @@ constexpr std::uint64_t kErfTinyCount = std::uint64_t{1} << 20;
         ::fixy::report(::fixy::Sink::Err, "usage: bench_fp_sweep operations exp|log|erf\n");
         return 2;
     }
+    if (kind_text == "midpoints") return sweep_midpoints(name_text);
     if (kind_text == "subnormal") {
         if (name_text != "log") {
             ::fixy::report(::fixy::Sink::Err, "usage: bench_fp_sweep subnormal log\n");

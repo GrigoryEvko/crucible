@@ -170,6 +170,95 @@ double error_of_triple(Function function, ::fixy::Side<side::Input, double> inpu
     return error < 0.0 ? -error : error;
 }
 
+namespace {
+
+// A value of MPFR at 256 bits.
+class Wide {
+public:
+    Wide() noexcept { mpfr_init2(value_, 256); }
+    ~Wide() { mpfr_clear(value_); }
+    Wide(Wide const&) = delete;
+    Wide& operator=(Wide const&) = delete;
+    [[nodiscard]] mpfr_ptr get() noexcept { return value_; }
+
+private:
+    mpfr_t value_;
+};
+
+// value 2^scale modulo 1, rounded to nearest in units of 2^-64, for value >= 0.
+// A fraction that rounds up to 1 gives 0.
+std::uint64_t fraction_of(mpfr_srcptr value, long scale) noexcept {
+    Wide part;
+    mpfr_mul_2si(part.get(), value, scale, MPFR_RNDN);
+    mpfr_frac(part.get(), part.get(), MPFR_RNDN);
+    mpfr_mul_2si(part.get(), part.get(), 64, MPFR_RNDN);
+    mpfr_rint(part.get(), part.get(), MPFR_RNDN);
+    if (mpfr_cmp_ui_2exp(part.get(), 1, 64) >= 0) return 0;
+    return mpfr_get_ui(part.get(), MPFR_RNDN);
+}
+
+// 1074 ln2.
+void set_offset(mpfr_ptr result) noexcept {
+    mpfr_const_log2(result, MPFR_RNDN);
+    mpfr_mul_ui(result, result, 1074, MPFR_RNDN);
+}
+
+// 2^1074 exp(-(place + 1/2) 2^-43).
+void set_input_of_place(mpfr_ptr result, std::uint64_t place) noexcept {
+    Wide logarithm;
+    mpfr_set_ui(logarithm.get(), place, MPFR_RNDN);
+    mpfr_add_d(logarithm.get(), logarithm.get(), 0.5, MPFR_RNDN);
+    mpfr_mul_2si(logarithm.get(), logarithm.get(), -43, MPFR_RNDN);
+    set_offset(result);
+    mpfr_sub(result, result, logarithm.get(), MPFR_RNDN);
+    mpfr_exp(result, result, MPFR_RNDN);
+}
+
+// 2^43 (1074 ln2 - ln input).
+void set_place_of_input(mpfr_ptr result, std::uint64_t input) noexcept {
+    Wide logarithm;
+    mpfr_log_ui(logarithm.get(), input, MPFR_RNDN);
+    set_offset(result);
+    mpfr_sub(result, result, logarithm.get(), MPFR_RNDN);
+    mpfr_mul_2si(result, result, 43, MPFR_RNDN);
+}
+
+}  // namespace
+
+BlockStart start_of_places(std::uint64_t place) noexcept {
+    Wide input;
+    set_input_of_place(input.get(), place);
+    return BlockStart{fraction_of(input.get(), 0), fraction_of(input.get(), -43), fraction_of(input.get(), -87)};
+}
+
+BlockStart start_of_inputs(std::uint64_t input) noexcept {
+    Wide place;
+    Wide inverse;
+    Wide square;
+    set_place_of_input(place.get(), input);
+    mpfr_set_ui(inverse.get(), 1, MPFR_RNDN);
+    mpfr_div_ui(inverse.get(), inverse.get(), input, MPFR_RNDN);
+    mpfr_sqr(square.get(), inverse.get(), MPFR_RNDN);
+    return BlockStart{fraction_of(place.get(), 0), fraction_of(inverse.get(), 43), fraction_of(square.get(), 42)};
+}
+
+std::uint64_t input_near_place(std::uint64_t place) noexcept {
+    Wide input;
+    set_input_of_place(input.get(), place);
+    mpfr_rint(input.get(), input.get(), MPFR_RNDN);
+    return mpfr_get_ui(input.get(), MPFR_RNDN);
+}
+
+Midpoint midpoint_near_input(std::uint64_t input) noexcept {
+    Wide place;
+    set_place_of_input(place.get(), input);
+    std::uint64_t const whole = mpfr_get_ui(place.get(), MPFR_RNDD);
+    mpfr_sub_ui(place.get(), place.get(), whole, MPFR_RNDN);
+    mpfr_sub_d(place.get(), place.get(), 0.5, MPFR_RNDN);
+    mpfr_abs(place.get(), place.get(), MPFR_RNDN);
+    return Midpoint{whole, mpfr_get_d(place.get(), MPFR_RNDN)};
+}
+
 }  // namespace fp_sweep
 
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING

@@ -879,6 +879,14 @@ if(_fp_sweep_ready)
   set_tests_properties(fp_sweep_log_fast_bound PROPERTIES TIMEOUT 3600 LABELS "fp_sweep")
   add_test(NAME fp_sweep_log_subnormal COMMAND bench_fp_sweep subnormal log)
   set_tests_properties(fp_sweep_log_subnormal PROPERTIES TIMEOUT 3600 LABELS "fp_sweep")
+  # One of the 952 chunks of the walk of the subnormal inputs of log(double) that
+  # are close to a midpoint (bench/fp_sweep_midpoints.h).  All chunks take about 9
+  # CPU hours.  This one holds two inputs of the list, and the test demands both by
+  # their count, because a chunk with no input of the list passes too.
+  add_test(NAME fp_sweep_log_midpoints
+           COMMAND sh -c "\"$<TARGET_FILE:bench_fp_sweep>\" midpoints 109 < \"${_core_math_directory}/src/binary64/log/log.wc\"")
+  set_tests_properties(fp_sweep_log_midpoints PROPERTIES TIMEOUT 3600 LABELS "fp_sweep"
+    PASS_REGULAR_EXPRESSION "2 within 2\\^-48, 2 of the list, the same")
   # Each bounded recipe against the bound of its header.
   foreach(_sweep_function exp log erf)
     add_test(NAME fp_sweep_${_sweep_function}_bounded COMMAND bench_fp_sweep bounded ${_sweep_function})
