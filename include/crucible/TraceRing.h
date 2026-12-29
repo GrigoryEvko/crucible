@@ -724,10 +724,13 @@ public:
     // What ends a park of the consumer: the count of the entries that wait in
     // the ring, and the deadline, or none.  Entries before the count wait in
     // the ring until the park ends, so a park for more than one entry takes a
-    // deadline, or each cause that cannot wait calls wake_consumer.
+    // deadline, or each cause that cannot wait calls wake_consumer.  A park with
+    // a deadline interrupts no thread, and one with none interrupts each
+    // running thread of the process one time (the brief park of
+    // fixy/concurrent/ParkWord.h).
     struct ParkBound {
         ParkEntries entries = ParkEntries::constant<1>();
-        ::fixy::Option<::fixy::futex::Deadline> deadline = ::fixy::none;
+        ::fixy::Option<::fixy::concurrent::BriefDeadline> deadline = ::fixy::none;
     };
 
     // Parks the consumer while the ring holds fewer published entries than the
@@ -747,13 +750,13 @@ public:
                                                                    ParkBound const& bound, Stop&& stop) noexcept
         CRUCIBLE_NO_THREAD_SAFETY {
         TraceRing& ring = *consumer.owner_;
-        uint64_t const position = consumer.state_.own_tail.get() + bound.entries.raw();
-        return ring.park_.park_at(
-            ctx, ::foundation::os::WakePosition{position}, bound.deadline,
-            [&consumer, &bound](auto& stops) noexcept {
-                return has_published_entries(consumer, bound.entries) || stops();
-            },
-            stop);
+        ::foundation::os::WakePosition const position{consumer.state_.own_tail.get() + bound.entries.raw()};
+        auto const has_work = [&consumer, &bound](auto& stops) noexcept {
+            return has_published_entries(consumer, bound.entries) || stops();
+        };
+        for (::fixy::concurrent::BriefDeadline const deadline : bound.deadline)
+            return ring.park_.park_at_briefly(ctx, position, deadline, has_work, stop);
+        return ring.park_.park_at(ctx, position, ::fixy::none, has_work, stop);
     }
 
     // A stop that can keep a View or a Ref binds to this overload, so the refusal gives

@@ -217,11 +217,14 @@ static_assert(uint64_t{kWaitOps} * kMaxOpRecords <= MetaLog::SEGMENT_RECORDS
 //   ops come    kWaitOps ops, or kOpAgeLimitNanos.  A slow program then pays one
 //               round of the four stages for many ops, and its records pay no
 //               wake.  A burst wakes the stage at its kWaitOps-th op, so the ring
-//               keeps the rest of its room for the time of that wake
+//               keeps the rest of its room for the time of that wake.  The park
+//               interrupts no thread of the program.  The record of that op can
+//               miss the park, and then a later record or the deadline ends it
 //   idle        one op, with no deadline.  A drain is idle when its last pop
 //               found no op and no ask, so a program that pauses for longer
 //               than the age limit pays one wake at its next op, and a program
-//               that records nothing costs no processor time
+//               that records nothing costs no processor time.  No record can
+//               miss this park, so it interrupts each running thread one time
 class DrainWait {
 public:
     // A test that fixes the budget of the drain gets waits with no deadline, so
@@ -237,12 +240,12 @@ public:
     // op, so no op waits with no bound.  Complexity: one read of the clock.
     [[nodiscard]] TraceRing::ParkBound bound(auto const& ctx, bool is_idle) const noexcept {
         if (is_idle || !has_deadline_) return {.entries = entries(is_idle), .deadline = ::fixy::none};
-        return ::fixy::futex::Deadline::after(
+        return ::fixy::concurrent::BriefDeadline::after(
                    ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(ctx),
                    ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx),
-                   kOpAgeLimitNanos)
+                   ::fixy::concurrent::BriefDeadline::Bound::constant<kOpAgeLimitNanos>())
             .match(
-                [](::fixy::futex::Deadline deadline) noexcept {
+                [](::fixy::concurrent::BriefDeadline deadline) noexcept {
                     return TraceRing::ParkBound{.entries = entries(false), .deadline = ::fixy::some(deadline)};
                 },
                 [](::foundation::os::Errno) noexcept { return TraceRing::ParkBound{}; });
