@@ -10717,6 +10717,12 @@ foundation_test(test_os_page_source)
 target_link_libraries(test_os_page_source PRIVATE fixy)
 crucible_test_reads_emulator(test_os_page_source)
 
+# The end of a range whose unmap the kernel refuses.  A filter of the system calls
+# gives the refusal in each build.  A build with no sanitizer also fills the
+# mappings of a child up to vm.max_map_count, one time for each kind of an owner.
+foundation_test(test_os_range_end)
+target_link_libraries(test_os_range_end PRIVATE fixy)
+
 # The fixed map of the guarded memory door: an ended range maps again at its
 # address, a live range gives eexist, and the refusals of a bad address and
 # of a count that does not round.

@@ -789,8 +789,8 @@ void test_try_unmap_ends_the_range(::fixy::TestRunnerCtx const& test) {
 }
 
 // The kernel refuses an unmap inside one mapping at vm.max_map_count, and a filter gives that error
-// here.  The reservation keeps its range and each byte.  Its end cannot keep a range, so it ends the
-// process with the name of the limit.
+// here.  The reservation keeps its range and each byte.  At its end, the range waits for a later one
+// (foundation/os/RangeEnd.h), and the process goes on.
 void test_refused_unmap_keeps_the_range(::fixy::TestRunnerCtx const& test) {
     constexpr ::fixy::ByteCount kRefused{12 * kMebibyte};
     fp::Child child = fp::spawn_child(test, [test, kRefused] noexcept {
@@ -812,8 +812,8 @@ void test_refused_unmap_keeps_the_range(::fixy::TestRunnerCtx const& test) {
         ::fixy::report(::fixy::Sink::Err, "[skipped] the host refuses a filter of the system calls of a child\n");
         return;
     }
-    ::crucible::test::require_death(test, report, ::fixy::TextView{"raise vm.max_map_count"});
-    ::fixy::check::pass(test, "a refused unmap keeps the range, and at the end of a reservation it ends the process\n");
+    ::crucible::test::require_clean_exit(test, report);
+    ::fixy::check::pass(test, "a refused unmap keeps the range, and it waits after the end of its reservation\n");
 }
 
 // The ranges of a test of decommit_all: kTestRanges ranges of two pages, and two pages that no range

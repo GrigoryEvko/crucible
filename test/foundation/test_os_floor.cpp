@@ -273,6 +273,10 @@ void test_judges_each_flag_above_the_floor() {
                              == FlagVerdict::fallback);
     CRUCIBLE_FATAL_INVARIANT(os::judge_flag(KernelFlag::advise_collapse, KernelVersion{6, 1, 0})
                              == FlagVerdict::admitted);
+    CRUCIBLE_FATAL_INVARIANT(os::judge_flag(KernelFlag::advise_guard_install, KernelVersion{6, 12, 60})
+                             == FlagVerdict::fallback);
+    CRUCIBLE_FATAL_INVARIANT(os::judge_flag(KernelFlag::advise_guard_install, KernelVersion{6, 13, 0})
+                             == FlagVerdict::admitted);
     CRUCIBLE_FATAL_INVARIANT(os::judge_flag(KernelFlag::ring_defer_taskrun, KernelVersion{6, 0, 19})
                              == FlagVerdict::fallback);
     CRUCIBLE_FATAL_INVARIANT(os::judge_flag(KernelFlag::ring_defer_taskrun, KernelVersion{6, 1, 0})
