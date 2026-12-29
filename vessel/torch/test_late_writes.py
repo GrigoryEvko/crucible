@@ -60,6 +60,7 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import replay_pins
 from case_runner import run_cases
 from crucible_native import CrucibleNative, ReplayFollow, ReplayOutcome, _DispatchLib
 from replay_pins import _MOST_ITEMS, ForwardTrace, NameRecorder, ReplayPins, _lists_in, _PinWalk
@@ -1369,7 +1370,8 @@ def judge_titles() -> list[str]:
 
 def judge_counts() -> list[str]:
     """Walk a chain of objects behind a model with many weights, and count the looks of the walk at a name of a namespace
-    and the joins of the names for the watch.  Each object costs some looks, and all weights together cost one join."""
+    and the joins of the names for the watch.  Each object costs some looks, and all weights together cost one join.  After
+    a forward, the pins ask each class one time and not each object."""
     space = make_space(Case(
         f"first = config\nfor place in range({CHAIN}):\n    first, first.inner = Config(), first\n"
         f"layers = nn.ParameterList(torch.rand(1) for place in range({CHAIN}))\n"
@@ -1393,6 +1395,14 @@ def judge_counts() -> list[str]:
     pins.known = CountedNames(pins.known)
     state = pins.pinned_state()
     problems = [] if len(pins.objects) > CHAIN else [f"the walk reaches {len(pins.objects)} objects of the chain"]
+    questions, ask = [], replay_pins._facts_of_class
+    replay_pins._facts_of_class = lambda cls: questions.append(cls) or ask(cls)
+    try:
+        written = pins.written()
+    finally:
+        replay_pins._facts_of_class = ask
+    if written is not None or not 0 < len(questions) < CHAIN / 10:
+        problems.append(f"the pins ask {len(questions)} classes for the writes of a forward, and find {written}")
     if len(looks) > MOST_LOOKS * CHAIN:
         problems.append(f"the walk looks {len(looks)} times at a name for a chain of {CHAIN} objects")
     if len(joins) != 1 or len(state[1]) < CHAIN:

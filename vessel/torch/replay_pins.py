@@ -575,11 +575,12 @@ class ObjectPin(NamedTuple):
     cls: type
     namespace: dict[str, Any]
 
-    def written(self) -> Written | None:
-        """What changed since the pin, with a text that is the object of a sentence, or None."""
+    def written(self, classes: _ClassTable) -> Written | None:
+        """What changed since the pin, with a text that is the object of a sentence, or None.  classes is the table of
+        this pass over the pins."""
         if type(self.holder) is not self.cls:
             return Written(f"the class of {self.place}", "__class__")
-        if _dict_of(self.holder) is not self.namespace:
+        if classes.dict_for(self.holder) is not self.namespace:
             return Written(f"the __dict__ of {self.place} as a whole", "__dict__")
         return None
 
@@ -1787,8 +1788,7 @@ def _is_of_extension(cls: type, value: Any) -> bool:
 
 
 class _ClassFacts(NamedTuple):
-    """What a walk asks a class for each of its objects.  A program can change a class, so one walk keeps the facts, and
-    the next one asks again.
+    """What a pass over many objects asks the class of each of them (_ClassTable).
 
     Attributes:
         slots: The names of its slots (_slots_of)
@@ -1808,6 +1808,29 @@ def _facts_of_class(cls: type) -> _ClassFacts:
     is_usual = (_is_a(_find_in_class(cls, "__getattribute__"), types.WrapperDescriptorType)
                 and _is_a(_find_in_class(cls, "__dict__"), types.GetSetDescriptorType))
     return _ClassFacts(_slots_of(cls), issubclass(cls, _CODE_KINDS), _class_field(cls, "__dictoffset__") != 0, is_usual)
+
+
+class _ClassTable:
+    """The facts of each class that one pass over many objects meets, such as a walk.  A program can change a class, so
+    each pass has a table of its own.  A table with the class as the key would ask a metaclass of the program for a hash."""
+
+    __slots__ = ("_facts",)
+
+    def __init__(self) -> None:
+        """Start with no class."""
+        self._facts: dict[int, _ClassFacts] = {}
+
+    def facts_for(self, cls: type) -> _ClassFacts:
+        """The facts of a class, which the table asks one time.  The caller holds the class for the pass."""
+        facts = self._facts.get(id(cls))
+        if facts is None:
+            facts = self._facts[id(cls)] = _facts_of_class(cls)
+        return facts
+
+    def dict_for(self, value: Any) -> dict[str, Any] | None:
+        """The __dict__ of an object as _dict_of gives it, with one question for each class."""
+        facts = self.facts_for(type(value))
+        return None if not facts.has_dict else vars(value) if facts.is_usual else _dict_of(value)
 
 
 def _has_only_dict_state(cls: type) -> bool:
@@ -2905,8 +2928,8 @@ class _PinWalk:
         # Each value that the walk followed for a read, by its id and the read.  This table holds the value, so no later
         # object gets the id, also when the walk made the value itself, such as the arguments of an itemgetter.
         self._seen: dict[tuple[int, Read | types.CodeType], Any] = {}
-        # The facts of each class, and the names that the code of its library classes reads, by its id.
-        self._class_facts: dict[int, _ClassFacts] = {}
+        self._classes = _ClassTable()
+        # The names that the code of the library classes of a class reads, by its id.
         self._read_in_library: dict[int, tuple[str, ...]] = {}
         # The special methods of each class of the program that code of C gives, by the id of the class, and each
         # class that a read reached.
@@ -2918,7 +2941,7 @@ class _PinWalk:
         for module in modules:
             place = places[id(module)]
             self._add_class(type(module), _LAYER_READ)
-            for name in self._facts_for(type(module)).slots:
+            for name in self._classes.facts_for(type(module)).slots:
                 in_library = _find_readers_in_bases(type(module)).get(name, ())
                 self.unwatched.extend(UnwatchedState(reader, f"{place}.{name}, a slot") for reader in (
                     Read(ReadKind.ATTRIBUTE, name), _NAMESPACE_READ, *in_library))
@@ -2964,14 +2987,6 @@ class _PinWalk:
             self._follow_library_reads(type(cls), cls)
         self._pending.extend(filter(self._has_run, _functions_of_class(cls)))
         self.holders.append(_Holder(vars(cls), cls.__qualname__, frozenset(), set(), None))
-
-    def _facts_for(self, cls: type) -> _ClassFacts:
-        """The facts of a class, which this walk asks one time.  A table with the class as the key would ask a metaclass
-        of the program for a hash."""
-        facts = self._class_facts.get(id(cls))
-        if facts is None:
-            facts = self._class_facts[id(cls)] = _facts_of_class(cls)
-        return facts
 
     def _look_at_size(self) -> None:
         """Raise _LargeWalkError when a walk of all code passes a bound."""
@@ -3053,15 +3068,10 @@ class _PinWalk:
             self._held.add(id(value))
             self.holders.append(_Holder(namespace, place, frozenset(), set(), value if is_lazy else None))
 
-    def _dict_for(self, value: Any) -> dict[str, Any] | None:
-        """The __dict__ of an object as _dict_of gives it, with one question for each class."""
-        facts = self._facts_for(type(value))
-        return None if not facts.has_dict else vars(value) if facts.is_usual else _dict_of(value)
-
     def _hold_lazily(self, value: Any, place: str) -> None:
         """Hold the __dict__ of a tensor or of a function, and pin it only when the walked code reads a name of it.
         Most of them have no attribute of a program."""
-        if namespace := self._dict_for(value):
+        if namespace := self._classes.dict_for(value):
             self._hold(value, namespace, place, is_lazy=True)
 
     def _pin_object(self, value: Any, namespace: dict[str, Any], place: str) -> None:
@@ -3082,17 +3092,17 @@ class _PinWalk:
         self._count += 1
         self._look_at_size()
         cls = type(value)
-        facts = self._facts_for(cls)
+        facts = self._classes.facts_for(cls)
         if facts.slots:
             self.unwatched.append(UnwatchedState(reader, f"{place}, a value of the type {cls.__qualname__} with slots"))
         is_code = facts.is_code or value is sys.modules
-        if is_code and _is_a(value, _WRAPPERS) and (namespace := self._dict_for(value)) is not None:
+        if is_code and _is_a(value, _WRAPPERS) and (namespace := self._classes.dict_for(value)) is not None:
             self._pin_object(value, namespace, place)
             self._hold(value, namespace, place)
         if is_code and self._follow_code(value, reader, place):
             return
         self._add_class(cls, reader)
-        namespace = self._dict_for(value)
+        namespace = self._classes.dict_for(value)
         if namespace is None and facts.has_dict:
             self.unwatched.append(UnwatchedState(reader, f"{place}, a value of the type {cls.__qualname__} with an own __dict__"))
         if namespace is not None:
@@ -3720,8 +3730,9 @@ class ReplayPins:
     def written(self) -> Written | None:
         """The first global, class attribute, object or closure variable that has another value than at the pin, or
         None.  Linear in them."""
-        for pin in (*self.bindings, *self.objects):
-            written = pin.written()
+        classes = _ClassTable()
+        found = itertools.chain((binding.written() for binding in self.bindings), (pin.written(classes) for pin in self.objects))
+        for written in found:
             if written is not None:
                 return written
         for name, cell, content in self.cells:
