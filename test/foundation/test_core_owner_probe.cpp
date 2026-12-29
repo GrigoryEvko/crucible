@@ -66,11 +66,13 @@
 #include <foundation/core/Choice.h>
 #include <foundation/core/Grow.h>
 #include <foundation/core/Owner.h>
+#include <foundation/core/Quantity.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/SegmentList.h>
 #include <foundation/core/SlotMap.h>
 #include <foundation/core/SmallList.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/os/GuardedRegion.h>
 #include <foundation/permissions/Permission.h>
 
 #include <fixy/Ctx.h>
@@ -1112,6 +1114,63 @@ struct OwnedMmapProbe {
     }
 };
 
+// ── The guarded region ──────────────────────────────────────────────────
+
+// Each region of the probe is a real map.  A fixed map at the address of a region is
+// refused while the region lives, and it works after its end, so the probe sees each
+// unmap.
+struct GuardedRegionProbe {
+    using Owner = ::foundation::os::GuardedRegion;
+    using Address = ::foundation::os::RegionAddress;
+    static constexpr ::foundation::core::ByteCount kBytes{::foundation::os::kGuardBytes};
+
+    [[nodiscard]] static Owner map_one() {
+        return ::foundation::os::map_guarded_region(kBytes).expect("the host maps a guarded region");
+    }
+    [[nodiscard]] static bool is_free(Address address) {
+        return ::foundation::os::map_guarded_region_at(address, kBytes).is_ok();
+    }
+
+    static void self_move() {
+        Address address{};
+        {
+            Owner held = map_one();
+            address = held.address();
+            move_into(held, held);
+            CRUCIBLE_FATAL_INVARIANT(!is_free(address));
+        }
+        CRUCIBLE_FATAL_INVARIANT(is_free(address));
+    }
+
+    // A region holds bytes and no owner, so it has no child.
+    static void child_move() {}
+
+    // The assignment unmaps the old map of the target, and the source ends with nothing.
+    static void moved_from() {
+        Owner target = map_one();
+        Address const old_address = target.address();
+        Owner source = map_one();
+        Address const address = source.address();
+        target = static_cast<Owner&&>(source);
+        CRUCIBLE_FATAL_INVARIANT(target.address() == address && !is_free(address) && is_free(old_address));
+    }
+
+    static void linear() {}
+
+    // Empty: a moved-from region holds no address and no bytes.
+    static void empty() {
+        Owner source = map_one();
+        Address const address = source.address();
+        {
+            Owner target{static_cast<Owner&&>(through(source))};
+            CRUCIBLE_FATAL_INVARIANT(target.usable_bytes() == kBytes.raw() && target.data_mut() != nullptr);
+            CRUCIBLE_FATAL_INVARIANT(through(source).address() == Address{} && through(source).usable_bytes() == 0);
+            CRUCIBLE_FATAL_INVARIANT(through(source).data_mut() == nullptr);
+        }
+        CRUCIBLE_FATAL_INVARIANT(is_free(address));
+    }
+};
+
 // ── The owned thread ────────────────────────────────────────────────────
 
 // The context that starts the threads of the probe: it owns Bg, which starts
@@ -1252,9 +1311,10 @@ struct ProbeList {
     static void run() { (run_probe<Probes>(), ...); }
 };
 
-using AllProbes = ProbeList<BoxProbe, HoleProbe, HeapArrayProbe, MaskedArrayProbe, GrowTextProbe, HeapTextProbe,
-                            SegmentListProbe, SmallListProbe, AlignedBytesProbe, AnyAlignedBytesProbe, HeapBitSetProbe,
-                            SlotMapProbe, SwissTableBufferProbe, OwnedMmapProbe, OwnedThreadProbe, OwnedRegionProbe>;
+using AllProbes =
+    ProbeList<BoxProbe, HoleProbe, HeapArrayProbe, MaskedArrayProbe, GrowTextProbe, HeapTextProbe, SegmentListProbe,
+              SmallListProbe, AlignedBytesProbe, AnyAlignedBytesProbe, HeapBitSetProbe, SlotMapProbe,
+              SwissTableBufferProbe, OwnedMmapProbe, GuardedRegionProbe, OwnedThreadProbe, OwnedRegionProbe>;
 
 static_assert(AllProbes::gaps == 0,
               "an owner state of the core has no probe in this file, or a probe names an owner off the core, an owner "

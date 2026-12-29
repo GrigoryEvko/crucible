@@ -74,51 +74,81 @@ struct GuardedRegionDoor;
 
 }  // namespace detail
 
-class GuardedRegion final {
-public:
-    GuardedRegion(GuardedRegion&& other) noexcept : first_{other.first_}, total_bytes_{other.total_bytes_} {
-        other.first_ = nullptr;
-        other.total_bytes_ = 0;
+}  // namespace foundation::os
+
+namespace foundation::core::detail::owner {
+
+// The fields of a guarded region: the first byte of its map, which is the first byte
+// of the guard, and the bytes of the map.  The two are null and zero when it holds no
+// map.
+struct GuardedRegionState {
+    using owner_state_mark = OwnerStateMark;
+    using facts = NoHeapStorage;
+    static constexpr bool runs_element_code = false;
+
+    char* first = nullptr;
+    std::size_t total_bytes = 0;
+
+    [[nodiscard]] static constexpr GuardedRegionState emptied(GuardedRegionState const& /*state*/) noexcept {
+        return GuardedRegionState{};
+    }
+    [[nodiscard]] static constexpr bool is_emptied(GuardedRegionState const& state) noexcept {
+        return state.first == nullptr;
     }
 
+    // Unmaps the guard and the usable pages.  The empty state unmaps nothing.
+    static void release(GuardedRegionState const& state) noexcept;
+};
+
+}  // namespace foundation::core::detail::owner
+
+namespace foundation::os {
+
+// The owner of one map with its guard.  The core of foundation/core/Owner.h gives the
+// moves and the end, and the end unmaps the guard and the usable pages.  An Option of a
+// region has the size of the region and no tag (the emptied niche of that header).
+class GuardedRegion final : public core::OwnerCore<core::detail::owner::GuardedRegionState, GuardedRegion> {
+    using State = core::detail::owner::GuardedRegionState;
+    using Core = core::OwnerCore<State, GuardedRegion>;
+
+public:
     GuardedRegion(GuardedRegion const&) = delete("two owners of one map would unmap it two times");
     GuardedRegion& operator=(GuardedRegion const&) = delete("two owners of one map would unmap it two times");
-    GuardedRegion& operator=(GuardedRegion&&) = delete("a region owns one map for its life and takes no other map");
+    GuardedRegion(GuardedRegion&&) noexcept = default;
+    GuardedRegion& operator=(GuardedRegion&&) noexcept = default;
+    ~GuardedRegion() = default;
 
-    // Unmaps the guard and the usable pages.
-    ~GuardedRegion();
+    // The two doors of the emptied niche, for the Option alone.
+    constexpr explicit GuardedRegion(core::emptied_key<GuardedRegion> const& /*key*/) noexcept {}
+    [[nodiscard]] constexpr bool is_emptied(core::emptied_key<GuardedRegion> const& /*key*/) const noexcept {
+        return State::is_emptied(state_);
+    }
 
     // The first usable byte, above the guard.  A region that gave up its map
     // gives no byte.
-    [[nodiscard]] char* data_mut() noexcept { return first_ == nullptr ? nullptr : first_ + kGuardBytes; }
+    [[nodiscard]] char* data_mut() noexcept { return state_.first == nullptr ? nullptr : state_.first + kGuardBytes; }
 
     // The address of the first usable byte (the fixed map).  A region that
     // gave up its map gives the zero address.
     [[nodiscard]] RegionAddress address() const noexcept {
-        return first_ == nullptr ? RegionAddress{}
-                                 : RegionAddress{__builtin_bit_cast(std::uint64_t, first_) + kGuardBytes};
+        return state_.first == nullptr ? RegionAddress{}
+                                       : RegionAddress{__builtin_bit_cast(std::uint64_t, state_.first) + kGuardBytes};
     }
 
     // The count of the usable bytes, a multiple of kGuardBytes.
     [[nodiscard]] std::size_t usable_bytes() const noexcept {
-        return total_bytes_ == 0 ? 0 : total_bytes_ - kGuardBytes;
+        return state_.total_bytes == 0 ? 0 : state_.total_bytes - kGuardBytes;
     }
 
     // Gives up the map, and the map stays until the process ends.  Use it
     // only for memory that the process uses until its end, such as the
     // alternate signal stack of the thread that installs the signal handlers.
-    void keep_until_exit() && noexcept {
-        first_ = nullptr;
-        total_bytes_ = 0;
-    }
+    void keep_until_exit() && noexcept { static_cast<void>(take_state_()); }
 
 private:
     friend struct detail::GuardedRegionDoor;
 
-    GuardedRegion(char* first, std::size_t total_bytes) noexcept : first_{first}, total_bytes_{total_bytes} {}
-
-    char* first_ = nullptr;
-    std::size_t total_bytes_ = 0;
+    GuardedRegion(char* first, std::size_t total_bytes) noexcept : Core{State{first, total_bytes}} {}
 };
 
 // Maps USABLE_BYTES, rounded up to a multiple of kGuardBytes, above a guard

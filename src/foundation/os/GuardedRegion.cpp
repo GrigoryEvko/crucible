@@ -137,10 +137,6 @@ core::Result<GuardedRegion, Errno> map_guarded_region_at(RegionAddress first_usa
     return region;
 }
 
-GuardedRegion::~GuardedRegion() {
-    if (first_ != nullptr) unmap_whole(first_, total_bytes_, "GuardedRegion");
-}
-
 core::Result<FencedRegion, Errno> map_fenced_region(core::ByteCount usable_bytes) noexcept {
     if (usable_bytes.raw() > kLargestUsable) return core::err(Errno::enomem);
     core::ByteCount const usable = round_usable(usable_bytes);
@@ -167,3 +163,7 @@ FencedRegion::~FencedRegion() {
 }
 
 }  // namespace foundation::os
+
+void foundation::core::detail::owner::GuardedRegionState::release(GuardedRegionState const& state) noexcept {
+    if (state.first != nullptr) ::foundation::os::unmap_whole(state.first, state.total_bytes, "GuardedRegion");
+}
