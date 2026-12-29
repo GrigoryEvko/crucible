@@ -2031,7 +2031,8 @@ inline constexpr uint8_t HAS_TANGENT = 1 << 2;
 // the program holds, and each other position a tensor argument of the forward.
 // place is the place of the tensor at the prepare.  storage is the storage of a
 // bound source at the prepare, and an argument has none.  An asked tensor has
-// none either, because no op reads its bytes (CallTensors).
+// one too (CallTensors): when it shares the storage of a buffer, an op can have
+// read either one, and the plan binds the buffer.
 struct SlotSource {
     // The value of the slot that the tensor is (RegionValues).
     uint32_t value = 0;
@@ -3008,9 +3009,9 @@ static void list_released_values(CopiedRegion const& region, BoundSources& sourc
 // into the base.
 //
 // An asked tensor that no op takes has a source too, with a value that no op
-// reads, because the forward read a fact of it, such as its sizes, and each
-// replay compares its place.  A tensor that a record cannot describe has no place
-// and gives BINDING.
+// reads, because the forward read a fact of it, such as its sizes, or because it
+// has the bytes of a bound tensor.  Each replay compares its place and its storage.
+// A tensor that a record cannot describe has no place and gives BINDING.
 //
 // live_key_of gives the key of the address that the Vigil gives for a slot,
 // storage_at the storage key of the tensor at a position of the call, facts_at
@@ -3109,8 +3110,10 @@ bind_sources_with(CopiedRegion const& region, CallCounts counts, ReturnedTensor 
         if (is_source) continue;
         const CallTensorFacts facts = facts_at(position);
         if (!facts.is_described) return CRUCIBLE_REPLAY_BINDING;
-        bound.sources.set(bound.count,
-                          SlotSource{.value = values.add_hidden(), .position = position, .place = facts.place});
+        bound.sources.set(bound.count, SlotSource{.value = values.add_hidden(),
+                                                  .position = position,
+                                                  .place = facts.place,
+                                                  .storage = storage_at(position)});
         ++bound.count;
     }
     if (returned.call_position.is_some()) {

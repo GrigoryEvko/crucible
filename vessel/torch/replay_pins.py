@@ -3353,6 +3353,21 @@ class _PinWalk:
                 self._follow(content, function.__code__ if is_library else read, place)
 
 
+def _with_bytes_of(tensors: Iterable[Any], others: Iterable[torch.Tensor]) -> list[torch.Tensor]:
+    """Each tensor of the first ones whose storage has the address of a storage of the others.  Linear in both."""
+
+    def address_of(tensor: Any) -> int:
+        """The address of the first byte of the storage of a tensor, or 0 for an object with none."""
+        try:
+            return _STORAGE_OF_CLASS(tensor).data_ptr() if _is_a(tensor, torch.Tensor) else 0
+        except (RuntimeError, NotImplementedError):
+            return 0
+
+    with torch._C.DisableTorchFunction():
+        addresses = set(map(address_of, others)) - {0}
+        return [tensor for tensor in tensors if address_of(tensor) in addresses]
+
+
 class ReplayPins:
     """The Python state of a module that a replay skips, as it was at the prepare of its plan.
 
@@ -3397,7 +3412,7 @@ class ReplayPins:
 
     __slots__ = ("owners", "sizes", "modules", "training", "hooks", "bound", "dicts", "names", "globals", "types",
                  "functions", "codes", "unwatched", "bindings", "cells", "objects", "computes_names", "known",
-                 "spaces", "module_spaces", "attribute_dicts", "asked_attributes", "held_tensors", "asked_tensors",
+                 "spaces", "module_spaces", "attribute_dicts", "asked_attributes", "held_tensors", "unbound", "asked_tensors",
                  "readers", "getters",
                  "held_memos", "memos", "held_lists", "lists", "has_space", "token", "probes", "read_names", "names_of",
                  "has_library_read", "ran",
@@ -3534,6 +3549,9 @@ class ReplayPins:
         tensors = {id(tensor): (names[id(tensor)], tensor) for tensor in self.bound} | walk.tensors
         # The tensors that the program holds, for the trace of the forward.
         self.held_tensors = {key: tensor for key, (_, tensor) in tensors.items()}
+        # The ones that are no parameter and no buffer.  Most programs hold none.
+        bound = set(map(id, self.bound))
+        self.unbound: tuple[torch.Tensor, ...] = tuple(tensor for key, tensor in self.held_tensors.items() if key not in bound)
         # Those that the forward asked for a fact (hold_library_names).
         self.asked_tensors: tuple[torch.Tensor, ...] = ()
         self.objects: tuple[ObjectPin, ...] = (
@@ -3578,13 +3596,16 @@ class ReplayPins:
                 self.probes, self.lists)
 
     def holds_any(self, arguments: Iterable[Any]) -> bool:
-        """True when an argument of a call is an object of the pins, such as a buffer of the module.
+        """True when an argument of a call is an object of the pins, such as a buffer of the module, or has the bytes of a
+        tensor that the program holds in no buffer.
 
-        The forward can compare the two with "is", so a plan of this call would
-        be wrong for a call with another tensor.  Linear in the objects.
+        The forward can compare the two with "is", and an op that reads the held
+        tensor has the address of the argument.  So a plan of this call would be
+        wrong for a call with another tensor.  Linear in the objects.
         """
-        holders = {id(pin.holder) for pin in self.objects}
-        return any(id(argument) in holders for argument in arguments)
+        holders, given = {id(pin.holder) for pin in self.objects}, list(arguments)
+        return any(id(argument) in holders for argument in given) or (
+            bool(self.unbound) and bool(_with_bytes_of(given, self.unbound)))
 
     def unknown_codes(self, trace: ForwardTrace) -> frozenset[types.CodeType]:
         """The code objects of a traced forward that the walk did not take, because no forward ran them before."""
@@ -3684,7 +3705,7 @@ class ReplayPins:
         # tensor the forward asked, so each one counts.  A held tensor with no place, such as a sparse one, then gives
         # no replay, also when the forward never asks it: no compare could tell a change of the answer.
         is_told = trace.reads_names and not trace.hands_functions
-        self.asked_tensors = tuple((trace.asked_tensors if is_told else self.held_tensors).values())
+        self.asked_tensors = tuple(((trace.asked_tensors if is_told else self.held_tensors) | self._aliases()).values())
         watched = {id(owner): (owner, set(names)) for owner, names in self.globals}
         in_builtins = watched.setdefault(id(vars(builtins)), (vars(builtins), set()))[1]
         # An import in a function reads sys.modules at each call.
@@ -3724,6 +3745,14 @@ class ReplayPins:
         in_builtins.difference_update(_ATTRIBUTE_READERS)
         self.globals = tuple((owner, frozenset(names)) for owner, names in watched.values() if names)
         self.types = tuple(classes.values())
+
+    def _aliases(self) -> dict[int, torch.Tensor]:
+        """Each held tensor that is no parameter and no buffer and that has the bytes of one, by its id.
+
+        An op that read the alias has the address of the buffer, so the plan binds the buffer.  The program can give the
+        alias other bytes, and the buffer keeps its own ones.  So each replay compares the storage of the alias too.
+        """
+        return {id(tensor): tensor for tensor in _with_bytes_of(self.unbound, self.bound)} if self.unbound else {}
 
     def owner_name(self, owner: dict) -> str:
         """The name of a watched dict, such as "layers.2.__dict__", or "a pinned dict" for another dict."""

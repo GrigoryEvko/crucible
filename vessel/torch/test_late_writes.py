@@ -27,6 +27,7 @@ tell the name.
     class ...       the write is one of a class, of a base or of a metaclass, or it
                     changes the class, the flags of it or the __dict__ of an object
     logger ...      the program keeps a value on a logger, whose own state changes no result
+    alias ...       the program keeps a view of a buffer or of a weight beside it, and gives the view other bytes
     dict ...        the write reaches the number by another change of a dict
     model ...       the model itself holds the number
     silent ...      a change with no event: a register() of abc, a new name of a class or
@@ -329,6 +330,16 @@ def make():
     model = Shared()
     log.table = model.table{alias}
     return model
+"""
+# A model with a view of its buffer and of its weight in some places.
+ALIASED = """
+PLACES, TABLE = types.SimpleNamespace(), {}
+class Aliased(BareNet):
+    def __init__(self, read):
+        super().__init__(read)
+        self.register_buffer("table", torch.full((8,), 2.0))
+        self.alias = PLACES.alias = TABLE["alias"] = self.table.view(8)
+        PLACES.other = self.weight.detach()
 """
 # A function of C that reads a name with no event.
 FORMAT = "text = '{0.' + LATE + '}'\n"
@@ -1090,6 +1101,22 @@ CASES: dict[str, Case] = {
         has_plan=False),
     "logger that the forward calls": Case(
         LOGGER + "log.scale = 2.0\ndef load():\n    log.debug('a call')\n    return log.scale", "load()", "setattr(log, LATE, 5.0)"),
+    "alias of a buffer that gets other data": Case(
+        ALIASED, "PLACES.alias", "setattr(PLACES.alias, 'data', torch.full((8,), 5.0))", "Aliased(read)"),
+    "alias of a buffer that gets another storage": Case(
+        ALIASED, "PLACES.alias", "PLACES.alias.set_(torch.full((8,), 5.0))", "Aliased(read)"),
+    "alias of a buffer that is written in place": Case(ALIASED, "PLACES.alias", "PLACES.alias.mul_(2.5)", "Aliased(read)"),
+    "alias of a buffer beside a write of the buffer": Case(ALIASED, "PLACES.alias", "model.table.fill_(5.0)", "Aliased(read)"),
+    "alias of a buffer that moves away": Case(
+        ALIASED, "PLACES.alias", "setattr(model.table, 'data', torch.full((8,), 5.0)), PLACES.alias.mul_(1.5)", "Aliased(read)"),
+    "alias of a buffer in a dict that gets other data": Case(
+        ALIASED, "TABLE['alias']", "setattr(TABLE['alias'], 'data', torch.full((8,), 5.0))", "Aliased(read)"),
+    "alias of a buffer on a logger that gets other data": Case(
+        LOGGER + SHARED.format(alias=".view(8)"), "None", "setattr(log.table, 'data', torch.full((8,), 5.0))", "make()"),
+    "alias of a buffer on the layer that gets other data": Case(
+        ALIASED, "model.alias", "setattr(model.alias, 'data', torch.full((8,), 5.0))", "Aliased(read)"),
+    "alias of a weight that gets other data": Case(
+        ALIASED, "PLACES.other.sum()", "setattr(PLACES.other, 'data', torch.full((8, 8), 5.0))", "Aliased(read)"),
     "dict that is another one": Case("", "config.scale", "setattr(config, '__dict__', {'scale': 5.0, 'other': 1.0})"),
     "dict that is cleared": Case("", "config.scale", "vars(config).clear(), vars(config).update(Config(5.0).__dict__)"),
     "dict that grows": Case("", "config.scale", "vars(config).update({f'name{index}': index for index in range(200)}), "
@@ -1415,6 +1442,24 @@ def judge_titles() -> list[str]:
     return problems + [f"the title {title!r} stands two times" for title in sorted(set(titles)) if titles.count(title) > 1]
 
 
+def judge_alias_of_argument() -> list[str]:
+    """Pass views of a tensor that the program holds and writes, and then other tensors.  The forward reads the held tensor
+    too, so no call of the second kind may read its argument there."""
+    space = make_space(Case(
+        "PLACES = types.SimpleNamespace(kept=torch.rand(4, 8))\nclass Reading(BareNet):\n    def forward(self, source):\n"
+        "        return (source @ self.weight) * PLACES.kept", "None", "None", "Reading()"))
+    model, kept, wrong = space["model"], space["PLACES"].kept, []
+    with CrucibleNative() as ctx, torch.no_grad():
+        ctx.enable_region_replay(model, ReplayFollow(every=1_000_000))
+        for call in range(CALLS_BEFORE + CALLS_AFTER):
+            source = kept.mul_(0.99).view(4, WIDTH) if call < CALLS_BEFORE else torch.rand(4, WIDTH)
+            result = model(source)
+            ctx.flush()
+            with ctx.unrecorded():
+                wrong += [] if torch.equal(result, type(model).forward(model, source)) else [call]
+    return [f"the calls {wrong} are wrong"] if wrong else []
+
+
 def judge_counts() -> list[str]:
     """Walk a chain of objects behind a model with many weights, and count the looks of the walk at a name of a namespace
     and the joins of the names for the watch.  Each object costs some looks, and all weights together cost one join.  After
@@ -1607,7 +1652,8 @@ def main(names: list[str]) -> int:
                                           "list that nobody reads": judge_unread_list,
                                           "memo that nobody calls": judge_unread_memo,
                                           "names that a library copies": judge_copied_names,
-                                          "counts of the walk": judge_counts, "titles of the cases": judge_titles}, names)
+                                          "counts of the walk": judge_counts, "titles of the cases": judge_titles,
+                                          "alias of an argument": judge_alias_of_argument}, names)
 
 
 if __name__ == "__main__":
