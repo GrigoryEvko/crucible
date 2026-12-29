@@ -426,6 +426,34 @@ def left_out_cases(expect: testing.Expect) -> None:
             )
 
 
+def narrow_loss_cases(expect: testing.Expect) -> None:
+    """Check that a cell just past the limit of its row runs more times, and that no real loss goes away (the narrow
+    losses).
+
+    The row is 28 instructions, so the limit is 29.056, and a narrow loss is at most 30.114.
+    """
+    name = "steady/1KiB/1KiB/1t"
+    rows = {TAKE: {name: 28.0}}
+    all_runs = 3 + cells.NARROW_LOSS_RUNS
+    plants = {
+        "three high runs by chance, and then the true count": ("30 if run < 4 else 28", all_runs, 28),
+        "a program that always needs 30": ("30", all_runs, 30),
+        "a program that needs 31, which is past the noise": ("31", 3, 31),
+        "a program at the limit": ("29", 3, 29),
+    }
+    for plant, (take, runs, least) in plants.items():
+        text = program_of("steady").replace("\nline = ", f'\nwork["take_instructions"] = {take}\nline = ')
+        with planted_build(text) as build, mock.patch.object(cells, "read_rows", return_value=rows):
+            _, said = testing.captured(partial(cells.main, [str(build), "-j", "1"]))
+            found = cell_record.read_record(build, SUITE)
+        takes = found.values[name][TAKE] if found is not None else ()
+        expect(f"{plant}: {runs} runs, and the smallest is {least}", len(takes) == runs and min(takes) == least)
+        expect(
+            f"{plant}: a line tells of the runs only when there are more",
+            ("so each runs 9 times more" in said) == (runs > 3),
+        )
+
+
 def two_noise_cases(expect: testing.Expect) -> None:
     """Check that no loss hides in the noise of the kept record and the noise of the rows together (the kept record).
 
@@ -477,6 +505,10 @@ def two_noise_cases(expect: testing.Expect) -> None:
             testing.captured(partial(cells.main, [str(build)]))
             found = cell_record.read_record(build, SUITE)
         true = {cell: kinds_of(take, fault) for cell, take, fault in zip(names, takes, faults, strict=True)}
+        # A take of 30 against a row of 28 is a narrow loss, so its cell has more runs with the same values.
+        for cell, take in zip(names, takes, strict=True):
+            if take == 30:
+                true[cell] = {kind: runs[:1] * (3 + cells.NARROW_LOSS_RUNS) for kind, runs in true[cell].items()}
         expect(f"when {name}, the record holds the values of the program", found is not None and found.values == true)
 
 
@@ -848,6 +880,7 @@ def main(argv: list[str]) -> int:
         fault_cases,
         kept_cases,
         left_out_cases,
+        narrow_loss_cases,
         two_noise_cases,
         digest_cases,
         loss_cases,

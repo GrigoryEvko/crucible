@@ -46,6 +46,15 @@ An absent kind
     kind out.  Such a run counts as a run when it gives a reason, and the cell
     stays measured.  A run with no value and no reason is a failure.
 
+The narrow losses
+    The instructions of one program are not the same in each run.  A take of
+    1 GiB gives 985 to 990 on a crowded host, and the work beside it changes
+    the count.  The value of a cell is its smallest count, so all its runs can
+    be high by chance, and an equal program then looks like a loss.  So
+    `loop cells` runs a cell some times more when its value passes the limit
+    of its row by no more than the noise (narrow_losses()).  More runs hide
+    no loss: a program that needs more instructions has no small count.
+
 The page faults
     The kernel moves pages of a process when it compacts the memory of the
     host.  A touch of a page on its way gives one page fault more, so a run
@@ -278,6 +287,27 @@ def with_kept(cells: Cells, kept: Cells, names: Collection[str]) -> Cells:
     """Return a record whose named cells have the values of a kept record, which come from all their runs."""
     values = {name: kept.values[name] if name in names else kinds for name, kinds in cells.values.items()}
     return replace(cells, values=values)
+
+
+def narrow_losses(cells: Cells, rows: Mapping[str, Mapping[str, float]]) -> frozenset[str]:
+    """Return the cells whose instructions pass the limit of a row by no more than the noise (the narrow losses).
+
+    Complexity: linear in the values.
+
+    Args:
+        cells: The record of the runs of each cell
+        rows: The row of each cell by its kind
+    """
+    found = set()
+    for kind, values in values_by_kind(cells).items():
+        cost, limits = COSTS[kind], rows.get(kind, {})
+        if cost.unit != INSTRUCTIONS.unit or cost.is_exact:
+            continue
+        for name in values.keys() & limits.keys():
+            limit = cost.limit_of(limits[name])
+            if limit < values[name] <= cost.limit_of(limit):
+                found.add(name)
+    return frozenset(found)
 
 
 def without(cells: Cells, names: Collection[str]) -> Cells:

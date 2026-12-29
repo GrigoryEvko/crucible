@@ -47,6 +47,11 @@ The page faults
     not stand after the last pass gets a line with its counts, and the last
     line of the command gives the number of these cells.
 
+The narrow losses
+    A cell whose instructions pass the limit of a row by no more than the
+    noise runs NARROW_LOSS_RUNS times more after all the others (the narrow
+    losses of assay.core.cells).  A larger loss needs no more runs.
+
 The kept record
     The gate keeps the record of each green round in the cache of its suite
     (keep_record()), so no request writes one.  The key is the digest of the
@@ -140,6 +145,9 @@ from assay.readers import elf
 # The start of each command: the program then gets the same addresses in each run (a run).
 FIXED_ADDRESSES = ("setarch", "-R")
 RUNS = 3
+# The runs that a cell gets beside the others when its instructions pass the limit of a row by no more than the noise
+# (the narrow losses of assay.core.cells).
+NARROW_LOSS_RUNS = 9
 # The most cells at one time (the room).  The count does not follow the slice of a build job (heavy.SLICE), so a change
 # of that slice does not change the memory that the cells take side by side.
 CELLS_AT_ONE_TIME = 32
@@ -598,8 +606,8 @@ def measure(
     With a kept record, each of its cells runs one time first.  A cell that agrees with it and with the rows keeps its
     values, and each other cell gets its other runs (the kept record).
 
-    Complexity: one process for each cell and run, one more for each skipped run, and at most SETTLE_PASSES more for
-    each run beside a compaction.
+    Complexity: one process for each cell and run, one more for each skipped run, at most SETTLE_PASSES more for each
+    run beside a compaction, and NARROW_LOSS_RUNS more for each narrow loss.
 
     Args:
         program: The program
@@ -656,6 +664,12 @@ def measure(
                 check_report.write_line(f"loop cells: {line}", is_error=True)
                 wait_for_calm()
                 outcomes += [outcome for outcome in pool.map(job, again) if not outcome.skip]
+            narrow = cell_record.narrow_losses(merged(digest, runs, outcomes), rows) - agreed
+            if narrow:
+                line = f"{len(narrow)} cells pass a row by no more than the noise, so each runs {NARROW_LOSS_RUNS} times more"
+                check_report.write_line(f"loop cells: {line}", is_error=True)
+                more = [cell for cell in ordered if cell.name in narrow for _ in range(NARROW_LOSS_RUNS)]
+                outcomes += [outcome for outcome in pool.map(job, more) if not outcome.skip]
         except BaseException:
             # The end of the pool waits for each job, so a job that waits for the room or a slot must start no program.
             stop.set()
