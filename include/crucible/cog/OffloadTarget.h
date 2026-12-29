@@ -17,12 +17,13 @@
 namespace crucible::cog {
 
 // The refusals of the identity check, spelled in the error enum of the
-// caller.  A caller names each field, so no refusal takes a default.
+// caller.  A caller names each field, so no refusal takes a default.  Each field
+// is const, so an object with no initializer does not compile.
 template <class Error>
     requires std::is_scoped_enum_v<Error>
 struct CogTargetRefusals {
-    Error undiscovered;
-    Error wrong_kind;
+    Error const undiscovered;
+    Error const wrong_kind;
 };
 
 // The refusals of the full check: the two of the identity check, and the
@@ -30,9 +31,9 @@ struct CogTargetRefusals {
 template <class Error>
     requires std::is_scoped_enum_v<Error>
 struct OffloadTargetRefusals {
-    Error undiscovered;
-    Error wrong_kind;
-    Error missing_feature;
+    Error const undiscovered;
+    Error const wrong_kind;
+    Error const missing_feature;
 };
 
 // The capabilities hold a flag word of the enum that Feature belongs to.
