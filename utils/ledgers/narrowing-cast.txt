@@ -17,7 +17,7 @@ include/crucible/observe/ | sign-change | 2 | - | the product headers pack hashe
 include/crucible/observe/ | width-cut | 5 | - | the product headers pack hashes, ranks, indexes and counts into narrower fields after a bound check, and keep the low bits of a hash or a counter
 include/crucible/topology/ | float-to-integer | 2 | - | the product headers pack hashes, ranks, indexes and counts into narrower fields after a bound check, and keep the low bits of a hash or a counter
 include/crucible/topology/ | sign-change | 5 | - | the product headers pack hashes, ranks, indexes and counts into narrower fields after a bound check, and keep the low bits of a hash or a counter
-include/crucible/topology/ | width-cut | 15 | - | the product headers pack hashes, ranks, indexes and counts into narrower fields after a bound check, and keep the low bits of a hash or a counter
+include/crucible/topology/ | width-cut | 14 | - | the product headers pack hashes, ranks, indexes and counts into narrower fields after a bound check, and keep the low bits of a hash or a counter
 include/crucible/warden/ | sign-change | 3 | - | the product headers pack hashes, ranks, indexes and counts into narrower fields after a bound check, and keep the low bits of a hash or a counter
 include/fixy/ | width-cut | 2 | - | the wrappers convert between the signed and unsigned forms of a value, keep the low bits in the constant-time and float code, and give integers to system calls
 include/fixy/check/ | width-cut | 1 | - | the wrappers convert between the signed and unsigned forms of a value, keep the low bits in the constant-time and float code, and give integers to system calls
