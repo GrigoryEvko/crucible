@@ -15,9 +15,9 @@ int main() {
 
     auto watchdog =
         ::crucible::warden::mint_deadline_watchdog(::fixy::ColdInitCtx{::foundation::effects::testing::init()},
-                                                   /*senses=*/::fixy::none, Policy::production());
+                                                   ::crucible::warden::PreemptionCounter{}, Policy::production());
 
-    auto v = watchdog.observe(7);
+    auto v = watchdog.observe(7, ::crucible::warden::RecordingClaim{});
     (void)v;
     return 0;
 }

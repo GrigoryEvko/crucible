@@ -44,6 +44,7 @@
 #include <crucible/cipher/StoreOpenError.h>
 #include <crucible/perf/LoadOptions.h>
 #include <crucible/warden/Policy.h>
+#include <crucible/warden/ThreadFolder.h>
 #include <crucible/warden/WatchdogVerdict.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -56,6 +57,7 @@
 #include <fixy/concurrent/ParallelismRule.h>
 #include <fixy/os/DirectoryLock.h>
 #include <fixy/os/Fs.h>
+#include <fixy/os/Process.h>
 #include <fixy/session/VigilModeCell.h>
 #include <foundation/Platform.h>
 #include <foundation/contracts/Post.h>
@@ -72,13 +74,9 @@
 #include <cstdint>
 #include <utility>  // std::move, std::forward
 
-// A Box holds the telemetry and the watchdog, so this header only declares
-// them.  src/Vigil.cpp includes their headers, and it defines each special
-// member of Vigil that makes or ends a Box.
-namespace crucible::perf {
-class Senses;
-}  // namespace crucible::perf
-
+// A Box holds the watchdog, so this header only declares it.  src/Vigil.cpp
+// includes its header, and it defines each special member of Vigil that makes or
+// ends a Box.
 namespace crucible::warden {
 class DeadlineWatchdog;
 }  // namespace crucible::warden
@@ -182,8 +180,9 @@ public:
         // The vessel gives the directory of the user from Python.
         ::fixy::Option<::fixy::topology::ProfileDirectory> host_profiles{};
 
-        // The options of the load of the senses of the deadline watchdog:
-        // the lines that the load reports, and the PMU periods.
+        // The options of a load of the senses that the front end gives.  They
+        // have no reader: the Vigil loads no sense, so a value here changes
+        // nothing.
         ::crucible::perf::LoadOptions perf{};
     };
 
@@ -247,13 +246,13 @@ private:
     // caller, which the start of the background thread, the seals and the
     // store need.  The transaction log reads no clock and takes no context.
     //
-    // The start of the watchdog holds the borrow of the root set whose sys
-    // root the load of the scheduler-switch facade probes beneath, and the
-    // policy.  The construction consumes it, so the Vigil holds no borrow of
-    // that set.
+    // The start of the watchdog holds the borrow of the root set beneath which
+    // its counter opens the folder of the threads, the policy, and that folder.
+    // The construction consumes it, so the Vigil holds no borrow of that set.
     struct WatchdogStart {
         ::foundation::os::RootSetRef roots;
         warden::Policy policy;
+        warden::ThreadFolder threads;
     };
     Vigil(Config cfg, ::fixy::InitLoadCtx const& startup, ::fixy::Option<WatchdogStart> watchdog) noexcept;
 
@@ -264,8 +263,8 @@ private:
     template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsVigil<Ctx>
     friend auto mint_vigil_with_deadline_watchdog(Ctx const& startup, Config&& config,
-                                                  ::foundation::os::RootSetRef const& roots,
-                                                  warden::Policy policy) noexcept -> Vigil;
+                                                  ::foundation::os::RootSetRef const& roots, warden::Policy policy,
+                                                  warden::ThreadFolder const& threads) noexcept -> Vigil;
 
 public:
     // src/Vigil.cpp defines it.  The destruction order of the members is
@@ -1208,33 +1207,41 @@ public:
         return drops;
     }
 
-    // True only when the configuration asked for the watchdog and the
-    // tracing subprogram actually attached.
+    // True only when the configuration asked for the watchdog.
     //
-    // True does not imply a usable verdict yet.  The first window always
-    // reports InsufficientData while the baseline is captured.
+    // True does not imply a usable verdict yet.  The first observation of a
+    // thread reports InsufficientData while the baseline is captured.
     [[nodiscard]] bool watchdog_enabled() const noexcept { return wd_.is_some(); }
 
-    // The acquire load pairs with the release store on the background
-    // thread.  Reads InsufficientData when no region transition has happened
-    // yet, and when the watchdog is disabled.
-    [[nodiscard]] ::crucible::warden::WatchdogVerdict last_watchdog_verdict() const noexcept {
-        return wd_last_verdict_.load_acquire();
-    }
+    // The verdict of the last observation with its time, and the count of the
+    // observations of each verdict.  An observation runs at each region
+    // transition, and a steady replay makes none, so a caller reads the age of
+    // the verdict (TimedVerdict::verdict_at) before it acts on it.  The log
+    // holds no observation when no region transition has happened yet, and when
+    // the watchdog is disabled.  Each observation counts under exactly one
+    // verdict.
+    [[nodiscard]] ::crucible::warden::VerdictLog const& watchdog_log() const& noexcept { return watchdog_log_; }
+    void watchdog_log() const&& = delete("the log of a temporary Vigil ends at the end of the full expression");
 
-    // While the watchdog is enabled, each region transition increments
-    // exactly one of these three.  The acquire load pairs with the release
-    // half of the increment on the background thread.
-    [[nodiscard]] uint32_t watchdog_healthy_count() const noexcept { return wd_healthy_count_.load_acquire(); }
-    [[nodiscard]] uint32_t watchdog_downgrade_count() const noexcept { return wd_downgrade_count_.load_acquire(); }
-    [[nodiscard]] uint32_t watchdog_insufficient_count() const noexcept {
-        return wd_insufficient_count_.load_acquire();
+    // The thread that took the producer claim last, which the watchdog follows,
+    // or no value before the first claim and for a Vigil with no watchdog.
+    //
+    // A thread that ends with no release leaves its claim (ProducerClaim of
+    // foundation/effects/Ctx.h).  A new thread at the same address of the thread
+    // pointer then holds that claim, and it takes none, so the watchdog goes on to
+    // name the ended thread.  Each observation gives NoData then, until the kernel
+    // gives the id to a thread of this process, whose count the watchdog would take.
+    // So a front end releases the claim before its thread ends.
+    [[nodiscard]] ::fixy::Option<::fixy::process::ThreadId> watched_thread() const noexcept {
+        ::crucible::warden::RecordingClaim const claim = recording_claim_.load_acquire();
+        if (claim.is_none()) return ::fixy::none;
+        return ::fixy::some(::fixy::process::ThreadId{std::to_underlying(claim.thread())});
     }
 
     // The watchdog itself is deliberately not exposed by reference.  Its
     // window state is non-atomic and the background thread mutates it during
     // each observation, so a read through a leaked reference would be a data
-    // race.  The verdict and the three counters above are the whole
+    // race.  The log above is the whole
     // diagnostic surface; anything more must be published as another atomic
     // from the region-ready callback.
 
@@ -1264,9 +1271,7 @@ private:
     // This is the one check between a second producer and a ring that tears
     // without a diagnostic: both threads claim the same slot and the later
     // write erases the earlier one.
-    [[nodiscard]] CRUCIBLE_INLINE VigilFgCtx assert_producer_thread_() noexcept {
-        return producer_claim_.mint_producer_context();
-    }
+    [[nodiscard]] CRUCIBLE_INLINE VigilFgCtx assert_producer_thread_() noexcept { return mint_producer_context(); }
 
     // The refusals of the recording since the start of the Vigil, over each cause.
     // The producer thread writes each count, and only a full ring or a full log
@@ -2856,11 +2861,10 @@ private:
     // replay builds no entry on the stack, and the ring stays as it was.
     ::foundation::core::LapSealed<TraceRing::Entry, 1> compiled_entry_{};
 
-    // The watchdog owns its telemetry source, the Senses, so the two end
-    // together.  wd_ must precede bg_.  The background thread's region-ready
-    // callback observes through wd_.  Destroying bg_ first joins that thread,
-    // after which no observation can start, and only then does the
-    // subprogram unload.
+    // The watchdog owns its counter, so the two end together.  wd_ must
+    // precede bg_.  The background thread's region-ready callback observes
+    // through wd_.  Destroying bg_ first joins that thread, after which no
+    // observation can start, and only then do the files of the counter close.
     //
     // The counters have no lifetime constraint of their own, but sit here
     // for locality: the background thread writes them in the same frame it
@@ -2870,11 +2874,7 @@ private:
     // for it, and the Option is empty otherwise.  The member has no
     // initializer, for the reason that cipher_ gives.
     ::fixy::Option<::fixy::Box<::crucible::warden::DeadlineWatchdog>> wd_;
-    ::fixy::Atomic<::crucible::warden::WatchdogVerdict> wd_last_verdict_{
-        ::crucible::warden::WatchdogVerdict::InsufficientData};
-    ::fixy::Atomic<uint32_t> wd_healthy_count_{};
-    ::fixy::Atomic<uint32_t> wd_downgrade_count_{};
-    ::fixy::Atomic<uint32_t> wd_insufficient_count_{};
+    ::crucible::warden::VerdictLog watchdog_log_{};
 
     // The allocation capability of the startup context.  A registration of a
     // schema name on the producer thread allocates through it, so the
@@ -2913,24 +2913,34 @@ template <::foundation::effects::IsCtx Ctx>
 }
 
 // A Vigil of the configuration with the deadline watchdog of the policy.  The
-// start loads the scheduler-switch tracing subprogram, and the watchdog
-// observes the preempt count of the dispatcher once at each region
-// transition.  The verdict is observation only: nothing here changes the
-// scheduler class, and a caller acts on the verdict itself.  The load needs
-// CAP_BPF and a kernel with the type information of the sched_switch
-// tracepoint.  The load probes the tracepoint beneath the sys root of roots,
-// so a set with no sys root loads no program.  A load that fails is no error,
-// but each observation then gives InsufficientData.  Only the deadline-miss
-// budget and the window length of the policy are read.
+// watchdog reads the count of the preemptions of the recording thread, which the
+// kernel keeps, once at each region transition.  The verdict is observation
+// only: nothing here changes the scheduler class, and a caller acts on the
+// verdict itself.  The read needs no capability.  The start opens threads, the
+// folder of the threads, beneath a root of roots.  A folder that does not open
+// gives NoData at each observation.  Only the deadline-miss budget and the window
+// length of the policy are read.
+template <::foundation::effects::IsCtx Ctx>
+    requires CtxFitsVigil<Ctx>
+[[nodiscard]] auto mint_vigil_with_deadline_watchdog(Ctx const& startup, Vigil::Config&& config,
+                                                     ::foundation::os::RootSetRef const& roots, warden::Policy policy,
+                                                     warden::ThreadFolder const& threads) noexcept -> Vigil {
+    // The start loads the host facts, as mint_vigil does.
+    static_cast<void>(::fixy::concurrent::ParallelismRule::load_host_facts(startup, config.host_profiles));
+    return Vigil{std::move(config), startup,
+                 ::fixy::Option<Vigil::WatchdogStart>::some(
+                     Vigil::WatchdogStart{.roots = roots, .policy = policy, .threads = threads})};
+}
+
+// The same Vigil with the folder of the threads of this process, which is the one folder
+// that a product can name.  A test gives the mint above a planted one.
 template <::foundation::effects::IsCtx Ctx>
     requires CtxFitsVigil<Ctx>
 [[nodiscard]] auto mint_vigil_with_deadline_watchdog(Ctx const& startup, Vigil::Config&& config,
                                                      ::foundation::os::RootSetRef const& roots,
                                                      warden::Policy policy) noexcept -> Vigil {
-    // The start loads the host facts, as mint_vigil does.
-    static_cast<void>(::fixy::concurrent::ParallelismRule::load_host_facts(startup, config.host_profiles));
-    return Vigil{std::move(config), startup,
-                 ::fixy::Option<Vigil::WatchdogStart>::some(Vigil::WatchdogStart{.roots = roots, .policy = policy})};
+    return mint_vigil_with_deadline_watchdog(startup, std::move(config), roots, policy,
+                                             warden::ThreadFolder::of_this_process());
 }
 
 }  // namespace crucible

@@ -1,12 +1,18 @@
 #include <crucible/Vigil.h>
 #include <crucible/warden/DeadlineWatchdog.h>
+#include "thread_bound_probe.h"
 #include "vigil_harness.h"
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/os/Process.h>
+#include <fixy/os/ThreadTasks.h>
 #include <foundation/effects/Effect.h>
 
-#include <cstdio>
+#include "bounded_wait.h"
+#include "watchdog_rig.h"
+
+#include <cstdint>
 
 namespace {
 
@@ -17,13 +23,9 @@ constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
 using crucible::SchemaHash;
 using crucible::ShapeHash;
-
-// These two assertions consume constants the includes above pull in
-// transitively, which would otherwise trip -Werror=unused-const-variable.
-static_assert(crucible::perf::TIMELINE_MASK == crucible::perf::TIMELINE_CAPACITY - 1,
-              "TIMELINE_MASK is the cyclic-mask companion to TIMELINE_CAPACITY");
-static_assert(crucible::perf::PMU_SAMPLE_MASK == crucible::perf::PMU_SAMPLE_CAPACITY - 1,
-              "PMU_SAMPLE_MASK is the cyclic-mask companion to PMU_SAMPLE_CAPACITY");
+using crucible::warden::TimedVerdict;
+using crucible::warden::VerdictLog;
+using crucible::warden::WatchdogVerdict;
 
 namespace {
 
@@ -49,46 +51,73 @@ crucible::TensorMeta make_meta() {
     return m;
 }
 
-// Five schemas over three iterations is the smallest input that yields
-// one region: the detector confirms the boundary on the second match
-// and creates the region on the third.  The flush then waits until
-// on_region_ready has run.
-void drive_one_region(crucible::Vigil& vigil) {
-    const SchemaHash schemas[5] = {SchemaHash{0xAA01}, SchemaHash{0xBB02}, SchemaHash{0xCC03}, SchemaHash{0xDD04},
-                                   SchemaHash{0xEE05}};
+// Records one iteration of the model whose five schemas start at base.
+void record_iteration(crucible::Vigil& vigil, std::uint64_t base) {
+    constexpr std::uint64_t kModelOps = 5;
     const crucible::TensorMeta meta = make_meta();
     const ::fixy::FixedArray<crucible::TensorMeta, 2> io_metas{meta, meta};
-
-    for (int iter = 0; iter < 3; iter++) {
-        for (int j = 0; j < 5; j++) {
-            auto e = make_entry(schemas[j]);
-            const bool ok = crucible::test::record_synthetic(vigil, e, io_metas, 2);
-            CRUCIBLE_TEST_ASSERT(kTest, ok && "record_op must succeed (ring not full)");
-        }
+    for (std::uint64_t position = 0; position < kModelOps; ++position) {
+        const auto entry = make_entry(SchemaHash{base + position});
+        const bool is_recorded = crucible::test::record_synthetic(vigil, entry, io_metas, 2);
+        CRUCIBLE_TEST_ASSERT(kTest, is_recorded && "record_op must succeed (ring not full)");
     }
+}
+
+// Three iterations are the smallest input that yields one region: the
+// detector confirms the boundary on the second match and creates the
+// region on the third.  The flush then waits until on_region_ready has run.
+void drive_one_region(crucible::Vigil& vigil) {
+    for (int iteration = 0; iteration < 3; ++iteration)
+        record_iteration(vigil, 0xAA00);
     crucible::test::flush_and_wait_region_published(kTest, vigil);
+}
+
+// Waits for the first observation of the watchdog.  The publish stage gives the region
+// to the foreground before it observes, so the wait for the region does not order the
+// observation.
+void wait_for_an_observation(crucible::Vigil const& vigil) {
+    bounded_wait::wait_for("the publish stage observes the watchdog",
+                           [&vigil] { return vigil.watchdog_log().last().is_observed(); });
+}
+
+// The observations of the watchdog of vigil.
+[[nodiscard]] std::uint32_t observations_of(crucible::Vigil const& vigil) noexcept {
+    VerdictLog const& log = vigil.watchdog_log();
+    return log.count_of(WatchdogVerdict::NoData) + log.count_of(WatchdogVerdict::InsufficientData)
+         + log.count_of(WatchdogVerdict::Healthy) + log.count_of(WatchdogVerdict::Downgrade);
+}
+
+// Records the model whose schemas start at base until the watchdog observed one time
+// more.  Then the pipeline is empty, so no observation runs until the next op.
+void drive_to_an_observation(crucible::Vigil& vigil, std::uint64_t base) {
+    constexpr int kMostIterations = 12;
+    std::uint32_t const before = observations_of(vigil);
+    for (int iteration = 0; iteration < kMostIterations && observations_of(vigil) == before; ++iteration) {
+        record_iteration(vigil, base);
+        CRUCIBLE_TEST_ASSERT(kTest, vigil.flush(kTest).is_ok());
+    }
+    bounded_wait::wait_for("a region of the model gives an observation",
+                           [&vigil, before] { return observations_of(vigil) != before; });
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.flush(kTest).is_ok());
 }
 
 void test_disabled_watchdog() {
     crucible::Vigil vigil = crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {});
 
     CRUCIBLE_TEST_ASSERT(kTest, !vigil.watchdog_enabled() && "mint_vigil gives a Vigil with no watchdog");
-    CRUCIBLE_TEST_ASSERT(kTest, vigil.last_watchdog_verdict() == ::crucible::warden::WatchdogVerdict::InsufficientData
-                                    && "default verdict on disabled watchdog is InsufficientData");
-    CRUCIBLE_TEST_ASSERT(kTest, vigil.watchdog_healthy_count() == 0);
-    CRUCIBLE_TEST_ASSERT(kTest, vigil.watchdog_downgrade_count() == 0);
-    CRUCIBLE_TEST_ASSERT(kTest, vigil.watchdog_insufficient_count() == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.watchdog_log().last() == TimedVerdict{}
+                                    && "a Vigil with no watchdog gives the verdict of no observation");
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.watched_thread().is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, observations_of(vigil) == 0);
 
     drive_one_region(vigil);
 
     // The region callback ran on the background thread and skipped the
     // watchdog, so every counter must still read zero.
     CRUCIBLE_TEST_ASSERT(kTest, !vigil.watchdog_enabled());
-    CRUCIBLE_TEST_ASSERT(kTest,
-                         vigil.watchdog_healthy_count() == 0 && "disabled watchdog must not increment any counter");
-    CRUCIBLE_TEST_ASSERT(kTest, vigil.watchdog_downgrade_count() == 0);
-    CRUCIBLE_TEST_ASSERT(kTest, vigil.watchdog_insufficient_count() == 0);
-    CRUCIBLE_TEST_ASSERT(kTest, vigil.last_watchdog_verdict() == ::crucible::warden::WatchdogVerdict::InsufficientData);
+    CRUCIBLE_TEST_ASSERT(kTest, observations_of(vigil) == 0 && "disabled watchdog must not increment any counter");
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.watchdog_log().last() == TimedVerdict{});
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.watched_thread().is_none());
 
     // Reaching scope end without a crash is itself a claim: the
     // background thread joins before the members it borrows die.
@@ -96,54 +125,114 @@ void test_disabled_watchdog() {
 
 void test_enabled_watchdog() {
     // The production policy allows ten misses over a sixty-second window.
-    // The load of the watchdog probes its tracepoint beneath the sys root of
-    // a set of the host roots.
     ::fixy::InitLoadCtx const startup{::foundation::effects::testing::init()};
     ::foundation::os::RootSet const roots = ::fixy::fs::mint_root_set(startup, ::fixy::fs::RootPlan{});
     crucible::Vigil vigil =
         crucible::mint_vigil_with_deadline_watchdog(startup, {}, roots.ref(), ::crucible::warden::Policy::production());
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.watchdog_enabled());
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.watchdog_log().last() == TimedVerdict{});
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.watched_thread().is_none() && "no thread took the producer claim yet");
 
-    CRUCIBLE_TEST_ASSERT(kTest,
-                         vigil.watchdog_enabled() && "mint_vigil_with_deadline_watchdog must construct senses_ + wd_");
+    // This thread built the Vigil, and another thread records.  The watchdog must
+    // follow the recorder.  The Vigil belongs to one thread in its type, so the probe
+    // of the run-time claim gives its address to the other thread.
+    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+    ::fixy::Atomic<std::uint64_t> address{::crucible::test::address_of_thread_bound(vigil)};
+    ::fixy::Atomic<::fixy::process::ThreadId> recorder{::fixy::process::ThreadId{0}};
+    bool const is_run =
+        ::fixy::thread::run_joined(bg, ::fixy::thread::ThreadOptions{}, [&address, &recorder]() noexcept {
+            recorder.store_release(::fixy::process::current_thread(kTest));
+            crucible::Vigil& carried = ::crucible::test::thread_bound_at<crucible::Vigil>(address.load_acquire());
+            drive_one_region(carried);
+            wait_for_an_observation(carried);
+            carried.release_producer_claim();
+        }).is_ok();
+    CRUCIBLE_TEST_ASSERT(kTest, is_run);
+    ::fixy::process::ThreadId const builder = ::fixy::process::current_thread(kTest);
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.watched_thread() == ::fixy::some(recorder.load_acquire()));
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.watched_thread() != ::fixy::some(builder));
 
-    CRUCIBLE_TEST_ASSERT(kTest, vigil.watchdog_healthy_count() == 0);
-    CRUCIBLE_TEST_ASSERT(kTest, vigil.watchdog_downgrade_count() == 0);
-    CRUCIBLE_TEST_ASSERT(kTest, vigil.watchdog_insufficient_count() == 0);
-    CRUCIBLE_TEST_ASSERT(kTest, vigil.last_watchdog_verdict() == ::crucible::warden::WatchdogVerdict::InsufficientData);
+    // The recorder waited for the observation, so the kernel gave the count of a live
+    // thread.  The first count of a thread opens the window.
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.watchdog_log().count_of(WatchdogVerdict::InsufficientData) >= 1
+                                    && vigil.watchdog_log().count_of(WatchdogVerdict::NoData) == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.watchdog_log().last().is_observed());
 
-    drive_one_region(vigil);
+    // A claim of this thread moves the watchdog to it.
+    static_cast<void>(vigil.mint_producer_context());
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.watched_thread() == ::fixy::some(builder));
 
-    // Each observation increments exactly one of the three counters,
-    // so their sum is the number of observations.
-    const uint32_t healthy = vigil.watchdog_healthy_count();
-    const uint32_t downgrade = vigil.watchdog_downgrade_count();
-    const uint32_t insufficient = vigil.watchdog_insufficient_count();
-    const uint32_t total = healthy + downgrade + insufficient;
+    // The watchdog ends after the background thread, which observes through it.
+}
 
-    CRUCIBLE_TEST_ASSERT(kTest, total >= 1 && "at least one observe() must have run during flush");
+// The vessel takes the claim through try_claim_producer first.  That door notes the thread
+// as the door of the context does.  A thread that the claim refuses notes nothing.
+void test_each_door_of_the_claim_notes_its_thread() {
+    ::fixy::InitLoadCtx const startup{::foundation::effects::testing::init()};
+    ::foundation::os::RootSet const roots = ::fixy::fs::mint_root_set(startup, ::fixy::fs::RootPlan{});
+    crucible::Vigil vigil =
+        crucible::mint_vigil_with_deadline_watchdog(startup, {}, roots.ref(), ::crucible::warden::Policy::production());
+    ::fixy::process::ThreadId const self = ::fixy::process::current_thread(kTest);
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.try_claim_producer());
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.watched_thread() == ::fixy::some(self));
 
-    // Which verdict comes back is deliberately not asserted.  The
-    // policy window is sixty seconds and this test runs in well under
-    // a second, and without CAP_BPF the scheduler probe never attaches
-    // at all.  Pinning a verdict would couple the test to wall-clock
-    // timing and to the privileges of the machine running it.
-    const auto v = vigil.last_watchdog_verdict();
-    const bool legal_verdict = (v == ::crucible::warden::WatchdogVerdict::InsufficientData)
-                            || (v == ::crucible::warden::WatchdogVerdict::Healthy)
-                            || (v == ::crucible::warden::WatchdogVerdict::Downgrade);
-    CRUCIBLE_TEST_ASSERT(kTest, legal_verdict && "verdict must be a legal enum value");
+    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+    ::fixy::Atomic<std::uint64_t> address{::crucible::test::address_of_thread_bound(vigil)};
+    ::fixy::Atomic<bool> is_refused{false};
+    bool const is_run =
+        ::fixy::thread::run_joined(bg, ::fixy::thread::ThreadOptions{}, [&address, &is_refused]() noexcept {
+            crucible::Vigil& carried = ::crucible::test::thread_bound_at<crucible::Vigil>(address.load_acquire());
+            is_refused.store_release(!carried.try_claim_producer());
+        }).is_ok();
+    CRUCIBLE_TEST_ASSERT(kTest, is_run && is_refused.load_acquire());
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.watched_thread() == ::fixy::some(self));
+}
 
-    // The first observation only captures a baseline, so it always
-    // reports InsufficientData.  That makes a floor of one the safe
-    // assertion, while leaving room for the other two counters to move
-    // on a slower run.
-    CRUCIBLE_TEST_ASSERT(kTest, insufficient >= 1
-                                    && "first observation always returns InsufficientData "
-                                       "(baseline-capture or window-not-elapsed)");
+// Takes the claim of vigil on another thread, gives it up there, and waits for the end of
+// that thread.
+void claim_on_another_thread(crucible::Vigil& vigil) {
+    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+    ::fixy::Atomic<std::uint64_t> address{::crucible::test::address_of_thread_bound(vigil)};
+    bool const is_run = ::fixy::thread::run_joined(bg, ::fixy::thread::ThreadOptions{}, [&address]() noexcept {
+                            crucible::Vigil& carried =
+                                ::crucible::test::thread_bound_at<crucible::Vigil>(address.load_acquire());
+                            CRUCIBLE_TEST_ASSERT(kTest, carried.try_claim_producer());
+                            carried.release_producer_claim();
+                        }).is_ok();
+    CRUCIBLE_TEST_ASSERT(kTest, is_run);
+}
 
-    // The watchdog borrows a pointer into a sibling member.  Reaching
-    // scope end cleanly claims that the background thread joins, and
-    // so the last observation finishes, before either member dies.
+// One thread records, gives its claim up, and records again.  Its count rose by 1,000 in the
+// time between, when it computed with no claim or when another thread recorded.  The
+// watchdog must not judge that time: neither a Downgrade for its preemptions, nor a Healthy
+// for a window that goes on over it.  Before that, the same rise inside the first claim is a
+// Downgrade, so the planted count does reach the verdict.
+void test_a_claim_that_returns_opens_a_window(bool is_taken_between) {
+    crucible::test::PlantedThreadCounts const planted{};
+    ::fixy::InitLoadCtx const startup{::foundation::effects::testing::init()};
+    ::foundation::os::RootSet const roots = ::fixy::fs::mint_test_root_set(kTest, ::fixy::fs::RootPlan{});
+    crucible::Vigil vigil = crucible::mint_vigil_with_deadline_watchdog(
+        startup, {}, roots.ref(), ::crucible::warden::Policy::production(), planted.folder());
+    VerdictLog const& log = vigil.watchdog_log();
+    ::crucible::warden::RecordingThread const self = crucible::test::this_recording_thread();
+
+    planted.plant(self, 0);
+    drive_to_an_observation(vigil, 0xAA00);
+    CRUCIBLE_TEST_ASSERT(kTest, log.last().verdict_when_observed() == WatchdogVerdict::InsufficientData);
+    planted.plant(self, 1000);
+    drive_to_an_observation(vigil, 0xBB00);
+    CRUCIBLE_TEST_ASSERT(kTest, log.last().verdict_when_observed() == WatchdogVerdict::Downgrade);
+    std::uint32_t const downgrades = log.count_of(WatchdogVerdict::Downgrade);
+
+    vigil.release_producer_claim();
+    if (is_taken_between) claim_on_another_thread(vigil);
+    planted.plant(self, 2000);
+    drive_to_an_observation(vigil, 0xCC00);
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.watched_thread() == ::fixy::some(::fixy::process::current_thread(kTest)));
+    CRUCIBLE_TEST_ASSERT(kTest, log.last().verdict_when_observed() == WatchdogVerdict::InsufficientData);
+    CRUCIBLE_TEST_ASSERT(kTest, log.count_of(WatchdogVerdict::Downgrade) == downgrades
+                                    && log.count_of(WatchdogVerdict::Healthy) == 0
+                                    && log.count_of(WatchdogVerdict::NoData) == 0);
 }
 
 }  // anonymous namespace
@@ -151,6 +240,9 @@ void test_enabled_watchdog() {
 int main() {
     test_disabled_watchdog();
     test_enabled_watchdog();
+    test_each_door_of_the_claim_notes_its_thread();
+    test_a_claim_that_returns_opens_a_window(false);
+    test_a_claim_that_returns_opens_a_window(true);
     ::fixy::check::pass(kTest, "test_vigil_deadline_watchdog: all tests passed\n");
     return 0;
 }

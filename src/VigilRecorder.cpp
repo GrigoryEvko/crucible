@@ -1,4 +1,5 @@
-// The cold body of crucible/VigilRecorder.h: the opaque op of a nest.
+// The cold bodies of crucible/VigilRecorder.h: the opaque op of a nest, and the read of
+// the id of the recording thread.
 //
 // This unit holds no other body.  The dispatch library of the vessel needs the
 // opaque op, and it takes each member of the archive that holds a symbol it
@@ -9,6 +10,9 @@
 
 #include <crucible/Vigil.h>
 #include <fixy/Core.h>
+#include <fixy/os/Process.h>
+
+#include <utility>
 
 namespace crucible {
 
@@ -28,6 +32,14 @@ void VigilRecorder::give_opaque_op(OpDepth depth) noexcept {
         mint_validated_op(validate_entry(mint_ffi_entry(entry)).expect("the trust ladder admits the opaque op"))
             .expect("an entry with no tensor takes no record");
     (void)vigil_->dispatch_op(op, ScopeHash{}, CallsiteHash{}, depth);
+}
+
+warden::RecordingThread read_recording_thread(RecordingThreadKey key) noexcept {
+    return key.match(
+        [](::fixy::process::ThreadIdKey held) noexcept {
+            return warden::RecordingThread{std::to_underlying(::fixy::process::current_thread(held))};
+        },
+        []() noexcept { return warden::kNoRecordingThread; });
 }
 
 }  // namespace crucible

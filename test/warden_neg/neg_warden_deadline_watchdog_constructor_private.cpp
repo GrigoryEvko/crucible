@@ -9,7 +9,7 @@
 
 int main() {
     crucible::warden::Policy policy = crucible::warden::Policy::production();
-    crucible::warden::DeadlineWatchdog wd{::fixy::none, policy};
+    crucible::warden::DeadlineWatchdog wd{crucible::warden::PreemptionCounter{}, policy};
     (void)wd;
     return 0;
 }

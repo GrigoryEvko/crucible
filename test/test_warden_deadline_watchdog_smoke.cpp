@@ -1,27 +1,31 @@
-// Each watchdog built below but one is given no observation source,
-// which is how it is constructed in a unit test and on a machine without
-// the kernel support.  In that configuration it must report that it has
-// no signal, rather than reporting health it cannot have measured.  The
-// case of a failed clock read also loads the scheduler source where the
-// host lets it.
+// The deadline watchdog and the log of its verdicts, with no capability and no program in
+// the kernel.  test_warden_preemption_counter.cpp has the tests of its counter.
+//
+// A verdict needs a known count, so the test plants it: a PreemptionWindow gets each look
+// from the test, and a whole watchdog reads a planted folder (watchdog_rig.h).  A watchdog
+// of a thread that ended and one of a host with no /proc read the real folder.  The clock
+// moves on its own, so no case waits for a window of a policy.  A window of one nanosecond is
+// over at the next reading, and a window of one hour is never over.  An oracle judges
+// judge_span.
 
-#include <crucible/perf/Senses.h>
 #include <crucible/warden/DeadlineWatchdog.h>
 #include <crucible/warden/Policy.h>
+#include <crucible/warden/PreemptionCounter.h>
+#include <fixy/Core.h>
 #include <fixy/Ctx.h>
+#include <fixy/check/Check.h>
 #include <fixy/os/ClockSource.h>
 #include <fixy/os/Fs.h>
+#include <fixy/os/Process.h>
+#include <fixy/os/ThreadTasks.h>
 #include <fixy/os/Time.h>
+#include <foundation/effects/Effect.h>
+
+#include "watchdog_rig.h"
 
 #include <cstdint>
-#include <expected>
-#include <system_error>
 #include <type_traits>
 #include <utility>
-#include "perf_capabilities.h"
-#include <fixy/Core.h>
-#include <fixy/check/Check.h>
-#include <foundation/effects/Effect.h>
 
 namespace {
 
@@ -29,14 +33,6 @@ namespace {
 constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
 }  // namespace
-
-// The two constants below are asserted here because this file is
-// their only consumer, and an unused constant is an error under the
-// project's warning flags.
-static_assert(crucible::perf::TIMELINE_MASK == crucible::perf::TIMELINE_CAPACITY - 1,
-              "TIMELINE_MASK is the cyclic-mask companion to TIMELINE_CAPACITY");
-static_assert(crucible::perf::PMU_SAMPLE_MASK == crucible::perf::PMU_SAMPLE_CAPACITY - 1,
-              "PMU_SAMPLE_MASK is the cyclic-mask companion to PMU_SAMPLE_CAPACITY");
 
 namespace {
 
@@ -54,12 +50,11 @@ using crucible::warden::watchdog_verdict_name;
 const ::fixy::ColdInitCtx startup{::foundation::effects::testing::init()};
 const ::fixy::TestRunnerCtx runner{::foundation::effects::testing::test()};
 
-static_assert(static_cast<int>(WatchdogVerdict::InsufficientData) == 0,
-              "InsufficientData must be the zero sentinel — default-construction "
-              "of a verdict-typed field gives 'no signal' rather than a false "
-              "Healthy");
-static_assert(static_cast<int>(WatchdogVerdict::Healthy) == 1, "Healthy ordinal pinned for stable serialization");
-static_assert(static_cast<int>(WatchdogVerdict::Downgrade) == 2, "Downgrade ordinal pinned for stable serialization");
+static_assert(static_cast<int>(WatchdogVerdict::NoData) == 0,
+              "NoData must be the zero value, so a default verdict says that no count came");
+static_assert(static_cast<int>(WatchdogVerdict::InsufficientData) == 1);
+static_assert(static_cast<int>(WatchdogVerdict::Healthy) == 2);
+static_assert(static_cast<int>(WatchdogVerdict::Downgrade) == 3);
 static_assert(sizeof(WatchdogVerdict) == 1, "WatchdogVerdict packs into one byte (uint8_t underlying)");
 
 static_assert(!std::is_copy_constructible_v<DeadlineWatchdog>,
@@ -121,25 +116,45 @@ constexpr std::uint64_t kMostWindow = 3;
     return is_each_within && cells >= window ? WatchdogVerdict::Healthy : WatchdogVerdict::InsufficientData;
 }
 
+// The verdict that holds for each span of inner cells to outer cells, or InsufficientData
+// when two of them differ.  The time of a count lies between its two clocks, so each of
+// these spans can be the one between the counts.
+[[nodiscard]] WatchdogVerdict judge_each_span(::fixy::FixedList<WatchdogVerdict, kMostCells> const& of_cells,
+                                              std::uint64_t inner, std::uint64_t outer) noexcept {
+    WatchdogVerdict const first = *of_cells.view().get(inner - 1).expect("the span has at most the most cells");
+    for (std::uint64_t cells = inner; cells <= outer; ++cells) {
+        if (*of_cells.view().get(cells - 1).expect("the span has at most the most cells") != first)
+            return WatchdogVerdict::InsufficientData;
+    }
+    return first;
+}
+
 // The number of spans for which judge_span and the oracle give two verdicts.
 [[nodiscard]] int count_verdicts_against_oracle() noexcept {
     using Span = crucible::warden::BootReading::span_type;
     int failures = 0;
-    for (std::uint64_t cells = 1; cells <= kMostCells; ++cells) {
-        for (std::uint64_t window = 1; window <= kMostWindow; ++window) {
-            for (std::uint64_t budget = 1; budget <= kMostBudget; ++budget) {
-                for (std::uint64_t misses = 0; misses <= kMostMisses; ++misses) {
-                    WatchdogVerdict const judged = crucible::warden::judge_span(
-                        crucible::warden::ObservedSpan{.misses = misses, .elapsed = Span{cells}},
-                        crucible::warden::MissLimit{.budget = budget, .window = Span{window}});
-                    WatchdogVerdict const expected = judge_each_placement(misses, cells, budget, window);
-                    if (judged == expected) continue;
-                    ::fixy::report(::fixy::Sink::Err,
-                                   "{} misses in {} units with {} for each {} units: judge_span gives {}, and the "
-                                   "placements give {}\n",
-                                   misses, cells, budget, window, watchdog_verdict_name(judged),
-                                   watchdog_verdict_name(expected));
-                    ++failures;
+    for (std::uint64_t window = 1; window <= kMostWindow; ++window) {
+        for (std::uint64_t budget = 1; budget <= kMostBudget; ++budget) {
+            for (std::uint64_t misses = 0; misses <= kMostMisses; ++misses) {
+                ::fixy::FixedList<WatchdogVerdict, kMostCells> of_cells{};
+                for (std::uint64_t cells = 1; cells <= kMostCells; ++cells)
+                    CRUCIBLE_TEST_ASSERT(kTest,
+                                         of_cells.append(judge_each_placement(misses, cells, budget, window)).is_ok());
+                for (std::uint64_t inner = 1; inner <= kMostCells; ++inner) {
+                    for (std::uint64_t outer = inner; outer <= kMostCells; ++outer) {
+                        WatchdogVerdict const judged = crucible::warden::judge_span(
+                            crucible::warden::ObservedSpan{
+                                .misses = misses, .inner = Span{inner}, .outer = Span{outer}},
+                            crucible::warden::MissLimit{.budget = budget, .window = Span{window}});
+                        WatchdogVerdict const expected = judge_each_span(of_cells, inner, outer);
+                        if (judged == expected) continue;
+                        ::fixy::report(::fixy::Sink::Err,
+                                       "{} misses in {} to {} units with {} for each {} units: judge_span gives {}, "
+                                       "and the placements give {}\n",
+                                       misses, inner, outer, budget, window, watchdog_verdict_name(judged),
+                                       watchdog_verdict_name(expected));
+                        ++failures;
+                    }
                 }
             }
         }
@@ -147,240 +162,386 @@ constexpr std::uint64_t kMostWindow = 3;
     return failures;
 }
 
+using crucible::test::PlantedThreadCounts;
+using crucible::test::claim_of;
+using crucible::test::id_of_an_ended_thread;
+using crucible::test::open_counter;
+using crucible::test::open_planted;
+using crucible::test::this_recording_thread;
+using crucible::warden::BootReading;
+using crucible::warden::ClockResult;
+using crucible::warden::CountedPreemptions;
+using crucible::warden::CountResult;
+using crucible::warden::FirstCount;
+using crucible::warden::MissLimit;
+using crucible::warden::NextCount;
+using crucible::warden::NoPreemptionCount;
+using crucible::warden::PreemptionCount;
+using crucible::warden::PreemptionCounter;
+using crucible::warden::PreemptionWindow;
+using crucible::warden::RecordingClaim;
+using crucible::warden::RecordingThread;
+using crucible::warden::ThreadLook;
+using crucible::warden::TimedVerdict;
+using crucible::warden::VerdictLog;
+
+// A reading of the boot clock.
+[[nodiscard]] BootReading read_boot_clock() noexcept {
+    auto const clock = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Boot>(runner);
+    return clock.read(::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(runner))
+        .expect("the host gives the boot clock");
+}
+
+// A reading of the boot clock that is later than earlier.
+[[nodiscard]] BootReading read_after(BootReading const& earlier) noexcept {
+    BootReading later = read_boot_clock();
+    while (later == earlier)
+        later = read_boot_clock();
+    return later;
+}
+
+// A look at a thread between before and after.
+[[nodiscard]] ThreadLook look_at(BootReading const& before, CountedPreemptions const& counted,
+                                 BootReading const& after) noexcept {
+    return ThreadLook{.before = ClockResult{before}, .counted = CountResult{counted}, .after = ClockResult{after}};
+}
+
+// True when no window is open, as at the start of a watchdog.
+[[nodiscard]] bool has_no_window(PreemptionWindow const& window) noexcept {
+    return window.start().is_none() && window.baseline() == PreemptionCount{0};
+}
+
+void test_names_each_verdict() {
+    CRUCIBLE_TEST_ASSERT(kTest, watchdog_verdict_name(WatchdogVerdict::NoData) == "NoData");
+    CRUCIBLE_TEST_ASSERT(kTest, watchdog_verdict_name(WatchdogVerdict::InsufficientData) == "InsufficientData");
+    CRUCIBLE_TEST_ASSERT(kTest, watchdog_verdict_name(WatchdogVerdict::Healthy) == "Healthy");
+    CRUCIBLE_TEST_ASSERT(kTest, watchdog_verdict_name(WatchdogVerdict::Downgrade) == "Downgrade");
+    ::fixy::check::pass(kTest, "  test_names_each_verdict: PASSED\n");
+}
+
+// A verdict and its time go through one word, for each verdict.  The age is the time
+// from the observation, and a verdict of no observation has none.
+void test_a_verdict_keeps_its_time() {
+    BootReading const observed = read_boot_clock();
+    for (WatchdogVerdict const verdict :
+         ::fixy::FixedArray<WatchdogVerdict, 4>{WatchdogVerdict::NoData, WatchdogVerdict::InsufficientData,
+                                                WatchdogVerdict::Healthy, WatchdogVerdict::Downgrade}) {
+        TimedVerdict const timed{verdict, observed};
+        CRUCIBLE_TEST_ASSERT(kTest, timed.verdict_when_observed() == verdict && timed.is_observed());
+        CRUCIBLE_TEST_ASSERT(kTest, timed.age_at(observed) == ::fixy::some(BootReading::span_type{0}));
+        BootReading const later = read_boot_clock();
+        CRUCIBLE_TEST_ASSERT(kTest, timed.age_at(later) == later.elapsed_since(observed));
+
+        // A later reader sees the verdict up to the age that it believes, and NoData after
+        // it.  A reading before the observation gives NoData too.
+        BootReading::span_type const age = later.elapsed_since(observed).expect("later is not before the observation");
+        CRUCIBLE_TEST_ASSERT(kTest, timed.verdict_at(later, age) == verdict);
+        if (age != BootReading::span_type{0}) {
+            BootReading::span_type const shorter{age.raw() - 1};
+            CRUCIBLE_TEST_ASSERT(kTest, timed.verdict_at(later, shorter) == WatchdogVerdict::NoData);
+            BootReading::span_type const longest{::fixy::max_of<std::uint64_t>};
+            CRUCIBLE_TEST_ASSERT(kTest,
+                                 TimedVerdict(verdict, later).verdict_at(observed, longest) == WatchdogVerdict::NoData);
+        }
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, TimedVerdict{}.verdict_when_observed() == WatchdogVerdict::NoData
+                                    && !TimedVerdict{}.is_observed());
+    CRUCIBLE_TEST_ASSERT(kTest, TimedVerdict{}.age_at(observed).is_none());
+    ::fixy::check::pass(kTest, "  test_a_verdict_keeps_its_time: PASSED\n");
+}
+
+// The limits of the planted looks: ten misses, in a window that is over at the next reading
+// or in one that is never over.
+constexpr std::uint64_t kBudget = 10;
+constexpr MissLimit kShort{.budget = kBudget, .window = BootReading::span_type{1}};
+constexpr MissLimit kLong{.budget = kBudget, .window = BootReading::span_type{3600000000000}};
+
+[[nodiscard]] CountedPreemptions first_count(std::uint64_t count) noexcept {
+    return CountedPreemptions{FirstCount{PreemptionCount{count}}};
+}
+[[nodiscard]] CountedPreemptions next_count(std::uint64_t count) noexcept {
+    return CountedPreemptions{NextCount{PreemptionCount{count}}};
+}
+
+// The judge gets the misses, the budget and the window of the limit: a count over the
+// budget is a Downgrade in a window that is not over, one within it proves nothing there,
+// and one within it is Healthy when the window is over.  The time of a verdict is the clock
+// before its count.
+void test_a_window_judges_its_counts() {
+    BootReading const start = read_boot_clock();
+    BootReading const opened = read_after(start);
+    PreemptionWindow running{kLong};
+    CRUCIBLE_TEST_ASSERT(kTest, running.judge(look_at(start, first_count(100), opened))
+                                    == TimedVerdict(WatchdogVerdict::InsufficientData, start));
+    BootReading const later = read_after(opened);
+    CRUCIBLE_TEST_ASSERT(kTest, running.judge(look_at(later, next_count(100 + kBudget), later))
+                                    == TimedVerdict(WatchdogVerdict::InsufficientData, later));
+    CRUCIBLE_TEST_ASSERT(kTest, running.judge(look_at(later, next_count(101 + kBudget), later))
+                                    == TimedVerdict(WatchdogVerdict::Downgrade, later));
+    CRUCIBLE_TEST_ASSERT(kTest, running.start() == ::fixy::some(opened) && "a window that runs keeps its start");
+
+    PreemptionWindow over{kShort};
+    static_cast<void>(over.judge(look_at(start, first_count(100), opened)));
+    BootReading const next = read_after(later);
+    CRUCIBLE_TEST_ASSERT(kTest, over.judge(look_at(later, next_count(100 + kBudget), next))
+                                    == TimedVerdict(WatchdogVerdict::Healthy, later));
+    ::fixy::check::pass(kTest, "  test_a_window_judges_its_counts: PASSED\n");
+}
+
+// A window that is over gives its place to the next one.  The next one starts at the clock
+// after the count, with that count as its baseline, so it holds no miss of the last one.
+void test_a_window_rolls() {
+    BootReading const start = read_boot_clock();
+    BootReading const opened = read_after(start);
+    BootReading const before = read_after(opened);
+    BootReading const after = read_after(before);
+    PreemptionWindow window{kShort};
+    static_cast<void>(window.judge(look_at(start, first_count(100), opened)));
+    CRUCIBLE_TEST_ASSERT(kTest, window.start() == ::fixy::some(opened) && "a window starts after its first count");
+    static_cast<void>(window.judge(look_at(before, next_count(100 + kBudget), after)));
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         window.start() == ::fixy::some(after) && window.baseline() == PreemptionCount{100 + kBudget});
+    // The next window holds its own misses alone, and these are within the budget.
+    BootReading const next = read_after(after);
+    CRUCIBLE_TEST_ASSERT(kTest, window.judge(look_at(next, next_count(100 + 2 * kBudget), next))
+                                    == TimedVerdict(WatchdogVerdict::Healthy, next));
+    ::fixy::check::pass(kTest, "  test_a_window_rolls: PASSED\n");
+}
+
+// The clocks of two looks give four spans between them.  Healthy needs a whole window in
+// the shortest one, and Downgrade needs the misses over the budget in the longest one.  So
+// a window as long as any of the three others proves nothing.
+void test_a_verdict_takes_its_own_clocks() {
+    BootReading const before_first = read_boot_clock();
+    BootReading const after_first = read_after(before_first);
+    BootReading const before_last = read_after(after_first);
+    BootReading const after_last = read_after(before_last);
+    auto const verdict_of = [&](BootReading const& from, BootReading const& to, std::uint64_t misses) noexcept {
+        PreemptionWindow window{
+            MissLimit{.budget = kBudget, .window = to.elapsed_since(from).expect("the readings rise")}};
+        static_cast<void>(window.judge(look_at(before_first, first_count(100), after_first)));
+        return window.judge(look_at(before_last, next_count(100 + misses), after_last)).verdict_when_observed();
+    };
+    constexpr WatchdogVerdict kNothing = WatchdogVerdict::InsufficientData;
+    CRUCIBLE_TEST_ASSERT(kTest, verdict_of(after_first, before_last, kBudget) == WatchdogVerdict::Healthy);
+    CRUCIBLE_TEST_ASSERT(kTest, verdict_of(after_first, after_last, kBudget) == kNothing);
+    CRUCIBLE_TEST_ASSERT(kTest, verdict_of(before_first, before_last, kBudget) == kNothing);
+    CRUCIBLE_TEST_ASSERT(kTest, verdict_of(before_first, after_last, kBudget) == kNothing);
+
+    CRUCIBLE_TEST_ASSERT(kTest, verdict_of(before_first, after_last, kBudget + 1) == WatchdogVerdict::Downgrade);
+    CRUCIBLE_TEST_ASSERT(kTest, verdict_of(before_first, before_last, kBudget + 1) == kNothing);
+    CRUCIBLE_TEST_ASSERT(kTest, verdict_of(after_first, after_last, kBudget + 1) == kNothing);
+    CRUCIBLE_TEST_ASSERT(kTest, verdict_of(after_first, before_last, kBudget + 1) == kNothing);
+    ::fixy::check::pass(kTest, "  test_a_verdict_takes_its_own_clocks: PASSED\n");
+}
+
+// A look reads the clock, the count and the clock again, and each part goes to its place.
+void test_a_look_reads_in_its_order() {
+    BootReading const first = read_boot_clock();
+    BootReading const second = read_after(first);
+    ::fixy::Atomic<std::uint32_t> calls{};
+    ::fixy::Atomic<std::uint32_t> count_was_call{};
+    ThreadLook look = crucible::warden::take_look(
+        [&]() noexcept { return ClockResult{calls.fetch_add_acq_rel(std::uint32_t{1}) == 0 ? first : second}; },
+        [&]() noexcept {
+            count_was_call.store_release(calls.fetch_add_acq_rel(std::uint32_t{1}));
+            return CountResult{first_count(7)};
+        });
+    CRUCIBLE_TEST_ASSERT(kTest, calls.load_acquire() == 3 && count_was_call.load_acquire() == 1);
+    CRUCIBLE_TEST_ASSERT(kTest, std::move(look.before).ok() == ::fixy::some(first)
+                                    && std::move(look.after).ok() == ::fixy::some(second));
+    ::fixy::check::pass(kTest, "  test_a_look_reads_in_its_order: PASSED\n");
+}
+
+// A first count opens a window, whatever window runs.  A read with no count closes it.  A
+// look that a caller kept gives no span.
+void test_what_ends_a_window() {
+    BootReading const start = read_boot_clock();
+    BootReading const opened = read_after(start);
+    BootReading const later = read_after(opened);
+    PreemptionWindow window{kLong};
+    static_cast<void>(window.judge(look_at(start, first_count(0), opened)));
+    CRUCIBLE_TEST_ASSERT(kTest, window.judge(look_at(later, first_count(1000), later))
+                                    == TimedVerdict(WatchdogVerdict::InsufficientData, later));
+    CRUCIBLE_TEST_ASSERT(kTest, window.start() == ::fixy::some(later) && window.baseline() == PreemptionCount{1000});
+
+    CRUCIBLE_TEST_ASSERT(kTest, window.judge(look_at(opened, next_count(2000), opened))
+                                    == TimedVerdict(WatchdogVerdict::InsufficientData, opened));
+    CRUCIBLE_TEST_ASSERT(kTest, window.start() == ::fixy::some(later));
+
+    CountResult const ended{::fixy::err(NoPreemptionCount::thread_ended)};
+    CRUCIBLE_TEST_ASSERT(
+        kTest, window.judge(ThreadLook{.before = ClockResult{later}, .counted = ended, .after = ClockResult{later}})
+                   == TimedVerdict(WatchdogVerdict::NoData, later));
+    CRUCIBLE_TEST_ASSERT(kTest, has_no_window(window));
+    CRUCIBLE_TEST_ASSERT(kTest, window.judge(look_at(later, next_count(3000), later)).verdict_when_observed()
+                                        == WatchdogVerdict::InsufficientData
+                                    && window.start() == ::fixy::some(later));
+    ::fixy::check::pass(kTest, "  test_what_ends_a_window: PASSED\n");
+}
+
+// A failed clock joins no two claims.  The first count of the second claim comes with a
+// failed clock, before it or after it, or with a clock that goes back.  The next count of
+// that claim must not meet the window of the first claim: neither a Healthy for a window
+// that the second claim did not fill, nor a Downgrade for misses that it did not have.
+void test_a_failed_clock_ends_a_window() {
+    BootReading const start = read_boot_clock();
+    BootReading const opened = read_after(start);
+    BootReading const later = read_after(opened);
+    BootReading const last = read_after(later);
+    ClockResult const failed{::fixy::err(::foundation::os::Errno::eio)};
+    // The first claim ended at 0 misses.  The second one starts within the budget of that
+    // count, and then far over it.
+    for (std::uint64_t const count : ::fixy::FixedArray<std::uint64_t, 2>{kBudget, 1000}) {
+        CountResult const first_of_claim{first_count(count)};
+        ::fixy::FixedArray<ThreadLook, 3> const bad_looks{
+            ThreadLook{.before = failed, .counted = first_of_claim, .after = ClockResult{later}},
+            ThreadLook{.before = ClockResult{later}, .counted = first_of_claim, .after = failed},
+            ThreadLook{.before = ClockResult{later}, .counted = first_of_claim, .after = ClockResult{opened}}};
+        for (ThreadLook const& look : bad_looks) {
+            PreemptionWindow window{kShort};
+            static_cast<void>(window.judge(look_at(start, first_count(0), opened)));
+            CRUCIBLE_TEST_ASSERT(kTest, window.judge(look) == TimedVerdict{} && has_no_window(window));
+            CRUCIBLE_TEST_ASSERT(kTest, window.judge(look_at(last, next_count(count), last))
+                                            == TimedVerdict(WatchdogVerdict::InsufficientData, last));
+        }
+    }
+    ::fixy::check::pass(kTest, "  test_a_failed_clock_ends_a_window: PASSED\n");
+}
+
+// Each observation counts under its own verdict and under no other one.
+void test_the_log_counts_each_verdict() {
+    constexpr ::fixy::FixedArray<WatchdogVerdict, 4> kVerdicts{WatchdogVerdict::NoData,
+                                                               WatchdogVerdict::InsufficientData,
+                                                               WatchdogVerdict::Healthy, WatchdogVerdict::Downgrade};
+    BootReading const observed = read_boot_clock();
+    VerdictLog log{};
+    CRUCIBLE_TEST_ASSERT(kTest, log.last() == TimedVerdict{});
+    std::uint32_t turns = 0;
+    for (WatchdogVerdict const verdict : kVerdicts) {
+        ++turns;
+        for (std::uint32_t turn = 0; turn < turns; ++turn)
+            log.add(TimedVerdict{verdict, observed});
+        CRUCIBLE_TEST_ASSERT(kTest, log.last() == TimedVerdict(verdict, observed));
+        std::uint32_t expected = 0;
+        for (WatchdogVerdict const other : kVerdicts) {
+            ++expected;
+            CRUCIBLE_TEST_ASSERT(kTest, log.count_of(other) == (expected <= turns ? expected : 0U));
+        }
+    }
+    ::fixy::check::pass(kTest, "  test_the_log_counts_each_verdict: PASSED\n");
+}
+
+// No claim, no /proc and an ended recorder give NoData, with the time of the
+// observation.  A policy with no budget or no window observes nothing.
+void test_no_count_is_no_data() {
+    RecordingClaim const self = claim_of(this_recording_thread());
+    Policy const policy = Policy::production();
+
+    DeadlineWatchdog idle = mint_deadline_watchdog(startup, open_counter(), policy);
+    TimedVerdict const no_recorder = idle.observe(runner, RecordingClaim{});
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         no_recorder.verdict_when_observed() == WatchdogVerdict::NoData && no_recorder.is_observed());
+    CRUCIBLE_TEST_ASSERT(kTest, has_no_window(idle.window()));
+
+    TimedVerdict const ended = idle.observe(runner, claim_of(id_of_an_ended_thread()));
+    CRUCIBLE_TEST_ASSERT(kTest, ended.verdict_when_observed() == WatchdogVerdict::NoData && ended.is_observed());
+
+    DeadlineWatchdog blind = mint_deadline_watchdog(startup, PreemptionCounter{}, policy);
+    for (int turn = 0; turn < 5; ++turn) {
+        CRUCIBLE_TEST_ASSERT(kTest, blind.observe(runner, self).verdict_when_observed() == WatchdogVerdict::NoData);
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, has_no_window(blind.window()));
+
+    Policy no_budget = policy;
+    no_budget.deadline_miss_budget = 0;
+    Policy no_window = policy;
+    no_window.watchdog_window_sec = 0;
+    for (Policy const& off : ::fixy::FixedArray<Policy, 2>{no_budget, no_window}) {
+        DeadlineWatchdog watchdog = mint_deadline_watchdog(startup, open_counter(), off);
+        CRUCIBLE_TEST_ASSERT(kTest, watchdog.observe(runner, self) == TimedVerdict{});
+        CRUCIBLE_TEST_ASSERT(kTest, has_no_window(watchdog.window()));
+    }
+    ::fixy::check::pass(kTest, "  test_no_count_is_no_data: PASSED\n");
+}
+
+// A whole watchdog over planted counts.  The count reaches the verdict: 1,000 preemptions
+// inside one claim are over the budget of the policy.  1,000 preemptions between two claims
+// of one thread are no work of a recorder, so the second claim opens a window and gives no
+// verdict on them.  A claim of a different thread between the two changes nothing.
+void test_a_claim_opens_a_window() {
+    RecordingThread const thread{700};
+    RecordingThread const other{701};
+    RecordingClaim const first = claim_of(thread);
+    for (RecordingClaim const second :
+         ::fixy::FixedArray<RecordingClaim, 2>{first.next(thread), first.next(other).next(thread)}) {
+        PlantedThreadCounts const planted{};
+        DeadlineWatchdog watchdog = mint_deadline_watchdog(startup, open_planted(planted), Policy::production());
+        planted.plant(thread, 0);
+        CRUCIBLE_TEST_ASSERT(kTest, watchdog.observe(runner, first).verdict_when_observed()
+                                        == WatchdogVerdict::InsufficientData);
+        ::fixy::Option<BootReading> const opened = watchdog.window().start();
+        CRUCIBLE_TEST_ASSERT(kTest, opened.is_some());
+        planted.plant(thread, 1000);
+        CRUCIBLE_TEST_ASSERT(kTest,
+                             watchdog.observe(runner, first).verdict_when_observed() == WatchdogVerdict::Downgrade);
+        CRUCIBLE_TEST_ASSERT(kTest, watchdog.window().start() == opened);
+
+        planted.plant(thread, 2000);
+        CRUCIBLE_TEST_ASSERT(kTest, watchdog.observe(runner, second).verdict_when_observed()
+                                        == WatchdogVerdict::InsufficientData);
+        CRUCIBLE_TEST_ASSERT(kTest, watchdog.window().start().is_some() && watchdog.window().start() != opened
+                                        && watchdog.window().baseline() == PreemptionCount{2000});
+
+        watchdog.reset();
+        CRUCIBLE_TEST_ASSERT(kTest, has_no_window(watchdog.window()));
+    }
+    ::fixy::check::pass(kTest, "  test_a_claim_opens_a_window: PASSED\n");
+}
+
+// Demotion walks down the real-time classes one step at a time and stops at the
+// floor.  The idle class is not a weaker real-time class but a separate thing, so it
+// stays put.
+void test_demotes_one_step() {
+    CRUCIBLE_TEST_ASSERT(kTest, demote_one_step(SchedClass::Deadline) == SchedClass::Fifo);
+    CRUCIBLE_TEST_ASSERT(kTest, demote_one_step(SchedClass::Fifo) == SchedClass::Other);
+    CRUCIBLE_TEST_ASSERT(kTest, demote_one_step(SchedClass::RoundRobin) == SchedClass::Other);
+    CRUCIBLE_TEST_ASSERT(kTest, demote_one_step(SchedClass::Other) == SchedClass::Other);
+    CRUCIBLE_TEST_ASSERT(kTest, demote_one_step(SchedClass::Batch) == SchedClass::Other);
+    CRUCIBLE_TEST_ASSERT(kTest, demote_one_step(SchedClass::Idle) == SchedClass::Idle);
+    ::fixy::check::pass(kTest, "  test_demotes_one_step: PASSED\n");
+}
+
+void test_takes_the_policy() {
+    Policy const policy = Policy::production();
+    DeadlineWatchdog const watchdog = mint_deadline_watchdog(startup, PreemptionCounter{}, policy);
+    MissLimit const limit = watchdog.window().limit();
+    CRUCIBLE_TEST_ASSERT(kTest, limit.budget == policy.deadline_miss_budget);
+    CRUCIBLE_TEST_ASSERT(kTest, limit.window.raw() == std::uint64_t{policy.watchdog_window_sec} * 1000000000);
+    CRUCIBLE_TEST_ASSERT(kTest, has_no_window(watchdog.window()));
+    ::fixy::check::pass(kTest, "  test_takes_the_policy: PASSED\n");
+}
+
 }  // namespace
 
 int main() {
-    int failures = 0;
-    int load_verdict = 0;
-
-    if (watchdog_verdict_name(WatchdogVerdict::InsufficientData) != ::fixy::TextView{"InsufficientData"}) {
-        ::fixy::report(::fixy::Sink::Err, "watchdog_verdict_name(InsufficientData) wrong: {}\n",
-                       watchdog_verdict_name(WatchdogVerdict::InsufficientData));
-        ++failures;
-    }
-    if (watchdog_verdict_name(WatchdogVerdict::Healthy) != ::fixy::TextView{"Healthy"}) {
-        ::fixy::report(::fixy::Sink::Err, "watchdog_verdict_name(Healthy) wrong: {}\n",
-                       watchdog_verdict_name(WatchdogVerdict::Healthy));
-        ++failures;
-    }
-    if (watchdog_verdict_name(WatchdogVerdict::Downgrade) != ::fixy::TextView{"Downgrade"}) {
-        ::fixy::report(::fixy::Sink::Err, "watchdog_verdict_name(Downgrade) wrong: {}\n",
-                       watchdog_verdict_name(WatchdogVerdict::Downgrade));
-        ++failures;
-    }
-
+    ::fixy::report(::fixy::Sink::Out, "test_warden_deadline_watchdog_smoke:\n");
+    test_names_each_verdict();
+    test_a_verdict_keeps_its_time();
     // A verdict claims only what holds for each placement of the counted
     // preemptions in the observed time.
-    failures += count_verdicts_against_oracle();
-
-    // With no observation source the verdict never changes, however
-    // many times it is asked for.
-    {
-        Policy policy = Policy::production();  // a nonzero budget
-        DeadlineWatchdog watchdog = mint_deadline_watchdog(startup, /*senses=*/::fixy::none, policy);
-        for (int i = 0; i < 5; ++i) {
-            const auto v = watchdog.observe(runner);
-            if (v != WatchdogVerdict::InsufficientData) {
-                ::fixy::report(::fixy::Sink::Err,
-                               "a watchdog with no source should return "
-                               "InsufficientData; got {} on iteration {}\n",
-                               watchdog_verdict_name(v), i);
-                ++failures;
-            }
-        }
-        // No counter was ever read, so no baseline was ever taken and
-        // every diagnostic is still at its initial value.
-        if (watchdog.baseline_count() != 0u || watchdog.latest_count() != 0u || watchdog.window_start().is_some()
-            || watchdog.misses_in_window() != 0u) {
-            ::fixy::report(::fixy::Sink::Err,
-                           "the diagnostics of a watchdog with no source should be all "
-                           "zero with no open window; got baseline={} latest={}\n",
-                           static_cast<unsigned long long>(watchdog.baseline_count()),
-                           static_cast<unsigned long long>(watchdog.latest_count()));
-            ++failures;
-        }
-    }
-
-    // A budget of zero turns the watchdog off outright.
-    {
-        Policy policy = Policy::none();
-        policy.deadline_miss_budget = 0;
-        DeadlineWatchdog watchdog = mint_deadline_watchdog(startup, /*senses=*/::fixy::none, policy);
-        const auto v = watchdog.observe(runner);
-        if (v != WatchdogVerdict::InsufficientData) {
-            ::fixy::report(::fixy::Sink::Err, "budget=0 should disable watchdog; got {}\n", watchdog_verdict_name(v));
-            ++failures;
-        }
-        if (watchdog.miss_budget() != 0u) {
-            ::fixy::report(::fixy::Sink::Err, "budget getter returns {}; expected 0\n", watchdog.miss_budget());
-            ++failures;
-        }
-    }
-
-    // A window of zero turns it off too, independently of the budget.
-    // Were it not disabled, every observation would see the window as
-    // already elapsed and rebase itself, and the verdict would depend
-    // on nothing but call timing.
-    {
-        Policy policy = Policy::production();
-        policy.watchdog_window_sec = 0;
-        DeadlineWatchdog watchdog = mint_deadline_watchdog(startup, /*senses=*/::fixy::none, policy);
-        for (int i = 0; i < 5; ++i) {
-            const auto v = watchdog.observe(runner);
-            if (v != WatchdogVerdict::InsufficientData) {
-                ::fixy::report(::fixy::Sink::Err,
-                               "a zero window should disable the watchdog; "
-                               "got {} on iteration {}\n",
-                               watchdog_verdict_name(v), i);
-                ++failures;
-            }
-        }
-        if (watchdog.window_ns() != 0u) {
-            ::fixy::report(::fixy::Sink::Err, "window_ns() = {}; expected 0 for window_sec=0\n",
-                           static_cast<unsigned long long>(watchdog.window_ns()));
-            ++failures;
-        }
-    }
-
-    // Demotion walks down the real-time classes one step at a time
-    // and stops at the floor.  The idle class is not a weaker
-    // real-time class but a separate thing, so it stays put.
-    if (demote_one_step(SchedClass::Deadline) != SchedClass::Fifo) {
-        ::fixy::report(::fixy::Sink::Err, "demote(Deadline) wrong: expected Fifo\n");
-        ++failures;
-    }
-    if (demote_one_step(SchedClass::Fifo) != SchedClass::Other) {
-        ::fixy::report(::fixy::Sink::Err, "demote(Fifo) wrong: expected Other\n");
-        ++failures;
-    }
-    if (demote_one_step(SchedClass::RoundRobin) != SchedClass::Other) {
-        ::fixy::report(::fixy::Sink::Err, "demote(RoundRobin) wrong: expected Other\n");
-        ++failures;
-    }
-    if (demote_one_step(SchedClass::Other) != SchedClass::Other) {
-        ::fixy::report(::fixy::Sink::Err, "demote(Other) wrong: expected Other (already at floor)\n");
-        ++failures;
-    }
-    if (demote_one_step(SchedClass::Batch) != SchedClass::Other) {
-        ::fixy::report(::fixy::Sink::Err, "demote(Batch) wrong: expected Other (same-tier downshift)\n");
-        ++failures;
-    }
-    if (demote_one_step(SchedClass::Idle) != SchedClass::Idle) {
-        ::fixy::report(::fixy::Sink::Err, "demote(Idle) wrong: expected Idle (not an RT class)\n");
-        ++failures;
-    }
-
-    {
-        Policy policy = Policy::production();
-        DeadlineWatchdog watchdog = mint_deadline_watchdog(startup, /*senses=*/::fixy::none, policy);
-        if (watchdog.miss_budget() != policy.deadline_miss_budget) {
-            ::fixy::report(::fixy::Sink::Err, "miss_budget() = {}; expected {}\n", watchdog.miss_budget(),
-                           policy.deadline_miss_budget);
-            ++failures;
-        }
-        const uint64_t expected_window_ns = static_cast<uint64_t>(policy.watchdog_window_sec) * 1000000000ull;
-        if (watchdog.window_ns() != expected_window_ns) {
-            ::fixy::report(::fixy::Sink::Err, "window_ns() = {}; expected {}\n",
-                           static_cast<unsigned long long>(watchdog.window_ns()),
-                           static_cast<unsigned long long>(expected_window_ns));
-            ++failures;
-        }
-        if (watchdog.baseline_count() != 0u || watchdog.latest_count() != 0u || watchdog.window_start().is_some()
-            || watchdog.misses_in_window() != 0u) {
-            ::fixy::report(::fixy::Sink::Err, "fresh watchdog diagnostics not at zero\n");
-            ++failures;
-        }
-    }
-
-    // A reset returns the watchdog to the state it had before any
-    // observation.
-    {
-        Policy policy = Policy::production();
-        DeadlineWatchdog watchdog = mint_deadline_watchdog(startup, /*senses=*/::fixy::none, policy);
-        (void)watchdog.observe(runner);  // no source, so no state changes
-        watchdog.reset();
-        if (watchdog.baseline_count() != 0u || watchdog.latest_count() != 0u || watchdog.window_start().is_some()) {
-            ::fixy::report(::fixy::Sink::Err, "reset() should zero diagnostics\n");
-            ++failures;
-        }
-    }
-
-    // A failed read of the boot clock is no signal.  The result of a
-    // failed read stands in for a clock that fails, because a working clock
-    // cannot be made to fail here.  A failed read has no value, so no zero
-    // or other value stands for it.
-    {
-        const ::fixy::Result<::fixy::BootClockBytes<uint64_t>, ::foundation::os::Errno> failed_read{
-            ::fixy::err(::foundation::os::Errno::eio)};
-        Policy policy = Policy::production();
-        DeadlineWatchdog watchdog = mint_deadline_watchdog(startup, /*senses=*/::fixy::none, policy);
-        if (watchdog.observe_at(runner, failed_read) != WatchdogVerdict::InsufficientData) {
-            ::fixy::report(::fixy::Sink::Err, "a failed clock read must give InsufficientData\n");
-            ++failures;
-        }
-
-        // With a scheduler source, a real reading opens the window and a
-        // failed read changes nothing.  The source needs a BPF load, so a
-        // process with the BPF capabilities must load it, and a process
-        // without them skips this part.  The probe of the tracepoint reads
-        // beneath the sys root of a set of the host roots.
-        ::fixy::InitLoadCtx const startup{::foundation::effects::testing::init()};
-        ::foundation::os::RootSet const roots = ::fixy::fs::mint_root_set(startup, ::fixy::fs::RootPlan{});
-        ::fixy::Box<::crucible::perf::Senses> senses = ::fixy::mint_box<::crucible::perf::Senses>(
-            ::foundation::effects::testing::test().alloc,
-            ::crucible::perf::Senses::load_subset(startup, roots.ref(),
-                                                  ::crucible::perf::SensesMask{.sched_switch = true}));
-        bool const has_no_counter = ::foundation::core::with_view(
-            senses, [](::crucible::perf::Senses const& source) noexcept { return source.sched_switch().is_none(); });
-        if (has_no_counter) {
-            load_verdict = crucible::test::verdict_of_no_load("warden::DeadlineWatchdog with a sched_switch source");
-        } else {
-            // The watchdog takes the Senses, and the test reads them no more.
-            DeadlineWatchdog sensing =
-                mint_deadline_watchdog(startup, crucible::warden::WatchdogSource::some(std::move(senses)), policy);
-            const auto boot_clock = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Boot>(runner);
-            const auto reading = boot_clock.read(
-                ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(runner));
-            if (reading.is_err()) {
-                ::fixy::report(::fixy::Sink::Err, "a read of the boot clock failed\n");
-                ++failures;
-            } else {
-                (void)sensing.observe_at(runner, reading);
-                const auto window_start = sensing.window_start();
-                const uint64_t latest = sensing.latest_count();
-                const bool is_opened_by_the_read = reading.match(
-                    [&window_start](crucible::warden::BootReading const& stamp) {
-                        return window_start == ::fixy::Option<crucible::warden::BootReading>::some(stamp);
-                    },
-                    [](::foundation::os::Errno const&) { return false; });
-                if (!is_opened_by_the_read) {
-                    ::fixy::report(::fixy::Sink::Err, "a real reading did not open the window\n");
-                    ++failures;
-                }
-                if (sensing.observe_at(runner, failed_read) != WatchdogVerdict::InsufficientData
-                    || !(sensing.window_start() == window_start) || sensing.latest_count() != latest) {
-                    ::fixy::report(::fixy::Sink::Err, "a failed clock read changed the state of the watchdog\n");
-                    ++failures;
-                }
-            }
-        }
-    }
-
-    // A watchdog moved into a new home keeps working.
-    {
-        Policy policy = Policy::production();
-        DeadlineWatchdog watchdog_src = mint_deadline_watchdog(startup, /*senses=*/::fixy::none, policy);
-        DeadlineWatchdog watchdog_sink = std::move(watchdog_src);
-        const auto v = watchdog_sink.observe(runner);
-        if (v != WatchdogVerdict::InsufficientData) {
-            ::fixy::report(::fixy::Sink::Err, "moved-into watchdog should still observe; got {}\n",
-                           watchdog_verdict_name(v));
-            ++failures;
-        }
-    }
-
-    if (failures == 0) {
-        ::fixy::check::pass(kTest, "warden::DeadlineWatchdog smoke OK\n");
-    }
-    return crucible::test::exit_code_of(failures, load_verdict);
+    CRUCIBLE_TEST_ASSERT(kTest, count_verdicts_against_oracle() == 0);
+    test_a_window_judges_its_counts();
+    test_a_window_rolls();
+    test_a_verdict_takes_its_own_clocks();
+    test_a_look_reads_in_its_order();
+    test_what_ends_a_window();
+    test_a_failed_clock_ends_a_window();
+    test_the_log_counts_each_verdict();
+    test_no_count_is_no_data();
+    test_a_claim_opens_a_window();
+    test_demotes_one_step();
+    test_takes_the_policy();
+    ::fixy::check::pass(kTest, "warden::DeadlineWatchdog smoke OK\n");
+    return 0;
 }

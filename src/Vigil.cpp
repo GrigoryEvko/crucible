@@ -9,7 +9,6 @@
 #include <crucible/Vigil.h>
 
 #include <crucible/Cipher.h>
-#include <crucible/perf/Senses.h>
 #include <crucible/warden/DeadlineWatchdog.h>
 #include <fixy/handle/Published.h>
 #include <fixy/Core.h>
@@ -18,11 +17,25 @@
 
 namespace crucible {
 
-VigilRecorder::VigilRecorder(Vigil& vigil) noexcept
-    : vigil_{::fixy::erase_brand(::fixy::to(vigil))}, producer_claim_{Vigil::make_producer_claim_()} {}
+VigilRecorder::VigilRecorder(Vigil& vigil, RecordingThreadKey key) noexcept
+    : vigil_{::fixy::erase_brand(::fixy::to(vigil))},
+      producer_claim_{Vigil::make_producer_claim_()},
+      recording_thread_key_{std::move(key)} {}
+
+namespace {
+
+// The key of gettid for a Vigil with a watchdog, or no key for a Vigil with none.
+template <class Start>
+[[nodiscard]] RecordingThreadKey key_of_recorder(::fixy::InitLoadCtx const& startup,
+                                                 ::fixy::Option<Start> const& watchdog) noexcept {
+    if (watchdog.is_none()) return ::fixy::none;
+    return ::fixy::some(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::gettid>(startup));
+}
+
+}  // namespace
 
 Vigil::Vigil(Config cfg, ::fixy::InitLoadCtx const& startup, ::fixy::Option<WatchdogStart> watchdog) noexcept
-    : VigilRecorder{*this},
+    : VigilRecorder{*this, key_of_recorder(startup, watchdog)},
       cfg_(std::move(cfg)),
       ring_{::fixy::concurrent::mint_held_spsc_split<TraceRing, VigilRingSides>(
           startup.cap().alloc, startup.cap().alloc, TraceRing::make_park_seed(startup))},
@@ -86,21 +99,16 @@ FoldableNumericsHash Vigil::prepare_start_(::fixy::InitLoadCtx const& startup,
 
     // The watchdog is constructed before the background thread starts,
     // so on_region_ready can observe on the very first region transition
-    // without a null check.  Attach failure is not an error here: every
-    // observation then returns InsufficientData.  The match consumes the
-    // start, so its body names no payload that the write of the watchdog can
-    // end.  The load takes the perf options of the configuration.
+    // without a null check.  A host with no /proc is not an error here: every
+    // observation then returns NoData.  The match consumes the start, so its
+    // body names no payload that the write of the watchdog can end.
     std::move(watchdog).match(
-        [&startup, &watchdog_slot = wd_, &perf = cfg_.perf](WatchdogStart start) {
-            // The Box of the Senses moves into the watchdog, which owns it.
-            ::crucible::warden::WatchdogSource senses =
-                ::crucible::warden::WatchdogSource::some(::fixy::mint_box<::crucible::perf::Senses>(
-                    startup.cap().alloc,
-                    ::crucible::perf::Senses::load_subset(startup, start.roots,
-                                                          ::crucible::perf::SensesMask{.sched_switch = true}, perf)));
+        [&startup, &watchdog_slot = wd_](WatchdogStart start) {
             watchdog_slot = ::fixy::some(::fixy::mint_box<::crucible::warden::DeadlineWatchdog>(
                 startup.cap().alloc,
-                ::crucible::warden::mint_deadline_watchdog(startup, std::move(senses), start.policy)));
+                ::crucible::warden::mint_deadline_watchdog(
+                    startup, ::crucible::warden::PreemptionCounter::open(startup, start.roots, start.threads),
+                    start.policy)));
         },
         [] noexcept {});
 
@@ -225,43 +233,20 @@ void Vigil::on_region_ready(MakeRegionCtx const& ctx, BackgroundThread::PublishS
     pending_region_.store_release(PendingRegion::some(::fixy::erase_brand(::fixy::to(published))));
 
     // The observation is presented with the context of the publish stage,
-    // narrowed to the row of a background observe context, because this runs
-    // on the region-publishing thread, not the foreground, and a watchdog
-    // reads a clock.  The narrowed context keeps the brand of the publish
-    // stage.  The Option wd_ holds the Box of the watchdog alone, and its
-    // frame door lends the watchdog itself, the object of the Box, in place.
-    // So this thread writes the watchdog and the four atomic cells, and no
-    // byte of wd_.  The foreground reads only the word of wd_ (watchdog_enabled),
-    // which the constructor wrote before the thread started, and the four
-    // cells with acquire loads, and it never reaches the watchdog.  The body
-    // captures the four cells, and not the Vigil, so it writes no borrow of
-    // its frame into the Vigil.
-    auto const observe_ctx = ctx.in_row<::fixy::BgObserveCtx::row_type>();
-    static_assert(
-        ::foundation::effects::CtxOfThread<decltype(observe_ctx), ::foundation::effects::brand_of_t<MakeRegionCtx>>,
-        "the observe context keeps the brand of the publish stage");
-    wd_.with_mut(
-        [&observe_ctx, &last_verdict = wd_last_verdict_, &healthy_count = wd_healthy_count_,
-         &downgrade_count = wd_downgrade_count_, &insufficient_count = wd_insufficient_count_](auto watchdog) noexcept {
-            const auto v = watchdog->observe(observe_ctx);
-            last_verdict.store_release(v);
-            switch (v) {
-                case ::crucible::warden::WatchdogVerdict::Healthy:
-                    (void)healthy_count.fetch_add_acq_rel(1);
-                    break;
-                case ::crucible::warden::WatchdogVerdict::Downgrade:
-                    (void)downgrade_count.fetch_add_acq_rel(1);
-                    break;
-                case ::crucible::warden::WatchdogVerdict::InsufficientData:
-                    (void)insufficient_count.fetch_add_acq_rel(1);
-                    break;
-                default:
-                    // The verdict enum has exactly the three values above.  A
-                    // different value ends the process in each build.
-                    ::fixy::unreachable();
-            }
-        },
-        [] noexcept {});
+    // because this runs on the region-publishing thread, not the foreground.
+    // The row of that context admits the two reads of a watchdog, the clock
+    // and the count of the kernel.  The Option wd_ holds the Box of the
+    // watchdog alone, and its frame door lends the watchdog itself, the object
+    // of the Box, in place.  So this thread writes the watchdog and the log, and
+    // no byte of wd_.  The foreground reads only the word of wd_
+    // (watchdog_enabled), which the constructor wrote before the thread started,
+    // and the log with acquire loads, and it never reaches the watchdog.  The
+    // recording thread writes recording_claim_ before its first op, and this
+    // thread reads it with an acquire load.  The body captures the log, and not
+    // the Vigil, so it writes no borrow of its frame into the Vigil.
+    wd_.with_mut([&ctx, recorder = recording_claim_.load_acquire(),
+                  &log = watchdog_log_](auto watchdog) noexcept { log.add(watchdog->observe(ctx, recorder)); },
+                 [] noexcept {});
 }
 
 // The slot holds the region that the foreground did not get, the cells of

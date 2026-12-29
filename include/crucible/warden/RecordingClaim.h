@@ -12,8 +12,8 @@
 //   It counts the claims of one Vigil in 32 bits, beside the 32 bits of the id, so one
 //   atomic word holds the two.  After 4,294,967,296 claims it starts again.  Two claims
 //   of one thread are equal then only when a whole multiple of that many claims lies
-//   between them.  A window goes on over them only when no observation came in all that
-//   time, which is more than an hour at one claim for each microsecond.
+//   between them.  A window goes on over them only when no observation read a claim
+//   between the two, for more than an hour at one claim for each microsecond.
 
 #include <fixy/Core.h>
 

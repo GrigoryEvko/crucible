@@ -4,10 +4,13 @@
 // watchdog reads the count of the recording thread
 // (crucible/warden/PreemptionCounter.h).
 //
-// The kernel writes /proc/self/task, and nothing can put a wrong count there.  Each other
-// folder holds what its writer put into it, and a watchdog cannot tell the two apart.  So
-// the class of a path is not enough.  A product names only the folder of its own process,
-// and only a context of a test names a planted one.
+// The kernel writes /proc/self/task where /proc is the file system of the kernel.  Each
+// other folder holds what its writer put into it, and a watchdog cannot tell the two
+// apart.  So the class of a path is not enough.  A product names only the folder of its own
+// process, and only a context of a test names a planted one.
+//
+// The one who mounts the file systems of the process is trusted.  A different file system
+// at /proc gives the counts of its writer, and this class does not find that out.
 
 #include <fixy/Core.h>
 #include <fixy/os/Path.h>
@@ -23,7 +26,7 @@ concept CtxFitsPlantedThreads = ::foundation::effects::IsCtx<Ctx>
 
 class ThreadFolder final {
 public:
-    // The folder of the threads of this process, which the kernel writes.
+    // The folder of the threads of this process in /proc.
     [[nodiscard]] static constexpr ThreadFolder of_this_process() noexcept {
         return ThreadFolder{::fixy::absolute_path("/proc/self/task")};
     }

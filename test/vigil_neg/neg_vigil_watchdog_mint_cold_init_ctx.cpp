@@ -1,8 +1,8 @@
 // Negative-compile test.  This file must fail to compile.
 //
 // The start of a Vigil seals the schema table and the kernel table, which
-// spins, and the watchdog loads its programs, which waits in the kernel.  The
-// cold init context admits neither, so mint_vigil_with_deadline_watchdog
+// spins, and the watchdog opens the folder of the threads, which can wait in the
+// kernel.  The cold init context admits neither, so mint_vigil_with_deadline_watchdog
 // refuses it, and the startup load context is the one context of a Vigil.
 // The set of roots comes from the caller, so the context is the one argument
 // that the mint refuses.

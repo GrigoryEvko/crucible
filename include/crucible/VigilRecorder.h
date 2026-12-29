@@ -15,16 +15,31 @@
 #include <crucible/ForegroundCtx.h>
 #include <crucible/Types.h>
 #include <crucible/ValidatedOp.h>
+#include <crucible/warden/RecordingClaim.h>
 #include <fixy/Core.h>
+#include <fixy/atoms/Syscall.h>
+#include <fixy/os/GrantKey.h>
 #include <foundation/Platform.h>
 #include <foundation/Quarantine.h>
+#include <foundation/core/Atomic.h>
 #include <foundation/effects/Ctx.h>
 
+#include <cstdint>
 #include <type_traits>
 
 namespace crucible {
 
 class VigilOpNest;
+
+// The key of gettid, for a Vigil with a watchdog, or no key.  The key comes from the
+// startup context, because the foreground context admits no system call.
+using RecordingThreadKey = ::fixy::Option<::fixy::GrantKey<::fixy::atom::syscall::SyscallId::gettid>>;
+
+// The id of the calling thread, or no thread for no key, which makes no system call.  Cold:
+// one call for each claim.  The body is in src/VigilRecorder.cpp, so a kernel compiles
+// no part of it.  The function takes no part of the Vigil, so a caller keeps each borrow
+// of one over a claim.
+[[nodiscard]] CRUCIBLE_COLD warden::RecordingThread read_recording_thread(RecordingThreadKey key) noexcept;
 
 class VigilRecorder {
 public:
@@ -55,7 +70,9 @@ public:
     // whose calls come from a foreign runtime asks this before
     // mint_producer_context, so a call on a wrong thread gives its refusal and
     // never ends the process.  Two threads that ask at one time get one true.
-    [[nodiscard]] CRUCIBLE_INLINE bool try_claim_producer() noexcept { return producer_claim_.try_claim(); }
+    [[nodiscard]] CRUCIBLE_INLINE bool try_claim_producer() noexcept {
+        return producer_claim_.try_claim([this]() noexcept { note_claim_(); });
+    }
 
     // Gives up the producer claim of the calling thread (release_claim of
     // ProducerClaim).  The next op claims this Vigil again, from any thread.
@@ -88,7 +105,7 @@ public:
     // external-slot surfaces of the Vigil ask for it.  Not constexpr: the claim
     // reads the thread id and an atomic.
     [[nodiscard]] CRUCIBLE_INLINE VigilFgCtx mint_producer_context() noexcept {
-        return producer_claim_.mint_producer_context();
+        return producer_claim_.mint_producer_context([this]() noexcept { note_claim_(); });
     }
 
     // The stack of the slots into which an adapter writes the records of an
@@ -168,7 +185,16 @@ private:
     friend class Vigil;
 
     // The body is in src/Vigil.cpp, because only the Vigil makes its claim.
-    explicit VigilRecorder(Vigil& vigil) noexcept;
+    VigilRecorder(Vigil& vigil, RecordingThreadKey key) noexcept;
+
+    // Notes the claim that the calling thread just took, for the deadline watchdog of the
+    // Vigil.  Only the holder of the claim writes the cell, and the claim orders the writes
+    // of two holders.  The release store pairs with the acquire load of an observation on
+    // the background thread.  The claim calls this in its cold path.
+    void note_claim_() noexcept {
+        recording_claim_.store_release(
+            recording_claim_.load_acquire().next(read_recording_thread(recording_thread_key_)));
+    }
     ~VigilRecorder() = default;
 
     // The Vigil whose base this recorder is.  It ends after no use of the
@@ -187,6 +213,13 @@ private:
     // writes it, and each slot holds a TensorMeta from the construction of
     // the Vigil on.
     OpRecordStack op_record_stack_{};
+
+    // The claim of the thread that took the producer role last, or no claim with no key.
+    // The thread that publishes a region reads it.  It starts a cache line behind the stack.
+    // The configuration of the Vigil follows on that line, and no thread writes it after the
+    // start of the Vigil.
+    alignas(64)::fixy::Atomic<warden::RecordingClaim> recording_claim_{warden::RecordingClaim{}};
+    RecordingThreadKey const recording_thread_key_;
 };
 
 // The open nest of one op that an adapter gives to a Vigil.  The nest gives the

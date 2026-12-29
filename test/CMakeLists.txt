@@ -1133,10 +1133,9 @@ if(CRUCIBLE_HAVE_BPF)
   set_property(TEST ${_bpf_load_tests} APPEND PROPERTY LABELS bpf)
   set_property(TEST ${_bpf_load_tests} PROPERTY SKIP_RETURN_CODE 77)
 endif()
-# warden::DeadlineWatchdog wires SchedSwitch context-
-# switch telemetry into Policy's miss-budget enforcement.  Smoke
-# verifies type-shape (move-only, ≤64 B), nullptr-Senses graceful
-# degradation, demote_one_step ladder, and reset() semantics.
+# warden::DeadlineWatchdog compares the preemptions of the recording thread,
+# which the kernel counts, with the miss budget of the Policy.  The test needs
+# no capability: it plants the counts, and it judges the verdicts with an oracle.
 crucible_test(test_warden_deadline_watchdog_smoke)
 # warden::PreemptionCounter reads the preemptions of the recording thread from /proc.
 # The test plants the counts and the ids of a thread in a folder of its own.
@@ -1164,7 +1163,7 @@ set(_bpf_smoke_tests
     test_perf_sense_hub_smoke test_perf_sched_switch_smoke test_perf_pmu_sample_smoke
     test_perf_lock_contention_smoke test_perf_syscall_latency_smoke test_perf_senses_smoke
     test_perf_sched_tp_btf_smoke test_perf_syscall_tp_btf_smoke test_perf_steal_clock_smoke
-    test_warden_deadline_watchdog_smoke test_perf_workload_profiler_smoke)
+    test_perf_workload_profiler_smoke)
 set_property(TEST ${_bpf_smoke_tests} APPEND PROPERTY LABELS bpf)
 set_property(TEST ${_bpf_smoke_tests} PROPERTY SKIP_RETURN_CODE 77)
 # A failed load is the common case in a restricted sandbox, and its
@@ -1354,10 +1353,10 @@ crucible_neg_compile_test(neg_thread_run_joined_captures_a_vigil
   "static assertion failed: run_joined: the body captures .vigil. \\(field [_a-z]+, type crucible::Vigil&\\)"
   "its type is not Sendable")
 crucible_neg_compile_test(neg_deadline_watchdog_hot_ctx
-  "no matching function for call to .crucible::warden::DeadlineWatchdog::observe\\(const fixy::HotFgCtx&\\)."
+  "no matching function for call to .crucible::warden::DeadlineWatchdog::observe\\(const fixy::HotFgCtx&, crucible::warden::RecordingClaim\\)."
     "required for the satisfaction of .CtxFitsDeadlineWatchdog<Ctx>. .with Ctx = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >.")
 crucible_neg_compile_test(neg_deadline_watchdog_non_ctx
-  "no matching function for call to .crucible::warden::DeadlineWatchdog::observe\\(int\\)."
+  "no matching function for call to .crucible::warden::DeadlineWatchdog::observe\\(int, crucible::warden::RecordingClaim\\)."
     "required for the satisfaction of .IsCtx<Ctx>. .with Ctx = int.")
 
 # ─── RdtscPinned witness negative fixtures (mint discipline) ─────────
@@ -1640,10 +1639,10 @@ crucible_neg_compile_test(neg_preemption_counter_opens_bare_path
     "no matching function for call to .crucible::warden::PreemptionCounter::open\\(const fixy::InitLoadCtx&, "
     "to type .const crucible::warden::ThreadFolder&.")
 crucible_neg_compile_test(neg_deadline_watchdog_mint_bg_ctx
-    "no matching function for call to .mint_deadline_watchdog\\(fixy::BgLoadCtx, const foundation::core::NoValue&, crucible::warden::Policy&\\)."
+    "no matching function for call to .mint_deadline_watchdog\\(fixy::BgLoadCtx, crucible::warden::PreemptionCounter, crucible::warden::Policy&\\)."
     "required for the satisfaction of .CtxFitsDeadlineWatchdogMint<Ctx>. .with Ctx = foundation::effects::Ctx<foundation::effects::Bg,")
 crucible_neg_compile_test(neg_deadline_watchdog_mint_hot_fg_ctx
-    "no matching function for call to .mint_deadline_watchdog\\(const fixy::HotFgCtx&, const foundation::core::NoValue&, crucible::warden::Policy&\\)."
+    "no matching function for call to .mint_deadline_watchdog\\(const fixy::HotFgCtx&, crucible::warden::PreemptionCounter, crucible::warden::Policy&\\)."
     "required for the satisfaction of .CtxFitsDeadlineWatchdogMint<Ctx>. .with Ctx = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >.")
 
 # ─── §XXI Universal Mint Pattern for perf/ hubs ───────────────────
@@ -1806,13 +1805,13 @@ crucible_neg_compile_test(neg_hot_region_registry_mint_not_a_ctx
     "constraint|constraints.*not satisfied"
     "CtxFitsHotRegionRegistryMint")
 crucible_neg_compile_test(neg_deadline_watchdog_mint_not_a_ctx
-    "no matching function for call to .mint_deadline_watchdog\\(NotACtx, const foundation::core::NoValue&, crucible::warden::Policy&\\)."
+    "no matching function for call to .mint_deadline_watchdog\\(NotACtx, crucible::warden::PreemptionCounter, crucible::warden::Policy&\\)."
     "required for the satisfaction of .IsCtx<Ctx>. .with Ctx = NotACtx.")
-# The source of a watchdog is an Option of a Ref, so a raw null pointer is
-# no source.
+# The source of a watchdog is a PreemptionCounter, so a raw null pointer is no
+# source.
 crucible_neg_compile_test(neg_deadline_watchdog_mint_raw_pointer_source
     "no matching function for call to .mint_deadline_watchdog\\(fixy::ColdInitCtx, std::nullptr_t, crucible::warden::Policy&\\)."
-    "cannot convert .nullptr. .type .std::nullptr_t.. to type .crucible::warden::WatchdogSource.")
+    "cannot convert .nullptr. .type .std::nullptr_t.. to type .crucible::warden::PreemptionCounter.")
 
 # cntp/dataplane/Xdp.h.  Each fixture reaches one gate:
 #   * neg_xdp_raw_program_spec: the admission of a NIC takes a declared
@@ -2275,7 +2274,7 @@ crucible_neg_compile_test(neg_perf_syscall_tp_btf_load_no_cap
 # watchdog with the constructor, and one calls the mint with no context.
 crucible_neg_compile_test(neg_warden_deadline_watchdog_constructor_private
     "is private within this context"
-    ".constexpr crucible::warden::DeadlineWatchdog::DeadlineWatchdog\\(crucible::warden::WatchdogSource, const crucible::warden::Policy&\\). is private")
+    ".crucible::warden::DeadlineWatchdog::DeadlineWatchdog\\(crucible::warden::PreemptionCounter, const crucible::warden::Policy&\\). is private")
 crucible_neg_compile_test(neg_warden_deadline_watchdog_mint_no_ctx
     "no matching function for call to .mint_deadline_watchdog\\(std::nullptr_t, crucible::warden::Policy&\\)."
     "candidate expects 3 arguments, 2 provided")
@@ -5723,6 +5722,9 @@ crucible_neg_compile_test(neg_vigil_mint_bg_ctx
 crucible_neg_compile_test(neg_vigil_watchdog_mint_cold_init_ctx
     "no matching function for call to .mint_vigil_with_deadline_watchdog\\(const fixy::ColdInitCtx&, <brace-enclosed initializer list>, const foundation::os::RootSetRef&, crucible::warden::Policy\\)."
     "required for the satisfaction of .CtxFitsVigil<Ctx>. \\[with Ctx = foundation::effects::Ctx<foundation::effects::Init, foundation::effects::Row<foundation::effects::Effect::Init, foundation::effects::Effect::Alloc, foundation::effects::Effect::IO> >\\]")
+crucible_neg_compile_test(neg_vigil_watchdog_mint_bare_path
+    "no matching function for call to .mint_vigil_with_deadline_watchdog\\(const fixy::InitLoadCtx&, <brace-enclosed initializer list>, const foundation::os::RootSetRef&, crucible::warden::Policy, "
+    "to type .const crucible::warden::ThreadFolder&.")
 crucible_neg_compile_test(neg_vigil_watchdog_mint_hot_fg_ctx
     "no matching function for call to .mint_vigil_with_deadline_watchdog\\(const fixy::HotFgCtx&, <brace-enclosed initializer list>, const foundation::os::RootSetRef&, crucible::warden::Policy\\)."
     "required for the satisfaction of .CtxFitsVigil<Ctx>. \\[with Ctx = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >\\]")

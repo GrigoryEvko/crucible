@@ -9,8 +9,8 @@
 // It owns no thread either. A consumer that never calls it pays
 // nothing, and a consumer that does calls it from a cold path.
 //
-// The observation degrades rather than fails: an absent or partially
-// loaded telemetry source yields InsufficientData.
+// The observation degrades rather than fails: a read that gives no count
+// yields NoData.
 //
 // Why a count of preemptions stands in for a deadline miss. Under the
 // deadline class a thread is preempted when its runtime budget is
@@ -19,15 +19,20 @@
 // yields, and no other real-time task shares its control group. Every
 // preempt of it is therefore a miss, which makes the count of its
 // preemptions a tight upper bound on the real miss count, and it needs
-// neither signal plumbing nor parsing of per-task kernel state. The
-// count is the involuntary switches of the dispatcher thread only
-// (SchedSwitch::preemptions of crucible/perf/SchedSwitch.h): a park of
-// a stage of the pipeline, or a switch of another thread of the
-// process, is no miss of the dispatcher. The same argument holds for
+// no signal plumbing. The count is the involuntary switches of the
+// dispatcher thread only, which the kernel keeps for each thread
+// (crucible/warden/PreemptionCounter.h): a park of a stage of the
+// pipeline, or a switch of another thread of the process, is no miss
+// of the dispatcher. The same argument holds for
 // the first-in-first-out class. Under the time-shared class preemption
 // is ordinary rather than anomalous, and the watchdog belongs disabled.
 //
-// One thread only. observe() and reset() mutate the window without
+// The claim. Each observation names the claim of the thread that records at
+// that time (crucible/warden/RecordingClaim.h), and a window counts one claim.
+// An observation of another claim opens a new window, also when the same thread
+// took both claims, because the time between the two is no time of a recorder.
+//
+// One observer only. observe() and reset() mutate the window without
 // atomics, so a caller with more than one thread serializes outside.
 // Do not add atomics inside.
 //
@@ -35,8 +40,9 @@
 // not reproducible. Calling the watchdog from a context that must
 // replay bit-exactly is a structural error.
 
-#include <crucible/perf/Senses.h>
 #include <crucible/warden/Policy.h>
+#include <crucible/warden/PreemptionCounter.h>
+#include <crucible/warden/RecordingClaim.h>
 #include <crucible/warden/WatchdogVerdict.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -46,6 +52,7 @@
 #include <foundation/effects/Capability.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/os/Errno.h>
 
 #include <cstdint>
 #include <type_traits>
@@ -55,18 +62,16 @@ namespace crucible::warden {
 
 // The verdict, WatchdogVerdict, is in crucible/warden/WatchdogVerdict.h.
 
-// The watchdog owns its telemetry source: the Box of the Senses moves into
-// the watchdog, and the two end together.  So no object holds a borrow of
-// the source that can outlive it.  The source is an Option of a Box, because
-// a watchdog with no source is part of the contract: a host without the
-// telemetry capability, or a test of the degraded path, gives no source on
-// purpose.
+// The watchdog owns its counter, and a default counter is part of the contract:
+// on a host with no /proc, and in a test of the degraded path, each observation
+// then gives NoData.
 
 // A poll belongs to a background, start-up or test context. The hot
-// foreground is rejected.  A poll reads the boot clock, so the gate is
-// the gate of the clock reader.
+// foreground is rejected.  A poll reads the boot clock and the count of the
+// kernel, so the gate is the gate of the two readers.
 template <typename Ctx>
-concept CtxFitsDeadlineWatchdog = ::foundation::effects::IsCtx<Ctx> && ::fixy::time::CtxFitsMonotonicClock<Ctx>;
+concept CtxFitsDeadlineWatchdog =
+    ::foundation::effects::IsCtx<Ctx> && ::fixy::time::CtxFitsMonotonicClock<Ctx> && CtxFitsPreemptionRead<Ctx>;
 
 // Building a watchdog belongs to process startup, because the watchdog
 // takes the baseline that the first window is measured against.  The
@@ -80,16 +85,17 @@ concept CtxFitsDeadlineWatchdogMint =
 
 class DeadlineWatchdog;
 
-// The telemetry source that a watchdog owns, or no source.
-using WatchdogSource = ::fixy::Option<::fixy::Box<::crucible::perf::Senses>>;
-
-// A reading of the boot clock in nanoseconds: the time of an observation.
-using BootReading = ::fixy::BootClockBytes<uint64_t>;
-
-// The preemptions between two observations, and the time between the two.
+// The preemptions between two counts of a thread, and the two spans of time around them.
+// No clock reads at the time of a count, so each count has one clock before it and one
+// after it.
 struct ObservedSpan {
     uint64_t misses = 0;
-    BootReading::span_type elapsed{0};
+    // From the clock after the first count to the clock before the last one.  The counts
+    // hold each preemption of this time.
+    BootReading::span_type inner{0};
+    // From the clock before the first count to the clock after the last one.  Each counted
+    // preemption lies in this time.
+    BootReading::span_type outer{0};
 };
 
 // The preemptions that a policy tolerates in one window, and the length of
@@ -103,118 +109,148 @@ struct MissLimit {
 // pace, so a span can be much longer than the window of the limit, and the
 // count does not tell when each preemption came.
 //
-//   Healthy           the span is a whole window or longer, and all of it
-//                     holds at most one budget.  So each window in it does.
-//   Downgrade         the span holds more than one budget for each window
-//                     that it takes to cover the span.  So at least one
+//   Healthy           the inner span is a whole window or longer, and the
+//                     counts hold at most one budget.  So each window in it
+//                     does.
+//   Downgrade         the counts hold more than one budget for each window
+//                     that it takes to cover the outer span.  So at least one
 //                     window holds more than the budget.
 //   InsufficientData  the span proves neither.  It is shorter than a window
 //                     and within the budget, or it is longer and its
 //                     preemptions can lie in one window or in all of them.
+//
+// A thread that stalls between a count and its clock makes the outer span
+// longer and the inner one shorter.  So a stall can take a verdict away, and
+// it never makes one.
 //
 // A budget or a window of zero turns the watchdog off, and no span proves a
 // verdict then.
 [[nodiscard]] constexpr WatchdogVerdict judge_span(ObservedSpan const& span, MissLimit const& limit) noexcept {
     if (limit.budget == 0 || limit.window.raw() == 0) return WatchdogVerdict::InsufficientData;
     if (span.misses <= limit.budget) {
-        bool const is_whole_window = span.elapsed.raw() >= limit.window.raw();
+        bool const is_whole_window = span.inner.raw() >= limit.window.raw();
         return is_whole_window ? WatchdogVerdict::Healthy : WatchdogVerdict::InsufficientData;
     }
     // The product saturates, and no count is above its largest value.  So a
     // product that does not fit proves no Downgrade.
-    uint64_t const windows = ::fixy::div_ceil(span.elapsed.raw(), limit.window.raw());
+    uint64_t const windows = ::fixy::div_ceil(span.outer.raw(), limit.window.raw());
     bool const is_over_in_one_window = span.misses > ::fixy::saturating_mul(limit.budget, windows);
     return is_over_in_one_window ? WatchdogVerdict::Downgrade : WatchdogVerdict::InsufficientData;
 }
 
-template <::foundation::effects::IsCtx Ctx>
-    requires CtxFitsDeadlineWatchdogMint<Ctx>
-[[nodiscard]] constexpr DeadlineWatchdog mint_deadline_watchdog(Ctx const&, WatchdogSource senses,
-                                                                const Policy& policy) noexcept;
+// A read of the boot clock, and a read of a count.
+using ClockResult = ::fixy::Result<BootReading, ::foundation::os::Errno>;
+using CountResult = ::fixy::Result<CountedPreemptions, NoPreemptionCount>;
 
-class DeadlineWatchdog {
-    // The constructor is private, and the mint is its one friend.  So a
-    // watchdog comes only from a context that owns the Init atom.
-    constexpr explicit DeadlineWatchdog(WatchdogSource senses, const Policy& policy) noexcept
-        : senses_{std::move(senses)},
-          miss_budget_{policy.deadline_miss_budget},
-          window_ns_{static_cast<uint64_t>(policy.watchdog_window_sec) * 1000000000ull} {
-        // The body is empty on purpose. The telemetry source may still
-        // be loading when the watchdog is built, so the first observe()
-        // captures the baseline. A window with no start is that pending
-        // state.
-    }
+// One look at the thread that records: the clock before the read of its count, the read,
+// and the clock after it.  A default look holds no reading and no count.
+struct ThreadLook {
+    ClockResult before = ::fixy::err(::foundation::os::Errno::enodata);
+    CountResult counted = ::fixy::err(NoPreemptionCount::no_thread);
+    ClockResult after = ::fixy::err(::foundation::os::Errno::enodata);
+};
 
-    template <::foundation::effects::IsCtx Ctx>
-        requires CtxFitsDeadlineWatchdogMint<Ctx>
-    friend constexpr DeadlineWatchdog mint_deadline_watchdog(Ctx const&, WatchdogSource senses,
-                                                             const Policy& policy) noexcept;
+// The look that three calls take: read_clock, read_count, and read_clock again.  The order
+// is the proof of the two spans of ObservedSpan, so it stands in this one place.
+template <class ReadClock, class ReadCount>
+    requires std::is_nothrow_invocable_r_v<ClockResult, ReadClock const&>
+          && std::is_nothrow_invocable_r_v<CountResult, ReadCount const&>
+[[nodiscard]] constexpr ThreadLook take_look(ReadClock const& read_clock, ReadCount const& read_count) noexcept {
+    // The braces evaluate the three calls in their order.
+    return ThreadLook{.before = read_clock(), .counted = read_count(), .after = read_clock()};
+}
 
+// The window of the watchdog over the looks at one thread.  It reads no clock and no file,
+// so a test gives it each look.
+class PreemptionWindow {
 public:
-    // The clock read is the boot clock rather than the monotonic clock,
-    // because a host suspend freezes the monotonic clock. The window
-    // would then never close and the verdict would stay at
-    // InsufficientData for as long as the host stayed asleep.
-    template <::foundation::effects::IsCtx Ctx>
-        requires CtxFitsDeadlineWatchdog<Ctx>
-    [[nodiscard]] WatchdogVerdict observe(Ctx const& ctx) noexcept {
-        // The reader is new on each call, so its clamp never replaces a
-        // reading.
-        const auto boot_clock = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Boot>(ctx);
-        return observe_at(
-            ctx,
-            boot_clock.read(::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx)));
+    constexpr explicit PreemptionWindow(MissLimit const& limit) noexcept : limit_{limit} {}
+
+    // True for a budget or a window of zero, the opt-out of a policy.  Each look then
+    // gives the verdict of no observation.
+    [[nodiscard]] constexpr bool is_off() const noexcept { return limit_.budget == 0 || limit_.window.raw() == 0; }
+
+    // The verdict of the time since the window opened.  A read with no count closes the
+    // window, because the counts of a claim must go on unbroken in it.  A look with a failed
+    // clock, or with a clock that goes back, closes it too and gives the verdict of no
+    // observation.  Its count can be the first one of a new claim, and the window of the
+    // claim before must not go on to the next count.
+    [[nodiscard]] constexpr TimedVerdict judge(ThreadLook const& look) noexcept {
+        if (is_off()) return TimedVerdict{};
+        CRUCIBLE_LET_ELSE(clocks, clocks_of_(look), close_unobserved_());
+        return TimedVerdict{judge_counted_(look.counted, clocks), clocks.before};
     }
 
-    // The same step, over a boot-clock reading that the caller took.  A
-    // failed read counts as no signal.  Only a reader builds a reading, so
-    // a caller cannot give a time that the boot clock never returned.
-    template <::foundation::effects::IsCtx Ctx>
-        requires CtxFitsDeadlineWatchdog<Ctx>
-    [[nodiscard]] WatchdogVerdict
-    observe_at(Ctx const& /*ctx*/,
-               [[maybe_unused]] ::fixy::Result<BootReading, ::foundation::os::Errno> const& now) noexcept {
-        // A budget of zero is the opt-out. A window of zero is also
-        // treated as off: every elapsed-time test would pass trivially
-        // and the verdict would come from an observation covering
-        // almost no time at all.
-        if (miss_budget_ == 0 || window_ns_ == 0) {
+    // Closes the window, so the next count opens a new one.
+    constexpr void close() noexcept {
+        opened_ = ::fixy::none;
+        baseline_ = PreemptionCount{0};
+    }
+
+    [[nodiscard]] constexpr MissLimit limit() const noexcept { return limit_; }
+    // The clock after the count that opened the window, or no value for no open window.
+    [[nodiscard]] constexpr ::fixy::Option<BootReading> start() const noexcept {
+        return opened_.match(
+            [](ClockPair const& clocks) noexcept { return ::fixy::Option<BootReading>::some(clocks.after); },
+            []() noexcept { return ::fixy::Option<BootReading>{}; });
+    }
+    // The count that opened the window, or zero for no open window.
+    [[nodiscard]] constexpr PreemptionCount baseline() const noexcept { return baseline_; }
+
+private:
+    // The two clocks around one count.
+    struct ClockPair {
+        BootReading before;
+        BootReading after;
+    };
+
+    // Closes the window, and gives the verdict of no observation.
+    [[nodiscard]] constexpr TimedVerdict close_unobserved_() noexcept {
+        close();
+        return TimedVerdict{};
+    }
+
+    // The clocks of look, or no value when a read failed or when the second one is before
+    // the first one.
+    [[nodiscard]] static constexpr ::fixy::Option<ClockPair> clocks_of_(ThreadLook const& look) noexcept {
+        CRUCIBLE_LET_ELSE(before, reading_of_(look.before), ::fixy::none);
+        CRUCIBLE_LET_ELSE(after, reading_of_(look.after), ::fixy::none);
+        if (after.elapsed_since(before).is_none()) return ::fixy::none;
+        return ::fixy::some(ClockPair{.before = before, .after = after});
+    }
+    [[nodiscard]] static constexpr ::fixy::Option<BootReading> reading_of_(ClockResult const& read) noexcept {
+        return read.match([](BootReading const& taken) noexcept { return ::fixy::Option<BootReading>::some(taken); },
+                          [](::foundation::os::Errno const&) noexcept { return ::fixy::Option<BootReading>{}; });
+    }
+
+    [[nodiscard]] constexpr WatchdogVerdict judge_counted_(CountResult const& read, ClockPair const& clocks) noexcept {
+        return read.match(
+            [this, &clocks](CountedPreemptions const& counted) noexcept {
+                return counted.match(
+                    [this, &clocks](FirstCount const& first) noexcept {
+                        open_(clocks, first.count);
+                        return WatchdogVerdict::InsufficientData;
+                    },
+                    [this, &clocks](NextCount const& next) noexcept { return judge_next_(clocks, next.count); });
+            },
+            [this](NoPreemptionCount) noexcept {
+                close();
+                return WatchdogVerdict::NoData;
+            });
+    }
+
+    [[nodiscard]] constexpr WatchdogVerdict judge_next_(ClockPair const& clocks, PreemptionCount count) noexcept {
+        // A reset or a failed clock closes the window in the middle of a claim.  The kernel
+        // never takes a count back, so a count below the baseline is no count of this
+        // window.
+        if (opened_.is_none() || count < baseline_) {
+            open_(clocks, count);
             return WatchdogVerdict::InsufficientData;
         }
 
-#if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
-        // A watchdog with no source has no counter.  A source can also
-        // lack the counter, on an older kernel or without the capability
-        // to load it.  That is an absence of signal, not evidence of
-        // health.  The count comes after the read of the clock, which the
-        // caller made.
-        CRUCIBLE_LET_ELSE(count, read_preemptions_(), WatchdogVerdict::InsufficientData);
-
-        // A failed read gives no reading, and it counts as no signal.
-        CRUCIBLE_LET_ELSE(
-            reading,
-            now.match([](BootReading const& taken) noexcept { return ::fixy::Option<BootReading>::some(taken); },
-                      [](::foundation::os::Errno const&) noexcept { return ::fixy::Option<BootReading>{}; }),
-            WatchdogVerdict::InsufficientData);
-
-        // The first reading opens the window.  A count below the baseline
-        // comes from another run of the counter.  The preemptions between
-        // the two are then unknown, so the reading opens a window as well.
-        if (window_start_.is_none() || count < baseline_count_) {
-            open_window_(reading, count);
-            return WatchdogVerdict::InsufficientData;
-        }
-
-        // The boot clock never goes back, so a reading before the start of
-        // the window is a reading that the caller kept.  It gives no span,
-        // and it counts as no signal as well.
-        CRUCIBLE_LET_ELSE(
-            elapsed,
-            window_start_.match([&reading](BootReading const& start) noexcept { return reading.elapsed_since(start); },
-                                []() noexcept { return ::fixy::Option<BootReading::span_type>{}; }),
-            WatchdogVerdict::InsufficientData);
-
-        latest_count_ = count;
+        // The boot clock never goes back, so a look before the start of the window is a
+        // look that the caller kept.  It gives no span.
+        CRUCIBLE_LET_ELSE(observed, span_to_(clocks, count), WatchdogVerdict::InsufficientData);
 
         // A budget already blown mid-window is reported at once rather
         // than a whole window later, which matters during a storm of
@@ -222,43 +258,92 @@ public:
         // further call keeps reporting Downgrade until it closes.  A
         // caller that acts on the verdict calls reset() or rebuilds the
         // watchdog against the new policy.
-        const WatchdogVerdict verdict =
-            judge_span(ObservedSpan{.misses = misses_in_window(), .elapsed = elapsed},
-                       MissLimit{.budget = miss_budget_, .window = BootReading::span_type{window_ns_}});
+        WatchdogVerdict const verdict = judge_span(observed, limit_);
 
         // The verdict describes the window that just closed, and this
-        // reading opens the next one.
-        if (elapsed.raw() >= window_ns_) open_window_(reading, count);
+        // look opens the next one.
+        if (observed.inner.raw() >= limit_.window.raw()) open_(clocks, count);
         return verdict;
-#else
-        // Only a build with the BPF substrate defines the scheduler
-        // counter.  In a build with no BPF substrate, a Senses attaches no
-        // counter, and the watchdog has no signal.
-        return WatchdogVerdict::InsufficientData;
-#endif
+    }
+
+    // The span from the start of the window to the look of clocks with count, or no value
+    // for a look before the start.
+    [[nodiscard]] constexpr ::fixy::Option<ObservedSpan> span_to_(ClockPair const& clocks,
+                                                                  PreemptionCount count) const noexcept {
+        CRUCIBLE_LET_ELSE(opened, ::fixy::Option<ClockPair>{opened_}, ::fixy::none);
+        CRUCIBLE_LET_ELSE(inner, clocks.before.elapsed_since(opened.after), ::fixy::none);
+        CRUCIBLE_LET_ELSE(outer, clocks.after.elapsed_since(opened.before), ::fixy::none);
+        return ::fixy::some(
+            ObservedSpan{.misses = ::fixy::saturating_sub(std::to_underlying(count), std::to_underlying(baseline_)),
+                         .inner = inner,
+                         .outer = outer});
+    }
+
+    // Opens a window at the look of clocks, with count as its baseline.
+    constexpr void open_(ClockPair const& clocks, PreemptionCount count) noexcept {
+        opened_ = ::fixy::some(clocks);
+        baseline_ = count;
+    }
+
+    MissLimit limit_{};
+    ::fixy::Option<ClockPair> opened_{};
+    PreemptionCount baseline_{0};
+};
+
+template <::foundation::effects::IsCtx Ctx>
+    requires CtxFitsDeadlineWatchdogMint<Ctx>
+[[nodiscard]] DeadlineWatchdog mint_deadline_watchdog(Ctx const&, PreemptionCounter counter,
+                                                      const Policy& policy) noexcept;
+
+class DeadlineWatchdog {
+    // The constructor is private, and the mint is its one friend.  So a
+    // watchdog comes only from a context that owns the Init atom.
+    explicit DeadlineWatchdog(PreemptionCounter counter, const Policy& policy) noexcept
+        : counter_{std::move(counter)},
+          window_{MissLimit{.budget = policy.deadline_miss_budget,
+                            .window = BootReading::span_type{uint64_t{policy.watchdog_window_sec} * 1000000000}}} {
+        // The body is empty on purpose. No thread records yet when the
+        // watchdog is built, so the first observation of a claim captures
+        // the baseline. A closed window is that pending state.
+    }
+
+    template <::foundation::effects::IsCtx Ctx>
+        requires CtxFitsDeadlineWatchdogMint<Ctx>
+    friend DeadlineWatchdog mint_deadline_watchdog(Ctx const&, PreemptionCounter counter,
+                                                   const Policy& policy) noexcept;
+
+public:
+    // The verdict of the time since the last window opened, for the claim of the
+    // thread that records now, or for no claim.
+    //
+    // The clock read is the boot clock rather than the monotonic clock,
+    // because a host suspend freezes the monotonic clock. The window
+    // would then never close and the verdict would stay at
+    // InsufficientData for as long as the host stayed asleep.
+    //
+    // A policy that is off reads no clock and no file.
+    template <::foundation::effects::IsCtx Ctx>
+        requires CtxFitsDeadlineWatchdog<Ctx>
+    [[nodiscard]] TimedVerdict observe(Ctx const& ctx, RecordingClaim recorder) noexcept {
+        if (window_.is_off()) return TimedVerdict{};
+        auto const read_clock = [&ctx]() noexcept {
+            // The reader is new on each call, so its clamp never replaces a
+            // reading.
+            auto const boot_clock = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Boot>(ctx);
+            return ClockResult{boot_clock.read(
+                ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx))};
+        };
+        return window_.judge(take_look(
+            read_clock, [this, &ctx, recorder]() noexcept -> CountResult { return counter_.read(ctx, recorder); }));
     }
 
     // Call this after changing the scheduling class, so the next
     // window is measured against the new class rather than the old.
-    void reset() noexcept {
-        window_start_ = ::fixy::Option<BootReading>{};
-        baseline_count_ = 0;
-        latest_count_ = 0;
-    }
+    void reset() noexcept { window_.close(); }
 
-    CRUCIBLE_PURE uint64_t baseline_count() const noexcept { return baseline_count_; }
-    CRUCIBLE_PURE uint64_t latest_count() const noexcept { return latest_count_; }
-    // The boot-clock reading that opened the window, or no value before the
-    // first observation.
-    [[nodiscard]] ::fixy::Option<BootReading> window_start() const noexcept { return window_start_; }
-    CRUCIBLE_PURE uint32_t miss_budget() const noexcept { return miss_budget_; }
-    CRUCIBLE_PURE uint64_t window_ns() const noexcept { return window_ns_; }
-
-    // The preemptions since the start of the open window.  An observation
-    // keeps the latest count at or above the baseline.
-    CRUCIBLE_PURE uint64_t misses_in_window() const noexcept {
-        return ::fixy::saturating_sub<uint64_t>(latest_count_, baseline_count_);
-    }
+    // The open window, with the limit of the policy.
+    [[nodiscard]] PreemptionWindow const& window() const& noexcept { return window_; }
+    void window() const&& = delete("the window of a temporary watchdog ends at the end of the full expression");
 
     DeadlineWatchdog(const DeadlineWatchdog&) =
         delete("DeadlineWatchdog owns rolling-window state — copying would shadow window with stale data");
@@ -269,45 +354,15 @@ public:
     ~DeadlineWatchdog() noexcept = default;
 
 private:
-#if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
-    // Opens a window at reading, with count as its baseline.
-    void open_window_(BootReading const& reading, uint64_t count) noexcept {
-        window_start_ = ::fixy::Option<BootReading>::some(reading);
-        baseline_count_ = count;
-        latest_count_ = count;
-    }
-
-    // The count of the preemptions of the dispatcher thread of the source,
-    // or none for a watchdog with no source and for a source with no
-    // counter.  The read frame of the Box of the source gives the count as
-    // a value.
-    [[nodiscard]] ::fixy::Option<uint64_t> read_preemptions_() const noexcept {
-        return senses_.match(
-            [](::fixy::Box<::crucible::perf::Senses> const& senses) noexcept {
-                return ::foundation::core::with_view(senses, [](::crucible::perf::Senses const& source) noexcept {
-                    return source.sched_switch().map(
-                        [](::fixy::Ref<::crucible::perf::SchedSwitch const> sched) noexcept {
-                            return sched->preemptions();
-                        });
-                });
-            },
-            []() noexcept { return ::fixy::Option<uint64_t>{}; });
-    }
-#endif
-
-    WatchdogSource senses_{};
-    uint32_t miss_budget_ = 0;
-    uint64_t window_ns_ = 0;
-    ::fixy::Option<BootReading> window_start_{};
-    uint64_t baseline_count_ = 0;
-    uint64_t latest_count_ = 0;
+    PreemptionCounter counter_{};
+    PreemptionWindow window_;
 };
 
 template <::foundation::effects::IsCtx Ctx>
     requires CtxFitsDeadlineWatchdogMint<Ctx>
-[[nodiscard]] constexpr DeadlineWatchdog mint_deadline_watchdog(Ctx const&, WatchdogSource senses,
-                                                                const Policy& policy) noexcept {
-    return DeadlineWatchdog{std::move(senses), policy};
+[[nodiscard]] DeadlineWatchdog mint_deadline_watchdog(Ctx const&, PreemptionCounter counter,
+                                                      const Policy& policy) noexcept {
+    return DeadlineWatchdog{std::move(counter), policy};
 }
 
 // The order a caller steps through after a Downgrade verdict. The

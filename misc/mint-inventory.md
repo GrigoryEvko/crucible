@@ -65,7 +65,8 @@ that the axis does not apply to the row.
 | `mint_validated_op(crucible::TraceRing::ValidatedEntry, crucible::SealedRecords<T0_0>&)` | `include/crucible/ValidatedOp.h` | Y | Y | Y | Y | token | · | HS14: 14 |
 | `mint_validated_op(crucible::TraceRing::ValidatedEntry, foundation::core::ViewMut<crucible::TensorMeta, T0_0, T0_1>&&)` | `include/crucible/ValidatedOp.h` | Y | Y | Y | Y | token | · | HS14: 14 |
 | `mint_vigil` | `include/crucible/Vigil.h` | Y | - | Y | Y | ctx | Y | HS14: 15 |
-| `mint_vigil_with_deadline_watchdog` | `include/crucible/Vigil.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
+| `mint_vigil_with_deadline_watchdog(const T0_0&, crucible::Vigil::Config&&, const foundation::os::RootSetRef&, crucible::warden::Policy)` | `include/crucible/Vigil.h` | Y | - | Y | Y | ctx | Y | HS14: 3 |
+| `mint_vigil_with_deadline_watchdog(const T0_0&, crucible::Vigil::Config&&, const foundation::os::RootSetRef&, crucible::warden::Policy, const crucible::warden::ThreadFolder&)` | `include/crucible/Vigil.h` | Y | - | Y | Y | ctx | Y | HS14: 3 |
 
 ## include/crucible/cipher/
 
@@ -165,7 +166,7 @@ that the axis does not apply to the row.
 
 | mint | site | nd | cx | ne | rq | cb | fit | HS14 |
 |---|---|---|---|---|---|---|---|---|
-| `mint_deadline_watchdog` | `include/crucible/warden/DeadlineWatchdog.h` | Y | Y | Y | Y | ctx | Y | HS14: 7 |
+| `mint_deadline_watchdog` | `include/crucible/warden/DeadlineWatchdog.h` | Y | - | Y | Y | ctx | Y | HS14: 7 |
 | `mint_hardening` | `include/crucible/warden/Hardening.h` | Y | - | Y | Y | ctx | Y | HS14: 4 |
 | `mint_hot_region_registry_handle` | `include/crucible/warden/Registry.h` | Y | Y | Y | Y | ctx | Y | HS14: 3 |
 | `mint_quarantine_policy` | `include/crucible/warden/Quarantine.h` | Y | Y | Y | Y | ctx | Y | HS14: 7 |
@@ -519,5 +520,5 @@ that the axis does not apply to the row.
 
 | layer | mints | ctx | token | member | ctx with no fit | under the HS14 floor |
 |---|---|---|---|---|---|---|
-| crucible (`include/crucible/`) | 86 | 49 | 29 | 8 | 0 | 0 |
+| crucible (`include/crucible/`) | 87 | 50 | 29 | 8 | 0 | 0 |
 | substrate (`include/foundation/`, `include/fixy/`) | 270 | 109 | 156 | 5 | 0 | 0 |
