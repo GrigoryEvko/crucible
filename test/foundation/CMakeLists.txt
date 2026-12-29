@@ -9401,6 +9401,9 @@ foundation_neg_compile_test(neg_core_find_if_keeps_a_view_for_its_next_call
 foundation_neg_compile_test(neg_core_find_if_union_keeps_a_view_for_its_next_call
   "use of deleted function .void foundation::core::find_if\\(View<T, Extent>, Predicate\\)"
   "refuses a View or a Ref that the body holds by value and that its call can change")
+foundation_neg_compile_test(neg_core_find_if_two_templates_hide_which_call_runs
+  "use of deleted function .void foundation::core::find_if\\(View<T, Extent>, Predicate\\)"
+  "refuses a View or a Ref that the body holds by value and that its call can change")
 foundation_neg_compile_test(neg_core_lower_bound_key_keeps_a_view_for_its_next_call
   "use of deleted function .void foundation::core::find_lower_bound_by_key\\(View<T, Extent>, Key, Probe\\)"
   "refuses a View or a Ref that the body holds by value and that its call can change")

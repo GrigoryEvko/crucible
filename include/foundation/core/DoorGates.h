@@ -117,7 +117,8 @@ struct CallFacts final {
     // A call that is not const, an implicit conversion that is not const, which can give a
     // pointer to a function, or a base that no query can read.
     bool has_writing_call = false;
-    // The const calls and the static calls.
+    // The const calls, the static calls and the implicit conversions.  A call can run each
+    // of them.
     std::size_t functions = 0;
     std::size_t templates = 0;
 };
@@ -138,9 +139,9 @@ struct CallFacts final {
         } else if (is_call) {
             ++facts.functions;
             if (!std::meta::is_const(member) && !std::meta::is_static_member(member)) facts.has_writing_call = true;
-        } else if (std::meta::is_conversion_function(member) && !std::meta::is_const(member)
-                   && !std::meta::is_explicit(member)) {
-            facts.has_writing_call = true;
+        } else if (std::meta::is_conversion_function(member) && !std::meta::is_explicit(member)) {
+            ++facts.functions;
+            if (!std::meta::is_const(member)) facts.has_writing_call = true;
         }
     }
     std::vector<std::meta::info> const bases = std::meta::bases_of(type, context);
@@ -178,9 +179,14 @@ public:
 };
 
 // True when the call of a body that is not const is one of its const calls.  Then a const
-// object of the body runs the same function.  No class derives from a final class, so its
-// one call template passes only alone.  Such a template with an explicit object parameter
-// runs its instance for a const object.
+// object of the body runs the same function.
+//
+// A call template passes only as the single call of its class.  It can take its own object
+// as a parameter and name the class of that object in its constraint, and neither a query
+// nor the rival sees such a template.  So beside a second call, no question tells which of
+// the two runs, and the answer is no.  No class derives from a final class or a union.  Its
+// template can take its own object when it also takes a volatile one, and the answer is no
+// then too.
 template <class Body, class... Arguments>
 [[nodiscard]] consteval bool is_const_call_its_call_() {
     constexpr CallFacts facts = call_facts_of_(std::meta::dealias(^^Body));
@@ -188,8 +194,10 @@ template <class Body, class... Arguments>
         return false;
     } else if constexpr (facts.templates == 0) {
         return true;
-    } else if constexpr (std::is_final_v<Body>) {
-        return facts.templates == 1 && facts.functions == 0;
+    } else if constexpr (facts.templates + facts.functions != 1) {
+        return false;
+    } else if constexpr (std::is_final_v<Body> || std::is_union_v<Body>) {
+        return !::foundation::linear::LentCall<Body const volatile&, Arguments...>;
     } else {
         return ConstCallRival<Body, Arguments...>::wins_();
     }
@@ -227,9 +235,12 @@ template <class Body, class... Arguments>
 //
 // A class with a View and with a call that is not const stays as it is, so the gate refuses
 // it, also when it has a const call too.  The const call can be another function, and the
-// door must not run it in place of the call that the caller means.  The gate also refuses a
-// View in std::not_fn or in std::bind_front, which take their own object for writing.  A
-// lambda takes their place.
+// door must not run it in place of the call that the caller means.  So the gate also refuses
+// a class with a View where no query tells which call runs: a call template beside a second
+// call or beside an implicit conversion.  It refuses a View in std::not_fn or in
+// std::bind_front too, which take their own object for writing.  Two forms cure each of
+// them: the class holds its View as a const member, or a lambda captures the body and
+// calls it.
 template <class Body, class... Arguments>
 using repeat_body_t = std::conditional_t<detail::runs_as_const_<std::remove_reference_t<Body>, Arguments...>(),
                                          std::remove_reference_t<Body> const, std::remove_reference_t<Body>>;

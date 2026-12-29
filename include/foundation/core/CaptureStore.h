@@ -1348,7 +1348,8 @@ constexpr void call_with_arguments_(Body&& body,
     "foundation/core/CaptureStore.h).  A CallRef hides the captures of its callable, so give the door the "      \
     "callable itself, and capture no CallRef.  A door that calls its body many times also refuses a View or a "  \
     "Ref that the body holds by value and that its call can change: make each call const, or name a const View " \
-    "outside the body and capture that name.  The door also lends no element that can keep a borrow of a "       \
+    "outside the body and capture that name.  A class holds such a View as a const member, also a class with "   \
+    "two const call templates.  The door also lends no element that can keep a borrow of a "                     \
     "local of the body: give the element its value with set or exchange (LentElement of "                        \
     "foundation/core/CaptureStore.h).  The same holds for an argument that the door forwards to "                \
     "the body: " CRUCIBLE_LENT_ARGUMENT_CURE

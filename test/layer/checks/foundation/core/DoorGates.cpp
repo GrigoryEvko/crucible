@@ -498,9 +498,9 @@ static_assert(!lists_entries_v<KeepsItsView<::foundation::os::Visit>>
 
 // The const bodies that a caller of another project writes, each with a View by value: a
 // pack of parameters, an explicit const object, a template of a final class, two
-// templates, and a conversion beside the call.  Reflection reads the const of no template,
-// so each door asks the call with its own arguments (ConstCallRival), and it runs the const
-// call (repeat_body_t).
+// templates over a const View, and an explicit conversion beside the call.  Reflection reads
+// the const of no template, so each door asks the call with its own arguments
+// (ConstCallRival), and it runs the const call (repeat_body_t).
 template <class Result>
 [[maybe_unused]] auto take_a_pack() noexcept {
     View<int const> const start{};
@@ -521,9 +521,9 @@ struct ReadsAtTheEnd final {
     View<int const> seen{};
     Result operator()(auto&&... /*lent*/) const noexcept { return give_a_result<Result>(); }
 };
-template <class Result>
+template <class Result, class Seen>
 struct ReadsOneOrMore {
-    View<int const> seen{};
+    Seen seen{};
     Result operator()(auto&& /*lent*/) const noexcept { return give_a_result<Result>(); }
     Result operator()(auto&& /*first*/, auto&& /*second*/, auto&&... /*rest*/) const noexcept {
         return give_a_result<Result>();
@@ -539,7 +539,8 @@ template <class Result, class Door>
 consteval bool takes_each_const_body(Door door) {
     return door.template operator()<decltype(take_a_pack<Result>())>()
         && door.template operator()<decltype(take_itself_as_const<Result>())>()
-        && door.template operator()<ReadsAtTheEnd<Result>>() && door.template operator()<ReadsOneOrMore<Result>>()
+        && door.template operator()<ReadsAtTheEnd<Result>>()
+        && door.template operator()<ReadsOneOrMore<Result, View<int const> const>>()
         && door.template operator()<ReadsAndConverts<Result>>();
 }
 static_assert(takes_each_const_body<bool>([]<class Body> { return scans_v<Body>; }));
@@ -643,6 +644,45 @@ static_assert(!walks_fields_v<CountsTheFieldsOfEachType>);
 }
 static_assert(!scans_v<decltype(move_a_cursor())> && !scans_v<decltype(move_a_cursor_of_each_kind())>);
 static_assert(StoringRepeatBody<decltype(move_a_cursor()), int const&>);
+
+// No question tells which call runs when a class has a call template beside a second call
+// or beside an implicit conversion, so each door refuses such a class with a View.  A body
+// here can run one call as it is and another one as const: two templates that take their
+// own object and name its class, a template beside a conversion, which could give a function,
+// and a template of a final class that takes its own object.
+struct NamesItsOwnClass {
+    View<int const> seen{};
+    template <class Self>
+        requires std::same_as<Self, NamesItsOwnClass>
+    bool operator()(this Self& self, int const& /*number*/) noexcept {
+        return self.seen.size() != 0;
+    }
+    template <class Self>
+        requires std::same_as<Self, NamesItsOwnClass const>
+    bool operator()(this Self& /*self*/, int const& /*number*/) noexcept {
+        return true;
+    }
+};
+struct ConvertsBesideATemplate final {
+    View<int const> seen{};
+    bool operator()(auto const& /*number*/) const noexcept { return true; }
+    operator bool() const noexcept { return seen.size() != 0; }
+};
+struct TakesItselfAtTheEnd final {
+    View<int const> seen{};
+    bool operator()(this auto& self, int const& /*number*/) noexcept { return self.seen.size() != 0; }
+};
+static_assert(!runs_as_const_v<NamesItsOwnClass> && !scans_v<NamesItsOwnClass>);
+static_assert(!runs_as_const_v<ConvertsBesideATemplate> && !scans_v<ConvertsBesideATemplate>);
+static_assert(!runs_as_const_v<TakesItselfAtTheEnd> && !scans_v<TakesItselfAtTheEnd>);
+// Two const templates meet the same answer.  A const View in the class is the cure, as the
+// const bodies above show, and so is a lambda that captures the body and calls it.
+using TwoTemplates = ReadsOneOrMore<bool, View<int const>>;
+[[maybe_unused]] inline auto wrap_a_body(TwoTemplates body) noexcept {
+    return [body](int const& number) noexcept { return body(number); };
+}
+static_assert(!scans_v<TwoTemplates> && scans_v<ReadsOneOrMore<bool, View<int const> const>>);
+static_assert(scans_v<decltype(wrap_a_body(TwoTemplates{}))>);
 
 }  // namespace detail::door_gates_checks
 
