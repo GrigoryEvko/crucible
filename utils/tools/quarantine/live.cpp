@@ -333,7 +333,8 @@
 //     bytes it could name, and a body that returns a count or a moved element borrows none
 //     of them.  So each call between the local and the object must prove its borrow
 //     (is_sure_borrow): by a mark, by a door of an object that can hold no borrow, by a door
-//     of a View or a Ref, or by a value that goes into the result.  Each other chain gives no
+//     of a View or a Ref, by a constructor that makes a View or a Ref from another one, or by
+//     a value that goes into the result.  Each other chain gives no
 //     finding, as a free function with no mark that returns a View of its argument, or a
 //     constructor with no mark (fail open).  The kind stale-borrow keeps its reading of the
 //     types for a holder that is a local.
@@ -2666,11 +2667,16 @@ private:
     // True when the types prove that the result borrows an argument with no mark (the
     // borrows of a local).  A door of an object that can hold no borrow gives a borrow of
     // that object, and a door of a View or a Ref gives a borrow of its target.  An object
-    // that a door consumes gives a borrow that it holds.  A result that can hold an object
-    // of the class of a value takes the value into itself, as some() does.
+    // that a door consumes gives a borrow that it holds.  A constructor of a View or a Ref
+    // takes its target from the View or the Ref that it gets, as the View of a run does
+    // from the View of a run with a fixed count.  A result that can hold an object of the
+    // class of a value takes the value into itself, as some() does.
     static bool is_sure_borrow(tree callee, int index, tree result, tree held, tree parameter) {
         if (callee == NULL_TREE || held == NULL_TREE) {
             return false;
+        }
+        if (index > 0 && DECL_CONSTRUCTOR_P(callee) && is_borrow_class(held) && is_borrow_class(DECL_CONTEXT(callee))) {
+            return true;
         }
         if (index == 0 && DECL_IOBJ_MEMBER_FUNCTION_P(callee) && !DECL_CONSTRUCTOR_P(callee)) {
             bool const is_consumed = FUNCTION_RVALUE_QUALIFIED(TREE_TYPE(callee));

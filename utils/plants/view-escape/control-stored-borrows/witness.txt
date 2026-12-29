@@ -45,6 +45,16 @@ finding second_names quarantine raw-pointer-object src/second_names.cpp:34:18 | 
 finding second_names quarantine raw-pointer-object src/second_names.cpp:48:17 | pointer
 finding second_names quarantine raw-pointer-object src/second_names.cpp:68:17 | pointer
 
+# In the unit whole_stores a call takes a View of the caller by reference and a View of a
+# local, and no body keeps the second one there.  A body compares the two counts, one makes
+# the place shorter, and one adds the numbers.  A View of the caller goes into the place,
+# and a View of a local goes into a local.  A reading of the types alone refuses the first
+# two.
+
+compile whole_stores src/whole_stores.cpp
+flag whole_stores -freflection
+exit whole_stores pass
+
 # An object of an empty class goes to a call as a tag, and the result names no
 # object, so a constructor that keeps the result keeps no borrow.
 

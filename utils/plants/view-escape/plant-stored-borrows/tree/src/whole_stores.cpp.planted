@@ -1,0 +1,69 @@
+// A call takes a View of the caller by reference and a View of a local, and a body stores
+// the second one as a whole object in the first one.  The local array has a fixed count, so
+// its View changes into the View of a run at the call.  The body is a free function, one
+// behind a second one, a template, a member function, an exchange of the two and the door
+// fill of an Option.
+#include <foundation/core/Array.h>
+#include <foundation/core/Choice.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using View = fc::View<int const>;
+using Numbers = fc::FixedArray<int, 4>;
+
+struct Writer {
+    unsigned long count = 0;
+
+    void put(View& place, View value) noexcept {
+        place = value;
+        ++count;
+    }
+};
+
+inline void put(View& place, View value) noexcept { place = value; }
+inline void put_behind(View& place, View value) noexcept { put(place, value); }
+template <class T>
+void put_any(T& place, T value) noexcept {
+    place = value;
+}
+inline void exchange(View& left, View& right) noexcept {
+    View const kept = left;
+    left = right;
+    right = kept;
+}
+
+void store_in_a_callee(View& out) noexcept {
+    Numbers const local{};
+    put(out, local.view());
+}
+
+void store_behind_two_bodies(View& out) noexcept {
+    Numbers const local{};
+    put_behind(out, local.view());
+}
+
+void store_in_a_template(View& out) noexcept {
+    Numbers const local{};
+    put_any<View>(out, local.view());
+}
+
+void store_in_a_member_function(View& out) noexcept {
+    Numbers const local{};
+    Writer writer{};
+    writer.put(out, local.view());
+}
+
+void store_by_an_exchange(View& out) noexcept {
+    Numbers const local{};
+    View held = local.view();
+    exchange(out, held);
+}
+
+void fill_an_option(fc::Option<View>& out) noexcept {
+    Numbers const local{};
+    out.fill(local.view());
+}
+
+}  // namespace planted

@@ -173,6 +173,22 @@ finding second_names view-escape stored-borrow src/second_names.cpp:118:34 | bor
 finding second_names view-escape stored-borrow src/second_names.cpp:128:36 | borrow of the local local into the object of the member function
 finding second_names view-escape stored-borrow src/second_names.cpp:137:30 | borrow of the local local into the parameter out
 
+# In the unit whole_stores a call takes a View of the caller by reference and a View of a
+# local, and a body stores the second one as a whole object: a free function (39), one
+# behind a second one (44), a template (49), a member function (55), an exchange of the two
+# (61), and the door fill of an Option (66).  The View of a run with a fixed count changes
+# into the View of a run at the call.  A reading that takes this change for a guess gives
+# no line.
+compile whole_stores src/whole_stores.cpp errors=whole_stores
+flag whole_stores -freflection
+exit whole_stores fail
+finding whole_stores view-escape stored-borrow src/whole_stores.cpp:39:8 | borrow of the local local into the parameter out
+finding whole_stores view-escape stored-borrow src/whole_stores.cpp:44:15 | borrow of the local local into the parameter out
+finding whole_stores view-escape stored-borrow src/whole_stores.cpp:49:18 | borrow of the local local into the parameter out
+finding whole_stores view-escape stored-borrow src/whole_stores.cpp:55:15 | borrow of the local local into the parameter out
+finding whole_stores view-escape stored-borrow src/whole_stores.cpp:61:13 | borrow of the local local into the parameter out
+finding whole_stores view-escape stored-borrow src/whole_stores.cpp:66:13 | borrow of the local local into the parameter out
+
 # A closure stores a borrow of its own parameter by value or of its own local
 # into an object of its caller that it captures by reference: an arm of an
 # rvalue match of an Option that stores into a keeper (41), a generic arm (52),

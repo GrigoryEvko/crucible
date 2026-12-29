@@ -1,0 +1,57 @@
+// A call takes a View of the caller by reference and a View of a local, and no body keeps
+// the second one there.  A body compares the two counts, one makes the first View shorter by
+// the count of the second one, as a cursor over a text does, and one reads the number of
+// the local through the View.  A View of the caller goes into the place in each way that
+// the unit of the plant has, and a View of a local goes into a local.
+#include <foundation/core/Array.h>
+#include <foundation/core/Choice.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using View = fc::View<int const>;
+using Numbers = fc::FixedArray<int, 4>;
+
+inline void put(View& place, View value) noexcept { place = value; }
+inline bool has_count_of(View& place, View value) noexcept { return place.size() == value.size(); }
+inline bool take_as_many(View& rest, View word) noexcept {
+    if (rest.size() < word.size()) return false;
+    rest = rest.suffix_after(word.size());
+    return true;
+}
+inline void add_to(int& sum, View value) noexcept {
+    for (int const number : value)
+        sum += number;
+}
+
+bool compare_the_counts(View& out) noexcept {
+    Numbers const local{};
+    return has_count_of(out, local.view());
+}
+
+bool make_the_place_shorter(View& out) noexcept {
+    Numbers const word{};
+    return take_as_many(out, word.view());
+}
+
+void add_the_numbers(int& sum) noexcept {
+    Numbers const local{};
+    add_to(sum, local.view());
+}
+
+inline void store_a_view_of_the_caller(View& out, fc::Option<View>& option, View value) noexcept {
+    put(out, value);
+    option.fill(value);
+}
+
+unsigned long store_in_a_local() noexcept {
+    Numbers const local{};
+    View kept{};
+    put(kept, local.view());
+    fc::Option<View> option{fc::none};
+    option.fill(local.view());
+    return kept.size() + (option.is_some() ? 1U : 0U);
+}
+
+}  // namespace planted
