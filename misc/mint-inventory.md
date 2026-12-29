@@ -100,7 +100,7 @@ that the axis does not apply to the row.
 | `mint_incast_controller` | `include/crucible/cntp/IncastControlRuntime.h` | Y | Y | Y | Y | ctx | Y | HS14: 3 |
 | `mint_mtls_config` | `include/crucible/cntp/MtlsTransport.h` | Y | Y | Y | Y | token | · | HS14: 2 |
 | `mint_path_swap_plan` | `include/crucible/cntp/PathSwap.h` | Y | Y | Y | · | token | · | HS14: 6 |
-| `mint_path_swapper` | `include/crucible/cntp/PathSwap.h` | Y | Y | Y | Y | ctx | Y | HS14: 12 |
+| `mint_path_swapper` | `include/crucible/cntp/PathSwap.h` | Y | Y | Y | Y | ctx | Y | HS14: 13 |
 | `mint_reed_solomon` | `include/crucible/cntp/Fec.h` | Y | Y | Y | Y | token | · | HS14: 2 |
 | `mint_resource_limit` | `include/crucible/cntp/Backpressure.h` | Y | Y | Y | Y | token | · | HS14: 2 |
 | `mint_resource_pressure` | `include/crucible/cntp/Backpressure.h` | Y | Y | Y | Y | token | · | HS14: 2 |
@@ -226,7 +226,7 @@ that the axis does not apply to the row.
 | `mint_endpoint` | `include/fixy/channels/Endpoint.h` | Y | Y | Y | Y | ctx | Y | HS14: 12 |
 | `mint_mpmc_stage_from_endpoints` | `include/fixy/channels/StageEndpointBridge.h` | Y | Y | Y | Y | ctx | Y | HS14: 2 |
 | `mint_reader_runtime_session` | `include/fixy/channels/SwmrSession.h` | Y | Y | Y | Y | ctx | Y | HS14: 3 |
-| `mint_recording_endpoint` | `include/fixy/channels/EndpointMint.h` | Y | Y | Y | Y | token | · | HS14: 4 |
+| `mint_recording_endpoint` | `include/fixy/channels/EndpointMint.h` | Y | Y | Y | Y | token | · | HS14: 5 |
 | `mint_stage_from_endpoints` | `include/fixy/channels/StageEndpointBridge.h` | Y | Y | Y | Y | ctx | Y | HS14: 2 |
 | `mint_substrate_session` | `include/fixy/channels/SubstrateSessionBridge.h` | Y | Y | Y | Y | ctx | Y | HS14: 20 |
 | `mint_swmr_stage_from_endpoint` | `include/fixy/channels/StageEndpointBridge.h` | Y | Y | Y | Y | ctx | Y | HS14: 2 |
@@ -253,8 +253,8 @@ that the axis does not apply to the row.
 | `mint_held_take_key` | `include/fixy/concurrent/HugePageBroker.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_huge_page_broker` | `include/fixy/concurrent/HugePageBroker.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_lanes_channel` | `include/fixy/concurrent/PermissionedChannel.h` | Y | - | Y | Y | token | · | HS14: 6 |
-| `mint_merge(foundation::effects::Alloc, foundation::effects::cap::Nondet, typename T0_0::producer_count, T0_2&&, T0_3&&)` | `include/fixy/concurrent/MergeChannel.h` | Y | - | Y | Y | token | · | HS14: 25 |
-| `mint_merge(foundation::effects::Alloc, typename T0_0::producer_count, T0_2&&)` | `include/fixy/concurrent/MergeChannel.h` | Y | - | Y | Y | token | · | HS14: 25 |
+| `mint_merge(foundation::effects::Alloc, foundation::effects::cap::Nondet, typename T0_0::producer_count, T0_2&&, T0_3&&)` | `include/fixy/concurrent/MergeChannel.h` | Y | - | Y | Y | token | · | HS14: 27 |
+| `mint_merge(foundation::effects::Alloc, typename T0_0::producer_count, T0_2&&)` | `include/fixy/concurrent/MergeChannel.h` | Y | - | Y | Y | token | · | HS14: 27 |
 | `mint_mpmc_stage` | `include/fixy/concurrent/Stage.h` | Y | Y | Y | Y | ctx | Y | HS14: 2 |
 | `mint_parallel_for` | `include/fixy/concurrent/Spawn.h` | Y | - | Y | Y | ctx | Y | HS14: 24 |
 | `mint_parallel_for_n` | `include/fixy/concurrent/Spawn.h` | Y | - | Y | Y | ctx | Y | HS14: 12 |
