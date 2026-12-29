@@ -367,6 +367,19 @@ public:
         return torch::autograd::impl::grad_fn_unsafe(*tensor_);
     }
 
+    // The count of the objects that hold the storage of a defined tensor: each
+    // tensor on it, and its object of Python when has_storage_object() holds.  A
+    // storage has that object from the first untyped_storage() on, and keeps it as
+    // long as it lives.
+    [[nodiscard]] uint64_t storage_use_count() const noexcept {
+        CRUCIBLE_PRE(is_defined());
+        return tensor_->storage().use_count();
+    }
+    [[nodiscard]] bool has_storage_object() const noexcept {
+        CRUCIBLE_PRE(is_defined());
+        return storage_().pyobj_slot()->load_pyobj() != nullptr;
+    }
+
     // The one element of a wrapped number, of the element type T of its
     // scalar type.  The data of a wrapped number is on the host.  The caller
     // tests the scalar type first, so the typed read of PyTorch, which checks

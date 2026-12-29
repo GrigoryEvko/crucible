@@ -1987,6 +1987,28 @@ inline constexpr uint32_t kTagNone = 3;
         && meta.data_ptr.is_none();
 }
 
+// True for the record of a tensor with no element, such as torch.zeros(0) and
+// x[:, :0].  PyTorch gives it no data address, also when its storage has bytes, so
+// the trace gives it no slot.  Linear in the rank.
+[[nodiscard]] static bool has_no_element(crucible::TensorMeta const& meta) noexcept {
+    if (!meta.data_ptr.is_none()) return false;
+    for (uint8_t axis = 0; axis < meta.ndim; ++axis) {
+        if (crucible::raw_tensor_dim(meta.sizes[axis]) == 0) return true;
+    }
+    return false;
+}
+
+// The slot of a tensor of an op among the values of a region of slot_count slots
+// (RegionValues).  The trace gives a tensor with no element no slot.  All of them share
+// the one slot after the slots of the plan, where the storage and the view tell two of
+// them apart (is_same_value).  None for another tensor with no slot.
+[[nodiscard]] static ::fixy::Option<uint32_t> value_slot_of(uint32_t slot, crucible::TensorMeta const& meta,
+                                                            uint32_t slot_count) noexcept {
+    if (slot < slot_count) return ::fixy::some(slot);
+    if (has_no_element(meta)) return ::fixy::some(slot_count);
+    return ::fixy::none;
+}
+
 // The place of a tensor that a call of a plan checks: the rank, the sizes,
 // the strides, the storage offset, the element type, the device and the
 // layout, each as the integer of its PyTorch enum, the negative and the
@@ -2112,9 +2134,18 @@ struct ElementBinding {
     uint32_t input = 0;
 };
 
+// True for two records of one slot that are one value of the region: an equal view, and
+// for two tensors with no element also one storage.  Their slot tells no storage,
+// because they have no data address, and the generation of the storage does.
+[[nodiscard]] static bool is_same_value(crucible::TensorMeta const& now,
+                                        crucible::TensorMeta const& recorded) noexcept {
+    return has_same_view(now, recorded)
+        && (!recorded.data_ptr.is_none() || now.storage_generation == recorded.storage_generation);
+}
+
 // The values of a region.  A slot holds a storage, and the ops of a region
 // read and make views of it, such as x and x.t().  A value is one view of the
-// storage of one slot (has_same_view), so the replay keeps one tensor for
+// storage of one slot (is_same_value), so the replay keeps one tensor for
 // each value.  Two tensors of one value name the same bytes in the same way,
 // so an op can read either one.  An op that writes in place writes the
 // storage, and each value of the slot then reads the new bytes.  An op that
@@ -2139,7 +2170,7 @@ public:
         uint32_t value = *newest_.get(slot).expect("a slot below the slots of the plan");
         while (value != kNoValue) {
             const auto held = values_.get(value).expect("a chain names a value of the list");
-            if (has_same_view(held->view, view)) return ::fixy::some(value);
+            if (is_same_value(held->view, view)) return ::fixy::some(value);
             value = held->older;
         }
         return ::fixy::none;
@@ -2767,14 +2798,36 @@ template <class RefusalAt>
     return CRUCIBLE_REPLAY_DONE;
 }
 
-// ARGUMENT_KIND when an op of the region is refused by its copy, or
-// HIDDEN_TENSOR when that op has a tensor that no record names, with that op in
-// refused_op.  NO_REGION for a region with no plan or no op, or an input or an
-// output past the slots of its plan, else DONE.  Linear in the ops and their
-// records.
+// The ops that read the storage behind an argument, and not only its elements.  They
+// can give elements for an argument with none, such as x[:, :0].as_strided(...).
+// Each other view of a tensor with no element has none.
+inline constexpr ::fixy::FixedArray<::fixy::TextView, 5> kStorageReadOpNames{
+    ::fixy::TextView{"aten::as_strided"}, ::fixy::TextView{"aten::as_strided_copy"},
+    ::fixy::TextView{"aten::as_strided_scatter"}, ::fixy::TextView{"aten::_reshape_alias"},
+    ::fixy::TextView{"aten::_reshape_alias_copy"}};
+
+// True for an op of kStorageReadOpNames with an input that has no element.  Such an
+// input has no slot, so the plan does not know which storage the op reads.  Linear in
+// the names and the inputs.
+[[nodiscard]] static bool reads_storage_of_empty(RecordedOpPod const& pod) noexcept {
+    bool has_empty_input = false;
+    for (uint32_t position = 0; position < pod.num_inputs; ++position)
+        has_empty_input = has_empty_input || has_no_element(input_meta_of(pod, position));
+    if (!has_empty_input) return false;
+    for (::fixy::TextView const name : kStorageReadOpNames) {
+        if (schema_hash_of_name(name).value() == pod.schema_hash) return true;
+    }
+    return false;
+}
+
+// ARGUMENT_KIND when an op of the region is refused by its copy or reads the storage
+// behind a tensor with no element, or HIDDEN_TENSOR when the op has a tensor that no
+// record names, with that op in refused_op.  NO_REGION for a region with no plan or
+// no op, or an input or an output past the slots of its plan that has an element, else
+// DONE.  Linear in the ops and their records.
 [[nodiscard]] static uint32_t check_region_slots(CopiedRegion const& region, RefusedOp& refused_op) noexcept {
     for (RecordedOpPod const& pod : region.ops) {
-        if (pod.is_refused != 0) {
+        if (pod.is_refused != 0 || reads_storage_of_empty(pod)) {
             refused_op = refused_op_of(pod);
             return pod.hides_tensor != 0 ? CRUCIBLE_REPLAY_HIDDEN_TENSOR : CRUCIBLE_REPLAY_ARGUMENT_KIND;
         }
@@ -2783,10 +2836,13 @@ template <class RefusalAt>
     for (RecordedOpPod const& pod : region.ops) {
         for (uint32_t position = 0; position < pod.num_inputs; ++position) {
             if (is_wrapped_input(pod, position)) continue;
-            if (input_slot_of(pod, position) >= region.slot_count) return CRUCIBLE_REPLAY_NO_REGION;
+            if (value_slot_of(input_slot_of(pod, position), input_meta_of(pod, position), region.slot_count).is_none())
+                return CRUCIBLE_REPLAY_NO_REGION;
         }
         for (uint32_t position = 0; position < pod.num_outputs; ++position) {
-            if (output_slot_of(pod, position) >= region.slot_count) return CRUCIBLE_REPLAY_NO_REGION;
+            if (value_slot_of(output_slot_of(pod, position), output_meta_of(pod, position), region.slot_count)
+                    .is_none())
+                return CRUCIBLE_REPLAY_NO_REGION;
         }
     }
     return CRUCIBLE_REPLAY_DONE;
@@ -2938,6 +2994,8 @@ struct CallTensorFacts {
     ::fixy::Option<::fixy::AddressKey> storage{::fixy::none};
     crucible::TensorMeta layout{};
     TensorPlace place{};
+    // The count of the tensors that hold the storage (fill_storage_holders).
+    uint64_t storage_holders = 0;
     bool is_described = false;
 };
 
@@ -2991,6 +3049,65 @@ static void list_released_values(CopiedRegion const& region, BoundSources& sourc
     }
 }
 
+// The record of the tensor with no element at a position of an op, with the storage that
+// it had in the followed forward, or none when the watch did not meet it.  position
+// counts the inputs and then the outputs.  Such a tensor has no slot, so the generation
+// of its storage tells which tensor it is (Vigil::find_watched_empty).
+[[nodiscard]] static ::fixy::Option<crucible::TensorMeta> followed_empty_of(crucible::Vigil const& vigil,
+                                                                            crucible::VigilFgCtx const& fg,
+                                                                            RecordedOpPod const& pod,
+                                                                            uint32_t position) noexcept {
+    crucible::TensorMeta meta = pod.metas.at(tensor_index(position));
+    CRUCIBLE_LET_ELSE(storage, vigil.find_watched_empty(fg, crucible::OpIndex{pod.index}, position), ::fixy::none);
+    if (!storage.is_known()) return ::fixy::none;
+    meta.storage_generation = storage;
+    return ::fixy::some(meta);
+}
+
+// Counts the tensors that hold the storage of a tensor into holders, and gives false for a
+// tensor with no storage that the record path reads.
+//
+// The object of Python of a storage holds it too, and it is no tensor.  Each
+// untyped_storage() makes that object, also one in the trace of the session itself, and
+// the storage then keeps it.  So a buffer that nobody shares can have two holders.
+[[nodiscard]] static bool fill_storage_holders(uint64_t& holders,
+                                               ::fixy::Result<SupportedTensor, TensorKind> minted) noexcept {
+    return std::move(minted).match(
+        [&holders](SupportedTensor tensor) noexcept {
+            if (!tensor.is_defined()) return false;
+            holders = tensor.storage_use_count() - (tensor.has_storage_object() ? 1 : 0);
+            return true;
+        },
+        [](TensorKind) noexcept { return false; });
+}
+
+// The position of the tensor of a call with the storage and the view of an input with no
+// element, or none, such as for a tensor that the program holds in no buffer.  is_only is
+// false when the op could have read another tensor: a second one of the call has both, or
+// a tensor outside of the call holds the storage, such as an attribute or one on a
+// logger.  The program can give that one rows, and no compare of the found one sees it.
+// facts_at gives the facts of the tensor at a position.  Linear in the tensors of the
+// call.
+template <class FactsAt>
+[[nodiscard]] static ::fixy::Option<StorageMatch>
+find_empty_source(CallCounts counts, crucible::TensorMeta const& input, FactsAt&& facts_at) noexcept {
+    ::fixy::Option<StorageMatch> found{::fixy::none};
+    uint64_t sharing_tensors = 0;
+    uint64_t holders = 0;
+    for (uint32_t position = 0; position < counts.tensors; ++position) {
+        if (counts.is_asked(position)) continue;
+        const CallTensorFacts facts = facts_at(position);
+        if (!facts.is_described || facts.layout.storage_generation != input.storage_generation) continue;
+        ++sharing_tensors;
+        holders = facts.storage_holders;
+        if (!has_same_view(facts.layout, input)) continue;
+        found = ::fixy::some(StorageMatch{.position = position, .is_only = found.is_none()});
+    }
+    CRUCIBLE_LET_ELSE(match, std::move(found), ::fixy::none);
+    return ::fixy::some(
+        StorageMatch{.position = match.position, .is_only = match.is_only && holders == sharing_tensors});
+}
+
 // The value of each input and each output of the ops, and the source of each
 // value that no op makes, into out, and DONE.
 //
@@ -3001,7 +3118,9 @@ static void list_released_values(CopiedRegion const& region, BoundSources& sourc
 // (Vigil::read_external_data), and whose view is the view of the input.  No
 // such tensor gives BINDING, such as a view that an op made below depth zero
 // or outside of the record.  Two tensors of the storage give AMBIGUOUS, such
-// as a buffer that views a parameter.  Each argument of the call must be a
+// as a buffer that views a parameter.  The slot of an input with no element tells no
+// storage (value_slot_of), so the storage that it had in the followed forward tells its
+// source (followed_empty_of, find_empty_source).  Each argument of the call must be a
 // source.  returned must be a source itself or a value that an op made, and a
 // result that is neither gives OUTPUT.  So does a view of a tensor of the call:
 // eager gives a view that shares the version counter of its base, and the view
@@ -3043,7 +3162,8 @@ bind_sources_with(CopiedRegion const& region, CallCounts counts, ReturnedTensor 
         .value_count = 0,
         .result_value = 0,
         .result_slot = returned.slot};
-    RegionValues values{alloc, region.slot_count, input_total + output_total + more};
+    // The slot after the last one is the one of the tensors with no element.
+    RegionValues values{alloc, region.slot_count + 1, input_total + output_total + more};
     const StoragePositions storages{alloc, counts.tensors, [&counts, &storage_at](uint32_t position) noexcept {
                                         return counts.is_asked(position)
                                                  ? ::fixy::Option<::fixy::AddressKey>{::fixy::none}
@@ -3062,19 +3182,34 @@ bind_sources_with(CopiedRegion const& region, CallCounts counts, ReturnedTensor 
         for (uint32_t position = 0; position < pod.num_inputs; ++position) {
             // A wrapped number has no slot: the kernel holds its value.
             if (is_wrapped_input(pod, position)) continue;
-            const uint32_t slot = input_slot_of(pod, position);
-            crucible::TensorMeta const view = input_meta_of(pod, position);
+            crucible::TensorMeta view = input_meta_of(pod, position);
+            const uint32_t slot = value_slot_of(input_slot_of(pod, position), view, region.slot_count)
+                                      .expect("the check of the slots passed the op");
+            const bool is_empty = slot == region.slot_count;
+            if (is_empty) {
+                CRUCIBLE_LET_ELSE(followed, followed_empty_of(vigil, fg, pod, position),
+                                  uint32_t{CRUCIBLE_REPLAY_BINDING});
+                view = followed;
+            }
             const ::fixy::Option<uint32_t> known = values.find(slot, view);
             if (known.is_some()) {
                 for (uint32_t const value : known)
                     op_values.inputs.set(tensor_index(position), value);
                 continue;
             }
-            if (pod.external.at(tensor_index(position)) == 0) return CRUCIBLE_REPLAY_BINDING;
-            CRUCIBLE_LET_ELSE(live, vigil.read_external_data(fg, crucible::SlotId{slot}),
-                              uint32_t{CRUCIBLE_REPLAY_BINDING});
-            const ::fixy::AddressKey live_key = live_key_of(live);
-            CRUCIBLE_LET_ELSE(match, storages.find(live_key), uint32_t{CRUCIBLE_REPLAY_BINDING});
+            ::fixy::Option<StorageMatch> matched{::fixy::none};
+            ::fixy::Option<::fixy::AddressKey> live_key{::fixy::none};
+            if (is_empty) {
+                matched = find_empty_source(counts, view, facts_at);
+            } else {
+                if (pod.external.at(tensor_index(position)) == 0) return CRUCIBLE_REPLAY_BINDING;
+                CRUCIBLE_LET_ELSE(live, vigil.read_external_data(fg, crucible::SlotId{slot}),
+                                  uint32_t{CRUCIBLE_REPLAY_BINDING});
+                const ::fixy::AddressKey key = live_key_of(live);
+                matched = storages.find(key);
+                live_key = ::fixy::some(key);
+            }
+            CRUCIBLE_LET_ELSE(match, std::move(matched), uint32_t{CRUCIBLE_REPLAY_BINDING});
             if (!match.is_only) return CRUCIBLE_REPLAY_AMBIGUOUS;
             const uint32_t found = match.position;
             const CallTensorFacts facts = facts_at(found);
@@ -3088,15 +3223,22 @@ bind_sources_with(CopiedRegion const& region, CallCounts counts, ReturnedTensor 
             const SlotSource source{.value = value,
                                     .position = found,
                                     .place = facts.place,
-                                    .storage = is_bound ? ::fixy::Option<::fixy::AddressKey>::some(live_key)
-                                                        : ::fixy::Option<::fixy::AddressKey>{::fixy::none}};
+                                    .storage = is_bound ? live_key : ::fixy::Option<::fixy::AddressKey>{::fixy::none}};
             if (returned.call_position == ::fixy::some(found)) returned_source = ::fixy::some(source);
             bound.sources.set(bound.count, source);
             ++bound.count;
         }
-        for (uint32_t position = 0; position < pod.num_outputs; ++position)
-            op_values.outputs.set(tensor_index(position),
-                                  values.find_or_add(output_slot_of(pod, position), output_meta_of(pod, position)));
+        for (uint32_t position = 0; position < pod.num_outputs; ++position) {
+            crucible::TensorMeta view = output_meta_of(pod, position);
+            const uint32_t slot = value_slot_of(output_slot_of(pod, position), view, region.slot_count)
+                                      .expect("the check of the slots passed the op");
+            if (slot == region.slot_count) {
+                CRUCIBLE_LET_ELSE(followed, followed_empty_of(vigil, fg, pod, pod.num_inputs + position),
+                                  uint32_t{CRUCIBLE_REPLAY_BINDING});
+                view = followed;
+            }
+            op_values.outputs.set(tensor_index(position), values.find_or_add(slot, view));
+        }
         bound.ops.set(op_index, op_values);
         ++op_index;
     }
@@ -4143,7 +4285,8 @@ static void drop_plan(PlanPlace place) noexcept {
         [&block](uint32_t position) noexcept {
             CallTensorFacts facts{};
             facts.is_described =
-                fill_meta_at(facts.layout, block, position) && fill_place_at(facts.place, block, position);
+                fill_meta_at(facts.layout, block, position) && fill_place_at(facts.place, block, position)
+                && fill_storage_holders(facts.storage_holders, mint_supported_tensor(tensor_of_call(block, position)));
             return facts;
         },
         [&block](uint32_t one, uint32_t other) noexcept { return are_same_at(block, one, other); });

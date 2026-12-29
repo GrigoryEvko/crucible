@@ -112,6 +112,16 @@ the prepare that refuses it.  A refused forward runs eagerly.
     convolution         PyTorch picks the kernel of a convolution by the sizes
                         and the flags of each call: oneDNN, or a matrix product
                         when oneDNN is off.  A replay takes the kernel of eager
+    no element          a tensor with no element has no address and no slot.  A
+                        forward starts a cat with one, takes a slice of no
+                        column, or reads two of them with other sizes.  An
+                        argument, a buffer and a result can have no element too.
+                        A buffer that gets rows in place ends the plan, also
+                        beside another tensor with its view: one that an op
+                        makes, a buffer, a parameter or an argument
+                        The prepare refuses a forward that returns one, with
+                        OUTPUT, and one that gives one a size or reads the storage
+                        behind one, with ARGUMENT_KIND
     flags of kernels    deterministic kernels, the count of the threads and
                         oneDNN are flags that a kernel reads at each call, so
                         a replay under another flag gives the bits of eager
@@ -125,6 +135,7 @@ Exit 0 when each check passes, 1 otherwise.
 from __future__ import annotations
 
 import contextlib
+import logging
 import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -149,6 +160,8 @@ torch.set_num_threads(1)
 torch.set_num_interop_threads(1)
 
 SEED = 42
+# A place where a program keeps a tensor that no walk of the pins finds.
+LOG = logging.getLogger("a program with empty tensors")
 # The most iterations of a loop before its region must replay.
 MAX_ITERATIONS = 64
 
@@ -528,6 +541,274 @@ class DoubledParameter(nn.Parameter):
         return result * 2.0 if func is nn.functional.linear else result
 
 
+def join_parts_to_empty(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Join the parts of an activation to a tensor that starts with no element, as a cache of keys does."""
+    kept = torch.zeros(0)
+    for part in lin(source).split(2):
+        kept = torch.cat([kept, part])
+    return kept * 2.0
+
+
+def read_two_empty(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Read two tensors with no element that differ in their sizes alone, so no address tells them apart."""
+    wide, deep = torch.zeros(0, 3), torch.zeros(3, 0)
+    return lin(source) + torch.cat([wide, torch.ones(1, 3)]).sum() + torch.cat([deep, torch.ones(3, 2)], 1).sum()
+
+
+def read_two_views_of_empty(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Join a tensor with no element after the op that gives its transpose, which has its storage and another view."""
+    activation, empty = lin(source), torch.zeros(0, 4)
+    flipped = empty.t()
+    return torch.cat([empty, activation[:, :4]]).sum() + torch.cat([flipped, activation], dim=1)
+
+
+def read_two_empty_types(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Read two tensors with no element of two element types, which decide the type of each result."""
+    whole, real = torch.zeros(0, dtype=torch.int64), torch.zeros(0)
+    kept = torch.cat([whole, torch.ones(2, dtype=torch.int64)]) // 2
+    return lin(source) + kept.sum() + torch.cat([real, torch.ones(2)]).div(2.0).sum()
+
+
+def join_empty_slice(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Join a slice of no column, whose storage has bytes, to the columns after it."""
+    activation = lin(source)
+    return torch.cat([activation[:, :0], activation[:, 2:], source[:, WIDTH:]], dim=1)
+
+
+def write_empty_in_place(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Write a slice of no row in place."""
+    activation = lin(source)
+    activation[4:].mul_(3.0)
+    return activation + 1.0
+
+
+def read_storage_of_empty(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Read the storage behind a slice of no column, after an equal slice of another activation."""
+    first, second = lin(source), torch.relu(source)
+    part, other = first[:, :0], second[:, :0]
+    return part.as_strided((4, WIDTH), (WIDTH, 1)) * 2.0 + other.sum()
+
+
+def add_sum_of_second(lin: nn.Module, source: torch.Tensor, extra: torch.Tensor) -> torch.Tensor:
+    """Add the sum of a second argument, which can have no element."""
+    return lin(source) + extra.sum() + torch.zeros_like(extra).sum()
+
+
+def join_two_arguments(lin: nn.Module, source: torch.Tensor, wide: torch.Tensor, deep: torch.Tensor) -> torch.Tensor:
+    """Join two arguments with no element to other tensors, each along the axis that has no element."""
+    activation = lin(source)
+    return torch.cat([wide, activation]).sum() * 2.0 + torch.cat([deep, activation], dim=1)
+
+
+def join_two_caches(lin: nn.Module, source: torch.Tensor, keys: torch.Tensor, values: torch.Tensor) -> torch.Tensor:
+    """Join two arguments with one view of no element to an activation, as the first step of a cache of keys and values."""
+    activation = lin(source)
+    return torch.cat([keys, activation]) @ torch.cat([values, activation * 2.0]).t()
+
+
+def sum_two_caches(lin: nn.Module, source: torch.Tensor, keys: torch.Tensor, values: torch.Tensor) -> torch.Tensor:
+    """Add the sums of two arguments, each of any count of rows."""
+    return lin(source) + keys[:1].sum() + values[:1].sum()
+
+
+def add_sum_of_kept(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Add the sum of a buffer of the layer, which can have no element."""
+    return lin(source) + lin.kept.sum()
+
+
+def read_first_rows(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Read the rows of one of two buffers with one view, with no name that the forward asks of the buffer."""
+    return lin(source) + lin.first[:1].sum()
+
+
+def read_first_and_second(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Read the rows of a buffer, and then another one with its view."""
+    return lin(source) + lin.first[:1].sum() + lin.second.sum()
+
+
+def join_first(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Join a buffer to an activation, and then read another one with its view."""
+    return torch.cat([lin.first, lin(source)]).sum(0) + lin.second.sum()
+
+
+def make_before_first(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Make a tensor with the view of a buffer, and then read the buffer."""
+    return lin(source) + torch.zeros(0, WIDTH).sum() + lin.first[:1].sum()
+
+
+def slice_before_first(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Take a slice of an activation with the view of a buffer, and then read the buffer."""
+    activation = lin(source)
+    return activation + activation[:0].sum() + lin.first[:1].sum()
+
+
+def read_none_and_first(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Read a parameter with the view of a buffer, and then the buffer."""
+    return lin(source) + lin.none.sum() + lin.first[:1].sum()
+
+
+def read_extra_and_first(lin: nn.Module, source: torch.Tensor, extra: torch.Tensor) -> torch.Tensor:
+    """Read an argument with the view of a buffer, and then the buffer."""
+    return lin(source) + extra.sum() + lin.first[:1].sum()
+
+
+def read_first_and_extra(lin: nn.Module, source: torch.Tensor, extra: torch.Tensor) -> torch.Tensor:
+    """Read a buffer, and then an argument with its view."""
+    return lin(source) + lin.first[:1].sum() + extra[:1].sum()
+
+
+def read_plain_after_made(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Make a tensor with the view of a plain attribute, and then read the attribute, which is no buffer."""
+    return lin(source) + torch.zeros(0, WIDTH).sum() + lin.plain[:1].sum()
+
+
+def read_logged_beside_unread(lin: nn.Module, source: torch.Tensor, unread: torch.Tensor) -> torch.Tensor:
+    """Read a tensor that the walk of the pins does not find, beside an argument with its view that no op reads."""
+    return torch.cat([LOG.empty, lin(source)]).sum(0)
+
+
+def read_plain_and_second(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Read a buffer with the view of a plain attribute, and then the attribute."""
+    return lin(source) + lin.second.sum() + lin.plain[:1].sum()
+
+
+def return_empty(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Return a tensor with no element."""
+    return lin(source)[:, :0]
+
+
+def give_empty_a_size(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Give a tensor with no element the sizes of an activation, and copy the activation into it."""
+    activation = lin(source)
+    return torch.zeros(0).resize_(activation.shape).copy_(activation) * 2.0
+
+
+def make_net_with_empty(compute: Compute) -> Net:
+    """Make a net whose layer has a buffer with no element."""
+    net = Net(compute)
+    net.lin.register_buffer("kept", torch.zeros(0, WIDTH))
+    return net
+
+
+def read_second_rows(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Read the rows of the second one of two buffers."""
+    return lin(source) + lin.second[:1].sum()
+
+
+def read_plain_rows(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Read the rows of a plain attribute, which is no buffer."""
+    return lin(source) + lin.plain[:1].sum()
+
+
+def read_logged_rows(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Read the rows of a tensor on a logger."""
+    return torch.cat([LOG.empty, lin(source)]).sum(0)
+
+
+def read_first_and_flipped(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Read a buffer and its transpose, which is a buffer too."""
+    activation = lin(source)
+    return torch.cat([lin.first, activation]).sum() + torch.cat([lin.flipped, activation.t()], dim=1)
+
+
+def make_net_with_flipped_buffer(compute: Compute) -> Net:
+    """Make a net whose layer has a buffer of no element and its transpose, which have one storage and two views."""
+    net = Net(compute)
+    whole = torch.zeros(0, WIDTH)
+    net.lin.register_buffer("first", whole)
+    net.lin.register_buffer("flipped", whole.t())
+    return net
+
+
+def make_net_with_shared_storage(compute: Compute) -> Net:
+    """Make a net whose layer has two buffers with one storage and one view of no element."""
+    net = Net(compute)
+    whole = torch.zeros(0, WIDTH)
+    net.lin.register_buffer("first", whole)
+    net.lin.register_buffer("second", whole.view(0, WIDTH))
+    return net
+
+
+def make_net_with_shared_attribute(compute: Compute) -> Net:
+    """Make a net whose layer has a buffer of no element, and a plain attribute and a tensor on a logger with its storage and
+    its view."""
+    net = Net(compute)
+    whole = torch.zeros(0, WIDTH)
+    net.lin.register_buffer("first", whole)
+    net.lin.plain, LOG.empty = whole.view(0, WIDTH), whole.view(0, WIDTH)
+    return net
+
+
+def make_net_with_equal_views(compute: Compute) -> Net:
+    """Make a net whose layer has two buffers, a parameter and a plain attribute with one view of no element."""
+    net = Net(compute)
+    net.lin.register_buffer("first", torch.zeros(0, WIDTH))
+    net.lin.register_buffer("second", torch.zeros(0, WIDTH))
+    net.lin.none = nn.Parameter(torch.zeros(0, WIDTH), requires_grad=False)
+    net.lin.plain = torch.zeros(0, WIDTH)
+    # The walk of the pins stops at a logger.
+    LOG.empty = torch.zeros(0, WIDTH)
+    return net
+
+
+def resize_first(model: Net) -> None:
+    """Give the first buffer rows in place."""
+    model.lin.first.resize_(2, WIDTH).fill_(1.0)
+
+
+def move_first(model: Net) -> None:
+    """Give the first buffer the data of another tensor."""
+    model.lin.first.data = torch.ones(2, WIDTH)
+
+
+def resize_logged(_model: Net) -> None:
+    """Give the tensor on the logger rows in place."""
+    LOG.empty.resize_(2, WIDTH).fill_(1.0)
+
+
+def move_logged(_model: Net) -> None:
+    """Give the tensor on the logger the data of another tensor."""
+    LOG.empty.data = torch.ones(2, WIDTH)
+
+
+def resize_second(model: Net) -> None:
+    """Give the second buffer rows in place."""
+    model.lin.second.resize_(2, WIDTH).fill_(1.0)
+
+
+def fill_kept(model: Net) -> None:
+    """Put a buffer with elements in the place of the one with none."""
+    model.lin.kept = torch.ones(2, WIDTH)
+
+
+def make_with_empty(shape: tuple[int, ...]) -> tuple[tuple[torch.Tensor, ...], tuple[torch.Tensor, ...]]:
+    """Return two random inputs, each with a second argument of no element."""
+    return (torch.randn(shape), torch.zeros(0, WIDTH)), (torch.randn(shape), torch.zeros(0, WIDTH))
+
+
+def make_two_empty(shape: tuple[int, ...]) -> tuple[tuple[torch.Tensor, ...], tuple[torch.Tensor, ...]]:
+    """Return two random inputs, each with two arguments of no element that differ in their sizes."""
+    empty = torch.zeros(0, WIDTH), torch.zeros(shape[0], 0)
+    return (torch.randn(shape), *empty), (torch.randn(shape), *empty)
+
+
+def make_empty_caches(shape: tuple[int, ...]) -> tuple[tuple[torch.Tensor, ...], tuple[torch.Tensor, ...]]:
+    """Return two random inputs, each with two arguments of no element and equal sizes."""
+    empty = torch.zeros(0, WIDTH), torch.zeros(0, WIDTH)
+    return (torch.randn(shape), *empty), (torch.randn(shape), *empty)
+
+
+def make_caches_then_rows(shape: tuple[int, ...]) -> tuple[tuple[torch.Tensor, ...], tuple[torch.Tensor, ...]]:
+    """Return two arguments of no element, and then the same with rows in the first of them."""
+    warm, live = make_empty_caches(shape)
+    return warm, (live[0], torch.randn(2, WIDTH), live[2])
+
+
+def make_empty_then_rows(shape: tuple[int, ...]) -> tuple[tuple[torch.Tensor, ...], tuple[torch.Tensor, ...]]:
+    """Return an input whose second argument has no element, and one whose second argument has two rows."""
+    return (torch.randn(shape), torch.zeros(0, WIDTH)), (torch.randn(shape), torch.randn(2, WIDTH))
+
+
 def make_random(shape: tuple[int, ...]) -> tuple[torch.Tensor, torch.Tensor]:
     """Return two random inputs."""
     return torch.randn(shape), torch.randn(shape)
@@ -902,6 +1183,59 @@ class Case(NamedTuple):
 CASES = {
     "base after view": Case(base_after_view),
     "base after view, zeros": Case(square_base_after_view, (WIDTH, WIDTH), make_zero_warm),
+    "no element at the start of a cat": Case(join_parts_to_empty),
+    "no element in two sizes": Case(read_two_empty),
+    "no element in two element types": Case(read_two_empty_types),
+    "no element in two views of one storage": Case(read_two_views_of_empty),
+    "no element in a slice": Case(join_empty_slice),
+    "no element in a write in place": Case(write_empty_in_place),
+    "no element in an argument": Case(add_sum_of_second, make_inputs=make_with_empty),
+    "no element in two arguments": Case(join_two_arguments, make_inputs=make_two_empty),
+    "no element in two arguments with one view": Case(join_two_caches, make_inputs=make_empty_caches),
+    "no element in one of two arguments of the plan": Case(sum_two_caches, make_inputs=make_caches_then_rows,
+                                                           outcome=ReplayOutcome.BINDING),
+    "no element in the argument of the plan alone": Case(add_sum_of_second, make_inputs=make_empty_then_rows,
+                                                         outcome=ReplayOutcome.BINDING),
+    "no element in a buffer": Case(add_sum_of_kept, make_model=make_net_with_empty),
+    "no element in a buffer that gets some": Case(add_sum_of_kept, make_model=make_net_with_empty, change=fill_kept,
+                                                  outcome=ReplayOutcome.STALE),
+    **{f"no element in {title}, {how}": Case(compute, make_model=make_net_with_equal_views, change=change,
+                                             outcome=ReplayOutcome.BINDING, **options)
+       for title, compute, options in (
+           ("a buffer beside another one", read_first_rows, {}),
+           ("a buffer before another one", read_first_and_second, {}),
+           ("a buffer in a cat", join_first, {}),
+           ("a buffer after a tensor of an op", make_before_first, {}),
+           ("a buffer after a slice", slice_before_first, {}),
+           ("a buffer after a parameter", read_none_and_first, {}),
+           ("a buffer after an argument", read_extra_and_first, {"make_inputs": make_with_empty}),
+           ("a buffer before an argument", read_first_and_extra, {"make_inputs": make_with_empty}))
+       for how, change in (("resized", resize_first), ("moved", move_first))},
+    **{f"no element in {title} with one storage": Case(compute, make_model=make_net_with_shared_storage,
+                                                       prepare=ReplayOutcome.AMBIGUOUS)
+       for title, compute in (("the first of two buffers", read_first_rows), ("the second of two buffers", read_second_rows),
+                              ("two buffers", read_first_and_second))},
+    "no element in an attribute with the storage of a buffer": Case(
+        read_plain_rows, make_model=make_net_with_shared_attribute, prepare=ReplayOutcome.AMBIGUOUS),
+    **{f"no element in a tensor of a logger with the storage of a buffer, {how}": Case(
+        read_logged_rows, make_model=make_net_with_shared_attribute, change=change, prepare=ReplayOutcome.AMBIGUOUS)
+       for how, change in (("resized", resize_logged), ("moved", move_logged))},
+    "no element in two views of one buffer": Case(read_first_and_flipped, make_model=make_net_with_flipped_buffer),
+    "no element in a buffer beside another one that gets rows": Case(
+        read_first_rows, make_model=make_net_with_equal_views, change=resize_second),
+    "no element in two buffers with one view": Case(read_first_and_second, make_model=make_net_with_equal_views),
+    "no element in a buffer and an argument with one view": Case(
+        read_first_and_extra, make_inputs=make_with_empty, make_model=make_net_with_equal_views),
+    "no element in an attribute after a tensor of an op": Case(
+        read_plain_after_made, make_model=make_net_with_equal_views, prepare=ReplayOutcome.BINDING),
+    "no element in an attribute after a buffer": Case(
+        read_plain_and_second, make_model=make_net_with_equal_views, prepare=ReplayOutcome.BINDING),
+    "no element in a tensor of a logger beside an unread argument": Case(
+        read_logged_beside_unread, make_inputs=make_with_empty, make_model=make_net_with_equal_views,
+        prepare=ReplayOutcome.BINDING),
+    "no element in the result": Case(return_empty, prepare=ReplayOutcome.OUTPUT),
+    "no element before a read of its storage": Case(read_storage_of_empty, prepare=ReplayOutcome.ARGUMENT_KIND),
+    "no element before a new size": Case(give_empty_a_size, prepare=ReplayOutcome.ARGUMENT_KIND),
     "transpose with a residual": Case(transpose_with_residual, (2, WIDTH, 4)),
     "two views of one activation": Case(two_views),
     "view of a view": Case(view_of_view),
@@ -1169,6 +1503,29 @@ def judge_inference_loop() -> list[str]:
     return problems
 
 
+def judge_new_empty_buffer() -> list[str]:
+    """Put a new buffer with no element in the place of the old one, and look that the later calls replay again.
+
+    The region names the storage of the old buffer, and the prepare takes the one of the forward that it followed.
+    """
+    torch.manual_seed(SEED)
+    model, replays, wrong = make_net_with_equal_views(read_first_and_second).eval(), [], []
+    with CrucibleNative() as ctx, torch.no_grad():
+        ctx.enable_region_replay(model)
+        for turn in range(2):
+            model.lin.first = torch.zeros(0, WIDTH)
+            before = ctx.replay_outcomes[ReplayOutcome.DONE]
+            for call in range(MAX_ITERATIONS):
+                source = torch.randn(4, WIDTH)
+                result = model(source)
+                ctx.flush()
+                with ctx.unrecorded():
+                    wrong += [] if torch.equal(result, read_first_and_second(model.lin, source)) else [(turn, call)]
+            replays.append(ctx.replay_outcomes[ReplayOutcome.DONE] - before)
+    return ([] if all(replays) else [f"{replays} calls replay with the two buffers"]) + (
+        [f"the calls {wrong} are wrong"] if wrong else [])
+
+
 def main() -> int:
     """Run each case and report."""
     problems = []
@@ -1180,6 +1537,7 @@ def main() -> int:
         except RuntimeError as error:
             problems.append(f"{name}: a call of the forward raises {error}")
     problems += [f"loop in inference mode: {line}" for line in judge_inference_loop()]
+    problems += [f"new empty buffer: {line}" for line in judge_new_empty_buffer()]
     for line in problems:
         print(f"  FAIL: {line}")
     if problems:

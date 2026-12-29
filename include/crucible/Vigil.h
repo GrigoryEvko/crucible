@@ -981,7 +981,8 @@ public:
     // know which value of the region a tensor of the iteration is, such as the
     // tensor that a forward returned, starts the watch before the iteration
     // and ends it after.  Between the two, each op that the replay matches
-    // leaves the storage of each of its outputs.  A storage has one key for the
+    // leaves the storage of each of its outputs, and of each tensor with no
+    // element (find_watched_empty).  A storage has one key for the
     // life of the process (StorageKey), so find_watched_slot answers for a
     // tensor that still lives, and never for a tensor of an earlier iteration.
     //
@@ -1026,6 +1027,23 @@ public:
                                allocation_, ::fixy::HeapCount<WatchedOutput>::of_width(most_outputs), WatchedOutput{}),
                            .count = 0,
                            .has_each_output = true};
+        const uint32_t tensors_without_address = replay_.context()
+                                                     .with_active_region([](RegionNode const& region) noexcept {
+                                                         uint32_t count = 0;
+                                                         for (TraceEntry const& op : region.ops.view()) {
+                                                             for (TensorMeta const& meta : op.input_metas())
+                                                                 count += meta.data_ptr.is_none() ? 1U : 0U;
+                                                             for (TensorMeta const& meta : op.output_metas())
+                                                                 count += meta.data_ptr.is_none() ? 1U : 0U;
+                                                         }
+                                                         return count;
+                                                     })
+                                                     .value_or(uint32_t{0});
+        watched_empties_ = WatchedEmpties{
+            .tensors = ::fixy::mint_heap_array(
+                allocation_, ::fixy::HeapCount<WatchedEmpty>::of_width(tensors_without_address), WatchedEmpty{}),
+            .count = 0,
+            .has_each_tensor = true};
         op_record_stack_.mark_watched_outputs(true);
     }
     [[gnu::cold]] void end_output_watch(VigilFgCtx const& /*fg*/) noexcept {
@@ -1050,6 +1068,16 @@ public:
                 .value_or(SlotId{});
         if (!slot.is_valid()) return ::fixy::none;
         return ::fixy::some(slot);
+    }
+
+    // The generation of the storage of a tensor with no element, as the last
+    // watch met it, or none.  op is an op of the replayed region, and position
+    // counts its inputs and then its outputs.  Such a tensor has no data address
+    // and no slot, and the region names the storage of the iteration that it
+    // recorded.  Linear in the tensors of the region with no address.
+    [[nodiscard, gnu::cold]] ::fixy::Option<StorageGeneration> find_watched_empty(VigilFgCtx const& /*fg*/, OpIndex op,
+                                                                                  uint32_t position) const noexcept {
+        return watched_empties_.find(op, position);
     }
 
     // The count of the data scalars past the tail of an op whose values folded
@@ -1353,6 +1381,7 @@ private:
     // matched, for the watch.  Linear in the tensors of the op.
     [[gnu::cold]] void note_watched_op_(OpIndex matched, ValidatedOp const& op) noexcept {
         watched_outputs_.note(matched, op);
+        watched_empties_.note(matched, op);
         static_cast<void>(replay_.context().with_active_region(
             [matched, &op, &slots = watched_slots_](RegionNode const& region) noexcept {
                 slots.note(matched, region.op_at(matched.raw()), op);
@@ -1610,6 +1639,57 @@ private:
                 const WatchedOutput output =
                     *outputs.get(later - 1).expect("a watched output is below the count of the outputs");
                 if (output.storage == storage) return ::fixy::some(output);
+            }
+            return ::fixy::none;
+        }
+    };
+
+    // One tensor with no data address of a watch (start_output_watch): the
+    // generation of its storage, the op, and the position of the tensor among the
+    // inputs and then the outputs of the op.
+    struct WatchedEmpty {
+        StorageGeneration storage{};
+        OpIndex op{};
+        uint32_t position = 0;
+    };
+
+    // The tensors with no data address of the last iteration of a watch: the first
+    // count elements of tensors, in the order of the ops.  A tensor with no element
+    // is one, and so is a wrapped number, which nobody asks for.  The start makes
+    // one element for each of them in the region.  With one more, the live op has
+    // an output that the region does not have, so the watch answers nothing.
+    struct WatchedEmpties {
+        ::fixy::HeapArray<WatchedEmpty> tensors{};
+        uint32_t count = 0;
+        bool has_each_tensor = false;
+
+        // Keeps each such tensor of the live op, which matched the op of the region
+        // at matched.  The first op of an iteration forgets the iteration before.
+        // Linear in the tensors of the op.
+        void note(OpIndex matched, ValidatedOp const& op) noexcept {
+            if (matched == OpIndex{0}) count = 0;
+            uint32_t position = 0;
+            for (TensorMeta const& meta : op.metas()) {
+                if (meta.data_ptr.is_none()) {
+                    if (count >= tensors.size()) {
+                        has_each_tensor = false;
+                        return;
+                    }
+                    tensors.set(count,
+                                WatchedEmpty{.storage = meta.storage_generation, .op = matched, .position = position});
+                    ++count;
+                }
+                ++position;
+            }
+        }
+
+        // The storage of the tensor at a position of an op, or none.  Linear in the
+        // tensors.
+        [[nodiscard]] ::fixy::Option<StorageGeneration> find(OpIndex op, uint32_t position) const noexcept {
+            if (!has_each_tensor) return ::fixy::none;
+            for (uint32_t index = 0; index < count; ++index) {
+                const WatchedEmpty tensor = *tensors.get(index).expect("a kept tensor is below the count");
+                if (tensor.op == op && tensor.position == position) return ::fixy::some(tensor.storage);
             }
             return ::fixy::none;
         }
@@ -2765,8 +2845,10 @@ private:
     // (BoundScalars).
     BoundScalars bound_scalars_{};
 
-    // The outputs and the slots of the last watch (start_output_watch).
+    // The outputs, the tensors with no data address and the slots of the last watch
+    // (start_output_watch).
     WatchedOutputs watched_outputs_{};
+    WatchedEmpties watched_empties_{};
     WatchedSlots watched_slots_{};
 
     // The slot of the entry of a built op that the compiled mode replays
