@@ -155,6 +155,7 @@
 #include <foundation/core/Atomic.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/Fatal.h>
+#include <foundation/core/MustBeGiven.h>
 #include <foundation/core/Record.h>
 #include <foundation/core/Report.h>
 #include <foundation/core/Values.h>
@@ -870,7 +871,7 @@ class CrashWatched;
 // as a Transferable, so no assignment drops it.
 template <typename Next, typename T>
 struct [[nodiscard]] CrashSend {
-    Next next{};
+    Next next = ::foundation::core::must_be_given<Next, Next>();
     ::fixy::Option<T> undelivered;
 };
 
@@ -882,18 +883,18 @@ template <typename Ctx>
 struct session_frame {
     // The cell of the pair of the peer and this endpoint.  The session reads
     // the crash of the peer and the count of its messages there.
-    const CrashCellCore* peer_cell = nullptr;
+    const CrashCellCore* peer_cell = ::foundation::core::must_be_given<Ctx, const CrashCellCore*>();
     // The cell of the pair of this endpoint and the peer.  The session
     // counts its messages to the peer there, and its crash reports there.
     // The mint took the one writer of the cell, so no other session counts
     // into it.
-    CrashCellCore* own_cell = nullptr;
+    CrashCellCore* own_cell = ::foundation::core::must_be_given<Ctx, CrashCellCore*>();
     // The cell of the pair of this endpoint and the third role that the
     // protocol sends to, or null when it sends to no third role.  The mint
     // took its one writer too.
-    CrashCellCore* third_cell = nullptr;
+    CrashCellCore* third_cell = ::foundation::core::must_be_given<Ctx, CrashCellCore*>();
     // The context of the mint.  The door enters a crash branch with it.
-    [[no_unique_address]] Ctx ctx{};
+    [[no_unique_address]] Ctx ctx = ::foundation::core::must_be_given<Ctx, Ctx>();
 };
 
 // The counts after a step that moved one more message the given way.

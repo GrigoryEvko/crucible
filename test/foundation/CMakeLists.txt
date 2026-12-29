@@ -1116,6 +1116,18 @@ foundation_neg_compile_test(neg_reflect_bits_to_string_null_buffer_with_capacity
   "call to non-.constexpr. function .void foundation::detail::fail_invariant"
   "foundation::reflect::bits_to_string<\\{anonymous\\}::Signal>\\(.*, 0, 100\\)"
   "foundation/reflect/Enumerate\\.h:[0-9]+:[0-9]+: note: in expansion of macro .CRUCIBLE_FATAL_INVARIANT.")
+# must_be_given is the initializer of a field that each builder gives.  A builder
+# that leaves the field out, an object with no initializer, and a use in a class
+# that is no template do not compile.
+foundation_neg_compile_test(neg_core_must_be_given_left_out
+  "neg_core_must_be_given_left_out\\.cpp:12:[0-9]+: error: use of deleted function .consteval Field foundation::core::must_be_given\\(\\)"
+  "a caller gives this field")
+foundation_neg_compile_test(neg_core_must_be_given_no_initializer
+  "neg_core_must_be_given_no_initializer\\.cpp:10:[0-9]+: error: use of deleted function .consteval Field foundation::core::must_be_given\\(\\)"
+  "a caller gives this field")
+foundation_neg_compile_test(neg_core_must_be_given_in_a_plain_class
+  "neg_core_must_be_given_in_a_plain_class\\.cpp:10:[0-9]+: error: use of deleted function .consteval Field foundation::core::must_be_given\\(\\)"
+  "In a class that is no template, make the field const, or give the class a constructor")
 # A row of a pin table gives each of its fields, which are const.
 foundation_neg_compile_test(neg_reflect_enum_value_pin_leaves_out_value
   "missing initializer for member .foundation::reflect::enum_value_pin<neg_reflect_enum_value_pin_leaves_out_value_types::Phase>::value."

@@ -22,7 +22,7 @@ using Token = s::Transferable<int, TokenTag, TokenBrand>;
 
 int main() {
     using namespace neg_sess_crash_undelivered_token_assigned_types;
-    s::CrashSend<NextHandle, Token> sent{};
+    s::CrashSend<NextHandle, Token> sent{NextHandle{}, ::fixy::Option<Token>{}};
     sent.undelivered = ::fixy::Option<Token>{};
     static_cast<void>(sent);
     return 0;

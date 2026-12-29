@@ -262,6 +262,7 @@
 #include <foundation/Transfer.h>
 #include <foundation/core/AtomicWord.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/MustBeGiven.h>
 #include <foundation/core/Report.h>
 #include <foundation/core/StatedValues.h>
 #include <foundation/reflect/Annotation.h>
@@ -516,7 +517,7 @@ concept AtomicBits = AtomicCount<T> && std::unsigned_integral<T>;
 // value, and the error then holds the expected value.
 template <class T>
 struct CasRefusal final {
-    T observed{};
+    T observed = must_be_given<T, T>();
 };
 
 // The error of a compare-and-swap that stored nothing and reads with relaxed

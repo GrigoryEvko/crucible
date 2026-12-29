@@ -56,6 +56,7 @@
 #include <foundation/core/LiveList.h>
 #include <foundation/core/MarkedLink.h>
 #include <foundation/core/MemoryFacts.h>
+#include <foundation/core/MustBeGiven.h>
 #include <foundation/core/Number.h>
 #include <foundation/core/OneOf.h>
 #include <foundation/core/Order.h>
@@ -95,6 +96,7 @@ using ::foundation::core::format;
 using ::foundation::core::Formattable;
 using ::foundation::core::Hex;
 using ::foundation::core::HexBytes;
+using ::foundation::core::must_be_given;
 using ::foundation::core::Padded;
 using ::foundation::core::parse;
 using ::foundation::core::ParseError;

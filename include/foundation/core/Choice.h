@@ -119,6 +119,7 @@
 #include <foundation/core/Frame.h>
 #include <foundation/core/LendCount.h>
 #include <foundation/core/Life.h>
+#include <foundation/core/MustBeGiven.h>
 #include <foundation/core/Oracle.h>
 #include <foundation/core/Owner.h>
 #include <foundation/core/Record.h>
@@ -3767,7 +3768,7 @@ public:
 // one spent mark, so a sum adds no class of its own.
 template <class SpentMark>
 struct[[= ::foundation::core::closed_tag{}]] OwningTagParts {
-    unsigned char tag_ = 0;
+    unsigned char tag_ = must_be_given<SpentMark, unsigned char>();
     mutable SumLends lends_{};
     [[no_unique_address]] SpentMark is_spent_{false};
 };
