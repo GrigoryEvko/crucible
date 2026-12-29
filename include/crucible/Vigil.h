@@ -2306,44 +2306,11 @@ private:
         // Every call site activates the context on the region immediately
         // before it calls here, so the context is compiled, and the region
         // has a plan.
-        const DagRef<MemoryPlan const> plan = region.plan.expect("an active region has a memory plan");
         static_cast<void>(replay_
-                              .with_compiled([&region, &plan, resume_op](CompiledScope& scope) noexcept {
+                              .with_compiled([resume_op](CompiledScope& scope) noexcept {
                                   scope.list_external_reads(OpIndex{resume_op});
-                                  register_recorded_externals_(scope, region, *plan);
                               })
                               .expect("each caller activates the context on the region first"));
-    }
-
-    // Registers the storage address of each external slot of the plan, from
-    // the recorded metadata of the first input of the region that reads it.
-    // The id of a slot is its position in the plan, which the inputs of the
-    // ops name.  O(the external slots times the inputs of the region).
-    [[gnu::cold]] static void register_recorded_externals_(CompiledScope& scope, const RegionNode& region,
-                                                           const MemoryPlan& plan) {
-        const ::fixy::View<const TensorSlot> plan_slots = plan.slots.view();
-        for (uint32_t position = 0; position < plan_slots.size(); position++) {
-            if (!plan_slots.get(position).expect("the loop bounds the position")->is_external) continue;
-            const SlotId target{position};
-            ::fixy::Option<TensorData> data{::fixy::none};
-
-            for (uint32_t i = 0; i < region.num_ops() && data.is_none(); i++) {
-                const auto& te = region.op_at(i);
-                // An op with no slot ids or no metadata of its inputs has no
-                // pair of the two, and try_zip gives an error.
-                for (auto const& pairs : te.input_slot_ids().walk().try_zip(te.input_metas().walk()).ok()) {
-                    for (auto [slot_id, meta] : pairs) {
-                        if (*slot_id == target) {
-                            data = storage_address(*meta);
-                            break;
-                        }
-                    }
-                }
-            }
-
-            for (const TensorData found : data)
-                scope.register_external(target, found).expect("the plan of the active region marks the slot external");
-        }
     }
 
     // Writes bound_scalars_: each data slot of an op of the region, and then

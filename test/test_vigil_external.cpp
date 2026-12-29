@@ -14,6 +14,7 @@
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/reflect/Mix.h>
 #include "vigil_harness.h"
 
 #include <cstddef>
@@ -282,6 +283,147 @@ void test_register_external_checks_the_plan() {
                                     == batch_address(memory, 5));
 
     ::fixy::check::pass(kTest, "  test_register_external_checks_the_plan: PASSED\n");
+}
+
+namespace {
+
+// A random program: the ops of one iteration, each with up to three inputs and one output.
+constexpr uint32_t kRandomOps = 40;
+constexpr uint32_t kMostInputs = 3;
+constexpr uint32_t kMostPrograms = 20;
+// The slots of its plan: one for each output, and one for each parameter.
+constexpr uint32_t kMostParameters = 12;
+constexpr uint32_t kMostSlots = kRandomOps + kMostParameters;
+
+// A random number of a program, which depends on its three names alone.
+[[nodiscard]] uint32_t draw(uint32_t program, uint32_t op, uint32_t name, uint32_t end) noexcept {
+    const uint64_t word = ::foundation::reflect::fmix64((uint64_t{program} << 40) + (uint64_t{op} << 8) + name + 1);
+    return ::fixy::wrapping_narrow<uint32_t>(word % end);
+}
+
+// The tensor at element `first` of the storage with the number `storage`.  The number zero
+// is no storage.
+[[nodiscard]] crucible::TensorMeta tensor_of(uint64_t storage, uint32_t first) {
+    crucible::TensorMeta meta{};
+    meta.set_shape(::crucible::vector_tensor_shape(::crucible::tensor_dim(16 - int64_t{first})));
+    meta.dtype = crucible::ScalarType::Float;
+    meta.device_type = crucible::DeviceType::CPU;
+    meta.device_idx = 0;
+    meta.layout = crucible::Layout::Strided;
+    meta.storage_offset = first;
+    if (first != 0) meta.set_flags(crucible::meta_flags::IS_VIEW);
+    meta.data_ptr =
+        crucible::mint_synthetic_data_ptr(crucible::SyntheticAddress{storage * 0x10000 + first * sizeof(float)});
+    return meta;
+}
+
+// Op op_idx of iteration iter of a program.  Each input is a parameter, whole or as a view, or
+// the output of an earlier op.  An op can read one tensor two times.  The first program has no
+// parameter, so its first op has no input.
+struct RandomOp {
+    crucible::TraceRing::Entry entry{};
+    ::fixy::FixedArray<crucible::TensorMeta, kMostInputs + 1> metas{};
+    uint32_t count = 0;
+};
+[[nodiscard]] RandomOp make_random_op(uint32_t program, uint32_t iter, uint32_t op_idx) {
+    const uint32_t num_parameters = program % (kMostParameters + 1);
+    const uint32_t num_inputs = num_parameters == 0 && op_idx == 0 ? 0 : 1 + draw(program, op_idx, 0, kMostInputs);
+    const uint64_t first_output = kMostParameters + 1 + uint64_t{iter} * kRandomOps;
+    RandomOp made{};
+    const auto append = [&made](crucible::TensorMeta const& meta) noexcept {
+        made.metas.set(::fixy::Index<kMostInputs + 1>::check(made.count).expect("an op has at most three inputs"),
+                       meta);
+        ++made.count;
+    };
+    for (uint32_t input = 0; input < num_inputs; ++input) {
+        const bool is_parameter = op_idx == 0 || (num_parameters != 0 && draw(program, op_idx, 10 + input, 2) == 0);
+        const uint32_t view_first = draw(program, op_idx, 20 + input, 3) * 4;
+        append(is_parameter ? tensor_of(1 + draw(program, op_idx, 30 + input, num_parameters), view_first)
+                            : tensor_of(first_output + draw(program, op_idx, 40 + input, op_idx), 0));
+    }
+    append(tensor_of(first_output + op_idx, 0));
+    made.entry.schema_hash = crucible::SchemaHash{0x9000 + op_idx};
+    made.entry.shape_hash = crucible::ShapeHash{0xa000 + op_idx};
+    made.entry.num_inputs = ::fixy::wrapping_narrow<uint16_t>(num_inputs);
+    made.entry.num_outputs = 1;
+    return made;
+}
+
+crucible::DispatchResult dispatch_random(crucible::Vigil& vigil, uint32_t program, uint32_t iter, uint32_t op_idx) {
+    const RandomOp made = make_random_op(program, iter, op_idx);
+    return crucible::test::dispatch_synthetic(vigil, made.entry, made.metas, made.count);
+}
+
+// The first read of each slot of the region by a search for each slot: the first input in the
+// order of the ops that names the slot.  A pooled slot has none.
+struct FirstRead {
+    uint32_t op = 0;
+    uint32_t input = 0;
+    bool is_found = false;
+};
+using FirstReads = ::fixy::FixedList<FirstRead, kMostSlots>;
+[[nodiscard]] FirstReads search_first_reads(crucible::RegionNode const& region) noexcept {
+    FirstReads reads{};
+    uint32_t position = 0;
+    for (const crucible::TensorSlot& slot : region.plan.expect("the region has a plan")->slots.view()) {
+        FirstRead read{};
+        for (uint32_t op = 0; op < region.num_ops() && slot.is_external && !read.is_found; ++op) {
+            uint32_t input = 0;
+            for (const crucible::SlotId slot_id : region.op_at(op).input_slot_ids()) {
+                if (slot_id == crucible::SlotId{position} && !read.is_found)
+                    read = FirstRead{.op = op, .input = input, .is_found = true};
+                ++input;
+            }
+        }
+        static_cast<void>(reads.append(read).expect("the plan holds at most a slot for each tensor"));
+        ++position;
+    }
+    return reads;
+}
+
+// The storage of a read of a program, which a parameter keeps in each iteration.
+[[nodiscard]] ::fixy::Option<crucible::TensorData> storage_of(uint32_t program, FirstRead const& read) {
+    if (!read.is_found) return ::fixy::none;
+    const RandomOp made = make_random_op(program, 0, read.op);
+    return crucible::storage_address(
+        made.metas.at(::fixy::Index<kMostInputs + 1>::check(read.input).expect("an op has at most three inputs")));
+}
+
+}  // namespace
+
+// At its activation, each external slot of a region holds the storage of the first input that
+// reads it, and no pooled slot holds the storage of an external.  The later ops of the
+// iteration did not run, so no op bound the slots that only they read.
+void test_each_external_starts_at_its_first_read() {
+    uint32_t num_externals = 0;
+    uint32_t num_second_inputs = 0;
+    for (uint32_t program = 0; program < kMostPrograms; ++program) {
+        crucible::Vigil vigil = crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {});
+        const auto fg = vigil.mint_producer_context();
+        for (uint32_t op = 0; op < 2 * kRandomOps + K; ++op)
+            CRUCIBLE_TEST_ASSERT(kTest, dispatch_random(vigil, program, op / kRandomOps, op % kRandomOps).is_record());
+        crucible::test::flush_and_wait_region_published(kTest, vigil);
+        for (uint32_t op = 0; op < K; ++op)
+            CRUCIBLE_TEST_ASSERT(kTest, dispatch_random(vigil, program, 3, op).is_record());
+        const FirstReads reads = vigil.context()
+                                     .with_active_region([](crucible::RegionNode const& region) noexcept {
+                                         return search_first_reads(region);
+                                     })
+                                     .expect("the Vigil replays a region");
+        uint32_t position = 0;
+        for (const FirstRead& read : reads) {
+            CRUCIBLE_TEST_ASSERT(kTest,
+                                 vigil.read_external_data(fg, crucible::SlotId{position}) == storage_of(program, read));
+            num_externals += read.is_found ? 1U : 0U;
+            num_second_inputs += read.input != 0 ? 1U : 0U;
+            ++position;
+        }
+        CRUCIBLE_TEST_ASSERT(kTest, program != 0 || num_externals == 0);
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, num_externals > kMostPrograms && num_second_inputs > kMostPrograms);
+    ::fixy::check::pass(kTest,
+                        "  test_each_external_starts_at_its_first_read: PASSED ({} externals, {} after input 0)\n",
+                        num_externals, num_second_inputs);
 }
 
 }  // namespace test_vigil

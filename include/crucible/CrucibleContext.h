@@ -636,6 +636,21 @@ private:
         pool_.register_external_data_(external.slot(), data);
     }
 
+    // Gives the external slot of the read the storage that the metadata of the
+    // op holds for it, when the slot has none.  A slot that has one keeps it.
+    // An op with no metadata of its inputs, and an input with no address, give
+    // nothing.  Complexity: O(1).
+    void give_recorded_storage_(const TraceEntry& te, const ExternalRead& read) noexcept {
+        const bool has_storage = pool_.find_address_(read.slot.slot())
+                                     .expect("a slot id of the plan is below the count of its slots")
+                                     .is_some();
+        if (has_storage) return;
+        for (auto const& meta : te.input_metas().get(read.input.raw())) {
+            for (const TensorData data : storage_address(*meta))
+                register_external_(read.slot, data);
+        }
+    }
+
     // Registers the bytes from offset as the external slot sid of the active plan,
     // or gives the refusal, and the pool then keeps the slot as it was (the scope
     // of external slots).  The slot id comes from the caller of the scope, so an
@@ -1133,30 +1148,43 @@ public:
     // and each activation, each switch and each deactivation drops the list,
     // so a listed id is always an external slot of the active plan.  Two
     // passes, one to count and one to fill, so the list takes one allocation.
+    //
+    // The first pass also gives each external slot with no storage the one that
+    // the recording holds for the read, with or without a producer op
+    // (give_recorded_storage_).  An activation and a switch start with no
+    // storage in each external slot, so a slot gets the one of its first read.
     // Complexity: O(the inputs of the region).
     [[gnu::cold]] void list_external_reads(OpIndex resume_op) & {
         using ExternalRead = CrucibleContext::ExternalRead;
         CrucibleContext& context = *context_;
         const RegionNode& region = context.active_region_node_();
         const ::fixy::View<const TensorSlot> plan_slots = plan_->slots.view();
-        const auto each_read = [&region, plan_slots](auto&& on_read) {
+        // Calls on_input with each input of an external slot, and tells if the
+        // input has a producer op.
+        const auto each_external_input = [&region, plan_slots](auto&& on_input) {
             for (uint32_t i = 0; i < region.num_ops(); i++) {
                 const TraceEntry& te = region.op_at(i);
-                const ::fixy::View<const StorageSource> sources = te.input_sources();
                 const ::fixy::View<const SlotId> slots = te.input_slot_ids();
                 for (uint16_t input = 0; input < te.num_inputs(); input++) {
                     const SlotId slot = *slots.get(input).expect("the input arrays of an entry hold one count");
-                    const bool has_producer =
-                        sources.get(input).expect("the input arrays of an entry hold one count")->output().is_some();
                     for (const CrucibleContext::ExternalSlotId external :
                          CrucibleContext::external_slot_(plan_slots, slot)) {
-                        if (!has_producer) on_read(ExternalRead{OpIndex{i}, external, InputPosition{input}});
+                        const bool has_producer = te.input_sources()
+                                                      .get(input)
+                                                      .expect("the input arrays of an entry hold one count")
+                                                      ->output()
+                                                      .is_some();
+                        on_input(te, ExternalRead{OpIndex{i}, external, InputPosition{input}}, has_producer);
                     }
                 }
             }
         };
         uint32_t count = 0;
-        each_read([&count](const ExternalRead&) noexcept { ++count; });
+        each_external_input(
+            [&context, &count](const TraceEntry& te, const ExternalRead& read, bool has_producer) noexcept {
+                if (!has_producer) ++count;
+                context.give_recorded_storage_(te, read);
+            });
         uint32_t filled = 0;
         context.next_external_read_ = count;
         // The lease writes each read once, in order, so a read needs no
@@ -1166,12 +1194,15 @@ public:
         uint32_t& next_read = context.next_external_read_;
         context.external_reads_ = ::fixy::mint_heap_array_written<ExternalRead>(
             context.allocation_, ::fixy::HeapCount<ExternalRead>::of_width(count),
-            [&each_read, &next_read, &filled, count, resume_op](::fixy::WriteLease<ExternalRead>& lease) noexcept {
-                each_read([&](const ExternalRead& read) noexcept {
-                    lease.put(read);
-                    if (next_read == count && read.op.raw() >= resume_op.raw()) next_read = filled;
-                    ++filled;
-                });
+            [&each_external_input, &next_read, &filled, count,
+             resume_op](::fixy::WriteLease<ExternalRead>& lease) noexcept {
+                each_external_input(
+                    [&](const TraceEntry& /*te*/, const ExternalRead& read, bool has_producer) noexcept {
+                        if (has_producer) return;
+                        lease.put(read);
+                        if (next_read == count && read.op.raw() >= resume_op.raw()) next_read = filled;
+                        ++filled;
+                    });
             });
     }
 
