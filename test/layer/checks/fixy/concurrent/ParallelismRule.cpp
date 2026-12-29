@@ -120,6 +120,50 @@ static_assert(ParallelismRule::count_threads_for(kStartCostHost, PartShape::pool
                                                  WorkBudget{.read_bytes = 64 << 10}, 8)
               == 1);
 
+// child_threads gives a thread for each child only when the work pays for the start of
+// each one.  With the start at 3 MiB, two children pay above 12 MiB, 4 above 16 MiB and 8
+// above 192 / 7 MiB, which is 27.4 MiB.  One child never pays, and neither does a process of
+// one CPU.  Two CPUs run 4 children in two turns, so 4 children pay above 24 MiB there.
+[[nodiscard]] consteval std::size_t count_child_threads(HostFacts const& host, std::size_t mebibytes,
+                                                        std::size_t children) noexcept {
+    return ParallelismRule::count_threads_for(host, PartShape::child_threads, WorkBudget{.read_bytes = mebibytes << 20},
+                                              children);
+}
+[[nodiscard]] consteval HostFacts start_cost_host_with(std::size_t process_cpus) noexcept {
+    HostFacts host = kStartCostHost;
+    host.process_cpus = process_cpus;
+    return host;
+}
+static_assert(count_child_threads(kStartCostHost, 12, 2) == 1 && count_child_threads(kStartCostHost, 13, 2) == 2);
+static_assert(count_child_threads(kStartCostHost, 16, 4) == 1 && count_child_threads(kStartCostHost, 17, 4) == 4);
+static_assert(count_child_threads(kStartCostHost, 27, 8) == 1 && count_child_threads(kStartCostHost, 28, 8) == 8);
+static_assert(count_child_threads(start_cost_host_with(2), 24, 4) == 1
+              && count_child_threads(start_cost_host_with(2), 25, 4) == 4);
+static_assert(count_child_threads(kStartCostHost, 1024, 1) == 1 && count_child_threads(kStartCostHost, 1024, 0) == 1);
+static_assert(count_child_threads(start_cost_host_with(1), 1024, 2) == 1
+              && count_child_threads(start_cost_host_with(0), 1024, 2) == 1);
+
+// For two children, the shape and the factor of the rule give one answer at each size.
+consteval bool agrees_with_the_factor_for_two() {
+    for (std::size_t mebibytes = 0; mebibytes <= 64; ++mebibytes) {
+        bool const is_parallel =
+            ParallelismRule::recommend_for(kStartCostHost, WorkBudget{.read_bytes = mebibytes << 20}).is_parallel();
+        if (is_parallel != (count_child_threads(kStartCostHost, mebibytes, 2) == 2)) return false;
+    }
+    return true;
+}
+static_assert(agrees_with_the_factor_for_two());
+
+// A set in the private cache of one core stays there, also when a start costs nothing.  A
+// larger one then gets its threads.
+[[nodiscard]] consteval HostFacts host_of_free_starts() noexcept {
+    HostFacts host = kStartCostHost;
+    host.thread_start_bytes = 0;
+    return host;
+}
+static_assert(count_child_threads(host_of_free_starts(), 1, 4) == 1
+              && count_child_threads(host_of_free_starts(), 2, 4) == 4);
+
 // The shape of the call of a loop: the near members for a set in L3, the spread
 // ones for a set that the memory feeds, and the calling thread alone for a small
 // set.  The order does not depend on the count of the parts.

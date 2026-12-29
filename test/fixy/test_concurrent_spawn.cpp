@@ -101,10 +101,11 @@ public:
 
 namespace {
 
-// A budget past the L3 of this host, so the parallelism rule chooses the
-// spawning arm.
+// A budget past the L3 of this host, whose work also pays for the starts of two
+// threads, so the parallelism rule chooses the spawning arm on two CPUs or more.
 [[nodiscard]] fixy::concurrent::WorkBudget dram_bound_budget() noexcept {
-    return fixy::concurrent::WorkBudget{.read_bytes = this_host().l3_bytes * 2};
+    const fixy::concurrent::HostFacts host = this_host();
+    return fixy::concurrent::WorkBudget{.read_bytes = ::fixy::max(host.l3_bytes * 2, host.thread_start_bytes * 8)};
 }
 
 [[nodiscard]] int spawn_runs_every_child_and_returns_the_parent() {
@@ -157,6 +158,8 @@ namespace {
         return 1;
     }
 
+    // On one CPU, no independent spawn starts a thread.
+    if (this_host().process_cpus < 2) return 0;
     auto thread_spawn = spawn::mint_spawn<spawn::BodyCoupling::Independent, Left, Right>(
         ctx, dram_bound_budget(), perm::mint_permission_root<Whole>(), thread_of_body, thread_of_body);
     auto [spawned_left, spawned_right, after_spawn] = std::move(thread_spawn).expect("the spawn starts its bodies");
@@ -267,7 +270,7 @@ constexpr fixy::concurrent::HostFacts kHugeCaches{
                                       auto rebuilt = std::move(started).expect("the spawn starts its bodies");
                                       ::foundation::linear::drop(std::move(rebuilt));
                                   });
-            if (spawn::choose_spawn_arm(spawn::BodyCoupling::WaitOnEachOther, host, budget)
+            if (spawn::choose_spawn_arm(spawn::BodyCoupling::WaitOnEachOther, host, budget, 2)
                 != spawn::SpawnArm::ThreadPerChild) {
                 ::fixy::report(::fixy::Sink::Err, "the arm of bodies that wait on each other is not a thread each\n");
                 ++failures;
@@ -278,8 +281,8 @@ constexpr fixy::concurrent::HostFacts kHugeCaches{
     // Independent bodies follow the host: the huge caches hold a budget of
     // 1 MiB in a private cache, and the tiny caches hold none.
     constexpr fixy::concurrent::WorkBudget one_mib{.read_bytes = 1 * MiB};
-    if (spawn::choose_spawn_arm(spawn::BodyCoupling::Independent, kHugeCaches, one_mib) != spawn::SpawnArm::Inline
-        || spawn::choose_spawn_arm(spawn::BodyCoupling::Independent, kTinyCaches, one_mib)
+    if (spawn::choose_spawn_arm(spawn::BodyCoupling::Independent, kHugeCaches, one_mib, 2) != spawn::SpawnArm::Inline
+        || spawn::choose_spawn_arm(spawn::BodyCoupling::Independent, kTinyCaches, one_mib, 2)
                != spawn::SpawnArm::ThreadPerChild) {
         ::fixy::report(::fixy::Sink::Err, "the arm of independent bodies does not follow the caches of the host\n");
         ++failures;
@@ -291,8 +294,8 @@ constexpr fixy::concurrent::HostFacts kHugeCaches{
             ctx, test_ctx, host, one_mib, perm::mint_permission_root<Whole>(), runs_on_main, runs_on_main);
         auto [left_on_main, right_on_main, rebuilt] = std::move(started).expect("the spawn starts its bodies");
         ::foundation::linear::drop(std::move(rebuilt));
-        int const want =
-            spawn::choose_spawn_arm(spawn::BodyCoupling::Independent, host, one_mib) == spawn::SpawnArm::Inline ? 2 : 0;
+        spawn::SpawnArm const arm = spawn::choose_spawn_arm(spawn::BodyCoupling::Independent, host, one_mib, 2);
+        int const want = arm == spawn::SpawnArm::Inline ? 2 : 0;
         if (int const bodies_on_main = left_on_main + right_on_main; bodies_on_main != want) {
             ::fixy::report(::fixy::Sink::Err,
                            "mint_spawn_on_host ran {} independent bodies on the calling thread, want {}\n",
@@ -686,6 +689,30 @@ constexpr fixy::concurrent::HostFacts kStartCostHost{.l1d_bytes = 32 * KiB,
     return failures;
 }
 
+// A spawn of two independent children pays for the starts of two threads above 12 MiB on
+// this host.  Up to that size both bodies run on the calling thread, and one byte more
+// gives each body a thread.
+[[nodiscard]] int spawn_prices_each_child_at_a_thread_start() noexcept {
+    BgCtx const ctx{eff::testing::bg()};
+    const eff::Ctx<eff::Test, eff::Row<eff::Effect::Test>> test_ctx{eff::testing::test()};
+    auto const runs_on_main = [](auto const&, auto const&) noexcept { return is_main_thread ? 1 : 0; };
+    int failures = 0;
+    for (std::size_t const above : ::fixy::FixedArray<std::size_t, 2>{0, 1}) {
+        auto started = spawn::mint_spawn_on_host<spawn::BodyCoupling::Independent, Left, Right>(
+            ctx, test_ctx, kStartCostHost, fixy::concurrent::WorkBudget{.read_bytes = 12 * MiB + above},
+            perm::mint_permission_root<Whole>(), runs_on_main, runs_on_main);
+        auto [left_on_main, right_on_main, rebuilt] = std::move(started).expect("the spawn starts its bodies");
+        ::foundation::linear::drop(std::move(rebuilt));
+        int const want = above == 0 ? 1 : 0;
+        if (left_on_main != want || right_on_main != want) {
+            ::fixy::report(::fixy::Sink::Err, "a spawn of two children {} bytes above 12 MiB runs on the wrong arm\n",
+                           above);
+            ++failures;
+        }
+    }
+    return failures;
+}
+
 // A working set in the private cache of one core is already hot there, so
 // the parallelism rule keeps it on the calling thread.  A mint that
 // started one thread per shard whatever the budget would fail here.
@@ -793,6 +820,7 @@ int main() {
     if (const int rc = independent_bodies_share_only_what_nobody_writes(); rc != 0) return rc;
     if (const int rc = parallel_for_barrier_ends_under_each_budget(); rc != 0) return rc;
     if (const int rc = parallel_for_prices_independent_units_at_a_pool_join(); rc != 0) return rc;
+    if (const int rc = spawn_prices_each_child_at_a_thread_start(); rc != 0) return rc;
     if (const int rc = parallel_for_of_waiting_shards_dies_when_no_worker_starts(); rc != 0) return rc;
     if (const int rc = parallel_for_visits_every_element_once(); rc != 0) return rc;
     if (const int rc = parallel_for_with_one_shard_runs_inline(); rc != 0) return rc;

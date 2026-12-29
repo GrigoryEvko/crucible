@@ -70,7 +70,11 @@
 //     or more makes cheaper stays sequential.  With a start cost of zero the
 //     cost falls with each factor, and the rule takes the cap of the tier.
 //     host_facts(nondet) gives the measure kThreadStartBytes of this tree, and a
-//     test gives a host of its own.  A loop of independent parts runs on the
+//     test gives a host of its own.  A spawn has a fixed count of children and
+//     no factor to choose.  Its N children on C CPUs cost ws / min(N, C) for the
+//     work, when the children share the bytes equally, and
+//     N * thread_start_bytes for the starts.  They get their threads when that is
+//     less than ws.  A loop of independent parts runs on the
 //     seats of a PoolHost, which started one time, so a unit of its factor
 //     costs the join of one worker of the pool and no start:
 //     apply_pool_join_cost gives the facts with kPoolJoinBytes.
@@ -303,15 +307,19 @@ concept CtxFitsHostFactsLoad = ::fixy::topology::CtxFitsTopologyLoad<Ctx>
 
 // The shape of a call of independent parts whose thread count the count door
 // gives.
-//   own_threads  the children of a spawn or the stages of a pipeline: one
-//                thread for each part, or each part on the calling thread
-//                when the working set stays in the private cache of one core
-//   pool_loop    the parts of a loop on the workers of a pool: the factor of
-//                the rule with the cost of the join of a worker for each
-//                unit (apply_pool_join_cost), and never more than the parts
+//   own_threads    the stages of a pipeline: one thread for each part, or each
+//                  part on the calling thread when the working set stays in the
+//                  private cache of one core
+//   pool_loop      the parts of a loop on the workers of a pool: the factor of
+//                  the rule with the cost of the join of a worker for each
+//                  unit (apply_pool_join_cost), and never more than the parts
+//   child_threads  the children of a spawn, whose count is fixed: one thread for
+//                  each part when the work pays for the starts of all of them
+//                  (the start cost), or each part on the calling thread
 enum class PartShape : std::uint8_t {
     own_threads = 0,
     pool_loop = 1,
+    child_threads = 2,
 };
 
 // The rule reads the facts of the host from the cell that load_host_facts
@@ -467,15 +475,22 @@ public:
     // The count of the threads that run the parts of a call of the shape,
     // with the budget, on a host: 1 runs each part on the calling thread.
     // own_threads gives 1 for a set in the private cache of one core, and
-    // parts else.  pool_loop gives the factor of the rule with the cost of a
-    // pool join, and never more than parts.  Complexity: the decision of the
-    // rule.
+    // parts else.  child_threads gives 1 for such a set too, and for a set
+    // whose work does not pay for the starts of parts threads, and parts else.
+    // pool_loop gives the factor of the rule with the cost of a pool join, and
+    // never more than parts.  Complexity: the decision of the rule.
     [[nodiscard]] static constexpr std::size_t count_threads_for(HostFacts const& host, PartShape shape,
                                                                  WorkBudget budget, std::size_t parts) noexcept {
-        if (shape == PartShape::own_threads) {
-            return is_core_private_tier(classify_for(host, budget.working_set_bytes())) ? 1 : parts;
+        const std::size_t ws = budget.working_set_bytes();
+        switch (shape) {
+            case PartShape::own_threads:
+                return is_core_private_tier(classify_for(host, ws)) ? 1 : parts;
+            case PartShape::child_threads:
+                return do_child_threads_pay_(host, ws, parts) ? parts : 1;
+            case PartShape::pool_loop:
+            default:
+                return shape_loop_for(host, budget, parts).most_ranges.raw();
         }
-        return shape_loop_for(host, budget, parts).most_ranges.raw();
     }
 
     // The shape of the call of a loop of parts independent parts, with the
@@ -554,8 +569,7 @@ public:
         std::size_t factor = 1;
         std::size_t least_cost = ws;
         const auto keep_cheaper = [&factor, &least_cost, &host, ws](std::size_t candidate) constexpr noexcept {
-            const std::size_t cost = ::foundation::core::saturating_add(
-                ws / candidate, ::foundation::core::saturating_mul(candidate, host.thread_start_bytes));
+            const std::size_t cost = cost_of_threads_(host, ws, candidate, candidate);
             if (cost < least_cost) {
                 factor = candidate;
                 least_cost = cost;
@@ -595,6 +609,24 @@ public:
     }
 
 private:
+    // The cost of ws bytes of work on cores cores with threads started threads, in
+    // the bytes that one core walks in the same time (the start cost).  A loop
+    // and a spawn ask this one function, so they price a thread the same way.
+    [[nodiscard]] static constexpr std::size_t cost_of_threads_(HostFacts const& host, std::size_t ws,
+                                                                std::size_t cores, std::size_t threads) noexcept {
+        return ::foundation::core::saturating_add(ws / cores,
+                                                  ::foundation::core::saturating_mul(threads, host.thread_start_bytes));
+    }
+
+    // True when a thread for each of the children costs less than all of them on the
+    // calling thread.  One child never pays, because the caller only waits for it.
+    [[nodiscard]] static constexpr bool do_child_threads_pay_(HostFacts const& host, std::size_t ws,
+                                                              std::size_t children) noexcept {
+        if (children < 2 || is_core_private_tier(classify_for(host, ws))) return false;
+        const std::size_t cpus = host.process_cpus == 0 ? 1 : host.process_cpus;
+        return cost_of_threads_(host, ws, children < cpus ? children : cpus, children) < ws;
+    }
+
     // The facts of this host from the cell, or the fallback facts before the
     // load: the one read of the cell, behind the tagged reads and the count
     // door.

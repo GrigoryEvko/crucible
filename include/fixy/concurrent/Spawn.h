@@ -74,14 +74,16 @@
 //     The gate reads types, so it does not see a wait on an object of static
 //     storage, a file, a socket or other state of the kernel.
 //     For independent bodies, fixy/concurrent/ParallelismRule.h chooses
-//     from the budget: a working set in the private cache of one core runs
-//     inline, and a larger one starts one thread per child.  The context
-//     carries no workload axis, and foundation/effects/Ctx.h tells a fork to
-//     take its budget as a parameter.  The context must still own
-//     Effect::Bg and Effect::Alloc, because the choice happens at run time and
-//     the spawning arm must be admissible.  mint_spawn_on_host is the door of a test: it
-//     reads the facts of a host that the test gives, so a test runs the
-//     mint under each cache size with no global state.
+//     from the budget and the count of the children (its shape child_threads).
+//     A working set in the private cache of one core runs inline, and so does a
+//     set whose work does not pay for the starts of the threads.  A larger one
+//     starts one thread per child.  The context carries no workload axis, and
+//     foundation/effects/Ctx.h tells a fork to take its budget as a parameter.
+//     The context must still own Effect::Bg and Effect::Alloc, because the
+//     choice happens at run time and the spawning arm must be admissible.
+//     mint_spawn_on_host is the door of a test: it reads the facts of a host
+//     that the test gives, so a test runs the mint under each cache size with
+//     no global state.
 //
 //     mint_parallel_for, mint_parallel_for_n, for_each_grain_range and
 //     for_each_cut take the parts of their loop and a budget.  The parts
@@ -490,32 +492,31 @@ enum class SpawnArm : std::uint8_t {
 };
 
 // The arm of a spawn of independent bodies from the count of the threads of
-// the shape own_threads.  The count is asked for two parts at least, so it
-// tells a set in the private cache of one core from a larger one also for
+// the shape child_threads.  One thread is the calling thread, also for a spawn of
 // one child.
 [[nodiscard]] constexpr SpawnArm spawn_arm_of_count(std::size_t threads) noexcept {
     return threads == 1 ? SpawnArm::Inline : SpawnArm::ThreadPerChild;
 }
-inline constexpr std::size_t kSpawnArmParts = 2;
 
-// The arm of a spawn of bodies of this coupling, with this budget, on this
-// host (design note 4).  Bodies that wait on each other get one thread each
+// The arm of a spawn of children bodies of this coupling, with this budget, on
+// this host (design note 4).  Bodies that wait on each other get one thread each
 // for each budget and each host.  A test gives the facts of a host of its
 // own, and mint_spawn asks spawn_arm_on_this_host.
 [[nodiscard]] constexpr SpawnArm choose_spawn_arm(BodyCoupling coupling, ::fixy::concurrent::HostFacts const& host,
-                                                  ::fixy::concurrent::WorkBudget budget) noexcept {
+                                                  ::fixy::concurrent::WorkBudget budget,
+                                                  std::size_t children) noexcept {
     if (coupling == BodyCoupling::WaitOnEachOther) return SpawnArm::ThreadPerChild;
     return spawn_arm_of_count(::fixy::concurrent::ParallelismRule::count_threads_for(
-        host, ::fixy::concurrent::PartShape::own_threads, budget, kSpawnArmParts));
+        host, ::fixy::concurrent::PartShape::child_threads, budget, children));
 }
 
 // The arm of a spawn on this host, through the count door of
 // fixy/concurrent/ParallelismRule.h, which gives a count and no fact.
-[[nodiscard]] inline SpawnArm spawn_arm_on_this_host(BodyCoupling coupling,
-                                                     ::fixy::concurrent::WorkBudget budget) noexcept {
+[[nodiscard]] inline SpawnArm spawn_arm_on_this_host(BodyCoupling coupling, ::fixy::concurrent::WorkBudget budget,
+                                                     std::size_t children) noexcept {
     if (coupling == BodyCoupling::WaitOnEachOther) return SpawnArm::ThreadPerChild;
     return spawn_arm_of_count(::fixy::concurrent::ParallelismRule::count_threads(
-        ::fixy::concurrent::PartShape::own_threads, budget, kSpawnArmParts));
+        ::fixy::concurrent::PartShape::child_threads, budget, children));
 }
 
 // The count of the threads that run the shards of one parallel loop of
@@ -772,9 +773,10 @@ spawn_on_host_(Ctx const& ctx, SpawnArm arm, perm::Permission<Parent, Brand>&& p
 // fixy/concurrent/PermissionFork.h when a thread of the fork did not start,
 // and then no body ran and the parent comes back.  The coupling states whether
 // a body can wait on another body, and the budget states the bytes the
-// children touch together.  choose_spawn_arm gives the arm from the two and
-// the facts of this host, per design note 4.  Each body borrows its child
-// through a WriteView of the parent's brand, as the fork lends it.
+// children touch together.  choose_spawn_arm gives the arm from the two, the
+// count of the children and the facts of this host, per design note 4.  Each
+// body borrows its child through a WriteView of the parent's brand, as the fork
+// lends it.
 template <BodyCoupling Coupling, typename... Children, typename Ctx, typename Parent, typename Brand,
           typename... Callables>
     requires CtxFitsSpawn<Ctx, Parent, Brand, ::foundation::reflect::Pack<Children...>,
@@ -783,7 +785,8 @@ template <BodyCoupling Coupling, typename... Children, typename Ctx, typename Pa
                                                        perm::detail::fork_pack_<std::decay_t<Callables>...>>
 mint_spawn(Ctx const& ctx, ::fixy::concurrent::WorkBudget budget, perm::Permission<Parent, Brand>&& parent,
            Callables&&... callables) noexcept {
-    return detail::spawn_on_host_<Coupling, Children...>(ctx, spawn_arm_on_this_host(Coupling, budget),
+    return detail::spawn_on_host_<Coupling, Children...>(ctx,
+                                                         spawn_arm_on_this_host(Coupling, budget, sizeof...(Children)),
                                                          std::move(parent), std::forward<Callables>(callables)...);
 }
 
@@ -814,7 +817,8 @@ mint_spawn_on_host(Ctx const& ctx, TestCtx const& test, ::fixy::concurrent::Host
                    ::fixy::concurrent::WorkBudget budget, perm::Permission<Parent, Brand>&& parent,
                    Callables&&... callables) noexcept {
     static_cast<void>(test);
-    return detail::spawn_on_host_<Coupling, Children...>(ctx, choose_spawn_arm(Coupling, host, budget),
+    return detail::spawn_on_host_<Coupling, Children...>(ctx,
+                                                         choose_spawn_arm(Coupling, host, budget, sizeof...(Children)),
                                                          std::move(parent), std::forward<Callables>(callables)...);
 }
 
