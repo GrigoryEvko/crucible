@@ -160,8 +160,10 @@
 //     - A take of any class whose mapping the kernel refused gets such a span too, after each
 //       free span of the stacks (the refusals).
 //     - Each later unmap of a span with no stack, each flip of the purge and each refused take
-//       tries the unmaps again, up to the first one that the kernel refuses.  So one of them
-//       makes at most one call in vain.
+//       tries the unmap of each kept span one time.  A refusal says nothing about the next
+//       span: a span at the edge of its mapping needs no mapping more, and its unmap makes its
+//       neighbor an edge.  A span whose unmap the kernel refuses again gives its pages back,
+//       when the kernel refused them before.
 //   Spans of up to 32 MiB with no stack lie side by side, and the kernel joins them.  A longer
 //   span has a gap beside it (the places of spans of foundation/os/PageSource.h), so its
 //   unmap needs no mapping more.
@@ -1111,11 +1113,13 @@ private:
     [[nodiscard]] bool try_end_range_(SpanBuilt record) noexcept;
 
     // The pieces of the kept spans.  keep_span_ takes a span whose unmap the kernel just
-    // refused, and it gives the pages back.  hold_kept_ is the push of such a span with its
-    // poison.  unmap_kept_ tries each unmap again, up to the first refusal.  Complexity: one
-    // unmap for each kept span.  pop_kept_ gives the smallest kept span that holds the bytes,
+    // refused, and it gives the pages back.  return_kept_pages_ asks the kernel to take the
+    // pages of such a span, unless it has them.  hold_kept_ is the push of such a span with its
+    // poison.  unmap_kept_ tries each unmap one time.  Complexity: at most one unmap and one
+    // decommit for each kept span.  pop_kept_ gives the smallest kept span that holds the bytes,
     // or none.  Complexity: linear in the kept spans.
     [[gnu::cold, gnu::noinline]] void keep_span_(SpanBuilt record) noexcept;
+    void return_kept_pages_(SpanBuilt record) noexcept;
     void hold_kept_(SpanBuilt record) noexcept;
     [[gnu::cold, gnu::noinline]] void unmap_kept_() noexcept;
     [[nodiscard, gnu::cold, gnu::noinline]] ::foundation::core::Option<FreeSpan>

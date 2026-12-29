@@ -13,7 +13,9 @@
 //   - A later unmap that the kernel takes is followed by the unmaps of the kept spans, and so is
 //     a flip of the purge.  The record of such a span then serves a span whose pages the purge
 //     gives back.
-//   - A flip whose unmaps the kernel refuses keeps each span.
+//   - A flip whose unmaps the kernel refuses keeps each span.  A flip with one refused unmap goes
+//     on to the next kept span.  It gives the pages of the refused one back when the kernel refused
+//     them at the give.
 //   - A kept span whose decommit the kernel refused counts each of its bytes as old.
 //   - A take whose mapping the kernel refused gets a kept span, also with a stack.
 //   - Four threads whose unmaps the kernel refuses take and end spans beside a purger.  No span
@@ -221,16 +223,25 @@ void smallest_kept_span_serves(TestRunnerCtx const& test) {
     if (has_run) pass(test, "  smallest_kept_span_serves: PASSED\n");
 }
 
-// A thread whose unmaps of a small and of a middle span the kernel refuses.  It leaves one kept span
-// of each.
+// What the kernel does with the pages of the two spans of a refused giver: it takes them, or it refuses
+// the ones of the small span.
+enum class GivenPages : std::uint8_t {
+    given,
+    small_refused
+};
+
+// A thread whose unmaps of a small and of a middle span the kernel refuses.  It leaves one kept span of
+// each, and the small one is on top.
 template <::foundation::brand::IsBrand Brand>
 struct RefusedGiver final {
     core::Ref<alloc::SpanSource, Brand> shared_source;
+    GivenPages pages = GivenPages::given;
 
     void operator()() const noexcept {
         TestRunnerCtx const test{::foundation::effects::testing::test()};
         refuse_from_now(test, FilteredSyscall::munmap, kSmall);
         refuse_from_now(test, FilteredSyscall::munmap, kMiddle);
+        if (pages == GivenPages::small_refused) refuse_from_now(test, FilteredSyscall::madvise, kSmall);
         alloc::NodeSpan first = shared_source->take(interleaved(kSmall)).expect("the small span");
         alloc::NodeSpan second = shared_source->take(interleaved(kMiddle)).expect("the middle span");
         stamp_first_unit(first);
@@ -240,13 +251,14 @@ struct RefusedGiver final {
 
 // Runs the case in a child, on a source with two kept spans.  The thread of the case has no filter.
 template <class Case>
-[[nodiscard]] bool run_beside_two_kept_spans(TestRunnerCtx const& test, Case const& body) {
-    return run_in_child(test, [&test, &body] noexcept {
+[[nodiscard]] bool run_beside_two_kept_spans(TestRunnerCtx const& test, Case const& body,
+                                             GivenPages pages = GivenPages::given) {
+    return run_in_child(test, [&test, &body, pages] noexcept {
         core::Immortal<alloc::SpanSource> held_source{};
         auto const shared_source = held_source.fill(fresh_registry());
         ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
         ::fixy::thread::run_joined_raw_probe(bg, test, "a thread with a filter of its unmaps gives spans of the source",
-                                             ::fixy::thread::ThreadOptions{}, RefusedGiver{shared_source})
+                                             ::fixy::thread::ThreadOptions{}, RefusedGiver{shared_source, pages})
             .expect("the host starts the thread of the case");
         alloc::SpanSource& source = *held_source.get();
         CRUCIBLE_TEST_ASSERT(test, source.kept().raw() == 2 && source.counts().unmaps == 0);
@@ -298,6 +310,23 @@ void refused_flip_keeps_each_span(TestRunnerCtx const& test) {
         CRUCIBLE_TEST_ASSERT(test, small.old_bytes().raw() == 0 && large.old_bytes().raw() == 0);
     });
     if (has_run) pass(test, "  refused_flip_keeps_each_span: PASSED\n");
+}
+
+// The small span is on top of the kept spans, and the kernel refuses its unmap again.  The flip unmaps
+// the middle one behind it, and it gives the pages of the small one back.
+void refused_flip_goes_on(TestRunnerCtx const& test) {
+    bool const has_run = run_beside_two_kept_spans(
+        test,
+        [&test](alloc::SpanSource& source) noexcept {
+            refuse_from_now(test, FilteredSyscall::munmap, kSmall);
+            TestPurger::flip(source);
+            CRUCIBLE_TEST_ASSERT(test, source.kept().raw() == 1 && source.counts().unmaps == 1);
+            alloc::UnwrittenSpan const small = source.take_unwritten(interleaved(4 * kMiB)).expect("the kept span");
+            CRUCIBLE_TEST_ASSERT(test, source.kept().raw() == 0 && source.counts().fresh_maps == 2);
+            CRUCIBLE_TEST_ASSERT(test, small.old_bytes().raw() == 0 && resident_at(test, small.address()) == 0);
+        },
+        GivenPages::small_refused);
+    if (has_run) pass(test, "  refused_flip_goes_on: PASSED\n");
 }
 
 void refused_pages_stay_with_the_span(TestRunnerCtx const& test) {
@@ -402,6 +431,7 @@ int main() {
     later_unmap_ends_the_kept_spans(test);
     flip_ends_the_kept_spans(test);
     refused_flip_keeps_each_span(test);
+    refused_flip_goes_on(test);
     refused_pages_stay_with_the_span(test);
     if (kIsUnderEmulator) {
         core::report(core::Sink::Err, "refused_take_gets_a_kept_span: SKIPPED (qemu-user ignores the limit)\n");

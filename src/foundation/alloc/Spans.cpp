@@ -1103,7 +1103,7 @@ bool SpanSource::try_end_range_(SpanBuilt record) noexcept {
     bool const is_unmapped = end_range_(record, [](core::Option<os::Reservation>& range) noexcept {
         os::Reservation held = range.take().expect("the record of a mapped span holds its reservation");
         // The end of the reservation asks the kernel again after each other error, and it ends the
-        // process with the text of the page source.
+        // process with the text of foundation/os/RangeEnd.h.
         if (held.try_unmap().err() != core::some(os::Errno::enomem)) return true;
         range.fill(std::move(held));
         return false;
@@ -1127,15 +1127,21 @@ bool SpanSource::try_unmap_span_(SpanBuilt record) noexcept {
 }
 
 void SpanSource::keep_span_(SpanBuilt record) noexcept {
+    records_.view().at(record)->purged_bytes_ = core::ByteCount{std::size_t{0}};
+    return_kept_pages_(record);
+    hold_kept_(record);
+}
+
+void SpanSource::return_kept_pages_(SpanBuilt record) noexcept {
     auto kept = records_.view().at(record);
     core::ByteCount const mapped = kept->mapped_bytes_;
+    if (kept->purged_bytes_ == mapped) return;
     bool is_returned = false;
     with_reservation_(record, [mapped, &is_returned](os::Reservation& span) noexcept {
         os::CommittedRange const whole = committed_part(span, core::ByteCount{std::size_t{0}}, mapped);
         is_returned = span.decommit(whole, os::PurgeKind::dont_need).is_ok();
     });
     kept->purged_bytes_ = is_returned ? mapped : core::ByteCount{std::size_t{0}};
-    hold_kept_(record);
 }
 
 void SpanSource::hold_kept_(SpanBuilt record) noexcept {
@@ -1145,17 +1151,26 @@ void SpanSource::hold_kept_(SpanBuilt record) noexcept {
 }
 
 void SpanSource::unmap_kept_() noexcept {
+    // The refused spans stay in the hand of this thread up to the end, so it tries each one at
+    // most one time.  The spans that it did not try yet stay free for the takes of other threads.
+    core::Atomic<StackHead> refused{};
     for (;;) {
         core::Option<SpanBuilt> popped = pop_(kept_);
-        if (popped.is_none()) return;
+        if (popped.is_none()) break;
         SpanBuilt const record = std::move(popped).expect("the test above found a record");
         if (!try_end_range_(record)) {
-            hold_kept_(record);
-            return;
+            return_kept_pages_(record);
+            push_(refused, record);
+            continue;
         }
         // A free record holds no purged byte.
         records_.view().at(record)->purged_bytes_ = core::ByteCount{std::size_t{0}};
         free_record_(record);
+    }
+    for (;;) {
+        core::Option<SpanBuilt> popped = pop_(refused);
+        if (popped.is_none()) return;
+        hold_kept_(std::move(popped).expect("the test above found a record"));
     }
 }
 
