@@ -835,11 +835,13 @@ RefusalText refusal_text_of(TakeRefusal refusal) noexcept {
                                            error));
             return text;
         case TakePart::thread_exit_hook:
-            static_cast<void>(core::format(text,
-                                           "the C library refused the hook that ends the heap of a thread at the end "
-                                           "of the thread, with {}, so the heap would stay held for the life of the "
-                                           "process.  {}",
-                                           error, memory_remedy));
+            static_cast<void>(
+                core::format(text,
+                             "the C library got no memory for the hook that ends the heap of a thread at "
+                             "the end of the thread, with {}, so the heap would stay held for the life "
+                             "of the process.  The hook needs memory only when the process made 32 thread "
+                             "keys before the base.  {}",
+                             error, memory_remedy));
             return text;
         case TakePart::heap_table_full:
             static_cast<void>(core::format(text,

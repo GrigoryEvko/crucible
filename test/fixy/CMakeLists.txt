@@ -3041,13 +3041,20 @@ fixy_test(test_session_watch_thread_end)
 # the base.  The programs link the arm of src/foundation/os/Heap.cpp that takes
 # each block from the allocator of the base, and a wrapper refuses the values
 # of the key.  A child of the test makes each mapping of the limit.
-foreach(_keys_before 0 40)
-  set(_name test_thread_exit_refusals_${_keys_before}_keys)
-  add_executable(${_name} test_thread_exit_refusals.cpp)
+#
+# The program test_thread_exit_no_key takes each key before the base, so the
+# base registers its hooks through the other door of the C library.
+foreach(_name test_thread_exit_refusals_0_keys test_thread_exit_refusals_40_keys test_thread_exit_no_key)
+  if(_name MATCHES "refusals_([0-9]+)_keys")
+    add_executable(${_name} test_thread_exit_refusals.cpp)
+    target_compile_definitions(${_name} PRIVATE CRUCIBLE_TEST_KEYS_BEFORE=${CMAKE_MATCH_1})
+    target_link_options(${_name} PRIVATE "-Wl,--wrap=pthread_setspecific")
+    crucible_test_reads_emulator(${_name})
+  else()
+    add_executable(${_name} ${_name}.cpp)
+  endif()
   target_link_libraries(${_name} PRIVATE fixy_on_hearth)
   target_compile_options(${_name} PRIVATE -UNDEBUG)
-  target_compile_definitions(${_name} PRIVATE CRUCIBLE_TEST_KEYS_BEFORE=${_keys_before})
-  target_link_options(${_name} PRIVATE "-Wl,--wrap=pthread_setspecific")
   if(CRUCIBLE_SAN_COMPILE_FLAGS)
     target_compile_options(${_name} PRIVATE ${CRUCIBLE_SAN_COMPILE_FLAGS})
     target_link_options(${_name} PRIVATE ${CRUCIBLE_SAN_LINK_FLAGS})

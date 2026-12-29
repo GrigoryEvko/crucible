@@ -14,7 +14,12 @@
 //   - A thread of the thread door whose registrations the C library refuses, all of them or the first ones: each
 //     hook runs one time, the slot is free after the join, and no hook touches memory of the joiner after it.
 //     The joiner writes that memory with a plain store, so ThreadSanitizer sees such a hook.
-//   - The end of a thread that ends itself now runs the hooks first and its record last.
+//   - A thread of the thread door that a late cancel meets, that calls pthread_exit, or that a cancel ends in
+//     its body: the join returns, also when the C library refused each registration.
+//   - A refused record gives enomem.  The thread then runs its hooks first and calls its record last.
+//   - A thread with no heap gives a block back through each door of a release.  An address outside the window, and
+//     a release in a process whose allocator did not start, end the process with their text.  In a child of
+//     _Fork, the release drops the block of a heap whose thread is not in the child.
 //   - A foreign thread whose hooks the C library refuses keeps its slot, and the count tells it.  A later
 //     registration that succeeds covers the slot too.  A child of a fork gets the slot back.
 //   - The session watch follows such an ended thread only when it ended inside a wait.
@@ -59,6 +64,7 @@ namespace s = ::fixy::session;
 namespace w = ::fixy::session::watch;
 
 using ::crucible::test::require_clean_exit;
+using ::crucible::test::require_death;
 using ::fixy::TestRunnerCtx;
 using ::fixy::check::expect_dies;
 using ::fixy::check::pass;
@@ -87,6 +93,9 @@ constexpr std::uint32_t kRoundsOfTest = os::kThreadExitRounds - 2;
 #else
 constexpr std::uint32_t kRoundsOfTest = os::kThreadExitRounds;
 #endif
+
+// qemu-user takes a limit of the address space and ignores it.
+constexpr bool kIsUnderEmulator = CRUCIBLE_TEST_UNDER_EMULATOR != 0;
 
 // The refusals: the wrapper lets the first ones pass, and then it refuses a count of calls.
 constinit core::Atomic<std::uint32_t> calls_to_pass{0};
@@ -128,6 +137,7 @@ constexpr auto kBlock = SlotBytes::constant<256>();
 struct ForeignSteps {
     bool has_taken = false;
     bool has_registered = false;
+    bool is_record_short_of_memory = false;
 };
 constinit ForeignSteps steps{};
 
@@ -142,6 +152,11 @@ void take_the_message() noexcept {
 void release_the_message() noexcept {
     ::foundation::heap::RawHeap::release_any(::foundation::effects::testing::test(), alloc::current_heap(),
                                              kClassOfMessage, message);
+}
+// The release of a block that the caller holds for one of its own heap, which it does not have.
+void release_the_message_as_an_own_block() noexcept {
+    ::foundation::heap::RawHeap::release(::foundation::effects::testing::test(), alloc::current_heap(), kClassOfMessage,
+                                         message);
 }
 
 // The two states of the thread at a limit: it runs, and the limit is there.
@@ -188,7 +203,7 @@ struct ThreadObject {
     }
 };
 
-// Registers the two hooks and the record, and ends the thread now after a refused record.
+// Registers the two hooks and the record, and does the last acts itself after a refused record.
 void end_with_a_record() noexcept {
     thread_local ThreadObject object{};
     object.is_used = true;
@@ -196,9 +211,12 @@ void end_with_a_record() noexcept {
         os::run_at_thread_exit(os::ThreadExitPlace::second_probe, [] noexcept { add_digit(2); }).is_ok();
     bool const is_first_kept =
         os::run_at_thread_exit(os::ThreadExitPlace::first_probe, [] noexcept { add_digit(1); }).is_ok();
-    bool const is_record_kept = os::run_last_at_thread_exit(kRecord).is_ok();
-    steps.has_registered = is_second_kept && is_first_kept && is_record_kept;
-    if (!is_record_kept) os::end_thread_now(kRecord);
+    core::Result<core::Unit, os::Errno> const record = os::run_last_at_thread_exit(kRecord);
+    steps.has_registered = is_second_kept && is_first_kept && record.is_ok();
+    steps.is_record_short_of_memory = record.err() == core::some(os::Errno::enomem);
+    if (record.is_ok()) return;
+    os::run_refused_hooks_now();
+    kRecord();
 }
 
 // The endpoint that a foreign thread waits on, and the one that it holds at its end.
@@ -220,6 +238,8 @@ constinit core::Atomic<std::uint32_t> rounds_run{0};
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE[thread-key-and-limit]: a thread, a thread key and a full table of mappings of the C library, as a foreign library makes them")
 #include <pthread.h>
 #include <sys/mman.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 extern "C" {
 int __real_pthread_setspecific(pthread_key_t key, void const* value) noexcept;
@@ -235,6 +255,8 @@ namespace {
 // The key of a round, before the key of the base and after it.
 ::pthread_key_t key_before{};
 ::pthread_key_t key_after{};
+// The key whose destructor is a cancellation point, before the key of the base.
+::pthread_key_t key_of_cancel{};
 
 // Takes and gives a block, and asks for one more round of its key.  The value of a key is its own address.
 void use_the_base_in_a_round(void* value) noexcept {
@@ -254,6 +276,31 @@ take_keys_before_the_base() noexcept {
         static_cast<void>(::pthread_key_create(&key, nullptr));
     }
     static_cast<void>(::pthread_key_create(&key_before, &use_the_base_in_a_round));
+    static_cast<void>(::pthread_key_create(&key_of_cancel, [](void* /*value*/) noexcept { ::pthread_testcancel(); }));
+}
+
+// The three ends of a thread that skip the code after its body.  The first one returns from the body with a
+// cancel that waits, and the destructor of a key then meets it.
+void leave_a_cancel_behind() noexcept {
+    static_cast<void>(__real_pthread_setspecific(key_of_cancel, &key_of_cancel));
+    static_cast<void>(::pthread_cancel(::pthread_self()));
+}
+void call_the_exit_of_a_thread() noexcept { ::pthread_exit(nullptr); }
+void meet_a_cancel() noexcept {
+    static_cast<void>(::pthread_cancel(::pthread_self()));
+    ::pthread_testcancel();
+}
+
+// Releases the block of the main thread in a child of _Fork, which runs no fork hook and does not have the main
+// thread.  True when the child counted the block as a dropped one.
+[[nodiscard]] bool drops_the_message_in_a_raw_child() noexcept {
+    ::pid_t const child = ::_Fork();
+    if (child == 0) {
+        release_the_message();
+        ::_exit(alloc::alloc_root_.dropped_blocks() == 1 ? 0 : 1);
+    }
+    int status = 1;
+    return child > 0 && ::waitpid(child, &status, 0) == child && status == 0;
 }
 
 void take_the_key_after_the_base() noexcept {
@@ -403,21 +450,123 @@ void a_door_thread_ends_whole_after_a_refusal(TestRunnerCtx const& test) {
     pass(test, "  a_door_thread_ends_whole_after_a_refusal: PASSED\n");
 }
 
+// What the body of a thread does at its end.
+enum class BodyEnd : std::uint8_t {
+    returns,
+    ends_the_thread
+};
+
+// One thread of the thread door that claims a slot and a heap and then runs End.  A hook of the slot that the C
+// library refused, and the end of the heap, run only after a body that returns.
+template <auto End>
+void end_a_door_thread_through(TestRunnerCtx const& test, BodyEnd body, std::uint32_t refused) {
+    in_a_child(test, [&test, body, refused] noexcept {
+        claim_a_slot();
+        CRUCIBLE_TEST_ASSERT(test, takes_a_block());
+        std::uint32_t const slots_before = ::foundation::live_thread_slots();
+        std::uint32_t const heaps_before = alloc::alloc_root_.live_heaps();
+        refuse_calls(0, refused);
+        ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+        ::fixy::thread::run_joined(bg, ::fixy::thread::ThreadOptions{}, [] noexcept {
+            claim_a_slot();
+            steps.has_taken = takes_a_block();
+            End();
+        }).expect("the host starts the thread of the test");
+        CRUCIBLE_TEST_ASSERT(test, steps.has_taken);
+        bool const has_no_hook = refused != 0 && body == BodyEnd::ends_the_thread;
+        CRUCIBLE_TEST_ASSERT(test, ::foundation::live_thread_slots() == slots_before + (has_no_hook ? 1U : 0U));
+        CRUCIBLE_TEST_ASSERT(test, body != BodyEnd::returns || alloc::alloc_root_.live_heaps() == heaps_before);
+    });
+}
+
+void end_a_door_thread_in_each_way(TestRunnerCtx const& test, std::uint32_t refused) {
+    end_a_door_thread_through<&leave_a_cancel_behind>(test, BodyEnd::returns, refused);
+    end_a_door_thread_through<&call_the_exit_of_a_thread>(test, BodyEnd::ends_the_thread, refused);
+    end_a_door_thread_through<&meet_a_cancel>(test, BodyEnd::ends_the_thread, refused);
+}
+
+void a_join_returns_after_each_end_of_a_door_thread(TestRunnerCtx const& test) {
+    end_a_door_thread_in_each_way(test, 0);
+    end_a_door_thread_in_each_way(test, kEachCall);
+    pass(test, "  a_join_returns_after_each_end_of_a_door_thread: PASSED\n");
+}
+
+// Runs Body on a foreign thread that gets no heap, with a block of the main thread as the message.
+template <auto Body>
+void run_with_no_heap() noexcept {
+    take_the_message();
+    refuse_calls(0, kEachCall);
+    run_on_foreign_thread<Body>();
+    refuse_calls(0, 0);
+}
+
+void a_thread_with_no_heap_releases_through_each_door(TestRunnerCtx const& test) {
+    in_a_child(test, [&test] noexcept {
+        run_with_no_heap<&release_the_message>();
+        CRUCIBLE_TEST_ASSERT(test, taken_slots_of_caller() == 0);
+        run_with_no_heap<&release_the_message_as_an_own_block>();
+        CRUCIBLE_TEST_ASSERT(test, taken_slots_of_caller() == 0 && alloc::alloc_root_.live_heaps() == 1);
+    });
+    expect_dies(
+        test,
+        [] noexcept {
+            run_with_no_heap<[] noexcept {
+                message = alloc::AddressWord{__builtin_bit_cast(std::uint64_t, &message)};
+                release_the_message();
+            }>();
+        },
+        "outside the window of the heap");
+    pass(test, "  a_thread_with_no_heap_releases_through_each_door: PASSED\n");
+}
+
+// A limit of the address space refuses the start of the allocator in a child whose parent took no block.
+void a_release_with_no_allocator_ends_the_process(TestRunnerCtx const& test) {
+    if constexpr (kHasSanitizer || kIsUnderEmulator) {
+        ::fixy::report(::fixy::Sink::Err, "[skipped] the host of the test gives no limit of the address space\n");
+        return;
+    }
+    CRUCIBLE_TEST_ASSERT(test, !alloc::alloc_root_.is_ready());
+    fp::Child child =
+        fp::spawn_child(test, [&test](fp::ForkedChild const& forked) noexcept {
+            CRUCIBLE_TEST_ASSERT(test, fp::limit_address_space(test, forked, core::ByteCount{std::size_t{0}}).is_ok());
+            message = alloc::AddressWord{__builtin_bit_cast(std::uint64_t, &message)};
+            release_the_message();
+        }).expect("the test starts a child");
+    require_death(test, fp::wait(std::move(child)).expect("the test waits for its child"),
+                  "outside the window of the heap");
+    pass(test, "  a_release_with_no_allocator_ends_the_process: PASSED\n");
+}
+
+void a_raw_child_drops_a_block_of_a_lost_heap(TestRunnerCtx const& test) {
+    if constexpr (kHasSanitizer) {
+        ::fixy::report(::fixy::Sink::Err, "[skipped] a sanitizer does not follow a child of _Fork\n");
+        return;
+    }
+    in_a_child(test, [&test] noexcept {
+        static constinit bool is_dropped = false;
+        run_with_no_heap<[] noexcept { is_dropped = drops_the_message_in_a_raw_child(); }>();
+        CRUCIBLE_TEST_ASSERT(test, is_dropped);
+    });
+    pass(test, "  a_raw_child_drops_a_block_of_a_lost_heap: PASSED\n");
+}
+
 // A foreign thread with three registrations, of which the C library refuses the first calls.  When it keeps the
 // record in the end, it runs the hooks and the record after the object of the thread.  Else the thread runs them
 // itself, before the object.
 void end_a_thread_with_a_record(TestRunnerCtx const& test, std::uint32_t refused) {
     constexpr std::uint32_t kRegistrations = 3;
+    bool const is_record_kept = refused < kRegistrations;
     order.store_release(0);
     refuse_calls(0, refused);
     run_on_foreign_thread<&end_with_a_record>();
     refuse_calls(0, 0);
-    CRUCIBLE_TEST_ASSERT(test, order.load_acquire() == (refused <= kRegistrations ? 9123U : 1239U));
+    CRUCIBLE_TEST_ASSERT(test, order.load_acquire() == (is_record_kept ? 9123U : 1239U));
     CRUCIBLE_TEST_ASSERT(test, steps.has_registered == (refused == 0));
+    CRUCIBLE_TEST_ASSERT(test, steps.is_record_short_of_memory == !is_record_kept);
 }
 
 void the_record_is_last_after_a_refusal(TestRunnerCtx const& test) {
-    for (std::uint32_t refused = 0; refused <= 4; ++refused)
+    for (std::uint32_t refused = 0; refused <= 3; ++refused)
         end_a_thread_with_a_record(test, refused);
     end_a_thread_with_a_record(test, kEachCall);
     pass(test, "  the_record_is_last_after_a_refusal: PASSED\n");
@@ -530,8 +679,13 @@ int main() {
     TestRunnerCtx const test{::foundation::effects::testing::test()};
     take_the_key_after_the_base();
     CRUCIBLE_TEST_ASSERT(test, is_base_key_high(test) == kIsHighKey);
+    // This case comes before the first take of the process.
+    a_release_with_no_allocator_ends_the_process(test);
     a_foreign_thread_at_the_limits_ends_no_process(test);
     a_door_thread_ends_whole_after_a_refusal(test);
+    a_join_returns_after_each_end_of_a_door_thread(test);
+    a_thread_with_no_heap_releases_through_each_door(test);
+    a_raw_child_drops_a_block_of_a_lost_heap(test);
     the_record_is_last_after_a_refusal(test);
     a_refused_slot_stays_held_and_counts(test);
     the_watch_follows_an_ended_thread_only_inside_a_wait(test);

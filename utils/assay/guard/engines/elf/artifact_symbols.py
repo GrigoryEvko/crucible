@@ -594,9 +594,10 @@ C_ALLOCATOR_WORDS = ("asan", TSAN_WORD)
 #     names each thread with a raw prctl and imports no prctl.
 #   * The thread door of fixy/os/ThreadTasks.h starts each thread with the attributes of the call, through the raw
 #     start and the raw join of fixy/os/RawThread.h, whose member holds the calls.  The C library
-#     starts the thread and holds its TLS.  The door joins through an end word of its own and then through
-#     pthread_join, which sleeps until the kernel ended the thread.  pthread_join is a cancellation point, so the
-#     door turns the cancellation of its caller off for the call with pthread_setcancelstate.  The memory helper of
+#     starts the thread and holds its TLS.  The door joins through pthread_join, which sleeps until the kernel
+#     ended the thread.  pthread_join is a cancellation point, so the door turns the cancellation of its caller off
+#     for the call with pthread_setcancelstate.  Each thread of the door turns its own cancellation off as its last
+#     act, so no late cancel takes the hooks of its end.  The memory helper of
 #     fixy/os/MemoryHelper.h joins with pthread_tryjoin_np, which never blocks.  The C library frees the stack of
 #     the thread at its join.
 #   * The fork door of foundation/os/Fork.h makes the one registration of the base with pthread_atfork, and runs
@@ -614,7 +615,10 @@ C_ALLOCATOR_WORDS = ("asan", TSAN_WORD)
 #     failed call.  The C library owns the list of the loaded libraries, their constructors and destructors, and the
 #     lookup of their names.
 DOOR_CALLS = (
-    *(DoorCall(symbol, FOUNDATION, "ThreadExit.cpp.o") for symbol in ("pthread_key_create", "pthread_setspecific")),
+    *(
+        DoorCall(symbol, FOUNDATION, "ThreadExit.cpp.o")
+        for symbol in ("pthread_key_create", "pthread_setspecific", "__cxa_thread_atexit_impl")
+    ),
     *(
         DoorCall(symbol, FOUNDATION, "Heap.cpp.o", C_ALLOCATOR_WORDS)
         for symbol in ("malloc", "calloc", "aligned_alloc", "free")

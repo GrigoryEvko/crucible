@@ -15,6 +15,8 @@
 //                    one try of the join, which never blocks
 //   join_thread(key, handle)
 //                    the join, which sleeps until the thread ended
+//   turn_cancellation_off()
+//                    refuses each cancel of the calling thread from now on
 //
 // Attributes
 //   The attributes hold a type of <pthread.h>, whose size is not the same on
@@ -26,15 +28,15 @@
 //   gave.  Only the thread door of
 //   fixy/os/ThreadTasks.h, the test door of fixy/os/ThreadBlock.h and the turn of
 //   the memory helper make one.
-//   A thread of this door has no gate, no name, no hook of its end, no
-//   alternate signal stack and no duty for its heap.  Each of them comes from
-//   the thread door, so each other caller starts its threads there.
+//   A thread of this door has no gate, no name, no alternate signal stack and
+//   no duty for its heap.  Each of them comes from the thread door, so each
+//   other caller starts its threads there.
 //
 // Memory helper
 //   A take of the allocator starts the memory helper (fixy/os/MemoryHelper.h).
 //   The take can run in a constructor of a library, under the lock of the
-//   loader.  A hook of the end of a thread takes that lock and a block of
-//   malloc on the new thread, and an alternate signal stack takes a map there.
+//   loader.  A hook of the end of a thread can take a block of malloc on the
+//   new thread, and an alternate signal stack takes a map there.
 //   So the helper has neither, and nothing on it fails.  It waits for its
 //   starter only until that thread gives the turn, which needs neither of the
 //   two locks.  It has a loop of a fixed depth with no recursion, and it takes no
@@ -121,5 +123,11 @@ using AttributesCall = ::foundation::core::CallRef<int(StartAttributes&) noexcep
 // then.  The sleep has no limit, and it is no cancellation point.  The code is 0,
 // or the error of a handle that names no thread to join.
 [[nodiscard]] int join_thread(RawThreadKey key, std::uint64_t handle) noexcept;
+
+// Turns the cancellation of the calling thread off, as the last act of a thread of
+// the thread door.  A cancel that waits, or that comes later, then does not act in
+// the destructors of the thread keys (the end of a thread of
+// fixy/os/ThreadTasks.h).
+void turn_cancellation_off() noexcept;
 
 }  // namespace fixy::thread::detail

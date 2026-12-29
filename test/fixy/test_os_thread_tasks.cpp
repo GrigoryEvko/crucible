@@ -377,8 +377,7 @@ constexpr bool kIsUnderEmulator = CRUCIBLE_TEST_UNDER_EMULATOR != 0;
 
 // A joiner sleeps in the kernel while the tail of the thread runs, and it uses no CPU time
 // there.  The sleep has no deadline, so no length of a tail ends the wait or the process.
-// The tail here is the destructor of a thread key.  The hook of the end word ran before it,
-// so a sleep of the joiner behind its begin is the sleep for the tail.
+// The tail here is the destructor of a thread key, which runs after the body.
 //
 // The join is no cancellation point either.  A host that cancels the joiner in the sleep gets
 // the return of the join first.  A cancelled join would unwind the frames of the caller while
@@ -1166,7 +1165,7 @@ void test_an_ordinary_starter_keeps_its_policy() {
 }
 
 // The rounds of each case of the tail of a thread.  A probe of a join that
-// returned at the end word found the tail of the thread in most rounds.
+// returned at the end of the body found the tail of the thread in most rounds.
 constexpr std::uint32_t kTailRounds = 64;
 
 // The destructors of a thread have ended when its join returns, because the
@@ -1190,7 +1189,7 @@ void test_a_fork_after_a_join_holds_no_ended_thread() {
 }
 
 // The rounds of the case of the stack of a joined thread.  A probe of a join
-// that returned at the end word ran 2 % of its rounds on a stack other than
+// that returned at the end of the body ran 2 % of its rounds on a stack other than
 // the stack of the round before.
 constexpr std::uint32_t kStackRounds = 1024;
 

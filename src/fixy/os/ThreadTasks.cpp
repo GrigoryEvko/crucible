@@ -33,9 +33,8 @@ namespace fixy::thread::detail {
 
 // The calls that the door issues with no context: the read of the policy of
 // the starter at each start, the wait and the wake of a start gate (the wait
-// at a start gate of fixy/os/ThreadTasks.h), the wait and the wake of an end
-// word (the end of a thread), and the name of a thread at its start.  The keys
-// come from this grant set.
+// at a start gate of fixy/os/ThreadTasks.h), and the name of a thread at its
+// start.  The keys come from this grant set.
 using start_syscall_atoms =
     ::foundation::reflect::Pack<::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::sched_getattr>,
                                 ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::futex>,
@@ -120,33 +119,6 @@ void cancel_started_tasks(::foundation::core::View<thread_task> started, ::found
     join_thread_tasks(started, alloc);
 }
 
-// The hook of the end of a thread of the door: it writes exited into the end
-// word of its task, and wakes the joiner when the joiner sleeps on the word
-// (the end of a thread of fixy/os/ThreadTasks.h).  It is the last hook of the
-// base at the end of the thread (the order of foundation/os/ThreadExit.h).  The
-// joiner
-// can free the frame of the task as soon as it reads exited, and the record
-// of the hook lives in that task.  So the hook takes the address of the word
-// before the exchange, and no code after the exchange reads a field of the
-// task: the wake takes only the address, and the kernel reads no memory
-// there (the wake at an address of fixy/os/Futex.h).
-CRUCIBLE_INLINE void write_end_word(::fixy::futex::StateWord<EndState>& word) noexcept {
-    ::fixy::futex::WordAddress const address = ::fixy::futex::address_of_word(word);
-    if (word.exchange_acq_rel(EndState::exited) != EndState::parked) return;
-    static_cast<void>(::fixy::futex::detail::wake_at(gate_futex_key(), address, 1)
-                          .expect("the kernel wakes the thread that joins at the end word"));
-}
-
-// Writes the record of the hook of the end of the thread into the task, with
-// the end word as its object, and registers it as the last hook of the thread
-// (the end of a thread).  The task lives until the join, so the record lives
-// until the hook begins (the record of foundation/os/ThreadExit.h).  False when
-// the C library refused the registration.
-[[nodiscard]] bool register_end_of_thread(thread_task& task) noexcept {
-    task.end_record = ::foundation::core::ErasedCall::of<&write_end_word>(task.end_word);
-    return ::foundation::os::run_last_at_thread_exit(task.end_record).is_ok();
-}
-
 // The task of a new thread.  The thread sets its alternate signal stack, and
 // it takes its name, so its task reads the name of the call.  It runs its
 // task when the door opens its start gate, and it ends with no task when the
@@ -167,16 +139,14 @@ void run_task_on_thread(thread_task& task) noexcept {
     static_cast<::foundation::alloc::ThreadHeapDuty&&>(heap_duty).end();
 }
 
-// The function of each new thread.  The thread first registers the hook that
-// writes its end word, so the word is written also when a function under the
-// body ends the thread (the end of a thread of fixy/os/ThreadTasks.h).  The task
-// then runs, and the function returns.  After a refused registration, the thread
-// ends itself for the base as its last act, and the word is again the last hook.
+// The function of each new thread.  The task runs, and two last acts follow (the
+// end of a thread of fixy/os/ThreadTasks.h).  The first one runs the hooks of the
+// base that the C library refused.  The second one turns the cancellation of the
+// thread off, so no late cancel takes the hooks of the base from the thread.
 void* start_task(void* argument) noexcept {
-    thread_task& task = *static_cast<thread_task*>(argument);
-    bool const is_registered = register_end_of_thread(task);
-    run_task_on_thread(task);
-    if (!is_registered) ::foundation::os::end_thread_now(task.end_record);
+    run_task_on_thread(*static_cast<thread_task*>(argument));
+    ::foundation::os::run_refused_hooks_now();
+    turn_cancellation_off();
     return nullptr;
 }
 
@@ -225,7 +195,6 @@ start_thread_tasks(::foundation::core::View<thread_task> tasks, ThreadOptions co
             // pipeline, and each other task takes the name of the options.
             if (task.name == nullptr) task.name = &options.name;
             task.start_gate.store_release(StartGate::wait);
-            task.end_word.store_release(EndState::running);
             std::uint64_t handle = 0;
             int code = place_task(attributes, options, TaskPosition{started});
             if (code == 0) code = start_thread(attributes, handle, &start_task, &task);
@@ -271,7 +240,6 @@ start_thread_task(thread_task& task, ThreadOptions const& options) noexcept {
     auto start_one = [&task, &options](StartAttributes& attributes) noexcept -> int {
         // One thread has no peer that can fail to start, so its gate is open.
         task.start_gate.store_release(StartGate::run);
-        task.end_word.store_release(EndState::running);
         std::uint64_t handle = 0;
         int code = place_task(attributes, options, TaskPosition{0});
         if (code == 0) code = start_thread(attributes, handle, &start_task, &task);
@@ -283,14 +251,16 @@ start_thread_task(thread_task& task, ThreadOptions const& options) noexcept {
     return ::foundation::core::Unit{};
 }
 
-namespace {
-
-// The wait for the tail of the thread of task, after its end word: the join of
-// the C library, which sleeps until the kernel clears the thread id of the
-// thread, and then frees the thread.  The wait has no limit, because a
-// destructor of a thread key can take any time.  An error of the join ends the
-// process with the name of the thread.
-void wait_for_tail(thread_task const& task) noexcept {
+// The join (the end of a thread of fixy/os/ThreadTasks.h).  The joiner posts the
+// open envelopes of its heap, so no remote free waits in its outbox while it
+// sleeps (foundation/alloc/Outbox.h).  Then it sleeps in the join of the C library
+// until the kernel clears the thread id of the thread.  The sleep has no limit,
+// because a body and a destructor of a thread key can take any time.  The join of
+// the C library orders each write of the thread before its return.  An error of
+// the join ends the process with the name of the thread.
+void join_thread_task(thread_task& task, ::foundation::core::Alloc alloc) noexcept {
+    ::foundation::alloc::OutboxFlushed const flushed = ::foundation::alloc::flush_thread_outbox(alloc);
+    static_cast<void>(flushed);
     int const code = join_thread(ThreadDoorKey::make(), task.handle);
     if (code == 0) return;
     ::foundation::core::TextView const name =
@@ -299,43 +269,8 @@ void wait_for_tail(thread_task const& task) noexcept {
             : ::foundation::core::mint_foreign_text(task.name->c_str(),
                                                     ::foundation::core::ElementCount{task.name->visible_length()})
                   .characters();
-    ::foundation::core::fatal("the join of the thread {} of the thread door failed with the error {} of pthread_join "
-                              "after its end word",
+    ::foundation::core::fatal("the join of the thread {} of the thread door failed with the error {} of pthread_join",
                               name, code);
-}
-
-}  // namespace
-
-// The wait of the join (the end of a thread of fixy/os/ThreadTasks.h).  The
-// joiner first spins by the wait budget of the process on the engine of
-// foundation/os/WaitEngine.h, so a body that ends at once costs no call of
-// the kernel.  Then it posts the open envelopes of the heap of the caller, so
-// no remote free waits in its outbox while it sleeps
-// (foundation/alloc/Outbox.h).  It moves the end word from running to parked and
-// sleeps on it until the hook of the end of the thread writes exited and wakes
-// it.
-// A wake, a changed word and a handler of a signal each lead to a read of
-// the word again.  The acquire read of exited orders each write of the
-// thread before the end of the join.  The join then waits for the tail of the
-// thread (wait_for_tail).
-void join_thread_task(thread_task& task, ::foundation::core::Alloc alloc) noexcept {
-    auto const has_ended = [&word = task.end_word]() noexcept { return word.load_acquire() == EndState::exited; };
-    auto const park = [&word = task.end_word, alloc]() noexcept {
-        ::foundation::alloc::OutboxFlushed const flushed = ::foundation::alloc::flush_thread_outbox(alloc);
-        static_cast<void>(flushed);
-        static_cast<void>(word.try_move_acq_rel(EndState::running, EndState::parked));
-        ::fixy::futex::detail::wait_on(gate_futex_key(), word, EndState::parked, ::foundation::core::none)
-            .match([](::fixy::futex::WaitEnd) noexcept {},
-                   [](::foundation::os::Errno error) noexcept {
-                       ::foundation::core::fatal("the join of a thread of the thread door cannot sleep on its end "
-                                                 "word: the futex wait failed with the error {}",
-                                                 static_cast<int>(error));
-                   });
-        return ::foundation::os::ParkOutcome::woke;
-    };
-    static_cast<void>(::foundation::os::WaitEngine::spin_then_park(
-        ::foundation::os::detail::process_wait_facts.read_budget(), has_ended, park));
-    wait_for_tail(task);
 }
 
 ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>

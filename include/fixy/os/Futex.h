@@ -28,10 +28,10 @@
 //   waiter.  Each gives the number of the waiters that it woke.
 //
 // Wake at an address
-//   A waker whose word can end before its wake, such as the end word of a
-//   thread of fixy/os/ThreadTasks.h, takes the address of the word while the
+//   A waker whose word can end before its wake, such as a word in the frame of
+//   the thread that waits, takes the address of the word while the
 //   word lives (address_of_word), writes the word, and then wakes at that
-//   address (wake_one_at, wake_all_at).  The joiner can free the word as soon as
+//   address (wake_one_at, wake_all_at).  The waiter can free the word as soon as
 //   it reads the write, so the wake reads no field of an object.  The kernel
 //   keys a waiter of a private futex by the address in the process, and a
 //   wake reads no memory there, so a wake at the address of an ended or

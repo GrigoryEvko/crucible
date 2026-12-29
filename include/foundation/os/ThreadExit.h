@@ -16,13 +16,12 @@
 //   run_last_at_thread_exit(record)  calls record, an ErasedCall of
 //                                    foundation/core/CallRef.h, when the calling
 //                                    thread ends, after each hook
-//   end_thread_now(record)           the same for a thread whose registration
-//                                    was refused, as its last act
+//   run_refused_hooks_now()          runs the hooks that the C library refused,
+//                                    as the last act of a thread
 //
 // Who uses it
-//   A thread of the thread door of fixy ends its own state in the door, after
-//   its body.  A foreign thread, such as a thread of Python or of a library,
-//   runs no code of the base at its end.  So an owner of state of each thread
+//   A foreign thread, such as a thread of Python or of a library, runs no code
+//   of the base at its end.  So an owner of state of each thread
 //   registers its hook here at the first use of a thread: the heap of the
 //   thread (foundation/alloc/Root.h), the thread slot (foundation/ThreadSlot.h)
 //   and the session watch (fixy/session/Watch.h).
@@ -34,14 +33,24 @@
 //   32 keys inside the record of each thread, so a registration takes no memory
 //   there, also at the most mappings of the process or at the limit of its
 //   address space.  A key above them takes 512 bytes from the C library at the
-//   first registration of a thread, and a refusal of them gives enomem.  With no
-//   free key, the step leaves the door with none, and each later registration
-//   asks for one.  Until it gets one, a registration gives eagain.
-//   The other door of the C library, the registration of a destructor of
-//   thread storage, ends the process when it gets no memory.  So the base does
-//   not call it.
-//   Two threads that ask for the missing key at one time can each get one.  The
+//   first registration of a thread, and a refusal of them gives enomem.
+//   Two threads that ask for a missing key at one time can each get one.  The
 //   first one is the key of the door, and the other one stays with no use.
+//
+// Process with no free key
+//   The C library has 1,024 keys.  When other code took each of them, the start
+//   step leaves the door with none, and each thread asks for one at its
+//   registration.  While there is none, the registration goes through the other
+//   door of the C library, __cxa_thread_atexit_impl, which keeps a destructor of
+//   thread storage.  That door ends the process when it gets no memory, so it
+//   serves only here.  Its hooks run beside the destructors of the C++ thread
+//   storage of the thread, the last registration first.  So the destructor of an
+//   object that is older than the registration claims its owner again, and so does
+//   the destructor of a thread key.  The C library runs no hook for a claim in a
+//   key, and that heap and that slot stay held.
+//   A thread that registered so, and then registers a record after a key became
+//   free, has one call from each door.  Each call reads from its value whether it
+//   has the record, so each hook and the record run one time.
 //
 // Places
 //   Each owner has a place, and the thread storage holds one bit for each
@@ -62,9 +71,18 @@
 //   in the order of the keys.
 //   The heap has the last place, because the hook of a different owner can give
 //   memory back.
-//   The main thread runs its hooks at pthread_exit.  It runs none at exit(),
-//   which ends the process with each thread of it.  A thread that ends through a
-//   fatal end of the process runs no hook.
+//   The main thread runs its hooks at pthread_exit, before the destructors of its
+//   thread storage, which the C library runs only at the end of the process.  It
+//   runs none at exit(), which ends the process with each thread of it.  A thread
+//   that ends through a fatal end of the process runs no hook.
+//
+// Late cancel
+//   A cancel that acts on a thread in the destructor of a thread key, after its
+//   start function returned, ends the walk of the C library through the keys.  No
+//   later destructor runs.  A foreign thread then keeps its heap and its slot for
+//   the life of the process, and no process ends for it.  A thread of the thread
+//   door of fixy turns its cancellation off as its last act, so it runs each hook.
+//   A cancel in the body, and pthread_exit, run each hook too.
 //
 // Uses after the hooks
 //   A destructor of another key can use an owner of the base again after the
@@ -78,17 +96,17 @@
 // Refusal
 //   A refused registration keeps the bit of its place.  The next registration of
 //   the thread that succeeds covers it, so the hook still runs.  When none
-//   succeeds, the hook of a foreign thread does not run.  Each owner states what
-//   that costs.
+//   succeeds, a thread of the thread door runs its hooks as its last act
+//   (run_refused_hooks_now), and the hook of a foreign thread does not run.  Each
+//   owner states what that costs.
 //
 // Record
-//   A hook with an object, such as the one that writes the end word of a thread
-//   of fixy/os/ThreadTasks.h, is an ErasedCall that the owner of the object
+//   A hook with an object is an ErasedCall that the owner of the object
 //   holds, and not a cell of thread storage, where a borrow would outlive its
 //   frame.  The owner keeps the record alive until the call begins.  The value of
-//   the key holds the address of the record.  The trampoline reads the two words
-//   of the record before the call, so the call can end the record and its object,
-//   as the end word of a thread does when its joiner frees the task.  No code
+//   the registration is the address of the record.  The trampoline reads the two
+//   words of the record before the call, so the call can end the record and its
+//   object, as an owner does that frees both at the word of the call.  No code
 //   reads the record after the call begins.  A thread holds at most one record.
 //
 // This header is in the layer F0_doors of utils/rule-table.txt.  The door file
@@ -142,16 +160,16 @@ struct ThreadExitDoor {
 CRUCIBLE_PROCESS_WIDE inline constinit ThreadExitDoor thread_exit_door{};
 
 // The registrations of the calling thread: the bit of each place whose hook has
-// to run, and the two bits of the value of the key above them.
+// to run, and above them a bit for each value that the C library holds.
 CRUCIBLE_PROCESS_WIDE CRUCIBLE_THREAD_CELL inline constinit thread_local std::uint8_t thread_exit_bits = 0;
 
 }  // namespace detail
 
 // Runs hook when the calling thread ends, at the place of its owner (the order).
-// The hook runs on the ending thread.  The error is enomem or eagain (the key),
-// and the place then waits for the next registration that succeeds (the
-// refusal).  Complexity: O(1).  The first registration of a thread calls the C
-// library one time.
+// The hook runs on the ending thread.  The error is enomem (the key), and the
+// place then waits for the next registration that succeeds (the refusal).
+// Complexity: O(1), and one call of the C library at the first registration of a
+// thread.  In a process with no free key, that call is linear in the keys.
 [[nodiscard]] core::Result<core::Unit, Errno> run_at_thread_exit(ThreadExitPlace place, ThreadExitHook hook) noexcept;
 
 // Calls record when the calling thread ends, after each hook (the record).  The
@@ -161,11 +179,9 @@ CRUCIBLE_PROCESS_WIDE CRUCIBLE_THREAD_CELL inline constinit thread_local std::ui
 // run_at_thread_exit.  Complexity: one call of the C library.
 [[nodiscard]] core::Result<core::Unit, Errno> run_last_at_thread_exit(core::ErasedCall const& record) noexcept;
 
-// Ends the calling thread for the base as its last act, after a refused
-// run_last_at_thread_exit.  It registers the record again.  When that is refused
-// too, it runs each hook that waits and then calls the record.  So the record is
-// the last one in each case.  Complexity: one call of the C library, and the
-// hooks.
-void end_thread_now(core::ErasedCall const& record) noexcept;
+// Runs each hook that waits when the C library refused each registration of the
+// calling thread, and does nothing else.  It is the last act of a thread, and a
+// thread of the thread door of fixy makes it.  Complexity: one load, and the hooks.
+void run_refused_hooks_now() noexcept;
 
 }  // namespace foundation::os

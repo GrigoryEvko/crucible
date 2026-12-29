@@ -58,12 +58,10 @@
 //
 // Threads of a library
 //   A library that the door opens can start threads of the thread door of
-//   fixy/os/ThreadTasks.h.  The end of such a thread runs code of the library
-//   after the join of the thread: the return of its start function and the
-//   hook that writes its end word.  The record of that hook keeps the library
-//   loaded until the hook ran (the end of a thread of fixy/os/ThreadTasks.h),
-//   so the close of the library cannot unmap that code, and after the hook
-//   only code of the C library runs on the thread.
+//   fixy/os/ThreadTasks.h.  A join of such a thread returns after its last
+//   code ran (the end of a thread of fixy/os/ThreadTasks.h).  A library that
+//   holds the base also stays loaded (nodelete), so its close does not unmap the
+//   code of a thread that still runs.
 //
 // Diagnostic
 //   An error of a Result of the base is small and never allocates (ErrorValue

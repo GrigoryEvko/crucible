@@ -5,11 +5,13 @@
 //   - A thread that registers no hook runs none.  A second registration of a
 //     place adds no run, and a second thread runs its own hooks.
 //   - The hooks run after the destructors of the thread storage of C++.
-//   - A thread holds one record, so a second one is refused.  A thread of the
-//     thread door holds its end word as its record.
+//   - A hook that registers a later place adds it to the same walk.
+//   - A thread holds one record, so a second one is refused.  The record runs
+//     after the hooks.
 //
-// The order of the hooks and of a record is a case of
-// test/fixy/test_thread_exit_refusals.cpp.
+// The refusals of a hook and of a record are cases of
+// test/fixy/test_thread_exit_refusals.cpp, and a process with no free key is
+// test/fixy/test_thread_exit_no_key.cpp.
 
 #include <foundation/os/ThreadExit.h>
 
@@ -58,8 +60,15 @@ void call_record(RecordObject const& object) noexcept { add_digit(object.digit);
 constinit RecordObject record_object{};
 constexpr core::ErasedCall kRecord = core::ErasedCall::of<&call_record>(record_object);
 
-// True when the thread refuses the record, because it holds one.
-[[nodiscard]] bool refuses_a_record() noexcept {
+// A hook that registers the hook of a later place.
+void hook_with_a_later_place() noexcept {
+    add_digit(1);
+    register_second();
+}
+
+// True when the thread takes one record and then refuses a second one, because it holds one.
+[[nodiscard]] bool takes_one_record() noexcept {
+    os::run_last_at_thread_exit(kRecord).expect("the C library keeps the record");
     return os::run_last_at_thread_exit(kRecord).is_err_and(
         [](os::Errno error) noexcept { return error == os::Errno::ebusy; });
 }
@@ -121,10 +130,24 @@ void hooks_run_after_the_objects_of_the_thread(TestRunnerCtx const& test) {
     pass(test, "  hooks_run_after_the_objects_of_the_thread: PASSED\n");
 }
 
+void a_hook_adds_a_later_place_to_the_walk(TestRunnerCtx const& test) {
+    order.store_release(0);
+    CRUCIBLE_TEST_ASSERT(
+        test, on_door_thread([] noexcept {
+            return os::run_at_thread_exit(os::ThreadExitPlace::first_probe, &hook_with_a_later_place).is_ok();
+        }));
+    CRUCIBLE_TEST_ASSERT(test, order.load_acquire() == 12);
+    pass(test, "  a_hook_adds_a_later_place_to_the_walk: PASSED\n");
+}
+
 void a_second_record_is_refused(TestRunnerCtx const& test) {
     order.store_release(0);
-    CRUCIBLE_TEST_ASSERT(test, on_door_thread([] noexcept { return refuses_a_record(); }));
-    CRUCIBLE_TEST_ASSERT(test, order.load_acquire() == 0);
+    CRUCIBLE_TEST_ASSERT(test, on_door_thread([] noexcept {
+                             bool const takes_one = takes_one_record();
+                             register_first();
+                             return takes_one;
+                         }));
+    CRUCIBLE_TEST_ASSERT(test, order.load_acquire() == 13);
     pass(test, "  a_second_record_is_refused: PASSED\n");
 }
 
@@ -135,6 +158,7 @@ int main() {
     hooks_run_in_the_order_of_their_places(test);
     each_thread_runs_its_own_hooks(test);
     hooks_run_after_the_objects_of_the_thread(test);
+    a_hook_adds_a_later_place_to_the_walk(test);
     a_second_record_is_refused(test);
     pass(test, "test_os_thread_exit: PASSED\n");
     return 0;

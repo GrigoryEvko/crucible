@@ -278,8 +278,11 @@ bind_thread_slot(core::Index<kMaxThreadSlots> index) noexcept {
 }
 
 // The count of the claims in this process whose hook of the end of the thread
-// the C library refused (the end of a thread).  At most as many slots are held by
-// ended threads.  One acquire load.
+// the C library refused (the end of a thread).  At most as many slots stay held
+// for that cause.  The count does not hold a slot that a thread claimed after its
+// last hook (the uses after the hooks of foundation/os/ThreadExit.h), and a child of
+// a fork starts with zero, also when its one thread has no hook.  One acquire
+// load.
 [[nodiscard]] inline std::uint32_t refused_slot_ends() noexcept {
     return detail::thread_slot_table.refused_ends.load_acquire();
 }

@@ -94,44 +94,33 @@
 //     is cold, so the wait is on no hot path.
 //
 // End of a thread
-//     Each thread starts joinable, and the task holds its handle.  Each task
-//     also holds an end word: running, then exited.  A new thread first
-//     registers the hook of its end through run_last_at_thread_exit of
-//     foundation/os/ThreadExit.h.  The record of the hook lives in the task,
-//     beside the end word, so the borrow of the word stays in the frame of the
-//     caller, which lives until the join, and no cell of thread storage holds
-//     it.  The hook runs last: after each destructor of the thread storage, the
-//     hook of the thread slot and the hook of the heap.  When the C library
-//     refuses the registration, the thread runs the hooks that wait and then
-//     this one, as the last act of its function (end_thread_now).  So a
-//     join returns after each piece of state of the base of the thread has
-//     ended, and the slot of the thread is free.  The hook writes exited with
-//     one exchange, and it wakes the joiner when the joiner sleeps on the
-//     word.  The joiner can free the task as soon as it reads exited, so the
-//     hook takes the address of the word before the exchange, and the wake
-//     uses only that address (the wake at an address of fixy/os/Futex.h).
+//     Each thread starts joinable, and the task holds its handle.  A join is one
+//     sleep in pthread_join: until the kernel clears the thread id of the thread
+//     at its exit and wakes the futex of that word.  Before that, the thread
+//     ended its body and ran the destructors of its thread storage and of its
+//     thread keys, and the hooks of the base are one of them
+//     (foundation/os/ThreadExit.h).  So a join returns after each piece of state
+//     of the base of the thread has ended, and the slot of the thread is free.
+//     It returns also when the body ends its thread itself, through pthread_exit
+//     or a cancel, because no code of the base on the thread has to tell its end.
+//     A slow destructor costs the joiner no CPU time, and the sleep has no limit.
+//
+//     Two last acts follow a body that returns.  When the C library refused a
+//     hook of the base, the thread runs the hooks that wait.  Then it turns its
+//     cancellation off.  A late cancel would act in the destructor of a thread
+//     key, and the C library then runs no destructor more, so the thread would
+//     keep its heap and its slot.
 //
 //     Each library that holds the base stays loaded (nodelete), so a dlclose
-//     cannot unmap the code of the start function or of the hook under a thread
-//     that has not ended.  After the hook, the tail of the thread runs.  A
-//     destructor in the tail can use the base again, and its hooks then run one
-//     more time (the uses after the hooks of foundation/os/ThreadExit.h).  They
-//     touch no memory of the joiner.
+//     cannot unmap the code of the start function or of a hook under a thread
+//     that has not ended.
 //
-//     The tail holds the destructors of the other thread keys,
-//     such as the end of a thread of ThreadSanitizer, and the exit of the
-//     thread in the kernel.  A fork in those destructors is the fork of a
-//     process of two threads for the sanitizer, and the stack cache of glibc
-//     still holds the stack of the thread.  So the join waits for the tail
-//     too: after the end word, it calls pthread_join.  The call sleeps until
-//     the kernel clears the thread id of the thread at its exit and wakes the
-//     futex of that word, so a slow destructor costs the joiner no CPU time.
-//     The sleep has no limit.  The call then frees the record of the thread and
-//     puts its stack into the stack cache of glibc.  The cache takes a stack
-//     for a new thread only after the kernel cleared the thread id of the
-//     ended one, so no new thread runs on a stack that an old thread still
-//     uses.  It holds at most the tunable glibc.pthread.stack_cache_size,
-//     40 MiB, and glibc unmaps the stacks past it.
+//     The join frees the record of the thread and puts its stack into the stack
+//     cache of glibc.  The cache takes a stack for a new thread only after the
+//     kernel cleared the thread id of the ended one, so no new thread runs on a
+//     stack that an old thread still uses.  It holds at most the tunable
+//     glibc.pthread.stack_cache_size, 40 MiB, and glibc unmaps the stacks past
+//     it.
 //
 //     The join does not give a process of one thread.  The kernel clears the
 //     thread id before it takes the thread out of the process, so
@@ -144,15 +133,11 @@
 //     the sleep in pthread_join then.
 //
 // Wait of the caller
-//     A start calls pthread_create.  A join spins by the wait budget of the
-//     process (foundation/os/WaitBudget.h), one wake cost, so a thread that
-//     ended costs no call of the kernel.  Then it posts the open envelopes of
-//     its heap, because the sleep can last for the life of the other thread,
-//     and a freed block in an open envelope would wait as long
-//     (foundation/alloc/Outbox.h).  It moves the end word from running to
-//     parked and sleeps on it with a futex wait (fixy/os/Futex.h) until the
-//     hook of the end wakes it.  It then sleeps in pthread_join until the tail
-//     ends, with no spin before that sleep.  run_joined holds the caller from
+//     A start calls pthread_create.  A join first posts the open envelopes of
+//     the heap of the caller, because the sleep can last for the life of the
+//     other thread, and a freed block in an open envelope would wait as long
+//     (foundation/alloc/Outbox.h).  Then it sleeps in pthread_join, with no spin
+//     before that sleep.  run_joined holds the caller from
 //     the first start to the last join.  So the caller cannot open a gate of
 //     its bodies between the starts and the joins, and bodies that wait for
 //     each other need a wait of their own.  run_beside and run_beside_each run
@@ -177,7 +162,7 @@
 //
 // Owned thread
 //     start_thread_task starts the thread of one task, and join_thread_task
-//     joins it later through the end word of the task.  The two are the door
+//     joins it later through the handle in the task.  The two are the door
 //     of the OwnedThread of fixy/os/OwnedThread.h, which holds the task, the
 //     name and the body in a frame of its own.  The errors of a start and of
 //     a join are the errors above.
@@ -562,33 +547,19 @@ enum class StartGate : std::uint32_t {
     parked,
 };
 
-// The end word of one task (the end of a thread): running until the hook of
-// the end of its thread writes exited.  A joiner that sleeps on the word
-// writes parked first, and the hook then wakes it.
-enum class EndState : std::uint32_t {
-    running,
-    parked,
-    exited,
-};
-
 // One task.  The caller writes the work, and it can write the name of the
 // thread of the task.  The door writes the name of the options into a task
-// with no name, and it writes the start gate.  The thread of the task writes
-// its end word at its end.  The work is the frame of the task with the
-// function that takes exactly that frame (ErasedCall of
+// with no name, and it writes the start gate.  The work is the frame of the
+// task with the function that takes exactly that frame (ErasedCall of
 // foundation/core/CallRef.h).  The frame and the name live in the frame of the
-// caller, which waits in the door until each thread has joined.  The gate and
-// the end word are state words (StateWord of fixy/os/Futex.h), so only a state
-// reaches a word, and a task does not copy or move: a caller builds each task
-// in its place.
+// caller, which waits in the door until each thread has joined.  The gate is a
+// state word (StateWord of fixy/os/Futex.h), so only a state reaches it, and a
+// task does not copy or move: a caller builds each task in its place.
 struct thread_task {
     ::foundation::core::ErasedCall work{};
     ThreadName const* name = nullptr;
     ::fixy::futex::StateWord<StartGate> start_gate{StartGate::run};
-    ::fixy::futex::StateWord<EndState> end_word{EndState::running};
-    // The hook that writes the end word, which the thread writes at its start
-    // (the end of a thread).
-    ::foundation::core::ErasedCall end_record{};
+    std::uint32_t gate_padding{0};
     // The pthread_t of the thread, which the start writes and the join gives
     // to pthread_join.  The source of fixy/os/RawThread.h holds that the two
     // types have one size.
@@ -625,8 +596,8 @@ start_thread_task(thread_task& task, ThreadOptions const& options) noexcept;
 // Waits until the thread of a task that a start of the door started has
 // ended (the end of a thread).  The task can end as soon as the join
 // returns.  Before it sleeps, the join posts the open envelopes of the heap of
-// the caller, with the tag (the wait of the caller).  A failed sleep ends the
-// process.  Complexity: a spin of one wake cost, then one post and one sleep.
+// the caller, with the tag (the wait of the caller).  A join that the C library
+// refuses ends the process.  Complexity: one post and one sleep.
 void join_thread_task(thread_task& task, ::foundation::core::Alloc alloc) noexcept;
 
 // Gives the calling thread a name, through prctl(PR_SET_NAME).  The type
