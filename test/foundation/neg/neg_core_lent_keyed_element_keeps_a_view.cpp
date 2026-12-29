@@ -1,8 +1,8 @@
 // The element door of a keyed holder lends no element that can keep a borrow of a
 // local of the body.
 //
-// Violation: the element holds a View, and the body writes a View of its own
-// array through a second name of the element.
+// Violation: the element holds a View, so the body could leave a View of its own
+// array there.  The door reads only the types, so this body writes nothing.
 //
 // Expected diagnostic: the store twin of the door gives the reason.
 
@@ -18,10 +18,6 @@ struct Holder {
 
 int main() {
     auto holder = ::foundation::core::mint_keyed(::foundation::core::fixed_array_owner<Holder, 2>);
-    holder.with_element(::foundation::core::index<0>(), [](Holder& held) noexcept {
-        ::foundation::core::FixedArray<int, 4> const local{7, 7, 7, 7};
-        Holder& second = held;
-        second.note = local.view();
-    });
+    holder.with_element(::foundation::core::index<0>(), [](Holder&) noexcept {});
     return 0;
 }

@@ -1,10 +1,11 @@
 // Negative compile test.  This file must fail to compile.
 //
-// The continuation of run_beside_each stores a Ref of its own local into an
+// The continuation of run_beside_each could store a Ref of its own local into an
 // atomic cell of the caller.  Its frame ends before the call returns, so the
 // caller would read a frame that ended.  The store gate refuses the
 // continuation, as it refuses a body (the stores of a body of
-// fixy/os/ThreadTasks.h).
+// fixy/os/ThreadTasks.h).  The gate reads only the types, so this continuation
+// stores no Ref.
 //
 // Expected diagnostic: the deleted overload of run_beside_each with the reason.
 
@@ -30,11 +31,7 @@ using Cell = fc::Atomic<Slot>;
 int main() {
     eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>> const ctx{eff::testing::bg()};
     Cell cell{Slot{fc::none}};
-    auto continuation = [&cell]() noexcept {
-        Number const local{};
-        Cell& target = cell;
-        target.store_release(fc::some(fc::to(local)));
-    };
+    auto continuation = [&cell]() noexcept { cell.store_release(fc::none); };
     [[maybe_unused]] auto started = ::fixy::thread::run_beside_each(
         ctx, ::fixy::thread::ThreadOptions{}, ::fixy::thread::BesideCount<2>::check(2).expect("2 is at most 2"),
         [](::fixy::thread::BesideIndex /*index*/) noexcept {}, continuation);

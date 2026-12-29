@@ -1,9 +1,9 @@
 // Negative compile test.  This file must fail to compile.
 //
-// A body of mint_parallel_for_n stores a Ref of its own local in a cell of its
+// A body of mint_parallel_for_n could store a Ref of its own local in a cell of its
 // caller.  The frame of each shard ends inside the loop, so rule 11 of
-// foundation/Closure.h refuses the capture.  mint_parallel_for has the same
-// policy.
+// foundation/Closure.h refuses the capture.  The rule reads only the types, so this
+// body stores nothing.  mint_parallel_for has the same policy.
 
 #include <fixy/concurrent/Spawn.h>
 
@@ -17,11 +17,8 @@ int main() {
         rig::Cell cell{rig::Slot{rig::core::none}};
         auto whole = ::fixy::spawn::mint_parallel_for_n(
             ctx, ::fixy::spawn::waiting_parts(), ::fixy::concurrent::WorkBudget{.read_bytes = 64}, std::move(region),
-            ::fixy::spawn::ShardCount{2}, ::fixy::spawn::reads(), [&cell](auto, auto) noexcept {
-                rig::Number const local{};
-                rig::Cell& target = cell;
-                target.store_release(rig::core::some(rig::core::to(local)));
-            });
+            ::fixy::spawn::ShardCount{2}, ::fixy::spawn::reads(),
+            [&cell](auto, auto) noexcept { static_cast<void>(cell); });
         int const number = rig::read_number(cell);
         return ::fixy::Record{int{number}, std::move(whole)};
     });

@@ -1,8 +1,9 @@
 // Negative compile test.  This file must fail to compile.
 //
-// A body of for_each_grain_range stores a Ref of its own local in a cell of its
+// A body of for_each_grain_range could store a Ref of its own local in a cell of its
 // caller.  The frame of each body ends inside the loop, so rule 11 of
-// foundation/Closure.h refuses the capture.
+// foundation/Closure.h refuses the capture.  The rule reads only the types, so this
+// body stores nothing.
 
 #include <fixy/concurrent/Spawn.h>
 
@@ -20,9 +21,7 @@ int main() {
             rig::core::GrainPlan<1>{::fixy::ElementCount{64}}, run, std::move(slots), ::fixy::spawn::cuts(),
             [&cell](auto range) noexcept {
                 static_cast<void>(std::move(range).take_out());
-                rig::Number const local{};
-                rig::Cell& target = cell;
-                target.store_release(rig::core::some(rig::core::to(local)));
+                static_cast<void>(cell);
             }));
         return rig::read_number(cell);
     });

@@ -1,12 +1,12 @@
 // Negative compile test.  This file must fail to compile.
 //
 // A View has no brand of its own, but its element names the scope brand of an
-// arena frame.  The body of with_mut stores a View of its own array of such
-// elements in a View of the caller, which then reads the array after it ended.
-// The brand of an element tells no life of the run, so the View is a borrow slot
-// (the walk of foundation/core/CaptureStore.h).
+// arena frame.  The body of with_mut could store a View of its own array of such
+// elements in a View of the caller, which would then read the array after it
+// ended.  The brand of an element tells no life of the run, so the View is a
+// borrow slot (the walk of foundation/core/CaptureStore.h).  The gate reads only
+// the types, so this body stores an empty View.
 
-#include <foundation/core/Array.h>
 #include <foundation/core/BumpArena.h>
 #include <foundation/core/List.h>
 #include <foundation/core/Quantity.h>
@@ -34,11 +34,8 @@ int main() {
         using Marked = Mark<typename Arena::brand_type>;
         fc::View<Marked const> kept{};
         fc::FixedList<int, 2> list{};
-        static_cast<void>(fc::with_mut(std::move(list), [&kept](auto /*run*/) noexcept {
-            fc::FixedArray<Marked, 2> const local{};
-            auto& target = kept;
-            target = local.view();
-        }));
+        static_cast<void>(
+            fc::with_mut(std::move(list), [&kept](auto /*run*/) noexcept { kept = fc::View<Marked const>{}; }));
         for (Marked const& mark : kept)
             return mark.value;
         return 0;

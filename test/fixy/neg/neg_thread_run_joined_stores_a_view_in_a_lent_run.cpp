@@ -1,15 +1,15 @@
 // Negative compile test.  This file must fail to compile.
 //
-// The body of run_joined owns the ViewMut of a run of the caller, and it writes
+// The body of run_joined owns the ViewMut of a run of the caller, and it could write
 // a View of its own stack into an element.  The caller took its loan of the
 // element before the call, so it would read the stack of a thread that ended.
 // The closure check admits the body, because the run moves to one thread.  The
-// store gate refuses it (the stores of a body of fixy/os/ThreadTasks.h).
+// store gate refuses it (the stores of a body of fixy/os/ThreadTasks.h).  The gate
+// reads only the types, so this body writes an empty View.
 //
 // Expected diagnostic: the deleted overload of run_joined with the reason.
 
 #include <fixy/os/ThreadTasks.h>
-#include <foundation/core/Array.h>
 #include <foundation/core/Region.h>
 #include <foundation/effects/Ctx.h>
 
@@ -27,9 +27,8 @@ using Run = fc::ViewMut<Numbers, RunBrand>;
     eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>> const ctx{eff::testing::bg()};
     auto const loan = run.get(0).expect("the run holds one element");
     auto body = [run = std::move(run)]() mutable noexcept {
-        fc::FixedArray<int, 4> const local{7, 7, 7, 7};
         for (Numbers& numbers : run)
-            numbers = Numbers{local.view()};
+            numbers = Numbers{};
     };
     [[maybe_unused]] auto started = ::fixy::thread::run_joined(ctx, ::fixy::thread::ThreadOptions{}, std::move(body));
     for (int const number : *loan)

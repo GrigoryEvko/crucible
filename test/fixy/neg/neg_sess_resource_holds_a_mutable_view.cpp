@@ -4,7 +4,8 @@
 // member.  So a transport that gets the Resource as const could still put a View
 // of its own array into it, and the caller would read it after the array ended.
 // The mint refuses the Resource (KeepsNoLentBorrow of
-// fixy/session/Admission.h).
+// fixy/session/Admission.h).  The mint reads only the types, so this transport
+// stores an empty View.
 //
 // Expected diagnostic: the deleted mint of a Resource that can keep a borrow,
 // with its reason.
@@ -32,9 +33,7 @@ int main() {
     const auto ctx = ::foundation::effects::testing::foreground();
     auto head = s::mint_session<Proto>(ctx, Wire{});
     auto at_end = std::move(head).send(1, [](Wire const& wire, int&) noexcept {
-        ::fixy::FixedArray<int, 4> const local{7, 7, 7, 7};
-        Wire const& second = wire;
-        second.note = local.view();
+        wire.note = ::fixy::View<int const>{};
         return true;
     });
     Wire const back = std::move(at_end).close();

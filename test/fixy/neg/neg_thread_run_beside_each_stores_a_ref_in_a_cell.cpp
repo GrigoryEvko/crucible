@@ -1,9 +1,10 @@
 // Negative compile test.  This file must fail to compile.
 //
-// Each thread of run_beside_each stores a Ref of its own local into one atomic
-// cell of the caller.  Two threads can write the cell and the object of the Ref,
-// so no race rule refuses the capture.  The caller would read the stack of a
-// thread that ended, so rule 11 of foundation/Closure.h refuses it.
+// Each thread of run_beside_each could store a Ref of its own local into one
+// atomic cell of the caller.  Two threads can write the cell and the object of the
+// Ref, so no race rule refuses the capture.  The caller would read the stack of a
+// thread that ended, so rule 11 of foundation/Closure.h refuses it.  The rule reads
+// only the types, so this body stores no Ref.
 //
 // Expected diagnostic: the closure check of the body names the capture.
 
@@ -29,11 +30,7 @@ using Cell = fc::Atomic<Slot>;
 int main() {
     eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>> const ctx{eff::testing::bg()};
     Cell cell{Slot{fc::none}};
-    auto body = [&cell](::fixy::thread::BesideIndex /*index*/) noexcept {
-        Number const local{};
-        Cell& target = cell;
-        target.store_release(fc::some(fc::to(local)));
-    };
+    auto body = [&cell](::fixy::thread::BesideIndex /*index*/) noexcept { cell.store_release(fc::none); };
     [[maybe_unused]] auto started = ::fixy::thread::run_beside_each(
         ctx, ::fixy::thread::ThreadOptions{}, ::fixy::thread::BesideCount<2>::check(2).expect("2 is at most 2"), body,
         []() noexcept {});

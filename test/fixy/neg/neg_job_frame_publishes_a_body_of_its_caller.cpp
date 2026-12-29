@@ -1,10 +1,10 @@
 // Negative compile test.  This file must fail to compile.
 //
 // A class of the caller is the Owner of a job frame, so it makes the proofs and the
-// keys of the frame itself.  It publishes a named object of its own, which keeps a
+// keys of the frame itself.  It publishes a named object of its own, which could keep a
 // Ref of its own local in a member, and it reads the member after the run.  Only a
 // WorkerPool publishes a job, because its join gives a half that nobody reads after
-// the run.
+// the run.  The publish is closed for each body, so this one keeps nothing.
 
 #include <fixy/concurrent/WorkerPool.h>
 #include <foundation/SoleWriterProof.h>
@@ -19,11 +19,7 @@ struct Member {};
 
 struct KeepsNumber {
     rig::Element kept{rig::core::none};
-    void operator()(Member&) noexcept {
-        rig::SharedNumber const local{};
-        rig::Element& target = kept;
-        target = rig::core::some(rig::core::to(local));
-    }
+    void operator()(Member&) noexcept {}
 };
 
 struct OwnPool {

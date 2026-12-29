@@ -1,13 +1,13 @@
 // Negative compile test.  This file must fail to compile.
 //
 // A class of the caller names the scope brand of an arena frame and holds a
-// View, and an Option of the base holds that class.  The body of with_mut stores
-// a View of its own array through the Option, and the caller reads the array
-// after it ended.  The Option names the brand only through the class that it
+// View, and an Option of the base holds that class.  The body of with_mut could
+// store a View of its own array through the Option, and the caller would read the
+// array after it ended.  The Option names the brand only through the class that it
 // holds, so the store gate reads that class (the walk of
-// foundation/core/CaptureStore.h).
+// foundation/core/CaptureStore.h).  The gate reads only the types, so this body
+// stores no View.
 
-#include <foundation/core/Array.h>
 #include <foundation/core/BumpArena.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/List.h>
@@ -36,13 +36,7 @@ int main() {
         using Kept = Keeper<typename Arena::brand_type>;
         fc::Option<Kept> kept{fc::none};
         fc::FixedList<int, 2> list{};
-        static_cast<void>(fc::with_mut(std::move(list), [&kept](auto /*run*/) noexcept {
-            fc::FixedArray<int, 4> const local{7, 7, 7, 7};
-            auto& target = kept;
-            Kept made{};
-            made.note = local.view();
-            target = fc::some(made);
-        }));
+        static_cast<void>(fc::with_mut(std::move(list), [&kept](auto /*run*/) noexcept { kept = fc::none; }));
         for (Kept const& held : kept) {
             for (int const number : held.note)
                 return number;

@@ -1,7 +1,8 @@
 // A poll of a wait on a latch of two parties keeps no borrow past its call.
 //
-// Violation: the poll captures a View of the caller by reference, and it writes
-// a View of its own array through a second name of the object.
+// Violation: the poll captures a View of the caller by reference, so it could
+// leave a View of its own array there.  The wait reads only the types, so this
+// poll stores an empty View.
 //
 // Expected diagnostic: the refused overload of the wait names
 // StoresNoBorrowOutside of foundation/core/CaptureStore.h.
@@ -16,9 +17,7 @@ int main() {
     ::fixy::concurrent::PairLatch latch{};
     ::fixy::View<int const> outer{};
     latch.wait<::fixy::concurrent::SpinThenPark<0>>(ctx, [&outer, &latch, &ctx]() noexcept {
-        ::fixy::FixedArray<int, 4> const local{7, 7, 7, 7};
-        ::fixy::View<int const>& second = outer;
-        second = local.view();
+        outer = ::fixy::View<int const>{};
         latch.open(ctx);
     });
     return static_cast<int>(outer.size());

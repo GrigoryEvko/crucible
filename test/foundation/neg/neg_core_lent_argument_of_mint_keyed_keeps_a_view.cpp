@@ -2,8 +2,8 @@
 // of the maker.
 //
 // Violation: the argument is an object of the caller that holds a View.  The maker
-// writes a View of its own array through a second name of the argument, and then it
-// gives the owner.
+// could leave a View of its own array there before it gives the owner.  The mint
+// reads only the types, so this maker writes nothing.
 //
 // Expected diagnostic: HeldOwnerMake of foundation/core/Keyed.h refuses the maker,
 // and it names LentArgument of foundation/core/CaptureStore.h.
@@ -20,13 +20,9 @@ struct Holder {
 
 int main() {
     Holder outer{};
-    auto const kept = ::foundation::core::mint_keyed(
-        [](::foundation::core::MintedBrand<::foundation::core::Unkeyed>, Holder& other) noexcept {
-            ::foundation::core::FixedArray<int, 4> const local{7, 7, 7, 7};
-            Holder& second = other;
-            second.note = local.view();
-            return ::foundation::core::FixedArray<int, 2>{};
-        },
-        outer);
+    auto const kept =
+        ::foundation::core::mint_keyed([](::foundation::core::MintedBrand<::foundation::core::Unkeyed>,
+                                          Holder&) noexcept { return ::foundation::core::FixedArray<int, 2>{}; },
+                                       outer);
     return static_cast<int>(kept.size() + outer.note.size());
 }

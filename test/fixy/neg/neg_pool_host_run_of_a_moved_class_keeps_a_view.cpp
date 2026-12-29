@@ -1,12 +1,12 @@
 // Negative compile test.  This file must fail to compile.
 //
-// A named class keeps a View of its own array in a member, and the caller gives it
+// A named class could keep a View of its own array in a member, and the caller gives it
 // to a run of a PoolHost with std::move.  The door moves no body, so the caller
 // still has the object and reads the View after the run, when the frame of the
-// body has ended.  So rule 11 of foundation/Closure.h refuses the member.
+// body has ended.  So rule 11 of foundation/Closure.h refuses the member.  The rule
+// reads only the types, so this body keeps an empty View.
 
 #include <fixy/concurrent/PoolHost.h>
-#include <foundation/core/Array.h>
 #include <foundation/core/Region.h>
 
 #include "../stored_borrow_rig.h"
@@ -17,9 +17,7 @@ using Numbers = rig::core::View<int const>;
 struct KeepsNumbers {
     Numbers kept{};
     bool operator()(auto&) noexcept {
-        rig::core::FixedArray<int, 4> const local{7, 7, 7, 7};
-        Numbers& target = kept;
-        target = local.view();
+        kept = Numbers{};
         return true;
     }
 };

@@ -1,9 +1,10 @@
 // Negative compile test.  This file must fail to compile.
 //
-// The body of a run of a PoolHost stores a Ref of its own local in a cell of its
+// The body of a run of a PoolHost could store a Ref of its own local in a cell of its
 // caller.  The calling thread runs the body, so no race rule asks the capture.  The
 // frame of the body ends before the run returns, so rule 11 of
-// foundation/Closure.h refuses it.  IndependentParts::run goes through this door.
+// foundation/Closure.h refuses it.  The rule reads only the types, so this body stores
+// nothing.  IndependentParts::run goes through this door.
 
 #include <fixy/concurrent/PoolHost.h>
 
@@ -17,9 +18,7 @@ int main() {
                           .expect("each seat starts");
     rig::Cell cell{rig::Slot{rig::core::none}};
     static_cast<void>(host->run(ctx, [&cell](::fixy::concurrent::PoolWorker<2, 1>&) noexcept {
-        rig::Number const local{};
-        rig::Cell& target = cell;
-        target.store_release(rig::core::some(rig::core::to(local)));
+        static_cast<void>(cell);
         return true;
     }));
     return rig::read_number(cell);

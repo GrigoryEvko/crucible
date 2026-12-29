@@ -1,10 +1,11 @@
 // Negative compile test.  This file must fail to compile.
 //
 // The body of run_joined holds a loan of const of a mailbox of the caller, and
-// it stores a Ref of its own local into the atomic cell of the mailbox.  The
+// it could store a Ref of its own local into the atomic cell of the mailbox.  The
 // loan reads alone, but two threads can write an Atomic, so the closure check
 // admits it.  The caller would read the stack of a thread that ended, so the
-// store gate refuses the body (the stores of a body of fixy/os/ThreadTasks.h).
+// store gate refuses the body (the stores of a body of fixy/os/ThreadTasks.h).  The
+// gate reads only the types, so this body stores no Ref.
 //
 // Expected diagnostic: the deleted overload of run_joined with the reason.
 
@@ -37,10 +38,7 @@ using Run = fc::ViewMut<Mailbox, RunBrand>;
 [[maybe_unused]] int store_in_a_thread(Run&& run) noexcept {
     eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>> const ctx{eff::testing::bg()};
     auto const loan = run.get(0).expect("the run holds one mailbox");
-    auto body = [loan]() noexcept {
-        Number const local{};
-        loan->cell.store_release(fc::some(fc::to(local)));
-    };
+    auto body = [loan]() noexcept { loan->cell.store_release(Slot{fc::none}); };
     [[maybe_unused]] auto started = ::fixy::thread::run_joined(ctx, ::fixy::thread::ThreadOptions{}, std::move(body));
     Slot const kept = loan->cell.load_acquire();
     return kept.match([](Loan const& number) noexcept { return number->value; }, []() noexcept { return 0; });

@@ -2,15 +2,15 @@
 //
 // The continuation of run_beside runs on the calling thread, but its frame ends
 // before the call returns.  This one owns the ViewMut of a run of the caller and
-// writes a View of its own stack into an element.  The caller took its loan of
+// could write a View of its own stack into an element.  The caller took its loan of
 // the element before the call, so it would read a frame that ended.  The store
 // gate refuses the continuation, as it refuses a body (the stores of a body of
-// fixy/os/ThreadTasks.h).
+// fixy/os/ThreadTasks.h).  The gate reads only the types, so this continuation writes
+// an empty View.
 //
 // Expected diagnostic: the deleted overload of run_beside with the reason.
 
 #include <fixy/os/ThreadTasks.h>
-#include <foundation/core/Array.h>
 #include <foundation/core/Region.h>
 #include <foundation/effects/Ctx.h>
 
@@ -28,9 +28,8 @@ using Run = fc::ViewMut<Numbers, RunBrand>;
     eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>> const ctx{eff::testing::bg()};
     auto const loan = run.get(0).expect("the run holds one element");
     auto continuation = [run = std::move(run)]() mutable noexcept {
-        fc::FixedArray<int, 4> const local{7, 7, 7, 7};
         for (Numbers& numbers : run)
-            numbers = Numbers{local.view()};
+            numbers = Numbers{};
     };
     [[maybe_unused]] auto started =
         ::fixy::thread::run_beside(ctx, ::fixy::thread::ThreadOptions{}, []() noexcept {}, std::move(continuation));

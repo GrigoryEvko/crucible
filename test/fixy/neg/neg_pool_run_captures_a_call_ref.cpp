@@ -1,9 +1,9 @@
 // Negative compile test.  This file must fail to compile.
 //
-// The body of run_worker_pool captures a CallRef of a lambda that stores a Ref of
+// The body of run_worker_pool captures a CallRef of a lambda that could store a Ref of
 // its own local in a cell of the caller.  The type of the CallRef hides the capture
 // of that lambda, so the door refuses a body that holds a CallRef (rule 12 of
-// foundation/Closure.h).
+// foundation/Closure.h).  The rule reads only the types, so this lambda stores nothing.
 
 #include <foundation/core/CallRef.h>
 
@@ -14,9 +14,7 @@ namespace rig = stored_borrow_rig;
 int main() {
     rig::Cell cell{rig::Slot{rig::core::none}};
     auto stores = [&cell](rig::Worker&) noexcept {
-        rig::Number const local{};
-        rig::Cell& target = cell;
-        target.store_release(rig::core::some(rig::core::to(local)));
+        static_cast<void>(cell);
         return true;
     };
     rig::core::CallRef<bool(rig::Worker&) noexcept> const erased{stores};

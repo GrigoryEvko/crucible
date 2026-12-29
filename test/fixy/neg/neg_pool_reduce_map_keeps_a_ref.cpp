@@ -1,9 +1,10 @@
 // Negative compile test.  This file must fail to compile.
 //
-// A map of reduce_grains is a named class that keeps a Ref of its own local in a
-// mutable cell of its own, and the next grain reads it.  The grains call one copy
+// A map of reduce_grains is a named class that could keep a Ref of its own local in a
+// mutable cell of its own, and the next grain reads the cell.  The grains call one copy
 // of the map as a const object, so the door gives the check the map with const,
-// and rule 11 of foundation/Closure.h reads the mutable members of it.
+// and rule 11 of foundation/Closure.h reads the mutable members of it.  The rule reads
+// only the types, so this map keeps nothing.
 
 #include "../stored_borrow_rig.h"
 
@@ -13,13 +14,7 @@ struct KeepsNumber {
     mutable rig::Cell kept{rig::Slot{rig::core::none}};
     KeepsNumber() noexcept = default;
     KeepsNumber(KeepsNumber const&) noexcept {}
-    int operator()(rig::core::GrainId) const noexcept {
-        int const before = rig::read_number(kept);
-        rig::Number const local{};
-        rig::Cell& target = kept;
-        target.store_release(rig::core::some(rig::core::to(local)));
-        return before;
-    }
+    int operator()(rig::core::GrainId) const noexcept { return rig::read_number(kept); }
 };
 
 int main() {

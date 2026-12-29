@@ -1,10 +1,11 @@
 // Negative compile test.  This file must fail to compile.
 //
-// The threads of run_beside_each call one object.  Its mutable member keeps a Ref
-// of a local of one thread, and a second thread reads the Ref when the frame of
+// The threads of run_beside_each call one object.  Its mutable member could keep a Ref
+// of a local of one thread, and a second thread reads the cell when the frame of
 // the first one has ended.  Two threads can share the cell and the count, so no
 // race rule refuses them.  The door gives the check the body with const, and rule
-// 11 of foundation/Closure.h refuses the member.
+// 11 of foundation/Closure.h refuses the member.  The rule reads only the types, so
+// this body keeps no Ref.
 
 #include <foundation/Platform.h>
 
@@ -27,11 +28,7 @@ struct KeepsCount {
     KeepsCount(rig::core::Atomic<int>& flag, rig::core::Atomic<int>& total) noexcept : has_ended{flag}, sum{total} {}
     KeepsCount(KeepsCount const& other) noexcept : has_ended{other.has_ended}, sum{other.sum} {}
 
-    void keep() const noexcept {
-        Count const local{};
-        auto& target = kept;
-        target.store_release(rig::core::some(rig::core::to(local)));
-    }
+    void keep() const noexcept { kept.store_release(CountSlot{rig::core::none}); }
     void operator()(::fixy::thread::BesideIndex index) const noexcept {
         if (index.raw() == 0) {
             keep();

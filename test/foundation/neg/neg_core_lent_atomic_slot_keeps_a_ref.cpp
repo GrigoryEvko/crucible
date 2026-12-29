@@ -1,8 +1,9 @@
 // The element door of a HeapArray lends no slot of atomic cells that can keep a
 // borrow of a local of the arm.
 //
-// Violation: the slot holds a loan of a Cell.  The arm stores a loan of its own
-// Cell through a second name of the slot, and a later read of the slot follows it.
+// Violation: the slot holds a loan of a Cell.  The arm could leave a loan of its
+// own Cell there, and a later read of the slot would follow it.  The door reads
+// only the types, so this arm stores no loan.
 //
 // Expected diagnostic: the store twin of the door gives the reason.
 
@@ -31,12 +32,6 @@ int main() {
         ::foundation::effects::testing::test().alloc, ::foundation::core::HeapCount<Slot>::constant<4>(),
         [](std::size_t) noexcept { return Slot{}; });
     table.with_element(
-        1,
-        [](Slot& slot) noexcept {
-            Cell const local{7};
-            Slot& second = slot;
-            second.kept.store_release(::foundation::core::some(::foundation::core::to(local)));
-        },
-        [] noexcept {});
+        1, [](Slot& slot) noexcept { slot.kept.store_release(::foundation::core::none); }, [] noexcept {});
     return 0;
 }

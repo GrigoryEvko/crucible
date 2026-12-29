@@ -3,8 +3,8 @@
 // The branch of a crash session polls the word of the peer itself, before the
 // inner handle takes the word.  It lends a Resource that has a borrow slot to
 // the poll as const, as each other step does (LentResource of
-// fixy/session/Admission.h).  This poll is generic, and its write of a View of
-// its own array into the Resource does not compile.
+// fixy/session/Admission.h).  This poll is generic, and its write of a View into
+// the Resource does not compile.  So a poll leaves no View of its own array there.
 //
 // Expected diagnostic: the assignment of the const View of the Resource, in the
 // body of the poll.
@@ -40,9 +40,7 @@ int main() {
     auto handle = s::mint_crash_session<Proto, Alice, Bob>(ctx, Wire{}, cell, s::mint_crash_writer(own));
     std::move(handle).branch(
         [](auto& wire) noexcept -> ::fixy::Option<s::LabelWord> {
-            ::fixy::FixedArray<int, 4> const local{7, 7, 7, 7};
-            auto& second = wire;
-            second.note = local.view();
+            wire.note = ::fixy::View<int const>{};
             return ::fixy::some(s::LabelWord{0});
         },
         [](auto branch) noexcept { static_cast<void>(std::move(branch).crash(s::CrashCause::Abort)); });

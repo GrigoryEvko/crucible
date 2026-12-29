@@ -2,9 +2,10 @@
 //
 // The class of a local states the scope brand of an arena frame.  So to() gives
 // a Ref of the local with the brand ScopedObjectBrand of that scope, which tells
-// no place.  The body of with_mut stores the Ref in an Option of the caller, which
-// then reads the local after it ended.  Only the brand of the call itself is a
-// loan of its frame (the walk of foundation/core/CaptureStore.h).
+// no place.  The body of with_mut could store the Ref in an Option of the caller,
+// which would then read the local after it ended.  Only the brand of the call
+// itself is a loan of its frame (the walk of foundation/core/CaptureStore.h).  The
+// door reads only the types, so this body stores no Ref.
 
 #include <foundation/core/BumpArena.h>
 #include <foundation/core/Choice.h>
@@ -36,11 +37,7 @@ int main() {
         using Loan = decltype(fc::to(std::declval<Local const&>()));
         fc::Option<Loan> kept{fc::none};
         fc::FixedList<int, 2> list{};
-        static_cast<void>(fc::with_mut(std::move(list), [&kept](auto /*run*/) noexcept {
-            Local const local{};
-            auto& target = kept;
-            target = fc::some(fc::to(local));
-        }));
+        static_cast<void>(fc::with_mut(std::move(list), [&kept](auto /*run*/) noexcept { kept = fc::none; }));
         return kept.match([](Loan const& mark) noexcept { return mark->value; }, []() noexcept { return 0; });
     });
 }

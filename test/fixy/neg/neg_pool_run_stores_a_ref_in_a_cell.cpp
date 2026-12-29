@@ -1,10 +1,11 @@
 // Negative compile test.  This file must fail to compile.
 //
-// The body of run_worker_pool stores a Ref of its own local into an atomic cell
-// of the caller.  The body is const, but a const closure still writes the object
-// that it captures by reference.  The frame of the body ends before the call
-// returns, so the caller would read a local that has ended.  The pool runs the
-// body in the continuation of run_beside_each, whose store gate refuses it.
+// The body of run_worker_pool could store a Ref of its own local into an atomic
+// cell of the caller.  The body is const, but a const closure still writes the
+// object that it captures by reference.  The frame of the body ends before the
+// call returns, so the caller would read a local that has ended.  The pool runs
+// the body in the continuation of run_beside_each, whose store gate refuses it.
+// The gate reads only the types, so this body stores no Ref.
 
 #include <fixy/Core.h>
 #include <fixy/concurrent/WorkerPlan.h>
@@ -42,9 +43,7 @@ int main() {
     bool const has_run = cc::run_worker_pool<2>(PoolCtx{eff::testing::bg()}, ::fixy::thread::ThreadOptions{},
                                                 cc::WorkerPlan<2>::flat(cc::WorkerCount{2}),
                                                 [&cell](Worker&) noexcept {
-                                                    Number const local{};
-                                                    Cell& target = cell;
-                                                    target.store_release(fc::some(fc::to(local)));
+                                                    cell.store_release(fc::none);
                                                     return true;
                                                 })
                              .is_ok();

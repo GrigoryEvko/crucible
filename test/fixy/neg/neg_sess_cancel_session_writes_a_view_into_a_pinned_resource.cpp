@@ -3,8 +3,8 @@
 // A session over a Pinned object holds a reference to it, and the object stays
 // with the caller after a cancel.  The cancel gives cancel_session an object
 // that has a borrow slot as const (ShownResource of fixy/session/Admission.h).
-// This cancel_session takes the object for writing, to put a View of its own
-// array into it, so the Resource is no CancellableResource.
+// This cancel_session takes the object for writing, so it could put a View of its
+// own array into it.  Thus the Resource is no CancellableResource.
 //
 // Expected diagnostic: no cancel() for the handle, because its Resource does not
 // satisfy CancellableResource.
@@ -23,11 +23,7 @@ struct Storage : ::foundation::Pinned<Storage> {
     static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     ::fixy::View<int const> note{};
 };
-inline void cancel_session(Storage& storage) noexcept {
-    ::fixy::FixedArray<int, 4> const local{7, 7, 7, 7};
-    Storage& second = storage;
-    second.note = local.view();
-}
+inline void cancel_session(Storage& storage) noexcept { storage.note = ::fixy::View<int const>{}; }
 using Proto = s::Send<int, s::End>;
 }  // namespace neg_sess_cancel_session_writes_a_view_into_a_pinned_resource_types
 

@@ -1,12 +1,12 @@
 // A predicate of the wait engine stores no borrow outside its call.
 //
-// Violation: the predicate captures a View of the caller by reference, and it
-// writes a View of its own array through a second name of the object.
+// Violation: the predicate captures a View of the caller by reference, so it could
+// leave a View of its own array there.  The engine reads only the types, so this
+// predicate stores an empty View.
 //
 // Expected diagnostic: the refused overload of the wait names
 // StoresNoBorrowOutside of foundation/core/CaptureStore.h.
 
-#include <foundation/core/Array.h>
 #include <foundation/core/Region.h>
 #include <foundation/os/WaitEngine.h>
 
@@ -14,9 +14,7 @@ int main() {
     namespace os = ::foundation::os;
     ::foundation::core::View<int const> outer{};
     auto holds = [&outer]() noexcept {
-        ::foundation::core::FixedArray<int, 4> const local{7, 7, 7, 7};
-        ::foundation::core::View<int const>& second = outer;
-        second = local.view();
+        outer = ::foundation::core::View<int const>{};
         return true;
     };
     auto gives_up = []() noexcept { return os::ParkOutcome::gave_up; };

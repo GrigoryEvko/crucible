@@ -1,9 +1,10 @@
 // Negative compile test.  This file must fail to compile.
 //
-// A body of mint_parallel_for captures nothing, and it stores a Ref of its own
+// A body of mint_parallel_for captures nothing, and it could store a Ref of its own
 // local in the elements that the loop lends.  The frame of the body ends before
 // the caller reads the elements, so the loop refuses an element that can keep a
-// borrow (design note 6 of fixy/concurrent/Spawn.h).
+// borrow (design note 6 of fixy/concurrent/Spawn.h).  The loop reads only the types, so
+// this body stores no Ref.
 
 #include <fixy/concurrent/Spawn.h>
 
@@ -14,9 +15,8 @@ namespace rig = stored_borrow_rig;
 int main() {
     rig::LoopCtx const ctx{rig::eff::testing::bg()};
     auto const fill = [](auto shard, auto) noexcept {
-        rig::SharedNumber const local{};
         for (rig::Element& element : shard) {
-            element = rig::core::some(rig::core::to(local));
+            element = rig::Element{rig::core::none};
         }
     };
     auto const back = ::fixy::with_region<rig::Written>(rig::make_empty_elements(), [&ctx, fill](auto region) noexcept {

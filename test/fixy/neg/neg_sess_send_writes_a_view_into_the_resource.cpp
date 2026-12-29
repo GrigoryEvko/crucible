@@ -2,8 +2,9 @@
 //
 // A step lends a Resource that has a borrow slot to its transport as const
 // (LentResource of fixy/session/Admission.h).  This write takes the Resource
-// for writing, to put a View of its own array into it.  The caller would read
-// that View after the array ended, so the send refuses the shape of the write.
+// for writing, so it could put a View of its own array into it.  The caller would
+// read that View after the array ended, so the send refuses the shape of the
+// write.
 //
 // Expected diagnostic: the deleted send of a value, with the reason of a write
 // of another shape and the way out for a Resource with a borrow slot.
@@ -31,9 +32,7 @@ int main() {
     using neg_sess_send_writes_a_view_into_the_resource_types::Wire;
     const auto ctx = ::foundation::effects::testing::foreground();
     auto at_end = s::mint_session<Proto>(ctx, Wire{}).send(1, [](Wire& wire, int&) noexcept {
-        ::fixy::FixedArray<int, 4> const local{7, 7, 7, 7};
-        Wire& second = wire;
-        second.note = local.view();
+        wire.note = ::fixy::View<int const>{};
         return true;
     });
     Wire const back = std::move(at_end).close();

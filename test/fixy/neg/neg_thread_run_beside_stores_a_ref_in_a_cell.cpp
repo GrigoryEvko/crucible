@@ -1,10 +1,11 @@
 // Negative compile test.  This file must fail to compile.
 //
-// The body of run_beside stores a Ref of its own local into an atomic cell of
+// The body of run_beside could store a Ref of its own local into an atomic cell of
 // the caller.  Two threads can write the cell and the object of the Ref, so the
 // closure check admits the capture.  The caller would read the stack of a thread
 // that ended, so the store gate refuses the body (the stores of a body of
-// fixy/os/ThreadTasks.h).
+// fixy/os/ThreadTasks.h).  The gate reads only the types, so this body stores no
+// Ref.
 //
 // Expected diagnostic: the deleted overload of run_beside with the reason.
 
@@ -32,11 +33,7 @@ using Cell = fc::Atomic<Slot>;
 int main() {
     eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>> const ctx{eff::testing::bg()};
     Cell cell{Slot{fc::none}};
-    auto body = [&cell]() noexcept {
-        Number const local{};
-        Cell& target = cell;
-        target.store_release(fc::some(fc::to(local)));
-    };
+    auto body = [&cell]() noexcept { cell.store_release(fc::none); };
     [[maybe_unused]] auto started =
         ::fixy::thread::run_beside(ctx, ::fixy::thread::ThreadOptions{}, std::move(body), []() noexcept {});
     Slot const kept = cell.load_acquire();

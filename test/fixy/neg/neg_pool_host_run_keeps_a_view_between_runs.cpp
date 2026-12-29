@@ -1,12 +1,12 @@
 // Negative compile test.  This file must fail to compile.
 //
-// A named lambda that is mutable keeps a View of its own array in a capture.  A
+// A named lambda that is mutable could keep a View of its own array in a capture.  A
 // second run of the same lambda on the host reads the View, when the frame of the
 // first run has ended.  So rule 11 of foundation/Closure.h reads the captures of a
-// lambda that the caller keeps as writable.
+// lambda that the caller keeps as writable.  The rule reads only the types, so this
+// lambda keeps an empty View.
 
 #include <fixy/concurrent/PoolHost.h>
-#include <foundation/core/Array.h>
 #include <foundation/core/Region.h>
 
 #include "../stored_borrow_rig.h"
@@ -22,9 +22,7 @@ int main() {
         int sum = 0;
         for (int const number : kept)
             sum += number;
-        rig::core::FixedArray<int, 4> const local{7, 7, 7, 7};
-        Numbers& target = kept;
-        target = local.view();
+        kept = Numbers{};
         return sum;
     };
     int const first = host->run(ctx, body);

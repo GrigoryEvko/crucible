@@ -2,8 +2,9 @@
 //
 // A step lends a Resource that has a borrow slot to its transport as const
 // (LentResource of fixy/session/Admission.h).  This read is generic, so it takes
-// the Resource in each form.  It gets the const form, and its write of a View of
-// its own array into the Resource does not compile.
+// the Resource in each form.  It gets the const form, and its write of a View
+// into the Resource does not compile.  So a read leaves no View of its own array
+// there.
 //
 // Expected diagnostic: the assignment of the const View of the Resource, in the
 // body of the read.
@@ -31,9 +32,7 @@ int main() {
     using neg_sess_recv_writes_a_view_into_the_resource_types::Wire;
     const auto ctx = ::foundation::effects::testing::foreground();
     auto [value, at_end] = s::mint_session<Proto>(ctx, Wire{}).recv([](auto& wire) noexcept -> ::fixy::Option<int> {
-        ::fixy::FixedArray<int, 4> const local{7, 7, 7, 7};
-        auto& second = wire;
-        second.note = local.view();
+        wire.note = ::fixy::View<int const>{};
         return ::fixy::some(1);
     });
     Wire const back = std::move(at_end).close();
