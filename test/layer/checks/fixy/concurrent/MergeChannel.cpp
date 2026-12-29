@@ -7,6 +7,8 @@
 #include <foundation/EndProof.h>
 #include <foundation/Linear.h>
 #include <foundation/Transfer.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/List.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
 
@@ -102,6 +104,34 @@ static_assert(RestTaker<decltype(kOwns), CheckBox> && RestTaker<decltype(kOwnsAn
 static_assert(!RestTaker<decltype(kLooks), CheckBox> && !RestTaker<decltype(kLooksAtAny), CheckBox>);
 static_assert(!RestTaker<decltype(kLooksAtAnRvalue), CheckBox> && !RestTaker<decltype(kGivesTheBoxBack), CheckBox>);
 static_assert(!RestTaker<decltype(kThrows), CheckBox>);
+
+// The taker runs one time for each Box.  One that counts in an object of its caller or in a
+// capture passes, and so does one that moves each Box into a list of its caller or reads a View.
+using CheckView = ::foundation::core::View<int const>;
+[[nodiscard]] consteval bool takes_each_correct_taker() {
+    int sum = 0;
+    ::foundation::core::FixedList<CheckBox, 4> list{};
+    CheckView const view{};
+    auto counts_outside = [&sum](CheckBox) noexcept { ++sum; };
+    auto counts_in_itself = [count = 0](CheckBox) mutable noexcept { ++count; };
+    auto moves_into_a_list = [&list](CheckBox box) noexcept { static_cast<void>(list.append(std::move(box))); };
+    auto reads_a_view = [view](CheckBox) noexcept { static_cast<void>(view.size()); };
+    return RestTaker<decltype(counts_outside)&, CheckBox> && RestTaker<decltype(counts_in_itself)&, CheckBox>
+        && RestTaker<decltype(moves_into_a_list)&, CheckBox> && RestTaker<decltype(reads_a_view)&, CheckBox>;
+}
+static_assert(takes_each_correct_taker());
+// One that can keep a View or a Ref of its own Box for its next call is refused.
+[[nodiscard]] consteval bool takes_a_taker_that_keeps() {
+    CheckView outside{};
+    ::foundation::core::Option<::foundation::core::Ref<CheckBox const, CheckBrand>> const nothing =
+        ::foundation::core::none;
+    auto keeps_outside = [&outside](CheckBox) noexcept { static_cast<void>(outside.size()); };
+    auto keeps_in_itself = [kept = CheckView{}](CheckBox) mutable noexcept { static_cast<void>(kept.size()); };
+    auto keeps_its_box = [kept = nothing](CheckBox) mutable noexcept { static_cast<void>(kept.is_some()); };
+    return RestTaker<decltype(keeps_outside)&, CheckBox> || RestTaker<decltype(keeps_in_itself)&, CheckBox>
+        || RestTaker<decltype(keeps_its_box)&, CheckBox>;
+}
+static_assert(!takes_a_taker_that_keeps());
 
 // The refusal of a send holds the Box and is linear, so its arm takes the Box back.
 using Refusal = GivenBack<LaneFull, ::foundation::core::Box<int>>;

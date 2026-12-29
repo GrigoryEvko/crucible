@@ -7683,6 +7683,12 @@ fixy_neg_compile_test(neg_mint_merge_box_with_no_taker_of_the_rest
 fixy_neg_compile_test(neg_mint_merge_box_taker_takes_a_reference
   "use of deleted function .void fixy::concurrent::mint_merge\\("
   "on_rest takes a Box by value or by &&, gives void, is noexcept and holds no linear value")
+fixy_neg_compile_test(neg_mint_merge_box_taker_keeps_a_view_in_a_capture
+  "use of deleted function .void fixy::concurrent::mint_merge\\("
+  "no capture of it can store a borrow outside the call or for its next call")
+fixy_neg_compile_test(neg_mint_merge_box_taker_keeps_its_box_in_an_object_outside
+  "use of deleted function .void fixy::concurrent::mint_merge\\("
+  "no capture of it can store a borrow outside the call or for its next call")
 fixy_neg_compile_test(neg_merge_box_send_answer_discarded
   "the code discards a temporary linear sum, so its payload can drop: .*temporary .foundation::core::OneOf<fixy::concurrent::ItemTaken, fixy::concurrent::GivenBack<"
   "neg_merge_box_send_answer_discarded\\.cpp:[0-9]+:[0-9]+: error")

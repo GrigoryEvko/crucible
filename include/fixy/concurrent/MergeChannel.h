@@ -112,6 +112,7 @@
 //   happens to such a Box.  A body that only drops it is [](Box<T>) noexcept {}.
 //   on_rest takes the Box by value or by &&, so that it can own it.  An on_rest that takes
 //   the Box by && and does not move it leaves the end of the object to the mint.
+//   It runs one time for each Box, so no capture of it can keep a borrow for its next call.
 //   After the body, the thread of the mint pops each lane until the lanes are empty, and it
 //   gives each Box to on_rest.  First it reads that each end closed.  No rule sees an end
 //   that is lost in a holder, and a thread with such an end could take the same Box.
@@ -819,7 +820,8 @@ public:
         while (is_popped) {
             is_popped = pop_(nondet).match(
                 [&on_rest](T box) noexcept {
-                    ::foundation::linear::call_lent(on_rest, std::move(box));
+                    ::foundation::linear::call_lent(static_cast<::foundation::core::repeat_body_t<OnRest, T>&>(on_rest),
+                                                    std::move(box));
                     return true;
                 },
                 []() noexcept { return false; });
@@ -957,12 +959,14 @@ void mint_merge(::foundation::effects::Alloc alloc, typename Shape::producer_cou
 // Boxes): it takes the Box by value or by &&, gives void and does not throw.  A callable that a
 // const Box fits can only look at the Box, and the object would end after it with no word of the
 // caller.  A callable that takes the Box by && and does not move it passes, because no type
-// tells it from one that does.
+// tells it from one that does.  The channel calls it one time for each Box, so it passes the
+// gates of a body that a door calls many times (RepeatGates of foundation/core/DoorGates.h).
+// It can move a Box into an object of its caller, because the object of a Box holds no borrow.
 template <class OnRest, class Item>
 concept RestTaker =
     ::foundation::linear::LentNothrowCall<OnRest&, Item> && !::foundation::linear::LentCall<OnRest&, Item const>
     && std::is_void_v<::foundation::linear::lent_result_t<OnRest&, Item>>
-    && ::foundation::linear::HoldsNoLinearValue<OnRest>;
+    && ::foundation::core::RepeatGates<OnRest, Item>;
 
 // The same mint for a shape whose item is a Box.  After the body, on_rest gets each Box that
 // nobody received (the channel of Boxes).
@@ -995,6 +999,7 @@ template <class Shape, class... Refused, class OnRest, class Body,
 void mint_merge(::foundation::effects::Alloc alloc, ::foundation::effects::cap::Nondet nondet,
                 typename Shape::producer_count count, OnRest&& on_rest, Body&& body) =
     delete("mint_merge: on_rest takes a Box by value or by &&, gives void, is noexcept and holds no linear value, "
+           "and no capture of it can store a borrow outside the call or for its next call, "
            "or " CRUCIBLE_SLOT_SCOPE_BODY_REFUSAL);
 
 }  // namespace fixy::concurrent
