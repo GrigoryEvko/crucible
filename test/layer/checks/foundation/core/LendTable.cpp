@@ -73,6 +73,8 @@
 //   NodeSpan          view                     none (the end and the moves     none         flow_kind       agrees
 //                                              give the span back)
 //   UnwrittenSpan     nothing                  none (zeroed takes an rvalue)   none         no_borrow       agrees
+//   GuardedRegion     data_mut                 none (keep_until_exit takes an  none         flow_kind       agrees
+//                                              rvalue)
 //
 // Classes that own no storage
 //   A Link, a FrameLink and a BrandedView hold a borrow and own nothing.  A
@@ -169,6 +171,7 @@
 #include <foundation/core/Text.h>
 #include <foundation/core/UniqueValue.h>
 #include <foundation/core/WindowStack.h>
+#include <foundation/os/GuardedRegion.h>
 #include <foundation/reflect/Annotation.h>
 #include <foundation/reflect/ReflectionList.h>
 
@@ -255,6 +258,7 @@ using Chunks = ::foundation::alloc::ChunkSource;
 using Span = ::foundation::alloc::ResidentSpan;
 using NodeSpanOwner = ::foundation::alloc::NodeSpan;
 using UnwrittenSpanOwner = ::foundation::alloc::UnwrittenSpan;
+using Region = ::foundation::os::GuardedRegion;
 
 // The instances of the classes that own no storage.
 using Arrow = Link<int, Family>;
@@ -589,6 +593,16 @@ static_assert(!GivesBorrowOut<UnwrittenSpanOwner>);
 static_assert(holds_row<UnwrittenSpanOwner>(LendClass::gives_nothing, StorageMark::bare, LendStep::no_borrow,
                                             LendRule::agrees));
 
+// A GuardedRegion gives a pointer to its bytes from an lvalue, and none of the four common
+// verbs.  keep_until_exit takes an rvalue, and it unmaps nothing.
+template <class Owner>
+concept KeepsAnLvalue = requires(Owner& owner) { owner.keep_until_exit(); };
+template <class Owner>
+concept KeepsAnRvalue = requires(Owner&& owner) { static_cast<Owner&&>(owner).keep_until_exit(); };
+static_assert(!GivesBorrowOut<Region> && std::is_same_v<decltype(std::declval<Region&>().data_mut()), char*>);
+static_assert(KeepsAnRvalue<Region> && !KeepsAnLvalue<Region>);
+static_assert(holds_row<Region>(LendClass::gives_out, StorageMark::bare, LendStep::flow_kind, LendRule::agrees));
+
 // The classes that own no storage.  A Link and a FrameLink give the Ref that
 // they hold and a cursor of it, and a BrandedView gives the View that it
 // holds.  Each states no storage mark, and its end frees nothing.
@@ -605,11 +619,11 @@ static_assert(!owns_no_storage<Heap> && !owns_no_storage<Segments>);
 // The roster: one instance of each owner kind with a pin.
 template <class... Owners>
 struct LendRoster final {};
-using Roster =
-    LendRoster<Words, Heap, Masked, FixedHeap, Frozen, Characters, KeyedWords, KeyedTable, KeyedLine, KeyedHeapLine,
-               List, Map, Bytes, AnyBytes, Small, Grown, Seated, Segments, Live, Arena, Epochs, Unique, Bits, Boxed,
-               Holed, Line, Table, PlainOption, NicheOption, OwningOption, EmptiedOption, PlainResult, OwningResult,
-               Sum, Frame, Windows, Parcel, Unwritten, KeyedBlock, Chunks, Span, NodeSpanOwner, UnwrittenSpanOwner>;
+using Roster = LendRoster<Words, Heap, Masked, FixedHeap, Frozen, Characters, KeyedWords, KeyedTable, KeyedLine,
+                          KeyedHeapLine, List, Map, Bytes, AnyBytes, Small, Grown, Seated, Segments, Live, Arena,
+                          Epochs, Unique, Bits, Boxed, Holed, Line, Table, PlainOption, NicheOption, OwningOption,
+                          EmptiedOption, PlainResult, OwningResult, Sum, Frame, Windows, Parcel, Unwritten, KeyedBlock,
+                          Chunks, Span, NodeSpanOwner, UnwrittenSpanOwner, Region>;
 
 // The count of the owner states of the home namespace that no owner of the
 // roster covers.  An owner of the roster with no state on OwnerCore counts as
