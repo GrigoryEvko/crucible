@@ -43,6 +43,7 @@
 #include <foundation/core/CopyElement.h>
 #include <foundation/core/Equatable.h>
 #include <foundation/core/Index.h>
+#include <foundation/core/MustBeGiven.h>
 
 #include <concepts>
 #include <cstddef>
@@ -96,12 +97,12 @@ class WordStore final {
     // A value of T, and named zero bytes up to the size of the words.
     template <typename T, std::size_t Pad = sizeof(Words) - sizeof(T)>
     struct Filled final {
-        T value;
+        T value = ::foundation::core::must_be_given<T, T>();
         [[= ::foundation::core::pad_part{}]] ::foundation::core::FixedArray<std::uint8_t, Pad> pad{};
     };
     template <typename T>
     struct Filled<T, 0> final {
-        T value;
+        T value = ::foundation::core::must_be_given<T, T>();
     };
 
 public:
