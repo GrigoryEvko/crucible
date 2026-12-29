@@ -22,9 +22,15 @@
 // Range that waits
 //   The door gives the frames of the range back, and puts the range into the table
 //   of the process, which has kWaitingRanges places.  An end whose unmap worked
-//   then tries at most kTriesOfOneEnd ranges of the table again, and it stops at the
-//   first refusal.  So the table empties over the next ends.  While the table is
-//   empty, an end makes one system call and one load.
+//   then tries at most kTriesOfOneEnd ranges of the table again.  A refusal does
+//   not stop the tries, because the next range can lie at the edge of its mapping
+//   and need no mapping more.  The next end goes on behind the last tried place, so
+//   each range gets its try over the next ends.  While the table is empty, an end
+//   makes one system call and one load.
+//   A range that touches a range of the table joins it, and one place names both.
+//   So a queue of owners at the most mappings, whose oldest one ends first, takes
+//   one place and not one for each end.  The kernel takes the joined range when it
+//   reaches the edge of the mapping.
 //   With a full table, the range stays mapped for the life of the process, and
 //   range_end_counts() tells it.  So does a range of more bytes than a place can
 //   name (WaitingRange).
@@ -44,22 +50,28 @@
 //   has the range in its hand.  From the unmap on, a different map can get the
 //   addresses, and no place names them any more.  After a refusal, the range is
 //   mapped as before, so the thread can put the word back.
+//   A join takes the word of the neighbor out in the same way.  The thread then has
+//   both ranges in its hand, and it puts one word for the two into the table.
+//   The frames of a range go back before its word stands in the table.  From then on
+//   another thread can unmap the range, and an advice for it could meet a map of
+//   somebody else.
 //
 // Late access
-//   On Linux 6.13 or later, the door puts guard marks on the first kMarkedBytes of
-//   the range (MADV_GUARD_INSTALL).  The marks split no mapping.  So a late access
-//   through a pointer into the ended owner faults there, as after an unmap.  Past
-//   these bytes, and on an older kernel, a late read gives zero and a late write
-//   gets a fresh page, when the range had access.
-//   The marks take 8 bytes of page table for each page of 4 KiB, so at most 2 MiB
-//   for each range.  A lost range keeps them for the life of the process, which is
-//   the reason for the bound.
+//   On Linux 6.13 or later, the door puts guard marks on the first bytes of the range
+//   (MADV_GUARD_INSTALL).  The marks split no mapping.  So a late access through a
+//   pointer into the ended owner faults there, as after an unmap.  Past the marks,
+//   and on an older kernel, a late read gives zero and a late write gets a fresh
+//   page, when the range had access.
+//   The marks take 8 bytes of page table for each page of 4 KiB.  So the ranges that
+//   wait together get marks on kMarkedBytes, which are 2 MiB of page table, and the
+//   count starts again when no range waits.  An end beside the one that finds the
+//   table empty can pass this bound by its own marks.  A lost range keeps its marks.
 //
 // Range of a file
 //   A range that waits or that the process lost keeps its file open.  The space of
 //   a removed file stays on its disk, and the writes of a shared range still go to
-//   the file.  So a range that can hold a file gets one of the first kFilePlaces
-//   places, and an end tries these places first.
+//   the file.  So the first kFilePlaces places take no range of memory, and a range
+//   that can hold a file takes one of them or each other place.
 //
 // Fork
 //   A child has its own maps and its own copy of the table, so an unmap of its
@@ -69,6 +81,9 @@
 //   thread was in the middle of its tries, the ranges of the table wait in the child
 //   until its next refused unmap.  A child inherits the guard marks, but it reads
 //   zero in a range with MADV_WIPEONFORK.
+//   No door of the base gives a range MADV_DONTFORK.  Foreign code that gives it to a
+//   range that waits leaves the child with a word for addresses that it does not
+//   have, and an unmap there could meet a later map of the child.
 //
 // The programs of test/model/test_model_range_table.cpp search the table, and they
 // weaken each order of this file.  This header is in the layer F0_doors of
@@ -91,16 +106,14 @@
 
 namespace foundation::os {
 
-// The places of the table, and the first ones, which hold only ranges that can
-// have a file.
+// The places of the table, and the first ones, which take no range of memory.
 inline constexpr std::size_t kWaitingRanges = 64;
 inline constexpr std::size_t kFilePlaces = 8;
 
 // The most ranges that one end tries again.
 inline constexpr std::uint32_t kTriesOfOneEnd = 4;
 
-// The bytes at the start of a range that waits which get guard marks (the late
-// access).
+// The most bytes with guard marks of the ranges that wait together (the late access).
 inline constexpr core::ByteCount kMarkedBytes{std::size_t{1} << 30};
 
 // The unit of a range in a place: the smallest page of the two architectures.
@@ -139,6 +152,15 @@ public:
         return std::uint64_t{word_.template get<RangePagesField>()} * kWaitingPageBytes;
     }
 
+    // The one range of the bytes of the two, or none when they do not lie side by side or
+    // when no word can name it.
+    [[nodiscard]] constexpr WaitingRange joined_with(WaitingRange other) const noexcept {
+        if (is_none() || other.is_none()) return WaitingRange{};
+        if (first() + bytes() == other.first()) return of(first(), bytes() + other.bytes());
+        if (other.first() + other.bytes() == first()) return of(other.first(), other.bytes() + bytes());
+        return WaitingRange{};
+    }
+
     [[nodiscard]] friend constexpr bool operator==(WaitingRange left, WaitingRange right) noexcept {
         return left.word_ == right.word_;
     }
@@ -158,8 +180,7 @@ enum class RangeBacking : std::uint8_t {
 };
 
 // The table of the ranges that wait (the range that waits).  The first FilePlaces of
-// its Places hold only ranges that can have a file.  Each thread can call each
-// function.
+// its Places take no range of memory.  Each thread can call each function.
 template <std::size_t Places, std::size_t FilePlaces>
     requires(FilePlaces < Places)
 class RangeTable final {
@@ -172,25 +193,38 @@ public:
     // load, which each end makes.
     [[nodiscard]] bool has_range() const noexcept { return has_range_.load_acquire() != 0; }
 
-    // Puts a mapped range with no owner into an empty place of its backing.  Without
-    // one, the range is lost and counted.  Complexity: linear in the places.
-    void keep(WaitingRange range, RangeBacking backing) noexcept {
-        bool const is_file = backing == RangeBacking::may_be_file;
-        std::size_t const end = is_file ? FilePlaces : Places;
-        for (std::size_t place = is_file ? 0 : FilePlaces; place < end; ++place) {
-            if (!places_[place].load_acquire().is_none()) continue;
-            if (places_[place].cas_acq_rel(WaitingRange{}, range).is_err()) continue;
-            // The flag comes after the word, so the thread that takes the flag down sees the word.
-            raise_flag_();
-            return;
+    // Keeps a mapped range with no owner.  close takes the frames of the range back, and it
+    // runs before the word of the range stands in the table (one range, one unmap).  With
+    // no empty place, the range is lost and counted.  Complexity: linear in the places, one
+    // time more for each join, and the call of close.
+    template <class Close>
+        requires requires(Close& close, WaitingRange range) {
+            { close(range) } noexcept -> std::same_as<void>;
         }
-        count_lost();
+    void keep(WaitingRange range, RangeBacking backing, Close&& close) noexcept {
+        ::foundation::linear::call_lent(close, range);
+        std::size_t wanted = backing == RangeBacking::may_be_file ? 0 : FilePlaces;
+        std::size_t place = 0;
+        while (place < Places) {
+            WaitingRange const neighbor = places_[place].load_acquire();
+            WaitingRange const joined = neighbor.joined_with(range);
+            if (joined.is_none() || places_[place].cas_acq_rel(neighbor, WaitingRange{}).is_err()) {
+                ++place;
+                continue;
+            }
+            // This thread has both ranges now.  The place of the neighbor is empty, and it takes each
+            // range that the neighbor can make.
+            range = joined;
+            wanted = wanted < place ? wanted : place;
+            // The longer range can touch a range that the walk passed.
+            place = 0;
+        }
+        put_(range, wanted);
     }
 
-    // Tries the unmap of at most kTriesOfOneEnd ranges, first the ones of the file
-    // places, and stops at the first refusal.  unmap gets a range that only this
-    // thread has, and gives false when the kernel refused it.  Complexity: linear in the
-    // places, and the calls of unmap.
+    // Tries the unmap of at most kTriesOfOneEnd ranges, from the place behind the last
+    // tried one on.  unmap gets a range that only this thread has, and gives false when
+    // the kernel refused it.  Complexity: linear in the places, and the calls of unmap.
     template <class Unmap>
         requires requires(Unmap& unmap, WaitingRange range) {
             { unmap(range) } noexcept -> std::same_as<bool>;
@@ -200,26 +234,23 @@ public:
         // it again, and no range stays with the flag down.
         static_cast<void>(has_range_.exchange_acq_rel(0));
         std::size_t const start = next_.load_acquire();
+        std::size_t next = start;
         std::uint32_t tries = 0;
+        bool has_more = false;
         for (std::size_t step = 0; step < Places; ++step) {
-            std::size_t const place = place_of_(step, start);
+            std::size_t const place = (start + step) % Places;
             if (places_[place].load_acquire().is_none()) continue;
-            if (tries == kTriesOfOneEnd) {
-                raise_flag_();
-                return;
-            }
+            has_more = tries == kTriesOfOneEnd;
+            if (has_more) break;
             WaitingRange const range = places_[place].exchange_acq_rel(WaitingRange{});
             if (range.is_none()) continue;
             ++tries;
-            // The next walk starts behind this place, so a neighbor that stays does not hold
-            // the other ranges back.
-            if (place >= FilePlaces) next_.store_release(place - FilePlaces + 1);
-            if (::foundation::linear::call_lent(unmap, range)) continue;
-            keep(range, place < FilePlaces ? RangeBacking::may_be_file : RangeBacking::memory);
-            // A full table keeps no range here, and its other ranges still wait.
-            raise_flag_();
-            return;
+            next = place + 1;
+            // A refused range goes back to its own place, which this walk does not reach again.
+            if (!::foundation::linear::call_lent(unmap, range)) put_(range, place);
         }
+        if (tries != 0) next_.store_release(next);
+        if (has_more) raise_flag_();
     }
 
     // Counts a range that stays mapped for the life of the process.
@@ -235,20 +266,28 @@ public:
     }
 
 private:
-    static constexpr std::size_t kMemoryPlaces = Places - FilePlaces;
+    // Puts a range that only this thread has into the place wanted, or into an empty place of
+    // its kind.  Without one, the range is lost and counted.
+    void put_(WaitingRange range, std::size_t wanted) noexcept {
+        if (try_put_(range, wanted)) return;
+        for (std::size_t place = wanted < FilePlaces ? 0 : FilePlaces; place < Places; ++place)
+            if (try_put_(range, place)) return;
+        count_lost();
+    }
+
+    // False when a range stands in the place.
+    [[nodiscard]] bool try_put_(WaitingRange range, std::size_t place) noexcept {
+        if (places_[place].cas_acq_rel(WaitingRange{}, range).is_err()) return false;
+        // The flag comes after the word, so the thread that takes the flag down sees the word.
+        raise_flag_();
+        return true;
+    }
 
     // Says that a range waits.  Two threads can raise the flag one after the other, and the
     // thread that takes it down reads only the second write.  An exchange carries what the
     // first thread wrote before its own raise.  A plain store would hide it, and that range
     // would wait with the flag down.
     void raise_flag_() noexcept { static_cast<void>(has_range_.exchange_acq_rel(1)); }
-
-    // The place of a step of a walk: the file places first, and then the other ones from
-    // start on, in a ring.
-    [[nodiscard]] static constexpr std::size_t place_of_(std::size_t step, std::size_t start) noexcept {
-        if (step < FilePlaces) return step;
-        return FilePlaces + (start + step - FilePlaces) % kMemoryPlaces;
-    }
 
     core::Atomic<std::uint32_t> has_range_{std::uint32_t{0}};
     core::Atomic<std::uint32_t> lost_{std::uint32_t{0}};

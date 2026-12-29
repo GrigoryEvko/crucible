@@ -41,6 +41,8 @@ public:
 // process share them, so an end in one library tries the ranges of the others.
 CRUCIBLE_PROCESS_WIDE inline constinit RangeTable<kWaitingRanges, kFilePlaces> range_table{};
 CRUCIBLE_PROCESS_WIDE inline constinit core::Atomic<std::uint32_t> ranges_with_frames{std::uint32_t{0}};
+// The bytes with guard marks of the ranges that wait, at most kMarkedBytes (the late access).
+CRUCIBLE_PROCESS_WIDE inline constinit core::Atomic<std::uint64_t> marked_bytes{std::uint64_t{0}};
 
 }  // namespace detail
 
@@ -59,13 +61,26 @@ namespace {
     return has_locked_advice && advise(first, bytes, kAdviseDontNeedLocked);
 }
 
+// Takes at most wanted bytes from the ones that the waiting ranges can still mark.
+[[nodiscard]] std::uint64_t claim_marked_bytes(std::uint64_t wanted) noexcept {
+    std::uint64_t seen = detail::marked_bytes.load_acquire();
+    for (;;) {
+        std::uint64_t const claimed = core::min(wanted, kMarkedBytes.raw() - seen);
+        if (claimed == 0) return 0;
+        core::Result<core::Unit, core::CasRefusal<std::uint64_t>> const moved =
+            detail::marked_bytes.cas_acq_rel(seen, seen + claimed);
+        if (moved.is_ok()) return claimed;
+        seen = moved.err().expect("a refused compare-and-swap holds the word that it read").observed;
+    }
+}
+
 // Takes the frames of a range that stays mapped, with guard marks on its first bytes where
 // the kernel has them (the late access).  A refusal of the marks, such as for a range with
 // a lock, takes the frames alone.  False when frames stay.
 [[nodiscard]] bool close_range(WaitingRange range) noexcept {
     bool const has_marks = mint_flag_admitted<KernelFlag::advise_guard_install>(running_kernel()).is_some();
-    std::uint64_t const wanted = core::min(range.bytes(), std::uint64_t{kMarkedBytes.raw()});
-    std::uint64_t const marked = has_marks && advise(range.first(), wanted, kAdviseGuardInstall) ? wanted : 0;
+    std::uint64_t const wanted = has_marks ? claim_marked_bytes(range.bytes()) : 0;
+    std::uint64_t const marked = wanted != 0 && advise(range.first(), wanted, kAdviseGuardInstall) ? wanted : 0;
     if (marked == range.bytes()) return true;
     return drop_frames(range.first() + marked, range.bytes() - marked);
 }
@@ -86,10 +101,9 @@ CRUCIBLE_COLD void keep_range(void* first, core::ByteCount bytes, RangeBacking b
         detail::range_table.count_lost();
         return;
     }
-    // The range is closed before its word is in the table, because another thread can unmap
-    // it from then on, and a different map can get its addresses.
-    if (!close_range(range)) static_cast<void>(detail::ranges_with_frames.fetch_add_acq_rel(1U));
-    detail::range_table.keep(range, backing);
+    detail::range_table.keep(range, backing, [](WaitingRange closing) noexcept {
+        if (!close_range(closing)) static_cast<void>(detail::ranges_with_frames.fetch_add_acq_rel(1U));
+    });
 }
 
 // Tries the ranges that wait after an unmap that worked.
@@ -102,6 +116,8 @@ CRUCIBLE_COLD void try_waiting_ranges() noexcept {
         if (refused != Errno::enomem) die_refused_unmap(range.bytes(), "RangeEnd", refused);
         return false;
     });
+    // No range waits, so no mark is left, and the next ones can have each byte again.
+    if (detail::range_table.count_waiting() == 0) detail::marked_bytes.store_release(0);
 }
 
 }  // namespace
