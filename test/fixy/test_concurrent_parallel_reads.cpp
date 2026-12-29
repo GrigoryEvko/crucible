@@ -262,10 +262,10 @@ struct CopiesTheFirstInput {
     HeapArray<Word> const run = count_from(7);
     View<Word const> const view{run.view()};
     ::fixy::Atomic<Word> equal{0};
+    ::fixy::ElementCount const run_count{view.size()};
     CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[const-region-of-held-run]: the region covers a run that the test holds, as a foreign caller gives one")
-    auto region =
-        ::fixy::mint_foreign_owned_region(::foundation::core::foreign_first(view), ::fixy::ElementCount{view.size()},
-                                          ::foundation::permissions::mint_permission_root<ReadOnly>());
+    auto region = ::fixy::mint_foreign_owned_region(::foundation::core::foreign_first(view), run_count,
+                                                    ::foundation::permissions::mint_permission_root<ReadOnly>());
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     auto const count_equal = [&equal](auto shard, auto place, auto same) noexcept {
         std::size_t position = place.first();

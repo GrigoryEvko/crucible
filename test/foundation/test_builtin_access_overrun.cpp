@@ -18,6 +18,7 @@
 
 #include <fixy/OwnedRegion.h>
 #include <fixy/os/Args.h>
+#include <foundation/Linear.h>
 #include <foundation/Quarantine.h>
 #include <foundation/Simd.h>
 #include <foundation/core/Array.h>
@@ -73,7 +74,7 @@ struct ClaimedLanes {
     auto claimed = ::fixy::mint_foreign_owned_region(__builtin_bit_cast(std::uint32_t*, block),
                                                      ::foundation::core::ElementCount{lanes},
                                                      ::foundation::permissions::mint_permission_root<ClaimedLanes>());
-    static_cast<void>(::fixy::with_mut(
+    ::foundation::linear::drop(::fixy::with_mut(
         std::move(claimed), [](auto run) noexcept { ::foundation::simd::store_prefix(Lanes{1U}, std::move(run)); }));
 }
 
