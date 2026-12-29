@@ -99,21 +99,21 @@ public:
     // padding byte, and a long list of buckets passes PaddedListFits of
     // foundation/core/Scalar.h.
     struct EncodedBucket {
-        std::uint32_t index;
+        std::uint32_t const index;
         ::fixy::FixedArray<unsigned char, 4> pad_after_index{};
-        std::uint64_t lowest_value;
-        std::uint64_t count;
+        std::uint64_t const lowest_value;
+        std::uint64_t const count;
     };
 
     struct LogEncodedBucket {
-        std::uint32_t index;
+        std::uint32_t index = 0;
         ::fixy::FixedArray<unsigned char, 4> pad_after_index{};
-        std::uint64_t count;
+        std::uint64_t count = 0;
     };
 
     struct SerializeResult {
-        std::size_t written;
-        std::size_t required;
+        std::size_t written = 0;
+        std::size_t required = 0;
 
         [[nodiscard]] constexpr bool complete() const noexcept { return written == required; }
     };
