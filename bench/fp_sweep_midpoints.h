@@ -42,7 +42,9 @@
 //   sum of the counts shows that no chunk is absent.
 //   Each run compares its finds with the list on standard input, the list log.wc
 //   of the pinned CORE-MATH, a search with BaCSeL.  The inputs of the chunk
-//   within 2^-48 units of a midpoint must be the same in both.
+//   within 2^-48 units of a midpoint must be the same in both.  Most chunks have
+//   no such input and prove nothing alone.  The whole walk has 26, and none of
+//   them is below 2^42.
 //   All chunks, with 32 processes and about 10 CPU hours:
 //     seq 0 951 | xargs -P 32 -I {} sh -c 'bench_fp_sweep midpoints {} < log.wc'
 

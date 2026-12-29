@@ -151,14 +151,16 @@
 //       more in this file", and its hardest input is 2^-56.89 units.  Each
 //       normal binade holds 30 or more inputs of the list, about 64 expected,
 //       and up to 2038 near 1.
-//     Subnormal inputs: Lefevre and Muller ignore the subnormal format.  The
-//       source is the published BaCSeL search at -m 48 of log.wc, with its
-//       own sentence above.  The positive control: its block holds the
-//       subnormal inputs in normalized form, 20, 14, 9, 6 and 2 in the
-//       binades -1022 to -1026, against about 32, 16, 8, 4 and 2 expected,
-//       and 1 in each of the binades -1028, -1030 and -1073.  The open
-//       confirmation is an own pinned BaCSeL run on the subnormal binades at
-//       -m 48.
+//     Subnormal inputs: Lefevre and Muller ignore the subnormal format.  An
+//       own walk leaves none of them out (bench/fp_sweep_midpoints.h).
+//       log(x) is between -745 and -708, so the doubles next to it are 2^-43
+//       apart.  The walk visits each of the 2^42 - 1 inputs below 2^-1032, and
+//       above it each of the 60969870782868 midpoints.  The error of its
+//       fractions is below 2^-36, so it finds each input within 2^-40 units of
+//       a midpoint.  The closest one is 0x1.104d89f02ap-1026, 2^-55.53 units, a
+//       relative 2^-108.00: a margin of 29.16 bits.
+//     Subnormal inputs, second source: the list log.wc.  Within 2^-48 units of
+//       a midpoint, it holds the same 26 inputs as the walk.
 //
 // Algorithm of log(float)
 //   The fast path computes in double.  x = 2^k z with z in [0x1.67p-1,

@@ -17,12 +17,10 @@
 // of fixy/fp/Log.h, which `utils/tools/fp_tables.py log` prints:
 //   normal inputs     Lefevre and Muller 2001, property 2, margin 19.16 bits,
 //                     and the list log.wc of CORE-MATH, margin 22.14 bits
-//   subnormal inputs  the BaCSeL search at -m 48 of log.wc, with its own
-//                     sentence "we should have all worst cases with 47
-//                     identical bits or more in this file", and the counts of
-//                     its subnormal binades as the positive control.  The open
-//                     confirmation is an own pinned BaCSeL run on the
-//                     subnormal binades at -m 48.
+//   subnormal inputs  an own walk that leaves no input out, margin 29.16 bits,
+//                     and the list log.wc, which holds the same 26 inputs
+//                     within 2^-48 units of a midpoint.  `bench_fp_sweep
+//                     midpoints CHUNK` runs the walk again.
 // The sweep `bench_fp_sweep hard log` runs each input of log.wc against
 // CORE-MATH and MPFR, through log and the slow path, and `bench_fp_sweep
 // subnormal log` takes 2^28 subnormal inputs through log and the slow path

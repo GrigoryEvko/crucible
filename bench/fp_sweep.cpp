@@ -1153,7 +1153,7 @@ constexpr std::uint64_t kErfTinyCount = std::uint64_t{1} << 20;
     if (arguments.size() != 3 || kind.is_none() || name.is_none()) {
         ::fixy::report(::fixy::Sink::Err, "usage: bench_fp_sweep float|double exp|log|erf, bench_fp_sweep fma "
                                           "float|double, bench_fp_sweep hard|fast-bound|bounded exp|log|erf, "
-                                          "bench_fp_sweep subnormal log, bench_fp_sweep operations exp|log|erf, or "
+                                          "bench_fp_sweep subnormal log, bench_fp_sweep operations exp|log|erf, "
                                           "bench_fp_sweep margins|slow|tiny erf, or bench_fp_sweep midpoints CHUNK\n");
         return 2;
     }
