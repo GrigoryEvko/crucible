@@ -59,10 +59,10 @@ Named kinds
     into an enumeration, a contract or shared state that it covers too, after the
     tag, such as
     PROBE[spent-handle](moved-use) (the cover by_name of kinds.def).  The key of
-    the region then holds its names, in the order of their texts.  A region that
-    names none covers each of these kinds (regions.cpp of the plugin).  The
-    findings of each of these kinds have a row of the kind opted-out of their
-    own, with the key CLASS[tag](KIND), also in a region that names none.  So
+    the region then holds its names, in the order of their texts.  A finding of
+    such a kind that the region does not name counts as a finding outside of each
+    region (regions.cpp of the plugin).  The findings of each named kind have a
+    row of the kind opted-out of their own, with the key CLASS[tag](KIND).  So
     such a kind cannot take the place of a raw type or of a different kind at the
     same count.  The row CLASS[tag] of the kind opted-out counts the other
     findings of the region.
@@ -262,8 +262,8 @@ LEDGER_COMMENT = (
     "#   DIRECTORY | region | COUNT | CLASS[TAG](KIND, KIND) | -\n"
     "#   DIRECTORY | opted-out | COUNT | CLASS[TAG](KIND) | -\n"
     "#   A reason names each kind of a borrow, a move, a linear value, a brand, a forged proof, a cast into\n"
-    "#   an enumeration, a contract or shared state that its region covers.  Each such kind has a row of its\n"
-    "#   own, also when the reason names none.  A name with no row of findings fails the rule.\n"
+    "#   an enumeration, a contract or shared state that its region covers.  Each named kind has a row of\n"
+    "#   its own.  A name with no row of findings fails the rule.\n"
     "#   A region that covers more, and a new region, fail the rule until\n"
     "#       python3 utils/bin/guard write --rule quarantine --build-dir build --admit\n"
     "#   writes the new count.  Use --admit only for a region of a reason class of misc/GUIDE.md\n"
@@ -660,8 +660,7 @@ def evaluate(
             )
         if kind in named:
             message += (
-                f".  An opt-out region that names other kinds after its tag does not cover the kind {kind}, so such a "
-                f"region must name it too"
+                f".  An opt-out region covers a finding of the kind {kind} only when it names the kind after its tag"
             )
         findings_found.append(check_report.Finding("error", shown, ledger.line_of(key), RULE, message))
     return findings_found

@@ -962,9 +962,10 @@ constexpr bool is_record_kind(Kind kind) {
     return kind_row(kind).mode == KindMode::record || kind_row(kind).mode == KindMode::join_record;
 }
 
-// True when the text of an opt-out region names KIND (the cover by_name of
-// kinds.def): the kinds of a borrow, a move, a linear value, a brand, a forged
-// proof, a forged number of an enumeration, a contract and shared state.
+// True when an opt-out region covers a finding of KIND only when the text of the
+// region names the kind (the cover by_name of kinds.def): the kinds of a borrow, a
+// move, a linear value, a brand, a forged proof, a forged number of an enumeration,
+// a contract and shared state.
 constexpr bool is_named_cover_kind(Kind kind) { return kind_row(kind).cover == KindCover::by_name; }
 
 // The two kinds of a line of the report that the rule quarantine gives for

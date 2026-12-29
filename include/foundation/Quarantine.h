@@ -15,11 +15,11 @@
 //
 //     CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[spent-handle](moved-use): reason")
 //
-// Then the region covers no other kind of these.  A region that names none covers
-// each of them, and the ledger counts each kind in its own row.
-// Two names have a comma and a space between them.  Correct the code before
-// you name a kind.  The reason of a borrow kind says who holds the storage and
-// until when.
+// The region covers no other kind of these, so a finding of one that the text does
+// not name counts as outside of a region.  The ledger counts each named kind in its
+// own row.  Two names have a comma and a space between them.  Correct the code before
+// you name a kind.  The reason of a borrow kind says who holds the storage and until
+// when.
 //
 // The build defines CRUCIBLE_QUARANTINE_ACTIVE when it loads the quarantine
 // plugin (utils/tools/quarantine/Quarantine.cmake), and the macros then

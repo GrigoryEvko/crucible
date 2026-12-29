@@ -1,0 +1,39 @@
+// A region for one raw pointer covers the raw pointer and no borrow.  Each body with a
+// region reads a View after its array got a new value, and the region does not name the
+// kind.  The second body holds no raw pointer at all.  The third body reads only the raw
+// pointer, and its region covers it.
+#include <foundation/Quarantine.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/Region.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+
+unsigned long view_beside_a_raw_pointer(Items& items) noexcept {
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[one-raw-read]: the function reads one raw pointer")
+    auto const view = items.view();
+    Items const* raw = &items;
+    items = Items{};
+    return view.size() + raw->size();
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+}
+
+unsigned long view_with_no_raw_pointer(Items& items) noexcept {
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[no-raw-read]: the function reads one raw pointer")
+    auto const view = items.view();
+    items = Items{};
+    return view.size();
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+}
+
+unsigned long raw_pointer_alone(Items& items) noexcept {
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[only-raw-read]: the function reads one raw pointer")
+    Items const* raw = &items;
+    return raw->size();
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+}
+
+}  // namespace planted

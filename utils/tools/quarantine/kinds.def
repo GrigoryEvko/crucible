@@ -80,14 +80,14 @@
 //                              two owner values
 //     COVER       by_region    an opt-out region covers each finding of the kind
 //                              inside it: a raw type, a raw call or a raw header
-//                 by_name      the text of a region names the kind, and a region
-//                              that names a different kind does not cover it
-//                              (regions.cpp, the named kinds).  A region for one
-//                              raw pointer says nothing about the life of a
-//                              borrow, so each kind of a borrow, a move, a linear
-//                              value, a brand, a forged proof, a forged number of
-//                              an enumeration, a contract and shared state has
-//                              this value, also when no region needs it
+//                 by_name      a region covers the finding only when its text
+//                              names the kind (regions.cpp, the named kinds).  A
+//                              region for one raw pointer says nothing about the
+//                              life of a borrow, so each kind of a borrow, a
+//                              move, a linear value, a brand, a forged proof, a
+//                              forged number of an enumeration, a contract and
+//                              shared state has this value, also when no region
+//                              needs it
 //                 never        no region covers a line of the kind: a record, a
 //                              finding that a ledger judges (is_family_kind), or a
 //                              finding that no code of the tree can have, such as

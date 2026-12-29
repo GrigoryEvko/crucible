@@ -1352,3 +1352,22 @@ finding named_regions quarantine opted-out src/named_regions.cpp:27:12 | stale-b
 finding named_regions view-escape stale-borrow src/named_regions.cpp:19:12 | borrow of items in view after an assignment of items
 error named_regions src/named_regions.cpp:19 | this use reads a borrow of items in view after an assignment of items
 text named_regions | the region 'PROBE[names-a-move](moved-use)' covers raw types and raw calls, and it does not name the kind 'stale-borrow'
+
+# A region covers its raw pointer and no borrow.  Each region of the unit raw_regions
+# names no kind, so the stale use beside a raw pointer (20) and the one with no raw
+# pointer (28) are errors, and a note tells how a region names a kind.  The region of
+# the last function covers its raw pointer (34).
+compile raw_regions src/raw_regions.cpp
+flag raw_regions -freflection
+exit raw_regions fail
+finding raw_regions quarantine region src/raw_regions.cpp:16:1 | PROBE[one-raw-read]
+finding raw_regions quarantine region src/raw_regions.cpp:25:1 | PROBE[no-raw-read]
+finding raw_regions quarantine region src/raw_regions.cpp:33:1 | PROBE[only-raw-read]
+finding raw_regions quarantine opted-out src/raw_regions.cpp:18:18 | raw-pointer-object raw
+finding raw_regions quarantine opted-out src/raw_regions.cpp:34:18 | raw-pointer-object raw
+finding raw_regions view-escape stale-borrow src/raw_regions.cpp:20:12 | borrow of items in view after an assignment of items
+finding raw_regions view-escape stale-borrow src/raw_regions.cpp:28:12 | borrow of items in view after an assignment of items
+error raw_regions src/raw_regions.cpp:20 | this use reads a borrow of items in view after an assignment of items
+error raw_regions src/raw_regions.cpp:28 | this use reads a borrow of items in view after an assignment of items
+text raw_regions | the region 'PROBE[one-raw-read]' covers raw types and raw calls, and it does not name the kind 'stale-borrow'
+text raw_regions | the region 'PROBE[no-raw-read]' covers raw types and raw calls, and it does not name the kind 'stale-borrow'

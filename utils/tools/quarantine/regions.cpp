@@ -22,26 +22,24 @@
 // finding the key of its region.
 //
 // The named kinds.  A region says that its lines need a raw type or a raw call.
-// It says nothing about the life of a borrow in them.  A region covers each kind
-// with the cover by_region of kinds.def.  The text of a region can name kinds with
-// the cover by_name after the tag:
+// It says nothing about the life of a borrow in them.  So a region covers by
+// itself only a kind with the cover by_region of kinds.def.  It covers a kind with
+// the cover by_name only when its text names the kind after the tag:
 //
 //     CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[spent-handle](moved-use): reason")
 //
-// Then the region covers the named kinds.  A finding of each other kind with the
-// cover by_name counts as a finding outside of each region: an error for a kind that
-// is an error in each mode, and for enum-cast an error or a count, as the mode of
-// the file says.  A region whose text names no kind covers each kind with the cover
-// by_name too, and the ledger counts each such kind in a row of its own, so a new
-// kind in a region is a finding of the rule quarantine.  No region covers a kind
-// with the cover never, such as a function with a fast-math option.
+// A finding of a kind with the cover by_name that the text does not name counts as
+// a finding outside of each region: an error for a kind that is an error in each
+// mode, and for enum-cast an error or a count, as the mode of the file says.  No
+// region covers a kind with the cover never, such as a function with a fast-math
+// option.
 //
 // Two names have a comma and a space between them, and the reason says why the
 // named kinds are right there.  For a borrow, it says who holds the storage and
 // until when.  A name that is no such kind is an error with the list of the
 // names, and so is a reason that starts with a parenthesis, because names after
-// the colon name nothing.  Only a region of the class PROBE covers or names a kind
-// of the forge route (is_forge_kind), so a region of a different class, such as an
+// the colon name nothing.  Only a region of the class PROBE names a kind of the
+// forge route (is_forge_kind), so a region of a different class, such as an
 // ABI region of product code, cannot hide a forged specialization.  The key of the
 // region is CLASS[tag], with the names in the order of their texts after it.  The
 // module of the rule quarantine refuses a name that covers no finding
@@ -559,20 +557,15 @@ static const Region* region_of(const Finding& finding) {
 }
 
 // True when a region covers finding: a region holds the line, the kind has a cover
-// other than never, and the region covers the kind by itself, names it, or names no
-// kind and can name this one (the named kinds).  Complexity: O(regions).
+// other than never, and the region covers the kind by itself or names it (the named
+// kinds).  Complexity: O(regions).
 bool is_opted_out(const Finding& finding) {
     const Region* const region = region_of(finding);
     if (region == nullptr || kind_row(finding.kind).cover == KindCover::never) {
         return false;
     }
-    if (!is_named_cover_kind(finding.kind)) {
-        return true;
-    }
-    if (region->names.empty()) {
-        return can_name(class_of_reason(region->reason), finding.kind);
-    }
-    return std::find(region->names.begin(), region->names.end(), finding.kind) != region->names.end();
+    return !is_named_cover_kind(finding.kind)
+        || std::find(region->names.begin(), region->names.end(), finding.kind) != region->names.end();
 }
 
 // A note after the error of a finding that stands in a region which can name its

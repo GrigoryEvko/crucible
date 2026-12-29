@@ -121,7 +121,7 @@ def verdict_cases(expect: testing.Expect) -> None:
     cast = key("enum-cast", "")
     beside = messages({cast: 2}, "test/ | enum-cast | 1 | - | -\n")
     other = messages({key("std-entity", ""): 2}, "test/ | std-entity | 1 | - | -\n")
-    hint = "An opt-out region that names other kinds after its tag does not cover the kind enum-cast"
+    hint = "An opt-out region covers a finding of the kind enum-cast only when it names the kind after its tag"
     expect(
         f"an error of a kind that a region covers by name tells that the region must name it, and no other error does: "
         f"{beside} {other}",
