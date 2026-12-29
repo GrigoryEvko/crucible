@@ -221,6 +221,12 @@ template <class Freed, class Index>
 concept LaneFreedCall =
     ::foundation::linear::LentNothrowCall<Freed&, Index> && ::foundation::core::RepeatGates<Freed, Index>;
 
+// Such a callable that can keep a borrow.  The end of a channel states it at the refused
+// twin of each door that takes the callable, so the refusal gives its reason.
+template <class Freed, class Index>
+concept StoringFreedCall =
+    ::foundation::linear::LentNothrowCall<Freed&, Index> && ::foundation::core::StoringRepeatBody<Freed, Index>;
+
 template <RingValue T, std::size_t LaneCapacity, LaneCount Lanes, class Owner>
 class[[= ::foundation::transfer::synchronized{}]][[= ::foundation::core::synchronized_by_proof{}]] LaneRing
     : public ::foundation::Pinned<LaneRing<T, LaneCapacity, Lanes, Owner>> {

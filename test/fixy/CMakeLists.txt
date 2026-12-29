@@ -8929,11 +8929,19 @@ fixy_neg_compile_test(neg_channel_drain_keeps_an_item
   "no matching function for call to .fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::wire, int, 8, .anonymous.::UserTag, .anonymous.::UserBrand>::DrainClaim::drain\\("
   "required for the satisfaction of .LentArmStoresNoBorrow<Drop, T>.")
 fixy_neg_compile_test(neg_channel_freed_keeps_a_lane
-  "no matching function for call to .fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::lanes, int, 8, .anonymous.::UserTag, .anonymous.::UserBrand, \\(fixy::concurrent::LaneCount\\)2>::ConsumerEnd::try_receive_freeing\\("
-  "required for the satisfaction of .RepeatGates<Freed, Index>")
+  "use of deleted function .void fixy::concurrent::detail::consumer_lane_doors<fixy::concurrent::ChannelForm::lanes, T, Handle, Lane>::try_receive_freeing\\(Freed&&\\)"
+  "a body of a frame door stores no borrow outside the frame")
 fixy_neg_compile_test(neg_channel_next_ready_keeps_a_lane
-  "no matching function for call to .fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::lanes, int, 8, .anonymous.::UserTag, .anonymous.::UserBrand, \\(fixy::concurrent::LaneCount\\)2>::ConsumerEnd::is_next_ready\\("
-  "required for the satisfaction of .RepeatGates<Freed, Index>")
+  "use of deleted function .void fixy::concurrent::detail::consumer_lane_doors<fixy::concurrent::ChannelForm::lanes, T, Handle, Lane>::is_next_ready\\(Freed&&\\)"
+  "a body of a frame door stores no borrow outside the frame")
+# A freed that captures this reaches each member of its class.  The refusal names the cure
+# for it first.
+fixy_neg_compile_test(neg_channel_freed_captures_this
+  "use of deleted function .void fixy::concurrent::detail::consumer_lane_doors<fixy::concurrent::ChannelForm::lanes, T, Handle, Lane>::try_receive_freeing\\(Freed&&\\)"
+  "\\].: if the body captures this, capture only the member that it needs, as in \\[&count = count_\\]")
+fixy_neg_compile_test(neg_merge_channel_freed_captures_this
+  "use of deleted function .void fixy::concurrent::MergeConsumer<Channel>::try_receive_freeing\\("
+  "\\].: if the body captures this, capture only the member that it needs, as in \\[&count = count_\\]")
 # The gate of freed reads no parameter, so a freed that takes the index by value passes
 # only when it can keep no View (LaneFreedCall of fixy/concurrent/LaneRing.h).
 fixy_neg_compile_test(neg_lane_ring_freed_by_value_keeps_a_view
@@ -8945,8 +8953,8 @@ fixy_neg_compile_test(neg_lane_ring_freed_keeps_a_view_for_its_next_call
   "no matching function for call to .fixy::concurrent::LaneRing<long unsigned int, 4, \\(fixy::concurrent::LaneCount\\)2, .anonymous.::LanesOwner>::try_receive_freeing\\("
   "required for the satisfaction of .RepeatGates<Freed, Index>")
 fixy_neg_compile_test(neg_channel_freed_keeps_a_view_for_its_next_call
-  "no matching function for call to .fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::lanes, int, 8, .anonymous.::UserTag, .anonymous.::UserBrand, \\(fixy::concurrent::LaneCount\\)2>::ConsumerEnd::try_receive_freeing\\("
-  "required for the satisfaction of .RepeatGates<Freed, Index>")
+  "use of deleted function .void fixy::concurrent::detail::consumer_lane_doors<fixy::concurrent::ChannelForm::lanes, T, Handle, Lane>::try_receive_freeing\\(Freed&&\\)"
+  "refuses a View or a Ref that the body holds by value and that its call can change")
 # The token of a lane: the producer door takes it by move and no channel, a
 # copy is deleted, the mint builds only a lanes channel of its own root, and
 # the token of a parked lanes channel owes a consume.

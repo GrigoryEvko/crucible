@@ -1347,8 +1347,11 @@ constexpr void call_with_arguments_(Body&& body,
     "foundation/core/CaptureStore.h)"
 
 // The reason of the refused twin of a frame door whose body stores a borrow
-// outside the frame, or whose element or argument can keep one.
+// outside the frame, or whose element or argument can keep one.  A capture of this is
+// the most usual cause, so its cure stands first.
 #define CRUCIBLE_STORING_BODY_REFUSAL                                                                            \
+    "if the body captures this, capture only the member that it needs, as in [&count = count_], because this "   \
+    "reaches each member of its class.  The rule: "                                                              \
     "a body of a frame door stores no borrow outside the frame: capture a View or a Ref by value or by a const " \
     "reference, and capture only the part of an object that the body writes (StoresNoBorrowOutside of "          \
     "foundation/core/CaptureStore.h).  A CallRef hides the captures of its callable, so give the door the "      \

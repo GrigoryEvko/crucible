@@ -1043,6 +1043,15 @@ public:
         return static_cast<Handle*>(this)->lane_ring_().is_next_ready(Handle::prove_lane_consumer_(),
                                                                       static_cast<Freed&&>(freed));
     }
+
+    // A freed that can keep a borrow binds to the overload of its door, so the
+    // refusal gives its reason.
+    template <class Freed>
+        requires StoringFreedCall<Freed, Lane>
+    void try_receive_freeing(Freed&&) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+    template <class Freed>
+        requires StoringFreedCall<Freed, Lane>
+    void is_next_ready(Freed&&) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 };
 
 // The door of a consumer handle of a merge that the other forms do not have:
@@ -1063,6 +1072,11 @@ public:
         ::foundation::linear::lend_kept(freed);
         return static_cast<Handle*>(this)->receive_freeing_(nondet, freed);
     }
+
+    // The overload of a freed that can keep a borrow, as in the lanes form.
+    template <class Freed>
+        requires StoringFreedCall<Freed, Lane>
+    void try_receive_freeing(::foundation::effects::cap::Nondet, Freed&&) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 };
 
 // A pop of a pool is a merge, as a pop of a merge is, and the schedule also

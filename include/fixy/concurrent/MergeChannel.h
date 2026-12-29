@@ -458,6 +458,9 @@ public:
     [[nodiscard]] CRUCIBLE_HOT Received<item_type> try_receive_freeing(nondet_ nondet, Freed&& freed) & noexcept {
         return channel_->try_receive_freeing(key_{}, nondet, freed);
     }
+    template <class Freed>
+        requires StoringFreedCall<Freed, typename Channel::lane_index>
+    void try_receive_freeing(nondet_, Freed&&) & = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     // Lends the next items of one lane to body in their cells, and gives their count,
     // RingEmpty, or StreamEnded (the batches of fixy/concurrent/PermissionedChannel.h).  A
