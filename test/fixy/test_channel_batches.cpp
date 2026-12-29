@@ -8,9 +8,9 @@
 //     program mixes it with the calls of one item.  One receive lends at most
 //     the visit_bound of the ring, over all its bodies, and no body gets an
 //     empty View.
-//   - An empty channel with a live producer gives NoItem::Empty.  After the end
+//   - An empty channel with a live producer gives RingEmpty.  After the end
 //     of the last producer, each receive gives the items that are left, and
-//     then NoItem::Closed.
+//     then StreamEnded.
 //   - Items that wrap come in two receives: one up to the end of the cells, and
 //     the next one from their start.  The walk starts at each offset.  A close
 //     with such items in the ring loses none of them.
@@ -21,7 +21,7 @@
 //   - Producers on threads of their own, 1, 2, 4 and 16 of them, push their
 //     items in batches of 1 to 40 items and then close.  The consumer receives
 //     batches until the end.  It gets each item one time, the items of each
-//     producer in the order of their pushes, and NoItem::Closed only after the
+//     producer in the order of their pushes, and StreamEnded only after the
 //     last item.
 //
 // A thread that waits for another parks on an event count, so a thread whose
@@ -69,10 +69,10 @@ struct ThreadedTag final {};
 inline constexpr std::size_t kCells = 16;
 inline constexpr std::size_t kBound = 4;
 
-// The items of one receive, or the reason why it gave none.
+// The items of one receive, and its answer.
 struct Taken {
     ::fixy::FixedList<Item, kBound> items{};
-    ::fixy::Option<cc::NoItem> end{::fixy::none};
+    cc::Received<std::size_t> answer{cc::RingEmpty{}};
 };
 
 // One batch receive.  The tag is the tag of Nondet for a merge, and absent for
@@ -82,29 +82,30 @@ template <class Consumer, class... Tag>
 [[nodiscard]] Taken receive(Consumer& consumer, Tag... tag) noexcept {
     Taken taken{};
     bool has_empty_view = false;
-    ::fixy::Result<std::size_t, cc::NoItem> received =
+    cc::Received<std::size_t> const answer =
         consumer.try_receive_batch(tag..., [&taken, &has_empty_view](::fixy::View<Item const> items) noexcept {
             has_empty_view = has_empty_view || items.size() == 0;
             for (Item const item : items)
                 static_cast<void>(taken.items.append(item).expect("one receive lends at most the bound of a visit"));
         });
-    std::size_t const count = std::move(received).match([](std::size_t given) noexcept { return given; },
-                                                        [&taken](cc::NoItem end) noexcept {
-                                                            taken.end = ::fixy::some(end);
-                                                            return std::size_t{0};
-                                                        });
+    std::size_t const count = answer.match([](std::size_t given) noexcept { return given; },
+                                           [](cc::RingEmpty) noexcept { return std::size_t{0}; },
+                                           [](cc::StreamEnded) noexcept { return std::size_t{0}; });
     CRUCIBLE_FATAL_INVARIANT(count == taken.items.size() && !has_empty_view);
+    taken.answer = answer;
     return taken;
 }
 
 // True when a receive gave exactly the items of expected, in order.
 template <std::size_t Count>
 [[nodiscard]] bool holds(Taken const& taken, ::fixy::FixedArray<Item, Count> const& expected) noexcept {
-    return taken.end.is_none() && ::fixy::equal(taken.items.view(), expected.view());
+    return taken.answer.is<std::size_t>() && ::fixy::equal(taken.items.view(), expected.view());
 }
 
-[[nodiscard]] bool gives(Taken const& taken, cc::NoItem end) noexcept {
-    return taken.items.size() == 0 && taken.end == ::fixy::some(end);
+// True when a receive gave no item, for the reason Why.
+template <class Why>
+[[nodiscard]] bool gives(Taken const& taken) noexcept {
+    return taken.items.size() == 0 && taken.answer.is<Why>();
 }
 
 // The walk of one producer and one consumer.  The two forms give the same
@@ -112,7 +113,7 @@ template <std::size_t Count>
 struct WalkBatches {
     template <class Producer, class Consumer, class... Tag>
     [[nodiscard]] static bool walk(Producer producer, Consumer& consumer, Tag... tag) noexcept {
-        bool is_right = gives(receive(consumer, tag...), cc::NoItem::Empty);
+        bool is_right = gives<cc::RingEmpty>(receive(consumer, tag...));
 
         // 13 single pushes leave three free cells, so three items of the batch
         // go in, and the rest waits in the View.
@@ -134,7 +135,7 @@ struct WalkBatches {
         // The end of the cells is after item 15.
         is_right = is_right && holds(receive(consumer, tag...), ::fixy::FixedArray<Item, 3>{13, 14, 15});
         is_right = is_right && holds(receive(consumer, tag...), ::fixy::FixedArray<Item, 3>{16, 17, 18});
-        is_right = is_right && gives(receive(consumer, tag...), cc::NoItem::Empty);
+        is_right = is_right && gives<cc::RingEmpty>(receive(consumer, tag...));
 
         // The end of the producer comes before the receives, and each item
         // comes before the end of the stream.
@@ -144,8 +145,8 @@ struct WalkBatches {
         std::move(producer).close();
         is_right = is_right && holds(receive(consumer, tag...), ::fixy::FixedArray<Item, 4>{19, 20, 21, 22});
         is_right = is_right && holds(receive(consumer, tag...), ::fixy::FixedArray<Item, 1>{23});
-        is_right = is_right && gives(receive(consumer, tag...), cc::NoItem::Closed);
-        return is_right && gives(receive(consumer, tag...), cc::NoItem::Closed);
+        is_right = is_right && gives<cc::StreamEnded>(receive(consumer, tag...));
+        return is_right && gives<cc::StreamEnded>(receive(consumer, tag...));
     }
 };
 
@@ -170,7 +171,7 @@ struct WalkEachOffset {
             while (is_right && left != 0) {
                 Taken const taken = receive(consumer, tag...);
                 std::size_t const expected = ::fixy::min(::fixy::min(kBound, left), kCells - place);
-                is_right = taken.end.is_none() && taken.items.size() == expected;
+                is_right = taken.answer.is<std::size_t>() && taken.items.size() == expected;
                 for (Item const item : taken.items.view()) {
                     is_right = is_right && item == next_taken;
                     ++next_taken;
@@ -186,7 +187,7 @@ struct WalkEachOffset {
             ++next_taken;
         }
         std::move(producer).close();
-        return is_right && gives(receive(consumer, tag...), cc::NoItem::Closed);
+        return is_right && gives<cc::StreamEnded>(receive(consumer, tag...));
     }
 };
 
@@ -207,8 +208,8 @@ struct WalkCloseOverTheWrap {
         std::move(producer).close();
         is_right = is_right && holds(receive(consumer, tag...), ::fixy::FixedArray<Item, 2>{14, 15});
         is_right = is_right && holds(receive(consumer, tag...), ::fixy::FixedArray<Item, 3>{16, 17, 18});
-        is_right = is_right && gives(receive(consumer, tag...), cc::NoItem::Closed);
-        return is_right && gives(receive(consumer, tag...), cc::NoItem::Closed);
+        is_right = is_right && gives<cc::StreamEnded>(receive(consumer, tag...));
+        return is_right && gives<cc::StreamEnded>(receive(consumer, tag...));
     }
 };
 
@@ -297,10 +298,10 @@ void receive_next(::fixy::BgLoadCtx const& bg, cc::EventCount& events, Consumer&
                   Body const& body) noexcept {
     cc::wait_for<WaitPolicy>(bg, events, consumer, [&seen, &body](Consumer& lent) noexcept {
         return lent.try_receive_batch(kNondet, body)
-            .match([](std::size_t /*count*/) noexcept { return true; },
-                   [&seen](cc::NoItem end) noexcept {
-                       seen.is_closed = end == cc::NoItem::Closed;
-                       return seen.is_closed;
+            .match([](std::size_t /*count*/) noexcept { return true; }, [](cc::RingEmpty) noexcept { return false; },
+                   [&seen](cc::StreamEnded) noexcept {
+                       seen.is_closed = true;
+                       return true;
                    });
     });
 }

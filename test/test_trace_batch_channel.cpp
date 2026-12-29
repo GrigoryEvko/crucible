@@ -170,7 +170,7 @@ struct ReadStage final {};
 
 template <class Input, class Output>
 void fill_batches(Input&& in, Output&& out, cc::stage_context_t<::fixy::BgLoadCtx, FillStage> const& ctx) noexcept {
-    CRUCIBLE_FATAL_INVARIANT(in.template receive_waiting<ParkAtOnce>(ctx).is_ok());
+    CRUCIBLE_FATAL_INVARIANT(in.template receive_waiting<ParkAtOnce>(ctx).template is<Go>());
     for (std::uint64_t label = 0; label < kBatches; ++label) {
         auto [count, filled] =
             ::fixy::with_mut(::fixy::mint_box<ColumnBatch>(ctx.cap().alloc),
@@ -194,9 +194,9 @@ template <class Input, class Sink>
 void read_batches(Input&& in, Sink&& out, cc::stage_context_t<::fixy::BgLoadCtx, ReadStage> const& ctx) noexcept {
     Summary summary{};
     for (;;) {
-        ::fixy::Result<BatchBox, cc::NoItem> received = in.template receive_waiting<ParkAtOnce>(ctx);
-        if (received.is_err()) break;
-        BatchBox const batch = std::move(received).expect("the test above found a batch");
+        ::fixy::OneOf<BatchBox, cc::StreamEnded> received = in.template receive_waiting<ParkAtOnce>(ctx);
+        if (received.is<cc::StreamEnded>()) break;
+        BatchBox const batch = std::move(received).expect<BatchBox>("the test above found a batch");
         std::uint64_t const label = summary.batches;
         const auto read_rows = [label](auto rows, Summary& found) noexcept {
             for (auto const row : rows.rows()) {

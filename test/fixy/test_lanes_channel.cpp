@@ -44,9 +44,9 @@ constexpr int kClosed = -2;
 // The item of a receive, or the code of its end.
 template <class Consumer>
 [[nodiscard]] int receive_code(Consumer& consumer) noexcept {
-    return consumer.try_receive().match(
-        [](int item) noexcept { return item; },
-        [](c::NoItem why) noexcept { return why == c::NoItem::Closed ? kClosed : kEmpty; });
+    return consumer.try_receive().match([](int item) noexcept { return item; },
+                                        [](c::RingEmpty) noexcept { return kEmpty; },
+                                        [](c::StreamEnded) noexcept { return kClosed; });
 }
 
 // Takes one receive for each code of expected, in order, and ends the test at

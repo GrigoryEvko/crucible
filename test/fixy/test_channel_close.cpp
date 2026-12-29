@@ -2,9 +2,9 @@
 // and the MPSC channel, on the run of one stage and in a pipeline with no
 // sentinel.
 //
-// A drain loop here stops on NoItem::Closed.  Each producer sets a flag of the
+// A drain loop here stops on StreamEnded.  Each producer sets a flag of the
 // test after its handle ended.  A consumer reads that flag before each
-// receive, and an Empty after a set flag is a failure: the consumer would wait
+// receive, and a RingEmpty after a set flag is a failure: the consumer would wait
 // for an item that no producer can push.  So a defect of the end gives a
 // failure with its text, and no wait that does not end.  The tsan preset runs
 // the same binary.
@@ -64,13 +64,6 @@ struct MpscTag {};
 // one of these two codes.
 constexpr int kEmpty = -1;
 constexpr int kClosed = -2;
-
-template <class Received>
-[[nodiscard]] int code_of(Received&& received) noexcept {
-    return std::forward<Received>(received).match(
-        [](int item) noexcept { return item; },
-        [](cc::NoItem why) noexcept { return why == cc::NoItem::Empty ? kEmpty : kClosed; });
-}
 
 [[nodiscard]] int code_of(cc::Received<int> received) noexcept {
     return std::move(received).match([](int item) noexcept { return item; },
@@ -381,7 +374,7 @@ struct RoundDrain {
                 is_draining = false;
             } else if (code == kEmpty) {
                 if (had_ended) {
-                    ::fixy::report(::fixy::Sink::Err, "the consumer saw Empty after its producers ended\n");
+                    ::fixy::report(::fixy::Sink::Err, "the consumer saw RingEmpty after its producers ended\n");
                     ++count.failures;
                     is_draining = false;
                 }
@@ -423,8 +416,8 @@ struct ParkedRoundFeeder {
 };
 
 // The consumer of one parked round, on a thread of its own.  It receives with
-// try_receive, as RoundDrain does, so an Empty after the end of each producer
-// is a failure.  On an Empty before that end, it waits for an item or for the
+// try_receive, as RoundDrain does, so a RingEmpty after the end of each producer
+// is a failure.  On a RingEmpty before that end, it waits for an item or for the
 // end with wait_for_item_until in place of a spin.  It closes its handle.
 template <class Consumer, class Brand>
 struct ParkedRoundDrain {
@@ -448,7 +441,7 @@ struct ParkedRoundDrain {
                 is_draining = false;
             } else if (code == kEmpty) {
                 if (had_ended) {
-                    ::fixy::report(::fixy::Sink::Err, "the parked consumer saw Empty after its producers ended\n");
+                    ::fixy::report(::fixy::Sink::Err, "the parked consumer saw RingEmpty after its producers ended\n");
                     ++count.failures;
                     is_draining = false;
                 } else {
@@ -651,7 +644,7 @@ void drain_until_closed(Consumer& in, Atomic<bool> const& has_upstream_ended, ::
         if (code == kClosed) return;
         if (code == kEmpty) {
             if (had_ended) {
-                ::fixy::report(::fixy::Sink::Err, "the {} stage saw Empty after its upstream stage ended\n", stage);
+                ::fixy::report(::fixy::Sink::Err, "the {} stage saw RingEmpty after its upstream stage ended\n", stage);
                 static_cast<void>(stage_failures.fetch_add_acq_rel(1));
                 return;
             }

@@ -28,8 +28,8 @@ struct WordAuthority final {};
 using Word = ::foundation::core::BoxCell<std::uint64_t, WordAuthority>;
 using Wire = cc::PermissionedChannel<cc::ChannelForm::wire, Word, 8, WireTag, WireBrand>;
 
-[[maybe_unused]] bool lend_words(Wire::consumer_handle<FrameBrand>& consumer) noexcept {
-    return consumer.try_receive_batch([](::foundation::core::View<Word const> /*words*/) noexcept {}).is_ok();
+[[maybe_unused]] auto lend_words(Wire::consumer_handle<FrameBrand>& consumer) noexcept {
+    return consumer.try_receive_batch([](::foundation::core::View<Word const> /*words*/) noexcept {});
 }
 
 }  // namespace

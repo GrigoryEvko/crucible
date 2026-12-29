@@ -77,9 +77,7 @@
 //   try_send gives a Sent, whose match has an arm for an item that the lane took, for a
 //   full lane and for a consumer that is gone.
 //   A receive gives a Received (fixy/concurrent/ChannelEnd.h), whose match has an arm for
-//   an item, for an empty ring and for the end of the stream.  The wire, the lanes, the
-//   pool, the Box channel and the parked channel give a Result with a NoItem, and their
-//   caller tells an empty ring from the end by a compare.
+//   an item, for an empty ring and for the end of the stream.
 //
 // Count of the producers
 //   The caller gives the count to the mint as a ProducerCount, from 1 to the LaneCount

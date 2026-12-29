@@ -311,8 +311,8 @@ void attacks_end_the_process(::fixy::TestRunnerCtx const& test) {
         channel, std::move(producer), [&channel, consumer = std::move(consumer)](auto again) mutable noexcept {
             bool const has_pushed = !channel.is_closed() && again.try_push(4);
             bool const has_received = c::with_consumer(channel, std::move(consumer), [](auto later_consumer) noexcept {
-                bool const has_item = later_consumer.try_receive().value_or(-1) == 4;
-                bool const is_open = later_consumer.try_receive().err().value_or(c::NoItem::Closed) == c::NoItem::Empty;
+                bool const has_item = later_consumer.try_receive() == c::Received<int>{4};
+                bool const is_open = later_consumer.try_receive().template is<c::RingEmpty>();
                 foundation::linear::drop(std::move(later_consumer));
                 return has_item && is_open;
             });

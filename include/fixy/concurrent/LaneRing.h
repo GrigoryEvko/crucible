@@ -33,7 +33,7 @@
 //   the lane empty, and then it pops the lane one more time.  That pop finds
 //   each item that the producer pushed before its end.  A lane ends one time
 //   in a stream.  When each lane ended and the consumer took each item, the
-//   stream ended, and try_receive gives NoItem::Closed (fixy/concurrent/
+//   stream ended, and try_receive gives StreamEnded (fixy/concurrent/
 //   ChannelEnd.h).  drain empties the lanes.  When each lane ended, it opens
 //   each lane again for a new stream.  While a lane is open, the stream goes
 //   on: the drain keeps each open lane in the turn and each ended lane out.
@@ -45,8 +45,8 @@
 //   the consumer pops with the deferred tail of fixy/concurrent/SpscRing.h:
 //   it publishes the tail of a lane at each tail_interval pops of that lane,
 //   and it publishes the tail of each lane before each answer of
-//   NoItem::Empty, and when a lane leaves the turn.  A consumer waits or
-//   parks only after an Empty answer.  So a producer that waits for room in
+//   RingEmpty, and when a lane leaves the turn.  A consumer waits or
+//   parks only after a RingEmpty.  So a producer that waits for room in
 //   its lane while the consumer waits for an item sees each cell that the
 //   consumer freed, and no wait of the two holds the other.  The publish
 //   decides only when a producer sees room, so the order does not change.
@@ -339,10 +339,10 @@ public:
     void end_lane(LaneProof proof) noexcept { lane_of_(proof.lane()).end->store_release(LaneEnd::ended); }
     void end_lane(LaneProducer&& producer) noexcept { end_lane(static_cast<LaneProof&&>(producer.proof_)); }
 
-    // The next item of the merged stream (the order), NoItem::Empty while the
-    // lane of the turn is empty and open, or NoItem::Closed after the last
+    // The next item of the merged stream (the order), RingEmpty while the
+    // lane of the turn is empty and open, or StreamEnded after the last
     // item of the last lane.  The proof names the one consumer.
-    [[nodiscard, gnu::hot]] ::foundation::core::Result<T, NoItem> try_receive(ConsumerProof const& proof) noexcept {
+    [[nodiscard, gnu::hot]] Received<T> try_receive(ConsumerProof const& proof) noexcept {
         return try_receive_freeing(proof, NoFreedCall{});
     }
 
@@ -358,22 +358,21 @@ public:
     template <class Freed>
         requires LaneFreedCall<Freed, lane_index> && ::foundation::linear::HoldsNoLinearValue<Freed>
               && ::foundation::core::LentArmStoresNoBorrow<Freed, lane_index>
-    [[nodiscard, gnu::hot]] ::foundation::core::Result<T, NoItem> try_receive_freeing(ConsumerProof const& /*proof*/,
-                                                                                      Freed&& freed) noexcept {
+    [[nodiscard, gnu::hot]] Received<T> try_receive_freeing(ConsumerProof const& /*proof*/, Freed&& freed) noexcept {
         if (!turn_.is_empty()) [[likely]] {
             lane_index const lane = lane_index_of_turn_();
             ::foundation::core::Option<T> item = pop_lane_of_turn_();
             if (item.is_some()) [[likely]] {
                 step_turn_();
                 call_if_published_(lane, freed);
-                return static_cast<::foundation::core::Option<T>&&>(item).ok_or(NoItem::Empty);
+                return detail::received_or<RingEmpty>(static_cast<::foundation::core::Option<T>&&>(item));
             }
         }
         return receive_after_empty_(freed);
     }
 
     // True when the next receive gives an item or the end of the stream, and
-    // false when it gives NoItem::Empty.  It takes no item.  Before a false
+    // false when it gives RingEmpty.  It takes no item.  Before a false
     // answer it publishes each tail and calls freed, as a receive does, so the
     // caller can park after it (the room).  A lane that ended and holds no
     // item leaves the turn here.  The proof names the one consumer.  freed
@@ -401,7 +400,7 @@ public:
     // The next item of the merged stream, or no value when try_receive gives
     // no item.  It does not tell a wait from the end of the stream.
     [[nodiscard, gnu::hot]] ::foundation::core::Option<T> try_pop(ConsumerProof const& proof) noexcept {
-        return try_receive(proof).ok();
+        return detail::item_of(try_receive(proof));
     }
 
     // Gives each item that the lanes hold to drop.  The items come in the
@@ -409,7 +408,7 @@ public:
     // function of the items of the lanes, so the drop can hold state.  Each
     // lane publishes its tail when it leaves the turn, so the drain ends with
     // no deferred pop.  Then the drain reads the end word of each lane, the
-    // read that try_receive gives NoItem::Closed from (is_each_lane_ended).
+    // read that try_receive gives StreamEnded from (is_each_lane_ended).
     // When each lane ended, it opens each lane again for a new stream and
     // gives each_lane_opened.  Else it puts each open lane back in the turn in
     // the order of its index, keeps each ended lane out, and gives
@@ -593,18 +592,18 @@ private:
     }
 
     // The receive after a pop that found the lane of the turn empty (the end
-    // of a lane).  An open lane gives NoItem::Empty, after the publish of the
+    // of a lane).  An open lane gives RingEmpty, after the publish of the
     // tail of each lane (the room).  An ended lane gets one more pop after the
     // acquire read of its end, and an empty ended lane leaves the turn.  Then
     // the next lane of the turn gets its pop.  The pops and the publishes call
     // freed as a receive does (the room).
     template <class Freed>
-    [[nodiscard]] CRUCIBLE_COLD ::foundation::core::Result<T, NoItem> receive_after_empty_(Freed& freed) noexcept {
+    [[nodiscard]] CRUCIBLE_COLD Received<T> receive_after_empty_(Freed& freed) noexcept {
         while (!turn_.is_empty()) {
             lane_type& lane = lane_of_turn_();
             if (lane.end->load_acquire() == LaneEnd::open) {
                 if (tails_ == LaneTails::deferred) publish_each_tail_(freed);
-                return ::foundation::core::err(NoItem::Empty);
+                return Received<T>{RingEmpty{}};
             }
             ::foundation::core::Option<T> item = pop_lane_of_turn_();
             if (item.is_none()) {
@@ -616,10 +615,10 @@ private:
                 lane_index const popped = lane_index_of_turn_();
                 step_turn_();
                 call_if_published_(popped, freed);
-                return static_cast<::foundation::core::Option<T>&&>(item).ok_or(NoItem::Empty);
+                return detail::received_or<RingEmpty>(static_cast<::foundation::core::Option<T>&&>(item));
             }
         }
-        return ::foundation::core::err(NoItem::Closed);
+        return Received<T>{StreamEnded{}};
     }
 
     // Each lane is open and in the turn in the order of its index, and the

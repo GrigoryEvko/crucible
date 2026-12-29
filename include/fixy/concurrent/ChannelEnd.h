@@ -12,19 +12,21 @@
 //     does not close the channel, because the token can open a handle again.
 //     A moved-from handle holds no role, and its end changes nothing.
 //
-//     try_receive of a consumer handle gives the oldest item, NoItem::Empty
-//     when the ring is empty and a producer can still push, or
-//     NoItem::Closed when the stream ended.  It reads the closed state only
-//     after a pop that found the ring empty, with acquire order.  Each push
-//     of a producer comes before the end of its handle, so a pop after that
-//     read finds each item that the stream still holds.  try_receive gives
-//     Closed only when that pop finds the ring empty.  A consumer that saw
-//     Closed has thus seen every item of that stream.  A producer that
-//     starts after the end starts a new stream on the same ring.
+//     try_receive of a consumer handle gives a Received: the oldest item,
+//     RingEmpty when the ring is empty and a producer can still push, or
+//     StreamEnded.  It reads the closed state only after a pop that found the
+//     ring empty, with acquire order.  Each push of a producer comes before
+//     the end of its handle, so a pop after that read finds each item that
+//     the stream still holds.  try_receive gives StreamEnded only when that
+//     pop finds the ring empty.  A consumer that saw StreamEnded has thus seen
+//     every item of that stream.  A producer that starts after the end starts
+//     a new stream on the same ring.
 //
-//     A drain loop stops on Closed, with no sentinel in the stream.  So a
-//     consumer whose producers end with no last message still ends, and the
-//     join of its thread ends.
+//     A match of a Received has one arm for each case, so a consumer that
+//     forgets the end of the stream does not compile.  A drain loop stops on
+//     StreamEnded, with no sentinel in the stream.  So a consumer whose
+//     producers end with no last message still ends, and the join of its
+//     thread ends.
 //
 // Word of the roster
 //     ProducerRoster holds one word: the count of the live producer handles
@@ -47,6 +49,7 @@
 #include <foundation/Platform.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Fatal.h>
 #include <foundation/core/OneOf.h>
 
 #include <cstdint>
@@ -54,24 +57,18 @@
 
 namespace fixy::concurrent {
 
-// Why a receive gives no item (the end of the stream).
-enum class NoItem : std::uint8_t {
-    // The ring is empty, and a producer can still push.
-    Empty = 0,
-    // The last producer handle ended, and the ring is empty.
-    Closed = 1,
+// The two answers of a receive with no item, as types of their own (the end of the
+// stream).  The ring is empty, and a producer can still push.
+struct RingEmpty final {
+    [[nodiscard]] friend constexpr bool operator==(RingEmpty, RingEmpty) noexcept = default;
+};
+// Each producer ended, and each item of the stream left the ring.
+struct StreamEnded final {
+    [[nodiscard]] friend constexpr bool operator==(StreamEnded, StreamEnded) noexcept = default;
 };
 
-// The two answers of a receive with no item, as types of their own (Received).  The
-// ring is empty, and a producer can still push.
-struct RingEmpty final {};
-// Each producer ended, and each item of the stream left the ring.
-struct StreamEnded final {};
-
 // The answer of a receive with one arm for each case: match takes the item, the
-// empty ring and the end of the stream.  A merge channel gives it
-// (fixy/concurrent/MergeChannel.h).  Each form of fixy/concurrent/
-// PermissionedChannel.h gives a Result with a NoItem in its place.
+// empty ring and the end of the stream.
 template <class T>
 using Received = ::foundation::core::OneOf<T, RingEmpty, StreamEnded>;
 
@@ -185,6 +182,27 @@ private:
 
 namespace detail {
 
+// The answer of a receive from the pop of its ring: the item, or Why when the pop found none.
+template <class Why, class T>
+[[nodiscard, gnu::always_inline]] constexpr Received<T> received_or(::foundation::core::Option<T>&& popped) noexcept {
+    if (popped.is_none()) return Received<T>{Why{}};
+    return Received<T>{std::move(popped).expect("the test above found an item")};
+}
+
+// The item of an answer, or no value for each other case.
+template <class T, class... Reasons>
+[[nodiscard, gnu::always_inline]] constexpr ::foundation::core::Option<T>
+item_of(::foundation::core::OneOf<T, Reasons...>&& answer) noexcept {
+    if (!answer.template is<T>()) return ::foundation::core::none;
+    return ::foundation::core::Option<T>::some(std::move(answer).template expect<T>("the test above found an item"));
+}
+
+// The end of the process when a wait ended with no answer.  The function is no template, so
+// the text of its place does not spell out the types of a wait.
+[[noreturn]] CRUCIBLE_COLD inline void abort_wait_with_no_answer() noexcept {
+    ::foundation::core::fatal("a wait for an item ended with no item and before the end of the stream");
+}
+
 // Waits by Policy until receive gives an item or the end of the stream, and gives that
 // answer.  receive gives a Received<T>.  The condition of the wait is a receive, so a producer
 // that notifies events after each push and after its close loses no wake.  events is the
@@ -209,9 +227,23 @@ template <WaitPolicy Policy, class T, class Ctx, class Events, class Receive>
                 return true;
             });
     });
-    return std::move(got).expect("the wait ends after a receive with an item or with the end");
+    if (got.is_none()) [[unlikely]] {
+        abort_wait_with_no_answer();
+    }
+    return std::move(got).expect("the test above found an answer");
 }
 
 }  // namespace detail
+
+// The item of a receive that waited, or no value at the end of the stream.
+template <class T>
+[[nodiscard, gnu::always_inline]] constexpr ::foundation::core::Option<T>
+item_before_the_end(::foundation::core::OneOf<T, StreamEnded>&& answer) noexcept {
+    return detail::item_of(std::move(answer));
+}
+template <class T>
+constexpr ::foundation::core::Option<T> item_before_the_end(Received<T>&& answer) =
+    delete("no value would mean an empty ring and also the end of the stream: match the answer, with an arm for each "
+           "case, or wait for the item with receive_waiting");
 
 }  // namespace fixy::concurrent

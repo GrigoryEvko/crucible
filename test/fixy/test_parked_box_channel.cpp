@@ -257,13 +257,12 @@ void expect_each_box_through_a_full_wire(::fixy::BgLoadCtx const& ctx) {
                                               }
                                               settle();
                                           }
-                                          fixy::Result<ParcelBox, cc::NoItem> received =
+                                          fixy::OneOf<ParcelBox, cc::StreamEnded> received =
                                               owned.template receive_waiting<ParkAtOnce>(ctx);
-                                          if (received.is_err()) break;
-                                          is_ordered =
-                                              is_ordered
-                                              && label_of(std::move(received).expect("the test above found a parcel"))
-                                                     == count;
+                                          if (received.is<cc::StreamEnded>()) break;
+                                          ParcelBox const parcel =
+                                              std::move(received).expect<ParcelBox>("the test above found a parcel");
+                                          is_ordered = is_ordered && label_of(parcel) == count;
                                           ++count;
                                           delay(delays);
                                       }

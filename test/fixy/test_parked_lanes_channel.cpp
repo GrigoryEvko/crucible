@@ -8,7 +8,7 @@
 // count of the waiters, and then waits some more turns, so the waiter reaches
 // its park.  Without the notify, the waiter stays parked, and the test then
 // fails at the timeout of the test preset.  The notifies are: the publish at
-// the interval of a lane, the publish of each lane at an Empty answer of a
+// the interval of a lane, the publish of each lane at a RingEmpty of a
 // receive and of a wait with no pop, the push, the end of a lane, the close of
 // the token of a lane that opens no producer, and the close of the consumer
 // for each lane.  Each producer thread takes the token of its lane from the
@@ -38,7 +38,13 @@ namespace perm = ::foundation::permissions;
 
 using ParkAtOnce = cc::SpinThenPark<0>;
 using Item = std::uint64_t;
-using ReceiveResult = ::fixy::Result<Item, cc::NoItem>;
+using ReceiveResult = cc::Received<Item>;
+
+// The answer of a receive that waited, beside the answers of the other receives.
+[[nodiscard]] ReceiveResult answer_of(::fixy::OneOf<Item, cc::StreamEnded> waited) noexcept {
+    return std::move(waited).match([](Item item) noexcept { return ReceiveResult{item}; },
+                                   [](cc::StreamEnded end) noexcept { return ReceiveResult{end}; });
+}
 
 struct LanesTag {};
 using RootTag = cc::channel_tag::Whole<cc::ChannelForm::lanes, LanesTag>;
@@ -126,7 +132,7 @@ public:
             if (lane_ == 0) ++place_;
             if (place < lengths_.at(lane)) return item_of(lane, place);
         }
-        return ::fixy::err(cc::NoItem::Closed);
+        return cc::StreamEnded{};
     }
 
 private:
@@ -149,9 +155,9 @@ template <class Consumer>
     ::crucible::test::PhiloxStream delays{91};
     std::uint64_t received = 0;
     while (true) {
-        ReceiveResult const got = consumer.template receive_waiting<ParkAtOnce>(ctx);
+        ReceiveResult const got = answer_of(consumer.template receive_waiting<ParkAtOnce>(ctx));
         CRUCIBLE_FATAL_INVARIANT(got == oracle.next());
-        if (got.is_err()) break;
+        if (got.is<cc::StreamEnded>()) break;
         ++received;
         if (pace == Pace::with_delays) delay(delays);
     }
@@ -295,7 +301,7 @@ void expect_an_empty_answer_wakes_the_producer_of_another_lane(::fixy::BgLoadCtx
             auto drain = [&channel, &lengths, door, owned = std::move(consumer)](auto const& bg) mutable noexcept {
                 wait_for_a_parked_producer(channel, nondet_of(bg), kSecond);
                 Oracle oracle{lengths};
-                CRUCIBLE_FATAL_INVARIANT(owned.template receive_waiting<ParkAtOnce>(bg) == oracle.next());
+                CRUCIBLE_FATAL_INVARIANT(answer_of(owned.template receive_waiting<ParkAtOnce>(bg)) == oracle.next());
                 CRUCIBLE_FATAL_INVARIANT(owned.try_receive(bg) == oracle.next());
                 CRUCIBLE_FATAL_INVARIANT(channel.has_parked_producer(nondet_of(bg), kSecond)
                                          && "a pop below the interval published a tail");
@@ -425,25 +431,24 @@ void expect_a_push_wakes_the_consumer(::fixy::BgLoadCtx const& ctx) {
         wait_until(flags.has_taken);
         std::move(handle).close(bg);
     };
-    cc::with_consumer(channel, std::move(consumer_perm),
-                      [&ctx, &flags, &push_after_the_park, first = std::move(first), second = std::move(second),
-                       third = std::move(third)](auto consumer) mutable noexcept {
-                          auto drain = [&flags, owned = std::move(consumer)](auto const& bg) mutable noexcept {
-                              wait_for_ended_lanes(flags, 2);
-                              CRUCIBLE_FATAL_INVARIANT(owned.template receive_waiting<ParkAtOnce>(bg)
-                                                       == ReceiveResult{item_of(kFirst, 0)});
-                              flags.has_taken.store_release(true);
-                              CRUCIBLE_FATAL_INVARIANT(owned.template receive_waiting<ParkAtOnce>(bg)
-                                                       == ReceiveResult{::fixy::err(cc::NoItem::Closed)});
-                              std::move(owned).close(bg);
-                          };
-                          static_cast<void>(::fixy::thread::run_joined(ctx, ::fixy::thread::ThreadOptions{},
-                                                                       feed(std::move(first), push_after_the_park),
-                                                                       feed(std::move(second), EndLane{.flags = flags}),
-                                                                       feed(std::move(third), EndLane{.flags = flags}),
-                                                                       std::move(drain))
-                                                .expect("the test starts the three producers and the consumer"));
-                      });
+    cc::with_consumer(
+        channel, std::move(consumer_perm),
+        [&ctx, &flags, &push_after_the_park, first = std::move(first), second = std::move(second),
+         third = std::move(third)](auto consumer) mutable noexcept {
+            auto drain = [&flags, owned = std::move(consumer)](auto const& bg) mutable noexcept {
+                wait_for_ended_lanes(flags, 2);
+                CRUCIBLE_FATAL_INVARIANT(answer_of(owned.template receive_waiting<ParkAtOnce>(bg))
+                                         == ReceiveResult{item_of(kFirst, 0)});
+                flags.has_taken.store_release(true);
+                CRUCIBLE_FATAL_INVARIANT(owned.template receive_waiting<ParkAtOnce>(bg).template is<cc::StreamEnded>());
+                std::move(owned).close(bg);
+            };
+            static_cast<void>(::fixy::thread::run_joined(
+                                  ctx, ::fixy::thread::ThreadOptions{}, feed(std::move(first), push_after_the_park),
+                                  feed(std::move(second), EndLane{.flags = flags}),
+                                  feed(std::move(third), EndLane{.flags = flags}), std::move(drain))
+                                  .expect("the test starts the three producers and the consumer"));
+        });
 }
 
 // Three producers park, each on its own full lane.  The close of the consumer
@@ -508,8 +513,8 @@ void check_doors(auto const& ctx, FirstRef first, SecondRef second, Consumer con
             .is_err_and([](cc::PushRefusal why) noexcept { return why == cc::PushRefusal::Full; }));
     CRUCIBLE_FATAL_INVARIANT(consumer.template wait_for_item_until<ParkAtOnce>(ctx, after(kSoonNanos))
                              == cc::EventWaitEnd::deadline_passed);
-    CRUCIBLE_FATAL_INVARIANT(consumer.template receive_waiting_until<ParkAtOnce>(ctx, after(kSoonNanos))
-                                 .is_err_and([](cc::NoItem why) noexcept { return why == cc::NoItem::Empty; }));
+    CRUCIBLE_FATAL_INVARIANT(
+        consumer.template receive_waiting_until<ParkAtOnce>(ctx, after(kSoonNanos)).template is<cc::RingEmpty>());
     CRUCIBLE_FATAL_INVARIANT(first->try_push(ctx, item_of(kFirst, 0)).is_ok());
     CRUCIBLE_FATAL_INVARIANT(consumer.template wait_for_item_until<ParkAtOnce>(ctx, after(kLateNanos))
                              == cc::EventWaitEnd::notified);

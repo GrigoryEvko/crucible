@@ -51,7 +51,7 @@
 //     The end of the producer handle ends the producer handle of the cells, so
 //     it closes the channel as fixy/concurrent/ChannelEnd.h tells.
 //     try_receive of the consumer then gives each payload that the ring still
-//     holds, and NoItem::Closed after the last one.
+//     holds, and StreamEnded after the last one.
 //
 // Many producers
 //     Many producers of Boxes share a merge channel, whose shape has a Box as
@@ -368,20 +368,27 @@ public:
                 []() noexcept { return ::foundation::core::Option<value_type>{::foundation::core::none}; });
         }
 
-        // The oldest payload, NoItem::Empty, or NoItem::Closed after the last
+        // The oldest payload, RingEmpty, or StreamEnded after the last
         // payload of a closed channel.
-        [[nodiscard]] CRUCIBLE_HOT ::foundation::core::Result<value_type, NoItem> try_receive() noexcept {
-            return payload_of_(cells_.try_receive());
+        [[nodiscard]] CRUCIBLE_HOT Received<value_type> try_receive() noexcept {
+            Received<cell_type> const received = cells_.try_receive();
+            return received.match([](cell_type cell) noexcept { return Received<value_type>{open_(std::move(cell))}; },
+                                  [](RingEmpty why) noexcept { return Received<value_type>{why}; },
+                                  [](StreamEnded end) noexcept { return Received<value_type>{end}; });
         }
 
-        // The oldest payload, or NoItem::Closed after the last payload of a
+        // The oldest payload, or StreamEnded after the last payload of a
         // closed channel, with the wait of receive_waiting of the channel of
         // the cells.
         template <WaitPolicy Policy, class Ctx>
             requires CtxFitsWaitPolicy<Ctx, Policy>
-        [[nodiscard]] ::foundation::core::Result<value_type, NoItem> receive_waiting(Ctx const& ctx,
-                                                                                     EventCount& events) noexcept {
-            return payload_of_(cells_.template receive_waiting<Policy>(ctx, events));
+        [[nodiscard]] ::foundation::core::OneOf<value_type, StreamEnded> receive_waiting(Ctx const& ctx,
+                                                                                         EventCount& events) noexcept {
+            using Got = ::foundation::core::OneOf<value_type, StreamEnded>;
+            ::foundation::core::OneOf<cell_type, StreamEnded> const received =
+                cells_.template receive_waiting<Policy>(ctx, events);
+            return received.match([](cell_type cell) noexcept { return Got{open_(std::move(cell))}; },
+                                  [](StreamEnded end) noexcept { return Got{end}; });
         }
 
         [[nodiscard]] constexpr ::foundation::ChannelIdentity<cell_channel> channel_identity() const noexcept {
@@ -440,19 +447,6 @@ private:
     [[nodiscard]] static value_type open_(cell_type&& cell) noexcept {
         CarrierCellKey const key{};
         return Carrier::open(key, std::move(cell));
-    }
-
-    // What a receive of the channel of the cells gave, with its cell opened one
-    // time.
-    [[nodiscard, gnu::always_inline]] static ::foundation::core::Result<value_type, NoItem>
-    payload_of_(::foundation::core::Result<cell_type, NoItem> const& received) noexcept {
-        return received.match(
-            [](cell_type cell) noexcept {
-                return ::foundation::core::Result<value_type, NoItem>{open_(std::move(cell))};
-            },
-            [](NoItem why) noexcept {
-                return ::foundation::core::Result<value_type, NoItem>{::foundation::core::err(why)};
-            });
     }
 
     // The drop of the drain at the end: the payload of each cell ends.

@@ -74,7 +74,7 @@ class Consumer final {
 public:
     explicit Consumer(Of& ring) noexcept : ring_{ring}, own_{ring.open_next_consumer(RingOwner::consume<Of>())} {}
     template <class Body>
-    [[nodiscard]] ::fixy::Result<std::size_t, cc::NoItem> try_visit(Body const& body) noexcept {
+    [[nodiscard]] cc::Received<std::size_t> try_visit(Body const& body) noexcept {
         return ring_.try_visit_proven(RingOwner::consume<Of>(), own_, body);
     }
     void end() noexcept { ring_.end_consumer_proven(RingOwner::consume<Of>(), std::move(own_)); }
@@ -97,10 +97,8 @@ void read_to_the_end(model::Run run, Consumer<Of>& consumer, Item all) noexcept 
     };
     while (!has_ended)
         consumer.try_visit(read).match([](std::size_t /*count*/) noexcept {},
-                                       [&has_ended](cc::NoItem why) noexcept {
-                                           has_ended = why == cc::NoItem::Closed;
-                                           if (!has_ended) CRUCIBLE_SPIN_PAUSE;
-                                       });
+                                       [](cc::RingEmpty) noexcept { CRUCIBLE_SPIN_PAUSE; },
+                                       [&has_ended](cc::StreamEnded) noexcept { has_ended = true; });
     run.require(next == all, "the stream ended before an item");
 }
 

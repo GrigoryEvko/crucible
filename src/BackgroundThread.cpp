@@ -254,12 +254,13 @@ private:
 
 }  // namespace
 
-// Receives one item for a stage: with the spin of StagePolicy when the stage
-// has a CPU of its own, and with a park at once when it can share one.
+// Receives one item for a stage, or no value at the end of its stream: with the
+// spin of StagePolicy when the stage has a CPU of its own, and with a park at
+// once when it can share one.
 template <class Input>
 [[nodiscard]] auto receive_for_stage(auto const& ctx, Input& input, bool can_spin) noexcept {
-    if (can_spin) return input.template receive_waiting<StagePolicy>(ctx);
-    return input.template receive_waiting<ParkAtOnce>(ctx);
+    if (can_spin) return ::fixy::concurrent::item_before_the_end(input.template receive_waiting<StagePolicy>(ctx));
+    return ::fixy::concurrent::item_before_the_end(input.template receive_waiting<ParkAtOnce>(ctx));
 }
 
 // Loop of the Vigil.  The foreground records each op into the trace ring,
@@ -453,14 +454,14 @@ public:
         return inner_.try_pop(ctx);
     }
 
-    // The oldest item, NoItem::Empty, or NoItem::Closed after the last item of
-    // a stream that the stage before this one ended.
+    // The oldest item, RingEmpty, or StreamEnded after the last item of a
+    // stream that the stage before this one ended.
     template <class Ctx>
     [[nodiscard]] auto try_receive(Ctx const& ctx) noexcept {
         return inner_.try_receive(ctx);
     }
 
-    // The oldest item, or NoItem::Closed after the last item of the stream.
+    // The oldest item, or StreamEnded after the last item of the stream.
     // While the channel is empty and open, the call waits by Policy.
     template <::fixy::concurrent::WaitPolicy Policy, class Ctx>
     [[nodiscard]] auto receive_waiting(Ctx const& ctx) noexcept {
@@ -1241,7 +1242,6 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
     const bool can_spin = owner.can_stages_spin_.load_acquire();
     const auto detect_next = [&owner, &stage, &detect, &ctx, alloc, log, ring, can_spin](Input& input,
                                                                                          Output& sink) noexcept {
-        // A waiting receive gives an error only at the end of the stream, so the drop of the error loses nothing.
         CRUCIBLE_LET_ELSE(batch, detail::bg_pipeline::receive_for_stage(ctx, input, can_spin), StageStep::End);
         // The iteration that the detector reports, with ops_past held ops after
         // it, goes to the build stage.
@@ -1340,7 +1340,6 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
     // waits for room.
     const bool can_spin = owner.can_stages_spin_.load_acquire();
     const auto build_next = [&owner, &build, &ctx, can_spin](Input& input, Output& sink) noexcept {
-        // A waiting receive gives an error only at the end of the stream, so the drop of the error loses nothing.
         CRUCIBLE_LET_ELSE(item, detail::bg_pipeline::receive_for_stage(ctx, input, can_spin), StageStep::End);
         if (item->commit_only) {
             // Forward the marker downstream so total_processed advances
@@ -1492,9 +1491,8 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
                     return StageStep::Next;
                 });
     };
-    const auto park_or_end = [](::fixy::concurrent::NoItem refusal) noexcept {
-        return refusal == ::fixy::concurrent::NoItem::Closed ? StageStep::End : StageStep::Park;
-    };
+    const auto park = [](::fixy::concurrent::RingEmpty) noexcept { return StageStep::Park; };
+    const auto end = [](::fixy::concurrent::StreamEnded) noexcept { return StageStep::End; };
     // The first run of the provisioner makes the segments after the segment
     // of the start of the metadata log resident here, off the thread that
     // created the log (MetaLog::FIRST_SEGMENTS).
@@ -1516,9 +1514,7 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
     auto const has_work = [&ctx, &stashed,
                            &mailbox = std::as_const(owner.owner_mailbox_)](decltype(in.inner_)& consumer) noexcept {
         Received received = consumer.try_receive(ctx);
-        const bool is_item_or_end = received.match(
-            [](auto const&) noexcept { return true; },
-            [](::fixy::concurrent::NoItem refusal) noexcept { return refusal == ::fixy::concurrent::NoItem::Closed; });
+        const bool is_item_or_end = !received.template is<::fixy::concurrent::RingEmpty>();
         if (is_item_or_end) stashed = ::fixy::some(std::move(received));
         return is_item_or_end || has_owner_job_(PublishStage{}, mailbox);
     };
@@ -1528,7 +1524,7 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
         // The receive wakes the build stage when that stage waits for room.
         Received received =
             stashed.is_some() ? stashed.take().expect("the stage kept a receive of its park") : in.try_receive(ctx);
-        step = std::move(received).match(publish_message, park_or_end);
+        step = std::move(received).match(publish_message, park, end);
         // Each message ends a batch of the publish stage.
         detail::bg_pipeline::post_open_envelopes(ctx);
         if (step == StageStep::Next) static_cast<void>(purge.take(ctx));

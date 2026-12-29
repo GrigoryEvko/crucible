@@ -97,8 +97,8 @@ public:
             }
         };
         return ring_.try_visit_proven(RingOwner::prove<typename Of::consumer_proof>(), own_, read)
-            .match([](std::size_t count) noexcept { return count; },
-                   [](c::NoItem why) noexcept { return why == c::NoItem::Closed ? kClosed : kEmpty; });
+            .match([](std::size_t count) noexcept { return count; }, [](c::RingEmpty) noexcept { return kEmpty; },
+                   [](c::StreamEnded) noexcept { return kClosed; });
     }
     [[nodiscard]] bool has_read(Item count) const noexcept { return is_in_order_ && next_ == count; }
     void end() noexcept { ring_.end_consumer_proven(RingOwner::prove<typename Of::consumer_proof>(), std::move(own_)); }

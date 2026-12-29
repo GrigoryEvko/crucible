@@ -125,7 +125,8 @@ template <class Consumer, std::size_t Cells, std::size_t Most, class... Tag>
                 .try_receive_batch(tag...,
                                    [&stream](::fixy::View<Item const> items) noexcept { stream.take_run(items); })
                 .match([](std::size_t given) noexcept { return given; },
-                       [](cc::NoItem /*none*/) noexcept { return std::size_t{0}; });
+                       [](cc::RingEmpty) noexcept { return std::size_t{0}; },
+                       [](cc::StreamEnded) noexcept { return std::size_t{0}; });
         stream.is_right = stream.is_right && (got != 0 || stream.pushed == stream.taken);
     }
     return std::move(consumer).release();

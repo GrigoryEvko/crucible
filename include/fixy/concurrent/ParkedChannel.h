@@ -658,46 +658,48 @@ public:
             return popped;
         }
 
-        // The oldest item, NoItem::Empty, or NoItem::Closed after the last
+        // The oldest item, RingEmpty, or StreamEnded after the last
         // item of a closed channel.  A receive that takes an item notifies
         // room.
         template <class Ctx>
             requires ::fixy::futex::CtxMayUseFutex<Ctx>
-        [[nodiscard]] ::foundation::core::Result<value_type, NoItem> try_receive(Ctx const& ctx) noexcept {
-            ::foundation::core::Result<value_type, NoItem> received = receive_(ctx);
-            if (received.is_ok()) notify_room_of_item_(ctx);
+        [[nodiscard]] Received<value_type> try_receive(Ctx const& ctx) noexcept {
+            Received<value_type> received = receive_(ctx);
+            if (received.template is<value_type>()) notify_room_of_item_(ctx);
             return received;
         }
 
-        // The oldest item, or NoItem::Closed after the last item.  While the
+        // The oldest item, or StreamEnded after the last item.  While the
         // ring is empty and the stream is open, the call waits by Policy on
         // items.  A receive that takes an item notifies room.
         template <WaitPolicy Policy, class Ctx>
             requires CtxFitsWaitPolicy<Ctx, Policy> && ::fixy::futex::CtxMayUseFutex<Ctx>
-        [[nodiscard]] ::foundation::core::Result<value_type, NoItem> receive_waiting(Ctx const& ctx) noexcept {
-            ::foundation::core::Result<value_type, NoItem> received = receive_(ctx);
-            if (received.is_ok()) {
+        [[nodiscard]] ::foundation::core::OneOf<value_type, StreamEnded> receive_waiting(Ctx const& ctx) noexcept {
+            Received<value_type> received = receive_(ctx);
+            if (received.template is<value_type>()) {
                 notify_room_of_item_(ctx);
-                return received;
+                return ::foundation::core::OneOf<value_type, StreamEnded>{
+                    std::move(received).template expect<value_type>("the test above found an item")};
             }
             return receive_after_wait_<Policy>(ctx);
         }
 
-        // As receive_waiting, but the wait ends at deadline with
-        // NoItem::Empty.  A deadline needs the park, so Policy parks.  The
-        // condition holds only after a receive that gives an item or the end,
-        // and it stores that receive in got.  So a wait that passed its
-        // deadline left got with no receive, and got alone tells the result.
+        // As receive_waiting, but the wait ends at deadline with RingEmpty.  A
+        // deadline needs the park, so Policy parks.  The wait keeps the answer
+        // of its last receive, so that answer alone tells the result.
         template <WaitPolicy Policy, class Ctx>
             requires CtxFitsWaitPolicy<Ctx, Policy> && (Policy::should_park) && ::fixy::futex::CtxMayUseFutex<Ctx>
-        [[nodiscard]] ::foundation::core::Result<value_type, NoItem>
-        receive_waiting_until(Ctx const& ctx, ::fixy::futex::Deadline const& deadline) noexcept {
-            ::foundation::core::Option<::foundation::core::Result<value_type, NoItem>> got{::foundation::core::none};
+        [[nodiscard]] Received<value_type> receive_waiting_until(Ctx const& ctx,
+                                                                 ::fixy::futex::Deadline const& deadline) noexcept {
+            Received<value_type> received{RingEmpty{}};
             static_cast<void>(detail::wait_unasked_<Policy>(
-                ctx, channel_->items_, [this, &ctx, &got]() noexcept { return has_received_(ctx, got); }, deadline));
-            ::foundation::core::Result<value_type, NoItem> received =
-                std::move(got).value_or(::foundation::core::err(NoItem::Empty));
-            if (received.is_ok()) notify_room_of_item_(ctx);
+                ctx, channel_->items_,
+                [this, &ctx, &received]() noexcept {
+                    received = receive_(ctx);
+                    return !received.template is<RingEmpty>();
+                },
+                deadline));
+            if (received.template is<value_type>()) notify_room_of_item_(ctx);
             return received;
         }
 
@@ -774,7 +776,7 @@ public:
         template <class Ctx>
         [[nodiscard]] ::foundation::core::Option<value_type> pop_(Ctx const& ctx) noexcept {
             if constexpr (is_lanes) {
-                return inner_.try_receive_freeing(wake_lane_producer_(ctx)).ok();
+                return detail::item_of(inner_.try_receive_freeing(wake_lane_producer_(ctx)));
             } else {
                 static_cast<void>(ctx);
                 return inner_.try_pop();
@@ -782,7 +784,7 @@ public:
         }
 
         template <class Ctx>
-        [[nodiscard]] ::foundation::core::Result<value_type, NoItem> receive_(Ctx const& ctx) noexcept {
+        [[nodiscard]] Received<value_type> receive_(Ctx const& ctx) noexcept {
             if constexpr (is_lanes) {
                 return inner_.try_receive_freeing(wake_lane_producer_(ctx));
             } else {
@@ -791,33 +793,16 @@ public:
             }
         }
 
-        // The condition of a wait of the consumer: a receive that gives an
-        // item or the end.
-        template <class Ctx>
-        [[nodiscard]] bool
-        has_received_(Ctx const& ctx,
-                      ::foundation::core::Option<::foundation::core::Result<value_type, NoItem>>& got) noexcept {
-            ::foundation::core::Result<value_type, NoItem> received = receive_(ctx);
-            if (received.is_err_and([](NoItem why) noexcept { return why == NoItem::Empty; })) return false;
-            got = ::foundation::core::Option<::foundation::core::Result<value_type, NoItem>>::some(std::move(received));
-            return true;
-        }
-
         // The wait of receive_waiting, after a first receive that found no
         // item.  The call is out of line, so a receive that finds an item at
-        // once holds no code of the wait.  The wait ends after a receive that
-        // gives an item or the end, and got holds that receive.  A got with
-        // no receive gives NoItem::Empty, the answer of a receive that found
-        // no item.
+        // once holds no code of the wait.
         template <WaitPolicy Policy, class Ctx>
-        [[nodiscard]] CRUCIBLE_COLD ::foundation::core::Result<value_type, NoItem>
+        [[nodiscard]] CRUCIBLE_COLD ::foundation::core::OneOf<value_type, StreamEnded>
         receive_after_wait_(Ctx const& ctx) noexcept {
-            ::foundation::core::Option<::foundation::core::Result<value_type, NoItem>> got{::foundation::core::none};
-            detail::wait_unasked_<Policy>(ctx, channel_->items_,
-                                          [this, &ctx, &got]() noexcept { return has_received_(ctx, got); });
-            ::foundation::core::Result<value_type, NoItem> received =
-                std::move(got).value_or(::foundation::core::err(NoItem::Empty));
-            if (received.is_ok()) notify_room_of_item_(ctx);
+            ::foundation::core::OneOf<value_type, StreamEnded> received =
+                detail::receive_by_waiting<Policy, value_type>(ctx, channel_->items_,
+                                                               [this, &ctx]() noexcept { return receive_(ctx); });
+            if (received.template is<value_type>()) notify_room_of_item_(ctx);
             return received;
         }
     };

@@ -371,14 +371,14 @@ public:
     // The doors of a consumer.
     [[nodiscard, gnu::always_inline]] Received<T> receive(::foundation::algebra::grade_key<ConsumerEnd> const& /*key*/,
                                                           consumer_position& own) noexcept {
-        return received_of_(ring_.try_read_proven(consumer_proof_{}, own));
+        return ring_.try_read_proven(consumer_proof_{}, own);
     }
     template <class Body>
         requires detail::BatchBody<Body, T>
     [[nodiscard, gnu::always_inline]] Received<std::size_t>
     receive_batch(::foundation::algebra::grade_key<ConsumerEnd> const& /*key*/, consumer_position& own,
                   Body&& body) noexcept {
-        return received_of_(ring_.try_visit_proven(consumer_proof_{}, own, body));
+        return ring_.try_visit_proven(consumer_proof_{}, own, body);
     }
     void end_consumer(::foundation::algebra::grade_key<ConsumerEnd> const& /*key*/, consumer_position&& own) noexcept {
         ring_.end_consumer_proven(consumer_proof_{}, std::move(own));
@@ -389,17 +389,6 @@ public:
     [[nodiscard]] bool has_each_side_ended() const noexcept { return ring_.has_each_side_ended(); }
 
 private:
-    // The answer of the ring with one arm for each case.
-    template <class Value>
-    [[nodiscard, gnu::always_inline]] static Received<Value>
-    received_of_(::foundation::core::Result<Value, NoItem> const& got) noexcept {
-        return got.match([](Value const& value) noexcept { return Received<Value>{value}; },
-                         [](NoItem why) noexcept {
-                             return why == NoItem::Closed ? Received<Value>{StreamEnded{}}
-                                                          : Received<Value>{RingEmpty{}};
-                         });
-    }
-
     ring_type ring_;
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 };

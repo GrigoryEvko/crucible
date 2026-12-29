@@ -150,14 +150,15 @@ void receive_to_the_end_of_the_stream(fixy::TestRunnerCtx const& test) noexcept 
             perm::mint_permission_split<Channel::producer_tag, Channel::consumer_tag>(std::move(root));
         c::with_ends(channel, std::move(producer_perm), std::move(consumer_perm),
                      [&test](auto producer, auto consumer) noexcept {
-                         CRUCIBLE_TEST_ASSERT(test, consumer.try_receive().err() == fixy::some(c::NoItem::Empty));
+                         CRUCIBLE_TEST_ASSERT(test, consumer.try_receive().template is<c::RingEmpty>());
                          CRUCIBLE_TEST_ASSERT(test, producer.try_push(make_parcel(5)).is_none());
                          std::move(producer).close();
 
                          CRUCIBLE_TEST_ASSERT(test, consumer.is_closed());
-                         fixy::Option<fixy::Box<Parcel>> const last = consumer.try_receive().ok();
+                         fixy::Option<fixy::Box<Parcel>> const last = fixy::some(
+                             consumer.try_receive().template expect<fixy::Box<Parcel>>("the ring holds the last Box"));
                          CRUCIBLE_TEST_ASSERT(test, label_of(last) == 5);
-                         CRUCIBLE_TEST_ASSERT(test, consumer.try_receive().err() == fixy::some(c::NoItem::Closed));
+                         CRUCIBLE_TEST_ASSERT(test, consumer.try_receive().template is<c::StreamEnded>());
                          ::foundation::linear::drop(std::move(consumer));
                      });
     }

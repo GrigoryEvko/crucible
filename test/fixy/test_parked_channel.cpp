@@ -41,7 +41,7 @@ namespace perm = ::foundation::permissions;
 using ParkAtOnce = cc::SpinThenPark<0>;
 using Item = std::uint64_t;
 using PushResult = ::fixy::Result<::fixy::Unit, cc::PushRefusal>;
-using ReceiveResult = ::fixy::Result<Item, cc::NoItem>;
+using ReceiveResult = cc::Received<Item>;
 
 struct WireTag {};
 
@@ -168,7 +168,11 @@ struct Received {
 // closed stream gets one more pop, which keeps that item.
 template <class Consumer, class Clock>
 [[nodiscard]] ReceiveResult take_once(auto const& ctx, Clock const& clock, Consumer& consumer, PopDoor door) noexcept {
-    if (door == PopDoor::receive_waiting) return consumer.template receive_waiting<ParkAtOnce>(ctx);
+    if (door == PopDoor::receive_waiting) {
+        return consumer.template receive_waiting<ParkAtOnce>(ctx).match(
+            [](Item item) noexcept { return ReceiveResult{item}; },
+            [](cc::StreamEnded end) noexcept { return ReceiveResult{end}; });
+    }
     if (door == PopDoor::receive_waiting_until) {
         ::fixy::futex::Deadline const deadline =
             ::fixy::futex::Deadline::after(clock, nondet_of(ctx), kTimedStepNanos).expect("the clock reads");
@@ -177,10 +181,10 @@ template <class Consumer, class Clock>
     if (door == PopDoor::try_receive) return consumer.try_receive(ctx);
     ::fixy::Option<Item> got = consumer.try_pop(ctx);
     if (got.is_some()) return std::move(got).expect("the test above found an item");
-    if (!consumer.is_closed()) return ::fixy::err(cc::NoItem::Empty);
+    if (!consumer.is_closed()) return cc::RingEmpty{};
     ::fixy::Option<Item> last = consumer.try_pop(ctx);
     if (last.is_some()) return std::move(last).expect("the test above found an item");
-    return ::fixy::err(cc::NoItem::Closed);
+    return cc::StreamEnded{};
 }
 
 // Takes each item by plan until the end of the stream.  With
@@ -198,13 +202,13 @@ template <class Parked, class Consumer>
                                    && result.count + Parked::channel_capacity < kItems;
         if (is_parked_stride) wait_for_a_parked_producer(channel, nondet_of(ctx));
         ReceiveResult received = take_once(ctx, clock, consumer, plan.door);
-        while (received.is_err_and([](cc::NoItem why) noexcept { return why == cc::NoItem::Empty; })) {
+        while (received.is<cc::RingEmpty>()) {
             CRUCIBLE_SPIN_PAUSE;
             received = take_once(ctx, clock, consumer, plan.door);
         }
-        if (received.is_err()) break;
+        if (received.is<cc::StreamEnded>()) break;
         result.is_ordered =
-            result.is_ordered && std::move(received).expect("the test above found an item") == result.count;
+            result.is_ordered && std::move(received).expect<Item>("the tests above found an item") == result.count;
         ++result.count;
         if (plan.pace == Pace::with_delays) delay(delays);
     }
@@ -288,23 +292,22 @@ void expect_a_slow_producer_wakes_a_parked_consumer(::fixy::BgLoadCtx const& ctx
                 wait_for_a_parked_consumer(channel, nondet);
                 std::move(handle).close(bg);
             };
-            auto values = ::fixy::thread::run_beside(
-                              ctx, ::fixy::thread::ThreadOptions{}, std::move(push_slowly),
-                              [&ctx, &taken, owned = std::move(consumer)]() mutable noexcept {
-                                  Received got{};
-                                  ReceiveResult received = owned.template receive_waiting<ParkAtOnce>(ctx);
-                                  while (received.is_ok()) {
-                                      got.is_ordered =
-                                          got.is_ordered
-                                          && std::move(received).expect("the test above found an item") == got.count;
-                                      ++got.count;
-                                      taken.store_release(got.count);
-                                      received = owned.template receive_waiting<ParkAtOnce>(ctx);
-                                  }
-                                  std::move(owned).close(ctx);
-                                  return got;
-                              })
-                              .expect("the thread door starts a producer");
+            auto values =
+                ::fixy::thread::run_beside(ctx, ::fixy::thread::ThreadOptions{}, std::move(push_slowly),
+                                           [&ctx, &taken, owned = std::move(consumer)]() mutable noexcept {
+                                               Received got{};
+                                               for (bool has_ended = false; !has_ended;)
+                                                   owned.template receive_waiting<ParkAtOnce>(ctx).match(
+                                                       [&got, &taken](Item item) noexcept {
+                                                           got.is_ordered = got.is_ordered && item == got.count;
+                                                           ++got.count;
+                                                           taken.store_release(got.count);
+                                                       },
+                                                       [&has_ended](cc::StreamEnded) noexcept { has_ended = true; });
+                                               std::move(owned).close(ctx);
+                                               return got;
+                                           })
+                    .expect("the thread door starts a producer");
             Received const received = values.at(::fixy::index<1>());
             CRUCIBLE_FATAL_INVARIANT(received.is_ordered);
             CRUCIBLE_FATAL_INVARIANT(received.count == kItems);
@@ -502,7 +505,7 @@ void expect_release_keeps_the_stream_open(::fixy::BgLoadCtx const& ctx) {
                       });
 }
 
-// The timed receive gives NoItem::Empty at its deadline when no producer
+// The timed receive gives RingEmpty at its deadline when no producer
 // pushes, and the item when one is in the ring.
 void expect_the_timed_receive_ends_at_its_deadline(::fixy::BgLoadCtx const& ctx) {
     auto root = perm::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::wire, WireTag>>();
@@ -517,13 +520,12 @@ void expect_the_timed_receive_ends_at_its_deadline(::fixy::BgLoadCtx const& ctx)
                       ::fixy::futex::Deadline const soon =
                           ::fixy::futex::Deadline::after(clock, nondet, kTimedStepNanos).expect("the clock reads");
                       ReceiveResult const empty = consumer.template receive_waiting_until<ParkAtOnce>(ctx, soon);
-                      CRUCIBLE_FATAL_INVARIANT(
-                          empty.is_err_and([](cc::NoItem why) noexcept { return why == cc::NoItem::Empty; }));
+                      CRUCIBLE_FATAL_INVARIANT(empty.is<cc::RingEmpty>());
                       CRUCIBLE_FATAL_INVARIANT(producer.try_push(ctx, Item{3}).is_ok());
                       ::fixy::futex::Deadline const later =
                           ::fixy::futex::Deadline::after(clock, nondet, kTimedStepNanos).expect("the clock reads");
-                      ReceiveResult got = consumer.template receive_waiting_until<ParkAtOnce>(ctx, later);
-                      CRUCIBLE_FATAL_INVARIANT(std::move(got).expect("the ring holds an item") == 3);
+                      ReceiveResult const got = consumer.template receive_waiting_until<ParkAtOnce>(ctx, later);
+                      CRUCIBLE_FATAL_INVARIANT(got == ReceiveResult{Item{3}});
                       std::move(producer).close(ctx);
                       std::move(consumer).close(ctx);
                   });

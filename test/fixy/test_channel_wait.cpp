@@ -119,13 +119,12 @@ template <class Policy, class Consumer, typename... PopTag>
     ::fixy::FixedArray<Item, 2> next{};
     bool is_open = true;
     while (is_open) {
-        ::fixy::Result<Item, cc::NoItem> got = consumer.template receive_waiting<Policy>(ctx, events, tag...);
-        if (got.is_err()) {
-            result.is_ordered = result.is_ordered && got.err().value_or(cc::NoItem::Empty) == cc::NoItem::Closed;
+        ::fixy::OneOf<Item, cc::StreamEnded> got = consumer.template receive_waiting<Policy>(ctx, events, tag...);
+        if (got.is<cc::StreamEnded>()) {
             is_open = false;
             continue;
         }
-        Item const value = std::move(got).expect("the test above found an item");
+        Item const value = std::move(got).expect<Item>("the test above found an item");
         ::fixy::Index<2> const lane = ::fixy::Index<2>::check(value & 1).expect("a lane bit is below two");
         rooms.at(lane).notify_one(ctx);
         Item const expected = next.at(lane);
@@ -240,27 +239,27 @@ void expect_each_item_through_a_full_wire(::fixy::BgLoadCtx const& ctx, std::uin
                           std::move(handle).close();
                           items.notify_one(bg);
                       };
-                      auto values =
-                          ::fixy::thread::run_beside(
-                              ctx, ::fixy::thread::ThreadOptions{}, std::move(push_each),
-                              [&ctx, &items, &room, seed, owned = std::move(consumer)]() mutable noexcept {
-                                  ::crucible::test::PhiloxStream delays{seed};
-                                  Received result{};
-                                  for (;;) {
-                                      ::fixy::Result<Item, cc::NoItem> got =
-                                          owned.template receive_waiting<Policy>(ctx, items);
-                                      room.notify_one(ctx);
-                                      if (got.is_err()) break;
-                                      result.is_ordered =
-                                          result.is_ordered
-                                          && std::move(got).expect("the test above found an item") == result.count;
-                                      ++result.count;
-                                      delay(delays);
-                                  }
-                                  ::foundation::linear::drop(std::move(owned));
-                                  return result;
-                              })
-                              .expect("the thread door starts a producer");
+                      auto values = ::fixy::thread::run_beside(
+                                        ctx, ::fixy::thread::ThreadOptions{}, std::move(push_each),
+                                        [&ctx, &items, &room, seed, owned = std::move(consumer)]() mutable noexcept {
+                                            ::crucible::test::PhiloxStream delays{seed};
+                                            Received result{};
+                                            for (;;) {
+                                                ::fixy::OneOf<Item, cc::StreamEnded> got =
+                                                    owned.template receive_waiting<Policy>(ctx, items);
+                                                room.notify_one(ctx);
+                                                if (got.template is<cc::StreamEnded>()) break;
+                                                result.is_ordered = result.is_ordered
+                                                                 && std::move(got).template expect<Item>(
+                                                                        "the test above found an item")
+                                                                        == result.count;
+                                                ++result.count;
+                                                delay(delays);
+                                            }
+                                            ::foundation::linear::drop(std::move(owned));
+                                            return result;
+                                        })
+                                        .expect("the thread door starts a producer");
                       Received const received = values.at(::fixy::index<1>());
                       CRUCIBLE_FATAL_INVARIANT(received.is_ordered);
                       CRUCIBLE_FATAL_INVARIANT(received.count == kItems);

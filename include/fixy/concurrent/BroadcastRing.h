@@ -400,36 +400,34 @@ public:
     }
 
     // Lends the items that this consumer did not read to body, in their cells, and gives
-    // their count (the visit in place).  NoItem::Empty says that the producer can still
-    // push, and NoItem::Closed that this consumer read each item of a stream that ended.
+    // their count (the visit in place).  RingEmpty says that the producer can still push, and
+    // StreamEnded that this consumer read each item of the stream.
     // Complexity: the cost of body.
     template <class Body>
         requires detail::SpscRunBody<Body, T, BroadcastRing, ConsumerPosition>
-    [[nodiscard, gnu::always_inline]] ::foundation::core::Result<std::size_t, NoItem>
+    [[nodiscard, gnu::always_inline]] Received<std::size_t>
     try_visit_proven(consumer_proof const& /*proof*/, ConsumerPosition& own, Body&& body) noexcept {
-        using Visited = ::foundation::core::Result<std::size_t, NoItem>;
         std::uint64_t const passed = own.passed_.get();
         BroadcastCount const published = cursor_->load_acquire();
-        if (published.count() <= passed) return Visited{::foundation::core::err(why_no_item_(published, own))};
+        if (published.count() <= passed) return no_item_<std::size_t>(published, own);
         std::size_t const count = cells_.lend_run(cell_of_(passed), published.count() - passed, body);
         own.passed_.advance(::fixy::WideStep<Capacity>::check_within_bound(count));
         count_of_(own.index_)->store_release(prove_line_writer_(), BroadcastCount::running(own.passed_));
-        return Visited{count};
+        return Received<std::size_t>{count};
     }
 
     // Gives a copy of the next item of this consumer, with the answers of a visit.  Each read
     // publishes the count of the consumer, so a visit is cheaper for a dense stream.
     // Complexity: constant.
-    [[nodiscard]] CRUCIBLE_HOT ::foundation::core::Result<T, NoItem> try_read_proven(consumer_proof const& /*proof*/,
-                                                                                     ConsumerPosition& own) noexcept {
-        using Read = ::foundation::core::Result<T, NoItem>;
+    [[nodiscard]] CRUCIBLE_HOT Received<T> try_read_proven(consumer_proof const& /*proof*/,
+                                                           ConsumerPosition& own) noexcept {
         std::uint64_t const passed = own.passed_.get();
         BroadcastCount const published = cursor_->load_acquire();
-        if (published.count() <= passed) return Read{::foundation::core::err(why_no_item_(published, own))};
+        if (published.count() <= passed) return no_item_<T>(published, own);
         T const item = cells_.load(cell_of_(passed));
         own.passed_.bump();
         count_of_(own.index_)->store_release(prove_line_writer_(), BroadcastCount::running(own.passed_));
-        return Read{item};
+        return Received<T>{item};
     }
 
     // Ends the stream after the last item.  Each push published its item.
@@ -478,13 +476,14 @@ private:
 
     // Why a consumer finds no item.  A consumer that waits runs this path, so it stands in line.
     // An emptied position passed more items than each producer pushes.
-    [[nodiscard, gnu::always_inline]] static NoItem why_no_item_(BroadcastCount published,
-                                                                 ConsumerPosition const& own) noexcept {
-        if (published == BroadcastCount::ended(own.passed_)) return NoItem::Closed;
+    template <class Value>
+    [[nodiscard, gnu::always_inline]] static Received<Value> no_item_(BroadcastCount published,
+                                                                      ConsumerPosition const& own) noexcept {
+        if (published == BroadcastCount::ended(own.passed_)) return Received<Value>{StreamEnded{}};
         if (own.passed_.get() == no_holder_) [[unlikely]] {
             emptied_position_abort_();
         }
-        return NoItem::Empty;
+        return Received<Value>{RingEmpty{}};
     }
 
     // The walk of a producer with no known room, and whether it found some.  The call takes

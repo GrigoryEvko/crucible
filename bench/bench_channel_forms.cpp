@@ -66,9 +66,10 @@ void keep_row(RowReports& reports, bench::Report measured) noexcept {
 }
 
 // The item of a receive, or zero for no item.
-[[nodiscard]] Item item_or_zero(::fixy::Result<Item, cc::NoItem> received) noexcept {
+[[nodiscard]] Item item_or_zero(cc::Received<Item> received) noexcept {
     return std::move(received).match([](Item item) noexcept { return item; },
-                                     [](cc::NoItem /*why*/) noexcept { return Item{0}; });
+                                     [](cc::RingEmpty) noexcept { return Item{0}; },
+                                     [](cc::StreamEnded) noexcept { return Item{0}; });
 }
 
 template <class Producer>

@@ -3,11 +3,11 @@
 //
 // The walk on one thread opens two consumers and two producers of one
 // channel, and reads the end of the stream: the last producer closes the
-// channel, and each consumer reads Closed after the last item.  The lease of
+// channel, and each consumer reads StreamEnded after the last item.  The lease of
 // the producer root drains the ring and opens the recombined access, which
 // takes the consumer root out of its pool.  The run of many threads opens a
 // producer handle and a consumer handle in the body of each thread.  Each item
-// leaves one time, and each consumer reads Closed only after each item left.
+// leaves one time, and each consumer reads StreamEnded only after each item left.
 // A thread of the run waits on an event count that its peers notify, so a
 // thread whose peer has no core parks and frees its core.  The tsan preset
 // runs the same binary.
@@ -51,11 +51,10 @@ using WaitPolicy = cc::SpinThenPark<kWaitSpinNanos>;
 constexpr std::int64_t kEmpty = -1;
 constexpr std::int64_t kClosed = -2;
 
-template <class Received>
-[[nodiscard]] std::int64_t code_of(Received&& received) noexcept {
-    return std::forward<Received>(received).match(
-        [](std::uint32_t item) noexcept { return std::int64_t{item}; },
-        [](cc::NoItem why) noexcept { return why == cc::NoItem::Empty ? kEmpty : kClosed; });
+[[nodiscard]] std::int64_t code_of(cc::Received<std::uint32_t> received) noexcept {
+    return std::move(received).match([](std::uint32_t item) noexcept { return std::int64_t{item}; },
+                                     [](cc::RingEmpty) noexcept { return kEmpty; },
+                                     [](cc::StreamEnded) noexcept { return kClosed; });
 }
 
 // Ends a producer handle, which is not linear in a pool, as the end of its
@@ -82,7 +81,7 @@ struct PoolTag {};
 
 // Two consumers share the stream of two producers.  The end of the first
 // producer leaves the channel open, and the end of the last closes it: each
-// consumer then reads Closed after the last item.  The walk holds at most two
+// consumer then reads StreamEnded after the last item.  The walk holds at most two
 // items in the ring of 8 cells, so each push finds room.
 void walk_two_by_two() noexcept {
     auto root = perm::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::pool, PoolTag>>();
@@ -221,9 +220,10 @@ void run_many_threads(std::uint32_t producers, std::uint32_t consumers) noexcept
                             item = received;
                             return true;
                         },
-                        [&is_closed](cc::NoItem why) noexcept {
-                            is_closed = why == cc::NoItem::Closed;
-                            return is_closed;
+                        [](cc::RingEmpty) noexcept { return false; },
+                        [&is_closed](cc::StreamEnded) noexcept {
+                            is_closed = true;
+                            return true;
                         });
                 });
                 if (is_closed) break;

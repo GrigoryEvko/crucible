@@ -508,6 +508,18 @@ static_assert(::foundation::transfer::Sendable<CheckProducer<Merge>>
 static_assert(::foundation::transfer::Sendable<CheckConsumer<Wire>>
               && !::foundation::transfer::SendableOwned<CheckConsumer<Wire>>);
 
+// The answers of a receive: the item of a pop or the reason for none, and the Option of an answer.
+using ::foundation::core::none;
+using ::foundation::core::OneOf;
+using ::foundation::core::Option;
+using ::foundation::core::some;
+static_assert(received_or<RingEmpty>(some(4)) == Received<int>{4});
+static_assert(received_or<RingEmpty>(Option<int>{none}) == Received<int>{RingEmpty{}});
+static_assert(received_or<StreamEnded>(Option<int>{none}) == Received<int>{StreamEnded{}});
+static_assert(item_of(Received<int>{4}) == some(4) && item_of(Received<int>{RingEmpty{}}).is_none());
+static_assert(item_before_the_end(OneOf<int, StreamEnded>{4}) == some(4));
+static_assert(item_before_the_end(OneOf<int, StreamEnded>{StreamEnded{}}).is_none());
+
 // The batch receive visits the ring, reads the roster after a visit that found
 // no item, and visits the ring one last time after a close.  A script gives the
 // count of each visit and the state of the roster, so each order of the pushes
@@ -516,38 +528,31 @@ struct ScriptedRoster {
     bool is_closed_now = false;
     [[nodiscard]] constexpr bool is_closed() const noexcept { return is_closed_now; }
 };
-// The answer of a receive: its count, or zero and the reason, and the visits.
+// The answer of a receive, and the visits.
 struct ScriptedReceive {
-    std::size_t count = 0;
-    NoItem reason = NoItem::Empty;
+    Received<std::size_t> answer{RingEmpty{}};
     std::size_t visits = 0;
     [[nodiscard]] friend constexpr bool operator==(ScriptedReceive const&, ScriptedReceive const&) noexcept = default;
 };
 [[nodiscard]] consteval ScriptedReceive receive_by_script(std::size_t first, ScriptedRoster roster,
                                                           std::size_t second) noexcept {
     ScriptedReceive seen{};
-    seen.count = receive_batch_from_(roster,
-                                     [&seen, first, second]() noexcept {
-                                         ++seen.visits;
-                                         return seen.visits == 1 ? first : second;
-                                     })
-                     .match([](std::size_t count) noexcept { return count; },
-                            [&seen](NoItem reason) noexcept {
-                                seen.reason = reason;
-                                return std::size_t{0};
-                            });
+    seen.answer = receive_batch_from_(roster, [&seen, first, second]() noexcept {
+        ++seen.visits;
+        return seen.visits == 1 ? first : second;
+    });
     return seen;
 }
 inline constexpr ScriptedRoster open_roster{.is_closed_now = false};
 inline constexpr ScriptedRoster closed_roster{.is_closed_now = true};
 // Items before the close: the first visit gives them, and it reads no roster.
-static_assert(receive_by_script(3, closed_roster, 9) == ScriptedReceive{.count = 3, .visits = 1});
-static_assert(receive_by_script(3, open_roster, 9) == ScriptedReceive{.count = 3, .visits = 1});
+static_assert(receive_by_script(3, closed_roster, 9) == ScriptedReceive{.answer = std::size_t{3}, .visits = 1});
+static_assert(receive_by_script(3, open_roster, 9) == ScriptedReceive{.answer = std::size_t{3}, .visits = 1});
 // Items that came between the first visit and the close.
-static_assert(receive_by_script(0, closed_roster, 2) == ScriptedReceive{.count = 2, .visits = 2});
+static_assert(receive_by_script(0, closed_roster, 2) == ScriptedReceive{.answer = std::size_t{2}, .visits = 2});
 // The end of the stream, and an empty ring with a live producer.
-static_assert(receive_by_script(0, closed_roster, 0) == ScriptedReceive{.reason = NoItem::Closed, .visits = 2});
-static_assert(receive_by_script(0, open_roster, 9) == ScriptedReceive{.reason = NoItem::Empty, .visits = 1});
+static_assert(receive_by_script(0, closed_roster, 0) == ScriptedReceive{.answer = StreamEnded{}, .visits = 2});
+static_assert(receive_by_script(0, open_roster, 9) == ScriptedReceive{.answer = RingEmpty{}, .visits = 1});
 
 }  // namespace detail::channel_self_test
 

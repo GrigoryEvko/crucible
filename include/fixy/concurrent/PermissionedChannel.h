@@ -81,7 +81,7 @@
 //
 // End of the stream
 //     The end of the last live producer handle with its token closes the
-//     channel, and try_receive of the consumer then gives NoItem::Closed after
+//     channel, and try_receive of the consumer then gives StreamEnded after
 //     the last item (fixy/concurrent/ChannelEnd.h).  A release does not close
 //     the channel, and the next producer handle opens it again.  A channel of
 //     lanes closes when each lane ended: the end of a producer handle ends
@@ -107,7 +107,7 @@
 //
 //     try_receive_batch lends the next items to a body, in their cells and with
 //     no copy.  It gives the count of the items, at least one, or the answer
-//     of try_receive: NoItem::Empty, or NoItem::Closed after the last item.  It
+//     of try_receive: RingEmpty, or StreamEnded after the last item.  It
 //     is the first choice of a consumer that reads its items and drops them.  A
 //     consumer that must keep the items copies them in its body.
 //       - Each call of the body gets one View of consecutive items, at least
@@ -148,7 +148,7 @@
 //     gives a new set when each lane ended, and no set while a lane is open:
 //     the stream then goes on, and each open lane keeps its token.  The drain
 //     knows that each lane ended from the end word of each lane, the read
-//     that try_receive gives NoItem::Closed from.  A move of a token empties
+//     that try_receive gives StreamEnded from.  A move of a token empties
 //     the source, and the producer door ends the process on an empty token:
 //     the rule use-after-move does not see a move through a callee that takes
 //     the token by lvalue reference.  A merge form of a later door, which
@@ -343,7 +343,7 @@ struct no_producer_proof {};
 // and it gives their count.  A count of zero says that the ring held no item.
 // The read of the closed state of the roster is an acquire, and it comes after
 // such a visit.  So the visit after it finds each item that the stream still
-// holds, and Closed comes only after the last item.
+// holds, and StreamEnded comes only after the last item.
 //
 // The two visits are the turns of one loop, because each visit is the whole body
 // of the caller in place: two calls of visit would put that body there two times.
@@ -351,17 +351,17 @@ struct no_producer_proof {};
 // drives the loop at compile time with a script of its answers.
 template <class Roster, class Visit>
     requires ::foundation::linear::HoldsNoLinearValue<Visit>
-[[nodiscard, gnu::always_inline]] constexpr ::foundation::core::Result<std::size_t, NoItem>
-receive_batch_from_(Roster const& roster, Visit const& visit) noexcept {
+[[nodiscard, gnu::always_inline]] constexpr Received<std::size_t> receive_batch_from_(Roster const& roster,
+                                                                                      Visit const& visit) noexcept {
     bool has_seen_close = false;
     for (;;) {
         std::size_t const count = ::foundation::linear::call_lent(visit);
         if (count != 0) [[likely]] {
-            return count;
+            return Received<std::size_t>{count};
         }
-        if (has_seen_close) return ::foundation::core::err(NoItem::Closed);
+        if (has_seen_close) return Received<std::size_t>{StreamEnded{}};
         if (!roster.is_closed()) [[likely]] {
-            return ::foundation::core::err(NoItem::Empty);
+            return Received<std::size_t>{RingEmpty{}};
         }
         has_seen_close = true;
     }
@@ -448,27 +448,27 @@ struct channel_form_parts<ChannelForm::wire, T, Capacity, LaneCount{1},
         return ring.try_pop_proven(proof, own);
     }
 
-    // The oldest item, NoItem::Empty, or NoItem::Closed after the last item.
+    // The oldest item, RingEmpty, or StreamEnded after the last item.
     // The read of the closed state of the roster is an acquire, so the pop
-    // after it finds each item that the stream still holds, and Closed comes
-    // only after the last item.
-    [[nodiscard, gnu::always_inline]] static ::foundation::core::Result<T, NoItem>
-    receive(ring_type& ring, ProducerRoster const& roster, consumer_proof const& proof,
-            consumer_position& own) noexcept {
+    // after it finds each item that the stream still holds, and StreamEnded
+    // comes only after the last item.
+    [[nodiscard, gnu::always_inline]] static Received<T> receive(ring_type& ring, ProducerRoster const& roster,
+                                                                 consumer_proof const& proof,
+                                                                 consumer_position& own) noexcept {
         ::foundation::core::Option<T> item = ring.try_pop_proven(proof, own);
         if (item.is_some()) [[likely]] {
-            return std::move(item).ok_or(NoItem::Empty);
+            return received_or<RingEmpty>(std::move(item));
         }
         if (!roster.is_closed()) [[likely]] {
-            return ::foundation::core::err(NoItem::Empty);
+            return Received<T>{RingEmpty{}};
         }
         return receive_after_close(ring, proof, own);
     }
 
     // A stream ends one time, so the pop after its end is cold.
-    [[nodiscard]] CRUCIBLE_COLD static ::foundation::core::Result<T, NoItem>
-    receive_after_close(ring_type& ring, consumer_proof const& proof, consumer_position& own) noexcept {
-        return ring.try_pop_proven(proof, own).ok_or(NoItem::Closed);
+    [[nodiscard]] CRUCIBLE_COLD static Received<T> receive_after_close(ring_type& ring, consumer_proof const& proof,
+                                                                       consumer_position& own) noexcept {
+        return received_or<StreamEnded>(ring.try_pop_proven(proof, own));
     }
 
     // The batch push of the one producer of the ring: the first items of rest
@@ -487,7 +487,7 @@ struct channel_form_parts<ChannelForm::wire, T, Capacity, LaneCount{1},
     // Complexity: the cost of body.
     template <class Body>
         requires SpscRunBody<Body, T, ring_type, consumer_position>
-    [[nodiscard, gnu::always_inline]] static ::foundation::core::Result<std::size_t, NoItem>
+    [[nodiscard, gnu::always_inline]] static Received<std::size_t>
     receive_batch(ring_type& ring, ProducerRoster const& roster, consumer_proof const& proof, consumer_position& own,
                   Body&& body) noexcept {
         return receive_batch_from_(roster,
@@ -591,29 +591,30 @@ struct channel_form_parts<ChannelForm::merge, T, Capacity, Lanes, ProducerTag, B
         return ring.try_pop(proof, nondet);
     }
 
-    // The next item, NoItem::Empty, or NoItem::Closed after the last item.  A
+    // The next item, RingEmpty, or StreamEnded after the last item.  A
     // producer publishes the head of its lane with release order before its
     // handle ends, and the read of the closed state of the roster is an
     // acquire.  So the walk after that read finds each item of each lane, and
-    // Closed comes only after the last item.
-    [[nodiscard, gnu::always_inline]] static ::foundation::core::Result<T, NoItem>
-    receive(ring_type& ring, ProducerRoster const& roster, consumer_proof const& proof, consumer_position& /*own*/,
-            ::foundation::effects::cap::Nondet nondet) noexcept {
+    // StreamEnded comes only after the last item.
+    [[nodiscard, gnu::always_inline]] static Received<T> receive(ring_type& ring, ProducerRoster const& roster,
+                                                                 consumer_proof const& proof,
+                                                                 consumer_position& /*own*/,
+                                                                 ::foundation::effects::cap::Nondet nondet) noexcept {
         ::foundation::core::Option<T> item = ring.try_pop(proof, nondet);
         if (item.is_some()) [[likely]] {
-            return std::move(item).ok_or(NoItem::Empty);
+            return received_or<RingEmpty>(std::move(item));
         }
         if (!roster.is_closed()) [[likely]] {
-            return ::foundation::core::err(NoItem::Empty);
+            return Received<T>{RingEmpty{}};
         }
         return receive_after_close(ring, proof, nondet);
     }
 
     // A stream ends one time, so the walk after its end is cold.
-    [[nodiscard]] CRUCIBLE_COLD static ::foundation::core::Result<T, NoItem>
+    [[nodiscard]] CRUCIBLE_COLD static Received<T>
     receive_after_close(ring_type& ring, consumer_proof const& proof,
                         ::foundation::effects::cap::Nondet nondet) noexcept {
-        return ring.try_pop(proof, nondet).ok_or(NoItem::Closed);
+        return received_or<StreamEnded>(ring.try_pop(proof, nondet));
     }
 
     // The batch push of one of the producers: the first items of rest that the
@@ -631,7 +632,7 @@ struct channel_form_parts<ChannelForm::merge, T, Capacity, Lanes, ProducerTag, B
     // body, and linear in the lanes.
     template <class Body>
         requires SpscRunBody<Body, T, ring_type>
-    [[nodiscard, gnu::always_inline]] static ::foundation::core::Result<std::size_t, NoItem>
+    [[nodiscard, gnu::always_inline]] static Received<std::size_t>
     receive_batch(ring_type& ring, ProducerRoster const& roster, consumer_proof const& proof,
                   consumer_position& /*own*/, Body&& body, ::foundation::effects::cap::Nondet nondet) noexcept {
         return receive_batch_from_(roster,
@@ -647,17 +648,17 @@ struct channel_form_parts<ChannelForm::merge, T, Capacity, Lanes, ProducerTag, B
         requires MergeFreedCall<Freed, typename ring_type::lane_index>
               && ::foundation::linear::HoldsNoLinearValue<Freed>
               && ::foundation::core::LentArmStoresNoBorrow<Freed, typename ring_type::lane_index>
-    [[nodiscard, gnu::always_inline]] static ::foundation::core::Result<T, NoItem>
+    [[nodiscard, gnu::always_inline]] static Received<T>
     receive_freeing(ring_type& ring, ProducerRoster const& roster, consumer_proof const& proof,
                     ::foundation::effects::cap::Nondet nondet, Freed& freed) noexcept {
         ::foundation::core::Option<T> item = ring.try_pop_freeing(proof, nondet, freed);
         if (item.is_some()) [[likely]] {
-            return std::move(item).ok_or(NoItem::Empty);
+            return received_or<RingEmpty>(std::move(item));
         }
         if (!roster.is_closed()) [[likely]] {
-            return ::foundation::core::err(NoItem::Empty);
+            return Received<T>{RingEmpty{}};
         }
-        return ring.try_pop_freeing(proof, nondet, freed).ok_or(NoItem::Closed);
+        return received_or<StreamEnded>(ring.try_pop_freeing(proof, nondet, freed));
     }
 
     // The end of one producer: its lane goes back to the set of the ring, and
@@ -745,29 +746,30 @@ struct channel_form_parts<ChannelForm::pool, T, Capacity, LaneCount{1}, Producer
         return ring.try_pop(nondet);
     }
 
-    // The oldest item, NoItem::Empty, or NoItem::Closed after the last item,
+    // The oldest item, RingEmpty, or StreamEnded after the last item,
     // as in a merge.  A producer publishes the turn word of each item before
     // its handle ends, and the read of the closed state of the roster is an
-    // acquire, so Closed comes only after the last item.  Two consumers can
-    // both read Closed: the ring stays empty after the last item.
-    [[nodiscard, gnu::always_inline]] static ::foundation::core::Result<T, NoItem>
-    receive(ring_type& ring, ProducerRoster const& roster, consumer_proof const& proof, consumer_position& /*own*/,
-            ::foundation::effects::cap::Nondet nondet) noexcept {
+    // acquire, so StreamEnded comes only after the last item.  Two consumers
+    // can both read it: the ring stays empty after the last item.
+    [[nodiscard, gnu::always_inline]] static Received<T> receive(ring_type& ring, ProducerRoster const& roster,
+                                                                 consumer_proof const& proof,
+                                                                 consumer_position& /*own*/,
+                                                                 ::foundation::effects::cap::Nondet nondet) noexcept {
         ::foundation::core::Option<T> item = ring.try_pop(nondet);
         if (item.is_some()) [[likely]] {
-            return std::move(item).ok_or(NoItem::Empty);
+            return received_or<RingEmpty>(std::move(item));
         }
         if (!roster.is_closed()) [[likely]] {
-            return ::foundation::core::err(NoItem::Empty);
+            return Received<T>{RingEmpty{}};
         }
         return receive_after_close(ring, proof, nondet);
     }
 
     // A stream ends one time, so the pop after its end is cold.
-    [[nodiscard]] CRUCIBLE_COLD static ::foundation::core::Result<T, NoItem>
+    [[nodiscard]] CRUCIBLE_COLD static Received<T>
     receive_after_close(ring_type& ring, consumer_proof const& /*proof*/,
                         ::foundation::effects::cap::Nondet nondet) noexcept {
-        return ring.try_pop(nondet).ok_or(NoItem::Closed);
+        return received_or<StreamEnded>(ring.try_pop(nondet));
     }
 
     // The end of one producer of the roster.  The last one closes the stream.
@@ -851,12 +853,12 @@ struct channel_form_parts<ChannelForm::lanes, T, Capacity, Lanes, ProducerTag, B
         return ring.try_pop(proof);
     }
 
-    // The next item, NoItem::Empty while the lane of the turn is empty and
-    // open, or NoItem::Closed after the last item of the last lane.  The ring
+    // The next item, RingEmpty while the lane of the turn is empty and
+    // open, or StreamEnded after the last item of the last lane.  The ring
     // of lanes tells the end of its stream itself.
-    [[nodiscard, gnu::always_inline]] static ::foundation::core::Result<T, NoItem>
-    receive(ring_type& ring, ProducerRoster const& /*roster*/, consumer_proof const& proof,
-            consumer_position& /*own*/) noexcept {
+    [[nodiscard, gnu::always_inline]] static Received<T> receive(ring_type& ring, ProducerRoster const& /*roster*/,
+                                                                 consumer_proof const& proof,
+                                                                 consumer_position& /*own*/) noexcept {
         return ring.try_receive(proof);
     }
 
@@ -911,20 +913,18 @@ public:
         return static_cast<Handle&>(*this).pop_();
     }
 
-    // The oldest item, NoItem::Empty, or NoItem::Closed after the last item
+    // The oldest item, RingEmpty, or StreamEnded after the last item
     // of a closed channel (the end of the stream of fixy/concurrent/
     // ChannelEnd.h).
-    [[nodiscard]] CRUCIBLE_HOT ::foundation::core::Result<T, NoItem> try_receive() noexcept {
-        return static_cast<Handle&>(*this).receive_();
-    }
+    [[nodiscard]] CRUCIBLE_HOT Received<T> try_receive() noexcept { return static_cast<Handle&>(*this).receive_(); }
 
     // Lends the oldest items to body, in place, in one or more calls of body:
-    // their count, at least one, NoItem::Empty, or NoItem::Closed after the
+    // their count, at least one, RingEmpty, or StreamEnded after the
     // last item (the batches).
     // Complexity: the cost of body over the items.
     template <class Body>
         requires BatchBody<Body, T>
-    [[nodiscard, gnu::hot]] ::foundation::core::Result<std::size_t, NoItem> try_receive_batch(Body&& body) noexcept {
+    [[nodiscard, gnu::hot]] Received<std::size_t> try_receive_batch(Body&& body) noexcept {
         return static_cast<Handle&>(*this).receive_batch_(static_cast<Body&&>(body));
     }
 };
@@ -941,11 +941,9 @@ public:
         return static_cast<Handle&>(*this).pop_();
     }
 
-    // The next item, NoItem::Empty while the lane of the turn is empty and
-    // open, or NoItem::Closed after the last item of the last lane.
-    [[nodiscard]] CRUCIBLE_HOT ::foundation::core::Result<T, NoItem> try_receive() noexcept {
-        return static_cast<Handle&>(*this).receive_();
-    }
+    // The next item, RingEmpty while the lane of the turn is empty and
+    // open, or StreamEnded after the last item of the last lane.
+    [[nodiscard]] CRUCIBLE_HOT Received<T> try_receive() noexcept { return static_cast<Handle&>(*this).receive_(); }
 };
 
 // A pop of a merge is a merge.  The order of the items of many producers
@@ -962,8 +960,7 @@ public:
         return static_cast<Handle&>(*this).pop_(nondet);
     }
 
-    [[nodiscard]] CRUCIBLE_HOT ::foundation::core::Result<T, NoItem>
-    try_receive(::foundation::effects::cap::Nondet nondet) noexcept {
+    [[nodiscard]] CRUCIBLE_HOT Received<T> try_receive(::foundation::effects::cap::Nondet nondet) noexcept {
         return static_cast<Handle&>(*this).receive_(nondet);
     }
 
@@ -973,14 +970,14 @@ public:
     // Complexity: the cost of body, and linear in the lanes.
     template <class Body>
         requires BatchBody<Body, T>
-    [[nodiscard, gnu::hot]] ::foundation::core::Result<std::size_t, NoItem>
-    try_receive_batch(::foundation::effects::cap::Nondet nondet, Body&& body) noexcept {
+    [[nodiscard, gnu::hot]] Received<std::size_t> try_receive_batch(::foundation::effects::cap::Nondet nondet,
+                                                                    Body&& body) noexcept {
         return static_cast<Handle&>(*this).receive_batch_(static_cast<Body&&>(body), nondet);
     }
 };
 
 // The wait of a consumer handle of payload T.  The oldest item, or
-// NoItem::Closed after the last item of a closed channel.  While the channel
+// StreamEnded after the last item of a closed channel.  While the channel
 // is empty and open, the call waits by Policy (the policy of
 // fixy/concurrent/EventCount.h): Spin spins, and SpinThenPark spins for its
 // budget and then parks on events.  The condition of the wait is a receive,
@@ -989,11 +986,8 @@ public:
 // events after each push and after their close then loses no wake.  The gate
 // of the policy refuses a policy that parks to a context of the hot path,
 // because that context owns no Block.  A merge gives the tag of Nondet after
-// events, as its pops do.  The wait ends after a receive that gives an item or
-// the end, and got holds that receive.  A got with no receive gives
-// NoItem::Empty, the answer of a receive that found no item.  The handle gives
-// the body of each receive in its private has_received_, and it befriends its
-// own specialization of this base.
+// events, as its pops do.  The handle gives the body of each receive in its
+// private receive_, and it befriends its own specialization of this base.
 //
 // A consumer end of a pool has no such wait.  Its share is no proof of the
 // channel, so the door check of foundation/Transfer.h reads each member
@@ -1005,13 +999,10 @@ public:
     template <WaitPolicy Policy, class Ctx, typename... PopTag>
         requires CtxFitsWaitPolicy<Ctx, Policy>
               && (sizeof...(PopTag) == (Form == ChannelForm::merge ? std::size_t{1} : std::size_t{0}))
-    [[nodiscard]] ::foundation::core::Result<T, NoItem> receive_waiting(Ctx const& ctx, EventCount& events,
-                                                                        PopTag... tag) noexcept {
-        ::foundation::core::Option<::foundation::core::Result<T, NoItem>> got{::foundation::core::none};
-        wait_for<Policy>(ctx, events, [this, &got, tag...]() noexcept {
-            return static_cast<Handle*>(this)->has_received_(got, tag...);
-        });
-        return std::move(got).value_or(::foundation::core::err(NoItem::Empty));
+    [[nodiscard]] ::foundation::core::OneOf<T, StreamEnded> receive_waiting(Ctx const& ctx, EventCount& events,
+                                                                            PopTag... tag) noexcept {
+        return receive_by_waiting<Policy, T>(
+            ctx, events, [this, tag...]() noexcept { return static_cast<Handle*>(this)->receive_(tag...); });
     }
 };
 
@@ -1040,7 +1031,7 @@ public:
     template <class Freed>
         requires LaneFreedCall<Freed, Lane> && ::foundation::linear::HoldsNoLinearValue<Freed>
               && ::foundation::core::LentArmStoresNoBorrow<Freed, Lane>
-    [[nodiscard, gnu::hot]] ::foundation::core::Result<T, NoItem> try_receive_freeing(Freed&& freed) noexcept {
+    [[nodiscard, gnu::hot]] Received<T> try_receive_freeing(Freed&& freed) noexcept {
         ::foundation::linear::lend_kept(freed);
         return static_cast<Handle*>(this)->lane_ring_().try_receive_freeing(Handle::prove_lane_consumer_(),
                                                                             static_cast<Freed&&>(freed));
@@ -1073,8 +1064,8 @@ public:
     template <class Freed>
         requires MergeFreedCall<Freed, Lane> && ::foundation::linear::HoldsNoLinearValue<Freed>
               && ::foundation::core::LentArmStoresNoBorrow<Freed, Lane>
-    [[nodiscard, gnu::hot]] ::foundation::core::Result<T, NoItem>
-    try_receive_freeing(::foundation::effects::cap::Nondet nondet, Freed&& freed) noexcept {
+    [[nodiscard, gnu::hot]] Received<T> try_receive_freeing(::foundation::effects::cap::Nondet nondet,
+                                                            Freed&& freed) noexcept {
         ::foundation::linear::lend_kept(freed);
         return static_cast<Handle*>(this)->receive_freeing_(nondet, freed);
     }
@@ -1092,8 +1083,7 @@ public:
         return static_cast<Handle&>(*this).pop_(nondet);
     }
 
-    [[nodiscard]] CRUCIBLE_HOT ::foundation::core::Result<T, NoItem>
-    try_receive(::foundation::effects::cap::Nondet nondet) noexcept {
+    [[nodiscard]] CRUCIBLE_HOT Received<T> try_receive(::foundation::effects::cap::Nondet nondet) noexcept {
         return static_cast<Handle&>(*this).receive_(nondet);
     }
 };
@@ -2070,7 +2060,7 @@ public:
         }
 
         template <typename... PopTag>
-        [[nodiscard, gnu::always_inline]] ::foundation::core::Result<T, NoItem> receive_(PopTag... tag) noexcept {
+        [[nodiscard, gnu::always_inline]] Received<T> receive_(PopTag... tag) noexcept {
             ProducerSide& side = side_of_();
             return parts::receive(side.ring_, side.producers_, PermissionedChannel::prove_consumer_(), position_,
                                   tag...);
@@ -2080,8 +2070,7 @@ public:
         // (detail::consumer_pops), with the proof of the one consumer.
         template <class Body, typename... PopTag>
             requires(Form == ChannelForm::wire || Form == ChannelForm::merge)
-        [[nodiscard, gnu::always_inline]] ::foundation::core::Result<std::size_t, NoItem>
-        receive_batch_(Body&& body, PopTag... tag) noexcept {
+        [[nodiscard, gnu::always_inline]] Received<std::size_t> receive_batch_(Body&& body, PopTag... tag) noexcept {
             ProducerSide& side = side_of_();
             return parts::receive_batch(side.ring_, side.producers_, PermissionedChannel::prove_consumer_(), position_,
                                         static_cast<Body&&>(body), tag...);
@@ -2097,24 +2086,13 @@ public:
         // The body of the receive of a merge that calls freed with each lane
         // whose tail it published (detail::consumer_lane_doors).
         template <class Freed>
-        [[nodiscard, gnu::always_inline]] ::foundation::core::Result<T, NoItem>
-        receive_freeing_(::foundation::effects::cap::Nondet nondet, Freed& freed) noexcept
+        [[nodiscard, gnu::always_inline]] Received<T> receive_freeing_(::foundation::effects::cap::Nondet nondet,
+                                                                       Freed& freed) noexcept
             requires(Form == ChannelForm::merge)
         {
             ProducerSide& side = side_of_();
             return parts::receive_freeing(side.ring_, side.producers_, PermissionedChannel::prove_consumer_(), nondet,
                                           freed);
-        }
-
-        // The condition of receive_waiting: a receive that gives an item or
-        // the end goes into got, and an empty channel gives false.
-        template <typename... PopTag>
-        [[nodiscard]] bool has_received_(::foundation::core::Option<::foundation::core::Result<T, NoItem>>& got,
-                                         PopTag... tag) noexcept {
-            ::foundation::core::Result<T, NoItem> received = receive_(tag...);
-            if (received.err().value_or(NoItem::Closed) == NoItem::Empty) return false;
-            got = ::foundation::core::Option<::foundation::core::Result<T, NoItem>>::some(std::move(received));
-            return true;
         }
 
     public:
@@ -2495,7 +2473,7 @@ public:
         // as the drain of the merge ring asks.  The drain of a lanes channel gives
         // the items in the order of the turn, so its drop can hold state.
         // Then it reads the end word of each lane, the read that try_receive
-        // gives NoItem::Closed from (the drain of fixy/concurrent/
+        // gives StreamEnded from (the drain of fixy/concurrent/
         // LaneRing.h).  When each lane ended, each token of the stream ended
         // with its lane, so the drain opens each lane for a new stream and
         // gives a new set of lane tokens.  While a lane is open, its token

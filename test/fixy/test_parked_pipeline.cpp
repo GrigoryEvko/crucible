@@ -120,7 +120,7 @@ void pause_for(std::uint64_t turns) noexcept {
 // handles.
 template <class Input, class Output>
 void push_parcels(Input&& in, Output&& out, StageCtx<SourceStage> const& ctx) noexcept {
-    CRUCIBLE_FATAL_INVARIANT(in.template receive_waiting<ParkAtOnce>(ctx).is_ok());
+    CRUCIBLE_FATAL_INVARIANT(in.template receive_waiting<ParkAtOnce>(ctx).template is<Go>());
     for (std::uint64_t label = 0; label < kParcels; ++label) {
         out.template push_waiting<ParkAtOnce>(ctx, fixy::mint_box<Parcel>(ctx.cap().alloc, label))
             .match([](fixy::Unit) noexcept {},
@@ -138,9 +138,9 @@ template <class Input, class Output>
 void square_labels(Input&& in, Output&& out, StageCtx<SquareStage> const& ctx) noexcept {
     ::crucible::test::PhiloxStream delays{73};
     for (;;) {
-        fixy::Result<ParcelBox, cc::NoItem> received = in.template receive_waiting<ParkAtOnce>(ctx);
-        if (received.is_err()) break;
-        std::uint64_t const label = label_of(std::move(received).expect("the test above found a parcel"));
+        fixy::OneOf<ParcelBox, cc::StreamEnded> received = in.template receive_waiting<ParkAtOnce>(ctx);
+        if (received.is<cc::StreamEnded>()) break;
+        std::uint64_t const label = label_of(std::move(received).expect<ParcelBox>("the test above found a parcel"));
         CRUCIBLE_FATAL_INVARIANT(out.template push_waiting<ParkAtOnce>(ctx, label * label).is_ok());
         pause_for(delays.below(100) < 95 ? delays.below(50) : 2000 + delays.below(4000));
     }
@@ -156,15 +156,15 @@ void collect_squares(Input&& in, Sink&& out, StageCtx<CollectStage> const& ctx) 
     ::crucible::test::PhiloxStream delays{79};
     Summary summary{};
     for (;;) {
-        fixy::Result<std::uint64_t, cc::NoItem> received = in.try_receive(ctx);
-        if (received.is_err()) {
-            if (received.err().value_or(cc::NoItem::Empty) == cc::NoItem::Closed) break;
+        cc::Received<std::uint64_t> received = in.try_receive(ctx);
+        if (received.is<cc::StreamEnded>()) break;
+        if (received.is<cc::RingEmpty>()) {
             ::fixy::futex::Deadline const deadline =
                 ::fixy::futex::Deadline::after(clock, nondet, kWaitStepNanos).expect("the clock gives a deadline");
             static_cast<void>(in.template wait_for_item_until<ParkAtOnce>(ctx, deadline));
             continue;
         }
-        std::uint64_t const square = std::move(received).expect("the test above found a square");
+        std::uint64_t const square = std::move(received).expect<std::uint64_t>("the tests above found a square");
         summary.is_ordered = summary.is_ordered && square == summary.items * summary.items;
         ++summary.items;
         pause_for(delays.below(100) < 90 ? delays.below(50) : delays.below(3000));
@@ -267,7 +267,7 @@ constexpr std::uint64_t kEarlyNumbers = 2;
 // Waits for the start signal, sends each number into its lane, and closes its two handles.
 template <class Input, class Output>
 void send_numbers(Input&& in, Output&& out, StageCtx<NumberStage> const& ctx) noexcept {
-    CRUCIBLE_FATAL_INVARIANT(in.template receive_waiting<ParkAtOnce>(ctx).is_ok());
+    CRUCIBLE_FATAL_INVARIANT(in.template receive_waiting<ParkAtOnce>(ctx).template is<Go>());
     for (std::uint64_t number = 0; number < kNumbers; ++number)
         CRUCIBLE_FATAL_INVARIANT(out.template send_waiting<ParkAtOnce>(ctx, number).template is<cc::ItemTaken>());
     static_cast<void>(std::move(out).close(ctx));

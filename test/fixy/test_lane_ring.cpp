@@ -4,7 +4,7 @@
 // lanes, the wait on an open lane while other lanes hold items, a full lane,
 // the end of a lane, the end of the stream and the two ends of a drain.  A walk checks the
 // room: the publish of the tail of a lane at each tail_interval pops, and of
-// each lane before an Empty answer.  Three walks check the lanes that a receive
+// each lane before a RingEmpty.  Three walks check the lanes that a receive
 // and a ready test tell.  The threaded case runs four producers and
 // the consumer on threads of their own, under several schedules: a delay of a
 // Philox stream on each thread, of a seed of its own in each schedule.  The
@@ -81,8 +81,8 @@ constexpr Item kClosed = ~Item{0} - 1;
 template <class Ring>
 [[nodiscard]] Item receive_code(Ring& ring) noexcept {
     return ring.try_receive(LanesOwner::consumer(ring))
-        .match([](Item item) noexcept { return item; },
-               [](cc::NoItem why) noexcept { return why == cc::NoItem::Closed ? kClosed : kEmpty; });
+        .match([](Item item) noexcept { return item; }, [](cc::RingEmpty) noexcept { return kEmpty; },
+               [](cc::StreamEnded) noexcept { return kClosed; });
 }
 
 // Takes one receive for each code of expected, in order, and ends the test at
@@ -250,7 +250,7 @@ void push_wide(Wide& ring, Wide::lane_index lane, Item item) noexcept {
 
 // The producer of a full lane sees the cells of the deferred pops of its lane
 // at each tail_interval pops of the lane, and at the next Empty answer, also
-// when the turn waits at another lane.  A snapshot after an Empty answer counts
+// when the turn waits at another lane.  A snapshot after a RingEmpty counts
 // only the items that the lanes hold.
 void walk_room_after_empty(::fixy::TestRunnerCtx const& test) noexcept {
     Wide ring{};
@@ -263,7 +263,7 @@ void walk_room_after_empty(::fixy::TestRunnerCtx const& test) noexcept {
     CRUCIBLE_TEST_ASSERT(test, fill_lane(ring, kWideFirst, 116) == 1);
 
     // The turn stays at the second lane.  With both lanes full, no receive
-    // gives an Empty answer.  Three pops of a lane publish no tail, and the
+    // gives a RingEmpty.  Three pops of a lane publish no tail, and the
     // fourth publishes four cells.
     CRUCIBLE_TEST_ASSERT(test, fill_lane(ring, kWideSecond, 200) == 16);
     expect_receives(ring, ::fixy::FixedArray<Item, 6>{200, 101, 201, 102, 202, 103});
@@ -314,8 +314,8 @@ void note_freed(std::uint64_t& freed, Wide::lane_index lane) noexcept {
     std::uint64_t freed = 0;
     Item const code = ring.try_receive_freeing(LanesOwner::consumer(ring),
                                                [&freed](Wide::lane_index lane) noexcept { note_freed(freed, lane); })
-                          .match([](Item item) noexcept { return item; },
-                                 [](cc::NoItem why) noexcept { return why == cc::NoItem::Closed ? kClosed : kEmpty; });
+                          .match([](Item item) noexcept { return item; }, [](cc::RingEmpty) noexcept { return kEmpty; },
+                                 [](cc::StreamEnded) noexcept { return kClosed; });
     return Step{.code = code, .freed = freed};
 }
 

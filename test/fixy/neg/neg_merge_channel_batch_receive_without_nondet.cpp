@@ -23,8 +23,8 @@ struct FrameBrand final {};
 
 using Merge = cc::PermissionedChannel<cc::ChannelForm::merge, std::uint64_t, 8, MergeTag, MergeBrand, cc::LaneCount{2}>;
 
-[[maybe_unused]] bool receive_batch(Merge::consumer_handle<FrameBrand>& consumer) noexcept {
-    return consumer.try_receive_batch([](::foundation::core::View<std::uint64_t const> /*items*/) noexcept {}).is_ok();
+[[maybe_unused]] auto receive_batch(Merge::consumer_handle<FrameBrand>& consumer) noexcept {
+    return consumer.try_receive_batch([](::foundation::core::View<std::uint64_t const> /*items*/) noexcept {});
 }
 
 }  // namespace

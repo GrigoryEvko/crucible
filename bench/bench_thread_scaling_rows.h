@@ -1914,7 +1914,7 @@ template <OpKind Kind, class Consumer>
                                [&sum] [[gnu::always_inline]] (::fixy::View<Item const> items) noexcept {
                                    sum += sum_of(items, items.size());
                                })
-            .is_ok();
+            .template is<std::size_t>();
     } else if constexpr (Kind == OpKind::LanesPermissionedPush) {
         ::fixy::Option<Item> item = from.try_pop();
         bool const has_item = item.is_some();
