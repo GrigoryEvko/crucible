@@ -3386,7 +3386,11 @@ private:
         }
         held = TYPE_MAIN_VARIANT(held);
         type = TYPE_MAIN_VARIANT(type);
-        return held == type || (CLASS_TYPE_P(held) && CLASS_TYPE_P(type) && DERIVED_FROM_P(type, held));
+        // GCC completes a class before it names a base of it, so the bases of an incomplete
+        // class play no part in the body.  The question would make the instance of a
+        // class template (the questions to GCC of plugin.h).
+        return held == type
+            || (CLASS_TYPE_P(held) && COMPLETE_TYPE_P(held) && CLASS_TYPE_P(type) && DERIVED_FROM_P(type, held));
     }
 
     // The places of the object behind the member MEMBER of a local, which names one

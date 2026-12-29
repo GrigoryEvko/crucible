@@ -255,6 +255,26 @@
 //     tree names.  Only the pass of body.cpp reads trees there, and it reads the
 //     instructions and the declarations of the function that it compiles.
 //
+// Questions to GCC
+//     The plugin asks GCC only a question whose answer GCC has already.  It asks
+//     none that declares a member, makes an instance or reads a constraint, because
+//     GCC keeps what it does then, and a correct program can fail later in the unit.
+//     These functions do such a thing:
+//       * get_class_binding declares each implicit member with the name.  Use
+//         get_class_binding_direct, which reads the members that GCC has
+//       * classtype_has_non_deleted_move_ctor declares the move constructor.  Call
+//         it only when CLASSTYPE_LAZY_MOVE_CTOR is not set
+//       * complete_type, lookup_base with its macro DERIVED_FROM_P, and
+//         lookup_member make the instance of a class template.  Call them only for a
+//         class with COMPLETE_TYPE_P, or for the class of a member that the code names
+//       * constraints_satisfied_p reads a constraint.  Only has_user_copy of
+//         linear.cpp calls it, for members whose constraints GCC read before
+//       * cxx_constant_value evaluates a call and makes each instance that the call
+//         needs.  Only the read of the key of a grant below calls it, for an immediate
+//         call that GCC evaluates in its next step
+//       * lazily_declare_fn, instantiate_decl and mark_used declare a member or make an
+//         instance.  The plugin calls none of them
+//
 // Each source includes this header before any other header, because the
 // headers of GCC rename some functions of the C library: the standard headers
 // and the system headers that the plugin uses come first, here.

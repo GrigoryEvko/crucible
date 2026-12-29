@@ -1019,7 +1019,10 @@ void check_unlocated_cast(tree conversion, location_t location) {
     }
     object = TYPE_MAIN_VARIANT(object);
     target_object = TYPE_MAIN_VARIANT(target_object);
-    bool const is_upcast = CLASS_TYPE_P(object) && CLASS_TYPE_P(target_object) && DERIVED_FROM_P(target_object, object);
+    // An upcast needs the complete class of its object, so GCC has completed it (the
+    // questions to GCC of plugin.h).
+    bool const is_upcast = CLASS_TYPE_P(object) && COMPLETE_TYPE_P(object) && CLASS_TYPE_P(target_object)
+                        && DERIVED_FROM_P(target_object, object);
     if (VOID_TYPE_P(object) || object == target_object || is_upcast) {
         return;
     }

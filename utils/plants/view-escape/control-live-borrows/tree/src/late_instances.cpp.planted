@@ -1,0 +1,43 @@
+// A call takes a reference to an object of Late<int>, which the unit only names, and gives a
+// holder that names a Graph.  The body reads the Graph.  A rule that asks whether Late<int>
+// derives from Graph makes the instance there, and then the specialization of Late does not
+// compile.  The parentheses of the call stop the lookup of its name in the class of the
+// argument, which would make the instance too.  The move gives the body an object whose end
+// the rule follows.
+#include <foundation/core/Array.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+
+template <class T>
+struct Late {
+    int value = 0;
+};
+
+struct Graph {
+    int edges = 0;
+};
+
+struct Built {
+    Graph const& graph;
+};
+
+Built build(Items const& items, Late<int>& late) noexcept;
+
+int read_the_graph(Items items, Late<int>& late) noexcept {
+    Items const kept{std::move(items)};
+    Built const built = (build)(kept, late);
+    return built.graph.edges;
+}
+
+template <>
+struct Late<int> {
+    long other = 0;
+};
+
+}  // namespace planted

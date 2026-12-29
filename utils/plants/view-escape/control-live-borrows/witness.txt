@@ -484,8 +484,16 @@ flag cures -freflection
 exit cures pass
 
 # The unit undeclared_copy has a class whose copy constructor GCC has not declared when
-# the body of its constructor ends.  The rule reads that no copy exists and makes GCC
-# declare nothing, so the constraint of a part gets its first question in the last function.
+# the body of its constructor ends, and one whose copy assignment GCC has not declared.  The
+# rule reads that no copy exists and makes GCC declare nothing, so the constraint of a part
+# gets its first question in the last two functions.
 compile undeclared_copy src/undeclared_copy.cpp
 flag undeclared_copy -freflection
 exit undeclared_copy pass
+
+# In the unit late_instances a body reads through a holder that a call made from an object
+# of a class template instance.  The unit only names the instance and specializes the
+# template later.  The rule asks for no base of the instance, so GCC does not make it.
+compile late_instances src/late_instances.cpp
+flag late_instances -freflection
+exit late_instances pass

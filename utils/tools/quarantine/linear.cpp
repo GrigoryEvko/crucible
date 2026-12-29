@@ -6533,8 +6533,10 @@ std::string brand_text(tree brand) {
 // carries scope_end_door, or its destructor is a door.
 bool has_scope_door(tree type);
 
-// True when the class TYPE has a user-provided copy constructor or copy
-// assignment that is not deleted.
+// True when the complete class TYPE has a user-provided copy constructor or copy
+// assignment that is not deleted.  The read of the constraints asks GCC nothing
+// new: GCC reads the constraints of each such member when it completes the class
+// (check_methods and add_method of class.cc).
 bool has_user_copy(tree type) {
     // A copy whose constraints an instance does not satisfy is no copy of it.
     auto is_user_copy = [](tree function) {

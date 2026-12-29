@@ -1,8 +1,8 @@
 // A constructor keeps a Ref of a member, and the class cannot copy itself, because it deletes
 // its move.  GCC has not declared the copy constructor when the body ends.  A part of the class
 // has a copy constructor with a constraint over a class that the unit completes later.  A rule
-// that makes GCC declare the copy fixes the answer of that constraint, and then the last
-// function does not compile.
+// that makes GCC declare the copy fixes the answer of that constraint, and then
+// copy_a_cell does not compile.
 #include <foundation/core/Array.h>
 #include <foundation/core/Ref.h>
 
@@ -49,6 +49,51 @@ private:
     Cell<Later> cell_{};
 };
 
+// The same with an assignment.  Owner states its move constructor, so its copy assignment is
+// implicit and deleted.  GCC chooses the assignment of the part to declare it.  The first
+// assignment is no exact match for a const object, so that choice reads the template too.
+template <class T>
+struct AssignedCell {
+    int count = 0;
+
+    AssignedCell() = default;
+    AssignedCell(AssignedCell const&) = default;
+    AssignedCell& operator=(AssignedCell const volatile& other) noexcept {
+        count = other.count;
+        return *this;
+    }
+    template <class Other>
+        requires Whole<T>
+    AssignedCell& operator=(Other const& other) noexcept {
+        count = other.count;
+        return *this;
+    }
+};
+
+class Owner {
+public:
+    explicit Owner(Items items) noexcept : items_{std::move(items)} {}
+    Owner(Owner&& other) noexcept : items_{std::move(other.items_)}, cell_{other.cell_} {}
+    fc::View<int const> view() const& noexcept { return items_.view(); }
+    void view() const&& = delete("the items end with the owner");
+
+private:
+    Items items_;
+    AssignedCell<Later> cell_{};
+};
+
+class KeepsAView {
+public:
+    explicit KeepsAView(Items items) noexcept : owner_{std::move(items)} {}
+    KeepsAView(KeepsAView&&) = delete("the view names a member");
+    void bind() noexcept { view_ = owner_.view(); }
+    unsigned long count() const noexcept { return view_.size(); }
+
+private:
+    Owner owner_;
+    fc::View<int const> view_{};
+};
+
 struct Later {
     int raw = 0;
 };
@@ -58,5 +103,7 @@ int copy_a_cell() {
     Cell<Later> const second{first};
     return second.count;
 }
+
+void assign_a_cell(AssignedCell<Later>& target, AssignedCell<Later> const& source) { target = source; }
 
 }  // namespace planted
