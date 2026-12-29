@@ -482,3 +482,10 @@ finding temporaries quarantine raw-pointer-object src/temporaries.cpp:54:12 | it
 compile cures src/cures.cpp
 flag cures -freflection
 exit cures pass
+
+# The unit undeclared_copy has a class whose copy constructor GCC has not declared when
+# the body of its constructor ends.  The rule reads that no copy exists and makes GCC
+# declare nothing, so the constraint of a part gets its first question in the last function.
+compile undeclared_copy src/undeclared_copy.cpp
+flag undeclared_copy -freflection
+exit undeclared_copy pass

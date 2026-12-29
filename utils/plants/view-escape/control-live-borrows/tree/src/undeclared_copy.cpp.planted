@@ -1,0 +1,62 @@
+// A constructor keeps a Ref of a member, and the class cannot copy itself, because it deletes
+// its move.  GCC has not declared the copy constructor when the body ends.  A part of the class
+// has a copy constructor with a constraint over a class that the unit completes later.  A rule
+// that makes GCC declare the copy fixes the answer of that constraint, and then the last
+// function does not compile.
+#include <foundation/core/Array.h>
+#include <foundation/core/Ref.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+
+template <class T>
+concept Whole = requires { sizeof(T); };
+
+template <class T>
+struct Cell {
+    Cell() = default;
+    Cell(Cell const&)
+        requires Whole<T>
+    = default;
+    int count = 0;
+};
+
+struct State {
+    Items items{};
+};
+
+struct Reader {
+    explicit Reader(State const& state) noexcept : ref{fc::erase_brand(fc::to(state))} {}
+    fc::Ref<State const> ref;
+};
+
+struct Later;
+
+class StaysInPlace {
+public:
+    explicit StaysInPlace(Items items) noexcept : state_{std::move(items)}, reader_{state_} {}
+    StaysInPlace& operator=(StaysInPlace&&) = delete("the reader names a member");
+    unsigned long count() const noexcept { return reader_.ref->items.view().size(); }
+
+private:
+    State state_;
+    Reader reader_;
+    Cell<Later> cell_{};
+};
+
+struct Later {
+    int raw = 0;
+};
+
+int copy_a_cell() {
+    Cell<Later> const first{};
+    Cell<Later> const second{first};
+    return second.count;
+}
+
+}  // namespace planted

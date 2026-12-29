@@ -950,7 +950,7 @@ bool is_fixed_class(tree type) {
     if (classtype_has_non_deleted_move_ctor(type)) {
         return false;
     }
-    for (ovl_iterator each(get_class_binding(type, assign_op_identifier)); each; ++each) {
+    for (ovl_iterator each(get_class_binding_direct(type, assign_op_identifier)); each; ++each) {
         if (!DECL_DELETED_FN(STRIP_TEMPLATE(*each))) {
             return false;
         }

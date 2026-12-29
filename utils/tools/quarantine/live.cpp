@@ -3692,7 +3692,9 @@ private:
     // and no reference, and for a class an assignment that no rule deletes.  An
     // implicit assignment that the front end did not declare yet counts when an
     // assignment can replace each base and each member of the class, and when the
-    // class declares no move of its own, which deletes the implicit copy.
+    // class declares no move of its own, which deletes the implicit copy.  The walk makes
+    // GCC declare no member, because such a declaration asks the constraints of the parts,
+    // and GCC keeps those answers for the program (get_class_binding_direct).
     // Complexity: linear in the members of the class, at each depth.
     static bool can_be_assigned(tree type, int depth = 0) {
         if (type == NULL_TREE || TREE_CODE(type) == REFERENCE_TYPE || TYPE_READONLY(strip_array_types(type))) {
@@ -3711,7 +3713,7 @@ private:
             }
             return true;
         }
-        for (ovl_iterator each(get_class_binding(object, assign_op_identifier)); each; ++each) {
+        for (ovl_iterator each(get_class_binding_direct(object, assign_op_identifier)); each; ++each) {
             if (!DECL_DELETED_FN(STRIP_TEMPLATE(*each))) {
                 return true;
             }
@@ -3755,7 +3757,7 @@ private:
             }
             return true;
         }
-        for (ovl_iterator each(get_class_binding(object, complete_ctor_identifier)); each; ++each) {
+        for (ovl_iterator each(get_class_binding_direct(object, complete_ctor_identifier)); each; ++each) {
             tree const constructor = STRIP_TEMPLATE(*each);
             if ((DECL_COPY_CONSTRUCTOR_P(constructor) || DECL_MOVE_CONSTRUCTOR_P(constructor))
                 && !DECL_DELETED_FN(constructor) && (!is_of_compiler || DECL_DEFAULTED_FN(constructor))) {
