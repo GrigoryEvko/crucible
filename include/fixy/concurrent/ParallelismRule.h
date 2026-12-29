@@ -23,7 +23,9 @@
 //
 // Its honest scope is the data side.  A caller that wants parallelism
 // because the computation is expensive, over data that is cheap, is
-// outside this rule and should dispatch directly.
+// outside this rule and should dispatch directly: mint_permission_fork of
+// fixy/concurrent/PermissionFork.h starts one thread for each child, whatever
+// the bytes.
 //
 // The rejected alternative is per-call-site autotuning.  It needs
 // persistent state at every site, regresses until it converges, and
@@ -99,6 +101,11 @@
 
 namespace fixy::concurrent {
 
+// The bytes that the bodies of a call touch together.  The rule prices a walk
+// over them, so it knows nothing of the time that a body computes for each byte.
+// A body that computes long on few bytes, such as a sort or a small matrix
+// product, is outside the rule, and its budget keeps it on the calling thread.
+// The caller of such bodies starts their threads with mint_permission_fork.
 struct WorkBudget {
     std::size_t read_bytes = 0;
     std::size_t write_bytes = 0;

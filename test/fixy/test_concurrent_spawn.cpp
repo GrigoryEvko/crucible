@@ -8,6 +8,7 @@
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
+#include <fixy/concurrent/PermissionFork.h>
 #include <fixy/concurrent/Spawn.h>
 #include <fixy/check/Check.h>
 #include <fixy/os/Futex.h>
@@ -713,6 +714,47 @@ constexpr fixy::concurrent::HostFacts kStartCostHost{.l1d_bytes = 32 * KiB,
     return failures;
 }
 
+// What a body that computes long on few bytes gives back.
+struct Computed {
+    std::uint64_t value = 0;
+    bool is_on_main = false;
+};
+
+// The rule reads the bytes and not the time of a body.  So a spawn keeps two long
+// bodies on 4 MiB on the calling thread, and the fork gives each of them a thread.
+// The values are the same.
+[[nodiscard]] int a_fork_starts_the_threads_of_long_bodies_on_few_bytes() noexcept {
+    BgCtx const ctx{eff::testing::bg()};
+    const eff::Ctx<eff::Test, eff::Row<eff::Effect::Test>> test_ctx{eff::testing::test()};
+    auto const compute_from = [](std::uint64_t seed) noexcept {
+        return [seed](auto const&, auto const&) noexcept {
+            std::uint64_t value = seed;
+            for (std::uint32_t step = 0; step < 100000; ++step) {
+                value = value * 6364136223846793005U + 1442695040888963407U;
+            }
+            return Computed{value, is_main_thread};
+        };
+    };
+    auto [spawned_left, spawned_right, after_spawn] =
+        spawn::mint_spawn_on_host<spawn::BodyCoupling::Independent, Left, Right>(
+            ctx, test_ctx, kStartCostHost, fixy::concurrent::WorkBudget{.read_bytes = 4 * MiB},
+            perm::mint_permission_root<Whole>(), compute_from(1), compute_from(2))
+            .expect("the spawn starts its bodies");
+    auto forked = fixy::concurrent::mint_permission_fork<Left, Right>(ctx, std::move(after_spawn), compute_from(1),
+                                                                      compute_from(2));
+    auto [forked_left, forked_right, after_fork] = std::move(forked).expect("the fork starts its threads");
+    ::foundation::linear::drop(std::move(after_fork));
+    if (!spawned_left.is_on_main || !spawned_right.is_on_main || forked_left.is_on_main || forked_right.is_on_main) {
+        ::fixy::report(::fixy::Sink::Err, "two long bodies on 4 MiB run on the wrong arm of a spawn or of a fork\n");
+        return 1;
+    }
+    if (spawned_left.value != forked_left.value || spawned_right.value != forked_right.value) {
+        ::fixy::report(::fixy::Sink::Err, "a long body gives another value on a thread of its own\n");
+        return 1;
+    }
+    return 0;
+}
+
 // A working set in the private cache of one core is already hot there, so
 // the parallelism rule keeps it on the calling thread.  A mint that
 // started one thread per shard whatever the budget would fail here.
@@ -821,6 +863,7 @@ int main() {
     if (const int rc = parallel_for_barrier_ends_under_each_budget(); rc != 0) return rc;
     if (const int rc = parallel_for_prices_independent_units_at_a_pool_join(); rc != 0) return rc;
     if (const int rc = spawn_prices_each_child_at_a_thread_start(); rc != 0) return rc;
+    if (const int rc = a_fork_starts_the_threads_of_long_bodies_on_few_bytes(); rc != 0) return rc;
     if (const int rc = parallel_for_of_waiting_shards_dies_when_no_worker_starts(); rc != 0) return rc;
     if (const int rc = parallel_for_visits_every_element_once(); rc != 0) return rc;
     if (const int rc = parallel_for_with_one_shard_runs_inline(); rc != 0) return rc;

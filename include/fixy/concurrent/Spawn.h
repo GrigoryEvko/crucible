@@ -777,6 +777,12 @@ spawn_on_host_(Ctx const& ctx, SpawnArm arm, perm::Permission<Parent, Brand>&& p
 // count of the children and the facts of this host, per design note 4.  Each
 // body borrows its child through a WriteView of the parent's brand, as the fork
 // lends it.
+//
+// The budget prices a walk over the bytes.  Independent children that compute long
+// on few bytes stay on the calling thread one after another, and nothing tells the
+// caller.  Such a caller takes mint_permission_fork of
+// fixy/concurrent/PermissionFork.h, which starts one thread for each child,
+// whatever the bytes.
 template <BodyCoupling Coupling, typename... Children, typename Ctx, typename Parent, typename Brand,
           typename... Callables>
     requires CtxFitsSpawn<Ctx, Parent, Brand, ::foundation::reflect::Pack<Children...>,
