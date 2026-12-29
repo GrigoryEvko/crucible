@@ -21,6 +21,13 @@
 // the record that the producer wrote for the op of the entry.  A copy after the
 // release can hold a record of the next lap.
 //
+// The test runs two programs.  The regions of the first one have no memory plan.
+// The regions of the second one have 8,192 slots each, and the publish stage packs
+// them in many steps.  It releases the log to the floor of each marker that comes
+// between two steps, so the producer writes the second lap while a region packs.
+// A release up to a floor that no marker brought gives the producer records that
+// the build stage did not copy.
+//
 // Under the tsan preset, a release before the copy gives the copy and the
 // write of the producer into a copied slot no order, and ThreadSanitizer stops
 // the test.  It reports two accesses with no happens-before order, also when
@@ -61,7 +68,15 @@ using crucible::TraceRing;
 constexpr uint16_t kInputsPerOp = crucible::kMaxOpInputs;
 constexpr uint16_t kOutputsPerOp = crucible::kMaxOpOutputs;
 constexpr uint32_t kRecordsPerOp = crucible::kMaxOpRecords;
-constexpr uint32_t kOpsPerIteration = 8;
+
+// A program of the test: the ops of one iteration, and the outputs of an op that
+// have a data address.  Each of these outputs gets a slot of the memory plan.
+struct Program final {
+    uint32_t ops_per_iteration = 0;
+    uint32_t slots_per_op = 0;
+};
+constexpr Program kNoPlan{.ops_per_iteration = 8, .slots_per_op = 0};
+constexpr Program kPacked{.ops_per_iteration = 1024, .slots_per_op = 8};
 
 // The records of the run fill the log two times.
 constexpr uint32_t kOpsPerLap = MetaLog::DEFAULT_CAPACITY / kRecordsPerOp;
@@ -86,15 +101,22 @@ enum class OpTensors : uint8_t {
 
 // The record at a place of an op.  Three lanes hold the number of the op and
 // the place, so a record of another op or another place differs in each of
-// them.  The record holds no data pointer, so the build gives it no slot, and
-// a region has no memory plan.
-[[nodiscard]] TensorMeta record_of(OpNumber op, RecordPlace place) noexcept {
+// them.  Such a record holds no data pointer, so the build gives it no slot.  A
+// record with a slot has rows without a gap, so its slot stays small, and its
+// address holds the op and the place too.
+[[nodiscard]] TensorMeta record_of(Program const& program, OpNumber op, RecordPlace place) noexcept {
     const int64_t number = ::fixy::widen<int64_t>(op.raw());
     const int64_t at = ::fixy::narrow<int64_t>(place.raw()).expect("a place of a record fits in 64 signed bits");
-    const ::fixy::FixedArray<crucible::TensorDim, 2> sizes{crucible::tensor_dim(number), crucible::tensor_dim(at)};
-    const ::fixy::FixedArray<crucible::TensorDim, 2> strides{crucible::tensor_dim(number * kRecordsPerOp + at + 1),
-                                                             crucible::tensor_dim(1)};
+    const bool has_slot = place.raw() >= kInputsPerOp && place.raw() < kInputsPerOp + program.slots_per_op;
+    const ::fixy::FixedArray<crucible::TensorDim, 2> sizes{crucible::tensor_dim(has_slot ? number + 1 : number),
+                                                           crucible::tensor_dim(at)};
+    const ::fixy::FixedArray<crucible::TensorDim, 2> strides{
+        crucible::tensor_dim(has_slot ? at : number * kRecordsPerOp + at + 1), crucible::tensor_dim(1)};
     TensorMeta meta{};
+    if (has_slot) {
+        meta.data_ptr = crucible::mint_synthetic_data_ptr(
+            crucible::SyntheticAddress{(uint64_t{op.raw()} * kRecordsPerOp + place.raw() + 1) << 24});
+    }
     meta.set_shape(
         crucible::mint_tensor_shape(crucible::TensorSizes{sizes.view()}, crucible::TensorStrides{strides.view()})
             .expect("a shape of rank 2"));
@@ -106,10 +128,10 @@ enum class OpTensors : uint8_t {
 }
 
 // The records of an op, in the order of their places.
-[[nodiscard]] OpRecords records_of(OpNumber op) noexcept {
+[[nodiscard]] OpRecords records_of(Program const& program, OpNumber op) noexcept {
     OpRecords records{};
     for (const RecordPlace place : records.indices())
-        records.set(place, record_of(op, place));
+        records.set(place, record_of(program, op, place));
     return records;
 }
 
@@ -117,8 +139,8 @@ enum class OpTensors : uint8_t {
 // and its shape, so each iteration repeats one signature.  The callsite hash
 // holds the number of the op, one more than the number, and the detector
 // reads no callsite hash.
-[[nodiscard]] TraceRing::Entry entry_of(OpNumber op, OpTensors tensors) noexcept {
-    const uint64_t position = op.raw() % kOpsPerIteration;
+[[nodiscard]] TraceRing::Entry entry_of(Program const& program, OpNumber op, OpTensors tensors) noexcept {
+    const uint64_t position = op.raw() % program.ops_per_iteration;
     TraceRing::Entry entry{};
     entry.schema_hash = crucible::SchemaHash{kSchemaBase + position};
     entry.shape_hash = crucible::ShapeHash{kShapeBase + position};
@@ -137,13 +159,16 @@ enum class OpTensors : uint8_t {
 // publish stage, and the test reads its counts after the stop, which joins
 // that thread.
 struct CopyCheck {
+    Program program{};
     // The producer raises it when an append meets a full log.  The callback
-    // of the first region waits for it, so the publish stage releases no
-    // record before the log is full.
+    // of the first region waits for it, and the publish stage releases no
+    // record in that time.
     ::fixy::Atomic<bool> has_met_full{false};
     ::fixy::Atomic<bool> is_first_region{true};
 
     ::fixy::Atomic<uint64_t> regions{0u};
+    // The regions with a memory plan.
+    ::fixy::Atomic<uint64_t> planned{0u};
     ::fixy::Atomic<uint64_t> records{0u};
     ::fixy::Atomic<uint64_t> wrong_records{0u};
     ::fixy::Atomic<uint64_t> wrong_ops{0u};
@@ -157,8 +182,9 @@ struct CopyCheck {
 
 // The count of the records of the copy that differ from the records that the
 // producer wrote for the op.
-[[nodiscard]] uint64_t count_wrong_records(crucible::TraceEntry const& op, OpNumber number) noexcept {
-    const OpRecords expected = records_of(number);
+[[nodiscard]] uint64_t count_wrong_records(Program const& program, crucible::TraceEntry const& op,
+                                           OpNumber number) noexcept {
+    const OpRecords expected = records_of(program, number);
     uint64_t wrong = 0;
     uint32_t place = 0;
     const auto compare = [&expected, &wrong, &place](TensorMeta const& copied) noexcept {
@@ -183,7 +209,7 @@ void CopyCheck::on_region_ready(crucible::MakeRegionCtx const&, BackgroundThread
     }
     const crucible::DagRef<crucible::RegionNode const> region = ready.region;
 
-    uint64_t wrong_op_count = region->num_ops() == kOpsPerIteration ? 0u : 1u;
+    uint64_t wrong_op_count = region->num_ops() == program.ops_per_iteration ? 0u : 1u;
     uint64_t wrong_record_count = 0;
     const uint64_t first_number = region->op_at(0).callsite_hash.raw() - 1;
     for (uint32_t index = 0; index < region->num_ops(); ++index) {
@@ -191,27 +217,29 @@ void CopyCheck::on_region_ready(crucible::MakeRegionCtx const&, BackgroundThread
         const OpNumber number{
             ::fixy::narrow<uint32_t>(op.callsite_hash.raw() - 1).expect("the number of an op fits in 32 bits")};
         const bool is_in_order = uint64_t{number.raw()} == first_number + index;
-        const bool has_its_entry = op.schema_hash == entry_of(number, OpTensors::held).schema_hash
+        const bool has_its_entry = op.schema_hash == entry_of(program, number, OpTensors::held).schema_hash
                                 && op.num_inputs() == kInputsPerOp && op.num_outputs() == kOutputsPerOp;
         if (!is_in_order || !has_its_entry) {
             ++wrong_op_count;
             continue;
         }
-        wrong_record_count += count_wrong_records(op, number);
+        wrong_record_count += count_wrong_records(program, op, number);
     }
     // The publish stage publishes the regions in the order of their ops.
     if (first_number + 1 <= first_op_end.load_acquire()) ++wrong_op_count;
     first_op_end.store_release(first_number + 1);
 
     (void)regions.fetch_add_acq_rel(1u);
+    if (region->plan.option().is_some()) (void)planned.fetch_add_acq_rel(1u);
     (void)records.fetch_add_acq_rel(uint64_t{region->num_ops()} * kRecordsPerOp);
     (void)wrong_records.fetch_add_acq_rel(wrong_record_count);
     (void)wrong_ops.fetch_add_acq_rel(wrong_op_count);
 }
 
 // Appends the entry of an op, and waits while the ring is full.
-void append_op(crucible::test::TraceRig& rig, OpNumber op, OpTensors tensors, MetaIndex start) noexcept {
-    const TraceRing::Entry entry = entry_of(op, tensors);
+void append_op(crucible::test::TraceRig& rig, Program const& program, OpNumber op, OpTensors tensors,
+               MetaIndex start) noexcept {
+    const TraceRing::Entry entry = entry_of(program, op, tensors);
     while (!rig.has_room())
         CRUCIBLE_SPIN_PAUSE;
     CRUCIBLE_TEST_ASSERT(kTest, rig.append_entry(entry, start, crucible::ScopeHash{0}, callsite_of(op)));
@@ -224,7 +252,7 @@ void append_op(crucible::test::TraceRig& rig, OpNumber op, OpTensors tensors, Me
     uint64_t full_waits = 0;
     for (uint32_t raw = 0; raw < kOps; ++raw) {
         const OpNumber op{raw};
-        const OpRecords records = records_of(op);
+        const OpRecords records = records_of(check.program, op);
         MetaIndex start = rig.append_metas(records.view());
         while (!start.is_valid()) {
             check.has_met_full.store_release(true);
@@ -232,21 +260,20 @@ void append_op(crucible::test::TraceRig& rig, OpNumber op, OpTensors tensors, Me
             CRUCIBLE_SPIN_PAUSE;
             start = rig.append_metas(records.view());
         }
-        append_op(rig, op, OpTensors::held, start);
+        append_op(rig, check.program, op, OpTensors::held, start);
     }
     // The first ops of the next iteration end the last iteration.  They hold
     // no tensor.
     for (uint32_t raw = kOps; raw < kOps + crucible::IterationDetector::K; ++raw)
-        append_op(rig, OpNumber{raw}, OpTensors::none, MetaIndex::none());
+        append_op(rig, check.program, OpNumber{raw}, OpTensors::none, MetaIndex::none());
     return full_waits;
 }
 
-}  // namespace
-
-int main() {
+// Runs a program through the pipeline and compares the copies of its regions.
+void run_program(Program const& program) {
     // The check and the CallRef of its callback come before the frame of the
     // thread, so the two outlive the join of the pipeline thread.
-    CopyCheck check{};
+    CopyCheck check{.program = program};
     const BackgroundThread::RegionReadyCall on_ready =
         BackgroundThread::RegionReadyCall::bind<&CopyCheck::on_region_ready>(check);
     crucible::test::TraceRig rig{};
@@ -269,14 +296,25 @@ int main() {
                                     && "a region held an op out of order, or an op that the producer did not record");
     CRUCIBLE_TEST_ASSERT(kTest, check.wrong_records.load_acquire() == 0
                                     && "a copy of the build held a record that the producer did not write for its op");
-    CRUCIBLE_TEST_ASSERT(kTest, check.regions.load_acquire() >= kOps / kOpsPerIteration / 2
+    CRUCIBLE_TEST_ASSERT(kTest, check.regions.load_acquire() >= kOps / program.ops_per_iteration / 2
                                     && "the pipeline published too few regions to check the copies");
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         check.planned.load_acquire() == (program.slots_per_op == 0 ? 0 : check.regions.load_acquire())
+                             && "a region of a program with slots has a plan");
     CRUCIBLE_TEST_ASSERT(kTest, check.first_op_end.load_acquire() > kOpsPerLap
                                     && "no checked region held the records of the second lap");
 
     ::fixy::check::pass(kTest,
-                        "test_background_thread_copy_before_release: PASSED (regions={}, records={}, full "
-                        "waits={})\n",
-                        check.regions.load_acquire(), check.records.load_acquire(), full_waits);
+                        "test_background_thread_copy_before_release: PASSED (ops of an iteration={}, regions={}, "
+                        "records={}, full waits={})\n",
+                        program.ops_per_iteration, check.regions.load_acquire(), check.records.load_acquire(),
+                        full_waits);
+}
+
+}  // namespace
+
+int main() {
+    run_program(kNoPlan);
+    run_program(kPacked);
     return 0;
 }
