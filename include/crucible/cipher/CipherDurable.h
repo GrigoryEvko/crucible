@@ -1,6 +1,6 @@
 #pragma once
 
-// The three durable writers the Cipher uses: a warm snapshot writer, a
+// Three durable writers for the files of a Cipher: a warm snapshot writer, a
 // cold archive writer, and the writer that advances HEAD.  Each is a stance:
 // the commit of its durable file of fixy/os/Fs.h.  Each mint gives an open
 // durable file, so the order of the steps (write, sync, commit) holds by
@@ -8,10 +8,13 @@
 //
 // Design notes:
 //
-//  1. cold_writer_stance commits with atomicity::Rename, so a cold commit
-//     replaces an existing target.  The warm stance and the HEAD stance commit
-//     with atomicity::RenameAt2NoReplace, which keeps an existing target and
-//     gives ReplaceOutcome::kept_entry.
+//  1. cold_writer_stance and head_advance_stance commit with
+//     atomicity::Rename, so their commit replaces an existing target: HEAD
+//     moves to the new commit.  The warm stance commits with
+//     atomicity::RenameAt2NoReplace, which keeps an existing target and gives
+//     ReplaceOutcome::kept_entry.  The store of crucible/Cipher.h writes its HEAD
+//     with the commit of head_advance_stance, so a wrong commit there fails the
+//     tests of the store.
 //
 //  2. One concept, CtxFitsDurableWriterAt<Ctx, Held, Stance>, gates the three
 //     mints.  It is the gate of the durable file with the commit of the
@@ -42,7 +45,7 @@ struct cold_writer_stance final {
 };
 
 struct head_advance_stance final {
-    using commit_type = atomicity::RenameAt2NoReplace;
+    using commit_type = atomicity::Rename;
 };
 
 // A stance names the commit of its durable file, and carries nothing per
@@ -84,8 +87,8 @@ mint_cold_writer(Ctx const& ctx, ::fixy::fs::DirectoryRef<Rights> dir,
     return ::fixy::fs::mint_durable_file_at<cold_writer_stance::commit_type>(ctx, dir, perms);
 }
 
-// Opens the writer of a new HEAD under dir: a durable file whose commit keeps
-// an entry.
+// Opens the writer of a new HEAD under dir: a durable file whose commit replaces
+// the old HEAD.
 template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsDurableWriterAt<Ctx, Rights, head_advance_stance>
 [[nodiscard]] inline StanceMinted<head_advance_stance>

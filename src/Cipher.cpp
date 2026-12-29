@@ -6,6 +6,7 @@
 
 #include <crucible/MerkleDag.h>
 #include <crucible/Serialize.h>
+#include <crucible/cipher/CipherDurable.h>
 #include <crucible/cipher/CipherTierPromotion.h>
 #include <crucible/cipher/FederationProtocol.h>
 #include <fixy/os/Fs.h>
@@ -1301,8 +1302,8 @@ Cipher::CommitResult Cipher::advance_head(FileCtx const& file_ctx, OpenView cons
     // commit, and the open takes the head from the log.
     const ::fixy::FixedText<17> head_line = ::fixy::join_text<17>(hash_digits, ::fixy::TextLiteral{"\n"});
     const bool is_head_written = with_file_ctx_(file_ctx, [&](auto ctx) {
-        return ::fixy::fs::replace_file_at<::fixy::fs::atomicity::Rename>(ctx, proc_root_.ref(), root_directory_.ref(),
-                                                                          "HEAD", head_line.view())
+        return ::fixy::fs::replace_file_at<cipher::durable::head_advance_stance::commit_type>(
+                   ctx, proc_root_.ref(), root_directory_.ref(), "HEAD", head_line.view())
             .is_ok();
     });
 

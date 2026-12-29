@@ -11,7 +11,8 @@ static_assert(DurableStance<head_advance_stance>);
 static_assert(std::is_same_v<cold_writer_stance::commit_type, atomicity::Rename>,
               "cold_writer_stance must commit with Rename, so that a cold commit replaces an existing target.");
 static_assert(std::is_same_v<warm_writer_stance::commit_type, atomicity::RenameAt2NoReplace>);
-static_assert(std::is_same_v<head_advance_stance::commit_type, atomicity::RenameAt2NoReplace>);
+static_assert(std::is_same_v<head_advance_stance::commit_type, atomicity::Rename>,
+              "head_advance_stance must commit with Rename, so that a commit moves an existing HEAD.");
 
 // A stance with no commit, or with a commit that is no commit of a durable
 // file, is not a stance.

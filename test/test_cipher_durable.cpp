@@ -3,8 +3,7 @@
 // The negative-compile fixtures of crucible/cipher/CipherDurable.h say what
 // the gates refuse and nothing about what the mints do.  This file runs the
 // mints: each writer writes, syncs and commits its durable file.  The cold
-// writer replaces an entry, and the warm writer and the writer of HEAD keep
-// one.
+// writer and the writer of HEAD replace an entry, and the warm writer keeps one.
 //
 // Everything runs in a scratch directory of the base (scratch_dir.h), whose
 // owner removes it at the end.  When the kernel refuses the scratch
@@ -108,9 +107,26 @@ write_and_commit(::fixy::Result<fs::DurableFile<state::Open, Commit>, fs::Durabl
     return 0;
 }
 
-// The warm writer and the writer of HEAD keep an entry at their name: the
-// commit gives kept_entry, and the entry holds the bytes of the first writer.
-[[nodiscard]] int no_replace_writers_keep_an_entry(fs::TemporaryDirectory const& scratch) {
+// The writer of HEAD moves HEAD: its second commit replaces the first one.
+[[nodiscard]] int head_writer_replaces_the_old_head(fs::TemporaryDirectory const& scratch) {
+    IoBlockCtx ctx{eff::testing::test()};
+    Payload const first = pattern_of(5);
+    Payload const second = pattern_of(6);
+    if (write_and_commit(durable::mint_head_advancer(ctx, scratch.ref()), first, "HEAD").is_err()
+        || write_and_commit(durable::mint_head_advancer(ctx, scratch.ref()), second, "HEAD").is_err()) {
+        ::fixy::report(::fixy::Sink::Err, "a commit of the writer of HEAD failed\n");
+        return 1;
+    }
+    if (!file_holds(scratch, "HEAD", second)) {
+        ::fixy::report(::fixy::Sink::Err, "HEAD does not hold the bytes of the second writer\n");
+        return 1;
+    }
+    return 0;
+}
+
+// The warm writer keeps an entry at its name: the commit gives kept_entry, and the
+// entry holds the bytes of the first writer.
+[[nodiscard]] int warm_writer_keeps_an_entry(fs::TemporaryDirectory const& scratch) {
     IoBlockCtx ctx{eff::testing::test()};
     Payload const first = pattern_of(3);
     Payload const second = pattern_of(4);
@@ -121,12 +137,7 @@ write_and_commit(::fixy::Result<fs::DurableFile<state::Open, Commit>, fs::Durabl
         ::fixy::report(::fixy::Sink::Err, "the warm writer did not keep the entry at its name\n");
         return 1;
     }
-    if (!write_and_commit(durable::mint_head_advancer(ctx, scratch.ref()), first, "HEAD").is_ok_and(is_written)
-        || !write_and_commit(durable::mint_head_advancer(ctx, scratch.ref()), second, "HEAD").is_ok_and(is_kept)) {
-        ::fixy::report(::fixy::Sink::Err, "the writer of HEAD did not keep the entry at its name\n");
-        return 1;
-    }
-    if (!file_holds(scratch, "warm", first) || !file_holds(scratch, "HEAD", first)) {
+    if (!file_holds(scratch, "warm", first)) {
         ::fixy::report(::fixy::Sink::Err, "a kept entry does not hold the bytes of the first writer\n");
         return 1;
     }
@@ -144,7 +155,8 @@ int main() {
     }
     fs::TemporaryDirectory const scratch = std::move(made).expect("the scratch directory is made");
     if (int const failed = cold_writer_replaces_an_entry(scratch); failed != 0) return failed;
-    if (int const failed = no_replace_writers_keep_an_entry(scratch); failed != 0) return failed;
+    if (int const failed = head_writer_replaces_the_old_head(scratch); failed != 0) return failed;
+    if (int const failed = warm_writer_keeps_an_entry(scratch); failed != 0) return failed;
     ::fixy::check::pass(kTest, "test_cipher_durable: passed\n");
     return 0;
 }
