@@ -15,7 +15,6 @@ using Bytes = ::fixy::Quantity<::fixy::unit::Byte, size_t>;
 // lifetime that the planner accepts.
 void plan_two_slots(std::uint32_t birth_op, std::uint32_t death_op) {
     auto test = ::foundation::effects::testing::test();
-    crucible::PlanScratch scratch{Bytes{size_t{1} << 16}};
     ::fixy::BumpArena<crucible::DagArena> arena = ::fixy::mint_bump_arena<crucible::DagArena>(Bytes{4096});
     auto slots_run = arena.array(test.alloc, 2, crucible::TensorSlot{});
     // A plain View of an arena run: the View carries no brand of its arena.
@@ -32,14 +31,11 @@ void plan_two_slots(std::uint32_t birth_op, std::uint32_t death_op) {
     second_slot.slot_id = crucible::SlotId{1};
     const crucible::DagRef<crucible::MemoryPlan> plan_storage = arena.make<crucible::MemoryPlan>(test.alloc);
     crucible::BackgroundThread::PlanTarget const target{};
-    scratch.arena.with_epoch(
-        [target, alloc = test.alloc, plan_storage, &slots_run](crucible::PlanScratch::Epoch& epoch) noexcept {
-            const crucible::MemoryPlan& plan =
-                *crucible::BackgroundThread::compute_memory_plan(alloc, target, plan_storage, epoch, slots_run)
-                     .expect("the slots of the test fit in 64 bits");
-            ::fixy::report(::fixy::Sink::Out, "  the planner returned a plan of {} bytes\n",
-                           static_cast<unsigned long long>(plan.pool_bytes));
-        });
+    const crucible::MemoryPlan& plan =
+        *crucible::BackgroundThread::compute_memory_plan(test.alloc, target, plan_storage, slots_run)
+             .expect("the slots of the test fit in 64 bits");
+    ::fixy::report(::fixy::Sink::Out, "  the planner returned a plan of {} bytes\n",
+                   static_cast<unsigned long long>(plan.pool_bytes));
 }
 
 // The refusal of the planner for two internal slots of the given spans, which
@@ -47,7 +43,6 @@ void plan_two_slots(std::uint32_t birth_op, std::uint32_t death_op) {
 [[nodiscard]] ::fixy::Option<crucible::BackgroundThread::PlanRefusal> refusal_of_spans(std::uint64_t first_nbytes,
                                                                                        std::uint64_t second_nbytes) {
     auto test = ::foundation::effects::testing::test();
-    crucible::PlanScratch scratch{Bytes{size_t{1} << 16}};
     ::fixy::BumpArena<crucible::DagArena> arena = ::fixy::mint_bump_arena<crucible::DagArena>(Bytes{4096});
     auto slots_run = arena.array(test.alloc, 2, crucible::TensorSlot{});
     // A plain View of an arena run: the View carries no brand of its arena.
@@ -64,10 +59,7 @@ void plan_two_slots(std::uint32_t birth_op, std::uint32_t death_op) {
     second_slot.slot_id = crucible::SlotId{1};
     const crucible::DagRef<crucible::MemoryPlan> plan_storage = arena.make<crucible::MemoryPlan>(test.alloc);
     crucible::BackgroundThread::PlanTarget const target{};
-    return scratch.arena.with_epoch(
-        [target, alloc = test.alloc, plan_storage, &slots_run](crucible::PlanScratch::Epoch& epoch) noexcept {
-            return crucible::BackgroundThread::compute_memory_plan(alloc, target, plan_storage, epoch, slots_run).err();
-        });
+    return crucible::BackgroundThread::compute_memory_plan(test.alloc, target, plan_storage, slots_run).err();
 }
 
 // The refusal of the planner for an internal slot and an external slot with
@@ -75,7 +67,6 @@ void plan_two_slots(std::uint32_t birth_op, std::uint32_t death_op) {
 [[nodiscard]] ::fixy::Option<crucible::BackgroundThread::PlanRefusal>
 refusal_of_ids(::foundation::core::FixedArray<crucible::SlotId, 2> const& ids) {
     auto test = ::foundation::effects::testing::test();
-    crucible::PlanScratch scratch{Bytes{size_t{1} << 16}};
     ::fixy::BumpArena<crucible::DagArena> arena = ::fixy::mint_bump_arena<crucible::DagArena>(Bytes{4096});
     auto slots_run = arena.array(test.alloc, 2, crucible::TensorSlot{});
     // A plain View of an arena run: the View carries no brand of its arena.
@@ -90,17 +81,13 @@ refusal_of_ids(::foundation::core::FixedArray<crucible::SlotId, 2> const& ids) {
     external_slot.slot_id = ids.at(::foundation::core::index<1>());
     const crucible::DagRef<crucible::MemoryPlan> plan_storage = arena.make<crucible::MemoryPlan>(test.alloc);
     crucible::BackgroundThread::PlanTarget const target{};
-    return scratch.arena.with_epoch(
-        [target, alloc = test.alloc, plan_storage, &slots_run](crucible::PlanScratch::Epoch& epoch) noexcept {
-            return crucible::BackgroundThread::compute_memory_plan(alloc, target, plan_storage, epoch, slots_run).err();
-        });
+    return crucible::BackgroundThread::compute_memory_plan(test.alloc, target, plan_storage, slots_run).err();
 }
 
 // The refusal of the planner for count external slots, each with its position
 // as its id, or no refusal.  Complexity: O(count).
 [[nodiscard]] ::fixy::Option<crucible::BackgroundThread::PlanRefusal> refusal_of_external_slots(std::uint32_t count) {
     auto test = ::foundation::effects::testing::test();
-    crucible::PlanScratch scratch{Bytes{size_t{1} << 16}};
     // A run larger than a block takes a block of its own.
     ::fixy::BumpArena<crucible::DagArena> arena = ::fixy::mint_bump_arena<crucible::DagArena>(Bytes{4096});
     auto slots_run = arena.array(test.alloc, count, crucible::TensorSlot{});
@@ -112,10 +99,7 @@ refusal_of_ids(::foundation::core::FixedArray<crucible::SlotId, 2> const& ids) {
     }
     const crucible::DagRef<crucible::MemoryPlan> plan_storage = arena.make<crucible::MemoryPlan>(test.alloc);
     crucible::BackgroundThread::PlanTarget const target{};
-    return scratch.arena.with_epoch(
-        [target, alloc = test.alloc, plan_storage, &slots_run](crucible::PlanScratch::Epoch& epoch) noexcept {
-            return crucible::BackgroundThread::compute_memory_plan(alloc, target, plan_storage, epoch, slots_run).err();
-        });
+    return crucible::BackgroundThread::compute_memory_plan(test.alloc, target, plan_storage, slots_run).err();
 }
 
 // True when the planner gave the expected refusal.
@@ -194,7 +178,6 @@ void test_refuses_lifetimes_outside_a_region(::fixy::TestRunnerCtx const& test) 
 // external and takes no pool space.
 void test_plan_reuses_space(::fixy::TestRunnerCtx const& test) {
     auto source = ::foundation::effects::testing::test();
-    crucible::PlanScratch scratch{Bytes{size_t{1} << 16}};
     ::fixy::BumpArena<crucible::DagArena> arena = ::fixy::mint_bump_arena<crucible::DagArena>(Bytes{4096});
     // The intervals are chosen so slot 2 can reuse slot 1's space: slot 1 dies at
     // op 3 and slot 2 is born at op 4.  Slot 3 is external and takes no pool
@@ -263,22 +246,19 @@ void test_plan_reuses_space(::fixy::TestRunnerCtx const& test) {
     // One frame on the arena makes the copy of the slots and the plan.  The
     // planner writes the offsets into the copy and the plan into the storage
     // of the caller.  Then the frame stores the copy in the plan.
-    const crucible::DagRef<crucible::MemoryPlan> plan_storage = ::foundation::core::with_arena_frame(
-        arena, [alloc = source.alloc, given, &scratch, &test](auto& frame) noexcept {
+    const crucible::DagRef<crucible::MemoryPlan> plan_storage =
+        ::foundation::core::with_arena_frame(arena, [alloc = source.alloc, given, &test](auto& frame) noexcept {
             auto slots_run = frame.template build_array<crucible::TensorSlot>(
                 alloc, ::fixy::ElementCount{N}, [given](::fixy::RunStart at) noexcept {
                     return *given.get(at.value().raw()).expect("a position is below N");
                 });
             const auto made = frame.template make<crucible::MemoryPlan>(alloc);
             crucible::BackgroundThread::PlanTarget const target{};
-            scratch.arena.with_epoch([target, alloc, plan_storage = made.weaken(), slot_run = slots_run.weaken(),
-                                      &test](crucible::PlanScratch::Epoch& epoch) mutable noexcept {
-                const crucible::MemoryPlan& planned =
-                    *crucible::BackgroundThread::compute_memory_plan(alloc, target, plan_storage, epoch, slot_run)
-                         .expect("the slots of the test fit in 64 bits");
-                // The result of the planner is the storage of the caller.
-                CRUCIBLE_TEST_ASSERT(test, ::fixy::same_object(::fixy::to(planned), plan_storage));
-            });
+            const crucible::MemoryPlan& planned =
+                *crucible::BackgroundThread::compute_memory_plan(alloc, target, made.weaken(), slots_run.weaken())
+                     .expect("the slots of the test fit in 64 bits");
+            // The result of the planner is the storage of the caller.
+            CRUCIBLE_TEST_ASSERT(test, ::fixy::same_object(::fixy::to(planned), made.weaken()));
             frame.store(made, &crucible::MemoryPlan::slots, slots_run);
             return made.weaken();
         });

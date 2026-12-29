@@ -409,9 +409,7 @@ int run_bench(::fixy::os::Args const& arguments) {
             }
         });
         // The planner writes the offsets into the slots, so each run plans a
-        // copy of them in an arena of its own.  The tree of the tops is in
-        // plan_scratch.
-        PlanScratch plan_scratch{Bytes{size_t{1} << 20}};
+        // copy of them in an arena of its own.
         return bench::run("compute_memory_plan (300 slots)", [&] {
             ::fixy::BumpArena<DagArena> slot_arena = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 20});
             auto copy_run = slot_arena.array<TensorSlot>(test.alloc, NUM_SLOTS, TensorSlot{});
@@ -421,13 +419,10 @@ int run_bench(::fixy::os::Args const& arguments) {
             // The plan is in the arena of the slots, so it ends with them.
             const DagRef<MemoryPlan> plan_storage = slot_arena.make<MemoryPlan>(test.alloc);
             BackgroundThread::PlanTarget const target{};
-            plan_scratch.arena.with_epoch(
-                [target, alloc = test.alloc, plan_storage, &copy_run](PlanScratch::Epoch& epoch) noexcept {
-                    const DagRef<MemoryPlan> plan =
-                        BackgroundThread::compute_memory_plan(alloc, target, plan_storage, epoch, copy_run)
-                            .expect("the slots of the bench fit in 64 bits");
-                    bench::do_not_optimize(plan);
-                });
+            const DagRef<MemoryPlan> plan =
+                BackgroundThread::compute_memory_plan(test.alloc, target, plan_storage, copy_run)
+                    .expect("the slots of the bench fit in 64 bits");
+            bench::do_not_optimize(plan);
         });
     }());
 
@@ -438,21 +433,17 @@ int run_bench(::fixy::os::Args const& arguments) {
         bench::add_report(reports, [num_ops, sizes, name] {
             auto test = ::foundation::effects::testing::test();
             ::fixy::HeapArray<TensorSlot> const slots = make_plan_slots(num_ops, sizes);
-            PlanScratch plan_scratch{Bytes{size_t{1} << 24}};
             return bench::run(name, [&] {
                 ::fixy::BumpArena<DagArena> slot_arena = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 22});
                 auto copy_run = slot_arena.array<TensorSlot>(test.alloc, num_ops, TensorSlot{});
                 const ::fixy::View<TensorSlot> copy = copy_run.view();
                 ::fixy::copy(copy, slots.view()).expect("the copy holds one entry for each slot");
                 const DagRef<MemoryPlan> plan_storage = slot_arena.make<MemoryPlan>(test.alloc);
-                plan_scratch.arena.with_epoch(
-                    [alloc = test.alloc, plan_storage, &copy_run](PlanScratch::Epoch& epoch) noexcept {
-                        const DagRef<MemoryPlan> plan =
-                            BackgroundThread::compute_memory_plan(alloc, BackgroundThread::PlanTarget{}, plan_storage,
-                                                                  epoch, copy_run)
-                                .expect("the slots of the bench fit in 64 bits");
-                        bench::do_not_optimize(plan);
-                    });
+                const DagRef<MemoryPlan> plan =
+                    BackgroundThread::compute_memory_plan(test.alloc, BackgroundThread::PlanTarget{}, plan_storage,
+                                                          copy_run)
+                        .expect("the slots of the bench fit in 64 bits");
+                bench::do_not_optimize(plan);
             });
         }());
     };

@@ -11,6 +11,8 @@
 
 #include <crucible/BackgroundThread.h>
 
+#include "PlanPacking.h"
+
 #include <crucible/CKernel.h>
 #include <crucible/HostPurgeTurn.h>
 #include <crucible/SchemaTable.h>
@@ -260,6 +262,20 @@ public:
 
 private:
     bool has_deadline_ = true;
+};
+
+// The time of one step of a packing on the publish stage.  Between two steps the
+// stage serves the jobs of the owner and makes the pages of the metadata log, so
+// neither waits for the packing of a large region.  A turn of the stage beside a
+// step costs less than a microsecond.
+inline constexpr ::fixy::time::SpinBudget kPackingStep{1000000};
+
+// The region whose packing the publish stage has in hand, with the point and the
+// model of its work.
+struct RunningPacking {
+    PlanPacking packing;
+    StreamPoint reset_point{};
+    IterationDetector::ForwardOwner forward{};
 };
 
 }  // namespace
@@ -616,7 +632,6 @@ BackgroundThread::BackgroundThread(BackgroundThreadKey const& /*key*/, ::foundat
     // No pipeline runs at the construction, so the constructor owns the state
     // of the build stage.
     build_state_(BuildStage{}).scratch.arena.set_retained_limit(scratch_retained_limit_);
-    publish_scratch_.arena.set_retained_limit(scratch_retained_limit_);
 }
 
 ::fixy::Box<BgBuildWork> BackgroundThread::DetectState::make_commit_work(DetectStage const& stage,
@@ -805,16 +820,21 @@ void BackgroundThread::release_tails(PublishStage const& stage, TailRecord tail_
                         [tail_floor](MetaLog::Consumer& log) noexcept { MetaLog::release_tails_to(log, tail_floor); });
 }
 
-// The node and the plan go into the arena of the parts of the region, and
-// the tops of the packing into the scratch of the publish stage, whose epoch
-// ends in this call.  The memory goes to a slot of the region store before
-// the region becomes visible, so each region that a holder can name has an
-// owner.  A full store gets one sweep with fresh marks before the build of
-// the node.  When that sweep frees no slot, the publish discards the region,
-// as a reset discards a stale region, and counts it in regions_dropped_full_.
 // The last publish into the full store swept it with the marks of that time,
 // and the foreground can have written its holders after it, which lets
 // regions go.
+bool BackgroundThread::has_room_after_sweep_(PublishStage const& stage) {
+    if (is_store_full_(stage)) [[unlikely]] {
+        sweep_regions_(stage, (*region_marks_)(PublishStage{}));
+    }
+    return !is_store_full_(stage);
+}
+
+// The node and the plan go into the arena of the parts of the region.  The
+// memory goes to a slot of the region store before the region becomes
+// visible, so each region that a holder can name has an owner.  When a full
+// store has no room after its sweep, the publish discards the region, as a
+// reset discards a stale region, and counts it in regions_dropped_full_.
 //
 // The parcel moves out of the parts into a frame for the build of the node
 // and the plan, and back in before the parts move to the store.  The Box of
@@ -827,52 +847,40 @@ void BackgroundThread::release_tails(PublishStage const& stage, TailRecord tail_
 // the queue finds the key before its region is in the store.
 //
 // Complexity: O(1) for the insert, and the sweep (sweep_regions_).
-void BackgroundThread::publish_region(MakeRegionCtx const& ctx, PublishStage const& stage,
-                                      BuiltRegion::Parts built_parts, StreamPoint reset_point,
-                                      IterationDetector::ForwardOwner forward) {
-    if (is_store_full_(stage)) [[unlikely]] {
-        sweep_regions_(stage, (*region_marks_)(PublishStage{}));
-    }
-    if (is_store_full_(stage)) [[unlikely]] {
+void BackgroundThread::publish_region(MakeRegionCtx const& ctx, PublishStage const& stage, PlannedRegion planned,
+                                      StreamPoint reset_point, IterationDetector::ForwardOwner forward) {
+    if (!has_room_after_sweep_(stage)) [[unlikely]] {
         ++regions_dropped_full_;
         return;
     }
 
     // The parts of a build hold their parcel by value, so the frame takes it
-    // with no test.  The plan lives in the arena of the region, outside the
-    // epoch.  The body of the epoch captures the device of the plan, the plan
-    // and the slots by value, and not the owner, so it reaches no arena of an
-    // epoch.  A refused plan leaves the region with no plan, so the region
-    // stays on eager.  A region with no slot has no plan.
-    ContentHash const content_hash = built_parts.content_hash;
-    FoldableNumericsHash const numerics = built_parts.numerics;
-    auto built = ::foundation::core::with_arena_frame(
-        std::move(built_parts.parcel),
-        [alloc = ctx.cap().alloc, &scratch = publish_scratch_, target = plan_target_(), content_hash,
-         numerics](auto& frame, auto& ops, auto& /*metas*/, auto& /*scalars*/, auto& /*producers*/, auto& /*slot_ids*/,
-                   auto& slots, auto& /*tails*/) noexcept {
-            const auto made = mint_dag_node<RegionNode>(alloc, frame);
-            init_region_node(frame, made, ops, content_hash, numerics);
-            if (slots.size() > 0) {
-                const auto plan = frame.template make<MemoryPlan>(alloc);
-                const bool is_planned = scratch.arena.with_epoch([target, alloc, plan_storage = plan.weaken(),
-                                                                  slot_run = slots.weaken()](
-                                                                     PlanScratch::Epoch& epoch) mutable noexcept {
-                    return BackgroundThread::compute_memory_plan(alloc, target, plan_storage, epoch, slot_run).is_ok();
-                });
+    // with no test.  A region with no figures has no plan, so it stays on
+    // eager.
+    auto [built, region_figures] = std::move(planned).open();
+    ContentHash const content_hash = built.content_hash;
+    FoldableNumericsHash const numerics = built.numerics;
+    auto made = ::foundation::core::with_arena_frame(
+        std::move(built.parcel),
+        [alloc = ctx.cap().alloc, target = plan_target_(), content_hash, numerics,
+         figures = region_figures](auto& frame, auto& ops, auto& /*metas*/, auto& /*scalars*/, auto& /*producers*/,
+                                   auto& /*slot_ids*/, auto& slots, auto& /*tails*/) noexcept {
+            const auto node = mint_dag_node<RegionNode>(alloc, frame);
+            init_region_node(frame, node, ops, content_hash, numerics);
+            for (PlanFigures const& planned_figures : figures) {
                 // The plan, its slots and the region are of the frame, so the
                 // stores link the plan of the region in its own arena.
-                if (is_planned) {
-                    frame.store(plan, &MemoryPlan::slots, slots);
-                    frame.store(made, &RegionNode::plan, plan);
-                }
+                const auto plan = frame.template make<MemoryPlan>(alloc);
+                BackgroundThread::write_plan_fields_(*plan, target, planned_figures);
+                frame.store(plan, &MemoryPlan::slots, slots);
+                frame.store(node, &RegionNode::plan, plan);
             }
-            recompute_merkle(*made);
-            return made.weaken();
+            recompute_merkle(*node);
+            return node.weaken();
         });
-    const DagRef<RegionNode> region = built.at(::fixy::index<0>());
+    const DagRef<RegionNode> region = made.at(::fixy::index<0>());
     BuiltRegion parts{BuiltRegion::Parts{
-        .parcel = std::move(built.at(::fixy::index<1>())), .content_hash = content_hash, .numerics = numerics}};
+        .parcel = std::move(made.at(::fixy::index<1>())), .content_hash = content_hash, .numerics = numerics}};
 
     // The sweep reads the new region, and the region that its push took out of
     // the queue.  The build captures the queue and no part of this object, so
@@ -1453,7 +1461,39 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
     // The turns of the purge of the host (crucible/HostPurgeTurn.h).
     detail::HostPurgeTurn purge{ctx};
 
-    const auto publish_message = [&owner, &idle, &ctx](::fixy::Box<BgGraphPublish> item) noexcept {
+    // The packing in hand.  The stage takes no message before the publish of its
+    // region, so the regions and the markers keep their order.
+    using detail::bg_pipeline::RunningPacking;
+    ::fixy::Option<RunningPacking> running{};
+    // Keeps a packing that is not finished, or publishes the region.
+    const auto keep_or_publish = [&owner, &ctx, &running](RegionPacker::Step packed, StreamPoint reset_point,
+                                                          IterationDetector::ForwardOwner forward) noexcept {
+        std::move(packed).match(
+            [&running, reset_point, forward](PlanPacking packing) noexcept {
+                running.fill(
+                    RunningPacking{.packing = std::move(packing), .reset_point = reset_point, .forward = forward});
+            },
+            [&owner, &ctx, reset_point, forward](PlannedRegion planned) noexcept {
+                owner.publish_region(ctx, PublishStage{}, std::move(planned), reset_point, forward);
+            });
+    };
+    // Takes one step of the packing in hand.  A reset makes its region stale, and the
+    // memory of the region then ends here.
+    const auto pack_on = [&owner, &ctx, &running, &keep_or_publish]() noexcept {
+        RunningPacking in_hand = running.take().expect("the stage tests for a packing in hand");
+        if (in_hand.reset_point != owner.requested_reset()) return StageStep::Next;
+        owner.provision_meta_log(PublishStage{});
+        const ::foundation::effects::cap::Nondet nondet =
+            ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx);
+        keep_or_publish(
+            RegionPacker::step(std::move(in_hand.packing), ctx.cap().alloc, nondet,
+                               ::fixy::time::SpinDeadline::after(nondet, detail::bg_pipeline::kPackingStep)),
+            in_hand.reset_point, in_hand.forward);
+        return StageStep::Next;
+    };
+
+    const auto publish_message = [&owner, &idle, &ctx,
+                                  &keep_or_publish](::fixy::Box<BgGraphPublish> item) noexcept {
         idle.reset();
 
         // The stage takes the message out of its Box, so it holds the message
@@ -1464,7 +1504,7 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
 
         return std::move(message.payload)
             .match(
-                [&owner, &ctx, reset_point, forward](BuiltRegion::Parts parts) noexcept {
+                [&owner, &ctx, &keep_or_publish, reset_point, forward](BuiltRegion::Parts parts) noexcept {
                     // The producer requested a reset at a point after the ops of
                     // this region, so the region describes the shape that failed
                     // to replay.  Publishing it would hand that shape back to a
@@ -1477,7 +1517,12 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
                     // takes a region.  The region memory frees when its parts end
                     // here.
                     if (reset_point != owner.requested_reset()) return StageStep::Next;
-                    owner.publish_region(ctx, PublishStage{}, std::move(parts), reset_point, forward);
+                    // A region with no room in the store gets no packing.
+                    if (!owner.has_room_after_sweep_(PublishStage{})) [[unlikely]] {
+                        ++owner.regions_dropped_full_;
+                        return StageStep::Next;
+                    }
+                    keep_or_publish(RegionPacker::start(ctx.cap().alloc, std::move(parts)), reset_point, forward);
                     return StageStep::Next;
                 },
                 [&owner, &ctx](BgGraphCommit commit) noexcept {
@@ -1532,11 +1577,15 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
     StageStep step = StageStep::Next;
     while (step != StageStep::End) {
         owner.serve_owner_mailbox_(PublishStage{});
-        // The receive wakes the build stage when that stage waits for room.
-        Received received =
-            stashed.is_some() ? stashed.take().expect("the stage kept a receive of its park") : in.try_receive(ctx);
-        step = std::move(received).match(publish_message, park, end);
-        // Each message ends a batch of the publish stage.
+        if (running.is_some()) {
+            step = pack_on();
+        } else {
+            // The receive wakes the build stage when that stage waits for room.
+            step = (stashed.is_some() ? stashed.take().expect("the stage kept a receive of its park")
+                                      : in.try_receive(ctx))
+                       .match(publish_message, park, end);
+        }
+        // Each message and each step of a packing ends a batch of the publish stage.
         detail::bg_pipeline::post_open_envelopes(ctx);
         if (step == StageStep::Next) static_cast<void>(purge.take(ctx));
         if (step == StageStep::Park && !idle.spins(ctx)) {

@@ -336,8 +336,6 @@ void bench_phases_toplevel(BackgroundThread::TraceBuildState& state, BackgroundT
     const ::fixy::ArenaBlockSize arena_block = compute_trace_block(trace);
     const double nspc = bench::Timer::ns_per_cycle();
     TraceScratch scratch{arena_block};
-    // The packing of each plan takes its tree of the tops from this scratch.
-    PlanScratch plan_scratch{arena_block};
     const MetaLogConsumerView log = meta_log.view();
 
     // Warmup: 5 full pipeline runs to hit the cache.
@@ -436,17 +434,13 @@ void bench_phases_toplevel(BackgroundThread::TraceBuildState& state, BackgroundT
 
             // The plan is in the arena of the slots.
             const DagRef<MemoryPlan> plan_storage = slot_arena.make<MemoryPlan>(A);
-            ns_memplan += plan_scratch.arena.with_epoch(
-                [target, plan_storage, &slots_run, nspc](PlanScratch::Epoch& epoch) noexcept {
-                    const uint64_t t0 = bench::rdtsc_start();
-                    const DagRef<MemoryPlan> plan =
-                        BackgroundThread::compute_memory_plan(A, target, plan_storage, epoch, slots_run)
-                            .expect("the slots of the bench fit in 64 bits");
-                    const uint64_t t1 = bench::rdtsc_end();
+            const uint64_t t0 = bench::rdtsc_start();
+            const DagRef<MemoryPlan> plan = BackgroundThread::compute_memory_plan(A, target, plan_storage, slots_run)
+                                                .expect("the slots of the bench fit in 64 bits");
+            const uint64_t t1 = bench::rdtsc_end();
 
-                    bench::do_not_optimize(plan);
-                    return static_cast<double>(t1 - t0) * nspc;
-                });
+            bench::do_not_optimize(plan);
+            ns_memplan += static_cast<double>(t1 - t0) * nspc;
         }
 
         const double ns_other = total_ns - ns_csr - ns_memplan;

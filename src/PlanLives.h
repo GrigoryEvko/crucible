@@ -67,35 +67,43 @@ struct OpLife {
 // `whole` holds the highest top that a raise gave to all ops of an inner node.
 // A raise writes only the nodes that split its life and the nodes above its two
 // ends.  Complexity: O(log ops) for each call.
+//
+// The tops own the two arrays: `most` has twice the count of `whole`, which is a
+// power of two and at least the count of the ops.  So a packing in steps keeps its
+// tops from one step to the next.
 class OpTops {
-    ::fixy::View<uint64_t> most_;
-    ::fixy::View<uint64_t> whole_;
+    ::fixy::HeapArray<uint64_t> most_;
+    ::fixy::HeapArray<uint64_t> whole_;
 
     [[nodiscard]] uint32_t first_leaf_() const noexcept {
         return ::fixy::narrow<uint32_t>(whole_.size()).expect("the leaves are at most kMaxPlanOps");
     }
 
-    static void raise_(uint64_t& held, uint64_t top) noexcept { held = ::fixy::max(held, top); }
+    [[nodiscard]] static uint64_t top_of_(::fixy::HeapArray<uint64_t> const& tops, uint32_t node) noexcept {
+        return detail::csr_element_(tops.view(), node);
+    }
 
-    void raise_node_(uint32_t node, uint64_t top) const noexcept {
-        raise_(detail::csr_element_(most_, node), top);
-        if (node < first_leaf_()) raise_(detail::csr_element_(whole_, node), top);
+    static void raise_(::fixy::HeapArray<uint64_t>& tops, uint32_t node, uint64_t top) noexcept {
+        if (top_of_(tops, node) < top) tops.set(node, top);
+    }
+
+    void raise_node_(uint32_t node, uint64_t top) noexcept {
+        raise_(most_, node, top);
+        if (node < first_leaf_()) raise_(whole_, node, top);
     }
 
     // The lowest top at an op of the node, from the raises of the node and of the nodes
     // below it.  The depth of the calls is the height of the node, at most 18.
     [[nodiscard]] uint64_t lowest_below_(uint32_t node) const noexcept {
-        if (node >= first_leaf_()) return detail::csr_element_(most_, node);
+        if (node >= first_leaf_()) return top_of_(most_, node);
         const uint64_t lowest = ::fixy::min(lowest_below_(2 * node), lowest_below_(2 * node + 1));
-        return ::fixy::max(lowest, detail::csr_element_(whole_, node));
+        return ::fixy::max(lowest, top_of_(whole_, node));
     }
 
 public:
-    // The two arrays hold zeros, and `most` has twice the count of `whole`,
-    // which is a power of two and at least the count of the ops.
-    OpTops(::fixy::View<uint64_t> most, ::fixy::View<uint64_t> whole) noexcept : most_{most}, whole_{whole} {
-        CRUCIBLE_PRE(most.size() == 2 * whole.size());
-    }
+    // The tops of num_ops ops, each at zero.  num_ops is from 1 to kMaxPlanOps.
+    // Complexity: O(ops).
+    OpTops(::foundation::effects::Alloc alloc, uint32_t num_ops) noexcept;
 
     // The highest top at an op of the life.
     [[nodiscard]] uint64_t highest_over(OpLife life) const noexcept {
@@ -103,12 +111,12 @@ public:
         uint32_t low = first_leaf_() + life.birth;
         uint32_t end = first_leaf_() + life.death + 1;
         for (uint32_t node = low / 2; node != 0; node /= 2)
-            raise_(highest, detail::csr_element_(whole_, node));
+            highest = ::fixy::max(highest, top_of_(whole_, node));
         for (uint32_t node = (end - 1) / 2; node != 0; node /= 2)
-            raise_(highest, detail::csr_element_(whole_, node));
+            highest = ::fixy::max(highest, top_of_(whole_, node));
         for (; low < end; low /= 2, end /= 2) {
-            if (low % 2 == 1) raise_(highest, detail::csr_element_(most_, low++));
-            if (end % 2 == 1) raise_(highest, detail::csr_element_(most_, --end));
+            if (low % 2 == 1) highest = ::fixy::max(highest, top_of_(most_, low++));
+            if (end % 2 == 1) highest = ::fixy::max(highest, top_of_(most_, --end));
         }
         return highest;
     }
@@ -121,18 +129,18 @@ public:
         if (stretch >= first) return 0;
         uint64_t lowest = lowest_below_(first + stretch);
         for (uint32_t node = (first + stretch) / 2; node != 0; node /= 2)
-            raise_(lowest, detail::csr_element_(whole_, node));
+            lowest = ::fixy::max(lowest, top_of_(whole_, node));
         return lowest;
     }
 
     // Gives each op of the life a top of at least `top`.
-    void raise(OpLife life, uint64_t top) const noexcept {
+    void raise(OpLife life, uint64_t top) noexcept {
         uint32_t low = first_leaf_() + life.birth;
         uint32_t end = first_leaf_() + life.death + 1;
         for (uint32_t node = low / 2; node != 0; node /= 2)
-            raise_(detail::csr_element_(most_, node), top);
+            raise_(most_, node, top);
         for (uint32_t node = (end - 1) / 2; node != 0; node /= 2)
-            raise_(detail::csr_element_(most_, node), top);
+            raise_(most_, node, top);
         for (; low < end; low /= 2, end /= 2) {
             if (low % 2 == 1) raise_node_(low++, top);
             if (end % 2 == 1) raise_node_(--end, top);
@@ -140,14 +148,8 @@ public:
     }
 
     // Takes each top back.  Complexity: O(ops).
-    void clear() const noexcept {
-        ::fixy::fill(most_, uint64_t{0});
-        ::fixy::fill(whole_, uint64_t{0});
-    }
+    void clear() noexcept;
 };
-
-// The count of the leaves of an OpTops of num_ops ops, from 1 to kMaxPlanOps.
-[[nodiscard]] uint32_t count_leaves(uint32_t num_ops) noexcept;
 
 using SlotIds = ::fixy::HeapArray<uint32_t>;
 
@@ -176,7 +178,9 @@ void sort_ids(::foundation::effects::Alloc alloc, SlotIds& ids, IsBefore is_befo
 void sort_by_offset(::foundation::effects::Alloc alloc, SlotIds& ids, ::fixy::View<TensorSlot const> slots) noexcept;
 
 // True when no two slots of the ids with overlapping lives share a byte.  The
-// ids stand in the order of the offsets, and tops holds no top.
+// ids stand in the order of the offsets, and tops holds no top.  A caller can
+// give the ids in windows, one after the other, with the tops of the windows
+// before.
 //
 // Take two such slots.  The one that comes later meets the end of the earlier
 // one in the highest top over its life, because the lives have an op in common.
@@ -184,6 +188,6 @@ void sort_by_offset(::foundation::effects::Alloc alloc, SlotIds& ids, ::fixy::Vi
 // not fit in 64 bits is no slot of a pool, and the test fails.  Complexity:
 // O(n log ops).
 [[nodiscard]] bool are_lives_apart(::fixy::View<TensorSlot const> slots, ::fixy::View<uint32_t const> ids_by_offset,
-                                   OpTops tops) noexcept;
+                                   OpTops& tops) noexcept;
 
 }  // namespace crucible::plan_lives

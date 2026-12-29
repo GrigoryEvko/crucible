@@ -1,8 +1,8 @@
 #pragma once
 
 // The placed slots of one round of the packing of a memory plan, and the search
-// for the lowest free offset beside them.  Only
-// src/BackgroundThreadMemoryPlan.cpp includes this header.
+// for the lowest free offset beside them.  Only src/PlanPacking.h includes this
+// header.
 //
 // The search has one answer: the lowest offset, from a lower bound on, at which no
 // placed slot of an overlapping life holds one of the bytes.  So the two parts here
@@ -138,7 +138,7 @@ public:
     // Starts the floors of the next round.  No slot of that round goes below a top of the
     // rounds before, so each unit below the lowest top of a stretch counts as taken.
     // Complexity: O(ops).
-    void start_at(plan_lives::OpTops tops) noexcept {
+    void start_at(plan_lives::OpTops const& tops) noexcept {
         for (uint32_t stretch = 0; stretch < kStretches; ++stretch)
             floors_.set(place_of_(stretch), units_of(tops.lowest_in(stretch, shift_)));
     }
@@ -160,9 +160,12 @@ private:
 template <class RowRun, class HeadRun>
 class PlacedBlocks {
 public:
-    PlacedBlocks(RowRun rows, HeadRun heads) noexcept : rows_{std::move(rows)}, heads_{std::move(heads)} {}
+    // The first block_count heads of the run are the blocks of the round, as block_count()
+    // of an earlier object over the same two runs gave them, or zero for an empty round.
+    PlacedBlocks(RowRun rows, HeadRun heads, std::size_t block_count) noexcept
+        : rows_{std::move(rows)}, heads_{std::move(heads)}, block_count_{block_count} {}
 
-    void clear() noexcept { block_count_ = 0; }
+    [[nodiscard]] std::size_t block_count() const noexcept { return block_count_; }
 
     // The lowest offset from low on at which span units are free over the whole life.
     // Complexity: O(the blocks) for the heads, and O(kBlockSlots) for each block that the

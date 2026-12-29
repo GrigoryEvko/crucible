@@ -1,7 +1,6 @@
 // The bodies of crucible/PlanLoad.h: the load of a memory plan, and the proof
-// that no two slots with overlapping lives share a byte.  The scratch of
-// crucible/PlanScratch.h and the shared bodies of src/PlanLives.h stand here
-// too.
+// that no two slots with overlapping lives share a byte.  The shared bodies of
+// src/PlanLives.h stand here too.
 //
 // This unit belongs to the library of the store, because the load of a region
 // proves its plan.  The packing of src/BackgroundThreadMemoryPlan.cpp proves
@@ -11,12 +10,11 @@
 
 #include "PlanLives.h"
 
-#include <crucible/PlanScratch.h>
 #include <fixy/Core.h>
-#include <fixy/EpochArena.h>
 
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 
 namespace crucible {
 
@@ -31,8 +29,16 @@ namespace {
 
 }  // namespace
 
-uint32_t count_leaves(uint32_t num_ops) noexcept {
-    return ::fixy::bit_ceil(num_ops).expect("a plan covers at most kMaxPlanOps ops");
+OpTops::OpTops(::foundation::effects::Alloc alloc, uint32_t num_ops) noexcept {
+    const uint32_t leaves = ::fixy::bit_ceil(num_ops).expect("a plan covers at most kMaxPlanOps ops");
+    most_ = ::fixy::mint_heap_array(alloc, ::fixy::HeapCount<uint64_t>::of_width(2 * leaves), uint64_t{0});
+    whole_ = ::fixy::mint_heap_array(alloc, ::fixy::HeapCount<uint64_t>::of_width(leaves), uint64_t{0});
+}
+
+void OpTops::clear() noexcept {
+    const auto fill_with_zeros = [](auto run) noexcept { ::fixy::fill(std::move(run), uint64_t{0}); };
+    most_ = ::fixy::with_mut(std::move(most_), fill_with_zeros);
+    whole_ = ::fixy::with_mut(std::move(whole_), fill_with_zeros);
 }
 
 SlotIds ids_of_pool_slots(::foundation::effects::Alloc alloc, ::fixy::View<TensorSlot const> slots) noexcept {
@@ -58,13 +64,13 @@ void sort_by_offset(::foundation::effects::Alloc alloc, SlotIds& ids, ::fixy::Vi
 }
 
 bool are_lives_apart(::fixy::View<TensorSlot const> slots, ::fixy::View<uint32_t const> ids_by_offset,
-                     OpTops tops) noexcept {
+                     OpTops& tops) noexcept {
     for (uint32_t const id : ids_by_offset) {
         TensorSlot const& slot = slot_of(slots, id);
         if (tops.highest_over(life_of(slot)) > slot.offset_bytes) return false;
         const bool has_end = ::fixy::checked_add(slot.offset_bytes, slot.nbytes)
                                  .match(
-                                     [&slot, tops](uint64_t end) noexcept {
+                                     [&slot, &tops](uint64_t end) noexcept {
                                          tops.raise(life_of(slot), end);
                                          return true;
                                      },
@@ -79,7 +85,6 @@ bool are_lives_apart(::fixy::View<TensorSlot const> slots, ::fixy::View<uint32_t
 namespace {
 
 using plan_lives::are_lives_apart;
-using plan_lives::count_leaves;
 using plan_lives::find_span;
 using plan_lives::ids_of_pool_slots;
 using plan_lives::kMaxPlanOps;
@@ -111,19 +116,6 @@ void add_at(::fixy::HeapArray<uint64_t>& words, uint32_t op, uint64_t bytes) noe
 }
 
 }  // namespace
-
-// The bytes of one plan epoch: the two arrays of an OpTops of the longest plan.
-// The packing and its proof use the same two arrays, one after the other.
-// Complexity: compile time only.
-consteval ::fixy::ByteCount PlanScratch::Arena::epoch_budget() noexcept {
-    constexpr std::size_t leaves = kMaxPlanOps;
-    std::size_t const most = ::fixy::epoch_run_bytes<uint64_t>(::fixy::strict_mul(std::size_t{2}, leaves));
-    std::size_t const whole = ::fixy::epoch_run_bytes<uint64_t>(leaves);
-    return ::fixy::ByteCount{::fixy::strict_add(most, whole)};
-}
-
-PlanScratch::PlanScratch(::fixy::ArenaBlockSize first_step) noexcept
-    : arena{::fixy::mint_epoch_arena<Arena>(first_step)} {}
 
 ::fixy::Result<uint64_t, PlanFault> compute_plan_load(::foundation::effects::Alloc alloc,
                                                       ::fixy::View<TensorSlot const> slots) noexcept {
@@ -166,18 +158,8 @@ PlanScratch::PlanScratch(::fixy::ArenaBlockSize first_step) noexcept
     if (ids.size() == 0) return ::fixy::Unit{};
     sort_by_offset(alloc, ids, slots);
 
-    const uint32_t leaves = count_leaves(num_ops);
-    PlanScratch scratch{::fixy::Quantity<::fixy::unit::Byte, std::size_t>{std::size_t{1} << 16}};
-    const bool is_apart =
-        scratch.arena.with_epoch([alloc, slots, leaves, by_offset = ids.view()](PlanScratch::Epoch& epoch) noexcept {
-            auto most_run = epoch.array<uint64_t>(alloc, 2 * std::size_t{leaves}, 0)
-                                .expect("the budget holds the arrays of kMaxPlanOps ops");
-            auto whole_run =
-                epoch.array<uint64_t>(alloc, leaves, 0).expect("the budget holds the arrays of kMaxPlanOps ops");
-            // Plain Views of two arena runs: the Views carry no brand of the arena.
-            return are_lives_apart(slots, by_offset, OpTops{most_run.view(), whole_run.view()});
-        });
-    if (!is_apart) return ::fixy::err(PlanFault::SharedByte);
+    OpTops tops{alloc, num_ops};
+    if (!are_lives_apart(slots, ids.view(), tops)) return ::fixy::err(PlanFault::SharedByte);
     return ::fixy::Unit{};
 }
 

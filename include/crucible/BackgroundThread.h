@@ -18,7 +18,6 @@
 #include <crucible/IterationDetector.h>
 #include <crucible/MetaLog.h>
 #include <crucible/MerkleDag.h>
-#include <crucible/PlanScratch.h>
 #include <crucible/TraceGraph.h>
 #include <crucible/TraceRing.h>
 #include <fixy/Core.h>
@@ -65,8 +64,8 @@ using ::fixy::concurrent::operator""_us;
 // construction, and they stay for the life of the pipeline.  Vigil::Config
 // holds one, with these defaults.
 //
-//   scratch_retained  the bytes that can hold a frame in each of the two
-//                     scratch arenas when an epoch ends.  The end of an epoch
+//   scratch_retained  the bytes that can hold a frame in the scratch arena
+//                     of the build stage when an epoch ends.  The end of an epoch
 //                     gives back the frames of the pages past it that the
 //                     epoch touched, with one call of the kernel
 //                     (EpochArena::set_retained_limit)
@@ -569,6 +568,65 @@ struct BuiltTrace {
     using brand_type = TraceGraph::brand_type;
     TraceGraphRef graph;
     BuiltRegion::Parts region;
+};
+
+// What the packing of a memory plan gives beside the offsets of the slots: the
+// bytes of the pool, the count of the external slots, and the device of the
+// slots.  The device is the one of the first internal slot off the CPU, or the
+// CPU.
+struct PlanFigures {
+    uint64_t pool_bytes = 0;
+    uint32_t num_external = 0;
+    DeviceType device_type = DeviceType::CPU;
+    int8_t device_idx = -1;
+    ::fixy::FixedArray<uint8_t, 2> pad{};
+};
+
+// How PlannedRegion::pack runs the packing: in one step, or in a step for each
+// slot.  The two give the same offsets (src/PlanPacking.h).
+enum class PackingSteps : uint8_t {
+    whole,
+    one_slot,
+};
+
+// A built region after its packing.  With figures, each internal slot of the
+// region holds its offset, and the publish makes the memory plan from the
+// figures in constant time.  With no figures, the region has no slot, or the
+// planner refused its slots, and it gets no plan.
+//
+// Only the last step of a packing makes one (RegionPacker of src/PlanPacking.h).
+// So no code publishes a region whose packing is not finished, and the figures
+// are the ones of the slots beside them: no code puts them beside the parcel of
+// a second region.
+class PlannedRegion {
+public:
+    // Packs the slots of a built region.  A refused plan gives no figures, so
+    // the region stays on eager.  Complexity: the one of
+    // BackgroundThread::compute_memory_plan.
+    [[nodiscard]] static PlannedRegion pack(::foundation::effects::Alloc a, BuiltRegion::Parts built,
+                                            PackingSteps steps = PackingSteps::whole) noexcept;
+
+    // Takes the region apart into its parts and the figures of its slots, for
+    // the publish that makes its node.
+    [[nodiscard]] ::fixy::Record<BuiltRegion::Parts, ::fixy::Option<PlanFigures>> open() && noexcept {
+        return {std::move(parts_), figures_};
+    }
+
+    PlannedRegion(PlannedRegion&&) noexcept = default;
+    PlannedRegion& operator=(PlannedRegion&&) noexcept = default;
+    PlannedRegion(PlannedRegion const&) = delete("a region owns its arena alone: a copy would free the runs two times");
+    PlannedRegion&
+    operator=(PlannedRegion const&) = delete("a region owns its arena alone: a copy would free the runs two times");
+    ~PlannedRegion() = default;
+
+private:
+    friend struct RegionPacker;
+
+    explicit PlannedRegion(BuiltRegion::Parts&& parts, ::fixy::Option<PlanFigures> const& figures) noexcept
+        : parts_{std::move(parts)}, figures_{figures} {}
+
+    BuiltRegion::Parts parts_;
+    ::fixy::Option<PlanFigures> figures_{};
 };
 
 // The slots of the region store of a pipeline, as the domain of their keys
@@ -1349,8 +1407,9 @@ private:
     //   - The log also holds the region for two more publications: begin_tx
     //     keeps the slot of the active transaction and of the rollback target.
     //
-    // Cold path.  The caller spins while the publish stage finishes the
-    // publication in hand, which is bounded by one region build.  A thread
+    // Cold path.  The caller spins while the publish stage finishes its turn:
+    // a publication, or one step of a packing (kPackingStep and the sorts of
+    // src/PlanPacking.h).  It does not wait for a whole packing.  A thread
     // that holds the stage already, in a region callback or in a job, must
     // not call this: it would wait on itself, so the check ends the process in
     // each build.
@@ -1634,13 +1693,8 @@ private:
     // The build stage is the one writer.
     ::fixy::AtomicMonotonic<uint64_t> works_built_ = ::fixy::mint_atomic_monotonic<uint64_t>(0);
 
-    // The arena of the packing of each memory plan.  Only the publish stage
-    // uses it, and an epoch covers one publish.  The constructor sets its
-    // retained limit.
-    PlanScratch publish_scratch_{::fixy::Quantity<::fixy::unit::Byte, size_t>{size_t{1} << 20}};
-
-    // The retained limit of each of the two arenas.  Only the constructor
-    // writes it, so each thread reads it.
+    // The retained limit of the scratch arena of the build stage.  Only the
+    // constructor writes it, so each thread reads it.
     ::fixy::Quantity<::fixy::unit::Byte, size_t> const scratch_retained_limit_;
 
 public:
@@ -2384,17 +2438,22 @@ public:
     // stage, the thread of the consumer end.
     void provision_meta_log(PublishStage const& stage) CRUCIBLE_NO_THREAD_SAFETY;
 
-    // Makes the RegionNode and the memory plan of the region, publishes the
-    // region and gives its memory to the region store.  The context of the
-    // publish stage allocates the node and the plan, and is handed to the
-    // region callback, which runs on the same thread.  After the callback, the
-    // sweep releases each region that no holder names.  The record of the
-    // region carries reset_point and forward, the point and the model of its
-    // work.
-    void publish_region(MakeRegionCtx const& ctx, PublishStage const& stage, BuiltRegion::Parts parts,
+    // Makes the RegionNode of the region and its MemoryPlan from the figures of
+    // the packing, publishes the region and gives its memory to the region
+    // store.  The context of the publish stage allocates the node and the plan,
+    // and is handed to the region callback, which runs on the same thread.
+    // After the callback, the sweep releases each region that no holder names.
+    // The record of the region carries reset_point and forward, the point and
+    // the model of its work.
+    void publish_region(MakeRegionCtx const& ctx, PublishStage const& stage, PlannedRegion planned,
                         StreamPoint reset_point, IterationDetector::ForwardOwner forward) CRUCIBLE_NO_THREAD_SAFETY;
 
 private:
+    // Makes room in a full store with one sweep and fresh marks.  False when the
+    // sweep frees no slot, and the caller then discards its region.
+    // Complexity: O(1) with a free slot, and else the sweep (sweep_regions_).
+    [[nodiscard]] bool has_room_after_sweep_(PublishStage const& stage) CRUCIBLE_NO_THREAD_SAFETY;
+
     // The start of a Stopped handle or of a holder.  It seals the global schema
     // and kernel tables, and starts the pipeline thread on the ring and the
     // metadata log of the constructor.  The thread runs the pipeline under the
@@ -2463,7 +2522,7 @@ public:
     BackgroundThread& operator=(BackgroundThread&&) =
         delete("the pipeline thread reaches this object and its Refs to the two sides at one address");
 
-    // The retained limit of each of the two scratch arenas
+    // The retained limit of the scratch arena of the build stage
     // (PipelineLimits::scratch_retained).
     [[nodiscard]] ::fixy::Quantity<::fixy::unit::Byte, size_t> scratch_retained_limit() const noexcept {
         return scratch_retained_limit_;
@@ -2570,19 +2629,10 @@ public:
         [[nodiscard]] ::fixy::Quantity<::fixy::unit::Byte, size_t>
         region_bytes(PublishStage const& stage) const noexcept;
 
-        // The bytes that the scratch arena of the publish stage keeps able to
-        // hold a frame (EpochArena::retained_bytes).  A job of
-        // run_on_publish_stage writes the arena, so the read takes the proof
-        // of the publish stage.
-        [[nodiscard]] ::fixy::Quantity<::fixy::unit::Byte, size_t>
-        publish_scratch_retained_bytes(PublishStage const& /*stage*/) const noexcept {
-            return ::fixy::Quantity<::fixy::unit::Byte, size_t>{owner_.publish_scratch_.arena.retained_bytes()};
-        }
-
-        void publish_region(MakeRegionCtx const& ctx, PublishStage const& stage, BuiltRegion::Parts parts,
+        void publish_region(MakeRegionCtx const& ctx, PublishStage const& stage, PlannedRegion planned,
                             StreamPoint reset_point, IterationDetector::ForwardOwner forward)
             CRUCIBLE_NO_THREAD_SAFETY {
-            owner_.publish_region(ctx, stage, std::move(parts), reset_point, forward);
+            owner_.publish_region(ctx, stage, std::move(planned), reset_point, forward);
         }
 
         void release_meta_log(PublishStage const& stage, MetaIndex meta_floor) CRUCIBLE_NO_THREAD_SAFETY {
@@ -3144,11 +3194,11 @@ public:
         // A slot ends past the bytes that a pool takes
         // (PoolAllocator::kMaxPoolBytes).  The packing stops at that slot.
         PoolTooLarge,
-        // The ops of the slots pass the budget of the plan scratch
-        // (PlanScratch::Arena::epoch_budget).  The budget holds each op of a
-        // work of the record path, so only a trace of load_trace with more
-        // than IterationDetector::MAX_PERIOD ops gives it.
-        ScratchFull,
+        // The slots live over more ops than a plan covers (kMaxPlanOps of
+        // src/PlanLives.h).  That count holds each op of a work of the record
+        // path, so only a trace of load_trace with more than
+        // IterationDetector::MAX_PERIOD ops gives it.
+        OpCountTooLarge,
     };
 
     // The device that a memory plan is for: the rank, the size of the world
@@ -3171,6 +3221,9 @@ private:
         return PlanTarget{.rank = rank_, .world_size = world_size_, .device_capability = device_capability_};
     }
 
+    // Writes the fields of a plan for the target: each one but the slots.
+    static void write_plan_fields_(MemoryPlan& plan, PlanTarget const& target, PlanFigures const& figures) noexcept;
+
 public:
     // Gives each internal slot the lowest offset that is free over its whole
     // life, in one fixed order of the slots: the larger size first, then the
@@ -3187,9 +3240,9 @@ public:
     // The birth_op of each internal slot is at most its death_op, and the
     // death_op is at most UINT32_MAX - 3.  The function stops the process when
     // a slot breaks this rule, because such a slot has no life in ops.  The
-    // plan goes into plan_storage, a plan of a DAG arena, the tops of the
-    // packing go into scratch, and the result is plan_storage, or a
-    // PlanRefusal: a slot whose id is not its position, a span or an end of the
+    // plan goes into plan_storage, a plan of a DAG arena, the arrays of the
+    // packing live on the heap until its end, and the result is plan_storage,
+    // or a PlanRefusal: a slot whose id is not its position, a span or an end of the
     // pool that does not fit in 64 bits, or more slots or a larger pool than a
     // pool takes.  So each plan that the planner gives passes the
     // preconditions of PoolAllocator::init on the count of the slots and the
@@ -3199,7 +3252,7 @@ public:
     // plan (MemoryPlan::slots is a run slot of a frame).
     CRUCIBLE_UNSAFE_BUFFER_USAGE [[nodiscard]] static ::fixy::Result<DagRef<MemoryPlan>, PlanRefusal>
     compute_memory_plan(::foundation::effects::Alloc a, PlanTarget target, DagRef<MemoryPlan> plan_storage,
-                        PlanScratch::Epoch& scratch, ::fixy::ArenaRun<TensorSlot, DagArena> slots) noexcept;
+                        ::fixy::ArenaRun<TensorSlot, DagArena> slots) noexcept;
 
 private:
     // The stop hook of the pipeline thread (the thread of an owner of

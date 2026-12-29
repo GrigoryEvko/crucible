@@ -27,12 +27,8 @@ plan_in_frame(Marker alloc, DagFrame<Fresh>& frame, ::fixy::View<TensorSlot cons
             return *slots.get(at.value().raw()).expect("a position is below the count of the slots");
         });
     const DagFrameRef<MemoryPlan, Fresh> plan = frame.template make<MemoryPlan>(alloc);
-    PlanScratch scratch{::fixy::Quantity<::fixy::unit::Byte, std::size_t>{std::size_t{1} << 16}};
     ::fixy::Option<BackgroundThread::PlanRefusal> refusal =
-        scratch.arena.with_epoch([alloc, target, plan_storage = plan.weaken(),
-                                  slot_run = slots_run.weaken()](PlanScratch::Epoch& epoch) mutable noexcept {
-            return BackgroundThread::compute_memory_plan(alloc, target, plan_storage, epoch, slot_run).err();
-        });
+        BackgroundThread::compute_memory_plan(alloc, target, plan.weaken(), slots_run.weaken()).err();
     if (refusal.is_some()) {
         return ::fixy::err(static_cast<::fixy::Option<BackgroundThread::PlanRefusal>&&>(refusal).expect(
             "the test above found the refusal"));
