@@ -1,0 +1,35 @@
+// The program or GCC asks a constraint before a class is complete, and no code asks it again.
+// GCC remembers the early answer, so `List x;` is an error at the end of the unit, and the open
+// field is no finding.  A collection empties that memory, and then the field is a finding.
+
+namespace planted {
+
+template <class T>
+concept Whole = requires { sizeof(T); };
+
+template <class T>
+struct Slot {
+    Slot()
+        requires Whole<T>
+    = default;
+    explicit constexpr Slot(T* given) : next{given} {}
+    T* next = nullptr;
+};
+
+struct Node;
+static_assert(!__is_constructible(Slot<Node>));
+struct List {
+    Slot<Node> head;
+    int count;
+};
+struct Node {
+    int raw = 0;
+};
+
+int read(int turn) {
+    Node node;
+    List const list{Slot<Node>{&node}, turn};
+    return list.count + (list.head.next == nullptr);
+}
+
+}  // namespace planted

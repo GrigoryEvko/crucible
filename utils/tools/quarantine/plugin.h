@@ -274,12 +274,17 @@
 //         Only has_user_copy of linear.cpp and is_eligible of initializer.cpp call the
 //         first one.  has_user_copy asks for members whose constraints GCC read before.
 //         initializer.cpp asks both after the parse of the unit (state.is_unit_parsed),
-//         when no code of the program follows
+//         when no code of the program follows, and it drops each message of the first one
 //       * cxx_constant_value evaluates a call and makes each instance that the call
 //         needs.  Only the read of the key of a grant below calls it, for an immediate
 //         call that GCC evaluates in its next step
+//       * is_friend can put the arguments into a member template that is a friend.  Only
+//         initializer.cpp and niche.cpp call it, and no program is known where that matters
 //       * lazily_declare_fn, instantiate_decl and mark_used declare a member or make an
 //         instance.  The plugin calls none of them
+//     A use of a class changes some of its flags: CLASSTYPE_LAZY_DEFAULT_CTOR and the other
+//     flags CLASSTYPE_LAZY_* say that GCC did not declare the member yet.  So do not read such
+//     a flag beside an answer that the plugin made earlier.  Keep the flag with the answer
 //
 // Each source includes this header before any other header, because the
 // headers of GCC rename some functions of the C library: the standard headers

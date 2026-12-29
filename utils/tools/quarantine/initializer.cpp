@@ -83,9 +83,14 @@
 //     (is_eligible).  The program can complete a class or specialize a template after an
 //     early question, and then the kept answer is wrong for the program.  So the rule asks
 //     only after the parse of the unit, and only for a class with a part that can be a
-//     finding.  When a class of its arguments is not complete there, the constraint counts
-//     as one that holds.  A constraint that the program never asks can still name a template
-//     that does not compile, and then GCC gives the error of that template.
+//     finding.  An error of GCC at that question goes to no person, because the program
+//     never asked it, and the constraint then counts as one that does not hold (holds_now).
+//     The rule judges the answer at the end of the unit.  When the program asks a constraint
+//     before a class is complete, and the answer is a different one after it, a finding can
+//     come and go with a collection of GCC.  With the early answer in its memory GCC refuses
+//     `X x;` at the end, so the class gives no finding, also for an object from before.  After
+//     a collection GCC takes the later answer.  C++ calls a program with two answers to one
+//     constraint ill-formed, and no compiler has to say so.
 //
 // Errors
 //     Each finding is a compile error in each build and each mode
@@ -113,13 +118,13 @@ bool is_active = false;
 // The template of each class pattern that the unit defines.
 std::vector<tree> class_patterns;
 
-// The answers of the three questions about a complete class: cannot_start_bare,
-// keeps_a_bare_part and is_open_class.  Two fields can hold the same class, and that class
-// can do the same, so a walk with no kept answer visits a class one time for each path to
-// it.  Each answer comes only from what the source of the class states.  It does not read
-// what GCC computes on request, such as the deleted mark of a defaulted constructor, so
-// an answer does not depend on the code before it or on a collection.  The collection of
-// GCC can free a class, so on_marking drops each answer.
+// The answers of the questions about a complete class: cannot_start_bare, keeps_a_bare_part
+// and is_open_class.  Two fields can hold the same class, and that class can do the same, so
+// a walk with no kept answer visits a class one time for each path to it.  Each answer comes
+// from what the source of the class states, and from the constraint of a constructor at the
+// end of the unit.  It does not read what GCC computes on request, such as the deleted mark
+// of a defaulted constructor.  The collection of GCC can free a class, so on_marking drops
+// each answer.
 //
 // An answer that met a constraint before the end of the parse is open (is_eligible), and the
 // first question after the parse makes it again.
@@ -130,6 +135,15 @@ struct KeptAnswer {
 };
 std::unordered_map<tree, KeptAnswer<bool>> blocked_answers;
 std::unordered_map<tree, KeptAnswer<bool>> bare_part_answers;
+
+// What the walk of the open parts knows about the start of a class: the answer of
+// cannot_start_bare, or nothing, and then each class counts as one that starts bare.  The walk
+// with no answer reads no constraint, so it is the test before a question to GCC.
+enum class Start : std::uint8_t {
+    asked,
+    assumed,
+};
+template <Start Bare>
 std::unordered_map<tree, KeptAnswer<bool>> open_answers;
 
 // The kept answer of WALK for the complete class, or a new one.  A class holds no object
@@ -151,6 +165,7 @@ Answer answer_of(std::unordered_map<tree, KeptAnswer<Answer>>& answers, tree typ
     return answer;
 }
 
+template <Start Bare = Start::asked>
 bool leaves_open(tree type);
 bool has_part_that_blocks(tree type);
 
@@ -167,46 +182,47 @@ bool is_bare_field(tree field) {
 struct BareStart {
     tree constructor = NULL_TREE;
     bool is_ambiguous = false;
+    // True when GCC did not declare the constructor that it writes itself.  A use of the
+    // class declares it, so the flag of GCC goes into the answer beside the constructor.
+    bool is_lazy = false;
 };
 std::unordered_map<tree, KeptAnswer<BareStart>> starts;
 
-// True when ARGUMENTS, the arguments of a template, name a class that is not complete, also
-// inside a pack, an array or the arguments of a different template.  A trait of such a class
-// is an error, or an answer that the program does not see.  Complexity: linear in the
-// arguments, at each depth.
-bool has_incomplete_argument(tree arguments, int depth = 0) {
-    if (arguments == NULL_TREE || depth > kTypeDepth) {
-        return false;
-    }
-    for (int index = 0; index < TREE_VEC_LENGTH(arguments); ++index) {
-        tree argument = TREE_VEC_ELT(arguments, index);
-        if (argument == NULL_TREE) {
-            continue;
-        }
-        if (TREE_CODE(argument) == TREE_VEC || ARGUMENT_PACK_P(argument)) {
-            tree const row = TREE_CODE(argument) == TREE_VEC ? argument : ARGUMENT_PACK_ARGS(argument);
-            if (has_incomplete_argument(row, depth + 1)) {
-                return true;
-            }
-            continue;
-        }
-        argument = TYPE_P(argument) ? strip_array_types(argument) : argument;
-        if (CLASS_TYPE_P(argument)
-            && (!COMPLETE_TYPE_P(argument)
-                || (CLASSTYPE_TEMPLATE_INFO(argument) != NULL_TREE
-                    && has_incomplete_argument(CLASSTYPE_TI_ARGS(argument), depth + 1)))) {
-            return true;
-        }
-    }
-    return false;
+// A context of diagnostics that counts each message and has no output.  A buffer of GCC keeps
+// the messages from the person too, but it still formats each one for each output.  The output
+// of SARIF then ends the compile at a constraint whose name GCC cannot mangle.
+diagnostics::context& silent_context() {
+    static diagnostics::context* const silent = [] {
+        auto* const made = new diagnostics::context;
+        made->initialize(N_OPTS);
+        made->remove_all_output_sinks();
+        return made;
+    }();
+    return *silent;
 }
 
-// True when the constraint of a default constructor of the class holds, or when the
-// constructor has none.  This is the one question of the rule whose answer GCC keeps (the
-// questions to GCC).  Before the end of the parse the answer is open: the constraint counts
-// as one that holds, and the check waits (check_or_wait).  A constraint over an incomplete
-// class counts as one that holds too.
-bool is_eligible(tree function, tree type) {
+// True when the constraint of the function holds at this moment.  GCC gives an error when the
+// constraint does not compile for its arguments, such as a trait of a class that is not
+// complete, and when its answer changed since a question of the program.  `X x;` gives the
+// same error, so the constraint then does not hold, and the error goes to no person
+// (silent_context).  GCC turns off the warnings of the function after such an error, so
+// holds_now gives them the state from before.
+bool holds_now(tree function) {
+    bool const has_no_warnings = warning_suppressed_p(function);
+    diagnostics::context& silent = silent_context();
+    silent.diagnostic_count(diagnostics::kind::error) = 0;
+    diagnostics::context* const outer = std::exchange(global_dc, &silent);
+    bool const holds = constraints_satisfied_p(function);
+    global_dc = outer;
+    suppress_warning(function, all_warnings, has_no_warnings);
+    return holds && silent.diagnostic_count(diagnostics::kind::error) == 0;
+}
+
+// True when the constraint of a default constructor holds, or when the constructor has none.
+// This is the one question of the rule whose answer GCC keeps (the questions to GCC).  Before
+// the end of the parse the answer is open: the constraint counts as one that holds, and the
+// check waits (check_or_wait).
+bool is_eligible(tree function) {
     if (get_constraints(function) == NULL_TREE) {
         return true;
     }
@@ -214,18 +230,18 @@ bool is_eligible(tree function, tree type) {
         ++unread_parts;
         return true;
     }
-    return (CLASSTYPE_TEMPLATE_INFO(type) != NULL_TREE && has_incomplete_argument(CLASSTYPE_TI_ARGS(type)))
-        || constraints_satisfied_p(function);
+    return holds_now(function);
 }
 
 BareStart walk_for_a_start(tree type) {
     BareStart start;
+    start.is_lazy = CLASSTYPE_LAZY_DEFAULT_CTOR(type);
     for (ovl_iterator item(CLASSTYPE_CONSTRUCTORS(type)); item; ++item) {
         tree const constructor = *item;
         tree const function = STRIP_TEMPLATE(constructor);
         bool const is_template = TREE_CODE(constructor) == TEMPLATE_DECL;
         if (!default_ctor_p(function) || DECL_INHERITED_CTOR(function) != NULL_TREE
-            || (!is_template && !is_eligible(function, type))) {
+            || (!is_template && !is_eligible(function))) {
             continue;
         }
         if (start.constructor == NULL_TREE || TREE_CODE(start.constructor) == TEMPLATE_DECL) {
@@ -267,7 +283,7 @@ bool walk_for_a_block(tree type) {
     BareStart const start = bare_start_of(type);
     if (start.constructor == NULL_TREE) {
         // GCC declares a constructor of its own, or no constructor of the source applies.
-        return !CLASSTYPE_LAZY_DEFAULT_CTOR(type) || has_part_that_blocks(type);
+        return !start.is_lazy || has_part_that_blocks(type);
     }
     if (start.is_ambiguous || is_deleted_by_the_source(start.constructor)) {
         return true;
@@ -404,8 +420,9 @@ bool has_part_that_blocks(tree type) {
 
 // True when a default initialization of the complete class leaves a field or a base
 // open.
+template <Start Bare>
 bool walk_for_an_open_field(tree type) {
-    if (!type_has_non_user_provided_default_constructor(type) || cannot_start_bare(type)) {
+    if (!type_has_non_user_provided_default_constructor(type) || (Bare == Start::asked && cannot_start_bare(type))) {
         return false;
     }
     for (tree field = TYPE_FIELDS(type); field != NULL_TREE; field = DECL_CHAIN(field)) {
@@ -413,27 +430,29 @@ bool walk_for_an_open_field(tree type) {
             continue;
         }
         bool const is_base = DECL_FIELD_IS_BASE(field);
-        if ((is_base || is_bare_field(field)) && leaves_open(TREE_TYPE(field))) {
+        if ((is_base || is_bare_field(field)) && leaves_open<Bare>(TREE_TYPE(field))) {
             return true;
         }
     }
     return false;
 }
 
+template <Start Bare>
 bool is_open_class(tree type) {
     return TREE_CODE(type) != UNION_TYPE && !LAMBDA_TYPE_P(type) && COMPLETE_TYPE_P(type)
-        && answer_of(open_answers, type, walk_for_an_open_field);
+        && answer_of(open_answers<Bare>, type, walk_for_an_open_field<Bare>);
 }
 
 // True when a default initialization of the type leaves a byte with no value (the
 // open types).
+template <Start Bare>
 bool leaves_open(tree type) {
     type = strip_array_types(type);
     if (type == error_mark_node || TYPE_REF_P(type)) {
         return false;
     }
     if (CLASS_TYPE_P(type)) {
-        return is_open_class(TYPE_MAIN_VARIANT(type));
+        return is_open_class<Bare>(TYPE_MAIN_VARIANT(type));
     }
     return SCALAR_TYPE_P(type) || TREE_CODE(type) == VECTOR_TYPE;
 }
@@ -460,7 +479,7 @@ bool can_have_a_finding(tree type) {
     }
     for (tree field = TYPE_FIELDS(type); field != NULL_TREE; field = DECL_CHAIN(field)) {
         bool const is_part = TREE_CODE(field) == FIELD_DECL && (DECL_FIELD_IS_BASE(field) || is_bare_field(field));
-        if (is_part && keeps_a_bare_part(TREE_TYPE(field))) {
+        if (is_part && leaves_open<Start::assumed>(TREE_TYPE(field))) {
             return true;
         }
     }
@@ -685,11 +704,12 @@ void check_constructor(tree function, const BodyWrites& writes) {
         bool const is_base = TREE_CODE(field) == FIELD_DECL && DECL_FIELD_IS_BASE(field);
         bool const is_written = writes.written.count(field) != 0
                              || (is_base && writes.written_bases.count(TYPE_MAIN_VARIANT(TREE_TYPE(field))) != 0);
-        if ((is_base || is_bare_field(field)) && !is_written && keeps_a_bare_part(TREE_TYPE(field))) {
+        if ((is_base || is_bare_field(field)) && !is_written && leaves_open<Start::assumed>(TREE_TYPE(field))) {
             parts.push_back(field);
         }
     }
-    if (parts.empty()) {
+    // The first instance gives the finding of the line, so a later one prints no name.
+    if (parts.empty() || has_finding_at(Kind::open_field, place)) {
         return;
     }
     char const* const kind = DECL_COPY_CONSTRUCTOR_P(function) ? "copy constructor"
@@ -727,11 +747,11 @@ void check_locals(const BodyWrites& writes) {
         tree const type = strip_array_types(TREE_TYPE(local));
         if (TREE_STATIC(local) || DECL_EXTERNAL(local) || DECL_ARTIFICIAL(local) || DECL_NAME(local) == NULL_TREE
             || DECL_INITIAL(local) != NULL_TREE || is_name_of_a_part(local, writes.function) || CP_TYPE_CONST_P(type)
-            || writes.written.count(local) != 0 || !keeps_a_bare_part(type)) {
+            || writes.written.count(local) != 0 || !leaves_open<Start::assumed>(type)) {
             continue;
         }
         Place const place = place_of(DECL_SOURCE_LOCATION(local), Scope::tree);
-        if (place.file == nullptr) {
+        if (place.file == nullptr || has_finding_at(CLASS_TYPE_P(type) ? Kind::open_object : Kind::open_local, place)) {
             continue;
         }
         std::string const name = IDENTIFIER_POINTER(DECL_NAME(local));
@@ -770,7 +790,8 @@ void on_marking(void*, void*) {
     starts.clear();
     blocked_answers.clear();
     bare_part_answers.clear();
-    open_answers.clear();
+    open_answers<Start::asked>.clear();
+    open_answers<Start::assumed>.clear();
     class_patterns.erase(std::remove_if(class_patterns.begin(), class_patterns.end(),
                                         [](tree pattern) { return !ggc_marked_p(pattern); }),
                          class_patterns.end());

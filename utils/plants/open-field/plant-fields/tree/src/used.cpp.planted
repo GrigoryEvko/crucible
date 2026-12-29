@@ -1,0 +1,68 @@
+// Open fields beside a part whose constructor has a constraint, and beside a virtual base.  An
+// object in a body makes GCC declare the constructor of its class before the end of the unit.
+// Each finding comes with and without such an object.
+
+#include "../include/record.h"
+
+namespace planted {
+
+template <class T>
+concept OneWord = sizeof(T) == 4;
+
+template <class T>
+struct Cell {
+    Cell()
+        requires OneWord<T>
+    = default;
+    explicit constexpr Cell(T given) : value{given} {}
+    T value{};
+};
+
+struct Counter {
+    Cell<int> cell;
+    int count;
+};
+int read_counter() {
+    Counter counter;
+    return counter.count;
+}
+
+struct Filled {
+    Cell<int> cell;
+    int count;
+};
+
+// A strong number with a tag that no unit completes, and with an empty form.
+struct SlotTag;
+template <class Tag>
+struct Number {
+    unsigned raw = 0;
+};
+struct Slot {
+    Cell<Number<SlotTag>> number;
+    int count;
+};
+
+// The class between the holder and the record starts no virtual base.
+struct Given : virtual record_of_c {
+    Given() : record_of_c{} {}
+};
+struct Above : Given {};
+struct Holder {
+    Above part;
+    int count = 0;
+};
+struct ByConstructor {
+    ByConstructor() {}
+    Above part;
+};
+
+int read(int turn) {
+    Above above;
+    Filled const filled{Cell<int>{4}, turn};
+    Slot const slot{Cell<Number<SlotTag>>{}, turn};
+    Holder const holder{};
+    return above.size + filled.count + slot.count + holder.count + ByConstructor{}.part.size + read_counter();
+}
+
+}  // namespace planted

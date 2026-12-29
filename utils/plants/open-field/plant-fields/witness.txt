@@ -121,3 +121,37 @@ finding members open-field open-field src/members.cpp:13:15 | planted::Pool::Slo
 finding members open-field open-field src/members.cpp:17:15 | planted::Pool::Slot::Deeper::deeper of planted::Pool<int>::Slot<int>::Deeper<int>
 finding members open-field open-field src/members.cpp:22:12 | planted::Pool::Slot::address of planted::Pool<int>::Slot<int*>
 finding members open-field open-field src/members.cpp:27:15 | planted::Pool::Plain::Below::below of planted::Pool<int>::Plain::Below<int>
+
+# A use of the class before the end of the unit, a declared tag and a virtual base.  The
+# compile used_collected collects at each chance, and it gives the same lines.
+compile used src/used.cpp open-field=on errors=used
+exit used fail
+finding used quarantine region include/record.h:5:1 | C-HEADER[record-of-c](open-field)
+finding used quarantine opted-out include/record.h:7:9 | open-field record_of_c::size
+finding used quarantine opted-out include/record.h:8:9 | open-field record_of_c::offset
+finding used escape-doors public-member src/used.cpp:18:7 | planted::Cell::value
+finding used open-field open-field src/used.cpp:23:9 | planted::Counter::count
+finding used open-field open-object src/used.cpp:26:13 | counter of planted::Counter
+finding used open-field open-field src/used.cpp:32:9 | planted::Filled::count
+finding used open-field open-field src/used.cpp:43:9 | planted::Slot::count
+finding used escape-doors public-member src/used.cpp:47:8 | planted::Given via record_of_c::offset
+finding used escape-doors public-member src/used.cpp:47:8 | planted::Given via record_of_c::size
+finding used open-field open-field src/used.cpp:52:11 | planted::Holder::part
+finding used open-field open-field src/used.cpp:56:5 | planted::ByConstructor::part after this constructor
+finding used escape-doors public-member src/used.cpp:57:11 | planted::ByConstructor::part
+finding used open-field open-object src/used.cpp:61:11 | above of planted::Above
+compile used_collected src/used.cpp open-field=on findings=used errors=used
+flag used_collected --param ggc-min-expand=0 --param ggc-min-heapsize=0
+exit used_collected fail
+
+# The limit of the rule: a constraint that the program asks before its class is complete has
+# two answers, and the finding comes only after a collection (the questions to GCC of
+# utils/tools/quarantine/initializer.cpp).  GCC gives no error in the two compiles.
+compile asked src/asked.cpp open-field=on
+exit asked pass
+finding asked escape-doors public-member src/asked.cpp:16:8 | planted::Slot::next
+compile asked_collected src/asked.cpp open-field=on errors=asked_collected
+flag asked_collected --param ggc-min-expand=0 --param ggc-min-heapsize=0
+exit asked_collected fail
+finding asked_collected escape-doors public-member src/asked.cpp:16:8 | planted::Slot::next
+finding asked_collected open-field open-field src/asked.cpp:23:9 | planted::List::count

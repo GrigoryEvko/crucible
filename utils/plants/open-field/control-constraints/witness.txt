@@ -2,13 +2,22 @@
 # unit completes after the holder, a trait of GCC, a class that stays incomplete, a variable
 # template with a later specialization, and a nested class whose first values GCC reads at
 # the end of the outer class.  GCC keeps the first answer of a constraint, so a rule that
-# asks before the end of the unit makes a correct use fail.  The compile collected collects
-# at each chance, and it gives the same lines.  The two lines are of the rule escape-doors.
+# asks before the end of the unit makes a correct use fail.  Six more classes have a field with
+# no value beside a part that cannot start bare at the end of the unit: the question of the
+# rule gives an error of GCC there, and no person gets it.  The compile collected collects at
+# each chance, and it gives the same lines.  The lines are of the rule escape-doors.
 
 compile constraints src/constraints.cpp open-field=on
 exit constraints pass
 finding constraints escape-doors bare-door src/constraints.cpp:25:8 | planted::LateSize::next() const
 finding constraints escape-doors public-member src/constraints.cpp:87:30 | planted::HoldsBareNeverComplete::cell
+finding constraints escape-doors public-member src/constraints.cpp:188:13 | planted::Handle::at
+finding constraints escape-doors public-member src/constraints.cpp:200:28 | planted::Owner::at
+finding constraints escape-doors public-member src/constraints.cpp:222:7 | planted::Limited::value
+finding constraints escape-doors public-member src/constraints.cpp:240:8 | planted::EitherSize::next
+finding constraints escape-doors public-member src/constraints.cpp:254:9 | planted::WhileOpen::number
+finding constraints escape-doors public-member src/constraints.cpp:269:14 | planted::Number::raw
+finding constraints escape-doors public-member src/constraints.cpp:277:7 | planted::Kept::value
 compile collected src/constraints.cpp open-field=on findings=constraints
 flag collected --param ggc-min-expand=0 --param ggc-min-heapsize=0
 exit collected pass

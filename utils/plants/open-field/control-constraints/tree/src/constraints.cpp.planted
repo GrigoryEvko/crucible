@@ -173,6 +173,124 @@ inline int count_early(int turn) { return NamesEach{turn}.count(); }
 class LocalLater {};
 static_assert(!StartsQuietly<Bare<LocalLater>>);
 
+// Each class below has a field with no initializer beside a part that cannot start bare at the
+// end of the unit, so the field is no finding.  The question about the constraint gives an
+// error of GCC, or the answer changed since the question that GCC asked itself.  The program
+// never asks, so no error goes to a person.
+
+// The class behind a pointer argument, and a class that a complete argument only declares.
+template <class Pointer>
+struct Handle {
+    Handle()
+        requires StartsQuietly<__remove_pointer(Pointer)>
+    = default;
+    explicit Handle(Pointer given) : at{given} {}
+    Pointer at = nullptr;
+};
+struct BesideHandle {
+    Handle<NeverComplete*> handle;
+    int count;
+};
+template <class Traits>
+struct Owner {
+    Owner()
+        requires StartsQuietly<typename Traits::Impl>
+    = default;
+    explicit Owner(typename Traits::Impl* given) : at{given} {}
+    typename Traits::Impl* at = nullptr;
+};
+struct Hidden {
+    struct Impl;
+};
+struct BesideOwner {
+    Owner<Hidden> owner;
+    int count;
+};
+
+// A template that refuses the argument with a static_assert.
+template <class T>
+struct Limits {
+    static_assert(sizeof(T) >= 4, "a limit needs a word");
+    static constexpr bool starts_empty = true;
+};
+template <class T>
+struct Limited {
+    Limited()
+        requires(Limits<T>::starts_empty)
+    = default;
+    explicit constexpr Limited(T given) : value{given} {}
+    T value{};
+};
+struct BesideLimited {
+    Limited<char> flag;
+    int count;
+};
+
+// Two constructors with opposite constraints, which GCC asks at the end of the class, and a
+// constraint that holds only before the class is complete.
+template <class T>
+struct EitherSize {
+    EitherSize()
+        requires Whole<T>
+    = default;
+    EitherSize()
+        requires(!Whole<T>)
+        : next{nullptr} {}
+    explicit EitherSize(T* given) : next{given} {}
+    T* next = nullptr;
+};
+class PickedLater;
+struct BesideEither {
+    EitherSize<PickedLater> either;
+    int count;
+};
+class PickedLater {};
+template <class T>
+struct WhileOpen {
+    WhileOpen()
+        requires(!Whole<T>)
+    = default;
+    explicit WhileOpen(int given) : number{given} {}
+    int number = 0;
+};
+class ClosedLater;
+inline WhileOpen<ClosedLater> const first_open;
+struct BesideOpen {
+    WhileOpen<ClosedLater> open;
+    int count;
+};
+class ClosedLater {};
+
+// A strong number with a tag that no unit completes, and with no empty form.
+struct SlotTag;
+template <class Tag>
+struct Number {
+    explicit constexpr Number(unsigned given) : raw{given} {}
+    unsigned raw;
+};
+template <class T>
+struct Kept {
+    Kept()
+        requires StartsQuietly<T>
+    = default;
+    explicit constexpr Kept(T given) : value{given} {}
+    T value;
+};
+struct BesideNumber {
+    Kept<Number<SlotTag>> number;
+    int count;
+};
+
+int count_beside(int turn) {
+    BesideHandle const handle{Handle<NeverComplete*>{nullptr}, turn};
+    BesideOwner const owner{Owner<Hidden>{nullptr}, turn};
+    BesideLimited const limited{Limited<char>{'a'}, turn};
+    BesideEither const either{EitherSize<PickedLater>{nullptr}, turn};
+    BesideOpen const open{WhileOpen<ClosedLater>{turn}, turn};
+    BesideNumber const number{Kept<Number<SlotTag>>{Number<SlotTag>{4}}, turn};
+    return handle.count + owner.count + limited.count + either.count + open.count + number.count + first_open.number;
+}
+
 int read(int turn) {
     HoldsLateSize const link;
     SizedLater later;
@@ -181,7 +299,7 @@ int read(int turn) {
     Ring const ring;
     return link.is_empty() + NamesLateSize{&later}.is_empty() + cell.is_empty() + named.is_empty()
          + HoldsNeverComplete{nullptr}.is_empty() + (HoldsBareNeverComplete{turn}.cell.at() == nullptr)
-         + static_cast<int>(ring.at()) + count_early(turn);
+         + static_cast<int>(ring.at()) + count_early(turn) + count_beside(turn);
 }
 
 }  // namespace planted
