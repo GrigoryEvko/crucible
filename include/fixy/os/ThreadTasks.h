@@ -6,9 +6,9 @@
 // that frame.  run_thread_tasks starts one thread for each task, runs the task
 // on its thread, and joins each thread before it returns.  The door calls
 // pthread_create through fixy/os/RawThread.h, whose source is the one owner
-// of <pthread.h>, and it joins through the end word of each task and
-// pthread_join (the end of a thread).  It uses no std::thread, no mutex, no
-// condition variable and no thread key.  It joins with the cancellation of
+// of <pthread.h>, and it joins through pthread_join (the end of a thread).  It
+// uses no std::thread, no mutex, no condition variable and no thread key.  It
+// joins with the cancellation of
 // the calling thread off, so no call of the door is a cancellation point.  The
 // list of the caller holds each task, so the door allocates nothing.
 //

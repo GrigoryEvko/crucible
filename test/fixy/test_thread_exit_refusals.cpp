@@ -144,6 +144,8 @@ constinit ForeignSteps steps{};
 // The block of the main thread that a foreign thread releases, as its address.
 constexpr alloc::SizeClass kClassOfMessage = alloc::SizeClass::constant<4>();
 constinit alloc::AddressWord message{};
+// An address in the first pages of the process, where no window of an allocator lies.
+constexpr alloc::AddressWord kAddressOfNoWindow{std::uint64_t{1} << 12};
 
 void take_the_message() noexcept {
     message = ::foundation::heap::RawHeap::allocate(::foundation::effects::testing::test(),
@@ -511,7 +513,7 @@ void a_thread_with_no_heap_releases_through_each_door(TestRunnerCtx const& test)
         test,
         [] noexcept {
             run_with_no_heap<[] noexcept {
-                message = alloc::AddressWord{__builtin_bit_cast(std::uint64_t, &message)};
+                message = kAddressOfNoWindow;
                 release_the_message();
             }>();
         },
@@ -529,7 +531,7 @@ void a_release_with_no_allocator_ends_the_process(TestRunnerCtx const& test) {
     fp::Child child =
         fp::spawn_child(test, [&test](fp::ForkedChild const& forked) noexcept {
             CRUCIBLE_TEST_ASSERT(test, fp::limit_address_space(test, forked, core::ByteCount{std::size_t{0}}).is_ok());
-            message = alloc::AddressWord{__builtin_bit_cast(std::uint64_t, &message)};
+            message = kAddressOfNoWindow;
             release_the_message();
         }).expect("the test starts a child");
     require_death(test, fp::wait(std::move(child)).expect("the test waits for its child"),
