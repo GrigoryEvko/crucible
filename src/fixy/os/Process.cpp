@@ -1,7 +1,5 @@
-// The process doors of fixy (fixy/os/Process.h).  The identity door issues
-// the raw primitive of foundation/os/Syscall.h: the kernel gives the id of the
-// process and of the thread as a positive word and the effective user id as a
-// word that is not negative, and the three calls cannot fail.  The child door reads the
+// The process doors of fixy (fixy/os/Process.h) other than the identity door of
+// src/fixy/os/ProcessIdentity.cpp.  The child door reads the
 // output of a child and waits for it through the steps of
 // foundation/os/ChildProcess.h.  The trace door issues each ptrace call raw,
 // and this file is the one includer of <linux/ptrace.h>, which gives the
@@ -409,18 +407,6 @@ core::Result<ChildReport, os::Errno> end_trace_(TraceRun& run) noexcept {
         return core::err(std::move(read_error).value_or(os::Errno::eio));
     }
     return make_report(ring, run.end, run.wait_end);
-}
-
-ProcessId current_process_(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::getpid> key) noexcept {
-    return static_cast<ProcessId>(static_cast<std::uint32_t>(os::raw_syscall(::fixy::granted_call(key))));
-}
-
-ThreadId current_thread_(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::gettid> key) noexcept {
-    return static_cast<ThreadId>(static_cast<std::uint32_t>(os::raw_syscall(::fixy::granted_call(key))));
-}
-
-UserId current_user_(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::geteuid> key) noexcept {
-    return static_cast<UserId>(static_cast<std::uint32_t>(os::raw_syscall(::fixy::granted_call(key))));
 }
 
 // The flags word of pidfd_open is zero: a descriptor of the process, with the

@@ -5,7 +5,7 @@
 // Identity door
 //   The id of the calling process, the id of the calling thread and the
 //   effective user id of the process, as the kernel gives them.  The door file
-//   src/fixy/os/Process.cpp issues getpid, gettid and geteuid with the raw
+//   src/fixy/os/ProcessIdentity.cpp issues getpid, gettid and geteuid with the raw
 //   primitive of foundation/os/Syscall.h.  The three calls cannot fail.  Each
 //   read takes a context that admits the row of the family of the calls in the
 //   syscall catalog, the family of the reads of the process state.
@@ -243,7 +243,7 @@ namespace detail {
     return ProcessState::unknown;
 }
 
-// The calls of the door file.  Each one takes the key of its system call
+// The calls of the two door files.  Each one takes the key of its system call
 // (fixy/os/GrantKey.h).  current_user_ gives the effective user id of the
 // process (geteuid), which cannot fail.
 [[nodiscard]] ProcessId current_process_(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::getpid> key) noexcept;
