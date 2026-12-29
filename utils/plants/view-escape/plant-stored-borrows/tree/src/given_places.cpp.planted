@@ -1,0 +1,80 @@
+// A call, a step or an assignment gives the place of the store as a pointer or as a reference:
+// the arrow and the star of a Box, a member that gives the address of its part, a pointer
+// that the body steps on, an assigned pointer, a const member that gives a mutable part, and
+// a call that takes a const key beside the table of the caller.  A View of the own array of
+// the body goes into each place.
+#include <foundation/core/Array.h>
+#include <foundation/core/Owner.h>
+#include <foundation/core/Region.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using View = fc::View<int const>;
+using Numbers = fc::FixedArray<int, 4>;
+
+struct Notes {
+    View first{};
+    View second{};
+
+    View* point_first() noexcept { return &first; }
+    View& find(void const* key) noexcept { return key == this ? first : second; }
+};
+
+struct Cache {
+    mutable View last{};
+
+    View& slot() const noexcept { return last; }
+};
+
+View& find_in(Notes const& like, Notes& notes) noexcept { return like.first.size() == 0 ? notes.first : notes.second; }
+
+void store_behind_an_arrow(fc::Box<Notes>& box) noexcept {
+    Numbers const local{};
+    box->first = local.view();
+}
+
+void store_behind_a_star(fc::Box<Notes>& box) noexcept {
+    Numbers const local{};
+    (*box).first = local.view();
+}
+
+void store_behind_a_given_address(Notes& notes) noexcept {
+    Numbers const local{};
+    *notes.point_first() = local.view();
+}
+
+void store_and_step(View* place) noexcept {
+    Numbers const local{};
+    *place++ = local.view();
+}
+
+void step_and_store(View* place) noexcept {
+    Numbers const local{};
+    View& name = *++place;
+    name = local.view();
+}
+
+void store_behind_an_assignment(View& out) noexcept {
+    Numbers const local{};
+    View* place = nullptr;
+    *(place = &out) = local.view();
+}
+
+void store_in_a_mutable_part(Cache const& cache) noexcept {
+    Numbers const local{};
+    cache.slot() = local.view();
+}
+
+void store_beside_a_key(Notes& notes, void const* key) noexcept {
+    Numbers const local{};
+    notes.find(key) = local.view();
+}
+
+void store_beside_a_const_entry(Notes const& like, Notes& notes) noexcept {
+    Numbers const local{};
+    find_in(like, notes) = local.view();
+}
+
+}  // namespace planted

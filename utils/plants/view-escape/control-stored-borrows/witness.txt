@@ -65,6 +65,20 @@ compile borrows_by_value src/borrows_by_value.cpp
 flag borrows_by_value -freflection
 exit borrows_by_value pass
 
+# In the unit const_keys a call takes a local table and a const key of the caller, and it
+# gives a place of the table for a View of a local: a pointer to const void, a View of bytes
+# and of entries, and a reference and a pointer to a const entry.  A walk that ignores the
+# const of a key takes the key for a place of the store.  The rule quarantine names each
+# pointer.
+
+compile const_keys src/const_keys.cpp
+flag const_keys -freflection
+exit const_keys pass
+finding const_keys quarantine raw-pointer-object src/const_keys.cpp:19:17 | key
+finding const_keys quarantine raw-pointer-object src/const_keys.cpp:27:29 | key
+finding const_keys quarantine raw-pointer-object src/const_keys.cpp:41:43 | like
+finding const_keys quarantine raw-pointer-object src/const_keys.cpp:43:49 | address
+
 # In the unit marked_values a mark on a parameter by value states that the callee keeps the
 # borrow of the View.  Each View that goes into a place of the caller names an array of the
 # caller or of static storage, and a View of a local goes into a local.  An object that

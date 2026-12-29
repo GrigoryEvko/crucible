@@ -208,6 +208,30 @@ finding borrows_by_value view-escape stored-borrow src/borrows_by_value.cpp:54:2
 finding borrows_by_value view-escape stored-borrow src/borrows_by_value.cpp:60:28 | borrow of the local local into the target of the parameter places
 finding borrows_by_value view-escape stored-borrow src/borrows_by_value.cpp:66:29 | borrow of the local local into the target of the capture place
 
+# In the unit given_places a call, a step or an assignment gives the place of the store: the
+# arrow (35) and the star (40) of a Box, a member that gives the address of its part (45), a
+# pointer that the body steps on after the store (50) and before it (56), an assigned
+# pointer (62), a const member that gives a mutable part (67), and a call that takes a const
+# key beside the object of the caller (72 and 77).  The rule quarantine names each pointer.
+compile given_places src/given_places.cpp errors=given_places
+flag given_places -freflection
+exit given_places fail
+finding given_places quarantine raw-pointer-object src/given_places.cpp:21:11 | point_first
+finding given_places quarantine raw-pointer-object src/given_places.cpp:22:28 | key
+finding given_places quarantine raw-pointer-object src/given_places.cpp:48:27 | place
+finding given_places quarantine raw-pointer-object src/given_places.cpp:53:27 | place
+finding given_places quarantine raw-pointer-object src/given_places.cpp:61:11 | place
+finding given_places quarantine raw-pointer-object src/given_places.cpp:70:51 | key
+finding given_places view-escape stored-borrow src/given_places.cpp:35:29 | borrow of the local local into the parameter box
+finding given_places view-escape stored-borrow src/given_places.cpp:40:31 | borrow of the local local into the parameter box
+finding given_places view-escape stored-borrow src/given_places.cpp:45:39 | borrow of the local local into the parameter notes
+finding given_places view-escape stored-borrow src/given_places.cpp:50:27 | borrow of the local local into the target of the parameter place
+finding given_places view-escape stored-borrow src/given_places.cpp:56:23 | borrow of the local local into the target of the parameter place
+finding given_places view-escape stored-borrow src/given_places.cpp:62:34 | borrow of the local local into the parameter out
+finding given_places view-escape stored-borrow src/given_places.cpp:67:31 | borrow of the local local into the parameter cache
+finding given_places view-escape stored-borrow src/given_places.cpp:72:34 | borrow of the local local into the parameter notes
+finding given_places view-escape stored-borrow src/given_places.cpp:77:39 | borrow of the local local into the parameter notes
+
 # In the unit marked_values a callee has no body in the unit, and a mark on its parameter
 # by value states that it keeps the borrow of the View.  A call gives it a View of a local
 # (24), the same View through a name (30), and a View for a member (35).  A reading that

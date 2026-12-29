@@ -1,0 +1,59 @@
+// A call takes a local table and a key of the caller, and it gives a place of the table.  A
+// View of a local goes into that place, which is correct.  Each key is const: a pointer to
+// const void, a View of bytes, a View of entries, a reference to a const View, and a
+// reference and a pointer to a const entry.  A place for writing cannot come from a const
+// object, so no key names the place.  An entry holds a pointer to const void, and that
+// pointer gives no place for writing either.
+#include <foundation/core/Array.h>
+#include <foundation/core/Region.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using View = fc::View<int const>;
+using Numbers = fc::FixedArray<int, 4>;
+
+struct Entry {
+    View kept{};
+    void const* key = nullptr;
+    unsigned long count = 0;
+};
+
+struct Table {
+    Entry left{};
+    Entry right{};
+
+    Entry& find(void const* key) noexcept { return left.key == key ? left : right; }
+    Entry& find_bytes(fc::View<unsigned char const> key) noexcept { return left.count == key.size() ? left : right; }
+    Entry& find_entry(Entry const& like) noexcept { return left.count == like.count ? left : right; }
+};
+
+View& slot_for(Entry& entry, View const& key) noexcept {
+    entry.count = key.size();
+    return entry.kept;
+}
+
+Entry& pick(Table& table, fc::View<Entry const> likes) noexcept {
+    return likes.size() == table.left.count ? table.left : table.right;
+}
+
+Entry& pick_by(Table& table, Entry const* like) noexcept { return like->count == 1 ? table.left : table.right; }
+
+unsigned long store_beside_each_key(void const* address, fc::View<unsigned char const> bytes, View const& view,
+                                    Entry const& entry, fc::View<Entry const> entries) noexcept {
+    Numbers const local{};
+    Table table{};
+    table.find(address).kept = local.view();
+    table.find(&entry).kept = local.view();
+    table.find_bytes(bytes).kept = local.view();
+    table.find_entry(entry).kept = local.view();
+    slot_for(table.left, view) = local.view();
+    pick(table, entries).kept = local.view();
+    pick_by(table, &entry).kept = local.view();
+    Entry& found = table.find(address);
+    found.kept = local.view();
+    return table.left.kept.size() + table.right.kept.size();
+}
+
+}  // namespace planted

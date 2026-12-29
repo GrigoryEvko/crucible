@@ -9,8 +9,8 @@
 // share an object would write 2 and 4, and a shard with no call would leave its ones.
 // The state lies in a capture, in a mutable member at a depth, behind an owner that the
 // copy constructor makes again, or in a member that the body names through a Ref.  The
-// last body keeps a Ref of its own local, and it writes the number that it kept before
-// that, which is 0.
+// last body keeps a Ref of a number, and it writes the number that it kept before that,
+// which is none, so it writes 0.
 
 #include <fixy/Core.h>
 #include <fixy/concurrent/Spawn.h>
@@ -41,7 +41,9 @@ struct[[= ::foundation::transfer::shareable{}]] StatedCalls {
 
     [[nodiscard]] int add_one() const noexcept { return ++count; }
 };
-// A cell that keeps a Ref of the local of a body.
+// The number whose Ref a body keeps.  It lives past each shard, and it is not 0.
+inline constexpr rig::SharedNumber kKeptNumber{};
+// A cell that keeps that Ref.
 struct Keeper {
     mutable core::Atomic<rig::Element> kept{rig::Element{core::none}};
 };
@@ -121,8 +123,7 @@ struct KeepsARefInABox {
         rig::Element const before = keeper->kept.load_acquire();
         write_calls(shard, before.match([](auto const& number) noexcept { return number->value.load_acquire(); },
                                         []() noexcept { return 0; }));
-        rig::SharedNumber const local{};
-        keeper->kept.store_release(core::some(core::to(local)));
+        keeper->kept.store_release(core::some(core::to(kKeptNumber)));
     }
 };
 
