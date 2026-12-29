@@ -6897,6 +6897,8 @@ fixy_test(test_endpoint)
 # A session over the ends of a merge channel runs to its exit, where each end comes back for its
 # close.  No door ends a session and drops a Resource that owes a consume.
 fixy_test(test_merge_session)
+fixy_test(test_merge_session_race)
+set_tests_properties(test_merge_session_race PROPERTIES PROCESSORS 16)
 fixy_neg_compile_test(neg_merge_session_detach_loses_the_producer
   "use of deleted function .void fixy::session::detail::handle_core<.*>::detach\\("
   "this door ends the session and drops its Resource, and the Resource owes a consume")
