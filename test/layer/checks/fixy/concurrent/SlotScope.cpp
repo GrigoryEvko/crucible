@@ -67,6 +67,41 @@ static_assert(!fits<GivesTheOuterEnd> && !fits<GivesTheInnerEnd>);
 static_assert(fits<HoldsNothing> && fits<HoldsNothing&> && fits<HoldsNothing const&> && fits<HoldsNothing const>);
 static_assert(fits<Function> && fits<Function&> && !fits<ThrowingFunction>);
 
+// A body takes each right by value or by an rvalue reference (the end of a right).  A body that takes
+// one by a reference to const can only look at it, whether the object has one list or some parts.
+template <class... Ways>
+struct BodyWith final {
+    void operator()(Inner&, Ways...) const noexcept;
+};
+using End = Inner::ProducerEnd;
+using Ends = Inner::Consumers;
+static_assert(fits<BodyWith<End, Ends>> && fits<BodyWith<End&&, Ends&&>>);
+static_assert(!fits<BodyWith<End const&, Ends>> && !fits<BodyWith<End, Ends const&>>);
+static_assert(!fits<BodyWith<End const&&, Ends>> && !fits<BodyWith<End, Ends const&&>>);
+template <class Rights, class Way>
+inline constexpr bool takes_rights = slot_scope::BodyCall<Rights>::template takes_each_part<BodyWith<Way>, Inner>();
+static_assert(takes_rights<Ends, Ends> && takes_rights<Ends, Ends&&> && !takes_rights<Ends, Ends const&>);
+// A part that copies is no linear right, so a body can look at it.
+static_assert(takes_rights<int, int const&>);
+// A class with a second call operator that only looks does not fit.  By value beside const&, the call
+// of the scope is ambiguous.  By && beside const&, the call selects the operator that takes, and the
+// scope refuses the class all the same.  A deleted operator for a name does not hide the look.
+struct TakesByValueOrLooks final {
+    void operator()(Inner&, End, Ends) const noexcept;
+    void operator()(Inner&, End const&, Ends) const noexcept;
+};
+struct TakesByRvalueOrLooks final {
+    void operator()(Inner&, End&&, Ends) const noexcept;
+    void operator()(Inner&, End const&, Ends) const noexcept;
+};
+struct LooksBesideADeletedName final {
+    void operator()(Inner&, End const&, Ends) const noexcept;
+    void operator()(Inner&, End&, Ends) const noexcept = delete;
+};
+static_assert(!std::is_invocable_v<TakesByValueOrLooks, Inner&, End, Ends> && !fits<TakesByValueOrLooks>);
+static_assert(std::is_invocable_v<TakesByRvalueOrLooks, Inner&, End, Ends> && !fits<TakesByRvalueOrLooks>);
+static_assert(std::is_invocable_v<LooksBesideADeletedName, Inner&, End, Ends> && !fits<LooksBesideADeletedName>);
+
 // An object gives exactly the rights that it states: the same parts in the same order, as the list or
 // as the Record of a RightList.
 template <class Stated, class Given>

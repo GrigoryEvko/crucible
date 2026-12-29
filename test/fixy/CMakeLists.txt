@@ -7449,11 +7449,14 @@ fixy_neg_compile_test(neg_count_latch_arrival_ends_in_its_option
 fixy_neg_compile_test(neg_count_latch_arrival_discarded
   "the code discards a temporary linear sum, so its payload can drop: .*temporary .foundation::core::Option<fixy::concurrent::LatchArrival<fixy::concurrent::CountLatch<fixy::concurrent::Spin, 2, .*>"
   "neg_count_latch_arrival_discarded\\.cpp:[0-9]+:[0-9]+: error")
-# The four scope mints of fixy/concurrent/SlotScope.h: a body leaves no value of the scope and
-# stores no borrow, and the context of a latch can wait.
+# The four scope mints of fixy/concurrent/SlotScope.h: a body leaves no value of the scope, stores no
+# borrow and takes each right by value, and the context of a latch can wait.
 fixy_neg_compile_test(neg_mint_count_latch_body_stores_the_latch
   "use of deleted function .void fixy::concurrent::mint_count_latch\\("
   "no capture of it can store a borrow outside the call")
+fixy_neg_compile_test(neg_mint_count_latch_body_looks_at_the_arrivals
+  "use of deleted function .void fixy::concurrent::mint_count_latch\\("
+  "It takes the object by reference and the list of the rights by value")
 fixy_neg_compile_test(neg_mint_count_latch_result_holds_the_arrivals
   "use of deleted function .void fixy::concurrent::mint_count_latch\\("
   "Its result holds no right and no borrow, because the object ends with the call")
@@ -7628,6 +7631,9 @@ fixy_neg_compile_test(neg_mint_broadcast_result_holds_the_producer
 fixy_neg_compile_test(neg_mint_broadcast_body_stores_the_channel
   "use of deleted function .void fixy::concurrent::mint_broadcast\\("
   "no capture of it can store a borrow outside the call")
+fixy_neg_compile_test(neg_mint_broadcast_body_looks_at_the_producer
+  "use of deleted function .void fixy::concurrent::mint_broadcast\\("
+  "It takes the object by reference and the list of the rights by value")
 fixy_neg_compile_test(neg_broadcast_of_a_box
   "required for the satisfaction of .BroadcastValue<T>. .with T = foundation::core::Box<int"
   "neg_broadcast_of_a_box\\.cpp:[0-9]+:[0-9]+: error")

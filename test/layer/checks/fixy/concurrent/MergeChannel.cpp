@@ -137,8 +137,8 @@ struct LastPush final {
     }
     return has_ended && items == 1;
 }
-// The body of the mint takes each end by value or by an rvalue reference, and it cannot only look at
-// one (the ends).  The channel with a pool has the same test for the pool.
+// The scope refuses a body that can only look at an end (the end of a right of
+// fixy/concurrent/SlotScope.h), in a channel with a pool too.
 using LateChannel = Late<Shape>::channel<CheckBrand>;
 using Pool = LateChannel::PoolEnd;
 template <class ConsumerWay, class ProducersWay>
@@ -152,9 +152,9 @@ struct LateBodyOf final {
 using Producers = CheckChannel::Producers;
 using LateConsumer = LateChannel::ConsumerEnd;
 template <class ConsumerWay, class ProducersWay>
-inline constexpr bool takes_ends = merge::takes_each_end<BodyOf<ConsumerWay, ProducersWay>, CheckChannel>();
+inline constexpr bool takes_ends = slot_scope::ScopeBody<BodyOf<ConsumerWay, ProducersWay>, CheckChannel>;
 template <class ConsumerWay, class PoolWay>
-inline constexpr bool takes_pool = merge::takes_each_end<LateBodyOf<ConsumerWay, PoolWay>, LateChannel>();
+inline constexpr bool takes_pool = slot_scope::ScopeBody<LateBodyOf<ConsumerWay, PoolWay>, LateChannel>;
 static_assert(takes_ends<Consumer, Producers> && takes_ends<Consumer&&, Producers&&>);
 static_assert(!takes_ends<Consumer const&, Producers> && !takes_ends<Consumer, Producers const&>);
 static_assert(takes_pool<LateConsumer, Pool> && takes_pool<LateConsumer&&, Pool&&>);

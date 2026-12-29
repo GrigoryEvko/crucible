@@ -45,6 +45,12 @@
 //   consumer gives the EndProof of the right (foundation/EndProof.h).
 //   run_beside_rights of fixy/os/ThreadTasks.h asks each thread for that
 //   proof, so a body that lets its right end on some path does not compile.
+//   The body of a scope takes each right by value.  A body that takes one by a
+//   reference to const can only look at it, and no rule would see the loss.  So a
+//   mint refuses that body, and also one that takes a right by auto&&.  A latch
+//   would wait for the lost arrival for ever.  At a barrier or a phaser nobody waits
+//   for a seat that no thread has, but a right that a body cannot consume is always
+//   a mistake.  So each mint has the same test.
 //   In other code, the rule must-consume counts a right, or the list of the
 //   rights, that a path leaves live or that the code discards.  Nothing sees a
 //   right that ends in a holder whose own && member returns early, in a member
@@ -78,6 +84,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <type_traits>
+#include <utility>
 
 namespace fixy::concurrent::detail::slot_scope {
 
@@ -159,34 +166,57 @@ struct CallResult<Body, Given...> final {
     using type = ::foundation::linear::once_result_t<Body, Given...>;
 };
 
-// The call of a body with an object and its rights (the object of a scope): the one
-// list of its rights, or each part of a Record in the order of the parts.
-template <class Rights>
-struct BodyCall final {
-    template <class Body, class Object>
-    using result_t = typename CallResult<Body, Object&, Rights>::type;
-    template <class Body, class Object>
-    static constexpr bool is_nothrow = is_nothrow_call_v<Body, Object&, Rights>;
-};
+// The call of a body with an object and the parts of its rights, each one as an argument.
 template <class... Parts>
-struct BodyCall<::foundation::core::Record<Parts...>> final {
+struct PartsCall {
     template <class Body, class Object>
     using result_t = typename CallResult<Body, Object&, Parts...>::type;
     template <class Body, class Object>
     static constexpr bool is_nothrow = is_nothrow_call_v<Body, Object&, Parts...>;
+
+    // True when the body accepts Way as the part at Place, with each other part from the scope.
+    template <class Body, class Object, std::size_t Place, class Way, std::size_t... At>
+    [[nodiscard]] static consteval bool accepts(std::index_sequence<At...> /*places*/) noexcept {
+        return is_nothrow_call_v<Body, Object&, std::conditional_t<At == Place, Way, Parts>...>;
+    }
+    // True when the body takes the part at Place from the scope (the end of a right).  A body that
+    // takes it by value or by an rvalue reference refuses its name and a const one, because a right
+    // does not copy.  A reference to const and auto&& accept the name.  The const test comes only
+    // after that, because an auto&& body that consumes a const part is an error inside the body.  A
+    // class with a second call operator for a name or for a const part is refused too, whichever one
+    // the call selects.  A part that copies is no linear right, so it has no test.
+    template <class Body, class Object, std::size_t Place, class Part>
+    [[nodiscard]] static consteval bool takes_part() noexcept {
+        using Places = std::index_sequence_for<Parts...>;
+        if constexpr (std::is_copy_constructible_v<Part>) {
+            return true;
+        } else if constexpr (accepts<Body, Object, Place, Part&>(Places{})) {
+            return false;
+        } else {
+            return !accepts<Body, Object, Place, Part const>(Places{});
+        }
+    }
+    template <class Body, class Object>
+    [[nodiscard]] static consteval bool takes_each_part() noexcept {
+        return []<std::size_t... At>(std::index_sequence<At...>) {
+            return (takes_part<Body, Object, At, Parts>() && ...);
+        }(std::index_sequence_for<Parts...>{});
+    }
 };
+
+// The call of a body with an object and its rights (the object of a scope): the one
+// list of its rights, or each part of a Record in the order of the parts.
+template <class Rights>
+struct BodyCall final : PartsCall<Rights> {};
+template <class... Parts>
+struct BodyCall<::foundation::core::Record<Parts...>> final : PartsCall<Parts...> {};
 
 // The rights of an object as a list of types (the object of a scope).  The value of
 // rights_of_each_slot is the Record of the same parts.
 template <class... Parts>
 struct RightList final {};
 template <class... Parts>
-struct BodyCall<RightList<Parts...>> final {
-    template <class Body, class Object>
-    using result_t = typename CallResult<Body, Object&, Parts...>::type;
-    template <class Body, class Object>
-    static constexpr bool is_nothrow = is_nothrow_call_v<Body, Object&, Parts...>;
-};
+struct BodyCall<RightList<Parts...>> final : PartsCall<Parts...> {};
 
 // The type of the value of rights_of_each_slot: the stated list itself, or the Record of a RightList.
 template <class Rights>
@@ -214,6 +244,7 @@ using body_result_t = typename BodyCall<typename Object::Rights>::template resul
 // body that the caller gives up can hold a linear value (the body of a scope).
 template <class Body, class Object>
 concept ScopeBody = BodyCall<typename Object::Rights>::template is_nothrow<Body, Object>
+                 && BodyCall<typename Object::Rights>::template takes_each_part<Body, Object>()
                  && ::foundation::core::StoresNoBorrowOutside<Body>;
 
 // Such a body whose result leaves the scope: void, or a value that holds no

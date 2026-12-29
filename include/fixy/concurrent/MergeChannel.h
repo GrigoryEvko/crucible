@@ -29,11 +29,9 @@
 //   run_beside_rights of fixy/os/ThreadTasks.h asks each thread for that proof, so a
 //   thread that keeps or loses its producer does not compile.  A producer goes from
 //   hand to hand by move, and the next holder goes on in the same lane.
-//   The body takes each end by value.  A body that takes one by a reference to const can
-//   only look at it, and no rule would see the loss.  So the mint refuses that body, and
-//   also one that takes an end by auto&&.
-//   No rule sees an end that ends in a holder whose own && member returns early (the end
-//   of a right of fixy/concurrent/SlotScope.h).  A lost producer keeps the count above
+//   The body takes each end by value, and the mint refuses a body that can only look at
+//   one (the end of a right of fixy/concurrent/SlotScope.h).  No rule sees an end that
+//   ends in a holder whose own && member returns early.  A lost producer keeps the count above
 //   zero, so the consumer gets no end.  A lost consumer stores no end, so the items in the
 //   lanes reach nobody, and a send into a full lane answers LaneFull for ever.  When the
 //   body then returns, the mint ends the process, because a thread with the lost end could
@@ -915,33 +913,9 @@ struct MergeOf final {
     using late_channel = MergeChannel<T, Cells, Most, Brand, Joins::while_a_pool_lives>;
 };
 
-namespace detail::merge {
-
-// True when the body takes each end from the scope (the ends).  Each test gives the body one end by
-// its name.  A body that takes that end by value or by an rvalue reference refuses it, because an end
-// does not copy.  A body that takes it by a reference to const or by auto&& accepts it.  The test
-// compiles a body by value one time, as the call does, so it costs nothing there.
-template <class Body, class Channel>
-[[nodiscard]] consteval bool takes_each_end() noexcept {
-    using Consumer = typename Channel::ConsumerEnd;
-    using Producers = typename Channel::Producers;
-    if constexpr (Channel::has_pool) {
-        using Pool = typename Channel::PoolEnd;
-        return !slot_scope::is_nothrow_call_v<Body, Channel&, Consumer&, Producers, Pool>
-            && !slot_scope::is_nothrow_call_v<Body, Channel&, Consumer, Producers&, Pool>
-            && !slot_scope::is_nothrow_call_v<Body, Channel&, Consumer, Producers, Pool&>;
-    } else {
-        return !slot_scope::is_nothrow_call_v<Body, Channel&, Consumer&, Producers>
-            && !slot_scope::is_nothrow_call_v<Body, Channel&, Consumer, Producers&>;
-    }
-}
-
-}  // namespace detail::merge
-
-// A shape of a merge channel, and a body that fits the scope of its channel and takes each end.
+// A shape of a merge channel, and a body that fits the scope of its channel.
 template <class Shape, class Body, class Brand>
-concept MergeBody = detail::slot_scope::BodyLeavesScope<Body, typename Shape::template channel<Brand>>
-                 && detail::merge::takes_each_end<Body, typename Shape::template channel<Brand>>();
+concept MergeBody = detail::slot_scope::BodyLeavesScope<Body, typename Shape::template channel<Brand>>;
 
 // Builds a merge channel of count producers, calls body(channel, consumer, producers) one
 // time, and gives the value of the body, or Unit (the ends).  For a shape with a pool, the
