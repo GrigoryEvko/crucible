@@ -2698,6 +2698,9 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::concurrent::EventCountRow, kDescriptor},
     {^^::fixy::concurrent::GroupEventCount, kDescriptor},
     {^^::fixy::concurrent::AsymmetricFence, kDescriptor},
+    {^^::fixy::concurrent::BriefDeadline,
+     "the end of one park as a time of the clock: only a read of the clock makes one, and it is never a template "
+     "argument of a kernel signature"},
     {^^::fixy::concurrent::ParkSeed, kDescriptor},
     {^^::fixy::concurrent::WordParker, kDescriptor},
     {^^::fixy::concurrent::ParkWord, kDescriptor},
