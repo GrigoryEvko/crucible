@@ -137,6 +137,37 @@ using Four = Level<Level<Level<Level<T>>>>;
 using Deep = Four<Four<Four<Four<Four<Four<Four<Four<Four<Four<Four<Four<Word>>>>>>>>>>>>;
 static_assert(sizeof(Deep) > sizeof(Word));
 
+// A constructor that takes the value of a call of its own class.  GCC makes that value in
+// place, so the call counts as the call of a different constructor.
+struct Pair {
+    int first = 0;
+    int last = 0;
+};
+Pair make_pair(int given) { return Pair{given, 4}; }
+class Range {
+public:
+    Range(int first, int last) : first_{first}, last_{last} {}
+    explicit Range(Pair given) : Range(from_pair(given)) {}
+    explicit Range(char given) : Range{from_pair(make_pair(given))} {}
+    static Range from_pair(Pair given) { return Range{given.first, given.last}; }
+    int sum() const { return first_ + last_; }
+
+private:
+    int first_;
+    int last_;
+};
+template <class T>
+class OverBase : T {
+public:
+    explicit OverBase(T given) : T(given), count_{4} {}
+    explicit OverBase(int given) : OverBase(make(given)) {}
+    static OverBase make(int given) { return OverBase{T{given, 4}}; }
+    int count() const { return count_; }
+
+private:
+    int count_;
+};
+
 int read(int turn) {
     Holder holder;
     Box<Word> box;
@@ -151,7 +182,8 @@ int read(int turn) {
     frame = Frame<Empty>{&number, turn};
     return limits.most + request.size.size() + request.offset + nested.limits.least + nested.count + holder.part.count
          + box.value.raw() + either.left + add(word) + Named{word}.read() + Named{word, 3}.read() + Delegates{}.read()
-         + Derived{}.extra() + *frame.cell + frame.count + read_turn(Turn::right);
+         + Derived{}.extra() + *frame.cell + frame.count + read_turn(Turn::right)
+         + Range{make_pair(turn)}.sum() + Range{'a'}.sum() + OverBase<Pair>{turn}.count();
 }
 
 }  // namespace planted

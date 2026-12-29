@@ -76,6 +76,17 @@
 //     these.  An object of static or thread storage duration starts with zero bytes,
 //     and a closure takes its captures, so neither one is a finding.
 //
+// Questions to GCC
+//     The rule reads the trees that GCC has: the declared constructors, the flags of a
+//     class, the fields and the bodies.  It has one question whose answer GCC makes and
+//     keeps (the questions to GCC of plugin.h), the constraint of a default constructor
+//     (is_eligible).  The program can complete a class or specialize a template after an
+//     early question, and then the kept answer is wrong for the program.  So the rule asks
+//     only after the parse of the unit, and only for a class with a part that can be a
+//     finding.  When a class of its arguments is not complete there, the constraint counts
+//     as one that holds.  A constraint that the program never asks can still name a template
+//     that does not compile, and then GCC gives the error of that template.
+//
 // Errors
 //     Each finding is a compile error in each build and each mode
 //     (is_each_mode_kind of plugin.h).  The message does not start with
@@ -109,19 +120,34 @@ std::vector<tree> class_patterns;
 // what GCC computes on request, such as the deleted mark of a defaulted constructor, so
 // an answer does not depend on the code before it or on a collection.  The collection of
 // GCC can free a class, so on_marking drops each answer.
-std::unordered_map<tree, bool> blocked_answers;
-std::unordered_map<tree, bool> bare_part_answers;
-std::unordered_map<tree, bool> open_answers;
+//
+// An answer that met a constraint before the end of the parse is open (is_eligible), and the
+// first question after the parse makes it again.
+template <class Answer>
+struct KeptAnswer {
+    Answer answer{};
+    bool is_open = false;
+};
+std::unordered_map<tree, KeptAnswer<bool>> blocked_answers;
+std::unordered_map<tree, KeptAnswer<bool>> bare_part_answers;
+std::unordered_map<tree, KeptAnswer<bool>> open_answers;
 
 // The kept answer of WALK for the complete class, or a new one.  A class holds no object
 // of its own type, so a walk never asks for the answer that it makes.
-template <class Walk>
-bool answer_of(std::unordered_map<tree, bool>& answers, tree type, Walk walk) {
+template <class Answer, class Walk>
+Answer answer_of(std::unordered_map<tree, KeptAnswer<Answer>>& answers, tree type, Walk walk) {
     if (auto const kept = answers.find(type); kept != answers.end()) {
-        return kept->second;
+        if (!kept->second.is_open) {
+            return kept->second.answer;
+        }
+        if (!state.is_unit_parsed) {
+            ++unread_parts;
+            return kept->second.answer;
+        }
     }
-    bool const answer = walk(type);
-    answers.emplace(type, answer);
+    unsigned const before = unread_parts;
+    Answer const answer = walk(type);
+    answers.insert_or_assign(type, KeptAnswer<Answer>{answer, unread_parts != before});
     return answer;
 }
 
@@ -142,7 +168,55 @@ struct BareStart {
     tree constructor = NULL_TREE;
     bool is_ambiguous = false;
 };
-std::unordered_map<tree, BareStart> starts;
+std::unordered_map<tree, KeptAnswer<BareStart>> starts;
+
+// True when ARGUMENTS, the arguments of a template, name a class that is not complete, also
+// inside a pack, an array or the arguments of a different template.  A trait of such a class
+// is an error, or an answer that the program does not see.  Complexity: linear in the
+// arguments, at each depth.
+bool has_incomplete_argument(tree arguments, int depth = 0) {
+    if (arguments == NULL_TREE || depth > kTypeDepth) {
+        return false;
+    }
+    for (int index = 0; index < TREE_VEC_LENGTH(arguments); ++index) {
+        tree argument = TREE_VEC_ELT(arguments, index);
+        if (argument == NULL_TREE) {
+            continue;
+        }
+        if (TREE_CODE(argument) == TREE_VEC || ARGUMENT_PACK_P(argument)) {
+            tree const row = TREE_CODE(argument) == TREE_VEC ? argument : ARGUMENT_PACK_ARGS(argument);
+            if (has_incomplete_argument(row, depth + 1)) {
+                return true;
+            }
+            continue;
+        }
+        argument = TYPE_P(argument) ? strip_array_types(argument) : argument;
+        if (CLASS_TYPE_P(argument)
+            && (!COMPLETE_TYPE_P(argument)
+                || (CLASSTYPE_TEMPLATE_INFO(argument) != NULL_TREE
+                    && has_incomplete_argument(CLASSTYPE_TI_ARGS(argument), depth + 1)))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// True when the constraint of a default constructor of the class holds, or when the
+// constructor has none.  This is the one question of the rule whose answer GCC keeps (the
+// questions to GCC).  Before the end of the parse the answer is open: the constraint counts
+// as one that holds, and the check waits (check_or_wait).  A constraint over an incomplete
+// class counts as one that holds too.
+bool is_eligible(tree function, tree type) {
+    if (get_constraints(function) == NULL_TREE) {
+        return true;
+    }
+    if (!state.is_unit_parsed) {
+        ++unread_parts;
+        return true;
+    }
+    return (CLASSTYPE_TEMPLATE_INFO(type) != NULL_TREE && has_incomplete_argument(CLASSTYPE_TI_ARGS(type)))
+        || constraints_satisfied_p(function);
+}
 
 BareStart walk_for_a_start(tree type) {
     BareStart start;
@@ -151,7 +225,7 @@ BareStart walk_for_a_start(tree type) {
         tree const function = STRIP_TEMPLATE(constructor);
         bool const is_template = TREE_CODE(constructor) == TEMPLATE_DECL;
         if (!default_ctor_p(function) || DECL_INHERITED_CTOR(function) != NULL_TREE
-            || (!is_template && get_constraints(function) != NULL_TREE && !constraints_satisfied_p(function))) {
+            || (!is_template && !is_eligible(function, type))) {
             continue;
         }
         if (start.constructor == NULL_TREE || TREE_CODE(start.constructor) == TEMPLATE_DECL) {
@@ -159,7 +233,7 @@ BareStart walk_for_a_start(tree type) {
         } else if (!is_template) {
             auto const has_parameter = [](tree part) { return FUNCTION_FIRST_USER_PARMTYPE(part) != void_list_node; };
             start.is_ambiguous = start.is_ambiguous || has_parameter(function) || has_parameter(start.constructor);
-            if (more_constrained(function, start.constructor) > 0) {
+            if (state.is_unit_parsed && more_constrained(function, start.constructor) > 0) {
                 start.constructor = constructor;
             }
         }
@@ -169,10 +243,7 @@ BareStart walk_for_a_start(tree type) {
 
 // The kept answer of walk_for_a_start for the complete class, because each holder of the
 // class asks.
-const BareStart& bare_start_of(tree type) {
-    auto const kept = starts.find(type);
-    return kept != starts.end() ? kept->second : starts.emplace(type, walk_for_a_start(type)).first->second;
-}
+BareStart bare_start_of(tree type) { return answer_of(starts, type, walk_for_a_start); }
 
 // True when the source deletes the function.  GCC marks a defaulted function as deleted
 // only when some code asks for it, so that mark is no fact of the source.
@@ -193,7 +264,7 @@ bool walk_for_a_block(tree type) {
         tree const closure = CLASSTYPE_LAMBDA_EXPR(type);
         return LAMBDA_EXPR_CAPTURE_LIST(closure) != NULL_TREE || LAMBDA_EXPR_DEFAULT_CAPTURE_MODE(closure) != CPLD_NONE;
     }
-    BareStart const& start = bare_start_of(type);
+    BareStart const start = bare_start_of(type);
     if (start.constructor == NULL_TREE) {
         // GCC declares a constructor of its own, or no constructor of the source applies.
         return !CLASSTYPE_LAZY_DEFAULT_CTOR(type) || has_part_that_blocks(type);
@@ -246,9 +317,19 @@ bool can_call(tree function, tree part, tree holder, bool is_base) {
     return !is_closed || is_friend(part, holder) != 0;
 }
 
+// True when the holder cannot call the destructor of its part.  Each constructor of the
+// holder names that destructor, because a later part can end the construction.
+bool cannot_end(tree part, tree holder, bool is_base) {
+    for (ovl_iterator item(COMPLETE_TYPE_P(part) ? CLASSTYPE_DESTRUCTOR(part) : NULL_TREE); item; ++item) {
+        if (is_deleted_by_the_source(*item) || !can_call(*item, part, holder, is_base)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // True when a part with this class and no initializer deletes the default constructor of
-// the holder.  That constructor calls the default constructor of the part, and it names
-// the destructor too, because a later part can end the construction.
+// the holder, which calls the default constructor and the destructor of the part.
 bool part_blocks(tree part, tree holder, bool is_base) {
     part = TYPE_MAIN_VARIANT(part);
     if (cannot_start_bare(part)) {
@@ -258,19 +339,23 @@ bool part_blocks(tree part, tree holder, bool is_base) {
     if (constructor != NULL_TREE && !can_call(constructor, part, holder, is_base)) {
         return true;
     }
-    for (ovl_iterator item(COMPLETE_TYPE_P(part) ? CLASSTYPE_DESTRUCTOR(part) : NULL_TREE); item; ++item) {
-        if (is_deleted_by_the_source(*item) || !can_call(*item, part, holder, is_base)) {
-            return true;
-        }
-    }
-    return false;
+    return cannot_end(part, holder, is_base);
 }
 
 // The same for the fields of the holder, and for the fields of an anonymous class or union
 // inside it.  A union with an initializer of one member starts with that member, and in
-// each other union a member of a class must have a trivial default constructor.
+// each other union a member of a class must have a trivial default constructor.  A field
+// with an initializer blocks only through its destructor.
 bool has_field_that_blocks(tree fields, tree holder) {
     bool const is_union = fields != NULL_TREE && TREE_CODE(DECL_CONTEXT(fields)) == UNION_TYPE;
+    for (tree field = fields; field != NULL_TREE; field = DECL_CHAIN(field)) {
+        if (TREE_CODE(field) == FIELD_DECL && !DECL_ARTIFICIAL(field) && DECL_INITIAL(field) != NULL_TREE) {
+            tree const part = strip_array_types(TREE_TYPE(field));
+            if (CLASS_TYPE_P(part) && cannot_end(TYPE_MAIN_VARIANT(part), holder, false)) {
+                return true;
+            }
+        }
+    }
     for (tree field = fields; is_union && field != NULL_TREE; field = DECL_CHAIN(field)) {
         if (TREE_CODE(field) == FIELD_DECL && DECL_INITIAL(field) != NULL_TREE) {
             return false;
@@ -367,11 +452,26 @@ std::set<tree> bases_of_inherited_constructors(tree type) {
     return bases;
 }
 
+// True when a field or a base of the class is a finding, if the class can start bare.  The
+// test reads no constraint, so each other class gets no question at all.
+bool can_have_a_finding(tree type) {
+    if (TREE_CODE(type) == UNION_TYPE || LAMBDA_TYPE_P(type)) {
+        return false;
+    }
+    for (tree field = TYPE_FIELDS(type); field != NULL_TREE; field = DECL_CHAIN(field)) {
+        bool const is_part = TREE_CODE(field) == FIELD_DECL && (DECL_FIELD_IS_BASE(field) || is_bare_field(field));
+        if (is_part && keeps_a_bare_part(TREE_TYPE(field))) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // The finding open-field of each open field of the class, whose default constructor
 // no user wrote.  INSTANCE is true for an instance of a template: its text goes into
 // the entity.
 void check_fields(tree type, bool is_instance) {
-    if (TREE_CODE(type) == UNION_TYPE || LAMBDA_TYPE_P(type)) {
+    if (!can_have_a_finding(type)) {
         return;
     }
     bool const starts_bare = type_has_non_user_provided_default_constructor(type) && !cannot_start_bare(type);
@@ -381,8 +481,9 @@ void check_fields(tree type, bool is_instance) {
     }
     for (tree field = TYPE_FIELDS(type); field != NULL_TREE; field = DECL_CHAIN(field)) {
         if (is_bare_field(field) && leaves_open(TREE_TYPE(field))) {
+            // The first instance gives the finding of the line, so a later one prints no name.
             Place const place = place_of(DECL_SOURCE_LOCATION(field), Scope::tree);
-            if (place.file != nullptr) {
+            if (place.file != nullptr && !has_finding_at(Kind::open_field, place)) {
                 std::string const name = qualified_name(field);
                 add_finding(Kind::open_field, nullptr, place, is_instance ? name + " of " + type_text(type) : name);
             }
@@ -394,7 +495,7 @@ void check_fields(tree type, bool is_instance) {
         // The inherited constructor of a different base leaves this base open.
         std::size_t const own = inherited.count(TYPE_MAIN_VARIANT(TREE_TYPE(field)));
         Place const place = place_of(DECL_SOURCE_LOCATION(TYPE_NAME(type)), Scope::tree);
-        if (inherited.size() > own && place.file != nullptr) {
+        if (inherited.size() > own && place.file != nullptr && !has_finding_at(Kind::open_field, place)) {
             add_finding(Kind::open_field, nullptr, place,
                         "the base " + type_text(TREE_TYPE(field)) + " of " + type_text(type)
                             + " after an inherited constructor");
@@ -409,6 +510,25 @@ bool is_of_the_tree(tree decl) {
     return decl != NULL_TREE && DECL_P(decl) && place_of(DECL_SOURCE_LOCATION(decl), Scope::tree).file != nullptr;
 }
 
+// The classes of the checks that can wait for the end of the unit.  The list is a root of
+// the collections, so no collection frees such a class.
+tree held_classes = NULL_TREE;
+
+const ggc_root_tab held_class_roots[] = {
+    {&held_classes, 1, sizeof(held_classes), &gt_ggc_mx_tree_node, &gt_pch_nx_tree_node},
+    LAST_GGC_ROOT_TAB,
+};
+
+// Runs CHECK for the class now, and again at the end of the unit when a constraint of it is
+// open.
+template <class Check>
+void check_with_class(tree type, Check check) {
+    if (!state.is_unit_parsed) {
+        held_classes = tree_cons(NULL_TREE, type, held_classes);
+    }
+    check_or_wait(CheckSubject{type, NULL_TREE}, check);
+}
+
 // PLUGIN_FINISH_TYPE: each class that the source defines.  The pattern of a template
 // waits for its instances at the end of the unit.
 void on_finish_type(void* gcc_data, void*) {
@@ -421,8 +541,8 @@ void on_finish_type(void* gcc_data, void*) {
         class_patterns.push_back(CLASSTYPE_TI_TEMPLATE(type));
         return;
     }
-    if (processing_template_decl == 0) {
-        check_fields(type, false);
+    if (processing_template_decl == 0 && can_have_a_finding(type)) {
+        check_with_class(type, [type] { check_fields(type, false); });
     }
 }
 
@@ -471,18 +591,24 @@ tree named_part(tree expression, const BodyWrites& writes) {
 
 // Notes the target of an initialization: a local, a field or a base of *this.  GCC can
 // split the initializer of an aggregate into one initialization of each field, so each
-// part on the way to the object counts.  A base is *this with the type of the base.
+// part on the way to the object counts.  A base is *this with the type of the base.  An
+// initialization of the whole *this is a call of a different constructor whose object GCC
+// makes in place, such as `Range(int size) : Range(make(size)) {}`.
 void note_target(tree target, BodyWrites& writes) {
+    bool is_whole = true;
     for (target = named_part(target, writes); target != NULL_TREE; target = named_part(target, writes)) {
         if (VAR_P(target)) {
             writes.written.insert(target);
         }
         if (TREE_CODE(target) == INDIRECT_REF && is_this_parameter(strip_to_a_part(TREE_OPERAND(target, 0)))) {
-            writes.written_bases.insert(TYPE_MAIN_VARIANT(TREE_TYPE(target)));
+            tree const type = TYPE_MAIN_VARIANT(TREE_TYPE(target));
+            writes.written_bases.insert(type);
+            writes.delegates = writes.delegates || (is_whole && type == DECL_CONTEXT(writes.function));
         }
         if (TREE_CODE(target) != COMPONENT_REF) {
             return;
         }
+        is_whole = false;
         writes.written.insert(TREE_OPERAND(target, 1));
         target = TREE_OPERAND(target, 0);
     }
@@ -554,22 +680,33 @@ void check_constructor(tree function, const BodyWrites& writes) {
     if (place.file == nullptr) {
         return;
     }
-    std::string names;
+    std::vector<tree> parts;
     for (tree field = TYPE_FIELDS(type); field != NULL_TREE; field = DECL_CHAIN(field)) {
         bool const is_base = TREE_CODE(field) == FIELD_DECL && DECL_FIELD_IS_BASE(field);
-        if ((!is_base && !is_bare_field(field)) || !leaves_open(TREE_TYPE(field)) || writes.written.count(field) != 0
-            || (is_base && writes.written_bases.count(TYPE_MAIN_VARIANT(TREE_TYPE(field))) != 0)) {
-            continue;
+        bool const is_written = writes.written.count(field) != 0
+                             || (is_base && writes.written_bases.count(TYPE_MAIN_VARIANT(TREE_TYPE(field))) != 0);
+        if ((is_base || is_bare_field(field)) && !is_written && keeps_a_bare_part(TREE_TYPE(field))) {
+            parts.push_back(field);
         }
-        names +=
-            (names.empty() ? "" : ", ") + (is_base ? "the base " + type_text(TREE_TYPE(field)) : qualified_name(field));
     }
-    if (!names.empty()) {
-        char const* const kind = DECL_COPY_CONSTRUCTOR_P(function) ? "copy constructor"
-                               : DECL_MOVE_CONSTRUCTOR_P(function) ? "move constructor"
-                                                                   : "constructor";
-        add_finding(Kind::open_field, nullptr, place, names + " after this " + kind);
+    if (parts.empty()) {
+        return;
     }
+    char const* const kind = DECL_COPY_CONSTRUCTOR_P(function) ? "copy constructor"
+                           : DECL_MOVE_CONSTRUCTOR_P(function) ? "move constructor"
+                                                               : "constructor";
+    check_with_class(type, [parts, place, kind] {
+        std::string names;
+        for (tree const field : parts) {
+            if (leaves_open(TREE_TYPE(field))) {
+                names += names.empty() ? "" : ", ";
+                names += DECL_FIELD_IS_BASE(field) ? "the base " + type_text(TREE_TYPE(field)) : qualified_name(field);
+            }
+        }
+        if (!names.empty()) {
+            add_finding(Kind::open_field, nullptr, place, names + " after this " + kind);
+        }
+    });
 }
 
 // True when the local names a part of a different object and owns no storage: a name of
@@ -590,14 +727,20 @@ void check_locals(const BodyWrites& writes) {
         tree const type = strip_array_types(TREE_TYPE(local));
         if (TREE_STATIC(local) || DECL_EXTERNAL(local) || DECL_ARTIFICIAL(local) || DECL_NAME(local) == NULL_TREE
             || DECL_INITIAL(local) != NULL_TREE || is_name_of_a_part(local, writes.function) || CP_TYPE_CONST_P(type)
-            || writes.written.count(local) != 0 || !leaves_open(type)) {
+            || writes.written.count(local) != 0 || !keeps_a_bare_part(type)) {
             continue;
         }
         Place const place = place_of(DECL_SOURCE_LOCATION(local), Scope::tree);
-        if (place.file != nullptr) {
-            add_finding(CLASS_TYPE_P(type) ? Kind::open_object : Kind::open_local, nullptr, place,
-                        std::string(IDENTIFIER_POINTER(DECL_NAME(local))) + " of " + type_text(type));
+        if (place.file == nullptr) {
+            continue;
         }
+        std::string const name = IDENTIFIER_POINTER(DECL_NAME(local));
+        check_with_class(type, [type, place, name] {
+            if (leaves_open(type)) {
+                add_finding(CLASS_TYPE_P(type) ? Kind::open_object : Kind::open_local, nullptr, place,
+                            name + " of " + type_text(type));
+            }
+        });
     }
 }
 
@@ -684,8 +827,15 @@ void report_open_field(const Finding& finding) {
                                  "right on each path.  When each case of a switch fills it, return the value "
                                  "from each case of a function of its own");
     } else {
-        error_at(finding.spelling,
-                 "this field has no initializer, and an object of the class can keep it with no value: %s", entity);
+        // The entity of a constructor is `PARTS after this constructor`.
+        std::size_t const after = finding.entity.rfind(" after this ");
+        if (after != std::string::npos) {
+            error_at(finding.spelling, "%s gives no value to: %s", finding.entity.substr(after + 7).c_str(),
+                     finding.entity.substr(0, after).c_str());
+        } else {
+            error_at(finding.spelling,
+                     "this field has no initializer, and an object of the class can keep it with no value: %s", entity);
+        }
         bool const is_copy = finding.entity.find(" after this copy constructor") != std::string::npos
                           || finding.entity.find(" after this move constructor") != std::string::npos;
         if (is_copy) {
@@ -710,6 +860,7 @@ void register_open_field(const char* plugin_name) {
     register_callback(plugin_name, PLUGIN_FINISH_TYPE, on_finish_type, nullptr);
     register_callback(plugin_name, PLUGIN_PRE_GENERICIZE, on_pre_genericize, nullptr);
     register_callback(plugin_name, PLUGIN_GGC_MARKING, on_marking, nullptr);
+    register_callback(plugin_name, PLUGIN_REGISTER_GGC_ROOTS, nullptr, const_cast<ggc_root_tab*>(held_class_roots));
 }
 
 }  // namespace crucible_plugin

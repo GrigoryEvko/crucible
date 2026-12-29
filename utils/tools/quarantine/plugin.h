@@ -270,8 +270,11 @@
 //       * complete_type, lookup_base with its macro DERIVED_FROM_P, and
 //         lookup_member make the instance of a class template.  Call them only for a
 //         class with COMPLETE_TYPE_P, or for the class of a member that the code names
-//       * constraints_satisfied_p reads a constraint.  Only has_user_copy of
-//         linear.cpp calls it, for members whose constraints GCC read before
+//       * constraints_satisfied_p reads a constraint, and more_constrained compares two.
+//         Only has_user_copy of linear.cpp and is_eligible of initializer.cpp call the
+//         first one.  has_user_copy asks for members whose constraints GCC read before.
+//         initializer.cpp asks both after the parse of the unit (state.is_unit_parsed),
+//         when no code of the program follows
 //       * cxx_constant_value evaluates a call and makes each instance that the call
 //         needs.  Only the read of the key of a grant below calls it, for an immediate
 //         call that GCC evaluates in its next step
@@ -1590,6 +1593,21 @@ inline bool counts_in_unit(const Place& place) {
 
 // ── The record of a finding ─────────────────────────────────────────────
 
+// The key of a finding in the set of the findings of the unit.
+inline std::string finding_key(Kind kind, const AdmitRow* pending, const Place& place, const std::string& entity) {
+    std::string kind_spelling = pending != nullptr ? pending->pending_kind : std::string(kind_name(kind));
+    std::string column = kind == Kind::member_splice ? std::string{} : ':' + std::to_string(place.column);
+    return kind_spelling + ' ' + place.file->relative + ':' + std::to_string(place.line) + column
+         + (is_name_kind(kind) ? ' ' + entity : std::string{});
+}
+
+// True when the unit has a finding of the kind at the place.  A check asks this before it
+// prints the entity of a second finding, which add_finding drops.  A kind whose key holds the
+// entity gives false.
+inline bool has_finding_at(Kind kind, const Place& place) {
+    return !is_name_kind(kind) && state.finding_keys.count(finding_key(kind, nullptr, place, {})) != 0;
+}
+
 // One finding for each kind and place.  Two names at one place, such as a type
 // and its member function in one expression, are two findings, and so are two
 // headers that one place includes (is_name_kind).  PENDING is the admit row of
@@ -1608,11 +1626,7 @@ inline void add_finding(Kind kind, const AdmitRow* pending, const Place& place, 
         state.held_findings->push_back(HeldFinding{kind, pending, place, entity});
         return;
     }
-    std::string kind_spelling = pending != nullptr ? pending->pending_kind : std::string(kind_name(kind));
-    std::string column = kind == Kind::member_splice ? std::string{} : ':' + std::to_string(place.column);
-    std::string key = kind_spelling + ' ' + place.file->relative + ':' + std::to_string(place.line) + column
-                    + (is_name_kind(kind) ? ' ' + entity : std::string{});
-    if (!state.finding_keys.insert(key).second) {
+    if (!state.finding_keys.insert(finding_key(kind, pending, place, entity)).second) {
         return;
     }
     Finding finding;

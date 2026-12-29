@@ -1,6 +1,7 @@
 # Classes that no object can start bare: GCC deletes the default constructor, or two
 # constructors are ambiguous.  Such a class keeps no byte with no value, so none of its
-# fields is a finding.  Each array of an open class has an initializer.  The compile
+# fields is a finding.  Each array of an open class has an initializer.  A field with an
+# initializer and a private destructor deletes each constructor of its holder too.  The compile
 # collected collects at each chance, and it gives the same lines: no answer of the rule
 # depends on what GCC computed before or on the moment of a collection.  The lines are of
 # other rules: the header of C, the public fields and the private constructors.
@@ -19,6 +20,7 @@ finding blocked escape-doors public-member src/blocked.cpp:67:9 | planted::Shy::
 finding blocked escape-doors public-member src/blocked.cpp:98:9 | planted::Ambiguous::raw
 finding blocked escape-doors public-member src/blocked.cpp:110:7 | planted::Small::value
 finding blocked escape-doors public-member src/blocked.cpp:142:11 | planted::HoldsCells::cells
+finding blocked escape-doors bare-door src/blocked.cpp:150:23 | planted::SelfOwned::make()
 compile collected src/blocked.cpp open-field=on findings=blocked
 flag collected --param ggc-min-expand=0 --param ggc-min-heapsize=0
 exit collected pass

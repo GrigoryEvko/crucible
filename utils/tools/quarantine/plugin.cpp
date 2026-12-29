@@ -1711,8 +1711,8 @@ int plugin_init(plugin_name_args* plugin_info, plugin_gcc_version* version) {
         } else {
             error("quarantine: unknown argument %qs; the arguments are root, build, rules, mode, out, stamps, stamp, "
                   "kinds, sentinel, not-standalone, padded-list-limit, library-records, must-consume, "
-                  "linear-shapes, specialization-home, base-namespace, fresh-brand, definition-home, narrowing-cast, "
-                  "abi-boundary, kept-check and call-reads-limit",
+                  "linear-shapes, specialization-home, base-namespace, fresh-brand, open-field, definition-home, "
+                  "narrowing-cast, abi-boundary, kept-check and call-reads-limit",
                   key.c_str());
             return 1;
         }

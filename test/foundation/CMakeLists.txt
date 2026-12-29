@@ -1124,7 +1124,7 @@ foundation_neg_compile_test(neg_open_field_of_a_class_with_no_constructor
   "plain class: write a constructor that takes the value.  Class template: write .must_be_given."
   "Do not write .= nullptr. only to end this error.  foundation/core/MustBeGiven\\.h tells what each form")
 foundation_neg_compile_test(neg_open_field_after_a_constructor
-  "neg_open_field_after_a_constructor\\.cpp:8:[0-9]+: error: this field has no initializer, and an object of the class can keep it with no value: .*Limit::count_ after this constructor"
+  "neg_open_field_after_a_constructor\\.cpp:8:[0-9]+: error: this constructor gives no value to: .*Limit::count_"
   "name each field and each base in the member initializers, before the body")
 foundation_neg_compile_test(neg_open_object_in_an_instance
   "neg_open_object_in_an_instance\\.cpp:18:[0-9]+: error: this object has no initializer, and its class leaves a field with no value: records of RecordOfC"

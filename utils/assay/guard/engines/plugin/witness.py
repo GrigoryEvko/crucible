@@ -894,6 +894,12 @@ def is_record(finding: plugin_sections.Finding) -> bool:
     return row is not None and row.is_record
 
 
+def open_error(kind: str, entity: str) -> str:
+    """Return the error of a finding of the rule open-field.  A constructor that leaves a part open is its first word."""
+    parts, _, constructor = entity.rpartition(" after this ")
+    return f"this {constructor} gives no value to: {parts}" if parts else OPEN_ERRORS[kind].format(entity=entity)
+
+
 def derived_errors(findings: Iterable[plugin_sections.Finding], is_error_mode: bool) -> list[tuple[str, str]]:
     """Return the error of each finding that no region opts out and that the mode makes an error.
 
@@ -930,7 +936,7 @@ def derived_errors(findings: Iterable[plugin_sections.Finding], is_error_mode: b
         elif finding.rule == FRESH_BRAND_RULE and finding.kind in FRESH_ERRORS:
             errors.append((place, FRESH_ERRORS[finding.kind].format(entity=finding.entity)))
         elif finding.rule == OPEN_FIELD_RULE and finding.kind in OPEN_ERRORS:
-            errors.append((place, OPEN_ERRORS[finding.kind].format(entity=finding.entity)))
+            errors.append((place, open_error(finding.kind, finding.entity)))
         else:
             errors.append((place, f"{QUARANTINE_PREFIX}{finding.kind} {finding.entity};"))
     return errors

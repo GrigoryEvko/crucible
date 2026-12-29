@@ -1,0 +1,187 @@
+// Programs that ask the constraint of a default constructor late, or never.  GCC keeps the
+// first answer, so a rule that asks at the end of the holder changes the program: a correct
+// use after it fails, and no message names the rule.  Each class here has a field with no
+// initializer, so the rule has a reason to ask.  GCC itself asks early for two forms, so the
+// file has none of them: a constructor that the class defaults by name, and two constructors
+// with different constraints.
+
+namespace planted {
+
+template <class T>
+concept Whole = requires { sizeof(T); };
+template <class T>
+concept StartsQuietly = __is_nothrow_constructible(T);
+template <class T>
+inline constexpr bool starts_empty = false;
+
+// The unit completes the class of the constraint after the holder.
+template <class T>
+class LateSize {
+public:
+    LateSize()
+        requires Whole<T>
+    = default;
+    explicit LateSize(T* given) : next_{given} {}
+    T* next() const { return next_; }
+
+private:
+    T* next_ = nullptr;
+};
+class SizedLater;
+class HoldsLateSize {
+public:
+    bool is_empty() const { return link_.next() == nullptr; }
+
+private:
+    LateSize<SizedLater> link_;
+};
+class NamesLateSize {
+public:
+    explicit NamesLateSize(SizedLater* given) : link_{given} {}
+    bool is_empty() const { return link_.next() == nullptr; }
+
+private:
+    LateSize<SizedLater> link_;
+};
+class SizedLater {
+    LateSize<SizedLater> next_;
+};
+
+// A trait of GCC, whose question about an incomplete class is an error.
+template <class T>
+class LateTrait {
+public:
+    LateTrait()
+        requires StartsQuietly<T>
+    = default;
+    explicit LateTrait(T* given) : at_{given} {}
+    T* at() const { return at_; }
+
+private:
+    T* at_ = nullptr;
+};
+class QuietLater;
+class HoldsLateTrait {
+public:
+    bool is_empty() const { return cell_.at() == nullptr; }
+
+private:
+    LateTrait<QuietLater> cell_;
+};
+class QuietLater {
+    int raw_ = 0;
+};
+
+// The class of the trait stays incomplete, and the program never asks the constraint.
+class NeverComplete;
+class HoldsNeverComplete {
+public:
+    explicit HoldsNeverComplete(NeverComplete* given) : cell_{given} {}
+    bool is_empty() const { return cell_.at() == nullptr; }
+
+private:
+    LateTrait<NeverComplete> cell_;
+};
+struct HoldsBareNeverComplete {
+    explicit HoldsBareNeverComplete(int) : cell{nullptr} {}
+    LateTrait<NeverComplete> cell;
+};
+
+// A variable template that the unit specializes after the holder.
+template <class T>
+class LateVariable {
+public:
+    LateVariable()
+        requires(starts_empty<T>)
+    = default;
+    explicit LateVariable(T* given) : at_{given} {}
+    T* at() const { return at_; }
+
+private:
+    T* at_ = nullptr;
+};
+class NamedLater;
+class HoldsLateVariable {
+public:
+    bool is_empty() const { return cell_.at() == nullptr; }
+
+private:
+    LateVariable<NamedLater> cell_;
+};
+template <>
+inline constexpr bool starts_empty<NamedLater> = true;
+
+// GCC reads the first values of a nested class at the end of the outer class.
+template <class T>
+class Filled {
+public:
+    constexpr Filled() noexcept
+        requires StartsQuietly<T>
+        : value_{} {}
+    constexpr explicit Filled(T given) noexcept : value_{given} {}
+    constexpr T value() const { return value_; }
+
+private:
+    T value_;
+};
+class Ring {
+public:
+    class Cursor {
+    public:
+        unsigned at() const { return at_; }
+
+    private:
+        unsigned at_ = 0;
+        unsigned end_ = 0;
+    };
+    class Slot {
+    public:
+        unsigned at() const { return cursor_.value().at(); }
+
+    private:
+        Filled<Cursor> cursor_;
+    };
+    unsigned at() const { return slot_.at(); }
+
+private:
+    Slot slot_;
+};
+
+// A body before the end of the class: a local, and a constructor that names each field.
+class LocalLater;
+template <class T>
+class Bare {
+public:
+    Bare()
+        requires(!Whole<T>)
+    = default;
+    explicit Bare(int given) : count_{given} {}
+    int count() const { return count_; }
+
+private:
+    int count_;
+};
+class NamesEach {
+public:
+    explicit NamesEach(int given) : bare_{given} {}
+    int count() const { return bare_.count(); }
+
+private:
+    Bare<LocalLater> bare_;
+};
+inline int count_early(int turn) { return NamesEach{turn}.count(); }
+class LocalLater {};
+static_assert(!StartsQuietly<Bare<LocalLater>>);
+
+int read(int turn) {
+    HoldsLateSize const link;
+    SizedLater later;
+    HoldsLateTrait const cell;
+    HoldsLateVariable const named;
+    Ring const ring;
+    return link.is_empty() + NamesLateSize{&later}.is_empty() + cell.is_empty() + named.is_empty()
+         + HoldsNeverComplete{nullptr}.is_empty() + (HoldsBareNeverComplete{turn}.cell.at() == nullptr)
+         + static_cast<int>(ring.at()) + count_early(turn);
+}
+
+}  // namespace planted

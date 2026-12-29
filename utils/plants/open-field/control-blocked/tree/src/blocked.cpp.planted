@@ -143,6 +143,22 @@ struct HoldsCells {
 };
 Mixed make_mixed() { return Mixed{}; }
 
+// A field with an initializer and a private destructor, which each constructor of the
+// holder names.
+class SelfOwned {
+public:
+    static SelfOwned* make() { return nullptr; }
+
+private:
+    ~SelfOwned() = default;
+    int raw_ = 0;
+};
+struct HoldsSelfOwned {
+    SelfOwned part{};
+    int count;
+};
+static_assert(!can_start_bare<HoldsSelfOwned>);
+
 int read(int turn) {
     Mixed zeroed[2]{};
     Mixed equal[2] = {};
@@ -158,7 +174,8 @@ int read(int turn) {
     Request<int> const request{KeyMaker::make(), turn};
     return zeroed[1].size + equal[1].size + given[1].size + partly[1].size + nested[1][1].size + holds_body.count + snapshot.count
          + cells.count + shy.count + ambiguous.count + small.count + request.count + Outer{{KeyMaker::make()}, 4}.count
-         + Door::give(turn).slot + HoldsCells{}.cells[1].size + HoldsCells{turn}.cells[1].size + also_between(turn) + between(turn);
+         + Door::give(turn).slot + HoldsCells{}.cells[1].size + HoldsCells{turn}.cells[1].size + also_between(turn) + between(turn)
+         + (SelfOwned::make() != nullptr);
 }
 
 }  // namespace planted

@@ -1,0 +1,14 @@
+# Constraints of default constructors that the program asks late or never: a class that the
+# unit completes after the holder, a trait of GCC, a class that stays incomplete, a variable
+# template with a later specialization, and a nested class whose first values GCC reads at
+# the end of the outer class.  GCC keeps the first answer of a constraint, so a rule that
+# asks before the end of the unit makes a correct use fail.  The compile collected collects
+# at each chance, and it gives the same lines.  The two lines are of the rule escape-doors.
+
+compile constraints src/constraints.cpp open-field=on
+exit constraints pass
+finding constraints escape-doors bare-door src/constraints.cpp:25:8 | planted::LateSize::next() const
+finding constraints escape-doors public-member src/constraints.cpp:87:30 | planted::HoldsBareNeverComplete::cell
+compile collected src/constraints.cpp open-field=on findings=constraints
+flag collected --param ggc-min-expand=0 --param ggc-min-heapsize=0
+exit collected pass

@@ -1,6 +1,7 @@
 # Fields that need no initializer, because their type or each constructor gives each
 # byte a value: a class with a constructor, a reference, an empty class, a union with a
-# constructor, a delegating constructor, a base, a const field and the initializer
+# constructor, a delegating constructor, also one that takes the value of a call of its own
+# class, a base, a const field and the initializer
 # must_be_given.  An object of such a class, a closure and a scalar with a run-time
 # initializer give no line either.  A function that returns from each case of a switch has
 # no local.  A class with 48 levels of two equal fields ends in a short time, because the
