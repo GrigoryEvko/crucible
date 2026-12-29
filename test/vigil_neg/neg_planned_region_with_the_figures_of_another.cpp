@@ -14,8 +14,9 @@
 // Both regions are parameters, so the fixture builds no region.
 [[maybe_unused]] static crucible::PlannedRegion mix_regions(crucible::PlannedRegion first,
                                                             crucible::PlannedRegion second) {
-    auto [parts, own_figures] = std::move(second).open();
-    return crucible::PlannedRegion{std::move(parts), std::move(first).open().at(::fixy::index<1>())};
+    auto [first_parts, first_figures] = std::move(first).open();
+    auto [second_parts, second_figures] = std::move(second).open();
+    return crucible::PlannedRegion{std::move(second_parts), first_figures};
 }
 
 int main() { return 0; }

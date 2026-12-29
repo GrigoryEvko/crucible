@@ -2623,7 +2623,7 @@ crucible_neg_compile_test(neg_planned_region_from_the_parts_of_a_build
   "neg_planned_region_from_the_parts_of_a_build\\.cpp:14:[0-9]+: error:")
 crucible_neg_compile_test(neg_planned_region_with_the_figures_of_another
   "crucible::PlannedRegion::PlannedRegion\\(crucible::BuiltRegion::Parts&&, .*\\). is private within this context"
-  "neg_planned_region_with_the_figures_of_another\\.cpp:18:[0-9]+: error:")
+  "neg_planned_region_with_the_figures_of_another\\.cpp:19:[0-9]+: error:")
 crucible_neg_compile_test(neg_publish_job_captures_this
   "static assertion failed: run_on_publish_stage: the body captures .this. \\(field __this, type \\{anonymous\\}::Owner\\*\\)"
   "Capture the parts that the body uses, not the whole object")
