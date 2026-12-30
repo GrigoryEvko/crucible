@@ -129,4 +129,52 @@ unsigned long ref_of_the_other_member() noexcept {
     return second->size();
 }
 
+// An owner that moves only with its holder: its move constructor takes the key of a
+// whole move, which has a default, as a second parameter.
+class Staying {
+public:
+    explicit Staying(Items&& from) noexcept : items_{std::move(from)} {}
+    Staying(Staying&& from, fc::WholeMove const& = fc::whole_move_at(std::meta::access_context::current())) noexcept
+        : items_{std::move(from.items_)} {}
+    ~Staying() = default;
+
+    unsigned long size() const noexcept { return items_.size(); }
+
+private:
+    Items items_;
+};
+
+class StayingHolder {
+public:
+    explicit StayingHolder(Items&& from) noexcept : staying_{std::move(from)} {}
+    StayingHolder(StayingHolder&& from) noexcept : staying_{std::move(from.staying_)} {
+        Staying const& again = from.staying_;
+        size_ = again.size();
+    }
+    ~StayingHolder() = default;
+
+    unsigned long size() const noexcept { return staying_.size() + size_; }
+
+private:
+    Staying staying_;
+    unsigned long size_ = 0;
+};
+
+// The constructor of an Option with the key is a template.
+class StayingOptionHolder {
+public:
+    explicit StayingOptionHolder(Items&& from) noexcept : staying_{fc::Option<Staying>::some(std::move(from))} {}
+    StayingOptionHolder(StayingOptionHolder&& from) noexcept : staying_{std::move(from.staying_)} {
+        fc::Option<Staying> const& again = from.staying_;
+        is_full_ = again.is_some();
+    }
+    ~StayingOptionHolder() = default;
+
+    bool is_full() const noexcept { return staying_.is_some() || is_full_; }
+
+private:
+    fc::Option<Staying> staying_;
+    bool is_full_ = false;
+};
+
 }  // namespace planted

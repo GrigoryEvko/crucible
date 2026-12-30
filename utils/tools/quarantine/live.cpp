@@ -8440,11 +8440,16 @@ private:
 
     void take_moved(const CallFacts& facts, const std::vector<Argument>& arguments, std::size_t index, int place) {
         const Argument& argument = arguments[index];
-        bool const is_same_class = facts.is_constructor && element_class(facts.result) == element_class(argument.held);
+        // A constructor that moves the object can have more parameters, each with a
+        // default, such as the key of a whole move (foundation/core/WholeMove.h).  It can
+        // be a template, as the one of an Option, so move_fn_p does not tell it.
+        bool const is_whole_build = facts.is_constructor && index == 1
+                                 && element_class(facts.result) == element_class(argument.held)
+                                 && sufficient_parms_p(TREE_CHAIN(FUNCTION_FIRST_USER_PARMTYPE(facts.callee)));
         note_moved(place);
         note_moved_out(place, argument.held);
-        note_whole_move(facts, arguments, index, place, is_same_class);
-        if (is_same_class && index == 1 && arguments.size() == 2) {
+        note_whole_move(facts, arguments, index, place, is_whole_build);
+        if (is_whole_build) {
             transfer_loans(place, facts.built, argument.held, NULL_TREE, MoveKind::whole);
             note_kept(place, facts.built, argument.held);
             return;
@@ -8524,7 +8529,7 @@ private:
     // assignment of an object to itself is the kind self-move of the rule
     // must-consume, and no event.
     void note_whole_move(const CallFacts& facts, const std::vector<Argument>& arguments, std::size_t index, int place,
-                         bool is_same_class) {
+                         bool is_whole_build) {
         const Argument& argument = arguments[index];
         if (!argument.is_named) {
             return;
@@ -8550,8 +8555,7 @@ private:
         bool const is_self_move =
             facts.is_assignment && index == 1
             && std::find(arguments[0].places.begin(), arguments[0].places.end(), place) != arguments[0].places.end();
-        bool const is_whole_move =
-            (is_same_class && index == 1 && arguments.size() == 2) || (facts.is_assignment && index == 1);
+        bool const is_whole_move = is_whole_build || (facts.is_assignment && index == 1);
         if (is_self_move) {
             return;
         }

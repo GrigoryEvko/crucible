@@ -344,7 +344,11 @@
 # the other member after the call is the kind stale-borrow too (129): a known
 # false line that fails closed.  The binding class is the planted header
 # include/foundation/PlantedBinding.h, and the kind reads its annotation with
-# must-consume=on.
+# must-consume=on.  A move constructor with the key of a whole move as a second
+# parameter moves the whole object, so a read through a second name in the body of
+# the constructor of its holder is the kind moved-use (152), also when that
+# constructor is a template, as the one of an Option (169).  The std name in the
+# default of the key is a quarantine line.
 #
 # In the unit getters a getter of the base gives a raw reference to a part of its
 # object, as value() of a Tagged and at() of a Record, and the call lends the
@@ -1131,6 +1135,9 @@ finding member_moves view-escape moved-use src/member_moves.cpp:115:12 | first a
 finding member_moves view-escape stale-borrow src/member_moves.cpp:115:12 | borrow of pair.first in first after a call of planted::take_first with pair
 finding member_moves view-escape moved-use src/member_moves.cpp:122:17 | ends.end after a call of planted::close_end with ends, which can move it
 finding member_moves view-escape stale-borrow src/member_moves.cpp:129:12 | borrow of pair.second in second after a call of planted::take_first with pair
+finding member_moves quarantine std-entity src/member_moves.cpp:137:104 | std::meta::access_context::current
+finding member_moves view-escape moved-use src/member_moves.cpp:152:27 | again after a move of from.staying_
+finding member_moves view-escape moved-use src/member_moves.cpp:169:33 | again after a move of from.staying_
 error member_moves src/member_moves.cpp:70 | this use reads pair.first after a call of planted::take_first with pair, which can move it
 error member_moves src/member_moves.cpp:76 | this use reads pair.first after a call of planted::take_first_of_both with pair, which can move it
 error member_moves src/member_moves.cpp:82 | this use reads pair.first after a call of planted::take_on_one_path with pair, which can move it
@@ -1142,6 +1149,8 @@ error member_moves src/member_moves.cpp:115 | this use reads first after a call 
 error member_moves src/member_moves.cpp:115 | this use reads a borrow of pair.first in first after a call of planted::take_first with pair
 error member_moves src/member_moves.cpp:122 | this use reads ends.end after a call of planted::close_end with ends, which can move it
 error member_moves src/member_moves.cpp:129 | this use reads a borrow of pair.second in second after a call of planted::take_first with pair
+error member_moves src/member_moves.cpp:152 | this use reads again after a move of from.staying_
+error member_moves src/member_moves.cpp:169 | this use reads again after a move of from.staying_
 
 compile late_bodies src/late_bodies.cpp
 flag late_bodies -freflection
