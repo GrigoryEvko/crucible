@@ -161,14 +161,15 @@ install_fatal_handlers_(FatalReport report) noexcept {
     os::KernelSignalAction const action =
         os::signal_action_of(&on_fatal_signal, os::word_of(os::SignalFlag::on_stack), os::SignalMask::empty());
     for (std::size_t index = 0; index < kFatalSignalCount; ++index) {
-        os::exchange_signal_action(door_key(), kFatalSignals[index], action)
+        // The handler can run from the moment of the exchange, and it puts the previous action
+        // back.  So the door keeps that action before the exchange.
+        os::read_signal_action(door_key(), kFatalSignals[index])
             .match(
-                [index](os::KernelSignalAction previous) noexcept {
+                [index, &action](os::KernelSignalAction previous) noexcept {
+                    // A signal that the process ignores keeps that action.
+                    if (os::is_ignored_action(previous)) return;
                     g_previous_actions[index] = previous;
-                    // A signal that the process ignored keeps that action.
-                    if (os::is_ignored_action(previous)) {
-                        static_cast<void>(os::exchange_signal_action(door_key(), kFatalSignals[index], previous));
-                    }
+                    static_cast<void>(os::exchange_signal_action(door_key(), kFatalSignals[index], action));
                 },
                 [](os::Errno) noexcept {});
     }

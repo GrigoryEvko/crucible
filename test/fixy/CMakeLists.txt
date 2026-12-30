@@ -11717,6 +11717,12 @@ fixy_test(test_os_owned_thread)
 # test_os_start_report lets a thread tell its start, a refusal and nothing, and the
 # starter waits for each one.
 fixy_test(test_os_start_report)
+# A fatal signal inside the install of the handlers of fixy/os/Signal.h.  The wrapper
+# of the raw door of a signal action sends it.  The name is the symbol of the door, so
+# a door with another signature fails the test.
+fixy_test(test_os_signal_install)
+target_link_options(test_os_signal_install PRIVATE
+  "-Wl,--wrap=_ZN10foundation2os6detail23exchange_signal_action_ENS0_9SignalKeyENS0_12SignalNumberERKNS0_18KernelSignalActionERS4_")
 # The block of a frame at the raw release door of foundation/core/Heap.h.  The name
 # is the symbol of the door, so a door with another signature fails the test.
 fixy_test(test_owned_thread_secret)
