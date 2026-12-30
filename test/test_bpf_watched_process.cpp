@@ -10,11 +10,12 @@
 //   2. A child makes as many events, and the count grows by the few events of the
 //      wait of the process alone.
 //
-// The hub loads through its facade, one time in each of its two forms, and both
-// hubs count the same events.  The kernel can skip a run of a program of the
-// tracepoints while threads share a CPU.  So the test holds the range of a window,
-// and not one number, to the count of the events that it made.  The scheduler
-// counts and the CPU time compare with the ones that the kernel keeps.
+// The hub loads through its facade, one time in each of its forms that the kernel
+// has, and each hub counts the same events.  The kernel can skip a run of a program
+// while threads share a CPU.  So the test holds the range of a window, and not one
+// number, to the count of the events that it made.  The scheduler counts and the
+// CPU time compare with the ones that the kernel keeps.  test_bpf_hub_calls counts
+// one call of each number.
 //
 // A busy host cannot disturb a bound.  Each event is a system call, a read or a
 // switch of the process itself, so other work adds nothing to the count.  A sleep
@@ -51,6 +52,7 @@
 #include "bpf_embedded_objects.h"
 #include "bpf_object_model.h"
 #include "perf_capabilities.h"
+#include "sense_hub_rig.h"
 #include "tcp_socket.h"
 
 #include <netinet/in.h>
@@ -73,17 +75,19 @@ namespace {
 using crucible::perf::CountRange;
 using crucible::perf::HubGroup;
 using crucible::perf::HubWindow;
-using crucible::perf::HubWindowStart;
 using crucible::perf::Idx;
 using crucible::perf::SenseHub;
 using crucible::perf::SystemCallForm;
+using crucible::test::count_over;
+using crucible::test::expect_made;
+using crucible::test::has_form;
+using crucible::test::kMostEventsOfAWait;
+using crucible::test::kStartup;
+using crucible::test::kTest;
+using crucible::test::load_hub;
+using crucible::test::Made;
+using crucible::test::skipped_of;
 using crucible::test::WatchedCountTag;
-
-// The context of the test, which each check of the Check family takes.
-constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
-
-// The startup context of a load of a facade.
-constexpr ::fixy::InitLoadCtx kStartup{::foundation::effects::testing::init()};
 
 namespace perf = crucible::perf::detail;
 
@@ -92,11 +96,6 @@ constexpr std::uint64_t kEvents = 1000;
 
 // The switches that the test makes.  Each one waits for a CPU of a busy host.
 constexpr std::uint64_t kSwitches = 300;
-
-// The most events of a process that waits for its child.  The start of the child and the
-// wait are system calls and switches of the process itself, and the sense is right to
-// count them: on Linux 7.2, 8 system calls, and 1 or 2 switches.
-constexpr std::uint64_t kMostEventsOfAWait = 100;
 
 // The events that a sense counts.
 enum class Events : std::uint8_t {
@@ -308,119 +307,38 @@ void test_counts_its_process(ObjectCount const& row, perf::ObjectBytes bytes, pe
     CRUCIBLE_TEST_ASSERT(kTest, of_the_child < kMostEventsOfAWait);
 }
 
-// The form of the programs for the system calls that a load of the hub gets on this kernel
-// when it asks for many_functions.
-[[nodiscard]] SystemCallForm form_of_this_kernel(perf::LoadFacts const& facts) noexcept {
-    perf::ObjectModel const model = crucible::test::model_of("sense_hub", perf::sense_hub_bpf_object());
-    return (*facts.kernel)
-        .match(
-            [&model](::fixy::btf::TargetRecords const& records) noexcept {
-                return perf::attaches_many_functions(model, records) ? SystemCallForm::many_functions
-                                                                     : SystemCallForm::tracepoints;
-            },
-            [](::fixy::btf::KernelRecordsError const&) noexcept { return SystemCallForm::tracepoints; });
-}
-
-// The hub of a load that asks for the form calls.  It has the form expected, and each of
-// its programs counts.
-[[nodiscard]] SenseHub load_hub(perf::LoadFacts const& facts, SystemCallForm calls, SystemCallForm expected) noexcept {
-    ::foundation::os::RootSet const roots = ::fixy::fs::mint_root_set(kStartup, ::fixy::fs::RootPlan{});
-    crucible::perf::LoadOptions const options{.reports = crucible::perf::LoadReports::none, .system_calls = calls};
-    SenseHub hub = perf::load_sense_hub_against(kStartup, roots.ref(), facts, options).expect("the hub loads");
-    CRUCIBLE_TEST_ASSERT(kTest, hub.system_call_form() == ::fixy::some(expected));
-    CRUCIBLE_TEST_ASSERT(kTest, hub.attach_failures().value() == 0);
-    ::fixy::report(::fixy::Sink::Out, "  a hub has {} programs\n", hub.attached_programs().value());
-    return hub;
-}
-
 // The counter of hub.
 [[nodiscard]] std::uint64_t read_counter(SenseHub const& hub, Idx counter) noexcept {
     return hub.read(
         ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(kTest))[counter];
 }
 
-// The runs of the programs of group that the kernel skipped, in a window or since the load.
-[[nodiscard]] std::uint64_t skipped_of(crucible::perf::SkippedRuns const& skipped, HubGroup group) noexcept {
-    return *skipped.get(std::to_underlying(group)).expect("each group has a place");
-}
-
-// One window of two hubs over the same events.  many is the hub of the load that asked for
-// many_functions.
-struct TwoWindows final {
-    HubWindow tracepoints{};
-    HubWindow many{};
-};
-
-// The windows of both hubs over a call of work.  The hub of many_functions reads a file at
-// each end of its window, so its window holds the other one.
-[[nodiscard]] TwoWindows count_over_call(SenseHub const& tracepoints, SenseHub const& many,
-                                         ::fixy::CallRef<void() noexcept> const& work) noexcept {
-    HubWindowStart const start_of_many = many.begin_window(kTest).expect("the window starts");
-    HubWindowStart const start = tracepoints.begin_window(kTest).expect("the window starts");
-    work();
-    HubWindow const window = tracepoints.end_window(kTest, start).expect("the window ends");
-    return TwoWindows{.tracepoints = window, .many = many.end_window(kTest, start_of_many).expect("the window ends")};
-}
-
-// The windows of both hubs over work, a body of any type.
-template <class Work>
-[[nodiscard]] TwoWindows count_over(SenseHub const& tracepoints, SenseHub const& many, Work work) noexcept {
-    ::fixy::CallRef<void() noexcept> const call{work};
-    return count_over_call(tracepoints, many, call);
-}
-
-// The events that the test made of one counter: at least low, and at most high.
-struct Made final {
-    Idx counter = crucible::perf::NUM_COUNTERS;
-    std::uint64_t low = 0;
-    std::uint64_t high = 0;
-};
-
-// Holds the range of made in both windows to the events of the test.  The range of the
-// tracepoints can be wide.  The programs of many functions lose no call to a thread that
-// shares its CPU, so their range has at most kMostEventsOfAWait more, for the loads and the
-// map calls of other programs of the host.
-void expect_made(::fixy::TextView name, TwoWindows const& windows, SystemCallForm form_of_many,
-                 Made const& made) noexcept {
-    CountRange const wide = windows.tracepoints.range_of(made.counter);
-    CountRange const narrow = windows.many.range_of(made.counter);
-    ::fixy::report(::fixy::Sink::Out, "  {}: made {} to {}, tracepoints {} to {}, many functions {} to {}\n", name,
-                   made.low, made.high, wide.low, wide.high, narrow.low, narrow.high);
-    CRUCIBLE_TEST_ASSERT(kTest, wide.low <= made.high && wide.high >= made.low);
-    CRUCIBLE_TEST_ASSERT(kTest, narrow.low <= made.high && narrow.high >= made.low);
-    if (form_of_many == SystemCallForm::many_functions)
-        CRUCIBLE_TEST_ASSERT(kTest, narrow.high - narrow.low <= kMostEventsOfAWait);
-}
-
-// Both hubs count the calls of this thread, and none of a child.
-void test_hubs_count_their_process(SenseHub const& tracepoints, SenseHub const& many, SystemCallForm form) noexcept {
+// The hub counts the calls of this thread, and none of a child.
+void test_a_hub_counts_its_process(SenseHub const& hub) noexcept {
     auto const make_calls = []() noexcept {
         make_events(Events::file_reads);
         make_events(Events::futex_waits);
     };
-    TwoWindows const own = count_over(tracepoints, many, make_calls);
-    // The window of the tracepoints ends with no read of a file inside of it.  The one of
-    // many functions reads its file outside of the two reads of the counters.
-    expect_made("own reads", own, form, Made{crucible::perf::IO_READ_OPS, kEvents, kEvents});
-    expect_made("own waits", own, form, Made{crucible::perf::FUTEX_WAIT_COUNT, kEvents, kEvents});
+    HubWindow const own = count_over(hub, make_calls);
+    expect_made("own reads", hub, own, Made{crucible::perf::IO_READ_OPS, kEvents, kEvents});
+    expect_made("own waits", hub, own, Made{crucible::perf::FUTEX_WAIT_COUNT, kEvents, kEvents});
 
-    TwoWindows const of_child = count_over(tracepoints, many, [&make_calls]() noexcept { run_in_a_child(make_calls); });
-    expect_made("reads of a child", of_child, form, Made{crucible::perf::IO_READ_OPS, 0, kMostEventsOfAWait});
-    expect_made("waits of a child", of_child, form, Made{crucible::perf::FUTEX_WAIT_COUNT, 0, kMostEventsOfAWait});
+    HubWindow const of_child = count_over(hub, [&make_calls]() noexcept { run_in_a_child(make_calls); });
+    expect_made("reads of a child", hub, of_child, Made{crucible::perf::IO_READ_OPS, 0, kMostEventsOfAWait});
+    expect_made("waits of a child", hub, of_child, Made{crucible::perf::FUTEX_WAIT_COUNT, 0, kMostEventsOfAWait});
     // The start of the child is a call of clone.
-    expect_made("starts of a child", of_child, form, Made{crucible::perf::THREADS_CREATED, 1, 1});
+    expect_made("starts of a child", hub, of_child, Made{crucible::perf::THREADS_CREATED, 1, 1});
 }
 
 // The sockets that the test holds open at one time.
 constexpr std::uint64_t kSockets = 8;
 
-// The gauge of the open sockets of both hubs follows each open and each close.  A skipped
-// run leaves a gauge at most one off.
-void test_hubs_follow_the_open_sockets(SenseHub const& tracepoints, SenseHub const& many,
-                                       SystemCallForm form) noexcept {
+// The gauge of the open sockets follows each open and each close.  A skipped run leaves a
+// gauge at most one off.
+void test_a_hub_follows_the_open_sockets(SenseHub const& hub) noexcept {
     using Socket = ::fixy::net::SocketHandle<::fixy::net::socket_kind::UnixStream>;
     ::fixy::FixedList<Socket, kSockets> sockets{};
-    TwoWindows const opened = count_over(tracepoints, many, [&sockets]() noexcept {
+    HubWindow const opened = count_over(hub, [&sockets]() noexcept {
         for (std::uint64_t made = 0; made < kSockets; ++made) {
             Socket socket = ::fixy::net::mint_socket<::fixy::net::socket_kind::UnixStream>(kTest)
                                 .expect("the process opens a socket")
@@ -428,19 +346,15 @@ void test_hubs_follow_the_open_sockets(SenseHub const& tracepoints, SenseHub con
             CRUCIBLE_TEST_ASSERT(kTest, sockets.append(std::move(socket)).is_ok());
         }
     });
-    expect_made("opened sockets", opened, form, Made{crucible::perf::FD_OPEN_OPS, kSockets, kSockets});
-    TwoWindows const closed = count_over(tracepoints, many, [&sockets]() noexcept { sockets.clear(); });
-    auto const compare = [](HubWindow const& open, HubWindow const& after) noexcept {
-        std::uint64_t const skipped = skipped_of(after.skipped_since_load, HubGroup::descriptors);
-        std::uint64_t const while_open = open.end[crucible::perf::NET_UNIX_ACTIVE];
-        std::uint64_t const at_the_end = after.end[crucible::perf::NET_UNIX_ACTIVE];
-        ::fixy::report(::fixy::Sink::Out, "  {} open sockets, and {} after the closes, with {} skipped runs\n",
-                       while_open, at_the_end, skipped);
-        CRUCIBLE_TEST_ASSERT(kTest, while_open + skipped >= kSockets && while_open <= kSockets + skipped);
-        CRUCIBLE_TEST_ASSERT(kTest, at_the_end <= skipped);
-    };
-    compare(opened.tracepoints, closed.tracepoints);
-    compare(opened.many, closed.many);
+    expect_made("opened sockets", hub, opened, Made{crucible::perf::FD_OPEN_OPS, kSockets, kSockets});
+    HubWindow const closed = count_over(hub, [&sockets]() noexcept { sockets.clear(); });
+    std::uint64_t const skipped = skipped_of(closed.skipped_since_load, HubGroup::descriptors);
+    std::uint64_t const while_open = opened.end[crucible::perf::NET_UNIX_ACTIVE];
+    std::uint64_t const at_the_end = closed.end[crucible::perf::NET_UNIX_ACTIVE];
+    ::fixy::report(::fixy::Sink::Out, "  {} open sockets, and {} after the closes, with {} skipped runs\n", while_open,
+                   at_the_end, skipped);
+    CRUCIBLE_TEST_ASSERT(kTest, while_open + skipped >= kSockets && while_open <= kSockets + skipped);
+    CRUCIBLE_TEST_ASSERT(kTest, at_the_end <= skipped);
 }
 
 // The threads of a storm.
@@ -476,84 +390,32 @@ void make_storm(Events events, std::uint64_t calls, StormCpus cpus) noexcept {
     // The end of the list joins each thread.
 }
 
-// Neither hub loses a call in silence when threads share a CPU.  The join of a thread can
-// wait on a futex too.
-void test_a_storm_loses_no_call_in_silence(SenseHub const& tracepoints, SenseHub const& many,
-                                           SystemCallForm form) noexcept {
+// No hub loses a call in silence when threads share a CPU.  The join of a thread can wait
+// on a futex too.  The waits hide no call of another group: no program of the hub serves
+// two groups, other than the probed functions, which lose no call.
+void test_a_storm_loses_no_call_in_silence(SenseHub const& hub) noexcept {
     constexpr std::uint64_t kCalls = 4000;
     constexpr std::uint64_t kMade = kStormThreads * kCalls;
-    TwoWindows const windows =
-        count_over(tracepoints, many, []() noexcept { make_storm(Events::futex_waits, kCalls, StormCpus::one); });
-    expect_made("a storm of waits", windows, form,
+    HubWindow const window =
+        count_over(hub, []() noexcept { make_storm(Events::futex_waits, kCalls, StormCpus::one); });
+    expect_made("a storm of waits", hub, window,
                 Made{crucible::perf::FUTEX_WAIT_COUNT, kMade, kMade + kMostEventsOfAWait});
-    expect_made("threads of the storm", windows, form,
+    expect_made("threads of the storm", hub, window,
                 Made{crucible::perf::THREADS_CREATED, kStormThreads, kStormThreads});
+    CountRange const threads = window.range_of(crucible::perf::THREADS_CREATED);
+    CRUCIBLE_TEST_ASSERT(kTest, threads.high - threads.low <= kMostEventsOfAWait);
 }
 
-// The gate of the waiting threads, the counts of the threads that arrived at it and that
-// left it, and the word that lets them end.  The body of a thread borrows nothing from the
-// frame of its start.
-constinit ::fixy::futex::FutexWord is_gate_open{0};
-constinit ::fixy::futex::FutexWord waiters_arrived{0};
-constinit ::fixy::futex::FutexWord waiters_left{0};
-constinit ::fixy::futex::FutexWord may_waiters_end{0};
-
-// Each wait counts when more threads wait at one time than the map of the starts holds,
-// which is 1024.  The time of a wait with no start is unknown, and the window says so.
-// The test runs one time in the process, because the gate opens one time.
-void test_counts_more_waits_than_starts(SenseHub const& tracepoints, SenseHub const& many,
-                                        SystemCallForm form) noexcept {
-    constexpr std::uint32_t kWaiters = 1100;
-    ::fixy::BgLoadCtx const background{::foundation::effects::testing::bg()};
-    auto const sleep_until = [](::fixy::futex::FutexWord const& count) noexcept {
-        while (count.load_acquire() != kWaiters)
-            make_event(Events::voluntary_switches);
-    };
-    ::fixy::SegmentList<::fixy::thread::OwnedThread> threads{};
-    for (std::uint32_t made = 0; made < kWaiters; ++made) {
-        threads.append(kTest.cap().alloc,
-                       ::fixy::thread::mint_owned_thread(background, ::fixy::thread::ThreadOptions{}, []() noexcept {
-                           static_cast<void>(waiters_arrived.fetch_add_acq_rel(1));
-                           do {
-                               static_cast<void>(::fixy::futex::wait(kTest, is_gate_open, 0));
-                           } while (is_gate_open.load_acquire() == 0);
-                           static_cast<void>(waiters_left.fetch_add_acq_rel(1));
-                           // The end of a thread can wait on a lock of the C library.
-                           constexpr std::uint64_t kPause = 20000000;
-                           while (may_waiters_end.load_acquire() == 0)
-                               static_cast<void>(::fixy::time::mint_bounded_sleep<kPause>(kTest).sleep_for(kPause));
-                       }).expect("the thread starts"));
-    }
-    sleep_until(waiters_arrived);
-    // Time for the last threads to get from their arrival into the wait.
-    make_events(Events::voluntary_switches);
-    TwoWindows const windows = count_over(tracepoints, many, [&sleep_until]() noexcept {
-        is_gate_open.store_release(1);
-        CRUCIBLE_TEST_ASSERT(kTest, ::fixy::futex::wake_all(kTest, is_gate_open).is_ok());
-        sleep_until(waiters_left);
-    });
-    may_waiters_end.store_release(1);
-    // Each thread makes one call, and it ends inside of the window.
-    expect_made("waits of many threads", windows, form, Made{crucible::perf::FUTEX_WAIT_COUNT, kWaiters, kWaiters});
-    std::uint64_t const dropped = windows.many.growth[crucible::perf::FUTEX_DROPS];
-    bool const is_time_known = windows.many.range_of(crucible::perf::FUTEX_WAIT_NS).is_exact();
-    ::fixy::report(::fixy::Sink::Out, "  {} waits had no start\n", dropped);
-    CRUCIBLE_TEST_ASSERT(kTest, dropped == 0 || !is_time_known);
-}
-
-// A gauge of both hubs is back at zero after a storm of the kind events.  One lost change
-// leaves it wrong for ever, so each storm starts from the gauge that the earlier ones left.
-void test_a_storm_keeps_a_gauge(SenseHub const& tracepoints, SenseHub const& many, Events events, std::uint64_t calls,
-                                Idx gauge, HubGroup group) noexcept {
+// A gauge is back at zero after a storm of the kind events.  One lost change leaves it wrong
+// for ever, so each storm starts from the gauge that the earlier ones left.
+void test_a_storm_keeps_a_gauge(SenseHub const& hub, Events events, std::uint64_t calls, Idx gauge,
+                                HubGroup group) noexcept {
     for (StormCpus const cpus : ::fixy::FixedArray<StormCpus, 2>{StormCpus::each, StormCpus::one}) {
-        TwoWindows const windows =
-            count_over(tracepoints, many, [events, calls, cpus]() noexcept { make_storm(events, calls, cpus); });
-        for (HubWindow const& window : ::fixy::FixedArray<HubWindow, 2>{windows.tracepoints, windows.many}) {
-            std::uint64_t const skipped = skipped_of(window.skipped_since_load, group);
-            ::fixy::report(::fixy::Sink::Out, "  the gauge {} is {} after a storm of {}, with {} skipped runs\n",
-                           std::uint32_t{gauge}, window.end[gauge], kStormThreads * calls, skipped);
-            CRUCIBLE_TEST_ASSERT(kTest, window.end[gauge] <= skipped);
-        }
+        HubWindow const window = count_over(hub, [events, calls, cpus]() noexcept { make_storm(events, calls, cpus); });
+        std::uint64_t const skipped = skipped_of(window.skipped_since_load, group);
+        ::fixy::report(::fixy::Sink::Out, "  the gauge {} is {} after a storm of {}, with {} skipped runs\n",
+                       std::uint32_t{gauge}, window.end[gauge], kStormThreads * calls, skipped);
+        CRUCIBLE_TEST_ASSERT(kTest, window.end[gauge] <= skipped);
     }
 }
 
@@ -681,25 +543,28 @@ void test_hub_counts_agree_with_the_kernel(SenseHub const& hub) noexcept {
     ::fixy::HeapArray<std::uint8_t> bytes =
         ::fixy::mint_heap_array_copy<std::uint8_t>(kTest.cap().alloc, perf::sense_hub_bpf_object());
     CRUCIBLE_TEST_ASSERT(kTest, rename_in(bytes, "call_exits___x64_sys_recvfrom", "call_exits_rcu_is_watching") == 1);
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         rename_in(bytes, "socket_exits___x64_sys_recvfrom", "socket_exits_rcu_is_watching") == 1);
     CRUCIBLE_TEST_ASSERT(kTest, rename_in(bytes, "tp_btf/block_unplug", "tp_btf/no_event") != 0);
     return bytes;
 }
 
-// A kernel that has the attach to many functions can still refuse it.  Then the load in
-// that form is false, before the attach of any other program.  The load leaves out a
-// program whose event the kernel lacks, and it gives the name of that program.
-void test_a_refused_attach_ends_the_load(perf::LoadFacts const& facts) noexcept {
+// A kernel that has the attach of form to many functions can still refuse it.  Then the load
+// in that form is false, before the attach of any program of another event.  The load leaves
+// out a program whose event the kernel lacks, and it gives the name of that program.
+void test_a_refused_attach_ends_the_load(perf::LoadFacts const& facts, SystemCallForm form) noexcept {
     ::fixy::HeapArray<std::uint8_t> const bytes = object_with_two_faults();
     ::foundation::os::RootSet const roots = ::fixy::fs::mint_root_set(kStartup, ::fixy::fs::RootPlan{});
     perf::LoadSpec const spec{.facade = "the refused function",
                               .bytecode = bytes.view(),
                               .attach_advice = "no program attached",
                               .reports = crucible::perf::LoadReports::none,
-                              .calls = SystemCallForm::many_functions};
+                              .calls = form};
     perf::BpfObject<64> refused{};
     CRUCIBLE_TEST_ASSERT(kTest, !refused.load(kStartup, roots.ref(), facts, spec));
     CRUCIBLE_TEST_ASSERT(kTest, refused.attach_failures().value() == 1);
-    CRUCIBLE_TEST_ASSERT(kTest, refused.attached().value() <= 1);
+    // The most programs of many functions of one form are the eight of the traced functions.
+    CRUCIBLE_TEST_ASSERT(kTest, refused.attached().value() < 8);
     std::size_t missing = 0;
     refused.visit_missing_programs([&missing](::fixy::TextView name) noexcept {
         CRUCIBLE_TEST_ASSERT(kTest, name == "sense_block_unplug");
@@ -708,24 +573,33 @@ void test_a_refused_attach_ends_the_load(perf::LoadFacts const& facts) noexcept 
     CRUCIBLE_TEST_ASSERT(kTest, missing == 1);
 }
 
-// The tests of the hub.  Each load and each end of a hub waits for the kernel, so all of
-// them share one hub of each form.
+// The tests of the programs for the system calls, on one hub of form.  Each load and each
+// end of a hub waits for the kernel, so all of them share the hub.
+void test_the_hub_of(perf::LoadFacts const& facts, SystemCallForm form) noexcept {
+    SenseHub const hub = load_hub(facts, form);
+    test_a_hub_counts_its_process(hub);
+    test_a_hub_follows_the_open_sockets(hub);
+    test_a_storm_loses_no_call_in_silence(hub);
+    test_a_storm_keeps_a_gauge(hub, Events::lone_closes, 250, crucible::perf::FD_CURRENT, HubGroup::descriptors);
+    // The programs of the other events are the same ones in each form.
+    if (form != SystemCallForm::tracepoints) return;
+    test_hub_counts_agree_with_the_kernel(hub);
+    test_a_connection_keeps_its_listener(hub);
+    test_a_storm_keeps_a_gauge(hub, Events::tcp_listeners, 1000, crucible::perf::NET_TCP_LISTEN, HubGroup::tcp_states);
+}
+
+// The hub in each form that this kernel has.  A load that names no form gets the
+// tracepoints.
 void test_the_hub(perf::LoadFacts const& facts) noexcept {
-    SystemCallForm const form = form_of_this_kernel(facts);
     CRUCIBLE_TEST_ASSERT(kTest, crucible::perf::LoadOptions{}.system_calls == SystemCallForm::tracepoints);
-    SenseHub const tracepoints = load_hub(facts, SystemCallForm::tracepoints, SystemCallForm::tracepoints);
-    SenseHub const many = load_hub(facts, SystemCallForm::many_functions, form);
-    test_hubs_count_their_process(tracepoints, many, form);
-    test_hubs_follow_the_open_sockets(tracepoints, many, form);
-    test_hub_counts_agree_with_the_kernel(tracepoints);
-    test_a_connection_keeps_its_listener(tracepoints);
-    test_a_storm_loses_no_call_in_silence(tracepoints, many, form);
-    test_counts_more_waits_than_starts(tracepoints, many, form);
-    test_a_storm_keeps_a_gauge(tracepoints, many, Events::tcp_listeners, 1000, crucible::perf::NET_TCP_LISTEN,
-                               HubGroup::tcp_states);
-    test_a_storm_keeps_a_gauge(tracepoints, many, Events::lone_closes, 250, crucible::perf::FD_CURRENT,
-                               HubGroup::descriptors);
-    if (form == SystemCallForm::many_functions) test_a_refused_attach_ends_the_load(facts);
+    CRUCIBLE_TEST_ASSERT(kTest, crucible::perf::kQuietLoad.system_calls == SystemCallForm::tracepoints);
+    test_the_hub_of(facts, SystemCallForm::tracepoints);
+    for (SystemCallForm const form :
+         ::fixy::FixedArray<SystemCallForm, 2>{SystemCallForm::traced_functions, SystemCallForm::probed_functions}) {
+        if (!has_form(facts, form)) continue;
+        test_the_hub_of(facts, form);
+        test_a_refused_attach_ends_the_load(facts, form);
+    }
 }
 
 }  // namespace

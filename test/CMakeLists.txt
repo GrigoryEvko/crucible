@@ -1143,7 +1143,10 @@ if(CRUCIBLE_HAVE_BPF)
   # Each sense that watches a process counts the known events of its own process,
   # and it counts none of a child.
   crucible_test(test_bpf_watched_process)
-  set(_bpf_load_tests test_bpf_load test_bpf_watched_process)
+  # The sense hub counts each system call of its lists in each form of its programs,
+  # no refused call, and each call that began before the load.
+  crucible_test(test_bpf_hub_calls)
+  set(_bpf_load_tests test_bpf_load test_bpf_watched_process test_bpf_hub_calls)
   foreach(_bpf_rights network steal_time)
     crucible_part_test(test_bpf_load_${_bpf_rights} test_bpf_load ${_bpf_rights})
     list(APPEND _bpf_load_tests test_bpf_load_${_bpf_rights})

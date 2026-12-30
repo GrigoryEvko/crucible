@@ -602,8 +602,13 @@ static __always_inline void exit_call(__u32 call, long result) {
         case CALL_MMAP:
             if (result >= 0) counter_add(MEM_MMAP_COUNT, 1);
             break;
+        case CALL_MUNMAP:
+            counter_add(MEM_MUNMAP_COUNT, 1);
+            break;
         case CALL_BRK:
-            counter_add(MEM_BRK_CALLS, 1);
+            /* A brk that ran gives the end of the heap, also when it did not move it. The
+             * exit tracepoint fires for a call that a filter refused too, with its error. */
+            if (result > 0) counter_add(MEM_BRK_CALLS, 1);
             break;
         case CALL_CLONE:
             if (result > 0) counter_add(THREADS_CREATED, 1);
@@ -612,63 +617,125 @@ static __always_inline void exit_call(__u32 call, long result) {
 }
 
 /*
- * The system calls have two forms, and a load takes one of them. LoadOptions.h gives
- * the prices of the second one.
+ * The system calls have three forms, and a load takes one of them. LoadOptions.h gives
+ * their prices.
  *
- * One tracepoint program for each call. Each of these 19 programs waits for the kernel
- * at its end. Linux 7.2 runs them with preemption on. A task that loses its CPU inside
- * of one keeps the program busy there, and the kernel skips the program for each other
- * task on that CPU. It counts the skipped runs.
+ * One tracepoint program for each call, for a load that names no form. Each of these 19
+ * programs waits for the kernel at its end, and the kernel lets no two of them wait at one
+ * time.
+ *
+ * Traced programs, one for each group of calls at the enter or at the exit, for a load that
+ * asks for them. Each runs at the functions of its calls, and the cookie of a function is
+ * its call. Each ends in one step, and a call that the hub does not count runs no program.
+ * Linux 7.2.10 has this attach with no loss at another attach. One program for all groups
+ * would start and end faster still, but a skipped run of it could hide a call of any group.
+ *
+ * The kernel runs the programs of these two forms with preemption on. A task that loses
+ * its CPU inside of one keeps the program busy there, and the kernel skips the program
+ * for each other task on that CPU. It counts the skipped runs.
  *
  * Two kprobe programs of many functions, one at the enter and one at the exit, for a
- * load that asks for them. Each runs at the functions of its calls, and the cookie of a
- * function is its call. They end in one step each, and a call that the hub does not
- * count runs no program. The kernel runs them with preemption off, so each call of the
+ * load that asks for them. The kernel runs them with preemption off, so each call of the
  * process counts. Linux 5.18 has this attach.
  *
- * Both forms come from the two lists here, so they count the same calls. Current C
- * libraries call clone3 rather than clone, so both are in the list.
+ * All forms come from the lists here, so they count the same calls. Current C libraries
+ * call clone3 rather than clone, so both are in the list.
+ *
+ * A munmap gives nothing that tells whether it ran. So each form counts it where only a call
+ * that ran arrives: the tracepoints at the enter, because the kernel fires the exit for a
+ * call that a filter refused too, and the functions at their exit.
  */
-#define HUB_CALL_ENTERS(ENTRY) \
-    ENTRY(socket, CALL_SOCKET) \
-    ENTRY(close, CALL_CLOSE)   \
-    ENTRY(munmap, CALL_MUNMAP) \
-    ENTRY(futex, CALL_FUTEX)
+#define HUB_DESCRIPTOR_ENTERS(ENTRY, set) \
+    ENTRY(set, socket, CALL_SOCKET)       \
+    ENTRY(set, close, CALL_CLOSE)
+#define HUB_FUTEX_ENTERS(ENTRY, set) ENTRY(set, futex, CALL_FUTEX)
 
-#define HUB_CALL_EXITS(ENTRY)     \
-    ENTRY(socket, CALL_SOCKET)    \
-    ENTRY(futex, CALL_FUTEX)      \
-    ENTRY(sendto, CALL_SEND)      \
-    ENTRY(sendmsg, CALL_SEND)     \
-    ENTRY(recvfrom, CALL_RECEIVE) \
-    ENTRY(recvmsg, CALL_RECEIVE)  \
-    ENTRY(read, CALL_READ)        \
-    ENTRY(readv, CALL_READ)       \
-    ENTRY(write, CALL_WRITE)      \
-    ENTRY(writev, CALL_WRITE)     \
-    ENTRY(openat, CALL_OPEN)      \
-    ENTRY(mmap, CALL_MMAP)        \
-    ENTRY(brk, CALL_BRK)          \
-    ENTRY(clone, CALL_CLONE)      \
-    ENTRY(clone3, CALL_CLONE)
+#define HUB_CALL_ENTERS(ENTRY, set)   \
+    HUB_DESCRIPTOR_ENTERS(ENTRY, set) \
+    HUB_FUTEX_ENTERS(ENTRY, set)
+
+#define HUB_FILE_EXITS(ENTRY, set) \
+    ENTRY(set, read, CALL_READ)    \
+    ENTRY(set, readv, CALL_READ)   \
+    ENTRY(set, write, CALL_WRITE)  \
+    ENTRY(set, writev, CALL_WRITE)
+#define HUB_SOCKET_EXITS(ENTRY, set)   \
+    ENTRY(set, sendto, CALL_SEND)      \
+    ENTRY(set, sendmsg, CALL_SEND)     \
+    ENTRY(set, recvfrom, CALL_RECEIVE) \
+    ENTRY(set, recvmsg, CALL_RECEIVE)
+#define HUB_DESCRIPTOR_EXITS(ENTRY, set) \
+    ENTRY(set, socket, CALL_SOCKET)      \
+    ENTRY(set, openat, CALL_OPEN)
+#define HUB_UNMAPS(ENTRY, set) ENTRY(set, munmap, CALL_MUNMAP)
+#define HUB_MEMORY_EXITS(ENTRY, set) \
+    ENTRY(set, mmap, CALL_MMAP)      \
+    ENTRY(set, brk, CALL_BRK)
+#define HUB_FUTEX_EXITS(ENTRY, set) ENTRY(set, futex, CALL_FUTEX)
+#define HUB_THREAD_EXITS(ENTRY, set) \
+    ENTRY(set, clone, CALL_CLONE)    \
+    ENTRY(set, clone3, CALL_CLONE)
+
+#define HUB_CALL_EXITS(ENTRY, set)   \
+    HUB_FILE_EXITS(ENTRY, set)       \
+    HUB_SOCKET_EXITS(ENTRY, set)     \
+    HUB_DESCRIPTOR_EXITS(ENTRY, set) \
+    HUB_MEMORY_EXITS(ENTRY, set)     \
+    HUB_FUTEX_EXITS(ENTRY, set)      \
+    HUB_THREAD_EXITS(ENTRY, set)
 
 #ifdef __TARGET_ARCH_x86
 /*
- * The functions of the two programs. The section of a program names its enum. Each
- * enumerator is the name of the enum, an underscore and a function of the kernel,
- * and its value is the cookie of the function. The loader reads the enums in the
- * types of this object. The compiler writes only the types of the parameters and of
- * the maps there, so the parameter of each program names its enum. The context itself
- * is the registers at the probe.
+ * The functions of a program of many functions. The section of the program names its
+ * enum, the set. Each enumerator is the name of the enum, an underscore and a function
+ * of the kernel, and its value is the cookie of the function. The loader reads the enums
+ * in the types of this object. The compiler writes only the types of the parameters and
+ * of the maps there, so the parameter of each program names its enum. The context itself
+ * is another one: the registers at a probe, or the arguments of a traced function.
  */
-#define HUB_ENTER_FUNCTION(name, call) call_enters___x64_sys_##name = call,
+#define HUB_FUNCTION(set, name, call) set##___x64_sys_##name = call,
+#define HUB_MEMORY_FUNCTIONS(ENTRY, set) \
+    HUB_MEMORY_EXITS(ENTRY, set)         \
+    HUB_UNMAPS(ENTRY, set)
+
+/* A traced program of the enters or of the exits of one group. The kernel does not let it
+ * read the arguments of its functions, so it takes them from the registers of the caller. */
+#define SENSE_TRACED_ENTERS(set, FUNCTIONS)                                                     \
+    enum set { FUNCTIONS(HUB_FUNCTION, set) };                                                  \
+    SEC("fentry.multi/" #set)                                                                   \
+    int sense_##set(enum set* ctx) {                                                            \
+        if (!is_target()) return 0;                                                             \
+        struct pt_regs* caller = (struct pt_regs*)bpf_task_pt_regs(bpf_get_current_task_btf()); \
+        enter_call((__u32)bpf_get_attach_cookie(ctx), TRUSTED_READ(caller, di),                 \
+                   TRUSTED_READ(caller, si));                                                   \
+        return 0;                                                                               \
+    }
+#define SENSE_TRACED_EXITS(set, FUNCTIONS)                                      \
+    enum set { FUNCTIONS(HUB_FUNCTION, set) };                                  \
+    SEC("fexit.multi/" #set)                                                    \
+    int sense_##set(enum set* ctx) {                                            \
+        __u64 result = 0;                                                       \
+        if (!is_target() || bpf_get_func_ret(ctx, &result) != 0) return 0;      \
+        exit_call((__u32)bpf_get_attach_cookie(ctx), (long)result);             \
+        return 0;                                                               \
+    }
+
+SENSE_TRACED_ENTERS(descriptor_enters, HUB_DESCRIPTOR_ENTERS)
+SENSE_TRACED_ENTERS(futex_enters, HUB_FUTEX_ENTERS)
+SENSE_TRACED_EXITS(file_exits, HUB_FILE_EXITS)
+SENSE_TRACED_EXITS(socket_exits, HUB_SOCKET_EXITS)
+SENSE_TRACED_EXITS(descriptor_exits, HUB_DESCRIPTOR_EXITS)
+SENSE_TRACED_EXITS(memory_exits, HUB_MEMORY_FUNCTIONS)
+SENSE_TRACED_EXITS(futex_exits, HUB_FUTEX_EXITS)
+SENSE_TRACED_EXITS(thread_exits, HUB_THREAD_EXITS)
+
 enum call_enters {
-    HUB_CALL_ENTERS(HUB_ENTER_FUNCTION)
+    HUB_CALL_ENTERS(HUB_FUNCTION, call_enters)
 };
 
-#define HUB_EXIT_FUNCTION(name, call) call_exits___x64_sys_##name = call,
 enum call_exits {
-    HUB_CALL_EXITS(HUB_EXIT_FUNCTION)
+    HUB_CALL_EXITS(HUB_FUNCTION, call_exits)
+    HUB_UNMAPS(HUB_FUNCTION, call_exits)
 };
 
 SEC("kprobe.multi/call_enters")
@@ -689,21 +756,23 @@ int sense_call_exits(enum call_exits* ctx) {
 }
 #endif
 
-#define SENSE_CALL_ENTER(name, call)                                   \
+#define SENSE_CALL_ENTER(set, name, call)                              \
     SEC("tracepoint/syscalls/sys_enter_" #name)                        \
     int sense_##name##_enter(struct trace_event_raw_sys_enter* ctx) {  \
         if (is_target()) enter_call(call, ctx->args[0], ctx->args[1]); \
         return 0;                                                      \
     }
-#define SENSE_CALL_EXIT(name, call)                                 \
+#define SENSE_CALL_EXIT(set, name, call)                            \
     SEC("tracepoint/syscalls/sys_exit_" #name)                      \
     int sense_##name##_exit(struct trace_event_raw_sys_exit* ctx) { \
         if (is_target()) exit_call(call, ctx->ret);                 \
         return 0;                                                   \
     }
 
-HUB_CALL_ENTERS(SENSE_CALL_ENTER)
-HUB_CALL_EXITS(SENSE_CALL_EXIT)
+/* A program of one tracepoint has no set. */
+HUB_CALL_ENTERS(SENSE_CALL_ENTER, )
+HUB_UNMAPS(SENSE_CALL_ENTER, )
+HUB_CALL_EXITS(SENSE_CALL_EXIT, )
 
 /*
  * Every user fault counts as minor. Bit 0 of the x86 error code says whether

@@ -27,7 +27,7 @@ struct FacadeDoor;
 // The programs of the hub in groups.  A window counts the losses of each group for itself,
 // so a loss in one group says nothing about the counters of another one.
 enum class HubGroup : std::uint8_t {
-    // The system calls.  The form many_functions counts these six groups with one pair of
+    // The system calls.  The form probed_functions counts these six groups with one pair of
     // programs (crucible/perf/detail/HubPrograms.h), so they stay first and together.
     file_io,
     socket_io,
@@ -280,7 +280,8 @@ struct CountRange final {
 
 // The runs that the kernel skipped, by the number of the group of their programs.  The
 // kernel counts them for each process of the host.  kNoBound stands for a group with a
-// program that does not count.
+// program that does not count.  A window adds the calls from before the load to them (the
+// calls in progress of a load, at SystemCallForm).
 using SkippedRuns = ::fixy::FixedArray<uint64_t, kHubGroups>;
 
 // The start of a window of the hub: the counters, and the skipped runs from the load until
@@ -291,7 +292,7 @@ struct HubWindowStart final {
 };
 
 // A window of the hub: the growth of each counter, the counters at its end, and the skipped
-// runs in the window and since the load.
+// runs in the window and since the load, each with the calls from before the load.
 struct HubWindow final {
     Snapshot growth{};
     Snapshot end{};
@@ -307,8 +308,9 @@ struct HubWindow final {
 // The key of the bpf system calls of a window.
 using HubWindowKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::bpf>;
 
-// Each end of a window is one bpf system call for each program.  The form many_functions
-// also reads one file of the kernel.  The host changes the counts from read to read.
+// Each end of a window is one bpf system call for each program.  A form other than the
+// tracepoints also reads one file of the kernel.  The host changes the counts from read to
+// read.
 template <class Ctx>
 concept CtxFitsHubWindow = ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::bpf, Ctx>
                         && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::IO>
@@ -325,9 +327,9 @@ public:
 
     // The start of a window, and the window from start until now.  A kernel before Linux
     // 6.7 does not count each run that it skips, so it gives eopnotsupp and no window.
-    // A moved-from hub gives ebadf.  With many_functions, a window whose start or end
-    // finds kernel.ftrace_enabled at 0 gives the system calls no upper end.  A switch
-    // that goes off and on again inside of the window stays unseen.
+    // A moved-from hub gives ebadf.  With a form other than the tracepoints, a window whose
+    // start or end finds kernel.ftrace_enabled at 0 gives the system calls no upper end.  A
+    // switch that goes off and on again inside of the window stays unseen.
     template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsHubWindow<Ctx>
     [[nodiscard]] ::fixy::Result<HubWindowStart, ::foundation::os::Errno> begin_window(Ctx const& ctx) const noexcept {
@@ -365,8 +367,8 @@ public:
     [[nodiscard]] ::fixy::Refined<::fixy::bounded_above<64>, std::size_t> attach_failures() const noexcept;
 
     // The form of the programs that count the system calls, or no value for a
-    // moved-from hub.  It is tracepoints after a load that asked for many_functions, when
-    // the kernel does not have that form, refuses it or gains nothing from it.
+    // moved-from hub.  It is the form that the load asked for, or one before it in the
+    // list of SystemCallForm.
     [[nodiscard]] ::fixy::Option<SystemCallForm> system_call_form() const noexcept;
 
     SenseHub(const SenseHub&) = delete("SenseHub owns unique BPF object + mmap — copying would double-close");

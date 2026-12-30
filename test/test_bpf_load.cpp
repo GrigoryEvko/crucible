@@ -106,26 +106,33 @@ enum class LoadRights : std::uint8_t {
     return rights == LoadRights::trace || is_kvm_with_steal_time();
 }
 
-// The programs of an object that a load makes.
-enum class Programs : std::uint8_t {
-    none,
-    // Each program other than one of many functions, for a kernel without that attach.
-    all_of_one_target,
-    all,
+using crucible::perf::SystemCallForm;
+
+// The programs of an object that a load makes: none, or the ones of one target with the
+// programs of each form of many functions that the kernel attaches.
+struct Programs final {
+    bool has_one_target = false;
+    bool has_traced = false;
+    bool has_probed = false;
 };
 
 // True when a load of wanted makes program.
 [[nodiscard]] bool is_wanted(Programs wanted, perf::ObjectProgram const& program) noexcept {
-    return wanted == Programs::all || (wanted == Programs::all_of_one_target && !perf::traces_many_functions(program));
+    if (!perf::traces_many_functions(program)) return wanted.has_one_target;
+    bool const is_traced = perf::call_form_of(program) == ::fixy::some(SystemCallForm::traced_functions);
+    return is_traced ? wanted.has_traced : wanted.has_probed;
 }
 
 // The programs of model that kernel can take.
 [[nodiscard]] Programs programs_for(perf::ObjectModel const& model, perf::KernelRecords const& kernel) noexcept {
     return kernel.match(
         [&model](btf::TargetRecords const& records) noexcept {
-            return perf::attaches_many_functions(model, records) ? Programs::all : Programs::all_of_one_target;
+            return Programs{
+                .has_one_target = true,
+                .has_traced = perf::attaches_many_functions(model, records, SystemCallForm::traced_functions),
+                .has_probed = perf::attaches_many_functions(model, records, SystemCallForm::probed_functions)};
         },
-        [](btf::KernelRecordsError const&) noexcept { return Programs::all_of_one_target; });
+        [](btf::KernelRecordsError const&) noexcept { return Programs{.has_one_target = true}; });
 }
 
 // The load of the maps of model and of the programs that wanted names.  An object
@@ -200,7 +207,7 @@ void test_reads_typed_maps(perf::KernelRecords const& kernel, perf::GlobalTaskRe
     LoadText text{};
     perf::LoadedObject const object =
         load("sched_switch", crucible::test::model_of("sched_switch", perf::sched_switch_bpf_object()), kernel, task,
-             Programs::none, text)
+             Programs{}, text)
             .expect("the kernel took the maps");
     CRUCIBLE_TEST_ASSERT(kTest, object.programs().size() == 0 && object.maps().size() == 8);
 
@@ -240,7 +247,7 @@ void test_explains_a_refusal(perf::GlobalTaskRef task) {
                                           .expect("the records of an object have few names");
     ::fixy::Result<perf::LoadedObject, perf::ObjectLoadRefusal> refused =
         load("sched_tp_btf", crucible::test::model_of("sched_tp_btf", perf::sched_tp_btf_bpf_object()), other, task,
-             Programs::all, text);
+             Programs{.has_one_target = true}, text);
     CRUCIBLE_TEST_ASSERT(kTest, refused.is_err());
     perf::ObjectLoadRefusal const refusal = refused.err().expect("a refused load holds its refusal");
     CRUCIBLE_TEST_ASSERT(kTest, refusal.step == perf::LoadStep::prepare && refusal.place == 0);

@@ -427,11 +427,21 @@ struct SectionForm final {
     bool has_event = false;
 };
 
-constexpr ::fixy::FixedArray<SectionForm, 10> kSectionForms{
+constexpr ::fixy::FixedArray<SectionForm, 12> kSectionForms{
     SectionForm{.name = "tracepoint/", .type = bpf::ProgramType::tracepoint, .has_event = true},
     SectionForm{.name = "tp_btf/",
                 .type = bpf::ProgramType::tracing,
                 .attach = bpf::ExpectedAttach::raw_tracepoint,
+                .has_event = true},
+    SectionForm{.name = "fentry.multi/",
+                .type = bpf::ProgramType::tracing,
+                .attach = bpf::ExpectedAttach::function_entries,
+                .side = bpf::FunctionSide::entry,
+                .has_event = true},
+    SectionForm{.name = "fexit.multi/",
+                .type = bpf::ProgramType::tracing,
+                .attach = bpf::ExpectedAttach::function_exits,
+                .side = bpf::FunctionSide::exit,
                 .has_event = true},
     SectionForm{.name = "kprobe.multi/",
                 .type = bpf::ProgramType::kprobe,

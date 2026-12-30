@@ -27,9 +27,24 @@ using Step = ::fixy::Result<::fixy::Unit, PrepareRefusal>;
 
 constexpr std::uint32_t kInstructionBytes = sizeof(bpf::Instruction);
 
-// The functions that a kernel has when it gains from an attach to many functions.
-constexpr ::fixy::FixedArray<::fixy::TextView, 2> kFunctionsOfTheAttach{"bpf_kprobe_multi_link_attach",
-                                                                        "trace_call_bpf_faultable"};
+// A function that a kernel has when a load can take the form of the row.
+struct FormFunction final {
+    SystemCallForm form = SystemCallForm::tracepoints;
+    ::fixy::TextView name{};
+};
+
+// The kernel functions that make an attach to many functions, and the one that runs the
+// program of a system call tracepoint with preemption on.  A kernel without the last one
+// loses no run of the tracepoint programs.  An older one of them can lose an exit of a
+// probed function with no count, because all return probes of the host share a fixed pool.
+// A kernel without arch_bpf_trampoline_skip, up to Linux 7.2.9, loses the exits of the calls
+// in progress at each later attach to a traced function, also at one of another process.
+constexpr ::fixy::FixedArray<FormFunction, 4> kFormFunctions{
+    FormFunction{SystemCallForm::traced_functions, "bpf_tracing_multi_attach"},
+    FormFunction{SystemCallForm::traced_functions, "arch_bpf_trampoline_skip"},
+    FormFunction{SystemCallForm::probed_functions, "bpf_kprobe_multi_link_attach"},
+    FormFunction{SystemCallForm::probed_functions, "trace_call_bpf_faultable"},
+};
 
 // The characters of the name of an object that the name of its constants
 // takes: the kernel takes 15, and ".rodata" has 7.
@@ -225,8 +240,9 @@ find_event(ObjectProgram const& program, btf::TargetRecords const& kernel, Prepa
     CRUCIBLE_LET_ELSE(rest, name.window(start, name.size() - start), ::fixy::none);
     CRUCIBLE_LET_ELSE(cookie, ::fixy::narrow<std::uint32_t>(value.value), ::fixy::none);
     NamedFunction function{.name = text_of(rest), .cookie = bpf::AttachCookie{cookie}};
-    bool const is_whole = function.name.view().size() == rest.size();
-    if (!is_whole || kernel.find(btf::Kind::function, function.name.view()).is_none()) return ::fixy::none;
+    if (function.name.view().size() != rest.size()) return ::fixy::none;
+    CRUCIBLE_LET_ELSE(type, kernel.find(btf::Kind::function, function.name.view()), ::fixy::none);
+    function.type = type;
     // The kernel reads the name up to its zero.
     if (function.name.append('\0').is_err()) return ::fixy::none;
     return ::fixy::some(function);
@@ -273,17 +289,14 @@ bool has_event(ObjectProgram const& program, btf::TargetRecords const& kernel) n
     return ::fixy::some(functions);
 }
 
-bool attaches_many_functions(ObjectModel const& model, btf::TargetRecords const& kernel) noexcept {
-    // The kernel function that makes such an attach, and the one that runs the program of a
-    // system call tracepoint with preemption on.  A kernel without the second one loses
-    // no run of the tracepoint programs.  An older one of them can lose an exit of this
-    // attach with no count, because all return probes of the host share a fixed pool.
-    for (::fixy::TextView const name : kFunctionsOfTheAttach) {
-        if (kernel.find(btf::Kind::function, name).is_none()) return false;
+bool attaches_many_functions(ObjectModel const& model, btf::TargetRecords const& kernel,
+                             SystemCallForm calls) noexcept {
+    for (FormFunction const& needed : kFormFunctions) {
+        if (needed.form == calls && kernel.find(btf::Kind::function, needed.name).is_none()) return false;
     }
     bool has_program = false;
     for (ObjectProgram const& program : model.programs) {
-        if (!traces_many_functions(program)) continue;
+        if (!traces_many_functions(program) || call_form_of(program) != ::fixy::some(calls)) continue;
         if (find_traced_functions(program, model.types, kernel).is_none()) return false;
         has_program = true;
     }

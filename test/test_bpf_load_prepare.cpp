@@ -20,6 +20,7 @@
 #include <crucible/perf/detail/BpfLoad.h>
 #include <crucible/perf/detail/BpfObjects.h>
 #include <crucible/perf/detail/BpfModel.h>
+#include <crucible/perf/detail/HubCalls.h>
 #include <crucible/perf/detail/HubPrograms.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -36,6 +37,7 @@
 #include "bpf_embedded_objects.h"
 #include "bpf_object_model.h"
 #include "bpf_object_reader.h"
+#include "counted_calls.h"
 #include "fixy/btf_records_builder.h"
 
 #include <cstddef>
@@ -277,91 +279,145 @@ void test_events_of_a_tcp_socket_keep_their_record() {
 struct CallNames final {
     ::fixy::TextView tracepoint{};
     ::fixy::TextView function{};
+    bpf::FunctionSide side = bpf::FunctionSide::entry;
+    std::uint32_t pad_after_side = 0;
 };
+constexpr ::fixy::FixedArray<CallNames, 2> kSides{
+    CallNames{.tracepoint = "syscalls/sys_enter_", .function = "__x64_sys_", .side = bpf::FunctionSide::entry},
+    CallNames{.tracepoint = "syscalls/sys_exit_", .function = "__x64_sys_", .side = bpf::FunctionSide::exit}};
 
-// The names at the side of program, a program of many functions.
-[[nodiscard]] CallNames names_at_the_side_of(perf::ObjectProgram const& program) noexcept {
-    if (program.side == bpf::FunctionSide::entry)
-        return CallNames{.tracepoint = "syscalls/sys_enter_", .function = "__x64_sys_"};
-    return CallNames{.tracepoint = "syscalls/sys_exit_", .function = "__x64_sys_"};
-}
-
-// The function of the kernel that makes an attach to many functions, and the one that runs
-// the program of a system call tracepoint with preemption on.
-constexpr ::fixy::TextView kAttachFunction = "bpf_kprobe_multi_link_attach";
+// The functions of the kernel that make the attach of traced and of probed functions, the one
+// that keeps the exits of the calls in progress at another attach to a traced function, and
+// the one that runs the program of a system call tracepoint with preemption on.
+constexpr ::fixy::TextView kTracedAttach = "bpf_tracing_multi_attach";
+constexpr ::fixy::TextView kKeptExits = "arch_bpf_trampoline_skip";
+constexpr ::fixy::TextView kProbedAttach = "bpf_kprobe_multi_link_attach";
 constexpr ::fixy::TextView kPreemptedRun = "trace_call_bpf_faultable";
 
+// The name in the kernel of the function of the call whose tracepoint event starts with
+// names.tracepoint, or no value for another event.
+[[nodiscard]] ::fixy::Option<::fixy::FixedText<64>> function_of(::fixy::TextView event, CallNames names) noexcept {
+    if (!::fixy::starts_with(event, names.tracepoint)) return ::fixy::none;
+    std::size_t const start = names.tracepoint.size();
+    ::fixy::FixedText<64> function{};
+    bool const is_whole =
+        function.append(names.function).is_ok()
+        && function.append(event.window(start, event.size() - start).expect("a call follows the start")).is_ok();
+    CRUCIBLE_TEST_ASSERT(kTest, is_whole);
+    return ::fixy::some(function);
+}
+
 // The type records of a kernel that has the function of each tracepoint program of
-// model for one system call, kAttachFunction and kPreemptedRun, other than the function
-// absent.
+// model for one system call, kTracedAttach, kKeptExits, kProbedAttach and kPreemptedRun, other
+// than the function absent.
 [[nodiscard]] btf::TargetRecords call_records(perf::ObjectModel const& model, ::fixy::TextView absent) noexcept {
     ::crucible::test::RecordsBuilder builder{};
     std::uint32_t const prototype = builder.type(0, btf::Kind::function_prototype, 0, 0);
-    for (perf::ObjectProgram const& side : model.programs) {
-        if (!perf::traces_many_functions(side)) continue;
-        CallNames const names = names_at_the_side_of(side);
+    for (CallNames const names : kSides) {
         for (perf::ObjectProgram const& program : model.programs) {
-            ::fixy::TextView const event = program.event.view();
-            if (!::fixy::starts_with(event, names.tracepoint)) continue;
-            ::fixy::FixedText<64> function{};
-            CRUCIBLE_TEST_ASSERT(kTest, function.append(names.function).is_ok());
-            CRUCIBLE_TEST_ASSERT(
-                kTest, function
-                           .append(event.window(names.tracepoint.size(), event.size() - names.tracepoint.size())
-                                       .expect("the event has a call after its start"))
-                           .is_ok());
-            if (function.view() == absent) continue;
-            builder.type(builder.name(function.view()), btf::Kind::function, 0, prototype);
+            for (::fixy::FixedText<64> const& function : function_of(program.event.view(), names)) {
+                if (function.view() == absent) continue;
+                builder.type(builder.name(function.view()), btf::Kind::function, 0, prototype);
+            }
         }
     }
-    for (::fixy::TextView const name : ::fixy::FixedArray<::fixy::TextView, 2>{kAttachFunction, kPreemptedRun}) {
+    for (::fixy::TextView const name :
+         ::fixy::FixedArray<::fixy::TextView, 4>{kTracedAttach, kKeptExits, kProbedAttach, kPreemptedRun}) {
         if (name != absent) builder.type(builder.name(name), btf::Kind::function, 0, prototype);
     }
     ::crucible::test::BtfBlob const blob = builder.bytes();
     return records_of(blob);
 }
 
-// The hub counts the same system calls in each of its two forms.  A kernel with the
-// function of each tracepoint program of one call, and with no other one, has the
-// functions of the two programs of many functions, and their counts agree.  A kernel
-// that lacks one function or the attach takes the tracepoints.  So does one that runs
-// their programs with preemption off, because its tracepoints lose nothing.
-void test_the_two_forms_count_the_same_calls() {
-    perf::ObjectModel const model = model_of("sense_hub", perf::sense_hub_bpf_object());
-    std::size_t sides = 0;
-    btf::TargetRecords const kernel = call_records(model, "");
+using ::crucible::perf::SystemCallForm;
+
+// The two forms whose programs run at many functions, which the object has only where the
+// names of the functions are the ones of x86-64.
+constexpr ::fixy::FixedArray<SystemCallForm, 2> kFormsOfMany{SystemCallForm::traced_functions,
+                                                             SystemCallForm::probed_functions};
+#if defined(__x86_64__)
+constexpr bool kHasFormsOfMany = true;
+#else
+constexpr bool kHasFormsOfMany = false;
+#endif
+
+// The programs of form in model that trace the function of name at side for a kernel, and
+// that fill the groups of the tracepoint program row.
+[[nodiscard]] std::size_t count_tracing(perf::ObjectModel const& model, btf::TargetRecords const& kernel,
+                                        SystemCallForm form, bpf::FunctionSide side, ::fixy::TextView name,
+                                        perf::HubProgram const& row) noexcept {
+    std::size_t programs = 0;
     for (perf::ObjectProgram const& program : model.programs) {
-        CRUCIBLE_TEST_ASSERT(kTest, perf::find_traced_functions(program, model.types, kernel).is_some()
-                                        == perf::traces_many_functions(program));
-        if (!perf::traces_many_functions(program)) continue;
-        ++sides;
-        ::fixy::TextView const start = names_at_the_side_of(program).tracepoint;
-        std::size_t tracepoints = 0;
-        for (perf::ObjectProgram const& other : model.programs)
-            tracepoints += ::fixy::starts_with(other.event.view(), start) ? 1U : 0U;
+        if (perf::call_form_of(program) != ::fixy::some(form) || program.side != side) continue;
+        perf::HubProgram const groups = perf::find_hub_program(program.name.view());
         perf::TracedFunctions const functions =
             perf::find_traced_functions(program, model.types, kernel).expect("the kernel has each function");
-        CRUCIBLE_TEST_ASSERT(kTest, tracepoints != 0 && functions.size() == tracepoints);
         for (perf::NamedFunction const& traced : functions) {
-            CRUCIBLE_TEST_ASSERT(kTest, traced.cookie != bpf::AttachCookie{0});
-            CRUCIBLE_TEST_ASSERT(kTest, ::fixy::mint_c_text(traced.name.view()).is_some());
+            CRUCIBLE_TEST_ASSERT(kTest, traced.cookie != bpf::AttachCookie{0} && traced.type != btf::TypeId{0});
+            ::fixy::CText const text = ::fixy::mint_c_text(traced.name.view()).expect("the name ends with a zero");
+            if (text.view() != name) continue;
+            CRUCIBLE_TEST_ASSERT(kTest, groups.first <= row.first && row.last <= groups.last);
+            ++programs;
         }
     }
-    // The object has these programs only where the names of the functions are the ones
-    // of x86-64.
-#if defined(__x86_64__)
-    CRUCIBLE_TEST_ASSERT(kTest, sides == 2);
-#else
-    CRUCIBLE_TEST_ASSERT(kTest, sides == 0);
-#endif
-    CRUCIBLE_TEST_ASSERT(kTest, perf::attaches_many_functions(model, kernel) == (sides != 0));
-    for (::fixy::TextView const absent :
-         ::fixy::FixedArray<::fixy::TextView, 3>{kAttachFunction, kPreemptedRun, "__x64_sys_brk"}) {
-        CRUCIBLE_TEST_ASSERT(kTest, !perf::attaches_many_functions(model, call_records(model, absent)));
+    return programs;
+}
+
+// The side at which a program of many functions counts the call that the tracepoint program
+// row counts at side.  A call that a filter refused fires its exit tracepoint and calls no
+// function.  So the munmap, whose result tells nothing, counts at its enter with a tracepoint
+// and at its exit with a function.
+[[nodiscard]] bpf::FunctionSide side_of_function(perf::HubProgram const& row, bpf::FunctionSide side) noexcept {
+    return row.name == "sense_munmap_enter" ? bpf::FunctionSide::exit : side;
+}
+
+// The hub counts the same system calls in each of its forms.  In each form of many
+// functions, one program traces the function of each tracepoint program at its side, and it
+// fills the same group.  No program traces another function, because the kernel of the test
+// has only these.
+void test_each_form_counts_the_same_calls() {
+    perf::ObjectModel const model = model_of("sense_hub", perf::sense_hub_bpf_object());
+    btf::TargetRecords const kernel = call_records(model, "");
+    std::size_t tracepoints = 0;
+    for (CallNames const names : kSides) {
+        for (perf::ObjectProgram const& program : model.programs) {
+            for (::fixy::FixedText<64> const& function : function_of(program.event.view(), names)) {
+                ++tracepoints;
+                perf::HubProgram const row = perf::find_hub_program(program.name.view());
+                bpf::FunctionSide const side = side_of_function(row, names.side);
+                for (SystemCallForm const form : kFormsOfMany) {
+                    CRUCIBLE_TEST_ASSERT(kTest, count_tracing(model, kernel, form, side, function.view(), row)
+                                                    == (kHasFormsOfMany ? 1U : 0U));
+                }
+            }
+        }
     }
+    CRUCIBLE_TEST_ASSERT(kTest, tracepoints == 19);
+    ::fixy::check::pass(kTest, "  test_each_form_counts_the_same_calls: PASSED\n");
+}
+
+// A kernel that lacks one function or the attach of a form does not take that form.  A
+// kernel that runs the programs of the tracepoints with preemption off does not take the
+// probed functions, because its tracepoints lose nothing.
+void test_a_kernel_takes_the_forms_that_it_has() {
+    perf::ObjectModel const model = model_of("sense_hub", perf::sense_hub_bpf_object());
     perf::ObjectModel const other = model_of("lock_contention", perf::lock_contention_bpf_object());
-    CRUCIBLE_TEST_ASSERT(kTest, !perf::attaches_many_functions(other, kernel));
-    ::fixy::check::pass(kTest, "  test_the_two_forms_count_the_same_calls: PASSED\n");
+    auto const takes = [&model](::fixy::TextView absent, SystemCallForm form) noexcept {
+        return perf::attaches_many_functions(model, call_records(model, absent), form);
+    };
+    for (SystemCallForm const form : kFormsOfMany) {
+        CRUCIBLE_TEST_ASSERT(kTest, takes("", form) == kHasFormsOfMany);
+        CRUCIBLE_TEST_ASSERT(kTest, !takes("__x64_sys_brk", form));
+        CRUCIBLE_TEST_ASSERT(kTest, !perf::attaches_many_functions(other, call_records(model, ""), form));
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, !takes(kTracedAttach, SystemCallForm::traced_functions));
+    CRUCIBLE_TEST_ASSERT(kTest, !takes(kKeptExits, SystemCallForm::traced_functions));
+    CRUCIBLE_TEST_ASSERT(kTest, takes(kKeptExits, SystemCallForm::probed_functions) == kHasFormsOfMany);
+    CRUCIBLE_TEST_ASSERT(kTest, takes(kTracedAttach, SystemCallForm::probed_functions) == kHasFormsOfMany);
+    CRUCIBLE_TEST_ASSERT(kTest, takes(kPreemptedRun, SystemCallForm::traced_functions) == kHasFormsOfMany);
+    CRUCIBLE_TEST_ASSERT(kTest, !takes(kPreemptedRun, SystemCallForm::probed_functions));
+    CRUCIBLE_TEST_ASSERT(kTest, !takes(kProbedAttach, SystemCallForm::probed_functions));
+    ::fixy::check::pass(kTest, "  test_a_kernel_takes_the_forms_that_it_has: PASSED\n");
 }
 
 using ::crucible::perf::CounterKind;
@@ -372,10 +428,11 @@ using ::crucible::perf::Idx;
 using ::crucible::perf::kNoBound;
 
 // Each program of the hub has one row in the table of the groups, and each row names a
-// program.  The programs of many functions fill the groups of the tracepoint programs whose
-// calls they count, and no other one.
+// program.  Only the programs for the system calls fill the groups of them, and only the
+// probed functions fill more than one group.
 void test_each_program_of_the_hub_has_its_groups() {
     perf::ObjectModel const model = model_of("sense_hub", perf::sense_hub_bpf_object());
+    std::size_t of_many = 0;
     for (perf::ObjectProgram const& program : model.programs) {
         std::size_t rows = 0;
         for (perf::HubProgram const& row : perf::kHubPrograms)
@@ -383,20 +440,73 @@ void test_each_program_of_the_hub_has_its_groups() {
         if (rows != 1) ::fixy::report(::fixy::Sink::Err, "  {} has {} rows\n", program.name.view(), rows);
         CRUCIBLE_TEST_ASSERT(kTest, rows == 1);
         perf::HubProgram const row = perf::find_hub_program(program.name.view());
-        bool const is_of_a_call = ::fixy::starts_with(program.event.view(), "syscalls/");
-        bool const is_of_many = perf::traces_many_functions(program);
+        ::fixy::Option<SystemCallForm> const form = perf::call_form_of(program);
         bool const is_in_the_calls = row.last <= perf::kSystemCallGroups.last;
-        CRUCIBLE_TEST_ASSERT(kTest, is_in_the_calls == (is_of_a_call || is_of_many));
-        CRUCIBLE_TEST_ASSERT(kTest, is_of_many || row.first == row.last);
+        CRUCIBLE_TEST_ASSERT(kTest, is_in_the_calls == form.is_some());
+        CRUCIBLE_TEST_ASSERT(kTest, form == ::fixy::some(SystemCallForm::probed_functions) || row.first == row.last);
+        of_many += perf::traces_many_functions(program) ? 1U : 0U;
     }
-#if defined(__x86_64__)
-    CRUCIBLE_TEST_ASSERT(kTest, model.programs.size() == perf::kHubPrograms.size());
-#else
-    CRUCIBLE_TEST_ASSERT(kTest, model.programs.size() == perf::kHubPrograms.size() - 2);
-#endif
+    // The rows of the ten programs of many functions have no program on another architecture.
+    CRUCIBLE_TEST_ASSERT(kTest, of_many == (kHasFormsOfMany ? 10U : 0U));
+    CRUCIBLE_TEST_ASSERT(kTest, model.programs.size() - of_many == perf::kHubPrograms.size() - 10);
     perf::HubProgram const unknown = perf::find_hub_program("no_program_of_the_hub");
     CRUCIBLE_TEST_ASSERT(kTest, unknown.first == HubGroup::file_io && unknown.last == HubGroup::host_alarms);
     ::fixy::check::pass(kTest, "  test_each_program_of_the_hub_has_its_groups: PASSED\n");
+}
+
+#if defined(__x86_64__)
+// The table of the calls has one row for each call of the object, with the group of its
+// program and the number of the kernel, and no other row.
+void test_the_table_of_the_calls() {
+    perf::ObjectModel const model = model_of("sense_hub", perf::sense_hub_bpf_object());
+    std::size_t covered = 0;
+    for (perf::HubCall const& call : perf::kHubCalls) {
+        CRUCIBLE_TEST_ASSERT(kTest, crucible::test::number_in_the_kernel(call.name) == ::fixy::some(call.number));
+        bool has_program = false;
+        for (CallNames const names : kSides) {
+            for (perf::ObjectProgram const& program : model.programs) {
+                ::fixy::TextView const event = program.event.view();
+                if (!::fixy::starts_with(event, names.tracepoint)) continue;
+                std::size_t const start = names.tracepoint.size();
+                if (event.window(start, event.size() - start) != ::fixy::some(call.name)) continue;
+                CRUCIBLE_TEST_ASSERT(kTest, perf::find_hub_program(program.name.view()).first == call.group);
+                has_program = true;
+                ++covered;
+            }
+        }
+        CRUCIBLE_TEST_ASSERT(kTest, has_program);
+    }
+    // The 19 programs of one call each: socket and futex have one at each side.
+    CRUCIBLE_TEST_ASSERT(kTest, covered == 19);
+    ::fixy::check::pass(kTest, "  test_the_table_of_the_calls: PASSED\n");
+}
+#endif
+
+// A thread in a counted call changes the group of that call, and one that the kernel does not
+// tell can change each group of the system calls.  A thread in another call, or in none,
+// changes nothing.
+void test_reads_the_call_of_a_thread() {
+    auto const is_group = [](::fixy::TextView text, HubGroup group) noexcept {
+        return perf::groups_of_open_call(text).is_some_and(
+            [group](perf::HubGroupRange groups) noexcept { return groups.first == group && groups.last == group; });
+    };
+    CRUCIBLE_TEST_ASSERT(kTest, is_group("0 0x3 0x7f00 0x4 0x0 0x0 0x0 0x7ffc 0x7f01\n", HubGroup::file_io));
+    CRUCIBLE_TEST_ASSERT(kTest, is_group("202 0x7f00 0x80 0x0 0x0 0x0 0x0 0x7ffc 0x7f01\n", HubGroup::futexes));
+    CRUCIBLE_TEST_ASSERT(kTest, is_group("45 0x3 0x7f00 0x4 0x0 0x0 0x0 0x7ffc 0x7f01\n", HubGroup::socket_io));
+    CRUCIBLE_TEST_ASSERT(kTest, is_group("435 0x7f00\n", HubGroup::threads));
+    // The sleep of nanosleep, the wait of epoll_wait, and a page fault outside of a call.
+    for (::fixy::TextView const text :
+         ::fixy::FixedArray<::fixy::TextView, 3>{"35 0x7f00 0x0\n", "232 0x4 0x7f00\n", "-1 0x7ffc 0x7f01\n"})
+        CRUCIBLE_TEST_ASSERT(kTest, perf::groups_of_open_call(text).is_none());
+    for (::fixy::TextView const text :
+         ::fixy::FixedArray<::fixy::TextView, 4>{"running\n", "", "no call", "99999999999999999999 0x0\n"}) {
+        CRUCIBLE_TEST_ASSERT(
+            kTest, perf::groups_of_open_call(text).is_some_and([](perf::HubGroupRange groups) noexcept {
+                return groups.first == perf::kSystemCallGroups.first && groups.last == perf::kSystemCallGroups.last;
+            }));
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, perf::tells_a_running_thread("running\n") && !perf::tells_a_running_thread("0 0x3\n"));
+    ::fixy::check::pass(kTest, "  test_reads_the_call_of_a_thread: PASSED\n");
 }
 
 // The index of group in the skipped runs of a window.
@@ -720,8 +830,13 @@ int main() {
     test_prepares_each_program();
     test_leaves_out_only_the_absent_events();
     test_events_of_a_tcp_socket_keep_their_record();
-    test_the_two_forms_count_the_same_calls();
+    test_each_form_counts_the_same_calls();
+    test_a_kernel_takes_the_forms_that_it_has();
     test_each_program_of_the_hub_has_its_groups();
+#if defined(__x86_64__)
+    test_the_table_of_the_calls();
+#endif
+    test_reads_the_call_of_a_thread();
     test_a_window_gives_the_range_of_a_counter();
     test_names_the_field_of_a_refusal();
     test_refuses_a_record_between_instructions();

@@ -141,10 +141,12 @@ enum class PrepareRefusal : std::uint8_t {
 using PrepareText = ::fixy::FixedText<512>;
 
 // A function that a program of many functions traces: its name in the kernel with a zero
-// at its end, and its cookie.
+// at its end, its cookie, and its id in the types of the kernel.
 struct NamedFunction final {
     ModelName name{};
     ::fixy::bpf::AttachCookie cookie{0};
+    ::fixy::btf::TypeId type{0};
+    std::uint32_t pad_after_type = 0;
 };
 
 // The functions of one program of many functions.
@@ -177,11 +179,12 @@ struct PreparedProgram final {
                                                                     ::fixy::btf::TypeRecords const& types,
                                                                     ::fixy::btf::TargetRecords const& kernel) noexcept;
 
-// True when model has programs of many functions, and a kernel with the type records
-// kernel has this attach, each of their functions, and a reason for it: it runs the
-// program of a system call tracepoint with preemption on.  The kernel can still refuse
-// the attach.
-[[nodiscard]] bool attaches_many_functions(ObjectModel const& model, ::fixy::btf::TargetRecords const& kernel) noexcept;
+// True when model has programs of many functions of the form calls, and a kernel with the
+// type records kernel has the attach of this form and each of their functions.  For the
+// probed functions the kernel must also have a reason: it runs the program of a system call
+// tracepoint with preemption on.  The kernel can still refuse the attach.
+[[nodiscard]] bool attaches_many_functions(ObjectModel const& model, ::fixy::btf::TargetRecords const& kernel,
+                                           SystemCallForm calls) noexcept;
 
 // The program at place of model for a kernel with the type records kernel.  A
 // refusal writes its reason into text.  Complexity: linear in the instructions

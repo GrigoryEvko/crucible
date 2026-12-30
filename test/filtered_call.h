@@ -54,6 +54,7 @@ namespace crucible::test {
 
 // A system call that a test filters.
 enum class FilteredSyscall : std::uint8_t {
+    brk,
     madvise,
     mprotect,
     munmap,
@@ -141,6 +142,8 @@ namespace crucible::test {
 // The number of a call that a test filters.
 [[nodiscard]] constexpr std::uint32_t number_of(FilteredSyscall call) noexcept {
     switch (call) {
+        case FilteredSyscall::brk:
+            return SYS_brk;
         case FilteredSyscall::madvise:
             return SYS_madvise;
         case FilteredSyscall::mprotect:

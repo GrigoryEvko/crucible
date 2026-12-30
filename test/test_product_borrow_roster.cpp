@@ -37,7 +37,7 @@
 
 namespace {
 
-constexpr std::size_t kRosterRows = 99;
+constexpr std::size_t kRosterRows = 100;
 
 using ::borrow_roster::BorrowForm;
 using ::borrow_roster::forms_of;
@@ -111,6 +111,8 @@ constexpr ::fixy::FixedArray<RosterRow, kRosterRows> kBorrowRoster{
               "Its load spec and its two map names name static storage."},
     RosterRow{"crucible::perf::detail::HubProgram", forms_of(static_texts),
               "A row of the constexpr table kHubPrograms, with a literal name."},
+    RosterRow{"crucible::perf::detail::HubCall", forms_of(static_texts),
+              "A row of the constexpr table kHubCalls, with a literal name."},
 
     // Keys of a store.
     RosterRow{"crucible::KernelCache::KernelCacheSlot::WriterHandle", forms_of(store_key),

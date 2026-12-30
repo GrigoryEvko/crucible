@@ -19,8 +19,8 @@
 //      a program counts the events of this process alone.  A load with no global
 //      ids stops here, because its programs would count a different process.
 //   4. The attach of each program: a tracepoint program to the event of its
-//      tracepoint, a tracing program to its raw tracepoint, and a kprobe program to
-//      its functions.
+//      tracepoint, a tracing program to its raw tracepoint, and a program of many
+//      functions, traced or probed, to its functions.
 //   5. The mapping of the maps that the facade reads.  Each read of a facade is
 //      a read of memory and no call of the kernel.
 
@@ -122,19 +122,23 @@ struct LoadSpec {
     Watches watches = Watches::own_process;
     // The lines that the load reports, from the options of the load.
     LoadReports reports = LoadReports::failures;
-    // The programs that the load takes for the system calls of an object with both
-    // forms.  The load with roots reads it.
+    // The programs that the load takes for the system calls of an object with more than
+    // one form of them.  The load with roots reads it.
     SystemCallForm calls = SystemCallForm::tracepoints;
 };
 
-// True when a load in the form calls takes program.  The programs of many functions
-// and the tracepoint programs of single system calls count the same calls, so a load
-// takes one of the two.  Each other program belongs to both forms.
+// True when a load in the form calls takes program.  The programs of each form count the
+// same system calls, so a load takes one form.  A program of another event belongs to each
+// form.
 [[nodiscard]] constexpr bool is_of_form(SystemCallForm calls, ObjectProgram const& program) noexcept {
-    if (traces_many_functions(program)) return calls == SystemCallForm::many_functions;
-    bool const is_of_one_call =
-        program.type == ::fixy::bpf::ProgramType::tracepoint && ::fixy::starts_with(program.event.view(), "syscalls/");
-    return !is_of_one_call || calls == SystemCallForm::tracepoints;
+    return call_form_of(program).match([calls](SystemCallForm form) noexcept { return form == calls; },
+                                       []() noexcept { return true; });
+}
+
+// The name of calls for a line about a form that did not come up, such as
+// "traced_functions".  A load can try more than one form.
+[[nodiscard]] constexpr ::fixy::TextView name_call_form(SystemCallForm calls) noexcept {
+    return ::fixy::enumerator_name_text(calls).value_or("a form of the system calls");
 }
 
 // The attach of one program: the event that holds it, or its link.  The end of
@@ -318,16 +322,16 @@ public:
     // whose tracepoint or raw tracepoint the kernel lacks.  The probe of a tracepoint
     // reads beneath the sys root of roots, and the one of a raw tracepoint reads the
     // type records of the kernel.  Records that did not read leave no program out, so
-    // the load refuses them with their own step.  A load in the form many_functions is
+    // the load refuses them with their own step.  A load in a form of many functions is
     // false on a kernel without it, before the first call.
     template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsFacadeLoad<Ctx>
     [[nodiscard]] bool open_and_load(Ctx const& ctx, ::foundation::os::RootSetRef const& roots, LoadFacts const& facts,
                                      LoadSpec const& spec) noexcept {
         CRUCIBLE_LET_ELSE(model, read_model_(ctx, spec), false);
-        if (spec.calls == SystemCallForm::many_functions && !has_many_functions_(model, *facts.kernel)) {
-            report_unavailable(spec.reports, spec.facade, "the attach to many functions",
-                               "is not in this kernel, or the kernel lacks one of the functions");
+        if (!has_call_form_(model, *facts.kernel, spec.calls)) {
+            report_unavailable(spec.reports, spec.facade, name_call_form(spec.calls),
+                               "need an attach or a function that this kernel lacks");
             return false;
         }
         ::fixy::Option<EventsDirectory> const events = open_events_directory(ctx, roots);
@@ -459,12 +463,15 @@ public:
     }
 
 private:
-    // True when kernel attaches the programs of many functions of model.  Records that
-    // did not read tell nothing of the kernel, so they give false.
-    [[nodiscard]] static bool has_many_functions_(ObjectModel const& model, KernelRecords const& kernel) noexcept {
+    // True when kernel attaches the programs of the form calls of model, and for the
+    // tracepoints, whose probe comes later.  Records that did not read tell nothing of the
+    // kernel, so they give false for each other form.
+    [[nodiscard]] static bool has_call_form_(ObjectModel const& model, KernelRecords const& kernel,
+                                             SystemCallForm calls) noexcept {
+        if (calls == SystemCallForm::tracepoints) return true;
         return kernel.match(
-            [&model](::fixy::btf::TargetRecords const& records) noexcept {
-                return attaches_many_functions(model, records);
+            [&model, calls](::fixy::btf::TargetRecords const& records) noexcept {
+                return attaches_many_functions(model, records, calls);
             },
             [](::fixy::btf::KernelRecordsError const&) noexcept { return false; });
     }
@@ -577,7 +584,22 @@ private:
                    []() noexcept { return ::fixy::Option<::fixy::perf::TracepointId>{}; });
     }
 
-    // The link of loaded, a program of many functions, to its functions.
+    // The link of loaded, a tracing program of many functions, to its functions.
+    template <::foundation::effects::IsCtx Ctx>
+        requires CtxFitsFacadeLoad<Ctx>
+    [[nodiscard]] static ::fixy::Result<AttachedProgram, ::foundation::os::Errno>
+    link_function_types_(Ctx const& ctx, LoadedProgram const& loaded) noexcept {
+        ::fixy::FixedList<::fixy::bpf::TracedFunctionType, ::fixy::bpf::kMostTracedFunctions> functions{};
+        for (NamedFunction const& function : loaded.traced) {
+            ::fixy::bpf::TracedFunctionType const traced{.function = function.type, .cookie = function.cookie};
+            if (functions.append(traced).is_err()) return ::fixy::err(::foundation::os::Errno::e2big);
+        }
+        CRUCIBLE_TRY(opened,
+                     ::fixy::bpf::mint_bpf_tracing_link(ctx, loaded.handle.ref(), loaded.side, functions.view()));
+        return AttachedProgram{std::move(opened).consume()};
+    }
+
+    // The link of loaded, a kprobe program of many functions, to its functions.
     template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsFacadeLoad<Ctx>
     [[nodiscard]] static ::fixy::Result<AttachedProgram, ::foundation::os::Errno>
@@ -611,6 +633,7 @@ private:
                 return AttachedProgram{std::move(event)};
             }
             case ::fixy::bpf::ProgramType::tracing: {
+                if (loaded.traced.size() != 0) return link_function_types_(ctx, loaded);
                 CRUCIBLE_TRY(opened, ::fixy::bpf::mint_bpf_raw_tracepoint_link(ctx, loaded.handle.ref()));
                 return AttachedProgram{std::move(opened).consume()};
             }
@@ -641,13 +664,14 @@ private:
                                "the object has more programs than the facade has link slots (raise its capacity)");
             return false;
         }
-        // The calls of a program of many functions have a second form, which the facade
+        // The calls of a program of many functions have another form, which the facade
         // loads after the end of this object.  So these programs attach first, and a
         // refusal ends the load before the attach of each other program.
         for (std::size_t position = 0; position < programs; ++position) {
             if (!traces_many_at_(position)) continue;
             if (settle(ctx.cap().alloc, attach_at_(ctx, spec, position))) continue;
-            report_unavailable(spec.reports, spec.facade, "the attach to many functions", "is refused");
+            report_unavailable(spec.reports, spec.facade, name_call_form(spec.calls),
+                               "do not attach, because the kernel refused a program of them");
             return false;
         }
         for (std::size_t position = 0; position < programs; ++position) {

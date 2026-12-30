@@ -19,6 +19,9 @@
 //   - libbpf gives an attach type to a program of the types xdp, sock_ops and
 //     sk_msg, which the kernel does not need at a load.  The door has no such
 //     value, so the test compares the attach only for a tracing program.
+//   - libbpf 1.6 does not know the sections fentry.multi and fexit.multi, so it
+//     gives their programs no type and no attach.  The test then compares the
+//     rest, and test_os_bpf compares the two words with the kernel header.
 
 #include <crucible/perf/detail/BpfModel.h>
 #include <fixy/Core.h>
@@ -197,13 +200,17 @@ struct Compared {
         && btf::TypeId{oracle.value} == map.value;
 }
 
-// True when program is the program oracle, with the stated difference of the
-// attach.
+// True when program is the program oracle, with the stated differences of the
+// type and of the attach.
 [[nodiscard]] bool is_same_program(perf::ObjectProgram const& program, OracleProgram const& oracle) noexcept {
     bool const has_attach = program.type == bpf::ProgramType::tracing || program.type == bpf::ProgramType::kprobe;
+    bool const is_of_functions = program.attach == bpf::ExpectedAttach::function_entries
+                              || program.attach == bpf::ExpectedAttach::function_exits;
+    // libbpf gives the type 0 to a program of a section that it does not know.
+    bool const is_unknown = is_of_functions && oracle.type == 0;
     return oracle.name == program.name.view() && is_text(program.section, oracle.section)
-        && oracle.type == std::to_underlying(program.type)
-        && (!has_attach || oracle.attach == std::to_underlying(program.attach))
+        && (is_unknown || oracle.type == std::to_underlying(program.type))
+        && (is_unknown || !has_attach || oracle.attach == std::to_underlying(program.attach))
         && is_same_run(program.instructions, oracle.instructions);
 }
 

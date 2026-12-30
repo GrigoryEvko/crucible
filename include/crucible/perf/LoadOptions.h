@@ -40,13 +40,36 @@ struct PmuPeriods {
 };
 
 // The programs with which the sense hub counts the system calls of the process.  Each
-// form fills the same counters.
+// form fills the same counters.  A load asks for one form.  When the kernel does not have
+// it, refuses it or gains nothing from it, the load takes the next form before it in this
+// list, down to the tracepoints, which each kernel has.
+//
+// Linux 7.2 runs the programs of the first two forms with preemption on.  A thread that
+// loses its CPU inside of one hides the calls of each other thread on that CPU until it
+// runs again.  The kernel counts the hidden runs, so a window of the hub gives an interval
+// that holds the true count.
+//
+// Calls in progress of a load
+//   The traced and the probed functions count a call at its exit only when they came before
+//   its enter.  A call that a thread is in at the load, such as the wait of a parked thread
+//   pool, ends later with no count.  So the load looks one time at each thread of the
+//   process, and each window of the hub gets one more at its upper end for each such call,
+//   in the group of the call.  A thread that runs all the time of the look, and one that the
+//   kernel does not tell, count in each group of the system calls.  The number stays for the
+//   life of the hub, because no window can tell whether the call already ended.  It is a
+//   part of the range and no error: a group with no such call stays exact.  The tracepoints
+//   count these calls too.
 enum class SystemCallForm : std::uint8_t {
-    // One tracepoint program for each call.  Linux 7.2 runs these programs with
-    // preemption on.  A thread that loses its CPU inside of one hides the calls of each
-    // other thread on that CPU until it runs again.  The kernel counts the hidden runs,
-    // so a window of the hub gives an interval that holds the true count.
+    // One tracepoint program for each call.  The end of each one waits for the kernel, one
+    // after the other.  Each system call of the host pays about 50 ns while a hub is open,
+    // also a call that no program counts.
     tracepoints = 1,
+    // One program for each group of calls, which the kernel calls from the functions of the
+    // calls.  Linux 7.2.10 has this attach.  A call that no program counts pays nothing, and
+    // the hub ends in about half of the time of the tracepoints.  The caller asks for this
+    // form by name, because the hub starts later: the kernel patches its code for each
+    // program, about 120 ms for all of them on a host of 224 CPUs.
+    traced_functions,
     // One program at the entry of the counted calls and one at their exit, which run
     // with preemption off.  So each call counts, also when threads share a CPU.  The
     // caller asks for this form by name, because the whole host pays two prices for it:
@@ -55,8 +78,8 @@ enum class SystemCallForm : std::uint8_t {
     //   2. From the first attach, the kernel keeps a stack of 4 KB for each thread of the
     //      host, about 90 MB for 22,000 threads.  It keeps them after the hub ends.
     // A kernel that runs its tracepoint programs with preemption off gains nothing from
-    // this form, and the load takes the tracepoints there.
-    many_functions,
+    // this form.
+    probed_functions,
 };
 
 // The options of one load.

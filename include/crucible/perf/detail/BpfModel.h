@@ -45,6 +45,8 @@
 //   A model borrows the bytes of the object.  The embedded objects of the
 //   build have static storage (BpfObjects.h).
 
+#include <crucible/perf/LoadOptions.h>
+
 #include <fixy/Core.h>
 #include <fixy/os/Bpf.h>
 #include <fixy/os/Btf.h>
@@ -161,9 +163,22 @@ struct ObjectProgram final {
     ::fixy::View<std::uint8_t const> instructions{};
 };
 
+// The form of the programs for the system calls that program belongs to, or no value for a
+// program of another event, which belongs to each form.
+[[nodiscard]] constexpr ::fixy::Option<SystemCallForm> call_form_of(ObjectProgram const& program) noexcept {
+    using ::fixy::bpf::ExpectedAttach;
+    if (program.attach == ExpectedAttach::many_functions) return ::fixy::some(SystemCallForm::probed_functions);
+    if (program.attach == ExpectedAttach::function_entries || program.attach == ExpectedAttach::function_exits)
+        return ::fixy::some(SystemCallForm::traced_functions);
+    bool const is_of_one_call =
+        program.type == ::fixy::bpf::ProgramType::tracepoint && ::fixy::starts_with(program.event.view(), "syscalls/");
+    return is_of_one_call ? ::fixy::some(SystemCallForm::tracepoints) : ::fixy::Option<SystemCallForm>{};
+}
+
 // True for a program that runs at one side of many functions.
 [[nodiscard]] constexpr bool traces_many_functions(ObjectProgram const& program) noexcept {
-    return program.attach == ::fixy::bpf::ExpectedAttach::many_functions;
+    return call_form_of(program).match([](SystemCallForm form) noexcept { return form != SystemCallForm::tracepoints; },
+                                       []() noexcept { return false; });
 }
 
 // What an instruction of a program names: a map, a byte of the one entry of a
