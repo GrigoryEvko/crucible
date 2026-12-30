@@ -70,6 +70,7 @@
 #include <foundation/Linear.h>
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
+#include <foundation/alloc/PlaceFacts.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Ref.h>
 #include <foundation/effects/Effect.h>
@@ -228,6 +229,12 @@ public:
     static constexpr ChannelForm channel_form = Form;
     static constexpr std::size_t channel_capacity = cell_channel::channel_capacity;
     static constexpr LaneCount lane_count = cell_channel::lane_count;
+    // The facts of the channel of the cells: each cell names one payload.  A push that a full
+    // ring refuses gives its payload back.
+    [[nodiscard]] static consteval ::foundation::alloc::PlaceFacts place_facts() noexcept {
+        return cell_channel::place_facts();
+    }
+    static constexpr ::foundation::alloc::NoLoss no_loss = cell_channel::no_loss;
     using row_discipline = typename disciplines::channel;
     using row_payload = value_type;
 

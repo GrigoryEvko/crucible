@@ -2,8 +2,11 @@
 
 #include <fixy/concurrent/ParkedChannel.h>
 
+#include <fixy/concurrent/PermissionedBoxChannel.h>
 #include <fixy/concurrent/PermissionedChannel.h>
 #include <foundation/Brand.h>
+#include <foundation/alloc/Demand.h>
+#include <foundation/alloc/PlaceFacts.h>
 #include <foundation/permissions/Permission.h>
 
 #include <type_traits>
@@ -50,6 +53,26 @@ consteval bool opens_both_ends_on_a_scope_brand() {
     return std::is_same_v<ProducerBack, ProducerToken<Scope>> && std::is_same_v<ConsumerBack, ConsumerToken<Scope>>;
 }
 static_assert(opens_both_ends_on_a_scope_brand());
+
+// A parked channel has the facts of the channel inside, but its push waits for room.  A
+// channel of Box objects has the facts of the channel of its cells.
+using Boxes = box_channel_t<
+    int, 4,
+    ::foundation::permissions::Permission<channel_tag::Whole<ChannelForm::wire, channel_witness::WitnessTag>,
+                                          channel_witness::WitnessBrand>>;
+template <class Channel>
+[[nodiscard]] consteval bool waits_with_the_facts_of_(::foundation::alloc::PlaceFacts inside) noexcept {
+    ::foundation::alloc::PlaceFacts const facts = Channel::place_facts();
+    return ::foundation::alloc::StatesPlaces<Channel> && facts.when_full == ::foundation::alloc::FullAnswer::waits
+        && facts.places == inside.places && facts.starters == inside.starters && facts.enders == inside.enders
+        && facts.order == inside.order && facts.held_by_ender == inside.held_by_ender;
+}
+static_assert(Boxes::place_facts().when_full == ::foundation::alloc::FullAnswer::refuses);
+static_assert(::foundation::alloc::StatesPlaces<Boxes> && Boxes::place_facts().places.raw() == 4);
+static_assert(waits_with_the_facts_of_<ParkedChannel<Boxes>>(Boxes::place_facts()));
+// The channel holds its Boxes as words in cells, and the fold counts each of them one time.
+static_assert(::foundation::alloc::most_memory_of<ParkedChannel<Boxes>>().heap.raw()
+              == 4 * ::foundation::alloc::most_memory_of<::foundation::core::Box<int>>().heap.raw());
 
 }  // namespace detail::parked_channel_checks
 

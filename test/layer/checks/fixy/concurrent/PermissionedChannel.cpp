@@ -49,6 +49,32 @@ using Merge = PermissionedChannel<ChannelForm::merge, int, 8, WitnessTag, Witnes
 using Lanes = PermissionedChannel<ChannelForm::lanes, int, 8, WitnessTag, WitnessBrand, LaneCount{3}>;
 using Pool = PermissionedChannel<ChannelForm::pool, int, 8, WitnessTag, WitnessBrand>;
 
+// Each form states its facts as a part that holds items: its places, its sides, the order of
+// the ends, and what its consumer holds back.  A full channel refuses, and the producer keeps
+// the item.
+using ::foundation::alloc::EndOrder;
+using ::foundation::alloc::FullAnswer;
+using ::foundation::alloc::PlaceFacts;
+using ::foundation::alloc::SideCount;
+using ::foundation::alloc::StatesPlaces;
+static_assert(StatesPlaces<Wire> && StatesPlaces<Merge> && StatesPlaces<Lanes> && StatesPlaces<Pool>);
+[[nodiscard]] consteval bool has_facts(PlaceFacts facts, std::size_t places, std::size_t held, SideCount starters,
+                                       SideCount enders, EndOrder order) noexcept {
+    return facts.places.raw() == places && facts.held_by_ender.raw() == held && facts.held_by_starter.raw() == 0
+        && facts.kept_empty.raw() == 0 && facts.starters == starters && facts.enders == enders && facts.order == order
+        && facts.when_full == FullAnswer::refuses;
+}
+static_assert(has_facts(Wire::place_facts(), 8, Wire::ring_type::visit_bound, SideCount::one, SideCount::one,
+                        EndOrder::first_in_first_out));
+static_assert(has_facts(Merge::place_facts(), 16, 1, SideCount::many, SideCount::one, EndOrder::first_in_first_out));
+static_assert(has_facts(Lanes::place_facts(), 24, 3, SideCount::many, SideCount::one, EndOrder::first_in_first_out));
+static_assert(has_facts(Pool::place_facts(), 8, 0, SideCount::many, SideCount::many, EndOrder::none));
+// The ring of a stream holds the items of one line more than its capacity.
+struct[[= item_stream{}]] StreamTag {};
+using Stream = PermissionedChannel<ChannelForm::wire, std::uint64_t, 64, StreamTag, WitnessBrand>;
+static_assert(Stream::place_facts().places.raw() == Stream::ring_type::most_items
+              && Stream::place_facts().places.raw() > Stream::channel_capacity);
+
 // The pool form: a pool of shares on each side.  Its consumer end holds a
 // share of the consumer pool, so it is not linear, and it has no release door
 // and no wait.  Its pop takes the tag of Nondet, as the pop of a merge does.

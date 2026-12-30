@@ -134,6 +134,7 @@
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
+#include <foundation/alloc/PlaceFacts.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Index.h>
@@ -234,6 +235,14 @@ public:
     static constexpr ChannelForm channel_form = Channel::channel_form;
     static constexpr std::size_t channel_capacity = Channel::channel_capacity;
     static constexpr LaneCount lane_count = Channel::lane_count;
+    // The facts of the channel inside, but a push of a full channel waits for room.  The push
+    // doors that do not wait give the item back.
+    [[nodiscard]] static consteval ::foundation::alloc::PlaceFacts place_facts() noexcept {
+        ::foundation::alloc::PlaceFacts facts = Channel::place_facts();
+        facts.when_full = ::foundation::alloc::FullAnswer::waits;
+        return facts;
+    }
+    static constexpr ::foundation::alloc::NoLoss no_loss = Channel::no_loss;
 
     // The index of a count of room, which is the index of its lane in the
     // lanes form.  A wire has one count of room, and no door of it takes a
