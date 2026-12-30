@@ -74,31 +74,24 @@ void close_file(OpenNumber file) noexcept {
     static_cast<void>(raw_syscall(detail::FileDoorKey::make_<Syscall::close>(), file.raw()));
 }
 
-// Reads file into buffer, until the end of the file or a full buffer, and
-// closes it.
-[[nodiscard]] core::Result<std::size_t, Errno> read_and_close(OpenNumber file, core::View<char> buffer) noexcept {
+// Reads file into buffer, until the end of the file or a full buffer: the
+// count of the bytes, or the error of the first read that failed.
+[[nodiscard]] core::Result<std::size_t, Errno> read_to_the_end(OpenNumber file, core::View<char> buffer) noexcept {
     std::size_t const capacity = buffer.size();
     std::size_t total = 0;
-    bool is_at_end = false;
-    bool has_failed = false;
-    Errno failure = Errno::eio;
-    while (!is_at_end && !has_failed && total < capacity) {
+    while (total < capacity) {
         core::View<char> const room = buffer.window(total, capacity - total).expect("the rest of the buffer");
-        read_some(file, room)
-            .match(
-                [&](std::size_t taken) noexcept {
-                    is_at_end = taken == 0;
-                    total += taken;
-                },
-                [&](Errno error) noexcept {
-                    failure = error;
-                    has_failed = true;
-                });
+        CRUCIBLE_TRY(taken, read_some(file, room));
+        if (taken == 0) break;
+        total += taken;
     }
+    return total;
+}
+
+// The read of the whole file into buffer, and the close of file.
+[[nodiscard]] core::Result<std::size_t, Errno> read_and_close(OpenNumber file, core::View<char> buffer) noexcept {
+    core::Result<std::size_t, Errno> const total = read_to_the_end(file, buffer);
     close_file(file);
-    if (has_failed) {
-        return core::err(failure);
-    }
     return total;
 }
 
@@ -119,5 +112,10 @@ core::Result<core::Unit, Errno> detail::with_file_reads_(AbsoluteCText path, Rea
 FileReads::~FileReads() { close_file(file_); }
 
 core::Result<std::size_t, Errno> FileReads::read_into(core::View<char> room) noexcept { return read_some(file_, room); }
+
+core::Result<std::size_t, Errno> FileReads::fill_(core::View<std::uint8_t> room) noexcept {
+    // The read writes characters, and each of them is one byte of the room.
+    return read_to_the_end(file_, ::foundation::lifetime::start_as_array<char>(room));
+}
 
 }  // namespace foundation::os

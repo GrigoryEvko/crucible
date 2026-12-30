@@ -6,11 +6,12 @@
 #include <foundation/Platform.h>
 #include <foundation/core/Arithmetic.h>
 #include <foundation/core/Array.h>
+#include <foundation/core/Bits.h>
+#include <foundation/core/Compare.h>
 #include <foundation/core/Convert.h>
 #include <foundation/core/Format.h>
 #include <foundation/core/List.h>
 #include <foundation/core/Scalar.h>
-#include <foundation/core/Sort.h>
 #include <foundation/os/AbiRecords.h>
 #include <foundation/reflect/Mix.h>
 
@@ -452,17 +453,25 @@ void essential_name(TypeRecords const&& records,
     return true;
 }
 
-// The hash of the bytes of a name, in words of eight bytes.  No byte of a name
-// is zero, so a short last word is no other word.
+// The hash of the bytes of a name, in words of eight bytes, with the first byte
+// of a word in its low bits.  No byte of a name is zero, so a short last word is
+// no other word.
 class NameHash final {
 public:
     void add(std::uint8_t byte) noexcept {
-        word_ = (word_ << 8U) | byte;
+        word_ |= std::uint64_t{byte} << (8U * held_);
         if (++held_ < sizeof(word_)) return;
-        state_ = ::foundation::reflect::combine_ids(state_, word_);
+        add_word(word_);
         word_ = 0;
         held_ = 0;
     }
+
+    // Adds eight bytes in place of eight calls of add, after a multiple of eight.
+    void add_word(std::uint64_t word) noexcept { state_ = ::foundation::reflect::combine_ids(state_, word); }
+
+    // Adds the bytes of the last word of a name, fewer than eight, with zeros after
+    // them.
+    void add_last_word(std::uint64_t word) noexcept { word_ = word; }
 
     [[nodiscard]] std::uint32_t value() const noexcept {
         return core::wrapping_narrow<std::uint32_t>(::foundation::reflect::combine_ids(state_, word_) >> 32U);
@@ -511,60 +520,118 @@ template <class Name>
     return has_flavor ? before_flavor.value() : whole.value();
 }
 
-// The order of the types of the target records: by the hash of the name, and
-// then by the id.
-[[nodiscard]] constexpr auto name_order() noexcept {
-    return core::order_by_key([](NamedType const& named) noexcept {
-        return (std::uint64_t{named.name_hash} << 32U) | std::uint64_t{named.id.raw()};
-    });
+// The top bit of each byte of word that is zero, and no other bit.
+[[nodiscard]] constexpr std::uint64_t zero_bytes_of(std::uint64_t word) noexcept {
+    constexpr std::uint64_t kLowBits = 0x7F7F7F7F7F7F7F7FU;
+    return ~(((word & kLowBits) + kLowBits) | word | kLowBits);
 }
+
+// True when two underscores stand side by side in word.  Three in a row, the
+// start of a flavor, always put two of them into one word.
+[[nodiscard]] constexpr bool has_two_underscores(std::uint64_t word) noexcept {
+    std::uint64_t const underscores = zero_bytes_of(word ^ 0x5F5F5F5F5F5F5F5FU);
+    return (underscores & (underscores >> 8U)) != 0;
+}
+
+// A name of the strings: the hash of its part before its flavor, and the count
+// of its bytes.
+struct HashedName {
+    std::uint32_t hash = 0;
+    std::uint64_t bytes = 0;
+};
+
+// The hash of hash_of_essential_name for the name at the offset name of strings,
+// eight bytes at a time.  A name that can have a flavor, and a name in the last
+// bytes of the strings, gives no value.  Complexity: linear in the name.
+[[nodiscard]] core::Option<HashedName> hash_plain_name_at(Bytes strings, std::uint32_t name) noexcept {
+    NameHash hash{};
+    for (std::uint64_t at = 0;; at += sizeof(std::uint64_t)) {
+        CRUCIBLE_LET_ELSE(word, os::read_record<std::uint64_t>(strings, name + at), core::none);
+        std::uint64_t const zeros = zero_bytes_of(word);
+        if (zeros == 0) {
+            if (has_two_underscores(word)) return core::none;
+            hash.add_word(word);
+            continue;
+        }
+        // The lowest zero ends the name.  The bits below its top bit, without the
+        // seven bits of the zero byte, are the bytes before it.
+        std::uint64_t const last = word & (((zeros & (~zeros + 1U)) >> 7U) - 1U);
+        if (has_two_underscores(last)) return core::none;
+        hash.add_last_word(last);
+        std::uint64_t const held = core::wrapping_narrow<std::uint32_t>(core::countr_zero(zeros)) / 8U;
+        return core::some(HashedName{.hash = hash.value(), .bytes = at + held});
+    }
+}
+
+// The hash and the bytes of the name at the offset name of strings, for each
+// name.  A name past the strings is empty.  Complexity: linear in the name.
+[[nodiscard]] HashedName hash_name_at(Bytes strings, std::uint32_t name) noexcept {
+    return hash_plain_name_at(strings, name)
+        .match([](HashedName hashed) noexcept { return hashed; },
+               [strings, name]() noexcept {
+                   Bytes const whole = os::name_bytes_at(strings, name).value_or(Bytes{});
+                   return HashedName{.hash = hash_of_essential_name(whole), .bytes = whole.size()};
+               });
+}
+
+// The most chains of names, a power of two.  A kernel has about 100,000 types
+// with a name, and the chains of this count fit the second cache of a core.
+constexpr std::uint32_t kMostNameChains = std::uint32_t{1} << 16U;
+
+// The place of the chain of a hash, among chains.size() - 1 chains of names.
+[[nodiscard]] std::size_t chain_of(core::View<TypeId const> chains, std::uint32_t name_hash) noexcept {
+    return name_hash & (chains.size() - 2);
+}
+
+// The place of the chain of the types with no name.
+[[nodiscard]] std::size_t unnamed_chain(core::View<TypeId const> chains) noexcept { return chains.size() - 1; }
 
 }  // namespace
 
-core::Result<core::HeapArray<NamedType>, os::Errno> TargetRecords::order_names_(core::Alloc alloc,
-                                                                                TypeRecords const& records) noexcept {
-    using Ordered = core::Result<core::HeapArray<NamedType>, os::Errno>;
-    core::ElementCount const count{records.count()};
-    CRUCIBLE_LET_ELSE(names, core::try_mint_heap_array(alloc, count, NamedType{}).ok(),
-                      Ordered{core::err(os::Errno::enomem)});
-    CRUCIBLE_LET_ELSE(scratch, core::try_mint_heap_array(alloc, count, NamedType{}).ok(),
-                      Ordered{core::err(os::Errno::enomem)});
+core::Result<NameChains, os::Errno> TargetRecords::chain_names_(core::Alloc alloc,
+                                                                TypeRecords const& records) noexcept {
+    using Chained = core::Result<NameChains, os::Errno>;
+    std::uint32_t const count = records.count();
+    std::uint32_t const chains = core::bit_ceil(core::min(core::max(count, std::uint32_t{2}), kMostNameChains))
+                                     .expect("the most chains are a power of two");
+    CRUCIBLE_LET_ELSE(first, core::try_mint_heap_array(alloc, core::ElementCount{chains + 1}, TypeId{0}).ok(),
+                      Chained{core::err(os::Errno::enomem)});
+    CRUCIBLE_LET_ELSE(next, core::try_mint_heap_array(alloc, core::ElementCount{count}, TypeId{0}).ok(),
+                      Chained{core::err(os::Errno::enomem)});
+    Bytes const strings = records.strings();
     std::uint64_t read = 0;
-    for (std::uint32_t position = 0; position < records.count(); ++position) {
-        TypeId const id{position + 1};
-        CRUCIBLE_LET_ELSE(type, records.type(id), Ordered{core::err(os::Errno::einval)});
-        Bytes const name = records.name_bytes(type.name).value_or(Bytes{});
-        read += name.size();
-        if (read > kMostNameBytes) return Ordered{core::err(os::Errno::e2big)};
-        names.set(position, NamedType{.name_hash = hash_of_essential_name(name), .id = id});
+    // Each type goes to the front of its chain.  So the walk from the last type to
+    // the first one leaves each chain in the order of the ids.
+    for (std::uint32_t raw = count; raw != 0; --raw) {
+        TypeId const id{raw};
+        HashedName const name = hash_name_at(strings, records.name_of(id));
+        read += name.bytes;
+        if (read > kMostNameBytes) return Chained{core::err(os::Errno::e2big)};
+        std::size_t const chain = name.bytes == 0 ? unnamed_chain(first.view()) : chain_of(first.view(), name.hash);
+        next.set(raw - 1, *first.view().get(chain).expect("a chain of the table"));
+        first.set(chain, id);
     }
-    names = core::with_mut(std::move(names), [&scratch](auto elements) noexcept {
-        scratch = core::with_mut(std::move(scratch), [&elements](auto room) noexcept {
-            core::sort_stably(std::move(elements), std::move(room), name_order())
-                .expect("a sort by an integer key with a scratch of the same count");
-        });
-    });
-    return names;
+    return NameChains{.first = std::move(first), .next = std::move(next)};
 }
 
-core::View<NamedType const> TargetRecords::types_of_hash_(std::uint32_t name_hash) const noexcept {
-    // The id 0 is void, and no type has the largest id, because each record of a
-    // type takes more than one byte.  So the two bounds enclose the hash.
-    std::size_t const first =
-        core::find_lower_bound(names_.view(), NamedType{.name_hash = name_hash, .id = TypeId{0}}, name_order());
-    std::size_t const last = core::find_lower_bound(
-        names_.view(), NamedType{.name_hash = name_hash, .id = TypeId{core::max_of<std::uint32_t>}}, name_order());
-    return names_.view().window(first, last - first).value_or(core::View<NamedType const>{});
+TypeId TargetRecords::first_candidate(Bytes name) const noexcept {
+    core::View<TypeId const> const chains = chains_.first.view();
+    std::size_t const chain = name.size() == 0 ? unnamed_chain(chains) : chain_of(chains, hash_of_name(name));
+    return *chains.get(chain).expect("a chain of the table");
 }
 
-core::View<NamedType const> TargetRecords::candidates(Bytes name) const noexcept {
-    return types_of_hash_(hash_of_name(name));
+TypeId TargetRecords::next_candidate(TypeId candidate) const noexcept {
+    if (candidate == TypeId{0}) return candidate;
+    return *chains_.next.view().get(candidate.raw() - 1).expect("a candidate is a type of the records");
 }
 
 core::Option<TypeId> TargetRecords::find(Kind kind, core::TextView name) const noexcept {
-    for (NamedType const& named : types_of_hash_(hash_of_essential_name(name))) {
-        CRUCIBLE_LET_ELSE(found, records_.type(named.id), core::none);
-        if (found.kind == kind && records_.has_name(found.name, name)) return core::Option<TypeId>::some(found.id);
+    core::View<TypeId const> const chains = chains_.first.view();
+    std::size_t const chain = name.size() == 0 ? unnamed_chain(chains) : chain_of(chains, hash_of_essential_name(name));
+    TypeId id = *chains.get(chain).expect("a chain of the table");
+    for (; id != TypeId{0}; id = next_candidate(id)) {
+        CRUCIBLE_LET_ELSE(found, records_.type(id), core::none);
+        if (found.kind == kind && records_.has_name(found.name, name)) return core::Option<TypeId>::some(id);
     }
     return core::none;
 }
@@ -591,14 +658,14 @@ core::Result<FieldOffset, CoreRefusal> resolve_field_offset(TypeRecords const& l
     core::Option<TargetField> chosen{};
     bool is_chosen = false;
     std::uint64_t chosen_bits = 0;
-    for (NamedType const& named : target.candidates(essential)) {
-        CRUCIBLE_LET_ELSE(candidate, records.type(named.id), core::err(CoreRefusal::no_target));
+    for (TypeId id = target.first_candidate(essential); id != TypeId{0}; id = target.next_candidate(id)) {
+        CRUCIBLE_LET_ELSE(candidate, records.type(id), core::err(CoreRefusal::no_target));
         bool const is_candidate =
             candidate.kind == field.root.kind && has_essential_name(records, candidate.name, essential, search);
         // The read of a name with another flavor takes steps too.
         if (is_too_long(search)) return core::err(CoreRefusal::search_too_long);
         if (!is_candidate) continue;
-        core::Option<TargetField> matched = match_candidate(local, field, records, named.id.raw(), search);
+        core::Option<TargetField> matched = match_candidate(local, field, records, id.raw(), search);
         if (is_too_long(search)) return core::err(CoreRefusal::search_too_long);
         if (matched.is_none()) continue;
         TargetField const found = std::move(matched).expect("a match holds its field");

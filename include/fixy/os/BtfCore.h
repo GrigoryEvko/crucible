@@ -5,8 +5,8 @@
 // type records of the running kernel (fixy/os/Btf.h).
 //
 //   TargetRecords::order(alloc, records)
-//       the target records with their types in the order of their names, for
-//       each relocation of a load
+//       the target records with their types in chains by the hash of their
+//       names, for each relocation of a load
 //   read_kernel_target_records(io, block, alloc)
 //       the same of the records of the running kernel
 //   resolve_field_offset(local, relocation, target)
@@ -156,24 +156,29 @@ struct FieldOffset {
 // The name of a field and of the record that holds it.
 using FieldName = ::foundation::core::FixedText<160>;
 
-// A type of the target records, with the hash of its name before its flavor.
-struct NamedType {
-    std::uint32_t name_hash = 0;
-    TypeId id{0};
+// The chains of the types by the hash of their name before its flavor.  Each
+// type is in one chain, and a chain holds its types in the order of their ids.
+struct NameChains {
+    // The first type of each chain, or void for an empty chain.  Their count is a
+    // power of two and one more: the last chain holds the types with no name.
+    ::foundation::core::HeapArray<TypeId> first{};
+    // The type after each type in its chain, or void after the last one.  The type
+    // of the id 1 is at the place 0.
+    ::foundation::core::HeapArray<TypeId> next{};
 };
 
-// The type records of a target, with its types in the order of the hashes of
-// their names.  A load resolves each relocation against the same records, and
-// this order gives the types of a name with no walk of all types.  Two types of
-// one hash stand in the order of their ids, so a search finds them in the order
-// of the records.  Only order makes one.
+// The type records of a target, with its types in chains by the hash of their
+// names.  A load resolves each relocation against the same records, and a chain
+// gives the types of a name with no walk of all types.  A chain keeps the order
+// of the ids, so a search finds its types in the order of the records, and no
+// answer depends on the hash.  Only order makes one.
 class TargetRecords {
 public:
-    // records with the order of its types, with the storage of the allocation
+    // records with the chains of its types, with the storage of the allocation
     // capability.  No storage gives enomem, and names of more than
     // kMostNameBytes bytes in total give e2big.  The result is a Result of the
-    // class, so order is a template, as TypeRecords::read is.  Complexity:
-    // linear in the types and in the bytes of their names.
+    // class, so order is a template, as TypeRecords::read is.  Complexity: one
+    // walk over the types and over the bytes of their names, with no sort.
     template <::foundation::core::AllocationCapability Marker>
     [[nodiscard]] static auto order(Marker alloc, TypeRecords records) noexcept;
 
@@ -187,49 +192,47 @@ public:
     [[nodiscard]] TypeRecords const& peek() const& noexcept { return records_; }
     void peek() const&& = delete("the records of a temporary object end at the end of the full expression");
 
-    // The types whose name before its flavor has the hash of the bytes name, in
-    // the order of their ids.  They hold each type of that name.  Another name
-    // can have the same hash, so the caller compares the name of each one.
-    // Complexity: linear in name, and logarithmic in the types.
-    [[nodiscard]] ::foundation::core::View<NamedType const>
-    candidates(::foundation::core::View<std::uint8_t const> name) const noexcept;
+    // The first candidate for the bytes name, and the candidate after one of them,
+    // or void for no more.  From the first one to void, the candidates hold each
+    // type whose name before its flavor is name, in the order of their ids.  They
+    // hold other types too, so the caller compares the name of each one.
+    // Complexity: linear in name for the first one, and one read for the next.
+    [[nodiscard]] TypeId first_candidate(::foundation::core::View<std::uint8_t const> name) const noexcept;
+    [[nodiscard]] TypeId next_candidate(TypeId candidate) const noexcept;
 
     // The first type of kind and name, or no value: the answer of
     // TypeRecords::find.  Complexity: linear in name and in the types of its
-    // hash, and logarithmic in the types.
+    // chain.
     [[nodiscard]] ::foundation::core::Option<TypeId> find(Kind kind, ::foundation::core::TextView name) const noexcept;
 
 private:
-    explicit TargetRecords(TypeRecords&& records, ::foundation::core::HeapArray<NamedType>&& names) noexcept
-        : records_{std::move(records)}, names_{std::move(names)} {}
+    explicit TargetRecords(TypeRecords&& records, NameChains&& chains) noexcept
+        : records_{std::move(records)}, chains_{std::move(chains)} {}
 
-    [[nodiscard]] static ::foundation::core::Result<::foundation::core::HeapArray<NamedType>, ::foundation::os::Errno>
-    order_names_(::foundation::core::Alloc alloc, TypeRecords const& records) noexcept;
-
-    // The types of the hash name_hash.
-    [[nodiscard]] ::foundation::core::View<NamedType const> types_of_hash_(std::uint32_t name_hash) const noexcept;
+    [[nodiscard]] static ::foundation::core::Result<NameChains, ::foundation::os::Errno>
+    chain_names_(::foundation::core::Alloc alloc, TypeRecords const& records) noexcept;
 
     TypeRecords records_;
-    ::foundation::core::HeapArray<NamedType> names_{};
+    NameChains chains_{};
 };
 
 template <::foundation::core::AllocationCapability Marker>
 auto TargetRecords::order(Marker alloc, TypeRecords records) noexcept {
-    return order_names_(alloc, records).map([&records](::foundation::core::HeapArray<NamedType> names) noexcept {
-        return TargetRecords{std::move(records), std::move(names)};
+    return chain_names_(alloc, records).map([&records](NameChains chains) noexcept {
+        return TargetRecords{std::move(records), std::move(chains)};
     });
 }
 
-// The type records of the running kernel in the order of their names.  A
+// The type records of the running kernel in the chains of their names.  A
 // failed read gives its error, and a failed order gives the step order.
 // Complexity: linear in the size of the file.
 [[nodiscard]] ::foundation::core::Result<TargetRecords, KernelRecordsError>
 read_kernel_target_records(::foundation::core::IO io, ::foundation::core::Block block,
                            ::foundation::core::Alloc alloc) noexcept;
 
-// The field offsets of relocation, from local to target.  Complexity:
-// logarithmic in the types of target, linear in the types of the name of the
-// root, and in the members that each match reads.
+// The field offsets of relocation, from local to target.  Complexity: linear in
+// the types of the chain of the name of the root, and in the members that each
+// match reads.
 [[nodiscard]] ::foundation::core::Result<FieldOffset, CoreRefusal>
 resolve_field_offset(TypeRecords const& local, CoreRelocation const& relocation, TargetRecords const& target) noexcept;
 

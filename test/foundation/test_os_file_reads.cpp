@@ -1,11 +1,11 @@
 // Tests of the scoped read of foundation/os/FileReads.h.
 //
 // The reads of /proc/self/auxv in rooms of 7 bytes give the bytes that
-// read_file gives.  The value of a body comes out of the door, and a body
-// with no value gives the unit.  The open of a missing file gives enoent and
-// calls no body.  The open file adds one entry to /proc/self/fd during the
-// body, and the door closes it after the body, so many scoped reads leave
-// the count of the open descriptors as it was.
+// read_file gives, and so do the reads into arrays.  The value of a body comes
+// out of the door, and a body with no value gives the unit.  The open of a
+// missing file gives enoent and calls no body.  The open file adds one entry
+// to /proc/self/fd during the body, and the door closes it after the body, so
+// many scoped reads leave the count of the open descriptors as it was.
 
 #include <foundation/os/Directory.h>
 #include <foundation/os/File.h>
@@ -13,11 +13,14 @@
 
 #include <foundation/Platform.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Convert.h>
+#include <foundation/core/Quantity.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Text.h>
 #include <foundation/effects/Effect.h>
 
 #include <cstddef>
+#include <cstdint>
 
 namespace {
 
@@ -82,6 +85,46 @@ void test_reads_a_file_in_rooms() {
     CRUCIBLE_FATAL_INVARIANT(full.is_ok_and([](bool is_kept) { return is_kept; }));
 }
 
+// True when bytes are the characters of text.
+[[nodiscard]] bool has_text(core::View<std::uint8_t const> bytes, core::TextView text) noexcept {
+    FileBytes characters{};
+    for (std::uint8_t const byte : bytes) {
+        if (characters.append(core::bit_cast<char>(byte)).is_err()) return false;
+    }
+    return characters.view() == text;
+}
+
+// The array of the next bytes holds the bytes of read_file, and a second array
+// goes on after the first one.  An array of more bytes than the file has left
+// gives enodata, and an array of no bytes is empty.
+void test_reads_bytes_into_an_array() {
+    FileBytes whole{};
+    CRUCIBLE_FATAL_INVARIANT(os::read_file(kTest.io, kTest.block, "/proc/self/auxv", whole).is_ok());
+    CRUCIBLE_FATAL_INVARIANT(whole.size() > 16);
+    std::size_t const rest = whole.size() - 7;
+    auto read = [&whole, rest](os::FileReads& reads) noexcept {
+        auto const first = reads.read_bytes(kTest.alloc, core::ByteCount{7}).expect("the file has seven bytes");
+        auto const second = reads.read_bytes(kTest.alloc, core::ByteCount{rest}).expect("the rest of the file");
+        auto const none = reads.read_bytes(kTest.alloc, core::ByteCount{0}).expect("an array of no bytes");
+        core::TextView const text = whole.view();
+        return has_text(first.view(), text.window(0, 7).expect("the first seven bytes"))
+            && has_text(second.view(), text.window(7, rest).expect("the bytes after them")) && none.size() == 0;
+    };
+    CRUCIBLE_FATAL_INVARIANT(
+        os::with_file_reads(kTest.io, kTest.block, "/proc/self/auxv", read).is_ok_and([](bool is_whole) {
+            return is_whole;
+        }));
+    auto read_past_the_end = [&whole](os::FileReads& reads) noexcept {
+        return reads.read_bytes(kTest.alloc, core::ByteCount{whole.size() + 1}).is_err_and([](os::Errno error) {
+            return error == os::Errno::enodata;
+        });
+    };
+    CRUCIBLE_FATAL_INVARIANT(
+        os::with_file_reads(kTest.io, kTest.block, "/proc/self/auxv", read_past_the_end).is_ok_and([](bool is_refused) {
+            return is_refused;
+        }));
+}
+
 // The value of the body comes out of the door, and a body with no value
 // gives the unit.
 void test_gives_the_value_of_the_body() {
@@ -124,6 +167,7 @@ void test_closes_the_file_after_the_body() {
 
 int main() {
     test_reads_a_file_in_rooms();
+    test_reads_bytes_into_an_array();
     test_gives_the_value_of_the_body();
     test_gives_the_error_of_the_open();
     test_closes_the_file_after_the_body();

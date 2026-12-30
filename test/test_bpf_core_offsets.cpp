@@ -100,7 +100,7 @@ void test_only_an_absent_file_skips() {
     CRUCIBLE_TEST_ASSERT(kTest, skips(Step::open, Errno::enoent) && skips(Step::open, Errno::eacces)
                                     && skips(Step::open, Errno::eperm));
     CRUCIBLE_TEST_ASSERT(kTest, !skips(Step::open, Errno::eio) && !skips(Step::read, Errno::eacces)
-                                    && !skips(Step::growth, Errno::enomem) && !skips(Step::records, Errno::enoent)
+                                    && !skips(Step::storage, Errno::enomem) && !skips(Step::records, Errno::enoent)
                                     && !skips(Step::order, Errno::e2big));
     ::fixy::check::pass(kTest, "  test_only_an_absent_file_skips: PASSED\n");
 }

@@ -6,6 +6,8 @@
 //
 //   TypeRecords::read(alloc, bytes)   the type records of bytes, or the
 //                       BtfRefusal of the first rule that the bytes break
+//   TypeRecords::adopt(alloc, bytes)  the same for an array of bytes that the
+//                       records then own
 //   type(id)            the decoded record of the type of id
 //   member, array, variable, section_entry, enum_value, parameter
 //                       the records after the record of a type, by kind
@@ -15,15 +17,17 @@
 //   size_of(id)         the size in bytes of a type
 //
 // The read
-//   read copies the bytes into storage of its own and walks each record of
-//   the type part one time.  The walk checks the header, the bounds of the
-//   type part and of the string part, the kind of each record and the count
-//   of the records after it.  So each later read of a record lies inside the
-//   type part, and each name ends with a zero inside the string part.  The
-//   kernel checks the meaning of the records when it loads them
-//   (mint_bpf_type_info of fixy/os/Bpf.h), so the reader checks only what its
-//   own reads need.  The platform is little-endian, so the reader reads only
-//   records of the byte order of the host.
+//   read copies the bytes into storage of its own, and adopt takes the storage
+//   of its caller.  Then the two do the same.  A first walk over the records of
+//   the type part checks and counts them, and a second one keeps the place of
+//   each.  The checks read the header, the bounds of the type part and of the
+//   string part, the kind of each record and the count of the records after
+//   it.  So each later read of a record lies inside the type part, and each
+//   name ends with a zero inside the string part.  The kernel checks the
+//   meaning of the records when it loads them (mint_bpf_type_info of
+//   fixy/os/Bpf.h), so the reader checks only what its own reads need.  The
+//   platform is little-endian, so the reader reads only records of the byte
+//   order of the host.
 //
 // The ids
 //   A type has a TypeId from 1 to count().  The id 0 is void, which has no
@@ -204,11 +208,10 @@ public:
     template <::foundation::core::AllocationCapability Marker>
     [[nodiscard]] static auto read(Marker alloc, ::foundation::core::View<std::uint8_t const> bytes) noexcept;
 
-    // The type records of the characters of text, one byte for each
-    // character, as read gives them: the read of a file through the text of
-    // the base.
+    // The type records that own bytes, or the refusal of read, with no copy of
+    // the bytes.
     template <::foundation::core::AllocationCapability Marker>
-    [[nodiscard]] static auto read(Marker alloc, ::foundation::core::TextView text) noexcept;
+    [[nodiscard]] static auto adopt(Marker alloc, ::foundation::core::HeapArray<std::uint8_t> bytes) noexcept;
 
     TypeRecords(TypeRecords&&) noexcept = default;
     TypeRecords& operator=(TypeRecords&&) noexcept = default;
@@ -221,11 +224,19 @@ public:
     [[nodiscard]] ::foundation::core::View<std::uint8_t const> bytes() const& noexcept { return bytes_.view(); }
     void bytes() const&& = delete(CRUCIBLE_TEMPORARY_LENDER_REFUSAL);
 
+    // The string part of the bytes: the names, each one with a zero after it.
+    [[nodiscard]] ::foundation::core::View<std::uint8_t const> strings() const& noexcept;
+    void strings() const&& = delete(CRUCIBLE_TEMPORARY_LENDER_REFUSAL);
+
     // The count of the types: the ids from 1 to count().
     [[nodiscard]] std::uint32_t count() const noexcept;
 
     // The type of id, or no value for void and for an id past count().
     [[nodiscard]] ::foundation::core::Option<Type> type(TypeId id) const noexcept;
+
+    // The offset of the name of id in the string part, with no read of the rest
+    // of its record.  The offset 0 is the empty name, and void has it too.
+    [[nodiscard]] std::uint32_t name_of(TypeId id) const noexcept;
 
     // True when the name at the offset name of the string part is text, or
     // starts with prefix.
@@ -307,18 +318,15 @@ private:
     explicit TypeRecords(Parts&& parts) noexcept
         : bytes_{std::move(parts.bytes)}, offsets_{std::move(parts.offsets)}, header_{parts.header} {}
 
-    // The parts of a copy of bytes or of text, and the checks and the table of
-    // offsets of a copy.
+    // The parts of a copy of bytes, and the checks and the table of offsets of
+    // bytes that the records own.
     [[nodiscard]] static ::foundation::core::Result<Parts, BtfRefusal>
     read_parts_(::foundation::core::Alloc alloc, ::foundation::core::View<std::uint8_t const> bytes) noexcept;
     [[nodiscard]] static ::foundation::core::Result<Parts, BtfRefusal>
-    read_text_parts_(::foundation::core::Alloc alloc, ::foundation::core::TextView text) noexcept;
-    [[nodiscard]] static ::foundation::core::Result<Parts, BtfRefusal>
-    check_parts_(::foundation::core::Alloc alloc, ::foundation::core::HeapArray<std::uint8_t> copy) noexcept;
+    check_parts_(::foundation::core::Alloc alloc, ::foundation::core::HeapArray<std::uint8_t> owned) noexcept;
 
-    // The type part and the string part of the bytes.
+    // The type part of the bytes.
     [[nodiscard]] ::foundation::core::View<std::uint8_t const> types_() const noexcept;
-    [[nodiscard]] ::foundation::core::View<std::uint8_t const> strings_() const noexcept;
 
     // Writes word at offset of the type part.  The offset lies inside a record
     // that type gave, so the walk of the read bounds it.
@@ -335,17 +343,19 @@ auto TypeRecords::read(Marker alloc, ::foundation::core::View<std::uint8_t const
 }
 
 template <::foundation::core::AllocationCapability Marker>
-auto TypeRecords::read(Marker alloc, ::foundation::core::TextView text) noexcept {
-    return read_text_parts_(alloc, text).map([](Parts parts) noexcept { return TypeRecords{std::move(parts)}; });
+auto TypeRecords::adopt(Marker alloc, ::foundation::core::HeapArray<std::uint8_t> bytes) noexcept {
+    return check_parts_(alloc, std::move(bytes)).map([](Parts parts) noexcept {
+        return TypeRecords{std::move(parts)};
+    });
 }
 
 // The step of a read of the type records of the kernel that failed: the open
-// or a read of the file, the growth of its text, the check of its records, or
+// or a read of the file, the storage of its bytes, the check of its records, or
 // the order of their names (TargetRecords of fixy/os/BtfCore.h).
 enum class KernelRecordsStep : std::uint8_t {
     open = 1,
     read,
-    growth,
+    storage,
     records,
     order,
 };
@@ -367,8 +377,10 @@ inline constexpr ::foundation::os::AbsoluteCText kKernelRecordsPath{"/sys/kernel
 
 // The type records of the running kernel, from kKernelRecordsPath: the
 // target records of the CO-RE relocations of fixy/os/BtfCore.h.  A kernel
-// with no CONFIG_DEBUG_INFO_BTF has no such file, and the open gives enoent.
-// Complexity: linear in the size of the file, with two copies of its bytes.
+// with no CONFIG_DEBUG_INFO_BTF has no such file, and the open gives enoent.  The
+// header of the records gives their size, so the bytes go from the file into the
+// one array of the records.  A file that ends before that size gives the step
+// read with enodata.  Complexity: linear in the size of the file.
 [[nodiscard]] ::foundation::core::Result<TypeRecords, KernelRecordsError>
 read_kernel_type_records(::foundation::core::IO io, ::foundation::core::Block block,
                          ::foundation::core::Alloc alloc) noexcept;

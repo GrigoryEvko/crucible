@@ -5,7 +5,6 @@
 
 #include <foundation/core/Arithmetic.h>
 #include <foundation/core/Convert.h>
-#include <foundation/core/Grow.h>
 #include <foundation/core/Scalar.h>
 #include <foundation/os/AbiRecords.h>
 #include <foundation/os/FileReads.h>
@@ -24,10 +23,6 @@ namespace {
 // The bytes of a type record, of the first record after it, and of the type
 // part and the string part.
 using Bytes = core::View<std::uint8_t const>;
-
-// The bytes of one read of the file of the kernel records.  The text of the
-// read is on the stack of the read.
-constexpr std::size_t kReadChunkBytes = 16384;
 
 // The kind of the word info of a type record, or no value for a kind that
 // the format does not name.
@@ -143,30 +138,15 @@ core::Result<TypeRecords::Parts, BtfRefusal> TypeRecords::read_parts_(core::Allo
     return check_parts_(alloc, std::move(copy));
 }
 
-core::Result<TypeRecords::Parts, BtfRefusal> TypeRecords::read_text_parts_(core::Alloc alloc,
-                                                                           core::TextView text) noexcept {
-    using Read = core::Result<Parts, BtfRefusal>;
-    CRUCIBLE_LET_ELSE(
-        copy,
-        core::try_mint_heap_array_written<std::uint8_t>(alloc, core::ElementCount{text.size()},
-                                                        [text](core::WriteLease<std::uint8_t>& lease) noexcept {
-                                                            for (char const character : text)
-                                                                lease.put(core::bit_cast<std::uint8_t>(character));
-                                                        })
-            .ok(),
-        Read{core::err(BtfRefusal::no_storage)});
-    return check_parts_(alloc, std::move(copy));
-}
-
 core::Result<TypeRecords::Parts, BtfRefusal> TypeRecords::check_parts_(core::Alloc alloc,
-                                                                       core::HeapArray<std::uint8_t> copy) noexcept {
+                                                                       core::HeapArray<std::uint8_t> owned) noexcept {
     using Read = core::Result<Parts, BtfRefusal>;
-    // The checks read the copy, so a change of the source after the copy
-    // reaches no check.
-    Bytes const copied = copy.view();
-    CRUCIBLE_TRY(header, check_header(copied));
+    // The checks read the bytes that the records own, so a change of their source
+    // after the copy reaches no check.
+    Bytes const bytes = owned.view();
+    CRUCIBLE_TRY(header, check_header(bytes));
     Bytes const types =
-        copied.window(std::uint64_t{header.header_bytes} + header.type_offset, header.type_bytes).value_or(Bytes{});
+        bytes.window(std::uint64_t{header.header_bytes} + header.type_offset, header.type_bytes).value_or(Bytes{});
     CRUCIBLE_TRY(count, walk_types(types, [](std::uint32_t) noexcept {}));
     CRUCIBLE_LET_ELSE(offsets,
                       core::try_mint_heap_array_written<std::uint32_t>(
@@ -177,7 +157,7 @@ core::Result<TypeRecords::Parts, BtfRefusal> TypeRecords::check_parts_(core::All
                           })
                           .ok(),
                       Read{core::err(BtfRefusal::no_storage)});
-    return Parts{.bytes = std::move(copy), .offsets = std::move(offsets), .header = header};
+    return Parts{.bytes = std::move(owned), .offsets = std::move(offsets), .header = header};
 }
 
 std::uint32_t TypeRecords::count() const noexcept { return core::wrapping_narrow<std::uint32_t>(offsets_.size()); }
@@ -188,7 +168,7 @@ Bytes TypeRecords::types_() const noexcept {
         .value_or(Bytes{});
 }
 
-Bytes TypeRecords::strings_() const noexcept {
+Bytes TypeRecords::strings() const& noexcept {
     return bytes_.view()
         .window(std::uint64_t{header_.header_bytes} + header_.string_offset, header_.string_bytes)
         .value_or(Bytes{});
@@ -208,26 +188,33 @@ core::Option<Type> TypeRecords::type(TypeId id) const noexcept {
                                          .records = offset + std::uint32_t{sizeof(TypeRecord)}});
 }
 
+std::uint32_t TypeRecords::name_of(TypeId id) const noexcept {
+    if (id.raw() == 0 || id.raw() > count()) return 0;
+    // The name is the first word of a record.
+    std::uint32_t const offset = *offsets_.view().get(id.raw() - 1).expect("the id is at most the count");
+    return os::read_record<std::uint32_t>(types_(), offset).value_or(0);
+}
+
 bool TypeRecords::has_name(std::uint32_t name, core::TextView text) const noexcept {
-    return os::has_name_at(strings_(), name, text);
+    return os::has_name_at(strings(), name, text);
 }
 
 bool TypeRecords::has_name_prefix(std::uint32_t name, core::TextView prefix) const noexcept {
-    return os::has_name_prefix_at(strings_(), name, prefix);
+    return os::has_name_prefix_at(strings(), name, prefix);
 }
 
 bool TypeRecords::has_name(std::uint32_t name, Bytes text) const noexcept {
     // The byte after the text is a zero, so the name ends there.
     return has_name_start(name, text)
-        && os::read_record<std::uint8_t>(strings_(), std::uint64_t{name} + text.size()).value_or(1) == 0;
+        && os::read_record<std::uint8_t>(strings(), std::uint64_t{name} + text.size()).value_or(1) == 0;
 }
 
 bool TypeRecords::has_name_start(std::uint32_t name, Bytes start) const noexcept {
-    return os::has_bytes_at(strings_(), name, start);
+    return os::has_bytes_at(strings(), name, start);
 }
 
 core::Option<Bytes> TypeRecords::name_bytes(std::uint32_t name) const noexcept {
-    return os::name_bytes_at(strings_(), name);
+    return os::name_bytes_at(strings(), name);
 }
 
 core::Option<TypeId> TypeRecords::find(Kind kind, core::TextView name) const noexcept {
@@ -360,38 +347,50 @@ bool TypeRecords::set_global_variable(TypeId id, TypeId type_of_value) noexcept 
     return true;
 }
 
+namespace {
+
+// The error of step with the Errno error, for map_err.
+[[nodiscard]] auto fail_at(KernelRecordsStep step) noexcept {
+    return [step](os::Errno error) noexcept { return KernelRecordsError{.step = step, .error = error}; };
+}
+
+// The error of the refusal of the records.
+[[nodiscard]] KernelRecordsError refuse_records(BtfRefusal refusal) noexcept {
+    return KernelRecordsError{.step = KernelRecordsStep::records, .refusal = refusal};
+}
+
+// The first size bytes of the file of the kernel records.  A file with fewer
+// bytes gives the step read with enodata.  Complexity: linear in size.
+[[nodiscard]] core::Result<core::HeapArray<std::uint8_t>, KernelRecordsError>
+read_kernel_bytes(core::IO io, core::Block block, core::Alloc alloc, std::uint64_t size) noexcept {
+    if (size > kMostKernelRecordBytes) return core::err(fail_at(KernelRecordsStep::storage)(os::Errno::enomem));
+    // The body writes the array into this frame.  GCC 16 gives a false
+    // maybe-uninitialized warning for an array inside of the two results.
+    core::Option<core::HeapArray<std::uint8_t>> bytes{};
+    auto read_start = [alloc, size, &bytes](os::FileReads& reads) noexcept -> core::Result<core::Unit, os::Errno> {
+        CRUCIBLE_TRY(start, reads.read_bytes(alloc, core::ByteCount{size}));
+        bytes = core::some(std::move(start));
+        return core::Unit{};
+    };
+    CRUCIBLE_TRY(
+        read, os::with_file_reads(io, block, kKernelRecordsPath, read_start).map_err(fail_at(KernelRecordsStep::open)));
+    CRUCIBLE_TRY(_, std::move(read).map_err([](os::Errno error) noexcept {
+        return fail_at(error == os::Errno::enomem ? KernelRecordsStep::storage : KernelRecordsStep::read)(error);
+    }));
+    return std::move(bytes).expect("a read with no error wrote the array");
+}
+
+}  // namespace
+
 core::Result<TypeRecords, KernelRecordsError> read_kernel_type_records(core::IO io, core::Block block,
                                                                        core::Alloc alloc) noexcept {
-    using Read = core::Result<TypeRecords, KernelRecordsError>;
-    using Gathered = core::Result<core::Unit, KernelRecordsError>;
-    core::GrowText text = core::mint_grow_text(kMostKernelRecordBytes);
-    auto const gather = [&text, alloc](os::FileReads& reads) noexcept -> Gathered {
-        core::FixedText<kReadChunkBytes> chunk{};
-        while (true) {
-            chunk.clear();
-            core::Result<std::size_t, os::Errno> read = reads.read_after(chunk);
-            if (read.is_err()) {
-                return core::err(KernelRecordsError{.step = KernelRecordsStep::read,
-                                                    .error = read.err().expect("a failed read holds its error")});
-            }
-            if (std::move(read).expect("a read with no error holds its count") == 0) return core::Unit{};
-            if (text.try_append(alloc, chunk.view()).is_err()) {
-                return core::err(KernelRecordsError{.step = KernelRecordsStep::growth, .error = os::Errno::enomem});
-            }
-        }
-    };
-    core::Result<Gathered, os::Errno> opened = os::with_file_reads(io, block, kKernelRecordsPath, gather);
-    if (opened.is_err()) {
-        return Read{core::err(KernelRecordsError{.step = KernelRecordsStep::open,
-                                                 .error = opened.err().expect("a failed open holds its error")})};
-    }
-    Gathered gathered = std::move(opened).expect("an open with no error holds the reads");
-    if (gathered.is_err()) return Read{core::err(gathered.err().expect("a failed read holds its error"))};
-    return text.with_view([alloc](core::TextView all) noexcept -> Read {
-        return TypeRecords::read(alloc, all).map_err([](BtfRefusal refusal) noexcept {
-            return KernelRecordsError{.step = KernelRecordsStep::records, .refusal = refusal};
-        });
-    });
+    CRUCIBLE_TRY(start, read_kernel_bytes(io, block, alloc, sizeof(Header)));
+    Header const header = os::read_record<Header>(start.view(), 0).expect("the bytes have the size of a header");
+    if (header.magic != kMagic) return core::err(refuse_records(BtfRefusal::bad_magic));
+    std::uint64_t const types_end = std::uint64_t{header.type_offset} + header.type_bytes;
+    std::uint64_t const strings_end = std::uint64_t{header.string_offset} + header.string_bytes;
+    CRUCIBLE_TRY(bytes, read_kernel_bytes(io, block, alloc, header.header_bytes + core::max(types_end, strings_end)));
+    return TypeRecords::adopt(alloc, std::move(bytes)).map_err(refuse_records);
 }
 
 }  // namespace fixy::btf

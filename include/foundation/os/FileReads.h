@@ -11,6 +11,9 @@
 //                  one read at the offset of the file into the View room: the
 //                  count of the bytes, zero at the end of the file, or the
 //                  Errno
+//   FileReads::read_bytes(alloc, count)
+//                  the next count bytes of the file in an array of their own, or
+//                  the Errno
 //
 // Owner
 //   FileReads holds the descriptor of the open file.  It does not copy and
@@ -34,16 +37,21 @@
 
 #include <foundation/ByteSeal.h>
 #include <foundation/Linear.h>
+#include <foundation/core/AllocTag.h>
+#include <foundation/core/Array.h>
 #include <foundation/core/CallRef.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/IoTag.h>
+#include <foundation/core/Quantity.h>
 #include <foundation/core/Region.h>
 #include <foundation/os/Errno.h>
 #include <foundation/os/PathText.h>
 
 #include <cstddef>
+#include <cstdint>
 #include <type_traits>
+#include <utility>
 
 namespace foundation::os {
 
@@ -74,6 +82,25 @@ public:
     // interrupts is issued again.
     [[nodiscard]] core::Result<std::size_t, Errno> read_into(core::View<char> room) noexcept;
 
+    // The next count bytes of the file, in an array that the reads write with no
+    // copy.  A file that ends before them gives enodata, no storage gives enomem,
+    // and a read that failed gives its Errno.  It is a template, so the source of
+    // the file door takes no storage and links with no allocator.  Complexity:
+    // linear in count.
+    template <core::AllocationCapability Marker>
+    [[nodiscard]] core::Result<core::HeapArray<std::uint8_t>, Errno> read_bytes(Marker alloc,
+                                                                                core::ByteCount count) noexcept {
+        CRUCIBLE_LET_ELSE(empty,
+                          core::try_mint_heap_array_zeroed<std::uint8_t>(alloc, core::ElementCount{count.raw()}).ok(),
+                          core::err(Errno::enomem));
+        core::Result<std::size_t, Errno> read = std::size_t{0};
+        core::HeapArray<std::uint8_t> bytes = core::with_mut(
+            std::move(empty), [this, &read](auto room) noexcept { read = fill_(core::detail::run_of_(room)); });
+        CRUCIBLE_TRY(taken, std::move(read));
+        if (taken != count.raw()) return core::err(Errno::enodata);
+        return bytes;
+    }
+
     // One read at the offset of the file into the room after the characters
     // of text, which then holds them and the bytes read: the count of the
     // bytes, zero at the end of the file or for a full text, or the Errno.
@@ -93,6 +120,10 @@ private:
                                                                     detail::ReadsCall const& call) noexcept;
 
     explicit FileReads(OpenNumber file) noexcept : file_{file} {}
+
+    // Reads until room is full or the file ends: the count of the bytes, or the
+    // Errno of the first read that failed.
+    [[nodiscard]] core::Result<std::size_t, Errno> fill_(core::View<std::uint8_t> room) noexcept;
 
     // OpenNumber has no default value, so only the constructor gives it.
     OpenNumber file_;

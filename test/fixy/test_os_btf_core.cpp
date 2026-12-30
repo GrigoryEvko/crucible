@@ -769,15 +769,102 @@ void test_finds_each_name_in_the_order() {
     // flavor.  The name of the id 4 is "task___v2" before its last flavor.
     std::uint32_t const task = records.type(btf::TypeId{1}).expect("the first type").name;
     ::fixy::FixedArray<std::uint32_t, 9> const expected{1, 2, 3, 13, 14, 15, 25, 26, 27};
-    ::fixy::View<btf::NamedType const> const candidates =
-        target.candidates(records.name_bytes(task).expect("the name of the first type"));
-    CRUCIBLE_TEST_ASSERT(kTest, candidates.size() == expected.size());
+    // A chain can hold types of other names, so the walk skips each other id.
     std::size_t position = 0;
-    for (btf::NamedType const& named : candidates) {
-        CRUCIBLE_TEST_ASSERT(kTest, named.id.raw() == *expected.view().get(position).expect("nine candidates"));
-        ++position;
+    std::uint32_t before = 0;
+    btf::TypeId candidate = target.first_candidate(records.name_bytes(task).expect("the name of the first type"));
+    for (; candidate != btf::TypeId{0}; candidate = target.next_candidate(candidate)) {
+        CRUCIBLE_TEST_ASSERT(kTest, candidate.raw() > before);
+        before = candidate.raw();
+        if (position < expected.size()
+            && candidate.raw() == *expected.view().get(position).expect("the position is less than the count"))
+            ++position;
     }
+    CRUCIBLE_TEST_ASSERT(kTest, position == expected.size());
+    CRUCIBLE_TEST_ASSERT(kTest, target.next_candidate(btf::TypeId{0}) == btf::TypeId{0});
     ::fixy::check::pass(kTest, "  test_finds_each_name_in_the_order: {} types\n", records.count());
+}
+
+// The count of the candidates of name in target, which are all in the order of
+// their ids, and whether one of them is wanted.
+struct CandidateWalk {
+    std::uint32_t count = 0;
+    bool has_wanted = false;
+};
+[[nodiscard]] CandidateWalk walk_candidates(btf::TargetRecords const& target, ::fixy::View<std::uint8_t const> name,
+                                            btf::TypeId wanted) noexcept {
+    CandidateWalk walk{};
+    for (btf::TypeId id = target.first_candidate(name); id != btf::TypeId{0}; id = target.next_candidate(id)) {
+        ++walk.count;
+        walk.has_wanted = walk.has_wanted || id == wanted;
+    }
+    return walk;
+}
+
+// The walk of eight bytes at a time gives a name the chain that the walk of its
+// bytes gives the part before its flavor.  The test makes a name and its flavor
+// for each length from 1 to 40, with one underscore, with two and with three at
+// each place of a word, and with the end of the strings at each place after the
+// name.  The type of the plain name and the type of its flavor are candidates of
+// the plain name.
+void test_reads_each_length_of_a_name() {
+    constexpr std::uint32_t kLongest = 40;
+    ::fixy::FixedArray<::fixy::TextView, 5> const ends{"", "_x", "__x", "___x", "___v2___v3"};
+    std::uint32_t names = 0;
+    for (std::uint32_t length = 1; length <= kLongest; ++length) {
+        ::fixy::FixedText<64> plain{};
+        for (std::uint32_t place = 0; place < length; ++place)
+            CRUCIBLE_TEST_ASSERT(kTest, plain.append(place % 7 == 3 ? '_' : 'n').is_ok());
+        for (::fixy::TextView const end : ends.view()) {
+            ::fixy::FixedText<64> name{};
+            CRUCIBLE_TEST_ASSERT(kTest, name.append(plain.view()).is_ok() && name.append(end).is_ok());
+            RecordsBuilder builder{};
+            // The name of the last type ends the strings, so its last word crosses
+            // their end.
+            builder.type(builder.name("another_name_of_the_records"), btf::Kind::structure, 0, 4);
+            builder.type(builder.name(plain.view()), btf::Kind::structure, 0, 4);
+            builder.type(builder.name(name.view()), btf::Kind::structure, 0, 4);
+            btf::TargetRecords const target = target_of(builder);
+            btf::TypeRecords const& records = target.peek();
+            for (std::uint32_t raw = 1; raw <= records.count(); ++raw) {
+                ::fixy::FixedText<64> const text = name_text(records, records.name_of(btf::TypeId{raw}));
+                CRUCIBLE_TEST_ASSERT(
+                    kTest, target.find(btf::Kind::structure, text.view()).expect("the chains hold each type")
+                               == records.find(btf::Kind::structure, text.view()).expect("the walk finds each type"));
+            }
+            // A name that ends with an underscore has no flavor of "___x", because the
+            // byte before a flavor is no underscore.
+            bool const has_flavor = end.size() > 3 && length % 7 != 4;
+            if (has_flavor && end != ::fixy::TextView{"___v2___v3"}) {
+                auto const bytes = records.name_bytes(records.name_of(btf::TypeId{2})).expect("the plain name");
+                CRUCIBLE_TEST_ASSERT(kTest, walk_candidates(target, bytes, btf::TypeId{3}).has_wanted);
+            }
+            ++names;
+        }
+    }
+    ::fixy::check::pass(kTest, "  test_reads_each_length_of_a_name: {} names\n", names);
+}
+
+// The types with no name are in a chain of their own, so no search of a name
+// walks them, and the search of the empty name finds the first of its kind.
+void test_keeps_the_types_with_no_name_apart() {
+    constexpr std::uint32_t kUnnamed = 60;
+    RecordsBuilder builder{};
+    for (std::uint32_t type = 0; type < kUnnamed; ++type)
+        builder.type(0, type % 2 == 0 ? btf::Kind::structure : btf::Kind::floating, 0, 4);
+    builder.type(builder.name("task"), btf::Kind::structure, 0, 4);
+    btf::TargetRecords const target = target_of(builder);
+    btf::TypeRecords const& records = target.peek();
+    btf::TypeId const task{kUnnamed + 1};
+    auto const name = records.name_bytes(records.name_of(task)).expect("the name of the last type");
+    CandidateWalk const named = walk_candidates(target, name, task);
+    CRUCIBLE_TEST_ASSERT(kTest, named.count == 1 && named.has_wanted);
+    CRUCIBLE_TEST_ASSERT(kTest, walk_candidates(target, ::fixy::View<std::uint8_t const>{}, task).count == kUnnamed);
+    CRUCIBLE_TEST_ASSERT(kTest, target.find(btf::Kind::floating, "").expect("a type with no name") == btf::TypeId{2});
+    CRUCIBLE_TEST_ASSERT(kTest, target.find(btf::Kind::union_kind, "").is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, records.name_of(btf::TypeId{0}) == 0
+                                    && records.name_of(btf::TypeId{records.count() + 1}) == 0);
+    ::fixy::check::pass(kTest, "  test_keeps_the_types_with_no_name_apart: PASSED\n");
 }
 
 // Only the last flavor of a local name goes.  The root "task___v2___v3" is a
@@ -921,6 +1008,8 @@ void test_reads_damaged_relocations() {
 int main() {
     test_resolves_moved_fields();
     test_finds_each_name_in_the_order();
+    test_reads_each_length_of_a_name();
+    test_keeps_the_types_with_no_name_apart();
     test_drops_only_the_last_flavor();
     test_refuses_too_many_bytes_of_names();
     test_ends_the_search_of_a_cycle();
