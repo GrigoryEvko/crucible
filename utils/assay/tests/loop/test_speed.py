@@ -11,7 +11,6 @@ to a bench whose compare passed in the same run.
 import itertools
 import json
 import os
-import shutil
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -33,7 +32,7 @@ def record_of(side: str, order: int, p50: float, p99: float) -> bench_record.Run
 
 
 def compared(build: list[float], main: list[float] | None = None, p99: float = 200.0) -> tuple[int, list[str]]:
-    """Return the count of the pairs of a compare, and the kinds of its slower rows.
+    """Return the count of the groups of a compare with one main, and the kinds of its slower rows.
 
     `build` and `main` give the p50 of each pair, and their last entry serves each pair after it.  `p99` is the one of
     the build, and main has 200 ns.
@@ -44,8 +43,8 @@ def compared(build: list[float], main: list[float] | None = None, p99: float = 2
         times = build if side == "build" else main or [100.0]
         return record_of(side, order, times[min(order, len(times)) - 1], p99 if side == "build" else 200.0)
 
-    pairs, slower = speed.compare(run_one, lambda row: speed.LIMITS_PCT[row.kind])
-    return len(pairs), [row.kind for row in slower]
+    groups, _rows, slower = speed.compare(run_one, lambda row: speed.LIMITS_PCT[row.kind])
+    return groups, [row.kind for row in slower]
 
 
 def compare_cases(expect: testing.Expect) -> None:
@@ -80,6 +79,32 @@ def compare_cases(expect: testing.Expect) -> None:
     except speed.SpeedError as problem:
         message = str(problem)
     expect(f"a program that ends with an error is no pass: {message}", "gives no rows: exit 134" in message)
+
+
+def earlier_cases(expect: testing.Expect) -> None:
+    """Hold the compare with the older main: small losses that add up, and the limits of that side."""
+    times = {speed.EARLIER: 100.0, speed.MAIN: 108.0, speed.BUILD: 112.0}
+    ran: list[str] = []
+
+    def run_one(side: str, order: int) -> bench_record.RunRecord:
+        """Give the planted record of one side, and keep the order of the runs."""
+        ran.append(side)
+        return record_of(side, order, times[side], 200.0)
+
+    none = speed.Exceptions({})
+    _groups, _rows, slower = speed.compare(run_one, lambda row: none.limit_of("bench_a", row), speed.SETS)
+    expect(
+        f"a loss of 4 % beside main that makes 12 % beside the older main is refused: {[row.line() for row in slower]}",
+        [(row.kind, row.beside) for row in slower] == [("p50", speed.EARLIER)],
+    )
+    expect(
+        f"the next group runs in the turned order: {ran[:6]}",
+        ran[:6] == [speed.MAIN, speed.BUILD, speed.EARLIER, speed.EARLIER, speed.BUILD, speed.MAIN],
+    )
+    row = speed.Row("push", "p99", (100.0,), (110.0,), speed.EARLIER)
+    expect("the limit beside the older main is two times the usual one", none.limit_of("bench_a", row) == 20.0)
+    small = speed.read_exceptions(f"bench_a | push | p99 | 12 | {WORDS}", ())
+    expect("a smaller exception does not lower that limit", small.limit_of("bench_a", row) == 20.0)
 
 
 def chance_cases(expect: testing.Expect) -> None:
@@ -151,19 +176,26 @@ def write_programs(directory: Path, text: str) -> None:
         (directory / f"bench_a.{order}").write_text(f"#!/bin/sh\necho {text}\n", encoding="utf-8")
 
 
-def kept_commit(root: Path) -> str:
-    """Return the commit of the kept programs of the bench, or ""."""
-    path = root / "cache" / speed.STORE / "bench_a.json"
-    return str(json.loads(path.read_text(encoding="utf-8"))["commit"]) if path.is_file() else ""
+def kept_commit(root: Path, side: str = speed.MAIN) -> str:
+    """Return the commit of the kept programs of the bench for one main, or ""."""
+    facts = speed.facts_of(root / "cache" / speed.STORE / side, "bench_a")
+    return "" if facts is None else str(facts["commit"])
+
+
+def landed(build: Path, root: Path, commit: str, day: float) -> str:
+    """Give the result of a passed compare to the programs of the build, and keep them as a landing of a day does."""
+    directory = build / speed.DIRECTORY
+    digest = speed.digest_of(speed.Bench("bench_a", 1), directory)
+    (directory / speed.RESULT).write_text(json.dumps({"bench_a": digest}), encoding="utf-8")
+    return speed.keep_programs(build, root, commit, day * speed.DAY_S)
 
 
 def store_cases(expect: testing.Expect) -> None:
     """Hold which programs become the ones of main."""
     with planted() as (build, root):
         directory, store = build / speed.DIRECTORY, root / "cache" / speed.STORE
-        expect("a landing with no compare keeps nothing", speed.keep_programs(build, root, "c1") == "" and not store.is_dir()
-               or kept_commit(root) == "")
-        store.mkdir(parents=True, exist_ok=True)
+        expect("a landing with no compare keeps nothing", speed.keep_programs(build, root, "c1") == "")
+        expect("and the store has no program of main", kept_commit(root) == "")
         status = speed.compare_build(build, store)
         expect("a bench with no program of main passes, and the test is skipped", status == ExitCode.SKIPPED)
         line = speed.keep_programs(build, root, "c1")
@@ -171,13 +203,27 @@ def store_cases(expect: testing.Expect) -> None:
         expect("the same code needs no run", speed.compare_build(build, store) == ExitCode.OK)
         write_programs(directory, "second")
         line = speed.keep_programs(build, root, "c2")
-        expect(f"a program with no compare of its own is not kept: {line}", "bench_a" in line and kept_commit(root) == "c1")
+        expect(f"a program with no compare is not kept: {line}", "bench_a" in line and kept_commit(root) == "c1")
         speed.forget_result(build)
         expect("a run with no compare says nothing", speed.keep_programs(build, root, "c3") == "")
         expect("and it changes nothing", kept_commit(root) == "c1")
-        shutil.rmtree(store)
+
+
+def older_cases(expect: testing.Expect) -> None:
+    """Hold when a landing replaces the older main."""
+    with planted() as (build, root):
+        directory, seen = build / speed.DIRECTORY, []
+        for commit, day in (("c1", 100.0), ("c2", 113.0), ("c3", 115.0), ("c4", 116.0)):
+            write_programs(directory, commit)
+            landed(build, root, commit, day)
+            seen.append((kept_commit(root), kept_commit(root, speed.EARLIER)))
+        expect(
+            f"the older main stays for 14 days, and main moves with each landing: {seen}",
+            seen == [("c1", "c1"), ("c2", "c1"), ("c3", "c3"), ("c4", "c3")],
+        )
 
 
 def main(argv: list[str]) -> int:
     """Run each case, and return 0 when each case holds."""
-    return testing.run(__name__.removeprefix("assay."), argv, (compare_cases, chance_cases, exception_cases, store_cases))
+    cases = (compare_cases, earlier_cases, chance_cases, exception_cases, store_cases, older_cases)
+    return testing.run(__name__.removeprefix("assay."), argv, cases)

@@ -23,6 +23,12 @@ The compare
     a loss of 6 % in about 4 of 10.  The p99.9 and the longest pause change too
     much from run to run, so no limit holds them.
 
+    Some small losses in a row pass, each below the limit.  So each bench also
+    runs beside an older main, of at most EARLIER_DAYS days, with the limits
+    times EARLIER_FACTOR.  One group is then three runs: main, the build and
+    the older main.  A bench whose older program is the one of main has no such
+    run.
+
     A run on a core that the host took away counts for no row, as in an A/B
     of `loop bench`.  A row with fewer than STEP pairs is not measured, and a
     line names it.
@@ -33,7 +39,9 @@ The programs of main
     names each bench that passed, and the gate removes it before each run.  So
     the gate keeps no program of a change that did not land, and a change that
     no compare measured counts in the next one.  A bench with the code of the
-    kept one needs no run.
+    kept one needs no run.  The cache holds the older main beside main, each in
+    a directory of its own (SETS).  A landing replaces the older programs of a
+    bench when they are older than EARLIER_DAYS days.
 
 The exceptions
     A row can become slower only with the words of the owner.  A line of
@@ -42,10 +50,11 @@ The exceptions
         BENCH | ROW | p50 or p99 | PERCENT | the owner, DATE: WORDS
 
     and it raises the limit of the row one time.  The kept programs hold the
-    lines that main had then, and such a line does not count again.
+    lines that main had then, and such a line does not count again beside them.
+    So a line of today counts beside the older main until that one is replaced.
 
 Usage
-    loop speed BUILD_DIR [--landing] [--program NAME]
+    loop speed BUILD_DIR [--landing]
 
     With --landing, the command is the test speed_beside_main.  It runs only
     in a landing, which gives the variable LANDING_VARIABLE, because a branch
@@ -72,6 +81,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent import futures
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Any
 
 from assay.core import cache, cli, paths, proc
 from assay.core import report as check_report
@@ -85,8 +95,13 @@ DIRECTORY = "speed"
 PROGRAMS = "programs.txt"
 RESULT = "result.json"
 EXCEPTIONS = Path("utils/speed-exceptions.txt")
-# The cache with the programs of main, and the lock of its readers and its writer.
+# The cache with the programs of main, its directories for main and for the older main, and the lock of its readers and
+# its writer (the programs of main).
 STORE = "speed"
+MAIN = "main"
+EARLIER = "earlier"
+SETS = (MAIN, EARLIER)
+BUILD = "build"
 STORE_LOCK = "speed.lock"
 # The variable that the gate gives to the tests of a landing.
 LANDING_VARIABLE = "CRUCIBLE_LANDING"
@@ -97,6 +112,10 @@ STEP = 3
 CHANCE = 0.001
 # The most that the median of a row can be slower than main, in percent.
 LIMITS_PCT: dict[str, float] = {"p50": 5.0, "p99": 10.0}
+# The factor of these limits beside the older main, and the age at which a landing replaces that one, in days.
+EARLIER_FACTOR = 2.0
+EARLIER_DAYS = 14.0
+DAY_S = 86_400.0
 # The time that a bench waits for reserved cores, and the time limit of one bench with all its pairs, in seconds.
 WAIT_LIMIT_S = 240.0
 PROGRAM_LIMIT_S = 1500.0
@@ -148,12 +167,16 @@ def chance_of(main: Sequence[float], build: Sequence[float]) -> float:
 
 @dataclass(frozen=True, slots=True)
 class Row:
-    """One number of one row of a bench over the pairs: the values of main and the values of the build, in ns."""
+    """One number of one row of a bench over the pairs: the values of one main and the values of the build, in ns.
+
+    `beside` names the main: MAIN, or EARLIER for the older one.
+    """
 
     name: str
     kind: str
     main: tuple[float, ...]
     build: tuple[float, ...]
+    beside: str = MAIN
 
     def change_pct(self) -> float:
         """Return the change of the median from main to the build, in percent."""
@@ -165,21 +188,23 @@ class Row:
 
     def line(self) -> str:
         """Return the text of the row for a person."""
+        place = "on main" if self.beside == MAIN else "on the older main"
         return (
-            f"{self.name}: {self.kind} {statistics.median(self.main):.1f} ns on main, "
+            f"{self.name}: {self.kind} {statistics.median(self.main):.1f} ns {place}, "
             f"{statistics.median(self.build):.1f} ns here, {self.change_pct():+.1f} %"
         )
 
 
 @dataclass(frozen=True, slots=True)
 class Exceptions:
-    """The lines of the exceptions that count now: the limit of a row by the bench, the row and the kind."""
+    """The lines of the exceptions that count beside one main: the limit of a row by the bench, the row and the kind."""
 
     limits: Mapping[tuple[str, str, str], float]
 
     def limit_of(self, bench_name: str, row: Row) -> float:
-        """Return the limit of a row in percent: the one of its exception, or the one of its kind."""
-        return self.limits.get((bench_name, row.name, row.kind), LIMITS_PCT[row.kind])
+        """Return the limit of a row in percent: the one of its exception or the one of its kind, the larger."""
+        usual = LIMITS_PCT[row.kind] * (EARLIER_FACTOR if row.beside == EARLIER else 1.0)
+        return max(usual, self.limits.get((bench_name, row.name, row.kind), 0.0))
 
 
 # ── The inputs ─────────────────────────────────────────────────────────────
@@ -237,8 +262,8 @@ def read_exceptions(text: str, used: Sequence[str]) -> Exceptions:
 # ── The compare ────────────────────────────────────────────────────────────
 
 
-def rows_of(pairs: Sequence[bench_compare.Pair]) -> list[Row]:
-    """Return each number of each row over the clean pairs of a bench (the compare).
+def rows_of(pairs: Sequence[bench_compare.Pair], beside: str = MAIN) -> list[Row]:
+    """Return each number of each row over the clean pairs of a bench beside one main (the compare).
 
     A row of only one side gives no pair, so a new row and a removed row do not compare.
     """
@@ -248,37 +273,43 @@ def rows_of(pairs: Sequence[bench_compare.Pair]) -> list[Row]:
         kept = result.clean_pairs(name)
         for kind in LIMITS_PCT if kept else ():
             sides = [tuple(bench_record.copy_number(pair[side], kind) for pair in kept) for side in (0, 1)]
-            found.append(Row(name, kind, sides[0], sides[1]))
+            found.append(Row(name, kind, sides[0], sides[1], beside))
     return found
 
 
 def compare(
-    run_one: Callable[[str, int], bench_record.RunRecord], limit_of: Callable[[Row], float]
-) -> tuple[list[bench_compare.Pair], list[Row]]:
-    """Run pairs until no median is past its limit or ORDERS pairs ran, and return the pairs with the slower rows.
+    run_one: Callable[[str, int], bench_record.RunRecord],
+    limit_of: Callable[[Row], float],
+    mains: Sequence[str] = (MAIN,),
+) -> tuple[int, list[Row], list[Row]]:
+    """Run groups until no median is past its limit or ORDERS groups ran, and return their count, each row and the
+    slower rows.
 
-    `run_one` runs the side "main" or "build" one time with an order of the sections.  A run that gives no reports
-    ends the compare, because each further run would end the same way.
+    A group is one run of the build and one of each main of `mains`, and the next group runs in the turned order.
+    `run_one` runs one side one time with an order of the sections.  A run that gives no reports ends the compare,
+    because each further run would end the same way.
 
     Raises:
         SpeedError: If a program ends with an error or prints no reports
     """
-    pairs: list[bench_compare.Pair] = []
+    groups: list[dict[str, bench_record.RunRecord]] = []
+    rows: list[Row] = []
     past: list[Row] = []
-    while len(pairs) < ORDERS:
-        for order in range(len(pairs) + 1, len(pairs) + STEP + 1):
-            sides = ("main", "build") if order % 2 else ("build", "main")
-            records = {side: run_one(side, order) for side in sides}
+    sides = (mains[0], BUILD, *mains[1:])
+    while len(groups) < ORDERS:
+        for order in range(len(groups) + 1, len(groups) + STEP + 1):
+            records = {side: run_one(side, order) for side in (sides if order % 2 else sides[::-1])}
             for side, record in records.items():
                 if bench_record.is_final(record):
                     raise SpeedError(f"the run {record.run} of {side} gives no rows: {'; '.join(record.reasons)}")
-            pairs.append((records["main"], records["build"]))
-        past = [row for row in rows_of(pairs) if len(row.main) >= STEP and row.change_pct() > limit_of(row)]
+            groups.append(records)
+        rows = [row for side in mains for row in rows_of([(group[side], group[BUILD]) for group in groups], side)]
+        past = [row for row in rows if len(row.main) >= STEP and row.change_pct() > limit_of(row)]
         if not past:
             break
-        names = ", ".join(f"{row.name} ({row.kind} {row.change_pct():+.1f} %)" for row in past)
-        check_report.write_line(f"{VOICE}: past the limit after {len(pairs)} pairs: {names}")
-    return pairs, [row for row in past if row.is_slower(limit_of(row))]
+        names = ", ".join(f"{row.name} ({row.kind} {row.change_pct():+.1f} % beside {row.beside})" for row in past)
+        check_report.write_line(f"{VOICE}: past the limit after {len(groups)} groups: {names}")
+    return len(groups), rows, [row for row in past if row.is_slower(limit_of(row))]
 
 
 def bounded_pause(limit_s: float) -> Callable[[float], None]:
@@ -294,8 +325,11 @@ def bounded_pause(limit_s: float) -> Callable[[float], None]:
     return pause
 
 
-def measure(item: Bench, main: Path, build: Path, exceptions: Exceptions) -> int:
-    """Compare one bench with the one of main on reserved cores, print its rows, and return the exit (the compare).
+def measure(item: Bench, places: Mapping[str, Path], exceptions: Mapping[str, Exceptions]) -> int:
+    """Compare one bench with the ones of main on reserved cores, print its rows, and return the exit (the compare).
+
+    `places` gives the directory of the programs of each side, BUILD and one or both of SETS, and `exceptions` the ones
+    that count beside each main.
 
     Raises:
         CoresHeld: If other benches held the cores
@@ -307,16 +341,16 @@ def measure(item: Bench, main: Path, build: Path, exceptions: Exceptions) -> int
     roots = bench.Roots(bench.lock_dir_of(paths.REPO_ROOT))
     with bench.claimed(settings, bench.CoreCount(item.cores), roots, hooks) as where:
         bench.announce(where)
-        rounds = bench.Rounds(where, span=2)
+        rounds = bench.Rounds(where, span=len(places))
 
         def run_one(side: str, order: int) -> bench_record.RunRecord:
             """Run the program of one side with one order of its sections."""
-            program = item.program(main if side == "main" else build, order)
+            program = item.program(places[side], order)
             words = (str(program), *bench.host_profile_words(os.environ))
             return rounds.run(words, item.name, program, paths.REPO_ROOT, f"{side}, order {order}")
 
-        pairs, slower = compare(run_one, lambda row: exceptions.limit_of(item.name, row))
-    rows = rows_of(pairs)
+        mains = [side for side in SETS if side in places]
+        _count, rows, slower = compare(run_one, lambda row: exceptions[row.beside].limit_of(item.name, row), mains)
     for row in rows:
         check_report.write_line(f"{VOICE}: {item.name}: {row.line()}")
     unmeasured = sorted({row.name for row in rows if len(row.main) < STEP})
@@ -344,16 +378,35 @@ def held_store(store: Path) -> Iterator[None]:
         yield
 
 
-def taken_programs(store: Path, into: Path) -> dict[str, dict[str, object]]:
-    """Copy the programs of main into a directory, and return the facts of each bench: its commit, its digest and the
-    lines of the exceptions that main had."""
-    facts: dict[str, dict[str, object]] = {}
+def facts_of(directory: Path, name: str) -> dict[str, Any] | None:
+    """Return the facts of the kept programs of a bench in the directory of one main: its commit, its digest, the time of
+    the landing and the lines of the exceptions that main had.  None when the directory has no such bench."""
+    try:
+        found: dict[str, Any] = json.loads((directory / f"{name}.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    return found
+
+
+def take_programs(store: Path, into: Path) -> None:
+    """Copy the programs of each main of the store into a directory, so a landing can replace them in the store."""
     with held_store(store):
-        for path in sorted(store.glob("*.json")):
-            facts[path.stem] = json.loads(path.read_text(encoding="utf-8"))
-            for order in range(1, ORDERS + 1):
-                shutil.copy2(store / f"{path.stem}.{order}", into / f"{path.stem}.{order}")
-    return facts
+        for name in SETS:
+            if (store / name).is_dir():
+                shutil.copytree(store / name, into / name)
+
+
+def write_programs(item: Bench, programs: Path, into: Path, facts: Mapping[str, object]) -> None:
+    """Write the programs of a bench with their facts into the directory of one main.  The caller holds the store.
+
+    The facts go first out and last in, so an error in the middle leaves a bench with no facts, which does not compare.
+    """
+    (into / f"{item.name}.json").unlink(missing_ok=True)
+    for order in range(1, ORDERS + 1):
+        target = item.program(into, order)
+        cache.write_atomic(target, item.program(programs, order).read_bytes())
+        target.chmod(0o755)
+    cache.write_atomic(into / f"{item.name}.json", json.dumps(facts, indent=1).encode("utf-8"))
 
 
 def digest_of(item: Bench, directory: Path) -> str:
@@ -373,12 +426,14 @@ def forget_result(build: Path) -> None:
     (build / DIRECTORY / RESULT).unlink(missing_ok=True)
 
 
-def keep_programs(build: Path, root: Path, commit: str) -> str:
+def keep_programs(build: Path, root: Path, commit: str, now: float | None = None) -> str:
     """Keep the programs of a landed build as the ones of main, and return a line for a person or "" (the programs of
     main).
 
-    A run with no compare, such as one of a change of a text, keeps nothing.  Complexity: one copy of each program.
+    A run with no compare, such as one of a change of a text, keeps nothing.  The programs also replace the older main
+    of their bench when that one is older than EARLIER_DAYS days, or absent.  Complexity: two copies of each program.
     """
+    time_s = time.time() if now is None else now
     directory, store = build / DIRECTORY, cache.cache_root(STORE)
     if store is None or not (directory / RESULT).is_file():
         return ""
@@ -388,15 +443,15 @@ def keep_programs(build: Path, root: Path, commit: str) -> str:
         left = []
         with held_store(store):
             for item in read_benches(directory):
-                digest, facts = digest_of(item, directory), store / f"{item.name}.json"
+                digest = digest_of(item, directory)
                 if passed.get(item.name) != digest:
                     left.append(item.name)
                     continue
-                for order in range(1, ORDERS + 1):
-                    cache.write_atomic(store / f"{item.name}.{order}", item.program(directory, order).read_bytes())
-                    (store / f"{item.name}.{order}").chmod(0o755)
-                kept = {"commit": commit, "digest": digest, "exceptions": exception_lines(text)}
-                cache.write_atomic(facts, json.dumps(kept, indent=1).encode("utf-8"))
+                facts = {"commit": commit, "digest": digest, "time": time_s, "exceptions": exception_lines(text)}
+                write_programs(item, directory, store / MAIN, facts)
+                older = facts_of(store / EARLIER, item.name)
+                if older is None or time_s - float(older["time"]) > EARLIER_DAYS * DAY_S:
+                    write_programs(item, directory, store / EARLIER, facts)
     except (OSError, ValueError, SpeedError) as problem:
         return f"{VOICE}: the programs of main are not kept, so the next compare reads the ones before: {problem}"
     if not left:
@@ -407,10 +462,10 @@ def keep_programs(build: Path, root: Path, commit: str) -> str:
 # ── The command ────────────────────────────────────────────────────────────
 
 
-def child_of(build: Path, main: Path, item: Bench) -> tuple[int, str]:
+def child_of(build: Path, kept: Path, item: Bench) -> tuple[int, str]:
     """Run the compare of one bench in a process of its own, and return its exit and its output."""
     command = [sys.executable, str(paths.REPO_ROOT / "utils/bin/loop"), "speed", str(build)]
-    words = [*command, "--program", item.name, "--main", str(main)]
+    words = [*command, "--program", item.name, "--kept", str(kept)]
     done = proc.run(proc.Command(words, timeout_s=PROGRAM_LIMIT_S, stderr=proc.Output.MERGE))
     return done.exit, done.out
 
@@ -429,22 +484,23 @@ def compare_build(build: Path, store: Path) -> int:
     benches = read_benches(directory)
     passed: dict[str, str] = {}
     states: list[int] = []
+    is_first = False
     with tempfile.TemporaryDirectory(prefix="speed-", dir=cache.work_root()) as scratch:
-        main = Path(scratch)
-        facts = taken_programs(store, main)
+        kept = Path(scratch)
+        take_programs(store, kept)
         changed = []
         for item in benches:
             passed[item.name] = digest = digest_of(item, directory)
-            if item.name not in facts:
+            facts = facts_of(kept / MAIN, item.name)
+            if facts is None:
+                is_first = True
                 check_report.write_line(f"{VOICE}: {item.name}: this host keeps no program of main, so nothing compares")
-            elif facts[item.name].get("digest") == digest:
+            elif facts["digest"] == digest:
                 check_report.write_line(f"{VOICE}: {item.name}: the same code as main")
             else:
                 changed.append(item)
-        for name, kept in facts.items():
-            (main / f"{name}.json").write_text(json.dumps(kept), encoding="utf-8")
         with futures.ThreadPoolExecutor(max_workers=max(1, len(changed))) as pool:
-            started = {item: pool.submit(child_of, build, main, item) for item in changed}
+            started = {item: pool.submit(child_of, build, kept, item) for item in changed}
             for item, job in started.items():
                 status, output = job.result()
                 check_report.write_line(output.rstrip("\n"))
@@ -454,19 +510,26 @@ def compare_build(build: Path, store: Path) -> int:
     cache.write_atomic(directory / RESULT, json.dumps(passed, indent=1).encode("utf-8"))
     if any(status not in (ExitCode.OK, ExitCode.SKIPPED) for status in states):
         return ExitCode.FINDINGS
-    return ExitCode.SKIPPED if ExitCode.SKIPPED in states or not facts else ExitCode.OK
+    return ExitCode.SKIPPED if ExitCode.SKIPPED in states or is_first else ExitCode.OK
 
 
-def compare_one(build: Path, main: Path, name: str) -> int:
-    """Compare one bench of a build with the program of main in a directory, and return the exit."""
+def compare_one(build: Path, kept: Path, name: str) -> int:
+    """Compare one bench of a build with the programs of each main in a directory, and return the exit."""
     item = next((item for item in read_benches(build / DIRECTORY) if item.name == name), None)
     if item is None:
         raise SpeedError(f"the build has no bench {name}")
-    facts = json.loads((main / f"{name}.json").read_text(encoding="utf-8"))
     text = paths.REPO_ROOT.joinpath(EXCEPTIONS).read_text(encoding="utf-8")
-    check_report.write_line(f"{VOICE}: {name}: compare with main {str(facts['commit'])[:10]}")
+    places, exceptions = {BUILD: build / DIRECTORY}, {}
+    digests: set[str] = set()
+    for side in SETS:
+        facts = facts_of(kept / side, name)
+        if facts is None or facts["digest"] in digests:
+            continue
+        digests.add(facts["digest"])
+        places[side], exceptions[side] = kept / side, read_exceptions(text, facts["exceptions"])
+        check_report.write_line(f"{VOICE}: {name}: compare with {side} {str(facts['commit'])[:10]}")
     try:
-        return measure(item, main, build / DIRECTORY, read_exceptions(text, facts["exceptions"]))
+        return measure(item, places, exceptions)
     except CoresHeld:
         check_report.write_line(
             f"{VOICE}: {name}: not measured, because other benches held the reserved cores for {WAIT_LIMIT_S:.0f} s"
@@ -480,17 +543,17 @@ def main(argv: list[str]) -> int:
     parser.add_argument("build_dir", metavar="BUILD_DIR", type=Path, help="a build of the preset release-v3")
     parser.add_argument("--landing", dest="is_landing", action="store_true", help="run only in a landing")
     parser.add_argument("--program", metavar="NAME", default="", help="compare only this bench")
-    parser.add_argument("--main", type=Path, metavar="DIR", help="the directory of the programs of main; with --program")
+    parser.add_argument("--kept", type=Path, metavar="DIR", help="a copy of the kept programs; only with --program")
     options = parser.parse_args(argv)
     build: Path = options.build_dir.resolve()
     if options.is_landing and not os.environ.get(LANDING_VARIABLE):
         check_report.write_line(f"{VOICE}: this test runs only in a landing.  By hand: loop speed {build}")
         return ExitCode.SKIPPED
-    if bool(options.program) != (options.main is not None):
-        parser.error("give --program and --main together")
+    if bool(options.program) != (options.kept is not None):
+        parser.error("give --program and --kept together")
     try:
         if options.program:
-            return compare_one(build, options.main, options.program)
+            return compare_one(build, options.kept, options.program)
         store = cache.cache_root(STORE)
         if store is None:
             check_report.write_line(f"{VOICE}: the caches are off, so no programs of main are kept")
