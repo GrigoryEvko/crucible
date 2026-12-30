@@ -663,13 +663,9 @@ static void check_descriptor_images_agree() {
     // needs a CDAG_VERSION bump in the same commit as the golden.
     //
     // The byte length catches size drift, the hash catches content
-    // drift at a stable size.
+    // drift at a stable size.  The image holds CDAG_VERSION, so a raised
+    // version gives another hash too.
     {
-        static constexpr uint32_t EXPECTED_CDAG_VERSION = 28;
-        static_assert(crucible::CDAG_VERSION.value() == EXPECTED_CDAG_VERSION,
-                      "CDAG_VERSION bump detected — update wire-byte golden below "
-                      "after confirming the new bytes hash to the expected value.");
-
         const uint64_t wire_hash = fnv1a_bytes(wire);
 
         // CDAG_VERSION 11 writes the storage size of each meta in 8 bytes,
@@ -728,7 +724,8 @@ static void check_descriptor_images_agree() {
                            "  expect n={}  hash=0x{}\n"
                            "  if intentional: update EXPECTED_WIRE_BYTES and\n"
                            "  EXPECTED_WIRE_HASH in test_serialize.cpp, and\n"
-                           "  verify CDAG_VERSION was bumped in Serialize.h.\n",
+                           "  verify that CDAG_LAYOUT_VERSION of Serialize.h or\n"
+                           "  GUARD_WORD_VERSION of GuardWordVersion.h was raised.\n",
                            n, ::fixy::Hex<16>{wire_hash}, EXPECTED_WIRE_BYTES, ::fixy::Hex<16>{EXPECTED_WIRE_HASH});
             CRUCIBLE_TEST_ASSERT(kTest, false && "wire-byte golden mismatch");
         }

@@ -970,6 +970,10 @@ crucible_test(test_record_packed_words)
 # The words of the descriptors of many small views: two views with different
 # lanes have two words.
 crucible_test(test_tensor_words)
+# The guard words of a fixed list of ops.  A changed word needs a new
+# GUARD_WORD_VERSION, which the versions of the store and of the trace file
+# follow.
+crucible_test(test_guard_word_version)
 # The table of the handles of the Vigils of the vessel: each status of a
 # handle, on a table of two slots, and the end of a Vigil against the claims
 # and the reads of a second thread.

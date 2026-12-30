@@ -1004,7 +1004,8 @@ using TensorFields =
 // rank of the input.
 //
 // The word is part of the content-hash format.  A change of it changes each
-// stored content hash and each guard word.
+// stored content hash and each guard word, so it needs a new GUARD_WORD_VERSION
+// (crucible/GuardWordVersion.h).
 [[nodiscard, gnu::always_inline]] inline uint64_t pack_tensor_word(const TensorMeta& meta, const DimHashDet& dims,
                                                                    StorageSource source = {}) noexcept {
     const uint64_t offset_word = static_cast<uint64_t>(meta.storage_offset) * detail::kStorageOffsetMix;

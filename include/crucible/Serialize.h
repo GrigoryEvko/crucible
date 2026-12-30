@@ -11,6 +11,7 @@
 // through a caller-supplied lookup at load time.
 
 #include <crucible/CKernelId.h>
+#include <crucible/GuardWordVersion.h>
 #include <crucible/LoadError.h>
 #include <crucible/MerkleDag.h>
 #include <crucible/PlanLoad.h>
@@ -143,8 +144,14 @@ using LoadedRegionNode = ::fixy::Tagged<DagRef<RegionNode>, ::fixy::tags::source
 // 28 (2026-12-24): the content hash folds the metadata and the source of a tensor
 // in one step, and not in two.  The guard words and the bytes of an image keep
 // their places and their values, apart from the hash.
+//
+// A later change of the guard word raises GUARD_WORD_VERSION of
+// crucible/GuardWordVersion.h and has its line there.  Each other change of the image,
+// and each other change of the content hash, raises CDAG_LAYOUT_VERSION, and the list
+// above names it.
+static constexpr FileLayoutVersion CDAG_LAYOUT_VERSION{27};
 static constexpr CdagFormatVersion CDAG_VERSION =
-    ::fixy::mint_tagged<::fixy::tags::source::FormatVersion>(uint32_t{28});
+    ::fixy::mint_tagged<::fixy::tags::source::FormatVersion>(file_version_of(CDAG_LAYOUT_VERSION));
 
 // The validator of the version word of an image: the version of this build.
 struct CdagVersionCheck {

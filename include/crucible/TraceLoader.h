@@ -67,6 +67,7 @@
 #include <type_traits>
 #include <utility>
 
+#include <crucible/GuardWordVersion.h>
 #include <crucible/MerkleDag.h>
 #include <crucible/SchemaTable.h>
 #include <crucible/TensorFields.h>
@@ -252,7 +253,12 @@ inline constexpr uint64_t TRACE_HEADER_BYTES = 16;
 // equal products have two words.  The writer writes this version.  The loader
 // reads it and the first version (the first format), and it refuses each
 // other version.
-inline constexpr uint32_t TRACE_FORMAT_VERSION = 11;
+//
+// A later change of the guard word raises GUARD_WORD_VERSION of
+// crucible/GuardWordVersion.h and has its line there.  Each other change of the
+// format raises TRACE_LAYOUT_VERSION, and the list above names it.
+inline constexpr FileLayoutVersion TRACE_LAYOUT_VERSION{10};
+inline constexpr uint32_t TRACE_FORMAT_VERSION = file_version_of(TRACE_LAYOUT_VERSION);
 
 // The bytes of one tail record, and of the count of the tails.
 inline constexpr uint64_t TRACE_TAIL_BYTES = sizeof(ScalarTail);

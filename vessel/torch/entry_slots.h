@@ -1159,6 +1159,10 @@ using GuardHeader = ::fixy::PackedWord<
 // at one place.  The two marks are two bits, so under gradient accumulation
 // the first op of the iteration differs from the first op of each later
 // forward of the iteration.
+//
+// The store and a trace file hold this word.  A change of it needs a new
+// GUARD_WORD_VERSION (crucible/GuardWordVersion.h), and
+// test_guard_word_version is red until then.
 [[nodiscard]] inline crucible::ShapeHash compute_shape_hash(::fixy::View<const crucible::TensorMeta> inputs,
                                                             crucible::TraceRing::Entry const& entry,
                                                             crucible::OpDepth depth, crucible::EntryMarks marks,
