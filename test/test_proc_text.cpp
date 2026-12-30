@@ -1,8 +1,7 @@
 // The number reads of crucible/perf/ProcText.h, which read the counts of /proc
 // text.  A count that does not fit 64 bits gives no value, and so do a sum and
-// a product of counts.  The old reads of ProcGauges accumulated with no check,
-// so a count of 21 digits, a slab product and the hit ratio of a large NUMA
-// count wrapped to a wrong reading.
+// a product of counts.  A text with no count at its place gives no value too:
+// a sign, a missing line and a missing column do not read as zero.
 
 #include <crucible/perf/ProcText.h>
 #include <fixy/Core.h>
@@ -43,8 +42,12 @@ struct Taken {
 void test_decimal_reads() {
     const Taken plain = taken_decimal(::fixy::TextView{"  4096 rest"});
     CRUCIBLE_TEST_ASSERT(kTest, holds(plain.value, 4096) && plain.rest == ::fixy::TextView{" rest"});
-    CRUCIBLE_TEST_ASSERT(kTest, holds(taken_decimal(::fixy::TextView{"word"}).value, 0)
-                                    && "a text with no digit reads as zero");
+    CRUCIBLE_TEST_ASSERT(kTest, holds(taken_decimal(::fixy::TextView{"0"}).value, 0));
+    const Taken word = taken_decimal(::fixy::TextView{" word"});
+    CRUCIBLE_TEST_ASSERT(kTest, word.value.is_none() && "a text with no digit is not the count zero");
+    CRUCIBLE_TEST_ASSERT(kTest, word.rest == ::fixy::TextView{"word"});
+    CRUCIBLE_TEST_ASSERT(kTest, taken_decimal(::fixy::TextView{"-1"}).value.is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, taken_decimal(::fixy::TextView{""}).value.is_none());
     CRUCIBLE_TEST_ASSERT(
         kTest, holds(taken_decimal(::fixy::TextView{"18446744073709551615"}).value, ::fixy::max_of<std::uint64_t>));
     const Taken wide = taken_decimal(::fixy::TextView{"123456789012345678901 rest"});
@@ -62,7 +65,61 @@ void test_hex_reads() {
     const Taken wide = taken_hex(::fixy::TextView{"1FFFFFFFFFFFFFFFF "});
     CRUCIBLE_TEST_ASSERT(kTest, wide.value.is_none() && "17 hexadecimal digits do not fit 64 bits");
     CRUCIBLE_TEST_ASSERT(kTest, wide.rest == ::fixy::TextView{" "});
+    CRUCIBLE_TEST_ASSERT(kTest, holds(taken_hex(::fixy::TextView{"00000000"}).value, 0));
+    CRUCIBLE_TEST_ASSERT(kTest, taken_hex(::fixy::TextView{":00"}).value.is_none()
+                                    && "a text with no digit is not the count zero");
     ::fixy::check::pass(kTest, "  hex_reads: PASSED\n");
+}
+
+// Two protocols of /proc/net/snmp as Linux 7.2 prints them.  MaxConn of Tcp has the value
+// -1, and CurrEstab stands after it.
+constexpr ::fixy::TextView kSnmpText{
+    "Ip: Forwarding DefaultTTL InReceives InHdrErrors InAddrErrors ForwDatagrams InUnknownProtos InDiscards "
+    "InDelivers OutRequests OutDiscards OutNoRoutes\n"
+    "Ip: 2 64 716613365 0 2 0 0 5 716612913 606647673 10188 430\n"
+    "Tcp: RtoAlgorithm RtoMin RtoMax MaxConn ActiveOpens PassiveOpens AttemptFails EstabResets CurrEstab InSegs\n"
+    "Tcp: 1 200 120000 -1 20814 3698 311 1385 37 233155663\n"};
+
+[[nodiscard]] ::fixy::Option<std::uint64_t> snmp_of(::fixy::TextView text, ::fixy::TextView protocol,
+                                                    ::fixy::TextView name) noexcept {
+    return proc_text::snmp_count(text, {.protocol = protocol, .name = name});
+}
+
+void test_snmp_columns() {
+    constexpr ::fixy::TextView kIp{"Ip:"};
+    constexpr ::fixy::TextView kTcp{"Tcp:"};
+    constexpr ::fixy::TextView kEstablished{"CurrEstab"};
+    CRUCIBLE_TEST_ASSERT(kTest, holds(snmp_of(kSnmpText, kTcp, kEstablished), 37)
+                                    && "a column after a value with a sign gives its own value");
+    CRUCIBLE_TEST_ASSERT(kTest, holds(snmp_of(kSnmpText, kTcp, ::fixy::TextView{"InSegs"}), 233155663));
+    CRUCIBLE_TEST_ASSERT(kTest, holds(snmp_of(kSnmpText, kIp, ::fixy::TextView{"InDiscards"}), 5));
+    CRUCIBLE_TEST_ASSERT(kTest, holds(snmp_of(kSnmpText, kIp, ::fixy::TextView{"OutDiscards"}), 10188));
+    CRUCIBLE_TEST_ASSERT(kTest, snmp_of(kSnmpText, kTcp, ::fixy::TextView{"MaxConn"}).is_none()
+                                    && "a value with a sign is not a count");
+    CRUCIBLE_TEST_ASSERT(kTest, snmp_of(kSnmpText, kIp, kEstablished).is_none()
+                                    && "a column of another protocol is not in this one");
+    CRUCIBLE_TEST_ASSERT(kTest, snmp_of(kSnmpText, ::fixy::TextView{"Udp:"}, kEstablished).is_none());
+    // A text that ends inside of the protocol has the name and not the value.
+    CRUCIBLE_TEST_ASSERT(kTest, snmp_of(::fixy::TextView{"Tcp: MaxConn CurrEstab\n"}, kTcp, kEstablished).is_none());
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         snmp_of(::fixy::TextView{"Tcp: MaxConn CurrEstab\nTcp: -1\n"}, kTcp, kEstablished).is_none());
+    ::fixy::check::pass(kTest, "  snmp_columns: PASSED\n");
+}
+
+void test_named_lines() {
+    constexpr ::fixy::TextView kVmstat{"numa_hit 303889098586\nthp_split_page_failed 1492\nthp_split_page 1571878\n"
+                                       "thp_split_pud 0\nnuma_miss 13389065841"};
+    CRUCIBLE_TEST_ASSERT(kTest, holds(proc_text::count_of_line(kVmstat, ::fixy::TextView{"numa_hit"}), 303889098586));
+    CRUCIBLE_TEST_ASSERT(kTest, holds(proc_text::count_of_line(kVmstat, ::fixy::TextView{"thp_split_page"}), 1571878)
+                                    && "a longer name is another line");
+    CRUCIBLE_TEST_ASSERT(kTest, holds(proc_text::count_of_line(kVmstat, ::fixy::TextView{"thp_split_pud"}), 0));
+    CRUCIBLE_TEST_ASSERT(kTest, holds(proc_text::count_of_line(kVmstat, ::fixy::TextView{"numa_miss"}), 13389065841)
+                                    && "the last line needs no newline");
+    CRUCIBLE_TEST_ASSERT(kTest, proc_text::count_of_line(kVmstat, ::fixy::TextView{"thp_split_pmd"}).is_none()
+                                    && "a missing line is not the count zero");
+    CRUCIBLE_TEST_ASSERT(
+        kTest, proc_text::count_of_line(::fixy::TextView{"numa_hit\n"}, ::fixy::TextView{"numa_hit"}).is_none());
+    ::fixy::check::pass(kTest, "  named_lines: PASSED\n");
 }
 
 void test_numa_hit_ratio() {
@@ -86,6 +143,8 @@ void test_numa_hit_ratio() {
 int main() {
     test_decimal_reads();
     test_hex_reads();
+    test_snmp_columns();
+    test_named_lines();
     test_numa_hit_ratio();
     ::fixy::check::pass(kTest, "test_proc_text: all tests passed\n");
     return 0;

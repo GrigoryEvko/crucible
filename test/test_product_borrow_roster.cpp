@@ -37,7 +37,7 @@
 
 namespace {
 
-constexpr std::size_t kRosterRows = 98;
+constexpr std::size_t kRosterRows = 99;
 
 using ::borrow_roster::BorrowForm;
 using ::borrow_roster::forms_of;
@@ -234,6 +234,8 @@ constexpr ::fixy::FixedArray<RosterRow, kRosterRows> kBorrowRoster{
               "The payload borrows the receive buffer of recv_with_hw_timestamp."},
     RosterRow{"crucible::topology::text::Field", forms_of(call_value),
               "A key and a value of one line of a parsed text, which borrow the text of the caller."},
+    RosterRow{"crucible::perf::proc_text::SnmpColumn", forms_of(call_value),
+              "The names of a protocol and of its column, which borrow the texts that the caller gives."},
     RosterRow{"crucible::SchemaNameParts", forms_of(call_value),
               "The two parts of a schema name borrow the characters of the name that the caller gives."},
     RosterRow{"crucible::SanitizedSchemaName", forms_of(call_value, through_rows),

@@ -1,14 +1,17 @@
 #pragma once
 
 // The reads of the numbers of /proc and /sys text: a decimal or a hexadecimal
-// count at the start of a text, and the hit ratio of the NUMA counters.  The
-// kernel writes the text, and a count can be any value of 64 bits.  So each
-// read and each sum or product of counts is checked, and a value that does
-// not fit 64 bits gives no value.
+// count at the start of a text, the count of a named line, a named column of
+// /proc/net/snmp, and the hit ratio of the NUMA counters.  The kernel writes
+// the text, and a count can be any value of 64 bits.  So each read and each sum
+// or product of counts is checked, and a value that does not fit 64 bits gives
+// no value.  A text with no number gives no value too, and not zero, because
+// zero is a count that the kernel can report.
 //
 // Each function borrows the characters of a TextView of the base, and reads
 // no file.  crucible/perf/ProcGauges.h reads the files.
 
+#include <crucible/topology/TextFields.h>
 #include <fixy/Core.h>
 
 #include <cstddef>
@@ -53,29 +56,71 @@ template <class Predicate>
 
 constexpr void skip_blanks(::fixy::TextView& text) noexcept { text = suffix(text, leading_count(text, is_blank)); }
 
-// The decimal number after the blanks at the start of text: zero when no digit
-// follows them, or no value when the digits do not fit 64 bits.  The text then
-// starts after the last digit.  Complexity: linear in the count of the digits.
+// The decimal number after the blanks at the start of text, or no value when no
+// digit follows them or the digits do not fit 64 bits.  The text then starts
+// after the last digit, so a read at a sign or at a letter does not move past
+// it.  Complexity: linear in the count of the digits.
 [[nodiscard]] constexpr ::fixy::Option<std::uint64_t> take_decimal(::fixy::TextView& text) noexcept {
     skip_blanks(text);
     std::size_t const count = leading_count(text, is_decimal_digit);
     ::fixy::TextView const digits = prefix(text, count);
     text = suffix(text, count);
-    if (count == 0) return ::fixy::some(std::uint64_t{0});
     return ::fixy::parse<std::uint64_t>(digits).ok();
 }
 
 // The hexadecimal digits at the start of text, the form in which
-// /proc/net/softnet_stat and /proc/net/tcp write their counters: zero when no
-// digit is there, or no value when the digits do not fit 64 bits.  The text
-// then starts after the last digit.  Complexity: linear in the count of the
-// digits.
+// /proc/net/softnet_stat and /proc/net/tcp write their counters, or no value
+// when no digit is there or the digits do not fit 64 bits.  The text then
+// starts after the last digit.  Complexity: linear in the count of the digits.
 [[nodiscard]] constexpr ::fixy::Option<std::uint64_t> take_hex(::fixy::TextView& text) noexcept {
     std::size_t const count = leading_count(text, is_hex_digit);
     ::fixy::TextView const digits = prefix(text, count);
     text = suffix(text, count);
-    if (count == 0) return ::fixy::some(std::uint64_t{0});
     return ::foundation::core::parse_hex<std::uint64_t>(digits).ok();
+}
+
+// The words after label on the first line of text whose first word is label,
+// or no value when no line starts with it.  The text then starts at the line
+// after that one.  Complexity: linear in the characters that it passes.
+[[nodiscard]] constexpr ::fixy::Option<::fixy::TextView> take_line_of(::fixy::TextView& text,
+                                                                      ::fixy::TextView label) noexcept {
+    while (text.size() > 0) {
+        ::fixy::TextView line = topology::text::take_line(text);
+        if (topology::text::take_word(line) == label) return ::fixy::some(line);
+    }
+    return ::fixy::none;
+}
+
+// The count on the line "<name> <count>" of text, the form of /proc/vmstat, or
+// no value when no line has the name or its word is not a count of 64 bits.
+[[nodiscard]] constexpr ::fixy::Option<std::uint64_t> count_of_line(::fixy::TextView text,
+                                                                    ::fixy::TextView name) noexcept {
+    return take_line_of(text, name).and_then([](::fixy::TextView words) noexcept {
+        return ::fixy::parse<std::uint64_t>(topology::text::take_word(words)).ok();
+    });
+}
+
+// A column of /proc/net/snmp: the first word of the two lines of its protocol,
+// such as "Tcp:", and the name of the column, such as "CurrEstab".
+struct SnmpColumn {
+    ::fixy::TextView protocol{};
+    ::fixy::TextView name{};
+};
+
+// The count in a column of /proc/net/snmp.  The file has two lines for each
+// protocol: the names of its columns, and then their values.  A value can have
+// a sign, such as the -1 of MaxConn for a host with no limit, so the walk goes
+// from word to word.  It gives no value when the text has no such column, or
+// when its word is not a count of 64 bits.  Complexity: linear in the text.
+[[nodiscard]] constexpr ::fixy::Option<std::uint64_t> snmp_count(::fixy::TextView text, SnmpColumn column) noexcept {
+    ::fixy::TextView names = take_line_of(text, column.protocol).value_or(::fixy::TextView{});
+    ::fixy::TextView values = take_line_of(text, column.protocol).value_or(::fixy::TextView{});
+    while (names.size() > 0) {
+        ::fixy::TextView const name = topology::text::take_word(names);
+        ::fixy::TextView const value = topology::text::take_word(values);
+        if (name == column.name) return ::fixy::parse<std::uint64_t>(value).ok();
+    }
+    return ::fixy::none;
 }
 
 // The sum of a count and the value of a read, or no value when the read has

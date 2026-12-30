@@ -37,16 +37,20 @@ using SmallText = ::fixy::FixedText<512>;
 
 // The number reads, which check each value against 64 bits.
 using proc_text::add_read;
+using proc_text::count_of_line;
 using proc_text::is_blank;
 using proc_text::is_decimal_digit;
 using proc_text::leading_count;
 using proc_text::prefix;
 using proc_text::skip_blanks;
+using proc_text::snmp_count;
 using proc_text::suffix;
 using proc_text::take_decimal;
 using proc_text::take_hex;
+using proc_text::take_line_of;
 
-// A read with no value: a count that does not fit 64 bits.
+// A read has no value when the text holds no count at its place, or when the
+// count does not fit 64 bits.
 using Read = ::fixy::Option<uint64_t>;
 
 [[nodiscard]] constexpr bool is_not_blank(char character) noexcept { return !is_blank(character); }
@@ -55,12 +59,6 @@ using Read = ::fixy::Option<uint64_t>;
 // it holds none.
 [[nodiscard]] std::size_t position_of(::fixy::TextView text, char character) noexcept {
     return ::fixy::find(text, character).value_or(text.size());
-}
-
-// The position of the first needle in text, or the size of the text when it
-// holds none.  The needle is not empty.
-[[nodiscard]] std::size_t position_of(::fixy::TextView text, ::fixy::TextView needle) noexcept {
-    return ::fixy::find(text, needle).value_or(text.size());
 }
 
 // Drops the first count lines of text, with their newlines.  A text with
@@ -82,10 +80,6 @@ void for_each_line(::fixy::TextView text, Visit visit) noexcept {
     }
 }
 
-// The line of text from its start up to the first newline, or the whole text
-// when it holds no newline.
-[[nodiscard]] ::fixy::TextView line_of(::fixy::TextView text) noexcept { return prefix(text, position_of(text, '\n')); }
-
 // Moves past the run of characters before the next blank.
 void skip_word(::fixy::TextView& text) noexcept { text = suffix(text, leading_count(text, is_not_blank)); }
 
@@ -93,6 +87,12 @@ void skip_word(::fixy::TextView& text) noexcept { text = suffix(text, leading_co
 void skip_past(::fixy::TextView& text, char stop) noexcept { text = suffix(text, position_of(text, stop) + 1); }
 
 #ifdef CRUCIBLE_SENSE_HUB_EXTENDED
+// The position of the first needle in text, or the size of the text when it
+// holds none.  The needle is not empty.
+[[nodiscard]] std::size_t position_of(::fixy::TextView text, ::fixy::TextView needle) noexcept {
+    return ::fixy::find(text, needle).value_or(text.size());
+}
+
 // Reads a decimal with up to two fractional digits, such as a load average
 // or a pressure figure, as hundredths.  A whole part whose hundredths do not
 // fit 64 bits gives no value.
@@ -114,15 +114,6 @@ void skip_past(::fixy::TextView& text, char stop) noexcept { text = suffix(text,
             return ::fixy::checked_add(hundredths, fraction);
         });
     });
-}
-
-// The number that follows key on its line, zero when the text holds no such
-// key, or no value when the number does not fit 64 bits.
-[[nodiscard]] Read value_after_key(::fixy::TextView text, ::fixy::TextView key) noexcept {
-    std::size_t const hit = position_of(text, key);
-    if (hit == text.size()) return ::fixy::some(uint64_t{0});
-    ::fixy::TextView value = line_of(suffix(text, hit + key.size()));
-    return take_decimal(value);
 }
 #endif
 
@@ -237,6 +228,8 @@ uint64_t ProcGauges::read_hardirq_total_count_(IO io, Block block) noexcept {
         // A header line of CPU names comes first, then one line per
         // interrupt:
         //   "  <N>:  <count_cpu0>  <count_cpu1>  ...  <handler_name>"
+        // The kernel holds each count in 32 bits, so the total goes back by
+        // 2^32 when one count wraps.
         Read total = ::fixy::some(uint64_t{0});
         for_each_line(after_lines(text, 1), [&total](::fixy::TextView line) noexcept {
             skip_blanks(line);
@@ -257,7 +250,9 @@ uint64_t ProcGauges::read_napi_poll_total_(IO io, Block block) noexcept {
     if (!is_softnet_stat_readable_) return UNAVAILABLE;
     return parse_scratch_(io, block, kSoftnetStatPath, [](::fixy::TextView rest) noexcept {
         // One hex-formatted line per CPU.  Column 0 is packets_processed.
-        // The last line counts also when no newline ends it.
+        // The last line counts also when no newline ends it.  The kernel holds
+        // each count in 32 bits, so the total goes back by 2^32 when one count
+        // wraps.
         Read total = ::fixy::some(uint64_t{0});
         while (rest.size() > 0) {
             std::size_t const newline = position_of(rest, '\n');
@@ -272,32 +267,11 @@ uint64_t ProcGauges::read_napi_poll_total_(IO io, Block block) noexcept {
 
 uint64_t ProcGauges::read_skb_drop_reason_total_(IO io, Block block) noexcept {
     if (!is_snmp_readable_) return UNAVAILABLE;
-    return parse_scratch_(io, block, kSnmpPath, [](::fixy::TextView text) noexcept -> uint64_t {
-        // The file pairs a header line of column names with a value line, per
-        // protocol, and both lines open with the same protocol prefix.  The
-        // second "Ip: " is therefore the value line.
-        std::size_t const header = position_of(text, ::fixy::TextView{"Ip: "});
-        if (header == text.size()) return 0;
-        ::fixy::TextView const after_header = suffix(text, header);
-        std::size_t const header_end = position_of(after_header, '\n');
-        if (header_end == after_header.size()) return 0;
-        ::fixy::TextView const rest = suffix(after_header, header_end + 1);
-        std::size_t const values = position_of(rest, ::fixy::TextView{"Ip: "});
-        if (values == rest.size()) return 0;
-        // The Ip columns run: <fwd> <default_ttl> <inreceives> <inhdr_errors>
-        // <inaddr_errors> <forwdatagrams> <inunknown_protos> <indiscards>
-        // <indelivers> <outrequests> <outdiscards> <outnoroutes> ...
-        // The two discard counters are columns 7 and 10.  The walk reads at
-        // most 16 columns.
-        ::fixy::TextView line = line_of(suffix(rest, values + 4));
-        Read in_discards = ::fixy::some(uint64_t{0});
-        Read out_discards = ::fixy::some(uint64_t{0});
-        for (std::size_t column = 0; line.size() > 0 && column < 16; ++column) {
-            Read const value = take_decimal(line);
-            if (column == 7) in_discards = value;
-            if (column == 10) out_discards = value;
-        }
-        return add_read(in_discards, out_discards).value_or(UNAVAILABLE);
+    return parse_scratch_(io, block, kSnmpPath, [](::fixy::TextView text) noexcept {
+        ::fixy::TextView const protocol{"Ip:"};
+        return add_read(snmp_count(text, {.protocol = protocol, .name = ::fixy::TextView{"InDiscards"}}),
+                        snmp_count(text, {.protocol = protocol, .name = ::fixy::TextView{"OutDiscards"}}))
+            .value_or(UNAVAILABLE);
     });
 }
 
@@ -361,10 +335,15 @@ uint64_t ProcGauges::read_thp_split_total_([[maybe_unused]] IO io, [[maybe_unuse
 #ifdef CRUCIBLE_SENSE_HUB_EXTENDED
     if (!is_vmstat_readable_) return UNAVAILABLE;
     return parse_scratch_(io, block, kVmstatPath, [](::fixy::TextView text) noexcept {
-        // Every line of the file has the form "<name> <value>".
-        return add_read(add_read(value_after_key(text, ::fixy::TextView{"thp_split_page "}),
-                                 value_after_key(text, ::fixy::TextView{"thp_split_pmd "})),
-                        value_after_key(text, ::fixy::TextView{"thp_split_pud "}))
+        // A kernel for an architecture with no huge page of the PUD level has
+        // no line thp_split_pud, and it splits no such page.
+        ::fixy::TextView const pud_name{"thp_split_pud"};
+        ::fixy::TextView rest = text;
+        Read const pud =
+            take_line_of(rest, pud_name).is_some() ? count_of_line(text, pud_name) : ::fixy::some(uint64_t{0});
+        return add_read(add_read(count_of_line(text, ::fixy::TextView{"thp_split_page"}),
+                                 count_of_line(text, ::fixy::TextView{"thp_split_pmd"})),
+                        pud)
             .value_or(UNAVAILABLE);
     });
 #else
@@ -378,8 +357,8 @@ uint64_t ProcGauges::read_thp_split_total_([[maybe_unused]] IO io, [[maybe_unuse
 uint64_t ProcGauges::read_numa_hit_ratio_x100_(IO io, Block block) noexcept {
     if (!is_vmstat_readable_) return UNAVAILABLE;
     return parse_scratch_(io, block, kVmstatPath, [](::fixy::TextView text) noexcept {
-        Read hit = value_after_key(text, ::fixy::TextView{"numa_hit "});
-        Read miss = value_after_key(text, ::fixy::TextView{"numa_miss "});
+        Read hit = count_of_line(text, ::fixy::TextView{"numa_hit"});
+        Read miss = count_of_line(text, ::fixy::TextView{"numa_miss"});
         return std::move(hit)
             .and_then([&miss](uint64_t hits) noexcept {
                 return std::move(miss).map([hits](uint64_t misses) noexcept {
@@ -392,23 +371,9 @@ uint64_t ProcGauges::read_numa_hit_ratio_x100_(IO io, Block block) noexcept {
 
 uint64_t ProcGauges::read_tcp_established_current_(IO io, Block block) noexcept {
     if (!is_snmp_readable_) return UNAVAILABLE;
-    return parse_scratch_(io, block, kSnmpPath, [](::fixy::TextView text) noexcept -> uint64_t {
-        // The second "Tcp: " line carries the values.  CurrEstab is column 8,
-        // counting from zero.
-        std::size_t const header = position_of(text, ::fixy::TextView{"Tcp: "});
-        if (header == text.size()) return 0;
-        ::fixy::TextView const after_header = suffix(text, header);
-        std::size_t const header_end = position_of(after_header, '\n');
-        if (header_end == after_header.size()) return 0;
-        ::fixy::TextView const rest = suffix(after_header, header_end + 1);
-        std::size_t const values = position_of(rest, ::fixy::TextView{"Tcp: "});
-        if (values == rest.size()) return 0;
-        ::fixy::TextView line = line_of(suffix(rest, values + 5));
-        Read value = ::fixy::some(uint64_t{0});
-        for (int column = 0; column <= 8; ++column) {
-            value = take_decimal(line);
-        }
-        return std::move(value).value_or(UNAVAILABLE);
+    return parse_scratch_(io, block, kSnmpPath, [](::fixy::TextView text) noexcept {
+        return snmp_count(text, {.protocol = ::fixy::TextView{"Tcp:"}, .name = ::fixy::TextView{"CurrEstab"}})
+            .value_or(UNAVAILABLE);
     });
 }
 
