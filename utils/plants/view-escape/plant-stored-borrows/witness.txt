@@ -303,7 +303,10 @@ error captures src/captures.cpp:143 | this function stores a borrow of the local
 # pointer that names the place: a member of the object of a member function (197, 202), a
 # member of a parameter (214), the pointer behind an arrow (219), a pointer behind a pointer
 # (224) and a pointer that a closure captures by a reference (230).  A pointer member of a
-# local object names an object of the caller too (239).
+# local object names an object of the caller too (239).  A local object with a pointer to a
+# local and one to an object of the caller names the two, so a correct store into the local is
+# an error (254).  Its note names the way out, which the unit const_links of
+# control-stored-borrows compiles.
 
 compile pointer_names src/pointer_names.cpp errors=pointer_names
 flag pointer_names -freflection
@@ -366,3 +369,7 @@ finding pointer_names view-escape stored-borrow src/pointer_names.cpp:224:33 | b
 finding pointer_names quarantine raw-pointer-object src/pointer_names.cpp:227:45 | place
 finding pointer_names view-escape stored-borrow src/pointer_names.cpp:230:34 | borrow of the local local into the target of the capture place
 finding pointer_names view-escape stored-borrow src/pointer_names.cpp:239:37 | borrow of the local local into the parameter out
+finding pointer_names quarantine raw-pointer-object src/pointer_names.cpp:246:12 | mine
+finding pointer_names quarantine raw-pointer-object src/pointer_names.cpp:247:12 | theirs
+finding pointer_names view-escape stored-borrow src/pointer_names.cpp:254:34 | borrow of the local local into the parameter out
+text pointer_names | the name of this store can also name the local own.  When the store goes into that object, write it through the name of the object itself, or keep the pointer to it in a local object that holds no pointer to an object of the caller

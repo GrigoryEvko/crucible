@@ -76,8 +76,10 @@ exit borrows_by_value pass
 # gives up.  A walk that ignores the const of such an object or of such a link takes the object
 # for the place of the store.  A name of a structured binding over an object of the caller
 # gives a borrow of a part of that object.  A pointer member that names a local, a copy of the
-# target of a pointer member and an owner by value are locals too.  The rule quarantine names
-# each pointer.
+# target of a pointer member and an owner by value are locals too.  Beside a pointer to an
+# object of the caller, a store goes into a local through its own name, or behind a pointer
+# in a local object of its own.  Both are the ways out that the note of the unit
+# pointer_names of the plant names.  The rule quarantine names each pointer.
 
 compile const_links src/const_links.cpp
 flag const_links -freflection
@@ -101,6 +103,8 @@ finding const_links quarantine std-entity src/const_links.cpp:145:55 | std::init
 finding const_links quarantine raw-pointer-object src/const_links.cpp:153:17 | pointer
 finding const_links lifetime-twin unmarked-store src/const_links.cpp:159:55 | planted::store_a_part_of_the_caller() parameter 2 into parameter 1
 finding const_links quarantine raw-pointer-object src/const_links.cpp:173:12 | entry
+finding const_links quarantine raw-pointer-object src/const_links.cpp:197:12 | mine
+finding const_links quarantine raw-pointer-object src/const_links.cpp:198:12 | theirs
 
 # In the unit marked_values a mark on a parameter by value states that the callee keeps the
 # borrow of the View.  Each View that goes into a place of the caller names an array of the

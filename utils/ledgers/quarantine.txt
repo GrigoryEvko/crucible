@@ -206,7 +206,7 @@ include/fixy/ | replace-pending:<optional> | 2 | - | -
 include/fixy/atoms/ | base-std-entity | 7 | - | -
 include/fixy/concurrent/ | base-std-entity | 70 | - | -
 include/fixy/concurrent/ | base-std-object | 15 | - | -
-include/fixy/concurrent/ | replace-pending:<array> | 3 | - | -
+include/fixy/concurrent/ | replace-pending:<array> | 2 | - | -
 include/fixy/concurrent/ | replace-pending:<bit> | 2 | - | -
 include/fixy/concurrent/ | replace-pending:<limits> | 1 | - | -
 include/fixy/concurrent/ | replace-pending:<span> | 1 | - | -

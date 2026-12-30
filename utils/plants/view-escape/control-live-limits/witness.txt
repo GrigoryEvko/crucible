@@ -36,7 +36,7 @@ flag limits -freflection
 exit limits pass
 finding limits quarantine c-array-object src/limits.cpp:166:11 | list
 finding limits quarantine raw-pointer-object src/limits.cpp:191:14 | shared
-finding limits quarantine unmarked-static src/limits.cpp:191:14 | planted::shared
+finding limits process-wide-state unmarked-static src/limits.cpp:191:14 | planted::shared
 finding limits quarantine raw-pointer-object src/limits.cpp:206:11 | pointer
 finding limits quarantine raw-pointer-object src/limits.cpp:207:18 | second
 finding limits quarantine c-array-object src/limits.cpp:213:17 | pointers

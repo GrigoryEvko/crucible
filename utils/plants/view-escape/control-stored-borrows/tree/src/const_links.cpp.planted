@@ -191,4 +191,28 @@ unsigned long store_behind_a_local_keeper(Keeper& given, Table table) noexcept {
     return mine.left.kept.size() + table.left.kept.size() + copy.kept.size();
 }
 
+// The two ways out for a store into a local beside a pointer to an object of the caller: the
+// name of the local itself, and a local object for each of the two pointers.
+struct TwoKeepers {
+    Entry* mine = nullptr;
+    Entry* theirs = nullptr;
+};
+
+unsigned long store_through_the_name_of_the_local(Entry& given) noexcept {
+    Numbers const local{};
+    Entry own{};
+    TwoKeepers const both{&own, &given};
+    own.kept = local.view();
+    return both.mine->kept.size() + both.theirs->kept.size();
+}
+
+unsigned long store_behind_a_pointer_with_its_own_object(Entry& given) noexcept {
+    Numbers const local{};
+    Entry own{};
+    Keeper const mine{&own};
+    Keeper const theirs{&given};
+    mine.entry->kept = local.view();
+    return own.kept.size() + theirs.entry->kept.size();
+}
+
 }  // namespace planted

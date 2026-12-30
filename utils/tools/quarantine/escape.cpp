@@ -219,6 +219,8 @@
 //   The rule refuses a correct store behind a pointer member of a local object when
 //   a second member of the object holds a pointer of the same class to an object of
 //   the caller (fail closed).  The walk keeps one set of origins for a whole object.
+//   The error then names the local, and two ways out: a store through the name of the
+//   local itself, and a local object for each of the two pointers.
 //   The rule refuses these correct stores into a local (fail closed), because
 //   only the types of a call tell which argument its result names:
 //     - a call that also takes a link of the same class with no const, as
@@ -1600,6 +1602,8 @@ public:
                 }
                 if (answer.can_hold_none) {
                     add_object(object, out, depth + 1);
+                } else if (names_places_) {
+                    add_local_object(object, out, depth + 1);
                 }
                 return;
             }
@@ -1787,6 +1791,20 @@ public:
                 return;
             default:
                 return;
+        }
+    }
+
+    // The locals that the lvalue OBJECT names, for the address of an object that holds a
+    // borrow in the walk of the places.  A local is no place of a store that counts, so it
+    // changes no judgement.  It only gives the error the local that a name can also name
+    // (StorePlace::local).  Complexity: the walk of OBJECT.
+    void add_local_object(tree object, std::vector<tree>& out, int depth) {
+        std::vector<tree> named;
+        add_object(object, named, depth);
+        for (tree one : named) {
+            if (!is_beyond_bound(one) && VAR_P(one) && ends_with_frame(one)) {
+                out.push_back(one);
+            }
         }
     }
 
@@ -2840,6 +2858,9 @@ void check_return(const ReturnWalk& walk, tree current) {
 struct StorePlace {
     tree object = NULL_TREE;
     tree name = NULL_TREE;
+    // A local that NAME can name beside OBJECT, or null.  The store can be a correct one
+    // into that local, so the error names the way out.
+    tree local = NULL_TREE;
 
     // True for a place that can be an object outside the frame.
     bool can_be_outside() const { return object != NULL_TREE || name != NULL_TREE; }
@@ -3056,21 +3077,31 @@ std::unordered_set<location_t> body_stores;
 // parameter by value, so the error tells that the mark can go.
 std::unordered_set<location_t> marked_value_stores;
 
-// The object outside the frame that the reference or the pointer value NAME names, or
-// null (the stores).  A name can name more than one object, and one of them outside
-// the frame is enough.  A capture by value is a member of the closure object,
-// which outlives the call.  An object behind the depth bound of the walk counts as
-// one outside the frame (fail closed).  Complexity: the walk of the name.
-tree outer_object_of(OriginWalk& places, tree name) {
+// The local of the frame that the name of the store of a finding can name too, by the
+// place of the finding, so the error names the way out for a correct store into it.
+std::unordered_map<location_t, std::string> locals_beside;
+
+// The place of a store through the reference or the pointer value NAME (the stores).  Its
+// object is the one outside the frame that NAME names, or null.  A name can name more
+// than one object, and one of them outside the frame is enough.  A capture by value is a
+// member of the closure object, which outlives the call.  An object behind the depth
+// bound of the walk counts as one outside the frame (fail closed).  Complexity: the walk
+// of the name.
+StorePlace place_behind_name(OriginWalk& places, tree name) {
     std::vector<tree> named;
     places.add_places(name, named, 0);
+    StorePlace place{NULL_TREE, name};
     for (tree object : named) {
-        if (is_beyond_bound(object) || is_borrowed_target(object) || names_object_of_caller(object)
-            || is_value_capture_proxy(object)) {
-            return object;
+        bool const is_outer = is_beyond_bound(object) || is_borrowed_target(object) || names_object_of_caller(object)
+                           || is_value_capture_proxy(object);
+        if (is_outer && place.object == NULL_TREE) {
+            place.object = object;
+        } else if (!is_outer && place.local == NULL_TREE && VAR_P(object) && DECL_NAME(object) != NULL_TREE
+                   && !DECL_ARTIFICIAL(object)) {
+            place.local = object;
         }
     }
-    return NULL_TREE;
+    return place;
 }
 
 // Gives each store of STORES through a name the object outside the frame that the name
@@ -3089,7 +3120,7 @@ void name_store_objects(tree function, const std::vector<tree>& nodes, std::vect
     places.record_locals(nodes);
     for (Store& store : stores) {
         if (has_no_object(store)) {
-            store.place.object = outer_object_of(places, store.place.name);
+            store.place = place_behind_name(places, store.place.name);
         }
     }
     stores.erase(std::remove_if(stores.begin(), stores.end(), has_no_object), stores.end());
@@ -3130,6 +3161,9 @@ void check_stores(OriginWalk& origins, const std::vector<Store>& stores, tree fu
             if (place.file != nullptr) {
                 add_finding(Kind::stored_borrow, nullptr, place,
                             "borrow of " + object_text(origin) + " into " + place_text(kept_in));
+                if (store.place.local != NULL_TREE) {
+                    locals_beside.emplace(place.spelling, object_text(store.place.local));
+                }
                 if (store.holder_index >= 0) {
                     call_stores.insert(place.spelling);
                     std::vector<tree> unmarked;
@@ -3522,6 +3556,14 @@ void report_view_escape(const Finding& finding) {
             inform(finding.spelling, "store a value that owns its storage, or a borrow of an object that outlives the "
                                      "store, such as an object of the caller behind a parameter that "
                                      "%<CRUCIBLE_LIFETIMEBOUND%> marks");
+            auto const beside = locals_beside.find(finding.spelling);
+            if (beside != locals_beside.end()) {
+                inform(finding.spelling,
+                       "the name of this store can also name %s.  When the store goes into that object, write it "
+                       "through the name of the object itself, or keep the pointer to it in a local object that "
+                       "holds no pointer to an object of the caller",
+                       beside->second.c_str());
+            }
             if (call_stores.count(finding.spelling) == 0 && body_stores.count(finding.spelling) != 0) {
                 inform(finding.spelling, "a body that this call reaches keeps the borrow in that object");
             }

@@ -239,4 +239,19 @@ void store_behind_a_pointer_of_a_local(Entry& out) noexcept {
     keeper.entry->kept = local.view();
 }
 
+// The store goes into a local, so it is correct.  But one object holds a pointer to that
+// local and one to an object of the caller, and the walk does not tell the two apart.  So
+// it is an error, and its note names the way out, which control-stored-borrows compiles.
+struct TwoKeepers {
+    Entry* mine = nullptr;
+    Entry* theirs = nullptr;
+};
+
+void store_behind_one_of_two_pointers_of_a_local(Entry& out) noexcept {
+    Numbers const local{};
+    Entry own{};
+    TwoKeepers const both{&own, &out};
+    both.mine->kept = local.view();
+}
+
 }  // namespace planted
