@@ -1322,6 +1322,8 @@ inline constexpr StatedZero kZeros[] = {
     {^^::foundation::core::FrameRunSetSlot,
      "a slot of a set of runs of an arena object: a table of counts and borrows of runs, which makes no claim about "
      "their elements"},
+    {^^::foundation::core::StoredRuns,
+     "the indexes of the runs that one store of a frame filled: it holds nothing, and the indexes are its type"},
     {^^::foundation::core::FrameRef,
      "a borrow of one object that a frame of an arena made: it lives in the frame and owns nothing"},
     {^^::foundation::core::FrameElement,

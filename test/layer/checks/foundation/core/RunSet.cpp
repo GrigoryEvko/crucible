@@ -38,6 +38,11 @@ static_assert(sizeof(SixRuns) == 56);
 static_assert(Mixed::slot_of<0> == 0 && Mixed::slot_of<1> == 0 && Mixed::slot_of<2> == 1);
 static_assert(std::is_same_v<Mixed::element_t<1>, Wide>);
 
+// The indexes of a set name each run in the order of the set, and the record of them
+// holds no byte of a run.
+static_assert(std::is_same_v<decltype(Mixed::indexes()), Record<StaticIndex<0>, StaticIndex<1>, StaticIndex<2>>>);
+static_assert(std::is_empty_v<decltype(SixRuns::indexes())>);
+
 // A set copies, and it ends with no work.  The seal refuses a byte copy, so
 // the set is not trivially copyable, as a View is not.
 static_assert(std::is_nothrow_default_constructible_v<Mixed> && std::is_trivially_destructible_v<Mixed>);

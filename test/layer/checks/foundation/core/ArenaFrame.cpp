@@ -137,6 +137,16 @@ static_assert(sizeof(CountedSlot) == sizeof(CountedRuns));
 static_assert(sizeof(WithCountedRuns) == sizeof(CountedRuns));
 static_assert(sizeof(WithCountedSlot) == sizeof(WithCountedRuns));
 
+// The first of three runs that no store filled, or three when the stores filled each run,
+// in each order and also two times.  Only a store of a frame makes the object of a store,
+// and the object is empty.
+using FirstOfThree = std::make_index_sequence<3>;
+static_assert(detail::first_run_with_no_store_<StoredRuns<0, 1>, StoredRuns<2>>(FirstOfThree{}) == 3);
+static_assert(detail::first_run_with_no_store_<StoredRuns<2, 1>, StoredRuns<1, 0>>(FirstOfThree{}) == 3);
+static_assert(detail::first_run_with_no_store_<StoredRuns<0>, StoredRuns<2>>(FirstOfThree{}) == 1);
+static_assert(detail::first_run_with_no_store_<>(FirstOfThree{}) == 0);
+static_assert(std::is_empty_v<StoredRuns<0, 1>> && !std::is_default_constructible_v<StoredRuns<0, 1>>);
+
 // The slot of a set names its family, so an arena of the family keeps it, an arena of
 // another family refuses it, and an arena of the family refuses the set itself.
 static_assert(type_parts_v<CountedSlot>.owner_brand == ^^Family);

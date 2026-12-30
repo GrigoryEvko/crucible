@@ -2846,6 +2846,14 @@ crucible_neg_compile_test(neg_dag_run_assigned_outside_a_frame
 crucible_neg_compile_test(neg_dag_op_arrays_set_on_a_plain_op
   "neg_dag_op_arrays_set_on_a_plain_op\\.cpp:[0-9]+:[0-9]+: error: no matching function for call to .crucible::TraceEntry::set_scalar_args"
   "required for the satisfaction of .FrameHolder<Holder, crucible::DagArena, Fresh>. \\[with Holder = crucible::TraceEntry; ")
+# A code that reads each array of an op names each of them, and a code that fills each of
+# them shows it with the objects of its stores.
+crucible_neg_compile_test(neg_dag_runs_bound_without_one
+  "neg_dag_runs_bound_without_one\\.cpp:[0-9]+:[0-9]+: error: only 7 names provided for structured binding"
+  "decomposes into 8 elements")
+crucible_neg_compile_test(neg_dag_op_with_no_store_of_its_tail
+  "static assertion failed: no store filled the run of the set at this index"
+  "the comparison reduces to .\\(6 == 8\\).")
 crucible_neg_compile_test(neg_dag_plan_assigned_outside_a_frame
   "neg_dag_plan_assigned_outside_a_frame\\.cpp:[0-9]+:[0-9]+: error: no match for .operator=."
   "operand types are .crucible::PlanSlot. \\{aka .foundation::core::FrameLink<const crucible::MemoryPlan, crucible::DagArena>.\\} and .foundation::core::Option<foundation::core::Ref<const crucible::MemoryPlan, crucible::DagArena> >.")

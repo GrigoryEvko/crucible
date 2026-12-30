@@ -43,7 +43,11 @@
 //                                   a FrameRef of the frame
 //   frame.store_runs<Slot, Is...>(holder, &H::slot, runs...)
 //                                   fills one slot of counts of a
-//                                   FrameRunSetSlot and its runs Is
+//                                   FrameRunSetSlot and its runs Is, and gives
+//                                   StoredRuns<Is...>, an empty object
+//   SetSlot::require_each_run(stored...)
+//                                   stops the build unless the stores that gave
+//                                   stored filled each run of the set SetSlot
 //   frame.seal(runs...)             the runs, sealed for a parcel
 //   mint_arena_parcel(std::move(box), body)
 //                                   an ArenaParcel: the Box of an arena and the
@@ -254,6 +258,47 @@ private:
     ArenaRun<T, Family> run_{};
 };
 
+// The indexes of the runs of a set that one store of a frame filled, as a fact of the
+// type.  Only store_runs makes the object, and the object is empty.  It names no holder,
+// so a code that fills many holders gives the objects of one holder to one call of
+// require_each_run.
+template <std::size_t... Is>
+class StoredRuns final {
+    template <class FrameFamily, class Fresh>
+    friend class ArenaFrame;
+
+    explicit constexpr StoredRuns() noexcept = default;
+
+    // The seal makes the class no image of bytes, so no byte route builds one.
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+};
+
+namespace detail {
+
+template <class Stored>
+inline constexpr bool is_stored_runs_ = false;
+template <std::size_t... Is>
+inline constexpr bool is_stored_runs_<StoredRuns<Is...>> = true;
+
+template <std::size_t I, class Stored>
+inline constexpr bool stores_run_ = false;
+template <std::size_t I, std::size_t... Is>
+inline constexpr bool stores_run_<I, StoredRuns<Is...>> = ((I == Is) || ...);
+
+// True when one of the stores filled the run at the index I.
+template <std::size_t I, class... Stored>
+inline constexpr bool has_store_ = (stores_run_<I, Stored> || ...);
+
+// The first of the runs that no store filled, or the count of the runs.
+template <class... Stored, std::size_t... Positions>
+[[nodiscard]] consteval std::size_t first_run_with_no_store_(std::index_sequence<Positions...> /*runs*/) noexcept {
+    std::size_t filled = 0;
+    static_cast<void>(((has_store_<Positions, Stored...> && ++filled != 0) && ...));
+    return filled;
+}
+
+}  // namespace detail
+
 // A slot of a set of runs of the family (foundation/core/RunSet.h): a table of
 // counts and the first element of each run.  Its reads are the reads of the
 // ArenaRunSet, and only a frame fills it, as for FrameLink: frame.store_runs
@@ -292,6 +337,21 @@ public:
     }
     template <std::size_t I>
     void view() const&& = delete("a View of a temporary slot dangles when the owner of its runs ends");
+
+    // The index of each run, in the order of the set.
+    [[nodiscard]] static consteval auto indexes() noexcept { return ArenaRunSet<Count, Family, Runs...>::indexes(); }
+
+    // Stops the build unless the stores that gave the objects filled each run of the
+    // set.  So a run that a person adds to the set stops the build at each call, until
+    // a store fills it.  The error compares the index of the run with the count of the
+    // runs.
+    template <class... Stored>
+        requires(detail::is_stored_runs_<Stored> && ...)
+    [[gnu::always_inline]] static constexpr void require_each_run(Stored const&... /*stored*/) noexcept {
+        static_assert(detail::first_run_with_no_store_<Stored...>(std::index_sequence_for<Runs...>{})
+                          == sizeof...(Runs),
+                      "no store filled the run of the set at this index");
+    }
 
 private:
     template <class FrameFamily, class Fresh>
@@ -1045,12 +1105,13 @@ public:
     // of Is takes the run at the same position of runs.  Each index names a
     // run of the slot Slot, and each run is of this frame.  A run of another
     // size, or a size above the count type, ends the process in each build,
-    // as set of the ArenaRunSet does.
+    // as set of the ArenaRunSet does.  The result names the runs Is, for a caller that
+    // gives it to require_each_run of the set.
     template <std::size_t Slot, std::size_t... Is, class Holder, class Base, class Count, class... Runs, class... Mades>
         requires FrameHolder<Holder, Family, Fresh> && std::is_base_of_v<Base, detail::held_t_<Holder>>
               && (sizeof...(Is) == sizeof...(Mades)) && (sizeof...(Is) > 0) && (RunOfSlot<Slot, Is, Runs...> && ...)
-    constexpr void store_runs(Holder const& holder, FrameRunSetSlot<Count, Family, Runs...> Base::* slot,
-                              FrameRun<Mades, Family, Fresh>... runs) noexcept {
+    constexpr StoredRuns<Is...> store_runs(Holder const& holder, FrameRunSetSlot<Count, Family, Runs...> Base::* slot,
+                                           FrameRun<Mades, Family, Fresh>... runs) noexcept {
         using Set = ArenaRunSet<Count, Family, Runs...>;
         Set& set = ((*holder).*slot).set_;
         Record<FrameRun<Mades, Family, Fresh>...> all{runs...};
@@ -1064,6 +1125,7 @@ public:
         [&put, &all]<std::size_t... Positions>(std::index_sequence<Positions...> /*order*/) noexcept {
             (put.template operator()<Is>(all.at(index<Positions>())), ...);
         }(std::index_sequence_for<Mades...>{});
+        return StoredRuns<Is...>{};
     }
 
     // The runs, sealed for the parcel of this frame (the parcel).

@@ -25,6 +25,11 @@
 //   view<I>()           the run at index I as a View of const elements, so
 //                       no door of a set writes an element.  A run with no
 //                       elements at a count above zero gives the empty View
+//   indexes()           the index of each run, index<0>() and the next ones, in
+//                       one Record.  A structured binding of the Record gives
+//                       each run a name, so a run that a person adds to the set
+//                       stops the build at each binding.  An index is an empty
+//                       object, so the names cost nothing
 //
 // A run with no elements at a count above zero is a valid state.  A record
 // can keep the count of its inputs and hold no array of their metadata.
@@ -282,6 +287,13 @@ public:
     void view() && = delete("a View of a temporary RunSet dangles when the owner of its runs ends");
     template <std::size_t I>
     void view() const&& = delete("a View of a temporary RunSet dangles when the owner of its runs ends");
+
+    // The index of each run, in the order of the set.
+    [[nodiscard]] static consteval auto indexes() noexcept {
+        return []<std::size_t... Positions>(std::index_sequence<Positions...> /*positions*/) noexcept {
+            return Record<StaticIndex<Positions>...>{index<Positions>()...};
+        }(std::index_sequence_for<Runs...>{});
+    }
 };
 
 }  // namespace detail

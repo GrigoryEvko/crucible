@@ -5185,6 +5185,10 @@ foundation_neg_compile_test(neg_core_arena_frame_ref_upcast_across_frames
 foundation_neg_compile_test(neg_core_arena_frame_run_set_of_other_frame
   "no matching function for call to .foundation::core::ArenaFrame<.*>::store_runs"
   "mismatched types .foundation::core::<lambda\\(\\)>. and .foundation::core::<lambda\\(\\)>.")
+# A code that must fill each run of a set gives what its stores gave to the check.
+foundation_neg_compile_test(neg_core_arena_frame_run_with_no_store
+  "static assertion failed: no store filled the run of the set at this index"
+  "the comparison reduces to .\\(1 == 2\\).")
 # The write lease of write_array takes only an element of its type, also when
 # a value converts to the element.
 foundation_neg_compile_test(neg_core_arena_write_lease_other_type

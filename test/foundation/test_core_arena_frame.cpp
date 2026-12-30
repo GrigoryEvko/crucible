@@ -207,11 +207,13 @@ void test_store_runs_fills_a_set_of_runs() {
         auto const op = frame.template make<Op>(alloc);
         auto metas = frame.array(alloc, std::size_t{3}, std::uint32_t{4});
         auto slots = frame.array(alloc, std::size_t{3}, std::uint64_t{9});
-        frame.template store_runs<0, 0, 1>(op, &Op::arrays, metas, slots);
+        auto const stored_tensors = frame.template store_runs<0, 0, 1>(op, &Op::arrays, metas, slots);
         CRUCIBLE_FATAL_INVARIANT(op->arrays.template count<0>() == 3 && op->arrays.template count<1>() == 0);
         CRUCIBLE_FATAL_INVARIANT(op->arrays.template has_run<0>() && op->arrays.template has_run<2>());
         auto scalars = frame.array(alloc, std::size_t{2}, std::uint32_t{1});
-        frame.template store_runs<1, 2>(op, &Op::arrays, scalars);
+        auto const stored_scalars = frame.template store_runs<1, 2>(op, &Op::arrays, scalars);
+        // The two stores filled the three runs, so the check of the compiler passes.
+        decltype(Op::arrays)::require_each_run(stored_tensors, stored_scalars);
         std::uint64_t sum = 0;
         for (std::uint32_t const meta : op->arrays.template view<0>()) {
             sum += meta;

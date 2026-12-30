@@ -303,18 +303,33 @@ public:
         return arrays_.view<kOutputSources>();
     }
 
+    // The index of each array of an op in one record, in the order of its set: the slots
+    // of the outputs, the slots, the sources and the metadata of the inputs, the
+    // metadata of the outputs, the scalars, the tail, and the sources of the outputs.  A
+    // code that must read each array binds the record by names, and it reads each array
+    // with run(name).  So an array that a person adds to the entry stops the build
+    // there.
+    [[nodiscard]] static consteval auto run_indexes() noexcept { return decltype(arrays_)::indexes(); }
+
+    // The array at an index of run_indexes().  It holds the count of its kind.
+    template <std::size_t Run>
+    [[nodiscard]] auto run(::fixy::StaticIndex<Run> /*index*/) const noexcept {
+        return arrays_.view<Run>();
+    }
+
     // The inputs of the op that op holds: the metadata, the source and the
     // slot of each input.  The op and each run are of the frame.  The three
     // runs hold one count of at most 65535, or the process ends.  A new op has
-    // no inputs.
+    // no inputs.  This door and the three after it give an empty object that names
+    // the arrays that they filled, for require_each_run.
     template <class Fresh, class Holder>
         requires ::foundation::core::FrameHolder<Holder, DagArena, Fresh>
-    static void set_inputs(DagFrame<Fresh>& frame, Holder const& op,
+    static auto set_inputs(DagFrame<Fresh>& frame, Holder const& op,
                            std::type_identity_t<DagFrameRun<TensorMeta const, Fresh>> metas,
                            std::type_identity_t<DagFrameRun<StorageSource const, Fresh>> sources,
                            std::type_identity_t<DagFrameRun<SlotId const, Fresh>> slot_ids) noexcept {
-        frame.template store_runs<kInputCount, kInputMetas, kInputSources, kInputSlotIds>(op, &TraceEntry::arrays_,
-                                                                                          metas, sources, slot_ids);
+        return frame.template store_runs<kInputCount, kInputMetas, kInputSources, kInputSlotIds>(
+            op, &TraceEntry::arrays_, metas, sources, slot_ids);
     }
 
     // The outputs of the op that op holds: the metadata, the source and the
@@ -322,21 +337,21 @@ public:
     // runs hold one count of at most 65535, or the process ends.
     template <class Fresh, class Holder>
         requires ::foundation::core::FrameHolder<Holder, DagArena, Fresh>
-    static void set_outputs(DagFrame<Fresh>& frame, Holder const& op,
+    static auto set_outputs(DagFrame<Fresh>& frame, Holder const& op,
                             std::type_identity_t<DagFrameRun<TensorMeta const, Fresh>> metas,
                             std::type_identity_t<DagFrameRun<StorageSource const, Fresh>> sources,
                             std::type_identity_t<DagFrameRun<SlotId const, Fresh>> slot_ids) noexcept {
-        frame.template store_runs<kOutputCount, kOutputMetas, kOutputSources, kOutputSlotIds>(op, &TraceEntry::arrays_,
-                                                                                              metas, sources, slot_ids);
+        return frame.template store_runs<kOutputCount, kOutputMetas, kOutputSources, kOutputSlotIds>(
+            op, &TraceEntry::arrays_, metas, sources, slot_ids);
     }
 
     // The scalar arguments of the op that op holds.  The op and the run are
     // of the frame.  The run holds at most 65535 scalars, or the process ends.
     template <class Fresh, class Holder>
         requires ::foundation::core::FrameHolder<Holder, DagArena, Fresh>
-    static void set_scalar_args(DagFrame<Fresh>& frame, Holder const& op,
+    static auto set_scalar_args(DagFrame<Fresh>& frame, Holder const& op,
                                 std::type_identity_t<DagFrameRun<int64_t const, Fresh>> scalars) noexcept {
-        frame.template store_runs<kScalarCount, kScalarArgs>(op, &TraceEntry::arrays_, scalars);
+        return frame.template store_runs<kScalarCount, kScalarArgs>(op, &TraceEntry::arrays_, scalars);
     }
 
     // The tail of the op that op holds.  The op and the run are of the frame.
@@ -344,9 +359,17 @@ public:
     // build or a load makes.
     template <class Fresh, class Holder>
         requires ::foundation::core::FrameHolder<Holder, DagArena, Fresh>
-    static void set_scalar_tail(DagFrame<Fresh>& frame, Holder const& op,
+    static auto set_scalar_tail(DagFrame<Fresh>& frame, Holder const& op,
                                 std::type_identity_t<DagFrameRun<ScalarTailSlot const, Fresh>> tail) noexcept {
-        frame.template store_runs<kTailCount, kScalarTail>(op, &TraceEntry::arrays_, tail);
+        return frame.template store_runs<kTailCount, kScalarTail>(op, &TraceEntry::arrays_, tail);
+    }
+
+    // Stops the build unless the doors above that gave the objects filled each array of
+    // the entry.  A code that must fill each array of an op calls it after the last
+    // door, such as the load of a region.  It has no work at run time.
+    template <class... Stored>
+    [[gnu::always_inline]] static constexpr void require_each_run(Stored const&... stored) noexcept {
+        decltype(arrays_)::require_each_run(stored...);
     }
 };
 
@@ -1121,14 +1144,19 @@ private:
     // do the arrays of the outputs (TraceEntry::set_outputs), so one index
     // reads the two of each side.
     [[gnu::always_inline]] static void fold_entry_(uint64_t& content_hash_state, const TraceEntry& op_record) noexcept {
+        // The binding names each array of the op.  So an array that a person adds stops
+        // the build here, until this function folds it or leaves it out by name, as it
+        // leaves out the slot ids.
+        [[maybe_unused]] const auto [output_slot_ids, input_slot_ids, input_sources, input_metas, output_metas,
+                                     scalar_args, scalar_tail, output_sources] = TraceEntry::run_indexes();
         content_hash_state = ::foundation::reflect::combine_ids(content_hash_state, op_record.schema_hash.raw());
         content_hash_state = ::foundation::reflect::combine_ids(content_hash_state, op_record.shape_hash.raw());
         content_hash_state = ::foundation::reflect::combine_ids(
             content_hash_state, (uint64_t{op_record.depth.raw()} << 32) | (uint64_t{op_record.num_outputs()} << 16)
                                     | uint64_t{op_record.num_inputs()});
 
-        fold_tensors_(content_hash_state, op_record.input_metas(), op_record.input_sources());
-        fold_tensors_(content_hash_state, op_record.output_metas(), op_record.output_sources());
+        fold_tensors_(content_hash_state, op_record.run(input_metas), op_record.run(input_sources));
+        fold_tensors_(content_hash_state, op_record.run(output_metas), op_record.run(output_sources));
 
         // A data slot folds zero for its value, because the computation reads
         // the value at run time (ScalarRole of Types.h).  A slot past the
@@ -1139,7 +1167,7 @@ private:
         // a data slot, so the fold has no branch.  The data bits run out
         // after the inline slots.
         uint32_t data_left = op_record.scalar_kinds.data_slots().bits();
-        for (const int64_t scalar : op_record.scalar_args()) {
+        for (const int64_t scalar : op_record.run(scalar_args)) {
             const uint64_t structural_mask = uint64_t{data_left & 1u} - 1;
             content_hash_state =
                 ::foundation::reflect::combine_ids(content_hash_state, static_cast<uint64_t>(scalar) & structural_mask);
@@ -1161,7 +1189,7 @@ private:
         // the value of a structural scalar.  Only an op whose entry overflows,
         // that has two or more lists, or with a tensor that has no record has
         // a tail, so an op with no tail folds nothing more.
-        const ::fixy::View<const ScalarTailSlot> tail = op_record.scalar_tail();
+        const ::fixy::View<const ScalarTailSlot> tail = op_record.run(scalar_tail);
         if (tail.size() != 0) [[unlikely]] {
             content_hash_state = ::foundation::reflect::combine_ids(content_hash_state, uint64_t{tail.size()});
             for (const ScalarTailSlot& slot : tail) {

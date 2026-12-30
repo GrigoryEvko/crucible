@@ -820,34 +820,38 @@ CRUCIBLE_INLINE void write_region_body(Sink& w, const RegionNode& region) {
     for (const TraceEntry& te : region.ops.view()) {
         w.write_image(op_record_of(te));
 
-        // Each array of the entry holds its count.
-        for (const TensorMeta& meta : te.input_metas()) {
+        // Each array of the entry holds its count.  The binding names each array, so an
+        // array that a person adds to the entry stops the build here, as it stops the
+        // build of the reader at TraceEntry::require_each_run.
+        const auto [output_slot_ids, input_slot_ids, input_sources, input_metas, output_metas, scalar_args, scalar_tail,
+                    output_sources] = TraceEntry::run_indexes();
+        for (const TensorMeta& meta : te.run(input_metas)) {
             write_meta(w, meta);
         }
-        for (const TensorMeta& meta : te.output_metas()) {
+        for (const TensorMeta& meta : te.run(output_metas)) {
             write_meta(w, meta);
         }
-        for (const int64_t value : te.scalar_args()) {
+        for (const int64_t value : te.run(scalar_args)) {
             w.w(value);
         }
         // The tail: its count in one byte, then the value, the position and
         // the kind byte (the tag and the role) of each scalar, 10 bytes each.
         w.w(::fixy::narrow<uint8_t>(te.num_tail_scalars()).expect("a tail holds at most kScalarTailCapacity scalars"));
-        for (const ScalarTailSlot& slot : te.scalar_tail()) {
+        for (const ScalarTailSlot& slot : te.run(scalar_tail)) {
             w.w(slot.value);
             w.w(slot.position);
             w.w(tail_kind_byte(slot.tag, slot.role));
         }
-        for (const StorageSource source : te.input_sources()) {
+        for (const StorageSource source : te.run(input_sources)) {
             w.w(source.bits());
         }
-        for (const StorageSource source : te.output_sources()) {
+        for (const StorageSource source : te.run(output_sources)) {
             w.w(source.bits());
         }
-        for (const SlotId slot_id : te.input_slot_ids()) {
+        for (const SlotId slot_id : te.run(input_slot_ids)) {
             w.w(slot_id.raw());
         }
-        for (const SlotId slot_id : te.output_slot_ids()) {
+        for (const SlotId slot_id : te.run(output_slot_ids)) {
             w.w(slot_id.raw());
         }
     }
@@ -1134,7 +1138,7 @@ read_region_(::foundation::effects::Alloc a, ::fixy::View<const std::byte> image
         for (int64_t& value : scalar_args_run.view()) {
             value = r.r<int64_t>();
         }
-        TraceEntry::set_scalar_args(frame, op, scalar_args_run);
+        const auto stored_scalars = TraceEntry::set_scalar_args(frame, op, scalar_args_run);
 
         // The tail.  The writer writes at most kScalarTailCapacity scalars,
         // each with a kind byte that names a tag and a role, in the order of
@@ -1166,7 +1170,7 @@ read_region_(::foundation::effects::Alloc a, ::fixy::View<const std::byte> image
         if (!order.is_complete()) [[unlikely]] {
             return ::fixy::err(r.reason_or(LoadError::field_out_of_range));
         }
-        TraceEntry::set_scalar_tail(frame, op, tail_run);
+        const auto stored_tail = TraceEntry::set_scalar_tail(frame, op, tail_run);
 
         // The source of a tensor is an output of an op that runs before this
         // op, an external storage, or none.  A reader that follows an op at or
@@ -1218,7 +1222,8 @@ read_region_(::foundation::effects::Alloc a, ::fixy::View<const std::byte> image
                 return ::fixy::err(r.reason_or(fault));
             slot_id = sid;
         }
-        TraceEntry::set_inputs(frame, op, input_metas_run, input_sources_run, input_slot_ids_run);
+        const auto stored_inputs =
+            TraceEntry::set_inputs(frame, op, input_metas_run, input_sources_run, input_slot_ids_run);
 
         DagFrameRun<SlotId, Fresh> output_slot_ids_run = frame.template array<SlotId>(a, num_outputs, SlotId{});
         for (SlotId& slot_id : output_slot_ids_run.view()) {
@@ -1227,7 +1232,10 @@ read_region_(::foundation::effects::Alloc a, ::fixy::View<const std::byte> image
                 return ::fixy::err(r.reason_or(fault));
             slot_id = sid;
         }
-        TraceEntry::set_outputs(frame, op, output_metas_run, output_sources_run, output_slot_ids_run);
+        const auto stored_outputs =
+            TraceEntry::set_outputs(frame, op, output_metas_run, output_sources_run, output_slot_ids_run);
+        // The four stores fill each array of the entry, so the load forgets none.
+        TraceEntry::require_each_run(stored_scalars, stored_tail, stored_inputs, stored_outputs);
     }
 
     for (const LoadError refusal : r.refusal)
