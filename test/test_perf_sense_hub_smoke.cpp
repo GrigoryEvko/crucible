@@ -409,19 +409,20 @@ int main() {
         }
     }
 
-    // A gauge slot can fall between two reads, leaving the older value
-    // above the newer one.  The subtraction saturates to zero there
-    // rather than wrapping.
+    // A level has no growth, so the difference keeps its newer value, also
+    // when the level fell or rose between the two reads.
     crucible::perf::Snapshot older{};
     crucible::perf::Snapshot newer{};
     older.counters.set(::fixy::index<crucible::perf::FD_CURRENT>(), 1024);
     newer.counters.set(::fixy::index<crucible::perf::FD_CURRENT>(), 7);  // closed FDs
-    auto gauge_delta = newer - older;
-    if (gauge_delta[crucible::perf::FD_CURRENT] != 0u) {
+    older.counters.set(::fixy::index<crucible::perf::RSS_ANON_BYTES>(), 4096);
+    newer.counters.set(::fixy::index<crucible::perf::RSS_ANON_BYTES>(), 12288);
+    auto level_delta = newer - older;
+    if (level_delta[crucible::perf::FD_CURRENT] != 7u || level_delta[crucible::perf::RSS_ANON_BYTES] != 12288u) {
         ::fixy::report(::fixy::Sink::Err,
-                       "perf::Snapshot::operator- — gauge underflow not "
-                       "saturated to zero: got {}\n",
-                       gauge_delta[crucible::perf::FD_CURRENT]);
+                       "perf::Snapshot::operator- — a level is not its newer "
+                       "value: got {} (want 7) and {} (want 12288)\n",
+                       level_delta[crucible::perf::FD_CURRENT], level_delta[crucible::perf::RSS_ANON_BYTES]);
         return 1;
     }
 

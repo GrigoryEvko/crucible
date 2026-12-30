@@ -3838,15 +3838,9 @@ struct[[= ::foundation::transfer::sendable{}]] Report {
     }
 
     // Kernel-side context via eBPF sense hub. All zero when BPF is
-    // unavailable. Deltas over the measured run (monotonic counters).
-    //
-    // For the gauge-valued Idx slots listed in bpf_senses.h's
-    // Snapshot::operator- comment (FD_CURRENT, TCP_{MIN,MAX}_SRTT_US,
-    // TCP_LAST_CWND, THERMAL_MAX_TRIP, SIGNAL_LAST_SIGNO, OOM_KILL_US,
-    // RECLAIM_STALL_LOOPS, NET_TCP_*, NET_UDP_ACTIVE, NET_UNIX_ACTIVE,
-    // RSS_{ANON,FILE,SHMEM}_BYTES, RSS_SWAP_ENTRIES) the post - pre
-    // difference is meaningless; callers wanting those instantaneous
-    // values should pull them from the post snapshot directly.
+    // unavailable. The growth of each counter over the measured run, and
+    // the value after the run for each one that stands at a level
+    // (is_level of crucible/perf/SenseHub.h).
 #if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
     ::crucible::perf::Snapshot bpf_delta{};
     size_t bpf_attached = 0;  // # programs the kernel accepted
@@ -4245,14 +4239,9 @@ private:
 
 #if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
     // Print every monotonic counter that actually incremented during the
-    // run, in unit-scaled form. The gauge-valued Idx slots listed in
-    // bpf_senses.h's Snapshot::operator- comment (FD_CURRENT, TCP_
-    // {MIN,MAX}_SRTT_US, TCP_LAST_CWND, THERMAL_MAX_TRIP, SIGNAL_LAST_
-    // SIGNO, OOM_KILL_US, RECLAIM_STALL_LOOPS, NET_TCP_*, NET_UDP_ACTIVE,
-    // NET_UNIX_ACTIVE, RSS_{ANON,FILE,SHMEM}_BYTES, RSS_SWAP_ENTRIES)
-    // are deliberately excluded from kAll — their (post - pre) delta
-    // saturates to zero in Snapshot::operator-. Callers wanting raw
-    // gauge values should pull them from the post snapshot directly.
+    // run, in unit-scaled form. The table has no counter that stands at a
+    // level (is_level of crucible/perf/SenseHub.h), because such a counter
+    // has no growth.
     //
     // Output:
     //   └─ clean                                   (no monotonic counter moved)

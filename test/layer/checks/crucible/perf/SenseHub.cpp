@@ -44,6 +44,18 @@ static_assert([] consteval {
     }
     return true;
 }());
+// Each gauge and each debt stands at a level, and no counter that a program only adds to does.
+// An estimate can be of either sort.  No slot of a row stands at a level.
+static_assert([] consteval {
+    for (::fixy::Index<NUM_COUNTERS> const slot : ::fixy::IndexRange<NUM_COUNTERS>{}) {
+        CounterKind const kind = ::foundation::core::enumerator_fact<Idx>(slot.raw(), CounterFact{}).kind;
+        bool const must_stand = kind == CounterKind::gauge || kind == CounterKind::debt;
+        bool const can_stand = must_stand || kind == CounterKind::estimate;
+        if (must_stand && !is_level(slot)) return false;
+        if (is_level(slot) && (!can_stand || row_place_of(slot).is_some())) return false;
+    }
+    return true;
+}());
 
 // Block is the atom that decides this gate.  ColdInitCtx and
 // BgCompileCtx both carry Alloc and IO, and the gate rejects both for

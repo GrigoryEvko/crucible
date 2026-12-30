@@ -357,11 +357,13 @@ void test_compare() {
     }
 }
 
-// A counter that went backwards is a gauge, not a broken counter, so
-// subtraction saturates at zero.  The two failure modes it guards
-// against are wrapping to near the unsigned maximum, and clamping the
-// whole snapshot instead of the one slot that underflowed.
+// The difference of two snapshots gives the growth of each counter, and the
+// newer value of each slot that stands at a level.  A counter that went
+// backwards gives zero.  The two failure modes it guards against are wrapping
+// to near the unsigned maximum, and clamping the whole snapshot instead of the
+// one slot that underflowed.
 void test_snapshot_subtract() {
+    using ::crucible::perf::is_level;
     using ::crucible::perf::Snapshot;
     using ::crucible::perf::NUM_COUNTERS;
     using Slot = ::fixy::Index<NUM_COUNTERS>;
@@ -378,7 +380,7 @@ void test_snapshot_subtract() {
         }
         const Snapshot d = post - pre;
         for (Slot const i : Slots{}) {
-            CHECK(d.counters.at(i) == i.raw() + 1u);
+            CHECK(d.counters.at(i) == (is_level(i) ? post.counters.at(i) : i.raw() + 1u));
         }
     }
 
@@ -394,6 +396,7 @@ void test_snapshot_subtract() {
         // A slot in the middle rather than at either end, so that an
         // off-by-one in the clamp cannot be mistaken for correct.
         constexpr Slot k = ::fixy::index<17>();
+        static_assert(!is_level(k));
         pre.counters.set(k, 200u);
         post.counters.set(k, 50u);
 
@@ -402,7 +405,7 @@ void test_snapshot_subtract() {
             if (i == k) {
                 CHECK(d.counters.at(i) == 0u);
             } else {
-                CHECK(d.counters.at(i) == 50u);
+                CHECK(d.counters.at(i) == (is_level(i) ? 150u : 50u));
             }
         }
     }

@@ -264,6 +264,37 @@ row_place_of(::fixy::Index<NUM_COUNTERS> slot) noexcept {
     return ::fixy::Index<kRowWords>::check(slot.raw() - kRowFirst);
 }
 
+// True for the slot of a counter that stands at a level, such as the open sockets, the resident
+// memory or the largest round trip.  A program sets, raises or lowers it, so two of its values
+// have no growth between them.
+[[nodiscard]] constexpr bool is_level(::fixy::Index<NUM_COUNTERS> slot) noexcept {
+    switch (slot.raw()) {
+        case NET_TCP_ESTABLISHED:
+        case NET_TCP_LISTEN:
+        case NET_TCP_TIME_WAIT:
+        case NET_TCP_CLOSE_WAIT:
+        case NET_TCP_OTHER:
+        case NET_UDP_ACTIVE:
+        case NET_UNIX_ACTIVE:
+        case FD_CURRENT:
+        case RSS_ANON_BYTES:
+        case RSS_FILE_BYTES:
+        case RSS_SWAP_ENTRIES:
+        case RSS_SHMEM_BYTES:
+        case TCP_MIN_SRTT_US:
+        case TCP_MAX_SRTT_US:
+        case TCP_LAST_CWND:
+        case SIGNAL_LAST_SIGNO:
+        case OOM_KILL_US:
+        case RECLAIM_STALL_LOOPS:
+        case THERMAL_MAX_TRIP:
+            return true;
+        default:
+            break;
+    }
+    return slot.raw() >= NET_TCP_ESTABLISHED_DEBT && slot.raw() <= FD_CURRENT_DEBT;
+}
+
 struct Snapshot {
     ::fixy::FixedArray<uint64_t, NUM_COUNTERS> counters{};
 
@@ -275,23 +306,13 @@ struct Snapshot {
         return 0;
     }
 
-    // Most counters accumulate, so b - a is the delta over the run.
-    // The slots below are instantaneous gauges: the kernel-side program
-    // sets or maxes them on each event instead of adding, so post < pre
-    // is physically possible when a connection closes or RSS shrinks.
-    //
-    //   FD_CURRENT, TCP_{MIN,MAX}_SRTT_US, TCP_LAST_CWND,
-    //   THERMAL_MAX_TRIP, SIGNAL_LAST_SIGNO, OOM_KILL_US,
-    //   RECLAIM_STALL_LOOPS, NET_TCP_*, NET_UDP_ACTIVE,
-    //   NET_UNIX_ACTIVE, RSS_{ANON,FILE,SHMEM}_BYTES, RSS_SWAP_ENTRIES
-    //
-    // Unsigned subtraction would wrap those to near 2^64, so the
-    // difference saturates at zero and a gauge that decreased reads as
-    // no delta.  Read the true gauge value from the later snapshot.
+    // The growth of each counter that accumulates since older, and the value of this
+    // snapshot for each counter that stands at a level (is_level).
     [[nodiscard]] Snapshot operator-(const Snapshot& older) const noexcept {
         Snapshot r{};
         for (::fixy::Index<NUM_COUNTERS> const i : ::fixy::IndexRange<NUM_COUNTERS>{}) {
-            r.counters.set(i, ::fixy::saturating_sub(counters.at(i), older.counters.at(i)));
+            uint64_t const value = counters.at(i);
+            r.counters.set(i, is_level(i) ? value : ::fixy::saturating_sub(value, older.counters.at(i)));
         }
         return r;
     }
@@ -325,7 +346,8 @@ struct HubWindowStart final {
 };
 
 // A window of the hub: the growth of each counter, the counters at its end, and the skipped
-// runs in the window and since the load, each with the calls from before the load.
+// runs in the window and since the load, each with the calls from before the load.  The
+// growth holds the value at the end for a counter that stands at a level (is_level).
 struct HubWindow final {
     Snapshot growth{};
     Snapshot end{};
