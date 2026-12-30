@@ -91,6 +91,11 @@
 //   risk to its memory.  The call takes the ForkedChild proof, so only the
 //   body of a child sets a limit, and the limit ends with the child.
 //
+// Own page map
+//   permit_own_page_map(test, child) lets the child that runs the call read
+//   the files of /proc/self that show its memory.  The kernel refuses them to
+//   a process that is not dumpable, as each child is at its start.
+//
 // Wait with a limit
 //   wait_within(std::move(child), limit) waits for the end of the child for
 //   at most limit, and it reads no byte of the standard error of the child
@@ -1022,6 +1027,17 @@ template <class Ctx>
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 limit_address_space(Ctx const& /*test*/, ForkedChild const& /*child*/, ::foundation::core::ByteCount margin) noexcept {
     return ::foundation::os::detail::limit_address_space_(margin);
+}
+
+// Lets the child that runs the call read its own files of /proc/self that show its memory, such as
+// the page map.  The start of a child makes it not dumpable (the core dump of
+// foundation/os/ChildProcess.h), and the kernel then refuses them.  A signal that ends the child
+// after the call can write a core dump.  A failure ends the child.  Only a test calls it, and only in
+// the body of a child, which holds the proof.  Complexity: one system call.
+template <class Ctx>
+    requires CtxFitsChildProcess<Ctx>
+void permit_own_page_map(Ctx const& /*test*/, ForkedChild const& /*child*/) noexcept {
+    ::foundation::os::detail::make_child_dumpable_();
 }
 
 // Reads the standard error of the child to its end, and waits for the end
