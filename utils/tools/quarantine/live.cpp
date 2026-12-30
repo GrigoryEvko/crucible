@@ -512,9 +512,9 @@
 //     which reads each history that the name reads.
 //     Limits: a function with no body in the unit moves nothing through a
 //     reference that writes the object, and the unit of its body proves it (the
-//     hidden moves).  The kind hidden-move refuses only a body that leaves the
-//     whole object moved from, so a function with no body in the unit moves no part
-//     either.  A use of the whole object after a move of one part of it, local or
+//     hidden moves).  The kind hidden-move refuses no body that moves a private member of a
+//     parameter, so a function with no body in the unit moves such a part with no finding.
+//     A use of the whole object after a move of one part of it, local or
 //     through a callee, is no use, because each part stays a valid object (fail
 //     open).  A move of a base moves only that part of the object, the
 //     walk does not track an object behind a pointer local, behind a pointer
@@ -599,8 +599,10 @@
 //     parameter by an rvalue reference or by value, or a member with the &&
 //     qualifier.  Then C++ carries the fact: the rule use-after-move reads the
 //     name, and this kind reads each consuming call.  A move of one part of the
-//     object, a store of the whole object again on each path, and a move through a
-//     pointer parameter plus an offset give no finding.  So a consuming call of a
+//     object gives the kind when a caller can use that part: each member on the way is
+//     public, and the object is no object of a member function (is_open_part).  A move of
+//     a different part, a store of the whole object again on each path, and a move through
+//     a pointer parameter plus an offset give no finding.  So a consuming call of a
 //     callee with no body in the
 //     unit, or of a function pointer, by an rvalue reference and of a callee that is
 //     no try_ door, counts as a move for each use through a second name (fail
@@ -1162,12 +1164,14 @@ struct Ends {
     // the path of the fields from the whole object to the part (the parts of the
     // moves).
     std::map<std::vector<unsigned>, std::set<int>> moving_parts;
+    std::set<std::vector<unsigned>> open_parts;  // the paths of moving_parts that a caller can use
     // The paths of the objects behind a member that an exit of the body follows a
     // store of, and that an exit follows no store of (the members).
     std::set<std::vector<unsigned>> built_parts;
     std::set<std::vector<unsigned>> unbuilt_parts;
 
     void add(const Ends& other) {
+        open_parts.insert(other.open_parts.begin(), other.open_parts.end());
         built_parts.insert(other.built_parts.begin(), other.built_parts.end());
         unbuilt_parts.insert(other.unbuilt_parts.begin(), other.unbuilt_parts.end());
         add_types(ended, other.ended);
@@ -1195,8 +1199,8 @@ struct Ends {
         return ended == other.ended && moved == other.moved && lent == other.lent && displaced == other.displaced
             && is_lent == other.is_lent && is_captured == other.is_captured && has_built_exit == other.has_built_exit
             && has_unbuilt_exit == other.has_unbuilt_exit && is_same_set(takings, other.takings)
-            && moving == other.moving && moving_parts == other.moving_parts && built_parts == other.built_parts
-            && unbuilt_parts == other.unbuilt_parts;
+            && moving == other.moving && moving_parts == other.moving_parts && open_parts == other.open_parts
+            && built_parts == other.built_parts && unbuilt_parts == other.unbuilt_parts;
     }
 };
 
@@ -5865,6 +5869,9 @@ private:
                 Effect& effect = effect_of_whole(whole);
                 effect.all.moving_parts[path].insert(head);
                 effect.inner.moving_parts[path].insert(head);
+                if (is_open_part(whole, place)) {
+                    effect.all.open_parts.insert(path);
+                }
                 continue;
             }
             // An object behind a member of an object of a parameter is an object of
@@ -5877,6 +5884,23 @@ private:
                 effect.inner.moving_parts[path].insert(head);
             }
         }
+    }
+
+    // True when a caller can use the part at PLACE of its object at WHOLE: each member on the
+    // way is public.  A class builds its private members again itself, and so does a member
+    // function of its own object, so neither gives an open part (the hidden moves).
+    // Complexity: linear in the depth of PLACE.
+    bool is_open_part(int whole, int place) const {
+        if (is_object_parameter(places_.root_decl(whole))) {
+            return false;
+        }
+        for (int step = place; step != whole; step = places_.parent(step)) {
+            tree const field = places_.kind(step) == StepKind::field ? places_.decl(step) : NULL_TREE;
+            if (field != NULL_TREE && (TREE_PRIVATE(field) || TREE_PROTECTED(field))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     // The DECL_UID of each field step from the place FROM down to the place TO, which
@@ -8935,7 +8959,8 @@ void commit(tree function, Reading&& reading) {
         known.stores.add(effect.stores);
         known.reads.insert(effect.reads.begin(), effect.reads.end());
         has_store = has_store || !effect.stores.sources.empty() || !effect.stores.steps.empty();
-        has_move = has_move || !effect.all.moving.empty() || has_pointee_part(effect.all);
+        has_move =
+            has_move || !effect.all.moving.empty() || !effect.all.open_parts.empty() || has_pointee_part(effect.all);
     }
     if (has_store && can_lack_body(function) && store_definition_ids.insert(DECL_UID(function)).second) {
         store_definitions.push_back(function);
@@ -9736,6 +9761,16 @@ bool moves_pointee(const Taking& taking, bool enters_owners) {
     return false;
 }
 
+// True when a path of a body that the call of TAKING reaches leaves a part of the object of
+// the taking moved from that a caller can use (is_open_part).  Complexity: the open parts of
+// the effect, one memoized moves_part each.
+bool moves_open_part(const Taking& taking) {
+    auto const effect = unit_effects.find(taking.key);
+    return effect != unit_effects.end()
+        && std::any_of(effect->second.all.open_parts.begin(), effect->second.all.open_parts.end(),
+                       [&](const std::vector<unsigned>& part) { return moves_part(taking, part, false); });
+}
+
 // The hidden moves: each function that a caller in a different unit can lack, or that the
 // code takes as a value, gives the kind hidden-move when its body can leave an object of
 // its caller moved from or unbound: the whole object of a parameter by a reference or by a
@@ -9772,6 +9807,8 @@ void check_hidden_moves() {
         // when the parameter is const or by value (the members).
         if (moving.gives_pointee && moves_pointee(taking, moving.gives_object)) {
             add_move("() moves an object behind a member of ");
+        } else if (moving.gives_object && moves_open_part(taking)) {
+            add_move("() moves a member of ");
         }
     }
     moving_parameters.clear();

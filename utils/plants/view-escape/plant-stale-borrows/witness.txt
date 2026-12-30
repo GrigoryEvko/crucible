@@ -272,7 +272,8 @@
 # pointer sees no body either.  So a function that the code takes as a value is a
 # finding too: a static function by its address (110), an instance of a template
 # (113), a function in a table (115), a member function (119) and a closure (128).
-# A move of the object of a Box that a function gets by a reference counts (137).
+# A move of the object of a Box that a function gets by a reference counts (137), and
+# so does a move of a public member (146), also in a callee and through a pointer (148).
 # The pointer parameter, the pointer local, the pointer member, the table and each
 # function pointer are quarantine lines.
 #
@@ -987,6 +988,9 @@ finding hidden quarantine raw-function-pointer src/hidden.cpp:128:19 | by_closur
 finding hidden view-escape hidden-move src/hidden.cpp:128:42 | planted::call_each::(lambda)::operator()() moves parameter 1
 finding hidden quarantine raw-function-pointer src/hidden.cpp:129:25 | by_member
 finding hidden view-escape hidden-move src/hidden.cpp:137:40 | planted::take_behind_a_box() moves an object behind a member of parameter 1
+finding hidden view-escape hidden-move src/hidden.cpp:146:27 | planted::take_a_member() moves a member of parameter 1
+finding hidden quarantine raw-pointer-object src/hidden.cpp:148:39 | shelf
+finding hidden view-escape hidden-move src/hidden.cpp:148:39 | planted::take_a_member_of_a_member() moves a member of parameter 1
 error hidden src/hidden.cpp:47 | this body moves or unbinds an object of the caller that it gets through a parameter, by a reference, a pointer or a member, and a caller in a different unit cannot see the move: planted::take_out() moves parameter 1
 error hidden src/hidden.cpp:49 | this body moves or unbinds an object of the caller that it gets through a parameter, by a reference, a pointer or a member, and a caller in a different unit cannot see the move: planted::take_on_one_path() moves parameter 1
 error hidden src/hidden.cpp:55 | this body moves or unbinds an object of the caller that it gets through a parameter, by a reference, a pointer or a member, and a caller in a different unit cannot see the move: planted::Keeper::hand_over() moves this
@@ -1004,6 +1008,8 @@ error hidden src/hidden.cpp:115 | this body moves or unbinds an object of the ca
 error hidden src/hidden.cpp:119 | this body moves or unbinds an object of the caller that it gets through a parameter, by a reference, a pointer or a member, and a caller through a function pointer cannot see the move: planted::Giver::give_up() moves this
 error hidden src/hidden.cpp:128 | this body moves or unbinds an object of the caller that it gets through a parameter, by a reference, a pointer or a member, and a caller through a function pointer cannot see the move: planted::call_each::(lambda)::operator()() moves parameter 1
 error hidden src/hidden.cpp:137 | this body moves or unbinds an object of the caller that it gets through a parameter, by a reference, a pointer or a member, and a caller in a different unit cannot see the move: planted::take_behind_a_box() moves an object behind a member of parameter 1
+error hidden src/hidden.cpp:146 | this body moves or unbinds an object of the caller that it gets through a parameter, by a reference, a pointer or a member, and a caller in a different unit cannot see the move: planted::take_a_member() moves a member of parameter 1
+error hidden src/hidden.cpp:148 | this body moves or unbinds an object of the caller that it gets through a parameter, by a reference, a pointer or a member, and a caller in a different unit cannot see the move: planted::take_a_member_of_a_member() moves a member of parameter 1
 
 compile empties src/empties.cpp must-consume=on
 flag empties -freflection

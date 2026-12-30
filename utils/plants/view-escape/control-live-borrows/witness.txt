@@ -134,7 +134,9 @@
 # a try_ door that fails, when the use comes before the call, or when a placement
 # new builds the object again at its storage after the call.  A function that the
 # code takes as a value gives no finding when it builds the object again or when its
-# type states the move, and a Box by value holds an object of the body.  A body that reads,
+# type states the move, and a Box by value holds an object of the body.  A move of a
+# private member, a move of a member of the own object, and a move of a member that the
+# body stores again give no finding either.  A body that reads,
 # stores, or moves and builds again the object behind a member of a holder leaves
 # no object of the caller moved from.  The pointer local, the placement new and
 # the pointer member are quarantine lines.

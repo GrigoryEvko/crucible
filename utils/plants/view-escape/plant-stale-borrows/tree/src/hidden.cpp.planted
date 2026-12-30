@@ -136,4 +136,15 @@ void call_each(Items& items, Giver& giver, unsigned long at) noexcept {
 
 void take_behind_a_box(fc::Box<Items>& box) noexcept { [[maybe_unused]] Items const kept{std::move(*box)}; }
 
+// A caller can use each public member of its object, so a move of one member hides too, also
+// through a callee and in a member of a member.
+struct Shelf {
+    Keeper upper;
+    Items lower;
+};
+
+void take_a_member(Shelf& shelf) noexcept { [[maybe_unused]] Items const kept{std::move(shelf.lower)}; }
+
+void take_a_member_of_a_member(Shelf* shelf) noexcept { take_static(shelf->upper.items); }
+
 }  // namespace planted

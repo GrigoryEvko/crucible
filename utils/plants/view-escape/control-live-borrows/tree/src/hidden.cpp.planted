@@ -144,4 +144,37 @@ void take_out_of_an_own_box(fc::Box<Items> box) noexcept { [[maybe_unused]] Item
 
 void take_out_of_a_given_box(fc::Box<Items>&& box) noexcept { [[maybe_unused]] Items const kept{std::move(*box)}; }
 
+// No caller can use a private member, and a member function manages the members of its own
+// object.  A body that stores the member again, and one that gets the holder by an rvalue
+// reference, hide nothing.
+class Closed {
+public:
+    void renew() noexcept;
+    friend void take_a_private_member(Closed& closed) noexcept;
+
+private:
+    Items items_;
+};
+
+struct Shelf {
+    Items upper;
+    Items lower;
+    void give_one() noexcept;
+};
+
+void Closed::renew() noexcept { [[maybe_unused]] Items const kept{std::move(items_)}; }
+
+void Shelf::give_one() noexcept { [[maybe_unused]] Items const kept{std::move(upper)}; }
+
+void take_a_private_member(Closed& closed) noexcept { [[maybe_unused]] Items const kept{std::move(closed.items_)}; }
+
+void renew_a_member(Shelf& shelf) noexcept {
+    [[maybe_unused]] Items const kept{std::move(shelf.lower)};
+    shelf.lower = Items{};
+}
+
+void take_a_member_of_a_given_shelf(Shelf&& shelf) noexcept {
+    [[maybe_unused]] Items const kept{std::move(shelf.lower)};
+}
+
 }  // namespace planted
