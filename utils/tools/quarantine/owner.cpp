@@ -2199,6 +2199,48 @@ struct DeclaredParameters {
     std::vector<std::pair<tree, location_t>> parameters;
 };
 
+// The place and the identifier of one name.  Each file of the tree has one
+// entry, and each identifier has one node, so two equal keys are one name.
+struct NameKey {
+    const FileEntry* file = nullptr;
+    int line = 0;
+    int column = 0;
+    tree identifier = NULL_TREE;
+
+    bool operator==(const NameKey& other) const {
+        return file == other.file && line == other.line && column == other.column && identifier == other.identifier;
+    }
+};
+
+// One walked name: its own place, its claim, and its expansion point, or an
+// empty place (WalkedName).
+struct WalkedKey {
+    NameKey name;
+    NameKey expansion;
+    Claim claim = Claim::nearest;
+
+    bool operator==(const WalkedKey& other) const {
+        return name == other.name && expansion == other.expansion && claim == other.claim;
+    }
+};
+
+struct NameKeyHash {
+    static std::size_t join(std::size_t hash, std::size_t value) {
+        std::size_t const joined = (hash ^ value) * 0x9E3779B97F4A7C15U;
+        return joined ^ (joined >> 32U);
+    }
+    std::size_t operator()(const NameKey& key) const {
+        std::size_t const line = static_cast<std::uint32_t>(key.line);
+        std::size_t const column = static_cast<std::uint32_t>(key.column);
+        std::size_t const file = std::hash<const FileEntry*>{}(key.file);
+        return join(join(file, (line << 32U) | column), std::hash<tree>{}(key.identifier));
+    }
+    std::size_t operator()(const WalkedKey& key) const {
+        std::size_t const names = join((*this)(key.name), (*this)(key.expansion));
+        return join(names, static_cast<std::size_t>(key.claim));
+    }
+};
+
 struct FoldedNames {
     std::vector<ParsedName> parsed;
     std::vector<WalkedName> walked;
@@ -2208,8 +2250,8 @@ struct FoldedNames {
     std::unordered_set<unsigned> defined;
     // The parsed and the walked names by their place and identifier, so a
     // second event of one use, as a tentative parse gives, keeps one entry.
-    std::unordered_set<std::string> parsed_keys;
-    std::unordered_set<std::string> walked_keys;
+    std::unordered_set<NameKey, NameKeyHash> parsed_keys;
+    std::unordered_set<WalkedKey, NameKeyHash> walked_keys;
     // The library names of each type that a walk read, by its TYPE_UID.  A
     // TYPE_UID is never used again, and each identifier is a root to the end
     // of the parse, so the map stays valid after a collection of the parse.
@@ -2222,7 +2264,7 @@ struct FoldedNames {
     std::unordered_set<tree> mixed_identifiers;
     // The location of each selectable name (note_parsed_name) by its place and
     // identifier (name_key).  A location is a key that no collection reuses.
-    std::unordered_map<std::string, location_t> selectable;
+    std::unordered_map<NameKey, location_t, NameKeyHash> selectable;
 };
 
 FoldedNames folded_names;
@@ -2270,9 +2312,8 @@ bool may_count_at(location_t location) {
     return entry != nullptr && (entry->file_class == FileClass::quarantined || is_read_as_language(*entry));
 }
 
-std::string name_key(const Place& place, tree identifier) {
-    return place.file->relative + ':' + std::to_string(place.line) + ':' + std::to_string(place.column) + ' '
-         + IDENTIFIER_POINTER(identifier);
+NameKey name_key(const Place& place, tree identifier) {
+    return NameKey{place.file, place.line, place.column, identifier};
 }
 
 // One walked name of IDENTIFIER at PLACE, the place of LOCATION.  A second
@@ -2284,14 +2325,14 @@ void add_walked(const Place& place, location_t location, tree identifier, Claim 
         return;
     }
     WalkedName walked{place.file, place.line, place.column, identifier, claim};
-    std::string key = name_key(place, identifier) + ' ' + std::to_string(static_cast<int>(claim));
+    WalkedKey key{name_key(place, identifier), NameKey{}, claim};
     if (linemap_location_from_macro_expansion_p(line_table, location)) {
         Place point = expansion_place(location);
         if (counts_folded_name(point) && (point.file != place.file || point.line != place.line)) {
             walked.expansion_file = point.file;
             walked.expansion_line = point.line;
             walked.expansion_column = point.column;
-            key += ' ' + name_key(point, identifier);
+            key.expansion = name_key(point, identifier);
         }
     }
     if (folded_names.walked_keys.insert(key).second) {
@@ -2598,10 +2639,8 @@ tree check_dropped_call(tree* node, int* walk_subtrees, void* data) {
     if (!counts_folded_name(start) || caret.file != start.file || caret.line != start.line) {
         return NULL_TREE;
     }
-    std::string const prefix = start.file->relative + ':' + std::to_string(start.line) + ':';
-    std::string const suffix = std::string(" ") + IDENTIFIER_POINTER(identifier);
     for (int column = start.column; column <= caret.column; ++column) {
-        auto const found = folded_names.selectable.find(prefix + std::to_string(column) + suffix);
+        auto const found = folded_names.selectable.find(NameKey{start.file, start.line, column, identifier});
         if (found != folded_names.selectable.end()) {
             check_function_use(callee, found->second);
             return NULL_TREE;

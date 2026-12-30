@@ -6941,7 +6941,6 @@ void check_signature(tree function) {
 // only on such a body.
 struct ShapeWalk {
     tree function = NULL_TREE;
-    std::string name;
     // A door, a transfer and a destructor end or move the linear values of
     // their frame by their contract, so drop-door reads none of them.
     bool is_exempt_from_drops = false;
@@ -6958,6 +6957,10 @@ struct ShapeWalk {
     // operator (read_at_once).
     std::unordered_set<tree> read_at_once;
     hash_set<tree> visited;
+
+    // The name of the function in an entity.  Only a finding needs the text, and
+    // most bodies give none, so no walk keeps it.
+    std::string name() const { return function_text(function); }
 
     location_t location_of(tree node) const {
         if (node != NULL_TREE && EXPR_P(node) && EXPR_HAS_LOCATION(node)) {
@@ -7156,7 +7159,7 @@ void record_capture(tree closure, tree field, tree value, const ShapeWalk& walk)
     std::string object = captured != NULL_TREE && DECL_P(captured) ? simple_name(captured) : simple_name(field);
     location_t location =
         value != NULL_TREE && EXPR_P(value) && EXPR_HAS_LOCATION(value) ? EXPR_LOCATION(value) : fallback;
-    record_shape(Kind::linear_reference_capture, location, walk.name + ": " + object);
+    record_shape(Kind::linear_reference_capture, location, walk.name() + ": " + object);
 }
 
 // The captures of a closure that a braced list builds.
@@ -7275,7 +7278,7 @@ void check_assignment_target(tree target, ObjectForm form, location_t location, 
         object = simple_name(stripped);
     }
     record_shape(Kind::linear_untracked_assignment, location,
-                 walk.name + ": " + object + " (" + linear_type_text(type) + ")");
+                 walk.name() + ": " + object + " (" + linear_type_text(type) + ")");
 }
 
 // Adds a call of CALLEE in FUNCTION with an argument that holds BRAND to the
@@ -7305,13 +7308,13 @@ void check_call(tree call, ShapeWalk& walk) {
         tree brand = NULL_TREE;
         bool const is_open = is_open_question([&] { brand = unbound_brand(type, walk.function); });
         if (brand != NULL_TREE) {
-            note_branded_call(walk.function, DECL_UID(callee), walk.name + ": " + function_text(callee), brand,
+            note_branded_call(walk.function, DECL_UID(callee), walk.name() + ": " + function_text(callee), brand,
                               location);
             break;
         }
         if (is_open) {
             check_at_end({type, walk.function}, [type, function = walk.function, uid = DECL_UID(callee), location,
-                                                 entity = walk.name + ": " + function_text(callee)] {
+                                                 entity = walk.name() + ": " + function_text(callee)] {
                 if (tree late = unbound_brand(type, function)) {
                     note_branded_call(function, uid, entity, late, location);
                 }
@@ -7325,7 +7328,7 @@ void check_call(tree call, ShapeWalk& walk) {
     if (DECL_DESTRUCTOR_P(callee) && is_base_union_member(walk.function)) {
         if (DECL_CONTEXT(callee) != NULL_TREE && TYPE_P(DECL_CONTEXT(callee)) && is_linear_type(DECL_CONTEXT(callee))
             && !is_frame_object(first, ObjectForm::address)) {
-            record_shape(Kind::linear_destroy, location, walk.name + ": the end of an alternative");
+            record_shape(Kind::linear_destroy, location, walk.name() + ": the end of an alternative");
         }
         return;
     }
@@ -7337,7 +7340,7 @@ void check_call(tree call, ShapeWalk& walk) {
         // A delete-expression calls the destructor too, or clobbers the
         // object of a trivial destructor (walk_shapes).
         record_shape(Kind::linear_destroy, location,
-                     walk.name + ": " + function_text(callee) + " (" + linear_type_text(DECL_CONTEXT(callee)) + ")");
+                     walk.name() + ": " + function_text(callee) + " (" + linear_type_text(DECL_CONTEXT(callee)) + ")");
     }
 }
 
@@ -7480,7 +7483,7 @@ tree walk_shapes(tree* node_pointer, int* walk_subtrees, void* data) {
             for (tree variable = BIND_EXPR_VARS(node); variable != NULL_TREE; variable = DECL_CHAIN(variable)) {
                 note_linear_variable(variable, walk);
                 if (VAR_P(variable) && TREE_STATIC(variable) && !DECL_EXTERNAL(variable)) {
-                    check_static_object(variable, walk.name);
+                    check_static_object(variable, walk.name());
                 }
             }
             break;
@@ -7560,7 +7563,7 @@ tree walk_shapes(tree* node_pointer, int* walk_subtrees, void* data) {
                     std::string const ended = is_base_union_member(walk.function)
                                                 ? std::string{"the end of an alternative"}
                                                 : "the end of a lifetime (" + linear_type_text(TREE_TYPE(target)) + ")";
-                    record_shape(Kind::linear_destroy, walk.location_of(node), walk.name + ": " + ended);
+                    record_shape(Kind::linear_destroy, walk.location_of(node), walk.name() + ": " + ended);
                 }
             } else {
                 check_assignment_target(TREE_OPERAND(node, 0), ObjectForm::object, walk.location_of(node), walk);
@@ -8031,7 +8034,6 @@ void read_body(tree function) {
         check_signature(function);
         ShapeWalk walk;
         walk.function = function;
-        walk.name = function_text(function);
         bool is_door_function = carries_door_annotation(function);
         walk.is_exempt_from_drops = is_door_function || is_transfer_function(function) || DECL_DESTRUCTOR_P(function);
         cp_walk_tree(&body, walk_shapes, &walk, &walk.visited);
