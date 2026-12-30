@@ -17,7 +17,7 @@
 // the facades of crucible/perf.  Each object of a ring must hold the header,
 // the event and the ring of its facade: the event and the header compare
 // member by member, and the ring compares with the RingLayout that the facade
-// maps.  The object of sense_hub must hold the map counters with the count of
+// maps.  The object of sense_hub must hold the map counters with the rows and
 // the counters of crucible/perf/SenseHub.h and words of 8 bytes, and its enum
 // must give each counter the name and the number that the facade gives it.
 //
@@ -317,8 +317,8 @@ constexpr CounterNames kCounterNames = read_counter_names();
     return of_the_programs;
 }
 
-// The map counters of the object of sense_hub holds NUM_COUNTERS words of 8
-// bytes, as the Snapshot of crucible/perf/SenseHub.h reads them.
+// The map counters of the object of sense_hub holds kMapWords words of 8 bytes, as
+// crucible/perf/SenseHub.h reads them.
 void compare_sense_hub_object() noexcept {
     btf::TypeRecords const types = btf_types_of(perf::sense_hub_bpf_object());
     std::uint64_t const entries =
@@ -334,11 +334,12 @@ void compare_sense_hub_object() noexcept {
         counters_member_target(types, "value")
             .map([&types](std::uint32_t target) noexcept { return size_of_type(types, target); })
             .expect("the map counters of sense_hub states its value");
-    if (entries != std::uint64_t{facade::NUM_COUNTERS} || word_bytes != sizeof(std::uint64_t)) {
+    constexpr std::uint64_t kWords = facade::kMapWords;
+    if (entries != kWords || word_bytes != sizeof(std::uint64_t)) {
         ::fixy::report(::fixy::Sink::Err, "  counters: the map has {} entries of {} bytes, and the facade {} of {}\n",
-                       entries, word_bytes, std::uint64_t{facade::NUM_COUNTERS}, sizeof(std::uint64_t));
+                       entries, word_bytes, kWords, sizeof(std::uint64_t));
     }
-    CRUCIBLE_TEST_ASSERT(kTest, entries == std::uint64_t{facade::NUM_COUNTERS} && word_bytes == sizeof(std::uint64_t));
+    CRUCIBLE_TEST_ASSERT(kTest, entries == kWords && word_bytes == sizeof(std::uint64_t));
     std::size_t const names = compare_counter_names(types);
     ::fixy::check::pass(kTest, "  sense_hub: {} types, {} counters with {} names\n", types.count(), entries, names);
 }

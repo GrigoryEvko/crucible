@@ -12,7 +12,7 @@ static_assert(::foundation::core::enumerator_fact<Idx>(NUM_COUNTERS, CounterFact
               == CounterKind::debt);
 // No group carries a CounterFact, so this counts the groups.
 static_assert(::foundation::core::count_enumerators_without<HubGroup, CounterFact>() == kHubGroups);
-// The debts of the gauges 0 to 6 stand in the order of the gauges.  The programs and the
+// The debts of the gauges 0 to 7 stand in the order of the gauges.  The programs and the
 // reader both compute the slot of a debt from the slot of its gauge.
 static_assert(NET_TCP_LISTEN_DEBT - NET_TCP_ESTABLISHED_DEBT == NET_TCP_LISTEN);
 static_assert(NET_TCP_TIME_WAIT_DEBT - NET_TCP_ESTABLISHED_DEBT == NET_TCP_TIME_WAIT);
@@ -20,10 +20,30 @@ static_assert(NET_TCP_CLOSE_WAIT_DEBT - NET_TCP_ESTABLISHED_DEBT == NET_TCP_CLOS
 static_assert(NET_TCP_OTHER_DEBT - NET_TCP_ESTABLISHED_DEBT == NET_TCP_OTHER);
 static_assert(NET_UDP_ACTIVE_DEBT - NET_TCP_ESTABLISHED_DEBT == NET_UDP_ACTIVE);
 static_assert(NET_UNIX_ACTIVE_DEBT - NET_TCP_ESTABLISHED_DEBT == NET_UNIX_ACTIVE);
+static_assert(FD_CURRENT_DEBT - NET_TCP_ESTABLISHED_DEBT == FD_CURRENT);
 
 static_assert(sizeof(Snapshot) == NUM_COUNTERS * sizeof(uint64_t),
               "Snapshot must be a tight 96*u64 = 768B = 12 cache lines; "
               "mmap contract with BPF_F_MMAPABLE array map depends on it");
+
+// The shared words and each row are whole cache lines, so no line holds the words of two CPUs.
+static_assert(NUM_COUNTERS * sizeof(uint64_t) % 64 == 0);
+static_assert(kRowWords * sizeof(uint64_t) % 64 == 0);
+// The CPUs past the rows start again at the first one.
+static_assert(counter_row_of(::foundation::algebra::lattices::CpuIndex{0}).raw() == 0);
+static_assert(counter_row_of(::foundation::algebra::lattices::CpuIndex{255}).raw() == 255);
+static_assert(counter_row_of(::foundation::algebra::lattices::CpuIndex{256}).raw() == 0);
+// The programs only add to a counter of a row.  A word that they set, raise or take from needs
+// one place for all CPUs: the gauges with a debt stand before the rows, and the other ones
+// behind them.
+static_assert(FD_CURRENT < kRowFirst && RSS_ANON_BYTES == kRowFirst + kRowWords);
+static_assert([] consteval {
+    for (std::size_t place = 0; place < kRowWords; ++place) {
+        CounterKind const kind = ::foundation::core::enumerator_fact<Idx>(kRowFirst + place, CounterFact{}).kind;
+        if (kind == CounterKind::gauge || kind == CounterKind::debt) return false;
+    }
+    return true;
+}());
 
 // Block is the atom that decides this gate.  ColdInitCtx and
 // BgCompileCtx both carry Alloc and IO, and the gate rejects both for

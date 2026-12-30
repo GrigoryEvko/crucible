@@ -512,8 +512,8 @@ int main() {
             return 1;
         }
         // A successful load leaves the mapping live, so the view
-        // borrows the whole counter array.
-        const auto view = hub.counters_view(::foundation::effects::testing::test().nondet);
+        // borrows each word that all CPUs share.
+        const auto view = hub.shared_words_view(::foundation::effects::testing::test().nondet);
         static_assert(
             std::is_same_v<
                 decltype(view),
@@ -524,7 +524,7 @@ int main() {
         static_assert(::fixy::mmap::SharedView<std::uint64_t const, crucible::perf::NUM_COUNTERS>::extent
                       == crucible::perf::NUM_COUNTERS);
         if (view.is_none()) {
-            ::fixy::report(::fixy::Sink::Err, "perf::SenseHub::counters_view() — the words should be "
+            ::fixy::report(::fixy::Sink::Err, "perf::SenseHub::shared_words_view() — the words should be "
                                               "present when the load gave a hub\n");
             return 1;
         }
@@ -543,7 +543,10 @@ int main() {
         crucible::perf::SenseHub moved_into = std::move(hub);
         // The source now holds the moved-from state.
         const auto zeroed_snapshot = hub.read(::foundation::effects::testing::test().nondet);
-        const auto empty_view = hub.counters_view(::foundation::effects::testing::test().nondet);
+        const auto empty_view = hub.shared_words_view(::foundation::effects::testing::test().nondet);
+        const auto empty_row = hub.row_words_view(::fixy::index<0>(), ::foundation::effects::testing::test().nondet);
+        const auto zeroed_counter =
+            hub.read_counter(crucible::perf::IO_READ_OPS, ::foundation::effects::testing::test().nondet);
         const auto attached_after = hub.attached_programs();
         const auto failures_after = hub.attach_failures();
         const bool has_window = hub.begin_window(kTest).is_ok()
@@ -560,9 +563,9 @@ int main() {
                 return 1;
             }
         }
-        if (empty_view.is_some()) {
-            ::fixy::report(::fixy::Sink::Err, "perf::SenseHub::counters_view() on moved-from — "
-                                              "expected no words\n");
+        if (empty_view.is_some() || empty_row.is_some() || zeroed_counter != 0) {
+            ::fixy::report(::fixy::Sink::Err, "perf::SenseHub: a view or a counter of a moved-from hub — "
+                                              "expected no words and zero\n");
             return 1;
         }
         if (attached_after.value() != 0u || failures_after.value() != 0u) {

@@ -8,6 +8,7 @@
 #include <fixy/atoms/Syscall.h>
 #include <fixy/os/GrantKey.h>
 #include <fixy/os/OwnedMmap.h>
+#include <foundation/algebra/lattices/AffinityLattice.h>
 #include <foundation/core/Array.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
@@ -116,11 +117,11 @@ enum Idx : uint32_t {
     // count.
     NET_UDP_ACTIVE[[= counter::estimate(HubGroup::descriptors)]] = 5,
     NET_UNIX_ACTIVE[[= counter::estimate(HubGroup::descriptors)]] = 6,
-    // The bytes of the calls sendto and sendmsg, and of recvfrom and recvmsg.
-    NET_TX_BYTES[[= counter::amount(HubGroup::socket_io)]] = 7,
+    FD_CURRENT[[= counter::estimate(HubGroup::descriptors)]] = 7,
 
+    // The bytes of the calls recvfrom and recvmsg, and of sendto and sendmsg.
     NET_RX_BYTES[[= counter::amount(HubGroup::socket_io)]] = 8,
-    FD_CURRENT[[= counter::estimate(HubGroup::descriptors)]] = 9,
+    NET_TX_BYTES[[= counter::amount(HubGroup::socket_io)]] = 9,
     // The calls of socket and of openat that gave a descriptor.
     FD_OPEN_OPS[[= counter::events(HubGroup::descriptors)]] = 10,
     IO_READ_BYTES[[= counter::amount(HubGroup::file_io)]] = 11,
@@ -165,30 +166,30 @@ enum Idx : uint32_t {
     CPU_FREQ_CHANGES[[= counter::events(HubGroup::cpu_clock)]] = 36,
     WAKEUPS_SENT[[= counter::events(HubGroup::scheduler)]] = 37,
 
-    // The last value that the kernel reported, which it does not do for each page.
-    RSS_ANON_BYTES[[= counter::estimate(HubGroup::resident_memory)]] = 40,
-    RSS_FILE_BYTES[[= counter::estimate(HubGroup::resident_memory)]] = 41,
-    RSS_SWAP_ENTRIES[[= counter::estimate(HubGroup::resident_memory)]] = 42,
-    RSS_SHMEM_BYTES[[= counter::estimate(HubGroup::resident_memory)]] = 43,
-    DIRECT_RECLAIM_COUNT[[= counter::events(HubGroup::reclaim)]] = 44,
-    DIRECT_RECLAIM_NS[[= counter::span(HubGroup::reclaim)]] = 45,
-    SWAP_OUT_PAGES[[= counter::events(HubGroup::host_memory)]] = 46,
-    THP_COLLAPSE_OK[[= counter::events(HubGroup::host_memory)]] = 47,
-
-    THP_COLLAPSE_FAIL[[= counter::events(HubGroup::host_memory)]] = 48,
-    NUMA_MIGRATE_PAGES[[= counter::amount(HubGroup::host_memory)]] = 49,
-    COMPACTION_STALLS[[= counter::events(HubGroup::host_memory)]] = 50,
-    EXTFRAG_EVENTS[[= counter::events(HubGroup::host_memory)]] = 51,
-    DISK_READ_BYTES[[= counter::amount(HubGroup::disk)]] = 52,
-    DISK_WRITE_BYTES[[= counter::amount(HubGroup::disk)]] = 53,
+    DISK_READ_BYTES[[= counter::amount(HubGroup::disk)]] = 40,
+    DISK_WRITE_BYTES[[= counter::amount(HubGroup::disk)]] = 41,
     // A request whose end the kernel does not report leaves its start for a later one.
-    DISK_IO_LATENCY_NS[[= counter::estimate(HubGroup::disk)]] = 54,
-    DISK_IO_COUNT[[= counter::events(HubGroup::disk)]] = 55,
+    DISK_IO_LATENCY_NS[[= counter::estimate(HubGroup::disk)]] = 42,
+    DISK_IO_COUNT[[= counter::events(HubGroup::disk)]] = 43,
+    PAGE_CACHE_MISSES[[= counter::events(HubGroup::page_cache)]] = 44,
+    READAHEAD_PAGES[[= counter::amount(HubGroup::page_cache)]] = 45,
+    WRITE_THROTTLE_JIFFIES[[= counter::amount(HubGroup::page_cache)]] = 46,
+    IO_UNPLUG_COUNT[[= counter::events(HubGroup::disk)]] = 47,
 
-    PAGE_CACHE_MISSES[[= counter::events(HubGroup::page_cache)]] = 56,
-    READAHEAD_PAGES[[= counter::amount(HubGroup::page_cache)]] = 57,
-    WRITE_THROTTLE_JIFFIES[[= counter::amount(HubGroup::page_cache)]] = 58,
-    IO_UNPLUG_COUNT[[= counter::events(HubGroup::disk)]] = 59,
+    // The last value that the kernel reported, which it does not do for each page.
+    RSS_ANON_BYTES[[= counter::estimate(HubGroup::resident_memory)]] = 48,
+    RSS_FILE_BYTES[[= counter::estimate(HubGroup::resident_memory)]] = 49,
+    RSS_SWAP_ENTRIES[[= counter::estimate(HubGroup::resident_memory)]] = 50,
+    RSS_SHMEM_BYTES[[= counter::estimate(HubGroup::resident_memory)]] = 51,
+    DIRECT_RECLAIM_COUNT[[= counter::events(HubGroup::reclaim)]] = 52,
+    DIRECT_RECLAIM_NS[[= counter::span(HubGroup::reclaim)]] = 53,
+    SWAP_OUT_PAGES[[= counter::events(HubGroup::host_memory)]] = 54,
+    THP_COLLAPSE_OK[[= counter::events(HubGroup::host_memory)]] = 55,
+
+    THP_COLLAPSE_FAIL[[= counter::events(HubGroup::host_memory)]] = 56,
+    NUMA_MIGRATE_PAGES[[= counter::amount(HubGroup::host_memory)]] = 57,
+    COMPACTION_STALLS[[= counter::events(HubGroup::host_memory)]] = 58,
+    EXTFRAG_EVENTS[[= counter::events(HubGroup::host_memory)]] = 59,
     // The kernel handles a packet on whichever task runs, so an event of a connection can
     // count for the wrong process.
     TCP_RETRANSMIT_COUNT[[= counter::estimate(HubGroup::tcp_events)]] = 60,
@@ -211,7 +212,7 @@ enum Idx : uint32_t {
     MCE_COUNT[[= counter::events(HubGroup::host_alarms)]] = 74,
     FUTEX_DROPS[[= counter::drops(HubGroup::futexes)]] = 75,
 
-    // The debts of the gauges 0 to 6 in their order, and the one of FD_CURRENT.
+    // The debts of the gauges 0 to 7 in their order.
     NET_TCP_ESTABLISHED_DEBT[[= counter::debt(HubGroup::tcp_states)]] = 76,
     NET_TCP_LISTEN_DEBT[[= counter::debt(HubGroup::tcp_states)]] = 77,
     NET_TCP_TIME_WAIT_DEBT[[= counter::debt(HubGroup::tcp_states)]] = 78,
@@ -233,6 +234,30 @@ enum Idx : uint32_t {
 
     NUM_COUNTERS = 96,
 };
+
+// The map begins with one word for each slot, which all CPUs share.  Behind them stand
+// kCpuRows rows, each with a word for each of the kRowWords slots from kRowFirst on.  These
+// are the counters that many CPUs can add to at one time.  A program adds to them in the row
+// of its CPU, and the CPUs whose numbers have the same low bits share a row.  So on a host of
+// up to kCpuRows CPUs, no CPU waits for a line of a row that another one writes.  The value
+// of a counter is the sum of its shared word and of its words in the rows.
+inline constexpr std::size_t kRowFirst = NET_RX_BYTES;
+inline constexpr std::size_t kRowWords = 40;
+inline constexpr std::size_t kCpuRows = 256;
+inline constexpr std::size_t kMapWords = NUM_COUNTERS + kCpuRows * kRowWords;
+using CounterRow = ::fixy::Index<kCpuRows>;
+
+// The row with the additions of cpu.
+[[nodiscard]] constexpr CounterRow counter_row_of(::foundation::algebra::lattices::CpuIndex cpu) noexcept {
+    return CounterRow::check(cpu.raw() % kCpuRows).expect("a remainder is below its divisor");
+}
+
+// The place of the counter at slot in a row, or no value for one with one word for all CPUs.
+[[nodiscard]] constexpr ::fixy::Option<::fixy::Index<kRowWords>>
+row_place_of(::fixy::Index<NUM_COUNTERS> slot) noexcept {
+    if (slot.raw() < kRowFirst) return ::fixy::none;
+    return ::fixy::Index<kRowWords>::check(slot.raw() - kRowFirst);
+}
 
 struct Snapshot {
     ::fixy::FixedArray<uint64_t, NUM_COUNTERS> counters{};
@@ -325,8 +350,14 @@ public:
     // The kernel bumps the counters at times that the schedule decides, so two
     // runs with the same inputs read two snapshots.  The read and the view of
     // the live counters each take the bare tag of Nondet.  A snapshot does not tell
-    // whether it holds each event.  A window tells it.
+    // whether it holds each event.  A window tells it.  Complexity: one load for each shared
+    // word, and one for each word of the row of each CPU that can ever run on the host.
     [[nodiscard]] Snapshot read(::foundation::effects::cap::Nondet nondet) const noexcept;
+
+    // The value of counter in such a snapshot, or zero for NUM_COUNTERS, which is no slot.
+    // Complexity: one load for each CPU that can ever run on the host, or two for a counter
+    // with one word for all CPUs.
+    [[nodiscard]] uint64_t read_counter(Idx counter, ::foundation::effects::cap::Nondet nondet) const noexcept;
 
     // The start of a window, and the window from start until now.  A kernel before Linux
     // 6.7 does not count each run that it skips, so it gives eopnotsupp and no window.
@@ -351,13 +382,20 @@ public:
                            eff::extract_bare_from_ctx<eff::Effect::Block>(ctx), start);
     }
 
-    // The live counters in the mapping, each read with an acquire load, or no
-    // value for a moved-from hub.  The words borrow the mapping of the hub.  The word of
-    // a gauge is its plain sum, which stands below zero after a close with no counted
-    // open.  A snapshot adds the debt of the gauge.
+    // The live words that all CPUs share, and the live words of one row, each read with an
+    // acquire load, or no value for a moved-from hub.  The words borrow the mapping of the
+    // hub.  A counter with a place in the rows has zero as its shared word, and read gives its
+    // sum.  The word of a gauge is its plain sum, which stands below zero after a close with
+    // no counted open.  A snapshot adds the debt of the gauge.
     [[nodiscard]] ::fixy::Option<::fixy::mmap::SharedView<uint64_t const, NUM_COUNTERS>>
-    counters_view(this SenseHub const& self CRUCIBLE_LIFETIMEBOUND, ::foundation::effects::cap::Nondet nondet) noexcept;
-    void counters_view(this SenseHub const&& self, ::foundation::effects::cap::Nondet nondet) =
+    shared_words_view(this SenseHub const& self CRUCIBLE_LIFETIMEBOUND,
+                      ::foundation::effects::cap::Nondet nondet) noexcept;
+    void shared_words_view(this SenseHub const&& self, ::foundation::effects::cap::Nondet nondet) =
+        delete("the words borrow the mapping of the hub, which a temporary hub ends");
+    [[nodiscard]] ::fixy::Option<::fixy::mmap::SharedView<uint64_t const, kRowWords>>
+    row_words_view(this SenseHub const& self CRUCIBLE_LIFETIMEBOUND, CounterRow row,
+                   ::foundation::effects::cap::Nondet nondet) noexcept;
+    void row_words_view(this SenseHub const&& self, CounterRow row, ::foundation::effects::cap::Nondet nondet) =
         delete("the words borrow the mapping of the hub, which a temporary hub ends");
 
     // A tracepoint or a raw tracepoint that the kernel lacks drops one program

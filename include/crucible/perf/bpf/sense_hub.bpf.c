@@ -39,7 +39,9 @@ static __always_inline __u32 get_tgid(void) { return bpf_get_current_pid_tgid() 
 /*
  * Userspace mmaps the counter array and indexes it by these values. The order
  * is the shared contract, and the groups of eight are laid out so that one
- * domain occupies one cache line.
+ * domain occupies one cache line. The slots 0 to 7 are the gauges that a program adds
+ * to and takes from. The slots 8 to 47 are the counters that many CPUs can add to at one
+ * time, and each CPU has a word of its own for them (counters). The other ones are rare.
  */
 enum sense_idx {
     NET_TCP_ESTABLISHED = 0,
@@ -49,10 +51,10 @@ enum sense_idx {
     NET_TCP_OTHER = 4,
     NET_UDP_ACTIVE = 5,
     NET_UNIX_ACTIVE = 6,
-    NET_TX_BYTES = 7,
+    FD_CURRENT = 7,
 
     NET_RX_BYTES = 8,
-    FD_CURRENT = 9,
+    NET_TX_BYTES = 9,
     FD_OPEN_OPS = 10,
     IO_READ_BYTES = 11,
     IO_WRITE_BYTES = 12,
@@ -87,28 +89,28 @@ enum sense_idx {
     _RESERVED_38 = 38,
     _RESERVED_39 = 39,
 
-    RSS_ANON_BYTES = 40,
-    RSS_FILE_BYTES = 41,
-    RSS_SWAP_ENTRIES = 42,
-    RSS_SHMEM_BYTES = 43,
-    DIRECT_RECLAIM_COUNT = 44,
-    DIRECT_RECLAIM_NS = 45,
-    SWAP_OUT_PAGES = 46,
-    THP_COLLAPSE_OK = 47,
+    DISK_READ_BYTES = 40,
+    DISK_WRITE_BYTES = 41,
+    DISK_IO_LATENCY_NS = 42,
+    DISK_IO_COUNT = 43,
+    PAGE_CACHE_MISSES = 44,
+    READAHEAD_PAGES = 45,
+    WRITE_THROTTLE_JIFFIES = 46,
+    IO_UNPLUG_COUNT = 47,
 
-    THP_COLLAPSE_FAIL = 48,
-    NUMA_MIGRATE_PAGES = 49,
-    COMPACTION_STALLS = 50,
-    EXTFRAG_EVENTS = 51,
-    DISK_READ_BYTES = 52,
-    DISK_WRITE_BYTES = 53,
-    DISK_IO_LATENCY_NS = 54,
-    DISK_IO_COUNT = 55,
+    RSS_ANON_BYTES = 48,
+    RSS_FILE_BYTES = 49,
+    RSS_SWAP_ENTRIES = 50,
+    RSS_SHMEM_BYTES = 51,
+    DIRECT_RECLAIM_COUNT = 52,
+    DIRECT_RECLAIM_NS = 53,
+    SWAP_OUT_PAGES = 54,
+    THP_COLLAPSE_OK = 55,
 
-    PAGE_CACHE_MISSES = 56,
-    READAHEAD_PAGES = 57,
-    WRITE_THROTTLE_JIFFIES = 58,
-    IO_UNPLUG_COUNT = 59,
+    THP_COLLAPSE_FAIL = 56,
+    NUMA_MIGRATE_PAGES = 57,
+    COMPACTION_STALLS = 58,
+    EXTFRAG_EVENTS = 59,
     TCP_RETRANSMIT_COUNT = 60,
     TCP_RST_SENT = 61,
     TCP_ERROR_COUNT = 62,
@@ -129,7 +131,7 @@ enum sense_idx {
     FUTEX_DROPS = 75,
 
     /* The debt of a gauge: how far its sum stood below zero at the lowest. The slots
-     * 76 to 82 belong to the gauges 0 to 6 in their order. See gauge_sub. */
+     * 76 to 83 belong to the gauges 0 to 7 in their order. See gauge_sub. */
     NET_TCP_ESTABLISHED_DEBT = 76,
     NET_TCP_LISTEN_DEBT = 77,
     NET_TCP_TIME_WAIT_DEBT = 78,
@@ -159,9 +161,25 @@ enum sense_idx {
     NUM_COUNTERS = 96,
 };
 
+/*
+ * The map begins with one word for each slot, which all CPUs share. Behind them stand
+ * CPU_ROWS rows of ROW_WORDS words, for the slots from ROW_FIRST on. A program adds to a
+ * slot of a row in the row of its CPU, and a reader sums the rows. So on a host of up to
+ * CPU_ROWS CPUs, no CPU waits for a line of a row that another one writes. With more CPUs,
+ * two share a row, and the counts stay right because each addition is atomic. A row is
+ * five cache lines, so no line is in two rows.
+ *
+ * A word that a program sets, raises or takes from needs one place for all CPUs, so its
+ * slot is outside of the rows. The rare counters are there too, because a reader pays for
+ * each line of each row.
+ */
+#define CPU_ROWS 256
+#define ROW_FIRST NET_RX_BYTES
+#define ROW_WORDS 40
+
 struct {
     __uint(type, BPF_MAP_TYPE_ARRAY);
-    __uint(max_entries, NUM_COUNTERS);
+    __uint(max_entries, NUM_COUNTERS + CPU_ROWS * ROW_WORDS);
     __type(key, __u32);
     __type(value, __u64);
     __uint(map_flags, BPF_F_MMAPABLE);
@@ -269,13 +287,22 @@ struct {
     __type(value, __u64);
 } tcp_probe_ts SEC(".maps");
 
-/* The parameter puts the enum into the types of this object, and a test compares its
+/* Adds delta to counter, in the row of this CPU when its slot has one. The compiler
+ * decides that for a constant counter. The addition is atomic: a program that loses its
+ * CPU, or that an interrupt stops, shares the row with the next program there.
+ *
+ * The parameter puts the enum into the types of this object, and a test compares its
  * names and numbers with the ones of the reader. */
 static __always_inline void counter_add(enum sense_idx counter, __u64 delta) {
     __u32 idx = counter;
+    __u32 place = idx - ROW_FIRST;
+    if (place < ROW_WORDS)
+        idx = NUM_COUNTERS + (bpf_get_smp_processor_id() & (CPU_ROWS - 1)) * ROW_WORDS + place;
     __u64* val = bpf_map_lookup_elem(&counters, &idx);
     if (val) __sync_fetch_and_add(val, delta);
 }
+
+/* Each function below writes the word that all CPUs share. */
 
 /* Not atomic. A lost update on a gauge costs one stale reading. */
 static __always_inline void counter_set(__u32 idx, __u64 new_val) {
@@ -312,6 +339,12 @@ static __always_inline void counter_min_nz(__u32 idx, __u64 new_val) {
         if (cur != 0 && new_val >= cur) return;
         if (__sync_val_compare_and_swap(val, cur, new_val) == cur) return;
     }
+}
+
+/* Adds one to a gauge. gauge_sub must see each addition in the word that it takes from. */
+static __always_inline void gauge_add(__u32 idx) {
+    __u64* val = bpf_map_lookup_elem(&counters, &idx);
+    if (val) __sync_fetch_and_add(val, 1);
 }
 
 /*
@@ -420,7 +453,7 @@ int sense_tcp_state(struct trace_event_raw_inet_sock_set_state* ctx) {
         __u32 gauge = tcp_state_to_idx(oldstate);
         gauge_sub(gauge, NET_TCP_ESTABLISHED_DEBT + gauge, TCP_DROPS);
     }
-    if (newstate != TCP_CLOSE) counter_add(tcp_state_to_idx(newstate), 1);
+    if (newstate != TCP_CLOSE) gauge_add(tcp_state_to_idx(newstate));
 
     return 0;
 }
@@ -459,13 +492,13 @@ static __always_inline void keep_socket(__u32 fd, __u8 kind, enum sense_idx gaug
     if (bpf_map_update_elem(&socket_fds, &fd, &kind, BPF_ANY) != 0)
         counter_add(SOCKET_DROPS, 1);
     else
-        counter_add(gauge, 1);
+        gauge_add(gauge);
 }
 
 /* The open counts with no arguments too. Only the kind of the socket needs them. */
 static __always_inline void exit_socket(long fd) {
     if (fd >= 0) {
-        counter_add(FD_CURRENT, 1);
+        gauge_add(FD_CURRENT);
         counter_add(FD_OPEN_OPS, 1);
     }
 
@@ -596,7 +629,7 @@ static __always_inline void exit_call(__u32 call, long result) {
             break;
         case CALL_OPEN:
             if (result < 0) break;
-            counter_add(FD_CURRENT, 1);
+            gauge_add(FD_CURRENT);
             counter_add(FD_OPEN_OPS, 1);
             break;
         case CALL_MMAP:

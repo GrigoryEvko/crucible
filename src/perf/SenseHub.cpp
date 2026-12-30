@@ -7,6 +7,7 @@
 
 #include "SenseHubState.h"
 
+#include <fixy/os/CpuList.h>
 #include <fixy/os/Process.h>
 #include <foundation/core/EnumFacts.h>
 #include <foundation/effects/Effect.h>
@@ -39,8 +40,7 @@ constexpr ::fixy::FixedArray<CounterFact, NUM_COUNTERS> kCounterFacts = read_cou
 
 // The slot of the debt of the gauge at slot, or NUM_COUNTERS for a slot with no debt.
 [[nodiscard]] constexpr std::size_t debt_slot_of(std::size_t slot) noexcept {
-    if (slot <= std::size_t{NET_UNIX_ACTIVE}) return std::size_t{NET_TCP_ESTABLISHED_DEBT} + slot;
-    return slot == std::size_t{FD_CURRENT} ? std::size_t{FD_CURRENT_DEBT} : std::size_t{NUM_COUNTERS};
+    return slot <= std::size_t{FD_CURRENT} ? std::size_t{NET_TCP_ESTABLISHED_DEBT} + slot : std::size_t{NUM_COUNTERS};
 }
 
 // The value of a gauge with the plain sum sum and the debt debt.  A reader sees the sum
@@ -50,37 +50,99 @@ constexpr ::fixy::FixedArray<CounterFact, NUM_COUNTERS> kCounterFacts = read_cou
     return ::fixy::bit_cast<std::int64_t>(value) < 0 ? 0 : value;
 }
 
+using HubMapping = detail::ReadOnlyMapping<SenseHubCountersTag>;
+using SharedWords = ::fixy::mmap::SharedView<uint64_t const, NUM_COUNTERS>;
+using RowWords = ::fixy::mmap::SharedView<uint64_t const, kRowWords>;
+
+// The words that all CPUs share, and the words of row in mapped.  view_at of the mapping
+// checks the bounds and the alignment, and it starts the lifetime of the words.  The mapping
+// is shared, so each view is a SharedView, and each read of a word is an acquire load.  The
+// BPF producer bumps a word with a full-barrier add, so such a load makes every kernel-side
+// store that precedes a bump visible, and stops the compiler hoisting later reads above it.
+[[nodiscard]] ::fixy::Option<SharedWords> view_shared_words(HubMapping const& mapped CRUCIBLE_LIFETIMEBOUND) noexcept {
+    return mapped.template view_at<uint64_t const, NUM_COUNTERS>(0);
+}
+void view_shared_words(HubMapping const&& mapped) = delete("the words borrow the mapping, which a temporary one ends");
+[[nodiscard]] ::fixy::Option<RowWords> view_row(HubMapping const& mapped CRUCIBLE_LIFETIMEBOUND,
+                                                CounterRow row) noexcept {
+    return mapped.template view_at<uint64_t const, kRowWords>((NUM_COUNTERS + row.raw() * kRowWords)
+                                                              * sizeof(uint64_t));
+}
+void view_row(HubMapping const&& mapped,
+              CounterRow row) = delete("the words borrow the mapping, which a temporary one ends");
+
+// The count of the first rows that the programs can write on this host: one for each number
+// of a CPU that can ever run (counter_row_of).  Each row, when the kernel does not tell its
+// CPUs.
+[[nodiscard]] std::size_t count_written_rows(::foundation::effects::cap::IO io,
+                                             ::foundation::effects::cap::Block block) noexcept {
+    ::fixy::FixedText<4096> text{};
+    if (::foundation::os::read_file(io, block, "/sys/devices/system/cpu/possible", text).is_err()) return kCpuRows;
+    ::fixy::TextView lines = text.view();
+    std::size_t numbers = 0;
+    bool const is_list =
+        ::fixy::topology::walk_cpu_list(topology::text::take_line(lines), [&numbers](uint32_t, uint32_t last) noexcept {
+            numbers = ::fixy::max(numbers, std::size_t{last} + 1);
+            return true;
+        });
+    return is_list && numbers != 0 ? ::fixy::min(numbers, kCpuRows) : kCpuRows;
+}
+
+// The word at slot of shared, with the debt of a gauge added.  The debt comes first.  A debt
+// that is newer than its sum would give a gauge that is too high.
+[[nodiscard]] uint64_t read_shared_word(SharedWords const& shared, CounterIndex slot) noexcept {
+    return CounterIndex::check(debt_slot_of(slot.raw()))
+        .match(
+            [&shared, slot](CounterIndex debt_slot) noexcept {
+                uint64_t const debt = shared.load_acquire(debt_slot);
+                return value_of_gauge(shared.load_acquire(slot), debt);
+            },
+            [&shared, slot]() noexcept { return shared.load_acquire(slot); });
+}
+
+// Each counter of mapped: its shared word, and the sum of its words in the first rows.
+[[nodiscard]] Snapshot sum_counters(HubMapping const& mapped, std::size_t rows) noexcept {
+    ::fixy::FixedArray<uint64_t, kRowWords> sums{};
+    for (CounterRow const row : ::fixy::IndexRange<kCpuRows>{}) {
+        if (row.raw() >= rows) break;
+        for (RowWords const words : view_row(mapped, row)) {
+            for (::fixy::Index<kRowWords> const place : words.indices())
+                sums.set(place, ::fixy::wrapping_add(sums.at(place), words.load_acquire(place)));
+        }
+    }
+    Snapshot snapshot{};
+    for (SharedWords const shared : view_shared_words(mapped)) {
+        for (CounterIndex const slot : shared.indices()) {
+            uint64_t const word = read_shared_word(shared, slot);
+            uint64_t const sum = row_place_of(slot)
+                                     .map([&sums](::fixy::Index<kRowWords> place) noexcept { return sums.at(place); })
+                                     .value_or(0);
+            snapshot.counters.set(slot, ::fixy::wrapping_add(word, sum));
+        }
+    }
+    return snapshot;
+}
+
+// The counter at slot, as sum_counters gives it.
+[[nodiscard]] uint64_t sum_counter(HubMapping const& mapped, std::size_t rows, CounterIndex slot) noexcept {
+    uint64_t sum = 0;
+    for (SharedWords const shared : view_shared_words(mapped))
+        sum = read_shared_word(shared, slot);
+    for (::fixy::Index<kRowWords> const place : row_place_of(slot)) {
+        for (CounterRow const row : ::fixy::IndexRange<kCpuRows>{}) {
+            if (row.raw() >= rows) break;
+            for (RowWords const words : view_row(mapped, row))
+                sum = ::fixy::wrapping_add(sum, words.load_acquire(place));
+        }
+    }
+    return sum;
+}
+
 // The counters of a hub, or the zero snapshot for a hub with no mapping.
 [[nodiscard]] Snapshot read_counters(HubState const& state) noexcept {
-    Snapshot snapshot{};
-    // The BPF producer bumps each counter with a full-barrier add, so an
-    // acquire load here makes every kernel-side store that precedes a bump
-    // visible, and stops the compiler hoisting later reads above it.
-    // view_at of the mapping checks the bounds and the alignment, and it
-    // starts the lifetime of the counters.  The mapping is shared, so the
-    // view is a SharedView, and each read of a counter is an acquire load.
-    state.counters.match(
-        [&snapshot](detail::ReadOnlyMapping<SenseHubCountersTag> const& mapped) noexcept {
-            for (::fixy::mmap::SharedView<uint64_t const, NUM_COUNTERS> const counters :
-                 mapped.template view_at<uint64_t const, NUM_COUNTERS>(0)) {
-                // The debts come first.  A debt that is newer than its sum would give a
-                // gauge that is too high.
-                for (CounterIndex const slot : counters.indices()) {
-                    if (kCounterFacts.at(slot).kind == CounterKind::debt)
-                        snapshot.counters.set(slot, counters.load_acquire(slot));
-                }
-                for (CounterIndex const slot : counters.indices()) {
-                    if (kCounterFacts.at(slot).kind == CounterKind::debt) continue;
-                    uint64_t const word = counters.load_acquire(slot);
-                    snapshot.counters.set(slot,
-                                          snapshot.counters.get(debt_slot_of(slot.raw()))
-                                              .match([word](auto debt) noexcept { return value_of_gauge(word, *debt); },
-                                                     [word]() noexcept { return word; }));
-                }
-            }
-        },
-        []() noexcept {});
-    return snapshot;
+    return state.counters.match(
+        [rows = state.rows](HubMapping const& mapped) noexcept { return sum_counters(mapped, rows); },
+        []() noexcept { return Snapshot{}; });
 }
 
 // Adds count to the skipped runs of each group of groups.
@@ -275,6 +337,7 @@ detail::LoadSpec detail::spec_of_hub(LoadReports reports, SystemCallForm calls) 
 bool detail::settle_attached_hub(HubState& state, HubReports reports, HubWindowKey key,
                                  ::foundation::effects::cap::IO io, ::foundation::effects::cap::Block block,
                                  ::foundation::effects::cap::Nondet nondet, LoadThreads own) noexcept {
+    state.rows = count_written_rows(io, block);
     state.object.visit_missing_programs([&missing = state.missing](::fixy::TextView name) noexcept {
         add_skipped(missing, groups_of(find_hub_program(name)), kNoBound);
     });
@@ -324,6 +387,15 @@ HeldHubState detail::load_hub_programs(::fixy::InitLoadCtx const& ctx, ::foundat
 
 Snapshot SenseHub::read(::foundation::effects::cap::Nondet /*nondet*/) const noexcept {
     return detail::read_held(state_, Snapshot{}, [](State const& state) noexcept { return read_counters(state); });
+}
+
+uint64_t SenseHub::read_counter(Idx counter, ::foundation::effects::cap::Nondet /*nondet*/) const noexcept {
+    CRUCIBLE_LET_ELSE(slot, CounterIndex::check(std::size_t{counter}), 0);
+    return detail::read_held(state_, uint64_t{0}, [slot](State const& state) noexcept {
+        return state.counters.match(
+            [slot, rows = state.rows](HubMapping const& mapped) noexcept { return sum_counter(mapped, rows, slot); },
+            []() noexcept { return uint64_t{0}; });
+    });
 }
 
 // The skipped runs come before the counters here and after them in end_window_.  So each
@@ -395,19 +467,29 @@ CountRange HubWindow::range_of(Idx counter) const noexcept {
 }
 
 ::fixy::Option<::fixy::mmap::SharedView<uint64_t const, NUM_COUNTERS>>
-SenseHub::counters_view(this SenseHub const& self CRUCIBLE_LIFETIMEBOUND,
-                        ::foundation::effects::cap::Nondet /*nondet*/) noexcept {
-    using Counters = ::fixy::Option<::fixy::mmap::SharedView<uint64_t const, NUM_COUNTERS>>;
+SenseHub::shared_words_view(this SenseHub const& self CRUCIBLE_LIFETIMEBOUND,
+                            ::foundation::effects::cap::Nondet /*nondet*/) noexcept {
+    using Words = ::fixy::Option<SharedWords>;
     return self.state_.match(
         [](::fixy::Box<State> const& state) noexcept {
             State const& held = borrow_owned(OwnerKey{}, state);
-            return held.counters.match(
-                [](detail::ReadOnlyMapping<SenseHubCountersTag> const& mapped) noexcept {
-                    return mapped.template view_at<uint64_t const, NUM_COUNTERS>(0);
-                },
-                []() noexcept { return Counters{::fixy::none}; });
+            return held.counters.match([](HubMapping const& mapped) noexcept { return view_shared_words(mapped); },
+                                       []() noexcept { return Words{::fixy::none}; });
         },
-        []() noexcept { return Counters{::fixy::none}; });
+        []() noexcept { return Words{::fixy::none}; });
+}
+
+::fixy::Option<::fixy::mmap::SharedView<uint64_t const, kRowWords>>
+SenseHub::row_words_view(this SenseHub const& self CRUCIBLE_LIFETIMEBOUND, CounterRow row,
+                         ::foundation::effects::cap::Nondet /*nondet*/) noexcept {
+    using Words = ::fixy::Option<RowWords>;
+    return self.state_.match(
+        [row](::fixy::Box<State> const& state) noexcept {
+            State const& held = borrow_owned(OwnerKey{}, state);
+            return held.counters.match([row](HubMapping const& mapped) noexcept { return view_row(mapped, row); },
+                                       []() noexcept { return Words{::fixy::none}; });
+        },
+        []() noexcept { return Words{::fixy::none}; });
 }
 
 ::fixy::Refined<::fixy::bounded_above<64>, std::size_t> SenseHub::attached_programs() const noexcept {

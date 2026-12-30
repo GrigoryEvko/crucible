@@ -5,6 +5,7 @@
 //   3. A call that began before the load can end inside of a window.  The range of the window
 //      holds it.
 //   4. Each wait counts when more threads wait at one time than the hub can time.
+//   5. The calls of a thread count in the row of its CPU.
 //
 // test_bpf_watched_process holds the hub to the events of its own process, and
 // test_bpf_load_prepare holds the lists of the calls to the programs of the object.
@@ -19,6 +20,7 @@
 #include <fixy/check/Check.h>
 #include <fixy/os/Futex.h>
 #include <fixy/os/OwnedThread.h>
+#include <fixy/os/Sched.h>
 #include <fixy/os/Time.h>
 #include <foundation/effects/Effect.h>
 
@@ -131,6 +133,78 @@ void test_a_refused_call_does_not_count(SenseHub const& hub) noexcept {
                                 Made{crucible::perf::MEM_MUNMAP_COUNT, 0, kMostEventsOfAWait});
     crucible::test::expect_made("refused brks", hub, window,
                                 Made{crucible::perf::MEM_BRK_CALLS, 0, kMostEventsOfAWait});
+}
+
+constexpr auto kNondet = ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(kTest);
+constexpr auto kWaitSlot = ::fixy::index<std::size_t{crucible::perf::FUTEX_WAIT_COUNT}>();
+
+// The word of the futex waits in row of hub.
+[[nodiscard]] std::uint64_t read_waits_of_row(SenseHub const& hub, crucible::perf::CounterRow row) noexcept {
+    auto const place = crucible::perf::row_place_of(kWaitSlot).expect("each row has a word for the futex waits");
+    for (auto const words : hub.row_words_view(row, kNondet))
+        return words.load_acquire(place);
+    ::fixy::fatal("the mapping of a hub holds each row");
+}
+
+// The word of the futex waits that all CPUs share.
+[[nodiscard]] std::uint64_t read_shared_waits(SenseHub const& hub) noexcept {
+    for (auto const words : hub.shared_words_view(kNondet))
+        return words.load_acquire(kWaitSlot);
+    ::fixy::fatal("the mapping of a hub holds the shared words");
+}
+
+// A read of one counter gives the value that the counter has in a whole read.  Each counter of
+// a row only grows, so the value lies between the ones of two whole reads around it.  No other
+// thread of the test opens a descriptor, so the gauge of them stands still.
+void test_a_read_of_one_counter(SenseHub const& hub) noexcept {
+    std::size_t seen = 0;
+    for (auto const slot : ::fixy::IndexRange<crucible::perf::NUM_COUNTERS>{}) {
+        for (Idx const counter : ::fixy::enum_from<Idx>(static_cast<std::uint32_t>(slot.raw()))) {
+            bool const is_known = crucible::perf::row_place_of(slot).is_some() || counter == crucible::perf::FD_CURRENT;
+            if (!is_known) continue;
+            std::uint64_t const before = hub.read(kNondet)[counter];
+            std::uint64_t const alone = hub.read_counter(counter, kNondet);
+            std::uint64_t const after = hub.read(kNondet)[counter];
+            CRUCIBLE_TEST_ASSERT(kTest, before <= alone && alone <= after);
+            ++seen;
+        }
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, seen > crucible::perf::kRowWords / 2);
+    CRUCIBLE_TEST_ASSERT(kTest, hub.read_counter(crucible::perf::IO_READ_OPS, kNondet) != 0);
+    CRUCIBLE_TEST_ASSERT(kTest, hub.read_counter(crucible::perf::NUM_COUNTERS, kNondet) == 0);
+}
+
+// The calls of a thread count in the row of its CPU, and none of them in the word that all
+// CPUs share.  A window sums that row.  A run that the kernel skipped counts in no row.  The
+// thread runs on the last CPU of the process, so a read that leaves out the last row fails.
+void test_a_cpu_counts_in_its_row(SenseHub const& hub) noexcept {
+    constexpr std::uint64_t kWaits = 1000;
+    ::fixy::BgLoadCtx const background{::foundation::effects::testing::bg()};
+    ::fixy::CpuIndex const cpu =
+        ::fixy::sched::read_affinity(background,
+                                     ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::sched_getaffinity>(kTest))
+            .expect("the kernel gives the CPUs of the thread")
+            .last()
+            .expect("a thread has a CPU");
+    crucible::perf::CounterRow const row = crucible::perf::counter_row_of(cpu);
+    std::uint64_t const before = read_waits_of_row(hub, row);
+    ::fixy::thread::ThreadOptions options{};
+    options.affinity = ::foundation::algebra::lattices::mask_of_cpu(cpu).expect("the CPU has a mask");
+    HubWindow const window = count_over(hub, [&background, &options]() noexcept {
+        CRUCIBLE_TEST_ASSERT(kTest, ::fixy::thread::run_joined(background, options, []() noexcept {
+                                        // The word holds no 1, so the kernel ends each wait at once.
+                                        ::fixy::futex::FutexWord word{0};
+                                        for (std::uint64_t made = 0; made < kWaits; ++made)
+                                            CRUCIBLE_TEST_ASSERT(kTest, ::fixy::futex::wait(kTest, word, 1).is_ok());
+                                    }).is_ok());
+    });
+    std::uint64_t const grown = read_waits_of_row(hub, row) - before;
+    std::uint64_t const shared = read_shared_waits(hub);
+    std::uint64_t const skipped = skipped_of(window.skipped, HubGroup::futexes);
+    ::fixy::report(::fixy::Sink::Out, "  the row of CPU {} got {} of {} waits, the shared word {}, with {} skipped\n",
+                   cpu.raw(), grown, kWaits, shared, skipped);
+    CRUCIBLE_TEST_ASSERT(kTest, grown + skipped >= kWaits && shared == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, window.growth[crucible::perf::FUTEX_WAIT_COUNT] + skipped >= kWaits);
 }
 
 // The gate of the waiting threads, the counts of the threads that arrived at their call and
@@ -306,6 +380,8 @@ int main() {
             test_a_hub_counts_each_call(hub);
             test_a_refused_call_does_not_count(hub);
             test_counts_more_waits_than_starts(hub);
+            test_a_cpu_counts_in_its_row(hub);
+            test_a_read_of_one_counter(hub);
         }
     });
     ::fixy::check::pass(kTest, "test_bpf_hub_calls: all PASSED\n");

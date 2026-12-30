@@ -25,6 +25,7 @@
 #include <foundation/Pinned.h>
 #include <foundation/effects/Effect.h>
 
+#include <cstddef>
 #include <cstdint>
 
 namespace crucible::perf {
@@ -37,6 +38,9 @@ struct SenseHub::State : ::foundation::NonMovable<SenseHub::State> {
 
     detail::BpfObject<kMaxLinks> object{};
     ::fixy::Option<detail::ReadOnlyMapping<SenseHubCountersTag>> counters{};
+    // The first rows of the counters, which the programs can write on this host.  A read sums
+    // only them.
+    std::size_t rows = kCpuRows;
     // The form of the programs of object that count the system calls.
     SystemCallForm calls = SystemCallForm::tracepoints;
     // kNoBound for each group with a program that does not count, and zero for each other
@@ -105,7 +109,7 @@ template <::foundation::effects::IsCtx Ctx>
     LoadSpec const spec = spec_of_hub(reports.refusal, state.calls);
     if (!state.object.attach(ctx, spec)) return false;
     state.counters = map_array<SenseHubCountersTag>(ctx, state.object, spec, "counters",
-                                                    ::fixy::ByteCount{NUM_COUNTERS * sizeof(uint64_t)});
+                                                    ::fixy::ByteCount{kMapWords * sizeof(uint64_t)});
     if (state.counters.is_none()) return false;
     return settle_attached_hub(state, reports, ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::bpf>(ctx),
                                eff::extract_bare_from_ctx<eff::Effect::IO>(ctx),
