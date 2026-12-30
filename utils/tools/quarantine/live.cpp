@@ -18,7 +18,12 @@
 //     closure holds a loan of each object that it captures by reference, and the
 //     loans of each captured value.  The result of a call of a closure takes a
 //     loan of a captured object by the route of the result into that object, as
-//     a call that takes the object by a reference gives (add_capture_loans).
+//     a call that takes the object by a reference gives (add_capture_loans).  A
+//     class that states calls_erased{} of foundation/core/TypeParts.h, such as a
+//     CallRef, holds the loans of the closure behind it, and each call that gets it
+//     can run the closure.  An erased call of an object that is no closure ends no
+//     loan of that object, a known limit that the control control-live-limits pins
+//     (fail open).
 //
 // Places
 //     A place is a root and a path.  The root is a local, a parameter or the slot
@@ -793,6 +798,16 @@ bool names_one_object(tree type) {
     }
     tree const name = TYPE_NAME(type);
     return name != NULL_TREE && place_of(DECL_SOURCE_LOCATION(name), Scope::quarantine).file_class == FileClass::base;
+}
+
+// True when TYPE is a class that states calls_erased{} of foundation/core/TypeParts.h, such
+// as a CallRef: it calls a callable whose type it hides.  The mark only adds findings, so
+// it counts in each class.
+bool is_erased_call_class(tree type) {
+    static tree const core = get_identifier("core");
+    static tree const mark = get_identifier("calls_erased");
+    type = type != NULL_TREE && TYPE_P(type) ? TYPE_MAIN_VARIANT(type) : NULL_TREE;
+    return type != NULL_TREE && CLASS_TYPE_P(type) && carries_base_annotation(TYPE_ATTRIBUTES(type), mark, core);
 }
 
 // ── The places ──────────────────────────────────────────────────────────
@@ -2841,6 +2856,11 @@ private:
     // True for a closure that the callee can only run: the result RESULT holds no
     // closure of its type, and its call operator gives no borrow.
     static bool is_body_argument(tree argument, tree result) {
+        // A result that hides its callable, as a CallRef, runs the closure at each call of
+        // its own, so it keeps the loans of the captures.
+        if (is_erased_call_class(result)) {
+            return false;
+        }
         tree object = object_of(argument);
         tree type = object != NULL_TREE ? TREE_TYPE(object) : NULL_TREE;
         if (is_indirect_type(type)) {
@@ -6528,7 +6548,9 @@ private:
         if (argument.parameter == NULL_TREE) {
             return;
         }
-        if (argument.is_closure) {
+        // A CallRef stands for the closure that it runs, so it binds what the closure
+        // captures.
+        if (argument.is_closure || is_erased_call_class(element_class(argument.held))) {
             for (int loan : argument.loans) {
                 if (loans_[loan].place != kNoPlace && loans_[loan].source == LoanSource::capture) {
                     out.push_back(Binding{loans_[loan].place, loan, loans_[loan].is_unique, true});

@@ -1,7 +1,7 @@
-// A callee replaces an array through a unique Ref, and the caller reads a View
-// of the elements that it took before the call: a Ref by value, a Ref by a
-// forwarding reference, and a write through operator-> of a Ref of a holder.
+// A callee replaces an array through a unique Ref, and the caller reads an older View of
+// it: a Ref by value, a Ref by a forwarding reference, and operator-> of a Ref of a holder.
 #include <foundation/core/Array.h>
+#include <foundation/core/CallRef.h>
 #include <foundation/core/Ref.h>
 
 namespace planted {
@@ -113,6 +113,31 @@ unsigned long view_past_a_function_that_takes_a_const_object(Cache const& cache)
     View const view = cache.find();
     refill_cache(cache);
     return view.size();
+}
+
+// A CallRef hides its closure, and each call of it can change what the closure captures by
+// a reference: a direct call, and a call in a callee that reads a View after it.
+using Job = fc::CallRef<void() noexcept>;
+
+unsigned long view_past_an_erased_call() noexcept {
+    Items items{};
+    auto reset = [&items]() noexcept { items = Items{}; };
+    Job const job{reset};
+    View const view = items.view();
+    job();
+    return view.size();
+}
+
+unsigned long size_after(Job const& job, View view) noexcept {
+    job();
+    return view.size();
+}
+
+unsigned long view_beside_an_erased_call() noexcept {
+    Items items{};
+    auto reset = [&items]() noexcept { items = Items{}; };
+    Job const job{reset};
+    return size_after(job, items.view());
 }
 
 }  // namespace planted

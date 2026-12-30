@@ -203,7 +203,9 @@
 # has the effect too, so the caller of that body reads a stale View (56).  A guard changes
 # the object of its Ref at the end of its scope (78), also in a callee that returns out of
 # the scope (90).  A const door gives a mutable member a new value (107), also through a
-# function that takes the object by a reference to const (115).
+# function that takes the object by a reference to const (115).  A call of a CallRef runs
+# the closure behind it, so it ends the View of the array that the closure captures (128),
+# also when a callee gets the CallRef beside the View (140).
 #
 # In the unit closure_results a closure captures the array by reference and gives a
 # View of it, so the result of the call names the storage of the array, and a read
@@ -822,6 +824,8 @@ finding ref_changes view-escape stale-borrow src/ref_changes.cpp:78:12 | borrow 
 finding ref_changes view-escape stale-borrow src/ref_changes.cpp:90:19 | borrow of items in view after a call of planted::size_under_a_guard with items
 finding ref_changes view-escape stale-borrow src/ref_changes.cpp:107:12 | borrow of cache in view after a call of planted::Cache::refill with cache
 finding ref_changes view-escape stale-borrow src/ref_changes.cpp:115:12 | borrow of cache in view after a call of planted::refill_cache with cache
+finding ref_changes view-escape stale-borrow src/ref_changes.cpp:128:12 | borrow of items in view after a call of a closure that captures items
+finding ref_changes view-escape stale-borrow src/ref_changes.cpp:140:22 | borrow of items in an argument of the call after a call of a closure that captures items
 error ref_changes src/ref_changes.cpp:24 | this use reads a borrow of items in view after a call of planted::reset_by_value with items
 error ref_changes src/ref_changes.cpp:36 | this use reads a borrow of items in view after a call of planted::reset_through with items
 error ref_changes src/ref_changes.cpp:45 | this use reads a borrow of holder.items in view after a call of planted::reset_a_member with holder
@@ -830,6 +834,8 @@ error ref_changes src/ref_changes.cpp:78 | this use reads a borrow of items in v
 error ref_changes src/ref_changes.cpp:90 | this use reads a borrow of items in view after a call of planted::size_under_a_guard with items
 error ref_changes src/ref_changes.cpp:107 | this use reads a borrow of cache in view after a call of planted::Cache::refill with cache
 error ref_changes src/ref_changes.cpp:115 | this use reads a borrow of cache in view after a call of planted::refill_cache with cache
+error ref_changes src/ref_changes.cpp:128 | this use reads a borrow of items in view after a call of a closure that captures items
+error ref_changes src/ref_changes.cpp:140 | this use reads a borrow of items in an argument of the call after a call of a closure that captures items
 
 compile closure_results src/closure_results.cpp
 flag closure_results -freflection

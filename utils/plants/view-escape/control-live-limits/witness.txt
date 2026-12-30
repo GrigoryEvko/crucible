@@ -23,13 +23,17 @@
 # limit of the same kind: a callee that can write a holder reads no object behind
 # a member of the holder, so the read of the moved-from object in inspect() gives
 # no line.  The holder is the planted header include/foundation/PlantedHolder.h.
-# The last functions pin names that the walk of the places does not follow (the
+# The next functions pin names that the walk of the places does not follow (the
 # stores of escape.cpp): the target of a static pointer (195), a reference member of a
 # local (201), a pointer behind a local pointer (208), an element of a local array of
 # pointers (214), a placement new (219), the part that a call through a function
 # pointer gives (224), std::ref (229) and std::tie (234).  Each one stores a View of a
 # local in an object that outlives it.  A line for one of them means that the walk
 # follows the name now, so the function goes into plant-stored-borrows.
+# The last functions pin changes that no closure at the call shows: an erased call of an
+# object with a call operator (253), of a member function (261) and of a function with its
+# frame (271), and a callee that takes its own View of an object beside a closure that
+# captures the object (281).
 
 compile limits src/limits.cpp
 flag limits -freflection

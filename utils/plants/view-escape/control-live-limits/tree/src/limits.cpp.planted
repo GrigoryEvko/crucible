@@ -7,16 +7,16 @@
 // member of its object, for a caller whose object outlives the source.  The mark
 // on the View of keep() states the store of its body.  A use of the whole object
 // after a callee moves one member of it is no use of the kind moved-use, because
-// each member stays a valid object.  Two Refs of one element of a run are two
-// borrows of one place, and the walk keeps no alias between two loans, so a read
-// through the second after a move through the first is no use of the kind
-// moved-use either.  A raw pointer plus an offset names an element of a run, so
-// a move through it in a callee is no event.  The C array is a quarantine line.
+// each member stays a valid object.  Two Refs of one element of a run are two borrows of
+// one place, and the walk keeps no alias between two loans, so a read through the second
+// after a move through the first is no use of the kind moved-use either.  A raw pointer plus
+// an offset names an element, so a move through it in a callee is no event.
 #include <foundation/Platform.h>
 #include <foundation/PlantedHolder.h>
 #include <foundation/PlantedTake.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/BumpArena.h>
+#include <foundation/core/CallRef.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
@@ -232,6 +232,58 @@ void store_through_a_reference_wrapper(Kept& out) noexcept {
 void store_through_a_tie(View& out) noexcept {
     Numbers const local{};
     std::tie(out) = std::tuple<View>{local.view()};
+}
+
+// A known limit: an erased call of an object that is no closure.  The call changes its own
+// object, and the walk reads no body for it: a call of an object with a call operator, of a
+// member function that bind() names, and of a function with its frame.
+struct Renewer {
+    Items items{};
+    void renew() noexcept { items = Items{}; }
+    void operator()() noexcept { items = Items{}; }
+};
+
+using Job = fc::CallRef<void() noexcept>;
+
+unsigned long view_past_an_erased_call_of_an_object() noexcept {
+    Renewer renewer{};
+    View const view = renewer.items.view();
+    Job const job{renewer};
+    job();
+    return view.size();
+}
+
+unsigned long view_past_an_erased_call_of_a_member() noexcept {
+    Renewer renewer{};
+    View const view = renewer.items.view();
+    Job const job = Job::bind<&Renewer::renew>(renewer);
+    job();
+    return view.size();
+}
+
+void renew_frame(Renewer& frame) noexcept { frame.renew(); }
+
+unsigned long view_past_an_erased_call_of_a_frame() noexcept {
+    Renewer renewer{};
+    View const view = renewer.items.view();
+    fc::ErasedCall const job = fc::ErasedCall::of<&renew_frame>(renewer);
+    job();
+    return view.size();
+}
+
+// A known limit: a callee gets an object and a closure that captures the same object.  It
+// takes its own View of the object and then runs the closure.  The body does not know that
+// the two name one object, and the call has no View.
+template <class Body>
+unsigned long size_around(Body const& body, Items const& items) noexcept {
+    View const view = items.view();
+    body();
+    return view.size();
+}
+
+unsigned long view_in_a_callee_beside_a_closure() noexcept {
+    Items items{};
+    return size_around([&items]() noexcept { items = Items{}; }, items);
 }
 
 }  // namespace planted

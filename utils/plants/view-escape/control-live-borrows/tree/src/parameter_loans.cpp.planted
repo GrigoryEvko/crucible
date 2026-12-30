@@ -2,6 +2,7 @@
 // comes before the change and is read before it, comes after the change, or names a
 // different object.
 #include <foundation/core/Array.h>
+#include <foundation/core/CallRef.h>
 #include <foundation/core/Frame.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
@@ -192,6 +193,39 @@ unsigned long read_before_the_const_door(Cache const& cache) noexcept {
 unsigned long view_past_a_const_door_that_ends_no_owner(Cache const& cache) noexcept {
     ItemsView const kept = cache.find();
     return cache.count() + kept.size();
+}
+
+// ── A CallRef of a closure ──
+
+using Job = fc::CallRef<void() noexcept>;
+
+unsigned long view_past_a_call_that_only_reads() noexcept {
+    Items items{};
+    unsigned long sum = 0;
+    auto add = [&items, &sum]() noexcept { sum += items.size(); };
+    Job const job{add};
+    ItemsView const kept = items.view();
+    job();
+    return sum + kept.size();
+}
+
+unsigned long view_past_a_call_that_changes_a_different_object() noexcept {
+    Items items{};
+    Items others{};
+    auto reset = [&others]() noexcept { others = Items{}; };
+    Job const job{reset};
+    ItemsView const kept = items.view();
+    job();
+    return kept.size();
+}
+
+unsigned long view_after_the_erased_call() noexcept {
+    Items items{};
+    auto reset = [&items]() noexcept { items = Items{}; };
+    Job const job{reset};
+    unsigned long const size = items.view().size();
+    job();
+    return size + items.view().size();
 }
 
 }  // namespace planted
