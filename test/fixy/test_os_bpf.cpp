@@ -86,6 +86,8 @@ static_assert(std::to_underlying(bpf::ProgramType::tracing) == BPF_PROG_TYPE_TRA
 static_assert(std::to_underlying(bpf::ProgramType::syscall) == BPF_PROG_TYPE_SYSCALL);
 static_assert(std::to_underlying(bpf::ExpectedAttach::raw_tracepoint) == BPF_TRACE_RAW_TP);
 static_assert(std::to_underlying(bpf::ExpectedAttach::many_functions) == BPF_TRACE_KPROBE_MULTI);
+static_assert(std::to_underlying(bpf::ExpectedAttach::function_entries) == BPF_TRACE_FENTRY_MULTI);
+static_assert(std::to_underlying(bpf::ExpectedAttach::function_exits) == BPF_TRACE_FEXIT_MULTI);
 static_assert(std::to_underlying(bpf::FunctionSide::entry) == 0);
 static_assert(std::to_underlying(bpf::FunctionSide::exit) == BPF_F_KPROBE_MULTI_RETURN);
 static_assert(std::to_underlying(bpf::UpdateFlag::any) == BPF_ANY);
@@ -158,6 +160,14 @@ static_assert(offsetof(FunctionsRecord, cnt) == offsetof(::bpf_attr, link_create
 static_assert(offsetof(FunctionsRecord, syms) == offsetof(::bpf_attr, link_create.kprobe_multi.syms));
 static_assert(offsetof(FunctionsRecord, addrs) == offsetof(::bpf_attr, link_create.kprobe_multi.addrs));
 static_assert(offsetof(FunctionsRecord, cookies) == offsetof(::bpf_attr, link_create.kprobe_multi.cookies));
+using TracingRecord = bpf::detail::TracingLinkAttributes;
+static_assert(offsetof(TracingRecord, prog_fd) == offsetof(::bpf_attr, link_create.prog_fd));
+static_assert(offsetof(TracingRecord, target_fd) == offsetof(::bpf_attr, link_create.target_fd));
+static_assert(offsetof(TracingRecord, attach_type) == offsetof(::bpf_attr, link_create.attach_type));
+static_assert(offsetof(TracingRecord, flags) == offsetof(::bpf_attr, link_create.flags));
+static_assert(offsetof(TracingRecord, ids) == offsetof(::bpf_attr, link_create.tracing_multi.ids));
+static_assert(offsetof(TracingRecord, cookies) == offsetof(::bpf_attr, link_create.tracing_multi.cookies));
+static_assert(offsetof(TracingRecord, cnt) == offsetof(::bpf_attr, link_create.tracing_multi.cnt));
 using InfoRecord = bpf::detail::ObjectInfoAttributes;
 static_assert(offsetof(InfoRecord, bpf_fd) == offsetof(::bpf_attr, info.bpf_fd));
 static_assert(offsetof(InfoRecord, info_len) == offsetof(::bpf_attr, info.info_len));
@@ -487,25 +497,37 @@ void test_refuses_names_before_the_call() {
     ::fixy::check::pass(kTest, "  test_refuses_names_before_the_call: PASSED\n");
 }
 
-// The attach to many functions refuses an empty list, a list that is too long and an
-// empty handle before any call, so this test needs no capability.
+// True when held is the error expected.  A link ends here.
+[[nodiscard]] bool is_refusal(core::Result<::fixy::Linear<bpf::LinkHandle>, Errno> held, Errno expected) noexcept {
+    return std::move(held).match(
+        [](::fixy::Linear<bpf::LinkHandle> made) noexcept {
+            bpf::LinkHandle const link = std::move(made).consume();
+            return false;
+        },
+        [expected](Errno error) noexcept { return error == expected; });
+}
+
+// Each of the two attaches to many functions refuses an empty list, a list that is too long
+// and an empty handle before any call, so this test needs no capability.
 void test_refuses_a_list_of_functions_before_the_call() {
     IoBlockCtx const ctx{eff::testing::test()};
     bpf::ProgramHandle const program{};
-    core::FixedArray<bpf::TracedFunction, bpf::kMostTracedFunctions + 1> const functions{};
-    auto const is_refused = [&](std::size_t count, Errno expected) noexcept {
-        return bpf::mint_bpf_functions_link(ctx, program.ref(), bpf::FunctionSide::entry,
-                                            functions.view().window(0, count).expect("the array holds the window"))
-            .match(
-                [](::fixy::Linear<bpf::LinkHandle> held) noexcept {
-                    bpf::LinkHandle const link = std::move(held).consume();
-                    return false;
-                },
-                [expected](Errno error) noexcept { return error == expected; });
+    core::FixedArray<bpf::TracedFunction, bpf::kMostTracedFunctions + 1> const names{};
+    core::FixedArray<bpf::TracedFunctionType, bpf::kMostTracedFunctions + 1> const types{};
+    auto const expect_refusal = [&](std::size_t count, Errno expected) noexcept {
+        auto const some_names = names.view().window(0, count).expect("the array holds the window");
+        auto const some_types = types.view().window(0, count).expect("the array holds the window");
+        for (bpf::FunctionSide const side :
+             core::FixedArray<bpf::FunctionSide, 2>{bpf::FunctionSide::entry, bpf::FunctionSide::exit}) {
+            CRUCIBLE_TEST_ASSERT(
+                kTest, is_refusal(bpf::mint_bpf_functions_link(ctx, program.ref(), side, some_names), expected));
+            CRUCIBLE_TEST_ASSERT(
+                kTest, is_refusal(bpf::mint_bpf_tracing_link(ctx, program.ref(), side, some_types), expected));
+        }
     };
-    CRUCIBLE_TEST_ASSERT(kTest, is_refused(0, Errno::einval));
-    CRUCIBLE_TEST_ASSERT(kTest, is_refused(functions.size(), Errno::e2big));
-    CRUCIBLE_TEST_ASSERT(kTest, is_refused(1, Errno::ebadf));
+    expect_refusal(0, Errno::einval);
+    expect_refusal(names.size(), Errno::e2big);
+    expect_refusal(1, Errno::ebadf);
     ::fixy::check::pass(kTest, "  test_refuses_a_list_of_functions_before_the_call: PASSED\n");
 }
 

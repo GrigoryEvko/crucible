@@ -255,6 +255,11 @@ enum class KernelFlag : std::uint8_t {
     // BPF_LINK_CREATE of a kprobe program with the attach type
     // BPF_TRACE_KPROBE_MULTI, the attach of one program to many functions.
     bpf_many_functions,
+    // BPF_LINK_CREATE of a tracing program with the attach type BPF_TRACE_FENTRY_MULTI or
+    // BPF_TRACE_FEXIT_MULTI, the attach of one program to many functions by their types.
+    // Linux 7.2.0 to 7.2.9 has it too, but there another attach to a function drops the exit
+    // programs of each call that is inside of the function.
+    bpf_traced_functions,
     // The word recursion_misses of BPF_OBJ_GET_INFO_BY_FD, the runs of a program that
     // the kernel skipped.  Linux 5.12 brought the word, and Linux 6.7 counts in it the
     // runs of a program of a tracepoint record or a kprobe too.
@@ -650,6 +655,11 @@ inline constexpr KernelVersion kBpfAtomics{5, 12, 0};
             return FlagFloor{.release = {5, 18, 0},
                              .need = FlagNeed::fallback,
                              .word = "BPF_LINK_CREATE, BPF_TRACE_KPROBE_MULTI",
+                             .fallback = "The sense hub loads one tracepoint program for each system call."};
+        case KernelFlag::bpf_traced_functions:
+            return FlagFloor{.release = {7, 2, 10},
+                             .need = FlagNeed::fallback,
+                             .word = "BPF_LINK_CREATE, BPF_TRACE_FENTRY_MULTI",
                              .fallback = "The sense hub loads one tracepoint program for each system call."};
         case KernelFlag::bpf_skipped_runs:
             return FlagFloor{.release = {6, 7, 0},

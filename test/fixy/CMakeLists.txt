@@ -10537,6 +10537,12 @@ fixy_neg_compile_test(neg_os_bpf_functions_link_ctx_lacks_block
 fixy_neg_compile_test(neg_os_bpf_functions_link_without_attach
   "no matching function for call to .mint_bpf_functions_link"
   "required for the satisfaction of .HoldsRights<Rights, fixy::os::RightSet::attach>.")
+fixy_neg_compile_test(neg_os_bpf_tracing_link_ctx_lacks_block
+  "no matching function for call to .mint_bpf_tracing_link"
+  "required for the satisfaction of .CtxFitsBpfCall<Ctx>.")
+fixy_neg_compile_test(neg_os_bpf_tracing_link_without_attach
+  "no matching function for call to .mint_bpf_tracing_link"
+  "required for the satisfaction of .HoldsRights<Rights, fixy::os::RightSet::attach>.")
 fixy_neg_compile_test(neg_os_bpf_attach_to_an_event_of_a_reader
   "no matching function for call to .attach_bpf_program"
   "required for the satisfaction of .HoldsRights<EventRights, fixy::os::RightSet::ioctl_perf>. .with EventRights = fixy::os::RightSet::read.")

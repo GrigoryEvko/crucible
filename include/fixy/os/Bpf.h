@@ -18,6 +18,8 @@
 //   mint_bpf_functions_link(ctx, program, side, functions)   the attach of one
 //                       kprobe program to the entry or to the exit of many
 //                       functions of the kernel, in one step (BPF_LINK_CREATE)
+//   mint_bpf_tracing_link(ctx, program, side, functions)   the same attach of one
+//                       tracing program, by the type ids of the functions
 //   read_bpf_program_runs(ctx, program)     the runs of a program that the kernel
 //                       skipped (BPF_OBJ_GET_INFO_BY_FD)
 //   attach_bpf_program(ctx, program, event)   the attach of a program to a perf
@@ -169,13 +171,16 @@ enum class ProgramType : std::uint32_t {
 };
 
 // The attach type that a program states at its load: enum bpf_attach_type
-// of the kernel.  A tracing program of a raw tracepoint states raw_tracepoint, a
-// kprobe program of many functions states many_functions, and each other program of
-// the door states none.
+// of the kernel.  A tracing program of a raw tracepoint states raw_tracepoint, and one of
+// many functions states the side of them, function_entries or function_exits.  A kprobe
+// program of many functions states many_functions, and each other program of the door
+// states none.
 enum class ExpectedAttach : std::uint32_t {
     none = 0,
     raw_tracepoint = 23,
     many_functions = 42,
+    function_entries = 59,
+    function_exits = 60,
 };
 
 // The side of a function on which a program of many functions runs: the flags of
@@ -194,6 +199,14 @@ enum class AttachCookie : std::uint64_t {
 // and its cookie.
 struct TracedFunction final {
     ::foundation::core::CText name{""};
+    AttachCookie cookie{0};
+};
+
+// One function of a tracing program of many functions: its id in the types of the kernel,
+// and its cookie.
+struct TracedFunctionType final {
+    ::fixy::btf::TypeId function{0};
+    std::uint32_t pad_after_function = 0;
     AttachCookie cookie{0};
 };
 
@@ -352,6 +365,19 @@ struct FunctionsLinkAttributes final {
     std::uint64_t syms = 0;
     std::uint64_t addrs = 0;
     std::uint64_t cookies = 0;
+};
+
+// The part of union bpf_attr of BPF_LINK_CREATE for a tracing program of many functions.
+// ids and cookies are the addresses of two arrays of cnt entries.
+struct TracingLinkAttributes final {
+    std::uint32_t prog_fd = 0;
+    std::uint32_t target_fd = 0;
+    std::uint32_t attach_type = 0;
+    std::uint32_t flags = 0;
+    std::uint64_t ids = 0;
+    std::uint64_t cookies = 0;
+    std::uint32_t cnt = 0;
+    std::uint32_t pad_after_cnt = 0;
 };
 
 // The part of union bpf_attr of BPF_OBJ_GET_INFO_BY_FD.  The kernel writes the count of
@@ -1032,6 +1058,45 @@ mint_bpf_functions_link(Ctx const& ctx, ProgramRef<Rights> program, FunctionSide
         .cnt = count,
         .syms = detail::address_of_bytes_(::foundation::core::detail::storage_of_run_(names.view())),
         .cookies = detail::address_of_bytes_(::foundation::core::detail::storage_of_run_(cookies.view()))};
+    auto const key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::bpf>(ctx);
+    return MakeDoor_<::fixy::os::kind::BpfLink, ::fixy::os::RightSet::none>::make(key, detail::kLinkCreate,
+                                                                                  detail::bytes_of_(attributes));
+}
+
+// Attaches a tracing program to one side of each function of functions, in one step.  The
+// load of the program stated the same side: function_entries or function_exits.  The
+// attach, its end and its refusals are the ones of mint_bpf_functions_link.
+//
+// The kernel calls the program from the function itself, so a function with no program
+// pays nothing, and the attach leaves no memory for each thread.  It runs the program with
+// preemption on, and it skips and counts each run of a program that is busy on its CPU
+// (read_bpf_program_runs).  A call that is inside of a function at the attach runs no exit
+// program.  Linux 7.2 has this attach.  Up to Linux 7.2.9, another attach to a function
+// also drops the exit programs of each call that is inside of it, with no count.
+// Complexity: linear in the functions.
+template <eff::IsCtx Ctx, ::fixy::os::RightSet Rights>
+    requires CtxFitsBpfAttach<Ctx, Rights>
+[[nodiscard]] inline ::foundation::core::Result<Linear<LinkHandle>, ::foundation::os::Errno>
+mint_bpf_tracing_link(Ctx const& ctx, ProgramRef<Rights> program, FunctionSide side,
+                      ::foundation::core::View<TracedFunctionType const> functions) noexcept {
+    if (functions.is_empty()) return ::foundation::core::err(::foundation::os::Errno::einval);
+    ::foundation::core::FixedList<std::uint32_t, kMostTracedFunctions> ids{};
+    ::foundation::core::FixedList<std::uint64_t, kMostTracedFunctions> cookies{};
+    for (TracedFunctionType const& traced : functions) {
+        bool const is_kept =
+            ids.append(traced.function.raw()).is_ok() && cookies.append(std::to_underlying(traced.cookie)).is_ok();
+        if (!is_kept) return ::foundation::core::err(::foundation::os::Errno::e2big);
+    }
+    CRUCIBLE_TRY(count, detail::kernel_count_(ids.size()));
+    CRUCIBLE_TRY(descriptor, detail::descriptor_word_(program));
+    ExpectedAttach const attach =
+        side == FunctionSide::entry ? ExpectedAttach::function_entries : ExpectedAttach::function_exits;
+    detail::TracingLinkAttributes const attributes{
+        .prog_fd = descriptor,
+        .attach_type = std::to_underlying(attach),
+        .ids = detail::address_of_bytes_(::foundation::core::detail::storage_of_run_(ids.view())),
+        .cookies = detail::address_of_bytes_(::foundation::core::detail::storage_of_run_(cookies.view())),
+        .cnt = count};
     auto const key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::bpf>(ctx);
     return MakeDoor_<::fixy::os::kind::BpfLink, ::fixy::os::RightSet::none>::make(key, detail::kLinkCreate,
                                                                                   detail::bytes_of_(attributes));
