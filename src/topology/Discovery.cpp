@@ -148,6 +148,8 @@ parse_lspci_text_(TextView input, DefaultDiscoverySnapshot& snapshot) noexcept {
 
 // The parser of the information of ethtool: it refuses a node index past the
 // snapshot and an empty text, and it keeps each field in the fact of the node.
+// ethtool writes each of the three lines for each device, so a text that lacks
+// one gives the outcome Partial.
 [[nodiscard]] CRUCIBLE_NOINLINE ::fixy::Result<DiscoverySourceStatus, DiscoveryError>
 parse_ethtool_info_text_(TextView input, DefaultDiscoverySnapshot& snapshot, std::uint16_t node_index) noexcept {
     if (node_index >= snapshot.node_count()) {
@@ -158,30 +160,39 @@ parse_ethtool_info_text_(TextView input, DefaultDiscoverySnapshot& snapshot, std
     }
 
     std::uint16_t records = 0;
-    TextView driver{};
-    TextView firmware{};
-    TextView bus{};
+    ::fixy::Option<TextView> driver{};
+    ::fixy::Option<TextView> firmware{};
+    ::fixy::Option<TextView> bus{};
     while (input.size() != 0) {
         text::Field const field = split_key_value(text::take_line(input));
         if (field.key == "driver") {
-            driver = field.value;
+            driver = ::fixy::some(field.value);
             ++records;
         } else if (field.key == "firmware-version") {
-            firmware = field.value;
+            firmware = ::fixy::some(field.value);
             ++records;
         } else if (field.key == "bus-info") {
-            bus = field.value;
+            bus = ::fixy::some(field.value);
             ++records;
         }
     }
 
     // Each field is a record.  A field with a text that a fact does not keep
-    // counts as refused, and the fact keeps the text that it held.
+    // counts as refused, and the fact keeps the text that it held.  The fact
+    // also keeps the text that it held for a line that the input does not have,
+    // and for a line of the bus with no text.
     DiscoveryNodeFact fact = *snapshot.node_facts().get(node_index).expect("the node index is below the node count");
     std::uint16_t admitted = records;
-    if (!copy_into(driver, fact.driver)) --admitted;
-    if (!copy_into(firmware, fact.firmware)) --admitted;
-    if (bus.size() != 0 && !copy_into(bus, fact.bus_info)) --admitted;
+    for (TextView const name : driver) {
+        if (!copy_into(name, fact.driver)) --admitted;
+    }
+    for (TextView const version : firmware) {
+        if (!copy_into(version, fact.firmware)) --admitted;
+    }
+    for (TextView const address : bus) {
+        if (address.size() != 0 && !copy_into(address, fact.bus_info)) --admitted;
+    }
+    bool const has_each_line = driver.is_some() && firmware.is_some() && bus.is_some();
     CRUCIBLE_TRY(_, snapshot.update_node(node_index, fact));
     DiscoveryOutcome outcome = DiscoveryOutcome::Complete;
     DiscoveryError error = DiscoveryError::EmptyInput;
@@ -191,6 +202,9 @@ parse_ethtool_info_text_(TextView input, DefaultDiscoverySnapshot& snapshot, std
     } else if (admitted != records) {
         outcome = DiscoveryOutcome::Partial;
         error = DiscoveryError::MalformedRecord;
+    } else if (!has_each_line) {
+        outcome = DiscoveryOutcome::Partial;
+        error = DiscoveryError::MissingRequiredField;
     }
     DiscoverySourceStatus status{
         .source = DiscoverySource::EthtoolInfo,
@@ -204,7 +218,11 @@ parse_ethtool_info_text_(TextView input, DefaultDiscoverySnapshot& snapshot, std
 }
 
 // The parser of the features of ethtool: it refuses an empty text, and it
-// gives the set of the features that the text turns on.
+// gives the set of the features that the text turns on.  The first word of a
+// value is the state of the feature.  The words after it tell why the state
+// differs from the wish of the user ("off [requested on]") or that it cannot
+// change ("off [fixed]").  The hash of a received frame (receive-hashing) is
+// the feature that spreads the frames over the receive queues.
 [[nodiscard]] CRUCIBLE_NOINLINE ::fixy::Result<::fixy::Bits<cog::NicFeature>, DiscoveryError>
 parse_ethtool_features_text_(TextView input) noexcept {
     if (text::trim(input).size() == 0) {
@@ -213,20 +231,20 @@ parse_ethtool_features_text_(TextView input) noexcept {
     ::fixy::Bits<cog::NicFeature> bits{};
     while (input.size() != 0) {
         text::Field const field = split_key_value(text::take_line(input));
-        if (!text::contains_ignoring_case(field.value, "on")) {
+        if (text::first_word(field.value) != "on") {
             continue;
         }
-        if (text::contains_ignoring_case(field.key, "tcp-segmentation-offload")) {
+        if (field.key == "tcp-segmentation-offload") {
             bits.set(cog::NicFeature::Tso);
-        } else if (text::contains_ignoring_case(field.key, "generic-segmentation-offload")) {
+        } else if (field.key == "generic-segmentation-offload") {
             bits.set(cog::NicFeature::Gso);
-        } else if (text::contains_ignoring_case(field.key, "generic-receive-offload")) {
+        } else if (field.key == "generic-receive-offload") {
             bits.set(cog::NicFeature::Gro);
-        } else if (text::contains_ignoring_case(field.key, "large-receive-offload")) {
+        } else if (field.key == "large-receive-offload") {
             bits.set(cog::NicFeature::Lro);
-        } else if (text::contains_ignoring_case(field.key, "rx-vlan-offload")) {
+        } else if (field.key == "receive-hashing") {
             bits.set(cog::NicFeature::Rss);
-        } else if (text::contains_ignoring_case(field.key, "hw-tc-offload")) {
+        } else if (field.key == "hw-tc-offload") {
             bits.set(cog::NicFeature::TcEbpf);
         }
     }

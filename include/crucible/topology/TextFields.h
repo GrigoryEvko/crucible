@@ -1,7 +1,7 @@
 #pragma once
 
 // The reads of the text that a host tool reports: lines, fields of a line,
-// and decimal numbers.  Each function borrows the characters of a TextView of
+// words, and decimal numbers.  Each function borrows the characters of a TextView of
 // the base, so a result lives as long as the text that it reads.
 //
 // A field is a key and a value at the two sides of the first separator of a
@@ -152,6 +152,40 @@ struct Field {
         ++length;
     }
     return head(trimmed, length);
+}
+
+// The first word of rest.  rest then holds the text after that word.  A rest
+// with no word gives no character.  Complexity: linear in the characters that
+// it takes.
+[[nodiscard]] constexpr ::fixy::TextView take_word(::fixy::TextView& rest) noexcept {
+    std::size_t first = 0;
+    std::size_t end = 0;
+    for (char const character : rest) {
+        if (!is_space(character)) {
+            ++end;
+            continue;
+        }
+        if (end != first) {
+            break;
+        }
+        ++first;
+        end = first;
+    }
+    ::fixy::TextView const word = rest.window(first, end - first).value_or(::fixy::TextView{});
+    rest = tail(rest, end);
+    return word;
+}
+
+// The text after the first word that is key, or no value when no word of the
+// text is key.  Complexity: linear in the characters.
+[[nodiscard]] constexpr ::fixy::Option<::fixy::TextView> after_word(::fixy::TextView text,
+                                                                    ::fixy::TextView key) noexcept {
+    for (::fixy::TextView word = take_word(text); word.size() != 0; word = take_word(text)) {
+        if (word == key) {
+            return ::fixy::some(text);
+        }
+    }
+    return ::fixy::none;
 }
 
 // The bytes per second of a line rate such as "100G" or "25000M", or the

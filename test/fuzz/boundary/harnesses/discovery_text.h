@@ -16,7 +16,9 @@ namespace crucible::fuzz::boundary {
 
 [[nodiscard]] inline SeedList seeds_discovery_text() noexcept {
     constexpr ::fixy::FixedArray<::fixy::TextView, 4> kTexts{
-        ::fixy::TextView{"-[0000:00]-+-00.0\n           +-01.0-[01]----00.0\n           \\-02.0\n"},
+        ::fixy::TextView{"Slot:\t00:00.0\nClass:\tHost bridge\nVendor:\tIntel Corporation\nDevice:\tRoot Port\n\n"
+                         "Slot:\t65:00.0\nClass:\tEthernet controller\nVendor:\tMellanox Technologies\n"
+                         "Device:\tConnectX-6 Dx\n"},
         ::fixy::TextView{"driver: mlx5_core\nversion: 6.1\nfirmware-version: 22.39.1002\nbus-info: 0000:65:00.0\n"},
         ::fixy::TextView{
             "tcp-segmentation-offload: on\ngeneric-receive-offload: on\nlarge-receive-offload: off [fixed]\n"},

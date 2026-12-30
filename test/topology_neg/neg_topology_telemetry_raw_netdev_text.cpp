@@ -7,7 +7,7 @@
 #include <crucible/topology/Telemetry.h>
 
 int main() {
-    auto parsed = crucible::topology::parse_netdev_counters("rx_bytes: 1\n");
+    auto parsed = crucible::topology::parse_netdev_counters("rx_bytes: 1\n", "eth0");
     (void)parsed;
     return 0;
 }

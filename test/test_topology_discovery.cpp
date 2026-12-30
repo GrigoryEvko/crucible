@@ -129,10 +129,14 @@ static void test_ethtool_features_and_lldp() {
     CRUCIBLE_TEST_ASSERT(kTest, element_at(snapshot.nodes(), local_idx).firmware_revision.value()
                                     == topology::stable_discovery_hash(::fixy::TextView{"22.39.1002"}));
 
-    constexpr ::fixy::TextView features = "tcp-segmentation-offload: on\n"
+    // Lines of "ethtool -k" of ethtool 7.2.
+    constexpr ::fixy::TextView features = "Features for eth0:\n"
+                                          "tcp-segmentation-offload: on\n"
+                                          "\ttx-tcp-segmentation: on\n"
                                           "generic-segmentation-offload: on\n"
                                           "generic-receive-offload: on\n"
-                                          "large-receive-offload: off\n"
+                                          "large-receive-offload: off [fixed]\n"
+                                          "receive-hashing: on [fixed]\n"
                                           "tls-hw-tx-offload: on\n"
                                           "hw-tc-offload: on\n";
     auto const bits = topology::parse_ethtool_features(topology::tag_external_discovery_text(features))
@@ -141,10 +145,23 @@ static void test_ethtool_features_and_lldp() {
     CRUCIBLE_TEST_ASSERT(kTest, bits.test(cog::NicFeature::Gso));
     CRUCIBLE_TEST_ASSERT(kTest, bits.test(cog::NicFeature::Gro));
     CRUCIBLE_TEST_ASSERT(kTest, !bits.test(cog::NicFeature::Lro));
+    CRUCIBLE_TEST_ASSERT(kTest, bits.test(cog::NicFeature::Rss));
     CRUCIBLE_TEST_ASSERT(kTest, bits.test(cog::NicFeature::TcEbpf));
     // The input also sets tls-hw-tx-offload to on.  No NicFeature names that
-    // key, so the parser sets only the four bits above.
-    CRUCIBLE_TEST_ASSERT(kTest, bits.popcount() == 4);
+    // key, so the parser sets only the five bits above.
+    CRUCIBLE_TEST_ASSERT(kTest, bits.popcount() == 5);
+
+    // The state is the first word of a value.  A feature that is off holds "on"
+    // in the wish of the user, and the VLAN tag of a received frame has no bit.
+    constexpr ::fixy::TextView refused = "Features for eth0:\n"
+                                         "tcp-segmentation-offload: off [requested on]\n"
+                                         "generic-receive-offload: on [requested off]\n"
+                                         "rx-vlan-offload: on\n"
+                                         "receive-hashing: off [fixed]\n";
+    auto const kept = topology::parse_ethtool_features(topology::tag_external_discovery_text(refused))
+                          .expect("the feature list parses");
+    CRUCIBLE_TEST_ASSERT(kTest, kept.test(cog::NicFeature::Gro));
+    CRUCIBLE_TEST_ASSERT(kTest, kept.popcount() == 1);
 
     constexpr ::fixy::TextView lldp = "Interface: eth0\n"
                                       "LineRate: 100G\n"
@@ -160,6 +177,51 @@ static void test_ethtool_features_and_lldp() {
     CRUCIBLE_TEST_ASSERT(kTest, edge.kind == topology::LinkKind::Ethernet);
     CRUCIBLE_TEST_ASSERT(kTest, edge.bandwidth_bytes_per_sec.value() == 12500000000ull);
     ::fixy::check::pass(kTest, "  test_ethtool_features_and_lldp:       PASSED\n");
+}
+
+// A line of "ethtool -i" that the text does not have leaves the text of the
+// fact, and the status tells that the text was not whole.  A firmware line with
+// no text, as the driver virtio_net gives it, clears the firmware.
+static void test_ethtool_info_with_absent_and_empty_lines() {
+    eff::ColdInitCtx ctx{::foundation::effects::testing::init()};
+    auto snapshot = topology::mint_discovery_snapshot(ctx);
+    std::uint16_t const local_idx =
+        snapshot.add_node(local_port_fact()).expect("an empty snapshot has room for a node");
+    auto const read_info = [&snapshot, local_idx](::fixy::TextView info) {
+        return topology::parse_ethtool_info(topology::tag_external_discovery_text(info), snapshot, local_idx)
+            .expect("the driver info parses");
+    };
+
+    auto const whole = read_info("driver: mlx5_core\n"
+                                 "version: 7.2.15\n"
+                                 "firmware-version: 22.39.1002\n"
+                                 "expansion-rom-version: \n"
+                                 "bus-info: 0000:65:00.0\n");
+    CRUCIBLE_TEST_ASSERT(kTest, whole.outcome == topology::DiscoveryOutcome::Complete);
+    CRUCIBLE_TEST_ASSERT(kTest, whole.records_seen == 3 && whole.records_admitted == 3);
+
+    auto const cut = read_info("driver: mlx5_core\n"
+                               "version: 7.2.15\n");
+    CRUCIBLE_TEST_ASSERT(kTest, cut.outcome == topology::DiscoveryOutcome::Partial);
+    CRUCIBLE_TEST_ASSERT(kTest, cut.error == topology::DiscoveryError::MissingRequiredField);
+    CRUCIBLE_TEST_ASSERT(kTest, element_at(snapshot.node_facts(), local_idx).firmware.value().view()
+                                    == ::fixy::TextView{"22.39.1002"});
+
+    auto const no_driver = read_info("bus-info: 0000:65:00.1\n");
+    CRUCIBLE_TEST_ASSERT(kTest, no_driver.outcome == topology::DiscoveryOutcome::Partial);
+    CRUCIBLE_TEST_ASSERT(kTest, element_at(snapshot.node_facts(), local_idx).driver.value().view()
+                                    == ::fixy::TextView{"mlx5_core"});
+
+    auto const no_firmware = read_info("driver: virtio_net\n"
+                                       "version: 1.0.0\n"
+                                       "firmware-version: \n"
+                                       "expansion-rom-version: \n"
+                                       "bus-info: 0000:05:00.0\n");
+    CRUCIBLE_TEST_ASSERT(kTest, no_firmware.outcome == topology::DiscoveryOutcome::Complete);
+    CRUCIBLE_TEST_ASSERT(kTest, element_at(snapshot.node_facts(), local_idx).firmware.value().size() == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, element_at(snapshot.node_facts(), local_idx).bus_info.value().view()
+                                    == ::fixy::TextView{"0000:05:00.0"});
+    ::fixy::check::pass(kTest, "  test_ethtool_info_with_absent_and_empty_lines: PASSED\n");
 }
 
 static void test_lldp_record_state_reset() {
@@ -431,6 +493,7 @@ int main() {
     test_enum_names_come_from_reflection();
     test_lspci_and_graph_materialization();
     test_ethtool_features_and_lldp();
+    test_ethtool_info_with_absent_and_empty_lines();
     test_lldp_record_state_reset();
     test_lldp_line_rate_past_64_bits();
     test_graceful_empty_live_discovery();

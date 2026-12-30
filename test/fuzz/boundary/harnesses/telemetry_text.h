@@ -16,9 +16,10 @@ namespace crucible::fuzz::boundary {
 [[nodiscard]] inline SeedList seeds_telemetry_text() noexcept {
     constexpr ::fixy::FixedArray<::fixy::TextView, 3> kTexts{
         ::fixy::TextView{"Inter-|   Receive\n face |bytes packets\n  eth0: 100 2 0 0 0 0 0 0 200 4 0 0 0 0 0 0\n"},
-        ::fixy::TextView{"qdisc fq 0: root refcnt 2\n backlog 0b 0p requeues 0\n"},
-        ::fixy::TextView{
-            "net.core.rmem_max = 212992\nnet.core.wmem_max = 212992\nnet.ipv4.tcp_congestion_control = bbr\n"},
+        ::fixy::TextView{"qdisc fq 0: root refcnt 2\n Sent 9 bytes 1 pkt (dropped 0, overlimits 0 requeues 0) \n"
+                         " backlog 4Kb 7p requeues 0\n"},
+        ::fixy::TextView{"net.core.rmem_max = 212992\nnet.core.wmem_max = 212992\nnet.core.busy_poll = 0\n"
+                         "net.ipv4.tcp_rmem = 4096\t131072\t6291456\nnet.ipv4.tcp_wmem = 4096\t16384\t4194304\n"},
     };
     SeedList seeds = empty_seed_list();
     std::uint8_t which = 0;
@@ -41,7 +42,7 @@ inline void run_telemetry_text(::fixy::View<std::byte const> bytes) noexcept {
     const auto text = topology::tag_external_telemetry_text(owned.view());
     switch (which % 3) {
         case 0:
-            (void)topology::parse_netdev_counters(text);
+            (void)topology::parse_netdev_counters(text, "eth0");
             break;
         case 1:
             (void)topology::parse_qdisc_backlog(text);

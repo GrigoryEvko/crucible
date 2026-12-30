@@ -62,6 +62,7 @@ struct QdiscBacklog {
 struct SysctlSnapshot {
     std::uint64_t rmem_max_bytes = 0;
     std::uint64_t wmem_max_bytes = 0;
+    // Zero on a kernel that does not poll.
     std::uint32_t busy_poll_us = 0;
     std::uint32_t tcp_rmem_max_bytes = 0;
     std::uint32_t tcp_wmem_max_bytes = 0;
@@ -125,12 +126,29 @@ concept CtxFitsNicTelemetryRead =
     return ::fixy::mint_tagged<::fixy::tags::source::KernelTelemetry>(sample);
 }
 
-[[nodiscard]] ::fixy::Result<DeclaredNetdevCounters, NicTelemetryError>
-parse_netdev_counters(ExternalTelemetryText text) noexcept;
+// Each of the three parsers refuses a text that lacks a value that its source
+// always writes, so a text that is cut gives an error and no zero.  The error is
+// EmptyInput for a text with no word, MissingRequiredField for a value that the
+// text does not hold, and MalformedRecord for a value that is no number of its
+// form.
 
+// The counters of the network device with the name device.  The text is the
+// table of /proc/net/dev.
+[[nodiscard]] ::fixy::Result<DeclaredNetdevCounters, NicTelemetryError>
+parse_netdev_counters(ExternalTelemetryText table, ::fixy::TextView device) noexcept;
+
+// The backlog of the first queueing discipline of the text.  The text is the
+// output of "tc -s qdisc show dev DEVICE".  tc writes the root discipline of the
+// device first, so the counts are those of the root.
 [[nodiscard]] ::fixy::Result<DeclaredQdiscBacklog, NicTelemetryError>
 parse_qdisc_backlog(ExternalTelemetryText text) noexcept;
 
+// The limits of the socket windows.  The text is the output of sysctl for the
+// keys net.core.busy_poll, net.core.rmem_max, net.core.wmem_max,
+// net.ipv4.tcp_rmem and net.ipv4.tcp_wmem, in any order and between other keys.
+// Only net.core.busy_poll can be absent, because a kernel that is built with no
+// busy polling does not have it.  Its value is then zero.  Ask sysctl for this
+// key first, so that a text that is cut lacks one of the others.
 [[nodiscard]] ::fixy::Result<DeclaredSysctlSnapshot, NicTelemetryError>
 parse_sysctl_snapshot(ExternalTelemetryText text) noexcept;
 
