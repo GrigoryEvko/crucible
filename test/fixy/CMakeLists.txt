@@ -11536,6 +11536,9 @@ fixy_test(test_thread_door_holders)
 # the holders of its owner, with the shape of the record kernel of the vessel.
 fixy_test(test_dispatch_door)
 fixy_test(test_os_owned_thread)
+# test_os_start_report lets a thread tell its start, a refusal and nothing, and the
+# starter waits for each one.
+fixy_test(test_os_start_report)
 # The block of a frame at the raw release door of foundation/core/Heap.h.  The name
 # is the symbol of the door, so a door with another signature fails the test.
 fixy_test(test_owned_thread_secret)

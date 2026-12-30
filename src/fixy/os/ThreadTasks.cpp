@@ -12,6 +12,7 @@
 #include <fixy/os/RawThread.h>
 #include <fixy/os/Sched.h>
 #include <fixy/os/Signal.h>
+#include <fixy/os/StartReport.h>
 #include <foundation/NoObject.h>
 #include <foundation/alloc/Outbox.h>
 #include <foundation/alloc/Root.h>
@@ -35,8 +36,9 @@ namespace fixy::thread::detail {
 
 // The calls that the door issues with no context: the read of the policy of
 // the starter at each start, the wait and the wake of a start gate (the wait
-// at a start gate of fixy/os/ThreadTasks.h), and the name and the timer slack of
-// a thread at its start.  The keys come from this grant set.
+// at a start gate of fixy/os/ThreadTasks.h), the wake at the end of a thread that
+// kept a report (fixy/os/StartReport.h), and the name and the timer slack of a
+// thread at its start.  The keys come from this grant set.
 using start_syscall_atoms =
     ::foundation::reflect::Pack<::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::sched_getattr>,
                                 ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::futex>,
@@ -328,3 +330,57 @@ run_in_fork_child_(void (*hook)() noexcept) noexcept {
 }
 
 }  // namespace fixy::thread::detail
+
+// The bodies of the report of a started thread (fixy/os/StartReport.h).
+namespace fixy::thread {
+
+void StartReport::rearm() const noexcept {
+    error_.store_release(::foundation::os::Errno::ecanceled);
+    word_.store_release(Word::silent);
+}
+
+bool StartReport::keep_(::fixy::futex::FutexKey key) const noexcept {
+    ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> const kept =
+        ::foundation::os::run_last_at_thread_exit(end_);
+    for (::foundation::os::Errno const error : kept.err())
+        tell_(key, Word::refused, error);
+    return kept.is_ok();
+}
+
+// Only the started thread tells, so no word comes between the test and the store.
+void StartReport::tell_(::fixy::futex::FutexKey key, Word word, ::foundation::os::Errno error) const noexcept {
+    Word const seen = word_.load_acquire();
+    if (seen != Word::silent && seen != Word::awaited) return;
+    error_.store_release(error);
+    if (word_.exchange_acq_rel(word) != Word::awaited) return;
+    static_cast<void>(::fixy::futex::detail::wake_waiters(key, word_, ::fixy::futex::detail::kAllWaiters)
+                          .expect("the kernel wakes the starter that sleeps at the report of its thread"));
+}
+
+void StartReport::wait_(::fixy::futex::FutexKey key) const noexcept {
+    // The two bodies capture the word and not the report, which holds an erased
+    // call (StoresNoBorrowOutside of foundation/core/CaptureStore.h).
+    auto const is_told = [&word = word_]() noexcept {
+        Word const seen = word.load_acquire();
+        return seen == Word::started || seen == Word::refused;
+    };
+    auto const park = [&word = word_, key]() noexcept {
+        static_cast<void>(word.try_move_acq_rel(Word::silent, Word::awaited));
+        ::fixy::futex::detail::wait_on(key, word, Word::awaited, ::foundation::core::none)
+            .match([](::fixy::futex::WaitEnd) noexcept {},
+                   [](::foundation::os::Errno error) noexcept {
+                       ::foundation::core::fatal("a starter cannot sleep at the report of its thread: the futex wait "
+                                                 "failed with the error {}",
+                                                 static_cast<int>(error));
+                   });
+        return ::foundation::os::ParkOutcome::woke;
+    };
+    static_cast<void>(::foundation::os::WaitEngine::spin_then_park(
+        ::foundation::os::detail::process_wait_facts.read_budget(), is_told, park));
+}
+
+void StartReport::tell_the_end_(StartReport& report) noexcept {
+    report.tell_(detail::gate_futex_key(), Word::refused, ::foundation::os::Errno::ecanceled);
+}
+
+}  // namespace fixy::thread
