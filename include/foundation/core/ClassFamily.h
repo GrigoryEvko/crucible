@@ -4,7 +4,7 @@
 // and a member of the base that names the class of each object.
 //
 //   family_base{}                      the mark of the base class of a family
-//                                      (foundation/core/TypeParts.h)
+//                                      (foundation/reflect/FamilyStatement.h)
 //   ClassFamily<&Base::tag, own, rows...>
 //                                      the statement of the family: the
 //                                      pointer to the tag member, the tag of an
@@ -80,7 +80,9 @@
 //   member class.  So the kept parts of a class with the mark list each member
 //   class after its own members (list_family_members_ of
 //   foundation/core/TypeParts.h), and each walk of a gate reads the parts of
-//   each member class where it reaches the base.
+//   each member class where it reaches the base.  The base also moves to a
+//   thread, and is read and written there, only as each member class does
+//   (rule 9 of foundation/Transfer.h).
 //
 // Cost
 //   The check of a statement is one variable template for each base in a

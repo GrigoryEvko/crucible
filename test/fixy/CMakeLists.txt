@@ -11500,6 +11500,9 @@ fixy_neg_compile_test(neg_spawn_grain_loop_element_keeps_a_ref
 fixy_neg_compile_test(neg_spawn_parallel_for_body_waits_on_an_atomic
   "mint_parallel_for: the body captures `word` .field __word, type foundation::core::Atomic<int>&.*a body that waits there for a sibling never ends"
   "write it into the part that the loop lends the body.  Count progress in a ShardedTally .* give a loop waiting_parts")
+fixy_neg_compile_test(neg_spawn_parallel_for_body_waits_in_a_class_family
+  "mint_parallel_for: the body captures `shape` .field __shape, type const class_family_rig::Shape<class_family_rig::Flagged>&"
+  "a body that waits there for a sibling never ends.* The first part that refuses it: foundation::core::Atomic<int>")
 fixy_neg_compile_test(neg_spawn_parallel_for_body_owns_a_ref_of_an_atomic
   "mint_parallel_for: the body captures `signal` .field __signal, type const foundation::core::Ref<foundation::core::Atomic<int>"
   "a body that waits there for a sibling never ends")
@@ -11710,6 +11713,14 @@ fixy_neg_compile_test(neg_thread_run_beside_holds_a_prefix
 fixy_neg_compile_test(neg_thread_two_bodies_append_to_a_live_list
   "static assertion failed: run_joined: the body captures .proof. \\(field [_a-z]+, type const foundation::SoleWriterProof<LogWriter, AppendRole>&\\)"
   "Two threads read it at the same time, and its type is not Shareable")
+# A borrow of the base of a class family can name an object of each member class, so the
+# base is Shareable and Synchronized only when each member class is.
+fixy_neg_compile_test(neg_thread_joined_body_reads_a_class_family
+  "static assertion failed: run_joined: the body captures .shape. \\(field [_a-z]+, type const class_family_rig::Shape<class_family_rig::Cached>&\\)"
+  "its type is not Shareable.* The first part that refuses it: class_family_rig::Cached")
+fixy_neg_compile_test(neg_thread_joined_body_writes_a_class_family
+  "static assertion failed: run_joined: the body captures .shape. \\(field [_a-z]+, type class_family_rig::Shape<class_family_rig::Cached>&\\)"
+  "a write through this reference that is not const races.* The first part that refuses it: int")
 fixy_neg_compile_test(neg_thread_run_beside_each_writes_a_plain_int
   "static assertion failed: run_beside_each: the body captures .count. \\(field [_a-z]+, type int&\\)"
   "The caller runs at the same time as the body")

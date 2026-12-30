@@ -91,12 +91,20 @@
 //        the usual case.  A member declared mutable makes the class not
 //        Shareable, unless two threads can write the member at the same time,
 //        because a read through a reference to const can write it.
+//     9. The base class of a class family with a tag holds a property when each
+//        member class of the family holds it too (foundation/core/ClassFamily.h).
+//        A borrow of the base can name an object of each member class, and the
+//        doors of the family give that object back.  The rule adds to the
+//        others, also to a statement of the base.  The base subobject of a
+//        member class is no such place, because the class of its object is
+//        known.
 //
 // Shared write
 //     T is Synchronized when T is a class that states synchronized{}, a cell
 //     of a payload that is Sendable, such as the Atomic of the base, an array
 //     of such a type, or a class whose each base and each member is
-//     Synchronized or is const and Shareable.  A statement of shareable{}
+//     Synchronized or is const and Shareable.  For the base class of a class
+//     family, each member class is Synchronized too (rule 9).  A statement of shareable{}
 //     gives no shared write: the walk reads the parts of such a class as it
 //     reads the parts of each other class.  A class that states
 //     thread_bound{} is not Synchronized.  No write reaches a const member, so
@@ -421,6 +429,7 @@
 #include <foundation/BorrowStatement.h>
 #include <foundation/Linear.h>
 #include <foundation/reflect/Annotation.h>
+#include <foundation/reflect/FamilyStatement.h>
 #include <foundation/reflect/Members.h>
 #include <foundation/reflect/TypeComponents.h>
 
@@ -566,10 +575,13 @@ namespace detail {
 // class holds an object of it.  An incomplete part holds only what its
 // statement gives (the opaque types).  A tag is a type argument that rule 8
 // reads.  An incomplete tag holds each property, because no value of it can
-// be inside the class: a tag type is the usual case.
+// be inside the class: a tag type is the usual case.  A base subobject is the
+// base part of an object whose class the walk reads.  So it is no object of
+// another member class of a family that the base states (rule 9).
 enum class Reach : unsigned char {
     Part = 0,
     Tag = 1,
+    BaseSubobject = 2,
 };
 
 // One question of the walk: one property of one type.
@@ -611,15 +623,44 @@ public:
 
     [[nodiscard]] consteval bool is_empty() const noexcept { return size_ == 0; }
 
-    // True when the list holds a goal of the same type and property.  The scan
-    // reads the members of the list one time, because each read of a member in
-    // a constant evaluation counts as some operations.
+    // What a walk still has to read for a goal of its visited list.
+    enum class Left : unsigned char {
+        Nothing = 0,
+        // The walk read the class as a base subobject or as a tag, and the goal
+        // is a part.  So only the member classes of its family are left (rule 9).
+        Family = 1,
+        WholeClass = 2,
+    };
+
+    // Enters the goal into the visited list of a walk, and tells what is left to
+    // read for it.  The scan reads the members of the list one time, because each
+    // read of a member in a constant evaluation counts as some operations.
+    [[nodiscard]] consteval Left enter(Goal goal) {
+        Goal* const goals = goals_;
+        std::size_t const size = size_;
+        std::meta::info const type = goal.type;
+        for (std::size_t index = 0; index < size; ++index) {
+            if (goals[index].type != type || goals[index].property != goal.property) continue;
+            if (goal.reach != Reach::Part || goals[index].reach == Reach::Part) return Left::Nothing;
+            goals[index].reach = Reach::Part;
+            return Left::Family;
+        }
+        push(goal);
+        return Left::WholeClass;
+    }
+
+    // True when the list holds a goal of the same type and property.  Only a goal
+    // of a part asks for the member classes of a family (rule 9), so no other goal
+    // answers a goal of a part.
     [[nodiscard]] consteval bool holds(Goal goal) const noexcept {
         Goal const* const goals = goals_;
         std::size_t const size = size_;
         std::meta::info const type = goal.type;
         for (std::size_t index = 0; index < size; ++index) {
-            if (goals[index].type == type && goals[index].property == goal.property) return true;
+            if (goals[index].type == type && goals[index].property == goal.property
+                && (goals[index].reach == Reach::Part || goal.reach != Reach::Part)) {
+                return true;
+            }
         }
         return false;
     }
@@ -731,6 +772,24 @@ private:
     std::meta::info type_{};
     bool has_any_ = false;
 };
+
+// The reach of a part of a class: a base names no member.
+[[nodiscard]] consteval Reach reach_of(::foundation::reflect::TypeNode const& part) {
+    return part.member == std::meta::info{} ? Reach::BaseSubobject : Reach::Part;
+}
+
+// Puts each member class of the family that the class of the goal states on the
+// list, for the property of the goal (rule 9).  The class is complete.  A final class
+// has no member class, and that question costs less than a read of the marks.
+consteval void push_family_members(Goal goal, GoalList& pending) {
+    if (goal.reach != Reach::Part || std::meta::is_final_type(goal.type)
+        || !states(goal.type, ^^::foundation::core::family_base)) {
+        return;
+    }
+    for (const ::foundation::reflect::TypeNode& member : ::foundation::core::detail::family_members_of_(goal.type)) {
+        pending.push(Goal{member.type, goal.property});
+    }
+}
 
 // The type arguments of a class that it owns, as the nodes of the walk of
 // foundation/reflect/TypeComponents.h.  Complexity: linear in the template
@@ -856,19 +915,25 @@ consteval void check_synchronized_statement(std::meta::info type, GoalList& open
 // the class that holds a reference, or the class of a const member that is
 // not Shareable.  moved is the property that each value in a cell of the object
 // holds: Send, or SendBeside for an object beside its sender (the value beside
-// its sender), where each const member holds it too.  Only
+// its sender), where each const member holds it too.  reach tells whether the root is
+// the base subobject of a class that a walk around this one reads (rule 9).  Only
 // first_shared_write_refusal calls the walk.  Complexity: linear in the number of
 // distinct parts.
-[[nodiscard]] consteval std::meta::info walk_shared_write_(std::meta::info root, Property moved, GoalList& open) {
+[[nodiscard]] consteval std::meta::info walk_shared_write_(std::meta::info root, Property moved, Reach reach,
+                                                           GoalList& open) {
     namespace refl = ::foundation::reflect;
     GoalList pending;
-    pending.push(Goal{refl::bare_type(root), Property::Share});
+    pending.push(Goal{refl::bare_type(root), Property::Share, reach});
     GoalList visited;
     while (!pending.is_empty()) {
         const Goal goal = pending.pop();
-        if (visited.holds(goal)) continue;
-        visited.push(goal);
         const std::meta::info type = goal.type;
+        const GoalList::Left left = visited.enter(goal);
+        if (left == GoalList::Left::Nothing) continue;
+        if (left == GoalList::Left::Family) {
+            if (is_class_or_union(type) && std::meta::is_complete_type(type)) push_family_members(goal, pending);
+            continue;
+        }
         if (std::meta::is_array_type(type)) {
             pending.push(Goal{refl::bare_type(std::meta::remove_all_extents(type)), Property::Share});
             continue;
@@ -881,6 +946,9 @@ consteval void check_synchronized_statement(std::meta::info type, GoalList& open
             return type;
         }
         const StatedMarks marks{type};
+        // Rule 9, before each statement of the class, because no statement of a base
+        // tells of its member classes.
+        push_family_members(goal, pending);
         if (marks.has(^^not_shareable) || marks.has(^^thread_bound)) return type;
         // A cell of a payload (the annotations).
         if (marks.has(^^payload_cell)) {
@@ -909,7 +977,7 @@ consteval void check_synchronized_statement(std::meta::info type, GoalList& open
                 }
                 continue;
             }
-            pending.push(Goal{part.type, Property::Share});
+            pending.push(Goal{part.type, Property::Share, reach_of(part)});
         }
         // An empty class holds no state that a write can change.  A class that
         // is not empty and shows no part holds state that the walk cannot read.
@@ -922,20 +990,22 @@ consteval void check_synchronized_statement(std::meta::info type, GoalList& open
 // a node of the same class, so the walk of the class can ask for the class again.
 // That question is open, and the walk that asked it first gives its answer.  So the
 // second one finds no refusal.  A question leaves open when its walk ends.
-[[nodiscard]] consteval std::meta::info first_shared_write_refusal(std::meta::info root, Property moved,
-                                                                   GoalList& open) {
-    const Goal question{::foundation::reflect::bare_type(root), moved};
+[[nodiscard]] consteval std::meta::info first_shared_write_refusal(std::meta::info root, Property moved, GoalList& open,
+                                                                   Reach reach = Reach::Part) {
+    const Goal question{::foundation::reflect::bare_type(root), moved, reach};
     if (open.holds(question)) return std::meta::info{};
     open.push(question);
-    const std::meta::info refusal = walk_shared_write_(root, moved, open);
+    const std::meta::info refusal = walk_shared_write_(root, moved, reach, open);
     static_cast<void>(open.pop());
     return refusal;
 }
 
 // True when two threads can write an object of the type at the same time
-// (the shared write).  moved and open are those of first_shared_write_refusal.
-[[nodiscard]] consteval bool is_shared_writable(std::meta::info root, Property moved, GoalList& open) {
-    return first_shared_write_refusal(root, moved, open) == std::meta::info{};
+// (the shared write).  moved, open and reach are those of
+// first_shared_write_refusal.
+[[nodiscard]] consteval bool is_shared_writable(std::meta::info root, Property moved, GoalList& open,
+                                                Reach reach = Reach::Part) {
+    return first_shared_write_refusal(root, moved, open, reach) == std::meta::info{};
 }
 
 // The same for a question that no walk is around.
@@ -1935,7 +2005,9 @@ consteval void check_synchronized_statement(std::meta::info type, GoalList& open
         // A node of a base names no member.  Each base, private or not, is
         // Synchronized, so a base that two threads cannot write refuses.
         if (part.member == std::meta::info{}) {
-            if (!is_shared_writable(part.type, Property::Send, open)) refuse_synchronized_part(type, part.type);
+            if (!is_shared_writable(part.type, Property::Send, open, Reach::BaseSubobject)) {
+                refuse_synchronized_part(type, part.type);
+            }
             continue;
         }
         // A member that is a reference is not held by value.  No write
@@ -2188,7 +2260,7 @@ consteval void push_owned_objects(std::meta::info type, GoalList& pending) {
 consteval void push_held_parts(std::meta::info type, GoalList& pending) {
     namespace refl = ::foundation::reflect;
     for (const refl::TypeNode& part : refl::member_components_of(refl::TypeNode{type, true})) {
-        pending.push(Goal{part.type});
+        pending.push(Goal{part.type, Property::Send, reach_of(part)});
     }
     if (!std::meta::has_template_arguments(type)) return;
     push_owned_objects(type, pending);
@@ -2219,12 +2291,17 @@ consteval void push_held_parts(std::meta::info type, GoalList& pending) {
     namespace refl = ::foundation::reflect;
     GoalList visited;
     while (!pending.is_empty()) {
-        std::meta::info type = refl::bare_type(pending.pop().type);
+        Goal goal = pending.pop();
+        std::meta::info type = refl::bare_type(goal.type);
         if (std::meta::is_pointer_type(type)) type = refl::bare_type(std::meta::remove_pointer(type));
         if (std::meta::is_array_type(type)) type = refl::bare_type(std::meta::remove_all_extents(type));
-        if (!is_class_or_union(type) || visited.holds(Goal{type})) continue;
-        visited.push(Goal{type});
-        if (is_passed(type)) continue;
+        goal.type = type;
+        if (!is_class_or_union(type)) continue;
+        const GoalList::Left left = visited.enter(goal);
+        if (left == GoalList::Left::Nothing) continue;
+        // Rule 9, before each answer for the class itself.
+        if (std::meta::is_complete_type(type)) push_family_members(goal, pending);
+        if (left == GoalList::Left::Family || is_passed(type)) continue;
         if (is_sought(type)) return type;
         if (std::meta::is_complete_type(type)) push_held_parts(type, pending);
     }
@@ -2337,8 +2414,12 @@ consteval void check_sendable_statement(std::meta::info type) {
         // reaches it, and the verdict of an incomplete class does.  So only a
         // complete class enters the list, and a goal of an incomplete tag
         // answers no goal of a part.
-        if (visited.holds(goal)) continue;
-        visited.push(goal);
+        const detail::GoalList::Left left = visited.enter(goal);
+        if (left == detail::GoalList::Left::Nothing) continue;
+        // Rule 9, before each statement of the class, because no statement of a base
+        // tells of its member classes.
+        detail::push_family_members(detail::Goal{bare, goal.property, goal.reach}, pending);
+        if (left == detail::GoalList::Left::Family) continue;
         // Rule 5.  A class of one owner thread moves to no other thread.
         const detail::StatedMarks marks{bare};
         if (marks.has(detail::refusing_annotation(goal.property))) return bare;
@@ -2450,7 +2531,7 @@ consteval void check_sendable_statement(std::meta::info type) {
                 && !detail::is_shared_writable(part.type, Property::Send, open)) {
                 return bare;
             }
-            pending.push(detail::Goal{part.type, goal.property});
+            pending.push(detail::Goal{part.type, goal.property, detail::reach_of(part)});
         }
         if (is_specialization && !detail::push_arguments(bare, goal.property, pending, open)) return bare;
     }

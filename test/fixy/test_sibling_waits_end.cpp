@@ -10,9 +10,11 @@
 #include <fixy/concurrent/ParallelTree.h>
 #include <fixy/concurrent/Spawn.h>
 #include <foundation/Platform.h>
+#include <foundation/core/BumpArena.h>
 #include <foundation/core/Strided.h>
 #include <foundation/core/Walk.h>
 
+#include "class_family_rig.h"
 #include "sibling_wait_rig.h"
 
 #include <cstddef>
@@ -220,6 +222,22 @@ void wait_through_an_input() noexcept {
     }));
 }
 
+// The body borrows only the base of a class family, and the word lies in a member class.
+[[nodiscard]] bool ends_a_wait_in_a_class_family() noexcept {
+    namespace family = class_family_rig;
+    ::fixy::BumpArena<family::Shapes> arena =
+        ::fixy::mint_bump_arena<family::Shapes>(::fixy::Quantity<::fixy::unit::Byte, std::size_t>{std::size_t{4096}});
+    family::Shape<family::Flagged> const& shape = *arena.make<family::Flagged>(waits::rig::eff::testing::test().alloc);
+    static_cast<void>(::fixy::with_region<waits::rig::Written>(make_ones(2), [&shape](auto region) noexcept {
+        return spawn::mint_parallel_for<2>(
+            waits::kCtx, spawn::waiting_parts(), waits::kBudget, std::move(region), spawn::reads(),
+            [&shape](auto, auto place) noexcept {
+                waits::wait_or_signal(place.index().raw() == 0, core::expect_member<family::Flagged>(shape)->started);
+            });
+    }));
+    return core::expect_member<family::Flagged>(shape)->started.load_acquire() == 1;
+}
+
 // The parts of a stated count keep the options of their threads.
 [[nodiscard]] bool keeps_the_options() noexcept {
     ::fixy::thread::ThreadOptions const options{.stack_bytes = std::size_t{3} << 20U};
@@ -242,6 +260,7 @@ int main() {
     CRUCIBLE_TEST_ASSERT(kTest, counts_one_tag_for_a_reduce());
     CRUCIBLE_TEST_ASSERT(kTest, !asks_the_elements_of_a_reduce(2) && asks_the_elements_of_a_reduce(4));
     wait_through_an_input();
+    CRUCIBLE_TEST_ASSERT(kTest, ends_a_wait_in_a_class_family());
     CRUCIBLE_TEST_ASSERT(kTest, waits::wait_through_the_segments(spawn::waiting_parts<2>()));
     run_the_shard_loops();
     CRUCIBLE_TEST_ASSERT(kTest, runs_the_grain_loop());

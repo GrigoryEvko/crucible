@@ -54,6 +54,7 @@
 #include <foundation/core/LoanKeyTrait.h>
 #include <foundation/core/Owner.h>
 #include <foundation/reflect/Annotation.h>
+#include <foundation/reflect/FamilyStatement.h>
 #include <foundation/reflect/Refusal.h>
 #include <foundation/reflect/TypeComponents.h>
 
@@ -115,24 +116,6 @@ struct stated_address final {};
 // class as a borrow slot, also behind a const reference.  The mark only refuses more,
 // so it counts in each class.
 struct calls_erased final {};
-
-// The statement of a class family with a tag (foundation/core/ClassFamily.h).
-// The base class of the family states the mark family_base{}, and in its own
-// body the member alias class_family, a ClassFamily: the pointer to its tag
-// member, the tag of an object of the base class itself, and one
-// family_member for each class that derives from it, with the tag of an object
-// of that class.  A reference, a pointer or a borrow of the base can name an
-// object of each member class, so the kept parts of the base list each member
-// class (list_family_members_), and each walk that reaches the base reaches
-// the parts of each one.  The door of foundation/core/ClassFamily.h checks the
-// rest of the statement.
-struct family_base final {};
-
-template <auto TagMember, auto OwnTag, class... Rows>
-struct ClassFamily final {};
-
-template <auto Tag, class Member>
-struct family_member final {};
 
 // The brand of a Ref that ref_of_static gives.  The definition is in
 // foundation/core/Ref.h.
@@ -529,38 +512,6 @@ consteval bool refuse_unstated_raw_words_of_() {
 
 template <class Class>
 inline constexpr bool refuses_unstated_raw_words_v = refuse_unstated_raw_words_of_<Class>();
-
-// The refusal of a class that states family_base{} with no statement that the
-// read takes (list_family_members_).  Only the list of such a class
-// instantiates it.  The condition depends on Class and is false for each class.
-template <class Class>
-consteval bool refuse_unread_family_statement_() {
-    static_assert(sizeof(Class) == 0,
-                  "this class states family_base{}, and its own member alias class_family is no ClassFamily whose "
-                  "rows each name a class that derives from it: state using class_family = ClassFamily<&Class::tag, "
-                  "the own tag, family_member<tag, Derived>...> in the body of the class "
-                  "(foundation/core/ClassFamily.h)");
-    return false;
-}
-
-template <class Class>
-inline constexpr bool refuses_unread_family_statement_v = refuse_unread_family_statement_<Class>();
-
-// The refusal of a read of a family base before each member class of its
-// family is complete.  The kept parts of the base would miss the parts of
-// that class in the whole unit.  The condition depends on Class and is false
-// for each class.
-template <class Class>
-consteval bool refuse_family_read_before_its_members_() {
-    static_assert(sizeof(Class) == 0,
-                  "a walk reads this family base before the definition of each member class of its family, so its "
-                  "kept parts would miss a member class: define each class of the family before a gate reads the "
-                  "base (foundation/core/ClassFamily.h)");
-    return false;
-}
-
-template <class Class>
-inline constexpr bool refuses_family_read_before_its_members_v = refuse_family_read_before_its_members_<Class>();
 
 // The list of the parts of one class.  The rows keep the first Room parts, and
 // size counts each one.
@@ -1236,53 +1187,19 @@ template <std::size_t Room>
     return is_plain;
 }
 
-// Stops the build with the refusal of the variable template for the class.
-consteval void stop_at_family_base_(std::meta::info refusal, std::meta::info type) {
-    std::meta::info const arguments[] = {type};
-    static_cast<void>(std::meta::extract<bool>(std::meta::substitute(refusal, arguments)));
-}
-
 // Adds each member class of the family that the class states to the list
-// (family_base).  A reference, a pointer or a borrow of the base can name an
-// object of each member class, so a walk that reaches the base reaches the
-// parts of each one, in the place and with the const of the base: the part
-// has no fact.  The part has no kept parts either: the walk opens the member
-// class itself, so the kept parts of the base wait on no kept parts of a
-// member class, whose kept parts list the base.  The read takes the public
-// alias that the class itself declares, so an alias that a derived class
-// inherits states no family of it.  The doors of foundation/core/ClassFamily.h
-// read the same alias from outside the class, so it is public there too.  A
-// statement that the read cannot take, and a member class that is not complete
-// at the read, stop the build.  Complexity: linear in the members of the class
-// and in the rows of its statement.
+// (family_members_of_ of foundation/reflect/FamilyStatement.h).  A reference, a
+// pointer or a borrow of the base can name an object of each member class, so a
+// walk that reaches the base reaches the parts of each one, in the place and
+// with the const of the base: the part has no fact.  The part has no kept parts
+// either: the walk opens the member class itself, so the kept parts of the base
+// wait on no kept parts of a member class, whose kept parts list the base.
+// Complexity: linear in the members of the class and in the rows of its
+// statement.
 template <std::size_t Room>
 consteval void list_family_members_(PartList<Room>& list, std::meta::info type) {
-    std::meta::info const alias =
-        ::foundation::reflect::member_named_in(type, std::meta::access_context::unprivileged(), "class_family");
-    bool const has_alias = alias != std::meta::info{} && std::meta::is_type_alias(alias);
-    std::meta::info const statement = has_alias ? std::meta::dealias(alias) : std::meta::info{};
-    if (!has_alias || !std::meta::has_template_arguments(statement)
-        || std::meta::template_of(statement) != ^^ClassFamily) {
-        stop_at_family_base_(^^refuses_unread_family_statement_v, type);
-        return;
-    }
-    std::vector<std::meta::info> const arguments = std::meta::template_arguments_of(statement);
-    for (std::size_t index = 2; index < arguments.size(); ++index) {
-        std::meta::info const row = std::meta::dealias(arguments[index]);
-        if (!std::meta::has_template_arguments(row) || std::meta::template_of(row) != ^^family_member) {
-            stop_at_family_base_(^^refuses_unread_family_statement_v, type);
-            return;
-        }
-        std::meta::info const member = std::meta::dealias(std::meta::template_arguments_of(row)[1]);
-        if (!std::meta::is_class_type(member) || !std::meta::is_complete_type(member)) {
-            stop_at_family_base_(^^refuses_family_read_before_its_members_v, type);
-            return;
-        }
-        if (member == type || !std::meta::is_base_of_type(type, member)) {
-            stop_at_family_base_(^^refuses_unread_family_statement_v, type);
-            return;
-        }
-        list.push(member, std::meta::info{}, 0);
+    for (::foundation::reflect::TypeNode const& member : family_members_of_(type)) {
+        list.push(member.type, std::meta::info{}, 0);
     }
 }
 

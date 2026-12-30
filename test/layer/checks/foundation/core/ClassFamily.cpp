@@ -4,6 +4,8 @@
 
 #include <foundation/Brand.h>
 #include <foundation/ByteSeal.h>
+#include <foundation/Transfer.h>
+#include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/TypeParts.h>
@@ -185,6 +187,49 @@ static_assert(type_parts_v<Shape>.states_class_family && !type_parts_v<Shape>.is
 static_assert(lists_member_class(^^Shape, ^^Sum) && lists_member_class(^^Shape, ^^Product));
 static_assert(!lists_member_class(^^Shape, ^^Stray) && !lists_member_class(^^Sum, ^^Product));
 static_assert(!type_parts_v<Sum>.states_class_family);
+
+// The base answers for each member class (rule 9 of foundation/Transfer.h).  Its own parts
+// are const, so they pass each question.  One member class holds a mutable int, which two
+// threads cannot write.  The other one holds only const parts, and it keeps its own
+// answer, because its base subobject is no object of the first one.
+struct Counting;
+struct Constant;
+struct[[= family_base{}]] Answering {
+    ShapeKind const kind{};
+    using class_family = ClassFamily<&Answering::kind, ShapeKind::leaf, family_member<ShapeKind::sum, Counting>,
+                                     family_member<ShapeKind::product, Constant>>;
+};
+struct Counting : Answering {
+    mutable int reads = 0;
+};
+struct Constant : Answering {
+    int const number = 1;
+};
+static_assert(!::foundation::transfer::Shareable<Counting> && !::foundation::transfer::Synchronized<Counting>);
+static_assert(!::foundation::transfer::Shareable<Answering> && !::foundation::transfer::Synchronized<Answering>);
+static_assert(::foundation::transfer::Shareable<Constant> && ::foundation::transfer::Synchronized<Constant>);
+
+// The same for a class on which a thread can wait: the walk finds the cell of a member
+// class behind the base, and none behind the other member class.
+struct Signalling;
+struct Silent;
+struct[[= family_base{}]] Waiting {
+    ShapeKind const kind{};
+    using class_family = ClassFamily<&Waiting::kind, ShapeKind::leaf, family_member<ShapeKind::sum, Signalling>,
+                                     family_member<ShapeKind::product, Silent>>;
+};
+struct Signalling : Waiting {
+    mutable Atomic<int> started{0};
+};
+struct Silent : Waiting {
+    int const number = 1;
+};
+[[nodiscard]] consteval bool reaches_a_cell(std::meta::info type) {
+    namespace transfer = ::foundation::transfer;
+    return transfer::first_shared_cell(type, transfer::NondetTag::Absent) != std::meta::info{};
+}
+static_assert(reaches_a_cell(^^Waiting const&) && reaches_a_cell(^^Signalling const&));
+static_assert(!reaches_a_cell(^^Silent const&) && !reaches_a_cell(^^Answering const&));
 
 // A class that derives from a base with no statement: the walks read the base
 // alone, so no gate sees the needle behind a reference of the base.
