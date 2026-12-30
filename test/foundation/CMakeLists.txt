@@ -8061,6 +8061,11 @@ target_link_libraries(test_core_owner_probe PRIVATE fixy)
 # member of foundation/core/Storage.h): it builds from an owner of a function, moves
 # along with its holder and ends with it.  UntilReplaced also takes a new block.
 foundation_test(test_core_owner_of_a_member)
+# A member of the libraries that owns a block and has no word shows nothing about the
+# end of the block.  The check counts such members, names each new one, and fails for
+# each other count than its own.  It stops at a place that it cannot read.
+crucible_script_test(NAME member_words
+  COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/check_member_words.py ${CMAKE_SOURCE_DIR})
 # No code takes the block out of a member with the word WithHolder or
 # UntilReplaced: no build of an owner of a function, no call, and no frame door that
 # takes an owner and gives it back.
