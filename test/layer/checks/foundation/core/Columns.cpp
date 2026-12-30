@@ -4,6 +4,8 @@
 
 #include <foundation/core/AllocTag.h>
 #include <foundation/core/Atomic.h>
+#include <foundation/core/Owner.h>
+#include <foundation/core/Storage.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -243,6 +245,23 @@ static_assert(!CanMintHeapColumnsInRuns<8, Alloc, EndsRun, GivesThrough<std::uin
            });
 }
 static_assert(fixed_rows_sum() == (0 + 1 + 2) + 1000 + (10 + 20 + 30) + (1 + 2 + 3));
+
+// Columns whose elements end with no code keep the assignment of the language, so the
+// walk of the code of an element reads them by their parts.  An element with code of its
+// own at its end makes the end and the assignment of its columns code.
+struct EndsWithCode {
+    EndsWithCode() noexcept;
+    EndsWithCode(EndsWithCode&&) noexcept;
+    EndsWithCode& operator=(EndsWithCode&&) noexcept;
+    ~EndsWithCode();
+};
+static_assert(!MoveRunsCode<HeapColumns<int, char>> && !EndRunsCode<HeapColumns<int, char>>);
+static_assert(!AssignRunsCode<HeapColumns<int, char>>);
+static_assert(!MoveRunsCode<HeapColumns<int, EndsWithCode>> && AssignRunsCode<HeapColumns<int, EndsWithCode>>);
+static_assert(!MoveRunsCode<HeapColumnsOf<WithHolder, int, EndsWithCode>>
+              && EndRunsCode<HeapColumnsOf<WithHolder, int, EndsWithCode>>);
+static_assert(std::is_nothrow_move_assignable_v<HeapColumns<int, char>>
+              && std::is_nothrow_move_assignable_v<HeapColumns<int, EndsWithCode>>);
 
 }  // namespace detail::columns_checks
 

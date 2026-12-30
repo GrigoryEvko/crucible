@@ -17,11 +17,14 @@
 #include <foundation/Brand.h>
 #include <foundation/Quarantine.h>
 #include <foundation/core/Array.h>
+#include <foundation/core/Columns.h>
 #include <foundation/core/List.h>
 #include <foundation/core/Owner.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Ref.h>
+#include <foundation/core/Scalar.h>
 #include <foundation/core/SlotMap.h>
+#include <foundation/core/Storage.h>
 #include <foundation/core/UniqueValue.h>
 #include <foundation/effects/Effect.h>
 
@@ -70,6 +73,8 @@ enum class Turn : std::uint8_t {
     ReplaceArray,
     DropMaskedArray,
     ReplaceMaskedArray,
+    DropColumns,
+    ReadColumns,
 };
 
 constinit Turn turn_at_end = Turn::Nothing;
@@ -117,12 +122,27 @@ private:
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     return box;
 }
-[[nodiscard]] core::HeapArray<Turning>& reached_array() noexcept {
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[reached-array](loan-key-static): an oracle of the order of an owner: its element reaches it through a static")
-    static core::HeapArray<Turning> array = make_array(4);
-    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
-    return array;
+// The second column holds ten times the position of its row.
+using Columns = core::HeapColumns<Turning, std::uint32_t>;
+[[nodiscard]] Columns make_columns(std::uint32_t count) noexcept {
+    return core::mint_heap_columns(
+        allocation(), core::ElementCount{count},
+        [](std::size_t at) noexcept { return Turning{core::saturating_narrow<std::uint32_t>(at)}; },
+        [](std::size_t at) noexcept { return 10 * core::saturating_narrow<std::uint32_t>(at); });
 }
+// The array and the columns that the code of an element reaches.
+struct ReachedArrays final {
+    core::HeapArray<Turning> array = make_array(4);
+    Columns columns = make_columns(2);
+};
+[[nodiscard]] ReachedArrays& reached_arrays() noexcept {
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[reached-array](loan-key-static): an oracle of the order of an owner: its element reaches it through a static")
+    static ReachedArrays arrays{};
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+    return arrays;
+}
+[[nodiscard]] core::HeapArray<Turning>& reached_array() noexcept { return reached_arrays().array; }
+[[nodiscard]] Columns& reached_columns() noexcept { return reached_arrays().columns; }
 [[nodiscard]] core::MaskedArray<Turning> make_masked_array(std::size_t count) noexcept {
     return core::mint_masked_array<Turning>(allocation(),
                                             core::MaskedCount::check(count).expect("the test states a power of two"));
@@ -133,6 +153,22 @@ private:
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     return array;
 }
+
+// The rows of each column of an owner of columns.
+struct RowsOfEachColumn final {
+    std::size_t first = 0;
+    std::size_t second = 0;
+
+    [[nodiscard]] bool operator==(RowsOfEachColumn const&) const noexcept = default;
+};
+constinit RowsOfEachColumn rows_read_in_each_column{};
+template <class Owner>
+[[nodiscard]] RowsOfEachColumn count_rows_of(Owner const& columns) noexcept {
+    auto const view = columns.view();
+    return RowsOfEachColumn{.first = view.column(::fixy::index<0>()).size(),
+                            .second = view.column(::fixy::index<1>()).size()};
+}
+[[nodiscard]] RowsOfEachColumn count_rows_of_each_column() noexcept { return count_rows_of(reached_columns()); }
 
 // The code of the object, one time.
 void take_turn(Turn& turn) noexcept {
@@ -163,6 +199,12 @@ void take_turn(Turn& turn) noexcept {
         }
         case Turn::ReplaceMaskedArray:
             reached_masked_array() = make_masked_array(2);
+            return;
+        case Turn::DropColumns:
+            reached_columns() = Columns{};
+            return;
+        case Turn::ReadColumns:
+            rows_read_in_each_column = count_rows_of_each_column();
             return;
     }
 }
@@ -233,6 +275,33 @@ void test_the_code_of_an_element_finds_an_empty_masked_array_in_an_exchange() {
         },
         ::fixy::TextView{"the code of an element changed a MaskedArray while an exchange moved an element"});
     ::fixy::check::pass(kTest, "  test_the_code_of_an_element_finds_an_empty_masked_array_in_an_exchange: PASSED\n");
+}
+
+// A replacement of columns moves each column of the source out before an element of
+// an old column ends.  So an element that drops the source drops no column of it, and
+// an element that reads the owner finds each new column.  Place is the word of the
+// member that takes the new columns.
+template <class Place>
+void test_the_code_of_an_element_drops_no_new_column() {
+    struct Holder {
+        core::HeapColumnsOf<Place, Turning, std::uint32_t> rows;
+    };
+    Holder holder{.rows = make_columns(1)};
+    reached_columns() = make_columns(3);
+    turn_at_end = Turn::DropColumns;
+    holder.rows = std::move(reached_columns());
+    CRUCIBLE_TEST_ASSERT(kTest, turn_at_end == Turn::Nothing);
+    CRUCIBLE_TEST_ASSERT(kTest, (count_rows_of(holder.rows) == RowsOfEachColumn{.first = 3, .second = 3}));
+    CRUCIBLE_TEST_ASSERT(
+        kTest, holder.rows.view().column(::fixy::index<1>()).get(2).is_some_and([](auto const& word) noexcept {
+            return *word == 20;
+        }));
+
+    reached_columns() = make_columns(2);
+    turn_at_end = Turn::ReadColumns;
+    reached_columns() = make_columns(5);
+    CRUCIBLE_TEST_ASSERT(kTest, (rows_read_in_each_column == RowsOfEachColumn{.first = 5, .second = 5}));
+    ::fixy::check::pass(kTest, "  test_the_code_of_an_element_drops_no_new_column: PASSED\n");
 }
 
 // ── A slot map ─────────────────────────────────────────────────────────────
@@ -817,6 +886,8 @@ int main() {
     test_the_code_of_an_object_finds_an_empty_box();
     test_the_code_of_an_element_finds_an_empty_array_in_an_exchange();
     test_the_code_of_an_element_finds_an_empty_masked_array_in_an_exchange();
+    test_the_code_of_an_element_drops_no_new_column<core::HandedOn>();
+    test_the_code_of_an_element_drops_no_new_column<core::UntilReplaced>();
     test_the_code_of_a_value_finds_live_values_only();
     test_the_end_of_a_map_by_the_code_of_a_value_ends_the_process();
     test_the_code_of_a_payload_finds_an_empty_option();

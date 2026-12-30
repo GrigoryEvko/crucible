@@ -834,18 +834,39 @@ class [[nodiscard]][[= ::foundation::transfer::by_arguments{}]] HeapColumnsOf fi
          ...);
     }
 
+    // True when the end of an element of a column can run code of a caller (the code of
+    // an element of foundation/core/Owner.h).
+    [[nodiscard]] static consteval bool ends_with_code_() noexcept { return (EndRunsCode<Ts> || ...); }
+
+    // Puts the columns of from in the place of the own ones.  The code of an old element
+    // can end the owner of from, and it can read this owner.  So each column of from
+    // moves out first, and the old columns end after each new one stands in its place.
+    constexpr void replace_columns_(Columns& from) noexcept {
+        Columns taken{static_cast<Columns&&>(from)};
+        Columns const held{static_cast<Columns&&>(columns_)};
+        columns_ = static_cast<Columns&&>(taken);
+    }
+
 public:
     // The columns of no row: no storage.
     constexpr HeapColumnsOf() noexcept = default;
 
     // A move takes the storage of each column and leaves the source with no
-    // row.
+    // row.  The assignment that the language writes goes column by column, and the
+    // end of an old column can run the code of an element.  So columns with such
+    // code take the replacement as a whole (replace_columns_).
     constexpr HeapColumnsOf(HeapColumnsOf&&) noexcept
         requires(!StayingPlace<Place>)
     = default;
     constexpr HeapColumnsOf& operator=(HeapColumnsOf&&) noexcept
-        requires(!StayingPlace<Place>)
+        requires(!StayingPlace<Place> && !ends_with_code_())
     = default;
+    constexpr HeapColumnsOf& operator=(HeapColumnsOf&& from) noexcept
+        requires(!StayingPlace<Place> && ends_with_code_())
+    {
+        replace_columns_(from.columns_);
+        return *this;
+    }
     HeapColumnsOf(HeapColumnsOf const&) =
         delete("a HeapColumns owns its columns alone: a copy would free them two times");
     HeapColumnsOf&
@@ -870,7 +891,7 @@ public:
     template <OwnerPlace End>
         requires detail::ReplacesBlock<HeapColumnsOf, Place, End>
     constexpr HeapColumnsOf& operator=(HeapColumnsOf<End, Ts...>&& from) noexcept {
-        columns_ = static_cast<Columns&&>(from.columns_);
+        replace_columns_(from.columns_);
         return *this;
     }
     template <OwnerPlace End>
