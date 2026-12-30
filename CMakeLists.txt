@@ -1017,6 +1017,7 @@ add_library(crucible_vigil STATIC
   src/TraceGraph.cpp
   src/Vigil.cpp
   src/VigilForwards.cpp
+  src/VigilMint.cpp
   src/VigilRecorder.cpp)
 target_include_directories(crucible_vigil PUBLIC include/)
 target_compile_definitions(crucible_vigil PRIVATE $<TARGET_PROPERTY:crucible,INTERFACE_COMPILE_DEFINITIONS>)

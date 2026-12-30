@@ -8,12 +8,14 @@
 //     more or less than the table fails the test, so a new take gets a row here.
 //   - The refused address space of the metadata log ends the process.  Each other refusal gives an error, and the next create
 //     works.
+//   - The first create of a process loads the host facts, which takes more than one request for each CPU.  Requests across
+//     that load get a refusal, and each one gives an error.
 //   - The refused creates leave no mapped bytes and no thread behind.
 //   - A Vigil that a mint gives in place cannot give a refusal, so that mint ends the process with its text.
 //
-// The wrappers do not see a take with a door that cannot refuse: the load of the host facts in the first create of the
-// process, and each take of a stage thread.  Such a refusal ends the process in the heap.
-// Only the thread of a create counts its requests, because the stage threads of a Vigil take memory at any time.
+// The wrappers do not see a take with a door that cannot refuse, such as the takes of a stage thread.  Such a refusal ends
+// the process in the heap.  Only the thread of a create counts its requests, because the stage threads of a Vigil take
+// memory at any time.
 
 #include "bounded_wait.h"
 
@@ -218,8 +220,32 @@ void refused_pages_of_the_ring_give_no_memory() {
     CRUCIBLE_TEST_ASSERT(kTest, create_one(1) == Created::no_memory);
     CRUCIBLE_TEST_ASSERT(kTest, requests_of_the_create == 1);
     counts_pages_of_the_ring = false;
-    CRUCIBLE_TEST_ASSERT(kTest, create_one(0) == Created::a_vigil);
     ::fixy::check::pass(kTest, "  refused_pages_of_the_ring_give_no_memory: PASSED\n");
+}
+
+// The host facts are not loaded yet, so each create loads them after the scratch of the build stage, up to its refused
+// request.  The case ends with the first create that has fewer requests than the refused one, and the facts are loaded
+// then.  test_host_facts_refused of the base refuses each request of a load, and this case takes a few of them, because
+// the load of a host with many CPUs has more than a thousand.
+void refused_host_facts_give_no_memory() {
+    // The first request of the load, and the step of the refused requests.
+    constexpr std::uint32_t kFirstOfTheFacts = 6;
+    constexpr std::uint32_t kStep = 211;
+    auto const has_facts = [] noexcept {
+        return ::fixy::concurrent::ParallelismRule::are_host_facts_loaded(kTest.cap().nondet);
+    };
+    CRUCIBLE_TEST_ASSERT(kTest, create_one(kFirstOfTheFacts) == Created::no_memory);
+    CRUCIBLE_TEST_ASSERT(kTest, requests_of_the_create == kFirstOfTheFacts && !has_facts());
+    std::uint32_t refusals = 1;
+    std::uint32_t refused = kFirstOfTheFacts + kStep;
+    for (Created created = create_one(refused); created == Created::no_memory; created = create_one(refused)) {
+        CRUCIBLE_TEST_ASSERT(kTest, requests_of_the_create >= refused);
+        ++refusals;
+        refused += kStep;
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, requests_of_the_create < refused && has_facts());
+    CRUCIBLE_TEST_ASSERT(kTest, create_one(0) == Created::a_vigil);
+    ::fixy::check::pass(kTest, "  refused_host_facts_give_no_memory: PASSED for {} requests\n", refusals);
 }
 
 // The number of a request in its create, from one.
@@ -330,6 +356,7 @@ void a_mint_in_place_ends_the_process() {
 
 int main() {
     refused_pages_of_the_ring_give_no_memory();
+    refused_host_facts_give_no_memory();
     each_refused_request_has_its_outcome();
     refused_creates_leave_nothing_behind();
     a_mint_in_place_ends_the_process();

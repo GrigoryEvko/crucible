@@ -1901,9 +1901,9 @@ class CrucibleNoMemoryError(MemoryError):
     The process is at a limit of its address space, of its mappings or of the committed memory of the host.  The
     program goes on with no session, and a later session can start.
 
-    The error covers the ring, the Vigil with its tables, and the scratch of its build stage.  Other refused memory still
-    ends the process: the address space of the metadata log, the store of a configured root, the probe of the host in the
-    first open, and each take of a stage thread after its start.  So a process near its limit can end in an open.
+    The error covers the ring, the Vigil with its tables, the scratch of its build stage, and the probe of the host in the
+    first open.  Other refused memory still ends the process: the address space of the metadata log, the store of a
+    configured root, and each take of a stage thread after its start.  So a process near its limit can end in an open.
     """
 
 

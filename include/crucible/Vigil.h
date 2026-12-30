@@ -3039,19 +3039,19 @@ template <::foundation::effects::IsCtx Ctx>
 //   - the pages and the box of the ring
 //   - the box of the metadata log
 //   - the address space and the first pages of the scratch of the build stage
+//   - the takes of the load of the host facts, in the first create of a process
 //   - the box of the Vigil and each table of it
 //   - each thread of the background pipeline, with its frame and its stack
 // A refusal of one of these takes ends the process:
 //   - the address space of the metadata log
 //   - the box of the store, when the configuration names a root
-//   - the small takes of the load of the host facts, in the first create of a process
 //   - the takes of the stage threads after their start, with the growth of the scratch
 //
 // The box of the ring is the first take of the mint.  The first take of a process
 // starts the allocator of the base, which reserves its window (foundation/alloc/Root.h).
 // So a limit of the address space refuses that take, with an error, and the small takes
-// after it get their blocks from the window.  The load of the host facts makes such
-// small takes with a door that cannot refuse, so it comes after the ring.
+// after it get their blocks from the window.  After a refused load of the host facts, the
+// next create loads the facts that are missing.
 template <::foundation::effects::IsCtx Ctx>
     requires CtxFitsVigil<Ctx>
 [[nodiscard]] auto mint_boxed_vigil(Ctx const& startup, Vigil::Config&& config) noexcept
