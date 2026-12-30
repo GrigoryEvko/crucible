@@ -230,4 +230,88 @@ void two_closures_on_other_ways() noexcept {
     run_after_turns(1, give, read);
 }
 
+// The end of a scope runs the destructor of a guard, so it reads what the destructor reads:
+// through a closure that the guard keeps, through a reference member, and on a path that
+// leaves the scope early.  A destructor that moves the array leaves it moved from.
+template <class Body>
+struct AtEnd {
+    Body body;
+    explicit AtEnd(Body given) noexcept : body{given} {}
+    AtEnd(AtEnd const&) = delete;
+    ~AtEnd() { body(); }
+};
+
+void note(unsigned long size) noexcept;
+
+struct Reader {
+    Items& items;
+    explicit Reader(Items& given) noexcept : items{given} {}
+    Reader(Reader const&) = delete;
+    ~Reader() { note(items.size()); }
+};
+
+struct Taker {
+    Items& items;
+    explicit Taker(Items& given) noexcept : items{given} {}
+    Taker(Taker const&) = delete;
+    ~Taker() { sink(std::move(items)); }
+};
+
+void guard_with_a_closure() noexcept {
+    Items items{};
+    AtEnd const guard{[&items]() noexcept { note(items.size()); }};
+    [[maybe_unused]] Items const taken = take(items);
+}
+
+void guard_with_a_member() noexcept {
+    Items items{};
+    Reader const guard{items};
+    [[maybe_unused]] Items const taken{std::move(items)};
+}
+
+void guard_on_an_early_path(int flag) noexcept {
+    Items items{};
+    Reader const guard{items};
+    if (flag > 0) {
+        [[maybe_unused]] Items const taken = take(items);
+        return;
+    }
+    note(1);
+}
+
+unsigned long guard_that_moves() noexcept {
+    Items items{};
+    { Taker const guard{items}; }
+    return items.size();
+}
+
+// The destructor of a member runs after the one of its object.  A member function that moves
+// a member of its own object reads it by its name and through a closure that captures this.
+struct Outer {
+    Reader inner;
+    explicit Outer(Items& given) noexcept : inner{given} {}
+};
+
+void guard_in_a_member() noexcept {
+    Items items{};
+    Outer const guard{items};
+    [[maybe_unused]] Items const taken = take(items);
+}
+
+struct Shelf {
+    Items items;
+
+    unsigned long give_and_read() noexcept {
+        [[maybe_unused]] Items const taken = take(items);
+        return items.size();
+    }
+    unsigned long give_and_run() noexcept {
+        auto const read = [this]() noexcept { return items.size(); };
+        [[maybe_unused]] Items const taken = take(items);
+        return read();
+    }
+};
+
+unsigned long own_members(Shelf& shelf) noexcept { return shelf.give_and_read() + shelf.give_and_run(); }
+
 }  // namespace planted

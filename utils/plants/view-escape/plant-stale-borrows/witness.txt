@@ -238,6 +238,12 @@
 # closure that moves the array (174).  The order of the two goes through a copy and an
 # alias (217), a member (220), a closure around the two (226), and two callees that call
 # each other, whose first question must not lose the answer of the second one (228, 230).
+# The end of a scope reads what the destructor of a
+# guard reads, at the declaration of the guard: through a closure that the guard keeps
+# (262), through a reference member (268), and on a path that leaves the scope early
+# (274).  A destructor that moves the array leaves it moved from (285), and the
+# destructor of a member runs too (297).  A member function that moves a member of its
+# own object reads it by its name (306) and through a closure that captures this (311).
 # The pointer local and the placement new are quarantine lines.
 #
 # In the unit placement a payload whose move runs code goes into storage through a
@@ -927,6 +933,13 @@ finding moves view-escape moved-use src/moves.cpp:220:13 | items in the body of 
 finding moves view-escape moved-use src/moves.cpp:226:11 | items in the body of a closure after a call of a closure that captures items, which can move it
 finding moves view-escape moved-use src/moves.cpp:228:21 | items in the body of a closure after a call of a closure that captures items, which can move it
 finding moves view-escape moved-use src/moves.cpp:230:20 | items in the body of a closure after a call of a closure that captures items, which can move it
+finding moves view-escape moved-use src/moves.cpp:262:17 | items in the destructor of guard after a call of planted::take with items, which can move it
+finding moves view-escape moved-use src/moves.cpp:268:18 | items in the destructor of guard after a move of items
+finding moves view-escape moved-use src/moves.cpp:274:18 | items in the destructor of guard after a call of planted::take with items, which can move it
+finding moves view-escape moved-use src/moves.cpp:285:12 | items after the end of the scope of guard, whose destructor can move it
+finding moves view-escape moved-use src/moves.cpp:297:17 | items in the destructor of guard after a call of planted::take with items, which can move it
+finding moves view-escape moved-use src/moves.cpp:306:16 | this->items after a call of planted::take with this->items, which can move it
+finding moves view-escape moved-use src/moves.cpp:311:20 | *this in the body of a closure after a call of planted::take with this->items, which can move it
 error moves src/moves.cpp:45 | this use reads items after a call of planted::take with items, which can move it
 error moves src/moves.cpp:51 | this use reads items after a call of planted::take_on_one_path with items, which can move it
 error moves src/moves.cpp:57 | this use reads items after a call of planted::take_through_a_callee with items, which can move it
@@ -949,6 +962,13 @@ error moves src/moves.cpp:220 | this use reads items in the body of a closure af
 error moves src/moves.cpp:226 | this use reads items in the body of a closure after a call of a closure that captures items, which can move it
 error moves src/moves.cpp:228 | this use reads items in the body of a closure after a call of a closure that captures items, which can move it
 error moves src/moves.cpp:230 | this use reads items in the body of a closure after a call of a closure that captures items, which can move it
+error moves src/moves.cpp:262 | this use reads items in the destructor of guard after a call of planted::take with items, which can move it
+error moves src/moves.cpp:268 | this use reads items in the destructor of guard after a move of items
+error moves src/moves.cpp:274 | this use reads items in the destructor of guard after a call of planted::take with items, which can move it
+error moves src/moves.cpp:285 | this use reads items after the end of the scope of guard, whose destructor can move it
+error moves src/moves.cpp:297 | this use reads items in the destructor of guard after a call of planted::take with items, which can move it
+error moves src/moves.cpp:306 | this use reads this->items after a call of planted::take with this->items, which can move it
+error moves src/moves.cpp:311 | this use reads *this in the body of a closure after a call of planted::take with this->items, which can move it
 
 compile placement src/placement.cpp
 flag placement -freflection

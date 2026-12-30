@@ -96,8 +96,11 @@
 # array before the call.  Of two closures of one call, a reader beside a mover is good
 # when the callee runs one of the two, or the reader first, also through a closure around
 # the two, a member, a copy and a second callee.  A value that a closure built
-# runs no closure.  The pointer local, the pointer member and the placement new are
-# quarantine lines.
+# runs no closure.  The destructor of a guard is good when the array lives at the end of
+# the scope, when it stores the array first, when it reads a different array, and when it
+# runs no closure that the guard keeps.  A member function can move a member of its own
+# object and store it again, or read a different member.  The pointer local, the pointer
+# member and the placement new are quarantine lines.
 # In the unit late_holders a door moves an array into its result, which can hold
 # the array through a class that the unit completes after the first body (36) and
 # before the second (47), so a View of the array stays valid.  The control holds
@@ -154,8 +157,9 @@
 # object before a move.  A View also stays good when a holder that moves itself only
 # reads its object, names a different object, or gets a different borrow before the
 # change.  A door hands a holder of its caller on to a body, beside a reader of the same
-# object, and it lends nothing itself.  The holders and the borrow class are the planted
-# headers of the plant.
+# object, and it lends nothing itself.  A move of a guard leaves the object behind its
+# borrow in place, so the destructor of the next guard can read it.  The holders and the
+# borrow class are the planted headers of the plant.
 # In the unit empties a list of the base ends each element at clear(), and the
 # annotation empties_holder of its clear() says so.  A clear before the end of the
 # source of a View drops the loans of the list, so a use of the list after that end

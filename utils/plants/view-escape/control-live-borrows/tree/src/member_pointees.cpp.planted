@@ -142,4 +142,17 @@ unsigned long handle_beside_a_reader_of_its_object() noexcept {
         reader, Handle{fc::PlantedRef<Items>{items}});
 }
 
+// A guard that moves on gives its borrow to the next guard.  The move leaves the object
+// behind the borrow in place, so the destructor of the next guard can read it.
+void note(unsigned long size) noexcept;
+
+struct Passed {
+    fc::PlantedRef<Items> source;
+    Items own;
+    Passed(Passed&& other) noexcept = default;
+    ~Passed() { note(source->size()); }
+};
+
+void guard_that_moves_on(Passed first) noexcept { Passed const second{std::move(first)}; }
+
 }  // namespace planted

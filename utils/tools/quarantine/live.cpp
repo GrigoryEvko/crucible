@@ -529,9 +529,11 @@
 //     walk does not track an object behind a pointer local, behind a pointer
 //     parameter plus an offset or behind a borrow of a run, because a run of the
 //     walk is one place, two Refs of one object are two places, and a move of the
-//     object of a member function counts only for
+//     whole object of a member function counts only for
 //     the effect, because such a body builds its own object again through its
-//     members (fail open).  A body that
+//     members (fail open).  A move of one member of that object counts in the same body.
+//     The order of two calls of member functions is a state of the object, so a move in the
+//     first call and a use in the second one is no finding.  A body that
 //     stores the object through a second callee builds nothing, and a move of an
 //     object into itself through two names, as move_into(held, held), leaves it
 //     moved from (fail closed).  A guard that keeps a borrow of the object reads it at
@@ -558,12 +560,26 @@
 //     so a copy, an alias, a member and a closure around the two keep it.  A CallRef counts
 //     as one closure, and a closure that a body puts into a CallRef has no order there, so
 //     each order counts (fail closed).
-//     Limits: a capture of this, a closure or a member that a destructor uses, and a closure
-//     behind a pointer in a class behind a pointer give no use (fail open).  Two closures of
-//     one class are one closure for the order (fail closed).  A closure that moves the
+//     Limits: a closure behind a pointer in a class behind a pointer, and the order of a
+//     closure that a destructor in a callee runs, give no use (fail open).  Two closures of
+//     one class are one closure for the order (fail closed).  A constructor that only keeps
+//     a closure counts as a call of it (fail closed).  A closure that moves the
 //     object in one round of a loop is a use in the next round, also when a value of the
 //     first call ends the loop (fail closed).  The units moves of the plant
 //     plant-stale-borrows and of the control control-live-borrows pin these forms.
+//
+// Uses of a destructor
+//     The end of a scope runs the destructor of each local, in the reverse order of the
+//     declarations.  A guard borrows an object before its move and uses it there.  So the end
+//     of the scope is a use of each object that the destructor reads (use_by_destructor), and
+//     the finding has the place of the guard.  The body of a destructor starts with an entry
+//     on each object behind a member of its own object (enter_members), as the body of a
+//     closure does.  A closure in the bytes of the guard counts when the destructor can run it
+//     (runs_closure).  A destructor that moves or stores such an object is an event of it, as
+//     a call that takes a holder is (take_behind).  The destructor of a member runs after the
+//     one of its object (add_ended_parts).  Limits: the destructor of a temporary, and a
+//     member function that is not const and that the destructor calls, give no use (fail
+//     open).
 //
 // Unbinds
 //     A consuming member that empties the binding of a handle, as close() && of the
@@ -1337,16 +1353,20 @@ struct Stores {
 // reads of a capture): the head of the history of the object at the read, and the path from
 // the object to the part that the body reads.  A read as the argument of a call that builds
 // the object again, by the parameter of TARGET, reads nothing.  A call of a second closure
-// that captures the part reads what READER reads.
+// that captures the part reads what READER reads.  For a read of an object behind a member of
+// the object of a destructor, PREFIX is the path to that member and the step behind it.
 struct CapturedRead {
     int head = -1;
+    std::vector<unsigned> prefix{};
     std::vector<unsigned> part{};
     bool has_target = false;
     Taking target;
     bool is_closure_call = false;
     Taking reader;
 
-    auto tied() const { return std::make_tuple(head, part, has_target, target.key, is_closure_call, reader.key); }
+    auto tied() const {
+        return std::make_tuple(head, prefix, part, has_target, target.key, is_closure_call, reader.key);
+    }
     bool operator<(const CapturedRead& other) const { return tied() < other.tied(); }
     bool operator==(const CapturedRead& other) const { return tied() == other.tied(); }
 };
@@ -1514,6 +1534,10 @@ struct MoveEvent {
     // of the taking to the object behind its member, which ends with kPointeeStep
     // (the members).  Empty for each other event.
     std::vector<unsigned> pointee{};
+    // For a closure in an object whose scope ends: the DECL_UID of the destructor that must
+    // run it, and the closure (RunNode), or 0 (the uses of a destructor).
+    unsigned runner = 0;
+    unsigned run_closure = 0;
 };
 
 // One node of the history of a moved place along a path (the moves): an event,
@@ -1579,6 +1603,10 @@ struct MovedUse {
     bool is_closure_call = false;
     Taking reader;
     std::vector<unsigned> below{};
+    // For a closure in an object whose scope ends: the DECL_UID of the destructor that must
+    // run it, and the closure (RunNode), or 0 (the uses of a destructor).
+    unsigned runner = 0;
+    unsigned run_closure = 0;
 };
 
 // One call of a body that can run closures of the caller, or the join of two paths (the reads
@@ -3526,6 +3554,12 @@ private:
         if (known.source != LoanSource::capture || known.place == kNoPlace) {
             return false;
         }
+        // A result with the closure in its bytes, as a guard that keeps its body, keeps the
+        // capture itself.
+        const TypeSet& own = inline_types(result);
+        if (std::binary_search(own.begin(), own.end(), known.closure)) {
+            return false;
+        }
         tree const captured = places_.type(known.place);
         if (captured == NULL_TREE || is_indirect_type(captured)) {
             return false;
@@ -5351,7 +5385,7 @@ private:
         return type != NULL_TREE && element_class(type) == element_class(held);
     }
 
-    // The event MOVE can leave the object at PLACE moved from.  A move of the
+    // The event MOVE can leave the object at PLACE moved from.  A move of the whole
     // object of this member function counts only for the effect, because a body
     // that moves its own object builds it again through its members.
     void note_move(int place, MoveEvent&& move) {
@@ -5359,7 +5393,7 @@ private:
             return;
         }
         tree const root = places_.root_decl(place);
-        if (root != closure_object_ && is_object_parameter(root)) {
+        if (root != closure_object_ && is_object_parameter(root) && is_whole_of_caller(place)) {
             move.is_effect_only = true;
         }
         // The body of a closure moves a captured object, so the closure itself has run.
@@ -5562,28 +5596,35 @@ private:
                         && DECL_NAME(owner) != NULL_TREE) {
                         read_moved(owner, pointee, 0, false);
                     }
-                    for (auto& [moved, head] : state_.moved_from) {
-                        if (places_.holds(pointee, moved)) {
-                            HistoryNode node;
-                            node.kind = HistoryKind::rebuild;
-                            node.previous = head;
-                            node.event.taking = taking;
-                            node.event.pointee = path;
-                            head = add_history_node(std::move(node));
-                        }
-                    }
                     MoveEvent move;
                     move.location = location_;
                     move.text = "a call of " + qualified_name(callee) + " with " + places_.text(holder)
                               + ", which can move the object behind " + places_.text(member);
-                    move.call_text_size = move.text.size();
-                    move.is_call = true;
                     move.taking = taking;
                     move.pointee = path;
-                    note_move(pointee, std::move(move));
+                    take_behind(pointee, std::move(move));
                 }
             }
         }
+    }
+
+    // A call that MOVE describes takes the object at PLACE through a holder of it.  The body
+    // of the call can move the object, and it can store it again, so each earlier event of the
+    // object ends when it does.  Complexity: linear in the moved places.
+    void take_behind(int place, MoveEvent&& move) {
+        move.call_text_size = move.text.size();
+        move.is_call = true;
+        for (auto& [moved, head] : state_.moved_from) {
+            if (places_.holds(place, moved)) {
+                HistoryNode node;
+                node.kind = HistoryKind::rebuild;
+                node.previous = head;
+                node.event = move;
+                node.event.text.clear();
+                head = add_history_node(std::move(node));
+            }
+        }
+        note_move(place, std::move(move));
     }
 
     // The object at PLACE with each field step taken off: the whole object that
@@ -5666,9 +5707,10 @@ private:
         int const place = place_of_lvalue(node);
         if (base != NULL_TREE && DECL_NAME(base) != NULL_TREE) {
             read_moved(base, place);
-            // A read of a pointer member reads the object behind it, as a read of a
-            // pointer local does, apart from the pointer of a store (the members).
-            if (!is_access_base_ && place != kNoPlace && TREE_CODE(TREE_TYPE(node)) == POINTER_TYPE
+            // A read of a pointer member or of a reference member reads the object behind
+            // it, as a read of a pointer local does, apart from the pointer of a store
+            // (the members).
+            if (!is_access_base_ && place != kNoPlace && is_indirect_type(TREE_TYPE(node))
                 && places_.kind(place) == StepKind::field) {
                 read_member_pointees(base, place);
             }
@@ -5702,17 +5744,29 @@ private:
         }
     }
 
+    // True for the field of a closure that captures this of a member function.
+    static bool is_capture_of_this(tree field) {
+        static tree const name = get_identifier("__this");
+        return DECL_NAME(field) == name && TREE_CODE(TREE_TYPE(field)) == POINTER_TYPE && is_capture_field(field);
+    }
+
     // The body of a closure starts with an entry on each object of a class with a move that a
-    // capture by a reference names, because the caller can have moved it before the call (the
-    // reads of a capture).  Complexity: linear in the captures.
+    // capture by a reference names, and on the object of a captured this, because the caller
+    // can have moved the object or a member of it before the call (the reads of a capture).
+    // Complexity: linear in the captures.
     void enter_captures() {
+        if (reads_uses_ && DECL_DESTRUCTOR_P(function_)) {
+            enter_members();
+        }
         if (closure_object_ == NULL_TREE || !reads_uses_) {
             return;
         }
         int const closure = places_.dereference(places_.root(closure_object_));
         for (tree field = TYPE_FIELDS(DECL_CONTEXT(function_)); field != NULL_TREE; field = DECL_CHAIN(field)) {
             if (TREE_CODE(field) != FIELD_DECL || !is_capture_field(field)
-                || TREE_CODE(TREE_TYPE(field)) != REFERENCE_TYPE || !has_complex_move(TREE_TYPE(TREE_TYPE(field)))) {
+                || !(is_capture_of_this(field)
+                     || (TREE_CODE(TREE_TYPE(field)) == REFERENCE_TYPE
+                         && has_complex_move(TREE_TYPE(TREE_TYPE(field)))))) {
                 continue;
             }
             HistoryNode node;
@@ -5720,6 +5774,47 @@ private:
             node.event.is_entry = true;
             state_.moved_from.emplace(places_.dereference(places_.field(closure, field)),
                                       add_history_node(std::move(node)));
+        }
+    }
+
+    // The body of a destructor starts with an entry on each object behind a member of its own
+    // object, because the function of a guard can move that object before the end of the
+    // scope (the uses of a destructor).  Complexity: the member chains of the class.
+    void enter_members() {
+        int const object = places_.dereference(places_.root(DECL_ARGUMENTS(function_)));
+        for (const std::vector<tree>& chain : member_chains(DECL_CONTEXT(function_))) {
+            HistoryNode node;
+            node.event.location = location_;
+            node.event.is_entry = true;
+            state_.moved_from.emplace(places_.dereference(place_of_chain(object, chain)),
+                                      add_history_node(std::move(node)));
+        }
+    }
+
+    // The place of the member at the end of CHAIN in the object at PLACE.
+    int place_of_chain(int place, const std::vector<tree>& chain) {
+        for (tree field : chain) {
+            place = places_.field(place, field);
+        }
+        return place;
+    }
+
+    // Keeps READ of the object at MOVED in the effect of the body: of the capture that names
+    // the object, or of the object of a destructor with the object behind a member.  The body
+    // of a closure reads it after each closure that the path ran before.
+    void note_given_read(int moved, CapturedRead&& read) {
+        int const pointer = places_.depth(moved) == 3 ? places_.parent(moved) : kNoPlace;
+        bool const is_captured_this = pointer != kNoPlace && places_.root_decl(moved) == closure_object_
+                                   && places_.kind(pointer) == StepKind::field
+                                   && is_capture_of_this(places_.decl(pointer));
+        if (is_captured_this || is_whole_of_caller(moved)) {
+            effect_of_whole(moved).reads.insert(std::move(read));
+            note_own_run(RunNode::Kind::own_read);
+            return;
+        }
+        int holder = kNoPlace;
+        if (member_path_of_parameter(moved, holder, read.prefix)) {
+            effect_of_whole(holder).reads.insert(std::move(read));
         }
     }
 
@@ -5737,46 +5832,54 @@ private:
         });
     }
 
-    // The body of a closure reads the captured object at WHOLE, after each closure that the
-    // path ran before (the reads of a capture).
-    void note_captured_read(int whole, CapturedRead&& read) {
-        effect_of_whole(whole).reads.insert(std::move(read));
-        note_own_run(RunNode::Kind::own_read);
-    }
-
     // A call that can run the closure of the capture READER, which names the object at PLACE,
     // is a use of each part of the object that the body reads before it stores the part (the
     // reads of a capture).  READ_OF_CALL has the call when only its other closures count.
     // Complexity: linear in the moved places.
     void read_by_closure(int place, const Taking& reader, const HistoryRead& read_of_call) {
+        MovedUse use;
+        use.location = location_;
+        use.name = places_.text(place) + " in the body of a closure";
+        read_by_body(place, reader, read_of_call, use);
+    }
+
+    // The body of READER uses each part of the object at PLACE that it reads before it stores
+    // the part.  GIVEN has the text and the place of the use, and BELOW of it is the path from
+    // the object of READER to the object at PLACE.  Complexity: linear in the moved places.
+    void read_by_body(int place, const Taking& reader, const HistoryRead& read_of_call, const MovedUse& given) {
         if (!reads_uses_ || !state_.is_reachable) {
             return;
         }
         for (const auto& [moved, head] : state_.moved_from) {
-            MovedUse use;
+            MovedUse use = given;
+            std::vector<unsigned> within;
             HistoryRead history = read_of_call;
             history.head = head;
             if (places_.holds(moved, place)) {
+                // A move of a holder moves no object behind its pointer.
+                if (has_dereference_below(place, moved)) {
+                    continue;
+                }
                 history.part = field_path(moved, place);
-            } else if (!places_.holds(place, moved) || !fields_between(place, moved, use.below)) {
+            } else if (!places_.holds(place, moved) || !fields_between(place, moved, within)) {
                 continue;
             }
-            if (history.call == 0 && has_entry(head) && is_whole_of_caller(moved)) {
+            use.below.insert(use.below.end(), within.begin(), within.end());
+            if (history.call == 0 && has_entry(head) && given.below.empty() && given.run_closure == 0) {
                 CapturedRead read;
                 read.head = head;
                 read.part = history.part;
                 read.is_closure_call = true;
                 read.reader = reader;
-                note_captured_read(moved, std::move(read));
+                note_given_read(moved, std::move(read));
             }
-            std::string const key = "closure:" + std::to_string(static_cast<unsigned>(location_)) + ","
+            std::string const key = "closure:" + std::to_string(static_cast<unsigned>(use.location)) + ","
                                   + std::to_string(place) + "," + std::to_string(head) + ","
-                                  + std::to_string(history.argument) + "," + std::to_string(reader.key);
+                                  + std::to_string(history.argument) + "," + std::to_string(reader.key) + ","
+                                  + std::to_string(use.runner);
             if (!has_move(head) || !recorded_.insert(key).second) {
                 continue;
             }
-            use.location = location_;
-            use.name = places_.text(place) + " in the body of a closure";
             use.reads.push_back(std::move(history));
             use.is_closure_call = true;
             use.reader = reader;
@@ -5910,13 +6013,13 @@ private:
                 }
                 histories.push_back(std::move(history));
                 for (HistoryRead& each : histories) {
-                    if (has_entry(head) && is_whole_of_caller(moved)) {
+                    if (has_entry(head)) {
                         CapturedRead captured;
                         captured.head = head;
                         captured.part = each.part;
                         captured.has_target = is_target || decl == target_name_;
                         captured.target = target_;
-                        note_captured_read(moved, std::move(captured));
+                        note_given_read(moved, std::move(captured));
                     }
                     if (has_move(head)) {
                         reads.insert(std::move(each));
@@ -6240,16 +6343,117 @@ private:
         }
     }
 
+    // The end of the scope of VARIABLE is a use of each object that its destructor reads: an
+    // object behind a member, and an object that a closure in its bytes captures (the uses of
+    // a destructor).  The use has the place of the variable.  Complexity: the member chains
+    // and the loans of the variable, times the moved places.
+    void use_by_destructor(tree variable) {
+        tree const type = TREE_TYPE(variable);
+        if (!reads_uses_ || !state_.is_reachable || state_.moved_from.empty() || DECL_NAME(variable) == NULL_TREE
+            || !CLASS_TYPE_P(type) || !has_end(type) || CLASSTYPE_DESTRUCTOR(type) == NULL_TREE) {
+            return;
+        }
+        std::vector<std::pair<int, tree>> parts;
+        add_ended_parts(places_.root(variable), type, 0, parts);
+        for (const auto& [part, ended] : parts) {
+            use_by_part(variable, part, ended);
+        }
+    }
+
+    // Adds the object at PLACE of the class TYPE to PARTS, and each base and member of it
+    // whose destructor runs at its end.  The parts stand in the order of their ends: the
+    // object, and then its members from the last one to the first one.  Complexity: the
+    // members of the class to the depth kMemberDepth.
+    void add_ended_parts(int place, tree type, std::size_t depth, std::vector<std::pair<int, tree>>& parts) {
+        type = element_class(type);
+        if (type == NULL_TREE || !CLASS_TYPE_P(type) || !COMPLETE_TYPE_P(type) || !has_end(type)
+            || depth > kMemberDepth) {
+            return;
+        }
+        parts.emplace_back(place, type);
+        std::vector<tree> fields;
+        for (tree field = TYPE_FIELDS(type); field != NULL_TREE; field = DECL_CHAIN(field)) {
+            if (TREE_CODE(field) == FIELD_DECL && CLASS_TYPE_P(TREE_TYPE(field))) {
+                fields.push_back(field);
+            }
+        }
+        for (auto field = fields.rbegin(); field != fields.rend(); ++field) {
+            add_ended_parts(places_.field(place, *field), TREE_TYPE(*field), depth + 1, parts);
+        }
+    }
+
+    // The part of VARIABLE at OBJECT of the class TYPE ends (use_by_destructor).  An implicit
+    // destructor uses nothing itself.
+    void use_by_part(tree variable, int object, tree type) {
+        if (CLASSTYPE_DESTRUCTOR(type) == NULL_TREE || DECL_ARTIFICIAL(CLASSTYPE_DESTRUCTOR(type))) {
+            return;
+        }
+        MovedUse use;
+        use.location = DECL_SOURCE_LOCATION(variable);
+        std::string const suffix = " in the destructor of " + identifier_text(DECL_NAME(variable));
+        Taking const runner = taking_of_parameter(CLASSTYPE_DESTRUCTOR(type), 0, type);
+        for (const std::vector<tree>& chain : member_chains(type)) {
+            int const member = place_of_chain(object, chain);
+            for (int pointee : member_pointees(member)) {
+                use.name = places_.text(pointee) + suffix;
+                use.below = field_path(object, member);
+                use.below.push_back(kPointeeStep);
+                read_by_body(pointee, runner, HistoryRead{}, use);
+                MoveEvent move;
+                move.location = use.location;
+                move.text = "the end of the scope of " + places_.text(object) + ", whose destructor can move it";
+                move.taking = runner;
+                move.pointee = use.below;
+                take_behind(pointee, std::move(move));
+            }
+        }
+        auto const held = state_.loans.find(static_cast<int>(DECL_UID(variable)));
+        if (held == state_.loans.end()) {
+            return;
+        }
+        const TypeSet& own = inline_types(type);
+        for (int index : std::vector<int>{held->second}) {
+            Loan const loan = loans_[index];
+            if (loan.source == LoanSource::capture && loan.place != kNoPlace
+                && std::binary_search(own.begin(), own.end(), loan.closure)) {
+                use.name = places_.text(loan.place) + suffix;
+                use.below.clear();
+                use.runner = runner.callee;
+                use.run_closure = loan.closure;
+                Taking const reader = taking_of_capture(loan.closure, loan.field);
+                read_by_body(loan.place, reader, HistoryRead{}, use);
+                tree captured = places_.type(loan.place);
+                captured = captured != NULL_TREE && is_indirect_type(captured) ? TREE_TYPE(captured) : captured;
+                if (has_complex_move(captured)) {
+                    MoveEvent move;
+                    move.location = use.location;
+                    move.text = "the end of the scope of " + places_.text(object) + ", whose destructor can move it";
+                    move.taking = reader;
+                    move.runner = runner.callee;
+                    move.run_closure = loan.closure;
+                    take_behind(loan.place, std::move(move));
+                }
+            }
+        }
+    }
+
     // The destructor of each local of BLOCK can end the object of a borrow that the local
     // holds, as a guard does that clears a list at the end of its scope.  So the end of the
     // local is a call of the destructor, and a body of the unit judges it.  The destructor
     // of a member or of a base counts only when a body calls it (fail open).
+    // The locals end in the reverse order of their declarations.
     void run_guards(tree block) {
+        std::vector<tree> variables;
         for (tree variable = BIND_EXPR_VARS(block); variable != NULL_TREE; variable = DECL_CHAIN(variable)) {
+            variables.push_back(variable);
+        }
+        std::reverse(variables.begin(), variables.end());
+        for (tree variable : variables) {
             if (!VAR_P(variable) || TREE_STATIC(variable) || DECL_EXTERNAL(variable)) {
                 continue;
             }
             tree const type = TREE_TYPE(variable);
+            use_by_destructor(variable);
             auto const held = state_.loans.find(static_cast<int>(DECL_UID(variable)));
             if (held == state_.loans.end() || !CLASS_TYPE_P(type) || !has_end(type)
                 || CLASSTYPE_DESTRUCTOR(type) == NULL_TREE) {
@@ -9745,6 +9949,13 @@ bool runs_closure(unsigned function, unsigned closure) {
     });
 }
 
+// True when ITEM, a use or an event, needs no destructor to run its closure, or when the
+// destructor can run it (the uses of a destructor).
+template <class Item>
+bool can_run(const Item& item) {
+    return item.run_closure == 0 || runs_closure(item.runner, item.run_closure);
+}
+
 // True when the node NODE of a body can run CLOSURE.
 bool runs_at(const RunNode& node, unsigned closure) {
     return has_closure(node.closures, closure) && (node.called == closure || runs_closure(node.function, closure));
@@ -9830,6 +10041,9 @@ bool event_holds(const MoveEvent& event, const HistoryRead& read) {
     if (event.is_entry) {
         return true;
     }
+    if (!can_run(event)) {
+        return false;
+    }
     // A call that takes a holder of the object holds when its body leaves the
     // object behind the member moved from or unbound (the members).
     if (!event.pointee.empty()) {
@@ -9906,7 +10120,7 @@ int holding_event(const HistoryRead& read) {
             case HistoryKind::rebuild:
                 // A closure of a call can run alone, so what a different closure of the call
                 // builds is no rebuild for it.
-                if ((read.call != 0
+                if ((read.call != 0 || !can_run(item.event)
                      || !(item.event.pointee.empty() ? builds_whole(item.event.taking)
                                                      : builds_part(item.event.taking, item.event.pointee)))
                     && !known(item.previous, result)) {
@@ -10177,14 +10391,16 @@ std::set<std::vector<unsigned>> captured_paths(const Taking& capture) {
         if ((read.has_target && builds_whole(read.target)) || holding_event(entry) < 0) {
             continue;
         }
+        std::vector<unsigned> path = read.prefix;
+        path.insert(path.end(), read.part.begin(), read.part.end());
         if (!read.is_closure_call) {
-            found.insert(read.part);
+            found.insert(std::move(path));
             continue;
         }
         for (const std::vector<unsigned>& inner : captured_paths(read.reader)) {
-            std::vector<unsigned> path = read.part;
-            path.insert(path.end(), inner.begin(), inner.end());
-            found.insert(std::move(path));
+            std::vector<unsigned> whole = path;
+            whole.insert(whole.end(), inner.begin(), inner.end());
+            found.insert(std::move(whole));
         }
     }
     captured_paths_in_progress.erase(capture.key);
@@ -10199,6 +10415,9 @@ std::set<std::vector<unsigned>> captured_paths(const Taking& capture) {
 int holding_event_of(const MovedUse& use, const HistoryRead& read) {
     if (!use.is_closure_call) {
         return holding_event(read);
+    }
+    if (!can_run(use)) {
+        return -1;
     }
     for (const std::vector<unsigned>& path : captured_paths(use.reader)) {
         if (path.size() < use.below.size() || !std::equal(use.below.begin(), use.below.end(), path.begin())) {

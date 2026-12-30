@@ -230,4 +230,72 @@ unsigned long value_that_a_closure_built() noexcept {
     return built.size();
 }
 
+// The destructor of a guard is good when the array lives at the end of the scope, when the
+// destructor stores the array first, when it reads the other member, and when it only keeps a
+// closure and runs none.  A holder with no destructor reads nothing at its end.
+void note(unsigned long size) noexcept;
+
+template <class Body>
+struct Kept {
+    Body body;
+    explicit Kept(Body given) noexcept : body{given} {}
+    Kept(Kept const&) = delete;
+    ~Kept() { note(1); }
+};
+
+struct Reader {
+    Items& items;
+    explicit Reader(Items& given) noexcept : items{given} {}
+    Reader(Reader const&) = delete;
+    ~Reader() { note(items.size()); }
+};
+
+struct Refill {
+    Items& items;
+    explicit Refill(Items& given) noexcept : items{given} {}
+    Refill(Refill const&) = delete;
+    ~Refill() { items = Items{}; }
+};
+
+struct Name {
+    Items& items;
+    int count = 0;
+};
+
+// A member function can move a member of its own object and store it again, or read a
+// different member, also through a closure that captures this.
+struct Shelf {
+    Items upper;
+    Items lower;
+
+    unsigned long renew_and_read() noexcept {
+        [[maybe_unused]] Items const taken = take(upper);
+        upper = Items{};
+        return upper.size();
+    }
+    unsigned long give_and_read_the_other() noexcept {
+        auto const read = [this]() noexcept { return lower.size(); };
+        [[maybe_unused]] Items const taken = take(upper);
+        return read() + lower.size();
+    }
+};
+
+unsigned long own_members(Shelf& shelf) noexcept { return shelf.renew_and_read() + shelf.give_and_read_the_other(); }
+
+unsigned long guards_at_the_end_of_a_scope(Holder first, Holder second) noexcept {
+    Items items{};
+    { Reader const guard{items}; }
+    {
+        Refill const guard{items};
+        [[maybe_unused]] Items const taken = take(items);
+    }
+    unsigned long const size = items.size();
+    Kept const kept{[&items]() noexcept { note(items.size()); }};
+    Name const name{items};
+    Reader const other{second.items};
+    [[maybe_unused]] Items const taken = take(items);
+    [[maybe_unused]] Items const moved = take(first.items);
+    return size + static_cast<unsigned long>(name.count);
+}
+
 }  // namespace planted
