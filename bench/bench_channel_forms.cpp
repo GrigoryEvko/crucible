@@ -1,7 +1,11 @@
-// Microbench of the push and the pop of the three forms of
-// fixy/concurrent/PermissionedChannel.h on one thread: the wire, the merge and
-// the lanes.  The last row is the parked form of the lanes
+// Microbench of the push and the pop of three channels on one thread: the wire
+// and the lanes of fixy/concurrent/PermissionedChannel.h, and the merge channel of
+// fixy/concurrent/MergeChannel.h.  The last row is the parked form of the lanes
 // (fixy/concurrent/ParkedChannel.h).
+//
+// The row "merge channel push then pop" does not compare with a record of "merge push then
+// pop".  That row ran a producer of a pool, which pushed through the lease of its lane.  With
+// the same ring, the row over the merge channel takes about 3 ns less.
 //
 // Each row gives the latency of a push and the pop of the same item through
 // the handles of one channel, which one thread holds in its own cache, with
@@ -19,6 +23,7 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/concurrent/ParkedChannel.h>
+#include <fixy/concurrent/MergeChannel.h>
 #include <fixy/concurrent/PermissionedChannel.h>
 #include <foundation/Linear.h>
 #include <foundation/effects/Ctx.h>
@@ -39,7 +44,6 @@ constexpr std::size_t kCapacity = 1024;
 constexpr cc::LaneCount kLanes{2};
 
 struct WireBenchTag {};
-struct MergeBenchTag {};
 struct LanesBenchTag {};
 struct ParkedLanesBenchTag {};
 
@@ -164,34 +168,31 @@ void report_wire(RowReports& reports) noexcept {
         });
 }
 
-// The merge holds the lanes of the lanes row, and its one producer claims the
-// first lane.
+// The merge holds the lanes of the lanes row: a producer has each lane, and the producer of the
+// first lane pushes.
 void report_merge(RowReports& reports) noexcept {
-    auto root = perm::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::merge, MergeBenchTag>>();
-    using Merge = cc::channel_t<Item, kCapacity, decltype(root), kLanes>;
-    auto [producer_root, consumer_perm] =
-        perm::mint_permission_split<Merge::producer_tag, Merge::consumer_tag>(std::move(root));
-    Merge channel{std::move(producer_root)};
+    using Shape = cc::MergeOf<Item, cc::LaneCells{kCapacity}, kLanes>;
     ::foundation::effects::cap::Nondet const merge = ::foundation::effects::testing::test().nondet;
-    // The producer frame and the consumer frame open before the row, and the
-    // row runs in the inner body.
-    auto lent = cc::with_producer(
-        channel, merge,
-        [&channel, &reports, merge, consumer_perm = std::move(consumer_perm)](auto producer) mutable noexcept {
-            cc::with_consumer(channel, std::move(consumer_perm), [&producer, &reports, merge](auto consumer) noexcept {
-                bench::Report row = bench::run("merge push then pop", [producer_ref = ::fixy::to(producer),
-                                                                       consumer_ref = ::fixy::to(consumer), merge] {
-                    bool const is_pushed = push_once(*producer_ref, 7);
-                    bench::do_not_optimize(is_pushed);
-                    Item const item = pop_merge_once(*consumer_ref, merge);
-                    bench::do_not_optimize(item);
-                });
-                keep_row(reports, std::move(row));
-                bench::do_not_optimize(run_merge_rounds(producer, consumer, merge, 64));
-                ::foundation::linear::drop(std::move(consumer));
+    // The channel opens before the row, and the row runs in its body.
+    static_cast<void>(cc::mint_merge<Shape>(
+        ::foundation::effects::testing::test().alloc, Shape::producer_count::constant<2>(),
+        [&reports, merge](auto&, auto consumer, auto producers) noexcept {
+            auto idle = producers.take_last().expect("the list holds two producers");
+            auto producer = producers.take_last().expect("the list holds two producers");
+            bench::Report row = bench::run("merge channel push then pop", [producer_ref = ::fixy::to(producer),
+                                                                           consumer_ref = ::fixy::to(consumer), merge] {
+                bool const is_pushed = push_once(*producer_ref, 7);
+                bench::do_not_optimize(is_pushed);
+                Item const item = pop_merge_once(*consumer_ref, merge);
+                bench::do_not_optimize(item);
             });
-        });
-    static_cast<void>(std::move(lent).expect("the pool lends a producer while its root is in the pool"));
+            keep_row(reports, std::move(row));
+            bench::do_not_optimize(run_merge_rounds(producer, consumer, merge, 64));
+            static_cast<void>(std::move(producer).close());
+            static_cast<void>(std::move(idle).close());
+            static_cast<void>(std::move(consumer).close());
+            std::move(producers).expect_empty("the list held two producers");
+        }));
 }
 
 void report_lanes(RowReports& reports) noexcept {
