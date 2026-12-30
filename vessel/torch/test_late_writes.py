@@ -36,7 +36,7 @@ tell the name.
     memo ...        the program fills a memo with a bound that the forward calls
 
 Usage:
-    python test_late_writes.py [CASE ...]
+    python test_late_writes.py [CASE ... | --part K/N]
 
 Exit 0 when each case passes, 1 otherwise.
 """
@@ -1818,7 +1818,7 @@ def judge(name: str) -> list[str]:
 
 
 def main(names: list[str]) -> int:
-    """Run the named cases, or each case (run_cases)."""
+    """Run the named cases, the cases of a part, or each case (run_cases)."""
     torch.set_num_threads(1)
     cases = {name: functools.partial(judge, name) for name in CASES}
     return run_cases("test_late_writes", {**cases, "first plan of a dropout": judge_first_plan,

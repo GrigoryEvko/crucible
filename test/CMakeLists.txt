@@ -6328,9 +6328,12 @@ if(NOT "${TORCH_DIR}" STREQUAL "")
     endif()
     # One launcher answers each traced read of its test in sequence.  Each case of test_region_follow starts Crucible,
     # which reads the files of /sys for each CPU of the host.  So this test runs in parts, each with its launcher.
+    # test_late_writes has some hundred such cases.  As one test it took 182 s of a landing, and the next one took 48 s.
     set(_vessel_words "NO_WORDS")
     if(_vessel_stem STREQUAL "test_region_follow")
       set(_vessel_words 0/4 1/4 2/4 3/4)
+    elseif(_vessel_stem STREQUAL "test_late_writes")
+      set(_vessel_words 0/6 1/6 2/6 3/6 4/6 5/6)
     endif()
     foreach(_vessel_part IN LISTS _vessel_words)
       set(_vessel_name vessel_${_vessel_stem})

@@ -8,6 +8,9 @@ With no name, each case runs in a child interpreter of its own, which starts
 the test with the name of that case.  The children run at the same time
 (child_runner), and no case meets the plans, the patches or the counts that
 another case leaves in the process.
+
+With the words `--part K/N`, the cases of one part of N run in this way
+(child_runner.positions_of).  test/CMakeLists.txt runs a long test as N tests.
 """
 
 from __future__ import annotations
@@ -15,7 +18,7 @@ from __future__ import annotations
 import gc
 from collections.abc import Callable, Mapping, Sequence
 
-from child_runner import CHILD_SECONDS, VESSEL_DIRECTORY, run_children
+from child_runner import CHILD_SECONDS, VESSEL_DIRECTORY, positions_of, run_children
 
 
 def run_cases(test: str, cases: Mapping[str, Callable[[], list[str]]], names: Sequence[str],
@@ -29,15 +32,16 @@ def run_cases(test: str, cases: Mapping[str, Callable[[], list[str]]], names: Se
         test: The name of the test, which is the name of its file with no
             suffix
         cases: Each case, which gives one line for each problem
-        names: The names of the cases to run, or none for each case
+        names: The names of the cases to run, none for each case, or the two words of a part
         errors: The classes of the errors that are a problem of a case.  An
             error of another class ends the test
 
     Returns:
         0 when no case has a problem and each name is a case, else 1
     """
-    if not names:
-        return run_in_children(test, list(cases))
+    if not names or names[0] == "--part":
+        listed = list(cases)
+        return run_in_children(test, [listed[position] for position in positions_of(len(listed), names)])
     unknown = sorted(set(names) - cases.keys())
     if unknown:
         print(f"  FAIL: no case has the name {unknown}, and the cases are {list(cases)}", flush=True)
