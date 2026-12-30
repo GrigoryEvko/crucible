@@ -150,8 +150,8 @@ Load
 
     The far host has a slot pool of its own, and the builds and the tests of other work trees run in it.  The jobs of
     the farm take no slot there.  So while a job of the session runs there, the far process holds the marker of a
-    hungry lease of the gate in that pool (GateMark).  Each other lease of the far host then goes down to one job, as
-    beside a gate on its own host (the priority of the gate of assay.loop.heavy).  The marker goes MARK_REST_S after
+    hungry lease of the gate in that pool (GateMark).  Each other lease of the far host then uses only the quiet part of
+    it, as beside a gate on its own host (the priority of the gate of assay.loop.heavy).  The marker goes MARK_REST_S after
     the last job.  The kernel frees the lock of the marker when the far process ends, also after a signal, and a
     marker with no lock counts for nobody.  So no end of a session leaves a marker that stops the other work.
 

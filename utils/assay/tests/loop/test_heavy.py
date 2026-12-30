@@ -1881,6 +1881,57 @@ def yield_cases(expect: testing.Expect) -> None:
     expect(f"a lease of the gate makes no room for a placed build: {others}", others == (0, 0, 0))
 
 
+def quiet_cases(expect: testing.Expect) -> None:
+    """Hold the quiet part of the host for the other leases while a lease of the gate is hungry.
+
+    The host takes 40 runnable tasks, and the other leases can use it up to 24 of them and up to 10.5 GB.  Each number
+    below is the growth of a lease with 2 slots, if it gives slots back, and the idle tokens of 2 that it gives.
+    """
+    with tempfile.TemporaryDirectory(prefix="heavy-quiet-") as work_text:
+        # The half of a GB keeps the ten jobs of the last case below the limit for each rounding.
+        budget_gb = 10.5 / heavy.QUIET_MEMORY_PART
+        pool = heavy.Pool(
+            Path(work_text) / "slots", 64, heavy.RESERVE_GB + budget_gb, runnable_limit=40, quiet_limit=24
+        )
+        pool.directory.mkdir()
+        gate_lease = heavy.Lease(pool, 32, True, gb_per_job=1.0)
+        agent, peer = (heavy.Lease(pool, 32, False, gb_per_job=1.0) for _ in range(2))
+        try:
+            for lease in (gate_lease, agent, peer):
+                lease.register()
+                lease.take(2)
+                lease.mark()
+
+            def counts(tasks: float) -> tuple[int, bool, int]:
+                """Return the three numbers of the agent on a host with some runnable tasks."""
+                room = heavy.room_of(pool, tasks)
+                demand = agent.demand(room)
+                given = heavy.pulled_count(agent, demand, 2, 0)
+                return heavy.grown_count(agent, demand, 32, room), heavy.must_give_back(agent, demand), given
+
+            found = {tasks: counts(tasks) for tasks in (4.0, 23.0, 24.0, 30.0)}
+            agent.take(6)
+            shared = counts(4.0)
+            peer.hungry = False
+            peer.mark()
+            full = counts(4.0)
+            agent.gb_per_job = 2.0
+            past = counts(4.0)
+        finally:
+            for lease in (gate_lease, agent, peer):
+                lease.close()
+    expect(
+        f"while a lease of the gate waits, a different lease grows on a quiet host, keeps its slots at the quiet limit, "
+        f"and goes down to one job above it: {found}",
+        found == {4.0: (2, False, 0), 23.0: (1, False, 0), 24.0: (0, False, 0), 30.0: (0, True, 1)},
+    )
+    expect(f"a lease above its half gives slots to a second lease that waits: {shared}", shared == (0, True, 2))
+    expect(
+        f"the other leases do not grow past their part of the memory, and they give slots back above it: {full}, {past}",
+        full == (0, False, 0) and past == (0, True, 2),
+    )
+
+
 def cap_cases(expect: testing.Expect) -> None:
     """Hold the cap of the lease of a command, and the burst of a lease of the gate."""
     with tempfile.TemporaryDirectory(prefix="heavy-cap-") as work_text:
@@ -2009,6 +2060,7 @@ def main(argv: list[str]) -> int:
             cap_cases,
             lent_cases,
             yield_cases,
+            quiet_cases,
         ),
         is_lock_test=True,
     )
