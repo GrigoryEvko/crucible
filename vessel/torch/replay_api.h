@@ -127,8 +127,14 @@ enum class OutputWatch : uint8_t {
 
 // Starts or ends the watch of the Vigil of handle, and gives the handle status.
 // The caller starts it before the forward that a prepare reads, and ends it
-// after.
+// after.  A watched forward also keeps the bytes of the tensors that its Python code
+// makes from data (keep_made_tensor), up to drop_made_tensors.
 CRUCIBLE_API uint32_t set_output_watch(CrucibleHandle handle, OutputWatch watch) noexcept;
+
+// Drops the bytes that the last watched forward left (keep_made_tensor), after its
+// prepare or its refusal.  Inside of a watched forward it changes nothing.  The caller
+// holds the GIL.
+CRUCIBLE_API void drop_made_tensors() noexcept;
 
 // The handle status, and the content hash of the region that the next forward
 // of a wrapped module replays in the Vigil, or 0 when the Vigil records it.

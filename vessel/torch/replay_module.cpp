@@ -84,7 +84,8 @@
 //   drop(plan) -> None, drop(None) -> None
 //       Ends the plan and its watch now.  A later replay of it gives STALE.  The
 //       call also drops each plan that another thread ended, whose Vigil belongs
-//       to the calling thread, and None does this alone.
+//       to the calling thread, and the bytes that the last armed forward left for
+//       its prepare (drop_made_tensors of replay_api.h).  None does this alone.
 //   reads_names: bool
 //       True when the reader of names works for this version of CPython.
 //   read_names(key, known, on_name) -> bool
@@ -424,6 +425,14 @@ template <class Release>
 static void end_plan(PlanName name, Release&& release) {
     plan_table.end(name, release);
     free_waiting_places();
+}
+
+// Ends the plan with the name (end_plan), and drops what the last armed forward left for
+// its prepare.
+template <class Release>
+static void end_plan_and_forward(PlanName name, Release&& release) {
+    end_plan(name, release);
+    replay::drop_made_tensors();
 }
 
 // The handle status of the mark of a word of Python: the mark in its low two
@@ -1440,7 +1449,7 @@ static PyObject* region_of(PyObject* /*module*/, PyObject* const* args, Py_ssize
 static PyObject* drop(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
     if (nargs != 1 || (!Py_IS_TYPE(args[0], &plan_type) && args[0] != Py_None))
         return raise_type_error("drop takes the plan of a prepare, or None");
-    end_plan(args[0] == Py_None ? PlanName{} : name_of(args[0]), release_watch);
+    end_plan_and_forward(args[0] == Py_None ? PlanName{} : name_of(args[0]), release_watch);
     Py_RETURN_NONE;
 }
 

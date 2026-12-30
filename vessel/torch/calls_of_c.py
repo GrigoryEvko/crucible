@@ -81,6 +81,9 @@ class CallKind(enum.Enum):
     # A function of numpy, which is quiet when each argument is a constant, a tensor, an array, a class of numbers, or a
     # list or a tuple of them.  No watch holds an array of the program, so the forward made that one.
     PLAIN = "plain"
+    # A function of torch that makes a tensor from data (MAKERS_OF_TENSORS).  Its data is as for PLAIN, but with no
+    # tensor inside, and it is no array.
+    MAKER = "maker"
 
 
 class Group(NamedTuple):
@@ -274,7 +277,6 @@ CALLS_OF_TORCH = {
     "a mode of the thread for a part of the forward, which each op of the record had": "_InferenceMode",
     "a guard whose constructor the table holds": "__enter__ __exit__",
     "the code of torch.nn asks it for a device that is no CPU": "_get_deterministic_algorithms",
-    "the prepare refuses its op detach_": "tensor",
     "an operator, whose ops the record holds": "_PyObjectDispatchFunc",
 }
 
@@ -288,6 +290,8 @@ REFUSED_FORMS = {
     CallKind.SUBSTITUTE: ("a function that the code of the call does not show", "give the function by its name"),
     CallKind.PLAIN: ("an argument that is no number and no array, or that the code of the call does not show",
                      "use a function of torch, or compute the value before the forward"),
+    CallKind.MAKER: ("data that is an array or holds a tensor, or that the code of the call does not show",
+                     "give it numbers in lists, or make the tensor before the forward"),
     CallKind.TEMPLATE: ("a text that the call does not show", "use an f-string"),
 }
 # The parameter that a function of these kinds calls: its place, and its keyword in one of the functions.
@@ -328,8 +332,19 @@ def kind_of(function: Any) -> CallKind | None:
     return _KINDS.get(id(function), (None, None))[0]
 
 
+# The function and the method of torch that make a tensor from data of Python and end the make with a detach_ of their
+# own.  No op writes these bytes, so the plan holds them, and the judge looks at the data.
+#
+# as_tensor, asarray, Tensor.new and the classes of tensors end no make, and a later detach_ of the program ends none
+# either (storage_of_new_tensor of crucible_fallback.cpp).  So the plan holds none of their tensors, and the prepare
+# refuses a forward whose ops read one.
+MAKERS_OF_TENSORS = frozenset({"tensor", "new_tensor"})
+
+
 def kind_in_torch(name: str) -> CallKind | None:
     """The kind of a function of C of torch with a name, or None for one that the table does not hold."""
+    if name in MAKERS_OF_TENSORS:
+        return CallKind.MAKER
     return CallKind.QUIET if name in _calls_of_torch() else None
 
 

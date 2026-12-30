@@ -122,6 +122,11 @@ the prepare that refuses it.  A refused forward runs eagerly.
                         The prepare refuses a forward that returns one, with
                         OUTPUT, and one that gives one a size or reads the storage
                         behind one, with ARGUMENT_KIND
+    data of Python      torch.tensor and new_tensor make a tensor whose bytes no op
+                        writes, so the plan holds a copy of it.  The prepare
+                        refuses a forward that writes one in place, with
+                        MUTATES_INPUT, one that returns one, with OUTPUT, and a
+                        tensor of as_tensor, with BINDING
     flags of kernels    deterministic kernels, the count of the threads and
                         oneDNN are flags that a kernel reads at each call, so
                         a replay under another flag gives the bits of eager
@@ -683,6 +688,76 @@ def give_empty_a_size(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
     return torch.zeros(0).resize_(activation.shape).copy_(activation) * 2.0
 
 
+def scale_by_data(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Use tensors from data of one element type and size, each of which dies before the next one, and a number."""
+    activation = lin(source) * torch.tensor([2.0]) + torch.tensor([3.0])
+    return (activation - source.new_tensor([4.0])) * torch.tensor(0.5)
+
+
+def index_by_data(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Take rows and columns by tensors from data."""
+    return lin(source).index_select(0, torch.tensor([3, 0, 2])).index_select(1, torch.tensor((1, 1, 5)))
+
+
+def read_data_two_times(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Read a tensor from data and a view of it in more ops."""
+    weights = torch.tensor([[1.0, 2.0], [3.0, 4.0]])
+    return lin(source)[:, :2] @ weights + weights.t()[1] * weights.sum()
+
+
+def join_to_empty_data(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Join parts to a tensor from an empty list, as a cache of keys does before its first part."""
+    kept = torch.tensor([], dtype=source.dtype, device=source.device)
+    for part in lin(source).split(2):
+        kept = torch.cat([kept, part])
+    return kept
+
+
+def write_data_in_place(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Write a tensor from data in place."""
+    return lin(source) * torch.tensor([2.0]).add_(source.sum())
+
+
+def require_gradient_of_data(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Use a tensor from data that asks for a gradient, under no_grad."""
+    return lin(source) * torch.tensor([2.0], requires_grad=True)
+
+
+def move_data(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Give a tensor from data the bytes of a tensor that the walk of the pins does not find."""
+    made = torch.tensor([[2.0] * WIDTH])
+    made.data = LOG.row
+    return torch.cat([made, lin(source)]).sum(0)
+
+
+def return_data(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Return a tensor from data beside an op."""
+    lin(source)
+    return torch.tensor([2.0])
+
+
+def return_view_of_data(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Return a view of a tensor from data."""
+    lin(source)
+    return torch.tensor([2.0, 3.0])[:1]
+
+
+def scale_as_tensor(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Use a tensor of as_tensor."""
+    return lin(source) * torch.as_tensor([2.0])
+
+
+def index_by_list(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Take rows by a list, beside a tensor from data."""
+    return lin(source)[[0, 2]] * torch.tensor([2.0])
+
+
+def make_net_with_logged_row(compute: Compute) -> Net:
+    """Make a net beside a row on a logger, where the walk of the pins finds no tensor."""
+    LOG.row = torch.ones(1, WIDTH)
+    return Net(compute)
+
+
 def make_net_with_empty(compute: Compute) -> Net:
     """Make a net whose layer has a buffer with no element."""
     net = Net(compute)
@@ -1183,6 +1258,19 @@ class Case(NamedTuple):
 CASES = {
     "base after view": Case(base_after_view),
     "base after view, zeros": Case(square_base_after_view, (WIDTH, WIDTH), make_zero_warm),
+    "data of Python": Case(scale_by_data),
+    "data of Python as an index": Case(index_by_data),
+    "data of Python in more ops": Case(read_data_two_times),
+    "data of Python with no element": Case(join_to_empty_data),
+    "data of Python that asks for a gradient": Case(require_gradient_of_data),
+    "data of Python that gets other data": Case(
+        move_data, make_model=make_net_with_logged_row, prepare=ReplayOutcome.NO_REGION),
+    "data of Python that the forward writes": Case(write_data_in_place, prepare=ReplayOutcome.MUTATES_INPUT),
+    "data of Python in the result": Case(return_data, prepare=ReplayOutcome.OUTPUT),
+    "data of Python in a view of the result": Case(return_view_of_data, prepare=ReplayOutcome.OUTPUT),
+    "data of Python by as_tensor": Case(scale_as_tensor, prepare=ReplayOutcome.BINDING),
+    # PyTorch cannot tell the sizes of the result of an index before it runs.
+    "data of Python in a list of an index": Case(index_by_list, prepare=ReplayOutcome.DYNAMIC_SHAPE),
     "no element at the start of a cat": Case(join_parts_to_empty),
     "no element in two sizes": Case(read_two_empty),
     "no element in two element types": Case(read_two_empty_types),

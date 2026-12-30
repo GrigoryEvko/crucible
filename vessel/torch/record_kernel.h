@@ -1246,7 +1246,30 @@ concept DescribedTensor = requires(crucible::TensorMeta& meta, T const& tensor) 
     { fill_meta(meta, tensor) } -> std::same_as<bool>;
 };
 
+namespace replay {
+// What an op does in the make of a tensor from data of Python: nothing, or a step of
+// torch.tensor and of new_tensor, in their order.
+enum class MakeStep : uint8_t {
+    none,
+    lift_fresh,
+    detach,
+};
+}  // namespace replay
+
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[record-reads-arguments]: the record reads the arguments and the results of an operator of PyTorch")
+namespace replay {
+// Keeps the bytes of a tensor that Python code of a watched forward made from data, such
+// as torch.tensor([2.0]), for the prepare after the forward (set_output_watch).  No op
+// writes these bytes, so the plan holds a copy of the tensor.  Each other forward keeps
+// nothing.
+//
+// The step detach keeps the tensor of the step lift_fresh before it.  PyTorch gives
+// other data to aten::lift_fresh too, such as the list of an index, and no judge
+// looked at that data.  Cold: only the kernels of the two ops call it.
+// crucible_fallback.cpp holds the body.
+[[gnu::visibility("hidden")]] CRUCIBLE_COLD void keep_made_tensor(MakeStep step, at::Tensor const& made) noexcept;
+}  // namespace replay
+
 [[nodiscard]] CRUCIBLE_INLINE bool is_defined(DescribedTensor auto const& tensor) noexcept { return tensor.defined(); }
 
 // True for a tensor that PyTorch made from a number of Python.  The tensor is
@@ -1827,6 +1850,18 @@ inline constexpr KernelFamily kernel_family_v =
 // The kernel
 // =====================================================================
 
+// The op that takes each tensor which PyTorch made from data of Python, and the op
+// that ends torch.tensor and new_tensor.
+inline constexpr crucible::SchemaHash kLiftFreshHash = schema_hash_of_name("aten::lift_fresh").value();
+inline constexpr crucible::SchemaHash kDetachHash = schema_hash_of_name("aten::detach_").value();
+
+// The step of an op in the make of a tensor from data of Python.
+[[nodiscard]] consteval replay::MakeStep make_step_of(crucible::SchemaHash op) noexcept {
+    return op == kLiftFreshHash ? replay::MakeStep::lift_fresh
+         : op == kDetachHash    ? replay::MakeStep::detach
+                                : replay::MakeStep::none;
+}
+
 // Not defined: the specialization below takes the signature apart, and a
 // Signature that is not a function type is a shape this file does not handle.
 template <class Op, uint32_t TableIndex, class Signature>
@@ -1929,6 +1964,14 @@ struct RecordKernel<Op, TableIndex, Ret(Args...)> {
             register_schema_name_once(recorder);
     }
 
+    // The work before the record of an op: the first registration of its name, and the
+    // tensor of a step of a make (replay::keep_made_tensor), which few operators have.
+    CRUCIBLE_INLINE static void start_record(crucible::VigilRecorder& recorder, Args const&... args) {
+        register_schema_name_first(recorder);
+        if constexpr (make_step_of(kSchemaHash) != replay::MakeStep::none)
+            replay::keep_made_tensor(make_step_of(kSchemaHash), args...);
+    }
+
     // Outlined so that the not-recording path above stays a gate, a branch and
     // a redispatch. Not cold: when recording is on this is the only path that
     // runs, and `cold` would put it in .text.unlikely on that claim.
@@ -1942,7 +1985,7 @@ struct RecordKernel<Op, TableIndex, Ret(Args...)> {
     CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[kernel-takes-arguments]: the kernel takes the arguments of an operator of PyTorch and runs it again")
     [[gnu::noinline]] static Ret call_recording(crucible::VigilRecorder& recorder, c10::DispatchKeySet dispatch_keys,
                                                 Args... args) {
-        register_schema_name_first(recorder);
+        start_record(recorder, args...);
         auto record = [&](crucible::VigilOpNest const& nest, auto slots) -> Ret {
             return record_in_slots(nest, dispatch_keys, std::move(slots), args...);
         };

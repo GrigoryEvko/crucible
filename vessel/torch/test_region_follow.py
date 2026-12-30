@@ -1689,6 +1689,10 @@ CASES = {
         "import collections.abc\nclass Table(collections.abc.Mapping):\n    def __getitem__(self, key):\n"
         "        return 2.0\n    def __iter__(self):\n        return iter(('scale',))\n    def __len__(self):\n"
         "        return 1\n\nmodel = Net(Table())"),
+    # PyTorch copies an array with an op, whose input is a tensor on the memory of the array.
+    "tensor from an array": state_refusal(
+        "return self.lin(x) * torch.tensor(numpy.array([2.0], dtype=numpy.float32))",
+        "data that is an array or holds a tensor", "import numpy\nmodel = Net()"),
     "flag with an argument": state_refusal(
         "return self.lin(x) * (3.0 if torch.get_autocast_dtype('cpu') == torch.float16 else 2.0)",
         "torch.get_autocast_dtype"),

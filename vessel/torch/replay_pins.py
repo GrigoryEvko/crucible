@@ -116,8 +116,8 @@ from typing import TYPE_CHECKING, Any, NamedTuple, Self
 
 import torch
 
-from calls_of_c import (CALLED_PARAMETERS, FRAME_NAMES, METHODS_FOR_PLAIN, NUMBERS_OF_NUMPY, REFUSED_FORMS, WHOLE_NAMES,
-                        CallKind, is_array, is_class_of_numbers, kind_in_torch, kind_of, names_asked)
+from calls_of_c import (CALLED_PARAMETERS, FRAME_NAMES, MAKERS_OF_TENSORS, METHODS_FOR_PLAIN, NUMBERS_OF_NUMPY,
+                        REFUSED_FORMS, WHOLE_NAMES, CallKind, is_array, is_class_of_numbers, kind_in_torch, kind_of, names_asked)
 from tensor_names import (AUTOGRAD_CALLS, FACT_CALLS, FACT_FUNCTIONS, HOST_READS, TENSOR_FACTS, compared_names,
                           known_functions, known_tensor_names, refused_names, silent_names)
 
@@ -1283,12 +1283,12 @@ def _told_values(loads: tuple[_Load, ...], frame: types.FrameType) -> list[Any] 
     """The objects that one argument of a call is made of, or None when its instructions do not tell them.
 
     A container that the code makes for the call is made of its items.  An item that
-    the frame does not tell counts as its container or its array.  The shape of a
-    tensor is a constant that the plan compares.  A function of numpy got plain
-    values alone, so it gives one (_is_plain).  Linear in the instructions.
+    the frame does not tell counts as its container or its array.  The shape and the
+    device of a tensor are constants that the plan compares.  A function of numpy got
+    plain values alone, so it gives one (_is_plain).  Linear in the instructions.
     """
     last = loads[-1]
-    if last.opname == "LOAD_ATTR" and last.argval in ("shape", "ndim", "dtype") and _is_a(
+    if last.opname == "LOAD_ATTR" and last.argval in ("shape", "ndim", "dtype", "device") and _is_a(
             _loaded_value(loads[:-1], frame), torch.Tensor):
         return []
     maker = _loaded_call(loads, frame)[0] if last.opname == "CALL" else _ABSENT
@@ -1335,6 +1335,13 @@ def _is_plain(value: Any) -> bool:
     return all(is_constant(item) or _is_exactly(item, (list, tuple)) or _is_a(item, torch.Tensor) or is_array(item)
                or (_is_a(item, type) and is_class_of_numbers(item) and _is_function_of_c(item))
                for item in _reached_from([value]))
+
+
+def _is_data(value: Any) -> bool:
+    """True for a plain value that is no array and has no tensor inside.  A maker of tensors reads a tensor in a list on the
+    host, and no op of the record shows it.  It copies an array with an op, which reads a tensor on the memory of the array
+    that no plan holds.  Linear in the items."""
+    return not is_array(value) and _is_plain(value) and not any(_is_a(item, torch.Tensor) for item in _reached_from([value]))
 
 
 @functools.lru_cache(maxsize=1024)
@@ -2402,8 +2409,8 @@ class ForwardTrace:
             # A partial can hold the key.
             is_known = (is_seen or self._judge_handed(code, called)) and (
                 _instruction_at(code, offset)[0] == "CALL" or self._judge_key(code, offset))
-        elif kind is CallKind.PLAIN:
-            is_known = is_seen and self._judge_plain(code, offset, function, first)
+        elif kind is CallKind.PLAIN or kind is CallKind.MAKER:
+            is_known = is_seen and self._judge_plain(code, offset, kind, function, first)
         elif any(called is known for known in _IMPORTS) and not is_library_code(code):
             # Another judge looks at each import of the program (_keep_state_call).
             return
@@ -2451,8 +2458,9 @@ class ForwardTrace:
         has_others = any(_is_a(value, others) or _is_unseen_read(code, value) for value in reached)
         has_special_name = any(type(value) is str and "__" in value for value in reached)
         objects = [value for value in values if not is_constant(value) and not _is_function_of_c(value)]
-        if CallKind.PLAIN in kinds and any(not is_constant(value) and not callable(value) and not _is_exactly(
-                value, (list, tuple, dict)) for value in reached):
+        has_object = any(not is_constant(value) and not callable(value) and not _is_exactly(value, (list, tuple, dict))
+                         for value in reached)
+        if has_object and not kinds.isdisjoint((CallKind.PLAIN, CallKind.MAKER)):
             return False
         if None in kinds or has_others or has_special_name:
             return False
@@ -2497,21 +2505,29 @@ class ForwardTrace:
         told = _told_values(parts[-from_end], frame)
         return told is not None and all(self._judge_handed(code, value) for value in _reached_from(told))
 
-    def _judge_plain(self, code: types.CodeType, offset: int, function: Any, first: Any) -> bool:
-        """Judge the arguments of a function of numpy, and return False when one is no plain value (_is_plain), or when
-        nothing tells it.  The event tells the first one, and the instructions tell the others."""
+    def _judge_plain(self, code: types.CodeType, offset: int, kind: CallKind, function: Any, first: Any) -> bool:
+        """Judge the arguments of a function of numpy or of a maker of tensors, and return False when one is no plain value
+        (_is_plain, _is_data), or when nothing tells it.  The event tells the first one, and the instructions tell the
+        others.  A maker copies a tensor that it gets as its data with an op."""
+        is_maker, is_method = kind is CallKind.MAKER, _is_a(function, types.MethodDescriptorType)
+        is_known = _is_data if is_maker else _is_plain
+        if is_maker and _is_a(first, torch.Tensor):
+            if not is_method:
+                return True
+        elif first is not sys.monitoring.MISSING and not is_known(first):
+            return False
         (opname, count), frame = _instruction_at(code, offset), sys._getframe(4)
         # The instruction does not count the object of a method.
-        others = count if _is_a(function, types.MethodDescriptorType) else count - 1
-        if first is not sys.monitoring.MISSING and not _is_plain(first):
-            return False
+        others = count if is_method else count - 1
         if opname == "CALL" and others <= 0:
             return True
         found = _arguments_of(code, offset)
         if found is None or len(found[0]) < others:
             return False
-        told = [_told_values(part, frame) for part in found[0][len(found[0]) - others:]]
-        return None not in told and all(map(_is_plain, itertools.chain.from_iterable(told)))
+        parts = [part for part in found[0][len(found[0]) - others:]
+                 if not (is_maker and _is_a(_loaded_value(part, frame), torch.Tensor))]
+        told = [_told_values(part, frame) for part in parts]
+        return None not in told and all(map(is_known, itertools.chain.from_iterable(told)))
 
     def _judge_key(self, code: types.CodeType, offset: int) -> bool:
         """Judge the keyword key of a call, and return False when the instructions do not tell its value, or for code of
@@ -2554,12 +2570,13 @@ class ForwardTrace:
 
     def _judge_caller(self, code: types.CodeType, caller: operator.methodcaller, target: Any) -> bool:
         """Judge the method that a methodcaller calls.  An unknown object, such as each one of a map, can be of any class
-        and also a module.  So only a name passes whose methods of C are all quiet for plain arguments (_is_plain)."""
+        and also a module.  So only a name passes whose methods of C are all quiet for plain arguments (_is_plain), or
+        for data with no tensor inside when the method makes a tensor (_is_data)."""
         name, given = _parts_of_caller(caller)
         method = _ABSENT if target is None or target is sys.monitoring.MISSING else _attribute_of(target, name)
         if method is _ABSENT:
             is_known = name in METHODS_FOR_PLAIN or name in known_tensor_names() - WHOLE_NAMES
-            return is_known and all(map(_is_plain, given))
+            return is_known and all(map(_is_data if name in MAKERS_OF_TENSORS else _is_plain, given))
         kind = _kind_of_call(_unwrap_call(method, None)[0])
         return (kind is CallKind.QUIET or kind is CallKind.SHOWS) and self._judge_handed(code, method)
 

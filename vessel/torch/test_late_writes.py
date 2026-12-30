@@ -28,6 +28,7 @@ tell the name.
                     changes the class, the flags of it or the __dict__ of an object
     logger ...      the program keeps a value on a logger, whose own state changes no result
     alias ...       the program keeps a view of a buffer or of a weight beside it, and gives the view other bytes
+    data ...        the forward makes a tensor from data of Python, which the write changes
     dict ...        the write reaches the number by another change of a dict
     model ...       the model itself holds the number
     silent ...      a change with no event: a register() of abc, a new name of a class or
@@ -1117,6 +1118,89 @@ CASES: dict[str, Case] = {
         ALIASED, "model.alias", "setattr(model.alias, 'data', torch.full((8,), 5.0))", "Aliased(read)"),
     "alias of a weight that gets other data": Case(
         ALIASED, "PLACES.other.sum()", "setattr(PLACES.other, 'data', torch.full((8, 8), 5.0))", "Aliased(read)"),
+    "data of a number": Case("", "torch.tensor(config.scale)", "setattr(config, LATE, 5.0)"),
+    "data of a list": Case("rows = [2.0]", "torch.tensor(rows)", "rows.__setitem__(0, 5.0)"),
+    "data of a list in a tuple": Case("rows = [2.0]", "torch.tensor((rows, [3.0]))[0]", "rows.__setitem__(0, 5.0)"),
+    "data of a method": Case("rows = [2.0]", "model.weight.new_tensor(rows)", "rows.__setitem__(0, 5.0)"),
+    "data by a keyword": Case("rows = [2.0]", "torch.tensor(dtype=torch.float32, data=rows)", "rows.__setitem__(0, 5.0)"),
+    "data of an index": Case("rows = [1]", "torch.arange(4.0).index_select(0, torch.tensor(rows))", "rows.__setitem__(0, 3)"),
+    "data of a list in a config": of_list("torch.tensor(config.rates)"),
+    "data that a loop makes": Case(
+        "rows = [2.0]", "torch.tensor([rate * 2.0 for rate in rows])", "rows.__setitem__(0, 5.0)"),
+    "data of an array": Case(
+        "import array\nrows = array.array('f', [2.0])", "torch.tensor(rows)", "rows.__setitem__(0, 5.0)", has_plan=False),
+    "data of a view of bytes": Case(
+        "rows = bytearray([2])", "torch.tensor(memoryview(rows)).float()", "rows.__setitem__(0, 5)", has_plan=False),
+    "data of an array of numpy": Case(
+        "rows = np.array([2.0], dtype=np.float32)", "torch.tensor(rows)", "rows.__setitem__(0, 5.0)", has_plan=False),
+    "data of an object with items": Case(
+        "class Rows:\n    def __len__(self): return 1\n    def __getitem__(self, place):\n        if place: raise IndexError\n"
+        "        return config.scale\nrows = Rows()", "torch.tensor(rows)", "setattr(config, LATE, 5.0)", has_plan=False),
+    "data that holds a tensor": Case(
+        "", "torch.tensor([model.weight.sum() * 0.0 + config.scale])", "setattr(config, LATE, 5.0)", has_plan=False),
+    "data of a method that holds a tensor": Case(
+        "", "model.weight.new_tensor([model.weight.sum() * 0.0 + config.scale])", "setattr(config, LATE, 5.0)", has_plan=False),
+    "data of a method in a local list that holds a tensor": Case(
+        "def load():\n    rows = [(model.weight.sum() * 0.0 + config.scale,)]\n    return model.weight.new_tensor(rows)", "load()",
+        "setattr(config, LATE, 5.0)", has_plan=False),
+    "data after a keyword that holds a tensor": Case(
+        "", "torch.tensor(dtype=torch.float32, data=[model.weight.sum() * 0.0 + config.scale])", "setattr(config, LATE, 5.0)",
+        has_plan=False),
+    "data that holds a tensor and that detach_ ends": Case(
+        "", "torch.as_tensor([model.weight.sum() * 0.0 + config.scale]).detach_()", "setattr(config, LATE, 5.0)", has_plan=False),
+    "data for the method of the class": Case(
+        "rows = [2.0]\ndef load():\n    weight = model.weight\n    return torch.Tensor.new_tensor(weight, rows)", "load()",
+        "rows.__setitem__(0, 5.0)"),
+    "data that is a tensor": Case(
+        "", "model.weight.new_tensor(model.weight.sum() * 0.0 + config.scale)", "setattr(config, LATE, 5.0)"),
+    "data through a partial": Case(
+        "rows = [2.0]\nmake = functools.partial(torch.tensor, rows)", "make()", "rows.__setitem__(0, 5.0)", has_plan=False),
+    "data through map": Case(
+        "import array\nrows = array.array('f', [2.0])", "next(map(torch.tensor, [rows]))", "rows.__setitem__(0, 5.0)",
+        has_plan=False),
+    "data through a methodcaller": Case(
+        "import array\nrows = array.array('f', [2.0])\nmake = operator.methodcaller('new_tensor', rows)", "make(model.weight)",
+        "rows.__setitem__(0, 5.0)", has_plan=False),
+    "data of a methodcaller that holds a tensor": Case(
+        "kept = torch.tensor(2.0)\nmake = operator.methodcaller('new_tensor', (kept,))", "next(map(make, [model.weight]))",
+        "kept.fill_(5.0)", has_plan=False),
+    # The setter of _grad_fn calls detach_ on a tensor that Tensor.new gave, and no judge looked at that data.
+    "data that the setter of a gradient ends": Case(
+        "kept = torch.tensor(2.0)\ndef load():\n    made = model.weight.new((kept,))\n    made._grad_fn = None\n    return made",
+        "load()", "kept.fill_(5.0)", has_plan=False),
+    "data that the setter of a gradient ends by a computed name": Case(
+        "kept, part = torch.tensor(2.0), '_grad'\ndef load():\n    made = model.weight.new((kept,))\n"
+        "    setattr(made, part + '_fn', None)\n    return made", "load()", "kept.fill_(5.0)", has_plan=False),
+    "data that is a tensor for as_tensor in a map": Case(
+        "", "next(map(torch.as_tensor, [model.weight.sum()])) * 0.0 + config.scale", "setattr(config, LATE, 5.0)"),
+    "data that is a tensor for a partial of as_tensor": Case(
+        "", "functools.partial(torch.as_tensor, dtype=torch.float32)(model.weight.sum()) * 0.0 + config.scale",
+        "setattr(config, LATE, 5.0)"),
+    "data that is a tensor for as_tensor in a tree": Case(
+        "from torch.utils import _pytree", "_pytree.tree_map(torch.as_tensor, (model.weight.sum(),))[0] * 0.0 + config.scale",
+        "setattr(config, LATE, 5.0)"),
+    "data of an array that detach_ ends": Case(
+        "import array\nrows = array.array('f', [2.0])", "torch.as_tensor(rows).detach_()", "rows.__setitem__(0, 5.0)",
+        has_plan=False),
+    "data of an array in a class of tensors": Case(
+        "import array\nrows = array.array('f', [2.0])", "torch.FloatTensor(rows).detach_()", "rows.__setitem__(0, 5.0)",
+        has_plan=False),
+    "data of an array for the class of a tensor": Case(
+        "import array\nrows = array.array('f', [2.0])", "torch.Tensor(rows).detach_()", "rows.__setitem__(0, 5.0)",
+        has_plan=False),
+    "data of an array in a new tensor": Case(
+        "import array\nrows = array.array('f', [2.0])", "model.weight.new(rows).detach_()", "rows.__setitem__(0, 5.0)",
+        has_plan=False),
+    # A type variable has no __dict__, so no watch sees that the forward keeps the tensor there.
+    "data that the program writes later": Case(
+        "HELD = typing.TypeVar('HELD')\ndef load():\n    HELD.made = torch.tensor([2.0])\n    return HELD.made",
+        "load()", "HELD.made.mul_(2.5)"),
+    "data that the program moves later": Case(
+        "HELD = typing.TypeVar('HELD')\ndef load():\n    HELD.made = torch.tensor([2.0])\n    return HELD.made",
+        "load()", "HELD.made.set_(torch.tensor([5.0]))"),
+    "data that the forward keeps on a logger": Case(
+        "import logging\nlog = logging.getLogger('data')\ndef load():\n    log.made = torch.tensor([2.0])\n    return log.made",
+        "load()", "log.made.mul_(2.5)", has_plan=False),
     "dict that is another one": Case("", "config.scale", "setattr(config, '__dict__', {'scale': 5.0, 'other': 1.0})"),
     "dict that is cleared": Case("", "config.scale", "vars(config).clear(), vars(config).update(Config(5.0).__dict__)"),
     "dict that grows": Case("", "config.scale", "vars(config).update({f'name{index}': index for index in range(200)}), "
@@ -1460,6 +1544,102 @@ def judge_alias_of_argument() -> list[str]:
     return [f"the calls {wrong} are wrong"] if wrong else []
 
 
+# A forward that makes tensors from lists of one length.  Each one ends before an ordinary tensor of its size comes, so the
+# allocator gives the address of the one to the other.  {note} keeps the addresses in the twin of the forward.
+ENDED_DATA = """
+FIRST, SECOND, THIRD, ADDRESSES = [2.0] * 64, [3.0] * 64, [0.5] * 64, []
+class Ending(BareNet):
+    def forward(self, source):
+        total = (source @ self.weight).sum()
+        for rows in (FIRST, SECOND, FIRST, THIRD, SECOND):
+            made = torch.tensor(rows)
+            {note_made}
+            total = total * made
+            del made
+            plain = total + 1.0
+            {note_plain}
+            total = total - plain * 0.5
+            del plain
+        return total
+"""
+
+
+def judge_ended_data() -> list[str]:
+    """Make tensors from data that end inside of the forward, and give their addresses to ordinary tensors and to the next
+    ones from data.  Each call must have the numbers of its own lists, also after a write of one list."""
+    space = make_space(Case(ENDED_DATA.format(note_made="pass", note_plain="pass"), "None", "None", "Ending()"))
+    twin = make_space(Case(ENDED_DATA.format(note_made="ADDRESSES.append(made.data_ptr())",
+                                             note_plain="ADDRESSES.append(plain.data_ptr())"), "None", "None", "Ending()"))
+    model, wrong, replays = space["model"], [], []
+    with CrucibleNative() as ctx, torch.no_grad():
+        ctx.enable_region_replay(model, ReplayFollow(every=1_000_000))
+        for call in range(3 * CALLS_BEFORE):
+            if call % CALLS_BEFORE == 0:
+                space["FIRST"][call // CALLS_BEFORE] = 7.0
+                replays.append(ctx.replay_outcomes[ReplayOutcome.DONE])
+            source = torch.rand(4, WIDTH)
+            result = model(source)
+            ctx.flush()
+            with ctx.unrecorded():
+                wrong += [] if torch.equal(result, type(model).forward(model, source)) else [call]
+                twin["model"](source)
+        replays.append(ctx.replay_outcomes[ReplayOutcome.DONE])
+    problems = [f"the calls {wrong} are wrong"] if wrong else []
+    if any(before == after for before, after in itertools.pairwise(replays)):
+        problems.append(f"no plan answers the calls after a write: {replays}")
+    addresses = twin["ADDRESSES"]
+    return problems if len(set(addresses)) < len(addresses) else [*problems, "no address came back"]
+
+
+def judge_end_that_calls() -> list[str]:
+    """Let the end of a tensor from data call another wrapped model, whose verify starts a watch of its own.  A forward that
+    raises leaves its tensors to the next watch."""
+    space = make_space(Case(
+        "class Ending(BareNet):\n    rate = 2.0\n    def forward(self, source):\n"
+        "        parts = [torch.tensor([self.rate]) for _ in range(2)]\n"
+        "        for part in parts:\n            weakref.finalize(part, call_other)\n"
+        "        if self.rate < 0:\n            raise KeyError('of the program')\n"
+        "        return (source @ self.weight) * sum(parts)\n"
+        "class Other(BareNet):\n    def forward(self, source):\n        return source * torch.tensor([3.0])\n"
+        "other = Other()\ndef call_other():\n    other(torch.ones(4, 8))", "None", "None", "Ending()"))
+    model, wrong = space["model"], []
+    with CrucibleNative() as ctx, torch.no_grad():
+        ctx.enable_region_replay(space["other"])
+        ctx.enable_region_replay(model)
+        for call in range(CALLS_BEFORE + CALLS_AFTER):
+            model.rate = -1.0 if call % 3 == 2 else 2.0
+            source = torch.rand(4, WIDTH)
+            try:
+                result = model(source)
+            except KeyError:
+                continue
+            finally:
+                ctx.flush()
+            with ctx.unrecorded():
+                wrong += [] if torch.equal(result, type(model).forward(model, source)) else [call]
+    return [f"the calls {wrong} are wrong"] if wrong else []
+
+
+def judge_life_of_data() -> list[str]:
+    """Look that the session holds no tensor from data: the program can swap it, and it ends with a refused forward."""
+    space = make_space(Case(
+        "import time\nENDS = []\nclass Swapping(BareNet):\n    def forward(self, source):\n"
+        "        one, two = torch.tensor([2.0]), torch.tensor([3.0])\n        torch.utils.swap_tensors(one, two)\n"
+        "        ENDS.append(weakref.ref(one))\n        time.time()\n        return (source @ self.weight) * one - two",
+        "None", "None", "Swapping()"))
+    model, problems = space["model"], []
+    with CrucibleNative() as ctx, torch.no_grad():
+        ctx.enable_region_replay(model)
+        for call in range(CALLS_BEFORE):
+            source = torch.rand(4, WIDTH)
+            result = model(source)
+            ctx.flush()
+            problems += [f"a tensor of the call {call} lives after it"] if space["ENDS"][-1]() is not None else []
+            with ctx.unrecorded():
+                problems += [] if torch.equal(result, type(model).forward(model, source)) else [f"the call {call} is wrong"]
+    return problems[:2]
+
+
 def judge_counts() -> list[str]:
     """Walk a chain of objects behind a model with many weights, and count the looks of the walk at a name of a namespace
     and the joins of the names for the watch.  Each object costs some looks, and all weights together cost one join.  After
@@ -1653,7 +1833,10 @@ def main(names: list[str]) -> int:
                                           "memo that nobody calls": judge_unread_memo,
                                           "names that a library copies": judge_copied_names,
                                           "counts of the walk": judge_counts, "titles of the cases": judge_titles,
-                                          "alias of an argument": judge_alias_of_argument}, names)
+                                          "alias of an argument": judge_alias_of_argument,
+                                          "address that comes back": judge_ended_data,
+                                          "end of a tensor that calls a model": judge_end_that_calls,
+                                          "life of a tensor from data": judge_life_of_data}, names)
 
 
 if __name__ == "__main__":

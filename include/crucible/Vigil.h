@@ -1083,6 +1083,13 @@ public:
         return watched_empties_.find(op, position);
     }
 
+    // The storage of a slot of the replayed region, as the last watch met it, or none.
+    // The key names a storage that ended since too, when its generation is known.  O(1).
+    [[nodiscard, gnu::cold]] ::fixy::Option<StorageKey> find_watched_storage(VigilFgCtx const& /*fg*/,
+                                                                             SlotId slot) const noexcept {
+        return watched_slots_.find(slot);
+    }
+
     // The count of the data scalars past the tail of an op whose values folded
     // into the digest of the op (OpRecordStack::note_folded_data_scalars).  A
     // changed value of such a scalar diverges the replay, so a count above
@@ -1739,6 +1746,12 @@ private:
                               is_input ? record : record - inputs, meta);
                 ++record;
             }
+        }
+
+        // The storage of a slot, or none for a slot that no op met.  O(1).
+        [[nodiscard]] ::fixy::Option<StorageKey> find(SlotId slot) const noexcept {
+            if (slot.raw() >= storages.size()) return ::fixy::none;
+            return *storages.get(slot.raw()).expect("the slot is below the count of the slots");
         }
 
     private:

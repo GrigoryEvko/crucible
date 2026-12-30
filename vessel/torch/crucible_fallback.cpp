@@ -31,6 +31,7 @@
 #include <foundation/SlotCell.h>
 #include <foundation/ThreadSlot.h>
 #include <foundation/core/FpMode.h>
+#include <foundation/core/Immortal.h>
 #include <foundation/core/WindowStack.h>
 #include <foundation/os/FpControl.h>
 #include <foundation/reflect/Members.h>
@@ -2066,9 +2067,11 @@ struct SlotSource {
 };
 
 // The counts of the tensors of a call (CallTensors): the tensors that the
-// program holds, the asked ones among them, which come last, and all of them.
+// program holds, the ones among them that the forward made, which come first, the
+// asked ones, which come last, and all of them.
 struct CallCounts {
     uint32_t bound = 0;
+    uint32_t made = 0;
     uint32_t asked = 0;
     uint32_t tensors = 0;
 
@@ -2717,6 +2720,18 @@ enum class DrawSource : uint8_t {
     return source == DrawSource::argument || forward == ForwardDraws::some || !is_on_cpu(pod);
 }
 
+// True for the detach_ at the end of torch.tensor and of new_tensor: an op detach_
+// whose argument has the slot of the argument of a lift_fresh.  Linear in the ops.
+[[nodiscard]] static bool ends_made_tensor(CopiedRegion const& region, RecordedOpPod const& pod) noexcept {
+    if (pod.schema_hash != kDetachHash || pod.num_inputs != 1) return false;
+    for (RecordedOpPod const& other : region.ops) {
+        if (other.schema_hash == kLiftFreshHash && other.num_inputs == 1
+            && input_slot_of(other, 0) == input_slot_of(pod, 0))
+            return true;
+    }
+    return false;
+}
+
 // Whether an op has a kernel or a fallback at each key of the dispatcher at which a
 // replay looks for another kernel (KernelPlaces).  PyTorch registers a fallback for each
 // key above the CPU, and a library registers into the same table, so the prepare asks.
@@ -2739,6 +2754,8 @@ struct OperatorFacts {
     bool draws_random = false;
     // The sizes of an output depend on the values of the inputs.
     bool has_dynamic_shape = false;
+    // The op ends the make of a tensor from data of Python (ends_made_tensor).
+    bool ends_made_tensor = false;
     KernelPresence kernels{};
 };
 
@@ -2755,8 +2772,9 @@ struct OperatorFacts {
 // not align with its schema and whose schema writes an argument gives
 // MUTATES_INPUT.  A nested op can write an input that its op of depth zero
 // states no write of, as native_batch_norm writes the running statistics of
-// batch_norm in training mode (writes_statistics).  Linear in the arguments of
-// the schema and the inputs.
+// batch_norm in training mode (writes_statistics).  The detach_ of a tensor that
+// Python code made writes no byte, and the plan holds that tensor.  Linear in the
+// arguments of the schema and the inputs.
 [[nodiscard]] static uint32_t refusal_of(RecordedOpPod const& pod, OpDepth depth, OperatorFacts facts,
                                          ::fixy::View<ArgumentShape const> shapes) noexcept {
     if (is_host_read(pod.schema_hash)) return CRUCIBLE_REPLAY_HOST_READ;
@@ -2765,8 +2783,8 @@ struct OperatorFacts {
     const InputWrite write = external_write_of(pod, shapes);
     const bool is_unknown_write =
         depth == OpDepth::nested && write == InputWrite::unknown && writes_any_argument(shapes);
-    if (write == InputWrite::external || is_unknown_write || writes_statistics(pod, shapes))
-        return CRUCIBLE_REPLAY_MUTATES_INPUT;
+    const bool is_external_write = write == InputWrite::external && !facts.ends_made_tensor;
+    if (is_external_write || is_unknown_write || writes_statistics(pod, shapes)) return CRUCIBLE_REPLAY_MUTATES_INPUT;
     if (facts.has_dynamic_shape) return CRUCIBLE_REPLAY_DYNAMIC_SHAPE;
     return depth == OpDepth::top && !facts.kernels.is_whole() ? CRUCIBLE_REPLAY_MISSING_KERNEL : CRUCIBLE_REPLAY_DONE;
 }
@@ -3096,7 +3114,7 @@ find_empty_source(CallCounts counts, crucible::TensorMeta const& input, FactsAt&
     ::fixy::Option<StorageMatch> found{::fixy::none};
     uint64_t sharing_tensors = 0;
     uint64_t holders = 0;
-    for (uint32_t position = 0; position < counts.tensors; ++position) {
+    for (uint32_t position = counts.made; position < counts.tensors; ++position) {
         if (counts.is_asked(position)) continue;
         const CallTensorFacts facts = facts_at(position);
         if (!facts.is_described || facts.layout.storage_generation != input.storage_generation) continue;
@@ -3129,6 +3147,12 @@ find_empty_source(CallCounts counts, crucible::TensorMeta const& input, FactsAt&
 // of a replay has a counter of its own, so autograd would not see a later write
 // into the base.
 //
+// A tensor that the forward made from data (MakeWatch) can have ended since, and another
+// one can have its address.  So the storage that the watch met in the slot tells it
+// (Vigil::find_watched_storage, find_made), and never the address.  Its source is the copy
+// of the plan, which nobody else can move, so that source has no storage to compare.  A
+// result that is such a tensor gives OUTPUT, because eager gives a new one at each call.
+//
 // An asked tensor that no op takes has a source too, with a value that no op
 // reads, because the forward read a fact of it, such as its sizes, or because it
 // has the bytes of a bound tensor.  Each replay compares its place and its storage.
@@ -3136,15 +3160,17 @@ find_empty_source(CallCounts counts, crucible::TensorMeta const& input, FactsAt&
 //
 // live_key_of gives the key of the address that the Vigil gives for a slot,
 // storage_at the storage key of the tensor at a position of the call, facts_at
-// its facts, and are_same tells whether two positions hold one tensor.  counts
+// its facts, and are_same tells whether two positions hold one tensor.  find_made gives
+// the position of the made tensor with a storage, or none.  counts
 // tells how the positions of the call divide (CallTensors).  Linear in the tensors
-// of the call, in the inputs of the ops times the views of one slot, and in the
-// asked tensors times the sources.
-template <class LiveKeyOf, class StorageAt, class FactsAt, class AreSame>
-[[nodiscard]] static uint32_t
-bind_sources_with(CopiedRegion const& region, CallCounts counts, ReturnedTensor const& returned, crucible::Vigil& vigil,
-                  crucible::VigilFgCtx const& fg, ::foundation::effects::Alloc alloc, BoundSources& out,
-                  LiveKeyOf&& live_key_of, StorageAt&& storage_at, FactsAt&& facts_at, AreSame&& are_same) {
+// of the call, in the inputs of the ops times the views of one slot and the made
+// tensors, and in the asked tensors times the sources.
+template <class LiveKeyOf, class StorageAt, class FactsAt, class AreSame, class FindMade>
+[[nodiscard]] static uint32_t bind_sources_with(CopiedRegion const& region, CallCounts counts,
+                                                ReturnedTensor const& returned, crucible::Vigil& vigil,
+                                                crucible::VigilFgCtx const& fg, ::foundation::effects::Alloc alloc,
+                                                BoundSources& out, LiveKeyOf&& live_key_of, StorageAt&& storage_at,
+                                                FactsAt&& facts_at, AreSame&& are_same, FindMade&& find_made) {
     uint32_t input_total = 0;
     uint32_t output_total = 0;
     for (RecordedOpPod const& pod : region.ops) {
@@ -3167,7 +3193,7 @@ bind_sources_with(CopiedRegion const& region, CallCounts counts, ReturnedTensor 
     // The slot after the last one is the one of the tensors with no element.
     RegionValues values{alloc, region.slot_count + 1, input_total + output_total + more};
     const StoragePositions storages{alloc, counts.tensors, [&counts, &storage_at](uint32_t position) noexcept {
-                                        return counts.is_asked(position)
+                                        return position < counts.made || counts.is_asked(position)
                                                  ? ::fixy::Option<::fixy::AddressKey>{::fixy::none}
                                                  : storage_at(position);
                                     }};
@@ -3199,12 +3225,22 @@ bind_sources_with(CopiedRegion const& region, CallCounts counts, ReturnedTensor 
                     op_values.inputs.set(tensor_index(position), value);
                 continue;
             }
+            if (!is_empty && pod.external.at(tensor_index(position)) == 0) return CRUCIBLE_REPLAY_BINDING;
+            // The storage of the input in the followed forward.
+            const ::fixy::Option<crucible::StorageKey> followed =
+                is_empty ? ::fixy::Option<crucible::StorageKey>::some(crucible::storage_key(view))
+                         : vigil.find_watched_storage(fg, crucible::SlotId{slot});
+            const ::fixy::Option<uint32_t> made = followed.match(
+                [&find_made](crucible::StorageKey const& storage) noexcept { return find_made(storage); },
+                [] noexcept { return ::fixy::Option<uint32_t>{::fixy::none}; });
             ::fixy::Option<StorageMatch> matched{::fixy::none};
             ::fixy::Option<::fixy::AddressKey> live_key{::fixy::none};
-            if (is_empty) {
+            if (made.is_some()) {
+                for (uint32_t const place : made)
+                    matched = ::fixy::some(StorageMatch{.position = place, .is_only = true});
+            } else if (is_empty) {
                 matched = find_empty_source(counts, view, facts_at);
             } else {
-                if (pod.external.at(tensor_index(position)) == 0) return CRUCIBLE_REPLAY_BINDING;
                 CRUCIBLE_LET_ELSE(live, vigil.read_external_data(fg, crucible::SlotId{slot}),
                                   uint32_t{CRUCIBLE_REPLAY_BINDING});
                 const ::fixy::AddressKey key = live_key_of(live);
@@ -3528,18 +3564,81 @@ template <class Calls, class Read>
     return true;
 }
 
+// The makes of the tensors that the Python code of a watched forward makes from data, such
+// as torch.tensor([2.0]).  Python writes the bytes of such a tensor and no op does, and
+// PyTorch then gives it to aten::lift_fresh.  So no op of a region can make it again.
+// The pins hold each Python value that the forward read, so each call that a plan
+// answers would make the same bytes, and the plan holds a copy of the tensor (made_copies).
+//
+// PyTorch gives other data to aten::lift_fresh too.  So the detach_ after it decides whether
+// the tensor counts.  No code of the program has the tensor before that, so its bytes are the
+// ones of the make.
+//
+// A key names a storage by its address and by its generation.  The process gives a known
+// generation to one storage alone, so a later storage at the same address has another key.
+// So nothing keeps the tensor of the program or its storage alive.  The GIL guards each
+// member.
+struct MakeWatch {
+    // The Vigil of the watched forward, or none.
+    ::fixy::Option<CrucibleHandle> armed{::fixy::none};
+    // The storage of a lift_fresh, up to the next step.
+    ::fixy::Option<crucible::StorageKey> lifted{::fixy::none};
+    // The storages of the tensors that the last watched forward made, in the order of
+    // made_copies.  A forward with more of them gets no plan, because the prepare finds no
+    // source for the others.
+    static constexpr std::size_t kMostMade = 256;
+    ::fixy::FixedList<crucible::StorageKey, kMostMade> made{};
+
+    // Takes a step of a make in a forward of the Vigil of caller.  find_storage() gives the
+    // storage of the tensor of the step, or none for a tensor that no plan can hold, and
+    // keep_copy() puts its copy behind the others.  A thread without the GIL runs no code of
+    // the forward, so its step changes nothing.
+    template <class FindStorage, class KeepCopy>
+    void take_step(MakeStep step, CrucibleHandle caller, FindStorage&& find_storage, KeepCopy&& keep_copy) noexcept {
+        if (crucible::vessel::mint_gil_held().is_none() || armed != ::fixy::some(caller)) return;
+        const ::fixy::Option<crucible::StorageKey> last = lifted;
+        const ::fixy::Option<crucible::StorageKey> storage = find_storage();
+        lifted = step == MakeStep::lift_fresh ? storage : ::fixy::Option<crucible::StorageKey>{::fixy::none};
+        if (step != MakeStep::detach || last != storage) return;
+        for (crucible::StorageKey const& ended : storage) {
+            if (made.append(ended).is_ok()) keep_copy();
+        }
+    }
+
+    // The position of the made tensor with a storage, or none.  Linear in the made tensors.
+    [[nodiscard]] ::fixy::Option<uint32_t> find(crucible::StorageKey const& storage) const noexcept {
+        uint32_t position = 0;
+        for (crucible::StorageKey const& other : made) {
+            if (other == storage) return ::fixy::some(position);
+            ++position;
+        }
+        return ::fixy::none;
+    }
+};
+CRUCIBLE_PROCESS_WIDE inline constinit MakeWatch make_watch{};
+
+// The storage of the tensor whose record fill(meta) writes, or none for a tensor with no
+// record and for a storage with no known generation, which names no storage after its end.
+template <class Fill>
+[[nodiscard]] static ::fixy::Option<crucible::StorageKey> known_storage_of(Fill&& fill) noexcept {
+    crucible::TensorMeta meta{};
+    if (!fill(meta) || !meta.storage_generation.is_known()) return ::fixy::none;
+    return ::fixy::some(crucible::storage_key(meta));
+}
+
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[replay-calls-aten](enum-cast, stale-borrow): the replay calls the ATen kernels of a region through the dispatcher of PyTorch.  The type of a device comes from the record of a device.  The stack and the table own each tensor that they hold, so a read after a change of them reads no freed one")
 
-// The tensors of one call of a plan by their position: first the parameters
-// and the buffers of the bound module, then the n_asked tensors that the forward
-// asked for a fact, and then its tensor arguments.  The caller holds each tensor
-// for the call.  returned is the tensor that the followed forward of
-// a prepare returned.  It is undefined for a result that is no plain tensor, and
-// for a call that a replay answers.
+// The tensors of one call of a plan by their position: first the copies of the n_made
+// tensors that the forward made from data (MakeWatch), the parameters and the buffers of
+// the bound module, then the n_asked tensors that the forward asked for a fact, and then
+// its tensor arguments.  The caller holds each tensor for the call.  returned is the
+// tensor that the followed forward of a prepare returned.  It is undefined for a
+// result that is no plain tensor, and for a call that a replay answers.
 struct CallTensors {
     std::span<at::Tensor const> bound;
     std::span<at::Tensor const> args;
     uint32_t n_asked = 0;
+    uint32_t n_made = 0;
     at::Tensor returned{};
 
     [[nodiscard]] uint32_t n_bound() const noexcept {
@@ -3781,13 +3880,18 @@ static void set_record_gate(RecordGate gate) {
     c10::impl::tls_set_dispatch_key_included(c10::DispatchKey::Crucible, gate == RecordGate::open);
 }
 
+// True when the state includes a key past the ones of each thread and the key of the
+// session, such as the one of a mode of __torch_dispatch__, which sees each op.
+[[nodiscard]] static bool has_added_key(DispatchState const& state) noexcept {
+    return (state.included & ~c10::default_included_set.raw_repr()) != 0;
+}
+
 // True when a replay can stand for the ops of the state: no function mode,
-// no included key past the ones of each thread and the key of the session, and
-// no excluded key past the ones of each thread and the autograd keys, which
-// inference mode excludes.
+// no added key (has_added_key), and no excluded key past the ones of each thread
+// and the autograd keys, which inference mode excludes.
 [[nodiscard]] static bool is_plain_state(DispatchState const& state) noexcept {
     const c10::DispatchKeySet excluded = c10::DispatchKeySet::from_raw_repr(state.excluded);
-    return state.function_modes == 0 && (state.included & ~c10::default_included_set.raw_repr()) == 0
+    return state.function_modes == 0 && !has_added_key(state)
         && (excluded - c10::autograd_dispatch_keyset) == c10::default_excluded_set;
 }
 
@@ -4038,8 +4142,8 @@ struct ReplayKernels {
 // forward tells of the draws of the followed forward, and can_draw becomes
 // true for an op with a source of draws.  Linear in the arguments of its schema
 // and its inputs.
-[[nodiscard]] static uint32_t refusal_of_op(RecordedOpPod const& pod, OpDepth depth, ForwardDraws forward,
-                                            bool& can_draw) {
+[[nodiscard]] static uint32_t refusal_of_op(CopiedRegion const& region, RecordedOpPod const& pod, OpDepth depth,
+                                            ForwardDraws forward, bool& can_draw) {
     const std::optional<c10::OperatorHandle> handle = operator_of_hash(pod.schema_hash);
     const bool has_operator = handle.has_value();
     ArgumentShapes shapes{};
@@ -4048,6 +4152,7 @@ struct ReplayKernels {
     const OperatorFacts facts{.has_operator = has_operator,
                               .draws_random = draws_in_forward(pod, source, forward, can_draw),
                               .has_dynamic_shape = has_operator && has_dynamic_shape(*handle),
+                              .ends_made_tensor = ends_made_tensor(region, pod),
                               .kernels = has_operator ? kernels_present(*handle) : KernelPresence{}};
     return refusal_of(pod, depth, facts, shapes.view());
 }
@@ -4056,9 +4161,10 @@ struct ReplayKernels {
 // of each op from its operator of the dispatcher (refusal_of_op).
 [[nodiscard]] static uint32_t scan_refused_ops(CopiedRegion const& region, ForwardDraws forward, bool& can_draw,
                                                RefusedOp& refused_op) {
-    return scan_refused_ops_with(region, refused_op, [forward, &can_draw](RecordedOpPod const& pod, OpDepth depth) {
-        return refusal_of_op(pod, depth, forward, can_draw);
-    });
+    return scan_refused_ops_with(region, refused_op,
+                                 [&region, forward, &can_draw](RecordedOpPod const& pod, OpDepth depth) {
+                                     return refusal_of_op(region, pod, depth, forward, can_draw);
+                                 });
 }
 
 // The kernels of the ops of a region that check_calls took.  result_slot is the
@@ -4288,7 +4394,9 @@ static void drop_plan(PlanPlace place) noexcept {
                                            crucible::VigilFgCtx const& fg, ::foundation::effects::Alloc alloc,
                                            BoundSources& out) {
     return bind_sources_with(
-        region, CallCounts{.bound = block.n_bound(), .asked = block.n_asked, .tensors = block.n_tensors()},
+        region,
+        CallCounts{
+            .bound = block.n_bound(), .made = block.n_made, .asked = block.n_asked, .tensors = block.n_tensors()},
         returned_tensor_of(block, vigil, fg), vigil, fg, alloc, out,
         [](crucible::TensorData const& live) noexcept { return key_of(live); },
         [&block](uint32_t position) noexcept { return storage_key_at(block, position); },
@@ -4299,7 +4407,8 @@ static void drop_plan(PlanPlace place) noexcept {
                 && fill_storage_holders(facts.storage_holders, mint_supported_tensor(tensor_of_call(block, position)));
             return facts;
         },
-        [&block](uint32_t one, uint32_t other) noexcept { return are_same_at(block, one, other); });
+        [&block](uint32_t one, uint32_t other) noexcept { return are_same_at(block, one, other); },
+        [](crucible::StorageKey const& storage) noexcept { return make_watch.find(storage); });
 }
 
 // The plan of the active region for the tensors of one call (prepare_replay)
@@ -4341,15 +4450,19 @@ static void drop_plan(PlanPlace place) noexcept {
     });
 }
 
-// A copy of the bytes of each argument of a prepare, each in one run of memory.
-// The copies run with the Crucible key excluded, so no op of them reaches the
-// Vigil.  Linear in the bytes.
-[[nodiscard]] static std::vector<at::Tensor> copy_inputs(std::span<at::Tensor const> args) {
+// A copy of the bytes of a tensor in one run of memory.  It runs with the Crucible key
+// excluded, so its op does not reach the Vigil.  Linear in the bytes.
+[[nodiscard]] static at::Tensor copy_of(at::Tensor const& tensor) {
     const c10::impl::ExcludeDispatchKeyGuard no_crucible{c10::DispatchKey::Crucible};
+    return tensor.clone(at::MemoryFormat::Contiguous);
+}
+
+// A copy of each argument of a prepare (copy_of).  Linear in the bytes.
+[[nodiscard]] static std::vector<at::Tensor> copy_inputs(std::span<at::Tensor const> args) {
     std::vector<at::Tensor> copies{};
     copies.reserve(args.size());
     for (at::Tensor const& argument : args)
-        copies.push_back(argument.clone(at::MemoryFormat::Contiguous));
+        copies.push_back(copy_of(argument));
     return copies;
 }
 
@@ -4361,6 +4474,50 @@ static void drop_plan(PlanPlace place) noexcept {
 [[nodiscard]] static ::fixy::View<std::byte const> bytes_in(at::Tensor const& tensor) {
     return ::fixy::mint_foreign_view(static_cast<std::byte const*>(tensor.const_data_ptr()),
                                      ::fixy::ElementCount{tensor.nbytes()});
+}
+
+// The copies of the tensors that the last watched forward made from data (MakeWatch), up to
+// drop_made_tensors.  No code of the program sees a copy, so the end of one runs no code of
+// Python.  The GIL guards the list, and the first watch makes it.
+CRUCIBLE_PROCESS_WIDE inline constinit ::foundation::core::Immortal<std::vector<at::Tensor>> made_copies{};
+
+static void empty_made_copies() noexcept {
+    if (made_copies.is_filled())
+        made_copies.get()->clear();
+    else
+        static_cast<void>(made_copies.fill());
+}
+
+// The storage of a tensor whose copy a plan can hold in its place, or none.  The tensor lies
+// in one run, and its storage has a known generation, which names it after its end.  The
+// storage also owns its bytes.  torch.from_numpy gives a tensor that shares them with an
+// object of Python, and that object can change them with no op.
+//
+// The tensor has no object of Python.  PyTorch makes that object after the last op of
+// torch.tensor and of new_tensor.  So no code of the program can have the tensor, and a
+// detach_ that the program causes later, such as the one of the setter of _grad_fn, ends no
+// make.
+//
+// The thread has no mode of the dispatcher that would see the op of the copy
+// (has_added_key).  A forward under such a mode gets no plan (is_plain_state).
+// torch.tensor excludes the key of the tracer around its detach_, so the state here is
+// never the plain one.
+[[nodiscard]] static ::fixy::Option<crucible::StorageKey> storage_of_new_tensor(at::Tensor const& tensor) noexcept {
+    if (!mint_supported_tensor(tensor).match(
+            [](SupportedTensor supported) noexcept {
+                return supported.is_defined() && supported.is_contiguous() && supported.storage_impl().resizable();
+            },
+            [](TensorKind) noexcept { return false; })
+        || tensor.unsafeGetTensorImpl()->pyobj_slot()->load_pyobj() != nullptr || has_added_key(read_dispatch_state()))
+        return ::fixy::none;
+    return known_storage_of([&tensor](crucible::TensorMeta& meta) noexcept { return fill_meta(meta, tensor); });
+}
+
+void keep_made_tensor(MakeStep step, at::Tensor const& made) noexcept {
+    make_watch.take_step(
+        step, CrucibleHandle{crucible_dispatch_get_tls_context()},
+        [&made] noexcept { return storage_of_new_tensor(made); },
+        [&made] noexcept { made_copies.get()->push_back(copy_of(made)); });
 }
 
 // True when each argument of a call has the bytes of its copy.  Each argument
@@ -4413,8 +4570,9 @@ static void drop_plan(PlanPlace place) noexcept {
 // The prepare of the plan of the region that the Vigil of key replays, for the
 // tensors of the call, into the place of key.  A newer region that the
 // background published, and that the Vigil does not replay yet, is not it.  The
-// plan keeps a reference of each bound tensor.  A refusal leaves the place with
-// no plan.  prepare_plan gives the parts of status.
+// plan keeps a reference of each bound tensor, and a copy of each one that the forward
+// made from data (MakeWatch).  A refusal leaves the place with no plan.  prepare_plan gives
+// the parts of status.
 [[nodiscard]] static uint32_t prepare_entry(crucible::Vigil& vigil, crucible::VigilFgCtx const& fg, PlanKey key,
                                             CallTensors const& block, ForwardDraws draws, ReplayStatus& status) {
     const ::fixy::InitLoadCtx init{::foundation::effects::host::InitOwner::mint_init_context()};
@@ -4433,9 +4591,17 @@ static void drop_plan(PlanPlace place) noexcept {
                     .sources = {},
                     .kernels = {},
                     .warm_inputs = {}};
-    const uint32_t outcome = prepare_plan(region, block, vigil, fg, alloc, draws, plan, status);
+    std::vector<at::Tensor> bound{};
+    if (made_copies.is_filled()) bound = *made_copies.get();
+    const uint32_t n_made = ::fixy::narrow<uint32_t>(bound.size()).expect("the tensors of one forward");
+    bound.append_range(block.bound);
+    const uint32_t outcome = prepare_plan(
+        region,
+        CallTensors{
+            .bound = bound, .args = block.args, .n_asked = block.n_asked, .n_made = n_made, .returned = block.returned},
+        vigil, fg, alloc, draws, plan, status);
     if (outcome != CRUCIBLE_REPLAY_DONE) return outcome;
-    plan.kernels.bound.assign(block.bound.begin(), block.bound.end());
+    plan.kernels.bound = std::move(bound);
     plan.warm_inputs = copy_inputs(block.args);
     replay_plans.set(key.place.raw(), ::fixy::Option<ReplayPlan>::some(std::move(plan)));
     return CRUCIBLE_REPLAY_DONE;
@@ -4553,14 +4719,25 @@ bool has_plain_dispatch_state() noexcept { return is_plain_state(read_dispatch_s
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 uint32_t set_output_watch(CrucibleHandle handle, OutputWatch watch) noexcept {
-    return call_on_vigil(handle, [watch](crucible::Vigil& vigil) noexcept -> uint32_t {
+    // Also when the Vigil of the forward ended inside of it.
+    make_watch.armed = ::fixy::none;
+    return call_on_vigil(handle, [handle, watch](crucible::Vigil& vigil) noexcept -> uint32_t {
         const crucible::VigilFgCtx fg = vigil.mint_producer_context();
-        if (watch == OutputWatch::on)
+        if (watch == OutputWatch::on) {
+            make_watch = MakeWatch{.armed = ::fixy::some(handle)};
+            empty_made_copies();
             vigil.start_output_watch(fg);
-        else
+        } else {
             vigil.end_output_watch(fg);
+        }
         return CRUCIBLE_HANDLE_LIVE;
     });
+}
+
+void drop_made_tensors() noexcept {
+    if (make_watch.armed.is_some()) return;
+    make_watch = MakeWatch{};
+    empty_made_copies();
 }
 
 ModelRegion region_of_model(CrucibleHandle handle, uint8_t model) noexcept {

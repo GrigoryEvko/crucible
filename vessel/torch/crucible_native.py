@@ -625,7 +625,7 @@ class ReplayOutcome(enum.IntEnum):
     AMBIGUOUS = 9
     # An op of the region reads a tensor value on the host, such as .item().
     HOST_READ = 10
-    # An op of the region writes an argument, a parameter or a buffer in place.
+    # An op of the region writes an argument, a parameter, a buffer or a tensor from data of Python in place.
     MUTATES_INPUT = 11
     # An op of the region drew random numbers in the verified forward, or nothing tells that it did not: it takes a
     # generator as an argument, or it ran on a device other than the CPU.
@@ -682,7 +682,7 @@ REFUSED_OP_REASONS: dict[ReplayOutcome, str] = {
     ReplayOutcome.ARGUMENT_KIND: "has an argument or a result that a replay cannot give, such as a tensor that is not "
                                  "on the CPU",
     ReplayOutcome.HOST_READ: "reads a tensor value on the host, which can decide a branch or a number of the forward",
-    ReplayOutcome.MUTATES_INPUT: "writes an argument, a parameter or a buffer in place",
+    ReplayOutcome.MUTATES_INPUT: "writes an argument, a parameter, a buffer or a tensor from data of Python in place",
     ReplayOutcome.RANDOM: "draws random numbers",
     ReplayOutcome.DYNAMIC_SHAPE: "gives a result whose sizes depend on the values of its input, and the forward can "
                                  "read such a size as a number",
@@ -4184,6 +4184,9 @@ class CrucibleNative:
                     has_told_error[0] = True
                     log.error("a step of the session raised an error in a call of %s, so the call ran eagerly. That is a "
                               "defect of the session (enable_region_replay)", type(model).__name__, exc_info=error)
+            finally:
+                # A refused forward leaves the bytes of the tensors that it made from data.
+                dispatch.replay_drop(None)
             if raised:
                 raise raised.pop()
             return results[0] if results else run_eagerly(*args)
