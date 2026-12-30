@@ -28,25 +28,22 @@
 // of two epochs and no data race, and the retry discards it before the
 // caller can see it.  ThreadSanitizer sees the atomic operations, so it
 // needs no suppression, and it still reports a race on the value that
-// a caller gives to publish.  The two copies between a local buffer and
-// the words are plain copies of thread-private bytes.
+// a caller gives to publish.
 //
-// The transition from byte buffer to T needs one more step.  Reading a
-// T-shaped value out of a byte buffer is undefined on its own, because
-// the bytes hold byte lifetime and not T lifetime.  A lifetime start on
-// the retry-success path ends the byte lifetime and starts a T lifetime
-// in place, which makes the following dereference well defined.  That
-// is the whole of what it does.  The start goes through
-// start_over_own_bytes_ of foundation/core/Array.h, because the bytes come
-// from a T of the program.  It also refuses a T with a proof subobject at
-// compile time.
+// A reader holds the words of its copy in registers.  After the second
+// sample it writes them over the bytes of a new T in the place of the
+// result, which is the object of the caller or the storage of an Option.
+// A copy of the bytes of one T into another T gives the same value, because
+// T is trivially copyable.  No buffer stands between the words and the T:
+// a wide copy out of a buffer of narrow stores waits until each store is in
+// the cache (foundation/core/ByteWord.h).
 //
 // The object is pinned because a reader can be holding the address of
 // the sequence counter at any moment.
 //
-// SnapshotValue also requires ImplicitLifetimeThroughout, because the
-// checked lifetime start refuses any other T.  The read buffers are
-// std::array, because a Debug build checks each subscript of a std::array.
+// SnapshotValue also requires ImplicitLifetimeThroughout, because a read
+// makes a T from bytes, and no read can make a proof or another class that
+// refuses a start over bytes.
 
 #include <fixy/Core.h>
 #include <fixy/Mutation.h>
@@ -63,7 +60,6 @@
 #include <foundation/effects/Effect.h>
 #include <foundation/os/WaitEngine.h>
 
-#include <array>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -202,16 +198,11 @@ public:
         if ((pre & 1u) != 0u) [[unlikely]] {
             return load_after_a_wait_();
         }
-        alignas(T) std::array<std::byte, sizeof(T)> buf{};
-        read_words_(buf.data(), word_indices_{});
+        ReadWords const words = read_words_(word_indices_{});
         if (seq_.load_acquire() != pre) [[unlikely]] {
             return load_after_a_wait_();
         }
-        // The lifetime start is the type-system step alone and says nothing
-        // about the data race.  The buffer holds the bytes of a T that a
-        // publish stored, and it is a local, so its address is not null and
-        // the checks of the start fold away.
-        return *::foundation::lifetime::detail::start_over_own_bytes_<T>(buf.data(), 1);
+        return words;
     }
 
     // Never blocks.  A write in flight and a torn read both give no
@@ -222,15 +213,14 @@ public:
             return ::fixy::none;
         }
 
-        alignas(T) std::array<std::byte, sizeof(T)> buf{};
         // The acquire word loads bracket the copy, as in load.
-        read_words_(buf.data(), word_indices_{});
+        ReadWords const words = read_words_(word_indices_{});
 
         const std::uint64_t post = seq_.load_acquire();
         if (pre != post) {
             return ::fixy::none;
         }
-        return ::fixy::some(*::foundation::lifetime::detail::start_over_own_bytes_<T>(buf.data(), 1));
+        return ::fixy::Option<T>::some(words);
     }
 
     // Counts completed publishes, and never wraps at this width.  A
@@ -284,13 +274,38 @@ private:
             [word](::foundation::core::Atomic<std::uint64_t>& cell) noexcept { cell.store_release(word); });
     }
 
-    // Load one word with an acquire load, and copy its bytes of T into a thread-private buffer.
-    // The word is in a register, so the copy of a tail makes no wide load of narrow stores.
-    template <std::size_t WordIndex>
-    CRUCIBLE_INLINE void load_word_(std::byte* destination) const noexcept {
-        std::uint64_t const word = words_.at(::foundation::core::index<WordIndex>()).load_acquire();
-        __builtin_memcpy(destination + WordIndex * kWordBytes, &word, bytes_of_word_(WordIndex));
-    }
+    // The words of one read of the payload.  Its conversion to T builds the payload in the place of
+    // the result, so a return of the words and Option::some of them make no second copy.
+    class ReadWords final {
+        ::foundation::core::FixedArray<std::uint64_t, kWords> words_{};
+
+        // Store the bytes of T that one word holds.
+        template <std::size_t WordIndex>
+        CRUCIBLE_INLINE void store_bytes_(std::byte* destination) const noexcept {
+            constexpr std::size_t bytes = bytes_of_word_(WordIndex);
+            ::foundation::core::detail::store_low_bytes_<bytes>(
+                destination + WordIndex * kWordBytes,
+                ::fixy::wrapping_narrow<::foundation::core::word_of_bytes_t<bytes>>(
+                    words_.at(::foundation::core::index<WordIndex>())));
+        }
+
+        template <std::size_t... WordIndex>
+        CRUCIBLE_INLINE void store_value_(std::byte* destination, std::index_sequence<WordIndex...>) const noexcept {
+            (store_bytes_<WordIndex>(destination), ...);
+        }
+
+    public:
+        template <std::same_as<std::uint64_t>... Word>
+        CRUCIBLE_INLINE explicit ReadWords(Word... word) noexcept : words_{word...} {}
+
+        // The payload that a publish stored.  The value starts as zero bytes, and the words replace
+        // each byte of it.
+        CRUCIBLE_INLINE operator T() const noexcept {
+            T value = __builtin_bit_cast(T, ::foundation::lifetime::detail::ByteImage<sizeof(T)>{});
+            store_value_(static_cast<std::byte*>(static_cast<void*>(__builtin_addressof(value))), word_indices_{});
+            return value;
+        }
+    };
 
     // Store each word of a value with a release store.  The read of the value is a plain read.
     // Complexity: one store for each word, at most 32.
@@ -300,11 +315,11 @@ private:
         (store_word_<WordIndex>(source), ...);
     }
 
-    // Load each word with an acquire load into a thread-private buffer.
+    // Load each word with an acquire load.  The braces give the loads their order.
     // Complexity: one load for each word, at most 32.
     template <std::size_t... WordIndex>
-    CRUCIBLE_INLINE void read_words_(std::byte* destination, std::index_sequence<WordIndex...>) const noexcept {
-        (load_word_<WordIndex>(destination), ...);
+    [[nodiscard]] CRUCIBLE_INLINE ReadWords read_words_(std::index_sequence<WordIndex...>) const noexcept {
+        return ReadWords{words_.at(::foundation::core::index<WordIndex>()).load_acquire()...};
     }
 
     // Every thread reads the counter, and the writer writes both it and

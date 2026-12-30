@@ -184,6 +184,68 @@ void test_roundtrip_single_thread() {
     }
 }
 
+// A payload of Bytes bytes, each with a value of its own.
+template <std::size_t Bytes>
+struct ByteRun final {
+    ::fixy::FixedArray<std::uint8_t, Bytes> bytes{};
+
+    [[nodiscard]] static ByteRun from(std::size_t first) noexcept {
+        ByteRun run{};
+        for (std::size_t position = 0; position < Bytes; ++position)
+            run.bytes.set(::fixy::Index<Bytes>::check(position).expect("a position of the run"),
+                          ::fixy::wrapping_narrow<std::uint8_t>(first + 37 * position));
+        return run;
+    }
+};
+
+// Both reads give each byte of a payload, whose last word holds a tail of 1 to 8 bytes.
+template <std::size_t Bytes>
+[[nodiscard]] bool reads_each_byte() noexcept {
+    ByteRun<Bytes> const first = ByteRun<Bytes>::from(139);
+    ByteRun<Bytes> const second = ByteRun<Bytes>::from(12);
+    TestSnapshot<ByteRun<Bytes>> snap{first};
+    bool const is_first_read = snap.load(kReader).bytes == first.bytes;
+    TestWriter<ByteRun<Bytes>>::publish(snap, second);
+    bool const is_second_read = snap.load(kReader).bytes == second.bytes;
+    return is_first_read && is_second_read && snap.try_load().expect("no write is in flight").bytes == second.bytes;
+}
+
+template <std::size_t... Bytes>
+[[nodiscard]] bool reads_each_size(std::index_sequence<Bytes...>) noexcept {
+    return (reads_each_byte<Bytes>() && ...);
+}
+
+void test_each_tail() {
+    CRUCIBLE_REQUIRE(
+        (reads_each_size(std::index_sequence<1, 2, 3, 4, 5, 6, 7, 8, 9, 13, 16, 23, 24, 31, 63, 255, 256>{})));
+}
+
+// A payload of parts that are no integers: a phase whose zero names no phase, a bool and a float.
+// The reads give the value of each part.
+enum class Phase : std::uint8_t {
+    forward = 1,
+    backward = 2
+};
+struct MixedPayload final {
+    Phase phase = Phase::forward;
+    bool is_last = false;
+    std::uint16_t padding = 0;
+    float rate = 0.0F;
+    std::uint32_t count = 0;
+};
+
+void test_parts_of_a_payload() {
+    MixedPayload const given{.phase = Phase::backward, .is_last = true, .rate = 0.75F, .count = 7};
+    TestSnapshot<MixedPayload> snap{MixedPayload{}};
+    TestWriter<MixedPayload>::publish(snap, given);
+    MixedPayload const loaded = snap.load(kReader);
+    CRUCIBLE_REQUIRE(loaded.phase == Phase::backward && loaded.is_last && loaded.count == 7);
+    CRUCIBLE_REQUIRE(::fixy::equal(loaded.rate, 0.75F));
+    MixedPayload const tried = snap.try_load().expect("no write is in flight");
+    CRUCIBLE_REQUIRE(tried.phase == Phase::backward && tried.is_last && tried.count == 7);
+    CRUCIBLE_REQUIRE(::fixy::equal(tried.rate, 0.75F));
+}
+
 void test_version_monotonicity() {
     TestSnapshot<TestPayload> snap;
 
@@ -352,6 +414,8 @@ int main() {
     run_test("default_construction", test_default_construction);
     run_test("initial_value_ctor", test_initial_value_ctor);
     run_test("roundtrip_single_thread", test_roundtrip_single_thread);
+    run_test("each_tail", test_each_tail);
+    run_test("parts_of_a_payload", test_parts_of_a_payload);
     run_test("version_monotonicity", test_version_monotonicity);
     run_test("stress_multithread", test_stress_multithread);
     run_test("try_load_rejects_in_progress", test_try_load_rejects_in_progress);
