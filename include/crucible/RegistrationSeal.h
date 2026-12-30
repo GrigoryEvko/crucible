@@ -43,12 +43,14 @@
 //
 // The seal waits while a writer holds the section, and a writer waits while
 // another writer holds it.  One registration is a bounded, short piece of
-// work, so both waits spin with the pause instruction.  Each wait has no
-// exit while the holder of the section does not leave it, and a spin with
+// work, so both waits spin first.  A writer that loses its core inside the
+// section keeps it for much longer, so a long wait sleeps for short times that end
+// by themselves (Doze of foundation/os/WaitEngine.h).  Each wait has no
+// exit while the holder of the section does not leave it, and a wait with
 // no exit carries Div (foundation/effects/Effect.h).  So the seal takes a
 // context that owns Div, and a writer takes one of two contexts:
 //
-//   - a context that owns Div, which spins while another writer holds the
+//   - a context that owns Div, which waits while another writer holds the
 //     section
 //   - the context of a Vigil's producer claim (VigilFgCtx), which owns no
 //     atom.  Each production registration comes from that thread, and the
@@ -56,23 +58,20 @@
 //     writer.  It takes the section with one compare-exchange and no spin.
 //     A second writer in the section ends the process.
 //
-// After each failed
-// compare-exchange, a wait spins a number of pauses that doubles up to a
-// limit.  A compare-exchange that fails still takes the cache line, so
-// waiters that retry at once delay the release store of the writer in the
-// section.  ThreadSanitizer also takes a read lock for each acquire
-// compare-exchange and a write lock for the release store, and its lock
-// admits readers first.  When each waiter has a CPU and retries at once,
-// the writer in the section never gets the write lock, and the section
-// never closes.
+// After a failed compare-exchange, a wait only reads the phase, and it makes the
+// next compare-exchange when no writer holds the section.  A compare-exchange that
+// fails still takes the cache line, so waiters that try it at once delay the release
+// store of the writer in the section.  ThreadSanitizer also takes a read lock for each
+// acquire access and a write lock for the release store, and its lock admits readers
+// first.  The sleeps of a long wait let the writer get the write lock there.
 
 #include <crucible/ForegroundCtx.h>
 #include <fixy/Core.h>
 #include <foundation/ChannelBinding.h>
 #include <foundation/Linear.h>
-#include <foundation/Platform.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/os/WaitEngine.h>
 
 #include <concepts>
 #include <cstdint>
@@ -87,7 +86,7 @@ concept CtxMaySpinForSeal = ::foundation::effects::CtxOwnsCapability<Ctx, ::foun
 
 // A context that may enter the write section of a table: the context of a
 // Vigil's producer claim, the one writer of the process, or a context that
-// owns Div, which spins while another writer holds the section.
+// owns Div, which waits while another writer holds the section.
 template <class Ctx>
 concept CtxMayEnterWriteSection = std::same_as<std::remove_cvref_t<Ctx>, VigilFgCtx> || CtxMaySpinForSeal<Ctx>;
 
@@ -157,7 +156,7 @@ public:
     // Takes the write section of the table of the type Table that holds this
     // seal, or gives no value when the table is sealed.  The context of the
     // writer picks the entry: one compare-exchange for the writer of a
-    // Vigil's producer claim, and a spin for a context that owns Div.
+    // Vigil's producer claim, and a wait for a context that owns Div.
     template <class Table, typename Ctx>
         requires CtxMayEnterWriteSection<Ctx>
     [[nodiscard]] ::fixy::Option<WriteSection<Table>> try_enter_write_section(Ctx const& /*ctx*/) noexcept {
@@ -178,10 +177,7 @@ public:
     template <typename Ctx>
         requires CtxMaySpinForSeal<Ctx>
     void seal(Ctx const& /*ctx*/) noexcept {
-        for (std::uint32_t pause_count = 1;; back_off_(pause_count)) {
-            Phase const observed = swap_from_open_(Phase::Sealed);
-            if (observed == Phase::Open || observed == Phase::Sealed) return;
-        }
+        static_cast<void>(swap_after_the_writer_(Phase::Sealed));
     }
 
     // Not constexpr: Atomic::load_acquire is not constexpr, so no constant
@@ -207,17 +203,6 @@ private:
     template <class Table>
     friend class WriteSection;
 
-    // The largest number of pauses that one wait spins between two
-    // compare-exchanges.
-    static constexpr std::uint32_t max_backoff_pauses_ = 1024;
-
-    // Spins `pause_count` pauses, then doubles the count up to the limit.
-    static void back_off_(std::uint32_t& pause_count) noexcept {
-        for (std::uint32_t pause = 0; pause < pause_count; ++pause)
-            CRUCIBLE_SPIN_PAUSE;
-        if (pause_count < max_backoff_pauses_) pause_count *= 2;
-    }
-
     // One compare-exchange from Open to next.  Gives the phase that the word
     // held: Open when the exchange took place, and each other phase when it
     // did not.
@@ -225,6 +210,21 @@ private:
         return phase_.cas_acq_rel(Phase::Open, next)
             .match([](::fixy::Unit) noexcept { return Phase::Open; },
                    [](::fixy::CasRefusal<Phase> refusal) noexcept { return refusal.observed; });
+    }
+
+    // Makes the exchange from Open to next, and waits while a writer holds the
+    // section.  Gives Open when the exchange took place, and Sealed for a sealed
+    // table.  Each of its callers has a context that owns Div, which admits the sleeps
+    // of a long wait.  Complexity: the wait for each writer that enters before.
+    [[nodiscard]] Phase swap_after_the_writer_(Phase next) noexcept {
+        ::foundation::os::Doze doze{};
+        for (;;) {
+            Phase const observed = swap_from_open_(next);
+            if (observed != Phase::Writing) return observed;
+            do {
+                static_cast<void>(doze.step());
+            } while (phase_.load_acquire() == Phase::Writing);
+        }
     }
 
     // Takes the section for the one writer of the process, with one
@@ -242,15 +242,9 @@ private:
         return observed == Phase::Open;
     }
 
-    // Takes the section, and spins while another writer holds it.  Returns
+    // Takes the section, and waits while another writer holds it.  Returns
     // false when the table is sealed.
-    [[nodiscard]] bool enter_writer_() noexcept {
-        for (std::uint32_t pause_count = 1;; back_off_(pause_count)) {
-            Phase const observed = swap_from_open_(Phase::Writing);
-            if (observed == Phase::Open) return true;
-            if (observed == Phase::Sealed) return false;
-        }
-    }
+    [[nodiscard]] bool enter_writer_() noexcept { return swap_after_the_writer_(Phase::Writing) == Phase::Open; }
 
     // Gives the section back: the release store of the last write.
     void leave_section_() noexcept { phase_.store_release(Phase::Open); }
