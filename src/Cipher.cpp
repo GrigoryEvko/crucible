@@ -468,6 +468,10 @@ Cipher::put_file_(Ctx const& ctx, ::fixy::fs::DirectoryHandle const& dir, ::fixy
     return placed;
 }
 
+bool Cipher::is_loadable_size(::fixy::ElementCount ops, ::fixy::ByteCount image) noexcept {
+    return ops.raw() <= CDAG_MAX_OPS && image.raw() <= MAX_OBJECT_BYTES;
+}
+
 // Each receiver of an open view below takes OpenView, the view on the erased
 // identity that mint_open_view gives.  The bodies are in this file and are not
 // templates, so no receiver can take the brand of a caller.
@@ -515,7 +519,7 @@ StoreResult Cipher::store_(FileCtx const& file_ctx, OpenView const&, ContentAddr
     // a region in the background pipeline holds the other claims that a load checks, and the
     // store does not check them for a region that a caller made by hand.
     const ::fixy::ByteCount image_size = region_image_size(region);
-    if (image_size.raw() > MAX_OBJECT_BYTES || region.num_ops() > CDAG_MAX_OPS) {
+    if (!is_loadable_size(::fixy::ElementCount{region.num_ops()}, image_size)) {
         return ::fixy::err(StoreError::unloadable_size);
     }
     if (loadable_content_hash(region.ops.view(), region.numerics) != ::fixy::some(hash)) {

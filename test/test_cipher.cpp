@@ -962,7 +962,8 @@ static void test_keep_rename_faults_of_a_new_object(::fixy::TextView root) {
 }
 
 // A store refuses a region whose object no load takes, for the hash of a recipe and for an
-// image past the bound of a load.  It writes no object, so no commit can name one.
+// image past the bound of a load.  It writes no object, so no commit can name one.  The
+// check of the size refuses a count of ops past the bound of a load too.
 static void test_store_refuses_a_region_that_no_load_takes(::fixy::TextView root) {
     ::fixy::BumpArena<DagArena> refused_dag = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 23});
     auto cipher = open_cipher_under(root, ::fixy::TextView{"unloadable"});
@@ -980,6 +981,15 @@ static void test_store_refuses_a_region_that_no_load_takes(::fixy::TextView root
         kTest, is_store_error(cipher.store(store_ctx(), ov, crucible::Cipher::content_addressed(::fixy::to(oversized))),
                               crucible::StoreError::unloadable_size));
     CRUCIBLE_TEST_ASSERT(kTest, !holds_object_file(cipher, oversized.content_hash));
+
+    // A region past the bound of the ops takes 500 MB, so its two numbers go to the check alone.
+    constexpr ::fixy::ElementCount kMostOps{crucible::CDAG_MAX_OPS};
+    constexpr ::fixy::ElementCount kOneOpMore{std::size_t{crucible::CDAG_MAX_OPS} + 1};
+    constexpr ::fixy::ByteCount kMostBytes{crucible::Cipher::MAX_OBJECT_BYTES};
+    constexpr ::fixy::ByteCount kOneByteMore{crucible::Cipher::MAX_OBJECT_BYTES + 1};
+    CRUCIBLE_TEST_ASSERT(kTest, crucible::Cipher::is_loadable_size(kMostOps, kMostBytes));
+    CRUCIBLE_TEST_ASSERT(kTest, !crucible::Cipher::is_loadable_size(kOneOpMore, ::fixy::ByteCount{0}));
+    CRUCIBLE_TEST_ASSERT(kTest, !crucible::Cipher::is_loadable_size(::fixy::ElementCount{1}, kOneByteMore));
 }
 
 // An object belongs to one open of its store.  The next open of the same root refuses it,

@@ -604,6 +604,12 @@ public:
 
     using ValidatedObjectSize = ::fixy::Refined<::fixy::bounded_above<MAX_OBJECT_BYTES>, size_t>;
 
+    // True when a load takes a region with this count of ops and an image of this size: at
+    // most CDAG_MAX_OPS ops (crucible/Serialize.h) and at most MAX_OBJECT_BYTES bytes.  The
+    // store writes no other region, because a commit of it would give a head that no load
+    // takes.
+    [[nodiscard]] static bool is_loadable_size(::fixy::ElementCount ops, ::fixy::ByteCount image) noexcept;
+
     // The result of a load: the loaded region, or the reason that the store
     // gives no region of the hash.
     using LoadResult = ::fixy::Result<LoadedContentAddressedRegionPayload, LoadError>;
