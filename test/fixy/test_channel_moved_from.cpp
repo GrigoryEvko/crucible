@@ -400,6 +400,7 @@ enum class SpentMergeEnd : std::uint8_t {
     push_after_the_close,
     send_after_the_close,
     second_close,
+    receive_after_a_move,
     receive_after_the_close,
 };
 
@@ -411,10 +412,13 @@ struct SpentHolder final {
 
     template <SpentMergeEnd Attack>
     void use_the_spent_end() && noexcept {
-        if constexpr (Attack == SpentMergeEnd::push_after_a_move || Attack == SpentMergeEnd::batch_after_a_move) {
+        if constexpr (Attack == SpentMergeEnd::push_after_a_move || Attack == SpentMergeEnd::batch_after_a_move
+                      || Attack == SpentMergeEnd::receive_after_a_move) {
             End taken{std::move(end)};
             if constexpr (Attack == SpentMergeEnd::push_after_a_move) {
                 static_cast<void>(opaque_ref(end).try_push(1));
+            } else if constexpr (Attack == SpentMergeEnd::receive_after_a_move) {
+                static_cast<void>(opaque_ref(end).try_pop(::foundation::effects::testing::test().nondet));
             } else {
                 ::fixy::FixedArray<int, 2> const items{1, 2};
                 ::fixy::View<int const> rest{items.view()};
@@ -443,7 +447,8 @@ void use_a_spent_merge_end() {
         auto other = producers.take_last().expect("the channel has two producers");
         SpentHolder producer{producers.take_last().expect("the channel has two producers")};
         SpentHolder receiver{std::move(consumer)};
-        if constexpr (Attack == SpentMergeEnd::receive_after_the_close) {
+        if constexpr (Attack == SpentMergeEnd::receive_after_a_move
+                      || Attack == SpentMergeEnd::receive_after_the_close) {
             std::move(receiver).template use_the_spent_end<Attack>();
             static_cast<void>(std::move(producer.end).close());
         } else {
@@ -666,6 +671,7 @@ void moved_from_handles_end_the_process(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::expect_dies(test, use_a_spent_merge_end<SpentMergeEnd::push_after_the_close>, kGivenAway);
     ::fixy::check::expect_dies(test, use_a_spent_merge_end<SpentMergeEnd::send_after_the_close>, kGivenAway);
     ::fixy::check::expect_dies(test, use_a_spent_merge_end<SpentMergeEnd::second_close>, kNoChannel);
+    ::fixy::check::expect_dies(test, use_a_spent_merge_end<SpentMergeEnd::receive_after_a_move>, kNoChannel);
     ::fixy::check::expect_dies(test, use_a_spent_merge_end<SpentMergeEnd::receive_after_the_close>, kNoChannel);
     ::fixy::check::expect_dies(test, push_through_a_spent_box_producer<true>, kGivenAway);
     ::fixy::check::expect_dies(test, push_through_a_spent_box_producer<false>, kGivenAway);

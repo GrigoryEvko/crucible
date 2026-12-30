@@ -175,6 +175,35 @@ void count_the_shares() noexcept {
     expect_ran(cc::with_producer(channel, kNondet, [](auto) noexcept {}));
 }
 
+// close() of one of two producers gives its share back at once, and not at the end of its frame.
+// The channel stays open for the other one, and the close of that one closes it.  A withdrawal and
+// a deposit of the root open no producer, so the closed channel stays closed.
+void close_each_producer() noexcept {
+    auto root = perm::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::pool, PoolTag>>();
+    using Pool = cc::channel_t<std::uint32_t, 8, decltype(root)>;
+    auto [producer_root, consumer_root] =
+        perm::mint_permission_split<Pool::producer_tag, Pool::consumer_tag>(std::move(root));
+    Pool channel{std::move(producer_root), std::move(consumer_root)};
+    auto const receive_code = [&channel]() noexcept {
+        return expect_lent(cc::with_consumer(
+            channel, kNondet, [](auto consumer) noexcept { return code_of(consumer.try_receive(kNondet)); }));
+    };
+    expect_ran(cc::with_producer(channel, kNondet, [&channel, &receive_code](auto first) noexcept {
+        expect_ran(cc::with_producer(
+            channel, kNondet, [&channel, &receive_code, first = std::move(first)](auto second) mutable noexcept {
+                CRUCIBLE_TEST_ASSERT(kTest, first.try_push(5));
+                std::move(first).close();
+                CRUCIBLE_TEST_ASSERT(kTest, channel.outstanding_producers() == 1 && !channel.is_closed());
+                CRUCIBLE_TEST_ASSERT(kTest, receive_code() == 5 && receive_code() == kEmpty);
+                std::move(second).close();
+                CRUCIBLE_TEST_ASSERT(kTest, channel.outstanding_producers() == 0 && channel.is_closed());
+                CRUCIBLE_TEST_ASSERT(kTest, receive_code() == kClosed);
+                channel.try_withdraw_producer_root(kNondet).expect("the root comes out with no producer out").deposit();
+                CRUCIBLE_TEST_ASSERT(kTest, channel.is_closed() && receive_code() == kClosed);
+            }));
+    }));
+}
+
 struct WireTag {};
 
 // A lend door that lends no end calls no body, and it ends the body at end_unrun_body of
@@ -318,6 +347,7 @@ int main() {
     walk_two_by_two();
     walk_the_lease();
     count_the_shares();
+    close_each_producer();
     refuse_a_lend();
     run_many_threads(1, 1);
     run_many_threads(4, 4);
