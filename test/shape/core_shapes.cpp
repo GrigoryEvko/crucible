@@ -42,9 +42,11 @@
 #include <fixy/Mutation.h>
 #include <fixy/Protocol.h>
 #include <fixy/Qtt.h>
+#include <fixy/concurrent/AtomicSnapshot.h>
 #include <fixy/concurrent/TurnWire.h>
 #include <foundation/AlignedBytes.h>
 #include <foundation/Quarantine.h>
+#include <foundation/SoleWriterProof.h>
 #include <foundation/alloc/HeapState.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/contracts/Post.h>
@@ -2165,6 +2167,21 @@ struct ShapeBytesBrand final {};
     bytes.with_mut([word](auto run) noexcept { fixy::write_low_bytes<fixy::ByteOrder::little>(run, word); });
 }
 
+// A read of a snapshot writes each word into the storage of the Option, with no buffer in the
+// frame.  The payload holds an array, which a copy out of a buffer moves with wide loads.
+struct ShapeThreeWords final {
+    fixy::FixedArray<std::uint64_t, 3> words{};
+};
+class ShapeSnapshotOwner;
+struct ShapeSnapshotRole final {};
+using ShapeSnapshot =
+    fixy::concurrent::AtomicSnapshot<ShapeThreeWords,
+                                     ::foundation::SoleWriterProof<ShapeSnapshotOwner, ShapeSnapshotRole>>;
+
+[[gnu::used]] fixy::Option<ShapeThreeWords> snapshot_try_load(ShapeSnapshot const& cell) noexcept {
+    return cell.try_load();
+}
+
 // ── Scalar ──────────────────────────────────────────────────────────────────
 
 [[gnu::used]] fixy::Option<std::uint32_t> scalar_checked_add(std::uint32_t left, std::uint32_t right) noexcept {
@@ -3971,6 +3988,19 @@ struct [[gnu::packed, gnu::may_alias]] RawSevenBytes final {
     std::uint8_t high{};
 };
 
+// A snapshot of three words and its counter.
+struct RawSnapshot final {
+    std::atomic<std::uint64_t> first{};
+    std::atomic<std::uint64_t> second{};
+    std::atomic<std::uint64_t> third{};
+    alignas(64) std::atomic<std::uint64_t> counter{};
+};
+struct RawThreeWords final {
+    std::uint64_t first{};
+    std::uint64_t second{};
+    std::uint64_t third{};
+};
+
 [[gnu::used]] void memory_copy_fixed_raw(RawFourWords& to, RawFourWords const& from) noexcept { to = from; }
 
 [[gnu::used]] void memory_copy_run_raw(RawHeap to, RawWindow from) noexcept {
@@ -4037,6 +4067,16 @@ struct [[gnu::packed, gnu::may_alias]] RawSevenBytes final {
     bytes.low = static_cast<std::uint32_t>(word & 0xffffffff);
     bytes.middle = static_cast<std::uint16_t>((word >> 32) & 0xffff);
     bytes.high = static_cast<std::uint8_t>((word >> 48) & 0xff);
+}
+
+[[gnu::used]] std::optional<RawThreeWords> snapshot_try_load_raw(RawSnapshot const& cell) noexcept {
+    std::uint64_t const before = cell.counter.load(std::memory_order_acquire);
+    if ((before & 1) != 0) return std::nullopt;
+    std::uint64_t const first = cell.first.load(std::memory_order_acquire);
+    std::uint64_t const second = cell.second.load(std::memory_order_acquire);
+    std::uint64_t const third = cell.third.load(std::memory_order_acquire);
+    if (before != cell.counter.load(std::memory_order_acquire)) return std::nullopt;
+    return std::optional<RawThreeWords>{std::in_place, first, second, third};
 }
 
 [[gnu::used]] std::optional<std::uint32_t> scalar_checked_add_raw(std::uint32_t left, std::uint32_t right) noexcept {

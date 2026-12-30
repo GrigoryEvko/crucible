@@ -1571,6 +1571,11 @@ PROBES: tuple[Probe, ...] = (
         "read_word of 7 bytes is a load of 4, of 2 and of 1 byte, which it joins in registers, with no store",
     ),
     Probe("byte_word_write", "the store of the low 7 bytes of a word is a store of 4, of 2 and of 1 byte with no load"),
+    Probe(
+        "snapshot_try_load",
+        "try_load of a snapshot of three words is the loads and the compares of the raw form.  Each word goes from its "
+        "register into the storage of the Option, so no buffer of the words stands in the frame",
+    ),
     # The Scalar family.
     Probe(
         "scalar_checked_add",
