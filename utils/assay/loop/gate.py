@@ -2197,14 +2197,14 @@ def keep_counts(root: Path, work: Path, logs: Path, final: str) -> None:
         )
 
 
-def keep_speed(work: Path, final: str) -> None:
+def keep_speed(work: Path, tested: str, final: str) -> None:
     """Keep the benches of a landed run as the ones of main (assay.loop.speed), and print a line when one is left out.
 
-    `work` is the work directory of the gate, whose warm tree holds the builds of the run, and `final` is the commit
-    that landed.
+    `work` is the work directory of the gate, whose warm tree holds the builds of the run, `tested` is the commit of
+    the accepted run, and `final` is the commit that landed.
     """
     tree = work / TREE
-    line = speed.keep_programs(build_directory(tree, CELLS), tree, final)
+    line = speed.keep_programs(build_directory(tree, CELLS), tree, tested, final)
     if line:
         check_report.write_line(line)
 

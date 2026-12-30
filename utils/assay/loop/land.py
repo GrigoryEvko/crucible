@@ -4055,7 +4055,7 @@ class BatchLanding:
             if self.runs[run].verdict.logs:
                 logs = Path(self.runs[run].verdict.logs)
                 gate.keep_counts(self.repository, gate.work_of_run(logs), logs, final)
-                gate.keep_speed(gate.work_of_run(logs), final)
+                gate.keep_speed(gate.work_of_run(logs), self.runs[run].candidate.commit, final)
                 self.note_suite(accepted, final, logs)
             for queued, decision in decisions:
                 given_update(queued, decision)

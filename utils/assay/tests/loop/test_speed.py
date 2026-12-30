@@ -4,16 +4,18 @@
 line.  Exit 0 when each case holds, else 1.
 
 The compare must refuse a row only when its median is past the limit and its
-runs are slower than the ones of main by more than the noise.  The programs of main must change only
-to a bench whose compare passed in the same run.
+runs are slower than the ones of main by more than the noise.  A row that it
+cannot measure gets a line.  The programs of main must change only to a bench
+whose compare passed in the accepted run.
 """
 
 import itertools
 import json
 import os
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 
 from assay.core import testing
@@ -21,102 +23,245 @@ from assay.core.exit import ExitCode
 from assay.loop import bench_record, speed
 
 WORDS = 'the owner, 2026-12-29: "this price is fine"'
+NOISY = [100.0, 97.0, 103.0, 98.0, 102.0, 99.0, 101.0, 96.0, 104.0]
+NONE = speed.Exceptions({})
+RunOne = Callable[[str, int], bench_record.RunRecord]
 
 
-def record_of(side: str, order: int, p50: float, p99: float) -> bench_record.RunRecord:
+def record_of(side: str, order: int, p50: float, p99: float = 200.0, name: str = "push") -> bench_record.RunRecord:
     """Return a planted valid record of a run with one row."""
-    report: dict[str, float | str] = {"name": "push", "p50": p50, "p99": p99, "max": p99 * 2, "cv": 0.01}
+    report: dict[str, float | str] = {
+        "name": name,
+        "p50": p50,
+        "p99": p99,
+        "max": p99 * 2,
+        "cv": 0.01,
+    }
     return bench_record.RunRecord(
-        f"{side}{order}", "bench_a", "/tree", "abc", "def", "host", (224,), {"cpu224": 0.0}, 1.0, 0, (report,), ()
+        f"{side}{order}",
+        "bench_a",
+        "/tree",
+        "abc",
+        "def",
+        "host",
+        (224,),
+        {"cpu224": 0.0},
+        1.0,
+        0,
+        (report,),
+        (),
     )
 
 
-def compared(build: list[float], main: list[float] | None = None, p99: float = 200.0) -> tuple[int, list[str]]:
-    """Return the count of the groups of a compare with one main, and the kinds of its slower rows.
+def ended(side: str, order: int) -> bench_record.RunRecord:
+    """Return a planted record of a program that ends with an error."""
+    return replace(record_of(side, order, 1.0), exit=134, reports=(), reasons=("exit 134",))
 
-    `build` and `main` give the p50 of each pair, and their last entry serves each pair after it.  `p99` is the one of
-    the build, and main has 200 ns.
+
+def run_of(times: Mapping[str, Sequence[float]], p99: float = 200.0) -> RunOne:
+    """Return a runner that gives the p50 of each side in each order, and the last one after them.
+
+    `p99` is the one of the build, and each other side has 200 ns.
     """
 
     def run_one(side: str, order: int) -> bench_record.RunRecord:
         """Give the planted record of one side."""
-        times = build if side == "build" else main or [100.0]
-        return record_of(side, order, times[min(order, len(times)) - 1], p99 if side == "build" else 200.0)
+        values = times[side]
+        return record_of(
+            side,
+            order,
+            values[min(order, len(values)) - 1],
+            p99 if side == speed.BUILD else 200.0,
+        )
 
-    groups, _rows, slower = speed.compare(run_one, lambda row: speed.LIMITS_PCT[row.kind])
-    return groups, [row.kind for row in slower]
+    return run_one
+
+
+def judged(run_one: RunOne, mains: Sequence[str] = (speed.MAIN,)) -> tuple[int, list[tuple[str, str]], int]:
+    """Return the runs of the build in a compare, the kind and the main of each slower row, and the exit."""
+    ran: list[str] = []
+
+    def counted(side: str, order: int) -> bench_record.RunRecord:
+        """Count a run and give its record."""
+        ran.append(side)
+        return run_one(side, order)
+
+    found = speed.compare(counted, lambda row: NONE.limit_of("bench_a", row), mains)
+    slower = [(row.kind, row.beside) for row in found.slower_rows()]
+    return ran.count(speed.BUILD), slower, speed.shown(speed.Bench("bench_a", 1), found)
+
+
+def compared(
+    build: Sequence[float], main: Sequence[float] = (100.0,), p99: float = 200.0
+) -> tuple[int, list[str], int]:
+    """Return the groups of a compare with one main, the kinds of its slower rows, and its exit."""
+    groups, slower, status = judged(run_of({speed.MAIN: main, speed.BUILD: build}, p99))
+    return groups, [kind for kind, _beside in slower], status
 
 
 def compare_cases(expect: testing.Expect) -> None:
     """Hold the refusal of a slower row, and each reason to pass."""
-    step, most = speed.STEP, speed.ORDERS
-    noisy = [100.0, 97.0, 103.0, 98.0, 102.0, 99.0, 101.0, 96.0, 104.0]
-    expect("equal programs pass after the first pairs", compared([100.0]) == (step, []))
-    expect("a p50 that is 4 % slower passes", compared([104.0]) == (step, []))
-    expect("a p50 that is 6 % slower in each pair is refused", compared([106.0]) == (most, ["p50"]))
-    expect("a p99 that is 9 % slower passes", compared([100.0], p99=218.0) == (step, []))
-    expect("a p99 that is 12 % slower in each pair is refused", compared([100.0], p99=224.0) == (most, ["p99"]))
+    step, most, good, bad = speed.STEP, speed.ORDERS, ExitCode.OK, ExitCode.FINDINGS
+    expect(
+        "equal programs pass after the first groups",
+        compared([100.0]) == (step, [], good),
+    )
+    expect("a p50 that is 4 % slower passes", compared([104.0]) == (step, [], good))
+    expect(
+        "a p50 that is 6 % slower in each run is refused",
+        compared([106.0]) == (most, ["p50"], bad),
+    )
+    expect(
+        "a p99 that is 9 % slower passes",
+        compared([100.0], p99=218.0) == (step, [], good),
+    )
+    expect(
+        "a p99 that is 12 % slower in each run is refused",
+        compared([100.0], p99=224.0) == (most, ["p99"], bad),
+    )
     expect(
         "a row that is 8 % slower is refused, also when each side changes by 4 % from run to run",
-        compared([time * 1.08 for time in noisy], noisy) == (most, ["p50"]),
+        compared([time * 1.08 for time in NOISY], NOISY) == (most, ["p50"], bad),
     )
     expect(
         "a row whose slow and fast runs mix with the ones of main passes",
-        compared([112.0, 111.0, 97.0, 113.0, 98.0, 112.0, 96.0, 111.0, 112.0], noisy) == (most, []),
+        compared([112.0, 111.0, 97.0, 113.0, 98.0, 112.0, 96.0, 111.0, 112.0], NOISY) == (most, [], good),
     )
     expect(
-        "a row that is slower only in the first pairs passes after the next ones",
-        compared([120.0] * step + [99.0]) == (most, []),
+        "a row that is slower only in the first groups passes after the next ones",
+        compared([120.0] * step + [99.0]) == (most, [], good),
     )
+
+
+def raised(run_one: RunOne) -> str:
+    """Return the class and the text of the error of a compare, or ""."""
     try:
-        speed.compare(
-            lambda side, order: bench_record.RunRecord(
-                f"{side}{order}", "bench_a", "/tree", "abc", "def", "host", (224,), {}, 1.0, 134, (), ("exit 134",)
-            ),
-            lambda row: 0.0,
-        )
-        message = ""
-    except speed.SpeedError as problem:
-        message = str(problem)
-    expect(f"a program that ends with an error is no pass: {message}", "gives no rows: exit 134" in message)
+        speed.compare(run_one, lambda row: 5.0)
+    except (speed.SpeedError, speed.KeptError) as problem:
+        return f"{type(problem).__name__}: {problem}"
+    return ""
+
+
+def broken_cases(expect: testing.Expect) -> None:
+    """Hold what the compare does with a program that ends with an error, and with runs of two kinds."""
+    build = raised(lambda side, order: ended(side, order) if side == speed.BUILD else record_of(side, order, 100.0))
+    expect(
+        f"a program of the build that ends with an error refuses it: {build}",
+        build.startswith("SpeedError: "),
+    )
+    main = raised(lambda side, order: ended(side, order) if side == speed.MAIN else record_of(side, order, 100.0))
+    expect(
+        f"a program of main that ends with an error does not: {main}",
+        main.startswith("KeptError: "),
+    )
+
+    def drained(side: str, order: int) -> bench_record.RunRecord:
+        """Give a record of the build with the end read of another harness."""
+        record = record_of(side, order, 100.0)
+        reports = tuple({**report, "end_read": "drained"} for report in record.reports)
+        return replace(record, reports=reports) if side == speed.BUILD else record
+
+    kinds = raised(drained)
+    expect(
+        f"a change of the harness makes the programs of main unusable: {kinds}",
+        kinds.startswith("KeptError: "),
+    )
+
+
+def dropping(side: str, orders: Sequence[int], build: float = 100.0) -> RunOne:
+    """Return a runner that drops the row of one side in some orders, with 100 ns on main and `build` ns here."""
+
+    def run_one(place: str, order: int) -> bench_record.RunRecord:
+        """Give the planted record of one side."""
+        record = record_of(place, order, build if place == speed.BUILD else 100.0)
+        return replace(record, drops={"push": "the thread slept"}) if place == side and order in orders else record
+
+    return run_one
+
+
+def unmeasured_cases(expect: testing.Expect) -> None:
+    """Hold each row that has too few clean pairs, and each row that only one side has."""
+    skipped, most = ExitCode.SKIPPED, speed.ORDERS
+    expect(
+        f"the smallest count of pairs that can refuse is 7: {speed.NEEDED}",
+        speed.NEEDED == 7,
+    )
+    found = judged(dropping(speed.MAIN, (3, 5, 7), 1000.0))
+    expect(
+        f"a row that is ten times slower with six clean pairs is not decided: {found}",
+        found == (most, [], skipped),
+    )
+    found = judged(dropping(speed.MAIN, range(1, 10)))
+    expect(
+        f"a bench with no clean pair is not measured: {found}",
+        found == (speed.STEP, [], skipped),
+    )
+    found = judged(dropping(speed.BUILD, range(1, 10)))
+    refused = (most, [("p50", speed.MAIN)], ExitCode.FINDINGS)
+    expect(
+        f"a row that only the build cannot measure any more is refused one time: {found}",
+        found == refused,
+    )
+    names = {speed.MAIN: "push", speed.BUILD: "push all"}
+    lost = speed.compare(
+        lambda side, order: record_of(side, order, 100.0, name=names[side]),
+        lambda row: 5.0,
+    ).lost
+    expect(f"a row that only main has is named: {lost}", lost == {speed.MAIN: ("push",)})
 
 
 def earlier_cases(expect: testing.Expect) -> None:
     """Hold the compare with the older main: small losses that add up, and the limits of that side."""
-    times = {speed.EARLIER: 100.0, speed.MAIN: 108.0, speed.BUILD: 112.0}
+    times = {speed.EARLIER: [100.0], speed.MAIN: [108.0], speed.BUILD: [112.0]}
+    found = judged(run_of(times), speed.SETS)
+    expect(
+        f"a loss of 4 % beside main that makes 12 % beside the older main is refused: {found}",
+        found == (speed.ORDERS, [("p50", speed.EARLIER)], ExitCode.FINDINGS),
+    )
     ran: list[str] = []
 
-    def run_one(side: str, order: int) -> bench_record.RunRecord:
-        """Give the planted record of one side, and keep the order of the runs."""
+    def noted(side: str, order: int) -> bench_record.RunRecord:
+        """Keep the order of the runs."""
         ran.append(side)
-        return record_of(side, order, times[side], 200.0)
+        return record_of(side, order, 100.0)
 
-    none = speed.Exceptions({})
-    _groups, _rows, slower = speed.compare(run_one, lambda row: none.limit_of("bench_a", row), speed.SETS)
-    expect(
-        f"a loss of 4 % beside main that makes 12 % beside the older main is refused: {[row.line() for row in slower]}",
-        [(row.kind, row.beside) for row in slower] == [("p50", speed.EARLIER)],
-    )
-    expect(
-        f"the next group runs in the turned order: {ran[:6]}",
-        ran[:6] == [speed.MAIN, speed.BUILD, speed.EARLIER, speed.EARLIER, speed.BUILD, speed.MAIN],
-    )
-    row = speed.Row("push", "p99", (100.0,), (110.0,), speed.EARLIER)
-    expect("the limit beside the older main is two times the usual one", none.limit_of("bench_a", row) == 20.0)
-    small = speed.read_exceptions(f"bench_a | push | p99 | 12 | {WORDS}", ())
-    expect("a smaller exception does not lower that limit", small.limit_of("bench_a", row) == 20.0)
+    speed.compare(noted, lambda row: 5.0, speed.SETS)
+    turned = [
+        speed.MAIN,
+        speed.BUILD,
+        speed.EARLIER,
+        speed.EARLIER,
+        speed.BUILD,
+        speed.MAIN,
+    ]
+    expect(f"the next group runs in the turned order: {ran[:6]}", ran[:6] == turned)
 
 
 def chance_cases(expect: testing.Expect) -> None:
-    """Hold the rank test against the count of each order of the runs."""
+    """Hold the rank test and the test of the drops against the count of each case."""
     slow, fast = [4.0, 5.0, 6.0], [1.0, 2.0, 3.0]
-    expect("one order of 20 puts each run of the build behind main", speed.chance_of(fast, slow) == 1 / 20)
-    expect("each order is as good as the best one of main", speed.chance_of(slow, fast) == 1.0)
+    expect(
+        "one order of 20 puts each run of the build behind main",
+        speed.chance_of(fast, slow) == 1 / 20,
+    )
+    expect(
+        "each order is as good as the best one of main",
+        speed.chance_of(slow, fast) == 1.0,
+    )
     counts = [0] * 26
     for places in itertools.combinations(range(10), 5):
         rest = [place for place in range(10) if place not in places]
         counts[sum(first > second for first in places for second in rest)] += 1
-    expect("the count of the orders agrees with each order of 5 and 5", counts == [speed.orders_of(k, 5, 5) for k in range(26)])
+    expect(
+        "the orders agree with each order of 5 and 5",
+        counts == [speed.orders_of(k, 5, 5) for k in range(26)],
+    )
+    drawn = [sum(place >= 4 for place in clean) for clean in itertools.combinations(range(8), 4)]
+    share = sum(build <= 1 for build in drawn) / len(drawn)
+    expect(
+        "the chance of the drops agrees with each draw of 4 clean runs",
+        speed.chance_of_drops(3, 1, 4) == share,
+    )
 
 
 def refused(text: str) -> bool:
@@ -129,14 +274,39 @@ def refused(text: str) -> bool:
 
 
 def exception_cases(expect: testing.Expect) -> None:
-    """Hold the limit of an exception, its one use, and the refusal of each wrong line."""
-    line = f"bench_a | push | p50 | 12 | {WORDS}"
+    """Hold the limit of an exception beside each main, its one use, and the refusal of each wrong line."""
+    line, second = (
+        f"bench_a | push | p50 | 30 | {WORDS}",
+        f"bench_a | push | p50 | 12 | {WORDS}",
+    )
     row = speed.Row("push", "p50", (100.0,), (110.0,))
-    found = speed.read_exceptions(f"# a comment\n{line}\n", ())
-    expect("an exception raises the limit of its row", found.limit_of("bench_a", row) == 12.0)
-    expect("an exception holds for its own bench only", found.limit_of("bench_b", row) == speed.LIMITS_PCT["p50"])
-    used = speed.read_exceptions(line, (line,))
-    expect("a line that main had before does not count again", used.limit_of("bench_a", row) == speed.LIMITS_PCT["p50"])
+    older = replace(row, beside=speed.EARLIER)
+
+    def limit(text: str, used: Sequence[str], place: speed.Row, name: str = "bench_a") -> float:
+        """Return the limit of a row with a text of the exceptions, rounded to a thousandth of a percent."""
+        return round(speed.read_exceptions(text, used).limit_of(name, place), 3)
+
+    expect(
+        "an exception raises the limit of its row",
+        limit(f"# a comment\n{line}\n", (), row) == 30.0,
+    )
+    expect(
+        "an exception holds for its own bench only",
+        limit(line, (), row, "bench_b") == 5.0,
+    )
+    expect(
+        "a line that main had before does not count again",
+        limit(line, (line,), row) == 5.0,
+    )
+    expect(
+        "the usual limit beside the older main is two times the one beside main",
+        limit("", (), older) == 10.0,
+    )
+    both = limit(f"{line}\n{second}", (), older)
+    expect(
+        f"two lines multiply beside the older main, and the usual limit comes on top: {both}",
+        both == 60.16,
+    )
     wrong = {
         "no words of the owner": "bench_a | push | p50 | 12 | it is fine",
         "an unknown kind": f"bench_a | push | max | 12 | {WORDS}",
@@ -146,6 +316,21 @@ def exception_cases(expect: testing.Expect) -> None:
     }
     for label, text in wrong.items():
         expect(f"the reader refuses a line with {label}", refused(text))
+
+
+def turn_cases(expect: testing.Expect) -> None:
+    """Hold that the benches of one turn fit on the reserved cores."""
+    benches = [speed.Bench(str(place), cores) for place, cores in enumerate((1, 1, 6, 9, 1))]
+    turns = [[item.cores for item in turn] for turn in speed.turns_of(benches, 16)]
+    expect(
+        f"a bench of nine cores beside eight others waits for a turn of its own: {turns}",
+        turns == [[1, 1, 6, 1], [9]],
+    )
+    alone = [[item.cores for item in turn] for turn in speed.turns_of(benches, 0)]
+    expect(
+        "with no reserved cores, each bench has a turn of its own",
+        alone == [[1], [1], [6], [9], [1]],
+    )
 
 
 @contextmanager
@@ -161,6 +346,7 @@ def planted() -> Iterator[tuple[Path, Path]]:
         directory.mkdir(parents=True)
         (directory / speed.PROGRAMS).write_text("bench_a 1\n", encoding="utf-8")
         write_programs(directory, "first")
+        (root / "cache" / speed.STORE).mkdir(parents=True)
         try:
             yield root / "build", root
         finally:
@@ -182,48 +368,121 @@ def kept_commit(root: Path, side: str = speed.MAIN) -> str:
     return "" if facts is None else str(facts["commit"])
 
 
-def landed(build: Path, root: Path, commit: str, day: float) -> str:
-    """Give the result of a passed compare to the programs of the build, and keep them as a landing of a day does."""
+def write_result(build: Path, head: str, unusable: Sequence[str] = ()) -> None:
+    """Write the result of a passed compare of the programs of a build of one commit."""
     directory = build / speed.DIRECTORY
-    digest = speed.digest_of(speed.Bench("bench_a", 1), directory)
-    (directory / speed.RESULT).write_text(json.dumps({"bench_a": digest}), encoding="utf-8")
-    return speed.keep_programs(build, root, commit, day * speed.DAY_S)
+    passed = {"bench_a": speed.digest_of(speed.Bench("bench_a", 1), directory)}
+    result = {"head": head, "passed": passed, "unusable": list(unusable)}
+    (directory / speed.RESULT).write_text(json.dumps(result), encoding="utf-8")
 
 
 def store_cases(expect: testing.Expect) -> None:
     """Hold which programs become the ones of main."""
     with planted() as (build, root):
         directory, store = build / speed.DIRECTORY, root / "cache" / speed.STORE
-        expect("a landing with no compare keeps nothing", speed.keep_programs(build, root, "c1") == "")
+        expect(
+            "a landing with no compare keeps nothing",
+            speed.keep_programs(build, root, "t1", "c1") == "",
+        )
         expect("and the store has no program of main", kept_commit(root) == "")
-        status = speed.compare_build(build, store)
-        expect("a bench with no program of main passes, and the test is skipped", status == ExitCode.SKIPPED)
-        line = speed.keep_programs(build, root, "c1")
-        expect(f"the landing after it keeps its programs: {line!r}", line == "" and kept_commit(root) == "c1")
-        expect("the same code needs no run", speed.compare_build(build, store) == ExitCode.OK)
+        status = speed.compare_build(build, store, 16)
+        expect(
+            "a bench with no program of main passes, and the test is skipped",
+            status == ExitCode.SKIPPED,
+        )
+        write_result(build, "t1")
+        line = speed.keep_programs(build, root, "t1", "c1")
+        expect(
+            f"the landing after it keeps its programs: {line!r}",
+            line == "" and kept_commit(root) == "c1",
+        )
+        expect(
+            "the same code needs no run",
+            speed.compare_build(build, store, 16) == ExitCode.OK,
+        )
         write_programs(directory, "second")
-        line = speed.keep_programs(build, root, "c2")
-        expect(f"a program with no compare is not kept: {line}", "bench_a" in line and kept_commit(root) == "c1")
+        write_result(build, "t2")
+        line = speed.keep_programs(build, root, "t1", "c2")
+        expect(
+            f"a build of another commit than the accepted run is not kept: {line}",
+            kept_commit(root) == "c1",
+        )
+        write_programs(directory, "third")
+        line = speed.keep_programs(build, root, "t2", "c2")
+        expect(
+            f"a program with no compare is not kept: {line}",
+            "bench_a" in line and kept_commit(root) == "c1",
+        )
         speed.forget_result(build)
-        expect("a run with no compare says nothing", speed.keep_programs(build, root, "c3") == "")
+        expect(
+            "a run with no compare says nothing",
+            speed.keep_programs(build, root, "t3", "c3") == "",
+        )
         expect("and it changes nothing", kept_commit(root) == "c1")
+        (directory / speed.PROGRAMS).write_text("", encoding="utf-8")
+        (directory / speed.RESULT).write_text('{"head": "t4", "passed": {}, "unusable": []}', encoding="utf-8")
+        speed.keep_programs(build, root, "t4", "c4")
+        left = sorted(path.name for path in (store / speed.MAIN).iterdir())
+        expect(f"a bench that left the build leaves the store: {left}", not left)
 
 
 def older_cases(expect: testing.Expect) -> None:
     """Hold when a landing replaces the older main."""
     with planted() as (build, root):
         directory, seen = build / speed.DIRECTORY, []
-        for commit, day in (("c1", 100.0), ("c2", 113.0), ("c3", 115.0), ("c4", 116.0)):
+        for commit, day, unusable in (
+            ("c1", 100.0, ()),
+            ("c2", 113.0, ()),
+            ("c3", 115.0, ()),
+            ("c4", 116.0, ("bench_a",)),
+        ):
             write_programs(directory, commit)
-            landed(build, root, commit, day)
+            write_result(build, commit, unusable)
+            speed.keep_programs(build, root, commit, commit, day * speed.DAY_S)
             seen.append((kept_commit(root), kept_commit(root, speed.EARLIER)))
         expect(
-            f"the older main stays for 14 days, and main moves with each landing: {seen}",
-            seen == [("c1", "c1"), ("c2", "c1"), ("c3", "c3"), ("c4", "c3")],
+            f"the older main stays for 14 days, and an unusable one goes at once: {seen}",
+            seen == [("c1", "c1"), ("c2", "c1"), ("c3", "c3"), ("c4", "c4")],
         )
+
+
+def verdict_cases(expect: testing.Expect) -> None:
+    """Hold that the same programs give the same verdict with no run."""
+    with planted() as (build, root):
+        directory, store = build / speed.DIRECTORY, root / "cache" / speed.STORE
+        write_result(build, "t1")
+        speed.keep_programs(build, root, "t1", "c1")
+        write_programs(directory, "second")
+        path = speed.verdict_path(build, store, speed.Bench("bench_a", 1))
+        if path is None:
+            expect("the verdicts have a cache", False)
+            return
+        path.parent.mkdir(parents=True)
+        path.write_text(
+            json.dumps({"exit": int(ExitCode.FINDINGS), "text": "slower"}),
+            encoding="utf-8",
+        )
+        status = speed.compare_build(build, store, 16)
+        expect("a refusal stands for the same programs", status == ExitCode.FINDINGS)
+        passed = json.loads((directory / speed.RESULT).read_text(encoding="utf-8"))["passed"]
+        expect("and its bench does not pass", passed == {})
+        write_programs(directory, "third")
+        other = speed.verdict_path(build, store, speed.Bench("bench_a", 1))
+        expect("another program has no verdict yet", other != path)
 
 
 def main(argv: list[str]) -> int:
     """Run each case, and return 0 when each case holds."""
-    cases = (compare_cases, earlier_cases, chance_cases, exception_cases, store_cases, older_cases)
+    cases = (
+        compare_cases,
+        broken_cases,
+        unmeasured_cases,
+        earlier_cases,
+        chance_cases,
+        exception_cases,
+        turn_cases,
+        store_cases,
+        older_cases,
+        verdict_cases,
+    )
     return testing.run(__name__.removeprefix("assay."), argv, cases)

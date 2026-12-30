@@ -190,6 +190,8 @@ LIMITS: dict[str, int] = {
     # The programs of main that `loop speed` compares with (utils/assay/loop/speed.py): each bench in each order of its
     # sections, with no debug information.  A landing replaces them, so nothing evicts them.
     "speed": 1 << 30,
+    # The verdicts of that compare, one file of one block of 4 KB or two for each bench and each pair of programs.
+    "speed-verdicts": 16 << 20,
 }
 # The bytes on the disk of one entry of the cost store.  An entry holds approximately 200 bytes, and the file system
 # gives each file one block of 4 KB.

@@ -12,13 +12,16 @@ The compare
     One pair is a run of main and a run of the build, with the same number of
     the order, on the same cores.  The two sides change their turn from pair
     to pair.  After STEP pairs, the bench passes when no median of a row is
-    past its limit of LIMITS_PCT, 5 % for the p50 and 10 % for the p99.  Else
-    more pairs run, up to ORDERS pairs.  Then a row refuses the build when
-    both hold:
+    past its limit of LIMITS_PCT, 5 % for the p50 and 10 % for the p99, and no
+    row lacks clean runs more on the side of the build.  Else more pairs run,
+    up to ORDERS pairs.  Then a row refuses the build when both hold:
       - Its median is past the limit.
       - The runs of the build are slower than the ones of main by more than the
         noise.  The rank test of Mann and Whitney gives the chance of such an
         order of the runs for two equal programs, and CHANCE bounds it.
+    A row also refuses the build when the runs of main are clean and the ones of
+    the build are not, with a chance below CHANCE too.  A body that sleeps now
+    gives such runs.
     With a noise of 4 %, the test finds a loss of 10 % in 9 of 10 cases, and
     a loss of 6 % in about 4 of 10.  The p99.9 and the longest pause change too
     much from run to run, so no limit holds them.
@@ -31,14 +34,25 @@ The compare
 
     A run on a core that the host took away counts for no row, as in an A/B
     of `loop bench`.  A row with fewer than STEP pairs is not measured, and a
-    line names it.
+    line names it.  A row past its limit with fewer than NEEDED pairs is not
+    decided.  Its bench then keeps the programs of main, so the next landing
+    compares with them again.  A line names each row that main has and the
+    build does not.
+
+The kept verdict
+    The gate runs a red test some more times, and one green run would clear a
+    refusal.  So a pass and a refusal stand in the cache VERDICTS under the
+    programs of each side, and the same programs give the same answer with no
+    run.  With --fresh, the command reads no kept verdict.
 
 The programs of main
     The gate keeps the programs of a landed build in the cache STORE
     (keep_programs()), after the move of main.  The file RESULT of the build
-    names each bench that passed, and the gate removes it before each run.  So
-    the gate keeps no program of a change that did not land, and a change that
-    no compare measured counts in the next one.  A bench with the code of the
+    names its commit and each bench that passed, and the gate removes it before
+    each run.  So the gate keeps no program of a change that did not land, and
+    a change that no compare measured counts in the next one.  A kept program
+    that does not run any more, or that does not compare after a change of the
+    harness, is not measured, and the landing replaces it.  A bench with the code of the
     kept one needs no run.  The cache holds the older main beside main, each in
     a directory of its own (SETS).  A landing replaces the older programs of a
     bench when they are older than EARLIER_DAYS days.
@@ -51,16 +65,17 @@ The exceptions
 
     and it raises the limit of the row one time.  The kept programs hold the
     lines that main had then, and such a line does not count again beside them.
-    So a line of today counts beside the older main until that one is replaced.
+    So a line counts beside the older main until that one is replaced, and it
+    must stay in the file for EARLIER_DAYS days.  Two lines of one row multiply.
 
 Usage
-    loop speed BUILD_DIR [--landing]
+    loop speed BUILD_DIR [--landing] [--fresh]
 
     With --landing, the command is the test speed_beside_main.  It runs only
     in a landing, which gives the variable LANDING_VARIABLE, because a branch
     on an older main can lack a gain of main.  Exit 0 when no row is slower, 1
-    for a slower row or a bench that fails, 2 for a usage error, and 77 when
-    nothing ran: no programs of main are kept, or other benches held the
+    for a slower row or a bench that fails, 2 for a usage error, and 77 when a
+    bench is not measured: this host keeps no program of main, or it gives no
     reserved cores for WAIT_LIMIT_S.
 
 `guard selftest tests.loop.test_speed` does a test of the module.
@@ -69,6 +84,7 @@ Usage
 import contextlib
 import fcntl
 import functools
+import hashlib
 import json
 import math
 import os
@@ -78,7 +94,6 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from concurrent import futures
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -103,6 +118,8 @@ EARLIER = "earlier"
 SETS = (MAIN, EARLIER)
 BUILD = "build"
 STORE_LOCK = "speed.lock"
+# The cache of the kept verdicts.
+VERDICTS = "speed-verdicts"
 # The variable that the gate gives to the tests of a landing.
 LANDING_VARIABLE = "CRUCIBLE_LANDING"
 # The links of each bench, each with another order of its sections, and the pairs between two looks (the compare).
@@ -110,6 +127,10 @@ ORDERS = 9
 STEP = 3
 # The most that two equal programs refuse a row by chance (the compare).
 CHANCE = 0.001
+# The fewest clean pairs of a row that can refuse a build: the clearest order of fewer runs has a larger chance.
+NEEDED = next(count for count in range(1, ORDERS + 1) if math.comb(2 * count, count) * CHANCE >= 1)
+# The clean runs that a row of the build lacks beside main before more runs look for the reason.
+LOST_RUNS = 2
 # The most that the median of a row can be slower than main, in percent.
 LIMITS_PCT: dict[str, float] = {"p50": 5.0, "p99": 10.0}
 # The factor of these limits beside the older main, and the age at which a landing replaces that one, in days.
@@ -119,6 +140,8 @@ DAY_S = 86_400.0
 # The time that a bench waits for reserved cores, and the time limit of one bench with all its pairs, in seconds.
 WAIT_LIMIT_S = 240.0
 PROGRAM_LIMIT_S = 1500.0
+# The time that one look at a running compare takes, in seconds.
+POLL_S = 0.05
 EXCEPTION_FIELDS = 5
 PERCENT = 100.0
 
@@ -127,8 +150,15 @@ class SpeedError(Exception):
     """An input of the command does not read: the list of the benches, the exceptions, or a kept program."""
 
 
+class KeptError(Exception):
+    """A kept program does not run any more, or its runs do not compare with the ones of the build."""
+
+
 class CoresHeld(Exception):
     """Other benches held the reserved cores for WAIT_LIMIT_S."""
+
+
+Group = Mapping[str, bench_record.RunRecord]
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,7 +173,7 @@ class Bench:
         return directory / f"{self.name}.{order}"
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def orders_of(wrong: int, main: int, build: int) -> int:
     """Return the count of the orders of the runs of two sides in which exactly `wrong` pairs of a run of main and a run
     of the build have the slower run on the side of main.
@@ -165,11 +195,36 @@ def chance_of(main: Sequence[float], build: Sequence[float]) -> float:
     return orders / math.comb(len(main) + len(build), len(main))
 
 
+def chance_of_drops(main: int, build: int, runs: int) -> float:
+    """Return the chance that two equal programs give at most `build` clean runs of the build and the rest of the clean
+    runs to main, with `runs` runs of each side (the exact test of Fisher, one side)."""
+    clean = main + build
+    ways = sum(math.comb(runs, count) * math.comb(runs, clean - count) for count in range(build + 1))
+    return ways / math.comb(2 * runs, clean)
+
+
+@dataclass(frozen=True, slots=True)
+class Clean:
+    """The clean runs of a row: the ones of main, the ones of the build, and the runs of each side."""
+
+    main: int
+    build: int
+    runs: int
+
+    def is_lost(self) -> bool:
+        """True when the build has fewer clean runs than main by more than the noise."""
+        return chance_of_drops(self.main, self.build, self.runs) <= CHANCE
+
+    def is_doubtful(self) -> bool:
+        """True when more runs can show that the build loses its clean runs."""
+        return self.main - self.build >= LOST_RUNS
+
+
 @dataclass(frozen=True, slots=True)
 class Row:
     """One number of one row of a bench over the pairs: the values of one main and the values of the build, in ns.
 
-    `beside` names the main: MAIN, or EARLIER for the older one.
+    `beside` names the main: MAIN, or EARLIER for the older one.  A row with no clean pair has no values.
     """
 
     name: str
@@ -177,14 +232,34 @@ class Row:
     main: tuple[float, ...]
     build: tuple[float, ...]
     beside: str = MAIN
+    clean: Clean = Clean(0, 0, 0)
 
     def change_pct(self) -> float:
-        """Return the change of the median from main to the build, in percent."""
+        """Return the change of the median from main to the build, in percent, or 0 for a row with no values."""
+        if not self.main:
+            return 0.0
         return bench_compare.change_pct(statistics.median(self.main), statistics.median(self.build))
 
+    def is_past(self, limit_pct: float) -> bool:
+        """True when the median of the clean pairs is past the limit.  A row with no clean pair is not."""
+        return self.change_pct() > limit_pct
+
     def is_slower(self, limit_pct: float) -> bool:
-        """True when the median is past the limit, and the runs of the build are slower by more than the noise."""
-        return self.change_pct() > limit_pct and chance_of(self.main, self.build) <= CHANCE
+        """True when the median is past the limit, and the runs of the build are slower by more than the noise.  True
+        also when only the build has no clean runs."""
+        return self.clean.is_lost() or (self.is_past(limit_pct) and chance_of(self.main, self.build) <= CHANCE)
+
+    def refusal(self) -> str:
+        """Return the reason of the refusal of the row."""
+        if self.clean.is_lost():
+            return (
+                f"{self.name}: main has {self.clean.main} clean runs of {self.clean.runs}, and the build has "
+                f"{self.clean.build}, so its body stops or sleeps now"
+            )
+        return (
+            f"{self.line()} over {len(self.build)} runs of each side.  Two equal programs give such runs with a chance "
+            f"of {chance_of(self.main, self.build):.5f}"
+        )
 
     def line(self) -> str:
         """Return the text of the row for a person."""
@@ -196,15 +271,43 @@ class Row:
 
 
 @dataclass(frozen=True, slots=True)
-class Exceptions:
-    """The lines of the exceptions that count beside one main: the limit of a row by the bench, the row and the kind."""
+class Compared:
+    """The result of a compare: each row, the names of the rows that a main has and the build does not, by that main,
+    and the limit of a row in percent."""
 
-    limits: Mapping[tuple[str, str, str], float]
+    rows: tuple[Row, ...]
+    lost: Mapping[str, tuple[str, ...]]
+    limit_of: Callable[[Row], float]
+
+    def slower_rows(self) -> list[Row]:
+        """Return each row that refuses the build, one time for a row that lost its clean runs."""
+        slower = [row for row in self.rows if row.is_slower(self.limit_of(row))]
+        first_kind = next(iter(LIMITS_PCT))
+        return [row for row in slower if not row.clean.is_lost() or row.kind == first_kind]
+
+    def open_rows(self) -> list[Row]:
+        """Return each row past its limit with too few pairs for a decision."""
+        return [row for row in self.rows if row.is_past(self.limit_of(row)) and len(row.main) < NEEDED]
+
+
+@dataclass(frozen=True, slots=True)
+class Exceptions:
+    """The lines of the exceptions that count beside one main: the factor that the owner accepted for a row, by the
+    bench, the row and the kind."""
+
+    factors: Mapping[tuple[str, str, str], float]
 
     def limit_of(self, bench_name: str, row: Row) -> float:
-        """Return the limit of a row in percent: the one of its exception or the one of its kind, the larger."""
-        usual = LIMITS_PCT[row.kind] * (EARLIER_FACTOR if row.beside == EARLIER else 1.0)
-        return max(usual, self.limits.get((bench_name, row.name, row.kind), 0.0))
+        """Return the limit of a row in percent (the exceptions).
+
+        Beside main, it is the one of the exception or the one of the kind, the larger.  Beside the older main, the
+        usual limit comes on top of the exception, because other landings stand between the two.
+        """
+        usual = LIMITS_PCT[row.kind] / PERCENT
+        factor = self.factors.get((bench_name, row.name, row.kind), 1.0)
+        if row.beside == EARLIER:
+            return ((1.0 + usual * EARLIER_FACTOR) * factor - 1.0) * PERCENT
+        return max(usual, factor - 1.0) * PERCENT
 
 
 # ── The inputs ─────────────────────────────────────────────────────────────
@@ -241,11 +344,13 @@ def read_exceptions(text: str, used: Sequence[str]) -> Exceptions:
     Raises:
         SpeedError: If a line has not the five fields, a known kind, a percent above the limit, or the owner's words
     """
-    limits: dict[tuple[str, str, str], float] = {}
+    factors: dict[tuple[str, str, str], float] = {}
     for line in exception_lines(text):
         fields = [field.strip() for field in line.split("|", EXCEPTION_FIELDS - 1)]
         if len(fields) != EXCEPTION_FIELDS or fields[2] not in LIMITS_PCT:
-            raise SpeedError(f"{EXCEPTIONS}: the line {line!r} has not the form BENCH | ROW | p50 or p99 | PERCENT | WORDS")
+            raise SpeedError(
+                f"{EXCEPTIONS}: the line {line!r} has not the form BENCH | ROW | p50 or p99 | PERCENT | WORDS"
+            )
         if not fields[4].startswith("the owner, ") or ": " not in fields[4]:
             raise SpeedError(f"{EXCEPTIONS}: the line {line!r} does not give the words of the owner with their date")
         try:
@@ -255,61 +360,117 @@ def read_exceptions(text: str, used: Sequence[str]) -> Exceptions:
         if percent <= LIMITS_PCT[fields[2]]:
             raise SpeedError(f"{EXCEPTIONS}: the percent of the line {line!r} is not above {LIMITS_PCT[fields[2]]:g}")
         if line not in used:
-            limits[fields[0], fields[1], fields[2]] = percent
-    return Exceptions(limits)
+            row = (fields[0], fields[1], fields[2])
+            factors[row] = factors.get(row, 1.0) * (1.0 + percent / PERCENT)
+    return Exceptions(factors)
 
 
 # ── The compare ────────────────────────────────────────────────────────────
 
 
-def rows_of(pairs: Sequence[bench_compare.Pair], beside: str = MAIN) -> list[Row]:
-    """Return each number of each row over the clean pairs of a bench beside one main (the compare).
+def names_of(groups: Sequence[Group], side: str) -> set[str]:
+    """Return the name of each row that a usable run of one side printed."""
+    return {name for group in groups if group[side].is_usable for name in group[side].report_map()}
 
-    A row of only one side gives no pair, so a new row and a removed row do not compare.
+
+def rows_beside(groups: Sequence[Group], beside: str) -> list[Row]:
+    """Return each number of each row that the build and one main have, over the clean pairs of the groups (the compare).
+
+    A row with no clean pair has no values.
     """
-    result = bench_compare.AbResult(tuple(pairs))
+    result = bench_compare.AbResult(tuple((group[beside], group[BUILD]) for group in groups))
     found = []
-    for name in sorted(result.names()):
+    for name in sorted(names_of(groups, beside) & names_of(groups, BUILD)):
         kept = result.clean_pairs(name)
-        for kind in LIMITS_PCT if kept else ():
+        clean = [sum(group[side].clean_report(name) is not None for group in groups) for side in (beside, BUILD)]
+        for kind in LIMITS_PCT:
             sides = [tuple(bench_record.copy_number(pair[side], kind) for pair in kept) for side in (0, 1)]
-            found.append(Row(name, kind, sides[0], sides[1], beside))
+            found.append(
+                Row(
+                    name,
+                    kind,
+                    sides[0],
+                    sides[1],
+                    beside,
+                    Clean(clean[0], clean[1], len(groups)),
+                )
+            )
     return found
+
+
+def refuse_other_kinds(groups: Sequence[Group], mains: Sequence[str]) -> None:
+    """Stop the compare when no run of one main can compare with a run of the build, such as after a change of the
+    harness.
+
+    Raises:
+        KeptError: If each group gives the runs of one main and of the build two kinds (kind_refusals)
+    """
+    for side in mains:
+        found = [bench_compare.kind_refusals(group[side], group[BUILD]) for group in groups]
+        if all(found):
+            raise KeptError(f"the programs of {side} and of the build do not compare: {'; '.join(found[-1])}")
 
 
 def compare(
     run_one: Callable[[str, int], bench_record.RunRecord],
     limit_of: Callable[[Row], float],
     mains: Sequence[str] = (MAIN,),
-) -> tuple[int, list[Row], list[Row]]:
-    """Run groups until no median is past its limit or ORDERS groups ran, and return their count, each row and the
-    slower rows.
+) -> Compared:
+    """Run groups until no median is past its limit and no row loses clean runs, or ORDERS groups ran (the compare).
 
     A group is one run of the build and one of each main of `mains`, and the next group runs in the turned order.
     `run_one` runs one side one time with an order of the sections.  A run that gives no reports ends the compare,
     because each further run would end the same way.
 
     Raises:
-        SpeedError: If a program ends with an error or prints no reports
+        SpeedError: If a program of the build ends with an error or prints no reports
+        KeptError: If a program of a main does so, or its runs do not compare with the ones of the build
     """
-    groups: list[dict[str, bench_record.RunRecord]] = []
+    groups: list[Group] = []
     rows: list[Row] = []
-    past: list[Row] = []
     sides = (mains[0], BUILD, *mains[1:])
     while len(groups) < ORDERS:
         for order in range(len(groups) + 1, len(groups) + STEP + 1):
             records = {side: run_one(side, order) for side in (sides if order % 2 else sides[::-1])}
             for side, record in records.items():
                 if bench_record.is_final(record):
-                    raise SpeedError(f"the run {record.run} of {side} gives no rows: {'; '.join(record.reasons)}")
+                    problem = f"the run {record.run} of {side} gives no rows: {'; '.join(record.reasons)}"
+                    raise SpeedError(problem) if side == BUILD else KeptError(problem)
             groups.append(records)
-        rows = [row for side in mains for row in rows_of([(group[side], group[BUILD]) for group in groups], side)]
-        past = [row for row in rows if len(row.main) >= STEP and row.change_pct() > limit_of(row)]
-        if not past:
+        refuse_other_kinds(groups, mains)
+        rows = [row for side in mains for row in rows_beside(groups, side)]
+        past = [row for row in rows if row.is_past(limit_of(row))]
+        doubtful = sorted({f"{row.name} (fewer clean runs)" for row in rows if row.clean.is_doubtful()})
+        if not past and not doubtful:
             break
-        names = ", ".join(f"{row.name} ({row.kind} {row.change_pct():+.1f} % beside {row.beside})" for row in past)
-        check_report.write_line(f"{VOICE}: past the limit after {len(groups)} groups: {names}")
-    return len(groups), rows, [row for row in past if row.is_slower(limit_of(row))]
+        names = [f"{row.name} ({row.kind} {row.change_pct():+.1f} % beside {row.beside})" for row in past]
+        check_report.write_line(f"{VOICE}: open after {len(groups)} groups: {', '.join([*names, *doubtful])}")
+    lost = {side: tuple(sorted(names_of(groups, side) - names_of(groups, BUILD))) for side in mains}
+    return Compared(tuple(rows), {side: names for side, names in lost.items() if names}, limit_of)
+
+
+def shown(item: Bench, found: Compared) -> int:
+    """Print the rows of a compare with each one that it could not measure, and return the exit (the compare)."""
+    head = f"{VOICE}: {item.name}"
+    for row in found.rows:
+        if row.main:
+            check_report.write_line(f"{head}: {row.line()}")
+    for side, names in found.lost.items():
+        check_report.write_line(f"{head}: {side} has these rows, and the build does not: {', '.join(names)}")
+    few = sorted({row.name for row in found.rows if len(row.main) < STEP})
+    if few:
+        check_report.write_line(f"{head}: not measured, fewer than {STEP} clean pairs: {', '.join(few)}")
+    for row in found.open_rows():
+        check_report.write_line(
+            f"{head}: not decided, past the limit with {len(row.main)} clean pairs, and {NEEDED} are necessary: {row.line()}"
+        )
+    refused = found.slower_rows()
+    for row in refused:
+        check_report.write_line(f"{VOICE}: REFUSED, {item.name}: {row.refusal()}", is_error=True)
+    if refused:
+        return ExitCode.FINDINGS
+    is_empty = all(len(row.main) < STEP for row in found.rows)
+    return ExitCode.SKIPPED if is_empty or found.open_rows() else ExitCode.OK
 
 
 def bounded_pause(limit_s: float) -> Callable[[float], None]:
@@ -319,7 +480,7 @@ def bounded_pause(limit_s: float) -> Callable[[float], None]:
     def pause(seconds: float) -> None:
         """Wait for the next try, or stop the claim."""
         if time.monotonic() > until:
-            raise CoresHeld
+            raise CoresHeld(f"other benches held the reserved cores for {limit_s:.0f} s")
         time.sleep(seconds)
 
     return pause
@@ -333,7 +494,8 @@ def measure(item: Bench, places: Mapping[str, Path], exceptions: Mapping[str, Ex
 
     Raises:
         CoresHeld: If other benches held the cores
-        SpeedError: If a program ends with an error or prints no reports
+        SpeedError: If a program of the build ends with an error or prints no reports
+        KeptError: If a program of a main does so, or its runs do not compare with the ones of the build
         bench.BenchError: If the host refuses the claim
     """
     settings = bench.Settings.from_environment()
@@ -350,21 +512,8 @@ def measure(item: Bench, places: Mapping[str, Path], exceptions: Mapping[str, Ex
             return rounds.run(words, item.name, program, paths.REPO_ROOT, f"{side}, order {order}")
 
         mains = [side for side in SETS if side in places]
-        _count, rows, slower = compare(run_one, lambda row: exceptions[row.beside].limit_of(item.name, row), mains)
-    for row in rows:
-        check_report.write_line(f"{VOICE}: {item.name}: {row.line()}")
-    unmeasured = sorted({row.name for row in rows if len(row.main) < STEP})
-    if unmeasured:
-        check_report.write_line(f"{VOICE}: {item.name}: not measured, too few clean pairs: {', '.join(unmeasured)}")
-    for row in slower:
-        check_report.write_line(
-            f"{VOICE}: REFUSED, {item.name}: {row.line()} over {len(row.build)} runs of each side.  Two equal programs "
-            f"give such runs with a chance of {chance_of(row.main, row.build):.5f}",
-            is_error=True,
-        )
-    if len(unmeasured) == len({row.name for row in rows}):
-        return ExitCode.SKIPPED
-    return ExitCode.FINDINGS if slower else ExitCode.OK
+        found = compare(run_one, lambda row: exceptions[row.beside].limit_of(item.name, row), mains)
+    return shown(item, found)
 
 
 # ── The programs of main ───────────────────────────────────────────────────
@@ -396,12 +545,19 @@ def take_programs(store: Path, into: Path) -> None:
                 shutil.copytree(store / name, into / name)
 
 
+def remove_programs(name: str, directory: Path) -> None:
+    """Remove the programs of a bench and their facts from the directory of one main.  The caller holds the store."""
+    (directory / f"{name}.json").unlink(missing_ok=True)
+    for order in range(1, ORDERS + 1):
+        (directory / f"{name}.{order}").unlink(missing_ok=True)
+
+
 def write_programs(item: Bench, programs: Path, into: Path, facts: Mapping[str, object]) -> None:
     """Write the programs of a bench with their facts into the directory of one main.  The caller holds the store.
 
-    The facts go first out and last in, so an error in the middle leaves a bench with no facts, which does not compare.
+    The old ones go first and the facts come last, so an error in the middle leaves a bench that does not compare.
     """
-    (into / f"{item.name}.json").unlink(missing_ok=True)
+    remove_programs(item.name, into)
     for order in range(1, ORDERS + 1):
         target = item.program(into, order)
         cache.write_atomic(target, item.program(programs, order).read_bytes())
@@ -426,34 +582,57 @@ def forget_result(build: Path) -> None:
     (build / DIRECTORY / RESULT).unlink(missing_ok=True)
 
 
-def keep_programs(build: Path, root: Path, commit: str, now: float | None = None) -> str:
+def keep_programs(build: Path, root: Path, tested: str, commit: str, now: float | None = None) -> str:
     """Keep the programs of a landed build as the ones of main, and return a line for a person or "" (the programs of
     main).
 
-    A run with no compare, such as one of a change of a text, keeps nothing.  The programs also replace the older main
-    of their bench when that one is older than EARLIER_DAYS days, or absent.  Complexity: two copies of each program.
+    A run with no compare, such as one of a change of a text, keeps nothing.  A build of another commit than `tested`
+    keeps nothing either: the search of a red batch can build one more commit after the accepted one.  The programs also
+    replace the older main of their bench when that one is older than EARLIER_DAYS days, absent or not usable.
+    Complexity: two copies of each program.
+
+    Args:
+        build: The build directory of the run
+        root: The tree with the exceptions
+        tested: The commit of the accepted run of the gate
+        commit: The commit that landed, which can hold the metrics too
+        now: The time of the landing in seconds since the epoch, or None for the clock
     """
     time_s = time.time() if now is None else now
     directory, store = build / DIRECTORY, cache.cache_root(STORE)
     if store is None or not (directory / RESULT).is_file():
         return ""
     try:
+        result: dict[str, Any] = json.loads((directory / RESULT).read_text(encoding="utf-8"))
+        if result["head"] != tested:
+            return (
+                f"{VOICE}: the build is of {result['head'][:10]} and not of the landed run, so main keeps its programs"
+            )
         text = root.joinpath(EXCEPTIONS).read_text(encoding="utf-8")
-        passed: dict[str, str] = json.loads((directory / RESULT).read_text(encoding="utf-8"))
+        benches = read_benches(directory)
         left = []
         with held_store(store):
-            for item in read_benches(directory):
+            for item in benches:
                 digest = digest_of(item, directory)
-                if passed.get(item.name) != digest:
+                if result["passed"].get(item.name) != digest:
                     left.append(item.name)
                     continue
-                facts = {"commit": commit, "digest": digest, "time": time_s, "exceptions": exception_lines(text)}
+                facts = {
+                    "commit": commit,
+                    "digest": digest,
+                    "time": time_s,
+                    "exceptions": exception_lines(text),
+                }
                 write_programs(item, directory, store / MAIN, facts)
                 older = facts_of(store / EARLIER, item.name)
-                if older is None or time_s - float(older["time"]) > EARLIER_DAYS * DAY_S:
+                is_old = older is None or time_s - float(older["time"]) > EARLIER_DAYS * DAY_S
+                if is_old or item.name in result["unusable"]:
                     write_programs(item, directory, store / EARLIER, facts)
-    except (OSError, ValueError, SpeedError) as problem:
-        return f"{VOICE}: the programs of main are not kept, so the next compare reads the ones before: {problem}"
+            for path in (path for side in SETS for path in sorted((store / side).glob("*.json"))):
+                if path.stem not in {item.name for item in benches}:
+                    remove_programs(path.stem, path.parent)
+    except (OSError, ValueError, KeyError, SpeedError) as problem:
+        return f"{VOICE}: the programs of main are not kept, so the next compare reads the ones before: {problem!r}"
     if not left:
         return ""
     return f"{VOICE}: no compare measured {', '.join(left)}, so the next landing compares with the programs before"
@@ -462,29 +641,109 @@ def keep_programs(build: Path, root: Path, commit: str, now: float | None = None
 # ── The command ────────────────────────────────────────────────────────────
 
 
-def child_of(build: Path, kept: Path, item: Bench) -> tuple[int, str]:
-    """Run the compare of one bench in a process of its own, and return its exit and its output."""
-    command = [sys.executable, str(paths.REPO_ROOT / "utils/bin/loop"), "speed", str(build)]
-    words = [*command, "--program", item.name, "--kept", str(kept)]
-    done = proc.run(proc.Command(words, timeout_s=PROGRAM_LIMIT_S, stderr=proc.Output.MERGE))
-    return done.exit, done.out
+def verdict_path(build: Path, kept: Path, item: Bench) -> Path | None:
+    """Return the file of the kept verdict of a compare, or None when the caches are off (the kept verdict).
+
+    The key holds the programs of each side, the lines of the exceptions, the lines that each main had, and this module.
+    """
+    store = cache.cache_root(VERDICTS)
+    if store is None:
+        return None
+    mains = [facts_of(kept / side, item.name) for side in SETS]
+    key = [
+        item.name,
+        digest_of(item, build / DIRECTORY),
+        [[facts["digest"], facts["exceptions"]] if facts is not None else [] for facts in mains],
+        exception_lines(paths.REPO_ROOT.joinpath(EXCEPTIONS).read_text(encoding="utf-8")),
+        cells.loaded_digest(Path(__file__)),
+    ]
+    return store / hashlib.sha256(json.dumps(key).encode("utf-8")).hexdigest() / "verdict.json"
 
 
-def compare_build(build: Path, store: Path) -> int:
-    """Compare each bench of a build with the one of main, and return the exit (the compare).
+def stands(path: Path | None, item: Bench) -> tuple[int, str] | None:
+    """Return the exit and the text of the kept verdict of a compare, or None when it has none (the kept verdict)."""
+    if path is None or not path.is_file():
+        return None
+    verdict = json.loads(path.read_text(encoding="utf-8"))
+    return int(verdict["exit"]), f"{VOICE}: {item.name}: the verdict of the same programs stands\n{verdict['text']}"
 
-    The benches run at the same time, each on cores of its own.  The result of the build names the digest of each
-    bench that passed.  A bench that main does not have passes with no run.
+
+def keep_verdict(path: Path | None, done: proc.Completed) -> None:
+    """Keep the verdict of a compare that passed or refused, with its lines of this command (the kept verdict)."""
+    if path is None or done.exit not in (ExitCode.OK, ExitCode.FINDINGS):
+        return
+    lines = "\n".join(line for line in done.out.splitlines() if line.startswith(VOICE))
+    cache.write_atomic(path, json.dumps({"exit": done.exit, "text": lines}).encode("utf-8"))
+    cache.hold_bound(path.parent.parent, cache.LIMITS[VERDICTS])
+
+
+def run_turn(build: Path, kept: Path, turn: Sequence[Bench], is_fresh: bool) -> dict[Bench, tuple[int, str]]:
+    """Run the compares of one turn at the same time, each in a process of its own, and return their exits and outputs.
+
+    A pass and a refusal of the same programs stand with no run, except with `is_fresh` (the kept verdict).  An error
+    and a stop signal end each process of the turn first, so no program stays on a reserved core.
 
     Raises:
-        SpeedError: If an input does not read
+        proc.ToolFailed: If a compare cannot start, or it runs past its limit
+    """
+    results: dict[Bench, tuple[int, str]] = {}
+    running: dict[Bench, proc.Running] = {}
+    verdicts = {item: verdict_path(build, kept, item) for item in turn}
+    command = [sys.executable, str(paths.REPO_ROOT / "utils/bin/loop"), "speed", str(build), "--kept", str(kept)]
+    try:
+        for item in turn:
+            earlier = None if is_fresh else stands(verdicts[item], item)
+            if earlier is not None:
+                results[item] = earlier
+                continue
+            words = [*command, "--program", item.name]
+            running[item] = proc.start(proc.Command(words, timeout_s=PROGRAM_LIMIT_S, stderr=proc.Output.MERGE))
+        while running:
+            for item, child in tuple(running.items()):
+                done = child.poll(POLL_S)
+                if done is not None:
+                    del running[item]
+                    keep_verdict(verdicts[item], done)
+                    results[item] = done.exit, done.out
+    finally:
+        for child in running.values():
+            child.stop()
+    return results
+
+
+def turns_of(benches: Sequence[Bench], room: int) -> list[list[Bench]]:
+    """Return the benches in turns, so that the benches of one turn fit on `room` cores together.
+
+    So a bench waits only for the benches of others.  A bench that is larger than the room gets a turn of its own.
+    Complexity: O(n * t) for n benches and t turns.
+    """
+    turns: list[list[Bench]] = []
+    for item in benches:
+        fitting = (turn for turn in turns if sum(other.cores for other in turn) + item.cores <= room)
+        turn = next(fitting, None)
+        if turn is None:
+            turns.append([item])
+        else:
+            turn.append(item)
+    return turns
+
+
+def compare_build(build: Path, store: Path, room: int, is_fresh: bool = False) -> int:
+    """Compare each bench of a build with the ones of main, and return the exit (the compare).
+
+    The benches of one turn run at the same time, each on cores of its own.  The result of the build names its commit,
+    the digest of each bench that passed, and each bench whose kept programs are not usable any more, which a landing
+    replaces.  A bench that main does not have passes with no run.
+
+    Raises:
+        SpeedError: If an input of the build does not read
     """
     directory = build / DIRECTORY
     forget_result(build)
     benches = read_benches(directory)
     passed: dict[str, str] = {}
+    unusable: list[str] = []
     states: list[int] = []
-    is_first = False
     with tempfile.TemporaryDirectory(prefix="speed-", dir=cache.work_root()) as scratch:
         kept = Path(scratch)
         take_programs(store, kept)
@@ -493,28 +752,47 @@ def compare_build(build: Path, store: Path) -> int:
             passed[item.name] = digest = digest_of(item, directory)
             facts = facts_of(kept / MAIN, item.name)
             if facts is None:
-                is_first = True
-                check_report.write_line(f"{VOICE}: {item.name}: this host keeps no program of main, so nothing compares")
+                states.append(ExitCode.SKIPPED)
+                check_report.write_line(
+                    f"{VOICE}: {item.name}: this host keeps no program of main, so nothing compares"
+                )
             elif facts["digest"] == digest:
                 check_report.write_line(f"{VOICE}: {item.name}: the same code as main")
             else:
                 changed.append(item)
-        with futures.ThreadPoolExecutor(max_workers=max(1, len(changed))) as pool:
-            started = {item: pool.submit(child_of, build, kept, item) for item in changed}
-            for item, job in started.items():
-                status, output = job.result()
+        gone = sorted({path.stem for path in (kept / MAIN).glob("*.json")} - {item.name for item in benches})
+        if gone:
+            check_report.write_line(f"{VOICE}: main has these benches, and the build does not: {', '.join(gone)}")
+        for turn in turns_of(changed, room):
+            results = run_turn(build, kept, turn, is_fresh)
+            for item in turn:
+                status, output = results[item]
                 check_report.write_line(output.rstrip("\n"))
-                states.append(status)
-                if status != ExitCode.OK:
+                if status == ExitCode.MISSING_INPUT:
+                    unusable.append(item.name)
+                elif status != ExitCode.OK:
                     del passed[item.name]
-    cache.write_atomic(directory / RESULT, json.dumps(passed, indent=1).encode("utf-8"))
+                states.append(ExitCode.SKIPPED if status == ExitCode.MISSING_INPUT else status)
+    result = {
+        "head": bench.head_of(paths.REPO_ROOT),
+        "passed": passed,
+        "unusable": unusable,
+    }
+    cache.write_atomic(directory / RESULT, json.dumps(result, indent=1).encode("utf-8"))
     if any(status not in (ExitCode.OK, ExitCode.SKIPPED) for status in states):
         return ExitCode.FINDINGS
-    return ExitCode.SKIPPED if ExitCode.SKIPPED in states or is_first else ExitCode.OK
+    return ExitCode.SKIPPED if ExitCode.SKIPPED in states else ExitCode.OK
 
 
 def compare_one(build: Path, kept: Path, name: str) -> int:
-    """Compare one bench of a build with the programs of each main in a directory, and return the exit."""
+    """Compare one bench of a build with the programs of each main in a directory, and return the exit.
+
+    The exit is SKIPPED when the host gives no cores, and MISSING_INPUT when the programs of a main are not usable any
+    more, such as after a change of the harness or of the directory of the compiler.
+
+    Raises:
+        SpeedError: If the build has no such bench, or a program of the build ends with an error
+    """
     item = next((item for item in read_benches(build / DIRECTORY) if item.name == name), None)
     if item is None:
         raise SpeedError(f"the build has no bench {name}")
@@ -526,24 +804,55 @@ def compare_one(build: Path, kept: Path, name: str) -> int:
         if facts is None or facts["digest"] in digests:
             continue
         digests.add(facts["digest"])
-        places[side], exceptions[side] = kept / side, read_exceptions(text, facts["exceptions"])
+        places[side], exceptions[side] = (
+            kept / side,
+            read_exceptions(text, facts["exceptions"]),
+        )
         check_report.write_line(f"{VOICE}: {name}: compare with {side} {str(facts['commit'])[:10]}")
     try:
         return measure(item, places, exceptions)
-    except CoresHeld:
-        check_report.write_line(
-            f"{VOICE}: {name}: not measured, because other benches held the reserved cores for {WAIT_LIMIT_S:.0f} s"
-        )
+    except (CoresHeld, bench.BenchError) as problem:
+        check_report.write_line(f"{VOICE}: {name}: not measured, because the host gives no cores: {problem}")
         return ExitCode.SKIPPED
+    except KeptError as problem:
+        check_report.write_line(f"{VOICE}: {name}: not measured, and a landing replaces the kept programs: {problem}")
+        return ExitCode.MISSING_INPUT
 
 
 def main(argv: list[str]) -> int:
-    """Compare the benches of a build with the ones of main (the docstring of the module gives the exits)."""
-    parser = cli.parser(VOICE, "compare the benches of a build with the ones of main, and refuse a slower row")
-    parser.add_argument("build_dir", metavar="BUILD_DIR", type=Path, help="a build of the preset release-v3")
-    parser.add_argument("--landing", dest="is_landing", action="store_true", help="run only in a landing")
+    """Compare the benches of a build with the ones of main (the docstring of the module gives the exits).
+
+    A stop signal ends the programs first, and the exit is then 130 (stopped_in_order() of assay.loop.bench).
+    """
+    return bench.stopped_in_order(lambda: run_command(argv))
+
+
+def run_command(argv: list[str]) -> int:
+    """Run the command with its words, and return its exit."""
+    parser = cli.parser(
+        VOICE,
+        "compare the benches of a build with the ones of main, and refuse a slower row",
+    )
+    parser.add_argument(
+        "build_dir",
+        metavar="BUILD_DIR",
+        type=Path,
+        help="a build of the preset release-v3",
+    )
+    parser.add_argument(
+        "--landing",
+        dest="is_landing",
+        action="store_true",
+        help="run only in a landing",
+    )
+    parser.add_argument("--fresh", dest="is_fresh", action="store_true", help="read no kept verdict")
     parser.add_argument("--program", metavar="NAME", default="", help="compare only this bench")
-    parser.add_argument("--kept", type=Path, metavar="DIR", help="a copy of the kept programs; only with --program")
+    parser.add_argument(
+        "--kept",
+        type=Path,
+        metavar="DIR",
+        help="a copy of the kept programs; only with --program",
+    )
     options = parser.parse_args(argv)
     build: Path = options.build_dir.resolve()
     if options.is_landing and not os.environ.get(LANDING_VARIABLE):
@@ -558,7 +867,15 @@ def main(argv: list[str]) -> int:
         if store is None:
             check_report.write_line(f"{VOICE}: the caches are off, so no programs of main are kept")
             return ExitCode.SKIPPED
-        return compare_build(build, store)
-    except (SpeedError, bench.BenchError, bench_record.RecordError, proc.ToolFailed, OSError, ValueError) as problem:
+        reserved = bench.read_reserved(bench.Settings.from_environment().slice_name)
+        return compare_build(build, store, len(reserved.cpus), options.is_fresh)
+    except (
+        SpeedError,
+        bench.BenchError,
+        bench_record.RecordError,
+        proc.ToolFailed,
+        OSError,
+        ValueError,
+    ) as problem:
         check_report.write_line(f"{VOICE}: {problem}", is_error=True)
         return ExitCode.FINDINGS

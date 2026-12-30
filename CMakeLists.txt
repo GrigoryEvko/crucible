@@ -1981,6 +1981,8 @@ if(NOT CRUCIBLE_BENCH AND NOT CRUCIBLE_SYNTAX_ONLY AND CMAKE_BUILD_TYPE STREQUAL
   crucible_speed_program(bench_channel_forms 1)
   crucible_speed_program(bench_trace_ring 1)
   crucible_speed_program(bench_replay_engine 1)
+  crucible_speed_program(bench_iteration_detector 1)
+  crucible_speed_program(bench_meta_log 1)
   crucible_speed_program(bench_swiss_table 1)
   crucible_speed_program(bench_record_leaf 6 CRUCIBLE_RECORD_LEAF_TIER="" CRUCIBLE_RECORD_LEAF_BASELINE="/no-baseline")
   crucible_speed_program(bench_worker_pool 9)

@@ -2,4 +2,5 @@
 #
 #     BENCH | ROW | p50 or p99 | PERCENT | the owner, DATE: WORDS
 #
-# A line counts in the landing that adds it.  After that landing, the slower program is the one of main.
+# A line counts beside main in the landing that adds it.  After that landing, the slower program is the one of main.
+# It counts beside the older main for 14 days, so let it stand here for that time.  Two lines of one row multiply.
