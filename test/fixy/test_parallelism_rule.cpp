@@ -283,6 +283,24 @@ void test_spread_members_for_a_dram_set() {
     CRUCIBLE_TEST_REQUIRE(dec.order == (dec.is_parallel() ? MemberOrder::spread : MemberOrder::near));
 }
 
+void test_starts_spread_near_a_full_l3() {
+    // The threads of a call begin near the caller for a set of up to 14 of the 16 MiB of
+    // the L3 instance, and spread for one byte more.  A host with no fact gives no near start.
+    fixy::concurrent::HostFacts const host{
+        .l1d_bytes = std::size_t{32} << 10, .l2_bytes = std::size_t{1} << 20, .l3_bytes = std::size_t{16} << 20};
+    const auto order_of = [&host](std::size_t bytes) {
+        return ParallelismRule::order_starts_for(host, WorkBudget{.read_bytes = bytes});
+    };
+    constexpr std::size_t edge = std::size_t{14} << 20;
+    CRUCIBLE_TEST_REQUIRE(order_of(0) == MemberOrder::near);
+    CRUCIBLE_TEST_REQUIRE(order_of(host.l2_bytes) == MemberOrder::near);
+    CRUCIBLE_TEST_REQUIRE(order_of(edge) == MemberOrder::near);
+    CRUCIBLE_TEST_REQUIRE(order_of(edge + 1) == MemberOrder::spread);
+    CRUCIBLE_TEST_REQUIRE(order_of(~std::size_t{0}) == MemberOrder::spread);
+    CRUCIBLE_TEST_REQUIRE(ParallelismRule::order_starts_for(fixy::concurrent::HostFacts{}, WorkBudget{.read_bytes = 1})
+                          == MemberOrder::spread);
+}
+
 void test_determinism() {
     WorkBudget budget{
         .read_bytes = 1000000,
@@ -449,6 +467,7 @@ int main() {
     run_test("Sequential iff factor==1", test_kind_matches_factor);
     run_test("near members for an L3 set", test_near_members_for_an_l3_set);
     run_test("spread members for a DRAM set", test_spread_members_for_a_dram_set);
+    run_test("starts spread near a full L3", test_starts_spread_near_a_full_l3);
     run_test("determinism", test_determinism);
     run_test("container-aware factor cap", test_container_cap);
     run_test("budget_for_span helper", test_budget_for_span);

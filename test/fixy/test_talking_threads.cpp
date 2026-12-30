@@ -234,12 +234,22 @@ void test_program_gets_the_cpus_of_the_starter(AffinityMask const& room) {
 void test_threads_begin_near_the_starter(Cpus const& cpus, AffinityMask const& room) {
     ::fixy::BgLoadCtx const ctx{eff::testing::bg()};
     ::fixy::thread::BeginCpus const begin =
-        ::fixy::thread::read_begin_cpus().expect("the process keeps the planted host");
+        ::fixy::thread::read_begin_cpus(ThreadOptions{}).expect("the process keeps the planted host");
     CRUCIBLE_TEST_ASSERT(kTest, is_one_group(cpus, begin.near));
     CRUCIBLE_TEST_ASSERT(kTest, begin.near_cores == own_host::kCpusOfGroup);
     CRUCIBLE_TEST_ASSERT(kTest, begin.node.popcount() == own_host::kCpusOfNode);
     CRUCIBLE_TEST_ASSERT(kTest, own_host::AffinityLattice::leq(begin.near, begin.node));
     CRUCIBLE_TEST_ASSERT(kTest, begin.allowed == room);
+
+    // A call that states the near start gets it too.  A call that leaves the choice to Linux,
+    // or that gives its threads a mask, changes no mask of the starter.
+    using ::fixy::thread::ThreadBegin;
+    CRUCIBLE_TEST_ASSERT(
+        kTest,
+        ::fixy::thread::read_begin_cpus(ThreadOptions{.begin = ::fixy::some(ThreadBegin::NearStarter)}).is_some());
+    CRUCIBLE_TEST_ASSERT(
+        kTest, ::fixy::thread::read_begin_cpus(ThreadOptions{.begin = ::fixy::some(ThreadBegin::Anywhere)}).is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::thread::read_begin_cpus(ThreadOptions{.affinity = begin.near}).is_none());
 
     ::fixy::Atomic<std::uint32_t> wide_masks{0};
     constexpr std::size_t kThreads = 7;

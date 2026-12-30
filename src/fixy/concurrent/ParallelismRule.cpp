@@ -21,4 +21,8 @@ CallShape ParallelismRule::shape_loop_or_stated(::foundation::core::Option<CallS
                         [budget, parts]() noexcept { return shape_loop(budget, parts); });
 }
 
+MemberOrder ParallelismRule::order_starts(WorkBudget budget) noexcept {
+    return order_starts_for(read_host_facts_(), budget);
+}
+
 }  // namespace fixy::concurrent

@@ -72,9 +72,10 @@
 //     begin where Linux puts them (ThreadBegin::Anywhere).  The loops and the spawns of
 //     fixy/concurrent/Spawn.h know their bytes, and ParallelismRule chooses for them.
 //     The caller of a door of this header states ThreadOptions::begin itself.  Four
-//     threads that sum an array beside a starter that wrote it, in medians of five runs:
-//     278 us before and 171 us near the starter for 1 MiB, 567 and 439 us for 16 MiB, and
-//     6.2 and 7.6 ms for 256 MiB, on a host with 16 MiB in each L3 cache.
+//     threads that sum an array of 256 MiB take 7.6 ms near their starter and 6.2 ms
+//     anywhere, on a host with 16 MiB in each L3 cache.  For an array of up to 14 MiB, the
+//     start near the starter takes 24 to 35 % less time (kNearStartEighths of
+//     fixy/concurrent/ParallelismRule.h).
 //
 //     The starter takes the mask of its threads for the time of the starts, because
 //     a new thread takes the mask of the thread that starts it (fixy/os/StarterMask.h).

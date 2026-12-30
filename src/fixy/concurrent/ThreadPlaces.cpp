@@ -209,10 +209,13 @@ run_talking_thread_tasks(::foundation::core::View<thread_task> tasks, ::foundati
 
 namespace fixy::thread {
 
-::foundation::core::Option<BeginCpus> read_begin_cpus() noexcept {
+::foundation::core::Option<BeginCpus> read_begin_cpus(ThreadOptions const& options) noexcept {
     using ::fixy::concurrent::ParallelismRule;
     using ::foundation::algebra::lattices::AffinityMask;
     using ::foundation::algebra::lattices::CpuIndex;
+    bool const is_near = options.begin.match(
+        [](ThreadBegin begin) noexcept { return begin == ThreadBegin::NearStarter; }, []() noexcept { return true; });
+    if (!is_near || !options.affinity.is_empty()) return ::foundation::core::none;
     return ParallelismRule::with_host_topology(
         [](::fixy::topology::Topology const& host) noexcept -> ::fixy::Option<BeginCpus> {
             AffinityMask const allowed = detail::read_starter_cpus();

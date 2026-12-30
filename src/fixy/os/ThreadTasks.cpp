@@ -167,15 +167,6 @@ struct OwnMaskDoor final {
     }
 };
 
-// The CPUs on which the threads of a call with the options begin.  Options with a mask give
-// each thread its CPUs, and ThreadBegin::Anywhere gives the choice to Linux.  The starter
-// then keeps its mask.
-[[nodiscard]] ::foundation::core::Option<BeginCpus> read_begin_cpus_for(ThreadOptions const& options) noexcept {
-    bool const is_near = options.begin.match(
-        [](ThreadBegin begin) noexcept { return begin == ThreadBegin::NearStarter; }, []() noexcept { return true; });
-    return is_near && options.affinity.is_empty() ? read_begin_cpus() : ::foundation::core::none;
-}
-
 // The task of a new thread.  The thread sets its alternate signal stack in the
 // memory that the starter mapped (the alternate stack of fixy/os/ThreadTasks.h), and it
 // takes its timer slack and its own mask before it waits at its start gate, so the
@@ -294,7 +285,7 @@ start_thread_tasks(::foundation::core::View<thread_task> tasks, ThreadOptions co
     CRUCIBLE_TRY(policy, read_start_policy());
     auto start_each = [tasks, &options, alloc](StartAttributes& attributes) noexcept -> int {
         OwnMaskDoor own_mask{};
-        StarterMask starter_mask{own_mask, own_place, read_begin_cpus_for(options)};
+        StarterMask starter_mask{own_mask, own_place, read_begin_cpus(options)};
         std::size_t started = 0;
         for (thread_task& task : tasks) {
             // A task with a name of its own keeps it, such as a stage of a
@@ -345,7 +336,7 @@ start_thread_task(thread_task& task, ThreadOptions const& options) noexcept {
         // One thread has no peer that can fail to start, so its gate is open.
         task.start_gate.store_release(StartGate::run);
         OwnMaskDoor own_mask{};
-        StarterMask starter_mask{own_mask, own_place, read_begin_cpus_for(options)};
+        StarterMask starter_mask{own_mask, own_place, read_begin_cpus(options)};
         if (options.affinity.is_empty()) task.own_cpus = starter_mask.take_cpus_of(task.place);
         return start_thread_of(attributes, options, task, TaskPosition{0});
     };

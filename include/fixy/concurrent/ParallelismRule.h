@@ -193,6 +193,15 @@ inline constexpr std::size_t kThreadStartBytes = std::size_t{9} << 18;
 // over 12 MiB in L3 takes 314 to 316 us.  The product is 41.0 kB, which is 40 KiB.
 inline constexpr std::size_t kPoolJoinBytes = std::size_t{40} << 10;
 
+// The largest set whose threads begin near their starter, in eighths of one L3 instance
+// (order_starts_for).  4, 8 and 16 threads sum an array that their starter wrote, on a host
+// with 16 MiB in each L3 instance.  The start near the starter and the start anywhere ran in
+// turns, beside other work on a third of the CPUs.  The medians of 5 and of 8 turns:
+//   1 to 14 MiB  The near start takes 13 to 35 % less time with each count of threads.
+//   16 MiB       It takes between 11 % less and 18 % more, and the ranges overlap.
+// So 14 of 16 MiB is the largest set with a measured gain.
+inline constexpr std::size_t kNearStartEighths = 7;
+
 // Rounds down, so a request between two ladder entries under-spawns.
 [[nodiscard]] constexpr std::size_t round_to_factor_ladder(std::size_t want) noexcept {
     if (want >= 16) return 16;
@@ -547,6 +556,22 @@ public:
     // rule.
     [[nodiscard]] static CallShape shape_loop_or_stated(::foundation::core::Option<CallShape> stated, WorkBudget budget,
                                                         std::size_t parts) noexcept;
+
+    // Where the threads begin that a loop or a spawn starts for a set of the budget on a
+    // host: near the caller for a set that fits one L3 instance with some room, and spread
+    // for a larger set, because each die reads the memory through a link of its own
+    // (ThreadBegin of fixy/os/ThreadTasks.h).  The caller wrote most of the set, so threads
+    // that share its L3 instance read it there.  A set of the whole instance leaves no room
+    // for the stacks and the results (kNearStartEighths).  Complexity: O(1).
+    [[nodiscard]] static constexpr MemberOrder order_starts_for(HostFacts const& host, WorkBudget budget) noexcept {
+        std::size_t const eighth = host.l3_bytes / 8;
+        return budget.working_set_bytes() <= eighth * parallelism_rule_detail::kNearStartEighths ? MemberOrder::near
+                                                                                                 : MemberOrder::spread;
+    }
+
+    // order_starts_for on the facts of this host.  It takes no tag of Nondet, as the count
+    // door does: the place of a start changes the speed of a call and never its result.
+    [[nodiscard]] static MemberOrder order_starts(WorkBudget budget) noexcept;
 
     // Deterministic: the same host and the same budget always give the
     // same answer.  There is no randomness and no per-call-site state.

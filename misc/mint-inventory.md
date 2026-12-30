@@ -261,7 +261,8 @@ that the axis does not apply to the row.
 | `mint_parallel_for` | `include/fixy/concurrent/Spawn.h` | Y | - | Y | Y | ctx | Y | HS14: 24 |
 | `mint_parallel_for_n` | `include/fixy/concurrent/Spawn.h` | Y | - | Y | Y | ctx | Y | HS14: 12 |
 | `mint_park_seed` | `include/fixy/concurrent/ParkWord.h` | Y | - | Y | Y | ctx | Y | HS14: 6 |
-| `mint_permission_fork` | `include/fixy/concurrent/PermissionFork.h` | Y | - | Y | Y | ctx | Y | HS14: 8 |
+| `mint_permission_fork(const T0_1&, fixy::thread::ThreadBegin, foundation::permissions::Permission<T0_2, T0_3>&&, T0_4&& ...)` | `include/fixy/concurrent/PermissionFork.h` | Y | - | Y | Y | ctx | Y | HS14: 8 |
+| `mint_permission_fork(const T0_1&, foundation::permissions::Permission<T0_2, T0_3>&&, T0_4&& ...)` | `include/fixy/concurrent/PermissionFork.h` | Y | - | Y | Y | ctx | Y | HS14: 8 |
 | `mint_phaser` | `include/fixy/concurrent/Phaser.h` | Y | - | Y | Y | token | · | HS14: 8 |
 | `mint_pipeline` | `include/fixy/concurrent/Pipeline.h` | Y | Y | Y | Y | ctx | Y | HS14: 19 |
 | `mint_pipeline_dag` | `include/fixy/concurrent/Pipeline.h` | Y | Y | Y | Y | ctx | Y | HS14: 6 |
@@ -522,4 +523,4 @@ that the axis does not apply to the row.
 | layer | mints | ctx | token | member | ctx with no fit | under the HS14 floor |
 |---|---|---|---|---|---|---|
 | crucible (`include/crucible/`) | 88 | 51 | 29 | 8 | 0 | 0 |
-| substrate (`include/foundation/`, `include/fixy/`) | 270 | 109 | 156 | 5 | 0 | 0 |
+| substrate (`include/foundation/`, `include/fixy/`) | 271 | 110 | 156 | 5 | 0 | 0 |

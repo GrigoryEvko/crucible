@@ -220,6 +220,29 @@ constexpr fixy::concurrent::HostFacts kTinyCaches{
 constexpr fixy::concurrent::HostFacts kHugeCaches{
     .l1d_bytes = 1 * GiB, .l2_bytes = 2 * GiB, .l3_bytes = 4 * GiB, .process_cpus = 4, .largest_l3_group_cores = 4};
 
+// The threads of a call begin near the caller for a set that fits the L3 cache of this
+// host, and where Linux puts them for a set that the memory feeds.  Options that state
+// where their threads begin keep it for each budget.
+[[nodiscard]] int threads_begin_by_the_bytes_of_the_call() noexcept {
+    using ::fixy::thread::ThreadBegin;
+    using ::fixy::thread::ThreadOptions;
+    auto const begins = [](ThreadBegin stated, fixy::concurrent::WorkBudget budget, ThreadOptions options) noexcept {
+        return spawn::thread_options_for(options, budget)
+            .begin.match([stated](ThreadBegin begin) noexcept { return begin == stated; },
+                         []() noexcept { return false; });
+    };
+    bool const follows_bytes = begins(ThreadBegin::NearStarter, l3_resident_budget(), ThreadOptions{})
+                            && begins(ThreadBegin::Anywhere, dram_bound_budget(), ThreadOptions{});
+    ThreadOptions const near{.begin = ::fixy::some(ThreadBegin::NearStarter)};
+    ThreadOptions const anywhere{.begin = ::fixy::some(ThreadBegin::Anywhere)};
+    bool const keeps_stated = begins(ThreadBegin::NearStarter, dram_bound_budget(), near)
+                           && begins(ThreadBegin::Anywhere, l3_resident_budget(), anywhere);
+    if (follows_bytes && keeps_stated) return 0;
+    ::fixy::report(::fixy::Sink::Err, "where the threads begin follows the bytes: {}, a stated place stays: {}\n",
+                   follows_bytes, keeps_stated);
+    return 1;
+}
+
 // Two bodies that exchange messages end under each budget, on this host and
 // on each fake host, because bodies that wait on each other get a thread
 // each.  The pure arm function gives the same answer for each budget and
@@ -845,6 +868,7 @@ int main() {
     static_cast<void>(fixy::concurrent::ParallelismRule::load_host_facts(startup));
     if (const int rc = spawn_runs_every_child_and_returns_the_parent(); rc != 0) return rc;
     if (const int rc = spawn_arm_follows_the_budget(); rc != 0) return rc;
+    if (const int rc = threads_begin_by_the_bytes_of_the_call(); rc != 0) return rc;
     if (const int rc = spawn_exchange_ends_under_each_budget(); rc != 0) return rc;
     if (const int rc = independent_bodies_share_only_what_nobody_writes(); rc != 0) return rc;
     if (const int rc = parallel_for_barrier_ends_under_each_budget(); rc != 0) return rc;

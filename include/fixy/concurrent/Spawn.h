@@ -153,6 +153,12 @@
 //     threads of independent parts are the seats of the host, whose plan and
 //     options the caller gives to mint_pool_host.
 //
+//     The threads of waiting parts and of a spawn begin where the parallelism
+//     rule says for the bytes of the call (ThreadBegin of fixy/os/ThreadTasks.h):
+//     near the calling thread for a set that fits one L3 cache with some room, and
+//     on the CPUs that Linux chooses for a larger set (order_starts_for).  Options
+//     that state it keep their choice.
+//
 //  6. The shards of mint_parallel_for write their runs at the same time, so
 //     a body that reads an element of the region through a borrow of its own
 //     races a second shard.  The run of a View, a Ref, a pointer or a
@@ -850,6 +856,23 @@ template <class Parts>
     return shape_loop_of(parts, budget, grains).most_ranges.raw();
 }
 
+// Where the threads of a call begin for the order that the parallelism rule gives its
+// bytes (design note 5).
+[[nodiscard]] constexpr ::fixy::thread::ThreadBegin thread_begin_of(::fixy::concurrent::MemberOrder order) noexcept {
+    return order == ::fixy::concurrent::MemberOrder::spread ? ::fixy::thread::ThreadBegin::Anywhere
+                                                            : ::fixy::thread::ThreadBegin::NearStarter;
+}
+
+// The options of the threads of waiting parts that work on the bytes of the budget.  Options
+// that state where their threads begin keep it.  Complexity: the decision of the rule.
+[[nodiscard]] inline ::fixy::thread::ThreadOptions thread_options_for(::fixy::thread::ThreadOptions options,
+                                                                      ::fixy::concurrent::WorkBudget budget) noexcept {
+    if (options.begin.is_none()) {
+        options.begin = ::fixy::some(thread_begin_of(::fixy::concurrent::ParallelismRule::order_starts(budget)));
+    }
+    return options;
+}
+
 namespace detail {
 
 // The body of the two spawn mints, on the facts of a host.  The arm of bodies
@@ -861,8 +884,8 @@ template <BodyCoupling Coupling, typename... Children, typename Ctx, typename Pa
                           ::foundation::reflect::Pack<std::decay_t<Callables>...>>
 [[nodiscard]] ::fixy::concurrent::thread_fork_result_t<Ctx, Parent, Brand, perm::detail::fork_pack_<Children...>,
                                                        perm::detail::fork_pack_<std::decay_t<Callables>...>>
-spawn_on_host_(Ctx const& ctx, SpawnArm arm, perm::Permission<Parent, Brand>&& parent,
-               Callables&&... callables) noexcept {
+spawn_on_host_(Ctx const& ctx, SpawnArm arm, ::fixy::concurrent::MemberOrder order,
+               perm::Permission<Parent, Brand>&& parent, Callables&&... callables) noexcept {
     // Design note 1.  The clause above has already checked each callable's
     // noexcept specification through foundation's gate; this is the
     // structural half, which foundation cannot express because the atom is
@@ -888,7 +911,7 @@ spawn_on_host_(Ctx const& ctx, SpawnArm arm, perm::Permission<Parent, Brand>&& p
     } else {
         static_cast<void>(arm);
     }
-    return ::fixy::concurrent::mint_permission_fork<Children...>(ctx, std::move(parent),
+    return ::fixy::concurrent::mint_permission_fork<Children...>(ctx, thread_begin_of(order), std::move(parent),
                                                                  std::forward<Callables>(callables)...);
 }
 
@@ -918,6 +941,7 @@ mint_spawn(Ctx const& ctx, ::fixy::concurrent::WorkBudget budget, perm::Permissi
            Callables&&... callables) noexcept {
     return detail::spawn_on_host_<Coupling, Children...>(ctx,
                                                          spawn_arm_on_this_host(Coupling, budget, sizeof...(Children)),
+                                                         ::fixy::concurrent::ParallelismRule::order_starts(budget),
                                                          std::move(parent), std::forward<Callables>(callables)...);
 }
 
@@ -948,9 +972,10 @@ mint_spawn_on_host(Ctx const& ctx, TestCtx const& test, ::fixy::concurrent::Host
                    ::fixy::concurrent::WorkBudget budget, perm::Permission<Parent, Brand>&& parent,
                    Callables&&... callables) noexcept {
     static_cast<void>(test);
-    return detail::spawn_on_host_<Coupling, Children...>(ctx,
-                                                         choose_spawn_arm(Coupling, host, budget, sizeof...(Children)),
-                                                         std::move(parent), std::forward<Callables>(callables)...);
+    return detail::spawn_on_host_<Coupling, Children...>(
+        ctx, choose_spawn_arm(Coupling, host, budget, sizeof...(Children)),
+        ::fixy::concurrent::ParallelismRule::order_starts_for(host, budget), std::move(parent),
+        std::forward<Callables>(callables)...);
 }
 
 class ParallelForRunner;
@@ -2083,7 +2108,7 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
                                               Loop const& loop, ::foundation::core::Fmt<> refusal) noexcept {
         if constexpr (Parts::coupling == BodyCoupling::WaitOnEachOther) {
             std::size_t const threads = parallel_for_threads_on_this_host(Parts::coupling, budget, N);
-            run_workers_<N, Work>(ctx, loop, threads, parts.options()).expect(refusal);
+            run_workers_<N, Work>(ctx, loop, threads, thread_options_for(parts.options(), budget)).expect(refusal);
             return true;
         } else {
             static_cast<void>(refusal);
@@ -2246,7 +2271,7 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
                 // One thread for each shard, also for one shard, so a shard
                 // never runs on the calling thread beside the caller.
                 run_workers_<::fixy::concurrent::parallelism_rule_detail::kMaxFactor, &run_waiting_range_<Loop>>(
-                    ctx, loop, shards.raw(), parts.options())
+                    ctx, loop, shards.raw(), thread_options_for(parts.options(), budget))
                     .expect("mint_parallel_for_n: no thread of the shards started.  The shards wait on each other, "
                             "so they cannot run one after another on the calling thread");
             } else {
@@ -2708,7 +2733,7 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
             run_span_(loop, 0, grains);
         } else if constexpr (Parts::coupling == BodyCoupling::WaitOnEachOther) {
             run_workers_<::fixy::concurrent::parallelism_rule_detail::kMaxFactor, &run_waiting_range_<Loop>>(
-                ctx, loop, shape.most_ranges.raw(), parts.options())
+                ctx, loop, shape.most_ranges.raw(), thread_options_for(parts.options(), budget))
                 .expect("for_each_grain_range: no thread of the ranges started.  The ranges wait on each other, so "
                         "they cannot run one after another on the calling thread");
         } else {
@@ -2763,7 +2788,7 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
             run_span_(loop, 0, units);
         } else if constexpr (Parts::coupling == BodyCoupling::WaitOnEachOther) {
             run_workers_<::fixy::concurrent::parallelism_rule_detail::kMaxFactor, &run_waiting_range_<Loop>>(
-                ctx, loop, shape.most_ranges.raw(), parts.options())
+                ctx, loop, shape.most_ranges.raw(), thread_options_for(parts.options(), budget))
                 .expect("for_each_cut: no thread of the ranges started.  The ranges wait on each other, so they "
                         "cannot run one after another on the calling thread");
         } else {

@@ -2,7 +2,7 @@
 
 // The mask of a thread while it starts other threads.
 //
-//   StarterMask<Door> mask{door, own_place, read_begin_cpus()};
+//   StarterMask<Door> mask{door, own_place, read_begin_cpus(options)};
 //   mask.take_cpus_of(place)   before each start, with the place of the new thread
 //   the end of the object      after the last start
 //
@@ -57,11 +57,13 @@ struct BeginCpus {
     ::foundation::algebra::lattices::AffinityMask node{};
 };
 
-// The CPUs on which the threads of the calling thread begin, or no value before the
-// load of the host facts.  The body is in src/fixy/concurrent/ThreadPlaces.cpp, beside
-// the kept topology.  Complexity: one system call, and linear in the CPUs near the
-// starter.
-[[nodiscard]] ::foundation::core::Option<BeginCpus> read_begin_cpus() noexcept;
+// The CPUs on which the threads of a call with the options begin near the calling thread.
+// There is no value when the options state a mask, which gives each thread its CPUs, or
+// ThreadBegin::Anywhere, which gives the choice to Linux, and none before the load of the
+// host facts.  The starter then keeps its mask.  The body is in
+// src/fixy/concurrent/ThreadPlaces.cpp, beside the kept topology.  Complexity: one system
+// call, and linear in the CPUs near the starter.
+[[nodiscard]] ::foundation::core::Option<BeginCpus> read_begin_cpus(ThreadOptions const& options) noexcept;
 
 // The two calls for the mask of a thread (the door).
 template <class Door>

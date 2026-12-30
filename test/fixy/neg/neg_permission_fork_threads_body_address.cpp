@@ -50,7 +50,8 @@ int main() {
     // The target type deduces everything after the child pack.
     using Door = ::foundation::core::Result<::foundation::permissions::Permission<Whole, WholeBrand>,
                                             ::fixy::concurrent::RefusedFork<Whole, WholeBrand>> (*)(
-        BgCtx const&, ::foundation::permissions::Permission<Whole, WholeBrand>&&, LeftBody&&, RightBody&&) noexcept;
+        BgCtx const&, ::fixy::thread::ThreadBegin, ::foundation::permissions::Permission<Whole, WholeBrand>&&,
+        LeftBody&&, RightBody&&) noexcept;
     [[maybe_unused]] Door door = &::fixy::concurrent::PermissionForkThreads::run_<Site, Left, Right>;
     return 0;
 }
