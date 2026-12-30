@@ -394,11 +394,8 @@ class ReplayDoor final : ::foundation::NoObject<ReplayDoor> {
     [[nodiscard]] static ::foundation::core::Option<T> decode_image_(
         ::foundation::core::FixedArray<std::byte, detail::recording::payload_image_bytes<T>> const& bytes) noexcept {
         if constexpr (detail::recording::HasLeafImage<T>) {
-            auto const word = ::foundation::core::read_word<::foundation::core::ByteOrder::little>(bytes.view());
-            if constexpr (std::is_same_v<T, bool>) {
-                if (word > 1) return ::foundation::core::none;
-            }
-            return ::foundation::core::some(::foundation::core::bit_cast<T>(word));
+            return ::foundation::core::decode<T>(
+                ::foundation::core::read_word<::foundation::core::ByteOrder::little>(bytes.view()));
         } else {
             return ::foundation::core::decode<T>(bytes.view()).ok();
         }

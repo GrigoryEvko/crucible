@@ -36,6 +36,12 @@ struct[[= ::fixy::derive_protocol{}]] Block {
     ::fixy::FixedArray<std::uint8_t, kBlockBytes> bytes{};
 };
 
+// A payload whose byte can name no value.  Its schema hash is a stable id too.
+enum class Phase : std::uint8_t {
+    forward = 1,
+    backward = 2
+};
+
 namespace {
 
 // The block of a place in the run: each byte differs from the bytes of the
@@ -156,6 +162,59 @@ int check_images_across_an_edge() {
     return 0;
 }
 
+// The wire carries the byte of a bool or of a phase.
+inline constexpr auto pop_bool = [](Port const& port) noexcept -> ::fixy::Option<bool> {
+    return pop_slot(port).match([](std::uint64_t slot) noexcept { return ::fixy::some(slot != 0); },
+                                []() noexcept { return ::fixy::Option<bool>{}; });
+};
+inline constexpr auto pop_phase = [](Port const& port) noexcept -> ::fixy::Option<Phase> {
+    return pop_slot(port).match(
+        [](std::uint64_t slot) noexcept {
+            return ::fixy::enum_from<Phase>(::fixy::wrapping_narrow<std::uint8_t>(slot));
+        },
+        []() noexcept { return ::fixy::Option<Phase>{}; });
+};
+using MarksProto = s::Recv<bool, s::Recv<Phase, s::End>>;
+
+// Records a true bool and the phase backward, and replays them.
+int check_replay_of_marks() {
+    s::SessionEventLog log;
+    Mailbox to_self;
+    Mailbox to_peer;
+    Port peer{&to_peer, &to_self};
+    int one = 1;
+    int two = 2;
+    static_cast<void>(push_int(peer, one));
+    static_cast<void>(push_int(peer, two));
+    auto handle = s::mint_recorded_session(s::mint_session<MarksProto>(bg_ctx(), Port{&to_self, &to_peer}),
+                                           s::mint_session_event_writer(test_alloc(), log), kSelf, kPeer);
+    auto [is_set, at_phase] = std::move(handle).recv(pop_bool);
+    auto [phase, at_end] = std::move(at_phase).recv(pop_phase);
+    static_cast<void>(std::move(at_end).close());
+    if (!is_set || phase != Phase::backward) return fail("the session did not receive the two marks");
+
+    auto replayed = s::mint_replayed_session<MarksProto>(bg_ctx(), s::ReplayCursor{log}, kSelf, kPeer);
+    auto [is_set_again, at_phase_again] = std::move(replayed).recv();
+    auto [phase_again, at_end_again] = std::move(at_phase_again).recv();
+    bool const is_at_end = std::move(at_end_again).close().is_at_end();
+    if (is_set_again != is_set || phase_again != phase) return fail("the replay did not give the recorded marks");
+    if (!is_at_end) return fail("the replay of the marks did not take each event of the log");
+    return 0;
+}
+
+// Replays one receive of a payload of one byte that names no value of it.
+template <typename Payload>
+void replay_byte_of_no_value() noexcept {
+    s::SessionEventLog log;
+    s::SessionEventWriter writer = s::mint_session_event_writer(test_alloc(), log);
+    ::fixy::FixedArray<std::byte, 1> const three{std::byte{3}};
+    writer.record_now(s::SessionEvent::recv(kSelf, kPeer, s::default_schema_hash<Payload>, s::PayloadHash{123}),
+                      three.view());
+    using Once = s::Recv<Payload, s::End>;
+    auto replayed = s::mint_replayed_session<Once>(bg_ctx(), s::ReplayCursor{log}, kSelf, kPeer);
+    static_cast<void>(std::move(replayed).recv());
+}
+
 // The protocol of the select: the second branch sends one int.
 using SelectProto = s::Select<s::End, s::Send<int, s::End>>;
 
@@ -246,6 +305,10 @@ int check_divergences() {
             static_cast<void>(std::move(replayed).recv());
         },
         ::fixy::TextView{"at the event 0 of the log: the event holds no image of its payload"});
+    // A bool of the byte 3, and a phase of a byte that names no phase.
+    ::fixy::TextView const no_value{"at the event 0 of the log: the image holds no value of its payload type"};
+    ::fixy::check::expect_dies(test, [] noexcept { replay_byte_of_no_value<bool>(); }, no_value);
+    ::fixy::check::expect_dies(test, [] noexcept { replay_byte_of_no_value<Phase>(); }, no_value);
     return 0;
 }
 
@@ -258,6 +321,7 @@ using namespace test_session_replay_types;
 int main() {
     if (const int rc = check_plain_replay(); rc != 0) return rc;
     if (const int rc = check_images_across_an_edge(); rc != 0) return rc;
+    if (const int rc = check_replay_of_marks(); rc != 0) return rc;
     if (const int rc = check_select_replay(); rc != 0) return rc;
     if (const int rc = check_divergences(); rc != 0) return rc;
     return 0;
