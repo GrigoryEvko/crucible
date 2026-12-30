@@ -1912,6 +1912,11 @@ witness <fixy/os/ThreadName.h> private | fixy::ThreadNamed<"forged"> | fixy::Thr
 # its frame is the frame that the thread reads.  Its value constructor is
 # private, and the door of mint_owned_thread is the sole friend.
 witness <fixy/os/OwnedThread.h> private | fixy::thread::OwnedThread | fixy::thread::OwnedThread{forge::rvalue<fixy::thread::detail::owned_part_*>(), forge::rvalue<foundation::os::ForkEpoch>()}
+# The owner of a thread whose body gives a value claims that the thread keeps
+# a value of that type, so its join reads the frame as one.  Its constructor
+# from a plain owner is private, and the door of mint_owned_thread is the sole
+# friend.
+witness <fixy/os/OwnedThread.h> private | fixy::thread::ValueThread<int> | fixy::thread::ValueThread<int>{forge::rvalue<fixy::thread::OwnedThread>()}
 # A library claims that dlopen gave its handle, and its end closes the
 # library.  Its value constructor is private, and the door of with_library is
 # the sole friend.

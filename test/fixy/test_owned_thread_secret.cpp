@@ -26,6 +26,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 #include <utility>
 
 namespace {
@@ -110,21 +111,43 @@ struct BinFiller final {
     }
 };
 
-void frame_of_a_secret_goes_back_cleared(::fixy::TestRunnerCtx const& test) {
-    auto body = [record = KeyRecord{}]() noexcept { static_cast<void>(record.plain); };
-    using Frame = ::fixy::thread::detail::owned_frame_<decltype(body)>;
+// Runs body on an owned thread, and gives what its join gives.  The frame goes back one time,
+// and it holds no plain word.
+template <class Body>
+auto join_a_cleared_frame(::fixy::TestRunnerCtx const& test, Body body) {
+    using Frame = ::fixy::thread::detail::owned_frame_<Body>;
     BinFiller<sizeof(Frame)> filler{};
-    ::fixy::thread::OwnedThread thread =
-        ::fixy::thread::mint_owned_thread(StarterCtx{eff::testing::bg()}, ::fixy::thread::ThreadOptions{},
-                                          std::move(body))
-            .expect("the host starts the thread of the test");
+    auto thread = ::fixy::thread::mint_owned_thread(StarterCtx{eff::testing::bg()}, ::fixy::thread::ThreadOptions{},
+                                                    std::move(body))
+                      .expect("the host starts the thread of the test");
     filler.fill_the_bin();
     g_released = Released{.watched = sizeof(Frame)};
-    std::move(thread).join();
-    CRUCIBLE_TEST_ASSERT(test, g_released.blocks == 1);
-    CRUCIBLE_TEST_ASSERT(test, g_released.plain_words == 0);
-    g_released = Released{};
+    auto const expect_a_cleared_frame = [&test]() noexcept {
+        CRUCIBLE_TEST_ASSERT(test, g_released.blocks == 1);
+        CRUCIBLE_TEST_ASSERT(test, g_released.plain_words == 0);
+        g_released = Released{};
+    };
+    if constexpr (std::is_void_v<decltype(std::move(thread).join())>) {
+        std::move(thread).join();
+        expect_a_cleared_frame();
+    } else {
+        auto value = std::move(thread).join();
+        expect_a_cleared_frame();
+        return value;
+    }
+}
+
+void frame_of_a_secret_goes_back_cleared(::fixy::TestRunnerCtx const& test) {
+    join_a_cleared_frame(test, [record = KeyRecord{}]() noexcept { static_cast<void>(record.plain); });
     ::fixy::check::pass(test, "  frame_of_a_secret_goes_back_cleared: PASSED\n");
+}
+
+// The frame of a body that gives a value holds the value beside the secret until the join.  The
+// join takes the value out, and the frame goes back with no word of it.
+void frame_with_a_value_goes_back_cleared(::fixy::TestRunnerCtx const& test) {
+    std::uint64_t const plain = join_a_cleared_frame(test, [record = KeyRecord{}]() noexcept { return record.plain; });
+    CRUCIBLE_TEST_ASSERT(test, plain == kPlain);
+    ::fixy::check::pass(test, "  frame_with_a_value_goes_back_cleared: PASSED\n");
 }
 
 }  // namespace
@@ -132,6 +155,7 @@ void frame_of_a_secret_goes_back_cleared(::fixy::TestRunnerCtx const& test) {
 int main() {
     ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
     frame_of_a_secret_goes_back_cleared(test);
+    frame_with_a_value_goes_back_cleared(test);
     ::fixy::check::pass(test, "test_owned_thread_secret: PASSED\n");
     return 0;
 }

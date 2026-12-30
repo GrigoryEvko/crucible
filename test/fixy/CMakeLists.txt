@@ -11995,6 +11995,15 @@ fixy_neg_compile_test(neg_owned_thread_holds_an_end_of_a_channel
 fixy_neg_compile_test(neg_owned_thread_copied
   "use of deleted function .fixy::thread::OwnedThread::OwnedThread.const fixy::thread::OwnedThread&."
   "one thread has one owner of its join.  A copy would join it two times")
+fixy_neg_compile_test(neg_owned_thread_value_holds_a_borrow
+  "no matching function for call to .mint_owned_thread"
+  "required for the satisfaction of .HoldsNoBorrow<.*\\[with Given = foundation::core::View<const int")
+fixy_neg_compile_test(neg_owned_thread_value_is_linear
+  "no matching function for call to .mint_owned_thread"
+  "required for the satisfaction of .DroppablePayload<.*\\[with Given = <unnamed>::Token\\]")
+fixy_neg_compile_test(neg_value_thread_joined_two_times
+  "passing .fixy::thread::ValueThread<int>. as .this. argument discards qualifiers"
+  "in call to .Value fixy::thread::ValueThread<Value>::join\\(\\) && \\[with Value = int\\].")
 fixy_neg_compile_test(neg_thread_name_too_long
   "conversion from .const char \\[17\\]. to non-scalar type .const fixy::thread::ThreadName. requested"
   "neg_thread_name_too_long\\.cpp:12:[0-9]+: error:")

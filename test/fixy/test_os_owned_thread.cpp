@@ -367,6 +367,7 @@ public:
     void stop(StarterKey& /*key*/) noexcept { thread_.stop_and_join(); }
 
     [[nodiscard]] bool holds_thread() const noexcept { return thread_.holds_thread(); }
+    [[nodiscard]] bool holds_running_thread() const noexcept { return thread_.holds_running_thread(); }
 
 private:
     void run_() noexcept {
@@ -522,6 +523,102 @@ void test_owner_in_a_child_of_a_fork_does_not_join() {
     CRUCIBLE_FATAL_INVARIANT(has_finished.load_acquire());
 }
 
+// A value that only moves, with a count of its ends in body_ends.  A moved-from
+// value is not live, so only the last one of a chain of moves counts.
+struct CountedValue {
+    std::uint32_t number = 0;
+    bool is_live = true;
+
+    explicit CountedValue(std::uint32_t given) noexcept : number{given} {}
+    CountedValue(CountedValue&& other) noexcept : number{other.number}, is_live{other.is_live} {
+        other.is_live = false;
+    }
+    CountedValue(CountedValue const&) = delete("the test counts each value that ends");
+    CountedValue& operator=(CountedValue const&) = delete("the test counts each value that ends");
+    CountedValue& operator=(CountedValue&&) = delete("the test counts each value that ends");
+    ~CountedValue() {
+        if (is_live) static_cast<void>(body_ends.fetch_add_acq_rel(1));
+    }
+};
+
+using CountedThread = ::fixy::thread::ValueThread<CountedValue>;
+
+// A thread that waits for may_finish and then gives the number.
+[[nodiscard]] CountedThread start_counted(std::uint32_t number) noexcept {
+    return ::fixy::thread::mint_owned_thread(StarterCtx{eff::testing::bg()}, ThreadOptions{},
+                                             [number]() noexcept {
+                                                 while (!may_finish.load_acquire())
+                                                     CRUCIBLE_SPIN_PAUSE;
+                                                 return CountedValue{number};
+                                             })
+        .expect("the thread door starts a thread with the default options");
+}
+
+// The join gives the value of the body one time, and the value ends one time.  The
+// owner tells that the body runs before it ends, and a move keeps the thread.
+void test_join_gives_the_value_of_the_body() {
+    reset_cells();
+    {
+        CountedThread thread = start_counted(41);
+        CRUCIBLE_FATAL_INVARIANT(thread.holds_running_thread() && !thread.has_ended());
+        may_finish.store_release(true);
+        CountedThread moved{std::move(thread)};
+        while (!moved.has_ended())
+            CRUCIBLE_SPIN_PAUSE;
+        CRUCIBLE_FATAL_INVARIANT(moved.holds_thread() && body_ends.load_acquire() == 0);
+        CountedValue const value = std::move(moved).join();
+        CRUCIBLE_FATAL_INVARIANT(value.number == 41 && value.is_live && body_ends.load_acquire() == 0);
+    }
+    CRUCIBLE_FATAL_INVARIANT(body_ends.load_acquire() == 1);
+}
+
+// The end of an owner with no join joins the thread, and the value ends with the
+// frame, one time.
+void test_end_of_the_owner_ends_the_value() {
+    reset_cells();
+    {
+        CountedThread const thread = start_counted(5);
+        may_finish.store_release(true);
+    }
+    CRUCIBLE_FATAL_INVARIANT(body_ends.load_acquire() == 1);
+}
+
+// A refused start gives the error, and there is no thread and no value.
+void test_refused_start_gives_no_value() {
+    reset_cells();
+    auto const refused = ::fixy::thread::mint_owned_thread(
+        StarterCtx{eff::testing::bg()}, ThreadOptions{.guard_bytes = 0}, []() noexcept { return CountedValue{1}; });
+    CRUCIBLE_FATAL_INVARIANT(refused.err().value_or(Errno::eperm) == Errno::einval);
+    CRUCIBLE_FATAL_INVARIANT(body_ends.load_acquire() == 0);
+}
+
+// In a child of a fork, the owner tells that no thread of the child runs.  Its end
+// there neither joins nor ends the value, and its join ends the child with the
+// reason of an OwnedThread.
+void test_value_in_a_child_of_a_fork() {
+    reset_cells();
+    CountedThread thread = start_counted(9);
+    ::fixy::check::expect_dies(
+        kTest,
+        [&thread] noexcept {
+            bool const is_of_parent = !thread.holds_running_thread() && !thread.has_ended();
+            { CountedThread const ended{std::move(thread)}; }
+            ::foundation::core::fatal("the child ended the owner of a value of its parent: {}, {} ends",
+                                      is_of_parent ? 1 : 0, body_ends.load_acquire());
+        },
+        ::foundation::core::TextView{"the child ended the owner of a value of its parent: 1, 0 ends"});
+    ::fixy::check::expect_dies(
+        kTest,
+        [&thread] noexcept {
+            CountedThread joined{std::move(thread)};
+            CountedValue const value = std::move(joined).join();
+            ::foundation::core::fatal("the child has the value {}", value.number);
+        },
+        ::foundation::core::TextView{"a join of an OwnedThread in a child of a fork"});
+    may_finish.store_release(true);
+    CRUCIBLE_FATAL_INVARIANT(std::move(thread).join().number == 9);
+}
+
 // The end of the thread of an owner in a child of a fork runs no stop hook
 // and joins nothing.  The parent then stops its own thread one time.
 void test_owner_thread_in_a_child_of_a_fork_runs_no_stop() {
@@ -529,9 +626,11 @@ void test_owner_thread_in_a_child_of_a_fork_runs_no_stop() {
     LoopingOwner owner{};
     LoopingOwner::StarterKey key = owner.claim_starter();
     owner.start(key, ThreadOptions{}).expect("the door starts the thread of an owner with the default options");
+    CRUCIBLE_FATAL_INVARIANT(owner.holds_running_thread());
     ::fixy::check::expect_dies(
         kTest,
         [&owner, &key] noexcept {
+            CRUCIBLE_FATAL_INVARIANT(owner.holds_thread() && !owner.holds_running_thread());
             owner.stop(key);
             ::foundation::core::fatal("the child stopped the owner with {} calls of the hook and holds a thread: {}",
                                       stop_hook_calls.load_acquire(), owner.holds_thread() ? 1 : 0);
@@ -560,5 +659,9 @@ int main() {
     test_refused_owner_start_gives_back_a_linear_body();
     test_owner_in_a_child_of_a_fork_does_not_join();
     test_owner_thread_in_a_child_of_a_fork_runs_no_stop();
+    test_join_gives_the_value_of_the_body();
+    test_end_of_the_owner_ends_the_value();
+    test_refused_start_gives_no_value();
+    test_value_in_a_child_of_a_fork();
     return 0;
 }

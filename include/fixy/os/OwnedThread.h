@@ -5,9 +5,11 @@
 //   mint_owned_thread(ctx, options, body)
 //                       starts one thread with the options, which runs the
 //                       body, and gives the OwnedThread of that thread, or
-//                       the error number of the start
+//                       the error number of the start.  A body that gives a
+//                       value gets a ValueThread
 //   std::move(thread).join()
-//                       waits for the end of the body, and ends the owner
+//                       waits for the end of the body, and ends the owner.  The
+//                       join of a ValueThread gives the value of the body
 //
 // Frame
 //     The mint moves the body into a frame on the heap, beside the task of the
@@ -36,6 +38,20 @@
 //     as the reset of the core does, so the end of the frame sees an empty
 //     owner.  The state is in the home of the owner states of fixy, so the
 //     roster of the owner probe holds it.
+//
+// Value of a body
+//     A body can give a value.  Its thread keeps the value in the frame, and the
+//     mint gives a ValueThread<Value> in place of an OwnedThread.  Only its
+//     join() gives the value, after the end of the thread.  The join consumes the
+//     owner, so the value comes out one time, and no code reads it before the body
+//     ends.  An owner that ends with no join joins the thread, and the value then
+//     ends with the frame.  So a linear value is refused.  The value crosses from
+//     the thread of the body to the thread that joins, so it is Sendable.  The
+//     body runs past the frame that started it, so its value holds no borrow
+//     (OwnedThreadValue).
+//
+//     has_ended() tells whether the body ended, with one load and no wait.  A join
+//     after it waits only for the end of the thread.
 //
 // Fork
 //     A child of fork() holds only the thread that called fork, and a copy
@@ -110,8 +126,11 @@
 #include <foundation/Transfer.h>
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/AllocTag.h>
+#include <foundation/core/Atomic.h>
+#include <foundation/core/CallRef.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Owner.h>
+#include <foundation/core/Record.h>
 #include <foundation/core/Report.h>
 #include <foundation/core/Storage.h>
 #include <foundation/effects/Ctx.h>
@@ -123,6 +142,8 @@
 #include <cstdint>
 #include <meta>
 #include <new>
+#include <type_traits>
+#include <utility>
 
 namespace fixy::thread {
 
@@ -191,6 +212,15 @@ public:
     }
 };
 
+// What a body of an owned thread can give: nothing, or a value that crosses to
+// the thread that joins, holds no borrow and can end with no reader (the value
+// of a body).
+template <typename Given>
+concept OwnedThreadValue = ::foundation::core::RecordElement<::foundation::core::body_value_t<Given>>
+                        && ::foundation::core::HoldsNoBorrow<::foundation::core::body_value_t<Given>>
+                        && ::foundation::core::DroppablePayload<::foundation::core::body_value_t<Given>>
+                        && ::foundation::transfer::Sendable<::foundation::core::body_value_t<Given>>;
+
 // The fit of the mint: a context that starts threads and allocates, and a
 // body that moves and runs as an rvalue with no throw and takes no argument.
 // The once door calls the body as an rvalue (the frame).  The tests of the
@@ -199,7 +229,8 @@ template <typename Ctx, typename Body>
 concept CanMintOwnedThread =
     CtxStartsThreads<Ctx> && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Alloc>
     && __is_object(Body) && !__is_const(Body) && !__is_volatile(Body) && __is_nothrow_constructible(Body, Body&&)
-    && __is_nothrow_destructible(Body) && __is_nothrow_invocable(Body&&);
+    && __is_nothrow_destructible(Body) && __is_nothrow_invocable(Body&&)
+    && OwnedThreadValue<::foundation::linear::once_result_t<Body>>;
 
 namespace detail {
 
@@ -209,7 +240,18 @@ namespace detail {
 struct owned_part_ {
     thread_task task{};
     ::foundation::core::ErasedCall join_and_end{};
+    // The Option of the thread that joins, which takes the value of the body before
+    // the frame ends.  Only a ValueThread sets it.
+    ::foundation::core::Option<::foundation::core::ErasedAddress> value_place{};
+    // True after the end of the body.
+    ::foundation::core::Atomic<bool> has_ended{false};
 };
+
+// The room for the value of a body in its frame, or nothing for a body that gives
+// nothing.
+template <typename Given>
+using value_room_t_ = std::conditional_t<std::is_void_v<Given>, ::foundation::core::Unit,
+                                         ::foundation::core::Option<::foundation::core::body_value_t<Given>>>;
 
 // The frame of one owned thread (the frame).  The task names the frame, its
 // function and the copy of the name, so the thread reads no object of the
@@ -252,11 +294,17 @@ public:
     }
 
     // Runs on the owned thread.  The body leaves the frame for a local, and
-    // the once door calls it one time as an rvalue and ends it (the frame).
-    // A body that moves storage: only the owned thread empties its frame.
+    // the once door calls it one time as an rvalue and ends it (the frame).  The
+    // value of the body stays in the frame until the join.  A body that moves
+    // storage: only the owned thread empties its frame.
     [[= ::foundation::linear::moves_own_storage{}]] CRUCIBLE_INLINE static void run(owned_frame_& frame) noexcept {
         Body body{static_cast<Body&&>(frame.body_)};
-        static_cast<void>(::foundation::linear::call_once(static_cast<Body&&>(body)));
+        if constexpr (std::is_void_v<Given>) {
+            ::foundation::linear::call_once(static_cast<Body&&>(body));
+        } else {
+            frame.value_ = ::foundation::core::some(::foundation::linear::call_once(static_cast<Body&&>(body)));
+        }
+        frame.part_.has_ended.store_release(true);
     }
 
     // Takes the body out of a frame whose thread did not start (the errors).
@@ -272,15 +320,27 @@ public:
         ::foundation::core::detail::OwnerBlocks::release(state{__builtin_addressof(frame)});
     }
 
-    // Joins the thread of the frame and then ends the frame.  The owner of the
+    // Joins the thread of the frame, moves the value of the body to the place of the
+    // thread that joins when it has one, and then ends the frame.  The owner of the
     // thread can end with no context, so the frame keeps the tag of the mint for
     // the post of the join (the wait of the caller of fixy/os/ThreadTasks.h).
     CRUCIBLE_INLINE static void join_and_end(owned_frame_& frame) noexcept {
         join_thread_task(frame.part_.task, frame.alloc_);
+        if constexpr (!std::is_void_v<Given>) {
+            if (frame.part_.value_place.is_some()) {
+                ::foundation::core::ErasedAddress const place =
+                    std::move(frame.part_.value_place).expect("the thread that joins gave a place");
+                ::foundation::core::detail::restore_erased_<Room>(place) = static_cast<Room&&>(frame.value_);
+            }
+        }
         end(frame);
     }
 
 private:
+    // What the body gives, and the room for it.
+    using Given = ::foundation::linear::once_result_t<Body>;
+    using Room = value_room_t_<Given>;
+
     // The door of the mint keeps the part of the frame in the owner.
     friend struct owned_thread_door;
 
@@ -290,6 +350,7 @@ private:
     ThreadName name_{};
     owned_part_ part_{};
     [[no_unique_address]] ::foundation::core::Alloc alloc_;
+    [[no_unique_address]] Room value_{};
     Body body_;
 };
 
@@ -367,14 +428,7 @@ public:
     // Waits for the end of the body, and ends the frame and the owner.  A
     // join in a child of a fork ends the process (the fork).
     void join() && noexcept {
-        if (!holds_thread()) [[unlikely]] {
-            ::foundation::core::fatal("a join of an OwnedThread that holds no thread: a move or a join emptied it");
-        }
-        if (!State::runs_here(this->state_)) [[unlikely]] {
-            ::foundation::core::fatal("a join of an OwnedThread in a child of a fork: the thread runs only in the "
-                                      "parent, so no thread of the child ends its body.  Let the owner end, or "
-                                      "start a thread in the child");
-        }
+        require_a_join_();
         this->reset_();
     }
 
@@ -387,14 +441,43 @@ public:
         return holds_thread() && State::runs_here(this->state_);
     }
 
+    // True when the body of the thread ended, so a join waits only for the end of
+    // the thread.  False for an owner with no thread, and in a child of a fork.  One
+    // acquire load, and no wait.
+    [[nodiscard]] bool has_ended() const noexcept {
+        return holds_running_thread() && this->state_.part->has_ended.load_acquire();
+    }
+
 private:
     // The door of the mint.  A Result of an OwnedThread needs the complete
     // class, so no declaration in this class can name the mint.
     friend struct detail::owned_thread_door;
     friend struct detail::owner_thread_door;
+    template <typename Value>
+    friend class ValueThread;
 
     OwnedThread(detail::owned_part_* part, ::foundation::os::ForkEpoch epoch) noexcept
         : Core{State{part, epoch.raw()}} {}
+
+    // Ends the process for an owner whose thread no join can wait for.
+    void require_a_join_() const noexcept {
+        if (!holds_thread()) [[unlikely]] {
+            ::foundation::core::fatal("a join of an OwnedThread that holds no thread: a move or a join emptied it");
+        }
+        if (!State::runs_here(this->state_)) [[unlikely]] {
+            ::foundation::core::fatal("a join of an OwnedThread in a child of a fork: the thread runs only in the "
+                                      "parent, so no thread of the child ends its body.  Let the owner end, or "
+                                      "start a thread in the child");
+        }
+    }
+
+    // The join that moves the value of the body to the Option at place, which lives in
+    // the frame of the caller.  Only a ValueThread calls it, with the type of its value.
+    void join_into_(::foundation::core::ErasedAddress place) && noexcept {
+        require_a_join_();
+        this->state_.part->value_place = ::foundation::core::some(place);
+        this->reset_();
+    }
 
     // Takes the thread of the source into this empty owner, and empties the
     // source.  The OwnerThread of an owner keeps its thread with it.
@@ -406,6 +489,50 @@ private:
     }
 };
 
+// The owner of one thread whose body gives a Value (the value of a body).  It is
+// an OwnedThread whose join gives the value, so each rule of the owner and of the
+// fork holds for it.
+template <typename Value>
+class [[nodiscard]][[= ::foundation::transfer::sendable{}]] ValueThread final {
+public:
+    ValueThread(ValueThread const&) = delete("one thread has one owner of its join.  A copy would join it two times");
+    ValueThread&
+    operator=(ValueThread const&) = delete("one thread has one owner of its join.  A copy would join it two times");
+    ValueThread(ValueThread&&) noexcept = default;
+    ValueThread& operator=(ValueThread&&) = delete(
+        "an assignment over a live owner would join its thread at a line that shows no join.  Join the old "
+        "owner with join() first");
+    ~ValueThread() = default;
+
+    // Waits for the end of the body, ends the owner, and gives the value of the body.
+    // A join in a child of a fork ends the process (the fork).
+    [[nodiscard]] Value join() && noexcept {
+        ::foundation::core::Option<Value> value{};
+        std::move(thread_).join_into_(::foundation::core::mint_erased_address(value));
+        return std::move(value).expect("the thread put the value of its body into the frame");
+    }
+
+    // The three questions of an OwnedThread.
+    [[nodiscard]] bool holds_thread() const noexcept { return thread_.holds_thread(); }
+    [[nodiscard]] bool holds_running_thread() const noexcept { return thread_.holds_running_thread(); }
+    [[nodiscard]] bool has_ended() const noexcept { return thread_.has_ended(); }
+
+private:
+    // The mint gives the thread of a body that gives a Value, and no other one.
+    friend struct detail::owned_thread_door;
+
+    explicit ValueThread(OwnedThread&& thread) noexcept : thread_{std::move(thread)} {}
+
+    OwnedThread thread_;
+};
+
+// The owner of the thread of Body: an OwnedThread for a body that gives nothing,
+// and else the ValueThread of its value.
+template <typename Body>
+using owned_thread_t =
+    std::conditional_t<std::is_void_v<::foundation::linear::once_result_t<Body>>, OwnedThread,
+                       ValueThread<::foundation::core::body_value_t<::foundation::linear::once_result_t<Body>>>>;
+
 namespace detail {
 
 // The door of the two mints to the private constructor of an OwnedThread.
@@ -414,6 +541,12 @@ struct owned_thread_door {
     // An owner that holds no thread, as the source of a move is.  An
     // OwnerThread starts empty with it.
     [[nodiscard]] static OwnedThread empty() noexcept { return OwnedThread{nullptr, ::foundation::os::ForkEpoch{0}}; }
+
+    // The owner of the class that the mint gives for Body, from the thread of Body.
+    template <typename Body>
+    [[nodiscard]] static owned_thread_t<Body> name_value(OwnedThread&& thread) noexcept {
+        return owned_thread_t<Body>{std::move(thread)};
+    }
 
     // Ends the frame of a thread that did not start at the end of the scope, so the
     // result of the scope has the body before the frame ends.
@@ -500,17 +633,20 @@ inline constexpr ::foundation::closure::DoorPolicy escaping_body_policy{
     ::foundation::closure::BodyStores::ReachesNoCaller};
 
 // Starts one thread with the options, which runs the body, and gives its
-// owner (the gate, the errors).  Complexity: one allocation and one start.
+// owner (the gate, the errors, the value of a body).  Complexity: one allocation
+// and one start.
 template <typename Ctx, typename Body>
     requires CanMintOwnedThread<Ctx, Body>
-[[nodiscard]] ::foundation::core::Result<OwnedThread, start_error_t<Body>>
+[[nodiscard]] ::foundation::core::Result<owned_thread_t<Body>, start_error_t<Body>>
 mint_owned_thread(Ctx const& ctx, ThreadOptions const& options, Body body) noexcept {
     constexpr ::foundation::closure::ClosureVerdict verdict =
         ::foundation::closure::check_closure(^^Body, escaping_body_policy, "mint_owned_thread");
     static_assert(verdict.is_admitted(), verdict);
     return detail::owned_thread_door::start(
-        ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx), options,
-        static_cast<Body&&>(body));
+               ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx), options,
+               static_cast<Body&&>(body))
+        .map(
+            [](OwnedThread thread) noexcept { return detail::owned_thread_door::name_value<Body>(std::move(thread)); });
 }
 
 namespace detail {
@@ -675,6 +811,10 @@ public:
 
     // True when the OwnerThread holds a thread that it has not joined.
     [[nodiscard]] bool holds_thread() const noexcept { return thread_.holds_thread(); }
+
+    // True when that thread runs in the calling process, and not in the parent of a
+    // fork (the fork).
+    [[nodiscard]] bool holds_running_thread() const noexcept { return thread_.holds_running_thread(); }
 
     // The proof that no thread of the owner runs (the quiescence of an
     // owner), for a reset of a part of the owner that the
