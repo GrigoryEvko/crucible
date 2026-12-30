@@ -369,6 +369,10 @@
 //     unmarked-store of the rule lifetime-twin, for this at the function.  The
 //     kind mark-mismatch of declaration.cpp refuses a definition whose marks
 //     differ from its declaration.
+//     A body can keep a borrow in a way that the walk does not read, as publish() of a
+//     PublishOnce does with the exchange of an atomic word.  When the result of such a
+//     function holds no borrow, a mark on a parameter can only tell a store.  So the mark
+//     counts there too, for each holder that the call gets (fail closed).
 //
 // Guessed stores
 //     A class can stay incomplete in the whole unit, as the class State of a member
@@ -1119,16 +1123,18 @@ constexpr unsigned kNoCallee = 0;
 // A call that can store a borrow of its argument SOURCE in the object of the
 // parameter HOLDER (the stores): the key of that parameter, the callee, and the
 // index of the argument.  SOURCE is -1 for no such call.  IS_MARKED tells that
-// CRUCIBLE_LIFETIMEBOUND marks the parameter of SOURCE.  For the store of a closure
-// HOLDER is the key of the capture that keeps the borrow, and SOURCE tells where the
-// borrow comes from (source_of_capture).
+// CRUCIBLE_LIFETIMEBOUND marks the parameter of SOURCE.  STATES_STORE tells that the
+// result of such a callee holds no borrow, so its mark can only tell a store.  For the
+// store of a closure HOLDER is the key of the capture that keeps the borrow, and SOURCE
+// tells where the borrow comes from (source_of_capture).
 struct StoreCall {
     std::uint64_t holder = 0;
     unsigned callee = kNoCallee;
     int source = -1;
     bool is_marked = false;
+    bool states_store = false;
 
-    auto tied() const { return std::make_tuple(holder, callee, source, is_marked); }
+    auto tied() const { return std::make_tuple(holder, callee, source, is_marked, states_store); }
     bool operator<(const StoreCall& other) const { return tied() < other.tied(); }
     bool operator==(const StoreCall& other) const { return tied() == other.tied(); }
 };
@@ -7796,8 +7802,9 @@ private:
                 if (source == holder || given.parameter == NULL_TREE) {
                     continue;
                 }
-                StoreCall const call{taking.key, taking.callee, static_cast<int>(source),
-                                     is_marked_argument(facts.callee, source)};
+                bool const is_marked = is_marked_argument(facts.callee, source);
+                bool const states_store = is_marked && !facts.is_constructor && !holds_borrow(facts.result);
+                StoreCall const call{taking.key, taking.callee, static_cast<int>(source), is_marked, states_store};
                 // A closure that the body builds names each object that it captures,
                 // and not only the objects that its result borrows, so a holder
                 // takes no step through it (fail open).  A closure parameter that
@@ -8639,11 +8646,15 @@ using StoredPair = std::pair<std::uint64_t, int>;
 // The answer of the call CALL when it reaches a function with no body in the unit,
 // or none for a function with a body.  A deleted function runs no code.  The store of
 // a closure names no callee: a unit that builds a closure has its body, and a body
-// that the unit never reads stores nothing.
+// that the unit never reads stores nothing.  A body can keep the borrow in a way that
+// the walk does not read, as the exchange of an atomic word does, so a mark that can
+// only tell a store counts for a function with a body too.
 StoreAnswer unseen_answer(const StoreCall& call) {
-    if (call.callee == kNoCallee || read_functions.count(call.callee) != 0
-        || deleted_functions.count(call.callee) != 0) {
+    if (call.callee == kNoCallee || deleted_functions.count(call.callee) != 0) {
         return StoreAnswer::none;
+    }
+    if (read_functions.count(call.callee) != 0) {
+        return call.states_store ? StoreAnswer::marked : StoreAnswer::none;
     }
     return call.is_marked ? StoreAnswer::marked : StoreAnswer::unseen;
 }

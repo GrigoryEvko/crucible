@@ -471,7 +471,8 @@ finding session_ends quarantine raw-pointer-object src/session_ends.cpp:36:14 | 
 # beside a borrow.  A read comes before the end of a guard or before a const door that
 # renews a mutable member, a guard changes a different object, and a const door ends no
 # owner.  The closure behind a CallRef only reads the array or changes a different one, and
-# a View comes after the call.
+# a View comes after the call.  A slot that keeps a Ref in an atomic word ends before its
+# object.
 compile parameter_loans src/parameter_loans.cpp
 flag parameter_loans -freflection
 exit parameter_loans pass

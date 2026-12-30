@@ -1,11 +1,11 @@
-// A call that stores a borrow of one argument in the object of a different
-// argument gives the local of that object a loan of the borrow.  A read of the
-// object after an assignment of the borrowed array is stale: a free function
-// that keeps a View in its first argument, a member function that keeps a View
-// in a member of its object, and a function with no body in the unit whose mark
-// states the store.
+// A call that stores a borrow of one argument in the object of a different argument gives the
+// local of that object a loan of the borrow.  A read of the object after the end of the array
+// is stale: a free function and a member function that keep a View, and a mark.
 #include <foundation/Platform.h>
 #include <foundation/core/Array.h>
+#include <foundation/core/Atomic.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/Ref.h>
 
 namespace planted {
 
@@ -53,6 +53,26 @@ unsigned long keep_in_a_function_with_no_body() noexcept {
     keep_elsewhere(kept, items.view());
     items = Items{};
     return kept.view.size();
+}
+
+// The body keeps the borrow in an atomic word, and the walk does not read that store.  The
+// result holds no borrow, so the mark can only tell a store.
+class Slot {
+public:
+    void publish(fc::Ref<Items> items CRUCIBLE_LIFETIMEBOUND) noexcept { word_.store_release(fc::some(items)); }
+    bool is_published() const noexcept { return word_.load_acquire().is_some(); }
+
+private:
+    fc::Atomic<fc::Option<fc::Ref<Items>>> word_{};
+};
+
+bool keep_in_an_atomic_word() noexcept {
+    Slot slot{};
+    {
+        Items items{};
+        slot.publish(fc::erase_brand(fc::to(items)));
+    }
+    return slot.is_published();
 }
 
 }  // namespace planted

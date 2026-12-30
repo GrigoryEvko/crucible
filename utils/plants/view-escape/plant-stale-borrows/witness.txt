@@ -187,8 +187,9 @@
 # different argument, so the local of that object gets a loan of the borrow.  A
 # read of the object after an assignment of the borrowed array is stale: a free
 # function that keeps a View in its first argument (28), a member function that
-# keeps a View in a member of its object (45), and a function with no body in
-# the unit whose mark states the store (55).
+# keeps a View in a member of its object (45), a function with no body in the unit
+# whose mark states the store (55), and a body that keeps a Ref in an atomic word,
+# whose mark can only tell a store (75).
 #
 # In the unit lends a callee gives its body a unique Ref of a member of the owner, and
 # a closure reads a borrow of the member while the body holds the Ref: a temporary Ref
@@ -799,9 +800,11 @@ exit stores fail
 finding stores view-escape stale-borrow src/stores.cpp:28:12 | borrow of items in kept after an assignment of items
 finding stores view-escape stale-borrow src/stores.cpp:45:12 | borrow of items in cursor after an assignment of items
 finding stores view-escape stale-borrow src/stores.cpp:55:12 | borrow of items in kept after an assignment of items
+finding stores view-escape stale-borrow src/stores.cpp:75:12 | borrow of items in slot after the end of the scope of items
 error stores src/stores.cpp:28 | this use reads a borrow of items in kept after an assignment of items
 error stores src/stores.cpp:45 | this use reads a borrow of items in cursor after an assignment of items
 error stores src/stores.cpp:55 | this use reads a borrow of items in kept after an assignment of items
+error stores src/stores.cpp:75 | this use reads a borrow of items in slot after the end of the scope of items
 
 compile lends src/lends.cpp
 flag lends -freflection

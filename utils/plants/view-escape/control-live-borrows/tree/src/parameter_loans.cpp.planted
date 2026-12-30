@@ -1,8 +1,11 @@
 // A body that gets a borrow class as a parameter reads no ended storage here: each View
 // comes before the change and is read before it, comes after the change, or names a
 // different object.
+#include <foundation/Platform.h>
 #include <foundation/core/Array.h>
+#include <foundation/core/Atomic.h>
 #include <foundation/core/CallRef.h>
+#include <foundation/core/Choice.h>
 #include <foundation/core/Frame.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
@@ -226,6 +229,24 @@ unsigned long view_after_the_erased_call() noexcept {
     unsigned long const size = items.view().size();
     job();
     return size + items.view().size();
+}
+
+// ── A slot that keeps a Ref in an atomic word ──
+
+class Slot {
+public:
+    void publish(fc::Ref<Items> items CRUCIBLE_LIFETIMEBOUND) noexcept { word_.store_release(fc::some(items)); }
+    bool is_published() const noexcept { return word_.load_acquire().is_some(); }
+
+private:
+    fc::Atomic<fc::Option<fc::Ref<Items>>> word_{};
+};
+
+bool slot_that_ends_before_its_object() noexcept {
+    Items items{};
+    Slot slot{};
+    slot.publish(fc::erase_brand(fc::to(items)));
+    return slot.is_published();
 }
 
 }  // namespace planted
