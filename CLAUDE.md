@@ -64,7 +64,7 @@ Tests and benches move onto the base after step 1. They do not stop step 2.
 | `test/` | Tests. A directory `neg/` or `*_neg/` holds fixtures that must not compile |
 | `bench/` | Benches |
 | `utils/` | The build and check tools: `utils/bin/guard`, `utils/bin/loop`, `utils/bin/setup` |
-| `misc/` | Design documents: `misc/CRUCIBLE.md`, `misc/FORGE.md`, `misc/MIMIC.md`, `misc/GUIDE.md` |
+| `misc/` | Design documents: `misc/CRUCIBLE.md`, `misc/FORGE.md`, `misc/MIMIC.md`, `misc/LIFETIME.md`, `misc/FORESIGHT.md`, `misc/GUIDE.md` |
 | `test/metrics/` | The times of each landed commit, which the gate writes. `loop metrics OUTPUT` joins them |
 
 ### The toolchain

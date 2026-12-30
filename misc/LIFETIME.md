@@ -272,6 +272,8 @@ A type that no door sees, such as a local class, gets its answer from one check 
 
 The design has two limits. The memory of PyTorch is foreign, so a descriptor gives its facts and no door of Crucible ends it. A std object has no record until it moves onto the base.
 
+`misc/FORESIGHT.md` describes how the sizes, the lives and the plans of these facts decide the place of each block before the program asks for it.
+
 ## Lives in the foundations
 
 - **Row:** the row of lives stands beside the effect row. The effect row states what the code does, and the row of lives states what must be alive. The join is the union, without each life that outlives a different life of the row.
