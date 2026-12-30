@@ -85,13 +85,14 @@ struct PageStepDoor {
     using BoxPlaces = core::IndexRange<kBoxesOfHeap>;
     using PlaceList = core::FixedList<BoxPlace, kBoxesOfHeap>;
 
-    // True when a slice of a slow heap with boxed runs can walk: a box of the heap has no runs or an answer
-    // after the call, and the thread made no call of the kernel.  It takes each served box back and leaves
-    // its answer in it (the late answer of foundation/alloc/RunBox.h).  A box that came back to the heap with
-    // no answer goes to the purger again, and when no purger serves it, it takes the one call of this slice.
-    // When the purger gives no answer for too long, the heap makes its own calls up to its next look.
-    // Complexity: O(1) for each box, and at most one call with the runs of its box.
-    [[nodiscard]] static bool can_walk_beside_boxes(HeapState& heap) noexcept {
+    // The way of a slice of a slow heap with boxed runs, or none when the slice does not walk.  It takes each
+    // served box back and leaves its answer in it (the late answer of foundation/alloc/RunBox.h).  A box that
+    // came back to the heap with no answer goes to the purger again, and when no purger serves it, it takes the
+    // one call of this slice.  A box with no runs or with an answer takes the runs of the walk.  When each box is
+    // full and the next slice is due, the slice makes a call of its own beside them (the bound there).  When the
+    // step has no rest and the purger gives no answer for too long, the heap makes its own calls up to its next
+    // look.  Complexity: O(1) for each box, and at most one call with the runs of its box.
+    [[nodiscard]] static core::Option<PageReturn> choose_way_beside_boxes(HeapState& heap) noexcept {
         HeapBoxes& boxes = heap.run_boxes_();
         RepairCount const now = present_repairs();
         bool has_free_box = false;
@@ -99,18 +100,24 @@ struct PageStepDoor {
             if (boxes.is_open_at(place) && !boxes.at(place).state().waits_for_purger(now)
                 && take_box_back(heap, place, now) == BoxReturn::unserved && !try_offer_box(heap, place, now)) {
                 return_box(heap, place);
-                return false;
+                return core::none;
             }
             has_free_box = has_free_box || !boxes.is_open_at(place);
         }
-        if (!heap.has_open_box_() || !boxes.waits_too_long(path_of(heap))) return has_free_box;
-        heap.pace_ = HeapPace::alone;
-        return false;
+        SlowPath const path = path_of(heap);
+        bool const has_rest = heap.page_cursor_.has_rest();
+        if (!has_rest && heap.has_open_box_() && boxes.waits_too_long(path)) {
+            heap.pace_ = HeapPace::alone;
+            return core::none;
+        }
+        if (has_free_box) return core::some(PageReturn::by_purger);
+        if (has_rest && boxes.is_slice_due(path)) return core::some(PageReturn::by_owner);
+        return core::none;
     }
 
-    // The same for a heap that makes its own calls.  So its open boxes come back, and the slice makes the
-    // call for one box that no purger served.  While a call of the purger holds a box, the slice makes
-    // none, because a take of this slow path could wait for that call too.  Complexity: the runs of the
+    // True when a slice of a heap that makes its own calls can walk.  Its open boxes come back, and the slice
+    // makes the call for one box that no purger served.  While a call of the purger holds a box, the slice
+    // makes none, because a take of this slow path could wait for that call too.  Complexity: the runs of the
     // boxes, and at most one call.
     [[nodiscard]] static bool can_walk_with_own_calls(HeapState& heap) noexcept {
         RepairCount const now = present_repairs();
@@ -217,10 +224,23 @@ struct PageStepDoor {
         PageCursor const rest = walk_chunks(heap, claimed, base, from, bound, host, found);
         if (found.has_next_) tell_due_pages_(claimed);
         give_back(heap, claimed, found);
+        if (heap.has_open_box_()) {
+            // The slice of a slow heap whose boxes are full (choose_way_beside_boxes).
+            heap.run_boxes_().spend_call(path_of(heap));
+            note_slices(heap, 1);
+        }
         return rest;
     }
 
 private:
+    // Tells the boxes that this slice did the work of so many slices with own calls (the bound of
+    // foundation/alloc/RunBox.h).  Such slices come at each whole count of the gap (run_page_slice_).
+    static void note_slices(HeapState& heap, std::uint32_t slices) noexcept {
+        constexpr std::uint32_t kGap = std::uint32_t{kPageSliceGap};
+        std::uint32_t const next = core::wrapping_add(path_of(heap).raw() / kGap, slices);
+        heap.run_boxes_().set_next_slice(SlowPath{core::wrapping_mul(next, kGap)});
+    }
+
     // A slice for the purger: it walks until each box is full, and each one has the runs and the pages of
     // the bound.  The chunks and the entries of the bound are for the whole slice.  The boxes go to the
     // purger after the walk, so each one tells if the step goes on after the slice.  When the purger ends
@@ -253,6 +273,8 @@ private:
             if (!rest.has_rest()) break;
         }
         if (has_next) tell_due_pages_(claimed);
+        // A walk that found no run is a slice too.
+        note_slices(heap, core::max(core::wrapping_narrow<std::uint32_t>(filled.size()), std::uint32_t{1}));
         RepairCount const now = present_repairs();
         for (BoxPlace const place : filled) {
             boxes.at(place).note_step_rest(rest.has_rest() ? StepRest::more_chunks : StepRest::none);
@@ -811,13 +833,18 @@ void HeapState::empty_boxes_() noexcept { detail::PageStepDoor::empty_boxes(*thi
 
 void HeapState::run_page_slice_(HeapPace pace) noexcept {
     std::uint32_t const epoch = alloc_root_.purge_epoch(claimed_());
-    PageReturn const way = pace == HeapPace::slow ? PageReturn::by_purger : PageReturn::by_owner;
+    PageReturn way = pace == HeapPace::slow ? PageReturn::by_purger : PageReturn::by_owner;
     bool can_walk = true;
     bool can_start = true;
     if (has_open_box_()) [[unlikely]] {
         // A step starts when each answer of the step before it is there.  Its first walk reads them.
-        can_walk = way == PageReturn::by_purger ? detail::PageStepDoor::can_walk_beside_boxes(*this)
-                                                : detail::PageStepDoor::can_walk_with_own_calls(*this);
+        if (way == PageReturn::by_owner) {
+            can_walk = detail::PageStepDoor::can_walk_with_own_calls(*this);
+        } else {
+            core::Option<PageReturn> chosen = detail::PageStepDoor::choose_way_beside_boxes(*this);
+            can_walk = chosen.is_some();
+            way = std::move(chosen).value_or(way);
+        }
         can_start = can_walk && !has_open_box_();
     }
     bool const is_start = can_start && !page_cursor_.has_rest() && epoch != page_epoch_;

@@ -27,8 +27,8 @@
 // Boxes of a heap
 //   A heap that makes its own calls gives the runs of one slice back at each slice.  A heap with one
 //   box waits for the purger in between, so its pages stay longer.  With two boxes, one slice finds
-//   the runs for both, and the pages go back in less time than with own calls, for each count of
-//   slow paths.
+//   the runs for both.  So a heap whose slow paths are spread out gives its pages back in less time than
+//   with own calls, and the bound holds for one whose slow paths come in a burst.
 //   The boxes lie in the tail of the slot of their heap (HeapBoxes), in a page that also holds the
 //   last bin stacks.  So they use no page more.  The zero bytes of a fresh slot are idle boxes with no
 //   run, so nothing writes a box before its first run.
@@ -37,10 +37,17 @@
 //   A box holds at most the pages of one call, kBoxCallPages.  So 32 MiB of free pages at most wait
 //   in the boxes of one heap, and for a process so much for each thread with a slow heap.  They are
 //   pages that the heap would keep up to its next slices.  Nothing bounds the sum for the process.
-//   A thread can have many slow paths between two looks of the purger and then sleep, and a purger can
-//   have no CPU.  With own calls, the heap gives its pages back in these slow paths.  So a heap whose
-//   purger gives no answer in kPathsToAnAnswer slow paths goes on alone up to its next look: it takes
-//   its boxes back, and it makes each call itself.
+//   A thread can have many slow paths between two looks of the purger and then sleep, and no other
+//   thread can walk its heap.  With own calls, the heap gives the runs of one slice back in each
+//   kPageSliceGap slow paths.  So each box that a slice fills stands for one slice with own calls.  When
+//   the slow paths of these slices went by and each box is still full, the heap gives the runs of its next
+//   slice back itself, and the boxes wait for the purger beside that call (HeapBoxes::is_slice_due).
+//   Thus a heap that sleeps after a burst keeps about what it would keep with own calls, and the pages of
+//   its boxes up to the next look of the purger.  A box has room for fewer runs than an own call, so a
+//   heap of many short runs keeps some of them longer.
+//   A purger can have no CPU.  So when a step has no rest and the purger gives no answer in
+//   kPathsToAnAnswer slow paths, the heap goes on alone up to its next look: it takes its boxes back,
+//   and it makes each call itself.
 //
 // Wait
 //   A take that needs a page of a box in a call waits for the rest of that call, of at most
@@ -48,13 +55,14 @@
 //   then depend on the moment of the call.  A take of a page of a box that no call holds takes the
 //   page back.  While the purger reads the runs of that box, the take waits for the end of the read,
 //   which is some instructions, and longer when the purger loses its CPU there.
-//   A slow path makes one call for the pages of its heap or waits for one, and never two.  One purger
-//   makes one call at a time.  The heap first cancels each box that no call holds, and then it waits
-//   for the others.  The ones that are still busy are all in the call that runs, because the purger
+//   A slow path makes at most one call for the pages of its heap, and it waits for at most one.  One
+//   purger makes one call at a time.  The heap first cancels each box that no call holds, and then it
+//   waits for the others.  The ones that are still busy are all in the call that runs, because the purger
 //   marks a box busy only when its next call has room for it.  After its call or its wait, the slow
 //   path offers no box again (HeapBoxes::is_call_spent), so no later call can hold a page that it
-//   needs.  A heap that makes its own calls makes none while a call of the purger holds a box, for the
-//   same reason.
+//   needs.  Only the call of a slice beside full boxes and a wait can come in one slow path, when the take
+//   behind the slice needs a page of the call that runs.  Each other slow path has one of the two, because
+//   a heap that took its boxes back makes no call while a call of the purger holds one of them.
 //   Nothing bounds the time of the wait.  The call takes about 2 ms on a quiet host.  While the
 //   kernel compacts the memory of the host, one call can take more than 100 ms.  The purger can also
 //   lose its CPU in the middle of the call, and the take waits for that time too.  With eight
@@ -175,8 +183,8 @@ using BoxPlace = ::foundation::core::Index<kBoxesOfHeap>;
 // 20 KiB (the check of foundation/alloc/HeapState.h).
 inline constexpr std::uint32_t kRunsOfBox = 48;
 
-// The slow paths in which a slow heap waits for an answer of the purger (the bound).  They hold 16 slices of
-// a page step.  A slow heap has fewer in 30 ms, and the purger looks many times in that time.
+// The slow paths in which a slow heap waits for an answer of the purger when its step has no rest (the bound).
+// A slow heap has fewer in 30 ms, and the purger looks many times in that time.
 inline constexpr std::uint32_t kPathsToAnAnswer = 64;
 
 // One box of the process in 32 bits: the owner entry of its heap, and its place in the heap.
@@ -654,11 +662,20 @@ public:
         return ::foundation::core::wrapping_sub(path.raw(), wait_path_.raw()) >= kPathsToAnAnswer;
     }
 
+    // The slow path in which a heap that makes its own calls would have its next slice (the bound).  The heap
+    // sets it when it puts runs into its boxes and when it gives runs back beside them.
+    constexpr void set_next_slice(SlowPath path) noexcept { slice_path_ = path; }
+    [[nodiscard]] constexpr bool is_slice_due(SlowPath path) const noexcept {
+        // The counts wrap, so a slow path that is behind the other one is less than half of the count of all behind.
+        return ::foundation::core::wrapping_sub(path.raw(), slice_path_.raw()) < std::uint32_t{1} << 31;
+    }
+
 private:
     // The open boxes and the ones with an answer.  No box is in both.
     BoxMarks open_{};
     BoxMarks answered_{};
-    std::uint8_t marks_padding_[6]{};
+    std::uint8_t marks_padding_[2]{};
+    SlowPath slice_path_{0};
     SlowPath call_path_{0};
     SlowPath wait_path_{0};
     RunBox boxes_[kBoxesOfHeap]{};

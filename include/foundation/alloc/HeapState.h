@@ -224,20 +224,22 @@
 //   gives a block back and takes one 100 times in a second has about 20 slow paths between
 //   two flips, so a slice holds many runs, and few slices end the step.  A slow path that
 //   sees a flip is an event, and an event runs one slice.  So a refill makes one call of the
-//   kernel for its pages or waits for one, and never two, when the kernel takes each run.  When it
+//   kernel for its pages at most, and it waits for one at most, when the kernel takes each run.  When it
 //   refuses a run, that run and each later one of the slice take a call of their own.  An event
 //   whose tick made a call for a box or waited for one had its call, so it runs no slice, and the
 //   take after it offers no box to the purger again.
-//   A slow heap makes no such call while a purger serves its boxes (foundation/alloc/RunBox.h).
+//   A slow heap leaves the calls to the purger that serves its boxes (foundation/alloc/RunBox.h).
 //   Its slice walks until each of its boxes is full, and the purger makes the calls.  A later
-//   slice reads the answer for a box first, and then it fills that box again.  A take of a page
+//   slice reads the answer for a box first, and then it fills that box again.  When a burst of slow
+//   paths comes before an answer, the later slices of it make their own calls, because the thread can
+//   sleep after the burst (the bound there).  A take of a page
 //   of a box with no answer takes that page out of it first, and it waits only for a call that
 //   runs already.  A chunk with such a page leaves the heap after the call, which the heap makes itself when the
 //   purger did not start it.  The end of a thread makes its own calls.  A busy heap does so too,
 //   because it has many slices between two looks of the purger, and its boxes would keep their
 //   pages.  A heap that turns busy takes its boxes back, and it makes the call for one of them at each
-//   slice.  When the purger gives no answer for too long, a slow heap does the same up to its next
-//   look, and its slices stay large (HeapPace::alone).
+//   slice.  When a step has no rest and the purger gives no answer for too long, a slow heap does the
+//   same up to its next look, and its slices stay large (HeapPace::alone).
 //   A thread can sleep after a task boundary, so the look there runs a slice also when a box has
 //   no answer.  A box that came back goes to the purger again then, and no page waits in it for the next
 //   slow path of the thread.
@@ -427,7 +429,7 @@ enum class HeapPace : std::uint8_t {
 
 // Who makes the call of a slice (the page steps).
 enum class PageReturn : std::uint8_t {
-    // The thread of the heap.  No box has runs then.
+    // The thread of the heap.  A box of a slow heap can wait for the purger beside this call.
     by_owner,
     // The purger for a slow heap whose boxes it serves, else the thread of the heap.
     by_purger,

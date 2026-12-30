@@ -57,6 +57,8 @@
 //   - Beside a purger that serves the boxes, a slow heap makes no call, and each look of the
 //     purger gives the runs of each box back, with one call for a full box.  The addresses stay the
 //     same with a purger that looks soon, late, or only up to the middle of the order.
+//   - While each box waits for the purger, the heap gives the next slices back itself.  So a thread that
+//     sleeps after a burst of slow paths keeps no more pages than with own calls.
 //   - With 100, 60, 40 and 10 slow paths a second, the free pages of a heap go back beside the
 //     purger of the process as soon as with own calls of the heap, in planted time.
 //   - A take of a page of a box keeps its bytes, for each kind of slab.  A chunk leaves the boxes
@@ -2191,9 +2193,9 @@ void bring_chunks_into_the_boxes(TestHeap& heap, Notes& notes, std::size_t count
         alloc::ChunkPageIndex::mask(offset >> alloc::kPageShift));
 }
 
-// A slow heap makes no call while a purger serves the boxes.  One slice fills each box, one call of the purger
-// gives the runs of one box back, and one look gives those of each box.  So the five boxes of the runs need
-// three looks.  The heap fills its boxes again only after a look.
+// A slow heap makes no call while a purger serves the boxes and no slice is due.  One slice fills each box, one
+// call of the purger gives the runs of one box back, and one look gives those of each box.  So the five boxes of
+// the runs need three looks.  The heap fills its boxes again only after a look.
 void purger_gives_the_runs_of_the_boxes_back(TestRunnerCtx const& test) {
     if (!has_large_slices()) return;
     run_with_notes([](TestHeap& heap, Notes& notes) noexcept {
@@ -2206,8 +2208,12 @@ void purger_gives_the_runs_of_the_boxes_back(TestRunnerCtx const& test) {
         std::size_t left = runs.count_left();
         constexpr std::size_t kRunsOfALook = alloc::kBoxesOfHeap * alloc::kRunsOfBox;
         for (std::size_t look = 0; look < 3; ++look) {
-            CRUCIBLE_TEST_ASSERT(inner, heap.count_waiting_boxes() == (look == 2 ? 1 : alloc::kBoxesOfHeap));
-            for (std::uint32_t path = 0; path < alloc::kPathsToAnAnswer / 2; ++path)
+            std::size_t const filled = look == 2 ? 1 : alloc::kBoxesOfHeap;
+            // The first slice after a look fills the boxes, and the next one finds them full and is not due.
+            for (std::uint64_t path = 0; path < alloc::kPageSliceGap && heap.count_waiting_boxes() == 0; ++path)
+                heap.run_flushed_slow_path();
+            CRUCIBLE_TEST_ASSERT(inner, heap.count_waiting_boxes() == filled);
+            for (std::uint64_t path = 0; path < alloc::kPageSliceGap; ++path)
                 heap.run_flushed_slow_path();
             CRUCIBLE_TEST_ASSERT(inner, runs.count_left() == left);
             alloc::BoxService service = alloc::BoxService::has_rest;
@@ -2222,7 +2228,6 @@ void purger_gives_the_runs_of_the_boxes_back(TestRunnerCtx const& test) {
             // The boxes tell the purger that the step goes on, while runs are left behind them.
             CRUCIBLE_TEST_ASSERT(inner, (service == alloc::BoxService::step_goes_on) == (left != 0));
             CRUCIBLE_TEST_ASSERT(inner, TestPurger::serve_boxes() == alloc::BoxService::found_none);
-            heap.run_slow_paths(2 * alloc::kPageSliceGap);
         }
         TestPurger::close_boxes();
         runs.end();
@@ -2317,9 +2322,10 @@ void busy_heap_beside_a_purger_makes_its_own_calls(TestRunnerCtx const& test) {
     pass(test, "  busy_heap_beside_a_purger_makes_its_own_calls: PASSED\n");
 }
 
-// A thread can have many slow paths before the purger looks, and then it sleeps.  So its heap waits for an answer
-// in kPathsToAnAnswer slow paths.  Then it takes its boxes back, and it makes one call for a box or for a slice
-// at a time, as fast as with no purger.  Each answer starts the wait again.
+// While each box waits for the purger, the heap gives the runs of one slice back in each kPageSliceGap slow paths.
+// It starts when the slow paths of the slices went by that the boxes stand for.  When the step has no rest, the
+// heap waits for an answer in kPathsToAnAnswer slow paths.  Then it takes its boxes back, and it makes one call
+// for each of them.
 void heap_with_no_answer_makes_its_own_calls(TestRunnerCtx const& test) {
     if (!has_large_slices()) return;
     run_with_notes([](TestHeap& heap, Notes& notes) noexcept {
@@ -2330,32 +2336,23 @@ void heap_with_no_answer_makes_its_own_calls(TestRunnerCtx const& test) {
         TestPurger::flip();
         TestHeap::end_task();
         fill_the_boxes(heap);
-        auto const run_quiet_paths = [&inner, &heap](std::uint32_t count) noexcept {
-            for (std::uint32_t path = 0; path < count; ++path)
-                heap.run_flushed_slow_path();
-            CRUCIBLE_TEST_ASSERT(inner, heap.count_waiting_boxes() == alloc::kBoxesOfHeap);
-        };
-        // One box comes back at a time, so the boxes are never empty.
-        for (std::size_t look = 0; look < 6; ++look) {
-            run_quiet_paths(alloc::kPathsToAnAnswer / 2);
-            TestPurger::serve_boxes();
-            CRUCIBLE_TEST_ASSERT(inner, heap.count_waiting_boxes() == alloc::kBoxesOfHeap - 1);
-        }
-        run_quiet_paths(alloc::kPathsToAnAnswer);
         std::size_t left = runs.count_left();
+        for (std::uint64_t path = 0; path < alloc::kPageSliceGap; ++path)
+            heap.run_flushed_slow_path();
+        CRUCIBLE_TEST_ASSERT(inner, runs.count_left() == left);
+        constexpr std::size_t kInTheBoxes = alloc::kBoxesOfHeap * alloc::kRunsOfBox;
         std::size_t most = 0;
         std::size_t paths = 0;
-        // Each slice gives the runs of one box or of one slice with own calls, and six slices more find that out.
-        std::size_t const enough = (left / alloc::kPageSlice.runs + 6) * alloc::kPageSliceGap;
+        // The slices of the rest, the wait, and one slice for each box.
+        std::size_t const slices = (left - kInTheBoxes) / alloc::kPageSlice.runs + 2 + alloc::kBoxesOfHeap;
+        std::size_t const enough = slices * alloc::kPageSliceGap + alloc::kPathsToAnAnswer;
         while (left != 0 && paths < enough) {
             heap.run_flushed_slow_path();
             std::size_t const after = runs.count_left();
             most = core::max(most, left - after);
             left = after;
             ++paths;
-            // One slice reads the last answer, a later one finds that the wait is too long, and the next one takes
-            // the boxes back.  The heap fills none of them again.
-            CRUCIBLE_TEST_ASSERT(inner, paths <= 2 * alloc::kPageSliceGap || heap.count_waiting_boxes() == 0);
+            CRUCIBLE_TEST_ASSERT(inner, left <= kInTheBoxes || heap.count_waiting_boxes() == alloc::kBoxesOfHeap);
         }
         CRUCIBLE_TEST_ASSERT(inner, left == 0 && most == alloc::kPageSlice.runs && !heap.has_open_box());
         CRUCIBLE_TEST_ASSERT(inner, TestPurger::serve_boxes() == alloc::BoxService::found_none);
@@ -2363,6 +2360,83 @@ void heap_with_no_answer_makes_its_own_calls(TestRunnerCtx const& test) {
         runs.end();
     });
     pass(test, "  heap_with_no_answer_makes_its_own_calls: PASSED\n");
+}
+
+// An answer for one box starts the wait for the other one again.
+void answer_starts_the_wait_again(TestRunnerCtx const& test) {
+    if (!has_large_slices()) return;
+    run_with_notes([](TestHeap& heap, Notes& notes) noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        settle_beside_a_purger(heap);
+        PageRuns runs{heap, notes, RunPlaces::runs_of_the_boxes};
+        fill_the_boxes(heap);
+        auto const run_paths = [&heap](std::uint32_t count) noexcept {
+            for (std::uint32_t path = 0; path < count; ++path)
+                heap.run_flushed_slow_path();
+        };
+        constexpr std::uint32_t kHalfOfTheWait = alloc::kPathsToAnAnswer / 2;
+        run_paths(kHalfOfTheWait);
+        CRUCIBLE_TEST_ASSERT(inner, heap.count_waiting_boxes() == alloc::kBoxesOfHeap);
+        TestPurger::serve_boxes();
+        run_paths(kHalfOfTheWait + 2 * alloc::kPageSliceGap);
+        CRUCIBLE_TEST_ASSERT(inner, heap.count_waiting_boxes() == alloc::kBoxesOfHeap - 1);
+        run_paths(kHalfOfTheWait + alloc::kPageSliceGap);
+        CRUCIBLE_TEST_ASSERT(inner, !heap.has_open_box() && runs.count_left() == 0);
+        TestPurger::close_boxes();
+        runs.end();
+    });
+    pass(test, "  answer_starts_the_wait_again: PASSED\n");
+}
+
+// Who makes the calls beside a burst.
+enum class Caller : std::uint8_t {
+    heap,
+    purger,
+};
+
+// The free runs that keep their frames after two bursts of slow paths, each one behind a flip.  The thread
+// sleeps after a burst, and only then the purger looks at the boxes.
+[[nodiscard]] std::size_t count_left_after_bursts(TestHeap& heap, Notes& notes, Caller caller,
+                                                  std::uint64_t paths) noexcept {
+    if (caller == Caller::purger) {
+        settle_beside_a_purger(heap);
+    } else {
+        heap.settle_slow();
+        heap.flush();
+        heap.step();
+        heap.step();
+    }
+    PageRuns runs{heap, notes, RunPlaces::each_second_page_of_32_mib};
+    TestPurger::flip();
+    TestHeap::end_task();
+    heap.step();
+    for (int burst = 0; burst < 2; ++burst) {
+        TestPurger::flip();
+        for (std::uint64_t path = 0; path < paths; ++path)
+            heap.run_flushed_slow_path();
+        if (caller == Caller::purger) TestPurger::serve_each_box();
+    }
+    std::size_t const left = runs.count_left();
+    if (caller == Caller::purger) TestPurger::close_boxes();
+    runs.end();
+    return left;
+}
+
+// A thread can have many slow paths in less time than the purger needs for its look, and then it sleeps.  Its heap
+// keeps no more pages than with own calls, apart from the runs that a box has no room for.
+void burst_before_a_sleep_gives_the_pages_back(TestRunnerCtx const& test) {
+    if (!has_large_slices()) return;
+    core::FixedArray<std::uint64_t, 4> const bursts{5, 12, 60, 200};
+    for (std::uint64_t const paths : bursts) {
+        run_with_notes([paths](TestHeap& heap, Notes& notes) noexcept {
+            std::size_t const with_own_calls = count_left_after_bursts(heap, notes, Caller::heap, paths);
+            std::size_t const with_a_purger = count_left_after_bursts(heap, notes, Caller::purger, paths);
+            // A burst fills each box one time, because the purger looks only behind it.
+            constexpr std::size_t kNoRoom = alloc::kBoxesOfHeap * (alloc::kPageSlice.runs - alloc::kRunsOfBox);
+            CRUCIBLE_TEST_ASSERT(test_ctx(), with_a_purger <= with_own_calls + 2 * kNoRoom);
+        });
+    }
+    pass(test, "  burst_before_a_sleep_gives_the_pages_back: PASSED\n");
 }
 
 // The takes of each page of a box end its runs, so the purger finds nothing in it.
@@ -2880,15 +2954,15 @@ void take_waits_for_the_end_of_a_call(TestRunnerCtx const& test) {
     pass(test, "  take_waits_for_the_end_of_a_call: PASSED\n");
 }
 
-// A heap that makes its own calls makes none while a call of the purger holds one of its boxes, because a take
-// of the same slow path could wait for that call too.  After the end of the call, it goes on.  The case is a
-// child, as the one before it.
+// A heap that took its boxes back makes no call while a call of the purger holds one of them, because a take of the
+// same slow path could wait for that call too.  After the end of the call, it goes on.  The step has no rest, so
+// no slice is due.  The case is a child, as the one before it.
 void heap_makes_no_call_beside_the_call_of_its_box(TestRunnerCtx const& test) {
     if (!has_large_slices()) return;
     run_in_child(test, [](TestHeap& heap, Notes& notes) noexcept {
         TestRunnerCtx const inner = test_ctx();
         settle_beside_a_purger(heap);
-        PageRuns const runs{heap, notes, RunPlaces::more_than_the_boxes};
+        PageRuns const runs{heap, notes, RunPlaces::runs_of_the_boxes};
         fill_the_boxes(heap);
         alloc::AddressWord const box = heap.start_box_call();
         std::size_t const left = runs.count_left();
@@ -3552,6 +3626,8 @@ int main() {
     look_tells_of_each_of_its_boxes(test);
     busy_heap_beside_a_purger_makes_its_own_calls(test);
     heap_with_no_answer_makes_its_own_calls(test);
+    answer_starts_the_wait_again(test);
+    burst_before_a_sleep_gives_the_pages_back(test);
     takes_of_each_page_empty_the_box(test);
     takes_of_each_page_empty_both_boxes(test);
     take_settles_the_box(test);
