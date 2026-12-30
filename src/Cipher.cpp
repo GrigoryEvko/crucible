@@ -137,9 +137,11 @@ private:
 // file for the process, so each next append and each next open of a store on
 // the file gives the step poisoned.  A frame that is damaged with data after
 // it refuses the mint with the step corrupt, and the append writes nothing.
+// A record that would take the file past most, the bound of its reader, gives
+// the step log_size and writes nothing.
 //
-// Write-tmp-and-rename is the alternative and it loses here: logs grow
-// without bound and a rename does not compose with an append.  A crash can
+// Write-tmp-and-rename is the alternative and it loses here: logs grow to many
+// megabytes and a rename does not compose with an append.  A crash can
 // tear a record, and the read of the framed log skips a torn last frame.
 // The commit of a torn record did not happen, and HEAD did not move, because
 // a commit writes HEAD only after its log record is durable.
@@ -149,16 +151,21 @@ private:
 // Unit only when the record bytes and the entry of the file are durable.
 template <class Ctx>
 [[nodiscard]] ::fixy::Result<::fixy::Unit, ::fixy::fs::DurableFault>
-append_entry_at_(Ctx const& ctx, ::fixy::fs::DirectoryHandle const& dir, EntryName name,
-                 ::fixy::TextView record) noexcept {
+append_entry_at_(Ctx const& ctx, ::fixy::fs::DirectoryHandle const& dir, EntryName name, ::fixy::TextView record,
+                 ::fixy::ByteCount most) noexcept {
     return ::fixy::fs::mint_framed_log_at(ctx, dir.ref(), name.text())
-        .and_then([&ctx, record](::fixy::fs::FramedLog log) noexcept {
-            return ::fixy::fs::append_frame(ctx, std::move(log), record);
+        .and_then([&ctx, record, most](::fixy::fs::FramedLog log) noexcept {
+            return ::fixy::fs::append_frame(ctx, std::move(log), record, most);
         })
         .map([&ctx](::fixy::fs::FramedLog log) noexcept {
             ::fixy::fs::close_framed_log(ctx, std::move(log));
             return ::fixy::Unit{};
         });
+}
+
+// True when fault is the refusal of an append that would take its file past its bound.
+[[nodiscard]] bool is_full_(::fixy::fs::DurableFault const& fault) noexcept {
+    return fault.step == ::fixy::fs::DurableStep::log_size;
 }
 
 // True when fault is the refusal of a poisoned log.
@@ -778,8 +785,9 @@ Cipher::PersistResult Cipher::persist_session_events_(FileCtx const& file_ctx, O
                 CRUCIBLE_TRY(_, check_stored_batch());
             }
         }
-        return append_entry_at_(ctx, session_dir, EntryName{"index"}, index_line)
+        return append_entry_at_(ctx, session_dir, EntryName{"index"}, index_line, ::fixy::ByteCount{MAX_INDEX_BYTES})
             .map_err([](::fixy::fs::DurableFault fault) noexcept -> PersistError {
+                if (is_full_(fault)) return PersistRefusal::index_full;
                 if (is_poisoned_(fault)) return PersistRefusal::index_poisoned;
                 return is_damaged_(fault) ? PersistRefusal::index_damaged : PersistRefusal::index_append_failed;
             });
@@ -1272,8 +1280,10 @@ Cipher::CommitResult Cipher::advance_head(FileCtx const& file_ctx, OpenView cons
         ::fixy::join_text<64>(::fixy::DecimalText{step_id.raw()}, ::fixy::TextLiteral{","}, hash_digits,
                               ::fixy::TextLiteral{","}, ::fixy::DecimalText{order.raw()});
     const ::fixy::TextView log_line = record.view();
-    const ::fixy::Result<::fixy::Unit, ::fixy::fs::DurableFault> appended = with_file_ctx_(
-        file_ctx, [&](auto ctx) { return append_entry_at_(ctx, root_directory_, EntryName{"log"}, log_line); });
+    const ::fixy::Result<::fixy::Unit, ::fixy::fs::DurableFault> appended = with_file_ctx_(file_ctx, [&](auto ctx) {
+        return append_entry_at_(ctx, root_directory_, EntryName{"log"}, log_line, ::fixy::ByteCount{MAX_LOG_BYTES});
+    });
+    if (appended.is_err_and(is_full_)) return ::fixy::err(CommitError::log_full);
     if (appended.is_err()) {
         return ::fixy::err(appended.is_err_and(is_poisoned_) ? CommitError::log_poisoned : CommitError::log_append);
     }
@@ -1455,6 +1465,8 @@ Cipher::CommitResult Cipher::advance_head(FileCtx const& file_ctx, OpenView cons
         case PersistRefusal::index_damaged:
             return ::fixy::TextView{"the index of the session holds a damage and does not end with a whole line, or "
                                     "its header is damaged, so the append keeps each byte of it and writes no line"};
+        case PersistRefusal::index_full:
+            return ::fixy::TextView{"the index of the session holds the most bytes that a load reads"};
         default:
             ::fixy::unreachable();
     }

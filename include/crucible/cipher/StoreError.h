@@ -83,6 +83,10 @@ enum class StoreCommitError : std::uint8_t {
     // Another store or an earlier open of this one made the object.  The commit writes
     // nothing and takes no place.
     object_of_another_store,
+    // The log has no room for one more record below Cipher::MAX_LOG_BYTES.  An open reads
+    // no longer log, so the commit writes nothing, and the next open has each commit
+    // before it.  The commit takes its place, as a failed append does.
+    log_full,
 };
 
 // The text of a reason, for a report to a person.
@@ -104,6 +108,8 @@ enum class StoreCommitError : std::uint8_t {
             return ::fixy::TextView{"the process is a child after a fork, and its parent owns the store"};
         case StoreCommitError::object_of_another_store:
             return ::fixy::TextView{"another store, or an earlier open of this one, made the object"};
+        case StoreCommitError::log_full:
+            return ::fixy::TextView{"the log of the store holds the most bytes that an open reads"};
         default:
             ::fixy::unreachable();
     }

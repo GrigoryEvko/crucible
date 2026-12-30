@@ -219,7 +219,8 @@ public:
     // the log is at most 74 bytes, so the log holds more than three million
     // commits.  A longer log, a read error, and a host with no memory
     // for the log each refuse the open with OpenError::log_unreadable, so the
-    // store never opens on a part of its log.
+    // store never opens on a part of its log.  A commit that would make the log
+    // longer gives CommitError::log_full, so no commit closes the store.
     static constexpr std::size_t MAX_LOG_BYTES = std::size_t{256} << 20;
 
     // The largest index of the batches of one session that a load of its
@@ -228,7 +229,8 @@ public:
     // batches.  A longer index, whose bytes the load does not read, a read
     // error, and a host with no memory for the index each refuse the load
     // with IndexRead::refused and no event, so the load never gives the
-    // events of a part of the index.
+    // events of a part of the index.  A persist that would make the index longer
+    // gives PersistRefusal::index_full.
     static constexpr std::size_t MAX_INDEX_BYTES = std::size_t{256} << 20;
 
     // The count of the bytes of the header of the payload of a session-event
@@ -380,6 +382,10 @@ public:
         // the next line starts, so it writes nothing.  The batch file is in
         // the store, and no line names it.
         index_damaged,
+        // The index of the session has no room for one more line below
+        // MAX_INDEX_BYTES.  A load reads no longer index, so the persist writes no
+        // line.  The batch file is in the store, and no line names it.
+        index_full,
     };
 
     // The text of a refusal, for a report to a person.

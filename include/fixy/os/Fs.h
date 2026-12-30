@@ -3725,8 +3725,9 @@ concept DurableWritable = std::is_same_v<State, durable_state::Open> || std::is_
 // frame_size and log_size are the refusals of a framed log (the framed log).
 // format gives ebadmsg for a file of another form, and eopnotsupp for a log of a
 // later version.  log_size is the refusal of a read past damage for a log above
-// the bound of its caller.  keep gives eopnotsupp: the file system has neither a rename
-// that keeps an entry nor hard links, so no keep commit passes on it.
+// the bound of its caller, and of an append that would take a log past it.  keep gives
+// eopnotsupp: the file system has neither a rename that keeps an entry nor hard links, so
+// no keep commit passes on it.
 enum class DurableStep : std::uint8_t {
     open,
     owner,
@@ -4831,6 +4832,9 @@ inline constexpr std::size_t kMaxFramePayload = 4096;
 // The largest frame.
 inline constexpr std::size_t kMaxFrameBytes = kMaxFramePayload + kFrameOverheadBytes;
 
+// The bound of an append of a caller that bounds no log (append_frame).
+inline constexpr ::foundation::core::ByteCount kNoLogBound{::foundation::core::max_of<std::size_t>};
+
 // What a read of a framed log found: the end of the last whole frame that it
 // gave to its visit, and the count of the bytes of the torn tail after it.  The
 // count is zero for a log with no torn tail and for a read that its visit
@@ -5193,8 +5197,8 @@ public:
     // the frame from the offset of its checksum.  The append refuses such a
     // file with the step corrupt and writes nothing.
     template <class Ctx, FramePayload Payload>
-    [[nodiscard]] static ::foundation::core::Result<FramedLog, DurableFault> append_(Ctx const& ctx, FramedLog&& log,
-                                                                                     Payload payload) noexcept {
+    [[nodiscard]] static ::foundation::core::Result<FramedLog, DurableFault>
+    append_(Ctx const& ctx, FramedLog&& log, Payload payload, ::foundation::core::ByteCount most) noexcept {
         namespace core = ::foundation::core;
         using ::foundation::os::Errno;
         FileOffset const at = log.next_;
@@ -5203,6 +5207,13 @@ public:
             close_log(ctx, std::move(inner));
             Errno const error = payload.size() == 0 ? Errno::einval : Errno::efbig;
             return core::err(DurableFault{DurableStep::frame_size, error, at});
+        }
+        // The end of the frame without the header, as is_above_ counts the bytes.
+        std::uint64_t const frames_end =
+            core::bit_cast<std::uint64_t>(at.raw()) - kFramedLogHeaderBytes + payload.size() + kFrameOverheadBytes;
+        if (frames_end > most.raw()) {
+            close_log(ctx, std::move(inner));
+            return core::err(DurableFault{DurableStep::log_size, Errno::efbig, at});
         }
         core::Result<FileOffset, Errno> sized = log_size(ctx, inner);
         Errno const size_failure = failure_of_(sized);
@@ -5799,11 +5810,17 @@ mint_framed_log_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core:
 // payload of no byte, or of more than kMaxFramePayload bytes, gives the step
 // frame_size with no write.  A file that a second writer grew gives the step
 // corrupt with no write.  An error ends the log and gives its fault.
+//
+// most bounds the bytes of the frames of the log, as the bound of
+// read_frames_past_damage_at does.  An append that would take the log past most
+// gives the step log_size with no write, so a reader with the same bound reads
+// each log that the append gives back.
 template <eff::IsCtx Ctx>
     requires CtxFitsLogAppend<Ctx>
 [[nodiscard]] inline ::foundation::core::Result<FramedLog, DurableFault>
-append_frame(Ctx const& ctx, FramedLog&& log, ::foundation::core::View<std::byte const> payload) noexcept {
-    return detail::FramedLogDoor::append_(ctx, std::move(log), payload);
+append_frame(Ctx const& ctx, FramedLog&& log, ::foundation::core::View<std::byte const> payload,
+             ::foundation::core::ByteCount most = kNoLogBound) noexcept {
+    return detail::FramedLogDoor::append_(ctx, std::move(log), payload, most);
 }
 
 // Appends the characters of text to log as one frame (the framed log), as
@@ -5811,8 +5828,9 @@ append_frame(Ctx const& ctx, FramedLog&& log, ::foundation::core::View<std::byte
 template <eff::IsCtx Ctx>
     requires CtxFitsLogAppend<Ctx>
 [[nodiscard]] inline ::foundation::core::Result<FramedLog, DurableFault>
-append_frame(Ctx const& ctx, FramedLog&& log, ::foundation::core::TextView text) noexcept {
-    return detail::FramedLogDoor::append_(ctx, std::move(log), text);
+append_frame(Ctx const& ctx, FramedLog&& log, ::foundation::core::TextView text,
+             ::foundation::core::ByteCount most = kNoLogBound) noexcept {
+    return detail::FramedLogDoor::append_(ctx, std::move(log), text, most);
 }
 
 // Closes log (the framed log).

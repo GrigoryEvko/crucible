@@ -570,6 +570,39 @@ constexpr std::size_t kLargeLogBytes = kLargeFrameAt + kLargePayload + fs::kFram
     return 0;
 }
 
+// The bound of an append counts the frames with no header, as the bound of the read
+// past a damage does.  A frame that ends at the bound passes, and the read with that
+// bound gives it.  With one byte less, the append gives log_size and writes nothing.
+[[nodiscard]] int check_refuses_an_append_past_its_bound() {
+    fs::TemporaryDirectory const dir = make_owner();
+    if (append_texts(dir, "log", kOne).is_err()) return 191;
+    std::int64_t const size = file_size_of(dir, "log");
+    std::size_t const whole = fixy::narrow<std::size_t>(frame_bytes(kOne) + frame_bytes(kTwo)).expect("a small size");
+    auto const append_two = [&dir](std::size_t most) {
+        return fs::mint_framed_log_at(kCtx, dir.ref(), "log")
+            .and_then([most](fs::FramedLog log) noexcept {
+                return fs::append_frame(kCtx, std::move(log), kTwo, fixy::ByteCount{most});
+            })
+            .map([](fs::FramedLog log) noexcept {
+                fs::close_framed_log(kCtx, std::move(log));
+                return fixy::Unit{};
+            });
+    };
+    bool const is_refused = append_two(whole - 1).is_err_and([](fs::DurableFault const& fault) {
+        return fault.step == fs::DurableStep::log_size && fault.error == Errno::efbig;
+    });
+    if (!is_refused) return 192;
+    if (file_size_of(dir, "log") != size) return 193;
+    if (append_two(whole).is_err()) return 194;
+    bool const is_read = fs::read_frames_past_damage_at(
+                             kCtx, dir.ref(), "log", fixy::ByteCount{whole},
+                             [](fixy::View<std::byte const>) noexcept { return ::foundation::os::Visit::proceed; })
+                             .is_ok();
+    if (!is_read) return 195;
+    if (!holds_texts(dir, "log", "one|two|")) return 196;
+    return 0;
+}
+
 // A second writer that grows the file of an open log moves the next frame
 // from the offset of its checksum.  The append refuses the file with the step
 // corrupt, and writes nothing.
@@ -694,6 +727,7 @@ int main() {
     count_case(check_opens_a_header_of_zeros());
     count_case(check_refuses_damage_in_the_middle());
     count_case(check_refuses_a_payload_out_of_size());
+    count_case(check_refuses_an_append_past_its_bound());
     count_case(check_refuses_a_second_writer());
     count_case(check_reads_the_header());
     count_case(check_recovers_a_writer_that_ends());

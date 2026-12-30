@@ -21,11 +21,13 @@
 #include "scratch_dir.h"
 
 #include <crucible/Cipher.h>
+#include <crucible/Serialize.h>
 #include <fixy/Core.h>
 #include <fixy/check/Check.h>
 #include <fixy/os/Fs.h>
 #include <fixy/os/Process.h>
 #include <fixy/session/EventLog.h>
+#include <foundation/core/KeyedHash.h>
 #include <foundation/os/PathText.h>
 
 #include <cstddef>
@@ -374,6 +376,107 @@ void test_a_cut_index_line(fs::TemporaryDirectory const& scratch) {
     const LoadedSession past_ceiling = load_session(cipher);
     CRUCIBLE_TEST_ASSERT(kTest, past_ceiling.event_count == 0
                                     && past_ceiling.account.index_read == crucible::cipher::IndexRead::refused);
+}
+
+using FrameBytes = ::fixy::FixedList<std::byte, 64>;
+
+// Appends byte to bytes.  A frame that does not fit the list ends the test.
+void append_byte(FrameBytes& bytes, std::byte byte) { CRUCIBLE_TEST_ASSERT(kTest, bytes.append(byte).is_ok()); }
+
+// Appends the count low bytes of value to bytes, the low byte first.
+void append_word(FrameBytes& bytes, std::uint64_t value, std::size_t count) {
+    for (std::size_t index = 0; index < count; ++index) {
+        append_byte(bytes, ::fixy::bit_cast<std::byte>(::fixy::wrapping_narrow<std::uint8_t>(value >> (8U * index))));
+    }
+}
+
+// Appends the characters of text to bytes.
+void append_text(FrameBytes& bytes, ::fixy::TextView text) {
+    for (const char letter : text) {
+        append_byte(bytes, ::fixy::bit_cast<std::byte>(letter));
+    }
+}
+
+// The whole frame of payload at the byte offset of a framed log, from the format that
+// fixy/os/Fs.h states: the length, the payload, the length, and the first 8 bytes of the
+// keyed hash of the offset, the length and the payload.  No public door makes such a
+// frame, because an append reads the file first.
+[[nodiscard]] FrameBytes frame_at(std::uint64_t offset, ::fixy::TextView payload) {
+    FrameBytes message{};
+    append_word(message, offset, 8);
+    append_word(message, payload.size(), 4);
+    append_text(message, payload);
+    const auto digest = ::foundation::core::keyed_hash(
+                            crucible::detail_ser::key_of_text("fixy::fs framed log checksum v01"), message.view())
+                            .bytes();
+    FrameBytes frame{};
+    append_word(frame, payload.size(), 4);
+    append_text(frame, payload);
+    append_word(frame, payload.size(), 4);
+    for (const std::byte byte : digest.view().window(0, 8).expect("a digest holds 32 bytes")) {
+        append_byte(frame, byte);
+    }
+    return frame;
+}
+
+// Puts a whole frame into the file name under dir, so that the frames of the file end
+// at the byte frames_end.  The bytes before the frame are a hole of the file.  A mint of
+// the log reads only the last frame when it is whole, so it takes the file as a log of
+// that length.
+void put_last_frame(fs::DirectoryHandle const& dir, ::fixy::CText name, std::size_t frames_end) {
+    using WriteAppend = ::fixy::atom::fs::mode<fs::open_mode::WriteAppend>;
+    constexpr ::fixy::TextView kPayload{"the last frame"};
+    const std::size_t at = fs::kFramedLogHeaderBytes + frames_end - kPayload.size() - fs::kFrameOverheadBytes;
+    const FrameBytes frame = frame_at(at, kPayload);
+    CRUCIBLE_TEST_ASSERT(kTest, frame.size() == kPayload.size() + fs::kFrameOverheadBytes);
+    const fs::FileOf<WriteAppend> file =
+        fs::mint_file_at<WriteAppend>(kTest, dir.ref(), name).expect("the test opens the log").consume();
+    CRUCIBLE_TEST_ASSERT(
+        kTest,
+        fs::set_file_size(kTest, file.ref(), fs::FileOffset{::fixy::saturating_narrow<std::int64_t>(at)}).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, fs::write_full(kTest, file.ref(), frame.view()).is_ok());
+}
+
+// The size of the file name under dir.
+[[nodiscard]] std::int64_t size_of(fs::DirectoryHandle const& dir, ::fixy::CText name) {
+    const fs::FileOf<fs::read_only> file =
+        fs::mint_file_at<fs::read_only>(kTest, dir.ref(), name).expect("the test opens the file").consume();
+    return fs::file_size(kTest, file.ref()).expect("the file gives its size").raw();
+}
+
+// A log with room for one more record takes one commit.  The next commit gives log_full
+// and writes no byte, because the next open would refuse a longer log and each commit in
+// it.  An index with no room gives index_full to a persist.
+void test_a_full_log_takes_no_commit(fs::TemporaryDirectory const& scratch) {
+    constexpr std::int64_t kFullSize = fs::kFramedLogHeaderBytes + Cipher::MAX_LOG_BYTES;
+    Cipher cipher = open_store(scratch, "full");
+    const auto view = cipher.mint_open_view(kTest);
+    commit(cipher, 1, 1);
+    const fs::DirectoryHandle dir = open_directory(scratch, "full");
+    put_last_frame(dir, "log", Cipher::MAX_LOG_BYTES - kSmallRecord);
+    commit(cipher, 2, 2);
+    CRUCIBLE_TEST_ASSERT(kTest, size_of(dir, "log") == kFullSize);
+    CRUCIBLE_TEST_ASSERT(kTest, cipher.record_event(kTest, view, object_of(cipher, 3), StepId{3})
+                                    .is_err_and([](Cipher::CommitError const& error) {
+                                        return error == Cipher::CommitError::log_full;
+                                    }));
+    CRUCIBLE_TEST_ASSERT(kTest, cipher.head() == hash_of(2) && size_of(dir, "log") == kFullSize);
+
+    ::fixy::session::PersistedSessionEventLog log{cipher_session_log::kSession};
+    cipher_session_log::record_ticks(kTest, kTest.cap().alloc, log, 10);
+    const auto persist = [&](std::uint64_t first, std::uint64_t last) {
+        return cipher.persist_session_events(kTest, view, kTest.cap().alloc, log,
+                                             Cipher::SessionEventWindow{.first = StepId{first}, .last = StepId{last}});
+    };
+    CRUCIBLE_TEST_ASSERT(kTest, persist(1, 5).is_ok());
+    ::foundation::os::PathText<64> path{};
+    path.append(::fixy::TextView{"full/session_events/"}).expect("the path of the session fits its text");
+    path.append_hex<16>(cipher_session_log::kSession.raw()).expect("the path of the session fits its text");
+    put_last_frame(open_directory(scratch, path.c_text()), "index", Cipher::MAX_INDEX_BYTES);
+    CRUCIBLE_TEST_ASSERT(kTest, persist(6, 10).is_err_and([](Cipher::PersistError const& error) {
+        return error.match([](Cipher::PersistRefusal refusal) { return refusal == Cipher::PersistRefusal::index_full; },
+                           [](crucible::LoadError) { return false; });
+    }));
 }
 
 // The report of a child that runs body.
@@ -841,6 +944,7 @@ int main() {
     test_a_log_of_zeros_opens(scratch);
     test_a_log_past_the_ceiling_refuses_the_open(scratch);
     test_a_cut_index_line(scratch);
+    test_a_full_log_takes_no_commit(scratch);
     test_the_owner_goes_on_past_a_damage(scratch);
     test_the_door_beside_an_owner(scratch);
     test_the_count_holds_a_rotten_last_record(scratch);
