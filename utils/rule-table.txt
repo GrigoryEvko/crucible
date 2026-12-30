@@ -1640,7 +1640,7 @@ witness <fixy/CyclicBuffer.h> deleted | foundation::core::CyclicBufferFrameKeyDo
 witness <foundation/core/Columns.h> deleted | foundation::core::ColumnsFrameKeyDoor | foundation::core::ColumnsFrameKeyDoor{}
 witness <foundation/core/Paired.h> deleted | foundation::core::PairedFrameKeyDoor | foundation::core::PairedFrameKeyDoor{}
 witness <foundation/core/Columns.h> private | foundation::core::ColumnsView<int> | foundation::core::ColumnsView<int>{forge::rvalue<foundation::core::Record<foundation::core::View<int const>>>()}
-witness <foundation/core/Columns.h> private | foundation::core::HeapColumns<int> | foundation::core::HeapColumns<int>{forge::rvalue<foundation::core::Record<foundation::core::HeapArray<int>>>()}
+witness <foundation/core/Columns.h> private | foundation::core::HeapColumnsOf<foundation::core::Alloc, int> | foundation::core::HeapColumnsOf<foundation::core::Alloc, int>{forge::rvalue<foundation::core::Record<foundation::core::HeapArray<int>>>()}
 witness <foundation/core/Columns.h> private | foundation::core::ColumnRows<forge::brand, int> | foundation::core::ColumnRows<forge::brand, int>{forge::rvalue<foundation::core::ColumnsView<int>>()}
 witness <foundation/AlignedBytes.h> deleted | foundation::core::AlignedBytesFrameKeyDoor | foundation::core::AlignedBytesFrameKeyDoor{}
 witness <foundation/core/Array.h> deleted | foundation::core::ArrayFrameKeyDoor | foundation::core::ArrayFrameKeyDoor{}
@@ -1730,11 +1730,11 @@ witness <foundation/core/FixedHeapArray.h> no-match | foundation::core::FixedHea
 # A GrowText has no constructor from a pointer, so the destructor frees only
 # storage that an append allocated.  Its one constructor is private, and its
 # mint is its friend, so each one comes through its mint.
-witness <foundation/core/Grow.h> no-match | foundation::core::GrowText | foundation::core::GrowText{forge::rvalue<char*>(), forge::rvalue<unsigned long>()}
+witness <foundation/core/Grow.h> no-match | foundation::core::GrowTextOf<foundation::core::Alloc> | foundation::core::GrowTextOf<foundation::core::Alloc>{forge::rvalue<char*>(), forge::rvalue<unsigned long>()}
 # A HeapText has no constructor from a pointer either.  Its one constructor
 # is private, and freeze is its friend, so each HeapText comes from the
 # freeze of a GrowText.
-witness <foundation/core/Grow.h> no-match | foundation::core::HeapText | foundation::core::HeapText{forge::rvalue<char*>(), forge::rvalue<unsigned long>()}
+witness <foundation/core/Grow.h> no-match | foundation::core::HeapTextOf<foundation::core::Alloc> | foundation::core::HeapTextOf<foundation::core::Alloc>{forge::rvalue<char*>(), forge::rvalue<unsigned long>()}
 # A SegmentList has no constructor from a pointer, so the destructor frees only
 # segments that an append allocated.  Its public constructors give the empty
 # list and take a list by move.

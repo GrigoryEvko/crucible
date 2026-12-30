@@ -79,6 +79,7 @@
 #include <foundation/core/Side.h>
 #include <foundation/core/SlotMap.h>
 #include <foundation/core/SmallList.h>
+#include <foundation/core/Storage.h>
 #include <foundation/core/StorageFloat.h>
 #include <foundation/core/Strided.h>
 #include <foundation/core/Text.h>
@@ -128,7 +129,9 @@ using ::foundation::core::freeze;
 using ::foundation::core::grow_refusal_of;
 using ::foundation::core::GrowRefusal;
 using ::foundation::core::GrowText;
+using ::foundation::core::GrowTextOf;
 using ::foundation::core::HeapText;
+using ::foundation::core::HeapTextOf;
 using ::foundation::core::HexText;
 using ::foundation::core::join_text;
 using ::foundation::core::mint_c_text;
@@ -200,6 +203,12 @@ using ::foundation::core::LendCount;
 using ::foundation::core::LendCountStep;
 using ::foundation::core::LendWord;
 using ::foundation::core::NoLendCount;
+
+// The words of an owner in a class, which say when its block ends (the owner of a member
+// of foundation/core/Storage.h).
+using ::foundation::core::HandedOn;
+using ::foundation::core::UntilReplaced;
+using ::foundation::core::WithHolder;
 
 using ::foundation::core::Box;
 using ::foundation::core::box_word_key;
@@ -329,6 +338,7 @@ using ::foundation::core::Full;
 using ::foundation::core::HeapArray;
 using ::foundation::core::HeapBitSet;
 using ::foundation::core::HeapColumns;
+using ::foundation::core::HeapColumnsOf;
 using ::foundation::core::HeapCount;
 using ::foundation::core::Index;
 using ::foundation::core::index;

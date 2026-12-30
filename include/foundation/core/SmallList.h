@@ -109,9 +109,10 @@ concept SmallListElement = OwnedElement<T> && detail::ByteCopyElement<T> && alig
 template <class T, std::size_t Inline>
 concept SmallListInline = IndexCount<Inline> && ViewExtent<T, Inline>;
 
-// Place is the type of the token of the heap storage (the place of
+// Place is the type of the token of the heap storage, or the word of a member that tells
+// when the storage ends (the place and the owner of a member of
 // foundation/core/Storage.h).
-template <class T, std::size_t Inline, StoragePlace Place = Alloc>
+template <class T, std::size_t Inline, OwnerPlace Place = Alloc>
     requires SmallListElement<T> && SmallListInline<T, Inline>
 class SmallList;
 
@@ -135,7 +136,7 @@ private:
     unsigned char bytes_[small_slot_bytes_<T, Inline>];
 
     // Only a list of a SmallListState reaches a slot.
-    template <class Element, std::size_t Count, StoragePlace Place>
+    template <class Element, std::size_t Count, OwnerPlace Place>
         requires SmallListElement<Element> && SmallListInline<Element, Count>
     friend class ::foundation::core::SmallList;
 
@@ -232,11 +233,13 @@ template <class T, std::size_t Inline, StoragePlace Place = Alloc>
 [[nodiscard]] constexpr SmallList<T, Inline, Place>
 mint_small_list(Quantity<unit::Element, std::size_t> maximum) noexcept;
 
-template <class T, std::size_t Inline, StoragePlace Place>
+template <class T, std::size_t Inline, OwnerPlace Place>
     requires SmallListElement<T> && SmallListInline<T, Inline>
 class [[nodiscard]][[= ::foundation::lifetime::no_start_over_bytes{}]] SmallList final
-    : public OwnerCore<detail::owner::SmallListState<T, Inline, Place>, SmallList<T, Inline, Place>> {
-    using State = detail::owner::SmallListState<T, Inline, Place>;
+    : public OwnerCore<detail::owner::SmallListState<T, Inline, detail::block_place_t<Place>>,
+                       SmallList<T, Inline, Place>> {
+    using BlockPlace = detail::block_place_t<Place>;
+    using State = detail::owner::SmallListState<T, Inline, BlockPlace>;
     using Core = OwnerCore<State, SmallList>;
     // The key of the run, for the frame door lend_frame_run_, a friend.
     using Core::run_key_;
@@ -256,7 +259,7 @@ class [[nodiscard]][[= ::foundation::lifetime::no_start_over_bytes{}]] SmallList
     // the capacity, and it is below the maximum.  The elements are trivially
     // copyable, so one copy of bytes moves them.  Complexity: one allocation
     // and O(size()) bytes.
-    [[gnu::cold, gnu::noinline]] void grow_(detail::PlaceRight<Place> right) noexcept {
+    [[gnu::cold, gnu::noinline]] void grow_(detail::PlaceRight<BlockPlace> right) noexcept {
         using Facts = typename State::facts;
         State& state = this->state_;
         std::size_t const count = state.count;
@@ -289,13 +292,19 @@ public:
 
     // The core of foundation/core/Owner.h gives the moves and the end of a
     // list.  A move copies the bytes of the inline elements.
-    constexpr SmallList(SmallList&&) noexcept = default;
-    constexpr SmallList& operator=(SmallList&&) noexcept = default;
+    constexpr SmallList(SmallList&&) noexcept
+        requires(!StayingPlace<Place>)
+    = default;
+    constexpr SmallList& operator=(SmallList&&) noexcept
+        requires(!StayingPlace<Place>)
+    = default;
 
     SmallList(SmallList const&) = delete("a copy of a SmallList past its inline slots allocates, and no allocation "
                                          "capability shows at a copy");
     SmallList& operator=(SmallList const&) = delete("a copy of a SmallList past its inline slots allocates, and no "
                                                     "allocation capability shows at a copy");
+
+    CRUCIBLE_OWNER_OF_A_MEMBER(SmallList, SmallList<T, Inline, End>);
 
     [[nodiscard]] constexpr std::size_t size() const noexcept { return this->state_.count; }
     [[nodiscard]] constexpr bool is_empty() const noexcept { return this->state_.count == 0; }
@@ -307,7 +316,7 @@ public:
     // An append below Inline elements allocates nothing.  A lent list ends
     // the process (the lend count).  The token is that of the place of the list.
     template <class Marker>
-        requires StoragePlace<Marker> && std::same_as<Marker, Place>
+        requires StoragePlace<Marker> && std::same_as<Marker, BlockPlace>
     [[nodiscard]] constexpr Result<Unit, Full<T>> append(Marker allocation, T value) & noexcept {
         State& state = this->state_;
         detail::refuse_lent_list_change_(state.lends);

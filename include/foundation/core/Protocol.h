@@ -177,6 +177,7 @@
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Scalar.h>
+#include <foundation/core/Storage.h>
 #include <foundation/core/Text.h>
 #include <foundation/reflect/EnumName.h>
 
@@ -579,7 +580,9 @@ inline constexpr std::size_t heap_count_bytes = 8;
 }
 
 [[nodiscard]] consteval bool is_heap_text_at(std::meta::info spelled) {
-    return std::meta::remove_cv(std::meta::dealias(spelled)) == ^^HeapText;
+    std::meta::info const type = std::meta::remove_cv(std::meta::dealias(spelled));
+    return std::meta::is_class_type(type) && std::meta::has_template_arguments(type)
+        && std::meta::template_of(type) == ^^HeapTextOf;
 }
 
 // The element of a heap part: the element of a HeapArray, and char for a
@@ -629,18 +632,34 @@ inline constexpr std::size_t heap_count_bytes = 8;
     return parts_have_heap_images_at(type, depth);
 }
 
+// The owner that decode builds for a heap part, on the heap: a HeapText, or a
+// HeapArray with the element and the alignment of the part.
+[[nodiscard]] consteval std::meta::info decoded_heap_owner_at(std::meta::info spelled) {
+    if (is_heap_text_at(spelled)) return ^^HeapTextOf<HandedOn>;
+    auto const arguments = std::meta::template_arguments_of(std::meta::remove_cv(std::meta::dealias(spelled)));
+    return std::meta::substitute(^^HeapArray, {arguments[0], ^^HandedOn, arguments[2]});
+}
+
+// True when a heap part takes the owner that decode builds, by an assignment.  A
+// part with the word WithHolder (foundation/core/Storage.h) keeps the block of its
+// build, so it takes none.
+[[nodiscard]] consteval bool takes_decoded_owner_at(std::meta::info type) {
+    return std::meta::is_nothrow_assignable_type(std::meta::add_lvalue_reference(type), decoded_heap_owner_at(type));
+}
+
 // True when decode can build each heap part and write each other part of a
-// type with an image of run-time size: an element of a HeapArray has a
-// default constructor with no throw, a decode and no linear marker, no class
-// carries a const member or the annotation no_start_over_bytes, and each
-// class decodes each image (decodes_each_image_at).
+// type with an image of run-time size: a heap part takes a decoded owner, an
+// element of a HeapArray has a default constructor with no throw, a decode and
+// no linear marker, no class carries a const member or the annotation
+// no_start_over_bytes, and each class decodes each image
+// (decodes_each_image_at).
 [[nodiscard]] consteval bool heap_decodes_at(std::meta::info spelled) {
     std::meta::info const type = std::meta::remove_cv(std::meta::dealias(spelled));
-    if (is_heap_text_at(type)) return true;
+    if (is_heap_text_at(type)) return takes_decoded_owner_at(type);
     if (is_heap_array_at(type)) {
         std::meta::info const element = heap_element_at(type);
         return std::meta::is_nothrow_default_constructible_type(element) && decodes_at(element)
-            && !::foundation::linear::is_linear_type(element);
+            && !::foundation::linear::is_linear_type(element) && takes_decoded_owner_at(type);
     }
     if (!derives_protocol_at(type) || has_image_at(type, 0)) return decodes_at(type);
     if (!std::meta::annotations_of_with_type(type, ^^::foundation::lifetime::no_start_over_bytes).empty()) {
@@ -1575,7 +1594,7 @@ template <class T, class Marker>
         using Element = typename[:heap_element_at(^^Bare):];
         constexpr std::size_t step = image_bytes_at(^^Element);
         constexpr std::size_t align =
-            std::meta::extract<std::size_t>(std::meta::template_arguments_of(std::meta::dealias(^^Bare))[1]);
+            std::meta::extract<std::size_t>(std::meta::template_arguments_of(std::meta::dealias(^^Bare))[2]);
         std::uint64_t count = 0;
         if (!detail::read_heap_count_<step, sizeof(Element), align>(cursor, count, fault)) return false;
         // The count comes from the image, so a count past a layout of the
@@ -1586,7 +1605,8 @@ template <class T, class Marker>
             return false;
         }
         auto build = [](std::size_t /*position*/) noexcept { return Element{}; };
-        Bare array = mint_heap_array_with<Element, align>(
+        using Built = typename[:decoded_heap_owner_at(^^Bare):];
+        Built array = mint_heap_array_with<Element, align>(
             allocation, std::move(counted).expect("the test above found a count of a layout"), build);
         // The decode writes each element in turn and returns at the first
         // fault, so it takes the keyed run of the new array.
@@ -1594,7 +1614,7 @@ template <class T, class Marker>
             if (!detail::decode_part_(element, cursor.first, cursor.offset, fault)) return false;
             cursor.advance(step);
         }
-        part = static_cast<Bare&&>(array);
+        part = static_cast<Built&&>(array);
         return true;
     } else if constexpr (has_heap_image_at(^^Bare, 0)) {
         constexpr std::meta::info type = std::meta::dealias(^^Bare);
@@ -2017,7 +2037,9 @@ template <class T>
 concept HeapEncodable = detail::derives_protocol_at(^^T) && detail::has_heap_image_at(^^T, 0);
 
 // A HeapEncodable class that decode builds: it has a default constructor
-// with no throw, an element of each HeapArray has one too and is not linear,
+// with no throw, each heap part takes an owner by an assignment, so none has the
+// word WithHolder, an element of each HeapArray has such a constructor too and is
+// not linear,
 // no class of it carries a const member or the annotation
 // no_start_over_bytes, and each class of it decodes each image
 // (decodes_each_image_at).

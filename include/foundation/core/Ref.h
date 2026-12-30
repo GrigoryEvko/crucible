@@ -638,10 +638,11 @@ template <class T>
 concept BoxPayload = std::is_object_v<T> && !std::is_array_v<T> && !std::is_const_v<T> && !std::is_volatile_v<T>;
 
 // The owner of one object in a place of storage (the definition below).  Place is
-// the type of the token of its mint (the place of foundation/core/Storage.h), and
+// the type of the token of its mint (the place of foundation/core/Storage.h), or a
+// word that tells when the block of a member ends (the owner of a member there).
 // Box<T> is an owner on the heap.  BoxWord names the Box as a friend and BoxState
 // names its type, so this declaration stands before them.
-template <BoxPayload T, StoragePlace Place = Alloc>
+template <BoxPayload T, OwnerPlace Place = Alloc>
 class Box;
 
 // The cell of a word of a Box (the definition below).  RefDoor names it as a
@@ -1500,7 +1501,7 @@ template <BoxPayload T, class Authority>
     requires std::is_class_v<Authority>
 class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::lifetime::no_start_over_bytes{}]]
                    [[= ::foundation::transfer::by_arguments<0>{}]] BoxWord {
-    template <BoxPayload U, StoragePlace Place>
+    template <BoxPayload U, OwnerPlace Place>
     friend class Box;
     friend class BoxCell<T, Authority>;
 
@@ -1673,14 +1674,15 @@ public:
 // because the assignment ends the payload that the target holds.  A Box owns
 // its object alone, so it moves between threads as its payload does
 // (foundation/Transfer.h).
-template <BoxPayload T, StoragePlace Place>
+template <BoxPayload T, OwnerPlace Place>
 class [[nodiscard]][[= ::foundation::linear::linear_when<is_linear_box<T>>]][[= ::foundation::transfer::by_arguments{}]]
-    Box final : public OwnerCore<detail::owner::BoxState<T, Place>, Box<T, Place>> {
+    Box final : public OwnerCore<detail::owner::BoxState<T, detail::block_place_t<Place>>, Box<T, Place>> {
     static_assert(!::foundation::linear::is_loan_key_class(^^T),
                   "a Box of a LoanKey would carry the key past the frame that lent it (the dispatch brand of "
                   "foundation/core/Frame.h)");
 
-    using State = detail::owner::BoxState<T, Place>;
+    using BlockPlace = detail::block_place_t<Place>;
+    using State = detail::owner::BoxState<T, BlockPlace>;
     using Core = OwnerCore<State, Box>;
     // The proof that the caller of a mint holds the token of the place.
     using Right = detail::PlaceRight<typename State::facts::place>;
@@ -1747,9 +1749,9 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<is_linear_box<T>>]][[= 
 
     // The owner door reads the object for the owner of the key (the owner
     // door of a Box).
-    template <class Owner, BoxPayload U>
+    template <class Owner, BoxPayload U, OwnerPlace End>
         requires std::is_class_v<Owner>
-    friend U const& borrow_owned(box_owner_key<Owner> const& key, Box<U> const& box) noexcept;
+    friend U const& borrow_owned(box_owner_key<Owner> const& key, Box<U, End> const& box) noexcept;
 
 public:
     // Takes the storage of T from the storage door with the right of the caller,
@@ -1774,11 +1776,12 @@ public:
     template <std::size_t Size, std::size_t Align, class... Args>
         requires CompleteBoxPayload<T> && (Size == sizeof(T)) && (Align == alignof(T))
               && std::constructible_from<T, Args&&...>
-    [[nodiscard]] explicit Box(detail::BoxKey const& /*key*/, Hole<Size, Align, Place>&& hole, Args&&... args) noexcept
+    [[nodiscard]] explicit Box(detail::BoxKey const& /*key*/, Hole<Size, Align, BlockPlace>&& hole,
+                               Args&&... args) noexcept
         : Core{State{::new(std::move(hole).detach_()) T(static_cast<Args&&>(args)...)}} {
-        static_assert(
-            detail::SameStorage<typename State::facts, typename detail::owner::HoleState<Size, Align, Place>::facts>,
-            "a Box gives the block of its Hole back with its own facts, so the two name one layout");
+        static_assert(detail::SameStorage<typename State::facts,
+                                          typename detail::owner::HoleState<Size, Align, BlockPlace>::facts>,
+                      "a Box gives the block of its Hole back with its own facts, so the two name one layout");
     }
 
     // Takes the storage of T from the storage door with the right of the caller,
@@ -1858,10 +1861,12 @@ public:
     // block.  The end of the object has no mark of its own, so the end of a large
     // object is a call.  The end of an Option or of a Result of a Box has no mark
     // either: it is large next to a call.
-    [[nodiscard, gnu::always_inline]] Box(Box&&) noexcept = default;
+    [[nodiscard, gnu::always_inline]] Box(Box&&) noexcept
+        requires(!StayingPlace<Place>)
+    = default;
     [[gnu::always_inline]] ~Box() = default;
     [[gnu::always_inline]] Box& operator=(Box&&) noexcept
-        requires(!is_linear_box<T>)
+        requires(!is_linear_box<T> && !StayingPlace<Place>)
     = default;
     Box& operator=(Box&&)
         requires(is_linear_box<T>)
@@ -1871,12 +1876,14 @@ public:
     Box(Box const&) = delete("a Box owns its object alone: a copy would free the object two times");
     Box& operator=(Box const&) = delete("a Box owns its object alone: a copy would free the object two times");
 
+    CRUCIBLE_OWNER_OF_A_MEMBER(Box, Box<T, End>);
+
     // A Box of a different place binds to this constructor, so the refusal gives its
     // reason.  An assignment of such a Box converts through it, so it gives the same
     // reason with no operator of its own.  The names of two scope brands read the same
     // in a message of the compiler.
     template <StoragePlace Other>
-        requires(!std::same_as<Other, Place>)
+        requires(!std::same_as<Other, BlockPlace>)
     Box(Box<T, Other>&&) = delete(
         "a Box gives its storage back to the place that gave it, so no Box of a different place goes into this one, and "
         "each heap scope is a place of its own: mint the object in the place of this Box, or move the object out with "
@@ -1909,8 +1916,10 @@ public:
     // build tests the address of each other object.  The constraint reads T
     // only at a call, because consume is a template.  So an Option of a Box of
     // a declared type can read the members of the Box with no error.
+    // A Box that ends with its holder gives no object away (the owner of a member of
+    // foundation/core/Storage.h).
     template <class Payload = T>
-        requires std::same_as<Payload, T> && std::is_nothrow_move_constructible_v<Payload>
+        requires std::same_as<Payload, T> && std::is_nothrow_move_constructible_v<Payload> && StoragePlace<Place>
     [[nodiscard]] T consume() && noexcept {
         if constexpr (!detail::reads_fault_at_null<T>) {
             if (this->state_.object == nullptr) [[unlikely]] {
@@ -1932,17 +1941,17 @@ public:
 // The owner door of a Box (the owner door of a Box): the object of box for a
 // read, bound to box.  A Box with no object ends the process, as the frames
 // do.  Complexity: O(1).
-template <class Owner, BoxPayload U>
+template <class Owner, BoxPayload U, OwnerPlace End>
     requires std::is_class_v<Owner>
 [[nodiscard]] U const& borrow_owned(box_owner_key<Owner> const& /*key*/,
-                                    Box<U> const& box CRUCIBLE_LIFETIMEBOUND) noexcept {
+                                    Box<U, End> const& box CRUCIBLE_LIFETIMEBOUND) noexcept {
     return *box.held_();
 }
 
 // A temporary Box ends its object at the end of the full expression.
-template <class Owner, BoxPayload U>
+template <class Owner, BoxPayload U, OwnerPlace End>
     requires std::is_class_v<Owner>
-void borrow_owned(box_owner_key<Owner> const& key, Box<U> const&& box) =
+void borrow_owned(box_owner_key<Owner> const& key, Box<U, End> const&& box) =
     delete("the owner door of a Box gives a borrow of its object, and a temporary Box ends the object at the end of "
            "the full expression: name the Box");
 
@@ -2274,6 +2283,11 @@ void with_mut(Box<T, Place>&& box, Body&& body, Args&&... args) =
     delete("a Box of a linear payload has no frame door, because the body could move the object out and leave the Box "
            "full: take the object out with consume");
 
+// The frame door takes the Box, so a Box that ends with its holder has none.  Write
+// through the Box itself.
+template <BoxPayload T, StayingPlace Place, class Body, class... Args>
+void with_mut(Box<T, Place>&& box, Body&& body, Args&&... args) = delete(CRUCIBLE_BLOCK_STAYS_REFUSAL);
+
 template <class Owner, class Body, class... Args>
     requires(std::is_lvalue_reference_v<Owner> || std::is_const_v<std::remove_reference_t<Owner>>)
              && ::foundation::reflect::IsInstanceOf<std::remove_cvref_t<Owner>, ^^Box> && BoxFrameArguments<Args...>
@@ -2332,7 +2346,7 @@ concept ReachesNoBoxWriter = ReachesNoWriterOf<std::remove_cvref_t<Body>, Box<T,
 // The read frame of a Box (the read frame of a Box).  The result holds no
 // borrow, so the deduced type of a value is the result of the body.
 // Complexity: O(1), and the cost of the body.
-template <BoxPayload T, StoragePlace Place, class Body>
+template <BoxPayload T, OwnerPlace Place, class Body>
     requires CompleteBoxPayload<T> && BoxReadBody<Body, T> && ReachesNoBoxWriter<Body, T, Place>
 [[= ::foundation::linear::borrow_match{}]] auto with_view(Box<T, Place> const& box, Body&& body) noexcept {
     return ::foundation::core::call_arm(box, static_cast<Body&&>(body), *box);
@@ -2341,20 +2355,20 @@ template <BoxPayload T, StoragePlace Place, class Body>
 // A body that reaches a writer of a Box of T, or an erased object, binds to
 // this overload, so the refusal gives its reason.  The test of the reach
 // comes first, so the twin reads no call of a body that passes it.
-template <BoxPayload T, StoragePlace Place, class Body>
+template <BoxPayload T, OwnerPlace Place, class Body>
     requires CompleteBoxPayload<T> && (!ReachesNoBoxWriter<Body, T, Place>) && BoxReadBody<Body, T>
 void with_view(Box<T, Place> const& box, Body&& body) = delete(CRUCIBLE_BOX_WRITER_BODY_REFUSAL);
 
 // A body whose result holds a borrow binds to this overload, so the refusal
 // gives its reason.
-template <BoxPayload T, StoragePlace Place, class Body>
+template <BoxPayload T, OwnerPlace Place, class Body>
     requires CompleteBoxPayload<T> && ::foundation::linear::LentNothrowCall<Body&&, T const&>
               && (!BoxReadCallable<Body, T>) && ArmsHoldNoLinearValue<Body>
 void with_view(Box<T, Place> const& box, Body&& body) =
     delete("the result of the read frame of a Box holds no reference and no address, because a later move or end of "
            "the Box ends the object: give a plain value");
 
-template <BoxPayload T, StoragePlace Place, class Body>
+template <BoxPayload T, OwnerPlace Place, class Body>
     requires CompleteBoxPayload<T> && LinearBoxBody<Body, T const&>
 void with_view(Box<T, Place> const& box, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
@@ -2362,7 +2376,7 @@ void with_view(Box<T, Place> const& box, Body&& body) = delete(CRUCIBLE_LINEAR_B
 // frame, binds to this overload, so the refusal gives its reason (StoringBody
 // of foundation/core/DoorGates.h).  A body whose result holds a borrow binds
 // to the result twin alone.
-template <BoxPayload T, StoragePlace Place, class Body>
+template <BoxPayload T, OwnerPlace Place, class Body>
     requires CompleteBoxPayload<T> && StoringBody<Body> && BoxReadCallable<Body, T>
 void with_view(Box<T, Place> const& box, Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
@@ -2387,7 +2401,7 @@ concept BoxReadBodyWith = BoxReadCallableWith<Body, T, Args...> && FrameGates<Bo
 template <class Body, class T, class Place, class... Args>
 concept ReachesNoBoxWriterWith = ReachesNoBoxWriter<Body, T, Place> && (GivesNoBoxWriter<Args, T, Place> && ...);
 
-template <BoxPayload T, StoragePlace Place, class Body, class... Args>
+template <BoxPayload T, OwnerPlace Place, class Body, class... Args>
     requires CompleteBoxPayload<T> && BoxFrameArguments<Args...> && BoxReadBodyWith<Body, T, Args...>
           && ReachesNoBoxWriterWith<Body, T, Place, Args...>
 [[= ::foundation::linear::borrow_match{}]] auto with_view(Box<T, Place> const& box, Body&& body,
@@ -2395,12 +2409,12 @@ template <BoxPayload T, StoragePlace Place, class Body, class... Args>
     return ::foundation::core::call_arm(box, static_cast<Body&&>(body), *box, static_cast<Args&&>(args)...);
 }
 
-template <BoxPayload T, StoragePlace Place, class Body, class... Args>
+template <BoxPayload T, OwnerPlace Place, class Body, class... Args>
     requires CompleteBoxPayload<T> && BoxFrameArguments<Args...> && (!ReachesNoBoxWriterWith<Body, T, Place, Args...>)
               && BoxReadBodyWith<Body, T, Args...>
 void with_view(Box<T, Place> const& box, Body&& body, Args&&... args) = delete(CRUCIBLE_BOX_WRITER_BODY_REFUSAL);
 
-template <BoxPayload T, StoragePlace Place, class Body, class... Args>
+template <BoxPayload T, OwnerPlace Place, class Body, class... Args>
     requires CompleteBoxPayload<T> && BoxFrameArguments<Args...>
               && ::foundation::linear::LentNothrowCall<Body&&, T const&, Args...>
               && (!BoxReadCallableWith<Body, T, Args...>) && ArmsHoldNoLinearValue<Body>
@@ -2408,11 +2422,11 @@ void with_view(Box<T, Place> const& box, Body&& body, Args&&... args) =
     delete("the result of the read frame of a Box holds no reference and no address, because a later move or end of "
            "the Box ends the object: give a plain value");
 
-template <BoxPayload T, StoragePlace Place, class Body, class... Args>
+template <BoxPayload T, OwnerPlace Place, class Body, class... Args>
     requires CompleteBoxPayload<T> && BoxFrameArguments<Args...> && LinearBody<Body>
 void with_view(Box<T, Place> const& box, Body&& body, Args&&... args) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
-template <BoxPayload T, StoragePlace Place, class Body, class... Args>
+template <BoxPayload T, OwnerPlace Place, class Body, class... Args>
     requires CompleteBoxPayload<T> && BoxFrameArguments<Args...> && StoringBody<Body>
               && BoxReadCallableWith<Body, T, Args...>
 void with_view(Box<T, Place> const& box, Body&& body, Args&&... args) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
@@ -2429,7 +2443,7 @@ class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::lifetim
     // The proof that the caller of the mint holds the token of the place.
     using Right = detail::PlaceRight<typename State::facts::place>;
 
-    template <BoxPayload T, StoragePlace BoxPlace>
+    template <BoxPayload T, OwnerPlace BoxPlace>
     friend class Box;
 
     // The storage of a Hole that a Box takes.  A moved-from or spent Hole

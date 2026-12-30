@@ -48,11 +48,12 @@ static_assert(std::size(c::detail::row_carrying_payload_families) == 2,
               "Two families carry a row of their own: a Computation carries the row it was produced under, "
               "and a Capability conveys the effect it authorizes.  A third means a new kind of payload "
               "whose rule has to be written beside its roster entry.");
-static_assert(sizeof(c::detail::transparent_payload_families) == 20 * sizeof(std::meta::info),
-              "Twenty families hide a payload and add nothing.  The Graded entry covers every band spelling. "
-              "The nine containers (WriteOnce, FixedArray, HeapArray, RunSet, ArenaRunSet, FrameRunSetSlot, "
-              "ArenaRun, ArenaParcel, std::vector) hide their elements, a Box hides its object, an Option hides "
-              "its payload, and a holder Keyed hides its owner.  A new wrapper that unwraps is one line here.");
+static_assert(sizeof(c::detail::transparent_payload_families) == 21 * sizeof(std::meta::info),
+              "Twenty-one families hide a payload and add nothing.  The Graded entry covers every band spelling. "
+              "The ten containers (WriteOnce, FixedArray, HeapArray, HeapColumns, RunSet, ArenaRunSet, "
+              "FrameRunSetSlot, ArenaRun, ArenaParcel, std::vector) hide their elements, a Box hides its object, an "
+              "Option hides its payload, and a holder Keyed hides its owner.  A new wrapper that unwraps is one line "
+              "here.");
 static_assert(std::size(c::detail::leaf_payload_families) == 4,
               "Four families are admitted as leaves: a Saturated value, a PackedWord, a BumpArena and a "
               "ForeignAddressKey.  Every entry is a claim that the template hides no effect row, which is why a "
@@ -201,8 +202,9 @@ struct HeldColumns {
     ::fixy::HeapColumns<std::uint64_t, BgComp> ops{};
 };
 
-// The parts of a Record, of a HeapColumns and of a FixedColumns are their type
-// arguments.  Over a part that carries a row, the family carries that row.
+// The parts of a Record and of a FixedColumns are their type arguments, and a
+// HeapColumns hides the element of each column.  Over a part that carries a row, the
+// family carries that row.
 // Over plain parts, it carries the empty row.  The capacity of a FixedColumns
 // is a value and holds no row.  A computation has no default value, so the
 // column of a FixedColumns holds an Option of one.

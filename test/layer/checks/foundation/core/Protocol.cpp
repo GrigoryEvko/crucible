@@ -299,6 +299,18 @@ static_assert(HeapEncodable<HoldsPart<HeapArray<NoDefault>>> && !HeapDecodable<H
 static_assert(!HeapEncodable<HoldsPart<Option<HeapArray<std::uint8_t>>>>
               && !Encodable<HoldsPart<Option<HeapArray<std::uint8_t>>>>);
 
+// A decode assigns each heap part.  So a part with the word UntilReplaced has a decode,
+// and a part with the word WithHolder has an image and no decode.
+template <class Place>
+struct[[= derive_protocol{}]] HoldsTextOf {
+    HeapTextOf<Place> text = freeze(mint_grow_text(0));
+};
+static_assert(HeapDecodable<HoldsPart<HeapArray<std::uint32_t, UntilReplaced, 64>>>
+              && HeapDecodable<HoldsTextOf<UntilReplaced>>);
+static_assert(HeapEncodable<HoldsPart<HeapArray<std::uint32_t, WithHolder>>>
+              && !HeapDecodable<HoldsPart<HeapArray<std::uint32_t, WithHolder>>>);
+static_assert(HeapEncodable<HoldsTextOf<WithHolder>> && !HeapDecodable<HoldsTextOf<WithHolder>>);
+
 // The proofs over the images of two bytes (foundation/core/Domain.h).  An
 // image of two bytes comes from outside, so decode must give a value exactly
 // for each image that the rules of the header comment admit, and the fault

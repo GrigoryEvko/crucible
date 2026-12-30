@@ -289,10 +289,10 @@ public:
 template <class T>
 concept SlotMapElement = OwnedElement<T> && std::is_nothrow_move_constructible_v<T>;
 
-// Place is the type of the token of the slots (the place of
-// foundation/core/Storage.h).
+// Place is the type of the token of the slots, or the word of a member that tells when
+// the block ends (the place and the owner of a member of foundation/core/Storage.h).
 template <class T, class Tag, ::foundation::brand::IsBrand Brand, class Generation = std::uint32_t,
-          StoragePlace Place = Alloc>
+          OwnerPlace Place = Alloc>
     requires SlotMapElement<T> && std::is_class_v<Tag> && GenerationWord<Generation>
 class SlotMap;
 
@@ -334,7 +334,7 @@ class SlotKey final {
     SlotWord<Tag, Brand> word_;
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 
-    template <class T, class OtherTag, ::foundation::brand::IsBrand OtherBrand, class Generation, StoragePlace Place>
+    template <class T, class OtherTag, ::foundation::brand::IsBrand OtherBrand, class Generation, OwnerPlace Place>
         requires SlotMapElement<T> && std::is_class_v<OtherTag> && GenerationWord<Generation>
     friend class SlotMap;
 
@@ -377,7 +377,7 @@ public:
 // get().  A home owner row of utils/rule-table.txt keeps this definition in
 // this header.
 class SlotMapRefDoor final : ::foundation::NoObject<SlotMapRefDoor> {
-    template <class T, class Tag, ::foundation::brand::IsBrand Brand, class Generation, StoragePlace Place>
+    template <class T, class Tag, ::foundation::brand::IsBrand Brand, class Generation, OwnerPlace Place>
         requires SlotMapElement<T> && std::is_class_v<Tag> && GenerationWord<Generation>
     friend class SlotMap;
 
@@ -594,7 +594,7 @@ class SlotWalk final {
     State const* state_ = nullptr;
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 
-    template <class T, class Tag, ::foundation::brand::IsBrand Brand, class OtherGeneration, StoragePlace Place>
+    template <class T, class Tag, ::foundation::brand::IsBrand Brand, class OtherGeneration, OwnerPlace Place>
         requires SlotMapElement<T> && std::is_class_v<Tag> && GenerationWord<OtherGeneration>
     friend class SlotMap;
 
@@ -716,13 +716,14 @@ enum class NoFreeSlot : std::uint8_t {
     "a body of for_each_value could change the map through the value that it gets: walk the keys with "             \
     "for_each_key, and read each value with get"
 
-template <class T, class Tag, ::foundation::brand::IsBrand Brand, class Generation, StoragePlace Place>
+template <class T, class Tag, ::foundation::brand::IsBrand Brand, class Generation, OwnerPlace Place>
     requires SlotMapElement<T> && std::is_class_v<Tag> && GenerationWord<Generation>
 class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::is_linear_type(^^T)>]]
                    [[= ::foundation::lifetime::no_start_over_bytes{}]][[= ::foundation::brand::branded_arena{}]]
                    [[= ::foundation::transfer::by_arguments<0>{}]] SlotMap final
-    : public OwnerCore<detail::owner::SlotMapState<T, Generation, Place>, SlotMap<T, Tag, Brand, Generation, Place>> {
-    using State = detail::owner::SlotMapState<T, Generation, Place>;
+    : public OwnerCore<detail::owner::SlotMapState<T, Generation, detail::block_place_t<Place>>,
+                       SlotMap<T, Tag, Brand, Generation, Place>> {
+    using State = detail::owner::SlotMapState<T, Generation, detail::block_place_t<Place>>;
     using Core = OwnerCore<State, SlotMap>;
 
     // The empty slots of the block of a mint, with a fresh identity.  The core builds the
@@ -865,9 +866,11 @@ public:
     // map.  The assignment ends each value that this map holds after it takes
     // the slots of other, so other can live in one of those values.  The
     // assignment drops the values, so a map of a linear value has none.
-    [[nodiscard]] constexpr SlotMap(SlotMap&&) noexcept = default;
+    [[nodiscard]] constexpr SlotMap(SlotMap&&) noexcept
+        requires(!StayingPlace<Place>)
+    = default;
     constexpr SlotMap& operator=(SlotMap&&) noexcept
-        requires DroppablePayload<T>
+        requires(DroppablePayload<T> && !StayingPlace<Place>)
     = default;
     SlotMap& operator=(SlotMap&&)
         requires(!DroppablePayload<T>)
@@ -878,6 +881,8 @@ public:
     SlotMap& operator=(SlotMap const&) = delete("a copy of a SlotMap allocates, and no allocation capability shows at "
                                                 "a copy");
 
+    CRUCIBLE_OWNER_OF_A_MEMBER(SlotMap, SlotMap<T, Tag, Brand, Generation, End>);
+
     [[nodiscard]] constexpr std::size_t size() const noexcept { return this->state_.live; }
     [[nodiscard]] constexpr bool is_empty() const noexcept { return this->state_.live == 0; }
 
@@ -885,7 +890,9 @@ public:
     // with the reason when the map still holds a value.  A map of a linear
     // value ends here after the caller gives each value to its consumer, as
     // an empty Option ends at expect_none.  One compare.
-    constexpr void expect_empty(Fmt<> why) && noexcept {
+    constexpr void expect_empty(Fmt<> why) && noexcept
+        requires StoragePlace<Place>
+    {
         if (this->state_.live != 0) [[unlikely]] {
             fatal(why);
         }

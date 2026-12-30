@@ -2397,13 +2397,13 @@ crucible_neg_compile_test(neg_call_site_lineno_int_min
 #   * _interned_name_to_sanitized: no retag edge leaves Interned, so a
 #     stored name, which can hold External bytes, never becomes Sanitized.
 crucible_neg_compile_test(neg_call_site_filename_raw_string
-  "could not convert .* from .foundation::core::HeapText. to .crucible::CallSiteTable::InternedName. \\{aka .fixy::Tagged<foundation::core::HeapText, fixy::tags::source::Interned>.\\}"
+  "could not convert .* from .foundation::core::HeapText. .*to .crucible::CallSiteTable::InternedName. \\{aka .fixy::Tagged<foundation::core::HeapTextOf<foundation::core::Alloc>, fixy::tags::source::Interned>.\\}"
   "fixy/Tagged.h:[0-9]+:[0-9]+: note: explicit conversion function was not considered")
 crucible_neg_compile_test(neg_call_site_filename_external_passback
   "invalid initialization of reference of type .const ExternalName&. .*from expression of type .const crucible::CallSiteTable::InternedName."
   "in passing argument 1 of .void wants_external_only\\(const ExternalName&\\).")
 crucible_neg_compile_test(neg_call_site_interned_name_to_sanitized
-  "no matching function for call to .fixy::Tagged<foundation::core::HeapText, fixy::tags::source::Interned>::retag<fixy::tags::source::Sanitized>\\(\\)."
+  "no matching function for call to .fixy::Tagged<foundation::core::HeapTextOf<foundation::core::Alloc>, fixy::tags::source::Interned>::retag<fixy::tags::source::Sanitized>\\(\\)."
   "required for the satisfaction of .RetagAllowed<From, To>. \\[with From = fixy::tags::source::Interned; To = fixy::tags::source::Sanitized\\]")
 
 # IterationDetector::SignatureLen is the fixy BoundedMonotonic<uint32_t,
@@ -5531,7 +5531,7 @@ crucible_neg_compile_test(neg_pool_allocator_addresses_escape
   "PoolColumnBody<.*lambda.*>")
 crucible_neg_compile_test(neg_pool_allocator_addresses_body_writes_pool
   "no matching function for call to .crucible::PoolAllocator::with_addresses\\("
-  "ReachesNoWriterOf<.*HeapColumns<foundation::core::Option<foundation::core::RunAddress>, crucible::TensorDevice")
+  "ReachesNoWriterOf<.*HeapColumnsOf<foundation::core::Alloc, foundation::core::Option<foundation::core::RunAddress>, crucible::TensorDevice")
 crucible_neg_compile_test(neg_pool_allocator_addresses_of_temporary
   "use of deleted function .void crucible::PoolAllocator::with_addresses\\("
   "a temporary pool releases its memory at the end of the statement")

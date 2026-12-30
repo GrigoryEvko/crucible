@@ -3,8 +3,10 @@
 #include <foundation/core/Owner.h>
 
 #include <foundation/core/Array.h>
+#include <foundation/core/WholeMove.h>
 
 #include <cstddef>
+#include <meta>
 #include <type_traits>
 
 namespace foundation::core::detail {
@@ -575,6 +577,28 @@ static_assert(!AssignRunsCode<AssignsByParts> && AssignRunsCode<AssignsAPartWith
 static_assert(AssignRunsCode<TwoOwners> && !AssignRunsCode<TreeNode> && AssignRunsCode<TreeNodeWithEnd>);
 static_assert(AssignRunsCode<EndsAndAssignsByTemplate> && AssignRunsCode<HoldsAConst> && AssignRunsCode<QuietParts>);
 static_assert(AssignRunsCode<UnionOfAnOwner> && AssignRunsCode<OnlyDeclared> && AssignRunsCode<int&>);
+
+// A class of the base that takes the key of a whole move (foundation/core/WholeMove.h)
+// moves its parts and runs nothing else, so its move reads by its parts.  With a part
+// whose move is code, or with a written end, its move is code.
+template <class Part>
+struct TakesTheKey {
+    Part part;
+    explicit TakesTheKey(Part&& from) noexcept : part{static_cast<Part&&>(from)} {}
+    TakesTheKey(TakesTheKey&& from, WholeMove const& = whole_move_at(std::meta::access_context::current())) noexcept
+        : part{static_cast<Part&&>(from.part)} {}
+};
+struct TakesTheKeyAndEnds {
+    int value = 0;
+    TakesTheKeyAndEnds() noexcept = default;
+    TakesTheKeyAndEnds(TakesTheKeyAndEnds&& from,
+                       WholeMove const& = whole_move_at(std::meta::access_context::current())) noexcept
+        : value{from.value} {}
+    ~TakesTheKeyAndEnds() {}
+};
+static_assert(MovesWithHolder<TakesTheKey<int>> && !MoveRunsCode<TakesTheKey<int>>);
+static_assert(!MoveRunsCode<TakesTheKey<QuietCheckOwner>> && MoveRunsCode<TakesTheKey<ClassWithMove>>);
+static_assert(MovesWithHolder<TakesTheKeyAndEnds> && MoveRunsCode<TakesTheKeyAndEnds>);
 
 // A class of the base that states the type of its code reads in the assign event
 // as the move and the end of that type: its assignment moves and ends an object of

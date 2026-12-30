@@ -392,9 +392,9 @@ template <std::size_t N, class Key = Index<N>>
     requires IndexCount<N> && BitSetKey<Key, N>
 class BitSet;
 
-// Place is the type of the token of the words (the place of
-// foundation/core/Storage.h).
-template <class Tag, StoragePlace Place = Alloc>
+// Place is the type of the token of the words, or the word of a member that tells when
+// the storage ends (the place and the owner of a member of foundation/core/Storage.h).
+template <class Tag, OwnerPlace Place = Alloc>
     requires std::is_class_v<Tag>
 class HeapBitSet;
 
@@ -519,7 +519,7 @@ class [[nodiscard]] BitKeys final {
     template <std::size_t N, class Key>
         requires IndexCount<N> && BitSetKey<Key, N>
     friend class BitSet;
-    template <class Tag, StoragePlace Place>
+    template <class Tag, OwnerPlace Place>
         requires std::is_class_v<Tag>
     friend class HeapBitSet;
 
@@ -879,11 +879,11 @@ template <class Tag, class Marker>
 [[nodiscard]] HeapBitSet<Tag, Marker> mint_heap_bit_set(Marker allocation,
                                                         Quantity<unit::Element, std::uint32_t> count) noexcept;
 
-template <class Tag, StoragePlace Place>
+template <class Tag, OwnerPlace Place>
     requires std::is_class_v<Tag>
 class [[nodiscard]][[= ::foundation::lifetime::no_start_over_bytes{}]] HeapBitSet final
-    : public OwnerCore<detail::owner::HeapBitSetState<Place>, HeapBitSet<Tag, Place>> {
-    using State = detail::owner::HeapBitSetState<Place>;
+    : public OwnerCore<detail::owner::HeapBitSetState<detail::block_place_t<Place>>, HeapBitSet<Tag, Place>> {
+    using State = detail::owner::HeapBitSetState<detail::block_place_t<Place>>;
     using Core = OwnerCore<State, HeapBitSet>;
     // The base names the set as its Owner, so it depends on the tag, and a
     // member of the base needs a name in the set.
@@ -930,13 +930,19 @@ public:
 
     // The core of foundation/core/Owner.h gives the moves and the end of a
     // set.
-    constexpr HeapBitSet(HeapBitSet&&) noexcept = default;
-    constexpr HeapBitSet& operator=(HeapBitSet&&) noexcept = default;
+    constexpr HeapBitSet(HeapBitSet&&) noexcept
+        requires(!StayingPlace<Place>)
+    = default;
+    constexpr HeapBitSet& operator=(HeapBitSet&&) noexcept
+        requires(!StayingPlace<Place>)
+    = default;
 
     HeapBitSet(HeapBitSet const&) = delete("a copy of a HeapBitSet allocates, and no allocation capability shows at a "
                                            "copy");
     HeapBitSet& operator=(HeapBitSet const&) = delete("a copy of a HeapBitSet allocates, and no allocation capability "
                                                       "shows at a copy");
+
+    CRUCIBLE_OWNER_OF_A_MEMBER(HeapBitSet, HeapBitSet<Tag, End>);
 
     // The count of the ids of the mint.
     [[nodiscard]] constexpr Quantity<unit::Element, std::uint32_t> extent() const noexcept {

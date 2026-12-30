@@ -78,6 +78,18 @@ static_assert(StoragePlace<Alloc> && states_place_<Alloc>());
 static_assert(!StoragePlace<int> && !StoragePlace<Record> && !StoragePlace<Alloc const>);
 static_assert(!ConstantStorage<OneObject<Record, int>> && !BoundedStorage<BoundedCount<int, 8, int>>);
 
+// The words of a member are no places of storage, so no mint and no take gets one, and no
+// object of a word exists.  Each word names the heap, and HandedOn is the heap itself.
+template <class Word>
+concept IsWordOfAStayingMember = StayingPlace<Word> && OwnerPlace<Word> && !StoragePlace<Word>
+                              && !AllocationCapability<Word> && std::same_as<block_place_t<Word>, Alloc>
+                              && !std::is_default_constructible_v<Word> && !std::is_copy_constructible_v<Word>
+                              && !std::is_move_constructible_v<Word> && !std::is_trivially_copyable_v<Word>;
+static_assert(IsWordOfAStayingMember<WithHolder> && IsWordOfAStayingMember<UntilReplaced>);
+static_assert(std::same_as<HandedOn, Alloc> && OwnerPlace<HandedOn> && !StayingPlace<HandedOn>);
+static_assert(!OwnerPlace<int> && !OwnerPlace<Record> && !OwnerPlace<WithHolder const>);
+static_assert(!ConstantStorage<OneObject<Record, WithHolder>> && !BoundedStorage<BoundedCount<int, 8, WithHolder>>);
+
 // The handle of a place with a state: one word, with a seal and a trivial copy.
 class WordHandle final {
 public:
@@ -105,6 +117,7 @@ public:
 };
 static_assert(StoragePlace<PlaceWithState> && !StoragePlace<PlaceWithNoHandle>);
 static_assert(!AllocationCapability<PlaceWithState>);
+static_assert(OwnerPlace<PlaceWithState> && std::same_as<block_place_t<PlaceWithState>, PlaceWithState>);
 static_assert(sizeof(PlaceRight<PlaceWithState>) == sizeof(std::uint64_t));
 static_assert(!SameStorage<OneObject<Record, PlaceWithState>, OneObject<Record>>);
 

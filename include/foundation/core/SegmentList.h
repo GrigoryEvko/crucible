@@ -167,10 +167,11 @@
 
 namespace foundation::core {
 
-// Place is the type of the token of the segments (the place of
-// foundation/core/Storage.h).  A cursor, a prefix and a stage only read, so they
-// name no place.
-template <class T, StoragePlace Place = Alloc>
+// Place is the type of the token of the segments, or the word of a member that tells
+// when the segments end (the place and the owner of a member of
+// foundation/core/Storage.h).  A cursor, a prefix and a stage only read, so they name no
+// place.
+template <class T, OwnerPlace Place = Alloc>
     requires OwnedElement<T>
 class SegmentList;
 template <class T>
@@ -312,7 +313,7 @@ struct SegmentDirectory {
 private:
     // The readers of a slot: the list, its prefix, the cursor of its loop and
     // the stage of its walk.
-    template <class U, StoragePlace Place>
+    template <class U, OwnerPlace Place>
         requires OwnedElement<U>
     friend class ::foundation::core::SegmentList;
     template <class Const>
@@ -712,7 +713,7 @@ class [[nodiscard]][[= ::foundation::transfer::refers{^^Const}]] SegmentPrefix f
     std::size_t count_ = 0;
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 
-    template <class U, StoragePlace Place>
+    template <class U, OwnerPlace Place>
         requires OwnedElement<U>
     friend class SegmentList;
     friend class detail::SegmentElementStage<T>;
@@ -871,13 +872,15 @@ inline constexpr auto segment_storage_mark_<true> = owns_its_storage{};
 
 }  // namespace detail
 
-template <class T, StoragePlace Place>
+template <class T, OwnerPlace Place>
     requires OwnedElement<T>
 class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::is_linear_type(^^T)>]]
                    [[= ::foundation::lifetime::no_start_over_bytes{}]][[= ::foundation::transfer::by_arguments{}]]
                    [[= keeps_its_blocks{}]][[= detail::segment_storage_mark_<detail::holds_no_borrow_of_element_<T>()>]]
-    SegmentList final : public OwnerCore<detail::owner::SegmentListState<T, Place>, SegmentList<T, Place>> {
-    using State = detail::owner::SegmentListState<T, Place>;
+    SegmentList final
+    : public OwnerCore<detail::owner::SegmentListState<T, detail::block_place_t<Place>>, SegmentList<T, Place>> {
+    using BlockPlace = detail::block_place_t<Place>;
+    using State = detail::owner::SegmentListState<T, BlockPlace>;
     using Core = OwnerCore<State, SegmentList>;
 
     friend class detail::SegmentRunStage<T>;
@@ -913,7 +916,7 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
     // slot, so count is the first position of that segment.  No slot of the
     // segment holds an element, so each slot is poisoned (the spare storage of
     // Heap.h).  Complexity: one allocation.
-    CRUCIBLE_COLD void open_segment_(detail::PlaceRight<Place> right) noexcept {
+    CRUCIBLE_COLD void open_segment_(detail::PlaceRight<BlockPlace> right) noexcept {
         using Facts = typename State::facts;
         std::size_t const segment = next_segment_();
         std::size_t const slots = detail::segment_slots_<T>(segment);
@@ -924,7 +927,7 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
     // The same open, or the refusal of the storage, which changes no word of
     // the list.
     [[nodiscard]] CRUCIBLE_COLD Result<Unit, ::foundation::alloc::AllocError>
-    try_open_segment_(detail::PlaceRight<Place> right) noexcept {
+    try_open_segment_(detail::PlaceRight<BlockPlace> right) noexcept {
         using Facts = typename State::facts;
         std::size_t const segment = next_segment_();
         std::size_t const slots = detail::segment_slots_<T>(segment);
@@ -958,14 +961,14 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
     // Opens the first segment of a list that has none, so the first append
     // finds a free slot.  A list with a segment keeps it.  Complexity: one
     // allocation or none.
-    CRUCIBLE_INLINE void reserve_first_segment_(Place const& allocation) noexcept {
+    CRUCIBLE_INLINE void reserve_first_segment_(BlockPlace const& allocation) noexcept {
         if (this->state_.segments[0] == nullptr) open_segment_(allocation);
     }
 
     // The slot of the next element, unpoisoned.  One compare, and the next
     // segment when the last one is full.  Each door between an append and the cold
     // take is always inline, so the token costs an append with room nothing.
-    [[nodiscard]] CRUCIBLE_INLINE T* free_slot_(Place const& allocation) noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE T* free_slot_(BlockPlace const& allocation) noexcept {
         State& state = this->state_;
         if (state.tail == state.tail_end) [[unlikely]] {
             open_segment_(allocation);
@@ -984,7 +987,7 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
 
     // Takes the next slot, and leaves the list with no tail until settle_
     // (element code in an append).
-    [[nodiscard]] CRUCIBLE_INLINE Claim claim_slot_(Place const& allocation) noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE Claim claim_slot_(BlockPlace const& allocation) noexcept {
         State& state = this->state_;
         Claim const claim{free_slot_(allocation), state.tail_end};
         state.tail = nullptr;
@@ -1003,7 +1006,7 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
     // Moves value into the slot after the last element.  The list keeps its tail
     // for an element whose move runs no code of a caller (MoveRunsCode of
     // foundation/core/Owner.h), also when the move is not trivial, as for a Box.
-    CRUCIBLE_INLINE void append_moved_(Place const& allocation, T&& value) noexcept {
+    CRUCIBLE_INLINE void append_moved_(BlockPlace const& allocation, T&& value) noexcept {
         if constexpr (!MoveRunsCode<T>) {
             T* const slot = free_slot_(allocation);
             ::new(static_cast<void*>(slot)) T(static_cast<T&&>(value));
@@ -1019,7 +1022,7 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
     // Copies each element of run after the last element, in order.
     // Complexity: one copy for each element, and one compare for each segment
     // that the copies reach.
-    void append_copies_(Place const& allocation, View<T const> run) noexcept
+    void append_copies_(BlockPlace const& allocation, View<T const> run) noexcept
         requires std::is_nothrow_copy_constructible_v<T>
     {
         T const* source = first_of_(detail::BaseLayerRead{}, run);
@@ -1068,9 +1071,11 @@ public:
     // takes the segments of other, so other can live in one of those elements.
     // The assignment drops the elements, so a list of a linear element has
     // none.
-    [[nodiscard]] constexpr SegmentList(SegmentList&&) noexcept = default;
+    [[nodiscard]] constexpr SegmentList(SegmentList&&) noexcept
+        requires(!StayingPlace<Place>)
+    = default;
     constexpr SegmentList& operator=(SegmentList&&) noexcept
-        requires DroppablePayload<T>
+        requires(DroppablePayload<T> && !StayingPlace<Place>)
     = default;
     SegmentList& operator=(SegmentList&&)
         requires(!DroppablePayload<T>)
@@ -1082,6 +1087,8 @@ public:
     SegmentList& operator=(SegmentList const&) = delete("a copy of a SegmentList allocates, and no allocation "
                                                         "capability shows at a copy");
 
+    CRUCIBLE_OWNER_OF_A_MEMBER(SegmentList, SegmentList<T, End>);
+
     [[nodiscard]] constexpr std::size_t size() const noexcept { return State::count_of_(this->state_); }
 
     // Puts value after the last element.  One compare, and one allocation
@@ -1089,12 +1096,12 @@ public:
     // View of a segment stays correct.  The token of each append is that of the
     // place of the list.
     template <class Marker>
-        requires StoragePlace<Marker> && std::same_as<Marker, Place> && MovedSegmentElement<T>
+        requires StoragePlace<Marker> && std::same_as<Marker, BlockPlace> && MovedSegmentElement<T>
     void append(Marker allocation, T value) & noexcept {
         append_moved_(allocation, static_cast<T&&>(value));
     }
     template <class Marker>
-        requires StoragePlace<Marker> && std::same_as<Marker, Place> && (!MovedSegmentElement<T>)
+        requires StoragePlace<Marker> && std::same_as<Marker, BlockPlace> && (!MovedSegmentElement<T>)
     void append(Marker allocation, T const& value) & =
         delete("append moves the value into its slot, and this element does not move: build it in place with "
                "append_with");
@@ -1103,7 +1110,8 @@ public:
     // the storage of a new segment.  A refused append changes nothing in the
     // list, and value ends with the call, so the element is not linear.
     template <class Marker>
-        requires StoragePlace<Marker> && std::same_as<Marker, Place> && MovedSegmentElement<T> && DroppablePayload<T>
+        requires StoragePlace<Marker> && std::same_as<Marker, BlockPlace> && MovedSegmentElement<T>
+              && DroppablePayload<T>
     [[nodiscard]] Result<Unit, ::foundation::alloc::AllocError> try_append(Marker allocation, T value) & noexcept {
         if (this->state_.tail == this->state_.tail_end) [[unlikely]] {
             CRUCIBLE_TRY(_, try_open_segment_(allocation));
@@ -1117,7 +1125,7 @@ public:
     // copy and no move.  Complexity: one call of make, one compare, and one
     // allocation when the last segment is full.
     template <class Marker, class Make>
-        requires MakesSegmentElement<T, Marker, Make> && std::same_as<Marker, Place>
+        requires MakesSegmentElement<T, Marker, Make> && std::same_as<Marker, BlockPlace>
     [[= ::foundation::linear::borrow_match{}]] void append_with(Marker allocation, Make&& make) & noexcept {
         Claim const claim = claim_slot_(allocation);
         ::new(static_cast<void*>(claim.slot))
@@ -1188,7 +1196,7 @@ public:
     // capture of body, and it does not see a body that stores a borrow of its own
     // local there.  Complexity: O(size()) moves and calls of body.
     template <class Body>
-        requires MovedSegmentElement<T> && DrainsSegmentElement<T, Body>
+        requires MovedSegmentElement<T> && DrainsSegmentElement<T, Body> && StoragePlace<Place>
     void drain(Body&& body) && noexcept {
         drain_ended_(static_cast<SegmentList&&>(*this), body);
     }
@@ -1207,7 +1215,9 @@ public:
     // The end of an empty list that the caller gives up: the process ends
     // with the reason when the list still holds an element.  A list of a
     // linear element ends here when it holds none.  One compare.
-    constexpr void expect_empty(Fmt<> why) && noexcept {
+    constexpr void expect_empty(Fmt<> why) && noexcept
+        requires StoragePlace<Place>
+    {
         if (this->state_.count != 0) [[unlikely]] {
             fatal(why);
         }

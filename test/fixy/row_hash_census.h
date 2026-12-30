@@ -1751,7 +1751,7 @@ inline constexpr StatedZero kZeros[] = {
      "kernel signature"},
     {^^::foundation::core::FixedList,
      "an inline list of at most N elements: it holds storage and makes no claim about what the elements hold"},
-    {^^::foundation::core::HeapColumns,
+    {^^::foundation::core::HeapColumnsOf,
      "parallel arrays of one count on the heap: it holds storage and makes no claim about what the elements hold"},
     {^^::foundation::core::FixedColumns,
      "parallel inline arrays of at most N filled rows: it holds storage and makes no claim about what the elements "
@@ -1848,9 +1848,13 @@ inline constexpr StatedZero kZeros[] = {
     {^^::foundation::core::LiveGeneration,
      "the generation of a slot that holds a value: a part of a key or a handle of that value, which is state of a "
      "run of a table with keys and never a value in a kernel signature"},
-    {^^::foundation::core::GrowText,
+    {^^::foundation::core::WithHolder,
+     "a word of a member that tells when its block ends: no object of it exists, so it is never a value"},
+    {^^::foundation::core::UntilReplaced,
+     "a word of a member that tells when its block ends: no object of it exists, so it is never a value"},
+    {^^::foundation::core::GrowTextOf,
      "a text on the heap that grows: it holds characters and makes no claim about them"},
-    {^^::foundation::core::HeapText,
+    {^^::foundation::core::HeapTextOf,
      "the characters of a text on the heap after its last append: it holds characters and makes no claim about "
      "them"},
     {^^::foundation::core::BrandedIndex,

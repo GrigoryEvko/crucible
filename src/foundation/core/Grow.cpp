@@ -66,34 +66,39 @@ std::size_t next_capacity_(std::size_t capacity, std::size_t needed, std::size_t
     return next < maximum ? next : maximum;
 }
 
-}  // namespace detail
+namespace owner {
 
-void GrowText::grow_and_put_(detail::PlaceRight<Alloc> right, char const* characters, std::size_t count) noexcept {
-    std::size_t const next = detail::next_capacity_(state_.capacity, state_.size + count, state_.maximum, 1);
-    char* const target = detail::take_storage_<State::facts>(
-        right, State::facts::count::check(next).expect("the next storage of a GrowText is a layout"));
-    detail::owner::move_into_storage_(state_, target, next, characters, count);
+void grow_text_(GrowTextState& state, PlaceRight<Alloc> right, char const* characters, std::size_t count) noexcept {
+    using Facts = GrowTextState::facts;
+    std::size_t const next = next_capacity_(state.capacity, state.size + count, state.maximum, 1);
+    char* const target =
+        take_storage_<Facts>(right, Facts::count::check(next).expect("the next storage of a GrowText is a layout"));
+    move_into_storage_(state, target, next, characters, count);
 }
 
 // The next capacity is at most the maximum of the text, and above the
 // capacity, so it is above zero.  A capacity past kMaxBlockBytes is no count of
 // a layout, so the growth gives layout_too_large for it, and the door then
 // judges only the memory of the host.
-Result<Unit, GrowRefusal> GrowText::try_grow_and_put_(detail::PlaceRight<Alloc> right, char const* characters,
-                                                      std::size_t count) noexcept {
-    std::size_t const next = detail::next_capacity_(state_.capacity, state_.size + count, state_.maximum, 1);
-    Option<State::facts::count> slots = State::facts::count::check(next);
+Result<Unit, GrowRefusal> try_grow_text_(GrowTextState& state, PlaceRight<Alloc> right, char const* characters,
+                                         std::size_t count) noexcept {
+    using Facts = GrowTextState::facts;
+    std::size_t const next = next_capacity_(state.capacity, state.size + count, state.maximum, 1);
+    Option<Facts::count> slots = Facts::count::check(next);
     if (slots.is_none()) [[unlikely]] {
         return err(GrowRefusal::layout_too_large);
     }
-    detail::StorageTake<State::facts> taken =
-        detail::try_take_storage_<State::facts>(right, std::move(slots).expect("the test above found a count"));
+    StorageTake<Facts> taken = try_take_storage_<Facts>(right, std::move(slots).expect("the test above found a count"));
     if (taken.is_err()) [[unlikely]] {
         return err(grow_refusal_of(taken.err().value_or(::foundation::alloc::AllocError::out_of_memory)));
     }
     char* const target = std::move(taken).expect("a take with no error holds storage");
-    detail::owner::move_into_storage_(state_, target, next, characters, count);
+    move_into_storage_(state, target, next, characters, count);
     return Unit{};
 }
+
+}  // namespace owner
+
+}  // namespace detail
 
 }  // namespace foundation::core

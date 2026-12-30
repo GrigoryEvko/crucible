@@ -160,7 +160,9 @@
 #include <foundation/core/Region.h>
 #include <foundation/core/Report.h>
 #include <foundation/core/ScopeMint.h>
+#include <foundation/core/Storage.h>
 #include <foundation/core/TypeWalk.h>
+#include <foundation/core/WholeMove.h>
 
 #include <cstddef>
 #include <new>
@@ -197,9 +199,15 @@ using column_element_t = ::foundation::reflect::pack_at_t<I, ::foundation::refle
 template <std::size_t N, class... Ts>
 concept FixedColumnSet = IndexCount<N> && sizeof...(Ts) > 0 && (FixedColumnElement<Ts, N> && ...);
 
+// The columns on the heap.  Place is Alloc, or the word of a member that tells when the
+// columns end (the owner of a member of foundation/core/Storage.h).  A pack takes each
+// argument after it, so the place comes first, and the name HeapColumns gives the columns
+// of a function.
+template <OwnerPlace Place, class... Ts>
+    requires HeapColumnSet<Ts...> && std::same_as<detail::block_place_t<Place>, Alloc>
+class HeapColumnsOf;
 template <class... Ts>
-    requires HeapColumnSet<Ts...>
-class HeapColumns;
+using HeapColumns = HeapColumnsOf<HandedOn, Ts...>;
 
 template <std::size_t N, class... Ts>
     requires FixedColumnSet<N, Ts...>
@@ -308,9 +316,9 @@ template <class... Refused, class Marker, class... Inits>
 // built each element in it.  A home owner row of utils/rule-table.txt keeps
 // this definition in this header.
 class ColumnsFrameKeyDoor final : ::foundation::NoObject<ColumnsFrameKeyDoor> {
-    template <class... Ts>
-        requires HeapColumnSet<Ts...>
-    friend class HeapColumns;
+    template <OwnerPlace Place, class... Ts>
+        requires HeapColumnSet<Ts...> && std::same_as<detail::block_place_t<Place>, Alloc>
+    friend class HeapColumnsOf;
     template <std::size_t N, class... Ts>
         requires FixedColumnSet<N, Ts...>
     friend class FixedColumns;
@@ -349,9 +357,9 @@ template <class... Ts>
 class ColumnsView final {
     Record<View<Ts const>...> columns_;
 
-    template <class... Us>
-        requires HeapColumnSet<Us...>
-    friend class HeapColumns;
+    template <OwnerPlace Place, class... Us>
+        requires HeapColumnSet<Us...> && std::same_as<detail::block_place_t<Place>, Alloc>
+    friend class HeapColumnsOf;
     template <std::size_t N, class... Us>
         requires FixedColumnSet<N, Us...>
     friend class FixedColumns;
@@ -374,51 +382,46 @@ public:
 namespace detail {
 
 // The class that a pointer to a FixedColumns of the types Ts converts to, for
-// each capacity, and a pointer to no other class.  FixedColumns is final, so no
-// class derives from one.
+// each capacity, and a pointer to a HeapColumnsOf of them, for each place, and a
+// pointer to no other class.  The two classes are final, so no class derives from one.
 template <class... Ts>
-struct FixedColumnsTest final {
+struct ColumnsOwnerTest final {
     template <std::size_t N>
-    consteval FixedColumnsTest(FixedColumns<N, Ts...>*) noexcept {}
+    consteval ColumnsOwnerTest(FixedColumns<N, Ts...>*) noexcept {}
+    template <class Place>
+        requires HeapColumnSet<Ts...>
+    consteval ColumnsOwnerTest(HeapColumnsOf<Place, Ts...>*) noexcept {}
 };
 
 }  // namespace detail
 
 // A body of the rows of a scope that reaches, through its captures, no writer
 // of a HeapColumns or of a FixedColumns of the types of the columns
-// (ReachesNoWriterOf and ReachesNoWriterOfEach of foundation/core/TypeWalk.h),
-// and no erased object (ReachesNoErasedObject of foundation/core/Frame.h).  A
-// HeapColumns takes new storage through a move or an assignment, so a writer
-// of it in the body could free the storage that the rows name.  A writer of a
-// FixedColumns could end the columns through their owner, such as a Box, while
-// the rows name them.  A ColumnsView does not name the capacity of its owner,
-// so the gate refuses a writer of a FixedColumns of each capacity.  The gate
-// judges by type, as the read frame of a Box does: it also refuses a writer of
-// different columns of the same types.
+// (ReachesNoWriterOfEach of foundation/core/TypeWalk.h), and no erased object
+// (ReachesNoErasedObject of foundation/core/Frame.h).  A HeapColumns takes new
+// storage through a move or an assignment, so a writer of it in the body could
+// free the storage that the rows name.  A writer of a FixedColumns could end the
+// columns through their owner, such as a Box, while the rows name them.  A
+// ColumnsView does not name the capacity or the place of its owner, so the gate
+// refuses a writer of a FixedColumns of each capacity and of a HeapColumnsOf of each
+// place.  The gate judges by type, as the read frame of a Box does: it also refuses
+// a writer of different columns of the same types.
 template <class Body, class... Ts>
 concept ReachesNoColumnsWriter =
-    ReachesNoErasedObject<Body>
-    && (!HeapColumnSet<Ts...> || ReachesNoWriterOf<std::remove_cvref_t<Body>, HeapColumns<Ts...>>)
-    && ReachesNoWriterOfEach<std::remove_cvref_t<Body>, detail::FixedColumnsTest<Ts...>>;
+    ReachesNoErasedObject<Body> && ReachesNoWriterOfEach<std::remove_cvref_t<Body>, detail::ColumnsOwnerTest<Ts...>>;
 
 // An argument of with_rows that gives the body no writer of a HeapColumns or of
 // a FixedColumns of the types of the columns, and no erased object.  The body
 // gets the argument with its value category, so an argument that is not const
-// is itself a place that the body can write (HoldsNoWriterOf and
-// HoldsNoWriterOfEach), and a const argument gives what it reaches alone
-// (ReachesNoWriterOf and ReachesNoWriterOfEach), as an argument of the read
-// frame of a Box does (GivesNoBoxWriter of foundation/core/Ref.h).
+// is itself a place that the body can write (HoldsNoWriterOfEach), and a const
+// argument gives what it reaches alone (ReachesNoWriterOfEach), as an argument of
+// the read frame of a Box does (GivesNoBoxWriter of foundation/core/Ref.h).
 template <class Arg, class... Ts>
 concept GivesNoColumnsWriter = ReachesNoErasedObject<Arg> && LentArgument<Arg>
-                            && (!HeapColumnSet<Ts...>
-                                || (std::is_const_v<std::remove_reference_t<Arg>>
-                                    && ReachesNoWriterOf<std::remove_cvref_t<Arg>, HeapColumns<Ts...>>)
-                                || (!std::is_const_v<std::remove_reference_t<Arg>>
-                                    && HoldsNoWriterOf<std::remove_cvref_t<Arg>, HeapColumns<Ts...>>))
                             && ((std::is_const_v<std::remove_reference_t<Arg>>
-                                 && ReachesNoWriterOfEach<std::remove_cvref_t<Arg>, detail::FixedColumnsTest<Ts...>>)
+                                 && ReachesNoWriterOfEach<std::remove_cvref_t<Arg>, detail::ColumnsOwnerTest<Ts...>>)
                                 || (!std::is_const_v<std::remove_reference_t<Arg>>
-                                    && HoldsNoWriterOfEach<std::remove_cvref_t<Arg>, detail::FixedColumnsTest<Ts...>>));
+                                    && HoldsNoWriterOfEach<std::remove_cvref_t<Arg>, detail::ColumnsOwnerTest<Ts...>>));
 
 // The call of a body of the rows of a scope: the body takes the rows of the
 // brand and then each argument with its value category with no throw, passes
@@ -626,10 +629,17 @@ void with_rows(ColumnsView<Ts...> view, Body&& body, Args&&... args) =
 // count of the first column is the count of each.  A HeapColumns owns its
 // columns alone, so it moves between threads as its elements do
 // (foundation/Transfer.h).
-template <class... Ts>
-    requires HeapColumnSet<Ts...>
-class [[nodiscard]][[= ::foundation::transfer::by_arguments{}]] HeapColumns final {
-    Record<HeapArray<Ts>...> columns_{};
+template <OwnerPlace Place, class... Ts>
+    requires HeapColumnSet<Ts...> && std::same_as<detail::block_place_t<Place>, Alloc>
+class [[nodiscard]][[= ::foundation::transfer::by_arguments{}]] HeapColumnsOf final {
+    // The moves of this class carry the arrays, so each array is handed on.
+    using Columns = Record<HeapArray<Ts, HandedOn>...>;
+    Columns columns_{};
+
+    // The columns of a member take the arrays of the columns of a function.
+    template <OwnerPlace Other, class... Us>
+        requires HeapColumnSet<Us...> && std::same_as<detail::block_place_t<Other>, Alloc>
+    friend class HeapColumnsOf;
 
     template <class... Refused, class Marker, class... Inits>
         requires(sizeof...(Refused) == 0) && CanMintHeapColumns<Marker, Inits...>
@@ -643,8 +653,7 @@ class [[nodiscard]][[= ::foundation::transfer::by_arguments{}]] HeapColumns fina
     friend HeapColumnsTake<Inits...> try_mint_heap_columns(Marker allocation, ElementCount count,
                                                            Inits... inits) noexcept;
 
-    constexpr explicit HeapColumns(Record<HeapArray<Ts>...>&& columns) noexcept
-        : columns_{static_cast<Record<HeapArray<Ts>...>&&>(columns)} {}
+    constexpr explicit HeapColumnsOf(Columns&& columns) noexcept : columns_{static_cast<Columns&&>(columns)} {}
 
     // The fresh storage of the column of T, at the alignment of T.
     template <class T>
@@ -699,8 +708,8 @@ class [[nodiscard]][[= ::foundation::transfer::by_arguments{}]] HeapColumns fina
     // Complexity: O(count) calls of each init, and one call of after_run for
     // each run.
     template <std::size_t RunRows, class AfterRun, class... Inits>
-    [[nodiscard]] static HeapColumns fill_runs_(std::size_t count, AfterRun& after_run, HeapCount<Ts>... counted,
-                                                Ts*... first, Inits const&... inits) noexcept {
+    [[nodiscard]] static HeapColumnsOf fill_runs_(std::size_t count, AfterRun& after_run, HeapCount<Ts>... counted,
+                                                  Ts*... first, Inits const&... inits) noexcept {
         std::size_t begin = 1;
         std::size_t end = min(RunRows, count);
         while (true) {
@@ -710,7 +719,7 @@ class [[nodiscard]][[= ::foundation::transfer::by_arguments{}]] HeapColumns fina
             begin = end;
             end += min(RunRows, count - end);
         }
-        return HeapColumns{Record<HeapArray<Ts>...>{ColumnsFrameKeyDoor::take_storage_<Ts>(first, counted)...}};
+        return HeapColumnsOf{Columns{ColumnsFrameKeyDoor::take_storage_<Ts>(first, counted)...}};
     }
 
     // The columns of count rows in the fresh storage of each column.  The
@@ -720,11 +729,10 @@ class [[nodiscard]][[= ::foundation::transfer::by_arguments{}]] HeapColumns fina
     // each token goes to the builder of its column as an rvalue.  Complexity:
     // O(count) calls of each init.
     template <std::size_t... Is, class... Inits>
-    [[nodiscard]] static HeapColumns fill_columns_(Record<FreshColumn<Ts>...>&& fresh, std::size_t count,
-                                                   std::index_sequence<Is...> /*positions*/,
-                                                   Inits const&... inits) noexcept {
-        return HeapColumns{
-            Record<HeapArray<Ts>...>{build_column_<Ts>(std::move(fresh.at(index<Is>())), count, inits)...}};
+    [[nodiscard]] static HeapColumnsOf fill_columns_(Record<FreshColumn<Ts>...>&& fresh, std::size_t count,
+                                                     std::index_sequence<Is...> /*positions*/,
+                                                     Inits const&... inits) noexcept {
+        return HeapColumnsOf{Columns{build_column_<Ts>(std::move(fresh.at(index<Is>())), count, inits)...}};
     }
 
     // count rows of the plain mint.  Each column takes its storage from the
@@ -737,9 +745,9 @@ class [[nodiscard]][[= ::foundation::transfer::by_arguments{}]] HeapColumns fina
     // Complexity: one allocation for each column, and O(count) calls of each
     // init.
     template <class... Inits>
-    [[nodiscard]] static HeapColumns build_(Alloc const& alloc, std::size_t count, Inits const&... inits) noexcept {
+    [[nodiscard]] static HeapColumnsOf build_(Alloc const& alloc, std::size_t count, Inits const&... inits) noexcept {
         if (count == 0) {
-            return HeapColumns{};
+            return HeapColumnsOf{};
         }
         return fill_columns_(expect_fresh_columns_(alloc, count), count, std::index_sequence_for<Ts...>{}, inits...);
     }
@@ -757,11 +765,11 @@ class [[nodiscard]][[= ::foundation::transfer::by_arguments{}]] HeapColumns fina
     // order of the columns.  Complexity: one allocation for each column, and
     // the cost of the runs.
     template <std::size_t RunRows, class AfterRun, std::size_t... Is, class... Inits>
-    [[nodiscard]] static HeapColumns build_in_runs_(Alloc const& alloc, std::size_t count, AfterRun& after_run,
-                                                    std::index_sequence<Is...> /*positions*/,
-                                                    Inits const&... inits) noexcept {
+    [[nodiscard]] static HeapColumnsOf build_in_runs_(Alloc const& alloc, std::size_t count, AfterRun& after_run,
+                                                      std::index_sequence<Is...> /*positions*/,
+                                                      Inits const&... inits) noexcept {
         if (count == 0) {
-            return HeapColumns{};
+            return HeapColumnsOf{};
         }
         Record<FreshColumn<Ts>...> fresh = expect_fresh_columns_(alloc, count);
         Record<HeapCount<Ts>...> const counted{fresh.at(index<Is>()).count()...};
@@ -801,9 +809,9 @@ class [[nodiscard]][[= ::foundation::transfer::by_arguments{}]] HeapColumns fina
     // column, and O(count) calls of each init.
     template <class... Inits>
     [[nodiscard]] static auto try_build_(Alloc const& alloc, ElementCount count, Inits const&... inits) noexcept {
-        using Built = Result<HeapColumns, ::foundation::alloc::AllocError>;
+        using Built = Result<HeapColumnsOf, ::foundation::alloc::AllocError>;
         if (count.raw() == 0) {
-            return Built{HeapColumns{}};
+            return Built{HeapColumnsOf{}};
         }
         FreshTake taken = take_fresh_columns_(alloc, count);
         if (taken.is_err()) [[unlikely]] {
@@ -828,16 +836,46 @@ class [[nodiscard]][[= ::foundation::transfer::by_arguments{}]] HeapColumns fina
 
 public:
     // The columns of no row: no storage.
-    constexpr HeapColumns() noexcept = default;
+    constexpr HeapColumnsOf() noexcept = default;
 
     // A move takes the storage of each column and leaves the source with no
     // row.
-    constexpr HeapColumns(HeapColumns&&) noexcept = default;
-    constexpr HeapColumns& operator=(HeapColumns&&) noexcept = default;
-    HeapColumns(HeapColumns const&) = delete("a HeapColumns owns its columns alone: a copy would free them two times");
-    HeapColumns&
-    operator=(HeapColumns const&) = delete("a HeapColumns owns its columns alone: a copy would free them two times");
-    ~HeapColumns() = default;
+    constexpr HeapColumnsOf(HeapColumnsOf&&) noexcept
+        requires(!StayingPlace<Place>)
+    = default;
+    constexpr HeapColumnsOf& operator=(HeapColumnsOf&&) noexcept
+        requires(!StayingPlace<Place>)
+    = default;
+    HeapColumnsOf(HeapColumnsOf const&) =
+        delete("a HeapColumns owns its columns alone: a copy would free them two times");
+    HeapColumnsOf&
+    operator=(HeapColumnsOf const&) = delete("a HeapColumns owns its columns alone: a copy would free them two times");
+    ~HeapColumnsOf() = default;
+
+    // The doors of the columns of a member, as CRUCIBLE_OWNER_OF_A_MEMBER of
+    // foundation/core/Storage.h gives them to an owner on the core.
+    [[nodiscard]] constexpr HeapColumnsOf(
+        HeapColumnsOf&& from, WholeMove const& = whole_move_at(std::meta::access_context::current())) noexcept
+        requires StayingPlace<Place>
+        : columns_{static_cast<Columns&&>(from.columns_)} {}
+    template <std::same_as<HandedOn> End>
+        requires StayingPlace<Place>
+    [[nodiscard]] constexpr HeapColumnsOf(HeapColumnsOf<End, Ts...>&& from) noexcept
+        : columns_{static_cast<Columns&&>(from.columns_)} {}
+    template <StayingPlace End>
+        requires(!std::same_as<End, Place>)
+    HeapColumnsOf(HeapColumnsOf<End, Ts...>&&) =
+        delete("the columns of a member with the word WithHolder or UntilReplaced end with their holder, so their "
+               "storage goes to no other owner: move the whole holder, or give the member the word HandedOn");
+    template <OwnerPlace End>
+        requires detail::ReplacesBlock<HeapColumnsOf, Place, End>
+    constexpr HeapColumnsOf& operator=(HeapColumnsOf<End, Ts...>&& from) noexcept {
+        columns_ = static_cast<Columns&&>(from.columns_);
+        return *this;
+    }
+    template <OwnerPlace End>
+        requires StayingPlace<Place> && (!detail::ReplacesBlock<HeapColumnsOf, Place, End>)
+    HeapColumnsOf& operator=(HeapColumnsOf<End, Ts...>&&) = delete(CRUCIBLE_BLOCK_REPLACED_REFUSAL);
 
     // The count of the rows.
     [[nodiscard]] constexpr std::size_t size() const noexcept { return columns_.at(index<0>()).size(); }

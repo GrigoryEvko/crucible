@@ -149,7 +149,8 @@ inline constexpr std::meta::info transparent_payload_families[] = {
     ^^::fixy::AppendOnly,
     ^^::fixy::WriteOnce,
     ^^::foundation::core::FixedArray,  // the elements; the count holds no row
-    ^^::foundation::core::HeapArray,  // the elements; the alignment holds no row
+    ^^::foundation::core::HeapArray,  // the elements; the place and the alignment hold no row
+    ^^::foundation::core::HeapColumnsOf,  // the element of each column; the place holds no row
     ^^::foundation::core::Keyed,  // the owner that the holder holds, and its key and brand hold no row
     ^^::foundation::core::RunSet,  // the element of each run; the counts hold no row
     ^^::foundation::core::ArenaRunSet,  // as a RunSet; the brand holds no row
@@ -167,7 +168,6 @@ inline constexpr std::meta::info transparent_payload_families[] = {
 inline constexpr std::meta::info argument_carrying_payload_families[] = {
     ^^::foundation::core::Record,  // the parts of the product
     ^^::foundation::core::OneOf,  // the alternatives of the sum, each held by value
-    ^^::foundation::core::HeapColumns,  // the element of each column
     ^^::foundation::core::FixedColumns,  // the element of each column; the capacity holds no row
     ^^::foundation::core::ChunkQueue,  // the element of each column; the rows of a chunk hold no row
 };
@@ -287,13 +287,20 @@ struct hidden_payload<::foundation::core::FixedArray<T, N>> {
     using type = typename ::foundation::core::FixedArray<T, N>::element_type;
 };
 
-template <class T, std::size_t Align>
-struct hidden_payload<::foundation::core::HeapArray<T, ::foundation::core::Alloc, Align>> {
-    using type = typename ::foundation::core::HeapArray<T, ::foundation::core::Alloc, Align>::element_type;
+template <class T, ::foundation::core::OwnerPlace Place, std::size_t Align>
+struct hidden_payload<::foundation::core::HeapArray<T, Place, Align>> {
+    using type = typename ::foundation::core::HeapArray<T, Place, Align>::element_type;
 };
 
-template <::foundation::core::BoxPayload T>
-struct hidden_payload<::foundation::core::Box<T>> {
+// The columns on the heap hide the element of each column.  Their first type argument is
+// their place, such as the token Alloc, and it is no part of a value of them.
+template <::foundation::core::OwnerPlace Place, class... Ts>
+struct hidden_payload<::foundation::core::HeapColumnsOf<Place, Ts...>> {
+    using type = void(Ts*...);
+};
+
+template <::foundation::core::BoxPayload T, ::foundation::core::OwnerPlace Place>
+struct hidden_payload<::foundation::core::Box<T, Place>> {
     using type = T;
 };
 

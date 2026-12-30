@@ -2875,13 +2875,13 @@ foundation_test(test_swiss_table_buffer_ignore test_swiss_table_buffer.cpp)
 crucible_contract_ignore_target(test_swiss_table_buffer_ignore)
 
 foundation_neg_compile_test(neg_swiss_table_buffer_proof_slot
-  "template constraint failure for .template<class SlotPtr, class Place>  requires .SwissTableSlot<SlotPtr>. && .StoragePlace<Place>. class foundation::SwissTableBuffer."
+  "template constraint failure for .template<class SlotPtr, class Place>  requires .SwissTableSlot<SlotPtr>. && .OwnerPlace<Place>. class foundation::SwissTableBuffer."
   "required for the satisfaction of .ImplicitLifetimeThroughout<SlotPtr>. .with SlotPtr = <unnamed>::HoldsToken\\]")
 foundation_neg_compile_test(neg_swiss_table_buffer_overaligned_slot
-  "template constraint failure for .template<class SlotPtr, class Place>  requires .SwissTableSlot<SlotPtr>. && .StoragePlace<Place>. class foundation::SwissTableBuffer."
+  "template constraint failure for .template<class SlotPtr, class Place>  requires .SwissTableSlot<SlotPtr>. && .OwnerPlace<Place>. class foundation::SwissTableBuffer."
   "the expression .alignof \\(SlotPtr\\) <= foundation::swiss_table_group_width \\[with SlotPtr = <unnamed>::WideSlot\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_swiss_table_buffer_slot_names_no_zero
-  "template constraint failure for .template<class SlotPtr, class Place>  requires .SwissTableSlot<SlotPtr>. && .StoragePlace<Place>. class foundation::SwissTableBuffer."
+  "template constraint failure for .template<class SlotPtr, class Place>  requires .SwissTableSlot<SlotPtr>. && .OwnerPlace<Place>. class foundation::SwissTableBuffer."
   "required for the satisfaction of .ZeroBytesAreASlot<SlotPtr>. .with SlotPtr = <unnamed>::Weekday")
 foundation_neg_compile_test(neg_swiss_table_buffer_copied
   "use of deleted function .foundation::SwissTableBuffer<SlotPtr, Place>::SwissTableBuffer\\(const foundation::SwissTableBuffer<SlotPtr, Place>&\\) \\[with SlotPtr = const int\\*; Place = foundation::core::Alloc\\]."
@@ -2904,7 +2904,7 @@ foundation_test(test_aligned_bytes)
 # the emptied niche.
 foundation_neg_compile_test(neg_aligned_bytes_default_construction
   "neg_aligned_bytes_default_construction\\.cpp:8:[0-9]+: error: no matching function for call to .foundation::AlignedBytes<64>::AlignedBytes\\(<brace-enclosed initializer list>\\)."
-  "candidate 3: .constexpr foundation::AlignedBytes<Align, Place>::AlignedBytes\\(const foundation::core::emptied_key<foundation::AlignedBytes<Align, Place> >&\\)")
+  "candidate [0-9]+: .constexpr foundation::AlignedBytes<Align, Place>::AlignedBytes\\(const foundation::core::emptied_key<foundation::AlignedBytes<Align, Place> >&\\)")
 foundation_neg_compile_test(neg_aligned_bytes_without_allocation_marker
   "no matching function for call to .mint_aligned_bytes\\(foundation::effects::cap::IO, foundation::alloc::SlotCount<unsigned char, 8>\\)."
   "required for the satisfaction of .CanMintAlignedBytes<Marker>. \\[with Marker = foundation::core::IO\\]")
@@ -5034,10 +5034,10 @@ foundation_neg_compile_test(neg_heap_scope_box_lent_to_thread
   "run_joined: the body captures .box. .field __box, type foundation::core::Box<int, foundation::heap::HeapPlace<"
   "The body uses it on another thread through a borrow that is not const, and its type is not Sendable")
 foundation_neg_compile_test(neg_heap_scope_box_into_outer_scope
-  "neg_heap_scope_box_into_outer_scope\\.cpp:[0-9]+:[0-9]+: error: use of deleted function .foundation::core::Box<T, Place>::Box\\(foundation::core::Box<T, Other>&&\\)"
+  "neg_heap_scope_box_into_outer_scope\\.cpp:[0-9]+:[0-9]+: error: use of deleted function .foundation::core::Box<T, Place>::Box\\(foundation::core::Box<T, [A-Za-z]+>&&\\) .with Other = foundation::heap::HeapPlace<"
   "no Box of a different place goes into this one, and each heap scope is a place of its own")
 foundation_neg_compile_test(neg_heap_scope_box_into_heap_box
-  "neg_heap_scope_box_into_heap_box\\.cpp:[0-9]+:[0-9]+: error: use of deleted function .foundation::core::Box<T, Place>::Box\\(foundation::core::Box<T, Other>&&\\)"
+  "neg_heap_scope_box_into_heap_box\\.cpp:[0-9]+:[0-9]+: error: use of deleted function .foundation::core::Box<T, Place>::Box\\(foundation::core::Box<T, [A-Za-z]+>&&\\) .with Other = foundation::heap::HeapPlace<"
   "no Box of a different place goes into this one, and each heap scope is a place of its own")
 foundation_neg_compile_test(neg_heap_scope_box_behind_call_ref
   "a CallRef erases the type of its callable, so the rule brand-escape cannot read a scope brand"
@@ -5384,7 +5384,7 @@ foundation_neg_compile_test(neg_core_small_list_view_kept_past_its_frame
   "use of deleted function .void foundation::core::SmallList<T, Inline, Place>::with_view\\(Body&&\\) const &"
   "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_core_grow_text_view_kept_past_its_frame
-  "use of deleted function .void foundation::core::GrowText::with_view\\(Body&&\\) const &"
+  "use of deleted function .void foundation::core::GrowTextOf<Place>::with_view\\(Body&&\\) const &"
   "a body of a frame door stores no borrow outside the frame")
 # C++ const does not go through a reference member, a pointer or a mutable
 # member, so the store check reads each of them as writable also in a const
@@ -6082,7 +6082,7 @@ foundation_neg_compile_test(neg_core_box_not_constructible
   "no matching function for call to .mint_box<int>\\(foundation::core::Alloc, const char \\[6\\]\\)."
   ".int. is not constructible from .const char \\(&\\)\\[6\\].")
 foundation_neg_compile_test(neg_core_box_array_payload
-  "template constraint failure for .template<class T, class Place>  requires \\(BoxPayload<T>\\) && \\(StoragePlace<Place>\\) class foundation::core::Box."
+  "template constraint failure for .template<class T, class Place>  requires \\(BoxPayload<T>\\) && \\(OwnerPlace<Place>\\) class foundation::core::Box."
   "the expression .!\\(is_array_v<T>\\) \\[with T = int\\[4\\]\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_core_box_copied
   "use of deleted function .foundation::core::Box<T, Place>::Box\\(const foundation::core::Box<T, Place>&\\) \\[with T = int; Place = foundation::core::Alloc\\]."
@@ -8057,6 +8057,72 @@ crucible_property_test(test_core_masked_array)
 foundation_test(test_core_owner_probe)
 target_link_libraries(test_core_owner_probe PRIVATE fixy)
 
+# Each owner of a block of the heap, with each word of a member (the owner of a
+# member of foundation/core/Storage.h): it builds from an owner of a function, moves
+# along with its holder and ends with it.  UntilReplaced also takes a new block.
+foundation_test(test_core_owner_of_a_member)
+# No code takes the block out of a member with the word WithHolder or
+# UntilReplaced: no build of an owner of a function, no call, and no frame door that
+# takes an owner and gives it back.
+set(_block_stays "the owner of a member with the word WithHolder or UntilReplaced ends with its holder, so its block goes to no other owner: move the whole holder, or give the member the word HandedOn")
+foundation_neg_compile_test(neg_core_owner_with_holder_moves_out
+  "neg_core_owner_with_holder_moves_out\\.cpp:18:[0-9]+: error: use of deleted function .foundation::core::Box<T, Place>::Box\\(foundation::core::Box<T, End>&&\\) \\[with End = foundation::core::WithHolder; T = int; Place = foundation::core::Alloc\\]."
+  "${_block_stays}")
+foundation_neg_compile_test(neg_core_owner_until_replaced_moves_into_a_call
+  "neg_core_owner_until_replaced_moves_into_a_call\\.cpp:23:[0-9]+: error: use of deleted function .foundation::core::HeapArray<T, Place, Align>::HeapArray\\(.*.with End = foundation::core::UntilReplaced. T = int. Place = foundation::core::Alloc."
+  "${_block_stays}")
+foundation_neg_compile_test(neg_core_box_with_holder_in_a_write_frame
+  "neg_core_box_with_holder_in_a_write_frame\\.cpp:18:[0-9]+: error: use of deleted function .void foundation::core::with_mut\\(Box<T, Place>&&, Body&&, Args&& ...\\) .with T = int. Place = WithHolder."
+  "${_block_stays}")
+foundation_neg_compile_test(neg_core_array_until_replaced_in_a_write_frame
+  "neg_core_array_until_replaced_in_a_write_frame\\.cpp:19:[0-9]+: error: use of deleted function .void foundation::core::with_mut\\(Owner&&, Body&&\\) .with Owner = HeapArray<int, UntilReplaced>."
+  "${_block_stays}")
+# A member with the word WithHolder takes no new block, a member with the word
+# UntilReplaced takes only an owner of a function, and a linear object does not end at a
+# replacement.
+set(_block_replaced "no other block takes the place of this one: a member with the word UntilReplaced takes an owner of a function, a member with the word WithHolder takes none, and an owner of a linear element takes none")
+foundation_neg_compile_test(neg_core_owner_with_holder_replaced
+  "neg_core_owner_with_holder_replaced\\.cpp:16:[0-9]+: error: use of deleted function .foundation::core::Box<T, Place>& foundation::core::Box<T, Place>::operator=\\(foundation::core::Box<T, End>&&\\) \\[with End = foundation::core::Alloc; T = int; Place = foundation::core::WithHolder\\]."
+  "${_block_replaced}")
+foundation_neg_compile_test(neg_core_columns_with_holder_replaced
+  "neg_core_columns_with_holder_replaced\\.cpp:24:[0-9]+: error: use of deleted function .foundation::core::HeapColumnsOf<Place, Ts>& foundation::core::HeapColumnsOf<Place, Ts>::operator=\\("
+  "${_block_replaced}")
+foundation_neg_compile_test(neg_core_owner_until_replaced_takes_a_member
+  "neg_core_owner_until_replaced_takes_a_member\\.cpp:18:[0-9]+: error: use of deleted function .foundation::core::HeapTextOf<Place>& foundation::core::HeapTextOf<Place>::operator=\\(foundation::core::HeapTextOf<End>&&\\) \\[with End = foundation::core::UntilReplaced; Place = foundation::core::UntilReplaced\\]."
+  "${_block_replaced}")
+foundation_neg_compile_test(neg_core_owner_of_a_linear_part_replaced
+  "neg_core_owner_of_a_linear_part_replaced\\.cpp:22:[0-9]+: error: use of deleted function .foundation::core::Box<T, Place>& foundation::core::Box<T, Place>::operator=\\(foundation::core::Box<T, End>&&\\) \\[with End = foundation::core::Alloc; T = Ticket; Place = foundation::core::UntilReplaced\\]."
+  "${_block_replaced}")
+# The doors that end a block before its holder ends do not serve such a member.
+foundation_neg_compile_test(neg_core_box_until_replaced_consumed
+  "neg_core_box_until_replaced_consumed\\.cpp:18:[0-9]+: error: no matching function for call to .foundation::core::Box<int, foundation::core::UntilReplaced>::consume\\(\\)."
+  "required for the satisfaction of .StoragePlace<Place>. \\[with Place = foundation::core::UntilReplaced\\]")
+foundation_neg_compile_test(neg_core_segment_list_with_holder_drained
+  "neg_core_segment_list_with_holder_drained\\.cpp:20:[0-9]+: error: no matching function for call to .foundation::core::SegmentList<int, foundation::core::WithHolder>::drain\\("
+  "required for the satisfaction of .StoragePlace<Place>. \\[with Place = foundation::core::WithHolder\\]")
+foundation_neg_compile_test(neg_core_aligned_bytes_with_holder_reset
+  "neg_core_aligned_bytes_with_holder_reset\\.cpp:18:[0-9]+: error: no matching function for call to .foundation::AlignedBytes<64, foundation::core::WithHolder>::reset\\(\\)."
+  "constraints not satisfied")
+foundation_neg_compile_test(neg_swiss_table_buffer_with_holder_reset
+  "neg_swiss_table_buffer_with_holder_reset\\.cpp:16:[0-9]+: error: no matching function for call to .foundation::SwissTableBuffer<int\\*, foundation::core::WithHolder>::reset\\(\\)."
+  "constraints not satisfied")
+# A masked array in an Option has no write frame.  For one that stays, the refusal names
+# a way that compiles (test_masked_array_that_comes_late of test_core_owner_of_a_member).
+foundation_neg_compile_test(neg_core_option_of_a_masked_array_that_stays_written
+  "error: static assertion failed: Option::with_mut: this owner ends with its holder and lends no part of itself, so no code writes it in an Option"
+  "hold an Option of a Box of that class: the frame then lends the class, and the owner in it takes each write")
+# The replacement ends the old block, so the walk of the borrows ends each borrow of it.
+# A body of the rows of such columns reaches no writer of them.
+foundation_neg_compile_test(neg_core_box_borrow_past_a_replacement
+  "neg_core_box_borrow_past_a_replacement\\.cpp:18:[0-9]+: error: this use reads a borrow of holder.part in old"
+  "after an assignment of holder.part")
+foundation_neg_compile_test(neg_core_array_view_past_a_replacement
+  "neg_core_array_view_past_a_replacement\\.cpp:27:[0-9]+: error: this use reads a borrow of holder.part in old"
+  "after an assignment of holder.part")
+foundation_neg_compile_test(neg_core_columns_rows_body_replaces_a_member
+  "neg_core_columns_rows_body_replaces_a_member\\.cpp:25:[0-9]+: error: use of deleted function .void foundation::core::with_rows\\(ColumnsView<Ts ...>, Body&&, Args&& ...\\)"
+  "a body or an argument of the rows of a scope reaches a writer of a HeapColumns or of a FixedColumns of the types")
+
 # Each owner state that names the facts of its storage takes a block of the
 # storage door, shows it, and gives it back.  The test walks the home of the
 # states, so it names no owner (test/foundation/owner_states.h).
@@ -8167,10 +8233,10 @@ crucible_counted_heap_test(test_core_grow)
 
 # An append takes the allocation capability, and a text does not copy.
 foundation_neg_compile_test(neg_core_grow_text_append_without_allocation_marker
-  "no matching function for call to .foundation::core::GrowText::append\\(foundation::effects::cap::IO, const char \\[9\\]\\)."
+  "no matching function for call to .foundation::core::GrowTextOf<foundation::core::Alloc>::append\\(foundation::effects::cap::IO, const char \\[9\\]\\)."
   "required for the satisfaction of .AllocationCapability<Marker>. \\[with Marker = foundation::core::IO\\]")
 foundation_neg_compile_test(neg_core_grow_text_copied
-  "use of deleted function .foundation::core::GrowText::GrowText\\(const foundation::core::GrowText&\\)."
+  "use of deleted function .foundation::core::GrowTextOf<Place>::GrowTextOf\\(const foundation::core::GrowTextOf<Place>&\\)"
   "a copy of a GrowText allocates, and no allocation capability shows at a copy")
 # A growth ends each borrow of the text.  The arm gate call_arm refuses a body
 # of the frame door that reaches a writer of the text, and the text gives no
@@ -8669,7 +8735,7 @@ foundation_neg_compile_test(neg_core_heap_bit_set_keys_gives_the_keys_out
   "no matching function for call to .foundation::core::HeapBitSet<\\{anonymous\\}::SlotTag, foundation::core::Alloc>::with_keys\\("
   "required for the satisfaction of .HoldsNoBorrow<foundation::linear::lent_result_t<Body, const foundation::core::BitKeys<")
 foundation_neg_compile_test(neg_core_grow_text_view_gives_the_view_out
-  "use of deleted function .void foundation::core::GrowText::with_view\\(Body&&\\) const &"
+  "use of deleted function .void foundation::core::GrowTextOf<Place>::with_view\\(Body&&\\) const &"
   "the result of a frame door holds no borrow: the next append can end the storage of the text")
 foundation_neg_compile_test(neg_core_heap_array_element_gives_a_ref_out
   "no matching function for call to .foundation::core::HeapArray<\\{anonymous\\}::Node>::with_element\\(int, "
@@ -9997,8 +10063,8 @@ foundation_neg_compile_test(neg_core_fixed_list_written_through_view
   "neg_core_fixed_list_written_through_view\\.cpp:[0-9]+:[0-9]+: error"
   "assignment of read-only location")
 foundation_neg_compile_test(neg_core_fixed_list_written_through_get
-  "neg_core_fixed_list_written_through_get\\.cpp:[0-9]+:[0-9]+: error"
-  "passing .const foundation::core::HeapArray<int>. as .this. argument discards qualifiers")
+  "neg_core_fixed_list_written_through_get\\.cpp:[0-9]+:[0-9]+: error: no match for .operator=."
+  "operand types are .const foundation::core::HeapArray<int>. and .foundation::core::HeapArray<int>.")
 foundation_neg_compile_test(neg_core_fixed_list_set_linear
   "no matching function for call to .foundation::core::FixedList<.anonymous.::End, 2>::set\\("
   "DroppablePayload")
@@ -10463,7 +10529,7 @@ foreach(loan_key_fixture of_unkeyed in_a_class_of_no_key)
 endforeach()
 foundation_neg_compile_test(neg_core_heap_array_mint_forged_body
   "no matching function for call to .foundation::core::HeapArray<int>::HeapArray\\(<brace-enclosed initializer list>\\)."
-  "HeapArray\\(const foundation::core::detail::HeapArrayKey&, foundation::core::FreshHeapElements<T, Align, Place>, const T&\\) requires  is_nothrow_copy_constructible_v<T>")
+  "HeapArray\\(const foundation::core::detail::HeapArrayKey&, Fresh, const T&\\) requires  is_nothrow_copy_constructible_v<T>")
 # Each of the four other mints of a HeapArray takes the allocation capability
 # first.  mint_heap_array_with takes an init whose result is exactly the
 # element, mint_heap_array_copy an element that copies, mint_heap_array_zeroed

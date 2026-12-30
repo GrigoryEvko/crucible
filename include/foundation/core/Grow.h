@@ -269,7 +269,35 @@ enum class GrowRefusal : std::uint8_t {
     unreachable();
 }
 
-class GrowText;
+namespace detail::owner {
+
+// Moves the characters of a GrowText into new storage of the next capacity, puts the
+// count characters at characters after them, and gives the old storage back.  The
+// characters can lie in the old storage, so the copy comes before the release.  The
+// count fits below the maximum and not in the storage.  The bodies of the two growths
+// are in src/foundation/core/Grow.cpp, so the texts of each place share them.
+// Complexity: one allocation and O(size + count) copies.
+void grow_text_(GrowTextState& state, PlaceRight<Alloc> right, char const* characters, std::size_t count) noexcept;
+
+// The same growth, with the storage from the door of the allocation door that can fail.
+// A refused storage leaves the text as it was, and gives the GrowRefusal of the
+// AllocError.
+[[nodiscard]] Result<Unit, GrowRefusal> try_grow_text_(GrowTextState& state, PlaceRight<Alloc> right,
+                                                       char const* characters, std::size_t count) noexcept;
+
+}  // namespace detail::owner
+
+// The two texts.  Place is Alloc, or the word of a member that tells when the storage
+// ends (the owner of a member of foundation/core/Storage.h).  The plain names give the
+// texts of a function.
+template <OwnerPlace Place>
+    requires std::same_as<detail::block_place_t<Place>, Alloc>
+class GrowTextOf;
+template <OwnerPlace Place>
+    requires std::same_as<detail::block_place_t<Place>, Alloc>
+class HeapTextOf;
+using GrowText = GrowTextOf<HandedOn>;
+using HeapText = HeapTextOf<HandedOn>;
 
 // The mint is the friend of the text, whose one constructor is private.
 [[nodiscard]] constexpr GrowText mint_grow_text(std::size_t maximum) noexcept;
@@ -281,8 +309,12 @@ class GrowText;
 // a GrowText bounds the count at __PTRDIFF_MAX__.  A home owner row of
 // utils/rule-table.txt keeps this definition in this header.
 class GrowTextDoor final : ::foundation::NoObject<GrowTextDoor> {
-    friend class HeapText;
-    friend class GrowText;
+    template <OwnerPlace Place>
+        requires std::same_as<detail::block_place_t<Place>, Alloc>
+    friend class HeapTextOf;
+    template <OwnerPlace Place>
+        requires std::same_as<detail::block_place_t<Place>, Alloc>
+    friend class GrowTextOf;
 
     [[nodiscard]] static constexpr TextView text_(char const* first, std::size_t size) noexcept {
         return TextView{first, size};
@@ -292,14 +324,17 @@ class GrowTextDoor final : ::foundation::NoObject<GrowTextDoor> {
 // The characters that a GrowText held at its freeze.  No operation changes
 // them, so a borrow of them ends only at the end or at a move assignment of
 // the text.  The one door is freeze(std::move(text)) of a GrowText.
-class [[nodiscard]][[= ::foundation::lifetime::no_start_over_bytes{}]] HeapText final
-    : public RunReadVerbs<HeapText, char, dynamic_extent, dynamic_extent, ReadVerbSet::view_and_loop>,
-      public OwnerCore<detail::owner::HeapTextState, HeapText> {
+template <OwnerPlace Place>
+    requires std::same_as<detail::block_place_t<Place>, Alloc>
+class [[nodiscard]][[= ::foundation::lifetime::no_start_over_bytes{}]] HeapTextOf final
+    : public RunReadVerbs<HeapTextOf<Place>, char, dynamic_extent, dynamic_extent, ReadVerbSet::view_and_loop>,
+      public OwnerCore<detail::owner::HeapTextState, HeapTextOf<Place>> {
     using State = detail::owner::HeapTextState;
-    using Core = OwnerCore<State, HeapText>;
+    using Core = OwnerCore<State, HeapTextOf>;
+    using Core::state_;
 
     // The characters of a frozen GrowText.  Only freeze calls it.
-    constexpr explicit HeapText(State const& state) noexcept : Core{state} {}
+    constexpr explicit HeapTextOf(State const& state) noexcept : Core{state} {}
 
     friend constexpr auto freeze(GrowText&& text) noexcept -> HeapText;
 
@@ -307,7 +342,7 @@ class [[nodiscard]][[= ::foundation::lifetime::no_start_over_bytes{}]] HeapText 
     // foundation/core/Array.h, as the row of the lend table names them.  The
     // empty base stands first, and the text stays a bare owner (BareOwner of
     // foundation/core/Owner.h).
-    using Reads = RunReadVerbs<HeapText, char, dynamic_extent, dynamic_extent, ReadVerbSet::view_and_loop>;
+    using Reads = RunReadVerbs<HeapTextOf, char, dynamic_extent, dynamic_extent, ReadVerbSet::view_and_loop>;
 
     // The characters of the text, which view() of the base gives as a
     // TextView, with the key RunReadKey that only the base builds.  No
@@ -315,51 +350,50 @@ class [[nodiscard]][[= ::foundation::lifetime::no_start_over_bytes{}]] HeapText 
     // gave the characters bounds the count at __PTRDIFF_MAX__, so the TextView
     // comes through the door of the two texts, with no check.
     [[nodiscard]] friend constexpr TextView read_run_(RunReadKey const& /*key*/,
-                                                      HeapText const& text CRUCIBLE_LIFETIMEBOUND) noexcept {
+                                                      HeapTextOf const& text CRUCIBLE_LIFETIMEBOUND) noexcept {
         return GrowTextDoor::text_(text.state_.first, text.state_.size);
     }
-    friend void read_run_(RunReadKey const& key, HeapText const&& text) =
+    friend void read_run_(RunReadKey const& key, HeapTextOf const&& text) =
         delete("the characters of a temporary text end with the full expression: name the text first");
 
 public:
     // The core of foundation/core/Owner.h gives the moves and the end of a
     // text.
-    constexpr HeapText(HeapText&&) noexcept = default;
-    constexpr HeapText& operator=(HeapText&&) noexcept = default;
+    constexpr HeapTextOf(HeapTextOf&&) noexcept
+        requires(!StayingPlace<Place>)
+    = default;
+    constexpr HeapTextOf& operator=(HeapTextOf&&) noexcept
+        requires(!StayingPlace<Place>)
+    = default;
 
-    HeapText(HeapText const&) = delete("a copy of a HeapText allocates, and no allocation capability shows at a copy");
-    HeapText&
-    operator=(HeapText const&) = delete("a copy of a HeapText allocates, and no allocation capability shows at a copy");
+    HeapTextOf(HeapTextOf const&) =
+        delete("a copy of a HeapText allocates, and no allocation capability shows at a copy");
+    HeapTextOf& operator=(HeapTextOf const&) =
+        delete("a copy of a HeapText allocates, and no allocation capability shows at a copy");
+
+    CRUCIBLE_OWNER_OF_A_MEMBER(HeapTextOf, HeapTextOf<End>);
 
     [[nodiscard]] constexpr std::size_t size() const noexcept { return state_.size; }
 
     // True when the two texts hold the same characters.  Complexity: one
     // compare for each character.
-    [[nodiscard]] friend constexpr bool operator==(HeapText const& left, HeapText const& right) noexcept {
+    [[nodiscard]] friend constexpr bool operator==(HeapTextOf const& left, HeapTextOf const& right) noexcept {
         return left.view() == right.view();
     }
 };
 
-class [[nodiscard]][[= ::foundation::lifetime::no_start_over_bytes{}]] GrowText final
-    : public OwnerCore<detail::owner::GrowTextState, GrowText> {
+template <OwnerPlace Place>
+    requires std::same_as<detail::block_place_t<Place>, Alloc>
+class [[nodiscard]][[= ::foundation::lifetime::no_start_over_bytes{}]] GrowTextOf final
+    : public OwnerCore<detail::owner::GrowTextState, GrowTextOf<Place>> {
     using State = detail::owner::GrowTextState;
-    using Core = OwnerCore<State, GrowText>;
+    using Core = OwnerCore<State, GrowTextOf>;
+    using Core::state_;
 
-    // Moves the characters into new storage of the next capacity, puts the
-    // count characters at characters after them, and gives the old storage
-    // back.  The characters can lie in the old storage, so the copy comes
-    // before the release.  The count fits below the maximum and not in the
-    // storage.  The body is in src/foundation/core/Grow.cpp.  Complexity:
-    // one allocation and O(size() + count) copies.
-    void grow_and_put_(detail::PlaceRight<Alloc> right, char const* characters, std::size_t count) noexcept;
-
-    // The growth of try_put_: the same growth, with the storage from the door
-    // of the allocation door that can fail.  A refused storage leaves the text
-    // as it was, and gives the GrowRefusal of the AllocError.  The body is in
-    // src/foundation/core/Grow.cpp.  Complexity: one allocation and
-    // O(size() + count) copies.
-    [[nodiscard]] Result<Unit, GrowRefusal> try_grow_and_put_(detail::PlaceRight<Alloc> right, char const* characters,
-                                                              std::size_t count) noexcept;
+    // A text appends the characters of a text of each place.
+    template <OwnerPlace Other>
+        requires std::same_as<detail::block_place_t<Other>, Alloc>
+    friend class GrowTextOf;
 
     // Puts the count characters at characters after the last one, in the
     // storage that has room for them.  The characters can lie in the storage
@@ -386,7 +420,7 @@ class [[nodiscard]][[= ::foundation::lifetime::no_start_over_bytes{}]] GrowText 
             return err(Full<char>{});
         }
         if (count > state_.capacity - state_.size) [[unlikely]] {
-            grow_and_put_(alloc, characters, count);
+            detail::owner::grow_text_(state_, alloc, characters, count);
             return Unit{};
         }
         put_in_storage_(characters, count);
@@ -403,7 +437,7 @@ class [[nodiscard]][[= ::foundation::lifetime::no_start_over_bytes{}]] GrowText 
             return err(GrowRefusal::full);
         }
         if (count > state_.capacity - state_.size) [[unlikely]] {
-            return try_grow_and_put_(alloc, characters, count);
+            return detail::owner::try_grow_text_(state_, alloc, characters, count);
         }
         put_in_storage_(characters, count);
         return Unit{};
@@ -411,7 +445,7 @@ class [[nodiscard]][[= ::foundation::lifetime::no_start_over_bytes{}]] GrowText 
 
     // The empty text of at most maximum characters.  Only mint_grow_text
     // calls it.
-    constexpr explicit GrowText(std::size_t maximum) noexcept : Core{State{nullptr, 0, 0, maximum}} {}
+    constexpr explicit GrowTextOf(std::size_t maximum) noexcept : Core{State{nullptr, 0, 0, maximum}} {}
 
     friend constexpr GrowText mint_grow_text(std::size_t maximum) noexcept;
 
@@ -419,12 +453,19 @@ public:
     // The core of foundation/core/Owner.h gives the moves and the end of a
     // text.  The assignment gives the storage of this text back after it
     // takes the storage and the maximum of other.
-    constexpr GrowText(GrowText&&) noexcept = default;
-    constexpr GrowText& operator=(GrowText&&) noexcept = default;
+    constexpr GrowTextOf(GrowTextOf&&) noexcept
+        requires(!StayingPlace<Place>)
+    = default;
+    constexpr GrowTextOf& operator=(GrowTextOf&&) noexcept
+        requires(!StayingPlace<Place>)
+    = default;
 
-    GrowText(GrowText const&) = delete("a copy of a GrowText allocates, and no allocation capability shows at a copy");
-    GrowText&
-    operator=(GrowText const&) = delete("a copy of a GrowText allocates, and no allocation capability shows at a copy");
+    GrowTextOf(GrowTextOf const&) =
+        delete("a copy of a GrowText allocates, and no allocation capability shows at a copy");
+    GrowTextOf& operator=(GrowTextOf const&) =
+        delete("a copy of a GrowText allocates, and no allocation capability shows at a copy");
+
+    CRUCIBLE_OWNER_OF_A_MEMBER(GrowTextOf, GrowTextOf<End>);
 
     [[nodiscard]] constexpr std::size_t size() const noexcept { return state_.size; }
 
@@ -452,9 +493,9 @@ public:
     // of a TextView does, with no frame of the source.  The source can be this
     // text: put_ copies the characters before a growth gives the old storage
     // back.  So an arm of a frame of one text needs no write of a second text.
-    template <class Marker>
+    template <class Marker, OwnerPlace Other>
         requires AllocationCapability<Marker>
-    [[nodiscard]] Result<Unit, Full<char>> append(Marker allocation, GrowText const& source) & noexcept {
+    [[nodiscard]] Result<Unit, Full<char>> append(Marker allocation, GrowTextOf<Other> const& source) & noexcept {
         return put_(allocation, source.state_.first, source.state_.size);
     }
 

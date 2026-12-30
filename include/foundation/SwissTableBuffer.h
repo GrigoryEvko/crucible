@@ -105,13 +105,14 @@ struct SwissTableBufferState {
 }  // namespace core::detail::owner
 
 // The core of foundation/core/Owner.h gives the moves and the end of a
-// buffer.  Place is the type of the token of the allocation (the place of
+// buffer.  Place is the type of the token of the allocation, or the word of a member
+// that tells when the allocation ends (the place and the owner of a member of
 // foundation/core/Storage.h).
-template <SwissTableSlot SlotPtr, core::StoragePlace Place = core::Alloc>
+template <SwissTableSlot SlotPtr, core::OwnerPlace Place = core::Alloc>
 class [[nodiscard]] SwissTableBuffer final
-    : public core::OwnerCore<core::detail::owner::SwissTableBufferState<SlotPtr, Place>,
+    : public core::OwnerCore<core::detail::owner::SwissTableBufferState<SlotPtr, core::detail::block_place_t<Place>>,
                              SwissTableBuffer<SlotPtr, Place>> {
-    using State = core::detail::owner::SwissTableBufferState<SlotPtr, Place>;
+    using State = core::detail::owner::SwissTableBufferState<SlotPtr, core::detail::block_place_t<Place>>;
     using Core = core::OwnerCore<State, SwissTableBuffer>;
 
 public:
@@ -158,12 +159,22 @@ public:
     SwissTableBuffer(const SwissTableBuffer&) = delete("SwissTableBuffer is move-only");
     SwissTableBuffer& operator=(const SwissTableBuffer&) = delete("SwissTableBuffer is move-only");
 
-    SwissTableBuffer(SwissTableBuffer&&) noexcept = default;
-    SwissTableBuffer& operator=(SwissTableBuffer&&) noexcept = default;
+    SwissTableBuffer(SwissTableBuffer&&) noexcept
+        requires(!core::StayingPlace<Place>)
+    = default;
+    SwissTableBuffer& operator=(SwissTableBuffer&&) noexcept
+        requires(!core::StayingPlace<Place>)
+    = default;
+    CRUCIBLE_OWNER_OF_A_MEMBER(SwissTableBuffer, SwissTableBuffer<SlotPtr, End>);
 
     // Gives the allocation back.  The buffer is empty before the release
-    // starts.
-    void reset() noexcept { this->reset_(); }
+    // starts.  A buffer with the word WithHolder has no reset(), because it ends with its
+    // holder alone.
+    void reset() noexcept
+        requires(!std::same_as<Place, core::WithHolder>)
+    {
+        this->reset_();
+    }
 
     // Each array is handed out as a View of `capacity` elements, so a reader
     // holds its bound with its address.  The View borrows this buffer.  The

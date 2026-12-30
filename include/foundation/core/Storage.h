@@ -12,6 +12,11 @@
 //   SharedRuns<Place, Align, Runs...>
 //                                  the facts of some runs of one count in one block
 //   StoragePlace<Place>            the gate of the token of a place (the place)
+//   WithHolder, UntilReplaced, HandedOn
+//                                  the words that say when the block of a member ends
+//                                  (the owner of a member)
+//   OwnerPlace<Place>              the gate of the place of an owner class: a place of
+//                                  storage, or a word of a member
 //   SameStorage<Facts, Other>      true when the two name one constant layout
 //   PlaceRight<Place>              the proof of one take that its caller holds the
 //                                  token of the place
@@ -102,6 +107,56 @@
 //   constructor and passes it to the take.  So an owner of another place writes the
 //   same words, and no owner reads what the right carries.
 //
+// Owner of a member
+//   An owner in a class says when its block ends, with one of three words as its place:
+//
+//     struct Model {
+//         Box<Graph, WithHolder> graph;            // ends when the Model ends
+//         HeapArray<Slot, UntilReplaced> slots;    // the same, or when a new array comes in
+//         Box<Plan, HandedOn> plan;                // can go to a different owner
+//     };
+//     Model model{.graph = mint_box<Graph>(alloc), .slots = {}, .plan = std::move(plan)};
+//     model.slots = mint_heap_array<Slot>(alloc, count, Slot{});
+//     Model next{std::move(model)};                // the three blocks move along
+//     Box<Graph> out{std::move(next.graph)};       // does not compile
+//
+//   WithHolder and UntilReplaced name owners that move only together with their holder,
+//   through the key of a whole move (foundation/core/WholeMove.h).  An owner of a function
+//   goes into such a member at the build of the member.  With UntilReplaced it can also go
+//   in later, by an assignment, which ends the old block.  No code moves the block out, so
+//   the member keeps its block for as long as its holder lives and does not move.
+//   HandedOn is a second name of Alloc, so each owner of a function has it.  A member with
+//   no word has it too.
+//
+//   Each word names the heap: the state, the layout and the doors are those of Alloc
+//   (block_place_t).  So an owner with a word has the bytes and the code of one with none,
+//   and no mint knows a word.  The move of a holder runs no more code of a caller either
+//   (MoveRunsCode of foundation/core/Owner.h), so a container of the holder is no larger.
+//   A door that takes an owner by a move asks for a StoragePlace, so it takes no owner that
+//   stays.  A door that reads an owner in place asks for an OwnerPlace.
+//   CRUCIBLE_OWNER_OF_A_MEMBER gives an owner on the core of foundation/core/Owner.h the
+//   doors of the words.
+//
+// Owners with no word
+//   An owner that never moves always ends with its holder, so it needs no word:
+//   FixedHeapArray, LiveList, KeyedBytes, BumpArena, EpochArena and each Keyed.
+//   A Hole and an UnwrittenBytes are steps of a build, and each one ends as a different
+//   owner, so they are always handed on.
+//   A HeapPlace ends with its scope, and a class that holds a block of it lives in the scope.
+//   The owners of pages of the host, such as a PageArray, a ReservedRing, a Window or a
+//   NodeSpan of foundation/alloc, hold no block of the heap.  One that must stay in its
+//   holder takes the key of a whole move itself.
+//   An owner that goes through plain bits, such as the Box of a Vigil in a slot of
+//   vessel/torch/vigil_handles.h, leaves its class by release_to_word, so it is handed on.
+//
+// Limits of the words
+//   A member with no word is an owner that is handed on, and nothing at the member shows
+//   it.  The same holds for a member whose type is an alias at namespace scope, such as
+//   PoolBlock of crucible/PoolAllocator.h: the alias holds the word, or it holds none.
+//   A borrow of a local owner that lives on after its owner went into an Option of a member
+//   with a word does not compile, although the object keeps its address.  Take the borrow
+//   from the member.
+//
 // Path
 //   A constant layout to the largest slot has a size class at compile time.  For
 //   it the unit of the owner holds the pop and the push of a bin (the constant
@@ -129,6 +184,7 @@
 
 #include <foundation/Brand.h>
 #include <foundation/ByteSeal.h>
+#include <foundation/Linear.h>
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 #include <foundation/alloc/HeapFront.h>
@@ -136,6 +192,7 @@
 #include <foundation/core/AllocTag.h>
 #include <foundation/core/Heap.h>
 #include <foundation/core/Record.h>
+#include <foundation/core/WholeMove.h>
 #include <foundation/core/Zeroize.h>
 #include <foundation/reflect/Annotation.h>
 #include <foundation/reflect/Members.h>
@@ -180,6 +237,82 @@ concept StatedPlace = std::is_class_v<Place> && !std::is_trivially_copyable_v<Pl
 // of an arena and give an owner of the heap, with no message.
 template <class Place>
 concept StoragePlace = AllocationCapability<Place> || StatedPlace<Place>;
+
+// The three words of a member, which say when its block ends (the owner of a member).
+// No object of the first two exists.
+class WithHolder final : ::foundation::NoObject<WithHolder> {};
+class UntilReplaced final : ::foundation::NoObject<UntilReplaced> {};
+using HandedOn = Alloc;
+
+// A word whose owner moves only together with its holder.
+template <class Place>
+concept StayingPlace = std::same_as<Place, WithHolder> || std::same_as<Place, UntilReplaced>;
+
+// The place of the class of an owner: a place of storage, or a word of a member.  A
+// mint, and each door that takes an owner by a move, asks for a StoragePlace.  So such
+// a door takes no owner that ends with its holder, also when nobody thought of it.
+template <class Place>
+concept OwnerPlace = StoragePlace<Place> || StayingPlace<Place>;
+
+namespace detail {
+
+// The place that gave the block of an owner, for the facts of its state.  Each word of a
+// member names the heap, so an owner of each word has the state of an owner of Alloc.
+template <OwnerPlace Place>
+using block_place_t = std::conditional_t<StayingPlace<Place>, Alloc, Place>;
+
+// True when an owner of the place Source can take the place of the block of an owner of
+// the place Target, whose class is Owner.  The assignment ends the old block, so an owner
+// of a linear element takes none.
+template <class Owner, class Target, class Source>
+concept ReplacesBlock = std::same_as<Target, UntilReplaced> && std::same_as<Source, HandedOn>
+                     && !::foundation::linear::is_marked_linear(^^Owner);
+
+}  // namespace detail
+
+// The reasons of the two refusals of an owner of a member.
+#define CRUCIBLE_BLOCK_STAYS_REFUSAL                                                                                 \
+    "the owner of a member with the word WithHolder or UntilReplaced ends with its holder, so its block goes to no " \
+    "other owner: move the whole holder, or give the member the word HandedOn"
+#define CRUCIBLE_BLOCK_REPLACED_REFUSAL                                                                               \
+    "no other block takes the place of this one: a member with the word UntilReplaced takes an owner of a function, " \
+    "a member with the word WithHolder takes none, and an owner of a linear element takes none"
+
+// The doors of an owner whose place is a word of a member (the owner of a member), for the
+// public part of the class template OwnerClass on the core of foundation/core/Owner.h.
+// The class has the parameter Place, and its two own moves ask for !StayingPlace<Place>.
+// The arguments after the name are the type of the owner with the place End.  Such as:
+//
+//     CRUCIBLE_OWNER_OF_A_MEMBER(HeapArray, HeapArray<T, End, Align>)
+//
+// The doors are: the move with the key of a whole move, the build from an owner of a
+// function, the refusal of a move out, the replacement and its refusal.  The macro names
+// the core by the name of its class, because the reader of the walks
+// (utils/assay/loop/derive/walk_units.py) takes a short name of a class for each class
+// with a member of that name.
+#define CRUCIBLE_OWNER_OF_A_MEMBER(OwnerClass, ...)                                                              \
+    [[nodiscard]] CRUCIBLE_INLINE constexpr OwnerClass(                                                          \
+        OwnerClass&& from, ::foundation::core::WholeMove const& =                                                \
+                               ::foundation::core::whole_move_at(std::meta::access_context::current())) noexcept \
+        requires ::foundation::core::StayingPlace<Place>                                                         \
+        : OwnerClass::OwnerCore{static_cast<OwnerClass&&>(from)} {}                                              \
+    template <std::same_as<::foundation::core::HandedOn> End>                                                    \
+        requires ::foundation::core::StayingPlace<Place>                                                         \
+    [[nodiscard]] CRUCIBLE_INLINE constexpr OwnerClass(__VA_ARGS__&& from) noexcept                              \
+        : OwnerClass::OwnerCore{static_cast<__VA_ARGS__&&>(from)} {}                                             \
+    template <::foundation::core::StayingPlace End>                                                              \
+        requires(!std::same_as<End, Place>)                                                                      \
+    OwnerClass(__VA_ARGS__&&) = delete(CRUCIBLE_BLOCK_STAYS_REFUSAL);                                            \
+    template <::foundation::core::OwnerPlace End>                                                                \
+        requires ::foundation::core::detail::ReplacesBlock<OwnerClass, Place, End>                               \
+    CRUCIBLE_INLINE constexpr OwnerClass& operator=(__VA_ARGS__&& from) noexcept {                               \
+        this->replace_state_(static_cast<__VA_ARGS__&&>(from));                                                  \
+        return *this;                                                                                            \
+    }                                                                                                            \
+    template <::foundation::core::OwnerPlace End>                                                                \
+        requires ::foundation::core::StayingPlace<Place>                                                         \
+                  && (!::foundation::core::detail::ReplacesBlock<OwnerClass, Place, End>)                        \
+    OwnerClass& operator=(__VA_ARGS__&&) = delete(CRUCIBLE_BLOCK_REPLACED_REFUSAL)
 
 // The note of the refused takes of one owner.  A member that must be built in place,
 // such as the map of a member tag, cannot come out of a Result.  So its mint takes a

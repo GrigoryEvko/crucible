@@ -318,12 +318,13 @@ concept HeapArrayAlignment = Align != 0 && (Align & (Align - 1)) == 0 && Align >
 
 // The two arrays of this header.  ArrayRefDoor names them as friends, so
 // these declarations stand before the door.  Place is the type of the token of
-// the storage (the place of foundation/core/Storage.h).  It stands before the
+// the storage, or the word of a member that tells when the block ends (the place and
+// the owner of a member of foundation/core/Storage.h).  It stands before the
 // alignment, because a member names a place more often than an alignment.
 template <class T, std::size_t N>
     requires OwnedElement<T> && IndexCount<N> && ViewExtent<T, N>
 class FixedArray;
-template <class T, StoragePlace Place = Alloc, std::size_t Align = alignof(T)>
+template <class T, OwnerPlace Place = Alloc, std::size_t Align = alignof(T)>
     requires OwnedElement<T> && detail::HeapArrayAlignment<T, Align>
 class HeapArray;
 
@@ -396,7 +397,7 @@ public:
 class ArrayRefDoor final : ::foundation::NoObject<ArrayRefDoor> {
     template <class Owner, class T, std::size_t Extent, std::size_t Bound, ReadVerbSet Verbs>
     friend class RunReadVerbs;
-    template <class T, StoragePlace Place, std::size_t Align>
+    template <class T, OwnerPlace Place, std::size_t Align>
         requires OwnedElement<T> && detail::HeapArrayAlignment<T, Align>
     friend class MaskedArray;
 
@@ -424,7 +425,7 @@ class ArrayRefDoor final : ::foundation::NoObject<ArrayRefDoor> {
 
 // The array of a mask of this header.  ArrayFrameOwner names it, so this
 // declaration stands before the concept.
-template <class T, StoragePlace Place = Alloc, std::size_t Align = alignof(T)>
+template <class T, OwnerPlace Place = Alloc, std::size_t Align = alignof(T)>
     requires OwnedElement<T> && detail::HeapArrayAlignment<T, Align>
 class MaskedArray;
 
@@ -578,9 +579,10 @@ concept OwnsLentRun =
     && (HoldsNoBorrow<typename Owner::element_type> || !detail::reaches_own_element_<typename Owner::element_type>());
 
 // An owner that the free frame door takes by move (foundation/core/Frame.h):
-// an owner that lends its run and owns that run alone.
+// an owner that lends its run, owns that run alone, and does not stay with a holder
+// (the owner of a member of foundation/core/Storage.h).
 template <class Owner>
-concept MovedFrameOwner = LendsFrameRun<Owner> && OwnsLentRun<Owner>;
+concept MovedFrameOwner = LendsFrameRun<Owner> && OwnsLentRun<Owner> && (!TakesWholeMove<Owner>);
 
 namespace detail {
 
@@ -2456,7 +2458,7 @@ public:
     // the element and the alignment, so its count is at most kMostElements, and
     // the door tests nothing.  The door is a template, so its body reads the array
     // only at a call, after the class of the array.  Complexity: O(1).
-    template <StoragePlace Place>
+    template <OwnerPlace Place>
     [[nodiscard]] static constexpr HeapCount of(HeapArray<T, Place, Align> const& array) noexcept {
         return HeapCount{array.size()};
     }
@@ -2635,14 +2637,17 @@ concept CanMintHeapArrayWritten = OwnedElement<T> && detail::HeapArrayAlignment<
 
 // A HeapArray owns its elements alone, so it moves between threads as its
 // element does (foundation/Transfer.h).
-template <class T, StoragePlace Place, std::size_t Align>
+template <class T, OwnerPlace Place, std::size_t Align>
     requires OwnedElement<T> && detail::HeapArrayAlignment<T, Align>
 class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::is_linear_type(^^T)>]]
                    [[= ::foundation::transfer::by_arguments{}]][[= equal_parts{}]][[= keeps_storage_in_move{}]]
     HeapArray final
     : public RunReadVerbs<HeapArray<T, Place, Align>, T, dynamic_extent, dynamic_extent, ReadVerbSet::all_verbs>,
-      public OwnerCore<detail::owner::HeapArrayState<T, Align, Place>, HeapArray<T, Place, Align>> {
-    using State = detail::owner::HeapArrayState<T, Align, Place>;
+      public OwnerCore<detail::owner::HeapArrayState<T, Align, detail::block_place_t<Place>>,
+                       HeapArray<T, Place, Align>> {
+    using BlockPlace = detail::block_place_t<Place>;
+    using State = detail::owner::HeapArrayState<T, Align, BlockPlace>;
+    using Fresh = FreshHeapElements<T, Align, BlockPlace>;
     using Core = OwnerCore<State, HeapArray>;
     // The proof of a take that the mint holds the token of the place.
     using Right = detail::PlaceRight<typename State::facts::place>;
@@ -2737,7 +2742,7 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
         if (elements == 0) {
             return;
         }
-        T* const first = detail::allocate_heap_elements_<T, Align, Place>(right, count);
+        T* const first = detail::allocate_heap_elements_<T, Align, BlockPlace>(right, count);
         if constexpr (CopyElement<T>) {
             // The storage holds the count of source, so the copy cannot refuse it.
             static_cast<void>(::foundation::core::copy(View<T>{HeapArray::run_key_(), first, elements}, source));
@@ -2760,8 +2765,7 @@ public:
     // A copy of fill in each element of fresh storage at the alignment Align,
     // with the key that only HeapArrayDoor builds.  Fresh storage of no
     // element gives the empty array.  Complexity: O(count) copies.
-    [[nodiscard]] explicit HeapArray(detail::HeapArrayKey const& /*key*/, FreshHeapElements<T, Align, Place> fresh,
-                                     T const& fill) noexcept
+    [[nodiscard]] explicit HeapArray(detail::HeapArrayKey const& /*key*/, Fresh fresh, T const& fill) noexcept
         requires std::is_nothrow_copy_constructible_v<T>
     {
         std::size_t const count = fresh.count().raw();
@@ -2783,8 +2787,8 @@ public:
     template <class Init>
         requires ::foundation::linear::LentNothrowCall<Init&, std::size_t>
               && std::same_as<::foundation::linear::lent_result_t<Init&, std::size_t>, T>
-    [[nodiscard]] explicit HeapArray(detail::HeapArrayKey const& /*key*/, detail::BuildEachTag /*tag*/,
-                                     FreshHeapElements<T, Align, Place> fresh, Init& init) noexcept {
+    [[nodiscard]] explicit HeapArray(detail::HeapArrayKey const& /*key*/, detail::BuildEachTag /*tag*/, Fresh fresh,
+                                     Init& init) noexcept {
         std::size_t const count = fresh.count().raw();
         if (count == 0) {
             return;
@@ -2814,9 +2818,10 @@ public:
     // alignment, in order.  Its count is a count of a layout
     // (HeapCount::of), so the copy tests no count.  Complexity: one
     // allocation and O(source.size()) copies.
-    [[nodiscard]] explicit HeapArray(detail::HeapArrayKey const& key, detail::CopyTag tag, Right const& right,
-                                     HeapArray const& source) noexcept
+    template <OwnerPlace Source>
         requires std::is_nothrow_copy_constructible_v<T>
+    [[nodiscard]] explicit HeapArray(detail::HeapArrayKey const& key, detail::CopyTag tag, Right const& right,
+                                     HeapArray<T, Source, Align> const& source) noexcept
         : HeapArray{key, tag, right, source.view(), HeapCount<T, Align>::of(source)} {}
 
     // Zero in each byte of fresh storage.  The allocation door is an
@@ -2825,8 +2830,7 @@ public:
     // implicit-lifetime type with no write.  Each bit pattern of T is a
     // value, so each element holds the value of its zero bytes.
     // Complexity: one write of count * sizeof(T) bytes.
-    [[nodiscard]] explicit HeapArray(detail::HeapArrayKey const& /*key*/, detail::ZeroTag /*tag*/,
-                                     FreshHeapElements<T, Align, Place> fresh) noexcept
+    [[nodiscard]] explicit HeapArray(detail::HeapArrayKey const& /*key*/, detail::ZeroTag /*tag*/, Fresh fresh) noexcept
         requires ::foundation::lifetime::ImplicitLifetimeThroughout<T> && BitValid<T>
     {
         std::size_t const count = fresh.count().raw();
@@ -2851,8 +2855,8 @@ public:
     template <class Writer>
         requires ::foundation::lifetime::ImplicitLifetimeThroughout<T> && CopyElement<T>
               && ::foundation::linear::LentNothrowCall<Writer&, WriteLease<T>&>
-    [[nodiscard]] explicit HeapArray(detail::HeapArrayKey const& key, detail::WriteTag /*tag*/,
-                                     FreshHeapElements<T, Align, Place> fresh, Writer& writer) noexcept {
+    [[nodiscard]] explicit HeapArray(detail::HeapArrayKey const& key, detail::WriteTag /*tag*/, Fresh fresh,
+                                     Writer& writer) noexcept {
         std::size_t const count = fresh.count().raw();
         T* const first = std::move(fresh).take_storage();
         WriteLease<T> lease{key, first, count};
@@ -2869,9 +2873,11 @@ public:
     // it takes other, so other can live in one of those elements.  The
     // assignment drops the elements, so an array of a linear element has
     // none.
-    [[nodiscard]] constexpr HeapArray(HeapArray&&) noexcept = default;
+    [[nodiscard]] constexpr HeapArray(HeapArray&&) noexcept
+        requires(!StayingPlace<Place>)
+    = default;
     constexpr HeapArray& operator=(HeapArray&&) noexcept
-        requires DroppablePayload<T>
+        requires(DroppablePayload<T> && !StayingPlace<Place>)
     = default;
     HeapArray& operator=(HeapArray&&)
         requires(!DroppablePayload<T>)
@@ -2881,6 +2887,8 @@ public:
     HeapArray(HeapArray const&) = delete("a HeapArray owns its storage alone: a copy would free the storage two times");
     HeapArray&
     operator=(HeapArray const&) = delete("a HeapArray owns its storage alone: a copy would free the storage two times");
+
+    CRUCIBLE_OWNER_OF_A_MEMBER(HeapArray, HeapArray<T, End, Align>);
 
     [[nodiscard]] constexpr std::size_t size() const noexcept { return this->state_.count; }
 
@@ -3206,15 +3214,15 @@ template <class T, std::size_t Align = alignof(T), class Marker>
     return HeapArray<T, Marker, Align>{detail::HeapArrayDoor::key(), detail::CopyTag{}, allocation, source};
 }
 
-// A copy of each element of source, an array of the same element, alignment
-// and place.  The count of source is a count of a layout (HeapCount::of), so
-// the copy tests no count.  The element and the alignment come from source,
-// so a call names no type.  Complexity: one allocation and O(source.size())
-// copies.
-template <class T, std::size_t Align = alignof(T), class Marker>
-    requires CanMintHeapArray<T, Align, Marker>
+// A copy of each element of source, an array of the same element and alignment,
+// whose block comes from the same place.  The count of source is a count of a
+// layout (HeapCount::of), so the copy tests no count.  The element and the
+// alignment come from source, so a call names no type.  Complexity: one
+// allocation and O(source.size()) copies.
+template <class T, std::size_t Align = alignof(T), class Marker, OwnerPlace Place>
+    requires CanMintHeapArray<T, Align, Marker> && std::same_as<Marker, detail::block_place_t<Place>>
 [[nodiscard]] HeapArray<T, Marker, Align> mint_heap_array_copy(Marker allocation,
-                                                               HeapArray<T, Marker, Align> const& source) noexcept {
+                                                               HeapArray<T, Place, Align> const& source) noexcept {
     return HeapArray<T, Marker, Align>{detail::HeapArrayDoor::key(), detail::CopyTag{}, allocation, source};
 }
 
@@ -3442,13 +3450,14 @@ concept CanMintMaskedArray = OwnedElement<T> && detail::MaskedLayoutShape<T, Ali
 // element ends the process through fatal() before the read.  So no read of an
 // empty array passes.  The array owns its elements alone, so it moves between
 // threads as its element does (foundation/Transfer.h).
-template <class T, StoragePlace Place, std::size_t Align>
+template <class T, OwnerPlace Place, std::size_t Align>
     requires OwnedElement<T> && detail::HeapArrayAlignment<T, Align>
 class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::is_linear_type(^^T)>]]
                    [[= ::foundation::transfer::by_arguments{}]] MaskedArray final
     : public RunReadVerbs<MaskedArray<T, Place, Align>, T, dynamic_extent, dynamic_extent, ReadVerbSet::view_alone>,
-      public OwnerCore<detail::owner::MaskedArrayState<T, Align, Place>, MaskedArray<T, Place, Align>> {
-    using State = detail::owner::MaskedArrayState<T, Align, Place>;
+      public OwnerCore<detail::owner::MaskedArrayState<T, Align, detail::block_place_t<Place>>,
+                       MaskedArray<T, Place, Align>> {
+    using State = detail::owner::MaskedArrayState<T, Align, detail::block_place_t<Place>>;
     using Core = OwnerCore<State, MaskedArray>;
     // The proof of a take that the mint holds the token of the place.
     using Right = detail::PlaceRight<typename State::facts::place>;
@@ -3572,9 +3581,11 @@ public:
     // it takes other, so other can live in one of those elements.  The
     // assignment drops the elements, so an array of a linear element has
     // none.
-    [[nodiscard]] constexpr MaskedArray(MaskedArray&&) noexcept = default;
+    [[nodiscard]] constexpr MaskedArray(MaskedArray&&) noexcept
+        requires(!StayingPlace<Place>)
+    = default;
     constexpr MaskedArray& operator=(MaskedArray&&) noexcept
-        requires DroppablePayload<T>
+        requires(DroppablePayload<T> && !StayingPlace<Place>)
     = default;
     MaskedArray& operator=(MaskedArray&&)
         requires(!DroppablePayload<T>)
@@ -3585,6 +3596,8 @@ public:
         delete("a MaskedArray owns its storage alone: a copy would free the storage two times");
     MaskedArray& operator=(MaskedArray const&) =
         delete("a MaskedArray owns its storage alone: a copy would free the storage two times");
+
+    CRUCIBLE_OWNER_OF_A_MEMBER(MaskedArray, MaskedArray<T, End, Align>);
 
     // The count of the elements: the mask and one, or zero for an array that
     // holds no storage.  One add and one test, with no branch.
@@ -3887,6 +3900,14 @@ template <class Owner, class Body>
     requires(std::is_lvalue_reference_v<Owner> || std::is_const_v<std::remove_reference_t<Owner>>)
              && MovedFrameOwner<std::remove_cvref_t<Owner>>
 void with_mut(Owner&& owner, Body&& body) = delete(CRUCIBLE_NAMED_OWNER_REFUSAL);
+
+// An owner that ends with its holder does not move into the frame.  Write through its own
+// doors.  Or hold an owner of a function in a Keyed, which never moves and needs no word,
+// and whose frame takes no owner.
+template <class Owner, class Body>
+    requires LendsFrameRun<std::remove_cvref_t<Owner>> && OwnsLentRun<std::remove_cvref_t<Owner>>
+              && TakesWholeMove<std::remove_cvref_t<Owner>>
+void with_mut(Owner&& owner, Body&& body) = delete(CRUCIBLE_BLOCK_STAYS_REFUSAL);
 
 }  // namespace foundation::core
 

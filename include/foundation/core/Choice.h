@@ -2564,6 +2564,11 @@ class OptionSlot<T, OptionForm::emptied> {
     }
 
 public:
+    // The type of the code of the three events of the slot, which are those of the owner
+    // (runs_code_of of foundation/core/Owner.h).  The slot of an owner that stays has no
+    // move of its own, and the walk reads the move of the owner here.
+    using runs_code_of = T;
+
     constexpr OptionSlot() noexcept = default;
 
     // A key goes on to an owner that stays with its holder (the owner that stays).
@@ -3285,10 +3290,16 @@ public:
                       "Option::with_mut: a write through the RefMut can write the empty value of the niche of the "
                       "payload, and a full Option would then read as empty.  State is_niche_empty_never_built in the "
                       "payload, or match the Option and build a new one");
-        static_assert(detail::option_form_of<T> != detail::OptionForm::emptied || detail::GivesFramePart<T>,
+        static_assert(detail::option_form_of<T> != detail::OptionForm::emptied
+                          || detail::GivesFramePart<T> || TakesWholeMove<T>,
                       "Option::with_mut: a move or a reset of the owner through the RefMut writes its emptied state, "
                       "and a full Option would then read as empty.  Take the owner with take(), change it, and fill "
                       "the Option again");
+        static_assert(detail::option_form_of<T> != detail::OptionForm::emptied
+                          || detail::GivesFramePart<T> || !TakesWholeMove<T>,
+                      "Option::with_mut: this owner ends with its holder and lends no part of itself, so no code "
+                      "writes it in an Option.  Put the owner into a class, and hold an Option of a Box of that "
+                      "class: the frame then lends the class, and the owner in it takes each write");
         if (!slot_.holds_()) return ::foundation::linear::call_lent(static_cast<OnNone&&>(on_none));
         [[maybe_unused]] auto const lend = slot_.lend_();
         if constexpr (detail::GivesFramePart<T>) {

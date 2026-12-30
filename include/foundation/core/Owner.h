@@ -344,6 +344,11 @@ class OwnerCore {
     // The one class that builds, moves and ends this core, and takes the key
     // of its run (owner of a core).
     friend Owner;
+    // The core of an owner of the same state, which takes the state of this one (the
+    // owner of a member of foundation/core/Storage.h).
+    template <OwnerState OtherState, class OtherOwner>
+        requires OwnerOfTheBase<OtherOwner>
+    friend class OwnerCore;
 
     // The key of the constructors of a View from raw parts, for the run that
     // this owner holds (detail::OwnerRunKey).  An owner whose friend needs the
@@ -386,6 +391,23 @@ class OwnerCore {
         state_ = taken;
         release_held_(held);
         return *this;
+    }
+
+    // The move and the replacement from an owner of the same state and of another
+    // place, such as an owner of a function that goes into a member.  The Owner names
+    // the class that it takes.  The steps are those of the two moves above.
+    template <class From>
+        requires(!std::is_same_v<From, Owner>)
+    CRUCIBLE_INLINE constexpr explicit OwnerCore(OwnerCore<State, From>&& other) noexcept {
+        State taken = other.take_state_();
+        state_ = taken;
+    }
+    template <class From>
+    CRUCIBLE_INLINE constexpr void replace_state_(OwnerCore<State, From>&& other) noexcept {
+        State taken = other.take_state_();
+        State held = state_;
+        state_ = taken;
+        release_held_(held);
     }
 
     OwnerCore(OwnerCore const&) = delete("an owner owns its storage alone: a copy would release it two times");
@@ -591,6 +613,16 @@ enum class CodeEvent : unsigned char {
     return has_live_move || event == CodeEvent::end;
 }
 
+// True for a class of the base that moves only together with its holder and writes no
+// end, such as the columns of a member, or an Option of an owner that stays.  Its move
+// takes the key of a whole move (foundation/core/WholeMove.h), moves each part and runs
+// nothing else.  The walk trusts that only of a class of the base, as it trusts the
+// core.  Complexity: O(members).
+[[nodiscard]] consteval bool moves_its_parts_with_a_key_(std::meta::info type) {
+    return ::foundation::reflect::is_class_of_the_base_(type) && key_answer_of(type) == KeyAnswer::staying
+        && leaves_event_to_its_parts_(type, CodeEvent::end);
+}
+
 // The types that a walk of parts is inside of, from the innermost one, each with
 // the event that the walk asks of it.  A statement and a bare owner change the
 // event in the middle of a walk, so a type stands in the path one time for each
@@ -609,7 +641,8 @@ struct PartPath final {
 //           rvalue or from a const lvalue
 // The types with no such code: a trivial type, an owner on the core, a class of the
 // base that states the type of its code (stated_code_of_), and a class that leaves
-// the event to parts of such types (leaves_event_to_its_parts_).  For an
+// the event to parts of such types (leaves_event_to_its_parts_ and
+// moves_its_parts_with_a_key_).  For an
 // assignment, the byte seal of foundation/ByteSeal.h is one too: its two
 // assignments are written and do nothing.  So a sealed class, which writes no
 // assignment of its own, reads by its parts.  The walk knows the seal by its
@@ -784,7 +817,7 @@ consteval bool runs_no_code_(std::meta::info spelled, CodeEvent event, PartPath 
         }
         return releases_no_code_(std::meta::template_arguments_of(own_core_of_(type, bases))[0], &here);
     }
-    if (!leaves_event_to_its_parts_(type, event)) {
+    if (!leaves_event_to_its_parts_(type, event) && !(event == CodeEvent::move && moves_its_parts_with_a_key_(type))) {
         return false;
     }
     for (std::size_t index = 0; index < bases.size(); ++index) {

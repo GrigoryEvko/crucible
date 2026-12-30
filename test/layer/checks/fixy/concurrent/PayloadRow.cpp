@@ -12,10 +12,10 @@ static_assert(rosters_are_disjoint(), "A payload family is on two of the four ro
                                       "belongs to exactly one: it carries a row, it hides a payload, its parts "
                                       "are its type arguments, or it is a leaf.");
 
-static_assert(sizeof(argument_carrying_payload_families) == 5 * sizeof(std::meta::info),
-              "Five families have their type arguments as their parts: a Record, a OneOf, a HeapColumns, a "
-              "FixedColumns and a ChunkQueue.  The walk reads each type argument and no value argument, such as the "
-              "capacity of a FixedColumns.  A new family is one roster line plus this pin.");
+static_assert(sizeof(argument_carrying_payload_families) == 4 * sizeof(std::meta::info),
+              "Four families have their type arguments as their parts: a Record, a OneOf, a FixedColumns and a "
+              "ChunkQueue.  The walk reads each type argument and no value argument, such as the capacity of a "
+              "FixedColumns.  A new family is one roster line plus this pin.");
 
 }  // namespace detail
 
@@ -195,11 +195,12 @@ static_assert(!payload_row_is_classified<ParcelOfBorrows>(),
 
 // ── the parts of a product and of columns are their type arguments ──
 //
-// A Record, a HeapColumns, a FixedColumns and a ChunkQueue report the row of
-// each type argument, and test/fixy/test_payload_row.cpp reads the first three.
-// The capacity of a FixedColumns and the rows of a chunk are values and hold no
-// row.  The walk refuses a part that it refuses alone, such as a borrow, in each
-// of the four families.
+// A Record, a FixedColumns and a ChunkQueue report the row of each type argument,
+// and test/fixy/test_payload_row.cpp reads the first two.  The capacity of a
+// FixedColumns and the rows of a chunk are values and hold no row.  A HeapColumns
+// reports the row of the element of each column.  Its place is a type argument that
+// is no part, so the token Alloc gives it no effect.  The walk refuses a part that it
+// refuses alone, such as a borrow, in each of the four families.
 struct columns_brand {};
 using ColumnBorrow = ::foundation::core::Ref<int, columns_brand>;
 static_assert(std::is_same_v<payload_row_t<::foundation::core::FixedColumns<4, int>>, eff::Row<>>,
@@ -212,6 +213,19 @@ static_assert(!payload_row_is_classified<::foundation::core::OneOf<int, ColumnBo
               "a OneOf of a Ref holds a borrow of an object that no part of the payload owns");
 static_assert(!payload_row_is_classified<::foundation::core::HeapColumns<int, ColumnBorrow>>(),
               "a column of Refs holds borrows of objects that no part of the payload owns");
+static_assert(std::is_same_v<payload_row_t<::foundation::core::HeapColumns<int, double>>, eff::Row<>>,
+              "the place of the columns is the token of an effect, and it is no part of the columns");
+
+// The word of a member hides no payload: an owner with each word reports the row of an
+// owner of a function.
+template <class Word>
+inline constexpr bool word_keeps_the_row =
+    std::is_same_v<payload_row_t<::foundation::core::HeapColumnsOf<Word, int, RowParcel>>, eff::Row<eff::Effect::Bg>>
+    && std::is_same_v<payload_row_t<::foundation::core::Box<RowParcel, Word>>, eff::Row<eff::Effect::Bg>>
+    && std::is_same_v<payload_row_t<::foundation::core::HeapArray<RowParcel, Word>>, eff::Row<eff::Effect::Bg>>
+    && !payload_row_is_classified<::foundation::core::Box<ColumnBorrow, Word>>();
+static_assert(word_keeps_the_row<::foundation::core::HandedOn> && word_keeps_the_row<::foundation::core::WithHolder>
+              && word_keeps_the_row<::foundation::core::UntilReplaced>);
 static_assert(
     !payload_row_is_classified<::foundation::core::FixedColumns<4, int, ::foundation::core::Option<ColumnBorrow>>>(),
     "a column of Options of Refs holds borrows of objects that no part of the payload owns");

@@ -13,6 +13,8 @@
 #include <foundation/core/Array.h>
 #include <foundation/core/Grow.h>
 #include <foundation/core/Quantity.h>
+#include <foundation/core/Scalar.h>
+#include <foundation/core/Storage.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/GuardedRegion.h>
 
@@ -708,6 +710,25 @@ void test_heap_decode_refuses_more_than_the_cap() {
                               == DecodeFault{DecodeRefusal::enumerator, 28}));
 }
 
+// Heap parts that stay in their message and take a new block (the owner of a member of
+// foundation/core/Storage.h).  The decode puts each decoded owner in the place of the
+// empty one.
+struct[[= derive_protocol{}]] KeptMessage {
+    std::uint32_t id = 0;
+    HeapArray<std::uint16_t, ::foundation::core::UntilReplaced> values{};
+    ::foundation::core::HeapTextOf<::foundation::core::UntilReplaced> name = freeze(mint_grow_text(0));
+};
+void test_heap_decode_replaces_a_part_that_stays() {
+    KeptMessage value{};
+    value.id = 9;
+    value.values = mint_heap_array_with<std::uint16_t>(
+        test_alloc(), ::foundation::core::HeapCount<std::uint16_t>::constant<3>(),
+        [](std::size_t position) noexcept { return ::foundation::core::saturating_narrow<std::uint16_t>(position); });
+    value.name = text_of(TextView{"kept"});
+    CRUCIBLE_FATAL_INVARIANT(encoded_size(value) == 4 + (8 + 3 * 2) + (8 + 4));
+    CRUCIBLE_FATAL_INVARIANT(decodes_back_with(kWideBudget, value));
+}
+
 }  // namespace
 
 int crucible::test::run_properties(TestRunnerCtx const& test, PropertyPlan const& plan) {
@@ -722,5 +743,6 @@ int crucible::test::run_properties(TestRunnerCtx const& test, PropertyPlan const
     test_heap_decode_charges_the_rounded_storage();
     test_heap_decode_refuses_a_hostile_count();
     test_heap_decode_refuses_more_than_the_cap();
+    test_heap_decode_replaces_a_part_that_stays();
     return 0;
 }

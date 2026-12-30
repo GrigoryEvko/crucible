@@ -343,25 +343,28 @@ struct RoundedBytesState {
 
 // The owner of a block of a run-time alignment (the definition below).
 // AlignedBytes names it as a friend, so this declaration stands before the block.
-template <std::size_t Align>
-    requires detail::BlockAlignment<Align>
+template <std::size_t Align, core::OwnerPlace Place = core::Alloc>
+    requires detail::BlockAlignment<Align> && std::same_as<core::detail::block_place_t<Place>, core::Alloc>
 class AnyAlignedBytes;
 
 // A block at the alignment Align whose bytes each hold a value.  The core of
-// foundation/core/Owner.h gives the moves and the end of a block.
+// foundation/core/Owner.h gives the moves and the end of a block.  Place is the type of
+// the token of the block, or the word of a member that tells when the block ends (the
+// owner of a member of foundation/core/Storage.h).
 // sendable{}: a move-only owner of bytes that the free of the process takes from each thread (its check file).
-template <std::size_t Align, core::StoragePlace Place = core::Alloc>
+template <std::size_t Align, core::OwnerPlace Place = core::Alloc>
     requires detail::BlockAlignment<Align>
 class [[nodiscard]][[= ::foundation::transfer::sendable{}]][[= core::keeps_storage_in_move{}]] AlignedBytes final
-    : public core::OwnerCore<core::detail::owner::AlignedBytesState<Align, Place>, AlignedBytes<Align, Place>> {
-    using State = core::detail::owner::AlignedBytesState<Align, Place>;
+    : public core::OwnerCore<core::detail::owner::AlignedBytesState<Align, core::detail::block_place_t<Place>>,
+                             AlignedBytes<Align, Place>> {
+    using State = core::detail::owner::AlignedBytesState<Align, core::detail::block_place_t<Place>>;
     using Core = core::OwnerCore<State, AlignedBytes<Align, Place>>;
     using Core::run_key_;
     using Core::state_;
 
     // The owner of a run-time alignment takes the fields out of a block.
-    template <std::size_t Least>
-        requires detail::BlockAlignment<Least>
+    template <std::size_t Least, core::OwnerPlace End>
+        requires detail::BlockAlignment<Least> && std::same_as<core::detail::block_place_t<End>, core::Alloc>
     friend class AnyAlignedBytes;
 
     // The first byte of the block, which is the first byte of its storage, or
@@ -400,16 +403,26 @@ public:
     // The assignment gives the block of this owner back after it takes the
     // block of other.  The moves and the end are always inline, as those of
     // the core are (foundation/core/Owner.h).
-    CRUCIBLE_INLINE AlignedBytes(AlignedBytes&&) noexcept = default;
-    CRUCIBLE_INLINE AlignedBytes& operator=(AlignedBytes&&) noexcept = default;
+    CRUCIBLE_INLINE AlignedBytes(AlignedBytes&&) noexcept
+        requires(!core::StayingPlace<Place>)
+    = default;
+    CRUCIBLE_INLINE AlignedBytes& operator=(AlignedBytes&&) noexcept
+        requires(!core::StayingPlace<Place>)
+    = default;
     CRUCIBLE_INLINE constexpr ~AlignedBytes() = default;
+    CRUCIBLE_OWNER_OF_A_MEMBER(AlignedBytes, AlignedBytes<Align, End>);
 
     // The end of the block and reset() are constexpr, so a class with an
     // empty Option of a block stays a literal type.  No constant evaluation
     // allocates, so none reaches the allocation door.  reset() gives the
     // block back and leaves the empty block, and the block is empty before
-    // the release starts.
-    constexpr void reset() noexcept { this->reset_(); }
+    // the release starts.  A block with the word WithHolder has no reset(), because it
+    // ends with its holder alone.
+    constexpr void reset() noexcept
+        requires(!std::same_as<Place, core::WithHolder>)
+    {
+        this->reset_();
+    }
 
     // The count of bytes that the mint asked for, without the round up.
     [[nodiscard]] std::size_t size() const noexcept { return state_.bytes; }
@@ -455,12 +468,12 @@ public:
 // borrow of the AlignedBytes as ended when this owner takes the block.  A caller thus
 // makes this owner first and then takes the borrow, as the pool does for its pair.
 // sendable{}: a move-only owner of bytes that the free of the process takes from each thread (its check file).
-template <std::size_t Align>
-    requires detail::BlockAlignment<Align>
+template <std::size_t Align, core::OwnerPlace Place>
+    requires detail::BlockAlignment<Align> && std::same_as<core::detail::block_place_t<Place>, core::Alloc>
 class [[nodiscard]][[= ::foundation::transfer::sendable{}]][[= core::keeps_storage_in_move{}]] AnyAlignedBytes final
-    : public core::OwnerCore<core::detail::owner::RoundedBytesState<Align>, AnyAlignedBytes<Align>> {
+    : public core::OwnerCore<core::detail::owner::RoundedBytesState<Align>, AnyAlignedBytes<Align, Place>> {
     using State = core::detail::owner::RoundedBytesState<Align>;
-    using Core = core::OwnerCore<State, AnyAlignedBytes<Align>>;
+    using Core = core::OwnerCore<State, AnyAlignedBytes<Align, Place>>;
     using Core::run_key_;
     using Core::state_;
 
@@ -481,6 +494,20 @@ public:
         requires(BlockAlign >= Align)
     CRUCIBLE_INLINE explicit AnyAlignedBytes(AlignedBytes<BlockAlign> block) noexcept
         : Core{fields_of_<BlockAlign>(block.take_state_())} {}
+
+    // The core of foundation/core/Owner.h gives the moves of a block.
+    CRUCIBLE_INLINE AnyAlignedBytes(AnyAlignedBytes&&) noexcept
+        requires(!core::StayingPlace<Place>)
+    = default;
+    CRUCIBLE_INLINE AnyAlignedBytes& operator=(AnyAlignedBytes&&) noexcept
+        requires(!core::StayingPlace<Place>)
+    = default;
+    CRUCIBLE_INLINE constexpr ~AnyAlignedBytes() = default;
+    AnyAlignedBytes(AnyAlignedBytes const&) =
+        delete("an AnyAlignedBytes owns its block alone: a copy would give it back two times");
+    AnyAlignedBytes& operator=(AnyAlignedBytes const&) =
+        delete("an AnyAlignedBytes owns its block alone: a copy would give it back two times");
+    CRUCIBLE_OWNER_OF_A_MEMBER(AnyAlignedBytes, AnyAlignedBytes<Align, End>);
 
     // The least alignment of the first byte of each block of the type.
     [[nodiscard]] static constexpr std::size_t alignment() noexcept { return Align; }

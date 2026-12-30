@@ -1277,9 +1277,9 @@
       "constructor": "(?<!~)\\bGrainRange\\("
     },
     {
-      "name": "neg_witness_core_growtext_direct_construction",
+      "name": "neg_witness_core_growtextof_direct_construction",
       "reason": "no matching function for call",
-      "constructor": "(?<!~)\\bGrowText\\("
+      "constructor": "(?<!~)\\bGrowTextOf\\("
     },
     {
       "name": "neg_witness_core_heaparray_direct_construction",
@@ -1292,14 +1292,14 @@
       "constructor": "(?<!~)\\bHeapBitSet\\("
     },
     {
-      "name": "neg_witness_core_heapcolumns_direct_construction",
+      "name": "neg_witness_core_heapcolumnsof_direct_construction",
       "reason": "is private within this context",
-      "constructor": "(?<!~)\\bHeapColumns\\("
+      "constructor": "(?<!~)\\bHeapColumnsOf\\("
     },
     {
-      "name": "neg_witness_core_heaptext_direct_construction",
+      "name": "neg_witness_core_heaptextof_direct_construction",
       "reason": "no matching function for call",
-      "constructor": "(?<!~)\\bHeapText\\("
+      "constructor": "(?<!~)\\bHeapTextOf\\("
     },
     {
       "name": "neg_witness_core_heldtakedoor_direct_construction",
@@ -4602,7 +4602,7 @@
       "header": "foundation/core/Columns.h"
     },
     {
-      "type": "foundation::core::HeapColumns<int>",
+      "type": "foundation::core::HeapColumnsOf<foundation::core::Alloc, int>",
       "header": "foundation/core/Columns.h"
     },
     {
@@ -4742,11 +4742,11 @@
       "header": "foundation/core/FixedHeapArray.h"
     },
     {
-      "type": "foundation::core::GrowText",
+      "type": "foundation::core::GrowTextOf<foundation::core::Alloc>",
       "header": "foundation/core/Grow.h"
     },
     {
-      "type": "foundation::core::HeapText",
+      "type": "foundation::core::HeapTextOf<foundation::core::Alloc>",
       "header": "foundation/core/Grow.h"
     },
     {

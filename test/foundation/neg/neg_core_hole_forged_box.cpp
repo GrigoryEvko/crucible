@@ -8,7 +8,7 @@
 
 namespace foundation::core {
 
-template <BoxPayload T, StoragePlace Place>
+template <BoxPayload T, OwnerPlace Place>
 class Box {
 public:
     [[nodiscard]] void* vacate_() noexcept { return nullptr; }
