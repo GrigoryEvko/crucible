@@ -50,7 +50,9 @@
 //     implicit default constructor counts.  The walk does not declare it: it
 //     is closed when a base or a member with no initializer of its own is a
 //     reference or a proof type (closes_lazy_default).  A public constructor
-//     template takes a proof type when a parameter of its pattern names one.
+//     template takes a proof type when a parameter of its pattern names one.  A
+//     constructor that takes an object of the same class template by a move
+//     counts as a move (takes_own_template).
 //     A specialization that is not complete has the shape of its pattern.  A
 //     type holds a proof type when it is one, or through a pointer, a
 //     reference, an array, a template argument, or a base or a data member by
@@ -529,6 +531,21 @@ bool is_gated_constructor(tree constructor, int depth) {
     return false;
 }
 
+// True when a public constructor CONSTRUCTOR takes an object of the class template
+// GENERAL by a move, such as the build of an owner of a member from an owner of a
+// function (foundation/core/Storage.h).  It builds a proof from a proof of the same
+// template, as a move does.  is_gated_constructor would ask that template about the
+// same constructor again, up to the bound of the depth.
+bool takes_own_template(tree constructor, tree general) {
+    tree parameter = FUNCTION_FIRST_USER_PARMTYPE(constructor);
+    if (general == NULL_TREE || parameter == NULL_TREE || parameter == void_list_node) {
+        return false;
+    }
+    tree type = TREE_VALUE(parameter);
+    return type != NULL_TREE && TYPE_REF_P(type) && TYPE_REF_IS_RVALUE(type)
+        && general_template_of(TREE_TYPE(type)) == general;
+}
+
 // True when the implicit default constructor of the complete class SOURCE,
 // which the compiler has not declared yet, is closed: a base or a member with
 // no initializer of its own is a reference or a proof type, so no code
@@ -581,7 +598,8 @@ bool has_proof_shape(tree type, int depth) {
         declares_constructor = true;
         bool is_closed = (DECL_LANG_SPECIFIC(function) != nullptr && DECL_DELETED_FN(function))
                       || DECL_COPY_CONSTRUCTOR_P(function) || DECL_MOVE_CONSTRUCTOR_P(function)
-                      || TREE_PRIVATE(function) || TREE_PROTECTED(function);
+                      || TREE_PRIVATE(function) || TREE_PROTECTED(function)
+                      || takes_own_template(function, general_template_of(type));
         if (!is_closed && !is_gated_constructor(function, depth)) {
             return false;
         }
