@@ -54,7 +54,7 @@ that the axis does not apply to the row.
 | `VigilRecorder::mint_producer_context` | `include/crucible/VigilRecorder.h` | Y | - | Y | · | member | · | HS14: 3 |
 | `mint_boxed_vigil` | `include/crucible/Vigil.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_checked_meta_run` | `include/crucible/MetaLog.h` | Y | Y | Y | Y | token | · | HS14: 5 |
-| `mint_dag_node` | `include/crucible/MerkleDag.h` | Y | - | Y | Y | token | · | HS14: 11 |
+| `mint_dag_node` | `include/crucible/MerkleDag.h` | Y | - | Y | Y | token | · | HS14: 12 |
 | `mint_ffi_entry` | `include/crucible/TraceRing.h` | Y | Y | Y | · | token | · | HS14: 16 |
 | `mint_meta_run` | `include/crucible/MetaLog.h` | Y | Y | Y | Y | token | · | HS14: 12 |
 | `mint_metalog_consumer_session` | `include/crucible/MetaLogSession.h` | Y | Y | Y | Y | ctx | Y | HS14: 4 |

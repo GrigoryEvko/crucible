@@ -27,6 +27,13 @@ static_assert(kTensorSlotWireBytes == 40 && sizeof(TensorSlot) == kTensorSlotWir
 static_assert(::fixy::encoded_size_v<OpRecord> == 45 && kOpMinWireBytes == 46,
               "the image of the fixed part of an op is its 45 bytes.  A new field changes the format of the store.");
 
+// The fixed parts of a region and of its plan.  The record of a region starts with the
+// header that a branch has too.
+static_assert(::fixy::encoded_size_v<RegionRecord> == 61 && kHeaderWireBytes == 32,
+              "the image of the fixed part of a region is its 61 bytes.  A new field changes the format of the store.");
+static_assert(::fixy::encoded_size_v<PlanRecord> == 36,
+              "the image of the fixed part of a plan is its 36 bytes.  A new field changes the format of the store.");
+
 // write_meta writes the image of a TensorMeta, and read_meta decodes it as an
 // UncheckedTensorMeta, so the two images have one size.  The test of the
 // store compares their bytes.

@@ -7217,11 +7217,12 @@ foundation_neg_compile_test(neg_core_field_pairs_new_field_of_the_target
 foundation_neg_compile_test(neg_core_field_pairs_name_in_two_sources
   "non-constant condition for static assertion"
   "error: .__builtin_unreachable\\(\\). is not a constant expression"
-  "the field OpImage::kernel has a partner in more than one class")
+  "the field OpImage::kernel has more than one partner")
 foundation_neg_compile_test(neg_core_field_pairs_mark_on_a_paired_field
   "non-constant condition for static assertion"
   "error: .__builtin_unreachable\\(\\). is not a constant expression"
-  "the field OpImage::is_view has the mark local_part or pad_part, and it has a partner")
+  "the field OpImage::is_view has the mark local_part or pad_part, and it has a partner"
+  "the field Op::is_view has a partner with the mark local_part or pad_part, so its value would be lost")
 foundation_neg_compile_test(neg_core_field_pairs_private_field
   "non-constant condition for static assertion"
   "error: .__builtin_unreachable\\(\\). is not a constant expression"
@@ -7241,7 +7242,15 @@ foundation_neg_compile_test(neg_core_field_pairs_derived_into_a_base_rule
 foundation_neg_compile_test(neg_core_field_pairs_base_class
   "non-constant condition for static assertion"
   "error: .__builtin_unreachable\\(\\). is not a constant expression"
-  "a pair of fields reads no base class of Op")
+  "the field Node::parent has no partner")
+foundation_neg_compile_test(neg_core_field_pairs_private_base_class
+  "non-constant condition for static assertion"
+  "error: .__builtin_unreachable\\(\\). is not a constant expression"
+  "the class Op has a base class that is not public, so it takes no pair")
+foundation_neg_compile_test(neg_core_field_pairs_const_field_with_no_rule
+  "non-constant condition for static assertion"
+  "error: .__builtin_unreachable\\(\\). is not a constant expression"
+  "the field OpImage::kind has a partner that takes no assignment, and no call of the rule puts the value into it")
 foundation_neg_compile_test(neg_core_field_pairs_borrow
   "non-constant condition for static assertion"
   "error: .__builtin_unreachable\\(\\). is not a constant expression"

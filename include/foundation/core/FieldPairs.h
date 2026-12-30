@@ -24,8 +24,12 @@
 //   part has no meaning outside its process or its object, and a pad part holds
 //   no value.  A marked field with a partner is an error too, because the pair
 //   would lose a value that the other side has.  A field that is not public
-//   needs a mark.  A class with a base class has fields that this walk does not
-//   read, so it is refused, and so is a bit-field.
+//   needs a mark, and a bit-field is refused.  Two marked fields of one name are no
+//   pair, such as the pad of a class and the pad of its record.
+//
+//   The fields of a base class are fields of the class, before its own ones, at each
+//   depth.  So a field that a person adds to a base stops the build too, and the
+//   error names it with its class.  A base class that is not public is refused.
 //
 // Values
 //   Two fields of one type copy.  Two fields of two types go through the rule:
@@ -34,6 +38,13 @@
 //   call takes the type of the field itself, so no conversion of the language stands
 //   between the field and the rule.  A rule for a byte takes no enumerator, and a
 //   rule for a base class takes no object of a derived one.
+//
+//   A field of a target can take no assignment: a const field, which its constructor
+//   wrote, or a type with a door of its own for a new value, such as a counter that
+//   only advances.  Then a rule of scatter_fields takes the field: Rule{}(from,
+//   field) puts the value into the field, or compares the two, and gives false to
+//   refuse the value.
+//
 //   Each paired type is trivially copyable and holds no borrow, so a pair moves
 //   values alone.  A rule holds no state, so it can keep no borrow of a field.
 //
@@ -58,61 +69,89 @@ concept FieldRule =
 
 namespace detail {
 
-// The public fields of a class, in the order of their declarations.  Only these
-// take part in a pair, so the list that the doors splice holds no private field.
-[[nodiscard]] consteval std::size_t public_field_count_(std::meta::info type) {
-    return std::meta::nonstatic_data_members_of(type, std::meta::access_context::unprivileged()).size();
-}
-[[nodiscard]] consteval std::meta::info public_field_at_(std::meta::info type, std::size_t index) {
-    return std::meta::nonstatic_data_members_of(type, std::meta::access_context::unprivileged())[index];
+// Calls visit with each public field of a class: the fields of each base class
+// first, in the order of the bases, and then its own ones in the order of their
+// declarations.  Only these take part in a pair, so the list that the doors splice
+// holds no private field.  Complexity: linear in the fields.
+template <class Visit>
+consteval void walk_public_fields_(std::meta::info type, Visit& visit) {
+    for (std::meta::info const base : std::meta::bases_of(type, std::meta::access_context::unprivileged())) {
+        walk_public_fields_(std::meta::type_of(base), visit);
+    }
+    for (std::meta::info const field :
+         std::meta::nonstatic_data_members_of(type, std::meta::access_context::unprivileged())) {
+        visit(field);
+    }
 }
 
-// The place of a public field in a list of classes: the class, the field in it, and
-// the count of the public fields of the name in the whole list.
-struct FieldPlace {
-    std::size_t part = 0;
-    std::size_t field = 0;
+[[nodiscard]] consteval std::size_t public_field_count_(std::meta::info type) {
     std::size_t count = 0;
+    auto const take = [&count](std::meta::info) { ++count; };
+    walk_public_fields_(type, take);
+    return count;
+}
+
+// True for a field with a mark that keeps it out of the pairs.
+[[nodiscard]] consteval bool is_kept_out_(std::meta::info field) {
+    return ::foundation::reflect::carries_annotation(field, ^^local_part)
+        || ::foundation::reflect::carries_annotation(field, ^^pad_part);
+}
+
+// The partner of a field in a list of classes: the class, the field of it, and the
+// counts of the fields of the name in the whole list that no mark keeps out, and of
+// those that a mark keeps out.
+struct FieldPartner {
+    std::size_t part = 0;
+    std::meta::info field{};
+    std::size_t count = 0;
+    std::size_t kept_out = 0;
 };
 
 // The public field of the name of wanted in Parts.  Complexity: linear in the
 // fields.
 template <class... Parts>
-[[nodiscard]] consteval FieldPlace find_partner_(std::meta::info wanted) {
-    FieldPlace found{};
+[[nodiscard]] consteval FieldPartner find_partner_(std::meta::info wanted) {
+    FieldPartner found{};
     std::size_t part = 0;
     for (std::meta::info const type : {^^Parts...}) {
-        std::size_t index = 0;
-        for (std::meta::info const field :
-             std::meta::nonstatic_data_members_of(type, std::meta::access_context::unprivileged())) {
-            if (::foundation::reflect::has_identifier_named(field, std::meta::identifier_of(wanted))) {
-                if (found.count == 0) found = FieldPlace{.part = part, .field = index};
-                ++found.count;
+        auto const take = [&found, part, wanted](std::meta::info field) {
+            if (!::foundation::reflect::has_identifier_named(field, std::meta::identifier_of(wanted))) return;
+            if (is_kept_out_(field)) {
+                ++found.kept_out;
+                return;
             }
-            ++index;
-        }
+            found.part = part;
+            found.field = field;
+            ++found.count;
+        };
+        walk_public_fields_(type, take);
         ++part;
     }
     return found;
 }
 
-// True when each field of Type has its one partner in Parts or a mark that keeps
-// it out.  Each other field stops the build with its name.  The walk reads the
-// private fields too, for their names and marks alone, because a private field
-// with no mark would else stay out in silence.  Complexity: the fields of Type
-// times the fields of Parts.
-template <class Type, class... Parts>
-[[nodiscard]] consteval bool pairs_each_field_() {
+// True when each field of type and of its base classes has its one partner in Parts
+// or a mark that keeps it out.  Each other field stops the build with its name.  The
+// walk reads the private fields too, for their names and marks alone, because a
+// private field with no mark would else stay out in silence.  Complexity: the
+// fields of type times the fields of Parts.
+template <class... Parts>
+[[nodiscard]] consteval bool pairs_each_field_(std::meta::info type) {
     using ::foundation::reflect::refuse_with_parts;
-    if (base_count(^^Type) != 0) refuse_with_parts({"a pair of fields reads no base class of ", ^^Type}, ^^Type);
+    if (base_count(type) != std::meta::bases_of(type, std::meta::access_context::unprivileged()).size()) {
+        refuse_with_parts({"the class ", type, " has a base class that is not public, so it takes no pair"}, type);
+    }
+    for (std::meta::info const base : std::meta::bases_of(type, std::meta::access_context::unprivileged())) {
+        static_cast<void>(pairs_each_field_<Parts...>(std::meta::type_of(base)));
+    }
     for (std::meta::info const member :
-         std::meta::nonstatic_data_members_of(^^Type, std::meta::access_context::unchecked())) {
+         std::meta::nonstatic_data_members_of(type, std::meta::access_context::unchecked())) {
         if (!std::meta::has_identifier(member) || std::meta::is_bit_field(member)) {
             refuse_with_parts({"the field ", member, " has no name or is a bit-field, so it takes no pair"}, member);
         }
-        bool const is_kept_out = ::foundation::reflect::carries_annotation(member, ^^local_part)
-                              || ::foundation::reflect::carries_annotation(member, ^^pad_part);
-        std::size_t const partners = find_partner_<Parts...>(member).count;
+        bool const is_kept_out = is_kept_out_(member);
+        FieldPartner const partner = find_partner_<Parts...>(member);
+        std::size_t const partners = partner.count;
         if (is_kept_out && partners != 0) {
             refuse_with_parts({"the field ", member, " has the mark local_part or pad_part, and it has a partner"},
                               member);
@@ -122,18 +161,54 @@ template <class Type, class... Parts>
             refuse_with_parts({"the field ", member, " is not public, so it needs the mark local_part or pad_part"},
                               member);
         }
+        if (partners == 0 && partner.kept_out != 0) {
+            refuse_with_parts({"the field ", member,
+                               " has a partner with the mark local_part or pad_part, so its value would be lost"},
+                              member);
+        }
         if (partners == 0) {
             refuse_with_parts({"the field ", member,
                                " has no partner.  Give the other side a field of its name, or give this field the "
                                "mark local_part or pad_part"},
                               member);
         }
-        if (partners != 1) {
-            refuse_with_parts({"the field ", member, " has a partner in more than one class"}, member);
-        }
+        if (partners != 1) refuse_with_parts({"the field ", member, " has more than one partner"}, member);
     }
     return true;
 }
+
+// The pairs of a class with a list of classes, in the order of its fields: each
+// field, its partner, and the place of the class of the partner in the list.
+template <std::size_t Fields>
+struct FieldPairTable {
+    static constexpr std::size_t room = Fields == 0 ? 1 : Fields;
+    std::meta::info fields[room]{};
+    std::meta::info partners[room]{};
+    std::size_t parts[room]{};
+    std::size_t count = 0;
+};
+
+// The table of the pairs of Type with Parts.  The compiler makes it one time for a
+// list of classes, so each step of a door reads its pair and walks no field.  A
+// field with no pair is no entry, because pairs_each_field_ refuses it with its
+// name.  Complexity: the fields of Type times the fields of Parts.
+template <class Type, class... Parts>
+[[nodiscard]] consteval auto make_field_pairs_() {
+    FieldPairTable<public_field_count_(^^Type)> table{};
+    auto const take = [&table](std::meta::info field) {
+        if (is_kept_out_(field)) return;
+        FieldPartner const partner = find_partner_<Parts...>(field);
+        if (partner.count != 1) return;
+        table.fields[table.count] = field;
+        table.partners[table.count] = partner.field;
+        table.parts[table.count] = partner.part;
+        ++table.count;
+    };
+    walk_public_fields_(^^Type, take);
+    return table;
+}
+template <class Type, class... Parts>
+inline constexpr auto field_pairs_v_ = make_field_pairs_<Type, Parts...>();
 
 // A type whose value a pair copies by assignment.
 template <class T>
@@ -146,14 +221,20 @@ template <class Rule, class Parameter, class To, class Answer>
 concept HasRuleCall_ =
     requires { static_cast<Answer (Rule::*)(Parameter, std::type_identity<To>) const noexcept>(&Rule::operator()); };
 
-// True when the value of a field of the type From goes to a partner of the type
-// To: a copy of one type, or a rule whose answer is one of Answers.  The rule takes
-// the type From itself, as a value or as a const reference.  A call that takes the
-// field only after a conversion of the language is no rule of the pair, because the
-// conversion can cut the value.
-template <class To, class Rule, class From, class... Answers>
+// A rule with a const call of exactly this signature, with no throw, that puts a
+// value into a field itself.
+template <class Rule, class Parameter, class Field>
+concept HasPlaceCall_ = requires { static_cast<bool (Rule::*)(Parameter, Field&) const noexcept>(&Rule::operator()); };
+
+// True when the value of a field of the type From goes to a partner of the declared
+// type Field by assignment: a copy of one type, or a rule whose answer is one of
+// Answers.  The rule takes the type From itself, as a value or as a const reference.
+// A call that takes the field only after a conversion of the language is no rule of
+// the pair, because the conversion can cut the value.
+template <class Field, class Rule, class From, class... Answers>
 [[nodiscard]] consteval bool takes_pair_() {
-    if constexpr (!is_plain_field_<From> || !is_plain_field_<To>) {
+    using To = std::remove_const_t<Field>;
+    if constexpr (!is_plain_field_<From> || !is_plain_field_<To> || !std::is_copy_assignable_v<Field>) {
         return false;
     } else if constexpr (std::is_same_v<From, To>) {
         return true;
@@ -166,13 +247,20 @@ template <class To, class Rule, class From, class... Answers>
     }
 }
 
-// The question of takes_pair_ for a field.  A pair that it does not take stops the
-// build with the field.  The partner has the name of field, so one name tells the
-// two.
-template <class To, class Rule, class From, class... Answers>
+// True when the rule puts the value of a field of the type From into a partner of
+// the declared type Field itself.
+template <class Field, class Rule, class From>
+inline constexpr bool places_field_ = is_plain_field_<From> && HoldsNoBorrow<std::remove_const_t<Field>>
+                                   && (HasPlaceCall_<Rule, From, Field> || HasPlaceCall_<Rule, From const&, Field>);
+
+// Judges the pair of field and a partner of the declared type Field.  A pair that
+// its door does not take stops the build with the field.  The partner has the name
+// of field, so one name tells the two.
+template <class Field, class From, bool IsTaken>
 [[nodiscard]] consteval bool judge_pair_(std::meta::info field) {
     using ::foundation::reflect::refuse_with_parts;
-    if constexpr (takes_pair_<To, Rule, From, Answers...>()) {
+    using To = std::remove_const_t<Field>;
+    if constexpr (IsTaken) {
         return true;
     } else if constexpr (!HoldsNoBorrow<From> || !HoldsNoBorrow<To>) {
         refuse_with_parts({"the field ", field, " or its partner holds a borrow, so it takes no pair"}, field);
@@ -180,6 +268,10 @@ template <class To, class Rule, class From, class... Answers>
         refuse_with_parts(
             {"the field ", field, " or its partner is a C array or is not trivially copyable, so it takes no pair"},
             field);
+    } else if constexpr (!std::is_copy_assignable_v<Field>) {
+        refuse_with_parts({"the field ", field,
+                           " has a partner that takes no assignment, and no call of the rule puts the value into it"},
+                          field);
     } else {
         refuse_with_parts({"the field ", field, " has the type ", ^^From, ", its partner has the type ", ^^To,
                            ", and the rule has no call with no throw that takes the first type itself and gives the "
@@ -198,49 +290,57 @@ template <class To, class Rule, class From>
     }
 }
 
-// The type of the public field at Index of T.
-template <class T, std::size_t Index>
-using public_field_t = std::remove_const_t<typename[:std::meta::type_of(public_field_at_(^^T, Index)):]>;
+// The declared type of a field, with its const.
+template <std::meta::info Field>
+using public_field_t = typename[:std::meta::type_of(Field):];
 
-// The public field at Index of object, for a read or for a write.
-template <std::size_t Index, class T>
+// One public field of object, for a read or for a write.
+template <std::meta::info Field, class T>
 [[nodiscard, gnu::always_inline]] constexpr auto& public_field_(T& object) noexcept {
-    return object.[:public_field_at_(^^std::remove_const_t<T>, Index):];
+    return object.[:Field:];
 }
 
-// Gives the public field at Index of target the value of its partner in the
+// Gives the field of the pair at Index of target the value of its partner in the
 // sources.
 template <class Rule, std::size_t Index, class Target, class... Sources>
 [[gnu::always_inline]] constexpr void gather_field_(Target& target, Sources const&... sources) noexcept {
-    constexpr FieldPlace place = find_partner_<Sources...>(public_field_at_(^^Target, Index));
-    if constexpr (place.count == 1) {
-        using To = public_field_t<Target, Index>;
-        using Source = Sources...[place.part];
-        using From = public_field_t<Source, place.field>;
-        static_assert(judge_pair_<To, Rule, From, To>(public_field_at_(^^Source, place.field)));
-        if constexpr (takes_pair_<To, Rule, From, To>()) {
-            public_field_<Index>(target) = convert_field_<To, Rule>(public_field_<place.field>(sources...[place.part]));
-        }
+    constexpr auto const& table = field_pairs_v_<Target, Sources...>;
+    using Field = public_field_t<table.fields[Index]>;
+    using To = std::remove_const_t<Field>;
+    using From = std::remove_const_t<public_field_t<table.partners[Index]>>;
+    constexpr bool is_taken = takes_pair_<Field, Rule, From, To>();
+    static_assert(judge_pair_<Field, From, is_taken>(table.partners[Index]));
+    if constexpr (is_taken) {
+        public_field_<table.fields[Index]>(target) =
+            convert_field_<To, Rule>(public_field_<table.partners[Index]>(sources...[table.parts[Index]]));
     }
 }
 
-// Gives the public field at Index of source to its partner in the targets.  False
-// when the rule refuses the value, and the partner then keeps its old value.
+// Gives the field of the pair at Index of source to its partner in the targets.
+// False when the rule refuses the value, and the partner then keeps its old value.
 template <class Rule, std::size_t Index, class Source, class... Targets>
 [[nodiscard, gnu::always_inline]] constexpr bool scatter_field_(Source const& source, Targets&... targets) noexcept {
-    constexpr FieldPlace place = find_partner_<Targets...>(public_field_at_(^^Source, Index));
-    if constexpr (place.count == 1) {
-        using To = public_field_t<Targets...[place.part], place.field>;
-        using From = public_field_t<Source, Index>;
-        static_assert(judge_pair_<To, Rule, From, To, Option<To>>(public_field_at_(^^Source, Index)));
-        if constexpr (takes_pair_<To, Rule, From, To>()) {
-            public_field_<place.field>(targets...[place.part]) = convert_field_<To, Rule>(public_field_<Index>(source));
-        } else if constexpr (takes_pair_<To, Rule, From, Option<To>>()) {
-            Option<To> const answer = convert_field_<To, Rule>(public_field_<Index>(source));
-            if (answer.is_none()) return false;
-            for (To const& value : answer)
-                public_field_<place.field>(targets...[place.part]) = value;
-        }
+    constexpr auto const& table = field_pairs_v_<Source, Targets...>;
+    constexpr std::size_t part = table.parts[Index];
+    using Field = public_field_t<table.partners[Index]>;
+    using To = std::remove_const_t<Field>;
+    using From = std::remove_const_t<public_field_t<table.fields[Index]>>;
+    constexpr bool gives_value = takes_pair_<Field, Rule, From, To>();
+    constexpr bool gives_option = takes_pair_<Field, Rule, From, Option<To>>();
+    constexpr bool is_placed = places_field_<Field, Rule, From>;
+    constexpr bool is_taken = gives_value || gives_option || is_placed;
+    static_assert(judge_pair_<Field, From, is_taken>(table.fields[Index]));
+    if constexpr (gives_value) {
+        public_field_<table.partners[Index]>(targets...[part]) =
+            convert_field_<To, Rule>(public_field_<table.fields[Index]>(source));
+    } else if constexpr (is_placed) {
+        return Rule{}(public_field_<table.fields[Index]>(source),
+                      public_field_<table.partners[Index]>(targets...[part]));
+    } else if constexpr (gives_option) {
+        Option<To> const answer = convert_field_<To, Rule>(public_field_<table.fields[Index]>(source));
+        if (answer.is_none()) return false;
+        for (To const& value : answer)
+            public_field_<table.partners[Index]>(targets...[part]) = value;
     }
     return true;
 }
@@ -267,10 +367,11 @@ template <class Target, FieldRule Rule, class... Sources>
     requires(sizeof...(Sources) != 0) && std::is_class_v<Target> && (std::is_class_v<Sources> && ...)
          && std::is_nothrow_default_constructible_v<Target>
 [[nodiscard]] constexpr Target gather_fields(Sources const&... sources) noexcept {
-    static_assert(detail::pairs_each_field_<Target, Sources...>());
-    static_assert((detail::pairs_each_field_<Sources, Target>() && ...));
+    static_assert(detail::pairs_each_field_<Sources...>(^^Target));
+    static_assert((detail::pairs_each_field_<Target>(^^Sources) && ...));
     Target target{};
-    detail::gather_all_<Rule>(std::make_index_sequence<detail::public_field_count_(^^Target)>{}, target, sources...);
+    detail::gather_all_<Rule>(std::make_index_sequence<detail::field_pairs_v_<Target, Sources...>.count>{}, target,
+                              sources...);
     return target;
 }
 
@@ -283,10 +384,10 @@ template <FieldRule Rule, class Source, class... Targets>
     requires(sizeof...(Targets) != 0) && std::is_class_v<Source> && (std::is_class_v<Targets> && ...)
          && (!std::is_const_v<Targets> && ...)
 [[nodiscard]] constexpr bool scatter_fields(Source const& source, Targets&... targets) noexcept {
-    static_assert(detail::pairs_each_field_<Source, Targets...>());
-    static_assert((detail::pairs_each_field_<Targets, Source>() && ...));
-    return detail::scatter_all_<Rule>(std::make_index_sequence<detail::public_field_count_(^^Source)>{}, source,
-                                      targets...);
+    static_assert(detail::pairs_each_field_<Targets...>(^^Source));
+    static_assert((detail::pairs_each_field_<Source>(^^Targets) && ...));
+    return detail::scatter_all_<Rule>(std::make_index_sequence<detail::field_pairs_v_<Source, Targets...>.count>{},
+                                      source, targets...);
 }
 
 }  // namespace foundation::core

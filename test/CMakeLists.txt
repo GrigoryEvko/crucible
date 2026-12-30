@@ -2826,6 +2826,9 @@ crucible_neg_compile_test(neg_dag_node_on_the_stack
 crucible_neg_compile_test(neg_dag_node_copied_out_of_its_arena
   "use of deleted function .crucible::TraceNode::TraceNode\\(const crucible::TraceNode&\\)."
   "a node lives in its DAG arena: link the node, do not copy it")
+crucible_neg_compile_test(neg_dag_node_kind_written
+  "neg_dag_node_kind_written\\.cpp:[0-9]+:[0-9]+: error"
+  "assignment of read-only member .crucible::TraceNode::kind.")
 crucible_neg_compile_test(neg_dag_node_mint_of_a_plan
   "no matching function for call to .mint_dag_node<crucible::MemoryPlan>"
   "required for the satisfaction of .DagNodeType<Node>. \\[with Node = crucible::MemoryPlan\\]")
@@ -2922,6 +2925,14 @@ crucible_neg_compile_test(neg_serialize_new_field_of_an_op_record
   "non-constant condition for static assertion"
   "error: .__builtin_unreachable\\(\\). is not a constant expression"
   "the field WiderRecord::num_attributes has no partner")
+crucible_neg_compile_test(neg_serialize_new_field_of_a_region
+  "non-constant condition for static assertion"
+  "error: .__builtin_unreachable\\(\\). is not a constant expression"
+  "the field WiderRegion::retry_count has no partner")
+crucible_neg_compile_test(neg_serialize_new_field_of_a_plan
+  "non-constant condition for static assertion"
+  "error: .__builtin_unreachable\\(\\). is not a constant expression"
+  "the field WiderPlan::huge_page_bytes has no partner")
 # The writer of an image holds the ViewMut of a frame, so its type names the
 # brand of the frame, and a body that returns it binds to the refused twin of
 # the frame door.

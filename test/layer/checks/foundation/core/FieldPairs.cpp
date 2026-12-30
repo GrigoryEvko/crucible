@@ -134,4 +134,79 @@ static_assert(gives_each_field_back());
 }
 static_assert(refuses_a_level_of_no_name());
 
+// A class with a base at two depths, a pad on each side and two fields that take no
+// assignment: the const kind, and a counter that only its own door writes.
+struct Counter {
+    std::uint32_t value = 0;
+
+    constexpr Counter() noexcept = default;
+    constexpr Counter(Counter const&) noexcept = default;
+    Counter& operator=(Counter const&) = delete("a counter only advances");
+    ~Counter() = default;
+};
+struct Root {
+    std::uint8_t const kind = 7;
+    [[= pad_part{}]] std::uint8_t pad = 0;
+    std::uint16_t depth = 0;
+};
+struct Middle : Root {
+    std::uint32_t hash = 0;
+};
+struct Leaf : Middle {
+    Counter variant{};
+    [[= local_part{}]] std::uint64_t address = 5;
+};
+struct LeafRecord {
+    std::uint32_t variant = 0;
+    std::uint8_t kind = 0;
+    [[= pad_part{}]] std::uint8_t pad = 0;
+    std::uint16_t depth = 0;
+    std::uint32_t hash = 0;
+};
+struct LeafToRecord {
+    [[nodiscard]] constexpr std::uint32_t operator()(Counter const& counter,
+                                                     std::type_identity<std::uint32_t>) const noexcept {
+        return counter.value;
+    }
+};
+struct LeafFromRecord {
+    [[nodiscard]] constexpr bool operator()(std::uint8_t stored, std::uint8_t const& own) const noexcept {
+        return stored == own;
+    }
+    [[nodiscard]] constexpr bool operator()(std::uint32_t stored, Counter& counter) const noexcept {
+        counter.value = stored;
+        return true;
+    }
+};
+
+// The pairs of the fields of the bases come first, the deepest base before the others,
+// and a field with a mark is in no pair.
+static_assert(public_field_count_(^^Leaf) == 6);
+static_assert(field_pairs_v_<Leaf, LeafRecord>.count == 4);
+static_assert(field_pairs_v_<Leaf, LeafRecord>.fields[0] == ^^Root::kind);
+static_assert(field_pairs_v_<Leaf, LeafRecord>.fields[1] == ^^Root::depth);
+static_assert(field_pairs_v_<Leaf, LeafRecord>.fields[2] == ^^Middle::hash);
+static_assert(field_pairs_v_<Leaf, LeafRecord>.fields[3] == ^^Leaf::variant);
+static_assert(field_pairs_v_<Leaf, LeafRecord>.partners[3] == ^^LeafRecord::variant);
+
+[[nodiscard]] consteval bool pairs_the_fields_of_each_base() {
+    Leaf leaf{};
+    leaf.depth = 3;
+    leaf.hash = 9;
+    leaf.variant.value = 4;
+    LeafRecord const record = gather_fields<LeafRecord, LeafToRecord>(leaf);
+    Leaf read{};
+    bool const is_taken = scatter_fields<LeafFromRecord>(record, read);
+    return is_taken && record.kind == 7 && read.depth == 3 && read.hash == 9 && read.variant.value == 4
+        && read.address == 5;
+}
+static_assert(pairs_the_fields_of_each_base());
+
+// A record with another kind than the constructor wrote gives false.
+[[nodiscard]] consteval bool refuses_another_kind() {
+    Leaf read{};
+    return !scatter_fields<LeafFromRecord>(LeafRecord{.kind = 8}, read);
+}
+static_assert(refuses_another_kind());
+
 }  // namespace foundation::core::detail::field_pairs_self_test

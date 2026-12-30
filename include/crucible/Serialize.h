@@ -639,6 +639,90 @@ inline constexpr size_t kHeaderWireBytes = 4 + 4 + 1 + kHeaderPadBytes + 8 + 8;
     return ::fixy::none;
 }
 
+// The facts of the fixed part of a region that no field of the region holds.
+struct RegionFacts {
+    uint32_t magic = CDAG_MAGIC;
+    uint32_t version = CDAG_VERSION.value();
+    uint32_t num_ops = 0;
+    bool has_plan = false;
+};
+
+// The fixed part of a region on the wire, as its image of the Protocol family: the
+// header, which read_header reads too, and then the fields of the region.  The plan
+// and the ops follow it.  The fields pair by name with the fields of RegionNode, of
+// its base TraceNode and of RegionFacts, as the fields of OpRecord do.
+struct[[= ::fixy::derive_protocol{}]] RegionRecord {
+    uint32_t magic = 0;
+    uint32_t version = 0;
+    TraceNodeKind kind{};
+    [[= ::fixy::pad_part{}]] ::fixy::FixedArray<uint8_t, kHeaderPadBytes> pad{};
+    MerkleHash merkle_hash;
+    ContentHash content_hash;
+    uint32_t num_ops = 0;
+    SchemaHash first_op_schema;
+    NumericsHash numerics;
+    float measured_ms = 0.0f;
+    uint32_t variant_id = 0;  // the value of RegionNode::VariantCounter
+    bool has_plan = false;
+};
+
+struct RegionToRecordRule {
+    [[nodiscard]] constexpr uint32_t operator()(RegionNode::VariantCounter const& variant,
+                                                std::type_identity<uint32_t> /*to*/) const noexcept {
+        return variant.get();
+    }
+};
+
+// The two fields of a new region that take no assignment.  The constructor of the
+// node wrote its kind, so the record must state the same one.  The counter of the
+// variant is zero in a new node, and it advances to the stored value.
+struct RegionFromRecordRule {
+    [[nodiscard]] constexpr bool operator()(TraceNodeKind stored, TraceNodeKind const& own) const noexcept {
+        return stored == own;
+    }
+    [[nodiscard]] constexpr bool operator()(uint32_t stored, RegionNode::VariantCounter& variant) const noexcept {
+        return variant.try_advance(stored);
+    }
+};
+
+// The record of the fixed part of a region.  The caller reads the link of the plan
+// one time and says if it holds a plan.
+[[nodiscard]] inline RegionRecord region_record_of(const RegionNode& region, const PlanLink& plan_link) noexcept {
+    RegionFacts facts{};
+    // The binding names each fact, so a fact that a person adds stops the build here.
+    // The magic and the version have their values from the class.
+    [[maybe_unused]] auto& [magic, version, num_ops, has_plan] = facts;
+    num_ops = region.num_ops();
+    has_plan = plan_link.is_some();
+    return ::foundation::core::gather_fields<RegionRecord, RegionToRecordRule>(region, facts);
+}
+
+// The count of the slots of a plan, which the plan derives from its run.
+struct PlanCounts {
+    uint32_t num_slots = 0;
+};
+
+// The fixed part of a memory plan on the wire.  The slots follow it.  The fields pair
+// by name with the fields of MemoryPlan and of PlanCounts.
+struct[[= ::fixy::derive_protocol{}]] PlanRecord {
+    uint64_t pool_bytes = 0;
+    uint32_t num_slots = 0;
+    uint32_t num_external = 0;
+    DeviceType device_type = DeviceType::CPU;
+    int8_t device_idx = 0;
+    [[= ::fixy::pad_part{}]] ::fixy::FixedArray<uint8_t, 2> pad0{};
+    uint64_t device_capability = 0;
+    int32_t rank = 0;
+    int32_t world_size = 0;
+};
+
+// The two sides of a plan have one type for each field, so the rule converts nothing.
+struct PlanRule {};
+
+[[nodiscard]] inline PlanRecord plan_record_of(const MemoryPlan& plan) noexcept {
+    return ::foundation::core::gather_fields<PlanRecord, PlanRule>(plan, PlanCounts{plan.num_slots()});
+}
+
 // Checksum of a region image
 //   A region image ends with the keyed BLAKE3 of each byte before it, under
 //   the key of kRegionChecksumKeyText.  The content hash stays the identity
@@ -709,39 +793,30 @@ concept SerializedNode = std::same_as<std::remove_const_t<Node>, Kind>;
 
 namespace detail_ser {
 
-// Each byte of the image of region before its checksum, into the sink w: a Writer or a
-// SizeCounter.
+// The bytes of the image of region before its ops, into the sink w: the fixed part, and
+// the plan with its slots.  The function stays a call, so its records take no room in the
+// frame of write_region_body, whose loop reads its sink from that frame for each op.
 template <class Sink>
-CRUCIBLE_INLINE void write_region_body(Sink& w, const RegionNode& region) {
-    write_header(w, TraceNodeKind::REGION, region.merkle_hash, region.content_hash);
-
-    w.w(region.num_ops());
-    w.w(region.first_op_schema.raw());
-    w.w(region.numerics.raw());
-    w.w(region.measured_ms);
-    w.w(region.variant_id.get());
-
+CRUCIBLE_NOINLINE void write_region_head(Sink& w, const RegionNode& region) {
     // The writes of the image are byte writes, and the compiler cannot prove
     // that they leave the link of the region as it is.  The copy of the link
     // keeps one test of the plan.
     const PlanLink plan_link = region.plan.option();
-    w.w(plan_link.is_some());
+    w.write_image(region_record_of(region, plan_link));
     for (const DagRef<MemoryPlan const>& plan_ref : plan_link) {
         const MemoryPlan& plan = *plan_ref;
-        w.w(plan.pool_bytes);
-        w.w(plan.num_slots());
-        w.w(plan.num_external);
-        w.w(plan.device_type);
-        w.w(plan.device_idx);
-        w.template write_zero_pad<sizeof(plan.pad0)>();
-        w.w(plan.device_capability);
-        w.w(plan.rank);
-        w.w(plan.world_size);
+        w.write_image(plan_record_of(plan));
         for (const TensorSlot& slot : plan.slots.view()) {
             w.write_image(slot);
         }
     }
+}
 
+// Each byte of the image of region before its checksum, into the sink w: a Writer or a
+// SizeCounter.
+template <class Sink>
+CRUCIBLE_INLINE void write_region_body(Sink& w, const RegionNode& region) {
+    write_region_head(w, region);
     for (const TraceEntry& te : region.ops.view()) {
         w.write_image(op_record_of(te));
 
@@ -877,30 +952,35 @@ read_region_(::foundation::effects::Alloc a, ::fixy::View<const std::byte> image
     for (const LoadError fault : header_fault(r, hdr, TraceNodeKind::REGION))
         return ::fixy::err(fault);
 
-    const uint32_t num_ops = r.r<uint32_t>();
+    // The record of the region starts with the bytes of the header, whose faults
+    // stand above, so the read goes back to the first byte.
+    r.pos = 0;
+    const RegionRecord record = r.read_image(RegionRecord{});
+    const uint32_t num_ops = record.num_ops;
     if (num_ops > CDAG_MAX_OPS) return ::fixy::err(r.reason_or(LoadError::count_above_limit));
-    const SchemaHash first_op_schema = SchemaHash{r.r<uint64_t>()};
     // The numerics hash that the content hash folds, or zero for a region
     // that its maker hashed with no policy.  The sentinel names no policy.
-    const NumericsHash numerics = NumericsHash{r.r<uint64_t>()};
-    if (numerics.is_sentinel()) [[unlikely]] {
+    if (record.numerics.is_sentinel()) [[unlikely]] {
         return ::fixy::err(r.reason_or(LoadError::content_hash_mismatch));
     }
     // RegionNode::set_measured_ms keeps the time finite and not negative.
     // The comparison also refuses a NaN.
-    const float measured_ms =
-        r.read_gated<float>([](float ms) noexcept { return ms >= 0.0f && ms <= ::fixy::max_of<float>; }, 0.0f);
-    const uint32_t variant_id = r.r<uint32_t>();
+    const bool is_time = record.measured_ms >= 0.0f && record.measured_ms <= ::fixy::max_of<float>;
+    if (!is_time) [[unlikely]] {
+        return ::fixy::err(r.reason_or(LoadError::field_out_of_range));
+    }
 
     // The plan of the region, and its slots.  A region with no plan binds to no
     // slot table, and it has no slot.
     ::fixy::Option<DagFrameRef<MemoryPlan, Fresh>> plan{};
     ::fixy::View<TensorSlot const> plan_slots{};
-    const bool has_plan = r.read_bool();
+    const bool has_plan = record.has_plan;
     if (has_plan) {
         const DagFrameRef<MemoryPlan, Fresh> loaded_plan = frame.template make<MemoryPlan>(a);
         plan = ::fixy::Option<DagFrameRef<MemoryPlan, Fresh>>::some(loaded_plan);
-        loaded_plan->pool_bytes = r.r<uint64_t>();
+        // The decode of the record refuses a device type that names no enumerator,
+        // which would reach the selection of the pool.
+        const PlanRecord plan_record = r.read_image(PlanRecord{});
         // The checks of the pool size, of the count of slots, of the count of
         // external slots and of each slot all guard the same thing: a loaded
         // plan goes on to initialise the replay pool, whose own preconditions are
@@ -909,19 +989,15 @@ read_region_(::foundation::effects::Alloc a, ::fixy::View<const std::byte> image
         // allocator assumes, so a value that survives here is one the
         // allocator can serve. The pool size bound is inclusive, so only a
         // strictly larger value is refused.
-        if (loaded_plan->pool_bytes > ::crucible::PoolAllocator::kMaxPoolBytes) [[unlikely]] {
+        if (plan_record.pool_bytes > ::crucible::PoolAllocator::kMaxPoolBytes) [[unlikely]] {
             return ::fixy::err(r.reason_or(LoadError::plan_unservable));
         }
-        const uint32_t num_slots = r.r<uint32_t>();
+        PlanCounts plan_counts{};
+        if (!::foundation::core::scatter_fields<PlanRule>(plan_record, *loaded_plan, plan_counts)) [[unlikely]] {
+            return ::fixy::err(r.reason_or(LoadError::field_out_of_range));
+        }
+        const auto [num_slots] = plan_counts;
         if (num_slots > CDAG_MAX_SLOTS) return ::fixy::err(r.reason_or(LoadError::count_above_limit));
-        loaded_plan->num_external = r.r<uint32_t>();
-        // An unrecognised device type would reach pool selection unchecked.
-        loaded_plan->device_type = r.read_enumerator(DeviceType::CPU);
-        loaded_plan->device_idx = r.r<int8_t>();
-        r.read_zero_pad<sizeof(loaded_plan->pad0)>();
-        loaded_plan->device_capability = r.r<uint64_t>();
-        loaded_plan->rank = r.r<int32_t>();
-        loaded_plan->world_size = r.r<int32_t>();
         if (!r.has_remaining(num_slots, kTensorSlotWireBytes)) {
             return ::fixy::err(r.reason_or(LoadError::truncated));
         }
@@ -1008,15 +1084,15 @@ read_region_(::foundation::effects::Alloc a, ::fixy::View<const std::byte> image
         // and a kernel id that names no kernel.  A refused record gives the
         // default one, and its schema hash of zero ends the load below with
         // the reason of the record.
-        const OpRecord record = r.read_image(OpRecord{});
-        const bool is_count_above_limit = record.num_inputs > kMaxOpInputs || record.num_outputs > kMaxOpOutputs;
+        const OpRecord op_record = r.read_image(OpRecord{});
+        const bool is_count_above_limit = op_record.num_inputs > kMaxOpInputs || op_record.num_outputs > kMaxOpOutputs;
         if (is_count_above_limit) return ::fixy::err(r.reason_or(LoadError::count_above_limit));
         // The count of the scalars is the count of the tagged slots, at most
         // kScalarSlots.
-        CRUCIBLE_LET_ELSE(tagged, ScalarCount::check(record.num_scalar_args),
+        CRUCIBLE_LET_ELSE(tagged, ScalarCount::check(op_record.num_scalar_args),
                           ::fixy::err(r.reason_or(LoadError::count_above_limit)));
         OpCounts counts{};
-        if (!::foundation::core::scatter_fields<OpFromRecordRule>(record, te, counts)) [[unlikely]] {
+        if (!::foundation::core::scatter_fields<OpFromRecordRule>(op_record, te, counts)) [[unlikely]] {
             return ::fixy::err(r.reason_or(LoadError::field_out_of_range));
         }
         const auto [num_inputs, num_outputs, num_scalar_args] = counts;
@@ -1162,12 +1238,12 @@ read_region_(::foundation::effects::Alloc a, ::fixy::View<const std::byte> image
     // so the loader folds the operations again and refuses a region whose
     // stated hash is not the hash of its operations.  A peer that could state
     // any hash could make this region take the kernels of another one.
-    if (loadable_content_hash(ops, numerics) != ::fixy::some(hdr.content_hash)) [[unlikely]] {
+    if (loadable_content_hash(ops, record.numerics) != ::fixy::some(record.content_hash)) [[unlikely]] {
         return ::fixy::err(LoadError::content_hash_mismatch);
     }
     // make_region sets the first schema from the operations, so the field is
     // not free to disagree with them.
-    if (first_op_schema != first_op_schema_of(ops)) [[unlikely]] {
+    if (record.first_op_schema != first_op_schema_of(ops)) [[unlikely]] {
         return ::fixy::err(LoadError::first_schema_mismatch);
     }
     // The checksum covers the fields that no fold covers (the checksum of a
@@ -1176,18 +1252,15 @@ read_region_(::foundation::effects::Alloc a, ::fixy::View<const std::byte> image
     for (const LoadError fault : checksum_fault(image, r.pos))
         return ::fixy::err(fault);
 
+    // A new node holds no continuation, and the caller links it.  The checks above
+    // took the kind of the header, and a counter at zero advances to each value, so
+    // the rule refuses nothing here.
     const DagFrameRef<RegionNode, Fresh> node = mint_dag_node<RegionNode>(a, frame);
-    node->merkle_hash = hdr.merkle_hash;
-    node->content_hash = hdr.content_hash;
-    node->numerics = numerics;
-    // A new node holds no continuation, and the caller links it.
+    RegionFacts facts{};
+    if (!::foundation::core::scatter_fields<RegionFromRecordRule>(record, *node, facts)) [[unlikely]] {
+        return ::fixy::err(LoadError::field_out_of_range);
+    }
     frame.store(node, &RegionNode::ops, ops_run);
-    node->first_op_schema = first_op_schema;
-    node->measured_ms = measured_ms;
-    // A new node holds the counter at zero, and each value on disk is at
-    // least zero, so the advance does not go back.  A value of zero means
-    // that no variant was selected when the region was written.
-    node->variant_id.advance(variant_id);
     // The plan of the image is a node of this frame, so frame.store links it.
     for (DagFrameRef<MemoryPlan, Fresh> const& image_plan : plan)
         frame.store(node, &RegionNode::plan, image_plan);
@@ -1202,11 +1275,11 @@ read_region_(::foundation::effects::Alloc a, ::fixy::View<const std::byte> image
 // Gives the region of the image, or the reason that refused the image: a
 // parse error, a version mismatch, a count or a plan past its bound, or a
 // content hash that the operations do not fold to.  An image with one fault gives
-// the reason of that fault.  The load judges the fixed part of an op as a whole
-// before the bounds of its counts, so an op with two faults can give the reason
-// of the later one.  The load opens one frame on the arena, and it builds each
-// structure of the region in that frame.  The result is a family Ref, so no slot
-// of another frame takes the loaded node.
+// the reason of that fault.  The load judges the fixed part of the region, of its
+// plan and of each op as a whole before the bounds of its counts, so a part with
+// two faults can give the reason of the later one.  The load opens one frame on the
+// arena, and it builds each structure of the region in that frame.  The result is a
+// family Ref, so no slot of another frame takes the loaded node.
 CRUCIBLE_COLD [[nodiscard]] inline ::fixy::Result<LoadedRegionNode, LoadError>
 deserialize_region(::foundation::effects::Alloc a, ::fixy::View<const std::byte> image,
                    ::fixy::BumpArena<DagArena>& arena) {

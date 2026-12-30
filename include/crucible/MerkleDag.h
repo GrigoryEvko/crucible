@@ -106,14 +106,16 @@ struct[[= ::fixy::derive_protocol{}]] TensorSlot {
 // the plan, and the plan only borrows them as a run slot of a frame.
 struct MemoryPlan {
     // The slots of the plan.  frame.store fills the slot, so a plan with
-    // slots lives in the arena of its slots.  A plan does not copy or move.
-    ::foundation::core::FrameRunSlot<TensorSlot const, DagArena> slots{};
+    // slots lives in the arena of its slots.  A plan does not copy or move.  The
+    // run is an address of this process, so the slot is a local part: the writer of
+    // an image writes the count of the slots and each slot.
+    [[= ::fixy::local_part{}]] ::foundation::core::FrameRunSlot<TensorSlot const, DagArena> slots{};
     uint64_t pool_bytes = 0;
     uint32_t num_external = 0;
 
     DeviceType device_type = DeviceType::CPU;
     int8_t device_idx = -1;
-    ::foundation::core::FixedArray<uint8_t, 2> pad0{};
+    [[= ::fixy::pad_part{}]] ::foundation::core::FixedArray<uint8_t, 2> pad0{};
     uint64_t device_capability = 0;
 
     int32_t rank = -1;  // -1 when not distributed
@@ -490,16 +492,16 @@ struct[[= ::fixy::family_base{}]] TraceNode {
     ~TraceNode() = default;
 
     // The tag of the class of the node.  Only the two constructors above write
-    // it.  The field is not const, so a later write of the tag of a different
-    // class makes the doors below give the node as that class.  That route
-    // stays open until the field is const.
-    TraceNodeKind kind{};
-    ::foundation::core::FixedArray<uint8_t, 7> pad{};
+    // it.  The field is const, so no later write gives a node the tag of a
+    // different class, under which the doors below would give it as that class.
+    TraceNodeKind const kind;
+    [[= ::fixy::pad_part{}]] ::foundation::core::FixedArray<uint8_t, 7> pad{};
     // Identity of this node and every descendant.  The field stays a bare
     // MerkleHash because wrapping it would change the layout.
     MerkleHash merkle_hash;
-    // The continuation.  A TERMINAL node has none.
-    NodeLink next{};
+    // The continuation.  A TERMINAL node has none.  The link is an address of this
+    // process, and the caller of a load links the node again.
+    [[= ::fixy::local_part{}]] NodeLink next{};
 
     // The family: the tag member, the tag of a bare node, and the class of
     // each other tag.
@@ -576,12 +578,14 @@ struct RegionNode : TraceNode {
     // One writer publishes the compiled kernel once and every reader
     // acquire-loads it.  A reader only reads the kernel, so the slot holds
     // a kernel of const.  The slot takes only a kernel of an arena of kernels,
-    // and it is one word, so the 88-byte layout below holds.
-    ::fixy::handle::BrandedPublishOnce<CompiledKernel const, KernelArena> compiled;
+    // and it is one word, so the 88-byte layout below holds.  The kernel is an
+    // address of this process, so an image holds none.
+    [[= ::fixy::local_part{}]] ::fixy::handle::BrandedPublishOnce<CompiledKernel const, KernelArena> compiled;
 
     // The ops are in the arena of the node, and the node only borrows them as
-    // a run slot of a frame.  A region only reads its ops.
-    DagRunSlot<TraceEntry const> ops{};
+    // a run slot of a frame.  A region only reads its ops.  The writer of an image
+    // writes the count of the ops and each op, and not the slot.
+    [[= ::fixy::local_part{}]] DagRunSlot<TraceEntry const> ops{};
 
     SchemaHash first_op_schema;
 
@@ -599,8 +603,9 @@ struct RegionNode : TraceNode {
     VariantCounter variant_id = ::fixy::mint_monotonic<uint32_t>(0u);
 
     // The memory plan of the region, in the arena of the region.  A region
-    // has no plan until the liveness analysis runs.
-    PlanSlot plan{};
+    // has no plan until the liveness analysis runs.  The writer of an image writes
+    // if there is a plan and then the plan, and not the link.
+    [[= ::fixy::local_part{}]] PlanSlot plan{};
 
     void set_measured_ms(float ms) noexcept {
         CRUCIBLE_PRE(ms >= 0.0f);  // >= also rejects NaN

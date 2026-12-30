@@ -1,7 +1,8 @@
 // Negative compile test.  This file must fail to compile.
 //
-// The walk of the pairs reads the own fields of a class.  A field of a base class would
-// stay unread in silence, so a class with a base takes no pair.
+// The fields of a base class are fields of the class.  The base Node has the field
+// parent, and the image has none, so an edit of the base that forgets the image stops
+// the build, and the error names the field with its class.
 
 #include <foundation/core/FieldPairs.h>
 
@@ -11,6 +12,7 @@ struct Rule {};
 
 struct Node {
     std::uint64_t hash = 0;
+    std::uint32_t parent = 0;
 };
 
 struct Op : Node {
@@ -18,6 +20,7 @@ struct Op : Node {
 };
 
 struct OpImage {
+    std::uint64_t hash = 0;
     std::uint32_t kernel = 0;
 };
 
