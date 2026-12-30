@@ -3113,22 +3113,25 @@ private:
         return DECL_DECOMPOSITION_P(decl) && !DECL_DECOMP_IS_BASE(decl) && !DECL_HAS_VALUE_EXPR_P(decl);
     }
 
+    // A store of VALUE into the local DECL.  VALUE can read the old borrow of the
+    // name, as place = same_of(place) does.  So the walk reads VALUE first, and
+    // then the name drops its old loans and its old place.
     void store_local(tree decl, tree value) {
         int const id = static_cast<int>(DECL_UID(decl));
-        state_.loans.erase(id);
-        state_.names.erase(id);
         tree type = TREE_TYPE(decl);
         if (!holds_borrow(type) || is_tuple_binding(decl)) {
+            state_.loans.erase(id);
+            state_.names.erase(id);
             return;
         }
-        store_members(decl, value);
-        if (is_indirect_type(type)) {
-            int const place = place_of_pointee(value);
-            if (place != kNoPlace) {
-                state_.names.emplace(id, place);
-            }
-        }
         std::vector<int> loans = loans_of_value(value);
+        int const place = is_indirect_type(type) ? place_of_pointee(value) : kNoPlace;
+        state_.loans.erase(id);
+        state_.names.erase(id);
+        store_members(decl, value);
+        if (place != kNoPlace) {
+            state_.names.emplace(id, place);
+        }
         note_replaced(id);
         if (!loans.empty()) {
             state_.loans.emplace(id, std::move(loans));

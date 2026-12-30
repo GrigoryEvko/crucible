@@ -4,7 +4,7 @@
 // member after a move of one member through the pointer of its holder, and the
 // address of one element of a C array moved, with a use of the other element.
 // The functions are the planted header include/foundation/PlantedTake.h.  The C
-// array is a quarantine line.
+// array and the pointer locals are quarantine lines.
 #include <foundation/PlantedTake.h>
 #include <foundation/core/Array.h>
 
@@ -41,6 +41,32 @@ unsigned long other_element() noexcept {
     Items list[2]{};
     [[maybe_unused]] Items const taken = fc::take_through(&list[0]);
     return list[1].size();
+}
+
+// A store of a different address drops the old object of the pointer, also after a
+// store that reads the pointer itself.
+unsigned long pointer_to_a_different_object() noexcept {
+    Items items{};
+    Items other{};
+    Items* place = &items;
+    place = fc::same_of(place);
+    place = &other;
+    auto const kept = place->view();
+    items = Items{};
+    return kept.size();
+}
+
+// A walk of a list gives the pointer a value from itself in each turn.
+unsigned long pointer_in_a_loop(int turns) noexcept {
+    Items items{};
+    Items* place = &items;
+    unsigned long sum = 0;
+    for (int turn = 0; turn < turns; ++turn) {
+        place = fc::same_of(place);
+        sum += place->size();
+    }
+    items = Items{};
+    return sum;
 }
 
 }  // namespace planted

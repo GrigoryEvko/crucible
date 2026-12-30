@@ -5,7 +5,7 @@
 // Ref taken before the call, a pointer local, a move on one path of the callee,
 // a move through a second callee, and a member through the pointer of its
 // holder.  The functions are the planted header include/foundation/PlantedTake.h.
-// The pointer local is a quarantine line.
+// The pointer locals are quarantine lines.
 #include <foundation/PlantedTake.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Ref.h>
@@ -57,6 +57,18 @@ unsigned long member_through_its_holder() noexcept {
     Pair pair{};
     fc::take_first_through(&pair);
     return pair.first.size();
+}
+
+// A pointer that takes a value from itself still names the object that it named, so
+// a View through it reads that object, also after two such stores.
+unsigned long pointer_from_itself() noexcept {
+    Items items{};
+    Items* place = &items;
+    place = fc::same_of(place);
+    place = fc::same_of(place);
+    auto const old = place->view();
+    items = Items{};
+    return old.size();
 }
 
 }  // namespace planted

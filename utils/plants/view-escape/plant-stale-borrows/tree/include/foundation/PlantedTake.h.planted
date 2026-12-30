@@ -28,4 +28,9 @@ constexpr void take_first_through(Holder* holder) noexcept {
     [[maybe_unused]] auto const kept{static_cast<decltype(holder->first)&&>(holder->first)};
 }
 
+template <class Target>
+constexpr Target* same_of(Target* target) noexcept {
+    return target;
+}
+
 }  // namespace foundation::core

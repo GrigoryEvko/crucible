@@ -339,8 +339,9 @@
 # pointer local (41), a move on one path of the callee (47), a move through a
 # second callee (53), and a member through the pointer of its holder (59).  The
 # functions are the planted header include/foundation/PlantedTake.h, because a raw
-# pointer parameter outside the base is a quarantine line.  The pointer local is
-# a quarantine line.
+# pointer parameter outside the base is a quarantine line.  A pointer that takes a
+# value from itself keeps the borrow of its object, so a View through it is old after
+# an assignment of the object (71).  The pointer locals are quarantine lines.
 
 compile stale src/stale.cpp
 flag stale -freflection
@@ -1089,12 +1090,15 @@ finding pointer_moves view-escape moved-use src/pointer_moves.cpp:41:12 | pointe
 finding pointer_moves view-escape moved-use src/pointer_moves.cpp:47:12 | items after a call of foundation::core::take_on_one_path with items, which can move it
 finding pointer_moves view-escape moved-use src/pointer_moves.cpp:53:12 | items after a call of foundation::core::take_through_a_second with items, which can move it
 finding pointer_moves view-escape moved-use src/pointer_moves.cpp:59:17 | pair.first after a call of foundation::core::take_first_through with pair, which can move it
+finding pointer_moves quarantine raw-pointer-object src/pointer_moves.cpp:66:12 | place
+finding pointer_moves view-escape stale-borrow src/pointer_moves.cpp:71:12 | borrow of items in old after an assignment of items
 error pointer_moves src/pointer_moves.cpp:27 | this use reads items after a call of foundation::core::take_through with items, which can move it
 error pointer_moves src/pointer_moves.cpp:34 | this use reads alias after a call of foundation::core::take_through with items, which can move it
 error pointer_moves src/pointer_moves.cpp:41 | this use reads pointer after a call of foundation::core::take_through with items, which can move it
 error pointer_moves src/pointer_moves.cpp:47 | this use reads items after a call of foundation::core::take_on_one_path with items, which can move it
 error pointer_moves src/pointer_moves.cpp:53 | this use reads items after a call of foundation::core::take_through_a_second with items, which can move it
 error pointer_moves src/pointer_moves.cpp:59 | this use reads pair.first after a call of foundation::core::take_first_through with pair, which can move it
+error pointer_moves src/pointer_moves.cpp:71 | this use reads a borrow of items in old after an assignment of items
 
 compile member_pointees src/member_pointees.cpp
 flag member_pointees -freflection

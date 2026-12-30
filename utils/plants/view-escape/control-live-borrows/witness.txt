@@ -186,8 +186,9 @@
 # it again, the other member after a move of one member through the pointer of
 # its holder, and the address of one element of a C array moved, with a use of
 # the other element.  The functions are the planted header
-# include/foundation/PlantedTake.h, as in the plant, and the C array is a
-# quarantine line.
+# include/foundation/PlantedTake.h, as in the plant.  A pointer that takes a value
+# from itself and then a different address drops its old object, and the same store in
+# a loop ends.  The C array and the pointer locals are quarantine lines.
 
 compile live src/live.cpp
 flag live -freflection
@@ -359,6 +360,8 @@ compile pointer_moves src/pointer_moves.cpp
 flag pointer_moves -freflection
 exit pointer_moves pass
 finding pointer_moves quarantine c-array-object src/pointer_moves.cpp:41:11 | list
+finding pointer_moves quarantine raw-pointer-object src/pointer_moves.cpp:51:12 | place
+finding pointer_moves quarantine raw-pointer-object src/pointer_moves.cpp:62:12 | place
 
 compile member_pointees src/member_pointees.cpp
 flag member_pointees -freflection
