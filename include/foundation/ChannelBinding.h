@@ -48,16 +48,19 @@
 //     in its own unit, so the caller reads the call as no move with reason
 //   - a consuming call of a callee with no body in the unit that is no try_
 //     door, then a use through a second name: the call counts as a move
-//
-// A use through a reference that a call gives back is refused only for the
-// Ref of foundation::core::to(handle), taken before the move.  These routes
-// to a moved-from or unbound handle compile:
-//
 //   - a callee that takes the handle by a raw pointer
 //   - a callee that takes a holder by lvalue reference and moves or closes one
 //     handle that the holder has as a member
-//   - an element at an index that the unit does not know, or a handle behind
-//     a pointer member or in an arena
+//   - a move of an element of an array at an index that the unit does not know
+//   - a Ref of foundation::core::to(handle), taken before the move
+//
+// These routes to a moved-from or unbound handle compile:
+//
+//   - a handle that an owner of the base holds, when the move and the use each
+//     take it through a door of the owner, as *box of a Box or at() of a
+//     Record: the walk joins two uses of one name, and not two calls of a door
+//   - a call through a function pointer that takes the handle by lvalue
+//     reference and moves it out
 //
 // So the check runs in each build, Release too.  It can go when the rules
 // refuse each of these routes for each holder of a binding.
