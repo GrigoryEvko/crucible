@@ -71,6 +71,14 @@
 //   start.  So a row of visits gives the items of a row of single pops, in the
 //   same order.
 //
+// Rest
+//   A single pop from a ring of one lane rests before it reads the head of its lane
+//   again in the middle of a stream (the rest of a stream of fixy/concurrent/SpscRing.h).
+//   The consumer of one lane has no other work in that time, and without the rest it takes
+//   the line of the head from the producer for each line of cells.  In a ring of more lanes
+//   the walk takes the items of the next lane in that time, so it does not rest.  A batch and
+//   a visit take all the items that one read of the head shows, so they do not rest either.
+//
 // Room
 //   The consumer keeps a DeferredPosition beside each lane (the positions of
 //   fixy/concurrent/SpscRing.h).  It stays there when a consumer ends in the
@@ -147,6 +155,7 @@
 #include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/os/WaitBudget.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -604,6 +613,14 @@ public:
         return ::foundation::core::none;
     }
 
+    // The pauses that the next try_pop makes before it reads the head of its lane (the rest).
+    [[nodiscard]] ::foundation::os::SpinPauses count_rest_pauses(ConsumerProof const& /*proof*/) noexcept {
+        lane_type const& lane = cursor_lane_();
+        return lane.ring.needs_reload_proven(prove_lane_consumer_(), lane.consumer)
+                 ? rest_pauses_(lane)
+                 : ::foundation::os::SpinPauses{std::uint32_t{0}};
+    }
+
     // Whether the next try_pop gives an item.  It walks the lanes as try_pop does and takes no
     // item.  After a true answer the cursor stands at the lane of that item, and after a false
     // one no lane holds a deferred pop.  Complexity: linear in the lanes.
@@ -874,9 +891,21 @@ private:
         return typename lane_type::ring_type::consumer_proof{};
     }
 
-    // The deferred pop of the lane of the cursor (the room).
+    // The pauses before a pop that reads the head of the lane of the cursor (the rest).
+    [[nodiscard, gnu::always_inline]] ::foundation::os::SpinPauses rest_pauses_(lane_type const& lane) const noexcept {
+        return count_lanes_() == 1 ? lane.ring.rest_pauses_proven(prove_lane_consumer_(), lane.consumer)
+                                   : ::foundation::os::SpinPauses{std::uint32_t{0}};
+    }
+
+    // The deferred pop of the lane of the cursor (the room), after its rest.  The count of the
+    // pauses stands behind the test of the copy of the head, so a pop that finds its item in
+    // the copy pays nothing for the rest.
     [[nodiscard, gnu::always_inline]] ::foundation::core::Option<T> pop_cursor_lane_() noexcept {
         lane_type& lane = cursor_lane_();
+        if (lane.ring.needs_reload_proven(prove_lane_consumer_(), lane.consumer)) {
+            for (std::uint32_t pauses = rest_pauses_(lane).raw(); pauses != 0; --pauses)
+                CRUCIBLE_SPIN_PAUSE;
+        }
         return lane.ring.template try_pop_deferred_proven<tail_interval>(prove_lane_consumer_(), lane.consumer);
     }
 

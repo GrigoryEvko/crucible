@@ -106,6 +106,35 @@
 //   when the cached head shows no item.  So a row of batches reads the head one
 //   time for all the items that one read found.
 //
+// Rest of a stream
+//   A consumer that is faster than its producer uses up its cached head again and again.
+//   Each reload takes the line of the head from the producer, so the next push waits until
+//   the line comes back.  The reload then gives one line of cells, or no item, and both
+//   sides pay for two ways of the line of the head for about 12 items.  So a faster pop can
+//   give a slower stream.
+//
+//   needs_reload_proven tells such a consumer that its next pop reads the head, and
+//   rest_pauses_proven tells how long to rest before it: one pause for each
+//   items_for_a_pause items that the last reload gave.  The next reload then gives more
+//   items, and the line of the head moves rarely.  The rest is shorter than the time in
+//   which these items came, so the consumer keeps the rate of the producer.
+//     - The rest starts only after runs_before_a_rest reloads that gave items.  Two empty
+//       reloads in a row forget the count.  In a stream an empty reload comes alone, and
+//       between two bursts they come in a row.  So a stream pays the first reloads one time,
+//       and a dialog and a burst pay nothing.  A burst of 64 items has 8 to 10 such reloads.
+//     - A reload of fewer than items_for_a_pause items gives no rest, so the items of a slow
+//       producer arrive as fast as with no rest.
+//     - A reload that gave no item gives no rest.  So the end of a stream costs one rest,
+//       and the pop after an empty answer reads the head at once.
+//     - A reload of more than visit_bound items says that the producer is far ahead.  One
+//       way of the line then serves many items, so the consumer does not rest.
+//   The rows of bench/bench_merge_pair.cpp hold both sides of this rule: the rate of a
+//   stream, and the time of a message and of a burst.  On an EPYC 9754 in one L3 group, the
+//   rest takes a pop of a stream from 8.2 to 6.1 ns, and a push from 10.8 to 7.9 ns.  With no
+//   count of the reloads, a burst of 64 items took 829 ns against 761 ns.
+//   The rest is for a consumer that has only this ring to read.  A consumer of some lanes
+//   reads the other lanes in that time (fixy/concurrent/MergeRing.h).
+//
 // Visit in place
 //   A visit lends the oldest items to a body in their cells, with no copy.
 //   try_visit_proven publishes the tail after the body returned.
@@ -217,6 +246,7 @@
 #include <foundation/Platform.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Convert.h>
 #include <foundation/core/Frame.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/LoanKeyTrait.h>
@@ -224,6 +254,7 @@
 #include <foundation/core/RingCells.h>
 #include <foundation/core/TypeWalk.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/os/WaitBudget.h>
 
 #include <bit>
 #include <cstddef>
@@ -321,6 +352,10 @@ public:
     using consumer_proof = ::fixy::SoleWriterProof<Owner, SpscConsumerRole>;
     // The most items that one visit in place lends (the visit in place).
     static constexpr std::size_t visit_bound = Capacity / 4 == 0 ? 1 : Capacity / 4 > 256 ? 256 : Capacity / 4;
+    // The items of the last reload for one pause of a rest, and the count of the reloads with
+    // items before the first rest (the rest of a stream).
+    static constexpr std::uint64_t items_for_a_pause = 8;
+    static constexpr std::uint64_t runs_before_a_rest = 16;
 
     static_assert(std::has_single_bit(Capacity), "fixy::concurrent::SpscRing<T, Capacity>: Capacity must be a power "
                                                  "of two.  The position-to-slot map is a bitwise AND with "
@@ -421,7 +456,20 @@ public:
         ::fixy::WideMonotonic<Capacity> own_tail_ = ::fixy::mint_wide_monotonic<Capacity>();
         ::fixy::Monotonic<std::uint64_t> cached_head_ = ::fixy::mint_monotonic<std::uint64_t>(0);
         std::uint64_t deferred_pops_ = 0;
+        // The items that the last reload of the head gave, and the count of the reloads that
+        // gave items since two empty ones in a row (the rest of a stream).
+        std::uint64_t last_run_ = 0;
+        std::uint64_t count_of_runs_ = 0;
         friend class SpscRing;
+
+        [[gnu::always_inline]] void note_reload_(std::uint64_t items) noexcept {
+            if (items != 0) {
+                ++count_of_runs_;
+            } else if (last_run_ == 0) {
+                count_of_runs_ = 0;
+            }
+            last_run_ = items;
+        }
 
     public:
         DeferredPosition() noexcept = default;
@@ -616,6 +664,24 @@ public:
         return own.cached_head_.get() > own.own_tail_.get() || items_after_head_load_(own) != 0;
     }
 
+    // True when the next pop reads the head again, because the cached head shows no item.
+    // The pop makes the same test, so the two are one branch after they inline.
+    [[nodiscard, gnu::always_inline]] bool needs_reload_proven(consumer_proof const& /*proof*/,
+                                                               DeferredPosition const& own) const noexcept {
+        return own.cached_head_.get() <= own.own_tail_.get();
+    }
+
+    // The pauses that a consumer of this ring alone makes before a pop that reads the head
+    // again (the rest of a stream).
+    [[nodiscard, gnu::always_inline]] ::foundation::os::SpinPauses
+    rest_pauses_proven(consumer_proof const& /*proof*/, DeferredPosition const& own) const noexcept {
+        if (own.count_of_runs_ < runs_before_a_rest || own.last_run_ > visit_bound) {
+            return ::foundation::os::SpinPauses{std::uint32_t{0}};
+        }
+        return ::foundation::os::SpinPauses{
+            ::foundation::core::wrapping_narrow<std::uint32_t>(own.last_run_ / items_for_a_pause)};
+    }
+
     // The batch push of the one producer that the proof names.  The copies go
     // through the run doors of the cells (foundation/core/RingCells.h): word by word
     // in line for at most two lines of items, and with memcpy for more.  The compiler
@@ -750,11 +816,13 @@ private:
     // few items.  Only the consumer calls it.  It always inlines, and it is
     // not cold: a consumer that spins runs it on each empty pop, so a cold
     // call there would sit on the path that waits for the next item (the
-    // reloads).
+    // reloads).  A position that defers keeps the count (the rest of a stream).
     template <class Position>
     [[nodiscard, gnu::always_inline]] std::uint64_t items_after_head_load_(Position& own) const noexcept {
         own.cached_head_.advance(head_.get());
-        return own.cached_head_.get() - own.own_tail_.get();
+        std::uint64_t const items = own.cached_head_.get() - own.own_tail_.get();
+        if constexpr (std::is_same_v<Position, DeferredPosition>) own.note_reload_(items);
+        return items;
     }
 
     // head_ and tail_ occupy separate cache lines.  On one shared line

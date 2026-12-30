@@ -6049,6 +6049,8 @@ fixy_test(test_merge_ring)
 set_tests_properties(test_merge_ring PROPERTIES PROCESSORS 64)
 # The same ring with the count of its lanes from the constructor.
 fixy_test(test_merge_lane_block)
+# The pauses of the consumer of one lane in a stream.
+fixy_test(test_merge_rest)
 
 # The merge channel, whose producers each close directly after their last push.  Its
 # largest race has 64 producers beside the consumer.
