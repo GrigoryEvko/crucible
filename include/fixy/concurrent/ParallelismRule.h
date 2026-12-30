@@ -268,7 +268,7 @@ inline constexpr HostFacts kFallbackHostFacts{
 // (CRUCIBLE_PROCESS_WIDE), so each library reads the probe of the first load.
 // The gate of the Lazy publishes the topology with a release store, and each
 // read of the facts takes an acquire load of the gate and no lock.  Two loads
-// that race give one probe: the second load waits for the end of the first.
+// that race can probe two times, and the cell keeps the topology of the first.
 // The topology lives until the end of the process (ProcessLazy), so no unit
 // registers its end with the C library.
 CRUCIBLE_PROCESS_WIDE inline constinit ::fixy::handle::ProcessLazy<::fixy::topology::Topology> host_topology{};
@@ -376,15 +376,21 @@ public:
     // load with a directory reads no file.
     //
     // The load reads sysfs, which can wait on the file system, and its gate spins
-    // while a second load probes.  So it takes the context of a start, which owns
-    // Init, IO and Block for the probe, and Div for the spin.  Its body is in
+    // while a second load fills a cell.  So it takes the context of a start, which
+    // owns Init, IO and Block for the probe, and Div for the spin.  Its body is in
     // src/fixy/concurrent/ParallelismRule.cpp, so a unit that loads the facts
-    // compiles no part of the probe.  The probe makes small takes of the heap, more
-    // than one for each CPU, with a door that cannot refuse.  So a host with no memory
-    // for them ends the process.
+    // compiles no part of the probe.  The probe takes small blocks of the heap, more
+    // than one for each CPU, and a host that refuses one of them ends the process.
     [[gnu::cold]] static HostFacts load_host_facts(::fixy::InitLoadCtx const& ctx,
                                                    ::foundation::core::Option<::fixy::topology::ProfileDirectory> const&
                                                        profiles = ::foundation::core::none) noexcept;
+
+    // The same load, or the refusal of the host of a take.  A refused load keeps
+    // nothing of the step that it stopped in, so a later load probes again.
+    [[nodiscard, gnu::cold]] static ::foundation::core::Result<HostFacts, ::foundation::alloc::AllocError>
+    try_load_host_facts(::fixy::InitLoadCtx const& ctx,
+                        ::foundation::core::Option<::fixy::topology::ProfileDirectory> const& profiles =
+                            ::foundation::core::none) noexcept;
 
     // The same load, which gives the kept topology as a Ref of the erased
     // brand.  The cell lives to the end of the process, so the Ref does too.

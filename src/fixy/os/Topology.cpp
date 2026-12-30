@@ -41,8 +41,8 @@
 //   list of it again.  No
 //   read throws, so the probe has no handler of an exception.  The groups and the
 //   nodes live in HeapArrays of the allocation door, with the tag Alloc of the
-//   context, and a failed allocation ends the process, as each failed
-//   allocation of the tree does.
+//   context.  A refused allocation ends the probe with its AllocError, and the
+//   topology that the probe filled in part ends there.
 //
 // CPUs and nodes
 //   A set of CPUs is an AffinityMask, so the probe reads a CPU id from 0 to
@@ -343,6 +343,12 @@ using IO = ::foundation::effects::cap::IO;
 using Block = ::foundation::effects::cap::Block;
 using Alloc = ::foundation::effects::cap::Alloc;
 
+// What a step of the load gives, or the refusal of the host of a take of the
+// step.
+using ::foundation::alloc::AllocError;
+template <class Value>
+using Loaded = base_core::Result<Value, AllocError>;
+
 // The most entries of a directory that the probe lists.  A directory of
 // sysfs that the probe lists holds at most an entry for each CPU id of a mask
 // and some more entries, so a listing past the bound reads as a listing that
@@ -402,18 +408,22 @@ private:
 // Gives each entry of the directory to visit in the byte order of the names
 // (list_entries of foundation/os/Directory.h), so the facts of the probe do
 // not depend on the order of the file system.  False when the listing fails
-// or passes kListingBound.  Complexity: the listing and its sort, and one
-// call of visit for each entry.
+// or passes kListingBound, and the refusal of the host when it gives no memory
+// for the list.  Complexity: the listing and its sort, and one call of visit
+// for each entry.
 template <class Visitor>
-[[nodiscard]] bool visit_sorted_entries(PathBuilder const& directory, Visitor& visit) noexcept {
+[[nodiscard]] Loaded<bool> visit_sorted_entries(PathBuilder const& directory, Visitor& visit) noexcept {
     base_core::Result<os_door::EntryList, os_door::ListingError> const listed = os_door::list_entries(
         directory.alloc(), directory.io(), directory.block(), directory.path().c_text(), kListingBound);
     return listed.match(
-        [&visit](os_door::EntryList const& list) noexcept {
+        [&visit](os_door::EntryList const& list) noexcept -> Loaded<bool> {
             list.for_each(visit);
             return true;
         },
-        [](os_door::ListingError) noexcept { return false; });
+        [](os_door::ListingError error) noexcept -> Loaded<bool> {
+            if (error.step == os_door::ListingStep::memory) return base_core::err(AllocError::out_of_memory);
+            return false;
+        });
 }
 
 // The text of one value file of sysfs, as the probe read it before the
@@ -480,19 +490,13 @@ private:
     return base_core::Option<int>::some(parsed.value);
 }
 
-// Why the entries of a CPU directory give no set: the listing failed, or an
-// entry names a CPU at or past cpu_capacity.
-enum class CpuListingRefusal : std::uint8_t {
-    Unlisted,
-    CpuPastCapacity,
-};
-
 // The CPUs of the entries of a directory whose names are "cpu" and then an
-// id, as a set.  Unlisted when the listing fails, as the probe gave no entry
-// when a walk of std::filesystem threw.  CpuPastCapacity for an id that no
+// id, as a set.  The empty set when the listing fails, as the probe gave no
+// entry when a walk of std::filesystem threw.  No value for an id that no
 // mask can name.  Complexity: linear in the entries.
-[[nodiscard]] base_core::Result<AffinityMask, CpuListingRefusal> numbered_cpus(PathBuilder const& directory) noexcept {
-    if (!directory.is_whole()) return base_core::err(CpuListingRefusal::Unlisted);
+[[nodiscard]] Loaded<base_core::Option<AffinityMask>> numbered_cpus(PathBuilder const& directory) noexcept {
+    using Numbered = base_core::Option<AffinityMask>;
+    if (!directory.is_whole()) return Numbered::some(AffinityMask{});
     AffinityMask ids{};
     bool is_past_the_mask = false;
     auto visit_entry = [&ids, &is_past_the_mask](os_door::DirectoryEntry const& entry) noexcept {
@@ -505,28 +509,21 @@ enum class CpuListingRefusal : std::uint8_t {
         }
         return is_past_the_mask ? os_door::Visit::stop : os_door::Visit::proceed;
     };
-    bool const is_listed = visit_sorted_entries(directory, visit_entry);
-    if (is_past_the_mask) return base_core::err(CpuListingRefusal::CpuPastCapacity);
-    if (!is_listed) return base_core::err(CpuListingRefusal::Unlisted);
-    return ids;
+    CRUCIBLE_TRY(is_listed, visit_sorted_entries(directory, visit_entry));
+    if (is_past_the_mask) return Numbered{base_core::none};
+    return Numbered::some(is_listed ? ids : AffinityMask{});
 }
 
 // The numbers of the NUMA nodes of a node directory, in ascending order.
 using NodeNumbers = base_core::FixedList<std::uint8_t, kMaxNumaNodes>;
 
-// Why the entries of a node directory give no list: the listing failed, or an
-// entry names a node at or past kMaxNumaNodes, which no NumaNodeId holds.
-enum class NodeListingRefusal : std::uint8_t {
-    Unlisted,
-    NodePastCapacity,
-};
-
 // The numbers of the entries of a directory whose names are "node" and then a
-// number, in ascending order.  Unlisted when the listing fails.
-// NodePastCapacity for a number that no NumaNodeId holds, so no id is cut.
-// Complexity: linear in the entries times the nodes.
-[[nodiscard]] base_core::Result<NodeNumbers, NodeListingRefusal> numbered_nodes(PathBuilder const& directory) noexcept {
-    if (!directory.is_whole()) return base_core::err(NodeListingRefusal::Unlisted);
+// number, in ascending order.  No number when the listing fails.  No value for
+// a number at or past kMaxNumaNodes, which no NumaNodeId holds, so no id is
+// cut.  Complexity: linear in the entries times the nodes.
+[[nodiscard]] Loaded<base_core::Option<NodeNumbers>> numbered_nodes(PathBuilder const& directory) noexcept {
+    using Numbered = base_core::Option<NodeNumbers>;
+    if (!directory.is_whole()) return Numbered::some(NodeNumbers{});
     NodeNumbers numbers{};
     bool is_past_capacity = false;
     auto visit_entry = [&numbers, &is_past_capacity](os_door::DirectoryEntry const& entry) noexcept {
@@ -551,10 +548,9 @@ enum class NodeListingRefusal : std::uint8_t {
         }
         return is_past_capacity ? os_door::Visit::stop : os_door::Visit::proceed;
     };
-    bool const is_listed = visit_sorted_entries(directory, visit_entry);
-    if (is_past_capacity) return base_core::err(NodeListingRefusal::NodePastCapacity);
-    if (!is_listed) return base_core::err(NodeListingRefusal::Unlisted);
-    return numbers;
+    CRUCIBLE_TRY(is_listed, visit_sorted_entries(directory, visit_entry));
+    if (is_past_capacity) return Numbered{base_core::none};
+    return Numbered::some(is_listed ? numbers : NodeNumbers{});
 }
 
 // The CPUs that the kernel reports ONLINE, from the CPU directory of the tree.
@@ -582,12 +578,9 @@ enum class NodeListingRefusal : std::uint8_t {
 //
 // No value for a tree that names a CPU at or past cpu_capacity.  A tree that
 // does not list gives the empty set.
-[[nodiscard]] base_core::Option<AffinityMask> enumerate_cpus_(PathBuilder const& root) noexcept {
-    base_core::Result<AffinityMask, CpuListingRefusal> numbered =
-        numbered_cpus(PathBuilder{root}.add("/devices/system/cpu"));
-    bool const is_past_capacity = numbered.err().is_some_and(
-        [](CpuListingRefusal refusal) noexcept { return refusal == CpuListingRefusal::CpuPastCapacity; });
-    if (is_past_capacity) return base_core::none;
+[[nodiscard]] Loaded<base_core::Option<AffinityMask>> enumerate_cpus_(PathBuilder const& root) noexcept {
+    CRUCIBLE_TRY(numbered, numbered_cpus(PathBuilder{root}.add("/devices/system/cpu")));
+    if (numbered.is_none()) return numbered;
     AffinityMask const listed = std::move(numbered).value_or(AffinityMask{});
     AffinityMask cpus{};
     for (CpuIndex const cpu : listed) {
@@ -757,10 +750,12 @@ struct CacheScratch {
 // holds the online CPUs of its list and the CPU itself.  An index with no list
 // gives no cache.  An entry of the directory is an index directory when its
 // name is "index" and at least one more character.
-[[gnu::noinline]] void probe_caches_of_cpu_(PathBuilder const& root, AffinityMask const& cpus, CpuIndex cpu,
-                                            CacheScratch& caches, ListRefusal& refusal) noexcept {
+[[nodiscard, gnu::noinline]] Loaded<base_core::Unit> probe_caches_of_cpu_(PathBuilder const& root,
+                                                                          AffinityMask const& cpus, CpuIndex cpu,
+                                                                          CacheScratch& caches,
+                                                                          ListRefusal& refusal) noexcept {
     PathBuilder const cache_dir = PathBuilder{root}.add("/devices/system/cpu/cpu").add_number(cpu.raw()).add("/cache");
-    if (!cache_dir.is_whole()) return;
+    if (!cache_dir.is_whole()) return base_core::Unit{};
     AffinityMask const self = ::foundation::algebra::lattices::mask_of_cpu(cpu).value_or(AffinityMask{});
     auto visit_index = [&](os_door::DirectoryEntry const& listed) noexcept {
         base_core::TextView const entry = listed.name().view();
@@ -803,7 +798,7 @@ struct CacheScratch {
         ++caches.count;
         return os_door::Visit::proceed;
     };
-    static_cast<void>(visit_sorted_entries(cache_dir, visit_index));
+    return visit_sorted_entries(cache_dir, visit_index).map([](bool) noexcept { return base_core::Unit{}; });
 }
 
 // The caches of the online CPUs, in the order of the level, then of the kind,
@@ -811,22 +806,15 @@ struct CacheScratch {
 // the position of the read, so two caches of one key keep their order.
 // Complexity: linear in the CPUs times their indexes for the reads, times the
 // caches for each look-up, and n log n in the caches for the sort.
-[[nodiscard, gnu::noinline]] base_core::HeapArray<CacheGroup>
+[[nodiscard, gnu::noinline]] Loaded<base_core::HeapArray<CacheGroup>>
 probe_cache_table_(Alloc alloc, PathBuilder const& root, AffinityMask const& cpus, ListRefusal& refusal) noexcept {
-    CacheScratch caches{
-        .slots = base_core::mint_heap_array(
-            alloc,
-            base_core::HeapCount<CacheGroup>::expect_fits(
-                cpus.popcount() * kCacheIndexesPerCpu, "the cache indexes of at most cpu_capacity CPUs fit a layout"),
-            CacheGroup{})};
+    CRUCIBLE_TRY(slots, base_core::try_mint_heap_array(
+                            alloc, base_core::ElementCount{cpus.popcount() * kCacheIndexesPerCpu}, CacheGroup{}));
+    CacheScratch caches{.slots = std::move(slots)};
     for (CpuIndex const cpu : cpus) {
-        probe_caches_of_cpu_(root, cpus, cpu, caches, refusal);
+        CRUCIBLE_TRY(_, probe_caches_of_cpu_(root, cpus, cpu, caches, refusal));
     }
-    base_core::HeapArray<std::uint64_t> keys =
-        base_core::mint_heap_array(alloc,
-                                   base_core::HeapCount<std::uint64_t>::expect_fits(
-                                       caches.count, "the caches of at most cpu_capacity CPUs fit a layout"),
-                                   std::uint64_t{0});
+    CRUCIBLE_TRY(keys, base_core::try_mint_heap_array(alloc, base_core::ElementCount{caches.count}, std::uint64_t{0}));
     for (std::size_t position = 0; position < caches.count; ++position) {
         CacheGroup const& group = *caches.slots.view().get(position).expect("the scratch holds count caches");
         std::uint64_t const first = group.cpus.first().map([](CpuIndex cpu) noexcept { return cpu.raw(); }).value_or(0);
@@ -834,19 +822,15 @@ probe_cache_table_(Alloc alloc, PathBuilder const& root, AffinityMask const& cpu
                                | (std::uint64_t{static_cast<std::uint16_t>(group.kind)} << 32) | (first << 16)
                                | position);
     }
-    base_core::HeapArray<std::uint64_t> scratch =
-        base_core::mint_heap_array(alloc, base_core::HeapCount<std::uint64_t>::of(keys), std::uint64_t{0});
+    CRUCIBLE_TRY(scratch,
+                 base_core::try_mint_heap_array(alloc, base_core::ElementCount{caches.count}, std::uint64_t{0}));
     keys = base_core::with_mut(std::move(keys), [&scratch](auto elements) noexcept {
         scratch = base_core::with_mut(std::move(scratch), [&elements](auto room) noexcept {
             base_core::sort_stably(std::move(elements), std::move(room), base_core::Ascending{})
                 .expect("a sort of the keys with a scratch of the same count");
         });
     });
-    base_core::HeapArray<CacheGroup> table =
-        base_core::mint_heap_array(alloc,
-                                   base_core::HeapCount<CacheGroup>::expect_fits(
-                                       caches.count, "the caches of at most cpu_capacity CPUs fit a layout"),
-                                   CacheGroup{});
+    CRUCIBLE_TRY(table, base_core::try_mint_heap_array(alloc, base_core::ElementCount{caches.count}, CacheGroup{}));
     std::size_t position = 0;
     for (std::uint64_t const key : keys.view()) {
         table.set(position, *caches.slots.view().get(key & 0xFFFF).expect("a key holds the position of its read"));
@@ -941,16 +925,14 @@ struct PackageTable {
 // keys of one package are adjacent, so the same walk gives each package its
 // threads and its cores (the packages).  Zero when no CPU gives a core id.
 // Complexity: n log n in the CPUs.
-[[nodiscard, gnu::noinline]] std::size_t count_cores_and_packages_(Alloc alloc, PathBuilder const& root,
-                                                                   AffinityMask const& cpus,
-                                                                   PackageTable& table) noexcept {
+[[nodiscard, gnu::noinline]] Loaded<std::size_t> count_cores_and_packages_(Alloc alloc, PathBuilder const& root,
+                                                                           AffinityMask const& cpus,
+                                                                           PackageTable& table) noexcept {
     // A slot of no CPU holds kNoKey, which sorts after each key: a package id
     // is below 2^31, so a key is below 2^63.
     constexpr std::uint64_t kNoKey = ~std::uint64_t{0};
-    base_core::HeapArray<std::uint64_t> keys = base_core::mint_heap_array(
-        alloc,
-        base_core::HeapCount<std::uint64_t>::expect_fits(cpus.popcount(), "at most cpu_capacity CPUs fit a layout"),
-        kNoKey);
+    base_core::ElementCount const count{cpus.popcount()};
+    CRUCIBLE_TRY(keys, base_core::try_mint_heap_array(alloc, count, std::uint64_t{kNoKey}));
     std::size_t filled = 0;
     for (CpuIndex const cpu : cpus) {
         Value const core_text =
@@ -967,8 +949,7 @@ struct PackageTable {
         keys.set(filled, (package_id << 32) | static_cast<std::uint32_t>(core.value));
         ++filled;
     }
-    base_core::HeapArray<std::uint64_t> scratch =
-        base_core::mint_heap_array(alloc, base_core::HeapCount<std::uint64_t>::of(keys), kNoKey);
+    CRUCIBLE_TRY(scratch, base_core::try_mint_heap_array(alloc, count, std::uint64_t{kNoKey}));
     keys = base_core::with_mut(std::move(keys), [&scratch](auto elements) noexcept {
         scratch = base_core::with_mut(std::move(scratch), [&elements](auto room) noexcept {
             base_core::sort_stably(std::move(elements), std::move(room), base_core::Ascending{})
@@ -1022,23 +1003,19 @@ struct L3Groups {
 // first CPU of the group gives the package, and a group counts one time.  No
 // group when no CPU gives an L3.  Complexity: linear in the CPUs times the
 // caches.
-[[nodiscard, gnu::noinline]] L3Groups l3_groups_of_(Alloc alloc, base_core::View<CacheGroup const> caches,
-                                                    AffinityMask const& cpus, PackageTable& table) noexcept {
-    L3Groups groups{.slots = base_core::mint_heap_array(alloc,
-                                                        base_core::HeapCount<AffinityMask>::expect_fits(
-                                                            cpus.popcount(), "at most cpu_capacity CPUs fit a layout"),
-                                                        AffinityMask{})};
+[[nodiscard, gnu::noinline]] Loaded<L3Groups> l3_groups_of_(Alloc alloc, base_core::View<CacheGroup const> caches,
+                                                            AffinityMask const& cpus, PackageTable& table) noexcept {
+    CRUCIBLE_TRY(slots,
+                 base_core::try_mint_heap_array(alloc, base_core::ElementCount{cpus.popcount()}, AffinityMask{}));
+    L3Groups groups{.slots = std::move(slots)};
     for (CacheGroup const& cache : caches) {
         if (cache.level != CacheLevel{3} || cache.kind == CacheKind::Instruction) continue;
         if (groups.count == groups.slots.size()) break;
         groups.slots.set(groups.count, cache.cpus);
         ++groups.count;
     }
-    base_core::HeapArray<std::uint8_t> is_placed =
-        base_core::mint_heap_array(alloc,
-                                   base_core::HeapCount<std::uint8_t>::expect_fits(
-                                       groups.count, "the L3 groups of at most cpu_capacity CPUs fit a layout"),
-                                   std::uint8_t{0});
+    CRUCIBLE_TRY(is_placed,
+                 base_core::try_mint_heap_array(alloc, base_core::ElementCount{groups.count}, std::uint8_t{0}));
     for (CpuIndex const cpu : cpus) {
         std::size_t position = 0;
         for (AffinityMask const& group : groups.slots.view()) {
@@ -1069,24 +1046,19 @@ struct NumaTables {
 // read.  Each node also counts for its packages (the packages).  Complexity:
 // linear in the nodes times their CPUs, and quadratic in the nodes for the
 // distances.
-[[nodiscard, gnu::noinline]] NumaTables probe_numa_tables_(Alloc alloc, PathBuilder const& root,
-                                                           NodeNumbers const& nodes, PackageTable& table,
-                                                           ListRefusal& refusal) noexcept {
-    NumaTables tables{};
+[[nodiscard, gnu::noinline]] Loaded<NumaTables> probe_numa_tables_(Alloc alloc, PathBuilder const& root,
+                                                                   NodeNumbers const& nodes, PackageTable& table,
+                                                                   ListRefusal& refusal) noexcept {
     std::size_t const count = nodes.size();
-    if (count == 0) return tables;
+    if (count == 0) return NumaTables{};
 
-    tables.node_ids = base_core::mint_heap_array(
-        alloc, base_core::HeapCount<NumaNodeId>::expect_fits(count, "at most kMaxNumaNodes nodes fit a layout"),
-        NumaNodeId::constant<0>());
-    tables.cores_on_node = base_core::mint_heap_array(
-        alloc, base_core::HeapCount<AffinityMask>::expect_fits(count, "at most kMaxNumaNodes nodes fit a layout"),
-        AffinityMask{});
-    tables.distance =
-        base_core::mint_heap_array(alloc,
-                                   base_core::HeapCount<NumaDistance>::expect_fits(
-                                       count * count, "the distances of at most kMaxNumaNodes nodes fit a layout"),
-                                   kRemoteDistance);
+    CRUCIBLE_TRY(node_ids,
+                 base_core::try_mint_heap_array(alloc, base_core::ElementCount{count}, NumaNodeId::constant<0>()));
+    CRUCIBLE_TRY(cores_on_node, base_core::try_mint_heap_array(alloc, base_core::ElementCount{count}, AffinityMask{}));
+    CRUCIBLE_TRY(distances, base_core::try_mint_heap_array(alloc, base_core::ElementCount{count * count},
+                                                           NumaDistance{kRemoteDistance}));
+    NumaTables tables{
+        .node_ids = std::move(node_ids), .cores_on_node = std::move(cores_on_node), .distance = std::move(distances)};
 
     std::size_t position = 0;
     for (std::uint8_t const node : nodes.view()) {
@@ -1143,6 +1115,17 @@ struct NumaTables {
 // slot.
 using SlotOfCpu = base_core::HeapArray<std::uint16_t>;
 
+// A table of slots with no slot for each CPU id.
+[[nodiscard]] Loaded<SlotOfCpu> slots_of_no_cpu(Alloc alloc) noexcept {
+    return base_core::try_mint_heap_array(alloc, base_core::ElementCount{cpu_capacity},
+                                          std::uint16_t{CpuFacts::kNoSlot});
+}
+
+// A table of masks with one empty mask for each CPU of cpus.
+[[nodiscard]] Loaded<base_core::HeapArray<AffinityMask>> masks_for(Alloc alloc, AffinityMask const& cpus) noexcept {
+    return base_core::try_mint_heap_array(alloc, base_core::ElementCount{cpus.popcount()}, AffinityMask{});
+}
+
 // The SMT groups of the online CPUs: the first count masks, each one the
 // online CPUs of one core, and the slot of the core of each online CPU.
 struct CoreTable {
@@ -1155,16 +1138,11 @@ struct CoreTable {
 // file does not read is a core of its own.  The lowest online CPU of a
 // group leads it, so a group gets one slot, in ascending order of its lead.
 // Complexity: linear in the CPUs, times the words of a mask.
-[[nodiscard, gnu::noinline]] CoreTable probe_cores_(Alloc alloc, PathBuilder const& root, AffinityMask const& cpus,
-                                                    ListRefusal& refusal) noexcept {
-    CoreTable table{
-        .masks = base_core::mint_heap_array(
-            alloc,
-            base_core::HeapCount<AffinityMask>::expect_fits(cpus.popcount(), "at most cpu_capacity CPUs fit a layout"),
-            AffinityMask{}),
-        .slot_of_cpu = base_core::mint_heap_array(alloc, base_core::HeapCount<std::uint16_t>::constant<cpu_capacity>(),
-                                                  CpuFacts::kNoSlot),
-    };
+[[nodiscard, gnu::noinline]] Loaded<CoreTable> probe_cores_(Alloc alloc, PathBuilder const& root,
+                                                            AffinityMask const& cpus, ListRefusal& refusal) noexcept {
+    CRUCIBLE_TRY(masks, masks_for(alloc, cpus));
+    CRUCIBLE_TRY(slots, slots_of_no_cpu(alloc));
+    CoreTable table{.masks = std::move(masks), .slot_of_cpu = std::move(slots)};
     for (CpuIndex const cpu : cpus) {
         AffinityMask const self = ::foundation::algebra::lattices::mask_of_cpu(cpu).value_or(AffinityMask{});
         AffinityMask const listed = cpus_of_file(PathBuilder{root}
@@ -1225,18 +1203,14 @@ enum class ListReaders : std::uint8_t {
 // list and the CPU itself, in the order of the first CPU that reads it.  With
 // the readers Clustered, a CPU with no cluster id reads no list.  Complexity:
 // linear in the CPUs times the CPUs of each group.
-[[nodiscard, gnu::noinline]] ListedGroups probe_listed_groups_(Alloc alloc, PathBuilder const& root,
-                                                               AffinityMask const& cpus, base_core::CText leaf,
-                                                               ListReaders readers, ListRefusal& refusal) noexcept {
+[[nodiscard, gnu::noinline]] Loaded<ListedGroups> probe_listed_groups_(Alloc alloc, PathBuilder const& root,
+                                                                       AffinityMask const& cpus, base_core::CText leaf,
+                                                                       ListReaders readers,
+                                                                       ListRefusal& refusal) noexcept {
     bool const needs_cluster = readers == ListReaders::Clustered;
-    ListedGroups groups{
-        .masks = base_core::mint_heap_array(
-            alloc,
-            base_core::HeapCount<AffinityMask>::expect_fits(cpus.popcount(), "at most cpu_capacity CPUs fit a layout"),
-            AffinityMask{}),
-        .slot_of_cpu = base_core::mint_heap_array(alloc, base_core::HeapCount<std::uint16_t>::constant<cpu_capacity>(),
-                                                  CpuFacts::kNoSlot),
-    };
+    CRUCIBLE_TRY(masks, masks_for(alloc, cpus));
+    CRUCIBLE_TRY(slots, slots_of_no_cpu(alloc));
+    ListedGroups groups{.masks = std::move(masks), .slot_of_cpu = std::move(slots)};
     for (CpuIndex const cpu : cpus) {
         if (is_slotted(groups.slot_of_cpu, cpu)) continue;
         PathBuilder const cpu_dir = PathBuilder{root}.add("/devices/system/cpu/cpu").add_number(cpu.raw());
@@ -1256,11 +1230,9 @@ enum class ListReaders : std::uint8_t {
 }
 
 // The first count masks of a table as an array of their own.
-[[nodiscard]] base_core::HeapArray<AffinityMask> first_masks(Alloc alloc, base_core::View<AffinityMask const> masks,
-                                                             std::size_t count) noexcept {
-    base_core::HeapArray<AffinityMask> kept = base_core::mint_heap_array(
-        alloc, base_core::HeapCount<AffinityMask>::expect_fits(count, "at most cpu_capacity masks fit a layout"),
-        AffinityMask{});
+[[nodiscard]] Loaded<base_core::HeapArray<AffinityMask>>
+first_masks(Alloc alloc, base_core::View<AffinityMask const> masks, std::size_t count) noexcept {
+    CRUCIBLE_TRY(kept, base_core::try_mint_heap_array(alloc, base_core::ElementCount{count}, AffinityMask{}));
     std::size_t position = 0;
     for (AffinityMask const& mask : masks) {
         if (position == count) break;
@@ -1283,10 +1255,9 @@ enum class ListReaders : std::uint8_t {
 // the two core PMUs of a hybrid part, its capacity, and its preferred rank
 // from the ranking of the AMD driver, else from the highest performance of
 // CPPC.  Complexity: linear in the CPUs.
-[[nodiscard, gnu::noinline]] base_core::HeapArray<CpuTraits>
+[[nodiscard, gnu::noinline]] Loaded<base_core::HeapArray<CpuTraits>>
 probe_traits_(Alloc alloc, PathBuilder const& root, AffinityMask const& cpus, ListRefusal& refusal) noexcept {
-    base_core::HeapArray<CpuTraits> traits =
-        base_core::mint_heap_array(alloc, base_core::HeapCount<CpuTraits>::constant<cpu_capacity>(), CpuTraits{});
+    CRUCIBLE_TRY(traits, base_core::try_mint_heap_array(alloc, base_core::ElementCount{cpu_capacity}, CpuTraits{}));
     AffinityMask const performance = cpus_of_file(PathBuilder{root}.add("/devices/cpu_core/cpus"), refusal);
     AffinityMask const efficiency = cpus_of_file(PathBuilder{root}.add("/devices/cpu_atom/cpus"), refusal);
     for (CpuIndex const cpu : cpus) {
@@ -1325,7 +1296,7 @@ probe_traits_(Alloc alloc, PathBuilder const& root, AffinityMask const& cpus, Li
 // of the entries of the hugepages directory, as in "hugepages-2048kB".  An
 // entry of another name, and a size past the capacity of the list, give no
 // size.  Complexity: linear in the entries times the sizes.
-[[nodiscard]] base_core::FixedList<std::size_t, Topology::huge_page_size_capacity>
+[[nodiscard]] Loaded<base_core::FixedList<std::size_t, Topology::huge_page_size_capacity>>
 probe_huge_page_sizes_(PathBuilder const& root) noexcept {
     base_core::FixedList<std::size_t, Topology::huge_page_size_capacity> sizes{};
     PathBuilder const directory = PathBuilder{root}.add("/kernel/mm/hugepages");
@@ -1359,7 +1330,8 @@ probe_huge_page_sizes_(PathBuilder const& root) noexcept {
         CRUCIBLE_FATAL_INVARIANT(is_inserted);
         return os_door::Visit::proceed;
     };
-    static_cast<void>(visit_sorted_entries(directory, visit_entry));
+    // A directory that does not list gives no size.
+    CRUCIBLE_TRY(_, visit_sorted_entries(directory, visit_entry));
     return sizes;
 }
 
@@ -1372,9 +1344,8 @@ struct CpuMap {
 // The slot of each CPU of the groups in a table of cpu_capacity entries:
 // the position of the group of the CPU, or kNoSlot.  Complexity: linear in
 // the CPUs of the groups.
-[[nodiscard]] SlotOfCpu slots_of_groups(Alloc alloc, base_core::View<AffinityMask const> groups) noexcept {
-    SlotOfCpu slots = base_core::mint_heap_array(alloc, base_core::HeapCount<std::uint16_t>::constant<cpu_capacity>(),
-                                                 CpuFacts::kNoSlot);
+[[nodiscard]] Loaded<SlotOfCpu> slots_of_groups(Alloc alloc, base_core::View<AffinityMask const> groups) noexcept {
+    CRUCIBLE_TRY(slots, slots_of_no_cpu(alloc));
     std::uint16_t position = 0;
     for (AffinityMask const& group : groups) {
         for (CpuIndex const cpu : group) {
@@ -1413,12 +1384,11 @@ template <class Slot>
 // The level order of the host: whether each L3 group lies in one node, or
 // each node in one L3 group.  A CPU that lacks one of the two facts says
 // nothing.  Complexity: linear in the CPUs.
-[[nodiscard]] LevelOrder level_order_of(Alloc alloc, base_core::View<CpuFacts const> facts,
-                                        AffinityMask const& cpus) noexcept {
-    SlotOfCpu node_of_l3 = base_core::mint_heap_array(
-        alloc, base_core::HeapCount<std::uint16_t>::constant<cpu_capacity>(), CpuFacts::kNoSlot);
-    SlotOfCpu l3_of_node = base_core::mint_heap_array(
-        alloc, base_core::HeapCount<std::uint16_t>::constant<kMaxNumaNodes>(), CpuFacts::kNoSlot);
+[[nodiscard]] Loaded<LevelOrder> level_order_of(Alloc alloc, base_core::View<CpuFacts const> facts,
+                                                AffinityMask const& cpus) noexcept {
+    CRUCIBLE_TRY(node_of_l3, slots_of_no_cpu(alloc));
+    CRUCIBLE_TRY(l3_of_node, base_core::try_mint_heap_array(alloc, base_core::ElementCount{kMaxNumaNodes},
+                                                            std::uint16_t{CpuFacts::kNoSlot}));
     bool is_l3_in_node = true;
     bool is_node_in_l3 = true;
     for (CpuIndex const cpu : cpus) {
@@ -1440,16 +1410,15 @@ template <class Slot>
 // package of a CPU is the position of its package in the table, or no value
 // when the probe refused the packages.  Complexity: quadratic in the CPUs for
 // the level order, one time at the probe.
-[[nodiscard, gnu::noinline]] CpuMap build_cpu_map_(Alloc alloc, AffinityMask const& cpus, CoreTable const& cores,
-                                                   base_core::View<AffinityMask const> l3_groups,
-                                                   base_core::View<NumaNodeId const> node_ids,
-                                                   base_core::View<AffinityMask const> cores_on_node,
-                                                   PackageTable& table, AffinityMask const& isolated,
-                                                   AffinityMask const& nohz_full) noexcept {
-    CpuMap map{.facts = base_core::mint_heap_array(alloc, base_core::HeapCount<CpuFacts>::constant<cpu_capacity>(),
-                                                   CpuFacts{})};
-    SlotOfCpu const l3_of = slots_of_groups(alloc, l3_groups);
-    SlotOfCpu const node_position_of = slots_of_groups(alloc, cores_on_node);
+[[nodiscard, gnu::noinline]] Loaded<CpuMap>
+build_cpu_map_(Alloc alloc, AffinityMask const& cpus, CoreTable const& cores,
+               base_core::View<AffinityMask const> l3_groups, base_core::View<NumaNodeId const> node_ids,
+               base_core::View<AffinityMask const> cores_on_node, PackageTable& table, AffinityMask const& isolated,
+               AffinityMask const& nohz_full) noexcept {
+    CRUCIBLE_TRY(facts, base_core::try_mint_heap_array(alloc, base_core::ElementCount{cpu_capacity}, CpuFacts{}));
+    CpuMap map{.facts = std::move(facts)};
+    CRUCIBLE_TRY(l3_of, slots_of_groups(alloc, l3_groups));
+    CRUCIBLE_TRY(node_position_of, slots_of_groups(alloc, cores_on_node));
     for (CpuIndex const cpu : cpus) {
         base_core::Option<PackageSlot> package{};
         if (!table.is_refused) {
@@ -1469,7 +1438,8 @@ template <class Slot>
                                std::move(package), node, isolated.holds(cpu) ? Isolation::Isolated : Isolation::Shared,
                                nohz_full.holds(cpu) ? Tick::NohzFull : Tick::Periodic});
     }
-    map.level_order = level_order_of(alloc, map.facts.view(), cpus);
+    CRUCIBLE_TRY(level_order, level_order_of(alloc, map.facts.view(), cpus));
+    map.level_order = level_order;
     return map;
 }
 
@@ -1477,8 +1447,31 @@ template <class Slot>
 
 }  // namespace topology_detail
 
-Topology::Topology(::foundation::effects::cap::Alloc alloc, ::foundation::effects::cap::IO io,
-                   ::foundation::effects::cap::Block block, TextView sysfs_root) noexcept {
+TopologyTake detail::TopologyReads::try_read_tree(::foundation::effects::cap::Alloc alloc,
+                                                  ::foundation::effects::cap::IO io,
+                                                  ::foundation::effects::cap::Block block,
+                                                  TextView sysfs_root) noexcept {
+    Topology topology{};
+    CRUCIBLE_TRY(_, topology.fill_(alloc, io, block, sysfs_root));
+    return topology;
+}
+
+TopologyTake detail::TopologyReads::try_read_host(::foundation::effects::cap::Alloc alloc,
+                                                  ::foundation::effects::cap::IO io,
+                                                  ::foundation::effects::cap::Block block) noexcept {
+    return try_read_tree(alloc, io, block, Topology::kSysfsRoot);
+}
+
+Topology Topology::read_(::foundation::effects::cap::Alloc alloc, ::foundation::effects::cap::IO io,
+                         ::foundation::effects::cap::Block block, TextView sysfs_root) noexcept {
+    return detail::TopologyReads::try_read_tree(alloc, io, block, sysfs_root)
+        .expect("the host gives the memory of the facts of its CPUs");
+}
+
+Result<Unit, ::foundation::alloc::AllocError> Topology::fill_(::foundation::effects::cap::Alloc alloc,
+                                                              ::foundation::effects::cap::IO io,
+                                                              ::foundation::effects::cap::Block block,
+                                                              TextView sysfs_root) noexcept {
     // The online CPUs of the host, then the CPUs of the process, then one
     // CPU, as the count of the standard library falls back.
     std::size_t const online = topology_detail::probe_online_cpu_count_(alloc, io, block);
@@ -1494,7 +1487,8 @@ Topology::Topology(::foundation::effects::cap::Alloc alloc, ::foundation::effect
     thp_mode_ = topology_detail::probe_thp_mode_(root);
     hugepage_2mb_ = thp_mode_.is_some_and(
         [](::fixy::pages::ThpMode mode) noexcept { return ::fixy::pages::gives_huge_pages(mode); });
-    huge_page_sizes_ = topology_detail::probe_huge_page_sizes_(root);
+    CRUCIBLE_TRY(huge_page_sizes, topology_detail::probe_huge_page_sizes_(root));
+    huge_page_sizes_ = huge_page_sizes;
 
     topology_detail::CpuNames const names = topology_detail::probe_cpu_vendor_and_model_(io, block);
     cpu_vendor_ = names.vendor;
@@ -1503,24 +1497,27 @@ Topology::Topology(::foundation::effects::cap::Alloc alloc, ::foundation::effect
     // One node with id 0, the conventional distance from a node to itself,
     // and the first CPUs of the host, as many as a mask holds.
     std::size_t const last_cpu = ::foundation::core::min(cores_, AffinityMask::kBits) - 1;
-    numa_node_ids_ = mint_heap_array(alloc, HeapCount<NumaNodeId>::constant<1>(), NumaNodeId::constant<0>());
-    cores_on_node_ =
-        mint_heap_array(alloc, HeapCount<AffinityMask>::constant<1>(),
-                        AffinityMask::range(0, ::foundation::core::narrow<std::uint16_t>(last_cpu).value_or(0)));
-    numa_distance_ = mint_heap_array(alloc, HeapCount<NumaDistance>::constant<1>(), topology_detail::kLocalDistance);
+    constexpr ElementCount kOneNode{1};
+    online_ = AffinityMask::range(0, ::foundation::core::narrow<std::uint16_t>(last_cpu).value_or(0));
+    present_ = online_;
+    CRUCIBLE_TRY(node_ids, try_mint_heap_array(alloc, kOneNode, NumaNodeId::constant<0>()));
+    CRUCIBLE_TRY(cores_on_node, try_mint_heap_array(alloc, kOneNode, AffinityMask{online_}));
+    CRUCIBLE_TRY(distances, try_mint_heap_array(alloc, kOneNode, NumaDistance{topology_detail::kLocalDistance}));
+    numa_node_ids_ = std::move(node_ids);
+    cores_on_node_ = std::move(cores_on_node);
+    numa_distance_ = std::move(distances);
 
     // The fallback map: the CPUs of the one fallback node, with that node as
     // their one fact.
-    online_ = *cores_on_node_.view().get(0).expect("the fallback holds one node");
-    present_ = online_;
-    facts_ = mint_heap_array(alloc, HeapCount<CpuFacts>::constant<::foundation::algebra::lattices::cpu_capacity>(),
-                             CpuFacts{});
+    CRUCIBLE_TRY(facts,
+                 try_mint_heap_array(alloc, ElementCount{::foundation::algebra::lattices::cpu_capacity}, CpuFacts{}));
+    facts_ = std::move(facts);
     for (CpuIndex const cpu : online_) {
         facts_.set(cpu.raw(), CpuFacts{none, none, none, Option<NumaNodeId>::some(NumaNodeId::constant<0>()),
                                        Isolation::Shared, Tick::Periodic});
     }
 
-    probe_linux_(alloc, io, block, sysfs_root);
+    return probe_linux_(alloc, io, block, sysfs_root);
 }
 
 // The members free their storage after this empty body.
@@ -1681,31 +1678,30 @@ void Topology::log_summary() const noexcept {
     report(Sink::Err, "{}", text.view());
 }
 
-void Topology::probe_linux_(::foundation::effects::cap::Alloc alloc, ::foundation::effects::cap::IO io,
-                            ::foundation::effects::cap::Block block, TextView sysfs_root) noexcept {
+Result<Unit, ::foundation::alloc::AllocError> Topology::probe_linux_(::foundation::effects::cap::Alloc alloc,
+                                                                     ::foundation::effects::cap::IO io,
+                                                                     ::foundation::effects::cap::Block block,
+                                                                     TextView sysfs_root) noexcept {
     using namespace topology_detail;
 
     PathBuilder const root{alloc, io, block, sysfs_root};
-    base_core::Option<AffinityMask> enumerated = enumerate_cpus_(root);
+    CRUCIBLE_TRY(enumerated, enumerate_cpus_(root));
     if (enumerated.is_none()) {
         // A CPU past the capacity of a mask refuses the tree, and the
         // topology keeps the fallback values and no CPU.
         source_ = Source::CpuPastCapacity;
-        return;
+        return Unit{};
     }
     AffinityMask const cpus = std::move(enumerated).value_or(AffinityMask{});
-    if (cpus == AffinityMask{}) return;  // no sysfs: keep the fallback values
+    if (cpus == AffinityMask{}) return Unit{};  // no sysfs: keep the fallback values
 
     // A node past the capacity of a NumaNodeId refuses the tree in the same
     // way, before the probe writes a fact.  A tree that lists no node gives
     // the topology one node.
-    base_core::Result<NodeNumbers, NodeListingRefusal> listed_nodes =
-        numbered_nodes(PathBuilder{root}.add("/devices/system/node"));
-    bool const is_node_past_capacity = listed_nodes.is_err_and(
-        [](NodeListingRefusal refusal) noexcept { return refusal == NodeListingRefusal::NodePastCapacity; });
-    if (is_node_past_capacity) {
+    CRUCIBLE_TRY(listed_nodes, numbered_nodes(PathBuilder{root}.add("/devices/system/node")));
+    if (listed_nodes.is_none()) {
         source_ = Source::NodePastCapacity;
-        return;
+        return Unit{};
     }
     NodeNumbers const nodes = std::move(listed_nodes).value_or(NodeNumbers{});
 
@@ -1720,8 +1716,8 @@ void Topology::probe_linux_(::foundation::effects::cap::Alloc alloc, ::foundatio
     // only after the count of the packages is written below.
     CpuIndex const first_cpu = *cpus.begin();
     ListRefusal refusal{};
-    base_core::HeapArray<CacheGroup> caches = probe_cache_table_(alloc, root, cpus, refusal);
-    CoreTable core_table = probe_cores_(alloc, root, cpus, refusal);
+    CRUCIBLE_TRY(caches, probe_cache_table_(alloc, root, cpus, refusal));
+    CRUCIBLE_TRY(core_table, probe_cores_(alloc, root, cpus, refusal));
     // The first list names the CPUs of isolcpus.  The root of the cgroups lists the
     // CPUs of each isolated partition, and a container does not see that file.
     AffinityMask const isolated = ::foundation::algebra::lattices::AffinityLattice::meet(
@@ -1730,25 +1726,22 @@ void Topology::probe_linux_(::foundation::effects::cap::Alloc alloc, ::foundatio
                   cpus_of_file(PathBuilder{root}.add("/fs/cgroup/cpuset.cpus.isolated"), refusal)));
     AffinityMask const nohz_full = ::foundation::algebra::lattices::AffinityLattice::meet(
         cpus, cpus_of_file(PathBuilder{root}.add("/devices/system/cpu/nohz_full"), refusal));
-    ListedGroups die_groups =
-        probe_listed_groups_(alloc, root, cpus, "/topology/die_cpus_list", ListReaders::Each, refusal);
-    ListedGroups cluster_groups =
-        probe_listed_groups_(alloc, root, cpus, "/topology/cluster_cpus_list", ListReaders::Clustered, refusal);
-    base_core::HeapArray<CpuTraits> traits = probe_traits_(alloc, root, cpus, refusal);
+    CRUCIBLE_TRY(die_groups,
+                 probe_listed_groups_(alloc, root, cpus, "/topology/die_cpus_list", ListReaders::Each, refusal));
+    CRUCIBLE_TRY(cluster_groups, probe_listed_groups_(alloc, root, cpus, "/topology/cluster_cpus_list",
+                                                      ListReaders::Clustered, refusal));
+    CRUCIBLE_TRY(traits, probe_traits_(alloc, root, cpus, refusal));
     AffinityMask const present = cpus_of_file(PathBuilder{root}.add("/devices/system/cpu/present"), refusal);
 
-    PackageTable table{
-        .slots = packages_,
-        .root = root,
-        .id_of_cpu = base_core::mint_heap_array(alloc, base_core::HeapCount<std::uint32_t>::constant<cpu_capacity>(),
-                                                kUnreadPackage),
-    };
-    const std::size_t physical_cores = count_cores_and_packages_(alloc, root, cpus, table);
-    L3Groups groups = l3_groups_of_(alloc, caches.view(), cpus, table);
-    NumaTables numa = probe_numa_tables_(alloc, root, nodes, table, refusal);
+    CRUCIBLE_TRY(id_of_cpu, base_core::try_mint_heap_array(alloc, base_core::ElementCount{cpu_capacity},
+                                                           std::uint32_t{kUnreadPackage}));
+    PackageTable table{.slots = packages_, .root = root, .id_of_cpu = std::move(id_of_cpu)};
+    CRUCIBLE_TRY(physical_cores, count_cores_and_packages_(alloc, root, cpus, table));
+    CRUCIBLE_TRY(groups, l3_groups_of_(alloc, caches.view(), cpus, table));
+    CRUCIBLE_TRY(numa, probe_numa_tables_(alloc, root, nodes, table, refusal));
     if (refusal.is_cpu_past_capacity) {
         source_ = Source::CpuPastCapacity;
-        return;
+        return Unit{};
     }
 
     // Sysfs beats the count of the online CPUs when CPUs have been unplugged,
@@ -1769,15 +1762,19 @@ void Topology::probe_linux_(::foundation::effects::cap::Alloc alloc, ::foundatio
         l3_group_count_ = groups.count;
     }
     if (die_groups.count != 0) {
-        dies_ = first_masks(alloc, die_groups.masks.view(), die_groups.count);
+        CRUCIBLE_TRY(dies, first_masks(alloc, die_groups.masks.view(), die_groups.count));
+        dies_ = std::move(dies);
         die_of_cpu_ = std::move(die_groups.slot_of_cpu);
         die_source_ = DieSource::Sysfs;
     } else {
-        dies_ = first_masks(alloc, l3_groups(), l3_group_count_);
-        die_of_cpu_ = slots_of_groups(alloc, dies_.view());
+        CRUCIBLE_TRY(dies, first_masks(alloc, l3_groups(), l3_group_count_));
+        CRUCIBLE_TRY(die_of_cpu, slots_of_groups(alloc, dies.view()));
+        dies_ = std::move(dies);
+        die_of_cpu_ = std::move(die_of_cpu);
         die_source_ = DieSource::L3Groups;
     }
-    clusters_ = first_masks(alloc, cluster_groups.masks.view(), cluster_groups.count);
+    CRUCIBLE_TRY(clusters, first_masks(alloc, cluster_groups.masks.view(), cluster_groups.count));
+    clusters_ = std::move(clusters);
     traits_ = std::move(traits);
     present_ = ::foundation::algebra::lattices::AffinityLattice::join(present, cpus);
     if (numa.node_ids.size() != 0) {
@@ -1792,8 +1789,8 @@ void Topology::probe_linux_(::foundation::effects::cap::Alloc alloc, ::foundatio
     }
     package_count_ = table.is_refused ? 0 : table.count;
 
-    CpuMap map = build_cpu_map_(alloc, cpus, core_table, l3_groups(), numa_node_ids_.view(), cores_on_node_.view(),
-                                table, isolated, nohz_full);
+    CRUCIBLE_TRY(map, build_cpu_map_(alloc, cpus, core_table, l3_groups(), numa_node_ids_.view(), cores_on_node_.view(),
+                                     table, isolated, nohz_full));
     facts_ = std::move(map.facts);
     online_ = cpus;
     core_masks_ = std::move(core_table.masks);
@@ -1802,176 +1799,7 @@ void Topology::probe_linux_(::foundation::effects::cap::Alloc alloc, ::foundatio
     level_order_ = map.level_order;
 
     source_ = Source::Sysfs;
-}
-
-namespace {
-
-// The levels of the key of a steal order, from coarse to fine: the package,
-// the coarse middle level, the fine middle level and the core.
-inline constexpr std::size_t kLevelCount = 4;
-
-// The bits of each field of the key of a worker.  The CPU takes the low ten
-// bits, the core and the two middle levels eleven bits each, and the package
-// seven bits, so the key fits in 50 bits.
-inline constexpr unsigned kCpuBits = 10;
-inline constexpr unsigned kSlotBits = 11;
-
-// The field of one level of a worker, and whether the worker has the fact of
-// the level.  A level that the order drops has the field 0 for each worker.
-struct LevelField {
-    std::uint64_t value = 0;
-    bool is_known = false;
-};
-
-// The field of a slot, or the field of no fact.
-template <class Slot>
-[[nodiscard]] LevelField field_of(Option<Slot> const& slot) noexcept {
-    LevelField field{};
-    for (Slot const held : slot) {
-        field = LevelField{.value = held.raw(), .is_known = true};
-    }
-    return field;
-}
-
-// The field of a node, or the field of no fact.
-[[nodiscard]] LevelField field_of_node(Option<NumaNodeId> node) noexcept {
-    for (NumaNodeId const held : node) {
-        return LevelField{.value = wrapping_narrow<std::uint8_t>(held.raw()), .is_known = true};
-    }
-    return LevelField{};
-}
-
-// The fields of the levels of one worker, from coarse to fine.
-using LevelFields = FixedArray<LevelField, kLevelCount>;
-
-// The fields of a worker in the level order: the package, the coarse middle
-// level, the fine middle level and the core.  LevelsCross drops the L3 level.
-[[nodiscard]] LevelFields fields_of(CpuFacts const& facts, LevelOrder order) noexcept {
-    LevelField const node = field_of_node(facts.node());
-    LevelField const l3 = field_of(facts.l3());
-    LevelField const dropped{.value = 0, .is_known = true};
-    LevelField const coarse = order == LevelOrder::NodeInL3 ? l3 : node;
-    LevelField const fine = order == LevelOrder::L3InNode ? l3 : order == LevelOrder::NodeInL3 ? node : dropped;
-    return LevelFields{field_of(facts.package()), coarse, fine, field_of(facts.core())};
-}
-
-// The key of a worker: its fields from coarse to fine and its CPU.  A field of
-// no fact takes the largest value of its bits, so it sorts last.
-[[nodiscard]] std::uint64_t key_of(LevelFields const& fields, CpuIndex cpu) noexcept {
-    std::uint64_t key = 0;
-    for (LevelField const& field : fields) {
-        std::uint64_t const largest = (std::uint64_t{1} << kSlotBits) - 1;
-        key = (key << kSlotBits) | (field.is_known ? field.value : largest);
-    }
-    return (key << kCpuBits) | cpu.raw();
-}
-
-// True when two workers share each level from the coarsest to level, and
-// each of them has the fact of each such level.
-[[nodiscard]] bool is_same_prefix(LevelFields const& left, LevelFields const& right, std::size_t level) noexcept {
-    std::size_t position = 0;
-    for (Index<kLevelCount> const each : LevelFields::indices()) {
-        if (position > level) break;
-        LevelField const& one = left.at(each);
-        LevelField const& two = right.at(each);
-        if (!one.is_known || !two.is_known || one.value != two.value) return false;
-        ++position;
-    }
-    return true;
-}
-
-// The ring that the level of a ring names: the core, the two middle levels in
-// the level order, the package and all.  LevelsCross drops the fine level, so
-// its range is the range of the node, and it names the node.
-[[nodiscard]] StealRingNames ring_names_of(LevelOrder order) noexcept {
-    CpuDistance const coarse = order == LevelOrder::NodeInL3 ? CpuDistance::L3Group : CpuDistance::Node;
-    CpuDistance const fine = order == LevelOrder::L3InNode ? CpuDistance::L3Group : CpuDistance::Node;
-    return StealRingNames{CpuDistance::Sibling, fine, coarse, CpuDistance::Package, CpuDistance::Remote};
-}
-
-}  // namespace
-
-StealOrder::StealOrder(::foundation::effects::cap::Alloc alloc, Topology const& topology,
-                       AffinityMask const& workers) noexcept {
-    bool const is_refused = topology.source() == Topology::Source::CpuPastCapacity
-                         || topology.source() == Topology::Source::NodePastCapacity;
-    if (is_refused) return;
-    AffinityMask const known = ::foundation::algebra::lattices::AffinityLattice::meet(workers, topology.online_cpus());
-    std::size_t const count = known.popcount();
-
-    // The keys of the workers, sorted, give the order.
-    HeapArray<std::uint64_t> keys = mint_heap_array(
-        alloc, HeapCount<std::uint64_t>::expect_fits(count, "at most cpu_capacity workers fit a layout"),
-        std::uint64_t{0});
-    std::size_t filled = 0;
-    for (CpuIndex const cpu : known) {
-        CpuFacts const facts = topology.facts_of(cpu).expect("a CPU of the online CPUs has facts");
-        keys.set(filled, key_of(fields_of(facts, topology.level_order()), cpu));
-        ++filled;
-    }
-    HeapArray<std::uint64_t> scratch = mint_heap_array(alloc, HeapCount<std::uint64_t>::of(keys), std::uint64_t{0});
-    keys = ::foundation::core::with_mut(std::move(keys), [&scratch](auto elements) noexcept {
-        scratch = ::foundation::core::with_mut(std::move(scratch), [&elements](auto room) noexcept {
-            ::foundation::core::sort_stably(std::move(elements), std::move(room), ::foundation::core::Ascending{})
-                .expect("a sort of the keys with a scratch of the same count");
-        });
-    });
-
-    ring_names_ = ring_names_of(topology.level_order());
-    order_ = mint_heap_array(
-        alloc, HeapCount<CpuIndex>::expect_fits(count, "at most cpu_capacity workers fit a layout"), CpuIndex{0});
-    position_of_cpu_ = mint_heap_array(
-        alloc, HeapCount<std::uint16_t>::constant<::foundation::algebra::lattices::cpu_capacity>(), CpuFacts::kNoSlot);
-    HeapArray<LevelFields> fields = mint_heap_array(
-        alloc, HeapCount<LevelFields>::expect_fits(count, "at most cpu_capacity workers fit a layout"), LevelFields{});
-    std::size_t position = 0;
-    for (std::uint64_t const key : keys.view()) {
-        CpuIndex const cpu{wrapping_narrow<std::uint32_t>(key & ((std::uint64_t{1} << kCpuBits) - 1))};
-        order_.set(position, cpu);
-        position_of_cpu_.set(cpu.raw(), wrapping_narrow<std::uint16_t>(position));
-        fields.set(position, fields_of(topology.facts_of(cpu).expect("a worker has facts"), topology.level_order()));
-        ++position;
-    }
-
-    // The range of each level of each worker: the run of the workers around
-    // it that share each level up to that one.  The low ends come from a walk
-    // up the order, and the high ends from a walk down it.  Rings run from the
-    // core, level 3, to the package, level 0, and the last ring is all.
-    rings_ = mint_heap_array(
-        alloc, HeapCount<StealRings>::expect_fits(count, "at most cpu_capacity workers fit a layout"), StealRings{});
-    View<LevelFields const> const all = fields.view();
-    for (std::size_t level = 0; level < kLevelCount; ++level) {
-        Index<steal_ring_count> const ring =
-            Index<steal_ring_count>::check(kLevelCount - 1 - level).expect("a level names one of the first four rings");
-        std::uint16_t low = 0;
-        for (std::size_t index = 0; index < count; ++index) {
-            bool const is_run = index > 0
-                             && is_same_prefix(*all.get(index - 1).expect("the walk stays in the order"),
-                                               *all.get(index).expect("the walk stays in the order"), level);
-            if (!is_run) low = wrapping_narrow<std::uint16_t>(index);
-            StealRings rings = *rings_.view().get(index).expect("the walk stays in the order");
-            rings.low.set(ring, low);
-            rings_.set(index, rings);
-        }
-        std::uint16_t high = wrapping_narrow<std::uint16_t>(count);
-        for (std::size_t index = count; index > 0; --index) {
-            bool const is_run = index < count
-                             && is_same_prefix(*all.get(index - 1).expect("the walk stays in the order"),
-                                               *all.get(index).expect("the walk stays in the order"), level);
-            if (!is_run) high = wrapping_narrow<std::uint16_t>(index);
-            StealRings rings = *rings_.view().get(index - 1).expect("the walk stays in the order");
-            rings.high.set(ring, high);
-            rings_.set(index - 1, rings);
-        }
-    }
-    Index<steal_ring_count> const last =
-        Index<steal_ring_count>::check(steal_ring_count - 1).expect("the ring of all workers");
-    for (std::size_t index = 0; index < count; ++index) {
-        StealRings rings = *rings_.view().get(index).expect("the walk stays in the order");
-        rings.low.set(last, std::uint16_t{0});
-        rings.high.set(last, wrapping_narrow<std::uint16_t>(count));
-        rings_.set(index, rings);
-    }
+    return Unit{};
 }
 
 }  // namespace fixy::topology

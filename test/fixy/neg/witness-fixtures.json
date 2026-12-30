@@ -2987,6 +2987,11 @@
       "constructor": "(?<!~)\\bHostProfile\\("
     },
     {
+      "name": "neg_witness_topology_topology_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bTopology\\("
+    },
+    {
       "name": "neg_witness_trustedrefinementkey_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bTrustedRefinementKey\\("
@@ -5211,6 +5216,10 @@
     {
       "type": "fixy::os::HandleInTransit<fixy::os::kind::File, fixy::os::RightSet::read>",
       "header": "fixy/os/Handle.h"
+    },
+    {
+      "type": "fixy::topology::Topology",
+      "header": "fixy/os/Topology.h"
     },
     {
       "type": "fixy::os::TransitKey",

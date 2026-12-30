@@ -19,19 +19,32 @@ namespace fixy::concurrent {
 HostFacts ParallelismRule::load_host_facts(
     ::fixy::InitLoadCtx const& ctx,
     ::foundation::core::Option<::fixy::topology::ProfileDirectory> const& profiles) noexcept {
-    auto const topology = parallelism_rule_detail::host_topology.get_or_init(
-        ctx, [&ctx]() noexcept { return ::fixy::topology::Topology::load(ctx); });
-    // The read of the file comes before the gate of the cell, so a second load
-    // that races the first spins only for the move of the profile and not for a
-    // read of a file.  Two racing loads read the file two times, and the cell keeps
-    // the profile of the first.  Each load writes the wake cost from the kept
-    // profile, so the two write the measure of one file.
+    return try_load_host_facts(ctx, profiles).expect("the host gives the memory of the facts of its CPUs");
+}
+
+::foundation::core::Result<HostFacts, ::foundation::alloc::AllocError> ParallelismRule::try_load_host_facts(
+    ::fixy::InitLoadCtx const& ctx,
+    ::foundation::core::Option<::fixy::topology::ProfileDirectory> const& profiles) noexcept {
+    // The reads of the files come before the gate of each cell, so a second load
+    // that races the first spins only for a move and not for a read of a file.  Two
+    // racing loads read the files two times, and each cell keeps the value of the
+    // first.  A refused load fills no cell, so a later load reads the files again.
+    if (!parallelism_rule_detail::host_topology.initialized()) {
+        CRUCIBLE_TRY(probed, ::fixy::topology::try_load_topology(ctx));
+        static_cast<void>(parallelism_rule_detail::host_topology.get_or_init(
+            ctx, [&probed]() noexcept { return std::move(probed); }));
+    }
+    auto const topology =
+        std::as_const(parallelism_rule_detail::host_topology).get().expect("the steps above fill the cell");
+    // Each load writes the wake cost from the kept profile, so two racing loads
+    // write the measure of one file.
     if (!parallelism_rule_detail::host_profile_cell.initialized()) {
-        ::fixy::topology::HostProfile profile = ::fixy::topology::load_host_profile_in(
-            ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::IO>(ctx),
-            ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Block>(ctx),
-            ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx), *topology,
-            profiles);
+        CRUCIBLE_TRY(profile,
+                     ::fixy::topology::try_load_host_profile_in(
+                         ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::IO>(ctx),
+                         ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Block>(ctx),
+                         ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx),
+                         *topology, profiles));
         parallelism_rule_detail::fix_wake_cost_of(*parallelism_rule_detail::host_profile_cell.get_or_init(
             ctx, [&profile]() noexcept { return std::move(profile); }));
     }

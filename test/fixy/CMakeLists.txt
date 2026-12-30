@@ -8101,6 +8101,16 @@ fixy_test(test_topology_shapes)
 # profile, the L3 group level of a matrix, and the directory and the load of
 # the profile of a user.
 fixy_test(test_host_profile)
+# A host that refuses each take of a listing, of the probe of a tree and of a
+# profile in turn.  The wrappers stand before the take of the heap that can refuse
+# and its second request.  Each name is the symbol of its door, so a door with
+# another signature fails the test.
+fixy_test(test_host_facts_refused)
+foreach(_door
+    _ZN10foundation4core6detail20heap_try_take_words_ENS1_12RawDoorWords5BytesENS2_9AlignmentE
+    _ZN10foundation4core6detail15heap_ask_again_ENS1_12RawDoorWords5BytesENS2_9AlignmentE)
+  target_link_options(test_host_facts_refused PRIVATE "-Wl,--wrap=${_door}")
+endforeach()
 # The trust of the machine model in each level of the topology: one CPU of
 # each core for a trusted SMT level, and each CPU for one that is not.
 fixy_test(test_machine_model)

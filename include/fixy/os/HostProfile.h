@@ -117,6 +117,8 @@
 #include <fixy/os/MachineModel.h>
 #include <fixy/os/Path.h>
 #include <fixy/os/Topology.h>
+#include <foundation/NoObject.h>
+#include <foundation/alloc/Layout.h>
 #include <foundation/core/Grow.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/PathText.h>
@@ -345,6 +347,13 @@ struct HostIdentity {
 // their CPUs.
 [[nodiscard]] HostIdentity host_identity_of(Topology const& topology, TextView kernel) noexcept;
 
+namespace detail {
+
+// The makes of a profile that give the refusal of the host.
+class ProfileMakes;
+
+}  // namespace detail
+
 class HostProfile {
 public:
     // The destructive interference of a host with no measure.
@@ -446,6 +455,8 @@ public:
     void set_trust(MeasuredTrust const& trust) noexcept { trust_ = Option<MeasuredTrust>::some(trust); }
 
 private:
+    friend class detail::ProfileMakes;
+
     HostProfile(ProfileOrigin origin, HostIdentity const& identity, HeapArray<AffinityMask>&& groups,
                 HeapArray<std::uint32_t>&& handoffs) noexcept;
 
@@ -466,6 +477,25 @@ private:
     std::uint32_t clock_mhz_ = 0;
     Option<MeasuredTrust> trust_{};
     ProfileOrigin origin_ = ProfileOrigin::Defaults;
+};
+
+// What a try form of a profile gives: its value, or the refusal of the host of a
+// take of the storage.  Each plain form is its try form, and a refusal ends the
+// process there.
+template <class Value>
+using ProfileTake = Result<Value, ::foundation::alloc::AllocError>;
+
+// The makes of a profile that give the refusal of the host: the try forms of
+// defaults_of and measured_of of HostProfile.  The class stands after the profile,
+// because a Result needs a complete class.
+class detail::ProfileMakes final : ::foundation::NoObject<ProfileMakes> {
+public:
+    [[nodiscard]] static ProfileTake<HostProfile> try_defaults_of(::foundation::effects::cap::Alloc alloc,
+                                                                  Topology const& topology,
+                                                                  HostIdentity const& identity) noexcept;
+    [[nodiscard]] static ProfileTake<HostProfile> try_measured_of(::foundation::effects::cap::Alloc alloc,
+                                                                  HostIdentity const& identity,
+                                                                  View<AffinityMask const> groups) noexcept;
 };
 
 // The trust of the host: the trust that the profile measured on the CPUs
@@ -531,6 +561,8 @@ format_host_profile(::foundation::effects::cap::Alloc alloc, HostProfile const& 
 // and quadratic in the groups.
 [[nodiscard]] Option<HostProfile> parse_host_profile(::foundation::effects::cap::Alloc alloc, TextView text,
                                                      HostIdentity const& identity) noexcept;
+[[nodiscard]] ProfileTake<Option<HostProfile>>
+try_parse_host_profile(::foundation::effects::cap::Alloc alloc, TextView text, HostIdentity const& identity) noexcept;
 
 // The profile of the file at path when it holds the identity, else the
 // defaults of the facts of the topology.  Complexity: one read of the file
@@ -539,6 +571,10 @@ format_host_profile(::foundation::effects::cap::Alloc alloc, HostProfile const& 
                                             ::foundation::effects::cap::Alloc alloc,
                                             ::foundation::os::AbsoluteCText path, Topology const& topology,
                                             HostIdentity const& identity) noexcept;
+[[nodiscard]] ProfileTake<HostProfile>
+try_load_host_profile(::foundation::effects::cap::IO io, ::foundation::effects::cap::Block block,
+                      ::foundation::effects::cap::Alloc alloc, ::foundation::os::AbsoluteCText path,
+                      Topology const& topology, HostIdentity const& identity) noexcept;
 
 // The name of the file of the profile of an identity: "host-" and the 16 hex
 // digits of a fold of the identity, and ".profile".
@@ -563,5 +599,10 @@ using ProfileDirectory = ::foundation::os::PathText<kPathBytes>;
                                                ::foundation::effects::cap::Block block,
                                                ::foundation::effects::cap::Alloc alloc, Topology const& topology,
                                                Option<ProfileDirectory> const& directory) noexcept;
+[[nodiscard]] ProfileTake<HostProfile> try_load_host_profile_in(::foundation::effects::cap::IO io,
+                                                                ::foundation::effects::cap::Block block,
+                                                                ::foundation::effects::cap::Alloc alloc,
+                                                                Topology const& topology,
+                                                                Option<ProfileDirectory> const& directory) noexcept;
 
 }  // namespace fixy::topology

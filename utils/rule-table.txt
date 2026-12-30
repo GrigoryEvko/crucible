@@ -2075,6 +2075,10 @@ witness <fixy/os/Handle.h> private | fixy::os::HandleRef<fixy::os::kind::File, f
 # constructor from a number is private, and its one friend is the Handle,
 # whose departure makes each borrow of the number stale first.
 witness <fixy/os/Handle.h> private | fixy::os::HandleInTransit<fixy::os::kind::File, fixy::os::RightSet::read> | fixy::os::HandleInTransit<fixy::os::kind::File, fixy::os::RightSet::read>{forge::rvalue<fixy::os::detail::OwnedNumber<fixy::os::detail::NoOwnerProcess>>()}
+# A topology holds the facts of one load.  The empty one before the load holds
+# no node, so its constructor is private, and its one friend is the class of the
+# reads, which gives the topology out only after it filled it.
+witness <fixy/os/Topology.h> private | fixy::topology::Topology | fixy::topology::Topology{}
 # The key of a transit opens the doors of an owner that take a number back or
 # end it.  Its constructor is private, and its one friend is the transit.
 witness <fixy/os/Handle.h> private | fixy::os::TransitKey | fixy::os::TransitKey{}

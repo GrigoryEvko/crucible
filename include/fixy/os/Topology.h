@@ -26,9 +26,10 @@
 #include <fixy/Core.h>
 #include <fixy/os/CpuList.h>
 #include <fixy/os/ThpMode.h>
-#include <foundation/Pinned.h>
+#include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 #include <foundation/algebra/lattices/AffinityLattice.h>
+#include <foundation/alloc/Layout.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/NumaNode.h>
@@ -296,6 +297,13 @@ namespace topology_detail {
 
 }  // namespace topology_detail
 
+namespace detail {
+
+// The reads of a topology that give the refusal of the host.
+class TopologyReads;
+
+}  // namespace detail
+
 // The load of a topology reads sysfs, which can wait on the file system,
 // keeps its groups and its nodes in storage of the allocation door, and the
 // owner of the topology holds it from start-up.  So the context owns Init,
@@ -307,7 +315,10 @@ concept CtxFitsTopologyLoad =
         Ctx, ::foundation::effects::Row<::foundation::effects::Effect::Init, ::foundation::effects::Effect::Alloc,
                                         ::foundation::effects::Effect::IO, ::foundation::effects::Effect::Block>>;
 
-class Topology : public ::foundation::Pinned<Topology> {
+// A topology moves, so a load gives it in a Result.  A View of its packages names
+// the object, so a holder that lends the topology keeps it in one place, as the
+// cell of the load of the host facts does.
+class Topology final {
 public:
     // Where the facts of a topology come from.  CpuPastCapacity is the
     // refusal of a tree that names a CPU at or past cpu_capacity of
@@ -362,14 +373,15 @@ public:
     // and lends it to the code that reads it, such as the warden.  Each call
     // reads sysfs again, so the owner calls it one time, at start-up.  The
     // reads take the tags IO and Block of the context, and the storage of the
-    // groups and the nodes takes its tag Alloc.
+    // groups and the nodes takes its tag Alloc.  A host that refuses the
+    // storage ends the process.
     template <typename Ctx>
         requires CtxFitsTopologyLoad<Ctx>
     [[nodiscard, gnu::cold]] static Topology load(Ctx const& ctx) noexcept {
-        return Topology{::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx),
-                        ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::IO>(ctx),
-                        ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Block>(ctx),
-                        kSysfsRoot};
+        return read_(::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx),
+                     ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::IO>(ctx),
+                     ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Block>(ctx),
+                     kSysfsRoot);
     }
 
     // A topology read from a sysfs tree under another root, for a test
@@ -382,11 +394,17 @@ public:
               && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::IO>
               && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Block>
     [[nodiscard]] static Topology probe_tree(Ctx const& ctx, TextView sysfs_root) noexcept {
-        return Topology{::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx),
-                        ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::IO>(ctx),
-                        ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Block>(ctx),
-                        sysfs_root};
+        return read_(::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx),
+                     ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::IO>(ctx),
+                     ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Block>(ctx),
+                     sysfs_root);
     }
+
+    Topology(Topology&&) noexcept = default;
+    Topology(Topology const&) =
+        delete("a copy of a topology would allocate, and no allocation capability shows at a copy");
+    Topology& operator=(Topology&&) = delete("a topology holds the facts of one load for its life");
+    Topology& operator=(Topology const&) = delete("a topology holds the facts of one load for its life");
 
     // The storage of the groups and the nodes goes back in
     // src/fixy/os/Topology.cpp, so no includer holds the code of the frees.
@@ -688,16 +706,74 @@ private:
     // Complexity: linear in the nodes.
     [[nodiscard]] Option<std::size_t> numa_position_(NumaNodeId node) const noexcept;
 
-    // Noexcept and total: any failure to read sysfs, however malformed, leaves
-    // the defaults in place rather than propagating out.  Each read takes the
-    // tags io and block of the context of the load, and the storage takes the
-    // tag alloc.
-    Topology(::foundation::effects::cap::Alloc alloc, ::foundation::effects::cap::IO io,
-             ::foundation::effects::cap::Block block, TextView sysfs_root) noexcept;
+    friend class detail::TopologyReads;
 
-    void probe_linux_(::foundation::effects::cap::Alloc alloc, ::foundation::effects::cap::IO io,
-                      ::foundation::effects::cap::Block block, TextView sysfs_root) noexcept;
+    // The topology before a load, which holds no node.  Only a load makes one,
+    // and it gives the topology out only after it filled it.
+    Topology() noexcept = default;
+
+    // The topology of a tree (TopologyReads).  A refusal of the host ends the
+    // process.
+    [[nodiscard]] static Topology read_(::foundation::effects::cap::Alloc alloc, ::foundation::effects::cap::IO io,
+                                        ::foundation::effects::cap::Block block, TextView sysfs_root) noexcept;
+
+    // Writes the fallback values, and then the facts of the tree over them.
+    // A refusal leaves a part of them, so the load drops the topology.
+    [[nodiscard]] Result<Unit, ::foundation::alloc::AllocError> fill_(::foundation::effects::cap::Alloc alloc,
+                                                                      ::foundation::effects::cap::IO io,
+                                                                      ::foundation::effects::cap::Block block,
+                                                                      TextView sysfs_root) noexcept;
+    [[nodiscard]] Result<Unit, ::foundation::alloc::AllocError> probe_linux_(::foundation::effects::cap::Alloc alloc,
+                                                                             ::foundation::effects::cap::IO io,
+                                                                             ::foundation::effects::cap::Block block,
+                                                                             TextView sysfs_root) noexcept;
 };
+
+// What a try form of a load gives: the topology, or the refusal of the host of a
+// take of its storage.  A refused load leaves nothing behind.
+using TopologyTake = Result<Topology, ::foundation::alloc::AllocError>;
+
+// The reads of a topology that give the refusal of the host.  Any failure to
+// read sysfs, however malformed, leaves the defaults in place and gives no
+// error.  Each read takes the tags io and block of the context of the load, and
+// the storage takes the tag alloc.  The class stands after the topology, because
+// a Result needs a complete class.
+class detail::TopologyReads final : ::foundation::NoObject<TopologyReads> {
+public:
+    // The topology of this host.
+    [[nodiscard]] static TopologyTake try_read_host(::foundation::effects::cap::Alloc alloc,
+                                                    ::foundation::effects::cap::IO io,
+                                                    ::foundation::effects::cap::Block block) noexcept;
+
+    // The topology of the tree at sysfs_root.
+    [[nodiscard]] static TopologyTake try_read_tree(::foundation::effects::cap::Alloc alloc,
+                                                    ::foundation::effects::cap::IO io,
+                                                    ::foundation::effects::cap::Block block,
+                                                    TextView sysfs_root) noexcept;
+};
+
+// Topology::load, or the refusal of the host.
+template <typename Ctx>
+    requires CtxFitsTopologyLoad<Ctx>
+[[nodiscard, gnu::cold]] TopologyTake try_load_topology(Ctx const& ctx) noexcept {
+    return detail::TopologyReads::try_read_host(
+        ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx),
+        ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::IO>(ctx),
+        ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Block>(ctx));
+}
+
+// Topology::probe_tree, or the refusal of the host.
+template <typename Ctx>
+    requires ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Test>
+          && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Alloc>
+          && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::IO>
+          && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Block>
+[[nodiscard]] TopologyTake try_probe_topology_tree(Ctx const& ctx, TextView sysfs_root) noexcept {
+    return detail::TopologyReads::try_read_tree(
+        ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx),
+        ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::IO>(ctx),
+        ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Block>(ctx), sysfs_root);
+}
 
 // A victim of a thief of a pool: a worker, and the ring of its distance from
 // the thief.

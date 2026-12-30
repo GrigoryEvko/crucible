@@ -5,10 +5,11 @@
 namespace fixy::topology {
 
 static_assert(std::is_class_v<Topology>);
-// The address of the singleton is the identity of the probed data, so it
-// neither copies nor moves.
-static_assert(!std::is_copy_constructible_v<Topology>);
-static_assert(!std::is_move_constructible_v<Topology>);
+// A load gives the topology in a Result, so it moves.  A copy would allocate, and
+// an assignment would end the storage that a View names.  Only a load makes one.
+static_assert(!std::is_copy_constructible_v<Topology> && std::is_nothrow_move_constructible_v<Topology>);
+static_assert(!std::is_copy_assignable_v<Topology> && !std::is_move_assignable_v<Topology>);
+static_assert(!std::is_default_constructible_v<Topology>);
 
 // A named topology lends its packages, and a temporary one does not.
 template <class Owner>

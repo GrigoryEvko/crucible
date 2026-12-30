@@ -20,6 +20,7 @@ namespace {
 
 namespace base_core = ::foundation::core;
 using Alloc = ::foundation::effects::cap::Alloc;
+using detail::ProfileMakes;
 
 // The version of the text of a profile.  Version 7 holds the load of the host
 // in each calibration of the ladders, and its calibration drains the stores
@@ -31,6 +32,9 @@ using Alloc = ::foundation::effects::cap::Alloc;
 // stores and with stores past the caches.  Version 4 measured only the plain
 // stores, and version 3 measured the memset and the memcpy of the program.
 constexpr TextView kHeader{"crucible-host-profile 7"};
+
+// The end of the process when a load with no error meets a refusal.
+constexpr Fmt<> kNoMemoryOfAProfile{"the host gives the memory of a profile of the host"};
 
 // The most groups of a profile: one for each CPU of a mask.
 constexpr std::size_t kMostGroups = ::foundation::algebra::lattices::cpu_capacity;
@@ -278,19 +282,25 @@ HostProfile::HostProfile(ProfileOrigin origin, HostIdentity const& identity, Hea
     : identity_{identity}, groups_{std::move(groups)}, handoff_ns_{std::move(handoffs)}, origin_{origin} {}
 
 HostProfile HostProfile::defaults_of(Alloc alloc, Topology const& topology, HostIdentity const& identity) noexcept {
+    return ProfileMakes::try_defaults_of(alloc, topology, identity).expect(kNoMemoryOfAProfile);
+}
+
+HostProfile HostProfile::measured_of(Alloc alloc, HostIdentity const& identity,
+                                     View<AffinityMask const> groups) noexcept {
+    return ProfileMakes::try_measured_of(alloc, identity, groups).expect(kNoMemoryOfAProfile);
+}
+
+ProfileTake<HostProfile> detail::ProfileMakes::try_defaults_of(Alloc alloc, Topology const& topology,
+                                                               HostIdentity const& identity) noexcept {
     View<AffinityMask const> const l3 = topology.l3_groups();
     std::size_t const count = l3.size() == 0 ? 1 : l3.size();
-    HeapArray<AffinityMask> groups =
-        mint_heap_array(alloc, HeapCount<AffinityMask>::expect_fits(count, "the L3 groups of a topology fit a layout"),
-                        topology.online_cpus());
+    CRUCIBLE_TRY(groups, try_mint_heap_array(alloc, ElementCount{count}, AffinityMask{topology.online_cpus()}));
     std::size_t position = 0;
     for (AffinityMask const& group : l3) {
         groups.set(position, group);
         ++position;
     }
-    HeapArray<std::uint32_t> handoffs = mint_heap_array(
-        alloc, HeapCount<std::uint32_t>::expect_fits(count * count, "the handoffs of the L3 groups fit a layout"),
-        std::uint32_t{0});
+    CRUCIBLE_TRY(handoffs, try_mint_heap_array(alloc, ElementCount{count * count}, std::uint32_t{0}));
     for (std::size_t from = 0; from < count; ++from) {
         CpuIndex const from_cpu = groups.view().get(from).expect("a group of the count")->first().value_or(CpuIndex{0});
         for (std::size_t to = 0; to < count; ++to) {
@@ -305,22 +315,18 @@ HostProfile HostProfile::defaults_of(Alloc alloc, Topology const& topology, Host
     return profile;
 }
 
-HostProfile HostProfile::measured_of(Alloc alloc, HostIdentity const& identity,
-                                     View<AffinityMask const> groups) noexcept {
+ProfileTake<HostProfile> detail::ProfileMakes::try_measured_of(Alloc alloc, HostIdentity const& identity,
+                                                               View<AffinityMask const> groups) noexcept {
     CRUCIBLE_FATAL_INVARIANT(groups.size() >= 1 && groups.size() <= kMostGroups);
     std::size_t const count = groups.size();
-    HeapArray<AffinityMask> held = mint_heap_array(
-        alloc, HeapCount<AffinityMask>::expect_fits(count, "at most kMostGroups groups fit a layout"), AffinityMask{});
+    CRUCIBLE_TRY(held, try_mint_heap_array(alloc, ElementCount{count}, AffinityMask{}));
     std::size_t position = 0;
     for (AffinityMask const& group : groups) {
         held.set(position, group);
         ++position;
     }
-    return HostProfile{ProfileOrigin::Measured, identity, std::move(held),
-                       mint_heap_array(alloc,
-                                       HeapCount<std::uint32_t>::expect_fits(
-                                           count * count, "the handoffs of at most kMostGroups groups fit a layout"),
-                                       std::uint32_t{0})};
+    CRUCIBLE_TRY(handoffs, try_mint_heap_array(alloc, ElementCount{count * count}, std::uint32_t{0}));
+    return HostProfile{ProfileOrigin::Measured, identity, std::move(held), std::move(handoffs)};
 }
 
 Option<ProfileGroup> HostProfile::group_of(CpuIndex cpu) const noexcept {
@@ -766,49 +772,55 @@ void read_measure_line(ParseState& state, HostProfile& profile, Split const& spl
     }
 }
 
+// The answer of the parse for a text that is no profile of the identity.
+[[nodiscard]] Option<HostProfile> no_profile() noexcept { return none; }
+
 }  // namespace
 
 Option<HostProfile> parse_host_profile(Alloc alloc, TextView text, HostIdentity const& identity) noexcept {
+    return try_parse_host_profile(alloc, text, identity).expect(kNoMemoryOfAProfile);
+}
+
+ProfileTake<Option<HostProfile>> try_parse_host_profile(Alloc alloc, TextView text,
+                                                        HostIdentity const& identity) noexcept {
     ParseState state{};
     LineReader lines{text};
     // The header and the identity.
     for (TextView const header : lines.next()) {
         state.is_header = header == kHeader;
     }
-    if (!state.is_header) return none;
+    if (!state.is_header) return no_profile();
     Option<TextView> line = lines.next();
     while (line.is_some()) {
         Split const split = split_word(Option<TextView>{line}.value_or(TextView{}));
         if (split.head == TextView{"groups"}) break;
         read_identity_line(state, split);
-        if (state.is_malformed) return none;
+        if (state.is_malformed) return no_profile();
         line = lines.next();
     }
     HostIdentity const read{.facts = state.facts, .kernel = state.kernel, .model = state.model};
-    if (read != identity || line.is_none()) return none;
+    if (read != identity || line.is_none()) return no_profile();
 
     // The count of the groups, and the groups.
     Split const count_line = split_word(Option<TextView>{line}.value_or(TextView{}));
     Option<std::uint32_t> const count =
         small_number(base_core::parse<std::uint64_t>(count_line.tail).ok(), kMostGroups + 1);
-    if (count.is_none() || count == Option<std::uint32_t>::some(std::uint32_t{0})) return none;
+    if (count.is_none() || count == Option<std::uint32_t>::some(std::uint32_t{0})) return no_profile();
     state.group_count = Option<std::uint32_t>{count}.value_or(1);
-    HeapArray<AffinityMask> groups = mint_heap_array(
-        alloc, HeapCount<AffinityMask>::expect_fits(state.group_count, "at most kMostGroups groups fit a layout"),
-        AffinityMask{});
+    CRUCIBLE_TRY(groups, try_mint_heap_array(alloc, ElementCount{state.group_count}, AffinityMask{}));
     for (std::size_t position = 0; position < state.group_count; ++position) {
         Option<TextView> const group_line = lines.next();
-        if (group_line.is_none()) return none;
+        if (group_line.is_none()) return no_profile();
         Split const split = split_word(Option<TextView>{group_line}.value_or(TextView{}));
         ParsedNumber const index = number_of(split.tail);
         bool const is_group =
             split.head == TextView{"group"} && index.value == Option<std::uint64_t>::some(std::uint64_t{position});
-        if (!is_group) return none;
+        if (!is_group) return no_profile();
         Option<AffinityMask> const cpus = parse_cpu_list(index.tail).ok();
-        if (cpus.is_none() || cpus == Option<AffinityMask>::some(AffinityMask{})) return none;
+        if (cpus.is_none() || cpus == Option<AffinityMask>::some(AffinityMask{})) return no_profile();
         groups.set(position, Option<AffinityMask>{cpus}.value_or(AffinityMask{}));
     }
-    HostProfile profile = HostProfile::measured_of(alloc, identity, groups.view());
+    CRUCIBLE_TRY(profile, ProfileMakes::try_measured_of(alloc, identity, groups.view()));
 
     // The measures, up to the end line.
     for (line = lines.next(); line.is_some() && !state.is_end && !state.is_malformed; line = lines.next()) {
@@ -818,7 +830,7 @@ Option<HostProfile> parse_host_profile(Alloc alloc, TextView text, HostIdentity 
                        && (line.is_none() || Option<TextView>{line}.value_or(TextView{}).size() == 0);
     // A trust speaks only for the CPUs that it names, so a trust with no
     // covered CPUs, and covered CPUs with no trust, refuse the text.
-    if (!is_whole || state.levels.is_some() != state.covered.is_some()) return none;
+    if (!is_whole || state.levels.is_some() != state.covered.is_some()) return no_profile();
     for (LevelTrust const levels : state.levels) {
         profile.set_trust(
             MeasuredTrust{.levels = levels, .covered = Option<AffinityMask>{state.covered}.value_or(AffinityMask{})});
@@ -829,15 +841,22 @@ Option<HostProfile> parse_host_profile(Alloc alloc, TextView text, HostIdentity 
 HostProfile load_host_profile(::foundation::effects::cap::IO io, ::foundation::effects::cap::Block block, Alloc alloc,
                               ::foundation::os::AbsoluteCText path, Topology const& topology,
                               HostIdentity const& identity) noexcept {
-    base_core::Box<FixedText<host_profile_capacity>> text =
-        base_core::mint_box<FixedText<host_profile_capacity>>(alloc);
+    return try_load_host_profile(io, block, alloc, path, topology, identity).expect(kNoMemoryOfAProfile);
+}
+
+ProfileTake<HostProfile> try_load_host_profile(::foundation::effects::cap::IO io,
+                                               ::foundation::effects::cap::Block block, Alloc alloc,
+                                               ::foundation::os::AbsoluteCText path, Topology const& topology,
+                                               HostIdentity const& identity) noexcept {
+    using FileText = FixedText<host_profile_capacity>;
+    CRUCIBLE_TRY(text, base_core::try_mint_box_built<FileText>(alloc, []() noexcept { return FileText{}; }));
     if (::foundation::os::read_file(io, block, path, *text).is_err() || text->size() == host_profile_capacity) {
-        return HostProfile::defaults_of(alloc, topology, identity);
+        return ProfileMakes::try_defaults_of(alloc, topology, identity);
     }
-    return parse_host_profile(alloc, text->view(), identity)
-        .match(
-            [](HostProfile measured) noexcept { return measured; },
-            [&alloc, &topology, &identity]() noexcept { return HostProfile::defaults_of(alloc, topology, identity); });
+    CRUCIBLE_TRY(parsed, try_parse_host_profile(alloc, text->view(), identity));
+    return std::move(parsed).match(
+        [](HostProfile measured) noexcept -> ProfileTake<HostProfile> { return measured; },
+        [&alloc, &topology, &identity]() noexcept { return ProfileMakes::try_defaults_of(alloc, topology, identity); });
 }
 
 FixedText<32> profile_file_name(HostIdentity const& identity) noexcept {
@@ -885,10 +904,17 @@ FixedText<64> read_kernel_release(::foundation::effects::cap::IO io, ::foundatio
 HostProfile load_host_profile_in(::foundation::effects::cap::IO io, ::foundation::effects::cap::Block block,
                                  Alloc alloc, Topology const& topology,
                                  Option<ProfileDirectory> const& directory) noexcept {
+    return try_load_host_profile_in(io, block, alloc, topology, directory).expect(kNoMemoryOfAProfile);
+}
+
+ProfileTake<HostProfile> try_load_host_profile_in(::foundation::effects::cap::IO io,
+                                                  ::foundation::effects::cap::Block block, Alloc alloc,
+                                                  Topology const& topology,
+                                                  Option<ProfileDirectory> const& directory) noexcept {
     FixedText<64> const kernel = read_kernel_release(io, block);
     HostIdentity const identity = host_identity_of(topology, kernel.view());
     auto const defaults = [&alloc, &topology, &identity]() noexcept {
-        return HostProfile::defaults_of(alloc, topology, identity);
+        return ProfileMakes::try_defaults_of(alloc, topology, identity);
     };
     return directory.match(
         [&io, &block, &alloc, &topology, &identity, &defaults](ProfileDirectory const& named) noexcept {
@@ -906,7 +932,7 @@ HostProfile load_host_profile_in(::foundation::effects::cap::IO io, ::foundation
             if (!is_built) return defaults();
             return ::foundation::os::mint_absolute_path_text(path).match(
                 [&io, &block, &alloc, &topology, &identity](auto absolute) noexcept {
-                    return load_host_profile(io, block, alloc, absolute.c_text(), topology, identity);
+                    return try_load_host_profile(io, block, alloc, absolute.c_text(), topology, identity);
                 },
                 [&defaults](::foundation::os::Errno) noexcept { return defaults(); });
         },
