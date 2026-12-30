@@ -29,6 +29,7 @@
 #include <foundation/Quarantine.h>
 
 #include <ATen/core/Tensor.h>
+#include <c10/util/SmallVector.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -88,32 +89,38 @@ enum class ReplayUse : uint8_t {
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[replay-calls-aten-kernels-region]: the replay calls the ATen kernels of a region through the dispatcher of PyTorch")
 
 // The plan of the replayed region of the Vigil of handle for the parameters
-// and the buffers bound, the tensor arguments args and the tensor returned of
-// the last followed forward.  The last n_asked tensors of bound are the ones
+// and the buffers bound, the tensor arguments args and the tensors returned of
+// the last followed forward, each one time.  The last n_asked tensors of bound are the ones
 // that the program holds and that the forward asked for a fact, such as its
 // sizes.  A replay compares the place of each one, and no op takes one from
-// there.  An undefined tensor returned stands for a result
+// there.  An undefined tensor in returned stands for an object
 // that is no plain tensor.  A returned tensor that is a tensor of bound or of
 // args itself is the result of each replay.  The outcome OUTPUT tells that no op
 // of the region gave another returned tensor during the watch of its outputs,
-// that it requires a gradient, or that it views a tensor of bound or of args.
+// that it requires a gradient, that it views a tensor of bound or of args, or that
+// two returned tensors are one value of the region.
 // draws tells what that forward did with the generator, and an op that can draw
 // gives the outcome RANDOM for a forward that drew.  The plan keeps a reference
 // of each bound tensor.  Each outcome other than DONE leaves the place with no
 // plan.
 CRUCIBLE_API ReplayStatus prepare_replay(CrucibleHandle handle, PlanPlace place, std::span<at::Tensor const> bound,
-                                         uint32_t n_asked, std::span<at::Tensor const> args, at::Tensor const& returned,
-                                         ForwardDraws draws) noexcept;
+                                         uint32_t n_asked, std::span<at::Tensor const> args,
+                                         std::span<at::Tensor const> returned, ForwardDraws draws) noexcept;
+
+// The tensors that a replay gives.  Most forwards return one, which needs no memory of the
+// heap.
+using ReplayResults = c10::SmallVector<at::Tensor, 1>;
 
 // One forward through the plan at place for the tensor arguments args.  A place
 // with no plan, or with the plan of another handle, gives STALE.  With
-// the outcome DONE, result holds the tensor of the value that the followed
-// forward returned.  Each other outcome leaves result undefined, and wrote no
-// argument, no parameter and no buffer.  A plan that no follow proved gives
+// the outcome DONE, results holds the tensor of each value that the followed
+// forward returned, in the order of the prepare.  Each other outcome wrote no
+// argument, no parameter and no buffer, and results holds nothing that counts.  The
+// caller gives an empty list.  A plan that no follow proved gives
 // UNPROVEN for the use answer when the input bytes are not those of the
 // prepare.
 CRUCIBLE_API ReplayStatus run_replay(CrucibleHandle handle, PlanPlace place, std::span<at::Tensor const> args,
-                                     ReplayUse use, at::Tensor& result) noexcept;
+                                     ReplayUse use, ReplayResults& results) noexcept;
 
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 

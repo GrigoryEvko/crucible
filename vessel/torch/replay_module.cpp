@@ -5,13 +5,14 @@
 //           -> (int, str | None, int, bool, Plan | None)
 //       The plan of the replayed region of the Vigil of handle for the
 //       parameters and the buffers bound, the tensor arguments args and the
-//       object returned that the last followed forward gave.  asked holds the
-//       tensors that the program holds and that the forward asked for a fact,
-//       such as its sizes, and each replay compares these facts.  A returned
-//       object that is no tensor of the class torch.Tensor, or that no op of
-//       the armed forward gave, gives OUTPUT.  So does a tensor that requires a
-//       gradient, a view of a tensor of bound or of args, and a tensor that the
-//       forward made under an inference mode of its own.  has_drawn tells
+//       tuple returned of the tensors that the last followed forward gave, each
+//       one time.  asked holds the tensors that the program holds and that the
+//       forward asked for a fact, such as its sizes, and each replay compares
+//       these facts.  An object of returned that is no tensor of the class
+//       torch.Tensor, or that no op of the armed forward gave, gives OUTPUT.  So
+//       does a tensor that requires a gradient, a view of a tensor of bound or
+//       of args, a tensor that the forward made under an inference mode of its
+//       own, and two tensors that are one value of the region.  has_drawn tells
 //       whether that forward changed the state of the default generator of the
 //       CPU, and an op that can draw then gives RANDOM.
 //       pinned is the pinned Python state of the bound module that a replay
@@ -44,9 +45,10 @@
 //       The last one is the plan, an object of the type Plan, or None for an
 //       outcome other than DONE.  The plan and its watch end with the object.
 //       When the process holds kPlanPlaces plans, the outcome is NO_PLACE.
-//   replay(plan, *args) -> Tensor | int
+//   replay(plan, *args) -> Tensor | tuple | int
 //       One forward through the plan: the tensor of the value that the
-//       followed forward returned, or the CRUCIBLE_REPLAY_* outcome that
+//       followed forward returned, a tuple of the tensors for more than one, in
+//       the order of the prepare, or the CRUCIBLE_REPLAY_* outcome that
 //       refused the call.  An argument whose class is not torch.Tensor or
 //       torch.nn.Parameter itself, that has another of the two classes than at
 //       the prepare, that holds an attribute, or that is a pinned object
@@ -54,7 +56,7 @@
 //       kernel gives KERNEL_ERROR and drops the plan.  While no follow proved
 //       the plan, a call whose input bytes differ from those of the prepare
 //       gives UNPROVEN and runs no op.
-//   follow(plan, *args) -> Tensor | int
+//   follow(plan, *args) -> Tensor | tuple | int
 //       The same forward for a compare with the eager one.  It runs on each
 //       input, and input bytes that differ from those of the prepare make the
 //       plan a proven one.  The caller drops the plan when the compare fails.
@@ -1300,18 +1302,30 @@ template <class ArgumentAt>
     });
 }
 
+// The tensor of each object of a tuple (exact_tensor_of) into tensors, in order, and true.
+// Linear in the tuple.
+[[nodiscard]] static bool read_exact_tensors(PyObject* tuple, std::vector<at::Tensor>& tensors) {
+    return holds_each(count_of(tuple), [tuple, &tensors](std::ptrdiff_t position) {
+        tensors.push_back(crucible::vessel::exact_tensor_of(item_of(tuple, position)));
+        return true;
+    });
+}
+
 static PyObject* prepare(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
-    if (nargs != 7 || !PyBool_Check(args[6]))
+    if (nargs != 7 || !PyBool_Check(args[6]) || !is_tuple(args[5]))
         return raise_type_error("prepare takes a handle, the tuple of the pinned state, three tuples of tensors, the "
-                                "object that the forward returned, and a bool that tells whether the forward drew "
-                                "random numbers");
+                                "tuple of the objects that the forward returned, and a bool that tells whether the "
+                                "forward drew random numbers");
     CRUCIBLE_LET_ELSE(handle, handle_of(args[0]), nullptr);
     if (!is_pinned_state(args[1])) return nullptr;
     PinnedState pinned = pinned_state_of(args[1]);
     if (!holds_right_types(pinned)) return nullptr;
     std::vector<at::Tensor> bound;
     std::vector<at::Tensor> call;
-    if (!read_tensors(args[2], bound) || !read_tensors(args[3], bound) || !read_tensors(args[4], call)) return nullptr;
+    std::vector<at::Tensor> returned;
+    if (!read_tensors(args[2], bound) || !read_tensors(args[3], bound) || !read_tensors(args[4], call)
+        || !read_exact_tensors(args[5], returned))
+        return nullptr;
     if (!holds_references(pinned))
         return refused_prepare(crucible::vessel::replay::ReplayStatus{.outcome = CRUCIBLE_REPLAY_STALE});
     if (has_item(args[2], is_subclass_tensor) || has_item(args[3], is_subclass_tensor)
@@ -1326,7 +1340,7 @@ static PyObject* prepare(PyObject* /*module*/, PyObject* const* args, Py_ssize_t
     set_name(plan, name);
     const crucible::vessel::replay::ReplayStatus status = crucible::vessel::replay::prepare_replay(
         handle, name.place, bound, ::fixy::narrow<uint32_t>(count_of(args[3])).expect("the tensors of one forward"),
-        call, crucible::vessel::exact_tensor_of(args[5]),
+        call, returned,
         args[6] == Py_True ? crucible::vessel::replay::ForwardDraws::some
                            : crucible::vessel::replay::ForwardDraws::none);
     if (status.handle_status != CRUCIBLE_HANDLE_LIVE || status.outcome != CRUCIBLE_REPLAY_DONE)
@@ -1371,6 +1385,20 @@ private:
     PyObject* plan_;
 };
 
+// The tuple of the tensors that a replay gave, or null with an error of Python.  Linear in
+// the tensors.
+static PyObject* tuple_of_results(crucible::vessel::replay::ReplayResults& results) {
+    PyObject* const tuple = PyTuple_New(::fixy::narrow<Py_ssize_t>(results.size()).expect("the results of one call"));
+    if (tuple != nullptr && holds_each(PyTuple_GET_SIZE(tuple), [tuple, &results](std::ptrdiff_t position) {
+            PyObject* const object = THPVariable_Wrap(
+                std::move(results[::fixy::narrow<std::size_t>(position).expect("a position of one tuple")]));
+            return object != nullptr && PyTuple_SetItem(tuple, position, object) == 0;
+        }))
+        return tuple;
+    Py_XDECREF(tuple);
+    return nullptr;
+}
+
 // One forward through a plan for a call of Python, whose arguments are the plan
 // and the tensors of the forward: the body of replay and of follow.
 static PyObject* run_call(PyObject* const* args, Py_ssize_t nargs, crucible::vessel::replay::ReplayUse use) {
@@ -1397,21 +1425,22 @@ static PyObject* run_call(PyObject* const* args, Py_ssize_t nargs, crucible::ves
     if (parameters_of(count, [args](std::size_t position) { return args[position + 1]; })
         != state.parameter_arguments[name.place.raw()])
         return outcome_object(CRUCIBLE_REPLAY_BINDING);
-    at::Tensor result;
+    crucible::vessel::replay::ReplayResults results;
     const PlanRun run{args[0]};
-    const crucible::vessel::replay::ReplayStatus status = status_of_run(crucible::vessel::replay::run_replay(
-        plan_table.handle_at(name.place), name.place, std::span<at::Tensor const>{tensors.data(), count}, use, result));
+    const crucible::vessel::replay::ReplayStatus status = status_of_run(
+        crucible::vessel::replay::run_replay(plan_table.handle_at(name.place), name.place,
+                                             std::span<at::Tensor const>{tensors.data(), count}, use, results));
     if (status.handle_status != CRUCIBLE_HANDLE_LIVE) return raise_status(status.handle_status);
     if (status.outcome != CRUCIBLE_REPLAY_DONE) return outcome_object(status.outcome);
-    return THPVariable_Wrap(std::move(result));
+    return results.size() == 1 ? THPVariable_Wrap(std::move(results[0])) : tuple_of_results(results);
 }
 
-// replay(plan, *args) -> Tensor | int.
+// replay(plan, *args) -> Tensor | tuple | int.
 static PyObject* replay(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
     return run_call(args, nargs, crucible::vessel::replay::ReplayUse::answer);
 }
 
-// follow(plan, *args) -> Tensor | int.
+// follow(plan, *args) -> Tensor | tuple | int.
 static PyObject* follow(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
     return run_call(args, nargs, crucible::vessel::replay::ReplayUse::compare);
 }

@@ -43,9 +43,10 @@ the prepare that refuses it.  A refused forward runs eagerly.
                         of its caller.  A replay gives a tensor of the mode of
                         the caller, so the prepare refuses both with OUTPUT.  A
                         later write into the result raises the error of eager
-    unknown result      a tuple, a dict, a parameter and a tensor that the
-                        module kept are no known value of the region, so the
-                        prepare refuses them with OUTPUT
+    unknown result      a parameter and a tensor that the module kept are no
+                        known value of the region, so the prepare refuses them
+                        with OUTPUT.  A tuple of two values of the region
+                        replays (test_result_forms.py)
     ops of the script   ops between two forwards make the Vigil diverge.  The
                         plan holds no part of the Vigil, so the next call
                         replays
@@ -346,11 +347,6 @@ def return_tuple(lin: nn.Module, source: torch.Tensor) -> tuple[torch.Tensor, to
     """Return two tensors."""
     activation = lin(source) * 2.0
     return activation, activation.relu()
-
-
-def return_dict(lin: nn.Module, source: torch.Tensor) -> dict[str, torch.Tensor]:
-    """Return a dict of one tensor."""
-    return {"activation": (lin(source) * 2.0).relu()}
 
 
 def return_parameter(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
@@ -1346,8 +1342,7 @@ CASES = {
     "return of a view of grad mode": Case(return_view_with_gradient, prepare=ReplayOutcome.OUTPUT),
     "return of a chunk of grad mode": Case(return_chunk_with_gradient, prepare=ReplayOutcome.OUTPUT),
     "return of a view of a view of grad mode": Case(return_view_after_gradient),
-    "return of a tuple": Case(return_tuple, prepare=ReplayOutcome.OUTPUT),
-    "return of a dict": Case(return_dict, prepare=ReplayOutcome.OUTPUT),
+    "return of a tuple": Case(return_tuple),
     "return of a parameter": Case(return_parameter, prepare=ReplayOutcome.OUTPUT),
     "return of the argument": Case(return_argument),
     "return of an argument that is a view": Case(return_argument, make_inputs=make_rows),

@@ -2086,30 +2086,40 @@ using OpValueList = ::fixy::FixedList<uint32_t, kReplayMaxTensors>;
 
 // The value of each input and of each output of one op of depth zero
 // (RegionValues), and the values that no later op reads
-// (list_released_values).  A wrapped number has no value.
+// (list_released_values).  A wrapped number has no value.  views_result is true
+// for an op that makes a view of the storage of a returned tensor
+// (is_view_of_result).
 struct OpValues {
     ::fixy::FixedArray<uint32_t, kReplayMaxTensors> inputs{};
     ::fixy::FixedArray<uint32_t, kReplayMaxTensors> outputs{};
     OpValueList released{};
+    bool views_result = false;
+    uint8_t pad0 = 0;
+    uint16_t pad1 = 0;
+};
+
+// One tensor of the result of a forward: its value, and the slot of the storage of that
+// value, or none for a tensor of the call.
+struct BoundResult {
+    uint32_t value = 0;
+    ::fixy::Option<crucible::SlotId> slot{};
 };
 
 // The sources of a plan: the first count elements of sources, the values of
 // each op of depth zero, in order, the count of the values of the region, and
-// the value that the forward returns.  result_slot is the slot of the storage of
-// that value, or none when the forward returns a tensor of the call.
+// the tensors that the forward returns.  No two of them have one value.
 struct BoundSources {
     ::fixy::HeapArray<SlotSource> sources{};
     ::fixy::HeapArray<OpValues> ops{};
     uint32_t count = 0;
     uint32_t value_count = 0;
-    uint32_t result_value = 0;
-    ::fixy::Option<crucible::SlotId> result_slot{};
+    ::fixy::HeapArray<BoundResult> results{};
 };
 
-// The tensor that the followed forward returned: the slot of its storage and
+// A tensor that the followed forward returned: the slot of its storage and
 // its view.  slot is none for a result that no op of the region gave
-// (Vigil::find_watched_slot), such as a tuple, a dict, a parameter or a tensor
-// that the module kept from an earlier call, and for a tensor that requires a
+// (Vigil::find_watched_slot), such as an object that is no tensor, a parameter or a
+// tensor that the module kept from an earlier call, and for a tensor that requires a
 // gradient, because a replay gives none that does.  It is none too for a tensor
 // of an inference mode that is not the one of the caller, because a replay makes
 // each tensor in the mode of the caller.
@@ -3038,8 +3048,26 @@ struct CallTensorFacts {
 // The mark of a value that no op releases.
 inline constexpr uint32_t kNoOp = UINT32_MAX;
 
-// Lists for each op the values that no later op reads or makes, into the
-// released of its values.  The value that the forward returns is in no list.
+// True for an op that reads and gives a tensor with the storage of a returned tensor.  A view
+// op of this kind makes that tensor, or the base of it.  Linear in the outputs times the
+// inputs and the returned tensors.
+[[nodiscard]] static bool is_view_of_result(RecordedOpPod const& pod,
+                                            ::fixy::HeapArray<BoundResult> const& results) noexcept {
+    for (uint32_t output = 0; output < pod.num_outputs; ++output) {
+        const uint32_t slot = output_slot_of(pod, output);
+        bool is_returned = false;
+        for (BoundResult const& result : results)
+            is_returned = is_returned || result.slot == ::fixy::some(crucible::SlotId{slot});
+        for (uint32_t input = 0; is_returned && input < pod.num_inputs; ++input) {
+            if (input_slot_of(pod, input) == slot) return true;
+        }
+    }
+    return false;
+}
+
+// Tells each op whether it makes a view of a returned tensor (is_view_of_result), and
+// lists for it the values that no later op reads or makes, into the
+// released of its values.  A value that the forward returns is in no list.
 // A view and its base are two values, and each tensor holds its storage by
 // itself.  So the storage lives until the last op of its last view, also when
 // the tensor of the base goes before.  Linear in the ops and the values.
@@ -3055,7 +3083,8 @@ static void list_released_values(CopiedRegion const& region, BoundSources& sourc
             last_ops.set(value, op_index);
         ++op_index;
     }
-    last_ops.set(sources.result_value, kNoOp);
+    for (BoundResult const& result : sources.results)
+        last_ops.set(result.value, kNoOp);
     op_index = 0;
     for (RecordedOpPod const& pod : region.ops) {
         OpValues values = *sources.ops.get(op_index).expect("each op of the region has its values");
@@ -3064,6 +3093,7 @@ static void list_released_values(CopiedRegion const& region, BoundSources& sourc
             if (*last_ops.get(value).expect("a value below the count of the values") == op_index)
                 append_below_cap(values.released, value);
         }
+        values.views_result = is_view_of_result(pod, sources.results);
         sources.ops.set(op_index, values);
         ++op_index;
     }
@@ -3128,6 +3158,63 @@ find_empty_source(CallCounts counts, crucible::TensorMeta const& input, FactsAt&
         StorageMatch{.position = match.position, .is_only = match.is_only && holders == sharing_tensors});
 }
 
+// What the sources of a region tell of one returned tensor: the source that is the tensor
+// itself, and whether the tensor views the storage of a tensor of the call.
+struct ReturnedMatch {
+    ::fixy::Option<SlotSource> source{};
+    bool is_outside = false;
+};
+
+// Notes the source of a slot for each returned tensor.  Linear in the returned tensors.
+static void note_returned_source(::fixy::View<ReturnedTensor const> returned, crucible::SlotId slot,
+                                 SlotSource const& source, ::fixy::HeapArray<ReturnedMatch>& matches) noexcept {
+    std::size_t index = 0;
+    for (ReturnedTensor const& tensor : returned) {
+        ReturnedMatch match = *matches.get(index).expect("one match for each returned tensor");
+        if (tensor.slot == ::fixy::some(slot)) match.is_outside = true;
+        if (tensor.call_position == ::fixy::some(source.position)) match.source = ::fixy::some(source);
+        matches.set(index, match);
+        ++index;
+    }
+}
+
+// The value of each returned tensor, into bound, and DONE.  A tensor that is no source and
+// no value of an op gives OUTPUT.  So does a view of a tensor of the call: eager gives a
+// view that shares the version counter of its base, and the view of a replay has a counter
+// of its own, so autograd would not see a later write into the base.  Two returned tensors
+// with one value give OUTPUT too, because a replay would give one object for the two.
+// Quadratic in the returned tensors.
+[[nodiscard]] static uint32_t bind_results(uint32_t slot_count, ::fixy::View<ReturnedTensor const> returned,
+                                           ::fixy::HeapArray<ReturnedMatch> const& matches, RegionValues& values,
+                                           BoundSources& bound) noexcept {
+    std::size_t index = 0;
+    for (ReturnedTensor const& tensor : returned) {
+        ReturnedMatch match = *matches.get(index).expect("one match for each returned tensor");
+        BoundResult result{.value = 0, .slot = tensor.slot};
+        if (tensor.call_position.is_some()) {
+            // An op can make a view with the view of its argument, which takes the
+            // value of the argument.  So the result has a value of its own, and the
+            // replay gives the tensor of the call back.
+            CRUCIBLE_LET_ELSE(source, std::move(match.source), uint32_t{CRUCIBLE_REPLAY_OUTPUT});
+            source.value = values.add_hidden();
+            bound.sources.set(bound.count, source);
+            ++bound.count;
+            result.value = source.value;
+        } else {
+            CRUCIBLE_LET_ELSE(slot, ::fixy::Option<crucible::SlotId>{tensor.slot}, uint32_t{CRUCIBLE_REPLAY_OUTPUT});
+            if (match.is_outside || slot.raw() >= slot_count) return CRUCIBLE_REPLAY_OUTPUT;
+            CRUCIBLE_LET_ELSE(value, values.find(slot.raw(), tensor.view), uint32_t{CRUCIBLE_REPLAY_OUTPUT});
+            result.value = value;
+        }
+        for (BoundResult const& earlier : bound.results.view().window(0, index).expect("the results so far")) {
+            if (earlier.value == result.value) return CRUCIBLE_REPLAY_OUTPUT;
+        }
+        bound.results.set(index, result);
+        ++index;
+    }
+    return CRUCIBLE_REPLAY_DONE;
+}
+
 // The value of each input and each output of the ops, and the source of each
 // value that no op makes, into out, and DONE.
 //
@@ -3141,11 +3228,8 @@ find_empty_source(CallCounts counts, crucible::TensorMeta const& input, FactsAt&
 // as a buffer that views a parameter.  The slot of an input with no element tells no
 // storage (value_slot_of), so the storage that it had in the followed forward tells its
 // source (followed_empty_of, find_empty_source).  Each argument of the call must be a
-// source.  returned must be a source itself or a value that an op made, and a
-// result that is neither gives OUTPUT.  So does a view of a tensor of the call:
-// eager gives a view that shares the version counter of its base, and the view
-// of a replay has a counter of its own, so autograd would not see a later write
-// into the base.
+// source.  Each returned tensor must be a source itself or a value that an op made, and
+// one that is neither gives OUTPUT (bind_results).
 //
 // A tensor that the forward made from data (MakeWatch) can have ended since, and another
 // one can have its address.  So the storage that the watch met in the slot tells it
@@ -3167,7 +3251,7 @@ find_empty_source(CallCounts counts, crucible::TensorMeta const& input, FactsAt&
 // tensors, and in the asked tensors times the sources.
 template <class LiveKeyOf, class StorageAt, class FactsAt, class AreSame, class FindMade>
 [[nodiscard]] static uint32_t bind_sources_with(CopiedRegion const& region, CallCounts counts,
-                                                ReturnedTensor const& returned, crucible::Vigil& vigil,
+                                                ::fixy::View<ReturnedTensor const> returned, crucible::Vigil& vigil,
                                                 crucible::VigilFgCtx const& fg, ::foundation::effects::Alloc alloc,
                                                 BoundSources& out, LiveKeyOf&& live_key_of, StorageAt&& storage_at,
                                                 FactsAt&& facts_at, AreSame&& are_same, FindMade&& find_made) {
@@ -3177,9 +3261,10 @@ template <class LiveKeyOf, class StorageAt, class FactsAt, class AreSame, class 
         input_total += pod.num_inputs;
         output_total += pod.num_outputs;
     }
-    // A returned tensor of the call adds one source and one value, and so does each
+    // Each returned tensor of the call adds one source and one value, and so does each
     // asked tensor.
-    const uint32_t more = 1 + counts.asked;
+    const uint32_t n_returned = ::fixy::narrow<uint32_t>(returned.size()).expect("the returned tensors of one call");
+    const uint32_t more = n_returned + counts.asked;
     BoundSources bound{
         .sources =
             ::fixy::mint_heap_array(alloc, ::fixy::HeapCount<SlotSource>::of_width(input_total + more), SlotSource{}),
@@ -3188,8 +3273,7 @@ template <class LiveKeyOf, class StorageAt, class FactsAt, class AreSame, class 
             OpValues{}),
         .count = 0,
         .value_count = 0,
-        .result_value = 0,
-        .result_slot = returned.slot};
+        .results = ::fixy::mint_heap_array(alloc, ::fixy::HeapCount<BoundResult>::of_width(n_returned), BoundResult{})};
     // The slot after the last one is the one of the tensors with no element.
     RegionValues values{alloc, region.slot_count + 1, input_total + output_total + more};
     const StoragePositions storages{alloc, counts.tensors, [&counts, &storage_at](uint32_t position) noexcept {
@@ -3197,10 +3281,8 @@ template <class LiveKeyOf, class StorageAt, class FactsAt, class AreSame, class 
                                                  ? ::fixy::Option<::fixy::AddressKey>{::fixy::none}
                                                  : storage_at(position);
                                     }};
-    // True when the returned tensor views the storage of a tensor of the call.
-    bool is_returned_outside = false;
-    // The source that is the returned tensor itself.
-    ::fixy::Option<SlotSource> returned_source{};
+    ::fixy::HeapArray<ReturnedMatch> matches =
+        ::fixy::mint_heap_array(alloc, ::fixy::HeapCount<ReturnedMatch>::of_width(n_returned), ReturnedMatch{});
     const uint32_t n_args = counts.tensors - counts.bound;
     ::fixy::HeapArray<uint8_t> is_arg_used =
         ::fixy::mint_heap_array(alloc, ::fixy::HeapCount<uint8_t>::of_width(n_args), uint8_t{0});
@@ -3255,14 +3337,13 @@ template <class LiveKeyOf, class StorageAt, class FactsAt, class AreSame, class 
             if ((facts.place.scalars.grad_bits & grad_state::HAS_TANGENT) != 0) return CRUCIBLE_REPLAY_BINDING;
             const bool is_bound = found < counts.bound;
             if (!is_bound) is_arg_used.set(found - counts.bound, uint8_t{1});
-            is_returned_outside = is_returned_outside || returned.slot == ::fixy::some(crucible::SlotId{slot});
             const uint32_t value = values.add(slot, view);
             op_values.inputs.set(tensor_index(position), value);
             const SlotSource source{.value = value,
                                     .position = found,
                                     .place = facts.place,
                                     .storage = is_bound ? live_key : ::fixy::Option<::fixy::AddressKey>{::fixy::none}};
-            if (returned.call_position == ::fixy::some(found)) returned_source = ::fixy::some(source);
+            note_returned_source(returned, crucible::SlotId{slot}, source, matches);
             bound.sources.set(bound.count, source);
             ++bound.count;
         }
@@ -3296,40 +3377,12 @@ template <class LiveKeyOf, class StorageAt, class FactsAt, class AreSame, class 
                                                   .storage = storage_at(position)});
         ++bound.count;
     }
-    if (returned.call_position.is_some()) {
-        // An op can make a view with the view of its argument, which takes the
-        // value of the argument.  So the result has a value of its own, and the
-        // replay gives the tensor of the call back.
-        CRUCIBLE_LET_ELSE(result, std::move(returned_source), uint32_t{CRUCIBLE_REPLAY_OUTPUT});
-        result.value = values.add_hidden();
-        bound.sources.set(bound.count, result);
-        ++bound.count;
-        bound.result_value = result.value;
-    } else {
-        CRUCIBLE_LET_ELSE(slot, ::fixy::Option<crucible::SlotId>{returned.slot}, uint32_t{CRUCIBLE_REPLAY_OUTPUT});
-        if (is_returned_outside || slot.raw() >= region.slot_count) return CRUCIBLE_REPLAY_OUTPUT;
-        CRUCIBLE_LET_ELSE(result_value, values.find(slot.raw(), returned.view), uint32_t{CRUCIBLE_REPLAY_OUTPUT});
-        bound.result_value = result_value;
-    }
+    const uint32_t outcome = bind_results(region.slot_count, returned, matches, values, bound);
+    if (outcome != CRUCIBLE_REPLAY_DONE) return outcome;
     bound.value_count = values.count();
     list_released_values(region, bound, alloc);
     out = std::move(bound);
     return CRUCIBLE_REPLAY_DONE;
-}
-
-// True for an op that reads and gives a tensor with the storage of the result of
-// the forward.  A view op of this kind makes the result, or the base of it.
-// Linear in the outputs times the inputs.
-[[nodiscard]] static bool is_view_of_result(RecordedOpPod const& pod,
-                                            ::fixy::Option<crucible::SlotId> const& result_slot) noexcept {
-    for (uint32_t output = 0; output < pod.num_outputs; ++output) {
-        const uint32_t slot = output_slot_of(pod, output);
-        if (result_slot != ::fixy::some(crucible::SlotId{slot})) continue;
-        for (uint32_t input = 0; input < pod.num_inputs; ++input) {
-            if (input_slot_of(pod, input) == slot) return true;
-        }
-    }
-    return false;
 }
 
 // The kernels that an operator has in the dispatcher: a composite one, one of the
@@ -3351,18 +3404,31 @@ struct KernelFacts {
 //
 // The kernel that links a view to its base also keeps that no_grad made the view.
 // So a later write into the result with grad mode on raises the error of eager.
-// It costs one more kernel, so only a view of the storage of the result has it.
-// In inference mode PyTorch makes no such link.
+// It costs one more kernel, so only a view of the storage of a returned tensor has it
+// (OpValues::views_result).  In inference mode PyTorch makes no such link.
 struct KernelState {
     bool is_below_autograd = true;
-    bool links_base = false;
+    bool can_link_base = false;
 };
 
-[[nodiscard]] constexpr KernelState kernel_state_of(KernelFacts const& facts, bool is_view_of_result) noexcept {
+[[nodiscard]] constexpr KernelState kernel_state_of(KernelFacts const& facts) noexcept {
     const bool is_below_autograd = !facts.is_composite || facts.has_cpu;
     return KernelState{.is_below_autograd = is_below_autograd,
-                       .links_base =
-                           is_below_autograd && is_view_of_result && facts.makes_view && !facts.is_inference_mode};
+                       .can_link_base = is_below_autograd && facts.makes_view && !facts.is_inference_mode};
+}
+
+// True for an op whose view of a returned tensor takes the kernel that links it to its base.
+[[nodiscard]] constexpr bool links_base(KernelState const& state, OpValues const& values) noexcept {
+    return state.can_link_base && values.views_result;
+}
+
+// True when take gives true for the value of each returned tensor, in order.
+template <class Take>
+[[nodiscard]] static bool holds_each_result(::fixy::HeapArray<BoundResult> const& results, Take&& take) {
+    for (BoundResult const& result : results) {
+        if (!take(result.value)) return false;
+    }
+    return true;
 }
 
 // body on each value of a list, in order.
@@ -3631,15 +3697,15 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[replay-calls-aten](enum-cast, stale-borrow): 
 // The tensors of one call of a plan by their position: first the copies of the n_made
 // tensors that the forward made from data (MakeWatch), the parameters and the buffers of
 // the bound module, then the n_asked tensors that the forward asked for a fact, and then
-// its tensor arguments.  The caller holds each tensor for the call.  returned is the
-// tensor that the followed forward of a prepare returned.  It is undefined for a
-// result that is no plain tensor, and for a call that a replay answers.
+// its tensor arguments.  The caller holds each tensor for the call.  returned holds the
+// tensors that the followed forward of a prepare returned, each one time.  One of them is
+// undefined for an object that is no plain tensor.  A call that a replay answers has none.
 struct CallTensors {
     std::span<at::Tensor const> bound;
     std::span<at::Tensor const> args;
     uint32_t n_asked = 0;
     uint32_t n_made = 0;
-    at::Tensor returned{};
+    std::span<at::Tensor const> returned{};
 
     [[nodiscard]] uint32_t n_bound() const noexcept {
         return ::fixy::narrow<uint32_t>(bound.size()).expect("the bound tensors of one module");
@@ -3649,13 +3715,10 @@ struct CallTensors {
     }
 };
 
-// The tensor at position of a call.  The position after the last one gives the
-// returned tensor.
+// The tensor at position of a call.
 [[nodiscard]] static at::Tensor const& tensor_of_call(CallTensors const& call, uint32_t position) {
-    CRUCIBLE_FATAL_INVARIANT(position <= call.n_tensors());
-    return position < call.bound.size() ? call.bound[position]
-         : position == call.n_tensors() ? call.returned
-                                        : call.args[position - call.bound.size()];
+    CRUCIBLE_FATAL_INVARIANT(position < call.n_tensors());
+    return position < call.bound.size() ? call.bound[position] : call.args[position - call.bound.size()];
 }
 
 // True when two positions of a call hold the same tensor object.
@@ -4167,16 +4230,14 @@ struct ReplayKernels {
                                  });
 }
 
-// The kernels of the ops of a region that check_calls took.  result_slot is the
-// one of the sources of the plan (BoundSources).  Linear in the ops and the
-// arguments of each.
+// The kernels of the ops of a region that check_calls took.  Linear in the ops and
+// the arguments of each.
 [[nodiscard]] static ::fixy::HeapArray<OpCall> build_calls(CopiedRegion const& region,
-                                                           ::fixy::Option<crucible::SlotId> const& result_slot,
                                                            ::foundation::effects::Alloc alloc) {
     ::fixy::HeapArray<RecordedOpPod> const& ops = region.ops;
     return ::fixy::mint_heap_array_with<OpCall>(
         alloc, ::fixy::HeapCount<OpCall>::expect_fits(ops.size(), "the calls of the ops of a region fit a layout"),
-        [&ops, &result_slot](std::size_t index) noexcept {
+        [&ops](std::size_t index) noexcept {
             RecordedOpPod const& pod = *ops.get(index).expect("an op of the region");
             const std::optional<c10::OperatorHandle> handle = operator_of_hash(pod.schema_hash);
             CRUCIBLE_FATAL_INVARIANT(handle.has_value());
@@ -4197,13 +4258,11 @@ struct ReplayKernels {
                 .elements = element_bindings_of(decoded),
                 .num_outputs = pod.num_outputs,
                 .gives_list = returns_tensor_list(handle->schema()),
-                .state = kernel_state_of(
-                    KernelFacts{.is_composite =
-                                    handle->hasKernelForDispatchKey(c10::DispatchKey::CompositeImplicitAutograd),
-                                .has_cpu = handle->hasKernelForDispatchKey(c10::DispatchKey::CPU),
-                                .makes_view = handle->hasKernelForDispatchKey(c10::DispatchKey::ADInplaceOrView),
-                                .is_inference_mode = c10::InferenceMode::is_enabled()},
-                    is_view_of_result(pod, result_slot)),
+                .state = kernel_state_of(KernelFacts{
+                    .is_composite = handle->hasKernelForDispatchKey(c10::DispatchKey::CompositeImplicitAutograd),
+                    .has_cpu = handle->hasKernelForDispatchKey(c10::DispatchKey::CPU),
+                    .makes_view = handle->hasKernelForDispatchKey(c10::DispatchKey::ADInplaceOrView),
+                    .is_inference_mode = c10::InferenceMode::is_enabled()}),
                 .places = places_of_kernels(*handle),
                 .kernels = read_kernels(places_of_kernels(*handle))};
         });
@@ -4263,8 +4322,8 @@ static void empty_lists(OpCall const& call) {
 // Crucible key excluded, so no op of the replay reaches the Vigil.  The table
 // holds the tensor of each source of the call (bind_call_sources), and it takes
 // the tensor of each value that an op makes.  The stack holds the boxed
-// arguments of the op that runs.  result takes the tensor of the value that the
-// followed forward returned.  An op that gives a list of another length than its
+// arguments of the op that runs.  results takes the tensor of each value that the
+// followed forward returned, in order.  An op that gives a list of another length than its
 // record gives OUTPUT, and the forward runs eagerly.  That is safe after some
 // ops, because a plan writes no tensor of the caller.
 //
@@ -4275,7 +4334,7 @@ static void empty_lists(OpCall const& call) {
 // tensors of one storage, and an op that writes in place writes the bytes of
 // both.  Linear in the ops and the arguments of each.
 [[nodiscard]] static uint32_t run_kernels(::fixy::HeapArray<OpCall> const& calls, BoundSources const& sources,
-                                          std::vector<at::Tensor>& table, at::Tensor& result) {
+                                          std::vector<at::Tensor>& table, ReplayResults& results) {
     const c10::impl::ExcludeDispatchKeyGuard no_crucible{c10::DispatchKey::Crucible};
     const c10::DispatchKeySet cpu{c10::DispatchKey::CPU};
     const c10::DispatchKeySet no_key{};
@@ -4292,8 +4351,8 @@ static void empty_lists(OpCall const& call) {
             // The keys of autograd and the key ADInplaceOrView.
             const c10::impl::ExcludeDispatchKeyGuard below{call.state.is_below_autograd ? kInferenceAbsentKeys
                                                                                         : no_key};
-            call.handle.redispatchBoxed(call.state.links_base ? cpu.add(c10::DispatchKey::ADInplaceOrView) : cpu,
-                                        &stack);
+            call.handle.redispatchBoxed(
+                links_base(call.state, values) ? cpu.add(c10::DispatchKey::ADInplaceOrView) : cpu, &stack);
         }
         empty_lists(call);
         if (call.gives_list && !spread_list(stack, call.num_outputs)) [[unlikely]]
@@ -4303,9 +4362,14 @@ static void empty_lists(OpCall const& call) {
             table[values.outputs.at(tensor_index(position))] = std::exchange(stack[position], c10::IValue{}).toTensor();
         for_each_value(values.released, [&table](uint32_t value) { table[value].reset(); });
     }
-    // The result is the one tensor that no op released.
-    result = std::move(table[sources.result_value]);
-    return result.defined() ? CRUCIBLE_REPLAY_DONE : CRUCIBLE_REPLAY_OUTPUT;
+    // No op released these tensors, and no two results have one value.
+    return holds_each_result(sources.results,
+                             [&table, &results](uint32_t value) {
+                                 results.push_back(std::move(table[value]));
+                                 return results.back().defined();
+                             })
+             ? CRUCIBLE_REPLAY_DONE
+             : CRUCIBLE_REPLAY_OUTPUT;
 }
 
 // The plan of the replay of the active region of one Vigil (prepare_replay).
@@ -4365,40 +4429,53 @@ static void drop_plan(PlanPlace place) noexcept {
         static_cast<void>(replay_plans.exchange(place.raw(), ::fixy::Option<ReplayPlan>{::fixy::none}));
 }
 
-// The tensor that the followed forward of a call returned: its position in the
+// One tensor that the followed forward of a call returned: its position in the
 // call, or the slot that holds its storage and its view, as the watch of the
 // forward tells them.  An undefined tensor stands for a result that is no plain
 // tensor.  A tensor with a function of autograd requires a gradient too.  Linear
 // in the tensors of the call and the outputs of the region.
-[[nodiscard]] static ReturnedTensor returned_tensor_of(CallTensors const& call, crucible::Vigil& vigil,
-                                                       crucible::VigilFgCtx const& fg) {
+[[nodiscard]] static ReturnedTensor returned_tensor_of(CallTensors const& call, at::Tensor const& returned,
+                                                       crucible::Vigil& vigil, crucible::VigilFgCtx const& fg) {
     // Each tensor of a call is defined, so no position holds an undefined result.
-    ReturnedTensor facts{.call_position = find_position(call.n_tensors(), [&call](uint32_t position) {
-                             return are_same_at(call, position, call.n_tensors());
+    ReturnedTensor facts{.call_position = find_position(call.n_tensors(), [&call, &returned](uint32_t position) {
+                             return tensor_of_call(call, position).is_same(returned);
                          })};
-    const bool is_plain =
-        mint_supported_tensor(call.returned)
-            .match([mode = c10::InferenceMode::is_enabled()](
-                       SupportedTensor returned) noexcept { return is_result_of_replay(returned, mode); },
-                   [](TensorKind) noexcept { return false; });
-    if (facts.call_position.is_some() || !is_plain || !fill_meta(facts.view, call.returned)) return facts;
+    const bool is_plain = mint_supported_tensor(returned).match(
+        [mode = c10::InferenceMode::is_enabled()](SupportedTensor plain) noexcept {
+            return is_result_of_replay(plain, mode);
+        },
+        [](TensorKind) noexcept { return false; });
+    if (facts.call_position.is_some() || !is_plain || !fill_meta(facts.view, returned)) return facts;
     facts.slot = vigil.find_watched_slot(fg, crucible::storage_key(facts.view));
     return facts;
 }
 
+// Each returned tensor of a call (returned_tensor_of), in order.
+[[nodiscard]] static ::fixy::HeapArray<ReturnedTensor> list_returned_tensors(CallTensors const& call,
+                                                                             crucible::Vigil& vigil,
+                                                                             crucible::VigilFgCtx const& fg,
+                                                                             ::foundation::effects::Alloc alloc) {
+    return ::fixy::mint_heap_array_with<ReturnedTensor>(
+        alloc,
+        ::fixy::HeapCount<ReturnedTensor>::expect_fits(call.returned.size(), "the returned tensors fit a layout"),
+        [&call, &vigil, &fg](std::size_t index) noexcept {
+            return returned_tensor_of(call, call.returned[index], vigil, fg);
+        });
+}
+
 // The values of the ops of a region, the sources of the values that no op
-// makes, and the value of the returned tensor, into out, and DONE.
+// makes, and the values of the returned tensors, into out, and DONE.
 // bind_sources_with decides, and this function reads the tensors of the call
 // for it, with the bounds of that function.
 [[nodiscard]] static uint32_t bind_sources(CopiedRegion const& region, CallTensors const& block, crucible::Vigil& vigil,
                                            crucible::VigilFgCtx const& fg, ::foundation::effects::Alloc alloc,
                                            BoundSources& out) {
+    const ::fixy::HeapArray<ReturnedTensor> returned = list_returned_tensors(block, vigil, fg, alloc);
     return bind_sources_with(
         region,
         CallCounts{
             .bound = block.n_bound(), .made = block.n_made, .asked = block.n_asked, .tensors = block.n_tensors()},
-        returned_tensor_of(block, vigil, fg), vigil, fg, alloc, out,
-        [](crucible::TensorData const& live) noexcept { return key_of(live); },
+        returned.view(), vigil, fg, alloc, out, [](crucible::TensorData const& live) noexcept { return key_of(live); },
         [&block](uint32_t position) noexcept { return storage_key_at(block, position); },
         [&block](uint32_t position) noexcept {
             CallTensorFacts facts{};
@@ -4435,7 +4512,7 @@ static void drop_plan(PlanPlace place) noexcept {
         [&region, &block, alloc, &plan]() -> uint32_t {
             plan.n_bound = block.n_bound();
             plan.n_args = block.n_tensors() - block.n_bound();
-            plan.kernels.calls = build_calls(region, plan.sources.result_slot, alloc);
+            plan.kernels.calls = build_calls(region, alloc);
             return CRUCIBLE_REPLAY_DONE;
         });
 }
@@ -4546,7 +4623,7 @@ void keep_made_tensor(MakeStep step, at::Tensor const& made) noexcept {
 // the gate was closed at the prepare and no region can hold an op, the replay
 // closes it, as the exit of an eager forward does (mark_forward).
 [[nodiscard]] static uint32_t run_plan(ReplayPlan& plan, std::span<at::Tensor const> args, ReplayUse use,
-                                       crucible::Vigil const& vigil, at::Tensor& result) {
+                                       crucible::Vigil const& vigil, ReplayResults& results) {
     if (args.size() != plan.n_args || has_equal_arguments(args)) return CRUCIBLE_REPLAY_BINDING;
     const DispatchState state = read_dispatch_state();
     if (!state.has_same_results(plan.state)) return CRUCIBLE_REPLAY_DISPATCH_STATE;
@@ -4562,8 +4639,8 @@ void keep_made_tensor(MakeStep step, at::Tensor const& made) noexcept {
         plan.warm_inputs.empty(), use,
         [&warm_inputs = plan.warm_inputs, args] { return has_warm_inputs(warm_inputs, args); },
         [] { return uint32_t{CRUCIBLE_REPLAY_UNPROVEN}; }, [&warm_inputs = plan.warm_inputs] { warm_inputs.clear(); },
-        [&calls = plan.kernels.calls, &values = plan.sources, &table, &result] {
-            return run_kernels(calls, values, table, result);
+        [&calls = plan.kernels.calls, &values = plan.sources, &table, &results] {
+            return run_kernels(calls, values, table, results);
         });
 }
 
@@ -4618,13 +4695,13 @@ void keep_made_tensor(MakeStep step, at::Tensor const& made) noexcept {
 // dispatcher, and the place and the storage of each source.  A new region says
 // only that some eager forwards ran.
 [[nodiscard]] static uint32_t replay_entry(PlanKey key, std::span<at::Tensor const> args, ReplayUse use,
-                                           crucible::Vigil const& vigil, at::Tensor& result) {
+                                           crucible::Vigil const& vigil, ReplayResults& results) {
     return with_taken_value(replay_plans, key.place.raw(), uint32_t{CRUCIBLE_REPLAY_STALE},
-                            [key, args, use, &vigil, &result](ReplayPlan& plan) {
+                            [key, args, use, &vigil, &results](ReplayPlan& plan) {
                                 return is_live_plan(plan.key.handle, key.handle, plan.ended_operators,
                                                     plan.kernels.calls,
                                                     [](OpCall const& call) { return read_kernels(call.places); })
-                                         ? run_plan(plan, args, use, vigil, result)
+                                         ? run_plan(plan, args, use, vigil, results)
                                          : uint32_t{CRUCIBLE_REPLAY_STALE};
                             });
 }
@@ -4671,12 +4748,13 @@ template <class Body>
 }
 
 ReplayStatus prepare_replay(CrucibleHandle handle, PlanPlace place, std::span<at::Tensor const> bound, uint32_t n_asked,
-                            std::span<at::Tensor const> args, at::Tensor const& returned, ForwardDraws draws) noexcept {
+                            std::span<at::Tensor const> args, std::span<at::Tensor const> returned,
+                            ForwardDraws draws) noexcept {
     ReplayStatus prepared{};
     const ReplayStatus status = enter_replay(
         handle,
-        [handle, place, bound, n_asked, args, &returned, draws, &prepared](crucible::Vigil& vigil,
-                                                                           crucible::VigilFgCtx const& fg) -> uint32_t {
+        [handle, place, bound, n_asked, args, returned, draws, &prepared](crucible::Vigil& vigil,
+                                                                          crucible::VigilFgCtx const& fg) -> uint32_t {
             return prepare_entry(vigil, fg, PlanKey{.handle = handle, .place = place},
                                  CallTensors{.bound = bound, .args = args, .n_asked = n_asked, .returned = returned},
                                  draws, prepared);
@@ -4688,11 +4766,11 @@ ReplayStatus prepare_replay(CrucibleHandle handle, PlanPlace place, std::span<at
 }
 
 ReplayStatus run_replay(CrucibleHandle handle, PlanPlace place, std::span<at::Tensor const> args, ReplayUse use,
-                        at::Tensor& result) noexcept {
+                        ReplayResults& results) noexcept {
     return enter_replay(
         handle,
-        [handle, place, args, use, &result](crucible::Vigil& vigil, crucible::VigilFgCtx const& /*fg*/) -> uint32_t {
-            return replay_entry(PlanKey{.handle = handle, .place = place}, args, use, vigil, result);
+        [handle, place, args, use, &results](crucible::Vigil& vigil, crucible::VigilFgCtx const& /*fg*/) -> uint32_t {
+            return replay_entry(PlanKey{.handle = handle, .place = place}, args, use, vigil, results);
         });
 }
 

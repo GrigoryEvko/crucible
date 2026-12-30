@@ -66,6 +66,7 @@ from torch.optim.optimizer import register_optimizer_step_post_hook
 
 from replay_pins import (ForwardTrace, NameRecorder, Refusal, RefusalReach, ReplayPins, is_error_of_session, place_of,
                          place_of_name)
+from result_form import NoFormError, ResultForm, read_result
 
 if TYPE_CHECKING:
     import torch.nn as nn
@@ -765,8 +766,9 @@ class GeneratorLoan:
 FOLLOW_DIVERGENCES_TO_EAGER = 3
 
 # The prepares in a row with the outcome OUTPUT for one input before the wrap runs
-# the calls with that input eagerly (InputHistory).  A forward that returns a tuple
-# returns one at each such call, and each verify of it would cost a traced forward.
+# the calls with that input eagerly (InputHistory).  A forward that returns a view of its
+# argument returns one at each such call, and each verify of it would cost a traced
+# forward.
 UNKNOWN_RESULTS_TO_EAGER = 3
 
 # The recorded calls with one input that came alone between two calls with one other
@@ -1600,6 +1602,92 @@ def has_same_kind(result: torch.Tensor, replayed: torch.Tensor) -> bool:
     return result is replayed or (
         result.requires_grad == replayed.requires_grad and result.is_inference() == replayed.is_inference()
         and result._is_view() == replayed._is_view() and not is_view_of_other_mode(result))
+
+
+def bases_of(tensors: tuple[torch.Tensor, ...]) -> tuple[torch.Tensor, ...]:
+    """The base of each view, and each other tensor itself."""
+    return tuple(tensor if tensor._base is None else tensor._base for tensor in tensors)
+
+
+def link_tensors(tensors: tuple[torch.Tensor, ...]) -> tuple[int, ...]:
+    """The number of the base of each tensor of a result, where each other tensor or base gets the next number.
+
+    Two results with equal numbers have the same views of the same tensors.  So a write into one tensor of a result
+    shows in the version counter of the same others.  Linear in the tensors.
+    """
+    numbers: dict[int, int] = {}
+    # The tuple holds each base, so no other object gets its id.
+    bases = bases_of(tensors)
+    return tuple(numbers.setdefault(id(part), len(numbers))
+                 for pair in zip(tensors, bases, strict=True) for part in pair)
+
+
+def splits_storage(tensors: tuple[torch.Tensor, ...]) -> bool:
+    """True when two tensors of a result share their bytes and have different bases, as h and h.detach()[:2] do.
+
+    A region holds one value for h and for h.detach(), so a replay would give both one base.  Then autograd would see a
+    write that eager hides, or miss one that eager sees.  Only plain tensors with strides count, because the prepare
+    refuses the others.  Linear in the tensors.
+    """
+    if len(tensors) < 2 or any(type(tensor) is not torch.Tensor or tensor.layout is not torch.strided
+                               for tensor in tensors):
+        return False
+    bases = bases_of(tensors)
+    owners: dict[int, int] = {}
+    return any(owners.setdefault(tensor.untyped_storage()._cdata, id(base)) != id(base)
+               for tensor, base in zip(tensors, bases, strict=True))
+
+
+def take_returned(result: Any, pins: ReplayPins,
+                  args: tuple[Any, ...]) -> tuple[ResultForm | None, tuple[Any, ...], str]:
+    """The form of what a forward returned, its tensors for the prepare, and what stands in the way of a replay for a
+    person.  The pins get the containers with no tensor for the first follow (ReplayPins.loose).
+
+    A None in the tensors stands for one that no replay gives, such as a view of another mode.  A result with no form,
+    with a list, a dict or an object that the program holds, or with two tensors that share their bytes and no base
+    (splits_storage), gives no form and one None.  Linear in the parts of the result.
+    """
+    try:
+        taken = read_result(result)
+    except NoFormError as error:
+        return None, (None,), str(error)
+    if pins.holds_container(taken.containers):
+        return None, (None,), "a list, a dict or an object that the program holds"
+    if splits_storage(taken.tensors):
+        return None, (None,), "two tensors that share their bytes and have different bases, as h and h.detach()[:2] do"
+    pins.loose = taken.loose
+    # A replay gives an argument back as the same object, so its mode does not matter.
+    given = set(map(id, args))
+    tensors = tuple(None if id(tensor) not in given and is_view_of_other_mode(tensor) else tensor
+                    for tensor in taken.tensors)
+    return taken.form, tensors, f"an object of {type(result).__name__}"
+
+
+def gives_again(result: Any, loose: tuple[Any, ...]) -> bool:
+    """True when a forward gives one of the containers that an earlier forward gave (ReplayPins.loose), so it was there
+    before the call.  Linear in the parts of the result."""
+    try:
+        found = read_result(result).loose if loose else ()
+    except NoFormError:
+        return False
+    known = set(map(id, loose))
+    return any(id(container) in known for container in found)
+
+
+def is_same_result(result: Any, form: ResultForm, replayed: Any) -> bool:
+    """True when what an eager forward returned has the form of a plan, each of its tensors has the kind and the bits of
+    the one of the replay (has_same_kind), and the tensors are views of the same ones of them (link_tensors).
+
+    replayed is what the replay module gave: the tensor for one, else a tuple of them.  Linear in the parts of the
+    result and in the bytes of the tensors.
+    """
+    try:
+        taken = read_result(result)
+    except NoFormError:
+        return False
+    replays = replayed if type(replayed) is tuple else (replayed,)
+    return (taken.form.is_same(form) and all(map(has_same_kind, taken.tensors, replays))
+            and link_tensors(taken.tensors) == link_tensors(replays) and all(map(same_bits, replays, taken.tensors)))
 
 
 # The library names of the two vessel libraries, and their build commands.
@@ -3289,7 +3377,7 @@ class _DispatchLib:
             self._replay_module = load_replay_module(path)
         return self._replay_module
 
-    def replay_prepare(self, handle: int, pins: ReplayPins, args: tuple[Any, ...], returned: Any,
+    def replay_prepare(self, handle: int, pins: ReplayPins, args: tuple[Any, ...], returned: tuple[Any, ...],
                        has_drawn: bool) -> PrepareResult:
         """Build the plan of the replayed region for the bound tensors of pins and args, and watch the state of pins.
         Each replay compares the facts of the tensors that the forward asked (pins.asked_tensors), such as their sizes.
@@ -3297,10 +3385,11 @@ class _DispatchLib:
         The Vigil followed the last forward eagerly between arm and disarm of
         the module, so each external slot of its region holds the storage of
         that forward, and the watch of the outputs holds each storage that an
-        op gave.  returned is the object that this forward returned.  The plan
-        gives the tensor of the same value, and an object that no op gave has
-        the outcome OUTPUT.  has_drawn tells whether that forward changed the
-        state of the default generator of the CPU.  The module watches the
+        op gave.  returned holds the tensors that this forward returned, each
+        one time.  The plan gives the tensors of the same values, and an object
+        that no op gave has the outcome OUTPUT.  has_drawn tells whether that
+        forward changed the state of the default generator of the CPU.  The
+        module watches the
         dicts, the globals, the types and the functions of pins, and each
         replay compares the references of its cells and its objects.  Each
         outcome other than DONE gives no plan and no watch.  The plan is an
@@ -3903,9 +3992,12 @@ class CrucibleNative:
         evaluation loop.
         A keyword argument, an argument that is no tensor and grad mode run
         the forward eagerly.  prepare_outcomes counts the outcome of each
-        prepare.  A replay returns the one value of the region that the
-        verified forward returned.  So a forward that returns a tuple, a dict,
-        a parameter or a tensor that no op of the forward gave has the outcome
+        prepare.  A replay returns the values of the region that the verified
+        forward returned, in new containers of the same form: tuples, lists,
+        dicts and objects of classes of Python, such as a dataclass, with
+        constants beside the tensors (result_form.py).  So a forward that
+        returns an object of a class of C, one that the program holds, a
+        parameter or a tensor that no op of the forward gave has the outcome
         OUTPUT and no plan, and after UNKNOWN_RESULTS_TO_EAGER of them in a
         row the calls with that input run eagerly.  So do the calls of one
         that returns a tensor that requires a gradient, or a view of a weight
@@ -4366,9 +4458,7 @@ class CrucibleNative:
                 reasons.note("known argument")
                 return result
             pins.hold_library_names(trace)
-            # A replay gives an argument back as the same object, so its mode does not matter.
-            is_given_back = any(result is argument for argument in args)
-            returned = None if not is_given_back and is_view_of_other_mode(result) else result
+            form, returned, obstacle = take_returned(result, pins, args)
             prepared = dispatch.replay_prepare(self._handle, pins, args, returned, has_drawn)
             outcome = prepared.outcome
             prepares[outcome] += 1
@@ -4376,10 +4466,12 @@ class CrucibleNative:
                 record = history.record_of(call_input)
                 record.unknown_results += 1
                 if record.unknown_results >= UNKNOWN_RESULTS_TO_EAGER:
-                    refuse(Refusal(f"the forward returns an object of {type(result).__name__}, and a replay gives one "
-                                   f"tensor of the class torch.Tensor with no attribute and no gradient, which one of "
-                                   f"its ops gave in the grad mode and the inference mode of the caller and which is "
-                                   f"no view of a weight or of an argument", reach=RefusalReach.INPUT), args)
+                    refuse(Refusal(f"the forward returns {obstacle}, and a replay gives new tuples, lists, dicts and "
+                                   f"objects of classes of Python that hold constants and tensors. Each is a tensor of "
+                                   f"the class torch.Tensor with no attribute and no gradient, which one of the ops gave "
+                                   f"in the grad mode and the inference mode of the caller and which is no view of a "
+                                   f"weight or of an argument, and no two of them are one view of one tensor",
+                                   reach=RefusalReach.INPUT), args)
             else:
                 history.note_known_result(call_input)
             if outcome in REFUSED_OP_REASONS:
@@ -4412,7 +4504,7 @@ class CrucibleNative:
                         "The pins watch each Python value that the forward read. A change that they miss gives a wrong "
                         "tensor with no error for at most %d calls, until a sampled follow finds it "
                         "(enable_region_replay)", type(model).__name__, follow.every - 1)
-                pins.plan = prepared.plan
+                pins.plan, pins.form, pins.build = prepared.plan, form, form.compile_builder()
                 planned[0] = pins
                 plan_region[0] = region
                 planned_region[0] = after.active_content_hash
@@ -4500,8 +4592,8 @@ class CrucibleNative:
             The replay runs first.  An outcome other than DONE, such as STALE
             after a write to a watched dict, is no follow: the call counts the
             outcome and verifies, as a call off the schedule does.  Else the
-            eager forward must give the bits and the kind of the replay
-            (has_same_kind), and the counts of the Vigil must say nothing
+            eager forward must give the form, the bits and the kind of the
+            replay (is_same_result), and the counts of the Vigil must say nothing
             against the plan (keeps_plan).  The Vigil also compares
             the storages that the eager forward reads with those of the
             region (run_watched), so a forward that reads another tensor with
@@ -4521,7 +4613,8 @@ class CrucibleNative:
             call, so no such replay answered one.
             """
             loan = GeneratorLoan(can_draw[0])
-            plan = planned[0].plan
+            pins = planned[0]
+            plan, form = pins.plan, pins.form
             try:
                 with loan:
                     replayed = module.follow(plan, *args)
@@ -4540,11 +4633,17 @@ class CrucibleNative:
                 refuse(Refusal("the forward draws random numbers and puts the state of the generator back, which a "
                                "replay does not do", reach=RefusalReach.MODEL), args)
                 return result
-            is_same = (isinstance(result, torch.Tensor) and has_same_kind(result, replayed)
-                       and keeps_plan(region, before, vessel.status(self._handle)))
+            if gives_again(result, pins.loose):
+                planned[0] = None
+                dispatch.replay_drop(plan)
+                refuse(Refusal("the forward returns a list, a dict or an object that was there before the call, such "
+                               "as one of a library, and a replay gives a new one", reach=RefusalReach.INPUT), args)
+                return result
+            pins.loose = ()
+            is_same = keeps_plan(region, before, vessel.status(self._handle))
             if is_same:
                 with self.unrecorded():
-                    is_same = same_bits(replayed, result)
+                    is_same = is_same_result(result, form, replayed)
             if is_same:
                 divergences_in_row[0] = 0
                 history.note_good_follow(input_of(*args))
@@ -4622,7 +4721,7 @@ class CrucibleNative:
             since_prepare[0] = calls + 1
             if type(result) is not int:
                 outcomes[done] += 1
-                return result
+                return result if pins.build is None else pins.build(result)
             if (result == ReplayOutcome.BINDING and calls != history.last_calls
                     and input_of(*args) == history.alone_input):
                 # Most calls that come alone between the usual ones end here, with no frame of run_after_refusal.  The

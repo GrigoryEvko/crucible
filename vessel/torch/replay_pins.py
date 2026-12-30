@@ -125,6 +125,8 @@ from tensor_names import (AUTOGRAD_CALLS, FACT_CALLS, FACT_FUNCTIONS, HOST_READS
 if TYPE_CHECKING:
     from torch import nn
 
+    from result_form import ResultForm
+
 # The top packages whose Python state the walk does not follow: torch, numpy,
 # the builtins and the standard library.  The pins watch the names that a forward
 # reads there (ReplayPins.hold_library_names).
@@ -1005,6 +1007,19 @@ def _module_of(function: Any) -> str:
         elif owner is not None:
             module = _class_field(owner if _is_a(owner, type) else type(owner), "__module__")
     return module if type(module) is str else ""
+
+
+def _gives_address(function: Any, first: Any) -> bool:
+    """True for a call that gives the address of an object that is no tensor: id(), and the default hash and text of an
+    object.  Linear in the bases of its class."""
+    if first is sys.monitoring.MISSING or _is_a(first, torch.Tensor):
+        return False
+    if function is hash:
+        return _find_in_class(type(first), "__hash__") is object.__hash__
+    if function is repr or function is str:
+        return (_find_in_class(type(first), "__repr__") is object.__repr__
+                and (function is repr or _find_in_class(type(first), "__str__") is object.__str__))
+    return any(function is known for known in _IDENTITY_FUNCTIONS)
 
 
 def _variable_of(function: Any, first: Any) -> contextvars.ContextVar | None:
@@ -1932,6 +1947,9 @@ class ForwardTrace:
             __getattribute__.  Another forward can see each name
         identity: The first call that gives the identity of a tensor, or
             None.  A Parameter does not count, because the pins hold its object
+        identified: Each other object whose address the program asked for
+            (_gives_address), by its id, with the first call that gave it.  The
+            pins tell whether the program holds the object
         impure_call: The first call of a program to a function that gives
             another value at each call, or None
         flag_read: The first call to a function of torch that reads a flag
@@ -1970,7 +1988,7 @@ class ForwardTrace:
     """
 
     __slots__ = ("is_active", "codes", "host_read", "refused_name", "attribute_names", "asked_tensors", "unheld_read",
-                 "reads_names", "hands_functions", "missed_names", "identity", "impure_call", "flag_read",
+                 "reads_names", "hands_functions", "missed_names", "identity", "identified", "impure_call", "flag_read",
                  "state_call", "hidden_ops", "unknown_call", "whole_call", "whole_values", "reads_inside",
                  "checks_abc", "name_readers", "error_readers", "asked_names", "reads_whole", "shows", "own_error",
                  "namespaces", "context_values",
@@ -2006,6 +2024,7 @@ class ForwardTrace:
         self.missed_names = False
         self.hands_functions = False
         self.identity: Seen | None = None
+        self.identified: dict[int, tuple[Any, Seen]] = {}
         self.impure_call: Seen | None = None
         self.flag_read: Seen | None = None
         self.state_call: Seen | None = None
@@ -2780,6 +2799,8 @@ class ForwardTrace:
                 "forward")
         if self.state_call is None and is_program:
             self._keep_state_call(code, function, first)
+        if is_program and _gives_address(function, first):
+            self.identified.setdefault(id(first), (first, self._seen(function.__name__)))
         if not is_plain or issubclass(type(first), _DIRECT_KINDS):
             self._judge_direct_read(code, offset, function, first)
         if kind is not types.FunctionType and not self.hands_functions:
@@ -3534,7 +3555,7 @@ class ReplayPins:
                  "readers", "getters",
                  "held_memos", "memos", "held_lists", "tree_tables", "lists", "has_space", "token", "probes", "read_names", "names_of",
                  "has_library_read", "ran",
-                 "libraries", "plan")
+                 "libraries", "plan", "form", "build", "loose")
 
     def __init__(self, model: nn.Module, session_hooks: frozenset[int], learned: frozenset[str] = frozenset(),
                  reads_namespaces: bool = False, ran: frozenset[types.CodeType] | None = None) -> None:
@@ -3545,6 +3566,15 @@ class ReplayPins:
         # The plan of the replay module that a prepare built with these pins, or
         # None before it.
         self.plan: Any = None
+        # The form of the result of that prepare, and the function that builds the
+        # result from the tensors of a replay.  Both are None before it, and the
+        # function is None for a result that is one tensor alone.
+        self.form: ResultForm | None = None
+        self.build: Callable[[Any], Any] | None = None
+        # The lists, the dicts and the objects with no tensor that the forward of the
+        # prepare gave.  They live up to the first follow, whose forward must give others:
+        # an object that both give was there before the call, such as one of a library.
+        self.loose: tuple[Any, ...] = ()
         self.owners: list[tuple[dict, str, Any]] = []
         # The count of the entries of each owner dict, so an added entry, such
         # as a layer appended to a Sequential, fails the check too.
@@ -3913,12 +3943,31 @@ class ReplayPins:
                 return Written(f"the closure variable {name}", name)
         return None
 
+    def _held_ids(self) -> set[int]:
+        """The ids of the dicts, the functions, the types, the lists and the objects of the pins.  Linear in them."""
+        return {*map(id, (*self.dicts, *self.functions, *self.types)),
+                *(id(rows) for held in self.held_lists for rows, _ in held.parts),
+                *(id(pin.holder) for pin in self.objects)}
+
+    def _holds_object(self, value: Any) -> bool:
+        """True when an object lives as long as the plan, so its address stays: one of the pins, a layer, a class, a
+        module, a function of C or a single object such as None.  Linear in the pins."""
+        lasting = (types.NoneType, bool, type, types.EllipsisType, types.ModuleType, types.BuiltinFunctionType)
+        return _is_a(value, lasting) or id(value) in self._held_ids().union(
+            map(id, (*self.modules, *self.attribute_dicts)))
+
+    def holds_container(self, containers: Iterable[Any]) -> bool:
+        """True when the program holds one of the lists, the dicts and the objects that a forward returned, such as an
+        attribute of the module.  A replay would give a new one in its place, and the program can compare the two with
+        "is" or write into its own one.  Linear in the pins."""
+        held = self._held_ids().union(map(id, self.attribute_dicts))
+        return any(id(container) in held for container in containers)
+
     def _holds_each(self, values: list[Any]) -> bool:
         """True when the pins hold each of some objects, so that the walk followed all that it reaches.  A tuple counts as
         its items, and a function that the forward makes holds nothing of the program.  Linear in the pins and in the
         items."""
-        held = {*map(id, (*self.dicts, *self.functions, *self.types)), *(id(rows) for held in self.held_lists for rows, _ in held.parts),
-                *(id(pin.holder) for pin in self.objects)}
+        held = self._held_ids()
         pending = list(values)
         while pending:
             value = pending.pop()
@@ -3965,6 +4014,10 @@ class ReplayPins:
         if trace.identity is not None:
             return Refusal(f"the forward asks for the identity of a tensor with {trace.identity.function}, and each "
                            f"call can bring another tensor object", trace.identity.place)
+        made = next((seen for value, seen in trace.identified.values() if not self._holds_object(value)), None)
+        if made is not None:
+            return Refusal(f"the forward asks for the identity of an object with {made.function}, and each call can "
+                           f"make another object", made.place)
         if trace.impure_call is not None:
             return Refusal(f"the forward calls {trace.impure_call.function}, which gives another value at each call",
                            trace.impure_call.place)
