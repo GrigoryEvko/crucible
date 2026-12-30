@@ -101,10 +101,16 @@ constexpr bool kHasSanitizer = false;
 // ThreadSanitizer ends its state of a thread in the last round of the destructors, so no code with instrumentation
 // can run there.  A use of the base after its hook brings the hook into the next round.  So the last use of the test
 // is two rounds before the end.
+//
+// ThreadSanitizer also keeps a trace of the events of each thread.  It ends the process when it gets no mapping for the
+// next part of a trace, which the count of the events decides.  So no case runs code with instrumentation at a limit of
+// the address space.
 #if defined(__SANITIZE_THREAD__)
 constexpr std::uint32_t kRoundsOfTest = os::kThreadExitRounds - 2;
+constexpr bool kHasTraces = true;
 #else
 constexpr std::uint32_t kRoundsOfTest = os::kThreadExitRounds;
+constexpr bool kHasTraces = false;
 #endif
 
 // qemu-user takes a limit of the address space and ignores it.
@@ -574,7 +580,11 @@ void a_start_at_the_limits_is_an_error(TestRunnerCtx const& test) {
         ::fixy::report(::fixy::Sink::Err, "[skipped] the emulator ignores a limit of the address space\n");
         return;
     }
-    // The door takes the memory of the signal stack before it asks the C library, so a sanitizer sees no refusal.
+    if constexpr (kHasTraces) {
+        ::fixy::report(::fixy::Sink::Err, "[skipped] the trace of a thread cannot grow at the limit\n");
+        return;
+    }
+    // The door takes the memory of the signal stack before it asks the C library, so AddressSanitizer sees no refusal.
     in_a_child(test, [&test](fp::ForkedChild const& forked) noexcept {
         refuse_a_start_at_a_limit(test, [&test, &forked] noexcept {
             CRUCIBLE_TEST_ASSERT(test, fp::limit_address_space(test, forked, core::ByteCount{std::size_t{0}}).is_ok());
