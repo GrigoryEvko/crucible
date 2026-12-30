@@ -41,7 +41,15 @@
 //     different channel, because a pole states no priority.  The watch ends the process
 //     before such a wait (the order of the waits of fixy/session/Watch.h).  A step that
 //     finds its item or its room does not wait, so a thread can run two sessions while
-//     no step waits.
+//     no step waits.  A stop test does not lift this rule, because it can stay silent.
+//     No pole has a way to state a priority, because one number would not help.  A
+//     thread that receives from one channel and sends into another one waits on each
+//     while it holds the other, and no order of two numbers lets both waits pass.  A
+//     priority would only move the refusal from the first empty input to the first full
+//     output, and a test with few items never fills one.  Such a thread is a stage: it
+//     takes the two ends with no session (fixy/channels/StageEndpointBridge.h).  The
+//     edges of the graph of a pipeline run forward, so its waits close no cycle
+//     (the marked system of fixy/concurrent/StageNet.h).
 //   - try_send of an endpoint over a merge producer answers only true or false.  After
 //     the close of the consumer it says false for ever and tells no reason.  A caller
 //     that must learn the close takes the session or the producer out of the endpoint.
