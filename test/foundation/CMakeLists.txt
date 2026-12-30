@@ -5629,6 +5629,10 @@ foundation_neg_compile_test(neg_alloc_epoch_arena_mint_budget_of_zero_bytes
   "call to non-.constexpr. function .void foundation::alloc::detail::epoch_budget_must_be_above_zero_and_at_most_one_tebibyte\\(\\)."
   "call to consteval function .foundation::alloc::detail::budget_bytes_of_<Owner::Scratch>\\(\\). is not a constant expression"
   "budget_bytes_of_\\(\\) \\[with Tag = Owner::Scratch; std::size_t = long unsigned int\\]. called in a constant expression")
+# The memory that an owner took first goes only into an arena of its tag.
+foundation_neg_compile_test(neg_alloc_epoch_arena_mint_memory_of_another_tag
+  "no matching function for call to .mint_epoch_arena<Owner::Large>\\([^\\n]*EpochBacking<Owner::Small>"
+  "cannot convert [^\\n]*EpochBacking<Owner::Small>[^\\n]* to type .foundation::alloc::EpochBacking<Owner::Large>&&.")
 foundation_neg_compile_test(neg_core_bump_arena_cross_family
   "conversion from .Ref<\\[...\\],Family>. to non-scalar type .Ref<\\[...\\],Other>. requested"
   "neg_core_bump_arena_cross_family\\.cpp:[0-9]+:[0-9]+: error")

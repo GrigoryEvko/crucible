@@ -37,6 +37,8 @@
 //   LiveList          prefix                   none                            owns         storage_stays   agrees
 //   BumpArena         Ref and ArenaRun of make none                            owns         storage_stays   agrees
 //   EpochArena        nothing: with_epoch      the end of an epoch             owns         capture_gate    agrees
+//   EpochBacking      nothing                  none (the mint of an arena      owns         no_borrow       agrees
+//                                              takes an rvalue)
 //   UniqueValue       nothing: value() copies  none                            none         no_borrow       agrees
 //   HeapBitSet        nothing: with_keys       none (each change writes in     none         flow_kind       agrees
 //                                              place)
@@ -220,6 +222,7 @@ using Segments = SegmentList<int>;
 using Live = LiveList<int, ::foundation::SoleWriterProof<LogWriter, AppendRole>>;
 using Arena = BumpArena<Family>;
 using Epochs = ::foundation::alloc::EpochArena<Member>;
+using Backing = ::foundation::alloc::EpochBacking<Member>;
 using Unique = UniqueValue<int>;
 using Bits = HeapBitSet<BitTag>;
 using Boxed = Box<int>;
@@ -395,6 +398,11 @@ static_assert(holds_row<Arena>(LendClass::gives_out, StorageMark::owns_its_stora
 static_assert(!GivesBorrowOut<Epochs>);
 static_assert(holds_row<Epochs>(LendClass::lends_in_body, StorageMark::owns_its_storage, LendStep::capture_gate,
                                 LendRule::agrees));
+
+// An EpochBacking gives no borrow of the memory that it holds, so no step applies.
+static_assert(!GivesBorrowOut<Backing>);
+static_assert(holds_row<Backing>(LendClass::gives_nothing, StorageMark::owns_its_storage, LendStep::no_borrow,
+                                 LendRule::agrees));
 
 // A UniqueValue gives a copy of its value and no borrow, so no step applies.
 static_assert(!GivesBorrowOut<Unique>);
@@ -621,9 +629,9 @@ template <class... Owners>
 struct LendRoster final {};
 using Roster = LendRoster<Words, Heap, Masked, FixedHeap, Frozen, Characters, KeyedWords, KeyedTable, KeyedLine,
                           KeyedHeapLine, List, Map, Bytes, AnyBytes, Small, Grown, Seated, Segments, Live, Arena,
-                          Epochs, Unique, Bits, Boxed, Holed, Line, Table, PlainOption, NicheOption, OwningOption,
-                          EmptiedOption, PlainResult, OwningResult, Sum, Frame, Windows, Parcel, Unwritten, KeyedBlock,
-                          Chunks, Span, NodeSpanOwner, UnwrittenSpanOwner, Region>;
+                          Epochs, Backing, Unique, Bits, Boxed, Holed, Line, Table, PlainOption, NicheOption,
+                          OwningOption, EmptiedOption, PlainResult, OwningResult, Sum, Frame, Windows, Parcel,
+                          Unwritten, KeyedBlock, Chunks, Span, NodeSpanOwner, UnwrittenSpanOwner, Region>;
 
 // The count of the owner states of the home namespace that no owner of the
 // roster covers.  An owner of the roster with no state on OwnerCore counts as

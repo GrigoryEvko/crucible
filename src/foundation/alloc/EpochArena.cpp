@@ -34,19 +34,26 @@ namespace {
     return core::side_as<os::side::RangeStart>(core::ByteCount{offset});
 }
 
-// Commits the first bytes of the reservation, or ends the process.  A commit
-// of a prefix that holds a committed part changes no access of that part.
-[[nodiscard]] os::CommittedRange commit_prefix_(os::Reservation& reservation, std::size_t bytes) noexcept {
+// Commits the first bytes of the reservation.  A commit of a prefix that holds a
+// committed part changes no access of that part.
+[[nodiscard]] core::Result<os::CommittedRange, os::Errno> try_commit_prefix_(os::Reservation& reservation,
+                                                                             std::size_t bytes) noexcept {
     os::ReservedRange const prefix = reservation.range(range_start_(0), core::ByteCount{bytes})
                                          .expect("a prefix of whole pages of the reservation lies inside it");
-    return reservation.commit(prefix).match(
-        [](os::CommittedRange committed) noexcept { return committed; },
-        [bytes](os::Errno error) noexcept -> os::CommittedRange {
-            core::fatal("the host refused the commit of {} bytes of an epoch arena, with {}.  Raise the limit of "
-                        "committed memory of the host (vm.overcommit_memory or the commit limit), or lower the "
-                        "budget of the tag of the arena.",
-                        bytes, core::enum_name_text(error));
-        });
+    return reservation.commit(prefix);
+}
+
+// The same commit, or the end of the process.
+[[nodiscard]] os::CommittedRange commit_prefix_(os::Reservation& reservation, std::size_t bytes) noexcept {
+    return try_commit_prefix_(reservation, bytes)
+        .match([](os::CommittedRange committed) noexcept { return committed; },
+               [bytes](os::Errno error) noexcept -> os::CommittedRange {
+                   core::fatal(
+                       "the host refused the commit of {} bytes of an epoch arena, with {}.  Raise the limit of "
+                       "committed memory of the host (vm.overcommit_memory or the commit limit), or lower the "
+                       "budget of the tag of the arena.",
+                       bytes, core::enum_name_text(error));
+               });
 }
 
 }  // namespace
@@ -69,20 +76,24 @@ EpochCore::EpochCore(os::Reservation&& reservation, os::CommittedRange committed
     os::poison_bytes(base_, committed_);
 }
 
-EpochCore EpochCore::open_(std::size_t budget, std::size_t first_step) noexcept {
-    core::Result<os::Reservation, os::Errno> reserved =
-        os::reserve(core::ByteCount{budget}, os::ReserveAlignment::page);
-    if (reserved.is_err()) [[unlikely]] {
-        core::fatal("the host refused a reservation of {} bytes of address space for an epoch arena, with {}.  "
-                    "Raise the address-space limit of the process (ulimit -v), or lower the budget of the tag of the "
-                    "arena.",
-                    budget, core::enum_name_text(reserved.err().expect("the test above found the error")));
-    }
-    os::Reservation reservation = std::move(reserved).expect("the test above found the reservation");
+core::Result<EpochPages, os::Errno> EpochCore::try_map_(std::size_t budget, std::size_t first_step) noexcept {
+    CRUCIBLE_TRY(reservation, os::reserve(core::ByteCount{budget}, os::ReserveAlignment::page));
     std::size_t const page = reservation.page_size().raw();
     std::size_t const step = core::min(round_up_(first_step, page), reservation.size().raw());
-    os::CommittedRange const committed = commit_prefix_(reservation, step);
-    return EpochCore{std::move(reservation), committed};
+    CRUCIBLE_TRY(committed, try_commit_prefix_(reservation, step));
+    return EpochPages{.reservation = std::move(reservation), .committed = committed};
+}
+
+EpochPages EpochCore::map_(std::size_t budget, std::size_t first_step) noexcept {
+    core::Result<EpochPages, os::Errno> mapped = try_map_(budget, first_step);
+    if (mapped.is_err()) [[unlikely]] {
+        core::fatal("the host refused a reservation of {} bytes of address space for an epoch arena, or the commit of "
+                    "its first {} bytes, with {}.  Raise the address-space limit of the process (ulimit -v) or the "
+                    "limit of committed memory of the host (vm.overcommit_memory), or lower the budget of the tag of "
+                    "the arena.",
+                    budget, first_step, core::enum_name_text(mapped.err().expect("the test above found the error")));
+    }
+    return std::move(mapped).expect("the test above found the pages");
 }
 
 std::uint8_t* EpochCore::bump_slow_(std::size_t aligned, std::size_t bytes) noexcept {

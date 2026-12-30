@@ -18,12 +18,14 @@
 #include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/SmallList.h>
+#include <foundation/core/Storage.h>
 #include <foundation/effects/Effect.h>
 
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <fixy/check/Property.h>
 
+#include "limited_child.h"
 #include "property_main.h"
 
 #include <cstddef>
@@ -796,6 +798,63 @@ struct PageScratch {
     EpochArena<Arena> arena = ::foundation::alloc::mint_epoch_arena<Arena>(Bytes{4096});
 };
 
+// The owner of an epoch arena that takes its memory first.  The budget is more than the
+// room of a child with a limit.
+struct LargeScratch {
+    struct[[= ::foundation::brand::arena_member_brand{}]] Arena final {
+        static consteval ::foundation::core::ByteCount epoch_budget() noexcept {
+            return ::foundation::core::ByteCount{4 * ::crucible::test::kChildMargin};
+        }
+    };
+    EpochArena<Arena> arena;
+
+    explicit LargeScratch(::foundation::alloc::EpochBacking<Arena>&& backing) noexcept
+        : arena{::foundation::alloc::mint_epoch_arena(std::move(backing))} {}
+};
+
+// An arena of memory that its owner took first gives runs as each other arena.  A host
+// that refuses the memory gives its error to the owner, and the process goes on.
+void test_epoch_arena_of_a_backing(::fixy::TestRunnerCtx const& test) {
+    using LargeEpoch = Epoch<EpochOf<LargeScratch::Arena>>;
+    LargeScratch scratch{
+        ::foundation::alloc::try_back_epoch_arena<LargeScratch::Arena>(Bytes{4096}).expect("the host has the room")};
+    CRUCIBLE_FATAL_INVARIANT(scratch.arena.committed_bytes() != 0);
+    CRUCIBLE_FATAL_INVARIANT(scratch.arena.reserved_bytes() >= LargeScratch::Arena::epoch_budget().raw());
+    bool const is_run = scratch.arena.with_epoch([](LargeEpoch& epoch) noexcept {
+        return epoch.array(::foundation::effects::testing::test().alloc, 1, std::byte{0}).is_ok();
+    });
+    CRUCIBLE_FATAL_INVARIANT(is_run);
+    ::crucible::test::require_clean_exit(
+        test, ::crucible::test::run_under_limit(test, [&test] noexcept {
+            CRUCIBLE_TEST_ASSERT(test, ::foundation::alloc::try_back_epoch_arena<LargeScratch::Arena>(Bytes{4096})
+                                           .err()
+                                           .is_some_and([](::foundation::os::Errno error) noexcept {
+                                               return error == ::foundation::os::Errno::enomem;
+                                           }));
+        }));
+}
+
+// Makes the arenas of two names of one memory.  The two names are two parameters, so no
+// rule sees one name.
+void make_two_arenas(::foundation::alloc::EpochBacking<LargeScratch::Arena>& first,
+                     ::foundation::alloc::EpochBacking<LargeScratch::Arena>& second) noexcept {
+    LargeScratch const kept{std::move(first)};
+    LargeScratch const refused{std::move(second)};
+}
+
+// Memory that a move emptied makes no arena.
+void test_epoch_arena_refuses_an_emptied_backing(::fixy::TestRunnerCtx const& test) {
+    constexpr ::foundation::core::TextView kText = "an epoch arena takes memory that an EpochBacking holds";
+    ::fixy::check::expect_dies(
+        test,
+        [] noexcept {
+            auto backing = ::foundation::alloc::try_back_epoch_arena<LargeScratch::Arena>(Bytes{4096})
+                               .expect("the host has the room");
+            make_two_arenas(backing, backing);
+        },
+        kText);
+}
+
 // A run past the budget of the tag gives EpochFull with the bytes of the run
 // and the bytes that the epoch gave out, and it takes no byte.  So the run
 // after the refusals stands where the second run of a plain epoch stands.  A
@@ -984,6 +1043,8 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, PropertyPl
     test_set_limit_gives_back_the_pages_above_it();
     test_long_run_keeps_its_steps();
     test_plan_takes_the_first_bytes_of_each_epoch();
+    test_epoch_arena_of_a_backing(test);
+    test_epoch_arena_refuses_an_emptied_backing(test);
     test_run_past_the_budget_gives_epoch_full();
     test_partition_plan_in_an_epoch_keeps_its_refusal();
     test_block_size_stays_above_zero();

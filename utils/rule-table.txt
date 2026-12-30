@@ -1105,11 +1105,14 @@ witness <foundation/core/IoTag.h> private | foundation::core::Nondet | foundatio
 # tag, so that construction stands in an operand of sizeof.  An epoch lives
 # in the frame of with_epoch, which builds it from the core of the arena, so
 # a forger with no core gets no epoch.  The core of an epoch arena takes its
-# reservation only from open_, so a forger with a reservation gets no core.
+# reservation only from map_ and try_map_, so a forger with a reservation gets
+# no core.  The memory of an arena takes its pages only from
+# try_back_epoch_arena, so a forger with pages gets no memory of a tag.
 # A slot of a plan takes its place only from with_epoch, so a forger with a
 # pointer gets no slot.
 witness <foundation/core/BumpArena.h> private | foundation::core::BumpArena<forge::arena> | foundation::core::BumpArena<forge::arena>{forge::rvalue<foundation::core::ArenaBlockSize>()}
 witness <foundation/alloc/EpochArena.h> private | foundation::alloc::EpochArena<forge::owner::arena> | sizeof(foundation::alloc::EpochArena<forge::owner::arena>{forge::rvalue<foundation::core::ArenaBlockSize>()})
+witness <foundation/alloc/EpochArena.h> private | foundation::alloc::EpochBacking<forge::owner::arena> | foundation::alloc::EpochBacking<forge::owner::arena>{forge::rvalue<foundation::alloc::detail::EpochPages>()}
 witness <foundation/alloc/EpochArena.h> no-match | foundation::alloc::Epoch<foundation::alloc::EpochOf<forge::owner::arena>> | foundation::alloc::Epoch<foundation::alloc::EpochOf<forge::owner::arena>>{}
 witness <foundation/alloc/EpochArena.h> deleted | foundation::alloc::EpochCoreDoor | foundation::alloc::EpochCoreDoor{}
 witness <foundation/alloc/EpochArena.h> private | foundation::alloc::detail::EpochCore | foundation::alloc::detail::EpochCore{forge::rvalue<foundation::os::Reservation>(), forge::rvalue<foundation::os::CommittedRange>()}

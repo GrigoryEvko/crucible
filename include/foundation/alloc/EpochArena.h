@@ -21,6 +21,11 @@
 //   mint_epoch_arena<Tag>(first_step)  an EpochArena<Tag> of a member tag with
 //                                      a budget.  It reserves the budget and
 //                                      commits the first step
+//   try_back_epoch_arena<Tag>(first_step)
+//                                      the memory of such an arena, an
+//                                      EpochBacking, or the refusal of the host
+//   mint_epoch_arena<Tag>(std::move(backing))
+//                                      the arena of that memory
 //   arena.with_epoch(body)             calls body with the Epoch of a new
 //                                      epoch, and then ends each byte that the
 //                                      epoch gave out
@@ -67,6 +72,11 @@
 //   gives the refusal back to its caller and the epoch ends as before.  The
 //   budget of a tag bounds each epoch of its arenas, so an owner states the
 //   bound of its work in the type of its tag.
+//
+//   A host that refuses the reservation or a commit ends the process.  An owner
+//   that goes on after a refusal takes the memory first (try_back_epoch_arena), and
+//   it mints the arena of the EpochBacking.  So each arena has its memory, and no
+//   arena stands for a refusal.  The commit of a later step still ends the process.
 //
 // Plans
 //   An epoch gives an object only through a slot of its plan.  with_epoch of
@@ -139,6 +149,7 @@
 #include <foundation/Brand.h>
 #include <foundation/Linear.h>
 #include <foundation/NoObject.h>
+#include <foundation/contracts/Pre.h>
 #include <foundation/core/ArenaTag.h>
 #include <foundation/core/BumpArena.h>
 #include <foundation/core/CaptureStore.h>
@@ -293,6 +304,9 @@ template <EpochPlanList Plan>
 
 template <EpochBudgetTag Tag>
 class EpochArena;
+
+template <EpochBudgetTag Tag>
+class EpochBacking;
 
 // The brand of the bytes of the epochs of an EpochArena<Tag>.  The
 // annotation epoch_brand marks it for the rule brand-escape.
@@ -449,6 +463,13 @@ template <EpochBudgetTag Tag, EpochPlanList Plan>
 // move left empty.
 [[noreturn, gnu::cold]] void refuse_empty_epoch_slot_() noexcept;
 
+// The pages of an epoch arena: the reservation of its budget, and the committed first
+// step.
+struct EpochPages final {
+    os::Reservation reservation;
+    os::CommittedRange committed;
+};
+
 // The state of an epoch arena and its cold bodies (memory above): the
 // reservation, its committed prefix, and the bump of the open epoch.  Only
 // EpochArena and Epoch reach it.  The arena owns its reservation, and no door
@@ -478,12 +499,17 @@ private:
     friend class ::foundation::alloc::Epoch;
 
     EpochCore(os::Reservation&& reservation, os::CommittedRange committed) noexcept;
+    explicit EpochCore(EpochPages&& pages) noexcept
+        : EpochCore{static_cast<os::Reservation&&>(pages.reservation), pages.committed} {}
 
-    // The core of a reservation of budget bytes, with first_step bytes of it
-    // committed.  A host that refuses the reservation or the commit ends the
-    // process, as an allocation that the host refuses does.  Complexity: two
-    // calls of the kernel.
-    [[nodiscard]] static EpochCore open_(std::size_t budget, std::size_t first_step) noexcept;
+    // A reservation of budget bytes, with first_step bytes of it committed.
+    // Complexity: two calls of the kernel.
+    [[nodiscard]] static core::Result<EpochPages, os::Errno> try_map_(std::size_t budget,
+                                                                      std::size_t first_step) noexcept;
+
+    // The same pages.  A host that refuses them ends the process, as an allocation
+    // that the host refuses does.
+    [[nodiscard]] static EpochPages map_(std::size_t budget, std::size_t first_step) noexcept;
 
     // count copies of fill in new bytes, at the alignment of T, as a run of
     // the brand.  A count of zero gives the empty run and takes no bytes.  A
@@ -890,9 +916,44 @@ struct EpochArenaDoor final : ::foundation::NoObject<EpochArenaDoor> {
     [[nodiscard]] static EpochArena<Tag> open(core::ArenaBlockSize first_step) noexcept {
         return EpochArena<Tag>{first_step};
     }
+    template <EpochBudgetTag Tag>
+    [[nodiscard]] static EpochArena<Tag> open(EpochBacking<Tag>&& backing) noexcept {
+        return EpochArena<Tag>{static_cast<detail::EpochPages&&>(backing.pages_)};
+    }
+    template <EpochBudgetTag Tag>
+    [[nodiscard]] static core::Result<EpochBacking<Tag>, os::Errno> try_back(core::ArenaBlockSize first_step) noexcept {
+        CRUCIBLE_TRY(pages, EpochArena<Tag>::try_map_(first_step));
+        return EpochBacking<Tag>{static_cast<decltype(pages)&&>(pages)};
+    }
 };
 
 }  // namespace detail
+
+// The memory of an epoch arena of the tag that no arena holds yet: the reservation of
+// the budget, and its committed first step.  Only try_back_epoch_arena makes one.  Its
+// end gives the memory back.  It states owns_its_storage{} of foundation/core/Owner.h,
+// because no door of it stores a pointer that a caller gives.
+template <EpochBudgetTag Tag>
+class [[nodiscard]][[= core::owns_its_storage{}]] EpochBacking final {
+public:
+    EpochBacking(EpochBacking&&) noexcept = default;
+    EpochBacking(EpochBacking const&) = delete("the memory of an arena has one owner: a copy would unmap it two times");
+    EpochBacking& operator=(EpochBacking const&) = delete("the memory of an arena has one owner");
+    EpochBacking& operator=(EpochBacking&&) = delete("the memory of an arena goes into one arena, and into no other "
+                                                     "object");
+    ~EpochBacking() = default;
+
+    // The bytes of the reservation: the budget, rounded up to whole pages, or zero after
+    // a move.
+    [[nodiscard]] core::ByteCount reserved_bytes() const noexcept { return pages_.reservation.size(); }
+
+private:
+    friend struct detail::EpochArenaDoor;
+
+    explicit EpochBacking(detail::EpochPages&& pages) noexcept : pages_{static_cast<detail::EpochPages&&>(pages)} {}
+
+    detail::EpochPages pages_;
+};
 
 // An arena of a member tag with a budget whose bytes live in epochs (memory
 // above).  It cannot copy or move.  Only the door builds it.
@@ -1013,7 +1074,13 @@ private:
     // The arena of the budget of the tag, with first_step bytes committed.
     // The budget is a constant, so a budget out of range does not compile.
     explicit EpochArena(core::ArenaBlockSize first_step) noexcept
-        : core_{detail::EpochCore::open_(detail::budget_bytes_of_<Tag>(), first_step.bytes().raw())} {}
+        : EpochArena{detail::EpochCore::map_(detail::budget_bytes_of_<Tag>(), first_step.bytes().raw())} {}
+    explicit EpochArena(detail::EpochPages&& pages) noexcept : core_{static_cast<detail::EpochPages&&>(pages)} {}
+
+    [[nodiscard]] static core::Result<detail::EpochPages, os::Errno>
+    try_map_(core::ArenaBlockSize first_step) noexcept {
+        return detail::EpochCore::try_map_(detail::budget_bytes_of_<Tag>(), first_step.bytes().raw());
+    }
 
     // Calls body with the epoch and the slot of each type of the plan, at its
     // constant offset in block.  Each slot is a constant place, so the order
@@ -1039,6 +1106,26 @@ template <class Tag, class... Refused>
     requires EpochBudgetTag<Tag> && (sizeof...(Refused) == 0)
 [[nodiscard]] EpochArena<Tag> mint_epoch_arena(core::ArenaBlockSize first_step) noexcept {
     return detail::EpochArenaDoor::open<Tag>(first_step);
+}
+
+// The memory of an arena of the tag, with first_step bytes committed, or the refusal of
+// the host (Memory above).  The caller goes on after a refusal, and it mints the arena
+// of the memory.  Complexity: two calls of the kernel.
+template <class Tag, class... Refused>
+    requires EpochBudgetTag<Tag> && (sizeof...(Refused) == 0)
+[[nodiscard]] core::Result<EpochBacking<Tag>, os::Errno>
+try_back_epoch_arena(core::ArenaBlockSize first_step) noexcept {
+    return detail::EpochArenaDoor::try_back<Tag>(first_step);
+}
+
+// The arena of memory that try_back_epoch_arena gave for the tag.  The memory of another
+// tag does not compile, and memory that a move emptied ends the process.
+template <class Tag, class... Refused>
+    requires EpochBudgetTag<Tag> && (sizeof...(Refused) == 0)
+[[nodiscard]] EpochArena<Tag> mint_epoch_arena(EpochBacking<Tag>&& backing) noexcept {
+    CRUCIBLE_PRE_MSG(backing.reserved_bytes() != core::ByteCount{0},
+                     "an epoch arena takes memory that an EpochBacking holds, and a move emptied this one");
+    return detail::EpochArenaDoor::open<Tag>(static_cast<EpochBacking<Tag>&&>(backing));
 }
 
 }  // namespace foundation::alloc

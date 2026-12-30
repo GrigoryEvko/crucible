@@ -107,6 +107,11 @@
       "constructor": "(?<!~)\\bEpochArena\\("
     },
     {
+      "name": "neg_witness_alloc_epochbacking_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bEpochBacking\\("
+    },
+    {
       "name": "neg_witness_alloc_epochcoredoor_direct_construction",
       "reason": "use of deleted function",
       "constructor": "(?<!~)\\bEpochCoreDoor\\("
@@ -3581,6 +3586,10 @@
     },
     {
       "type": "foundation::alloc::EpochArena<forge::owner::arena>",
+      "header": "foundation/alloc/EpochArena.h"
+    },
+    {
+      "type": "foundation::alloc::EpochBacking<forge::owner::arena>",
       "header": "foundation/alloc/EpochArena.h"
     },
     {
