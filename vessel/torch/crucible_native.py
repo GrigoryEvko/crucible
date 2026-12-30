@@ -3394,7 +3394,8 @@ class _DispatchLib:
         under it.  The option RECORD sets the TLS mode RECORD and the TLS
         context of this thread to the Vigil.  A failed open undoes each step
         before the step that failed, so it leaves no live Vigil and no TLS
-        state.
+        state.  An error of a signal handler after the call closes the session
+        again, because no caller has its block.
 
         Raises:
             CrucibleHandleError: If the create of the Vigil or a step after it
@@ -3406,8 +3407,13 @@ class _DispatchLib:
         """
         # The block keeps a reference to the record, so the record lives as long as the block.
         session = CrucibleSession(options=options, configuration=ctypes.pointer(configuration_of(os.environ)))
-        status = self._lib.crucible_dispatch_open_session(ctypes.byref(session))
-        self._check(status, f"crucible_dispatch_open_session (the step {SessionStep(session.step).name})")
+        try:
+            status = self._lib.crucible_dispatch_open_session(ctypes.byref(session))
+            self._check(status, f"crucible_dispatch_open_session (the step {SessionStep(session.step).name})")
+        except BaseException:
+            if session.handle:
+                self.close_session(session)
+            raise
         return session
 
     def close_session(self, session: CrucibleSession) -> None:
@@ -3794,24 +3800,23 @@ class CrucibleNative:
         self._handle = self._session.handle
 
         # From here the Vigil exists and owns a background thread, so every
-        # later step that can fail has to give it back.
+        # later step that can fail has to give it back.  A signal handler can
+        # raise an error after each call, so no call stands before the try.
         try:
             # Enable DispatchKey::Crucible in this thread
-            import torch._C as _C
-            _C._dispatch_tls_set_dispatch_key_included(
-                self._dispatch_key, True)
+            torch._C._dispatch_tls_set_dispatch_key_included(self._dispatch_key, True)
 
             self._wrap_tensor_backward()
             self._step_hook = register_optimizer_step_post_hook(self._mark_step)
+            self._thread = threading.get_ident()
+            self._active = True
+
+            if self._verbose:
+                log.info("[crucible] native dispatch active, vigil=%#x", self._handle)
         except BaseException:
+            self._active = False
             self._teardown()
             raise
-
-        self._thread = threading.get_ident()
-        self._active = True
-
-        if self._verbose:
-            log.info("[crucible] native dispatch active, vigil=%#x", self._handle)
 
         return self
 
@@ -3820,18 +3825,32 @@ class CrucibleNative:
         self.detach()
 
     def detach(self) -> None:
-        """Take the recorder off the runtime.  Safe to call more than once."""
+        """Take the recorder off the runtime.  Safe to call more than once.
+
+        A signal handler can raise an error in each step of the teardown, such
+        as KeyboardInterrupt.  The teardown then runs again from its first step
+        before the error goes on, so the session leaves nothing behind.  An
+        error before the first step leaves the session active, and the next
+        call ends it.
+        """
         if not self._active:
             return
-        self._active = False
-        self._teardown()
+        try:
+            self._teardown()
+        except BaseException:
+            self._teardown()
+            raise
+        finally:
+            self._active = False
 
     def _teardown(self) -> None:
         """Undo each step of the activation, in the reverse order.
 
         A process that attached and detached is left as it was found.  Every
         step is written to be safe on a half-built controller, because the
-        activation calls this when one of its own steps fails.
+        activation calls this when one of its own steps fails.  Every step is
+        safe to run again too, and it drops its note of a change only after it
+        gave the change back.
         """
         self._release_python_state()
         self._close_session()
@@ -3846,12 +3865,7 @@ class CrucibleNative:
         """
         # Disable dispatch key (stops fallback from firing)
         if self._dispatch_key is not None:
-            try:
-                import torch._C as _C
-                _C._dispatch_tls_set_dispatch_key_included(
-                    self._dispatch_key, False)
-            except Exception:
-                pass
+            torch._C._dispatch_tls_set_dispatch_key_included(self._dispatch_key, False)
 
         # Restore the engine before anything else can observe it.  A
         # session that left the guard armed would change the backward
@@ -4982,7 +4996,6 @@ class CrucibleNative:
 
     def _drop_session_forward(self, entry: SessionForward) -> None:
         """Give the model of entry its forward back, and end the plan of entry when it has one."""
-        self._session_forwards = [held for held in self._session_forwards if held() is not entry]
         entry.has_ended[0] = True
         entry.remove()
         if entry.planned is not None and entry.planned[0] is not None:
@@ -4990,6 +5003,7 @@ class CrucibleNative:
             entry.planned[0] = None
             if self._dispatch is not None:
                 self._dispatch.replay_drop(plan)
+        self._session_forwards = [held for held in self._session_forwards if held() is not entry]
 
     def _restore_forwards(self) -> None:
         """Give each model of the session its forward back, and end each plan.
@@ -5070,14 +5084,14 @@ class CrucibleNative:
                 finally:
                     after()
 
-        torch.Tensor.backward = backward  # type: ignore[method-assign]
         self._tensor_backward = original
+        torch.Tensor.backward = backward  # type: ignore[method-assign]
 
     def _restore_tensor_backward(self) -> None:
         """Put the runtime's own Tensor.backward back."""
-        original, self._tensor_backward = self._tensor_backward, None
-        if original is not None:
-            torch.Tensor.backward = original  # type: ignore[method-assign]
+        if self._tensor_backward is not None:
+            torch.Tensor.backward = self._tensor_backward  # type: ignore[method-assign]
+            self._tensor_backward = None
 
     @property
     def serialised_backward_windows(self) -> int:
@@ -5413,9 +5427,9 @@ class CrucibleNative:
 
     def _disarm_backward_serialisation(self) -> None:
         """Give the backward pass its worker threads back."""
-        guard, self._mt_guard = self._mt_guard, None
-        if guard is not None:
-            guard.__exit__(None, None, None)
+        if self._mt_guard is not None:
+            self._mt_guard.__exit__(None, None, None)
+            self._mt_guard = None
 
     @property
     def backward_serialised(self) -> bool:

@@ -25,6 +25,11 @@ ends only the child:
               clears the TLS state.  An op between the two runs eagerly: the
               replay does not diverge, while the same op with the key on
               diverges it.  After the close, the op runs eagerly too
+    interrupted
+              an error at each place of the start and of the end of a session
+              where Python can run a signal handler leaves no part of the
+              session behind: no wrap, no hook, no key, no TLS state and no
+              live Vigil
 
 Usage:
     python test_session_lifecycle.py
@@ -194,6 +199,80 @@ print(f"the handle is stale after the close: {is_stale(lambda: ctx._live_vessel(
 print("the child ended", flush=True)
 """
 
+INTERRUPTED = PRELUDE + """
+import torch.optim.optimizer as optimizers
+from crucible_native import attach
+
+class Stop(Exception):
+    pass
+
+# The functions of the start and of the end of a session.  Python runs a signal handler at the start of a function and
+# after a call of a function of C.
+PARTS = frozenset({"attach", "bind", "track_modules", "open_session", "_check", "check_handle_status", "close_session",
+                   "_wrap_tensor_backward", "_teardown", "_release_python_state", "_close_session", "_mark_step",
+                   "_disarm_backward_serialisation", "_restore_tensor_backward", "_restore_forwards", "_remove_hooks",
+                   "_drop_session_forward", "_live_forwards", "__enter__", "__exit__", "detach"})
+# The steps that each start and each end of a session runs.  An error must come in each one.
+STEPS = frozenset({"open_session", "__enter__", "_wrap_tensor_backward", "detach", "_teardown", "_release_python_state",
+                   "_restore_tensor_backward", "_close_session", "close_session"})
+BACKWARD = torch.Tensor.backward
+KEY = torch._C.DispatchKey.Crucible
+left = [0]
+reached = set()
+model = torch.nn.Sequential(torch.nn.Linear(4, 4), torch.nn.ReLU())
+dispatch = _DispatchLib()
+
+def raise_at_the_place(frame, event, _value):
+    if event in ("call", "c_return") and frame.f_code.co_name in PARTS:
+        left[0] -= 1
+        if left[0] == 0:
+            reached.add(frame.f_code.co_name)
+            raise Stop
+
+def open_on_a_thread(refused):
+    try:
+        dispatch.close_session(dispatch.open_session(0))
+    except Exception as error:
+        refused.append(type(error).__name__)
+
+def leftovers():
+    refused = []
+    run_on_a_thread(lambda: open_on_a_thread(refused))
+    found = {
+        "a wrapped Tensor.backward": torch.Tensor.backward is not BACKWARD,
+        "the dispatch key": torch._C._dispatch_tls_is_dispatch_key_included(KEY),
+        "the TLS mode": dispatch.get_mode() != TlsMode.INACTIVE,
+        "the TLS context": dispatch._lib.crucible_dispatch_get_tls_context() != 0,
+        "a forward of the session": "forward" in vars(model),
+        "a scope hook": any(module._forward_pre_hooks for module in model.modules()),
+        "a step hook": bool(optimizers._global_optimizer_post_hooks),
+        f"a live Vigil {refused}": bool(refused),
+    }
+    return [name for name, is_left in found.items() if is_left]
+
+place, is_stopped, problems = 0, True, []
+while is_stopped and place < 2000:
+    place, is_stopped, session = place + 1, False, None
+    left[0] = place
+    sys.setprofile(raise_at_the_place)
+    try:
+        session = attach(model)
+        session.detach()
+    except Stop:
+        is_stopped = True
+    finally:
+        sys.setprofile(None)
+    if session is not None:
+        session.detach()
+    if left_behind := leftovers():
+        problems.append((place, left_behind))
+        print(f"an error at the place {place} leaves {left_behind}", flush=True)
+        break
+print(f"the steps with no error: {sorted(STEPS - reached)}", flush=True)
+print(f"no error leaves a part of the session: {not problems}", flush=True)
+print("the child ended", flush=True)
+"""
+
 
 def run_child(code: str) -> subprocess.CompletedProcess[str] | None:
     """Run CODE in a child interpreter with the vessel directory, and give its result, or None after a timeout."""
@@ -239,6 +318,8 @@ def main() -> int:
                 "the TLS state keeps the handle until the close: True", "the op does not reach the Vigil: True",
                 "the close clears the TLS state: True", "the op after the close runs eagerly: True",
                 "the handle is stale after the close: True", "the child ended")
+    check_child(problems, "interrupted", INTERRUPTED, "the steps with no error: []",
+                "no error leaves a part of the session: True", "the child ended")
     for line in problems:
         print(f"  FAIL: {line}")
     if problems:
