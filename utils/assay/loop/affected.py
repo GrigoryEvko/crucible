@@ -195,6 +195,10 @@ The one run of a test
         time
       * the test guard_parse_builds, which judges the parse builds of the
         tree.  Default parses them one time (the parse builds).
+    A call on the build of a preset other than DEFAULT_PRESET takes
+    `--build-only` by itself (takes_build_only()).  With `--all`, with
+    `--only` or with `--labels`, the caller names the tests, so such a call
+    takes the option only when the caller gives it.
     With `--build-only`, the script also parses no parse build, and it
     removes the records of the fixtures of its build.  The build then has no
     fixture run, and the census of the rule quarantine counts its objects
@@ -573,6 +577,8 @@ Usage:
 --build-only  Skip each test of the master guard that reads no build (the tests that read the build), and each
               test that configuration default of the gate runs: a negative fixture, a self-test of a tool and the
               test of the parse builds.  Parse no parse build, and remove the records of the fixtures of the build.
+              The build of a preset other than default takes the option by itself, unless the call has --all,
+              --only or --labels.
 --parse-apart  Parse no parse build, and skip the test of the parse builds.  The gate judges them beside the call.
 --labels    Select only the tests with a label that REGEX matches in full.
 --no-keep   Keep no file of the measurements of the call.  The caller keeps them.
@@ -741,6 +747,8 @@ REASON_UNNAMED = "--only does not name the test"
 REASON_UNLABELED = "--labels matches no label of the test"
 REASON_UNSETTLED = "the census check of the rule quarantine refuses the record of the fixture"
 REASON_BUILD_FREE = "the test reads no build, and the configuration default of the gate runs it (--build-only)"
+# The preset whose build runs each test that needs no other build (the one run of a test).
+DEFAULT_PRESET = "default"
 REASON_DEFAULT = (
     "the configuration default of the gate runs each negative fixture, each self-test of a tool, each test with the "
     f"label {ONE_RUN_LABEL} and the test of the parse builds (--build-only)"
@@ -2377,6 +2385,37 @@ def build(build_dir: Path, jobs: int) -> int:
         raise RunnerError(f"the lock of the build directory {build_dir} fails: {error}") from None
 
 
+def preset_of(build_dir: Path) -> str:
+    """Return the name of the preset of the tree of a build directory that names it, or "" when none does.
+
+    Raises:
+        cmake.CmakeError: If the presets of the tree do not read
+    """
+    root = heavy.presets_root(build_dir)
+    if root is None:
+        return ""
+    configure = [preset for found in cmake.presets(root) for preset in found.configure]
+    names = (preset.name for preset in configure
+             if cmake.build_directory(root, preset.name, configure).resolve() == build_dir)
+    return next(names, "")
+
+
+def takes_build_only(build_dir: Path, options: argparse.Namespace) -> bool:
+    """Tell if a call runs only the tests that need its build (the one run of a test).
+
+    It is true with --build-only, and for the build of a preset other than DEFAULT_PRESET when the call names no tests
+    with --all, --only or --labels.  Presets that do not read give False, and the configure then reports them.
+    """
+    if options.build_only:
+        return True
+    if options.all or options.only is not None or options.labels is not None:
+        return False
+    try:
+        return preset_of(build_dir) not in ("", DEFAULT_PRESET)
+    except cmake.CmakeError:
+        return False
+
+
 def configure_preset(build_dir: Path) -> None:
     """Configure a build directory with no CMake cache by the preset of its tree that names it (the hosts).
 
@@ -2389,10 +2428,8 @@ def configure_preset(build_dir: Path) -> None:
     if (build_dir / heavy.CACHE_FILE).is_file() or root is None:
         return
     try:
-        configure = [preset for found in cmake.presets(root) for preset in found.configure]
-        name = next((preset.name for preset in configure
-                     if cmake.build_directory(root, preset.name, configure).resolve() == build_dir), None)
-        if name is None:
+        name = preset_of(build_dir)
+        if not name:
             return
         program = cmake_pin.pinned_program("cmake")
     except (cmake.CmakeError, cmake_pin.PinError) as problem:
@@ -4133,8 +4170,9 @@ def configure_cases(expect: DetailedExpect) -> None:
     """Check the configure of a build directory with no CMake cache: only one that a preset of its tree names."""
     with tempfile.TemporaryDirectory(prefix="affected-configure-") as folder:
         root = Path(folder).resolve()
-        preset = {"name": "planted", "binaryDir": "${sourceDir}/build-planted"}
-        (root / heavy.PRESETS_FILE).write_text(json.dumps({"version": 6, "configurePresets": [preset]}), encoding="utf-8")
+        presets = [{"name": "planted", "binaryDir": "${sourceDir}/build-planted"},
+                   {"name": DEFAULT_PRESET, "binaryDir": "${sourceDir}/build"}]
+        (root / heavy.PRESETS_FILE).write_text(json.dumps({"version": 6, "configurePresets": presets}), encoding="utf-8")
         program = testing.planted_program(
             root, "cmake", "import os, sys; open('calls', 'a').write(' '.join(sys.argv[1:]) + '\\n'); "
                            "sys.exit(os.path.exists('fail'))\n")
@@ -4151,6 +4189,13 @@ def configure_cases(expect: DetailedExpect) -> None:
         with mock.patch.object(cmake_pin, "pinned_program", lambda _name: program):
             is_quiet = configured("build-other") == "" and not calls.exists()
             expect("a build directory that no preset names gets no configure", is_quiet, "")
+            words = {(): ("build", False), ("a",): ("build-planted", True), ("b", "--all"): ("build-planted", False),
+                     ("c", "--labels", "bench"): ("build-planted", False), ("d", "--build-only"): ("build", True),
+                     ("e",): ("build-other", False)}
+            taken = {given: takes_build_only(root / name, option_parser().parse_args(list(given[1:])))
+                     for given, (name, _is_only) in words.items()}
+            expect("the build of a preset other than default runs only the tests that need it, unless the call names "
+                   "tests", taken == {given: is_only for given, (_name, is_only) in words.items()}, str(taken))
             text = configured("build-planted")
             found = calls.read_text(encoding="utf-8") if calls.exists() else ""
             expect("one that a preset names gets the configure of that preset", (text, found) == ("", "--preset planted\n"),
@@ -4327,6 +4372,10 @@ def main(argv: list[str]) -> int:
         check_report.write_line(f"loop test: --labels takes a regular expression, not {options.labels!r}: {error}")
         return 2
     build_dir = options.build_dir.resolve()
+    if not options.build_only and takes_build_only(build_dir, options):
+        options.build_only = True
+        check_report.write_line(f"loop test: {build_dir.name} is not the build of the preset {DEFAULT_PRESET}, so the "
+                                "call leaves out each test that needs no build of its own.  --all runs each test")
     with contextlib.ExitStack() as stack:
         # A signal such as the SIGTERM of timeout(1) then stops the build and the tests as an interrupt of the
         # terminal does (the stop of a command of assay.loop.heavy).
