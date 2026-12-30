@@ -10079,6 +10079,14 @@ fixy_neg_compile_test(neg_owned_mmap_private_map_of_a_bpf_map
 fixy_neg_compile_test(neg_owned_mmap_bpf_map_without_the_right
   "no matching function for call to .fixy::OwnedMmap<\\{anonymous\\}::Region, fixy::mmap::prot::ReadOnly, fixy::mmap::share::Shared, "
   "\\[with Held = fixy::os::RightSet::read; Needed = fixy::os::RightSet::map\\]. evaluated to .false.")
+# A region of a BPF map takes no permission only when it reads alone, and no other
+# kind of handle has such a region.
+fixy_neg_compile_test(neg_owned_mmap_bpf_map_writes_without_a_permission
+  "no matching function for call to .fixy::OwnedMmap<\\{anonymous\\}::Region, fixy::mmap::prot::ReadWrite, fixy::mmap::share::Shared"
+  "required for the satisfaction of .CtxFitsBpfReadMint<")
+fixy_neg_compile_test(neg_owned_mmap_sealed_memory_without_a_permission
+  "no matching function for call to .fixy::OwnedMmap<\\{anonymous\\}::Region, fixy::mmap::prot::ReadOnly, fixy::mmap::share::Shared"
+  "required for the satisfaction of .BpfMapKind<Kind>.")
 
 # The PROT_* word of a tag is a row of a closed table, so no class of a
 # caller brings bits of its own, and a specialization of a variable

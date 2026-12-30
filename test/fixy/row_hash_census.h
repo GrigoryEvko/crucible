@@ -1643,6 +1643,9 @@ inline constexpr StatedZero kZeros[] = {
      "the address and the length of the pages of a mapping that its owner released: it owns nothing and makes no "
      "claim about the bytes"},
     {^^::fixy::mmap::ReadersLive, kPayload},
+    {^^::fixy::mmap::KernelWritten,
+     "the brand of a region whose pages the kernel writes: it is empty, names no instance and is only a template "
+     "argument"},
     {^^::fixy::mmap::LockedRegion, "the mapping inside a locked mapping: a body of the lock gets it by reference, and "
                                    "it is never a value in a signature"},
     {^^::fixy::mmap::ForeignMapRefusal,

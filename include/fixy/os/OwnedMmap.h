@@ -35,7 +35,7 @@
 // doors.
 //
 // Source of a map
-//   mint_region has two forms.  A region of the share Anonymous maps no
+//   mint_region has three forms.  A region of the share Anonymous maps no
 //   file and takes no descriptor.  A region of a file takes the borrow of
 //   the Handle of the file, which holds the right map, and also read and
 //   write for a shared map that writes (file_map_rights).  The open mode of
@@ -46,6 +46,14 @@
 //   int of the C library and refuses a negative one with ebadf.  Each call of
 //   the product code is inside an opt-out region of the class ABI (the ABI
 //   descriptor of fixy/os/Handle.h).
+//
+// Writer of a BPF map
+//   The programs of the kernel write the pages of a BPF map.  So no permission
+//   of this process can name their one writer, and a region that only reads
+//   gives this process no write.  mint_region of a BPF map thus has a form for
+//   prot::ReadOnly that takes no permission.  Its region has the brand
+//   mmap::KernelWritten, so the type states who writes the pages.  A region that
+//   writes takes the permission, as each other region does.
 //
 // End of a shared file
 //   A read or a write of a shared map past the end of its file ends the
@@ -572,6 +580,16 @@ concept CtxFitsFileRegionMint =
     && FrozenMapIsProven<Kind, Prot, Share> && ::fixy::os::HoldsRights<Held, file_map_rights<Prot, Share>()>
     && ((!std::same_as<Kind, ::fixy::os::kind::SealedMemory> && !FrozenFileKind<Kind>)
         || ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::fstat, Ctx>);
+
+// The brand of a region whose pages the kernel writes (the writer of a BPF map).  It
+// names no mint site of a permission.
+struct KernelWritten final {};
+
+// The gate of the map with no permission: a BPF map through a region that only
+// reads and whose type states the writer (the writer of a BPF map).
+template <typename Ctx, typename Prot, typename Share, typename Brand, typename Kind, ::fixy::os::RightSet Held>
+concept CtxFitsBpfReadMint = CtxFitsFileRegionMint<Ctx, Prot, Share, Kind, Held> && BpfMapKind<Kind>
+                          && std::is_same_v<Prot, prot::ReadOnly> && std::is_same_v<Brand, KernelWritten>;
 
 // The gate of the copy of a file through a handle with the rights Held (the
 // private map of a file): read-only anonymous memory, and the positioned reads
@@ -1171,6 +1189,18 @@ public:
         } else {
             return map_<&mmap::detail::map_region_, Modifiers...>(map_key_(ctx), descriptor, length.raw(), offset);
         }
+    }
+
+    // The map of a BPF map that only reads, with no permission (the writer of a BPF
+    // map).  Two threads can map at one time.  The borrow of an empty handle gives
+    // ebadf.
+    template <::foundation::effects::IsCtx Ctx, class Kind, ::fixy::os::RightSet Rights>
+        requires mmap::CtxFitsBpfReadMint<Ctx, Prot, Share, Brand, Kind, Rights>
+    [[nodiscard]] static auto mint_region(Ctx const& ctx, ::fixy::os::HandleRef<Kind, Rights> map,
+                                          ::foundation::core::ByteCount length,
+                                          ::fixy::fs::FileOffset offset) noexcept {
+        return map_<&mmap::detail::map_region_>(map_key_(ctx), ::fixy::os::detail::HandleDoor::descriptor_of(map),
+                                                length.raw(), offset);
     }
 
     // A copy of length bytes of the file of a handle from the byte at offset, in

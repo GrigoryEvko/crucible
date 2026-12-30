@@ -608,6 +608,20 @@ void test_maps_an_array_in_memory() {
         CRUCIBLE_TEST_ASSERT(kTest, words.load_acquire(core::index<2>()) == 0);
     }
     foundation::linear::drop(std::move(owner));
+
+    // A region that only reads takes no permission.  So two of them stand at one time, and each
+    // one shows the word.
+    using ReadMapping = ::fixy::OwnedMmap<MappedArrayTag, ::fixy::mmap::prot::ReadOnly, ::fixy::mmap::share::Shared,
+                                          ::fixy::mmap::KernelWritten>;
+    CRUCIBLE_TEST_ASSERT(kTest, ReadMapping::mint_region(ctx, map.ref(), kPastTheEnd, kStart).is_err());
+    CRUCIBLE_TEST_ASSERT(kTest, ReadMapping::mint_region(ctx, other.ref(), kPage, kStart).is_err());
+    ReadMapping const first = ReadMapping::mint_region(ctx, map.ref(), kPage, kStart).expect("the first map");
+    ReadMapping const second = ReadMapping::mint_region(ctx, map.ref(), kPage, kStart).expect("the second map");
+    auto const shows_the_word = [](ReadMapping const& mapping) noexcept {
+        auto const words = mapping.view_at<std::uint64_t const, 4>(0).expect("the first words");
+        return words.load_acquire(core::index<3>()) == 77;
+    };
+    CRUCIBLE_TEST_ASSERT(kTest, shows_the_word(first) && shows_the_word(second));
     ::fixy::check::pass(kTest, "  test_maps_an_array_in_memory: PASSED\n");
 }
 

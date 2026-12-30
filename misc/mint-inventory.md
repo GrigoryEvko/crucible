@@ -287,8 +287,9 @@ that the axis does not apply to the row.
 | mint | site | nd | cx | ne | rq | cb | fit | HS14 |
 |---|---|---|---|---|---|---|---|---|
 | `OwnedMmap::mint_file_copy` | `include/fixy/os/OwnedMmap.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
-| `OwnedMmap::mint_region(const T1_1&, const foundation::permissions::Permission<T0_0, T0_3>&, fixy::os::HandleRef<T1_2, T1_3>, foundation::core::ByteCount, fixy::fs::FileOffset)` | `include/fixy/os/OwnedMmap.h` | Y | - | Y | Y | ctx | Y | HS14: 8 |
-| `OwnedMmap::mint_region(const T1_1&, const foundation::permissions::Permission<T0_0, T0_3>&, foundation::core::ByteCount)` | `include/fixy/os/OwnedMmap.h` | Y | - | Y | Y | ctx | Y | HS14: 8 |
+| `OwnedMmap::mint_region(const T1_0&, fixy::os::HandleRef<T1_1, T1_2>, foundation::core::ByteCount, fixy::fs::FileOffset)` | `include/fixy/os/OwnedMmap.h` | Y | - | Y | Y | ctx | Y | HS14: 10 |
+| `OwnedMmap::mint_region(const T1_1&, const foundation::permissions::Permission<T0_0, T0_3>&, fixy::os::HandleRef<T1_2, T1_3>, foundation::core::ByteCount, fixy::fs::FileOffset)` | `include/fixy/os/OwnedMmap.h` | Y | - | Y | Y | ctx | Y | HS14: 10 |
+| `OwnedMmap::mint_region(const T1_1&, const foundation::permissions::Permission<T0_0, T0_3>&, foundation::core::ByteCount)` | `include/fixy/os/OwnedMmap.h` | Y | - | Y | Y | ctx | Y | HS14: 10 |
 | `mint_affinity` | `include/fixy/os/Sched.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_bounded_sleep` | `include/fixy/os/Time.h` | Y | Y | Y | Y | ctx | Y | HS14: 2 |
 | `mint_bpf_functions_link` | `include/fixy/os/Bpf.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
@@ -531,4 +532,4 @@ that the axis does not apply to the row.
 | layer | mints | ctx | token | member | ctx with no fit | under the HS14 floor |
 |---|---|---|---|---|---|---|
 | crucible (`include/crucible/`) | 89 | 51 | 29 | 9 | 0 | 0 |
-| substrate (`include/foundation/`, `include/fixy/`) | 278 | 113 | 160 | 5 | 0 | 0 |
+| substrate (`include/foundation/`, `include/fixy/`) | 279 | 114 | 160 | 5 | 0 | 0 |
