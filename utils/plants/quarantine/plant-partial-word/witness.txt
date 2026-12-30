@@ -1,0 +1,22 @@
+# A copy of a constant count onto an integer (10), an enumeration (16), a pointer (22) and a
+# float (28) that has more bytes, also through a cast, a memmove and a mempcpy.  The count of
+# the instance for 23 bytes is a call of a constexpr function (37), and the instance for 24
+# bytes copies a whole word.  A word in an array counts too (47), and so does a word behind a
+# reference: a parameter (50), a range loop (52), a local (54) and a capture (55).  The other
+# lines are of other rules.
+compile words src/words.cpp errors=words
+exit words fail
+text words | call 'read_word<ByteOrder::little>(run)' of foundation/core/ByteWord.h
+finding words quarantine partial-word src/words.cpp:10:21 | 7 of the 8 bytes of planted::Word
+finding words quarantine partial-word src/words.cpp:16:21 | 3 of the 4 bytes of planted::Port
+finding words escape-doors bare-door src/words.cpp:20:12 | planted::pointer_of(const unsigned char*)
+finding words quarantine partial-word src/words.cpp:22:22 | 6 of the 8 bytes of const int*
+finding words quarantine partial-word src/words.cpp:28:22 | 5 of the 8 bytes of double
+finding words quarantine partial-word src/words.cpp:37:21 | 7 of the 8 bytes of planted::Word
+finding words proof-routes explicit-instantiation src/words.cpp:40:1 | explicit-instantiation: planted::last_word_of<23>(const unsigned char*)
+finding words proof-routes explicit-instantiation src/words.cpp:41:1 | explicit-instantiation: planted::last_word_of<24>(const unsigned char*)
+finding words quarantine partial-word src/words.cpp:47:66 | 3 of the 8 bytes of planted::Word
+finding words quarantine partial-word src/words.cpp:50:71 | 7 of the 8 bytes of planted::Word
+finding words quarantine partial-word src/words.cpp:52:50 | 5 of the 8 bytes of planted::Word
+finding words quarantine partial-word src/words.cpp:54:21 | 6 of the 8 bytes of planted::Word
+finding words quarantine partial-word src/words.cpp:55:62 | 3 of the 8 bytes of planted::Word

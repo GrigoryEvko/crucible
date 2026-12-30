@@ -251,6 +251,12 @@ CRUCIBLE_KIND(base_c_library_call, "base-c-library-call", quarantine, by_rule, e
 // bytes.  It is an error in each file under the root and in each mode (the
 // closed tags of library.cpp).
 CRUCIBLE_KIND(forged_tag, "forged-tag", quarantine, each_mode, place, directory, no_owner, by_name)
+// A memcpy, memmove or mempcpy of a constant count of bytes that is no power of two, such
+// as 7, onto an integer, an enumeration, a pointer or a float that has more bytes.  The
+// copy stores the value in parts, and the read of the whole value then waits for each
+// store.  It is an error in each file under the root and in each mode (the partial words
+// of library.cpp).
+CRUCIBLE_KIND(partial_word, "partial-word", quarantine, each_mode, place, directory, no_owner, by_name)
 // A cast of a number, a bool or a value of another enumeration into an
 // enumeration with enumerators, in a quarantined file: a static_cast, a
 // functional cast, a braced cast, a cast of C and the braced initializer of a

@@ -1,0 +1,69 @@
+// The correct twin of each copy of the plant: the whole word, an array of bytes, a class whose
+// fields the code reads one by one, a count that only the run time knows, and a power of two.
+
+namespace planted {
+
+using Word = unsigned long;
+enum class Port : unsigned { none = 0 };
+struct Header {
+    unsigned short kind;
+    unsigned short length;
+    unsigned value;
+};
+
+Word integer_of(unsigned char const* from) {
+    Word word = 0;
+    __builtin_memcpy(&word, from, 8);
+    return word;
+}
+
+Port enumeration_of(unsigned char const* from) {
+    Port port = Port::none;
+    __builtin_memcpy(static_cast<void*>(&port), from, sizeof(port));
+    return port;
+}
+
+int const* pointer_of(unsigned char const* from) {
+    int const* address = nullptr;
+    __builtin_memmove(&address, from, sizeof(address));
+    return address;
+}
+
+double float_of(unsigned char const* from) {
+    double number = 0;
+    __builtin_mempcpy(&number, from, 8);
+    return number;
+}
+
+// The low bytes of a word go out to a run of bytes, and the parts of a class come in.
+void low_bytes_of(unsigned char (&to)[7], Word word) { __builtin_memcpy(to, &word, 7); }
+unsigned length_of(unsigned char const* from) {
+    Header header{};
+    __builtin_memcpy(&header, from, 4);
+    return header.length;
+}
+
+Word counted(unsigned char const* from, unsigned long count) {
+    Word word = 0;
+    __builtin_memcpy(&word, from, count);
+    return word;
+}
+
+template <unsigned long Size>
+Word last_word_of(unsigned char const* from) {
+    Word word = 0;
+    __builtin_memcpy(&word, from + 16, Size - 16);
+    return word;
+}
+template Word last_word_of<24>(unsigned char const*);
+
+// A count that is a power of two is one load, also behind a reference.
+Word quick_word_of(unsigned char const* from) {
+    Word word = 0;
+    __builtin_memcpy(&word, from, 4);
+    return word;
+}
+void read_quick(unsigned& out, unsigned char const* from) { __builtin_memcpy(&out, from, 2); }
+void read_whole(Word& out, unsigned char const* from) { __builtin_memcpy(&out, from, 8); }
+
+}  // namespace planted

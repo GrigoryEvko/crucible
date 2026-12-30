@@ -1004,7 +1004,9 @@ bool is_conversion(tree node) {
 
 // The type that the pointer value NODE points at, before each conversion to
 // a different pointer type, or null when NODE is no pointer to an object
-// type, such as a void* that the source spells.
+// type, such as a void* that the source spells.  The address of the target of
+// a reference is a conversion of the reference, so a reference gives its
+// target too.
 tree pointee_of(tree node) {
     for (int depth = 0; node != NULL_TREE && depth < kTypeDepth; ++depth) {
         node = tree_strip_any_location_wrapper(node);
@@ -1014,7 +1016,7 @@ tree pointee_of(tree node) {
         node = TREE_OPERAND(node, 0);
     }
     tree type = node != NULL_TREE ? TREE_TYPE(node) : NULL_TREE;
-    if (type == NULL_TREE || !TYPE_PTR_P(type) || VOID_TYPE_P(TREE_TYPE(type))) {
+    if (type == NULL_TREE || !INDIRECT_TYPE_P(type) || VOID_TYPE_P(TREE_TYPE(type))) {
         return NULL_TREE;
     }
     return TREE_TYPE(type);
@@ -1121,6 +1123,52 @@ tree byte_copy_destination(tree call) {
     tree source = pointee_of(CALL_EXPR_ARG(call, 1));
     bool is_same_type = source != NULL_TREE && same_type_ignoring_top_level_qualifiers_p(source, destination);
     return is_same_type ? NULL_TREE : destination;
+}
+
+// Partial words
+//     A copy of 3, 5, 6 or 7 bytes onto a word with more bytes makes two or three narrow
+//     stores to the memory of the word.  A load takes its bytes from one store only, so the
+//     read of the whole word waits until each narrow store is in the cache, about 15 ticks.
+//     read_word and write_low_bytes of include/foundation/core/ByteWord.h move the same bytes
+//     in registers.  So such a copy is the finding partial-word, for a target that is an
+//     integer, an enumeration, a pointer or a float, also behind a reference.  The same holds
+//     for each other constant count that is no power of two.
+//     A count that is a power of two is one load, which GCC joins with the word in a register,
+//     so it is no finding.  A count that is no constant is no finding, and neither is a copy
+//     onto an array or a class, whose parts the code reads one by one.
+//     The rule reads the type and the count of one call.  So it does not see these slow forms:
+//     a copy through a pointer to bytes, such as 4 bytes and then 3 through a cast, a loop over
+//     the bytes, std::copy_n, a union, a std::bit_cast of an array, the copy of a whole image
+//     of bytes, and a class that holds one word.
+//     The count of an instance can be a call of a constexpr function, and fold_for_warn
+//     reads it, as the rule narrowing-cast reads an operand.
+
+// True when a value of TYPE is one word for the partial words: a scalar with a size.
+bool is_word_type(tree type) {
+    return type != NULL_TREE && SCALAR_TYPE_P(type) && COMPLETE_TYPE_P(type) && tree_fits_uhwi_p(TYPE_SIZE_UNIT(type));
+}
+
+// The entity of the partial word that the copy CALL writes, or "" when it writes none.
+std::string partial_word_of(tree call) {
+    tree const callee = cp_get_callee_fndecl_nofold(call);
+    if (callee == NULL_TREE || call_expr_nargs(call) < 3
+        || !fndecl_built_in_p(callee, BUILT_IN_MEMCPY, BUILT_IN_MEMMOVE, BUILT_IN_MEMPCPY, BUILT_IN_MEMCPY_CHK,
+                              BUILT_IN_MEMMOVE_CHK, BUILT_IN_MEMPCPY_CHK)) {
+        return {};
+    }
+    tree const word = pointee_of(CALL_EXPR_ARG(call, 0));
+    if (!is_word_type(word)) {
+        return {};
+    }
+    tree const count = tree_strip_any_location_wrapper(fold_for_warn(CALL_EXPR_ARG(call, 2)));
+    if (count == NULL_TREE || TREE_CODE(count) != INTEGER_CST || !tree_fits_uhwi_p(count)) {
+        return {};
+    }
+    unsigned HOST_WIDE_INT const copied = tree_to_uhwi(count);
+    unsigned HOST_WIDE_INT const size = tree_to_uhwi(TYPE_SIZE_UNIT(word));
+    return copied > 0 && copied < size && !pow2p_hwi(copied)
+             ? std::to_string(copied) + " of the " + std::to_string(size) + " bytes of " + type_text(word)
+             : std::string{};
 }
 
 // True when FUNCTION registers the end of a static or a thread local object
@@ -1350,7 +1398,8 @@ tree union_member_type(tree node) {
 }
 
 // The callback of cp_walk_tree: each copy of bytes whose result holds a closed
-// tag is the finding forged-tag (the closed tags).  DATA is the location of a
+// tag is the finding forged-tag (the closed tags), and each copy of a part of a word
+// is the finding partial-word (the partial words).  DATA is the location of a
 // node with no location of its own.
 tree walk_bit_copies(tree* node_pointer, int* walk_subtrees, void* data) {
     tree node = *node_pointer;
@@ -1391,6 +1440,12 @@ tree walk_bit_copies(tree* node_pointer, int* walk_subtrees, void* data) {
     if (is_bit_copy && TYPE_PTR_P(result)) {
         result = bit_copy_view_object(node, result);
         route = kByteViewRoute;
+    }
+    if (TREE_CODE(node) == CALL_EXPR) {
+        if (std::string const part = partial_word_of(node); !part.empty()) {
+            location_t const at = EXPR_HAS_LOCATION(node) ? EXPR_LOCATION(node) : *static_cast<location_t*>(data);
+            add_finding(Kind::partial_word, nullptr, place_of(at, Scope::tree), part);
+        }
     }
     if (result == NULL_TREE || (unnamed_bit_parts(result, 0) & kClosedTag) == 0) {
         return NULL_TREE;
@@ -1479,6 +1534,19 @@ void report_forged_tag(const Finding& finding) {
                "a pointer to const bytes reads the bytes, a copy of bytes takes the pointer in the same expression, "
                "and %<foundation::core::mint_erased_address%> erases the type of an object with no pointer to bytes");
     }
+    inform(finding.spelling, "a test of this refusal is a fixture that must not compile");
+}
+
+void report_partial_word(const Finding& finding) {
+    error_at(finding.spelling, "this copy writes %s, so the read of the whole value waits for each store of the copy",
+             finding.entity.c_str());
+    inform(finding.spelling,
+           "for a word from a run of bytes, call %<read_word<ByteOrder::little>(run)%> of foundation/core/ByteWord.h, "
+           "whose View has the count in its type, and give the word to %<bit_cast%> for a %<float%> or to "
+           "%<enum_from%> for an enumeration.  A number of a network has the order %<ByteOrder::big%>");
+    inform(finding.spelling,
+           "for a count that only the run time knows, %<window<N>(offset)%> of the View gives a run of N "
+           "bytes or no value");
     inform(finding.spelling, "a test of this refusal is a fixture that must not compile");
 }
 

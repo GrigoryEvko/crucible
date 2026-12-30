@@ -71,7 +71,7 @@ note wrong-names region_names.cpp:16 | quarantine: region PROBE[ledger-kind]
 note wrong-names region_names.cpp:19 | quarantine: region ABI[forge-kind]
 note wrong-names region_names.cpp:22 | quarantine: region PROBE[fast-kind]
 note wrong-names region_names.cpp:25 | quarantine: region PROBE[late-names]
-text wrong-names | The names for this class are: forged-tag, enum-cast, contract-specifier, binding-hook
+text wrong-names | The names for this class are: forged-tag, partial-word, enum-cast, contract-specifier, binding-hook
 text wrong-names | with no space, such as 'PROBE[moved-handle-use](moved-use): '.  The class is ABI
 
 compile code-on-lines code_on_region_lines.cpp out=no

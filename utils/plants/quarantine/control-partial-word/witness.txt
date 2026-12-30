@@ -1,0 +1,8 @@
+# The correct twin of each copy of plant-partial-word gives no line: a copy of the whole word,
+# the low bytes of a word into a run of bytes, a class whose fields the code reads one by one,
+# a count that only the run time knows, and a count that is a power of two.  The two lines are
+# of other rules.
+compile words src/words.cpp
+exit words pass
+finding words escape-doors bare-door src/words.cpp:26:12 | planted::pointer_of(const unsigned char*)
+finding words proof-routes explicit-instantiation src/words.cpp:58:1 | explicit-instantiation: planted::last_word_of<24>(const unsigned char*)

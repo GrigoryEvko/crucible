@@ -1,0 +1,59 @@
+// A copy of a constant count of bytes onto a word that has more bytes, for each kind of word.
+
+namespace planted {
+
+using Word = unsigned long;
+enum class Port : unsigned { none = 0 };
+
+Word integer_of(unsigned char const* from) {
+    Word word = 0;
+    __builtin_memcpy(&word, from, 7);
+    return word;
+}
+
+Port enumeration_of(unsigned char const* from) {
+    Port port = Port::none;
+    __builtin_memcpy(static_cast<void*>(&port), from, 3);
+    return port;
+}
+
+int const* pointer_of(unsigned char const* from) {
+    int const* address = nullptr;
+    __builtin_memmove(&address, from, 6);
+    return address;
+}
+
+double float_of(unsigned char const* from) {
+    double number = 0;
+    __builtin_mempcpy(&number, from, 5);
+    return number;
+}
+
+// The count of an instance is the value of a constexpr function.
+constexpr unsigned long bytes_of(unsigned long size, unsigned long at) { return size - at < 8 ? size - at : 8; }
+template <unsigned long Size>
+Word last_word_of(unsigned char const* from) {
+    Word word = 0;
+    __builtin_memcpy(&word, from + 16, bytes_of(Size, 16));
+    return word;
+}
+template Word last_word_of<23>(unsigned char const*);
+template Word last_word_of<24>(unsigned char const*);
+
+// An element of an array of words is a word too.
+struct Row {
+    Word cells[2];
+};
+void fill(Row& row, unsigned char const* from) { __builtin_memcpy(&row.cells[1], from, 3); }
+
+// A word behind a reference: a parameter, a range loop, a local and a capture.
+void read_out(Word& out, unsigned char const* from) { __builtin_memcpy(&out, from, 7); }
+void fill_each(Row& row, unsigned char const* from) {
+    for (Word& word : row.cells) __builtin_memcpy(&word, from, 5);
+    Word& first = row.cells[0];
+    __builtin_memcpy(&first, from, 6);
+    auto const fill_first = [&first, from] { __builtin_memcpy(&first, from, 3); };
+    fill_first();
+}
+
+}  // namespace planted

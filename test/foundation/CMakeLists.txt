@@ -3924,6 +3924,9 @@ foundation_neg_compile_test(neg_core_one_of_union_member_forged_tag
 foundation_neg_compile_test(neg_core_one_of_memcpy_forged_tag
   "this copy of bytes writes a .Reading. from bytes of a different type"
   "a class that carries the annotation .foundation::core::closed_tag. holds the tag")
+foundation_neg_compile_test(neg_core_one_of_memcpy_forged_tag_by_reference
+  "this copy of bytes writes a .Reading. from bytes of a different type"
+  "a class that carries the annotation .foundation::core::closed_tag. holds the tag")
 foundation_neg_compile_test(neg_core_one_of_memset_forged_tag
   "this copy of bytes writes a .Frame. from bytes of a different type"
   "a class that carries the annotation .foundation::core::closed_tag. holds the tag")

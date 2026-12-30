@@ -2129,6 +2129,10 @@ void record_named_entities(tree type, location_t location, const FileEntry* lang
 void register_closed_tags(const char* plugin_name);
 void report_forged_tag(const Finding& finding);
 
+// The error of a copy of bytes that writes a part of a word (the partial words of
+// library.cpp).
+void report_partial_word(const Finding& finding);
+
 // owner.cpp: the family owner, each named reference of the code.
 std::string identifier_spelled_at(location_t location);
 bool spells_class_at(location_t location, tree class_type);

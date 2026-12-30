@@ -1461,6 +1461,8 @@ void report(bool can_add_dependencies) {
             report_binding_hook(finding);
         } else if (finding.kind == Kind::forged_tag && !is_out) {
             report_forged_tag(finding);
+        } else if (finding.kind == Kind::partial_word && !is_out) {
+            report_partial_word(finding);
         } else if (finding.kind == Kind::borrow_match && !is_out) {
             report_borrow_match(finding);
         } else if (rule_of_finding == Rule::view_escape && !is_out) {

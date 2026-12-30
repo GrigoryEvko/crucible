@@ -379,6 +379,10 @@ OPEN_ERRORS = {
     "open-object": "this object has no initializer, and its class leaves a field with no value: {entity}",
     "open-local": "this local has no initializer, so a read can find no value: {entity}",
 }
+# The kind partial-word of the rule quarantine, and the start of its error (report_partial_word of
+# utils/tools/quarantine/library.cpp).
+PARTIAL_WORD = "partial-word"
+PARTIAL_WORD_ERROR = "this copy writes {entity}, so the read of the whole value waits for each store of the copy"
 # The error of the plugin after a refused rule table.
 FAILED_PLUGIN = "failed to initialize plugin"
 # The error of the rows grammar for a carriage return.  assay.core.rows and rows.h of the plugin give this text.
@@ -937,6 +941,8 @@ def derived_errors(findings: Iterable[plugin_sections.Finding], is_error_mode: b
             errors.append((place, FRESH_ERRORS[finding.kind].format(entity=finding.entity)))
         elif finding.rule == OPEN_FIELD_RULE and finding.kind in OPEN_ERRORS:
             errors.append((place, open_error(finding.kind, finding.entity)))
+        elif finding.kind == PARTIAL_WORD:
+            errors.append((place, PARTIAL_WORD_ERROR.format(entity=finding.entity)))
         else:
             errors.append((place, f"{QUARANTINE_PREFIX}{finding.kind} {finding.entity};"))
     return errors
