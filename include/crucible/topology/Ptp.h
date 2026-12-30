@@ -385,13 +385,14 @@ private:
         store_status(initial_status);
     }
 
+    // The tries of a read of the status.  Each try waits at most one PAUSE,
+    // about 30 ns on a guest of this project, so the bound is about a microsecond.
+    // A write takes less, so only a writer that lost its CPU makes a read fail.
+    static constexpr std::uint32_t kStatusReadTries = 32;
+
     // The epoch is odd while a store is in progress.  Each payload store is a
     // release store, so a reader that sees it also sees the odd epoch before
     // it (status()).
-    // The tries of a read of the status.  Each try waits at most one PAUSE,
-    // about 30 ns on a guest of this project, so the bound is about 0.5 ms.
-    static constexpr std::uint32_t kStatusReadTries = std::uint32_t{1} << 14U;
-
     void store_status(PtpStatus const& status) noexcept {
         static_cast<void>(status_epoch_.fetch_add_acq_rel(1));
         servo_.store_release(status.servo);
