@@ -27,6 +27,10 @@ using Step = ::fixy::Result<::fixy::Unit, PrepareRefusal>;
 
 constexpr std::uint32_t kInstructionBytes = sizeof(bpf::Instruction);
 
+// The functions that a kernel has when it gains from an attach to many functions.
+constexpr ::fixy::FixedArray<::fixy::TextView, 2> kFunctionsOfTheAttach{"bpf_kprobe_multi_link_attach",
+                                                                        "trace_call_bpf_faultable"};
+
 // The characters of the name of an object that the name of its constants
 // takes: the kernel takes 15, and ".rodata" has 7.
 constexpr std::size_t kObjectNameCharacters = 8;
@@ -182,12 +186,12 @@ copy_records(Alloc alloc, ObjectModel const& model, ObjectProgram const& program
     return records;
 }
 
-// The type in kernel of the event of program: the alias btf_trace_EVENT of a
-// tracing program, and void for each other program.  A tracing program whose event
-// the kernel lacks gives no value.
+// The type in kernel of the event of program: the alias btf_trace_EVENT of a program
+// of a raw tracepoint, and void for each other program.  A raw tracepoint that the
+// kernel lacks gives no value.
 [[nodiscard]] ::fixy::Option<btf::TypeId> event_type_of(ObjectProgram const& program,
                                                         btf::TargetRecords const& kernel) noexcept {
-    if (program.type != bpf::ProgramType::tracing) return ::fixy::some(btf::TypeId{0});
+    if (program.attach != bpf::ExpectedAttach::raw_tracepoint) return ::fixy::some(btf::TypeId{0});
     constexpr ::fixy::TextView kPrefix = "btf_trace_";
     ::fixy::FixedText<kPrefix.size() + sizeof(ModelName)> name{};
     bool const is_whole = name.append(kPrefix).is_ok() && name.append(program.event.view()).is_ok();
@@ -206,10 +210,84 @@ find_event(ObjectProgram const& program, btf::TargetRecords const& kernel, Prepa
     return std::move(event).ok_or(PrepareRefusal::event_absent);
 }
 
+// The function of find_traced_functions that value, an enumerator of the enum of the
+// name set in types, names.
+[[nodiscard]] ::fixy::Option<NamedFunction> find_traced_function(btf::TypeRecords const& types, Bytes set,
+                                                                 btf::EnumValue value,
+                                                                 btf::TargetRecords const& kernel) noexcept {
+    CRUCIBLE_LET_ELSE(name, types.name_bytes(value.name), ::fixy::none);
+    bool const starts_with_set =
+        types.has_name_start(value.name, set)
+        && name.get(set.size())
+               .match([](auto found) noexcept { return *found == '_'; }, []() noexcept { return false; });
+    if (!starts_with_set) return ::fixy::none;
+    std::size_t const start = set.size() + 1;
+    CRUCIBLE_LET_ELSE(rest, name.window(start, name.size() - start), ::fixy::none);
+    CRUCIBLE_LET_ELSE(cookie, ::fixy::narrow<std::uint32_t>(value.value), ::fixy::none);
+    NamedFunction function{.name = text_of(rest), .cookie = bpf::AttachCookie{cookie}};
+    bool const is_whole = function.name.view().size() == rest.size();
+    if (!is_whole || kernel.find(btf::Kind::function, function.name.view()).is_none()) return ::fixy::none;
+    // The kernel reads the name up to its zero.
+    if (function.name.append('\0').is_err()) return ::fixy::none;
+    return ::fixy::some(function);
+}
+
+// The functions of a program of many functions on the heap, an empty array for each
+// other program, or a refusal with its reason in text.
+[[nodiscard]] ::fixy::Result<::fixy::HeapArray<NamedFunction>, PrepareRefusal>
+keep_traced_functions(Alloc alloc, ObjectProgram const& program, btf::TypeRecords const& types,
+                      btf::TargetRecords const& kernel, PrepareText& text) noexcept {
+    if (!traces_many_functions(program)) return ::fixy::HeapArray<NamedFunction>{};
+    ::fixy::Option<TracedFunctions> const found = find_traced_functions(program, types, kernel);
+    if (found.is_none()) {
+        static_cast<void>(::fixy::format(text, "{}: the kernel lacks a function of the enum {}, or the object has none",
+                                         program.name.view(), program.event.view()));
+        return ::fixy::err(PrepareRefusal::functions_absent);
+    }
+    return found.match(
+        [alloc](TracedFunctions const& functions) noexcept {
+            return ::fixy::mint_heap_array_copy<NamedFunction>(alloc, functions.view());
+        },
+        []() noexcept { return ::fixy::HeapArray<NamedFunction>{}; });
+}
+
 }  // namespace
 
 bool has_event(ObjectProgram const& program, btf::TargetRecords const& kernel) noexcept {
     return event_type_of(program, kernel).is_some();
+}
+
+::fixy::Option<TracedFunctions> find_traced_functions(ObjectProgram const& program, btf::TypeRecords const& types,
+                                                      btf::TargetRecords const& kernel) noexcept {
+    if (!traces_many_functions(program)) return ::fixy::none;
+    CRUCIBLE_LET_ELSE(id, types.find(btf::Kind::enumeration, program.event.view()), ::fixy::none);
+    CRUCIBLE_LET_ELSE(set, types.type(id), ::fixy::none);
+    Bytes const set_name = types.name_bytes(set.name).value_or(Bytes{});
+    TracedFunctions functions{};
+    for (std::uint32_t index = 0; index < set.record_count; ++index) {
+        CRUCIBLE_LET_ELSE(value, types.enum_value(set, index), ::fixy::none);
+        CRUCIBLE_LET_ELSE(function, find_traced_function(types, set_name, value, kernel), ::fixy::none);
+        if (functions.append(function).is_err()) return ::fixy::none;
+    }
+    if (functions.size() == 0) return ::fixy::none;
+    return ::fixy::some(functions);
+}
+
+bool attaches_many_functions(ObjectModel const& model, btf::TargetRecords const& kernel) noexcept {
+    // The kernel function that makes such an attach, and the one that runs the program of a
+    // system call tracepoint with preemption on.  A kernel without the second one loses
+    // no run of the tracepoint programs.  An older one of them can lose an exit of this
+    // attach with no count, because all return probes of the host share a fixed pool.
+    for (::fixy::TextView const name : kFunctionsOfTheAttach) {
+        if (kernel.find(btf::Kind::function, name).is_none()) return false;
+    }
+    bool has_program = false;
+    for (ObjectProgram const& program : model.programs) {
+        if (!traces_many_functions(program)) continue;
+        if (find_traced_functions(program, model.types, kernel).is_none()) return false;
+        has_program = true;
+    }
+    return has_program;
 }
 
 ::fixy::Result<PreparedProgram, PrepareRefusal> prepare_program(::foundation::effects::Alloc alloc,
@@ -219,6 +297,7 @@ bool has_event(ObjectProgram const& program, btf::TargetRecords const& kernel) n
     text.clear();
     ObjectProgram const& program = *model.programs.get(place.raw()).expect("the place names a program of the model");
     CRUCIBLE_TRY(event, find_event(program, kernel, text));
+    CRUCIBLE_TRY(traced, keep_traced_functions(alloc, program, model.types, kernel, text));
     CRUCIBLE_LET_ELSE(instructions, copy_instructions(alloc, program.instructions),
                       ::fixy::err(PrepareRefusal::no_storage));
     for (ObjectUse const& use : model.uses) {
@@ -239,7 +318,8 @@ bool has_event(ObjectProgram const& program, btf::TargetRecords const& kernel) n
     return PreparedProgram{.instructions = std::move(instructions),
                            .functions = std::move(functions),
                            .lines = std::move(lines),
-                           .event = event};
+                           .event = event,
+                           .traced = std::move(traced)};
 }
 
 ::fixy::Result<::fixy::Option<WatchedProcess>, ObjectLoadRefusal>

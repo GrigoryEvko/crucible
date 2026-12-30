@@ -531,6 +531,10 @@ int main() {
         const auto empty_view = hub.counters_view(::foundation::effects::testing::test().nondet);
         const auto attached_after = hub.attached_programs();
         const auto failures_after = hub.attach_failures();
+        const bool has_window = hub.begin_window(kTest).is_ok()
+                             || hub.end_window(kTest, crucible::perf::HubWindowStart{}).is_ok()
+                             || hub.system_call_form().is_some();
+        if (has_window) return report_failure("a moved-from hub gave a window or a form");
 
         for (::fixy::Index<crucible::perf::NUM_COUNTERS> const i : ::fixy::IndexRange<crucible::perf::NUM_COUNTERS>{}) {
             if (zeroed_snapshot.counters.at(i) != 0u) {

@@ -54,8 +54,11 @@ namespace crucible::test {
     field("args", arguments, 40);
     structure("trace_event_raw_sys_exit", 1);
     field("ret", signed64, 32);
-    std::uint32_t const registers = structure("pt_regs", 1);
+    std::uint32_t const registers = structure("pt_regs", 4);
+    field("di", unsigned64, 40);
+    field("si", unsigned64, 56);
     field("ip", unsigned64, 72);
+    field("ax", unsigned64, 88);
     structure("bpf_perf_event_data", 1);
     field("regs", registers, 16);
     std::uint32_t const switched = embedded(2);
@@ -72,13 +75,15 @@ namespace crucible::test {
     structure("trace_event_raw_rss_stat", 2);
     field("member", signed32, 20);
     field("size", signed64, 32);
-    structure("sock", 1);
-    field("sk_protocol", unsigned32, 36);
+    structure("trace_event_raw_inet_sock_set_state", 3);
+    field("protocol", unsigned32, 36);
+    field("newstate", signed32, 40);
+    field("oldstate", signed32, 44);
     structure("request", 2);
     field("cmd_flags", unsigned32, 28);
     field("__data_len", unsigned64, 48);
-    structure("tcp_sock", 2);
-    field("srtt_us", unsigned32, 60);
+    structure("trace_event_raw_tcp_probe", 2);
+    field("srtt", unsigned32, 60);
     field("snd_cwnd", unsigned32, 76);
     structure("kvm_steal_time", 2);
     field("steal", unsigned64, 8);
@@ -104,12 +109,17 @@ inline constexpr std::uint8_t kImmediate64 = 0x18;
 
 // One row for each field and each opcode that the objects hold.  The two rows
 // with two opcodes are the unsigned fields of another size.
-inline constexpr ::fixy::FixedArray<KnownAnswer, 22> kKnownAnswers{
+inline constexpr ::fixy::FixedArray<KnownAnswer, 29> kKnownAnswers{
     KnownAnswer{"trace_event_raw_sys_enter.id", kLoad32, kLoad32, 24},
     KnownAnswer{"trace_event_raw_sys_enter.args[0]", kLoad32, kLoad32, 40},
     KnownAnswer{"trace_event_raw_sys_enter.args[0]", kLoad64, kLoad64, 40},
     KnownAnswer{"trace_event_raw_sys_enter.args[1]", kLoad64, kLoad64, 48},
     KnownAnswer{"trace_event_raw_sys_exit.ret", kLoad64, kLoad64, 32},
+    KnownAnswer{"pt_regs.di", kLoad64, kLoad64, 40},
+    KnownAnswer{"pt_regs.di", kImmediate64, kImmediate64, 40},
+    KnownAnswer{"pt_regs.si", kLoad64, kLoad64, 56},
+    KnownAnswer{"pt_regs.si", kImmediate64, kImmediate64, 56},
+    KnownAnswer{"pt_regs.ax", kLoad64, kLoad64, 88},
     KnownAnswer{"bpf_perf_event_data.regs.ip", kLoad64, kLoad64, 88},
     KnownAnswer{"trace_event_raw_sched_switch.prev_pid", kLoad32, kLoad32, 28},
     KnownAnswer{"trace_event_raw_sched_switch.next_pid", kLoad32, kLoad32, 20},
@@ -120,11 +130,13 @@ inline constexpr ::fixy::FixedArray<KnownAnswer, 22> kKnownAnswers{
     KnownAnswer{"task_struct.tgid", kLoad32, kLoad32, 104},
     KnownAnswer{"trace_event_raw_rss_stat.member", kImmediate64, kImmediate64, 20},
     KnownAnswer{"trace_event_raw_rss_stat.size", kImmediate64, kImmediate64, 32},
-    KnownAnswer{"sock.sk_protocol", kLoad16, kLoad32, 36},
+    KnownAnswer{"trace_event_raw_inet_sock_set_state.protocol", kLoad16, kLoad32, 36},
+    KnownAnswer{"trace_event_raw_inet_sock_set_state.oldstate", kLoad32, kLoad32, 44},
+    KnownAnswer{"trace_event_raw_inet_sock_set_state.newstate", kLoad32, kLoad32, 40},
     KnownAnswer{"request.cmd_flags", kLoad32, kLoad32, 28},
     KnownAnswer{"request.__data_len", kLoad32, kLoad64, 48},
-    KnownAnswer{"tcp_sock.srtt_us", kLoad32, kLoad32, 60},
-    KnownAnswer{"tcp_sock.snd_cwnd", kLoad32, kLoad32, 76},
+    KnownAnswer{"trace_event_raw_tcp_probe.srtt", kLoad32, kLoad32, 60},
+    KnownAnswer{"trace_event_raw_tcp_probe.snd_cwnd", kLoad32, kLoad32, 76},
     KnownAnswer{"kvm_steal_time.version", kImmediate64, kImmediate64, 20},
     KnownAnswer{"kvm_steal_time.steal", kImmediate64, kImmediate64, 8}};
 

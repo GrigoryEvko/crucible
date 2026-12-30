@@ -200,10 +200,10 @@ struct Compared {
 // True when program is the program oracle, with the stated difference of the
 // attach.
 [[nodiscard]] bool is_same_program(perf::ObjectProgram const& program, OracleProgram const& oracle) noexcept {
-    bool const is_tracing = program.type == bpf::ProgramType::tracing;
+    bool const has_attach = program.type == bpf::ProgramType::tracing || program.type == bpf::ProgramType::kprobe;
     return oracle.name == program.name.view() && is_text(program.section, oracle.section)
         && oracle.type == std::to_underlying(program.type)
-        && (!is_tracing || oracle.attach == std::to_underlying(program.attach))
+        && (!has_attach || oracle.attach == std::to_underlying(program.attach))
         && is_same_run(program.instructions, oracle.instructions);
 }
 

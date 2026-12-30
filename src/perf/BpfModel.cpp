@@ -417,19 +417,31 @@ find_watched_process(btf::TypeRecords const& types, ObjectMap const& map, MapPla
 // The programs.
 
 // The program type and the attach of the sections of a name.  With an event,
-// name is the start of the name of the section, and the rest names the event.
+// name is the start of the name of the section, and the rest names the event.  side
+// counts for a program of many functions alone.
 struct SectionForm final {
     ::fixy::TextView name{};
     bpf::ProgramType type = bpf::ProgramType::syscall;
     bpf::ExpectedAttach attach = bpf::ExpectedAttach::none;
+    bpf::FunctionSide side = bpf::FunctionSide::entry;
     bool has_event = false;
 };
 
-constexpr ::fixy::FixedArray<SectionForm, 8> kSectionForms{
+constexpr ::fixy::FixedArray<SectionForm, 10> kSectionForms{
     SectionForm{.name = "tracepoint/", .type = bpf::ProgramType::tracepoint, .has_event = true},
     SectionForm{.name = "tp_btf/",
                 .type = bpf::ProgramType::tracing,
                 .attach = bpf::ExpectedAttach::raw_tracepoint,
+                .has_event = true},
+    SectionForm{.name = "kprobe.multi/",
+                .type = bpf::ProgramType::kprobe,
+                .attach = bpf::ExpectedAttach::many_functions,
+                .side = bpf::FunctionSide::entry,
+                .has_event = true},
+    SectionForm{.name = "kretprobe.multi/",
+                .type = bpf::ProgramType::kprobe,
+                .attach = bpf::ExpectedAttach::many_functions,
+                .side = bpf::FunctionSide::exit,
                 .has_event = true},
     SectionForm{.name = "tc", .type = bpf::ProgramType::sched_cls},
     SectionForm{.name = "xdp", .type = bpf::ProgramType::xdp},
@@ -450,7 +462,7 @@ constexpr ::fixy::FixedArray<SectionForm, 8> kSectionForms{
         bool const is_of_the_form = form.has_event ? source.image.has_section_prefix(section, form.name)
                                                    : source.image.is_section_named(section, form.name);
         if (!is_of_the_form) continue;
-        ObjectProgram program{.type = form.type, .attach = form.attach, .section = name};
+        ObjectProgram program{.type = form.type, .attach = form.attach, .side = form.side, .section = name};
         if (!form.has_event) return program;
         Bytes const event = name.window(form.name.size(), name.size() - form.name.size()).value_or(Bytes{});
         if (event.is_empty()) return ::fixy::err(unknown);

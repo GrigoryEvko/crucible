@@ -126,23 +126,30 @@ enum sense_idx {
     RECLAIM_STALL_LOOPS = 72,
     THERMAL_MAX_TRIP = 73,
     MCE_COUNT = 74,
-    MAP_FULL_DROPS = 75, /* map updates that returned non-zero */
-    _RESERVED_76 = 76,
-    _RESERVED_77 = 77,
-    _RESERVED_78 = 78,
-    _RESERVED_79 = 79,
+    FUTEX_DROPS = 75,
 
-    _RESERVED_80 = 80,
-    _RESERVED_81 = 81,
-    _RESERVED_82 = 82,
-    _RESERVED_83 = 83,
-    _RESERVED_84 = 84,
-    _RESERVED_85 = 85,
-    _RESERVED_86 = 86,
-    _RESERVED_87 = 87,
-    _RESERVED_88 = 88,
-    _RESERVED_89 = 89,
-    _RESERVED_90 = 90,
+    /* The debt of a gauge: how far its sum stood below zero at the lowest. The slots
+     * 76 to 82 belong to the gauges 0 to 6 in their order. See gauge_sub. */
+    NET_TCP_ESTABLISHED_DEBT = 76,
+    NET_TCP_LISTEN_DEBT = 77,
+    NET_TCP_TIME_WAIT_DEBT = 78,
+    NET_TCP_CLOSE_WAIT_DEBT = 79,
+
+    NET_TCP_OTHER_DEBT = 80,
+    NET_UDP_ACTIVE_DEBT = 81,
+    NET_UNIX_ACTIVE_DEBT = 82,
+    FD_CURRENT_DEBT = 83,
+
+    /* The writes that failed and the ends with no start, one count for each group of
+     * programs. A drop hides a time or an update of a gauge, and no event. */
+    TCP_DROPS = 84,
+    SOCKET_DROPS = 85,
+    LOCK_DROPS = 86,
+    RECLAIM_DROPS = 87,
+
+    DISK_DROPS = 88,
+    SCHED_DROPS = 89,
+    SOFTIRQ_DROPS = 90,
     _RESERVED_91 = 91,
     _RESERVED_92 = 92,
     _RESERVED_93 = 93,
@@ -160,11 +167,17 @@ struct {
     __uint(map_flags, BPF_F_MMAPABLE);
 } counters SEC(".maps");
 
-/* A workload with more live sockets than this map holds would, under a plain
- * HASH, have every later socket silently dropped. LRU_HASH evicts the oldest
- * entry instead. */
+/*
+ * Each map that holds the start of an event is a plain HASH. A write to a full one
+ * fails, so the end of the event finds no start and counts a drop, and a reader knows of
+ * the loss. An LRU_HASH would evict the start of an event that still runs.
+ * A start whose end never comes stays until the next start of the same key, or until
+ * the thread ends (sense_process_exit).
+ */
+
+/* The kind of each open socket, by the number of its descriptor. */
 struct {
-    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __uint(type, BPF_MAP_TYPE_HASH);
     __uint(max_entries, 4096);
     __type(key, __u32);
     __type(value, __u8);
@@ -175,19 +188,17 @@ struct socket_args {
     __u32 type;
 };
 
-/* An interrupted socket() call leaves an enter with no exit. LRU_HASH evicts
- * the orphan rather than letting it hold a slot forever. */
+/* The arguments of the socket() call that each thread is in. */
 struct {
-    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __uint(type, BPF_MAP_TYPE_HASH);
     __uint(max_entries, 256);
     __type(key, __u32);
     __type(value, struct socket_args);
 } socket_enter SEC(".maps");
 
-/* A thread switched out and never seen switching back in leaves an orphan
- * timestamp. LRU_HASH evicts it rather than letting it hold a slot forever. */
+/* The time at which each thread of our_tids left its CPU. */
 struct {
-    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __uint(type, BPF_MAP_TYPE_HASH);
     __uint(max_entries, 1024);
     __type(key, __u32);
     __type(value, __u64);
@@ -203,17 +214,17 @@ struct {
     __type(value, __u8);
 } our_tids SEC(".maps");
 
-/* An enter with no matching exit leaves an orphan, which LRU_HASH evicts. */
+/* The start of the futex wait of each thread. */
 struct {
-    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __uint(type, BPF_MAP_TYPE_HASH);
     __uint(max_entries, 1024);
     __type(key, __u32);
     __type(value, __u64);
 } futex_ts SEC(".maps");
 
-/* An enter with no matching exit leaves an orphan, which LRU_HASH evicts. */
+/* The start of the wait of each thread for a lock of the kernel. */
 struct {
-    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __uint(type, BPF_MAP_TYPE_HASH);
     __uint(max_entries, 1024);
     __type(key, __u32);
     __type(value, __u64);
@@ -231,21 +242,21 @@ struct {
     __type(value, __u64);
 } softirq_ts SEC(".maps");
 
-/* An enter with no matching exit leaves an orphan, which LRU_HASH evicts. */
+/* The start of the direct reclaim of each thread. */
 struct {
-    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __uint(type, BPF_MAP_TYPE_HASH);
     __uint(max_entries, 256);
     __type(key, __u32);
     __type(value, __u64);
 } reclaim_ts SEC(".maps");
 
 /*
- * The key is the pointer of the request, which one request holds at a time.
- * LRU_HASH bounds the memory even when a driver path completes a request without
- * firing the done tracepoint. The next start of that request writes a new time.
+ * The key is the pointer of the request, which one request holds at a time. A driver
+ * path that completes a request without the done tracepoint leaves its start. The next
+ * start of that request writes a new time.
  */
 struct {
-    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __uint(type, BPF_MAP_TYPE_HASH);
     __uint(max_entries, 4096);
     __type(key, __u64);
     __type(value, __u64);
@@ -258,14 +269,12 @@ struct {
     __type(value, __u64);
 } tcp_probe_ts SEC(".maps");
 
-static __always_inline void counter_add(__u32 idx, __u64 delta) {
+/* The parameter puts the enum into the types of this object, and a test compares its
+ * names and numbers with the ones of the reader. */
+static __always_inline void counter_add(enum sense_idx counter, __u64 delta) {
+    __u32 idx = counter;
     __u64* val = bpf_map_lookup_elem(&counters, &idx);
     if (val) __sync_fetch_and_add(val, delta);
-}
-
-static __always_inline void counter_sub(__u32 idx, __u64 delta) {
-    __u64* val = bpf_map_lookup_elem(&counters, &idx);
-    if (val) __sync_fetch_and_sub(val, delta);
 }
 
 /* Not atomic. A lost update on a gauge costs one stale reading. */
@@ -277,9 +286,10 @@ static __always_inline void counter_set(__u32 idx, __u64 new_val) {
 /*
  * A plain read-then-write loses the larger value when two CPUs interleave, so
  * the write commits only if the compared value is still in place. The loop is
- * bounded because the verifier has to see it terminate.
+ * bounded because the verifier has to see it terminate. When four other CPUs raise
+ * the value in between and it still is too low, the write is lost and drops counts it.
  */
-static __always_inline void counter_max(__u32 idx, __u64 new_val) {
+static __always_inline void counter_max(__u32 idx, __u64 new_val, enum sense_idx drops) {
     __u64* val = bpf_map_lookup_elem(&counters, &idx);
     if (!val) return;
 #pragma GCC unroll 4
@@ -288,6 +298,7 @@ static __always_inline void counter_max(__u32 idx, __u64 new_val) {
         if (new_val <= cur) return;
         if (__sync_val_compare_and_swap(val, cur, new_val) == cur) return;
     }
+    if (*val < new_val) counter_add(drops, 1);
 }
 
 /* Zero means unset, so it is never a candidate minimum. */
@@ -304,26 +315,20 @@ static __always_inline void counter_min_nz(__u32 idx, __u64 new_val) {
 }
 
 /*
- * A close of a descriptor inherited through exec has no matching open on this
- * side, so a plain subtract would wrap the counter to its maximum.
+ * Takes one from a gauge that does not go below zero. A close of a descriptor
+ * inherited through exec has no matching open on this side, so the gauge can be zero
+ * already. The gauge is two words. The first is the plain sum of all adds and all
+ * subtractions, which goes below zero then. The second is the debt: how far the sum
+ * stood below zero at the lowest. The gauge is their sum, and the reader adds them.
+ * Each step is atomic and none gives anything back, so the order of the CPUs does not
+ * change the end.
  */
-static __always_inline void counter_sub_sat(__u32 idx, __u64 delta) {
+static __always_inline void gauge_sub(__u32 idx, __u32 debt_idx, enum sense_idx drops) {
     __u64* val = bpf_map_lookup_elem(&counters, &idx);
     if (!val) return;
-#pragma GCC unroll 4
-    for (int i = 0; i < 4; i++) {
-        __u64 cur = *val;
-        __u64 newv = cur > delta ? cur - delta : 0;
-        if (__sync_val_compare_and_swap(val, cur, newv) == cur) return;
-    }
+    __s64 after = (__s64)__sync_fetch_and_sub(val, 1) - 1;
+    if (after < 0) counter_max(debt_idx, (__u64)-after, drops);
 }
-
-/*
- * Records that tracepoint state is dropped, so a reader can tell an empty
- * result from a lossy one. The LRU maps evict rather than fail, so what
- * reaches here is the plain hash filling up, or a malformed key.
- */
-static __always_inline void note_map_full(void) { counter_add(MAP_FULL_DROPS, 1); }
 
 /*
  * Each struct below mirrors one tracepoint format, and the offsets are the
@@ -379,23 +384,27 @@ static __always_inline __u32 tcp_state_to_idx(int state) {
  * to that type.
  *
  * The end of a tracepoint program waits for the kernel one time for each program,
- * and the end of a raw one does not. So the hub ends faster. The kernel also skips
- * a tracepoint program while any other BPF program runs on the CPU, and a raw one
- * only while the same program runs there. So a raw program misses fewer events.
+ * and the end of a raw one does not. So the hub ends faster.
  *
- * Three events keep the program of a tracepoint record. rss_stat needs a sum over
+ * The kernel skips a raw program while the same program is busy on the CPU, and it
+ * counts the skipped runs. A raw program runs with the preemption of its event. Where
+ * the event fires with preemption or interrupts off, as the ones of the scheduler do,
+ * no other task gets the CPU inside of the program. A program of a tracepoint record
+ * always runs with preemption off, other than one of a system call.
+ *
+ * Five events keep the program of a tracepoint record. rss_stat needs a sum over
  * the CPUs, mm_page_alloc_extfrag the type of the block of a page, and
  * mm_vmscan_write_folio a page flag whose number the kernel chooses. The record
  * holds each of them, and a raw program cannot read them with a relocated load.
+ * inet_sock_set_state and tcp_probe fire often and in a task that can lose its CPU, so
+ * the kernel would skip many of their raw runs under a load of more threads than CPUs.
  */
 
-/* Slot 0 is the socket, slot 1 the old state and slot 2 the new one. */
-SEC("tp_btf/inet_sock_set_state")
-int sense_tcp_state(__u64* ctx) {
-    struct sock* sk = (struct sock*)ctx[0];
-    int oldstate = (int)ctx[1];
-    int newstate = (int)ctx[2];
-    if (TRUSTED_READ(sk, sk_protocol) != IPPROTO_TCP) return 0;
+SEC("tracepoint/sock/inet_sock_set_state")
+int sense_tcp_state(struct trace_event_raw_inet_sock_set_state* ctx) {
+    int oldstate = ctx->oldstate;
+    int newstate = ctx->newstate;
+    if (ctx->protocol != IPPROTO_TCP) return 0;
 
     __u32 tgid = bpf_get_current_pid_tgid() >> 32;
     /* A tgid of 0 is allowed through because a TCP state change can fire from
@@ -404,168 +413,297 @@ int sense_tcp_state(__u64* ctx) {
     if (target_tgid == 0) return 0;
     if (tgid != target_tgid && tgid != 0) return 0;
 
-    if (oldstate != TCP_CLOSE) counter_sub_sat(tcp_state_to_idx(oldstate), 1);
+    /* The socket of an accepted connection starts as a copy of the listening one, so its
+     * first change leaves the state LISTEN. The listening socket itself stays open. */
+    bool is_copy = oldstate == TCP_LISTEN && newstate == TCP_SYN_RECV;
+    if (oldstate != TCP_CLOSE && !is_copy) {
+        __u32 gauge = tcp_state_to_idx(oldstate);
+        gauge_sub(gauge, NET_TCP_ESTABLISHED_DEBT + gauge, TCP_DROPS);
+    }
     if (newstate != TCP_CLOSE) counter_add(tcp_state_to_idx(newstate), 1);
 
     return 0;
 }
 
-SEC("tracepoint/syscalls/sys_enter_socket")
-int sense_socket_enter(struct trace_event_raw_sys_enter* ctx) {
-    if (!is_target()) return 0;
+/*
+ * The system calls that the hub counts. Two calls of one kind, such as read and
+ * readv, have one value.
+ */
+enum hub_call {
+    CALL_SOCKET = 1,
+    CALL_CLOSE = 2,
+    CALL_MUNMAP = 3,
+    CALL_FUTEX = 4,
+    CALL_SEND = 5,
+    CALL_RECEIVE = 6,
+    CALL_READ = 7,
+    CALL_WRITE = 8,
+    CALL_OPEN = 9,
+    CALL_MMAP = 10,
+    CALL_BRK = 11,
+    CALL_CLONE = 12,
+};
+
+static __always_inline void enter_socket(__u32 domain, __u32 type) {
     __u32 tid = get_tid();
     struct socket_args args = {
-        .domain = (__u32)ctx->args[0],
-        .type = (__u32)ctx->args[1] & 0xFF,
+        .domain = domain,
+        .type = type & 0xFF,
     };
-    if (bpf_map_update_elem(&socket_enter, &tid, &args, BPF_ANY) != 0) note_map_full();
-    return 0;
+    if (bpf_map_update_elem(&socket_enter, &tid, &args, BPF_ANY) != 0) counter_add(SOCKET_DROPS, 1);
 }
 
-SEC("tracepoint/syscalls/sys_exit_socket")
-int sense_socket_exit(struct trace_event_raw_sys_exit* ctx) {
-    if (!is_target()) return 0;
-
-    __u32 tid = get_tid();
-    struct socket_args* args = bpf_map_lookup_elem(&socket_enter, &tid);
-    if (!args) return 0;
-
-    struct socket_args local = *args;
-    bpf_map_delete_elem(&socket_enter, &tid);
-
-    long fd = ctx->ret;
-    if (fd < 0) return 0;
-
-    __u32 ufd = (__u32)fd;
-    if (local.domain == AF_INET || local.domain == AF_INET6) {
-        if (local.type == SOCK_DGRAM) {
-            __u8 stype = STYPE_UDP;
-            if (bpf_map_update_elem(&socket_fds, &ufd, &stype, BPF_ANY) != 0) note_map_full();
-            counter_add(NET_UDP_ACTIVE, 1);
-        }
-    } else if (local.domain == AF_UNIX) {
-        __u8 stype = STYPE_UNIX;
-        if (bpf_map_update_elem(&socket_fds, &ufd, &stype, BPF_ANY) != 0) note_map_full();
-        counter_add(NET_UNIX_ACTIVE, 1);
-    }
-
-    counter_add(FD_CURRENT, 1);
-    counter_add(FD_OPEN_OPS, 1);
-    return 0;
+/* Adds a socket of kind to its gauge, when the map takes its descriptor. The close
+ * finds the kind there, so a socket with no entry never leaves the gauge. */
+static __always_inline void keep_socket(__u32 fd, __u8 kind, enum sense_idx gauge) {
+    if (bpf_map_update_elem(&socket_fds, &fd, &kind, BPF_ANY) != 0)
+        counter_add(SOCKET_DROPS, 1);
+    else
+        counter_add(gauge, 1);
 }
 
-SEC("tracepoint/syscalls/sys_exit_sendto")
-int sense_sendto_exit(struct trace_event_raw_sys_exit* ctx) {
-    if (!is_target()) return 0;
-    if (ctx->ret > 0) counter_add(NET_TX_BYTES, (__u64)ctx->ret);
-    return 0;
-}
-
-SEC("tracepoint/syscalls/sys_exit_sendmsg")
-int sense_sendmsg_exit(struct trace_event_raw_sys_exit* ctx) {
-    if (!is_target()) return 0;
-    if (ctx->ret > 0) counter_add(NET_TX_BYTES, (__u64)ctx->ret);
-    return 0;
-}
-
-SEC("tracepoint/syscalls/sys_exit_recvfrom")
-int sense_recvfrom_exit(struct trace_event_raw_sys_exit* ctx) {
-    if (!is_target()) return 0;
-    if (ctx->ret > 0) counter_add(NET_RX_BYTES, (__u64)ctx->ret);
-    return 0;
-}
-
-SEC("tracepoint/syscalls/sys_exit_recvmsg")
-int sense_recvmsg_exit(struct trace_event_raw_sys_exit* ctx) {
-    if (!is_target()) return 0;
-    if (ctx->ret > 0) counter_add(NET_RX_BYTES, (__u64)ctx->ret);
-    return 0;
-}
-
-SEC("tracepoint/syscalls/sys_exit_read")
-int sense_read_exit(struct trace_event_raw_sys_exit* ctx) {
-    if (!is_target()) return 0;
-    if (ctx->ret > 0) {
-        counter_add(IO_READ_BYTES, (__u64)ctx->ret);
-        counter_add(IO_READ_OPS, 1);
-    }
-    return 0;
-}
-
-SEC("tracepoint/syscalls/sys_exit_readv")
-int sense_readv_exit(struct trace_event_raw_sys_exit* ctx) {
-    if (!is_target()) return 0;
-    if (ctx->ret > 0) {
-        counter_add(IO_READ_BYTES, (__u64)ctx->ret);
-        counter_add(IO_READ_OPS, 1);
-    }
-    return 0;
-}
-
-SEC("tracepoint/syscalls/sys_exit_write")
-int sense_write_exit(struct trace_event_raw_sys_exit* ctx) {
-    if (!is_target()) return 0;
-    if (ctx->ret > 0) {
-        counter_add(IO_WRITE_BYTES, (__u64)ctx->ret);
-        counter_add(IO_WRITE_OPS, 1);
-    }
-    return 0;
-}
-
-SEC("tracepoint/syscalls/sys_exit_writev")
-int sense_writev_exit(struct trace_event_raw_sys_exit* ctx) {
-    if (!is_target()) return 0;
-    if (ctx->ret > 0) {
-        counter_add(IO_WRITE_BYTES, (__u64)ctx->ret);
-        counter_add(IO_WRITE_OPS, 1);
-    }
-    return 0;
-}
-
-SEC("tracepoint/syscalls/sys_exit_openat")
-int sense_openat_exit(struct trace_event_raw_sys_exit* ctx) {
-    if (!is_target()) return 0;
-    if (ctx->ret >= 0) {
+/* The open counts with no arguments too. Only the kind of the socket needs them. */
+static __always_inline void exit_socket(long fd) {
+    if (fd >= 0) {
         counter_add(FD_CURRENT, 1);
         counter_add(FD_OPEN_OPS, 1);
     }
-    return 0;
+
+    __u32 tid = get_tid();
+    struct socket_args* args = bpf_map_lookup_elem(&socket_enter, &tid);
+    if (!args) return;
+
+    struct socket_args local = *args;
+    bpf_map_delete_elem(&socket_enter, &tid);
+    if (fd < 0) return;
+
+    if (local.domain == AF_INET || local.domain == AF_INET6) {
+        if (local.type == SOCK_DGRAM) keep_socket((__u32)fd, STYPE_UDP, NET_UDP_ACTIVE);
+    } else if (local.domain == AF_UNIX) {
+        keep_socket((__u32)fd, STYPE_UNIX, NET_UNIX_ACTIVE);
+    }
 }
 
-SEC("tracepoint/syscalls/sys_enter_close")
-int sense_close_enter(struct trace_event_raw_sys_enter* ctx) {
-    if (!is_target()) return 0;
-
-    __u32 fd = (__u32)ctx->args[0];
+static __always_inline void enter_close(__u32 fd) {
     /* A descriptor inherited through exec is closed here without ever having
      * been counted at open. */
-    counter_sub_sat(FD_CURRENT, 1);
+    gauge_sub(FD_CURRENT, FD_CURRENT_DEBT, SOCKET_DROPS);
 
     __u8* stype = bpf_map_lookup_elem(&socket_fds, &fd);
     if (stype) {
         __u8 t = *stype;
         bpf_map_delete_elem(&socket_fds, &fd);
         if (t == STYPE_UDP)
-            counter_sub_sat(NET_UDP_ACTIVE, 1);
+            gauge_sub(NET_UDP_ACTIVE, NET_UDP_ACTIVE_DEBT, SOCKET_DROPS);
         else if (t == STYPE_UNIX)
-            counter_sub_sat(NET_UNIX_ACTIVE, 1);
+            gauge_sub(NET_UNIX_ACTIVE, NET_UNIX_ACTIVE_DEBT, SOCKET_DROPS);
     }
+}
+
+static __always_inline bool is_futex_wait(__u32 operation) {
+    __u32 op = operation & FUTEX_CMD_MASK;
+    return op == FUTEX_WAIT || op == FUTEX_WAIT_BITSET || op == FUTEX_LOCK_PI;
+}
+
+/* The second argument of the system call that the current task is in. The kernel keeps
+ * the registers of the caller until the exit of the call, and changes only the one of
+ * the result. */
+static __always_inline __u64 read_second_argument(void) {
+#if defined(__TARGET_ARCH_arm64)
+    struct pt_regs___arm64 {
+        __u64 regs[31];
+    };
+    struct pt_regs___arm64* caller = (struct pt_regs___arm64*)bpf_task_pt_regs(bpf_get_current_task_btf());
+    return TRUSTED_READ(caller, regs[1]);
+#else
+    struct pt_regs* caller = (struct pt_regs*)bpf_task_pt_regs(bpf_get_current_task_btf());
+    return TRUSTED_READ(caller, si);
+#endif
+}
+
+static __always_inline void enter_futex(__u32 operation) {
+    if (!is_futex_wait(operation)) return;
+
+    __u32 tid = get_tid();
+    __u64 ts = bpf_ktime_get_ns();
+    /* A write that fails leaves no start, and the exit counts the drop. */
+    bpf_map_update_elem(&futex_ts, &tid, &ts, BPF_ANY);
+}
+
+/* The exit reads the operation itself, so a wait counts with no start too. A start whose
+ * exit the kernel skipped stays, and a later call that is no wait does not take it for
+ * its own. */
+static __always_inline void exit_futex(void) {
+    if (!is_futex_wait((__u32)read_second_argument())) return;
+
+    __u64 now = bpf_ktime_get_ns();
+    __u32 tid = get_tid();
+    counter_add(FUTEX_WAIT_COUNT, 1);
+    __u64* start = bpf_map_lookup_elem(&futex_ts, &tid);
+    if (!start) {
+        counter_add(FUTEX_DROPS, 1);
+        return;
+    }
+    counter_add(FUTEX_WAIT_NS, now - *start);
+    bpf_map_delete_elem(&futex_ts, &tid);
+}
+
+/* The work at the enter of call, with its first two arguments. */
+static __always_inline void enter_call(__u32 call, __u64 first, __u64 second) {
+    switch (call) {
+        case CALL_SOCKET:
+            enter_socket((__u32)first, (__u32)second);
+            break;
+        case CALL_CLOSE:
+            enter_close((__u32)first);
+            break;
+        case CALL_MUNMAP:
+            counter_add(MEM_MUNMAP_COUNT, 1);
+            break;
+        case CALL_FUTEX:
+            enter_futex((__u32)second);
+            break;
+    }
+}
+
+/* Adds the bytes of a call that moved some, and one call. */
+static __always_inline void add_transfer(__u32 bytes_idx, __u32 calls_idx, long moved) {
+    if (moved <= 0) return;
+    counter_add(bytes_idx, (__u64)moved);
+    counter_add(calls_idx, 1);
+}
+
+/* The work at the exit of call, with its result. */
+static __always_inline void exit_call(__u32 call, long result) {
+    switch (call) {
+        case CALL_SOCKET:
+            exit_socket(result);
+            break;
+        case CALL_FUTEX:
+            exit_futex();
+            break;
+        case CALL_SEND:
+            if (result > 0) counter_add(NET_TX_BYTES, (__u64)result);
+            break;
+        case CALL_RECEIVE:
+            if (result > 0) counter_add(NET_RX_BYTES, (__u64)result);
+            break;
+        case CALL_READ:
+            add_transfer(IO_READ_BYTES, IO_READ_OPS, result);
+            break;
+        case CALL_WRITE:
+            add_transfer(IO_WRITE_BYTES, IO_WRITE_OPS, result);
+            break;
+        case CALL_OPEN:
+            if (result < 0) break;
+            counter_add(FD_CURRENT, 1);
+            counter_add(FD_OPEN_OPS, 1);
+            break;
+        case CALL_MMAP:
+            if (result >= 0) counter_add(MEM_MMAP_COUNT, 1);
+            break;
+        case CALL_BRK:
+            counter_add(MEM_BRK_CALLS, 1);
+            break;
+        case CALL_CLONE:
+            if (result > 0) counter_add(THREADS_CREATED, 1);
+            break;
+    }
+}
+
+/*
+ * The system calls have two forms, and a load takes one of them. LoadOptions.h gives
+ * the prices of the second one.
+ *
+ * One tracepoint program for each call. Each of these 19 programs waits for the kernel
+ * at its end. Linux 7.2 runs them with preemption on. A task that loses its CPU inside
+ * of one keeps the program busy there, and the kernel skips the program for each other
+ * task on that CPU. It counts the skipped runs.
+ *
+ * Two kprobe programs of many functions, one at the enter and one at the exit, for a
+ * load that asks for them. Each runs at the functions of its calls, and the cookie of a
+ * function is its call. They end in one step each, and a call that the hub does not
+ * count runs no program. The kernel runs them with preemption off, so each call of the
+ * process counts. Linux 5.18 has this attach.
+ *
+ * Both forms come from the two lists here, so they count the same calls. Current C
+ * libraries call clone3 rather than clone, so both are in the list.
+ */
+#define HUB_CALL_ENTERS(ENTRY) \
+    ENTRY(socket, CALL_SOCKET) \
+    ENTRY(close, CALL_CLOSE)   \
+    ENTRY(munmap, CALL_MUNMAP) \
+    ENTRY(futex, CALL_FUTEX)
+
+#define HUB_CALL_EXITS(ENTRY)     \
+    ENTRY(socket, CALL_SOCKET)    \
+    ENTRY(futex, CALL_FUTEX)      \
+    ENTRY(sendto, CALL_SEND)      \
+    ENTRY(sendmsg, CALL_SEND)     \
+    ENTRY(recvfrom, CALL_RECEIVE) \
+    ENTRY(recvmsg, CALL_RECEIVE)  \
+    ENTRY(read, CALL_READ)        \
+    ENTRY(readv, CALL_READ)       \
+    ENTRY(write, CALL_WRITE)      \
+    ENTRY(writev, CALL_WRITE)     \
+    ENTRY(openat, CALL_OPEN)      \
+    ENTRY(mmap, CALL_MMAP)        \
+    ENTRY(brk, CALL_BRK)          \
+    ENTRY(clone, CALL_CLONE)      \
+    ENTRY(clone3, CALL_CLONE)
+
+#ifdef __TARGET_ARCH_x86
+/*
+ * The functions of the two programs. The section of a program names its enum. Each
+ * enumerator is the name of the enum, an underscore and a function of the kernel,
+ * and its value is the cookie of the function. The loader reads the enums in the
+ * types of this object. The compiler writes only the types of the parameters and of
+ * the maps there, so the parameter of each program names its enum. The context itself
+ * is the registers at the probe.
+ */
+#define HUB_ENTER_FUNCTION(name, call) call_enters___x64_sys_##name = call,
+enum call_enters {
+    HUB_CALL_ENTERS(HUB_ENTER_FUNCTION)
+};
+
+#define HUB_EXIT_FUNCTION(name, call) call_exits___x64_sys_##name = call,
+enum call_exits {
+    HUB_CALL_EXITS(HUB_EXIT_FUNCTION)
+};
+
+SEC("kprobe.multi/call_enters")
+int sense_call_enters(enum call_enters* ctx) {
+    if (!is_target()) return 0;
+    /* The one argument of a system call function is the registers of the caller, which
+     * hold the arguments of the call. */
+    const struct pt_regs* caller = (const struct pt_regs*)((const struct pt_regs*)ctx)->di;
+    enter_call((__u32)bpf_get_attach_cookie(ctx), BPF_CORE_READ(caller, di), BPF_CORE_READ(caller, si));
     return 0;
 }
 
-SEC("tracepoint/syscalls/sys_exit_mmap")
-int sense_mmap_exit(struct trace_event_raw_sys_exit* ctx) {
+SEC("kretprobe.multi/call_exits")
+int sense_call_exits(enum call_exits* ctx) {
     if (!is_target()) return 0;
-    if (ctx->ret >= 0) counter_add(MEM_MMAP_COUNT, 1);
+    exit_call((__u32)bpf_get_attach_cookie(ctx), (long)((const struct pt_regs*)ctx)->ax);
     return 0;
 }
+#endif
 
-SEC("tracepoint/syscalls/sys_enter_munmap")
-int sense_munmap_enter(struct trace_event_raw_sys_enter* ctx) {
-    if (!is_target()) return 0;
-    counter_add(MEM_MUNMAP_COUNT, 1);
-    return 0;
-}
+#define SENSE_CALL_ENTER(name, call)                                   \
+    SEC("tracepoint/syscalls/sys_enter_" #name)                        \
+    int sense_##name##_enter(struct trace_event_raw_sys_enter* ctx) {  \
+        if (is_target()) enter_call(call, ctx->args[0], ctx->args[1]); \
+        return 0;                                                      \
+    }
+#define SENSE_CALL_EXIT(name, call)                                 \
+    SEC("tracepoint/syscalls/sys_exit_" #name)                      \
+    int sense_##name##_exit(struct trace_event_raw_sys_exit* ctx) { \
+        if (is_target()) exit_call(call, ctx->ret);                 \
+        return 0;                                                   \
+    }
+
+HUB_CALL_ENTERS(SENSE_CALL_ENTER)
+HUB_CALL_EXITS(SENSE_CALL_EXIT)
 
 /*
  * Every user fault counts as minor. Bit 0 of the x86 error code says whether
@@ -578,13 +716,6 @@ SEC("tp_btf/page_fault_user")
 int sense_page_fault(__u64* ctx) {
     if (!is_target()) return 0;
     counter_add(MEM_PAGE_FAULTS_MIN, 1);
-    return 0;
-}
-
-SEC("tracepoint/syscalls/sys_exit_brk")
-int sense_brk_exit(struct trace_event_raw_sys_exit* ctx) {
-    if (!is_target()) return 0;
-    counter_add(MEM_BRK_CALLS, 1);
     return 0;
 }
 
@@ -625,7 +756,8 @@ int sense_reclaim_begin(__u64* ctx) {
     if (!is_target()) return 0;
     __u32 tid = get_tid();
     __u64 ts = bpf_ktime_get_ns();
-    if (bpf_map_update_elem(&reclaim_ts, &tid, &ts, BPF_ANY) != 0) note_map_full();
+    /* A write that fails leaves no start, and the end counts the drop. */
+    bpf_map_update_elem(&reclaim_ts, &tid, &ts, BPF_ANY);
     counter_add(DIRECT_RECLAIM_COUNT, 1);
     return 0;
 }
@@ -636,10 +768,11 @@ int sense_reclaim_end(__u64* ctx) {
     __u64 now = bpf_ktime_get_ns();
     __u32 tid = get_tid();
     __u64* start = bpf_map_lookup_elem(&reclaim_ts, &tid);
-    if (start && *start > 0) {
-        __u64 elapsed = now - *start;
-        counter_add(DIRECT_RECLAIM_NS, elapsed);
+    if (!start) {
+        counter_add(RECLAIM_DROPS, 1);
+        return 0;
     }
+    counter_add(DIRECT_RECLAIM_NS, now - *start);
     bpf_map_delete_elem(&reclaim_ts, &tid);
     return 0;
 }
@@ -713,7 +846,8 @@ int sense_sched_switch(__u64* ctx) {
         bool is_involuntary = (__u8)ctx[0] != 0 || (__u32)ctx[3] == 0;
         counter_add(is_involuntary ? SCHED_CTX_INVOL : SCHED_CTX_VOL, 1);
         __u32 prev_pid = TRUSTED_READ(prev, pid);
-        if (bpf_map_update_elem(&switch_ts, &prev_pid, &now, BPF_ANY) != 0) note_map_full();
+        /* A write that fails leaves no time, and the switch back counts the drop. */
+        bpf_map_update_elem(&switch_ts, &prev_pid, &now, BPF_ANY);
     }
     __u8* is_next = find_our_thread(next);
     if (is_next) {
@@ -723,6 +857,8 @@ int sense_sched_switch(__u64* ctx) {
             counter_add(SCHED_WAIT_NS, now - *ts);
             __u64 zero = 0;
             bpf_map_update_elem(&switch_ts, &next_pid, &zero, BPF_ANY);
+        } else {
+            counter_add(SCHED_DROPS, 1);
         }
     }
     return 0;
@@ -779,18 +915,23 @@ int sense_waking(__u64* ctx) {
     return 0;
 }
 
-/* Slot 0 is the task that ends. */
+/* Slot 0 is the task that ends. Each thread of the process can leave a start in a map,
+ * so each one takes its entries with it. */
 SEC("tp_btf/sched_process_exit")
 int sense_process_exit(__u64* ctx) {
     struct task_struct* task = (struct task_struct*)ctx[0];
-    if (!find_our_thread(task)) return 0;
+    if (!is_target_task(task)) return 0;
     __u32 pid = TRUSTED_READ(task, pid);
-    counter_add(THREADS_EXITED, 1);
-    bpf_map_delete_elem(&our_tids, &pid);
-    bpf_map_delete_elem(&switch_ts, &pid);
     bpf_map_delete_elem(&futex_ts, &pid);
     bpf_map_delete_elem(&lock_ts, &pid);
     bpf_map_delete_elem(&reclaim_ts, &pid);
+    bpf_map_delete_elem(&socket_enter, &pid);
+    __u8* is_ours = find_our_thread(task);
+    if (is_ours) {
+        counter_add(THREADS_EXITED, 1);
+        bpf_map_delete_elem(&our_tids, &pid);
+        bpf_map_delete_elem(&switch_ts, &pid);
+    }
     return 0;
 }
 
@@ -802,45 +943,13 @@ int sense_cpu_freq(__u64* ctx) {
     return 0;
 }
 
-SEC("tracepoint/syscalls/sys_enter_futex")
-int sense_futex_enter(struct trace_event_raw_sys_enter* ctx) {
-    if (!is_target()) return 0;
-
-    __u32 op = (__u32)ctx->args[1] & FUTEX_CMD_MASK;
-    if (op != FUTEX_WAIT && op != FUTEX_WAIT_BITSET && op != FUTEX_LOCK_PI) return 0;
-
-    __u32 tid = get_tid();
-    __u64 ts = bpf_ktime_get_ns();
-    if (bpf_map_update_elem(&futex_ts, &tid, &ts, BPF_ANY) != 0) note_map_full();
-    return 0;
-}
-
-SEC("tracepoint/syscalls/sys_exit_futex")
-int sense_futex_exit(struct trace_event_raw_sys_exit* ctx) {
-    if (!is_target()) return 0;
-
-    __u64 now = bpf_ktime_get_ns();
-    __u32 tid = get_tid();
-    __u64* enter_ts = bpf_map_lookup_elem(&futex_ts, &tid);
-    if (!enter_ts) return 0;
-
-    __u64 start = *enter_ts;
-    bpf_map_delete_elem(&futex_ts, &tid);
-
-    if (start > 0) {
-        __u64 elapsed = now - start;
-        counter_add(FUTEX_WAIT_COUNT, 1);
-        counter_add(FUTEX_WAIT_NS, elapsed);
-    }
-    return 0;
-}
-
 SEC("tp_btf/contention_begin")
 int sense_lock_begin(__u64* ctx) {
     if (!is_target()) return 0;
     __u32 tid = get_tid();
     __u64 ts = bpf_ktime_get_ns();
-    if (bpf_map_update_elem(&lock_ts, &tid, &ts, BPF_ANY) != 0) note_map_full();
+    /* A write that fails leaves no start, and the end counts the drop. */
+    bpf_map_update_elem(&lock_ts, &tid, &ts, BPF_ANY);
     return 0;
 }
 
@@ -849,12 +958,15 @@ int sense_lock_end(__u64* ctx) {
     if (!is_target()) return 0;
     __u64 now = bpf_ktime_get_ns();
     __u32 tid = get_tid();
+    counter_add(KERNEL_LOCK_COUNT, 1);
+    /* A wait of an interrupt inside of the wait of its thread takes the start of the
+     * outer one, whose end then finds none. */
     __u64* start = bpf_map_lookup_elem(&lock_ts, &tid);
-    if (start && *start > 0) {
-        __u64 elapsed = now - *start;
-        counter_add(KERNEL_LOCK_COUNT, 1);
-        counter_add(KERNEL_LOCK_NS, elapsed);
+    if (!start) {
+        counter_add(LOCK_DROPS, 1);
+        return 0;
     }
+    counter_add(KERNEL_LOCK_NS, now - *start);
     bpf_map_delete_elem(&lock_ts, &tid);
     return 0;
 }
@@ -872,7 +984,8 @@ int sense_softirq_entry(__u64* ctx) {
     __u32 vec = (__u32)ctx[0];
     if (vec >= 10) return 0; /* the kernel defines NR_SOFTIRQS vectors */
     __u64 ts = bpf_ktime_get_ns();
-    if (bpf_map_update_elem(&softirq_ts, &vec, &ts, BPF_ANY) != 0) note_map_full();
+    /* The write to an array fails only for an index past its end, and vec is not. */
+    bpf_map_update_elem(&softirq_ts, &vec, &ts, BPF_ANY);
     return 0;
 }
 
@@ -887,22 +1000,9 @@ int sense_softirq_exit(__u64* ctx) {
         counter_add(SOFTIRQ_STOLEN_NS, elapsed);
         __u64 z = 0;
         bpf_map_update_elem(&softirq_ts, &vec, &z, BPF_ANY);
+    } else {
+        counter_add(SOFTIRQ_DROPS, 1);
     }
-    return 0;
-}
-
-SEC("tracepoint/syscalls/sys_exit_clone")
-int sense_clone_exit(struct trace_event_raw_sys_exit* ctx) {
-    if (!is_target()) return 0;
-    if (ctx->ret > 0) counter_add(THREADS_CREATED, 1);
-    return 0;
-}
-
-/* Current C libraries call clone3 rather than clone, so both are hooked. */
-SEC("tracepoint/syscalls/sys_exit_clone3")
-int sense_clone3_exit(struct trace_event_raw_sys_exit* ctx) {
-    if (!is_target()) return 0;
-    if (ctx->ret > 0) counter_add(THREADS_CREATED, 1);
     return 0;
 }
 
@@ -924,9 +1024,7 @@ int sense_block_io_start(__u64* ctx) {
 
     __u64 key = ctx[0];
     __u64 ts = bpf_ktime_get_ns();
-    /* The map evicts under pressure rather than failing, so a non-zero return
-     * here means a malformed key rather than a full map. */
-    if (bpf_map_update_elem(&bio_ts, &key, &ts, BPF_ANY) != 0) note_map_full();
+    if (bpf_map_update_elem(&bio_ts, &key, &ts, BPF_ANY) != 0) counter_add(DISK_DROPS, 1);
 
     return 0;
 }
@@ -1002,10 +1100,9 @@ int sense_skb_drop(__u64* ctx) {
     return 0;
 }
 
-/* Slot 0 is the socket. The kernel keeps the smoothed round trip in units of an
- * eighth of a microsecond. */
-SEC("tp_btf/tcp_probe")
-int sense_tcp_probe(__u64* ctx) {
+/* The record holds the smoothed round trip in microseconds. */
+SEC("tracepoint/tcp/tcp_probe")
+int sense_tcp_probe(struct trace_event_raw_tcp_probe* ctx) {
     if (!is_target()) return 0;
 
     /* At most one sample per millisecond per CPU. */
@@ -1015,14 +1112,11 @@ int sense_tcp_probe(__u64* ctx) {
     if (last && (now - *last) < 1000000) return 0;
     bpf_map_update_elem(&tcp_probe_ts, &zero, &now, BPF_ANY);
 
-    struct tcp_sock* tcp = bpf_skc_to_tcp_sock((void*)ctx[0]);
-    if (!tcp) return 0;
-    __u32 srtt = TRUSTED_READ(tcp, srtt_us) >> 3;
-    if (srtt > 0) {
-        counter_min_nz(TCP_MIN_SRTT_US, srtt);
-        counter_max(TCP_MAX_SRTT_US, srtt);
+    if (ctx->srtt > 0) {
+        counter_min_nz(TCP_MIN_SRTT_US, ctx->srtt);
+        counter_max(TCP_MAX_SRTT_US, ctx->srtt, TCP_DROPS);
     }
-    counter_set(TCP_LAST_CWND, TRUSTED_READ(tcp, snd_cwnd));
+    counter_set(TCP_LAST_CWND, ctx->snd_cwnd);
 
     return 0;
 }
@@ -1062,14 +1156,15 @@ int sense_oom_kill(__u64* ctx) {
 SEC("tp_btf/reclaim_retry_zone")
 int sense_oom_retry(__u64* ctx) {
     int loops = (int)ctx[5];
-    if (loops > 0) counter_max(RECLAIM_STALL_LOOPS, (__u64)loops);
+    if (loops > 0) counter_max(RECLAIM_STALL_LOOPS, (__u64)loops, RECLAIM_DROPS);
     return 0;
 }
 
-/* Slot 2 is the type of the trip: 0 active, 1 passive, 2 hot and 3 critical. */
+/* Slot 2 is the type of the trip: 0 active, 1 passive, 2 hot and 3 critical. Other
+ * CPUs can raise a value of at most 3 only three times, so no write is lost. */
 SEC("tp_btf/thermal_zone_trip")
 int sense_thermal_trip(__u64* ctx) {
-    counter_max(THERMAL_MAX_TRIP, (__u32)ctx[2]);
+    counter_max(THERMAL_MAX_TRIP, (__u32)ctx[2], RECLAIM_DROPS);
     return 0;
 }
 

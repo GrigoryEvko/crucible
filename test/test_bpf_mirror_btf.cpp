@@ -18,7 +18,8 @@
 // the event and the ring of its facade: the event and the header compare
 // member by member, and the ring compares with the RingLayout that the facade
 // maps.  The object of sense_hub must hold the map counters with the count of
-// the counters of crucible/perf/SenseHub.h and words of 8 bytes.
+// the counters of crucible/perf/SenseHub.h and words of 8 bytes, and its enum
+// must give each counter the name and the number that the facade gives it.
 //
 // The C structs name their padding _pad, and the mirrors name it pad or _pad,
 // so the compare of a member name drops one leading underscore on each side.
@@ -39,6 +40,7 @@
 #include <fixy/check/Check.h>
 #include <fixy/os/Btf.h>
 #include <fixy/os/BtfLayout.h>
+#include <foundation/core/EnumFacts.h>
 #include <foundation/effects/Effect.h>
 
 #include "bpf_embedded_objects.h"
@@ -279,6 +281,42 @@ void compare_ring_object(::fixy::TextView name, perf::ObjectBytes bytes) noexcep
     return ::fixy::none;
 }
 
+// The names of the facade for the slots and for their count, which is the last entry.  A
+// reserved slot has an empty name.
+using CounterNames = ::fixy::FixedArray<::fixy::TextView, std::size_t{facade::NUM_COUNTERS} + 1>;
+[[nodiscard]] consteval CounterNames read_counter_names() {
+    CounterNames names{};
+    for (auto const slot : names.indices())
+        names.set(slot, ::foundation::core::enumerator_text_of<facade::Idx>(slot.raw()).value_or(::fixy::TextView{}));
+    return names;
+}
+constexpr CounterNames kCounterNames = read_counter_names();
+
+// The enum sense_idx of the programs and the enum Idx of the facade give each counter the
+// same number.  Only the programs name their reserved slots.  Returns the count of the
+// names.  Complexity: linear in the counters.
+[[nodiscard]] std::size_t compare_counter_names(btf::TypeRecords const& types) noexcept {
+    btf::Type const counters = types.find(btf::Kind::enumeration, "sense_idx")
+                                   .and_then([&types](btf::TypeId id) noexcept { return types.type(id); })
+                                   .expect("the object of sense_hub holds the enum of its counters");
+    std::size_t of_the_programs = 0;
+    for (std::uint32_t index = 0; index < counters.record_count; ++index) {
+        btf::EnumValue const value = types.enum_value(counters, index).expect("an enum holds its values");
+        if (types.has_name_prefix(value.name, "_RESERVED_")) continue;
+        std::size_t const slot = ::fixy::narrow<std::uint32_t>(value.value).expect("a slot is not negative");
+        ::fixy::TextView const name = *kCounterNames.get(slot).expect("the facade has the slot");
+        bool const is_same = types.has_name(value.name, name);
+        if (!is_same) ::fixy::report(::fixy::Sink::Err, "  counters: slot {} is \"{}\" in the facade\n", slot, name);
+        CRUCIBLE_TEST_ASSERT(kTest, is_same);
+        ++of_the_programs;
+    }
+    std::size_t of_the_facade = 0;
+    for (::fixy::TextView const name : kCounterNames)
+        of_the_facade += name.size() != 0 ? 1U : 0U;
+    CRUCIBLE_TEST_ASSERT(kTest, of_the_programs == of_the_facade);
+    return of_the_programs;
+}
+
 // The map counters of the object of sense_hub holds NUM_COUNTERS words of 8
 // bytes, as the Snapshot of crucible/perf/SenseHub.h reads them.
 void compare_sense_hub_object() noexcept {
@@ -301,7 +339,8 @@ void compare_sense_hub_object() noexcept {
                        entries, word_bytes, std::uint64_t{facade::NUM_COUNTERS}, sizeof(std::uint64_t));
     }
     CRUCIBLE_TEST_ASSERT(kTest, entries == std::uint64_t{facade::NUM_COUNTERS} && word_bytes == sizeof(std::uint64_t));
-    ::fixy::check::pass(kTest, "  sense_hub: {} types, {} counters\n", types.count(), entries);
+    std::size_t const names = compare_counter_names(types);
+    ::fixy::check::pass(kTest, "  sense_hub: {} types, {} counters with {} names\n", types.count(), entries, names);
 }
 
 void test_each_perf_object_agrees_with_its_facade() {

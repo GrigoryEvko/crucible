@@ -1,12 +1,12 @@
 #pragma once
 
 // The options of a load of a facade of the perf layer: the lines that the
-// load reports on stderr, and the sample periods of the PMU events.  The
-// entry of a program gives them, such as the vessel from the environment of
-// Python, and a test or a bench in its code.  The perf layer reads no
-// environment.  A load that takes the default options reports each facade
-// that does not come up, and samples each PMU event at the period of the
-// event.
+// load reports on stderr, the programs that count the system calls, and the
+// sample periods of the PMU events.  The entry of a program gives them, such
+// as the vessel from the environment of Python, and a test or a bench in its
+// code.  The perf layer reads no environment.  A load that takes the default
+// options reports each facade that does not come up, counts the system calls
+// with tracepoints, and samples each PMU event at the period of the event.
 
 #include <fixy/Core.h>
 #include <foundation/core/NonZeroCount.h>
@@ -39,10 +39,31 @@ struct PmuPeriods {
     ::fixy::Option<::foundation::core::NonZeroCount> software{};
 };
 
+// The programs with which the sense hub counts the system calls of the process.  Each
+// form fills the same counters.
+enum class SystemCallForm : std::uint8_t {
+    // One tracepoint program for each call.  Linux 7.2 runs these programs with
+    // preemption on.  A thread that loses its CPU inside of one hides the calls of each
+    // other thread on that CPU until it runs again.  The kernel counts the hidden runs,
+    // so a window of the hub gives an interval that holds the true count.
+    tracepoints = 1,
+    // One program at the entry of the counted calls and one at their exit, which run
+    // with preemption off.  So each call counts, also when threads share a CPU.  The
+    // caller asks for this form by name, because the whole host pays two prices for it:
+    //   1. A counted call costs 160 ns more than with tracepoints on an idle host, and
+    //      230 to 450 ns more on a host of 224 busy CPUs, in each process.
+    //   2. From the first attach, the kernel keeps a stack of 4 KB for each thread of the
+    //      host, about 90 MB for 22,000 threads.  It keeps them after the hub ends.
+    // A kernel that runs its tracepoint programs with preemption off gains nothing from
+    // this form, and the load takes the tracepoints there.
+    many_functions,
+};
+
 // The options of one load.
 struct LoadOptions {
     LoadReports reports = LoadReports::failures;
-    std::uint8_t pad_after_reports = 0;
+    // The form of the sense hub alone.
+    SystemCallForm system_calls = SystemCallForm::tracepoints;
     std::uint16_t pad_before_wide = 0;
     std::uint32_t pad_before_periods = 0;
     PmuPeriods pmu_periods{};

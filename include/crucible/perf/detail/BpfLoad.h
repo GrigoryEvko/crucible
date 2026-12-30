@@ -131,6 +131,7 @@ enum class PrepareRefusal : std::uint8_t {
     use_of_another_instruction,
     kernel_variable_absent,
     event_absent,
+    functions_absent,
     field_refused,
     record_past_the_program,
     record_between_instructions,
@@ -139,19 +140,48 @@ enum class PrepareRefusal : std::uint8_t {
 // The text of a refusal of the prepare.
 using PrepareText = ::fixy::FixedText<512>;
 
+// A function that a program of many functions traces: its name in the kernel with a zero
+// at its end, and its cookie.
+struct NamedFunction final {
+    ModelName name{};
+    ::fixy::bpf::AttachCookie cookie{0};
+};
+
+// The functions of one program of many functions.
+using TracedFunctions = ::fixy::FixedList<NamedFunction, ::fixy::bpf::kMostTracedFunctions>;
+
 // One program as the kernel takes it.  The offset of each record counts the
 // instructions from the first one of the program.
 struct PreparedProgram final {
     ::fixy::HeapArray<::fixy::bpf::Instruction> instructions{};
     ::fixy::HeapArray<::fixy::btf::FunctionRecord> functions{};
     ::fixy::HeapArray<::fixy::btf::LineRecord> lines{};
-    // The type of the event of a tracing program in kernel, or void.
+    // The type of the raw tracepoint of a program in kernel, or void.
     ::fixy::btf::TypeId event{0};
+    // The functions of a program of many functions, and none for each other program.
+    ::fixy::HeapArray<NamedFunction> traced{};
 };
 
-// True when a kernel with the type records kernel has the raw tracepoint of a tracing
-// program, and for a program of each other type, which names no type of the kernel.
+// True when a kernel with the type records kernel has the raw tracepoint of program,
+// and for a program of no raw tracepoint.
 [[nodiscard]] bool has_event(ObjectProgram const& program, ::fixy::btf::TargetRecords const& kernel) noexcept;
+
+// The functions of program, a program of many functions of an object with
+// the type records types.  The event of the program names an enum of types.  Each
+// enumerator is the name of the enum, an underscore and the name of the function, and
+// its value is the cookie.  So the object is the one place that names the functions.
+// No value for a program of another form, for an enum that types lacks, that has no
+// enumerator or whose enumerators break this rule, and for a function that the kernel
+// lacks.  Complexity: linear in types and in the enumerators.
+[[nodiscard]] ::fixy::Option<TracedFunctions> find_traced_functions(ObjectProgram const& program,
+                                                                    ::fixy::btf::TypeRecords const& types,
+                                                                    ::fixy::btf::TargetRecords const& kernel) noexcept;
+
+// True when model has programs of many functions, and a kernel with the type records
+// kernel has this attach, each of their functions, and a reason for it: it runs the
+// program of a system call tracepoint with preemption on.  The kernel can still refuse
+// the attach.
+[[nodiscard]] bool attaches_many_functions(ObjectModel const& model, ::fixy::btf::TargetRecords const& kernel) noexcept;
 
 // The program at place of model for a kernel with the type records kernel.  A
 // refusal writes its reason into text.  Complexity: linear in the instructions
@@ -223,13 +253,15 @@ struct LoadedMap final {
     ::fixy::bpf::UntypedMap handle;
 };
 
-// A program of a loaded object: its place in the model, its name, its type and
-// its handle.
+// A program of a loaded object: its place in the model, its name, its type and its
+// handle.  A program of many functions has their side and their names too.
 struct LoadedProgram final {
     ProgramPlace place{0};
     ModelName name{};
     ::fixy::bpf::ProgramType type = ::fixy::bpf::ProgramType::syscall;
+    ::fixy::bpf::FunctionSide side = ::fixy::bpf::FunctionSide::entry;
     ::fixy::bpf::ProgramHandle handle{};
+    ::fixy::HeapArray<NamedFunction> traced{};
 };
 
 // The maps of a model in the kernel, in the order of the model, and the programs
@@ -377,8 +409,12 @@ load_program(Ctx const& ctx, ::foundation::effects::Alloc alloc, ObjectModel con
                                  .error = refusal.error,
                                  .place = place.raw()};
     }));
-    return LoadedProgram{
-        .place = place, .name = program.name, .type = program.type, .handle = std::move(held).consume()};
+    return LoadedProgram{.place = place,
+                         .name = program.name,
+                         .type = program.type,
+                         .side = program.side,
+                         .handle = std::move(held).consume(),
+                         .traced = std::move(ready.traced)};
 }
 
 // The door to the constructor of a LoadedObject.  No object of it exists.  Its

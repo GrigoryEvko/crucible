@@ -2,7 +2,24 @@
 
 #include <crucible/perf/SenseHub.h>
 
+#include <foundation/core/EnumFacts.h>
+
 namespace crucible::perf {
+
+// Each counter states its group and its kind.  NUM_COUNTERS is no counter.
+static_assert(::foundation::core::count_enumerators_without<Idx, CounterFact>() == 1);
+static_assert(::foundation::core::enumerator_fact<Idx>(NUM_COUNTERS, CounterFact{.kind = CounterKind::debt}).kind
+              == CounterKind::debt);
+// No group carries a CounterFact, so this counts the groups.
+static_assert(::foundation::core::count_enumerators_without<HubGroup, CounterFact>() == kHubGroups);
+// The debts of the gauges 0 to 6 stand in the order of the gauges.  The programs and the
+// reader both compute the slot of a debt from the slot of its gauge.
+static_assert(NET_TCP_LISTEN_DEBT - NET_TCP_ESTABLISHED_DEBT == NET_TCP_LISTEN);
+static_assert(NET_TCP_TIME_WAIT_DEBT - NET_TCP_ESTABLISHED_DEBT == NET_TCP_TIME_WAIT);
+static_assert(NET_TCP_CLOSE_WAIT_DEBT - NET_TCP_ESTABLISHED_DEBT == NET_TCP_CLOSE_WAIT);
+static_assert(NET_TCP_OTHER_DEBT - NET_TCP_ESTABLISHED_DEBT == NET_TCP_OTHER);
+static_assert(NET_UDP_ACTIVE_DEBT - NET_TCP_ESTABLISHED_DEBT == NET_UDP_ACTIVE);
+static_assert(NET_UNIX_ACTIVE_DEBT - NET_TCP_ESTABLISHED_DEBT == NET_UNIX_ACTIVE);
 
 static_assert(sizeof(Snapshot) == NUM_COUNTERS * sizeof(uint64_t),
               "Snapshot must be a tight 96*u64 = 768B = 12 cache lines; "

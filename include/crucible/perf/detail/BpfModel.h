@@ -147,14 +147,24 @@ struct ObjectProgram final {
     ModelName name{};
     ::fixy::bpf::ProgramType type = ::fixy::bpf::ProgramType::syscall;
     ::fixy::bpf::ExpectedAttach attach = ::fixy::bpf::ExpectedAttach::none;
+    // The side of the functions of a program of many functions.  It says nothing for
+    // each other program.
+    ::fixy::bpf::FunctionSide side = ::fixy::bpf::FunctionSide::entry;
     // The tracepoint of the program: "sched/sched_switch" for a program of the
-    // type tracepoint, "sched_switch" for one of the type tracing, and empty
-    // for each other program.
+    // type tracepoint, and "sched_switch" for one of the type tracing.  A program of
+    // many functions has the name of the enum of its functions here
+    // (find_traced_functions of crucible/perf/detail/BpfLoad.h), and each other
+    // program an empty name.
     ModelName event{};
     ::fixy::View<std::uint8_t const> section{};
     std::uint32_t first = 0;
     ::fixy::View<std::uint8_t const> instructions{};
 };
+
+// True for a program that runs at one side of many functions.
+[[nodiscard]] constexpr bool traces_many_functions(ObjectProgram const& program) noexcept {
+    return program.attach == ::fixy::bpf::ExpectedAttach::many_functions;
+}
 
 // What an instruction of a program names: a map, a byte of the one entry of a
 // map of constants, or a variable of the running kernel, by its type in the

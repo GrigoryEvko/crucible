@@ -109,8 +109,24 @@ enum class LoadRights : std::uint8_t {
 // The programs of an object that a load makes.
 enum class Programs : std::uint8_t {
     none,
+    // Each program other than one of many functions, for a kernel without that attach.
+    all_of_one_target,
     all,
 };
+
+// True when a load of wanted makes program.
+[[nodiscard]] bool is_wanted(Programs wanted, perf::ObjectProgram const& program) noexcept {
+    return wanted == Programs::all || (wanted == Programs::all_of_one_target && !perf::traces_many_functions(program));
+}
+
+// The programs of model that kernel can take.
+[[nodiscard]] Programs programs_for(perf::ObjectModel const& model, perf::KernelRecords const& kernel) noexcept {
+    return kernel.match(
+        [&model](btf::TargetRecords const& records) noexcept {
+            return perf::attaches_many_functions(model, records) ? Programs::all : Programs::all_of_one_target;
+        },
+        [](btf::KernelRecordsError const&) noexcept { return Programs::all_of_one_target; });
+}
 
 // The load of the maps of model and of the programs that wanted names.  An object
 // that watches a process gets the one of task.
@@ -124,7 +140,10 @@ load(::fixy::TextView name, perf::ObjectModel model, perf::KernelRecords const& 
     perf::ObjectLoadOptions const options{.name = name, .watched = watched};
     return perf::load_object(
         ctx, caps.alloc, std::move(model), kernel, options,
-        [wanted](perf::ProgramPlace, perf::ObjectProgram const&) noexcept { return wanted == Programs::all; }, text);
+        [wanted](perf::ProgramPlace, perf::ObjectProgram const& program) noexcept {
+            return is_wanted(wanted, program);
+        },
+        text);
 }
 
 // The counts of the objects of a run.
@@ -142,9 +161,12 @@ void load_each_object(LoadRights rights, perf::KernelRecords const& kernel, perf
         ++counts.objects;
         perf::ObjectModel model = crucible::test::model_of(name, bytes);
         if (rights_of(model) != rights) return;
-        std::size_t const programs = model.programs.size();
+        Programs const wanted = programs_for(model, kernel);
+        std::size_t programs = 0;
+        for (perf::ObjectProgram const& program : model.programs)
+            programs += is_wanted(wanted, program) ? 1U : 0U;
         ::fixy::Result<perf::LoadedObject, perf::ObjectLoadRefusal> loaded =
-            load(name, std::move(model), kernel, task, Programs::all, text);
+            load(name, std::move(model), kernel, task, wanted, text);
         for (perf::ObjectLoadRefusal const refusal : loaded.err())
             perf::report_load_refusal(name, refusal, text);
         CRUCIBLE_TEST_ASSERT(kTest, loaded.is_ok());
