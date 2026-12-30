@@ -2256,6 +2256,11 @@ crucible_neg_compile_test(neg_perf_sense_hub_load_no_cap
 crucible_neg_compile_test(neg_perf_sense_hub_read_without_nondet_tag
     "no matching function for call to .crucible::perf::SenseHub::read\\(\\) const."
     "candidate expects 1 argument, 0 provided")
+# The difference of two snapshots reads each field, and only a counter has a growth.
+crucible_neg_compile_test(neg_perf_growth_of_a_field_that_is_no_counter
+    "non-constant condition for static assertion"
+    "error: .__builtin_unreachable\\(\\). is not a constant expression"
+    "the field SnapshotOfAThread::reader has the type .*GlobalThreadId, and the rule has no call with no throw that takes two values")
 # Each handle of a hub on a thread ends at a named door.
 crucible_neg_compile_test(neg_perf_starting_sense_hub_dropped
     "a linear sum can end with a payload that no consumer took"

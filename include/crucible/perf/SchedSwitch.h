@@ -1,5 +1,6 @@
 #pragma once
 
+#include <crucible/perf/CounterDelta.h>
 #include <crucible/perf/GlobalId.h>
 #include <crucible/perf/LoadOptions.h>
 
@@ -52,18 +53,13 @@ constexpr uint32_t TIMELINE_CAPACITY = 4096;
 class SchedSwitch {
 public:
     // Both fields count upward forever, so an ordered post-minus-pre
-    // subtraction never underflows.  The saturation below guards
-    // against a caller that swapped the two snapshots.
+    // subtraction never underflows.  The saturation of growth_between
+    // guards against a caller that swapped the two snapshots.
     struct Snapshot {
         uint64_t preemptions = 0;
         uint64_t timeline_index = 0;
 
-        [[nodiscard]] Snapshot operator-(const Snapshot& older) const noexcept {
-            return Snapshot{
-                .preemptions = ::fixy::saturating_sub(preemptions, older.preemptions),
-                .timeline_index = ::fixy::saturating_sub(timeline_index, older.timeline_index),
-            };
-        }
+        [[nodiscard]] Snapshot operator-(const Snapshot& older) const noexcept { return growth_between(older, *this); }
     };
 
     [[nodiscard]] Snapshot snapshot() const noexcept;

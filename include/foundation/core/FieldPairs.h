@@ -9,6 +9,9 @@
 //                       gives each field of source to the field of its name in
 //                       one of the targets.  False when the rule refused a
 //                       value
+//   combine_fields<Rule>(left, right)
+//                       a new object of the one class of both, whose each field is
+//                       the answer of the rule for the two fields of its name
 //   FieldRule<Rule>     a class with no state whose call converts a field
 //   LeftOut<Fields...>  the statement of a rule whose pairs take each field other
 //                       than Fields and the pads
@@ -57,6 +60,11 @@
 //
 //   Each paired type is trivially copyable and holds no borrow, so a pair moves
 //   values alone.  A rule holds no state, so it can keep no borrow of a field.
+//
+//   The rule of combine_fields takes two values of the type of a field and gives one:
+//   Rule{}(left.field, right.field).  The call takes and gives that type itself.  So a
+//   field of a type that the rule does not know stops the build, and each other field is
+//   in the result.  A field that stays out of the pairs keeps its first value.
 //
 // The calls expand to one store for each field, as the list by hand does.
 
@@ -257,15 +265,17 @@ inline constexpr auto field_pairs_v_ = make_field_pairs_<Left, Type, Parts...>()
 template <class T>
 inline constexpr bool is_plain_field_ = HoldsNoBorrow<T> && std::is_trivially_copyable_v<T> && !std::is_array_v<T>;
 
-// A rule with a const call of exactly this signature, with no throw.  The address of
-// the call takes no conversion of an argument, so a call for another type does not
-// answer for this one.  A template answers for the type that it deduces.
+// A rule with a const call of exactly this signature.  The address of the call takes no
+// conversion of an argument, so a call for another type does not answer for this one.  A
+// template answers for the type that it deduces.  GCC accepts the cast of a call that can
+// throw, so each user of this concept and of the two like it asks
+// std::is_nothrow_invocable_v too.
 template <class Rule, class Parameter, class To, class Answer>
 concept HasRuleCall_ =
     requires { static_cast<Answer (Rule::*)(Parameter, std::type_identity<To>) const noexcept>(&Rule::operator()); };
 
-// A rule with a const call of exactly this signature, with no throw, that puts a
-// value into a field itself.
+// A rule with a const call of exactly this signature that puts a value into a field
+// itself.
 template <class Rule, class Parameter, class Field>
 concept HasPlaceCall_ = requires { static_cast<bool (Rule::*)(Parameter, Field&) const noexcept>(&Rule::operator()); };
 
@@ -303,9 +313,10 @@ template <class Field, class Rule, class From>
 }
 
 // True when the rule puts the value of a field of the type From into a partner of
-// the declared type Field itself.
+// the declared type Field itself, with no throw.
 template <class Field, class Rule, class From>
 inline constexpr bool places_field_ = is_plain_field_<From> && HoldsNoBorrow<std::remove_const_t<Field>>
+                                   && std::is_nothrow_invocable_v<Rule const&, From const&, Field&>
                                    && (HasPlaceCall_<Rule, From, Field> || HasPlaceCall_<Rule, From const&, Field>);
 
 // Judges the pair of field and a partner of the declared type Field.  A pair that
@@ -412,6 +423,55 @@ template <class Rule, std::size_t... Indexes, class Source, class... Targets>
     return (scatter_field_<Rule, Indexes>(source, targets...) && ...);
 }
 
+// A rule with a const call of exactly this signature that makes one value of two.
+template <class Rule, class Parameter, class Value>
+concept HasCombineCall_ =
+    requires { static_cast<Value (Rule::*)(Parameter, Parameter) const noexcept>(&Rule::operator()); };
+
+// True when the rule combines two fields of the declared type Field, with no throw.
+template <class Field, class Rule, class Value = std::remove_const_t<Field>>
+inline constexpr bool combines_field_ =
+    is_plain_field_<Value> && std::is_copy_assignable_v<Field>
+    && std::is_nothrow_invocable_v<Rule const&, Value const&, Value const&>
+    && (HasCombineCall_<Rule, Value, Value> || HasCombineCall_<Rule, Value const&, Value>);
+
+// Judges a field of a class whose two objects combine.  A field that the rule does not
+// combine stops the build with its name.
+template <class Field, bool IsTaken>
+[[nodiscard]] consteval bool judge_combined_(std::meta::info field) {
+    using Value = std::remove_const_t<Field>;
+    if constexpr (IsTaken) {
+        return true;
+    } else if constexpr (!is_plain_field_<Value> || !std::is_copy_assignable_v<Field>) {
+        return judge_pair_<Field, Value, false>(field);
+    } else {
+        ::foundation::reflect::refuse_with_parts(
+            {"the field ", field, " has the type ", std::meta::dealias(^^Value),
+             ", and the rule has no call with no throw that takes two values of this type itself and gives one"},
+            field);
+    }
+}
+
+// Gives the field at Index of target the answer of the rule for the fields of left and
+// of right.
+template <class Rule, std::size_t Index, class T>
+[[gnu::always_inline]] constexpr void combine_field_(T& target, T const& left, T const& right) noexcept {
+    constexpr auto const& table = field_pairs_v_<left_out_of_t<Rule>, T, T>;
+    using Field = public_field_t<table.fields[Index]>;
+    constexpr bool is_taken = combines_field_<Field, Rule>;
+    static_assert(judge_combined_<Field, is_taken>(table.fields[Index]));
+    if constexpr (is_taken) {
+        public_field_<table.fields[Index]>(target) =
+            Rule{}(public_field_<table.fields[Index]>(left), public_field_<table.fields[Index]>(right));
+    }
+}
+
+template <class Rule, std::size_t... Indexes, class T>
+[[gnu::always_inline]] constexpr void combine_all_(std::index_sequence<Indexes...> /*fields*/, T& target, T const& left,
+                                                   T const& right) noexcept {
+    (combine_field_<Rule, Indexes>(target, left, right), ...);
+}
+
 }  // namespace detail
 
 // A new Target from the fields of the sources.  Each field of Target and each
@@ -445,6 +505,21 @@ template <FieldRule Rule, class Source, class... Targets>
     static_assert((detail::pairs_each_field_<Left, Source>(^^Targets) && ...));
     constexpr std::size_t pair_count = detail::field_pairs_v_<Left, Source, Targets...>.count;
     return detail::scatter_all_<Rule>(std::make_index_sequence<pair_count>{}, source, targets...);
+}
+
+// A new T, whose each field is the answer of the rule for the two fields of its name in
+// left and in right, such as the difference of two readings of the same counters.  A
+// field that a person adds is in the result, or it stops the build when the rule has no
+// call for its type.  Complexity: one call of the rule for each field.
+template <FieldRule Rule, class T>
+    requires std::is_class_v<T> && std::is_nothrow_default_constructible_v<T>
+[[nodiscard]] constexpr T combine_fields(T const& left, T const& right) noexcept {
+    using Left = detail::left_out_of_t<Rule>;
+    static_assert(detail::pairs_each_field_<Left, T>(^^T));
+    constexpr std::size_t pair_count = detail::field_pairs_v_<Left, T, T>.count;
+    T target{};
+    detail::combine_all_<Rule>(std::make_index_sequence<pair_count>{}, target, left, right);
+    return target;
 }
 
 }  // namespace foundation::core

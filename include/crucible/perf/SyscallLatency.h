@@ -1,5 +1,6 @@
 #pragma once
 
+#include <crucible/perf/CounterDelta.h>
 #include <crucible/perf/GlobalId.h>
 #include <crucible/perf/LoadOptions.h>
 
@@ -40,20 +41,15 @@ namespace crucible::perf {
 class SyscallLatency {
 public:
     // Both fields count upward forever, so an ordered post-minus-pre
-    // subtraction never underflows.  The saturation below guards
-    // against a caller that swapped the two snapshots.  A
+    // subtraction never underflows.  The saturation of growth_between
+    // guards against a caller that swapped the two snapshots.  A
     // timeline_index delta larger than the ring capacity means the
     // window overwrote its own oldest events.
     struct Snapshot {
         uint64_t total_syscalls = 0;
         uint64_t timeline_index = 0;
 
-        [[nodiscard]] Snapshot operator-(const Snapshot& older) const noexcept {
-            return Snapshot{
-                .total_syscalls = ::fixy::saturating_sub(total_syscalls, older.total_syscalls),
-                .timeline_index = ::fixy::saturating_sub(timeline_index, older.timeline_index),
-            };
-        }
+        [[nodiscard]] Snapshot operator-(const Snapshot& older) const noexcept { return growth_between(older, *this); }
     };
 
     [[nodiscard]] Snapshot snapshot() const noexcept;

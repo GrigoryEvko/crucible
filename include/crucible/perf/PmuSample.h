@@ -1,5 +1,6 @@
 #pragma once
 
+#include <crucible/perf/CounterDelta.h>
 #include <crucible/perf/GlobalId.h>
 #include <crucible/perf/LoadOptions.h>
 
@@ -97,9 +98,7 @@ public:
     struct Snapshot {
         uint64_t samples = 0;
 
-        [[nodiscard]] Snapshot operator-(const Snapshot& older) const noexcept {
-            return Snapshot{.samples = ::fixy::saturating_sub(samples, older.samples)};
-        }
+        [[nodiscard]] Snapshot operator-(const Snapshot& older) const noexcept { return growth_between(older, *this); }
     };
 
     [[nodiscard]] Snapshot snapshot() const noexcept;

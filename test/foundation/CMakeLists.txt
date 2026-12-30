@@ -7289,6 +7289,10 @@ foundation_neg_compile_test(neg_core_field_pairs_local_part_past_left_out
   "non-constant condition for static assertion"
   "error: .__builtin_unreachable\\(\\). is not a constant expression"
   "the field Handle::owner has no partner")
+foundation_neg_compile_test(neg_core_field_pairs_combine_type_with_no_call
+  "non-constant condition for static assertion"
+  "error: .__builtin_unreachable\\(\\). is not a constant expression"
+  "the field Reading::host has the type Host, and the rule has no call with no throw that takes two values of this type itself and gives one")
 foundation_neg_compile_test(neg_core_field_pairs_private_field
   "non-constant condition for static assertion"
   "error: .__builtin_unreachable\\(\\). is not a constant expression"

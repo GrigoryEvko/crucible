@@ -1,5 +1,6 @@
 #pragma once
 
+#include <crucible/perf/CounterDelta.h>
 #include <crucible/perf/SchedSwitch.h>
 
 #include <fixy/Core.h>
@@ -17,18 +18,13 @@ namespace crucible::perf {
 class SchedTpBtf {
 public:
     // Both fields count upward forever, so an ordered post-minus-pre
-    // subtraction never underflows.  The saturation below guards
-    // against a caller that swapped the two snapshots.
+    // subtraction never underflows.  The saturation of growth_between
+    // guards against a caller that swapped the two snapshots.
     struct Snapshot {
         uint64_t ctx_switches = 0;
         uint64_t timeline_index = 0;
 
-        [[nodiscard]] Snapshot operator-(const Snapshot& older) const noexcept {
-            return Snapshot{
-                .ctx_switches = ::fixy::saturating_sub(ctx_switches, older.ctx_switches),
-                .timeline_index = ::fixy::saturating_sub(timeline_index, older.timeline_index),
-            };
-        }
+        [[nodiscard]] Snapshot operator-(const Snapshot& older) const noexcept { return growth_between(older, *this); }
     };
 
     [[nodiscard]] Snapshot snapshot() const noexcept;

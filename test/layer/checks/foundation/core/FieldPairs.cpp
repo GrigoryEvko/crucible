@@ -2,7 +2,9 @@
 
 #include <foundation/core/FieldPairs.h>
 
+#include <foundation/core/Arithmetic.h>
 #include <foundation/core/Array.h>
+#include <foundation/core/Convert.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/Scalar.h>
 
@@ -302,5 +304,67 @@ static_assert(leaves_a_named_field_to_the_caller());
 template <std::meta::info Field>
 concept CanLeaveOut = requires { typename LeftOut<Field>; };
 static_assert(CanLeaveOut<^^Handle::address> && CanLeaveOut<^^NarrowLanes::lanes> && !CanLeaveOut<^^Handle>);
+
+// Two readings of the same counters.  The base of a reading and each type that the rule
+// knows are in the result.  The order of the two arguments counts, and a marked field
+// keeps its first value.
+struct Reading : Counts {
+    std::uint64_t bytes = 0;
+    Level peak = Level::low;
+    [[= local_part{}]] std::uint64_t address = 5;
+    [[= pad_part{}]] std::uint32_t pad = 0;
+};
+struct Difference {
+    template <class T>
+        requires std::is_integral_v<T>
+    [[nodiscard]] constexpr T operator()(T left, T right) const noexcept {
+        return wrapping_sub(left, right);
+    }
+    [[nodiscard]] constexpr Level operator()(Level left, Level right) const noexcept {
+        return left == Level::high ? left : right;
+    }
+};
+[[nodiscard]] consteval bool combines_each_field() {
+    Reading const newer{{.inputs = 9, .outputs = 7}, 100, Level::low, 8, 3};
+    Reading const older{{.inputs = 4, .outputs = 1}, 30, Level::high, 6, 1};
+    Reading const grown = combine_fields<Difference>(newer, older);
+    return grown.inputs == 5 && grown.outputs == 6 && grown.bytes == 70 && grown.peak == Level::high
+        && grown.address == 5 && grown.pad == 0;
+}
+static_assert(combines_each_field());
+
+// The rule takes the type of the field itself.  A conversion of the language could cut a
+// value, so a rule for another type does not combine the field.
+struct WideSum {
+    [[nodiscard]] constexpr std::uint64_t operator()(std::uint64_t left, std::uint64_t right) const noexcept {
+        return left + right;
+    }
+};
+struct ThrowingSum {
+    [[nodiscard]] constexpr std::uint64_t operator()(std::uint64_t left, std::uint64_t right) const {
+        return left + right;
+    }
+};
+static_assert(combines_field_<std::uint64_t, WideSum>);
+static_assert(!combines_field_<std::uint32_t, WideSum>);
+static_assert(!combines_field_<Level, WideSum>);
+static_assert(!combines_field_<std::uint64_t, ThrowingSum>);
+static_assert(!combines_field_<std::uint64_t const, WideSum>);
+
+// A rule that puts the value into the field itself has the same condition.
+struct PlacesQuietly {
+    [[nodiscard]] constexpr bool operator()(std::uint64_t from, std::uint32_t& to) const noexcept {
+        to = wrapping_narrow<std::uint32_t>(from);
+        return from == to;
+    }
+};
+struct PlacesWithAThrow {
+    [[nodiscard]] constexpr bool operator()(std::uint64_t from, std::uint32_t& to) const {
+        to = wrapping_narrow<std::uint32_t>(from);
+        return from == to;
+    }
+};
+static_assert(places_field_<std::uint32_t, PlacesQuietly, std::uint64_t>);
+static_assert(!places_field_<std::uint32_t, PlacesWithAThrow, std::uint64_t>);
 
 }  // namespace foundation::core::detail::field_pairs_self_test
