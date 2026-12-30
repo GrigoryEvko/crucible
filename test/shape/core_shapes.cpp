@@ -601,6 +601,19 @@ view_window(fixy::View<std::uint32_t const> view, std::size_t offset, std::size_
 
 [[gnu::used]] void view_fill(fixy::View<std::uint8_t> view) noexcept { fixy::fill(view, std::uint8_t{0}); }
 
+// A class of three words with members of 8, 4 and 1 byte, and the fill of a run of it.  The value
+// comes from its three words, so no element goes through the frame.
+struct ShapeSlot final {
+    std::uint64_t bytes = 0;
+    std::uint32_t birth = 0xFFFFFFFFU;
+    std::uint32_t death = 0xFFFFFFFFU;
+    std::int8_t dtype = -1;
+    std::uint8_t device = 0;
+    std::int8_t index = -1;
+    fixy::FixedArray<std::uint8_t, 5> pad{};
+};
+[[gnu::used]] void class_run_fill(fixy::FixedArray<ShapeSlot, 5>& run) noexcept { run.fill(ShapeSlot{}); }
+
 // The search of a View for a value: the scan of contains and of find.
 [[gnu::used]] bool view_contains(fixy::View<std::uint32_t const> view, std::uint32_t value) noexcept {
     return view.contains(value);
@@ -2681,6 +2694,20 @@ struct RawCursor final {
 }
 
 [[gnu::used]] void view_fill_raw(std::uint8_t* first, std::size_t count) noexcept { std::memset(first, 0, count); }
+
+// The three words of a ShapeSlot.
+struct RawSlotWords final {
+    std::uint64_t bytes{};
+    std::uint64_t life{};
+    std::uint64_t kind{};
+};
+[[gnu::used]] void class_run_fill_raw(RawSlotWords (&run)[5]) noexcept {
+    for (RawSlotWords& slot : run) {
+        slot.bytes = 0;
+        slot.life = ~std::uint64_t{0};
+        slot.kind = 0xFF00FF;
+    }
+}
 
 [[gnu::used]] std::uint32_t fixed_array_at_raw(std::uint32_t const* first, std::uint32_t position) noexcept {
     return first[position];

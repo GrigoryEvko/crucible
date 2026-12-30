@@ -706,6 +706,11 @@ PROBES: tuple[Probe, ...] = (
         "with the count 0, so the fill does no test for an empty View",
     ),
     Probe(
+        "class_run_fill",
+        "fill of a run of a class with members of different widths is the stores of its words, as the loop of the raw "
+        "form.  No element goes through the frame, where a wide load waits for the narrow stores of the members",
+    ),
+    Probe(
         "view_contains",
         "contains of a View is the hand loop of a raw pointer with one exit at the first equal element, with no call "
         "and no check.  At -O3 for x86-64-v3 and x86-64-v4, the two sides are one vector loop of the compiler with "

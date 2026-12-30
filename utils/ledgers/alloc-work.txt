@@ -306,7 +306,7 @@ rule alloc-work
 - | work.round-instructions | 296.43 | rolling/64KiB/256MiB/1t | the measure of the landing gate
 - | work.round-instructions | 200.19 | small-first/4MiB/256MiB/1t | the measure of the landing gate
 - | work.round-instructions | 228.99 | small-first/64KiB/256MiB/1t | the measure of the landing gate
-- | work.round-instructions | 198.53 | small-last/4MiB/256MiB/1t | the measure of the landing gate
+- | work.round-instructions | 196.42 | small-last/4MiB/256MiB/1t | the measure of the landing gate
 - | work.round-instructions | 199.45 | small-last/64KiB/256MiB/1t | the measure of the landing gate
 - | work.round-instructions | 209.87 | survivors/4MiB/256MiB/1t | the measure of the landing gate
 - | work.round-instructions | 236.57 | survivors/64KiB/256MiB/1t | the measure of the landing gate
