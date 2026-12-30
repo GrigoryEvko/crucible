@@ -11,6 +11,10 @@
 //                        half of an item.
 //   find_no_receiver     The consumer leaves first.  A send into a full lane then gives the producer
 //                        and the item back.
+//   stop_a_receiver      A stop test ends the wait of a branch with no item, and the handle stays at
+//                        its choice.  The same handle then takes an item, and its end comes back.
+//   stop_a_sender        A stop test ends the wait of a send into a full lane, and the item comes
+//                        back.  The same handle then sends the item one time.
 //   feed_from_a_stage    An endpoint and a stage take the producer of a merge channel.
 //
 // test_merge_session_race runs the producers on threads of their own.
@@ -147,6 +151,88 @@ void find_no_receiver() noexcept {
     CRUCIBLE_TEST_ASSERT(kTest, untaken == 9);
 }
 
+// A stop test that reports at its call number `last`.
+[[nodiscard]] auto stop_at_call(Item last) noexcept {
+    return [calls = Item{0}, last]() mutable noexcept { return ++calls == last; };
+}
+
+void stop_a_receiver() noexcept {
+    using Shape = c::MergeOf<Item, c::LaneCells{4}, c::LaneCount{1}>;
+    static_cast<void>(c::mint_merge<Shape>(
+        kAlloc, Shape::producer_count::constant<1>(), [](auto&, auto consumer, auto producers) noexcept {
+            using Pole = decltype(consumer);
+            auto producer = producers.take_last().expect("the list holds one producer");
+            auto receiver = open_receiver(kTest, std::move(consumer));
+            using Head = decltype(receiver);
+            using Step = ::fixy::OneOf<Head, Pole>;
+            Item sum = 0;
+            auto const take_one = [&sum](auto branch) noexcept -> Step {
+                if constexpr (std::is_same_v<typename decltype(branch)::protocol, s::End>) {
+                    return std::move(branch).close();
+                } else {
+                    auto [item, next] = std::move(branch).recv(kTest);
+                    sum += item;
+                    return std::move(next);
+                }
+            };
+            // The producer lives and its lane is empty, so only the stop test ends the wait.  No session
+            // stands over the producer yet, because the watch refuses a wait beside a second session.
+            Head stopped = s::HandleFactory::branch(std::move(receiver), kTest, take_one, stop_at_call(3))
+                               .template expect<s::Stopped<Head>>("no item came before the third test")
+                               .handle;
+            CRUCIBLE_TEST_ASSERT(kTest, sum == 0);
+            // The handle stands at the same choice, so it takes the item that comes after the stop.
+            auto sent = send_one(kTest, open_sender(kTest, std::move(producer)), 5);
+            Head after = s::HandleFactory::branch(std::move(stopped), kTest, take_one, stop_at_call(3))
+                             .template expect<Step>("an item waits at the first test")
+                             .template expect<Head>("the producer lives");
+            CRUCIBLE_TEST_ASSERT(kTest, sum == 5);
+            // The stop test comes before the read, so it also ends a step that has an item.
+            auto sent_again = send_one(kTest, std::move(sent), 6);
+            Head at_choice = s::HandleFactory::branch(std::move(after), kTest, take_one, stop_at_call(1))
+                                 .template expect<s::Stopped<Head>>("the first test reports")
+                                 .handle;
+            CRUCIBLE_TEST_ASSERT(kTest, sum == 5);
+            static_cast<void>(std::move(at_choice).detach_with_resource(s::detach_reason::AsyncCancellation{}).close());
+            static_cast<void>(std::move(sent_again).template select<1>(kTest).close().close());
+            std::move(producers).expect_empty("the list held one producer");
+        }));
+}
+
+void stop_a_sender() noexcept {
+    using Shape = c::MergeOf<Item, c::LaneCells{2}, c::LaneCount{1}>;
+    static_cast<void>(c::mint_merge<Shape>(
+        kAlloc, Shape::producer_count::constant<1>(), [](auto&, auto consumer, auto producers) noexcept {
+            auto producer = producers.take_last().expect("the list holds one producer");
+            using Pole = decltype(producer);
+            auto full = send_one(kTest, send_one(kTest, open_sender(kTest, std::move(producer)), 7), 8);
+            using Head = decltype(full);
+            auto at_send = std::move(full).template select<0>(kTest);
+            using AtSend = decltype(at_send);
+            // The lane is full and the consumer lives, so only the stop test ends the wait.
+            auto [stopped, kept] =
+                s::HandleFactory::send(std::move(at_send), kTest, 9, stop_at_call(3))
+                    .template expect<::fixy::Record<s::Stopped<AtSend>, Item>>("no room came before the third test");
+            CRUCIBLE_TEST_ASSERT(kTest, kept == 9);
+            // The channel took nothing, so the item goes out one time through the same handle.
+            eff::cap::Nondet const nondet = eff::testing::test().nondet;
+            CRUCIBLE_TEST_ASSERT(kTest, consumer.try_pop(nondet).expect("the lane is full") == 7);
+            Head after = s::HandleFactory::send(std::move(stopped.handle), kTest, kept, stop_at_call(3))
+                             .template expect<Head>("the lane has room at the first test");
+            CRUCIBLE_TEST_ASSERT(kTest, consumer.try_pop(nondet).expect("the second item") == 8);
+            CRUCIBLE_TEST_ASSERT(kTest, consumer.try_pop(nondet).expect("the item of the resend") == 9);
+            // After the close of the consumer, a full lane gives the producer and the item back.
+            auto full_again = send_one(kTest, send_one(kTest, std::move(after), 1), 2);
+            static_cast<void>(std::move(consumer).close());
+            auto [pole, untaken] =
+                s::HandleFactory::send(std::move(full_again).template select<0>(kTest), kTest, 3, stop_at_call(3))
+                    .template expect<::fixy::Record<Pole, Item>>("the consumer closed");
+            CRUCIBLE_TEST_ASSERT(kTest, untaken == 3);
+            static_cast<void>(std::move(pole).close());
+            std::move(producers).expect_empty("the list held one producer");
+        }));
+}
+
 // Adds 100 to each item of the input, and closes the producer of its output.
 template <class In, class Out>
 void add_a_hundred(In&& in, Out&& out) noexcept {
@@ -206,6 +292,8 @@ int main() {
     look_into_each_lane();
     leave_early();
     find_no_receiver();
+    stop_a_receiver();
+    stop_a_sender();
     feed_from_a_stage();
     ::fixy::check::pass(kTest, "test_merge_session: PASSED\n");
     return 0;

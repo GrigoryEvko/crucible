@@ -1146,6 +1146,25 @@ read_word_through(Source& source, LentResource<Resource>& resource,
     }
 }
 
+// The same read, unless `stop` reports before a try.  The result holds the
+// word, and no value when `stop` reported.
+template <typename Resource, typename Source, typename Stop>
+    requires PoleReadsWordIn<Resource, Source> || PollRead<Source, Resource, LabelWord>
+[[nodiscard]] constexpr ::fixy::Option<LabelWord>
+read_word_unless(Source& source, Stop& stop, LentResource<Resource>& resource,
+                 watch::endpoint_id endpoint) noexcept(::foundation::linear::LentNothrowCall<Stop&>
+                                                       && (PoleReadsWordIn<Resource, Source>
+                                                           || read_is_nothrow<Source, Resource, LabelWord>())) {
+    if constexpr (PoleReadsWordIn<Resource, Source>) {
+        auto table_read = [&source](Resource& pole) noexcept -> ::fixy::Option<LabelWord> {
+            return pole_table_t<Resource>::read_word(source, pole);
+        };
+        return ::fixy::session::detail::read_unless<LabelWord>(source, table_read, stop, resource, endpoint);
+    } else {
+        return ::fixy::session::detail::read_unless<LabelWord>(no_context{}, source, stop, resource, endpoint);
+    }
+}
+
 }  // namespace detail
 
 // The refusals of a step over a pole of a channel whose table does not move
@@ -1827,10 +1846,78 @@ public:
         return Answer{std::move(next)};
     }
 
+    // The send over a pole with a stop test, which runs before each try.  When
+    // `stop` reports, the channel took nothing, so the handle stays at this
+    // Send, and the result holds a Record of the handle in a Stopped and the
+    // value.  Each other arm is an arm of the send with no stop test: the
+    // handle after the send, and for a pole whose table tells that the receiver
+    // left (PoleTellsGone), the Record of the pole and the value.
+    template <typename T, typename R, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
+              typename Ctx, typename Stop>
+        requires SendsValueToPole<T, R, Resource, Ctx> && StepStop<Stop>
+    [[nodiscard]] static constexpr auto send(SessionHandle<Send<T, R>, Resource, LoopCtx, Policy, PS>&& handle,
+                                             Ctx const& ctx, detail::sent_value_t<T> value,
+                                             Stop stop) noexcept(::foundation::linear::LentNothrowCall<Stop&>
+                                                                 && std::is_nothrow_move_constructible_v<Resource>
+                                                                 && std::is_nothrow_move_constructible_v<T>) {
+        ::foundation::linear::lend_kept(stop);
+        constexpr bool tells_gone = PoleTellsGone<Resource, Ctx, T>;
+        using Here = SessionHandle<Send<T, R>, Resource, LoopCtx, Policy, PS>;
+        using Kept = ::foundation::core::Record<Stopped<Here>, T>;
+        using Untaken = ::foundation::core::Record<Resource, T>;
+        using Next = decltype(send_value_<T, R, Resource, LoopCtx, Policy, PS>(
+            std::move(handle), ctx, std::move(value), std::declval<bool (*)(Resource&, T&) noexcept>(),
+            detail::no_stop{}));
+        using Answer = std::conditional_t<tells_gone, ::foundation::core::OneOf<Next, Untaken, Kept>,
+                                          ::foundation::core::OneOf<Next, Kept>>;
+        ::foundation::core::Option<T> untaken{};
+        auto table_write = [&ctx, &untaken](Resource& pole, T& sent) noexcept -> bool {
+            if constexpr (tells_gone) {
+                PoleWrite const written = pole_table_t<Resource>::write_or_gone(ctx, pole, sent);
+                if (written == PoleWrite::gone) [[unlikely]]
+                    untaken.fill(std::move(sent));
+                return written != PoleWrite::full;
+            } else {
+                return pole_table_t<Resource>::write(ctx, pole, sent);
+            }
+        };
+        auto& core = core_(handle);
+        core.require_live_();
+        ::fixy::Option<T> kept = detail::write_unless<T>(ctx, table_write, stop, core.live_resource_(),
+                                                         std::move(value), core.session_().endpoint);
+        if (kept.is_some()) [[unlikely]] {
+            return Answer{Kept{Stopped<Here>{std::move(handle)}, kept.take().expect("the test above found the value")}};
+        }
+        if constexpr (tells_gone) {
+            if (untaken.is_some()) [[unlikely]] {
+                return Answer{Untaken{std::move(handle).detach_with_resource(detach_reason::TransportClosedOutOfBand{}),
+                                      untaken.take().expect("the test above found the value")}};
+            }
+        }
+        const detail::step_origin origin = core.step_origin_();
+        auto [resource, held_slots] = std::move(handle).release_parts_();
+        using NextSet = detail::perm_set_after_send_t<PS, T>;
+        return Answer{step_<R, Resource, LoopCtx, Policy, NextSet>(
+            std::forward<Resource>(resource), HoldFactory::as_set<NextSet>(std::move(held_slots)), origin)};
+    }
+
+    // The twins of the stop test of a send over a pole, as for the receive of
+    // a value.
+    template <typename T, typename R, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
+              typename Ctx, typename Stop>
+        requires SendsValueToPole<T, R, Resource, Ctx> && ::foundation::core::LinearBody<Stop>
+    static void send(SessionHandle<Send<T, R>, Resource, LoopCtx, Policy, PS>&&, Ctx const&, detail::sent_value_t<T>,
+                     Stop) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <typename T, typename R, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
+              typename Ctx, typename Stop>
+        requires SendsValueToPole<T, R, Resource, Ctx> && StoringStepBody<Stop>
+    static void send(SessionHandle<Send<T, R>, Resource, LoopCtx, Policy, PS>&&, Ctx const&, detail::sent_value_t<T>,
+                     Stop) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+
     template <typename T, typename R, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
               typename First, typename Second, typename... Rest>
         requires(!is_keyed_step_v<Send<T, R>>) && ChannelPole<Resource>
-                 && (sizeof...(Rest) != 0 || !PoleWritesIn<Resource, std::remove_cvref_t<First>, T>)
+                 && (sizeof...(Rest) > 1 || !PoleWritesIn<Resource, std::remove_cvref_t<First>, T>)
     static void send(SessionHandle<Send<T, R>, Resource, LoopCtx, Policy, PS>&&, First&&, Second&&, Rest&&...) = delete(
         "[Pole_Owns_Its_Transport] a session over a pole of a channel sends through the write that the pole table of "
         "its channel names (fixy/session/Admission.h).  Call send(handle, ctx, value) with a context that the write of "
@@ -2236,6 +2323,71 @@ public:
         requires ChannelPole<Resource> && (!BranchesOnPole<Resource, Transport>)
     static void branch(SessionHandle<Offer<Branches...>, Resource, LoopCtx, Policy, PS>&&, Transport,
                        Handler) = delete(CRUCIBLE_POLE_WORD_READ_REFUSAL);
+
+    // The step of branch, unless the stop test reports before a try of the
+    // read of the word.  The result holds one of two arms: the handle at the
+    // same Offer in a Stopped, when the stop test reported, or what the
+    // handler gives, with Unit for a handler that gives void.  No code calls
+    // the handler in the first case.  The read polls: a declared read waits
+    // inside its call, where no stop test runs.
+    template <typename... Branches, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
+              typename Transport, typename Handler, typename Stop>
+        requires BranchesOn<Resource, Transport>
+              && (BranchesOnPole<Resource, Transport> || PollRead<Transport, Resource, LabelWord>)
+              && ::foundation::core::StoresNoBorrowOutside<Handler> && StepStop<Stop>
+    [[nodiscard]] static constexpr auto
+    branch(SessionHandle<Offer<Branches...>, Resource, LoopCtx, Policy, PS>&& handle, Transport transport,
+           Handler handler, Stop stop) {
+        ::foundation::linear::lend_kept(stop);
+        using Choice = Offer<Branches...>;
+        using Here = SessionHandle<Choice, Resource, LoopCtx, Policy, PS>;
+        using Given = decltype(dispatch_<false, Choice, Resource, LoopCtx, Policy, PS>(
+            std::declval<LabelWord>(), std::declval<Resource>(), std::declval<HoldSlots<PS>>(), detail::step_origin{},
+            std::declval<Handler>()));
+        using Outcome = ::foundation::core::OneOf<Stopped<Here>, ::foundation::core::body_value_t<Given>>;
+        auto& core = core_(handle);
+        ::fixy::Option<LabelWord> read =
+            detail::read_word_unless<Resource>(transport, stop, core.live_resource_(), core.session_().endpoint);
+        // The expect stands right after the test of the same Option, so the
+        // compiler folds its check.
+        if (read.is_none()) [[unlikely]]
+            return Outcome{Stopped<Here>{std::move(handle)}};
+        const LabelWord word = std::move(read).expect("the read gave a word");
+        const detail::step_origin origin = core.step_origin_();
+        auto [resource, slots] = std::move(handle).release_parts_();
+        if constexpr (std::is_void_v<Given>) {
+            dispatch_<false, Choice, Resource, LoopCtx, Policy, PS>(word, std::forward<Resource>(resource),
+                                                                    std::move(slots), origin, std::move(handler));
+            return Outcome{::foundation::core::Unit{}};
+        } else {
+            return Outcome{dispatch_<false, Choice, Resource, LoopCtx, Policy, PS>(
+                word, std::forward<Resource>(resource), std::move(slots), origin, std::move(handler))};
+        }
+    }
+
+    // The twins of the branch with a stop test, as for the receive of a value.
+    template <typename... Branches, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
+              typename Transport, typename Handler, typename Stop>
+        requires(!ChannelPole<Resource>) && DeclaredRead<Transport, Resource, LabelWord> && StepStop<Stop>
+    static void branch(SessionHandle<Offer<Branches...>, Resource, LoopCtx, Policy, PS>&&, Transport, Handler,
+                       Stop) = delete("[Transport_Shape] a branch with a stop test takes a polling read, as "
+                                      "fixy::Option<fixy::session::LabelWord>(Resource&).  A declared read waits "
+                                      "inside its call, where no stop test runs.");
+    template <typename... Branches, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
+              typename Transport, typename Handler, typename Stop>
+        requires ::foundation::core::LinearBody<Stop>
+    static void branch(SessionHandle<Offer<Branches...>, Resource, LoopCtx, Policy, PS>&&, Transport, Handler,
+                       Stop) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <typename... Branches, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
+              typename Transport, typename Handler, typename Stop>
+        requires StoringStepBody<Stop>
+    static void branch(SessionHandle<Offer<Branches...>, Resource, LoopCtx, Policy, PS>&&, Transport, Handler,
+                       Stop) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+    template <typename... Branches, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
+              typename Transport, typename Handler, typename Stop>
+        requires ChannelPole<Resource> && (!BranchesOnPole<Resource, Transport>) && StepStop<Stop>
+    static void branch(SessionHandle<Offer<Branches...>, Resource, LoopCtx, Policy, PS>&&, Transport, Handler,
+                       Stop) = delete(CRUCIBLE_POLE_WORD_READ_REFUSAL);
 
     // The step of branch, with the index of the branch given to the
     // handler first, as std::integral_constant<std::size_t, I>.

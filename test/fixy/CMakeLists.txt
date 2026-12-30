@@ -3221,6 +3221,16 @@ fixy_neg_compile_test(neg_sess_recv_stop_declared_read
 fixy_neg_compile_test(neg_sess_recv_stop_keyed_declared_read
   "use of deleted function .*recv.*Transport_Shape. a receive with a stop test takes a polling read"
   "neg_sess_recv_stop_keyed_declared_read\\.cpp")
+fixy_neg_compile_test(neg_sess_branch_stop_declared_read
+  "use of deleted function .*branch.*Transport_Shape. a branch with a stop test takes a polling read"
+  "neg_sess_branch_stop_declared_read\\.cpp")
+# A step calls its stop test, and a call is no consume.
+fixy_neg_compile_test(neg_sess_branch_stop_holds_linear
+  "use of deleted function .static void fixy::session::HandleFactory::branch"
+  "the body holds a linear value by value, and the door calls it with no consume")
+fixy_neg_compile_test(neg_sess_pole_send_stop_holds_linear
+  "use of deleted function .static void fixy::session::HandleFactory::send"
+  "the body holds a linear value by value, and the door calls it with no consume")
 # A full table of the watch gives an end of a channel no record, so the mint
 # of a test channel and the rewind of a channel end the process.
 fixy_test(test_session_watch_full_table)

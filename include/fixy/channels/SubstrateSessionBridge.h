@@ -24,6 +24,10 @@
 //   A send over a merge pole gives a OneOf: the handle after the send, or the
 //   producer with the item that nobody took, when the consumer closed and the
 //   lane is full.
+//   A branch and a send wait until an item, room or the close of the other side
+//   comes.  To end such a wait earlier, call branch or send of HandleFactory of
+//   fixy/session/Handle.h with a stop test.  The handle then stays at its step, and
+//   detach_with_resource(reason) gives the end back for its close.
 //
 // Limits
 //   - A merge channel of Boxes and a parked channel are not in the table.  A step
@@ -33,8 +37,6 @@
 //     protocol tells its peer nothing.
 //   - No recorder takes a session over a merge pole (RecordableHandle of
 //     fixy/session/Recording.h).
-//   - A send and a branch over a merge pole have no form with a stop test.  Only
-//     the channel ends their wait: room, an item, or the close of the other side.
 //   - A thread that must wait at a step holds no second session, also none of a
 //     different channel, because a pole states no priority.  The watch ends the process
 //     before such a wait (the order of the waits of fixy/session/Watch.h).  A step that
