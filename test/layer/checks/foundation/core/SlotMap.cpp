@@ -3,6 +3,7 @@
 #include <foundation/core/SlotMap.h>
 
 #include <foundation/ByteSeal.h>
+#include <foundation/IdBatch.h>
 #include <foundation/Linear.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Verbs.h>
@@ -62,12 +63,11 @@ static_assert(SlotMapIdentity{} == SlotMapIdentity{});
 
 // No map holds the identity of_no_map(), the largest word, which the empty
 // value of an Option of a key holds.  A map with no slots holds zero.  Each
-// other map holds one word of the identity counter of the process, which
-// starts at first_identity_word and takes one more for each mint
-// (foundation/core/Atomic.h).  The counter gets to the largest word only
-// after 2^64 mints, and no mint tests that limit.
+// other map holds one word of the identities of the process, which start at
+// kFirstDomainId (foundation/IdBatch.h).  Their counter gets to the largest word
+// only after 2^54 batches, and no mint tests that limit.
 static_assert(!(SlotMapIdentity::of_no_map() == SlotMapIdentity{}));
-static_assert(first_identity_word == 1 && first_identity_word < max_of<std::uint64_t>);
+static_assert(0 < kFirstDomainId && kFirstDomainId < max_of<std::uint64_t>);
 static_assert(sizeof(HandleMap<int>) == 3 * sizeof(void*) + 4 * sizeof(std::uint32_t) + sizeof(SlotMapIdentity));
 
 // Only a map builds a key: no word, no number, no pair of words and no

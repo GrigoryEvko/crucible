@@ -2,6 +2,7 @@
 
 #include <foundation/core/Identity.h>
 
+#include <foundation/IdBatch.h>
 #include <foundation/core/Text.h>
 #include <foundation/core/Verbs.h>
 
@@ -53,7 +54,7 @@ static_assert(!std::is_constructible_v<UniqueIdentity, std::uint64_t>);
 static_assert(!std::is_convertible_v<Identity, UniqueIdentity> && !std::equality_comparable<UniqueIdentity>);
 
 // The word of an emptied right is 0, and the mints start above it.
-static_assert(detail::first_identity_word != 0);
+static_assert(kFirstDomainId != 0);
 
 // Identity is a type of the Ref family (plan section 11.10).  Its only public
 // members are language protocols.

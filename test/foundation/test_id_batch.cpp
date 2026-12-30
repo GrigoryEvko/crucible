@@ -7,8 +7,10 @@
 //   - 64 threads take 10000 ids each from one domain, in two rounds, and the
 //     threads of the second round reuse the slots of the first.  Each id is
 //     taken one time, and no id is past the bound of the batches.
-//   - The ids of one thread that alone takes from a domain are 1, 2, 3 and
-//     on, across the batches.
+//   - The ids of one thread that alone takes from a domain follow each other
+//     from kFirstDomainId on, across the batches.
+//   - A range is one word, so a fork leaves no half of it.
+//   - A slot that ends its batch goes on past the batch of a different slot.
 //   - A thread that reuses the slot of an ended thread takes the next id of
 //     the range of that slot.
 //   - A static cell gives each thread a cell of its own, which starts at
@@ -40,11 +42,16 @@ using ::fixy::check::pass;
 static_assert(alignof(::foundation::IdDomain) == 64 && sizeof(::foundation::IdDomain) == 128,
               "the counter of a domain and the offset of its cell have a cache line each");
 
+// A fork can stop a thread between two stores.  A range of one word has no state between two stores.
+static_assert(sizeof(::foundation::IdRange) == sizeof(std::uint64_t),
+              "a take writes the range of its slot in one store");
+
 // The domains of the cases.  Each case takes from its own domain, so it knows
 // each id that its domain gave.
-constinit ::foundation::IdDomain const race_ids{1};
-constinit ::foundation::IdDomain const order_ids{1};
-constinit ::foundation::IdDomain const reuse_ids{1};
+constinit ::foundation::IdDomain const race_ids{};
+constinit ::foundation::IdDomain const order_ids{};
+constinit ::foundation::IdDomain const step_ids{};
+constinit ::foundation::IdDomain const reuse_ids{};
 
 // The static cell of its case, which takes its run at the first use.
 constinit ::foundation::StaticSlotCell<std::uint64_t> const counted{};
@@ -57,7 +64,8 @@ inline constexpr std::uint64_t kIdsPerThread = 10000;
 // A round of a thread takes at most kIdsPerThread / kIdBatchIds + 1 batches,
 // so each id of the race is below this bound.
 inline constexpr std::uint64_t kIdBound =
-    1 + std::uint64_t{kThreads} * kRounds * (kIdsPerThread / ::foundation::kIdBatchIds + 1) * ::foundation::kIdBatchIds;
+    ::foundation::kFirstDomainId
+    + std::uint64_t{kThreads} * kRounds * (kIdsPerThread / ::foundation::kIdBatchIds + 1) * ::foundation::kIdBatchIds;
 
 // The words of the bit of each id below the bound: 160 KiB.
 inline constexpr std::size_t kSeenWords = kIdBound / 64 + 1;
@@ -156,16 +164,25 @@ void each_id_is_taken_one_time(TestRunnerCtx const& test) {
 }
 
 void the_ids_of_one_thread_follow_each_other(TestRunnerCtx const& test) {
-    bool is_contiguous = order_ids.take() == 1;
-    std::uint64_t previous = 1;
-    for (std::uint64_t taken = 1; taken < 3 * ::foundation::kIdBatchIds + 1; ++taken) {
-        std::uint64_t const id = order_ids.take();
-        is_contiguous = is_contiguous && id == previous + 1;
-        previous = id;
-    }
+    bool is_contiguous = true;
+    for (std::uint64_t taken = 0; taken < 3 * ::foundation::kIdBatchIds + 1; ++taken)
+        is_contiguous = is_contiguous && order_ids.take() == ::foundation::kFirstDomainId + taken;
     CRUCIBLE_TEST_ASSERT(test, is_contiguous);
-    CRUCIBLE_TEST_ASSERT(test, previous == 3 * ::foundation::kIdBatchIds + 1);
     pass(test, "  the_ids_of_one_thread_follow_each_other: PASSED\n");
+}
+
+// A slot takes the last id of its batch, and the batch after it belongs to a different slot.
+void a_slot_steps_over_the_batch_of_another_slot(TestRunnerCtx const& test) {
+    std::uint64_t const first = step_ids.take();
+    std::uint64_t const of_other = on_other_thread([] noexcept { return step_ids.take(); });
+    CRUCIBLE_TEST_ASSERT(test, first == ::foundation::kFirstDomainId);
+    CRUCIBLE_TEST_ASSERT(test, of_other == first + ::foundation::kIdBatchIds);
+    std::uint64_t last = first;
+    for (std::uint64_t taken = 1; taken < ::foundation::kIdBatchIds; ++taken)
+        last = step_ids.take();
+    CRUCIBLE_TEST_ASSERT(test, last == of_other - 1);
+    CRUCIBLE_TEST_ASSERT(test, step_ids.take() == of_other + ::foundation::kIdBatchIds);
+    pass(test, "  a_slot_steps_over_the_batch_of_another_slot: PASSED\n");
 }
 
 // The slot of a thread and the id that it took.
@@ -215,6 +232,7 @@ int main() {
     identities_of_two_threads_differ(test);
     each_id_is_taken_one_time(test);
     the_ids_of_one_thread_follow_each_other(test);
+    a_slot_steps_over_the_batch_of_another_slot(test);
     a_reused_slot_takes_the_rest_of_its_range(test);
     a_static_cell_is_a_cell_of_each_thread(test);
     pass(test, "test_id_batch: PASSED\n");

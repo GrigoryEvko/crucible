@@ -1047,13 +1047,9 @@ public:
 
 namespace detail {
 
-// The first run-time id of the process (misc/12_10_2026_linear.md, phase B).
-// The ids start at 1, because 0 is the id of a moved-from writer and of an
-// emptied right.
-inline constexpr std::uint64_t first_identity_word = 1;
-
 // The next run-time id of the process.  mint_sole_writer() and mint_identity()
-// of foundation/core/Identity.h take it, so no two mints give one id.  The ids
+// of foundation/core/Identity.h take it, so no two mints give one id.  No id is
+// 0, because 0 is the id of a moved-from writer and of an emptied right.  The ids
 // come from the domain identity_ids of foundation/IdBatch.h, in a batch for
 // each thread.  The take claims no thread slot, so a mint registers no hook of
 // the end of its thread.  This header is below that one, so the take is out of

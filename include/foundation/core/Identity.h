@@ -20,7 +20,7 @@
 // one domain of the process, in a batch for each thread
 // (foundation/IdBatch.h).  mint_sole_writer() of the same header takes its ids
 // from that domain too, so no Identity is equal to the id of a writer.  The
-// ids start at 1 and do not wrap, so no mint gives the value 0.
+// ids start at kFirstDomainId and do not wrap, so no mint gives the value 0.
 //
 // An Identity copies, so it proves which instance a value belongs to, and not
 // who holds a right.  A right that one holder has, such as the token of one

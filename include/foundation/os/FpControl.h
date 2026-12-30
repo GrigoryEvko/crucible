@@ -332,9 +332,9 @@ CRUCIBLE_PROCESS_WIDE CRUCIBLE_THREAD_CELL inline constinit thread_local std::ui
 // The source of the epochs: a domain of ids of the process
 // (foundation/IdBatch.h), in a batch for each thread slot.  Each scope of the
 // process takes the next id of the range of its thread, so no two scopes of
-// the process share an epoch.  The ids start at 1, so zero names no scope.  A
+// the process share an epoch.  No id is zero, so zero names no scope.  A
 // reader compares an epoch only for equality.
-CRUCIBLE_PROCESS_WIDE inline constinit IdDomain const fp_scope_epochs{std::uint64_t{1}};
+CRUCIBLE_PROCESS_WIDE inline constinit IdDomain const fp_scope_epochs{};
 
 }  // namespace detail
 

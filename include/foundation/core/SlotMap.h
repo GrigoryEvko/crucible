@@ -252,7 +252,7 @@ using SlotWord = Id<SlotDomain<Tag, Brand>, std::uint64_t>;
 
 // The identity of the slots of one map: one run-time id of the process
 // (take_identity_word of foundation/core/Atomic.h), or the word zero for a map
-// with no slots.  The ids start at 1 and do not wrap, so no two calls of
+// with no slots.  No id is zero, and the ids do not wrap, so no two calls of
 // take_next give one word, and none gives zero.  The class is
 // trivially copyable, because the state of an owner is (OwnerState of
 // foundation/core/Owner.h), and an Identity of foundation/core/Identity.h is

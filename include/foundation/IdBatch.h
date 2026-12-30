@@ -4,18 +4,22 @@
 // shared counter a thread writes one time for each kIdBatchIds ids, as
 // get_next_ino of Linux takes the inode numbers of each CPU in batches.
 //
-//   IdDomain domain{first}   a domain of ids from first on, constinit
+//   IdDomain domain{}        a domain of ids, constinit
 //   domain.take()            the next id of the range of the calling thread
 //
 // Ranges
-//   Each thread slot holds a range of ids of the domain, a pair of the next id
-//   and the end, in a cell of its block (StaticSlotCell of
-//   foundation/SlotCell.h).  A take gives the next id of the range of the
-//   calling thread.  When the range is empty, one fetch_add of kIdBatchIds on
-//   the counter of the domain gives the slot a new range.  The ranges of two
-//   slots never meet, so each id of the domain is unique in the process.  A
-//   take writes only the cell of the calling thread, which no other thread
-//   writes, so it is a load, a compare and a store.
+//   Each thread slot holds a range of ids of the domain, as its next id, in a
+//   cell of its block (StaticSlotCell of foundation/SlotCell.h).  A batch
+//   starts at a multiple of kIdBatchIds.  So a next id that is such a multiple
+//   is the end of the last batch, and a new cell holds zero.  A take of an
+//   empty range adds kIdBatchIds to the counter of the domain, which gives the
+//   slot a new batch.  The batches of two slots never meet, so each id of the
+//   domain is unique in the process.  A take writes only the cell of the
+//   calling thread, which no other thread writes, so it is a load, a test and
+//   a store.
+//
+//   The first batch starts at kFirstDomainId, so no domain gives zero, and a
+//   reader can use zero as the word of no id.
 //
 // Identities
 //   The run-time ids of the process are such a domain too, but the range of a
@@ -45,6 +49,10 @@
 //   A child after a fork keeps the range of the slot of the thread that called
 //   fork, and the parent goes on with the same range.  The ids of the two
 //   processes can then be equal, and each one stays unique in its own process.
+//   A fork can also stop a different thread of the parent in the middle of a
+//   take, and a thread of the child then reuses its slot.  The range is one
+//   word, so the child finds it before the take or after it, and never a half
+//   of a new range.
 
 #include <foundation/Platform.h>
 #include <foundation/SlotCell.h>
@@ -55,15 +63,21 @@
 
 namespace foundation {
 
-// The ids of one batch: the ids that one fetch_add of a domain gives a slot.
+// The ids of one batch: the ids that one fetch_add of a domain gives a slot.  It is
+// a power of two, so the low bits of an id are its place in its batch.
 inline constexpr std::uint64_t kIdBatchIds = 1024;
 
+// The first id of each domain (the ranges).
+inline constexpr std::uint64_t kFirstDomainId = kIdBatchIds;
+
 // The range of ids of one domain that one thread slot or one thread holds: the
-// next id, and the end past its last id.  A new cell holds the empty range, so
-// the first take fills it.
+// next id, in one word (the fork).  A new cell holds the empty range, so the first
+// take fills it.
 struct IdRange {
     std::uint64_t next{};
-    std::uint64_t end{};
+
+    // True when the range holds no id.  Complexity: one test of the low bits.
+    [[nodiscard]] constexpr bool is_empty() const noexcept { return (next & (kIdBatchIds - 1)) == 0; }
 };
 
 namespace detail {
@@ -72,30 +86,27 @@ namespace detail {
 // (synchronized): each take writes only the range of its caller, and the counter is atomic.
 class[[= ::foundation::transfer::synchronized{}]] IdCounter {
 public:
-    constexpr explicit IdCounter(std::uint64_t first) noexcept : next_range_{first} {}
+    constexpr IdCounter() noexcept = default;
     IdCounter(IdCounter const&) = delete("a domain is one counter of the process, and a copy would give its ids again");
     IdCounter& operator=(IdCounter const&) = delete("a domain is one counter of the process for its life");
     ~IdCounter() = default;
 
     // The next id of range.  Only the calling thread uses the range, and it holds ids of this counter alone.
     [[nodiscard, gnu::always_inline]] inline std::uint64_t take_from(IdRange& range) const noexcept {
-        if (range.next == range.end) [[unlikely]] {
-            refill_(range);
-        }
-        return range.next++;
+        std::uint64_t const taken = range.is_empty() ? take_batch_() : range.next;
+        range.next = taken + 1;
+        return taken;
     }
 
 private:
-    // Gives the range of the calling thread the next batch of the counter.
-    [[gnu::cold, gnu::noinline]] void refill_(IdRange& range) const noexcept {
-        std::uint64_t const first = next_range_.fetch_add_acq_rel(kIdBatchIds);
-        range.next = first;
-        range.end = first + kIdBatchIds;
+    // The first id of the next batch of the counter.
+    [[nodiscard, gnu::cold, gnu::noinline]] std::uint64_t take_batch_() const noexcept {
+        return next_batch_.fetch_add_acq_rel(kIdBatchIds);
     }
 
     // The first id of the next batch.  Each take of a domain reads the offset beside its counter, and each
     // refill writes the counter.  So the counter has a cache line of its own.
-    alignas(64) mutable core::Atomic<std::uint64_t> next_range_;
+    alignas(64) mutable core::Atomic<std::uint64_t> next_batch_{kFirstDomainId};
 };
 
 }  // namespace detail
@@ -123,9 +134,8 @@ private:
 // epoch first, and it keeps the two values in registers.
 class[[= ::foundation::transfer::synchronized{}]] IdDomain {
 public:
-    // A domain whose ids start at first.  It takes no cell until its first
-    // take.
-    constexpr explicit IdDomain(std::uint64_t first) noexcept : counter_{first} {}
+    // A domain takes no cell until its first take.
+    constexpr IdDomain() noexcept = default;
     IdDomain(IdDomain const&) = delete("a domain is one counter of the process, and a copy would give its ids again");
     IdDomain& operator=(IdDomain const&) = delete("a domain is one counter of the process for its life");
     ~IdDomain() = default;
@@ -139,7 +149,7 @@ public:
     }
 
 private:
-    detail::IdCounter counter_;
+    detail::IdCounter counter_{};
     // The range of each slot.
     StaticSlotCell<IdRange> ranges_{};
 };
@@ -150,7 +160,7 @@ namespace detail {
 // foundation/core/Atomic.h take from this counter through take_identity_word.
 // It is one object for the process (CRUCIBLE_PROCESS_WIDE), also when two shared
 // libraries include this header.
-CRUCIBLE_PROCESS_WIDE inline constinit IdCounter const identity_ids{core::detail::first_identity_word};
+CRUCIBLE_PROCESS_WIDE inline constinit IdCounter const identity_ids{};
 
 // The range of the calling thread in identity_ids (the identities).
 CRUCIBLE_PROCESS_WIDE CRUCIBLE_THREAD_CELL inline constinit thread_local IdRange identity_range{};
