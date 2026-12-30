@@ -21,11 +21,18 @@
 //     merge stream, push       the main thread pushes
 //     merge stream, pop        the main thread pops
 //
+// Rows of an empty pop
+//   The main thread pops from a merge whose lanes hold no item, with no other thread.  One op is
+//   one pop, and a sample holds kStreamOps of them.  It is the pop of a consumer that waits.
+//     merge empty pop, 1 lane
+//     merge empty pop, 4 lanes the pop looks into each lane
+//
 // What the rows hold
 //   The consumer of one lane rests in a stream before it reads the head of its lane again
 //   (the rest of fixy/concurrent/MergeRing.h).  The rows of a stream show what the rest
 //   gives.  A rest at a wrong time is in the time of a trip, so the rows of a trip show that a
-//   message and a burst pay nothing for it.
+//   message and a burst pay nothing for it.  The rows of an empty pop show what a consumer
+//   that waits pays for the test of a rest.
 //
 // Command
 //   python3 utils/bin/loop bench bench_merge_pair
@@ -254,8 +261,30 @@ template <std::uint32_t Burst>
     return report;
 }
 
+// The pops of a consumer that waits, from Lanes lanes with no item.
+template <std::uint32_t Lanes>
+[[nodiscard]] bench::Report run_empty_pops(bench::Spread const& spread, bench::Run run) {
+    using Empty = cc::MergeOf<Item, cc::LaneCells{4096}, cc::LaneCount{Lanes}>;
+    bench::Run const timed = time_stream(spread, std::move(run));
+    bench::Report report{};
+    eff::cap::Nondet const merge = eff::testing::test().nondet;
+    auto body = [&timed, &report, merge](auto&, auto consumer, auto producers) noexcept {
+        report = timed.measure([source = ::fixy::to(consumer), merge]() noexcept {
+            ::fixy::Option<Item> item = source->try_pop(merge);
+            bench::do_not_optimize(item);
+        });
+        static_cast<void>(std::move(consumer).close());
+        for (std::uint32_t lane = 0; lane < Lanes; ++lane)
+            static_cast<void>(producers.take_last().expect("the list has a producer for each lane").close());
+        std::move(producers).expect_empty("the main thread took each producer");
+    };
+    static_cast<void>(
+        cc::mint_merge<Empty>(eff::testing::test().alloc, Empty::producer_count::template constant<Lanes>(), body));
+    return report;
+}
+
 // The reports of the rows.
-using RowReports = ::fixy::FixedList<bench::Report, 6>;
+using RowReports = ::fixy::FixedList<bench::Report, 8>;
 
 void keep_row(RowReports& reports, bench::Report report) noexcept {
     report.print_text();
@@ -280,6 +309,8 @@ int run_bench() {
     keep_row(reports, run_trips<4096>(spread, bench::Run{"merge trip, 4096 items"}));
     keep_row(reports, run_push_stream(spread, bench::Run{"merge stream, push"}));
     keep_row(reports, run_pop_stream(spread, bench::Run{"merge stream, pop"}));
+    keep_row(reports, run_empty_pops<1>(spread, bench::Run{"merge empty pop, 1 lane"}));
+    keep_row(reports, run_empty_pops<4>(spread, bench::Run{"merge empty pop, 4 lanes"}));
     bench::emit_reports_json(reports.view(), bench::env_json());
     return 0;
 }
