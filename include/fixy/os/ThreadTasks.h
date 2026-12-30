@@ -131,9 +131,8 @@
 //     of the base of the thread has ended, and the slot of the thread is free.
 //     It returns also when the body ends its thread itself, through pthread_exit
 //     or a cancel, because no code of the base on the thread has to tell its end.
-//     Such a body skips the end of its heap (ThreadHeapDuty of
-//     foundation/alloc/Root.h), so the heap stays held for the life of the
-//     process.
+//     Such a body skips the end of its duty, and the exit hook then gives its heap
+//     back (the life of a heap of foundation/alloc/Root.h).
 //     A slow destructor costs the joiner no CPU time, and the sleep has no limit.
 //
 //     Two last acts follow a body that returns.  When the C library refused a

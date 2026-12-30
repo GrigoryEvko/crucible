@@ -83,9 +83,9 @@
 //   later destructor runs.  A foreign thread then keeps its heap and its slot for
 //   the life of the process, and no process ends for it.  A thread of the thread
 //   door of fixy turns its cancellation off as its last act, so it runs each hook.
-//   A cancel in the body, and pthread_exit, run each hook too.  A thread of the
-//   thread door then keeps its heap, because its heap has no hook and ends after a
-//   body that returns (ThreadHeapDuty of foundation/alloc/Root.h).
+//   A cancel in the body, and pthread_exit, run each hook too, and the one of the
+//   heap then gives the heap of a thread of the thread door back (the life of a heap
+//   of foundation/alloc/Root.h).
 //   A cancel of the asynchronous type, and a handler of a signal that calls
 //   pthread_exit, can cut a hook in its middle.  POSIX permits neither use here.
 //

@@ -485,8 +485,8 @@ void note_the_signal_stack() noexcept {
         .is_ok();
 }
 
-// One thread of the thread door that claims a slot and a heap and then runs End.  A hook of the slot that the C
-// library refused, and the end of the heap, run only after a body that returns.
+// One thread of the thread door that claims a slot and a heap and then runs End.  The slot and the heap go back after
+// each end.  Only when the C library refused each hook, a body that ends the thread itself keeps the two.
 template <auto End>
 void end_a_door_thread_through(TestRunnerCtx const& test, BodyEnd body, std::uint32_t refused) {
     in_a_child(test, [&test, body, refused] noexcept {
@@ -506,7 +506,7 @@ void end_a_door_thread_through(TestRunnerCtx const& test, BodyEnd body, std::uin
         CRUCIBLE_TEST_ASSERT(test, is_signal_stack_free());
         bool const has_no_hook = refused != 0 && body == BodyEnd::ends_the_thread;
         CRUCIBLE_TEST_ASSERT(test, ::foundation::live_thread_slots() == slots_before + (has_no_hook ? 1U : 0U));
-        CRUCIBLE_TEST_ASSERT(test, body != BodyEnd::returns || alloc::alloc_root_.live_heaps() == heaps_before);
+        CRUCIBLE_TEST_ASSERT(test, alloc::alloc_root_.live_heaps() == heaps_before + (has_no_hook ? 1U : 0U));
     });
 }
 

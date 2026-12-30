@@ -127,13 +127,17 @@
 //
 // Life of a heap
 //   A thread of the thread door of fixy holds a ThreadHeapDuty for the time
-//   of its body, and the end of the duty detaches its heap.  Another thread,
-//   such as a thread of the host of the vessel, registers the exit hook of
+//   of its body, and the end of the duty detaches its heap.  Each thread, also a
+//   thread of the host of the vessel, registers the exit hook of
 //   foundation/os/ThreadExit.h at its first claim, and the hook detaches the
-//   heap at the end of the thread.  The hook comes before the claim, and a
-//   refusal of the hook is the refusal of the claim, because a heap that no
-//   detach frees is lost for the life of the process.  A claim that gets the
-//   hook and no heap keeps the hook for its next claim, and the hook of a
+//   heap that the thread still holds at its end.  So a body that ends its thread
+//   itself, through pthread_exit or a cancel, gives its heap back too.  Only a
+//   thread that ends inside a HeapScope keeps its heap held, because the scope of
+//   its lost frame never ends.
+//   The hook comes before the claim.  For a thread with no duty, a refusal of the
+//   hook is the refusal of the claim, because a heap that no detach frees is lost
+//   for the life of the process.  A thread with a duty goes on.  A claim that gets
+//   the hook and no heap keeps the hook for its next claim, and the hook of a
 //   thread with no heap does nothing.  A refused take gives its error or ends the
 //   process, and a refused release goes on with no heap (release_with_a_claim_
 //   of foundation/alloc/HeapState.h).
@@ -576,7 +580,8 @@ try_ensure_root() noexcept {
 enum class ThreadHeapEnd : std::uint8_t {
     // No door ends it yet: the next claim registers the exit hook.
     none,
-    // The holder of a ThreadHeapDuty: the thread door of fixy.
+    // The holder of a ThreadHeapDuty: the thread door of fixy.  The exit hook ends
+    // the heap of a body that ended its thread itself.
     duty,
     // The hook that the lazy claim of a foreign thread registered through
     // foundation/os/ThreadExit.h.  The hook detaches the heap and moves the

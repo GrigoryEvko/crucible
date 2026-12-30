@@ -869,19 +869,26 @@ void start_root_or_end_() noexcept {
 
 namespace {
 
-// The exit hook of a foreign thread: it detaches the heap of the thread, and
-// a later claim of the thread registers the hook again.
+// The exit hook of a thread: it detaches the heap of the thread, and a later claim
+// of the thread registers the hook again.  After a body that returned, the duty
+// detached the heap already.  A body that ended its thread inside a HeapScope left
+// the scope open for ever, so its heap stays held.
 void detach_at_thread_exit() noexcept {
+    if (current_heap().has_open_scope()) return;
     RootDoor::detach(alloc_root_);
     tls_heap_end_ = ThreadHeapEnd::none;
 }
 
-// Registers the exit hook for a claim of a thread that no door ends yet.
+// Registers the exit hook for a claim of a thread.  A thread with a duty goes on
+// with no hook when the C library refuses it, because a body that returns ends the
+// duty itself.
 [[nodiscard]] core::Result<core::Unit, TakeRefusal> register_exit_detach() noexcept {
-    if (tls_heap_end_ != ThreadHeapEnd::none) return core::Unit{};
-    CRUCIBLE_TRY(registered, os::run_at_thread_exit(os::ThreadExitPlace::heap, &detach_at_thread_exit)
-                                 .map_err(RefusedBy<TakePart::thread_exit_hook>{}));
-    static_cast<void>(registered);
+    if (tls_heap_end_ == ThreadHeapEnd::exit_hook) return core::Unit{};
+    core::Result<core::Unit, os::Errno> registered =
+        os::run_at_thread_exit(os::ThreadExitPlace::heap, &detach_at_thread_exit);
+    if (tls_heap_end_ == ThreadHeapEnd::duty) return core::Unit{};
+    CRUCIBLE_TRY(hooked, std::move(registered).map_err(RefusedBy<TakePart::thread_exit_hook>{}));
+    static_cast<void>(hooked);
     tls_heap_end_ = ThreadHeapEnd::exit_hook;
     return core::Unit{};
 }

@@ -467,7 +467,7 @@ void foreign_thread_ends_its_heap_at_its_end(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test,
                          foreign_run.has_heap && foreign_run.is_hooked && foreign_run.live_heaps == live_before + 1);
     CRUCIBLE_TEST_ASSERT(test, alloc::alloc_root_.live_heaps() == live_before);
-    // A thread of the door holds its duty, so its claim registers no hook.
+    // A thread of the door keeps its duty after its claim, which registers the hook too.
     bool const is_duty = on_door_thread(::fixy::thread::ThreadOptions{}, [] noexcept {
         static_cast<void>(alloc::thread_heap(grant_alloc()));
         return alloc::tls_heap_end_ == alloc::ThreadHeapEnd::duty;
