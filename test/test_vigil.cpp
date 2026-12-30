@@ -512,7 +512,11 @@ int main() {
     test_vigil::test_views_of_an_external_bind_its_storage();
     test_vigil::test_internal_slot_of_a_nest_keeps_its_pool_bytes();
     test_vigil::test_register_external_checks_the_plan();
-    test_vigil::test_each_external_starts_at_its_first_read();
+    test_vigil::test_an_input_with_no_address_empties_its_slot();
+    test_vigil::test_a_second_reader_with_no_address_empties_the_slot();
+    test_vigil::test_a_reader_of_a_written_external_binds_its_slot();
+    test_vigil::test_a_start_in_the_middle_gives_no_recorded_storage();
+    test_vigil::test_an_external_waits_for_its_reader_in_each_iteration();
     test_vigil::test_each_pipeline_thread_has_its_name();
     test_store_that_does_not_open_gives_no_store();
     test_statement_reaches_the_store();

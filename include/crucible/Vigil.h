@@ -1932,8 +1932,10 @@ private:
                                                  BoundScalars& bound, Tail const& tail) {
         const uint32_t matched = matched_step.op_index().value().raw();
         // A new iteration starts the cursors again.  The COMPLETE below does
-        // that too, but the switch of a region advances the engine with no
-        // bind, so a rewind can pass this function by.
+        // that for the scalars too, but the switch of a region advances the
+        // engine with no bind, so a rewind can pass this function by.  The cursor
+        // of the external reads stays at the end of its list until this place
+        // (CompiledScope::rewind_external_reads).
         if (matched == 0) {
             scope.rewind_external_reads();
             bound.move_to(0);
@@ -1984,10 +1986,7 @@ private:
             if (!tail.empty()) [[unlikely]]
                 refuse_unbound_tail_(tail, tail_binds);
         }
-        if (matched_step.completes_region()) {
-            scope.rewind_external_reads();
-            bound.move_to(0);
-        }
+        if (matched_step.completes_region()) bound.move_to(0);
     }
 
     // The value of the scalar at tail_index of the live tail, for a bound
@@ -2501,13 +2500,11 @@ private:
         return 0;
     }
 
-    // Walks the region's ops to recover the storage address of each external
-    // slot from the recorded tensor metadata, and lists each read of an
-    // external and each data slot for replay_op_, which binds them for each
-    // op.  The replay resumes at op
+    // Lists each read of an external slot and each data slot of the region for
+    // replay_op_, which binds them for each op.  The replay resumes at op
     // resume_op, so each cursor starts at the first item of that op or of a
-    // later op.  A read of an earlier op of this iteration keeps the recorded
-    // address, and a data slot of an earlier op keeps the recorded value,
+    // later op.  The slot of a read of an earlier op holds no storage, and a
+    // data slot of an earlier op keeps the recorded value,
     // until the next iteration binds it again.  Runs once per activation and
     // per switch of a region, on the producer thread, which the context of the
     // claim proves.  O(the inputs and the scalars of the region) and one

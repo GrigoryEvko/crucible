@@ -859,9 +859,12 @@ private:
     }
 
     // Takes an external slot back to its state after the init: no address, the host
-    // and no View.  An id at or past the count of slots ends the process.
-    // Complexity: O(1).
-    void drop_external_(SlotId sid) noexcept { write_slot_(sid, ::fixy::none, kHostDevice, ::fixy::View<uint8_t>{}); }
+    // and no View.  An id at or past the count of slots ends the process.  The bind
+    // of a live op calls it for an input with no storage, and a call out of line
+    // would make each other bind save registers.  Complexity: O(1).
+    CRUCIBLE_INLINE void drop_external_(SlotId sid) noexcept {
+        write_slot_(sid, ::fixy::none, kHostDevice, ::fixy::View<uint8_t>{});
+    }
 
     // True when the column of bytes holds a View of at least one byte for the
     // slot sid.  An id at or past the count of slots ends the process.

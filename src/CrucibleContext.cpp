@@ -1,7 +1,9 @@
-// The body of the switch of region of crucible/CrucibleContext.h.
+// The bodies of the switch of region and of the list of the external reads of
+// crucible/CrucibleContext.h.
 //
 // A switch follows a divergence, and it builds the table of a pool, so it is
-// cold.  A unit that includes the header compiles none of it.  This unit holds no other body.
+// cold.  The list runs once for each start of a region, so it is cold too.  A unit
+// that includes the header compiles none of them.  This unit holds no other body.
 // The dispatch library of the vessel takes each member of the archive that holds
 // a symbol it needs, so a body of the background pipeline beside this one would
 // bring a second copy of the pipeline into that library.
@@ -259,6 +261,43 @@ void CrucibleContext::copy_live_slots_(::fixy::View<const TensorSlot> old_slots,
             old_pool.window(old_slot.offset_bytes, nbytes).expect("the old back kept each slot in its pool");
         pool_.copy_into_slot_(new_sid, bytes);
     }
+}
+
+void CompiledScope::list_external_reads(OpIndex resume_op) & noexcept {
+    using ExternalRead = CrucibleContext::ExternalRead;
+    CrucibleContext& context = *context_;
+    const RegionNode& region = context.active_region_node_();
+    const ::fixy::View<const TensorSlot> plan_slots = plan_->slots.view();
+    // Calls on_read with each input of an external slot.
+    const auto each_external_read = [&region, plan_slots](auto&& on_read) noexcept {
+        for (uint32_t i = 0; i < region.num_ops(); i++) {
+            const TraceEntry& te = region.op_at(i);
+            const ::fixy::View<const SlotId> slots = te.input_slot_ids();
+            for (uint16_t input = 0; input < te.num_inputs(); input++) {
+                const SlotId slot = *slots.get(input).expect("the input arrays of an entry hold one count");
+                for (const CrucibleContext::ExternalSlotId external : CrucibleContext::external_slot_(plan_slots, slot))
+                    on_read(ExternalRead{OpIndex{i}, external, InputPosition{input}});
+            }
+        }
+    };
+    uint32_t count = 0;
+    each_external_read([&count](const ExternalRead& /*read*/) noexcept { ++count; });
+    uint32_t filled = 0;
+    context.next_external_read_ = count;
+    // The lease writes each read once, in order, so a read needs no
+    // default value.  The second pass gives the reads that the first
+    // pass counted.  The writer captures only the parts that it reads and
+    // writes, so it reaches no other member of the context.
+    uint32_t& next_read = context.next_external_read_;
+    context.external_reads_ = ::fixy::mint_heap_array_written<ExternalRead>(
+        context.allocation_, ::fixy::HeapCount<ExternalRead>::of_width(count),
+        [&each_external_read, &next_read, &filled, count, resume_op](::fixy::WriteLease<ExternalRead>& lease) noexcept {
+            each_external_read([&](const ExternalRead& read) noexcept {
+                lease.put(read);
+                if (next_read == count && read.op.raw() >= resume_op.raw()) next_read = filled;
+                ++filled;
+            });
+        });
 }
 
 }  // namespace crucible

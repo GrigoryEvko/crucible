@@ -990,9 +990,9 @@ target_link_libraries(crucible PUBLIC crucible_perf)
 # The pipeline, the trace graph build and the memory plan are three units,
 # so each compiles beside the others and stays below the limit of one
 # compile of the rule step-cost.  The dispatch library of the vessel needs
-# only the marks of a forward, the opaque op of a recorder and the switch of
-# region, so src/VigilForwards.cpp, src/VigilRecorder.cpp and
-# src/CrucibleContext.cpp hold no other body.
+# only the marks of a forward, the opaque op of a recorder, the switch of
+# region and the list of the external reads, so src/VigilForwards.cpp,
+# src/VigilRecorder.cpp and src/CrucibleContext.cpp hold no other body.
 #
 # These bodies are a library of their own, and libcrucible.a does not hold
 # them.  The pipeline starts its threads through std::jthread, and the

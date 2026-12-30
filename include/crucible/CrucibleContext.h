@@ -500,15 +500,20 @@ public:
 
     // The storage that an external slot of the active plan holds: the
     // storage that the last live op that read the slot bound to it
-    // (bind_external_reads).  A pause keeps each slot, so the read then gives
-    // the storages of the last iteration.  No value while the context records,
-    // for an id outside the plan or of a pooled slot, and for an external slot
-    // that no live op bound yet.  A mutable name only, as for
-    // read_slot_address.  Complexity: O(1).
-    [[nodiscard]] ::fixy::Option<TensorData> read_external_data(SlotId sid) & {
+    // (bind_external_reads).  Between two iterations, and in a pause, the read
+    // gives the storages of the last iteration.  No value while the context
+    // records, for an id outside the plan or of a pooled slot, for a slot that no
+    // op of the current iteration read yet, and for a slot whose last reader had
+    // no storage.  So the address is one of a tensor that an op of the iteration
+    // read, or one that the owner registered (CompiledScope::register_external).
+    // The program can give the storage back after that op, so a caller reads the
+    // address before the program goes on.  A mutable name only, as for
+    // read_slot_address.  Complexity: O(1) between two iterations, else O(the reads
+    // of the region).
+    [[nodiscard, gnu::cold]] ::fixy::Option<TensorData> read_external_data(SlotId sid) & {
         const ::fixy::Option<DagRef<MemoryPlan const>> held = is_paused_ ? active_region_node_().plan.option() : plan_;
         for (const DagRef<MemoryPlan const>& plan : held) {
-            if (external_slot_(plan->slots.view(), sid).is_none()) return ::fixy::none;
+            if (external_slot_(plan->slots.view(), sid).is_none() || !is_row_of_iteration_(sid)) return ::fixy::none;
             return pool_.find_data_(sid);
         }
         return ::fixy::none;
@@ -697,19 +702,23 @@ private:
         pool_.register_external_data_(external.slot(), data);
     }
 
-    // Gives the external slot of the read the storage that the metadata of the
-    // op holds for it, when the slot has none.  A slot that has one keeps it.
-    // An op with no metadata of its inputs, and an input with no address, give
-    // nothing.  Complexity: O(1).
-    void give_recorded_storage_(const TraceEntry& te, const ExternalRead& read) noexcept {
-        const bool has_storage = pool_.find_address_(read.slot.slot())
-                                     .expect("a slot id of the plan is below the count of its slots")
-                                     .is_some();
-        if (has_storage) return;
-        for (auto const& meta : te.input_metas().get(read.input.raw())) {
-            for (const TensorData data : storage_address(*meta))
-                register_external_(read.slot, data);
+    // True when the row of the external slot sid holds no storage of an earlier
+    // iteration: the cursor passed a read of the slot in this iteration, or it stands
+    // at the end of the list, where each read passed.  It stands there between two
+    // iterations, so a caller after a whole iteration pays no search.  A region that
+    // starts in the middle passes the reads of its first ops with no bind.  Its table
+    // is new, so their rows hold no storage.
+    // Complexity: O(1) at the end of the list, else O(the reads of the region).
+    [[nodiscard]] bool is_row_of_iteration_(SlotId sid) const noexcept {
+        const ::fixy::View<const ExternalRead> reads = external_reads_.view();
+        if (next_external_read_ == reads.size()) return true;
+        uint32_t position = 0;
+        for (const ExternalRead& read : reads) {
+            if (position == next_external_read_) return false;
+            if (read.slot.slot() == sid) return true;
+            ++position;
         }
+        return false;
     }
 
     // Registers the bytes from offset as the external slot sid of the active plan,
@@ -852,16 +861,28 @@ private:
     // front end, and a collision of the hash can name an input past its
     // inputs, so the window of the input keeps each read in bounds.  It is the
     // one compare of the position against the input count of the live op.
+    //
+    // The shape hash folds no address and no size of a storage.  So an input
+    // whose storage the program resized to zero matches too, and it empties the
+    // slot, as an input that the live op does not have.  Each case writes the row
+    // one time, so the slot keeps no address of an earlier op, whose storage the
+    // program can have given back.
     void bind_external_read_(const ValidatedOp& live, const ExternalRead& read) {
-        live.input_records()
-            .window<1>(read.input.raw())
-            .match(
-                [this, &read](::fixy::View<const TensorMeta, 1> input) noexcept {
-                    storage_address(input.at(::fixy::index<0>()))
-                        .match([this, &read](TensorData data) noexcept { register_external_(read.slot, data); },
-                               []() noexcept {});
-                },
-                [] noexcept {});
+        const bool has_storage = live.input_records()
+                                     .window<1>(read.input.raw())
+                                     .match(
+                                         [this, &read](::fixy::View<const TensorMeta, 1> input) noexcept {
+                                             return storage_address(input.at(::fixy::index<0>()))
+                                                 .match(
+                                                     [this, &read](TensorData data) noexcept {
+                                                         register_external_(read.slot, data);
+                                                         return true;
+                                                     },
+                                                     [] noexcept { return false; });
+                                         },
+                                         [] noexcept { return false; });
+        if (!has_storage) [[unlikely]]
+            pool_.drop_external_(read.slot.slot());
     }
 
     void drop_external_reads_() noexcept {
@@ -1191,14 +1212,9 @@ public:
     // bind_external_reads, which reads no plan.
     //
     // The slot keeps the address after the storage behind it ended, and another
-    // storage can then get the same address.  So the address names a live tensor
-    // only when an op of the current iteration bound the slot.  Each op binds the
-    // slots that it reads, and an iteration that starts at its first op binds each
-    // of them.  An alignment and a switch of the region resume at a later op, so the
-    // slots of the ops before that one hold addresses of the recording.  A caller of
-    // read_external_data first makes sure that the whole iteration ran with no
-    // divergence.  A switch counts as one (is_iteration_of in
-    // vessel/torch/crucible_native.py).  Complexity: O(1).
+    // storage can then get the same address.  The next op that reads the slot binds
+    // it again.  So the owner keeps the storage alive up to that op.
+    // Complexity: O(1).
     [[nodiscard, gnu::cold]] ::fixy::Result<::fixy::Unit, ExternalRefusal> register_external(SlotId sid,
                                                                                              TensorData data) & {
         using Registered = ::fixy::Result<::fixy::Unit, ExternalRefusal>;
@@ -1216,8 +1232,10 @@ public:
 
     // Lists each read of an external slot by an op of the active region, in
     // the order of the ops and of the inputs, for bind_external_reads: each
-    // input of an op that has an external slot of the plan and no producer
-    // op.  An input with no producer can also read an internal slot, such as
+    // input of an op that has an external slot of the plan.  An op of the region
+    // can write such a slot in place, and its later readers are in the list too,
+    // because the program can move the storage or give it back between two ops.
+    // An input can also read an internal slot that no op wrote yet, such as
     // the new result that a nested copy_ writes in place before its parent
     // returns it, and the pool owns the bytes of that slot.  The replay
     // resumes at op resume_op, so the cursor starts at the first read of that
@@ -1226,65 +1244,18 @@ public:
     // so a listed id is always an external slot of the active plan.  Two
     // passes, one to count and one to fill, so the list takes one allocation.
     //
-    // The first pass also gives each external slot with no storage the one that
-    // the recording holds for the read, with or without a producer op
-    // (give_recorded_storage_).  An activation and a switch start with no
-    // storage in each external slot, so a slot gets the one of its first read.
-    // Complexity: O(the inputs of the region).
-    [[gnu::cold]] void list_external_reads(OpIndex resume_op) & {
-        using ExternalRead = CrucibleContext::ExternalRead;
-        CrucibleContext& context = *context_;
-        const RegionNode& region = context.active_region_node_();
-        const ::fixy::View<const TensorSlot> plan_slots = plan_->slots.view();
-        // Calls on_input with each input of an external slot, and tells if the
-        // input has a producer op.
-        const auto each_external_input = [&region, plan_slots](auto&& on_input) {
-            for (uint32_t i = 0; i < region.num_ops(); i++) {
-                const TraceEntry& te = region.op_at(i);
-                const ::fixy::View<const SlotId> slots = te.input_slot_ids();
-                for (uint16_t input = 0; input < te.num_inputs(); input++) {
-                    const SlotId slot = *slots.get(input).expect("the input arrays of an entry hold one count");
-                    for (const CrucibleContext::ExternalSlotId external :
-                         CrucibleContext::external_slot_(plan_slots, slot)) {
-                        const bool has_producer = te.input_sources()
-                                                      .get(input)
-                                                      .expect("the input arrays of an entry hold one count")
-                                                      ->output()
-                                                      .is_some();
-                        on_input(te, ExternalRead{OpIndex{i}, external, InputPosition{input}}, has_producer);
-                    }
-                }
-            }
-        };
-        uint32_t count = 0;
-        each_external_input(
-            [&context, &count](const TraceEntry& te, const ExternalRead& read, bool has_producer) noexcept {
-                if (!has_producer) ++count;
-                context.give_recorded_storage_(te, read);
-            });
-        uint32_t filled = 0;
-        context.next_external_read_ = count;
-        // The lease writes each read once, in order, so a read needs no
-        // default value.  The second pass gives the reads that the first
-        // pass counted.  The writer captures only the parts that it reads and
-        // writes, so it reaches no other member of the context.
-        uint32_t& next_read = context.next_external_read_;
-        context.external_reads_ = ::fixy::mint_heap_array_written<ExternalRead>(
-            context.allocation_, ::fixy::HeapCount<ExternalRead>::of_width(count),
-            [&each_external_input, &next_read, &filled, count,
-             resume_op](::fixy::WriteLease<ExternalRead>& lease) noexcept {
-                each_external_input(
-                    [&](const TraceEntry& /*te*/, const ExternalRead& read, bool has_producer) noexcept {
-                        if (has_producer) return;
-                        lease.put(read);
-                        if (next_read == count && read.op.raw() >= resume_op.raw()) next_read = filled;
-                        ++filled;
-                    });
-            });
-    }
+    // An activation and a switch start with no storage in each external slot, and
+    // the list gives none.  The storages of the recording belong to tensors that
+    // the program can have given back.  So the slot of a read before resume_op
+    // holds no storage until an op binds it.
+    // Complexity: O(the inputs of the region).  The body is in
+    // src/CrucibleContext.cpp, because it runs once for each start of a region.
+    void list_external_reads(OpIndex resume_op) & noexcept;
 
     // Takes the cursor of bind_external_reads back to the first read, for the
-    // first op of an iteration.
+    // first op of an iteration.  After the last op the cursor stays at the end of
+    // the list, so read_external_data gives the storages of the whole iteration
+    // until the next one starts.
     CRUCIBLE_INLINE void rewind_external_reads() & noexcept { context_->next_external_read_ = 0; }
 
     // Binds each external slot that the op at matched reads to the storage of
