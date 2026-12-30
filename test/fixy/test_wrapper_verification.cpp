@@ -518,8 +518,12 @@ static_assert(!satisfies_v<opaque_lifetime::PerRequest<int>, Lifetime_v::PER_FLE
     AppendOnly<int> a = mint_append_only<int>();
     a.append(alloc, 1);
     a.append(alloc, 2);
-    a.append(alloc, 3);
+    if (a.try_append(alloc, 3).is_err()) return false;
     if (a.size() != 3) return false;
+    OrderedAppendOnly<int> ordered = mint_ordered_append_only<int>();
+    ordered.append(alloc, 1);
+    if (ordered.try_append(alloc, 4).is_err()) return false;
+    if (ordered.size() != 2 || ordered[1] != 4) return false;
     return a[0] == 1 && a[1] == 2 && a[2] == 3;
 }
 

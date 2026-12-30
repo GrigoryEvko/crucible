@@ -281,6 +281,16 @@ public:
         delete("append moves the item into the log, and this element does not move: build it in place with "
                "append_with");
 
+    // As append, or the refusal of the host of the storage of a new segment.  A
+    // refused append changes nothing in the log, and item ends with the call.
+    template <class Marker>
+        requires ::foundation::core::AllocationCapability<Marker> && ::foundation::core::MovedSegmentElement<T>
+              && ::foundation::core::DroppablePayload<T>
+    [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::alloc::AllocError>
+    try_append(Marker allocation, T item) & noexcept {
+        return impl_.peek_mut(key_{}).try_append(allocation, std::move(item));
+    }
+
     // Builds the element from make(position) in the log, with no copy and no
     // move.
     template <class Marker, class Make>
@@ -427,6 +437,16 @@ public:
     void append(Marker allocation, T item) & noexcept {
         CRUCIBLE_PRE(keeps_order_(item));
         inner_.append(allocation, std::move(item));
+    }
+
+    // As append, or the refusal of the host, as the try_append of AppendOnly
+    // gives it.
+    template <class Marker>
+        requires ::foundation::core::AllocationCapability<Marker> && ::foundation::core::DroppablePayload<T>
+    [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::alloc::AllocError>
+    try_append(Marker allocation, T item) & noexcept {
+        CRUCIBLE_PRE(keeps_order_(item));
+        return inner_.try_append(allocation, std::move(item));
     }
 
     // The key of an element cannot be projected before the element
