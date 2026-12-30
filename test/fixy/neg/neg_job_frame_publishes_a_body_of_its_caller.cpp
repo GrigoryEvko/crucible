@@ -1,10 +1,10 @@
 // Negative compile test.  This file must fail to compile.
 //
 // A class of the caller is the Owner of a job frame, so it makes the proofs and the
-// keys of the frame itself.  It publishes a named object of its own, which could keep a
-// Ref of its own local in a member, and it reads the member after the run.  Only a
-// WorkerPool publishes a job, because its join gives a half that nobody reads after
-// the run.  The publish is closed for each body, so this one keeps nothing.
+// keys of the frame itself.  It publishes a half of its own, whose body could keep a
+// Ref of its own local in a member, and a second run reads the member.  Only a
+// WorkerPool publishes a job, because its join runs each half one time.  The publish is
+// closed for each body, so this one keeps nothing.
 
 #include <fixy/concurrent/WorkerPool.h>
 #include <foundation/SoleWriterProof.h>
@@ -26,15 +26,15 @@ struct OwnPool {
     using Frame = cc::JobFrame<Member, OwnPool>;
 
     [[nodiscard]] static int run() noexcept {
-        KeepsNumber body{};
+        cc::JoinHalf<KeepsNumber, Member> half{KeepsNumber{}};
         Member member{};
         Frame frame{};
         ::foundation::SoleWriterProof<OwnPool, cc::FramePublisher> const publisher{};
-        frame.publish(Frame::PublishKey{publisher}, body, ::foundation::os::FpControlWord::at_process_start());
+        frame.publish(Frame::PublishKey{publisher}, half, ::foundation::os::FpControlWord::at_process_start());
         ::foundation::SoleWriterProof<OwnPool, cc::FrameThief> const thief{};
         static_cast<void>(frame.run_stolen(Frame::ThiefKey{thief}, member, 0));
-        return body.kept.match([](auto const& number) noexcept { return number->value.load_acquire(); },
-                               []() noexcept { return 0; });
+        static_cast<void>(frame.run_stolen(Frame::ThiefKey{thief}, member, 0));
+        return 0;
     }
 };
 

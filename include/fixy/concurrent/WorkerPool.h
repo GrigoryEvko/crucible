@@ -12,8 +12,10 @@
 //                       runs body(visitor) on the calling thread, a thread
 //                       that is no worker of the pool, as the worker of a
 //                       caller slot (the caller slots), and gives its value
-//   worker.join(a, b)   runs a and b, each with a worker, and returns when
-//                       both ended
+//   worker.join(a, b)   runs a and b, each with a worker, returns when both
+//                       ended, and gives their values
+//   worker.join_waiting_halves(test, reason, a, b)
+//                       the same for a test whose halves wait for each other
 //   worker.for_each_grain(scope, plan, body)
 //                       runs body(worker, grain) one time for each grain of
 //                       the plan, with the worker that runs the grain, so a
@@ -40,6 +42,37 @@
 //   the work of b, then from each other member, and it waits on the latch,
 //   which only the joiner and the thief touch.  No join has a central
 //   counter.  A joiner at the depth of the deque runs a and b inline.
+//
+// Value of a join
+//   A join gives nothing when neither half gives a value.  Else it gives a
+//   Record of both values, with Unit for a half that gives nothing.  The value
+//   of a is a local of the joiner.  The value of b stands in the frame of the
+//   join, where the thief writes it before it opens the latch (JoinHalf of
+//   fixy/concurrent/ErasedJob.h).  So a count or a sum of a tree of joins needs
+//   no Atomic.  A value holds no borrow.
+//
+// Independent halves
+//   One member can run both halves, a first: when no thief takes b, at the
+//   depth of the deque, and in a pool of one worker.  Then an a that waits for
+//   b never ends.  Some joins at the same time can also hold each member of
+//   the pool in such a wait, so a free member at the start proves nothing.
+//   So join refuses a half that reaches an object that two threads can write,
+//   such as an Atomic or a channel (rule 13 of foundation/Closure.h).  The rule
+//   refuses it for b too.  A b that waits for a always ends, because the joiner
+//   runs a in any case, but no type tells the direction of a wait.  Two bodies
+//   that must wait for each other take a thread each (run_joined of
+//   fixy/os/ThreadTasks.h).  A test of a steal waits on purpose, so it takes
+//   join_waiting_halves, which asks for a context of Test.
+//
+//   The rule reads types, so it also refuses two programs that would end.
+//     - Two halves that share the TaskScope of their caller.  A half that polls
+//       the scope can wait there for a cancel of the other half.  The form that
+//       works is a loop of two grains under that scope (for_each_grain), whose
+//       grains each run one part.
+//     - Two halves that only read an object that holds a cell, through a
+//       reference to const, such as a node of a graph that publishes a value in
+//       an Atomic.  The door judges each half alone, so it does not see that
+//       neither half can write the cell.  No form of a join does that today.
 //
 // Wait of a joiner
 //   The joiner helps while the latch is closed, and it spins for kJoinSpin
@@ -255,11 +288,12 @@
 //
 //   A visitor owns no Nondet.  The steals race, and the spins and the
 //   snapshots of the deques read the counter of the core, but no result of a
-//   call depends on them: a join gives no value, each grain runs one time and
-//   writes only its own slot, and a reduce combines the slots by the fixed
-//   tree of reduce_by_tree, whose shape comes only from the plan.  So the
-//   pool keeps the race inside itself, under the tag of Nondet of its mint,
-//   and a caller of a loop carries no Nondet for it.  Only a door whose
+//   call depends on them: a join gives the values of its halves in the order
+//   of the call, each grain runs one time and writes only its own slot, and a
+//   reduce combines the slots by the fixed tree of reduce_by_tree, whose shape
+//   comes only from the plan.  So the pool keeps the race inside itself, under
+//   the tag of Nondet of its mint, and a caller of a loop carries no Nondet
+//   for it.  Only a door whose
 //   value depends on the schedule takes Nondet from its caller, such as
 //   count_steals.  A body of a join, of a grain and of a map runs on other
 //   threads while its caller waits inside the call, so it passes a closure
@@ -268,7 +302,8 @@
 //   passes join_half_policy of fixy/concurrent/ErasedJob.h: the door checks
 //   each half alone, so each value that it owns is SendableBeside, and the
 //   other half cannot write what it reads through it.  The door also refuses a
-//   half that can end a channel that the other half names
+//   half that can wait for the other one (the independent halves), and a half
+//   that can end a channel that the other half names
 //   (EndNoChannelOfAnother of foundation/core/ChannelOwner.h).  The workers call
 //   the one object of a body of a grain and of a map at the same time, many
 //   times each, so such a body passes pool_grain_policy, and each value that
@@ -422,19 +457,20 @@ public:
 
     constexpr JobFrame() noexcept = default;
 
-    // The joiner: binds the job of the frame to b, before the push of its
-    // depth, with the control of the register of the joiner (the mode of a
+    // The joiner: binds the job of the frame to its half b, before the push of
+    // its depth, with the control of the register of the joiner (the mode of a
     // job).  The job lives in its slot (fixy/concurrent/ErasedJob.h).  Each class
     // makes a proof of its own, so the key of an Owner tells nothing of the life
-    // of the body.  Thus only a frame of a pool publishes, and join gives it a half
-    // that nobody reads after the run.
+    // of the half.  Thus only a frame of a pool publishes, and its join keeps the
+    // half until the run ended.
     template <class Body>
-        requires ErasableJobBody<Body, Arg>
-    void publish(PublishKey const& /*key*/, Body& body, ::foundation::os::FpControlWord const& control) noexcept {
+        requires HalfJobBody<Body, Arg>
+    void publish(PublishKey const& /*key*/, JoinHalf<Body, Arg>& half,
+                 ::foundation::os::FpControlWord const& control) noexcept {
         static_assert(::foundation::reflect::IsInstanceOf<Owner, ^^WorkerPool>,
                       "JobFrame::publish: only a WorkerPool binds the job of a frame, to a half of its join");
         thief_.store_release(kNoThief);
-        job_.bind_(body);
+        job_.bind_(half);
         control_ = control;
     }
 
@@ -522,11 +558,19 @@ template <class Ctx>
 concept CtxVisitsPool = ::foundation::effects::IsCtx<Ctx>
                      && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Block>;
 
-// A body of a join half: it takes the worker that runs it, and it gives no
-// value, because a join gives no value and would drop it.
-template <class Body, class Worker>
-concept JoinBody = ::foundation::linear::LentNothrowCall<Body&, Worker&>
-                && std::is_void_v<::foundation::linear::lent_result_t<Body&, Worker&>>;
+// The halves of one call of a join (the join): two objects that the caller
+// moves in, and each of them a JoinBody of fixy/concurrent/ErasedJob.h.
+template <class Worker, class A, class B>
+concept JoinHalves = !::fixy::thread::NamesABodyAsAnLvalue<A, B> && JoinBody<A, Worker> && JoinBody<B, Worker>
+                  && !std::is_const_v<std::remove_reference_t<B>>;
+
+// The value of a join (the value of a join): nothing when no half gives a value,
+// else a Record of the value of a and the value of b.
+template <class Worker, class A, class B>
+using join_value_t =
+    std::conditional_t<std::is_void_v<::foundation::linear::lent_result_t<A&, Worker&>>
+                           && std::is_void_v<::foundation::linear::lent_result_t<B&, Worker&>>,
+                       void, ::foundation::core::Record<half_value_t<A, Worker>, half_value_t<B, Worker>>>;
 
 // A body of a run of a pool: it takes the worker that runs it, and its value
 // is a FrameResult of foundation/core/Choice.h, no value or a value that
@@ -582,32 +626,27 @@ public:
     // half or a grain, so the read takes the bare tag of Nondet.
     [[nodiscard]] std::uint32_t index(::foundation::effects::cap::Nondet /*nondet*/) const noexcept { return index_; }
 
-    // Runs a and b, each with a worker, and returns when both ended (the
-    // join, the life of a published job).  The halves come by move into the
-    // frame of the call, so they are two objects, and no two threads call one
-    // object (the bodies by move of fixy/os/ThreadTasks.h).  Complexity: O(1)
-    // for a b that no thief takes.
+    // Runs a and b, each with a worker, returns when both ended, and gives
+    // their values (the join, the value of a join, the life of a published
+    // job).  A half that can wait for the other one is refused (the
+    // independent halves).  The halves come by move into the frame of the
+    // call, so they are two objects, and no two threads call one object (the
+    // bodies by move of fixy/os/ThreadTasks.h).  Complexity: O(1) for a b that
+    // no thief takes.
     template <class A, class B>
-        requires(!::fixy::thread::NamesABodyAsAnLvalue<A, B>)
-             && JoinBody<A, PoolWorker> && JoinBody<B, PoolWorker> && (!std::is_const_v<std::remove_reference_t<B>>)
-    void join(A&& a, B&& b) noexcept {
-        ::foundation::linear::lend_kept(a);
-        ::foundation::linear::lend_kept(b);
-        constexpr ::foundation::closure::ClosureVerdict verdict =
-            ::foundation::closure::check_closure(^^A, join_half_policy, "join");
-        static_assert(verdict.is_admitted(), verdict);
-        constexpr ::foundation::closure::ClosureVerdict far_verdict =
-            ::foundation::closure::check_closure(^^B, join_half_policy, "join");
-        static_assert(far_verdict.is_admitted(), far_verdict);
-        // The slot of the job asks the same check in its constraint, so a refused
-        // half stops here, and its one error names the capture.
-        if constexpr (far_verdict.is_admitted()) {
-            static_assert(::foundation::core::EndNoChannelOfAnother<A, B>,
-                          "join: " CRUCIBLE_CHANNEL_OF_ANOTHER_BODY_REFUSAL);
-            A left{static_cast<A&&>(a)};
-            B right{static_cast<B&&>(b)};
-            join_(left, right);
-        }
+        requires JoinHalves<PoolWorker, A, B>
+    [[nodiscard]] join_value_t<PoolWorker, A, B> join(A&& a, B&& b) noexcept {
+        return join_as_<join_half_policy>(static_cast<A&&>(a), static_cast<B&&>(b));
+    }
+
+    // join for a test whose halves wait for each other on purpose, with the
+    // reason of the test (the independent halves).  Such a call ends only when
+    // another member takes b, so the test keeps a member free.
+    template <class TestCtx, class A, class B>
+        requires ::fixy::thread::CtxRunsRawProbes<TestCtx> && JoinHalves<PoolWorker, A, B>
+    [[nodiscard]] join_value_t<PoolWorker, A, B>
+    join_waiting_halves(TestCtx const& /*test*/, ::fixy::thread::RawProbeReason /*reason*/, A&& a, B&& b) noexcept {
+        return join_as_<half_job_policy>(static_cast<A&&>(a), static_cast<B&&>(b));
     }
 
     // A half that the caller names as an lvalue stays an object of the
@@ -709,13 +748,55 @@ private:
                typename Deque::OwnerEnd& end, Seat& seat) noexcept
         : pool_{pool}, end_{end}, seat_{seat}, nondet_{nondet}, index_{index} {}
 
-    // The join (the join, the life of a published job).
-    template <class A, class B>
-    void join_(A& a, B& b) noexcept {
-        if (FrameDepth::check(depth_).is_none()) [[unlikely]] {
+    // The join of two halves that pass the closure check of the policy.  The slot
+    // of the job asks the check of a job in its constraint, so a refused half
+    // stops here, and its one error names the capture.
+    template <::foundation::closure::DoorPolicy Policy, class A, class B>
+    [[nodiscard]] join_value_t<PoolWorker, A, B> join_as_(A&& a, B&& b) noexcept {
+        using Values = join_value_t<PoolWorker, A, B>;
+        ::foundation::linear::lend_kept(a);
+        ::foundation::linear::lend_kept(b);
+        constexpr ::foundation::closure::ClosureVerdict verdict =
+            ::foundation::closure::check_closure(^^A, Policy, "join");
+        static_assert(verdict.is_admitted(), verdict);
+        constexpr ::foundation::closure::ClosureVerdict far_verdict =
+            ::foundation::closure::check_closure(^^B, Policy, "join");
+        static_assert(far_verdict.is_admitted(), far_verdict);
+        if constexpr (far_verdict.is_admitted()) {
+            static_assert(::foundation::core::EndNoChannelOfAnother<A, B>,
+                          "join: " CRUCIBLE_CHANNEL_OF_ANOTHER_BODY_REFUSAL);
+            A left{static_cast<A&&>(a)};
+            JoinHalf<B, PoolWorker> right{static_cast<B&&>(b)};
+            if constexpr (std::is_void_v<Values>) {
+                static_cast<void>(run_halves_(left, right));
+            } else {
+                half_value_t<A, PoolWorker> first = run_halves_(left, right);
+                return Values{std::move(first), std::move(right).take_value()};
+            }
+        } else {
+            ::foundation::core::unreachable();
+        }
+    }
+
+    // The value of a call of a half, or Unit for a half that gives nothing.
+    template <class A>
+    [[nodiscard]] half_value_t<A, PoolWorker> call_half_(A& a) noexcept {
+        if constexpr (std::is_void_v<::foundation::linear::lent_result_t<A&, PoolWorker&>>) {
             ::foundation::linear::call_lent(a, *this);
-            ::foundation::linear::call_lent(b, *this);
-            return;
+            return ::foundation::core::Unit{};
+        } else {
+            return ::foundation::linear::call_lent(a, *this);
+        }
+    }
+
+    // Runs both halves and gives the value of a.  The value of b then stands in b
+    // (the join, the life of a published job).
+    template <class A, class B>
+    [[nodiscard]] half_value_t<A, PoolWorker> run_halves_(A& a, JoinHalf<B, PoolWorker>& b) noexcept {
+        if (FrameDepth::check(depth_).is_none()) [[unlikely]] {
+            half_value_t<A, PoolWorker> first = call_half_(a);
+            b(*this);
+            return first;
         }
         // The check above proves that depth_ is below the depth of the deque,
         // so the mask gives depth_ itself.  The mask takes no Fmt, so an
@@ -729,7 +810,7 @@ private:
         if (end_.push_bottom(TaskIndex{static_cast<std::uint32_t>(depth.raw())}).is_err()) [[unlikely]]
             ::foundation::core::fatal("a deque of a worker holds each frame below its depth");
         pool_.post_from(*this, before);
-        ::foundation::linear::call_lent(a, *this);
+        half_value_t<A, PoolWorker> first = call_half_(a);
         bool const is_own = end_.pop_bottom().match(
             [depth](TaskIndex popped) noexcept {
                 CRUCIBLE_FATAL_INVARIANT(static_cast<std::size_t>(popped) == depth.raw());
@@ -737,11 +818,12 @@ private:
             },
             []() noexcept { return false; });
         if (is_own) {
-            ::foundation::linear::call_lent(b, *this);
+            b(*this);
         } else {
             pool_.wait_stolen(*this, depth);
         }
         --depth_;
+        return first;
     }
 
     // The grains [0, grains) as one call of the shape (the grains):
@@ -944,10 +1026,10 @@ public:
     // worker of its thread owns its deque, so the proof of the publisher of a
     // frame of the worker comes only from the worker.
     template <class Body>
-        requires ErasableJobBody<Body, Worker>
-    void publish_job(Worker& self, FrameDepth depth, Body& body) const noexcept {
+        requires HalfJobBody<Body, Worker>
+    void publish_job(Worker& self, FrameDepth depth, JoinHalf<Body, Worker>& half) const noexcept {
         ::foundation::SoleWriterProof<WorkerPool, FramePublisher> const proof{};
-        frame_(self.index_, depth).publish(typename JobFrame::PublishKey{proof}, body, self.fp_control_.current());
+        frame_(self.index_, depth).publish(typename JobFrame::PublishKey{proof}, half, self.fp_control_.current());
     }
     void post_from(Worker const& self, QueueBefore before) const noexcept {
         roster_.post(key_, ::foundation::core::Option<RosterWorker>::some(RosterWorker{self.index_}), PostedJobs{1},

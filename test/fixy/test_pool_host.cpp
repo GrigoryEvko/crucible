@@ -71,15 +71,13 @@ using ScopedWorker = cc::PoolWorker<kMostWorkers, 0>;
         .expect("the test starts each seat of the host");
 }
 
-// Adds the leaves of the fib tree of n: fib(n + 1) leaves.
+// The leaves of the fib tree of n: fib(n + 1) leaves, as the sum of the values of two halves.
 template <class W>
-void count_fib_leaves(W& worker, std::uint32_t n, Atomic<std::uint64_t>& leaves) noexcept {
-    if (n < 2) {
-        static_cast<void>(leaves.fetch_add_acq_rel(1));
-        return;
-    }
-    worker.join([n, &leaves](W& left) noexcept { count_fib_leaves(left, n - 1, leaves); },
-                [n, &leaves](W& right) noexcept { count_fib_leaves(right, n - 2, leaves); });
+[[nodiscard]] std::uint64_t count_fib_leaves(W& worker, std::uint32_t n) noexcept {
+    if (n < 2) return 1;
+    auto const [near, far] = worker.join([n](W& left) noexcept { return count_fib_leaves(left, n - 1); },
+                                         [n](W& right) noexcept { return count_fib_leaves(right, n - 2); });
+    return near + far;
 }
 
 void test_a_run_counts_each_leaf() {
@@ -87,11 +85,9 @@ void test_a_run_counts_each_leaf() {
     ::fixy::Box<Host> const host = mint_host(8);
     RunCtx const ctx{eff::testing::bg()};
     for (std::uint32_t round = 0; round < 4; ++round) {
-        Atomic<std::uint64_t> leaves{0};
-        bool const has_counted = host->run(ctx, [&leaves](Worker& caller) noexcept {
-            count_fib_leaves(caller, 24, leaves);
+        bool const has_counted = host->run(ctx, [](Worker& caller) noexcept {
             // A caller is the worker of a caller slot, after the 8 seats.
-            return caller.index(kSnapshot) >= 8 && leaves.load_acquire() == kLeaves;
+            return count_fib_leaves(caller, 24) == kLeaves && caller.index(kSnapshot) >= 8;
         });
         CRUCIBLE_FATAL_INVARIANT(has_counted);
     }
@@ -109,11 +105,8 @@ void test_more_callers_than_slots() {
     auto const caller = [&shared, &mismatches](::fixy::thread::BesideIndex /*index*/) noexcept {
         RunCtx const ctx{eff::testing::bg()};
         for (std::uint32_t round = 0; round < 16; ++round) {
-            Atomic<std::uint64_t> leaves{0};
-            std::uint64_t const counted = shared.run(ctx, [&leaves](Worker& visitor) noexcept {
-                count_fib_leaves(visitor, 19, leaves);
-                return leaves.load_acquire();
-            });
+            std::uint64_t const counted =
+                shared.run(ctx, [](Worker& visitor) noexcept { return count_fib_leaves(visitor, 19); });
             if (counted != kLeaves) static_cast<void>(mismatches.fetch_add_acq_rel(1));
         }
     };
@@ -137,7 +130,7 @@ void test_nested_work_runs_on_the_worker_of_the_grain() {
     bool const is_complete = host->run(ctx, [&leaves](Worker& caller) noexcept {
         cc::TaskScope scope{};
         auto const grain = [&leaves](Worker& worker, ::foundation::core::GrainId /*grain*/) noexcept {
-            count_fib_leaves(worker, 15, leaves);
+            static_cast<void>(leaves.fetch_add_acq_rel(count_fib_leaves(worker, 15)));
         };
         return caller.for_each_grain(scope, ::foundation::core::GrainPlan<1>{::fixy::ElementCount{kGrains}}, grain)
             .is_ok();
@@ -167,11 +160,8 @@ template <std::size_t Slots>
         auto const grain = [&shared, &mismatches](NestedWorker& /*worker*/,
                                                   ::foundation::core::GrainId /*grain*/) noexcept {
             RunCtx const inner{eff::testing::bg()};
-            Atomic<std::uint64_t> leaves{0};
-            std::uint64_t const counted = shared.run(inner, [&leaves](NestedWorker& visitor) noexcept {
-                count_fib_leaves(visitor, 15, leaves);
-                return leaves.load_acquire();
-            });
+            std::uint64_t const counted =
+                shared.run(inner, [](NestedWorker& visitor) noexcept { return count_fib_leaves(visitor, 15); });
             if (counted != kLeaves) static_cast<void>(mismatches.fetch_add_acq_rel(1));
         };
         return caller.for_each_grain(scope, ::foundation::core::GrainPlan<1>{::fixy::ElementCount{kGrains}}, grain)
@@ -365,8 +355,8 @@ void test_each_seat_has_its_mask_of_the_plan() {
         cc::TaskScope scope{};
         auto const grain = [&plan, &on_seats, &mismatches](Worker& worker,
                                                            ::foundation::core::GrainId /*grain*/) noexcept {
-            Atomic<std::uint64_t> leaves{0};
-            count_fib_leaves(worker, 12, leaves);
+            // The joins give the other seats a part of the work.
+            static_cast<void>(count_fib_leaves(worker, 12));
             std::uint32_t const member = worker.index(kSnapshot);
             if (member >= plan.count()) return;
             MaskCtx const reader{eff::testing::bg()};
@@ -422,18 +412,23 @@ void run_parked_joiner_round(W& caller) noexcept {
     Atomic<bool> has_b_started{false};
     Atomic<bool> has_d_started{false};
     Atomic<bool> has_f_started{false};
-    caller.join([&has_b_started](W& /*worker*/) noexcept { spin_until_set(has_b_started); },
-                [&has_b_started, &has_d_started, &has_f_started](W& thief) noexcept {
-                    has_b_started.store_release(true);
-                    thief.join([&has_d_started](W& /*worker*/) noexcept { spin_until_set(has_d_started); },
-                               [&has_d_started](W& /*worker*/) noexcept {
-                                   has_d_started.store_release(true);
-                                   spin_pauses(kLongJobPauses);
-                               });
-                    spin_pauses(2 * kLongJobPauses);
-                    thief.join([&has_f_started](W& /*worker*/) noexcept { spin_until_set(has_f_started); },
-                               [&has_f_started](W& /*worker*/) noexcept { has_f_started.store_release(true); });
+    constexpr ::fixy::thread::RawProbeReason kReason{
+        "each first half waits until the other member runs the second one"};
+    caller.join_waiting_halves(
+        kTestRunner, kReason, [&has_b_started](W& /*worker*/) noexcept { spin_until_set(has_b_started); },
+        [&has_b_started, &has_d_started, &has_f_started](W& thief) noexcept {
+            has_b_started.store_release(true);
+            thief.join_waiting_halves(
+                kTestRunner, kReason, [&has_d_started](W& /*worker*/) noexcept { spin_until_set(has_d_started); },
+                [&has_d_started](W& /*worker*/) noexcept {
+                    has_d_started.store_release(true);
+                    spin_pauses(kLongJobPauses);
                 });
+            spin_pauses(2 * kLongJobPauses);
+            thief.join_waiting_halves(
+                kTestRunner, kReason, [&has_f_started](W& /*worker*/) noexcept { spin_until_set(has_f_started); },
+                [&has_f_started](W& /*worker*/) noexcept { has_f_started.store_release(true); });
+        });
 }
 
 // A joiner whose spin budget passed after a long job parks in the roster, so
@@ -469,11 +464,8 @@ void test_a_host_ends_after_its_last_run() {
     std::uint64_t mismatches = 0;
     for (std::uint32_t round = 0; round < 64; ++round) {
         ::fixy::Box<Host> const host = mint_host(8);
-        Atomic<std::uint64_t> leaves{0};
-        std::uint64_t const counted = host->run(ctx, [&leaves](Worker& caller) noexcept {
-            count_fib_leaves(caller, 12, leaves);
-            return leaves.load_acquire();
-        });
+        std::uint64_t const counted =
+            host->run(ctx, [](Worker& caller) noexcept { return count_fib_leaves(caller, 12); });
         if (counted != 233) ++mismatches;  // fib(13): the leaves of the tree of 12
     }
     CRUCIBLE_FATAL_INVARIANT(mismatches == 0);

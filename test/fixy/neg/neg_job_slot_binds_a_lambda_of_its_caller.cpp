@@ -8,6 +8,8 @@
 
 #include <fixy/concurrent/ErasedJob.h>
 
+#include <utility>
+
 #include "../stored_borrow_rig.h"
 
 namespace rig = stored_borrow_rig;
@@ -21,9 +23,10 @@ int main() {
             [](auto const& number) noexcept { return number->value.load_acquire(); }, []() noexcept { return 0; })));
         kept = rig::Element{rig::core::none};
     };
+    ::fixy::concurrent::JoinHalf<decltype(body), Member> half{std::move(body)};
     Member member{};
     ::fixy::concurrent::JobSlot<Member> slot{};
-    slot.bind_(body);
+    slot.bind_(half);
     slot.run(member);
     slot.run(member);
     return sum.load_acquire();

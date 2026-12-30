@@ -154,10 +154,10 @@
 //        only a cell behind a borrow counts.
 //     Limits of the rules 13 and 14: they do not see an object of static storage, a
 //     file, a socket and other state of the kernel.  A body can wait on each of them.
-//     They also do not ask the work that a body gives to a PoolHost.  Two halves of a
-//     join there can wait for each other, and so can two grains of a loop of a worker.
-//     Such work in each of some bodies can hold each member of the pool, so none of
-//     them ends.
+//     They also do not ask the grains that a body gives to a PoolHost.  Two grains of a
+//     loop of a worker there can wait for each other.  Such work in each of some bodies
+//     can hold each member of the pool, so none of them ends.  Two halves of a join there
+//     take rule 13 (join_half_policy of fixy/concurrent/ErasedJob.h).
 //     The properties are those of foundation/Transfer.h.
 //
 // Cost
@@ -636,6 +636,12 @@ private:
                 }
                 append_("The door can run its bodies one after another on one thread, and a body that waits there for "
                         "a sibling never ends.  Two threads can write this object, so a body can wait on it.  ");
+                if (policy.crossing == Crossing::JoinedHalves) {
+                    append_("Give the result back as the value of the half, because the join gives back the values of "
+                            "both halves.  Two bodies that must wait for each other take a thread each, such as the "
+                            "bodies of run_joined of fixy/os/ThreadTasks.h");
+                    break;
+                }
                 if (policy.crossing == Crossing::ConcurrentThreads && !lends_exclusive_runs) {
                     append_("This loop lends the body only elements to read.  For one result of each shard, open the "
                             "loop over a region of the results and give the run to it in reads().  For one result of "

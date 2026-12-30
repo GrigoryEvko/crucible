@@ -21,8 +21,11 @@
 #include <foundation/core/Philox.h>
 #include <foundation/core/Reduce.h>
 #include <foundation/effects/Ctx.h>
+#include <foundation/os/Errno.h>
 
 #include <cstdint>
+#include <type_traits>
+#include <utility>
 
 namespace {
 
@@ -57,25 +60,19 @@ template <class Body>
         .expect("the test starts the workers of the pool");
 }
 
-// Adds the leaves of the fib tree of n: fib(n) leaves.
-void count_fib_leaves(Worker& worker, std::uint32_t n, Atomic<std::uint64_t>& leaves) noexcept {
-    if (n < 2) {
-        static_cast<void>(leaves.fetch_add_acq_rel(1));
-        return;
-    }
-    worker.join([n, &leaves](Worker& left) noexcept { count_fib_leaves(left, n - 1, leaves); },
-                [n, &leaves](Worker& right) noexcept { count_fib_leaves(right, n - 2, leaves); });
+// The leaves of the fib tree of n: fib(n) leaves, as the sum of the values of two halves.
+[[nodiscard]] std::uint64_t count_fib_leaves(Worker& worker, std::uint32_t n) noexcept {
+    if (n < 2) return 1;
+    auto const [near, far] = worker.join([n](Worker& left) noexcept { return count_fib_leaves(left, n - 1); },
+                                         [n](Worker& right) noexcept { return count_fib_leaves(right, n - 2); });
+    return near + far;
 }
 
 void test_joins_count_each_leaf() {
     constexpr std::uint32_t kDepth = 24;
     constexpr std::uint64_t kLeaves = 75025;  // fib(25): the leaves are the calls with n < 2
-    Atomic<std::uint64_t> leaves{0};
-    bool const has_counted = run_pool(8, [&leaves](Worker& caller) noexcept {
-        count_fib_leaves(caller, kDepth, leaves);
-        return leaves.load_acquire() == kLeaves;
-    });
-    CRUCIBLE_FATAL_INVARIANT(has_counted);
+    std::uint64_t const leaves = run_pool(8, [](Worker& caller) noexcept { return count_fib_leaves(caller, kDepth); });
+    CRUCIBLE_FATAL_INVARIANT(leaves == kLeaves);
     ::fixy::check::pass(kTestRunner, "  joins over the fib tree of 24 with 8 workers count each of {} leaves\n",
                         kLeaves);
 }
@@ -173,15 +170,15 @@ void test_a_pool_on_a_plan_of_two_packages() {
     std::uint64_t const reference = reduce_bits_of_flat_pool(1);
     std::uint64_t mismatches = 0;
     for (std::uint32_t run = 0; run < 3; ++run) {
-        Atomic<std::uint64_t> leaves{0};
-        double const sum = cc::run_worker_pool<kMostWorkers>(PoolCtx{eff::testing::bg()},
-                                                             ::fixy::thread::ThreadOptions{}, plan.workers,
-                                                             [&leaves](Worker& caller) noexcept {
-                                                                 count_fib_leaves(caller, 20, leaves);
-                                                                 return reduce_grain_sums(caller);
-                                                             })
-                               .expect("the test starts the workers of the pool");
-        if (leaves.load_acquire() != kLeaves || ::fixy::bit_cast<std::uint64_t>(sum) != reference) ++mismatches;
+        auto const [leaves, sum] =
+            cc::run_worker_pool<kMostWorkers>(
+                PoolCtx{eff::testing::bg()}, ::fixy::thread::ThreadOptions{}, plan.workers,
+                [](Worker& caller) noexcept {
+                    std::uint64_t const counted = count_fib_leaves(caller, 20);
+                    return ::fixy::Record<std::uint64_t, double>{counted, reduce_grain_sums(caller)};
+                })
+                .expect("the test starts the workers of the pool");
+        if (leaves != kLeaves || ::fixy::bit_cast<std::uint64_t>(sum) != reference) ++mismatches;
     }
     CRUCIBLE_FATAL_INVARIANT(mismatches == 0);
     ::fixy::check::pass(kTestRunner, "  a pool on the plan of two packages counts each leaf and gives the bits\n");
@@ -204,23 +201,17 @@ void test_a_cancel_stops_the_grains_that_did_not_start() {
 }
 
 // A chain of joins deeper than the deque of a worker: each frame past the
-// depth runs both halves inline.
-void chain_joins(Worker& worker, std::uint32_t depth, Atomic<std::uint64_t>& ends) noexcept {
-    if (depth == 0) {
-        static_cast<void>(ends.fetch_add_acq_rel(1));
-        return;
-    }
-    worker.join([depth, &ends](Worker& inner) noexcept { chain_joins(inner, depth - 1, ends); },
-                [&ends](Worker& /*other*/) noexcept { static_cast<void>(ends.fetch_add_acq_rel(1)); });
+// depth runs both halves inline.  The value counts the halves that ended.
+[[nodiscard]] std::uint64_t chain_joins(Worker& worker, std::uint32_t depth) noexcept {
+    if (depth == 0) return 1;
+    auto const [inner, other] = worker.join([depth](Worker& below) noexcept { return chain_joins(below, depth - 1); },
+                                            [](Worker& /*other*/) noexcept { return std::uint64_t{1}; });
+    return inner + other;
 }
 
 void test_joins_deeper_than_the_deque_end() {
-    Atomic<std::uint64_t> ends{0};
-    bool const is_complete = run_pool(4, [&ends](Worker& caller) noexcept {
-        chain_joins(caller, 200, ends);
-        return ends.load_acquire() == 201;
-    });
-    CRUCIBLE_FATAL_INVARIANT(is_complete);
+    std::uint64_t const ends = run_pool(4, [](Worker& caller) noexcept { return chain_joins(caller, 200); });
+    CRUCIBLE_FATAL_INVARIANT(ends == 201);
     ::fixy::check::pass(kTestRunner, "  a chain of 200 joins, deeper than the deque, ends\n");
 }
 
@@ -241,7 +232,8 @@ struct StolenHalf {
 // another thread, and b sleeps before it ends.  The join returns only after
 // b ended.
 [[nodiscard]] bool join_with_a_late_thief(Worker& caller, StolenHalf& half) noexcept {
-    caller.join(
+    caller.join_waiting_halves(
+        kTestRunner, "the first half waits until a thief runs the second one",
         [&half](Worker& /*self*/) noexcept {
             while (!half.has_started.load_acquire())
                 CRUCIBLE_SPIN_PAUSE;
@@ -256,13 +248,14 @@ struct StolenHalf {
 
 // A join whose b no thief takes returns after b ran inline.
 void test_a_join_returns_after_its_own_b() {
-    StolenHalf half{};
-    bool const has_ended = run_pool(2, [&half](Worker& caller) noexcept {
-        caller.join([](Worker& /*self*/) noexcept {},
-                    [&half](Worker& /*self*/) noexcept { half.has_ended.store_release(true); });
-        return half.has_ended.load_acquire();
+    // A pool of one worker has no thief.
+    std::uint32_t const value = run_pool(1, [](Worker& caller) noexcept {
+        auto const [near, far] =
+            caller.join([](Worker& /*self*/) noexcept {}, [](Worker& /*self*/) noexcept { return std::uint32_t{7}; });
+        static_assert(std::is_same_v<decltype(near), ::foundation::core::Unit const>);
+        return far;
     });
-    CRUCIBLE_FATAL_INVARIANT(has_ended);
+    CRUCIBLE_FATAL_INVARIANT(value == 7);
     ::fixy::check::pass(kTestRunner, "  a join returns after b, on the path where no thief took it\n");
 }
 
@@ -275,6 +268,47 @@ void test_a_join_returns_after_a_late_thief() {
         CRUCIBLE_FATAL_INVARIANT(has_ended);
     }
     ::fixy::check::pass(kTestRunner, "  8 joins return after the late end of a stolen b\n");
+}
+
+// The value that far gives on a thief, which ends it well after the first half ran.
+template <class Far>
+[[nodiscard]] auto take_the_value_of_a_thief(Worker& caller, Far far) noexcept {
+    Atomic<bool> has_started{false};
+    auto [near, stolen] = caller.join_waiting_halves(
+        kTestRunner, "the first half waits until a thief runs the second one",
+        [&has_started](Worker& /*self*/) noexcept {
+            while (!has_started.load_acquire())
+                CRUCIBLE_SPIN_PAUSE;
+        },
+        [&has_started, far](Worker& /*thief*/) noexcept {
+            has_started.store_release(true);
+            sleep_a_while();
+            return far();
+        });
+    static_cast<void>(near);
+    return std::move(stolen);
+}
+
+// The value of a stolen half crosses to the joiner: the owner of a block of the heap of
+// the thief, and an error.
+void test_the_value_of_a_stolen_half_arrives() {
+    using Refused = ::fixy::Result<std::uint64_t, ::foundation::os::Errno>;
+    bool const has_arrived = run_pool(4, [](Worker& caller) noexcept {
+        for (std::uint64_t round = 0; round < 8; ++round) {
+            ::fixy::Box<std::uint64_t> const owned = take_the_value_of_a_thief(caller, [round]() noexcept {
+                return ::fixy::mint_box<std::uint64_t>(eff::testing::test().alloc, round);
+            });
+            bool const is_refused = take_the_value_of_a_thief(caller, []() noexcept {
+                                        return Refused{::foundation::core::err(::foundation::os::Errno::enomem)};
+                                    }).is_err_and([](::foundation::os::Errno error) noexcept {
+                return error == ::foundation::os::Errno::enomem;
+            });
+            if (*owned != round || !is_refused) return false;
+        }
+        return true;
+    });
+    CRUCIBLE_FATAL_INVARIANT(has_arrived);
+    ::fixy::check::pass(kTestRunner, "  8 owners and 8 errors arrive from the thieves of their halves\n");
 }
 
 // A loop of two grains: grain 0 waits until a thief started grain 1, then
@@ -317,7 +351,8 @@ void test_a_busy_owner_blocks_no_range() {
         StolenHalf half{};
         Atomic<std::uint64_t> reduced{0};
         std::uint64_t const bits = run_pool(2, [&half, &reduced](Worker& caller) noexcept {
-            caller.join(
+            caller.join_waiting_halves(
+                kTestRunner, "the second half keeps the one other worker busy until the first one ended",
                 [&half, &reduced](Worker& self) noexcept {
                     while (!half.has_started.load_acquire())
                         CRUCIBLE_SPIN_PAUSE;
@@ -406,10 +441,8 @@ void test_the_spans_of_a_call_tile_its_grains() {
 }
 
 void test_a_pool_of_the_caller_alone() {
-    Atomic<std::uint64_t> leaves{0};
-    bool const has_counted = run_pool(1, [&leaves](Worker& caller) noexcept {
-        count_fib_leaves(caller, 16, leaves);
-        return caller.index(kSnapshot) == 0 && leaves.load_acquire() == 1597;
+    bool const has_counted = run_pool(1, [](Worker& caller) noexcept {
+        return count_fib_leaves(caller, 16) == 1597 && caller.index(kSnapshot) == 0;
     });
     CRUCIBLE_FATAL_INVARIANT(has_counted);
     ::fixy::check::pass(kTestRunner, "  a pool of the caller alone runs each join inline\n");
@@ -439,6 +472,7 @@ int main() {
     test_a_body_holds_a_view_or_a_state();
     test_a_join_returns_after_its_own_b();
     test_a_join_returns_after_a_late_thief();
+    test_the_value_of_a_stolen_half_arrives();
     test_a_cancelled_loop_returns_after_a_late_thief();
     test_joins_count_each_leaf();
     test_each_grain_runs_one_time();

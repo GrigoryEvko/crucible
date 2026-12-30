@@ -2933,6 +2933,9 @@ inline constexpr StatedZero kZeros[] = {
      "the erased half of a join that a thief runs: a borrow of a frame of the joiner, a value of a slot of the pool "
      "and never a kernel signature argument"},
     {^^::fixy::concurrent::JobSlot, "the slot of one erased job in a frame of a pool, never a value"},
+    {^^::fixy::concurrent::JoinHalf,
+     "the second half of a join with the place of its value, in the frame of the join, never a value in a kernel "
+     "signature"},
     {^^::fixy::concurrent::TaskScope,
      "the cancel word of a loop of a pool, which a caller holds in place, never a value in a kernel signature"},
     {^^::fixy::concurrent::FramePublisher, "the role of the proof of the publisher of a frame: it holds no value"},

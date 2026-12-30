@@ -305,9 +305,10 @@ inline constexpr ::foundation::closure::DoorPolicy host_run_policy{
 // states synchronized{}.  It also states lends_no_wait{}, so an independent part of a
 // loop can run a loop of its own on it (rule 13 of foundation/Closure.h).  A caller runs
 // alone when each slot is claimed, and it helps with the work that it waits for, so a
-// run ends when that work ends.  Limit: two halves of a join that wait for each other,
-// or two such grains of a loop of a worker, give a run that needs a second member, and
-// the host does not refuse them.  The counts
+// run ends when that work ends.  Limit: two grains of a loop of a worker that wait for
+// each other give a run that needs a second member, and the host does not refuse them.
+// Two halves of a join cannot wait for each other (the independent halves of
+// fixy/concurrent/WorkerPool.h).  The counts
 // of the steals and of the wakes take the tag of Nondet, and each other read gives a
 // fact of the mint.
 template <std::size_t MaxWorkers, std::size_t MaxCallers>

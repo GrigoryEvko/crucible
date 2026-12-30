@@ -80,7 +80,8 @@ constexpr std::uint32_t kNoMode = ~std::uint32_t{0};
 // second one ran, so a thief runs it.
 [[nodiscard]] std::uint32_t read_mode_of_a_stolen_half(Worker& caller) noexcept {
     core::Atomic<std::uint32_t> seen{kNoMode};
-    caller.join(
+    caller.join_waiting_halves(
+        kTest, "the first half waits until a thief ran the second one",
         [&seen](Worker& /*worker*/) noexcept {
             wait_for("the half that a thief runs", [&seen]() noexcept { return seen.load_acquire() != kNoMode; });
         },
@@ -161,7 +162,8 @@ constexpr std::uint32_t kHasEpochOfTaker = 16;
 [[nodiscard]] std::uint32_t read_a_half_of_a_run(Pair const& pair, std::uint64_t epoch) noexcept {
     return pair.run(RunCtx{eff::testing::bg()}, [epoch](PairWorker& giver) noexcept {
         core::Atomic<std::uint32_t> seen{kNoMode};
-        giver.join(
+        giver.join_waiting_halves(
+            kTest, "the first half waits until the caller ran the second one",
             [&seen](PairWorker& /*worker*/) noexcept {
                 wait_for("the half that the caller takes",
                          [&seen]() noexcept { return seen.load_acquire() != kNoMode; });
@@ -187,7 +189,8 @@ void test_a_waiting_caller_takes_a_job(Pair const& host) {
                 core::Atomic<bool> has_started{false};
                 core::Atomic<std::uint32_t> of_upward{kNoMode};
                 core::Atomic<std::uint32_t> of_same{kNoMode};
-                caller.join(
+                caller.join_waiting_halves(
+                    kTest, "the first half waits until the seat runs the second one",
                     [&has_started](PairWorker& /*worker*/) noexcept {
                         wait_for("the half that the seat runs",
                                  [&has_started]() noexcept { return has_started.load_acquire(); });

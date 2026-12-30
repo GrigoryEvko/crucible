@@ -2,9 +2,11 @@
 
 // A job whose type a pool erases, so a thief on another thread can run it.
 //
-//   frame.publish(key, body, control)
-//                     binds the job of the slot of a frame of a pool to body,
-//                     which takes an Arg (JobFrame of
+//   JoinHalf{body}    the second half of a join, which holds the body and the
+//                     place of its value
+//   frame.publish(key, half, control)
+//                     binds the job of the slot of a frame of a pool to the
+//                     half, whose body takes an Arg (JobFrame of
 //                     fixy/concurrent/WorkerPool.h)
 //   shared.bind(body) binds the job of a grain loop to body
 //   slot.run(arg)     calls body(arg)
@@ -21,10 +23,10 @@
 //   behind type erasure, so no cell hands an erased address to a second
 //   thread.  An ErasedJob is the one erased value that crosses threads, for
 //   two reasons:
-//     - Its slot binds it only to a body that passes the closure check of a
-//       half of a join (join_half_policy below).  So each borrow of the body
-//       is one that two threads can use at the same time, and each value
-//       that it owns refers to nothing that the other half can write.
+//     - Its slot binds it only to a half whose body passes the closure check
+//       of a job (half_job_policy below).  So each borrow of the body is one
+//       that two threads can use at the same time, and each value that it
+//       owns refers to nothing that the other half can write.
 //     - The joiner keeps the body alive until the thief ends it: a join of
 //       fixy/concurrent/WorkerPool.h returns only after the thief opened the
 //       latch of the frame of the job, on each path.
@@ -43,6 +45,15 @@
 //     - The caller keeps the body alive until each member that took a part
 //       of the call settled it: a grain loop of WorkerPool.h returns only
 //       when the count of the pending parts of its slot is zero.
+//
+// Value of a stolen half
+//   The thief writes the value into the half, in the frame of the join, and
+//   opens the latch with release order.  The joiner reads it after it saw the
+//   open with acquire order.  So a value needs no block of the heap and no
+//   Atomic of the caller.  The value has no cache line of its own: the thief
+//   writes it one time, right before the open, and the joiner writes the
+//   frames of its first half meanwhile, which lie elsewhere.  A line for each
+//   value made a tree of 1,024 small leaves on seven seats 5 % slower.
 //
 // The slot
 //   JobSlot<Arg> holds one job, a plain part of a frame of a pool.  The
@@ -65,20 +76,32 @@
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
 #include <foundation/core/CallRef.h>
+#include <foundation/core/Choice.h>
 
 #include <type_traits>
+#include <utility>
 
 namespace fixy::concurrent {
 
-// The policy of a half of a join and of the body of its job
-// (foundation/Closure.h): the two halves run at the same time, one on the
-// joiner and one on a thief, each one time, and the door checks each half
-// alone.  So a value that a half owns is SendableBeside, and its borrows
-// take the rules of a body among others (rule 10 of the closure check).
-inline constexpr ::foundation::closure::DoorPolicy join_half_policy{
+// The policy of the body of a job of a join (foundation/Closure.h): the two
+// halves run at the same time, one on the joiner and one on a thief, each one
+// time, and the door checks each half alone.  So a value that a half owns is
+// SendableBeside, and its borrows take the rules of a body among others
+// (rule 10 of the closure check).
+inline constexpr ::foundation::closure::DoorPolicy half_job_policy{
     .crossing = ::foundation::closure::Crossing::JoinedHalves,
     .calls = ::foundation::closure::QttGrade::One,
     .stores = ::foundation::closure::BodyStores::Refused,
+};
+
+// The policy of a half at join: the one of its job, and the half cannot wait
+// for the other one (rule 13 of the closure check, the independent halves of
+// fixy/concurrent/WorkerPool.h).
+inline constexpr ::foundation::closure::DoorPolicy join_half_policy{
+    .crossing = half_job_policy.crossing,
+    .calls = half_job_policy.calls,
+    .stores = half_job_policy.stores,
+    .waits = ::foundation::closure::SiblingWaits::Refused,
 };
 
 // The policy of a body of a grain, of a map of a reduce and of the job of a
@@ -93,15 +116,63 @@ inline constexpr ::foundation::closure::DoorPolicy pool_grain_policy{
     .calls_one_object_concurrently = true,
 };
 
-// A body of an erased job: it takes an Arg by reference, does not throw,
-// gives no value, which the thunk of the job would drop, and passes the
-// closure check of a half of a join.  The check reads the body as an object that
-// ends with its one run.  The slot moves no body, so only the frame of a pool
-// binds it, and to a half that lives in the frame of the join (JobSlot below).
+// The value of a half of a join: what the half gives, or Unit for a half that
+// gives nothing (body_value_t of foundation/core/Choice.h).
 template <class Body, class Arg>
-concept ErasableJobBody = ::foundation::linear::LentNothrowCall<Body&, Arg&>
-                       && std::is_void_v<::foundation::linear::lent_result_t<Body&, Arg&>> && !std::is_const_v<Body>
-                       && ::foundation::closure::check_closure(^^Body, join_half_policy, "JobSlot::bind").is_admitted();
+using half_value_t = ::foundation::core::body_value_t<::foundation::linear::lent_result_t<Body&, Arg&>>;
+
+// A half of a join: it takes the worker that runs it by reference, does not
+// throw, and gives no value, or a value that can cross to the thread of the
+// joiner and that holds no borrow, as the value of a body of run_joined
+// (fixy/os/ThreadTasks.h).  The worker is a local of the thief, so a Ref of it
+// in the value would dangle.
+template <class Body, class Arg>
+concept JoinBody =
+    ::foundation::linear::LentNothrowCall<Body&, Arg&> && ::fixy::thread::detail::JoinedValue<half_value_t<Body, Arg>>;
+
+// A body of a job of a join: a half that is not const and that passes the
+// closure check of a job.  The check reads the body as an object that ends with
+// its one run.  So the half of the job owns the body (JoinHalf below).
+template <class Body, class Arg>
+concept HalfJobBody = JoinBody<Body, Arg> && !std::is_const_v<Body>
+                   && ::foundation::closure::check_closure(^^Body, half_job_policy, "JobSlot::bind").is_admitted();
+
+// The second half of a join, in the frame of the join: the body, and the place
+// of its value (the value of a stolen half).  The thief or the joiner calls it
+// one time, and the joiner takes the value after that call ended.  Nobody reads
+// the body after its run, because no door gives it back.
+template <class Body, class Arg>
+class JoinHalf final : ::foundation::Pinned<JoinHalf<Body, Arg>> {
+public:
+    using Value = half_value_t<Body, Arg>;
+
+    constexpr explicit JoinHalf(Body&& body) noexcept : body_{static_cast<Body&&>(body)} {}
+
+    // The run of the half on the thread of worker.
+    void operator()(Arg& worker) noexcept {
+        if constexpr (kGivesValue) {
+            value_ = Place::some(::foundation::linear::call_lent(body_, worker));
+        } else {
+            ::foundation::linear::call_lent(body_, worker);
+        }
+    }
+
+    // The joiner, after the run ended: the value of the half.
+    [[nodiscard]] Value take_value() && noexcept {
+        if constexpr (kGivesValue) {
+            return std::move(value_).expect("a half of a join ran one time");
+        } else {
+            return Value{};
+        }
+    }
+
+private:
+    static constexpr bool kGivesValue = !std::is_void_v<::foundation::linear::lent_result_t<Body&, Arg&>>;
+    using Place = std::conditional_t<kGivesValue, ::foundation::core::Option<Value>, ::foundation::core::Unit>;
+
+    Body body_;
+    [[no_unique_address]] Place value_{};
+};
 
 template <class Arg>
 class JobSlot;
@@ -187,15 +258,14 @@ private:
     template <class FrameArg, class Owner>
     friend class JobFrame;
 
-    // The joiner: binds the job of its next frame to body (the two routes).  The
-    // slot calls the object of its binder, and that object can keep a borrow of
-    // its own frame in a member.  So the door is private: only a JobFrame calls
-    // it, with the key of the publisher, and join gives it a half that nobody
-    // reads after the run.  Complexity: O(1).
+    // The joiner: binds the job of its next frame to half (the two routes).  The
+    // body of the half can keep a borrow of its own frame in a member, and
+    // nobody reads that member after the run (JoinHalf above).  Only a JobFrame
+    // calls the door, with the key of the publisher.  Complexity: O(1).
     template <class Body>
-        requires ErasableJobBody<Body, Arg>
-    void bind_(Body& body) noexcept {
-        job_.bind_(body);
+        requires HalfJobBody<Body, Arg>
+    void bind_(JoinHalf<Body, Arg>& half) noexcept {
+        job_.bind_(half);
     }
 
     ErasedJob<Arg> job_{};

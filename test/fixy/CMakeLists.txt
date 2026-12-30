@@ -7333,10 +7333,10 @@ set_tests_properties(test_pair_latch PROPERTIES PROCESSORS 2)
 # Only the frame of a pool binds a job slot, because the slot calls the object of
 # its binder.  A job lives in its slot, so it does not move.
 fixy_neg_compile_test(neg_job_slot_binds_a_class_of_its_caller
-  "error: .void fixy::concurrent::JobSlot<Arg>::bind_\\(Body&\\) \\[with Body = KeepsNumber; Arg = Member\\]. is private within this context"
+  "error: .void fixy::concurrent::JobSlot<Arg>::bind_\\(fixy::concurrent::JoinHalf<Body, Arg>&\\) \\[with Body = KeepsNumber; Arg = Member\\]. is private within this context"
   "fixy/concurrent/ErasedJob\\.h:[0-9]+:[0-9]+: note: declared private here")
 fixy_neg_compile_test(neg_job_slot_binds_a_lambda_of_its_caller
-  "error: .void fixy::concurrent::JobSlot<Arg>::bind_\\(Body&\\) \\[with Body = main\\(\\)::<lambda\\(Member&\\)>; Arg = Member\\]. is private within this context"
+  "error: .void fixy::concurrent::JobSlot<Arg>::bind_\\(fixy::concurrent::JoinHalf<Body, Arg>&\\) \\[with Body = main\\(\\)::<lambda\\(Member&\\)>; Arg = Member\\]. is private within this context"
   "fixy/concurrent/ErasedJob\\.h:[0-9]+:[0-9]+: note: declared private here")
 fixy_neg_compile_test(neg_erased_job_moves_out_of_its_slot
   "use of deleted function .fixy::concurrent::ErasedJob<Arg>::ErasedJob\\(fixy::concurrent::ErasedJob<Arg>&&\\)"
@@ -7412,11 +7412,28 @@ fixy_neg_compile_test(neg_pool_grain_owns_a_mutable_cache
 fixy_neg_compile_test(neg_pool_join_half_owns_a_view
   "static assertion failed: join: the body captures .view."
   "The other half of the join runs at the same time")
-# A join and a loop of grains give no value, so a half and a body of a grain
-# that give a value fail JoinBody and GrainBody.
-fixy_neg_compile_test(neg_pool_join_half_gives_a_value
+# A join gives back the values of its halves, so such a value holds no borrow of the
+# frame of a thief.  A half that gives one fails JoinBody.
+fixy_neg_compile_test(neg_pool_join_half_gives_a_borrow
   "no matching function for call to .*join"
   "JoinBody")
+# One member can run both halves of a join, the near one first.  So a half that reaches
+# an object on which it can wait is refused in both directions, and the message names the
+# value of the half as the cure (the independent halves of fixy/concurrent/WorkerPool.h).
+fixy_neg_compile_test(neg_pool_join_half_waits_for_the_far_half
+  "static assertion failed: join: the body captures .started.*a body that waits there for a sibling never ends"
+  "Give the result back as the value of the half, because the join gives back the values of both halves")
+fixy_neg_compile_test(neg_pool_join_far_half_waits_for_the_near_half
+  "static assertion failed: join: the body captures .started.*a body that waits there for a sibling never ends"
+  "Two bodies that must wait for each other take a thread each")
+fixy_neg_compile_test(neg_pool_join_halves_wait_in_a_class_family
+  "static assertion failed: join: the body captures .shape. .field __shape, type const class_family_rig::Shape<class_family_rig::Flagged>&"
+  "a body that waits there for a sibling never ends.* The first part that refuses it: foundation::core::Atomic<int>")
+# Only a test runs two halves that wait for each other.
+fixy_neg_compile_test(neg_pool_join_waiting_halves_without_the_test_atom
+  "no matching function for call to .*join_waiting_halves"
+  "CtxRunsRawProbes<TestCtx>")
+# A loop of grains gives no value, so a body of a grain that gives one fails GrainBody.
 fixy_neg_compile_test(neg_pool_grain_gives_a_value
   "no matching function for call to .*for_each_grain"
   "GrainBody")
@@ -11314,6 +11331,10 @@ fixy_test(test_sibling_waits_end)
 # one host, and the parts of both loops add their progress to a tally.
 fixy_test(test_nested_independent_loops)
 set_tests_properties(test_nested_independent_loops PROPERTIES PROCESSORS 8)
+# test_nested_joins runs joins inside each part of a loop, with more parts than the host
+# has seats, and each join ends.
+fixy_test(test_nested_joins)
+set_tests_properties(test_nested_joins PROPERTIES PROCESSORS 8)
 # Each fixture gives reads() an input whose run the compare does not see, or a
 # Reads that outlives its call.
 fixy_neg_compile_test(neg_spawn_reads_class_of_two_owners

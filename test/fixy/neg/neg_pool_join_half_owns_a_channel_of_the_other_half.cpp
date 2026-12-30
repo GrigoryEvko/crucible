@@ -26,10 +26,13 @@ using Worker = cc::PoolWorker<2, 0>;
 
 template <class Wire>
 void run_both(Worker& worker, Wire& wire, ::fixy::Box<Wire>&& channel) noexcept {
-    worker.join([&wire](Worker& /*near*/) noexcept { static_cast<void>(wire.capacity()); },
-                [owner = std::move(channel)](Worker& /*far*/) mutable noexcept {
-                    ::fixy::Box<Wire> const last = std::move(owner);
-                });
+    // The door of a test asks nothing about waits, so the end of the channel gives the reason.
+    worker.join_waiting_halves(
+        ::fixy::TestRunnerCtx{eff::testing::test()}, "two halves that share a channel",
+        [&wire](Worker& /*near*/) noexcept { static_cast<void>(wire.capacity()); },
+        [owner = std::move(channel)](Worker& /*far*/) mutable noexcept {
+            ::fixy::Box<Wire> const last = std::move(owner);
+        });
 }
 
 }  // namespace

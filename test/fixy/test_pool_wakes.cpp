@@ -75,8 +75,10 @@ void wait_for_helper(Atomic<bool> const& has_helper) noexcept {
 // sets the flag.  So one seat of a host of sleepers wakes, runs a short job,
 // and searches.
 void join_with_a_helper(Worker& caller, Atomic<bool>& has_helper) noexcept {
-    caller.join([&has_helper](Worker& /*worker*/) noexcept { wait_for_helper(has_helper); },
-                [&has_helper](Worker& /*worker*/) noexcept { has_helper.store_release(true); });
+    caller.join_waiting_halves(
+        kTestRunner, "the first half waits until another member runs the second one",
+        [&has_helper](Worker& /*worker*/) noexcept { wait_for_helper(has_helper); },
+        [&has_helper](Worker& /*worker*/) noexcept { has_helper.store_release(true); });
 }
 
 // Two callers join at the same time while one seat searches and 63 sleep.  A
@@ -107,11 +109,13 @@ void test_the_last_searcher_wakes_a_seat_for_a_left_half() {
                     wait_for("the thieves of two joins that counted one searcher",
                              [&started, round]() noexcept { return started.load_acquire() >= kJoiners * round; });
                 };
-                caller.join([&run_both](Worker& /*worker*/) noexcept { run_both(); },
-                            [&started, &run_both](Worker& /*worker*/) noexcept {
-                                static_cast<void>(started.fetch_add_acq_rel(1));
-                                run_both();
-                            });
+                caller.join_waiting_halves(
+                    kTestRunner, "each half waits until the thieves of both joins run",
+                    [&run_both](Worker& /*worker*/) noexcept { run_both(); },
+                    [&started, &run_both](Worker& /*worker*/) noexcept {
+                        static_cast<void>(started.fetch_add_acq_rel(1));
+                        run_both();
+                    });
                 static_cast<void>(ended.fetch_add_acq_rel(1));
                 wait_for("the end of both joins of a round",
                          [&ended, round]() noexcept { return ended.load_acquire() >= kJoiners * round; });

@@ -388,8 +388,10 @@ void run_a_ticket_for_a_waiter(HeldWait wait, std::uint32_t pauses) noexcept {
     auto const first_caller = [&shared, &is_held, &hold, wait]() noexcept {
         return shared.run(RunCtx{eff::testing::bg()}, [&is_held, &hold, wait](Worker& visitor) noexcept {
             if (wait == HeldWait::join) {
-                visitor.join([&is_held](Worker& /*worker*/) noexcept { wait_for_flag("the steal of a half", is_held); },
-                             [&hold](Worker& /*worker*/) noexcept { hold(); });
+                visitor.join_waiting_halves(
+                    kTestRunner, "the first half waits until the second one holds the other worker",
+                    [&is_held](Worker& /*worker*/) noexcept { wait_for_flag("the steal of a half", is_held); },
+                    [&hold](Worker& /*worker*/) noexcept { hold(); });
             } else {
                 run_grains<2>(visitor, [&is_held, &hold](Worker& /*worker*/, GrainId at) noexcept {
                     if (at.raw() == 0) {
