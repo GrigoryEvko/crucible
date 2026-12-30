@@ -71,8 +71,13 @@ namespace foundation::core {
 // captures the handle by a reference that is not const stores no borrow of the
 // frame into it, and the store check of
 // foundation/core/CaptureStore.h reads the handle as no borrow slot and reads no
-// member of it.  The check trusts the mark only in a class of the base, and the
-// check file of each marked class pins its doors.
+// member of it.  The worker of a pool (fixy/concurrent/WorkerPool.h) states the
+// mark for a second reason: each door that lends a body to other threads returns
+// only after the last one ended the body, so no borrow of a body stays in the
+// worker.  The mark opens each frame door for such a class.  So a class whose
+// doors can wait also states parks_its_caller{} of foundation/Transfer.h, which
+// keeps it out of the bodies that must not wait.  The check trusts the mark only
+// in a class of the base, and the check file of each marked class pins its doors.
 struct keeps_own_borrows final {};
 
 // The mark of a slot of the base that only the store of an arena frame fills,

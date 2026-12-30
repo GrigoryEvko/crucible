@@ -540,7 +540,9 @@ template <core::FpMode Mode, class Body>
 // Calls the body with the arguments in the mode Mode, and gives its result
 // (FpModeBody).  The body gets no scope, so it can take each value as an
 // argument, also a linear one.  A body that needs a kernel context takes
-// with_fp_scope.  A worker of a pool can keep a borrow, so no body takes one here.
+// with_fp_scope.  A body can take the worker of a pool, and each job that it gives
+// away carries the mode of the scope (the mode of a job of
+// fixy/concurrent/WorkerPool.h).
 template <core::FpMode Mode, class Body, class... Arguments>
     requires EncodableFpMode<Mode> && FpModeBody<Body, Arguments...>
 [[gnu::noipa]] auto run_in_fp_mode(Body&& body, Arguments&&... arguments) noexcept

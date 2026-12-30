@@ -356,6 +356,7 @@
 #include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/SharedRow.h>
+#include <foundation/core/TypeParts.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/FpControl.h>
@@ -617,11 +618,15 @@ using GrainWord = std::conditional_t<sizeof(Value) == 4, std::uint32_t, std::uin
 
 // The worker of one thread of a pool (the workers).  A body of a join or of a
 // pool takes it by reference.  It names the deque of its thread, so it does
-// not copy or move.  A joiner can sleep, and it can help with a job of another
-// caller.  So the class states parks_its_caller{} of foundation/Transfer.h, and no
-// body under a lock and no kernel reaches a worker.
+// not copy or move.  Each door returns only after the last member ended the
+// bodies that it lent, so the class states keeps_own_borrows{} of
+// foundation/core/TypeParts.h.  A body of a frame door, such as with_mut of an
+// array, can thus run a join or a loop over the parts of its frame.  A joiner
+// can sleep, and it can help with a job of another caller.  So the class also
+// states parks_its_caller{} of foundation/Transfer.h, and no body under a lock and
+// no kernel reaches a worker.
 template <std::size_t MaxWorkers, std::size_t MaxCallers>
-class[[= ::foundation::transfer::parks_its_caller{}]] PoolWorker {
+class[[= ::foundation::core::keeps_own_borrows{}]][[= ::foundation::transfer::parks_its_caller{}]] PoolWorker {
 public:
     using Pool = WorkerPool<MaxWorkers, MaxCallers>;
 

@@ -122,8 +122,11 @@ void test_jobs_of_a_caller(Host const& host) {
                 for (std::uint32_t round = 0; round < kRounds; ++round) {
                     is_right = is_right && read_mode_of_a_stolen_half(caller) == own;
                     is_right = is_right && each_grain_has_mode(caller, own);
-                    // A worker can keep a borrow, so the body of the scope takes the host and
-                    // starts a run of its own there.
+                    is_right = is_right
+                            && os::run_in_fp_mode<kUpward>(
+                                   [](Worker& worker) noexcept { return read_mode_of_a_stolen_half(worker); }, caller)
+                                   == inner;
+                    // The body of the scope can also start a run of its own on the host.
                     std::uint32_t const nested = os::run_in_fp_mode<kUpward>(
                         [](Host const& host_of_run) noexcept {
                             return host_of_run.run(RunCtx{eff::testing::bg()}, [](Worker& worker) noexcept {

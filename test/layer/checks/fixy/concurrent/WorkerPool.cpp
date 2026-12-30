@@ -4,6 +4,10 @@
 #include <fixy/os/SpinLock.h>
 #include <foundation/Locked.h>
 #include <foundation/Transfer.h>
+#include <foundation/core/CaptureStore.h>
+#include <foundation/core/Region.h>
+#include <foundation/core/TypeParts.h>
+#include <foundation/core/Verbs.h>
 
 namespace fixy::concurrent {
 
@@ -19,10 +23,27 @@ using Frame = JobFrame<int, FrameOwner>;
 static_assert(sizeof(Frame) == 128);
 static_assert(alignof(Frame) == 64);
 
+// The closed surface of a worker.  Each door of the list that takes a body returns only
+// after the last member ended the body, and index() takes nothing.  So no borrow of a body
+// stays in the worker, and the mark keeps_own_borrows{} is right.
 using Worker = PoolWorker<2, 1>;
+inline constexpr ::foundation::core::TextView worker_names{
+    "Pool PoolWorker operator= index join join_waiting_halves for_each_grain reduce_grains "
+    "for_each_span"};
+CRUCIBLE_CLOSED_SURFACE(worker_names, Worker);
+static_assert(::foundation::core::detail::type_parts_v<Worker>.keeps_own_borrows);
+
+// So a body of a frame door can take the worker, and a cell that can keep a borrow stays
+// refused beside it.
 struct TakesTheWorker final {
     Worker& worker;
 };
+struct TakesTheWorkerAndAView final {
+    Worker& worker;
+    ::foundation::core::View<int>& kept;
+};
+static_assert(::foundation::core::StoresNoBorrowOutside<TakesTheWorker>);
+static_assert(!::foundation::core::StoresNoBorrowOutside<TakesTheWorkerAndAView>);
 
 // A joiner can sleep and can help with a job of another caller.  So no body under a lock and
 // no kernel reaches a worker, also not behind a second class.  The gates of
