@@ -1270,11 +1270,15 @@ public:
     /// the word, so the peer ends it at once.  A cause that notifies no word, such
     /// as a stop test or the report of a crash, reaches the waiting side at the end
     /// of a nap, which takes at most 16 milliseconds (Nap::longest()) and the delay
-    /// of the kernel.  The caller calls unmark of the word when its wait ends.
+    /// of the kernel.  The caller calls end_on when its wait ends.
     template <CtxMaySleepInWait Ctx>
     void poll_on(Ctx const& /*sleeps*/, ::foundation::os::NapWord const& word) noexcept {
         count_pauses_(doze_.step_on(word));
     }
+
+    /// Ends a wait whose polls were on the word: takes the mark of the word back, and notes
+    /// in the word whether the next wait should spin (Doze of foundation/os/WaitEngine.h).
+    void end_on(::foundation::os::NapWord const& word) noexcept { doze_.end_on(word); }
 
     template <::foundation::effects::IsCtx Ctx>
         requires(!CtxMaySleepInWait<Ctx>)

@@ -621,6 +621,9 @@ public:
     // The budget of a wait that dozes, at the rate (default spin).
     [[nodiscard]] WaitBudget read_doze_budget() const noexcept;
 
+    // True after the program set its default spin (default spin).
+    [[nodiscard]] bool has_set_default_spin() const noexcept { return default_spin_.load_acquire() != 0; }
+
     // The CPU allowance, or no value before the first write.
     [[nodiscard]] ::foundation::core::Option<CpuAllowance> read_allowance() const noexcept;
 

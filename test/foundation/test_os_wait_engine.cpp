@@ -548,6 +548,55 @@ void test_a_doze_on_a_word_naps_after_its_mark(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, word.count_wakes() == 1);
 }
 
+// The guess of a consumer whose causes came late in each of the waits.
+[[nodiscard]] os::WaitGuess guess_after_late_waits(int waits) noexcept {
+    os::WaitGuess guess{};
+    for (int wait = 0; wait < waits; ++wait)
+        guess = guess.after(os::CauseCame::after_the_spin);
+    return guess;
+}
+
+// The first step of a doze on a word with a late guess marks the word, and the first step on
+// another word is a turn of the spin.  A wait that ends in its spin counts as early.  The
+// first nap of a wait with no spin takes the time of the spin, and the second one takes a
+// millisecond, so a wait with both naps counts as late.  A wait with no step changes nothing.
+void test_a_doze_learns_when_its_cause_comes(TestRunnerCtx const& test) {
+    os::NapWord const word{};
+    os::Doze spins{};
+    static_cast<void>(spins.step_on(word));
+    CRUCIBLE_TEST_ASSERT(test, !word.is_marked());
+    spins.end_on(word);
+    CRUCIBLE_TEST_ASSERT(test, word.guess() == os::WaitGuess{});
+
+    os::WaitGuess const some_late = guess_after_late_waits(5);
+    word.keep_guess(some_late);
+    os::Doze ends_in_its_spin{};
+    static_cast<void>(ends_in_its_spin.step_on(word));
+    ends_in_its_spin.end_on(word);
+    CRUCIBLE_TEST_ASSERT(test, word.guess() == some_late.after(os::CauseCame::inside_the_spin));
+
+    os::WaitGuess const all_late = guess_after_late_waits(20);
+    word.keep_guess(all_late);
+    os::Doze{}.end_on(word);
+    CRUCIBLE_TEST_ASSERT(test, word.guess() == all_late);
+    os::Doze naps_at_once{};
+    static_cast<void>(naps_at_once.step_on(word));
+    CRUCIBLE_TEST_ASSERT(test, word.is_marked());
+    auto const takes_the_nap = [&word, &naps_at_once](os::Nap nap) noexcept {
+        std::uint32_t const sleeps = naps_at_once.count_sleeps();
+        std::uint32_t pauses = 0;
+        while (naps_at_once.count_sleeps() == sleeps) {
+            pauses = naps_at_once.step_on(word).raw();
+        }
+        return pauses == nap.microseconds() * 1000 / os::kDozePauseNanos;
+    };
+    CRUCIBLE_TEST_ASSERT(test, takes_the_nap(os::kNapForSpin));
+    CRUCIBLE_TEST_ASSERT(test, takes_the_nap(os::kLongestDoze));
+    naps_at_once.end_on(word);
+    CRUCIBLE_TEST_ASSERT(test, !word.is_marked());
+    CRUCIBLE_TEST_ASSERT(test, word.guess() == all_late.after(os::CauseCame::after_the_spin));
+}
+
 // Gives the wakes that the notify of another thread paid for one waiter, at most one.
 [[nodiscard]] std::uint32_t count_wakes_of_one_wait(TestRunnerCtx const& test) {
     os::NapWord const word{};
@@ -557,7 +606,7 @@ void test_a_doze_on_a_word_naps_after_its_mark(TestRunnerCtx const& test) {
         while (value.load_acquire() == 0) {
             static_cast<void>(doze.step_on(word));
         }
-        word.unmark();
+        doze.end_on(word);
     };
     auto notifier = [&word, &value]() noexcept {
         while (word.count_naps() == 0) {
@@ -611,6 +660,7 @@ int main() {
     test_the_lent_wait(test);
     test_a_doze_spins_and_then_sleeps(test);
     test_a_doze_on_a_word_naps_after_its_mark(test);
+    test_a_doze_learns_when_its_cause_comes(test);
     test_a_notify_ends_a_nap(test);
     ::fixy::check::pass(test, "test_os_wait_engine: all PASSED\n");
     return 0;

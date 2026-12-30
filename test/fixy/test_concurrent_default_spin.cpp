@@ -23,6 +23,8 @@
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/WaitBudget.h>
+#include <foundation/os/WaitEngine.h>
+#include <foundation/os/WakeWord.h>
 #include <foundation/permissions/Permission.h>
 
 #include <cstdint>
@@ -74,6 +76,16 @@ void test_the_first_setting_wins() {
     CRUCIBLE_TEST_ASSERT(kTest, spins_by_default(20_us) && !spins_by_default(os::kDefaultSpin));
     CRUCIBLE_TEST_ASSERT(kTest, dozes_after(20_us) && !dozes_after(os::kDozeSpin));
     CRUCIBLE_TEST_ASSERT(kTest, !cc::fix_default_spin(start, 0_us) && spins_by_default(20_us) && dozes_after(20_us));
+    // A doze on a word whose causes all came late spins too, because the program set its time.
+    os::NapWord const word{};
+    for (int wait = 0; wait < 20; ++wait)
+        word.keep_guess(word.guess().after(os::CauseCame::after_the_spin));
+    os::WaitGuess const all_late = word.guess();
+    os::Doze doze{};
+    static_cast<void>(doze.step_on(word));
+    CRUCIBLE_TEST_ASSERT(kTest, !all_late.should_spin() && !word.is_marked());
+    doze.end_on(word);
+    CRUCIBLE_TEST_ASSERT(kTest, word.guess() == all_late);
     CRUCIBLE_TEST_ASSERT(kTest,
                          cc::wait_budget_of<cc::SpinFor<2_ms>>(kNondet) == os::stated_budget_of_process(kNondet, 2_ms));
     CRUCIBLE_TEST_ASSERT(kTest, cc::wait_budget_of<cc::SpinFor<0_us>>(kNondet).spin_ticks().raw() == 0);

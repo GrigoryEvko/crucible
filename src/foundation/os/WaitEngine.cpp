@@ -70,7 +70,7 @@ void WaitEngine::count_sign_(SpinSite site) noexcept {
 }
 
 bool Doze::begins_a_round_() noexcept {
-    if (stage_ == Stage::sleeping) return false;
+    if (stage_ == Stage::sleeping || stage_ == Stage::resting) return false;
     // A spin has few rounds, so each one reads the budget again, and the state of the
     // waiter stays small.
     WaitBudget const budget = detail::process_wait_facts.read_doze_budget();
@@ -86,6 +86,29 @@ bool Doze::begins_a_round_() noexcept {
     turns_left_ = course_.turns();
     is_long_ = course_.is_long();
     return true;
+}
+
+bool Doze::begins_a_round_on_(NapWord const& word) noexcept {
+    bool const has_no_spin =
+        stage_ == Stage::fresh && !word.guess().should_spin() && !detail::process_wait_facts.has_set_default_spin();
+    if (!has_no_spin) return begins_a_round_();
+    // The course holds the start of the wait, for the note at its end.
+    course_ = SpinCourse{detail::process_wait_facts.read_doze_budget(), EngineCounter::read_()};
+    CpuAllowance const allowance = detail::process_wait_facts.read_allowance().value_or(CpuAllowance::each_cpu);
+    stage_ = has_nap_for_spin(allowance) ? Stage::resting : Stage::sleeping;
+    return false;
+}
+
+void Doze::note_cause_(NapWord const& word) const noexcept {
+    if (detail::process_wait_facts.has_set_default_spin()) return;
+    CauseCame came = CauseCame::inside_the_spin;
+    if (stage_ != Stage::spinning) {
+        // The wait reads its cause after a wake, which costs about kDefaultSpin.
+        std::uint64_t const spin = detail::process_wait_facts.read_doze_budget().spin_ticks().raw();
+        std::uint64_t const wake = detail::process_wait_facts.read_stated_budget(kDefaultSpin).spin_ticks().raw();
+        if (EngineCounter::read_() - course_.start() > spin + wake) came = CauseCame::after_the_spin;
+    }
+    word.keep_guess(word.guess().after(came));
 }
 
 bool Doze::marks_first_(NapWord const& word) noexcept {
@@ -122,6 +145,12 @@ SpinPauses Doze::sleep_() noexcept {
 }
 
 SpinPauses Doze::nap_on_(NapWord const& word) noexcept {
+    if (stage_ == Stage::resting) {
+        // This nap says nothing about the time of the next one, so it changes no doublings.
+        NapEnd const end = word.nap(kNapForSpin);
+        if (end != NapEnd::refused) stage_ = Stage::sleeping;
+        return note_end_(kNapForSpin, end, 0, 0);
+    }
     // Four doublings of the first nap reach the longest one, and four halvings give 62
     // microseconds.
     constexpr std::int8_t kMostDoublings = 4;

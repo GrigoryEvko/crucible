@@ -356,13 +356,15 @@ template <WaitsFor Cause, typename Ctx, typename Resource>
 }
 
 // The end of a wait on the Resource.  It takes the mark of the word back, so the next step
-// of the peer makes no call of the kernel.  A wait that cannot sleep marks no word.
+// of the peer makes no call of the kernel, and it notes in the word how long the wait took,
+// for the next one.  A wait that cannot sleep marks no word.
 template <WaitsFor Cause, typename Ctx, typename Resource>
-[[gnu::always_inline]] inline void end_wait([[maybe_unused]] Resource const& resource) noexcept {
+[[gnu::always_inline]] inline void end_wait([[maybe_unused]] watch::wait_scope& wait,
+                                            [[maybe_unused]] Resource const& resource) noexcept {
     if constexpr (watch::CtxMaySleepInWait<Ctx> && Cause == WaitsFor::message && WakesItsReader<Resource>) {
-        pole_table_t<Resource>::wait_word(resource)->unmark();
+        wait.end_on(*pole_table_t<Resource>::wait_word(resource));
     } else if constexpr (watch::CtxMaySleepInWait<Ctx> && Cause == WaitsFor::room && WakesItsWriter<Resource>) {
-        pole_table_t<Resource>::room_word(resource)->unmark();
+        wait.end_on(*pole_table_t<Resource>::room_word(resource));
     }
 }
 
@@ -395,14 +397,14 @@ wait_for_arrival(Ctx const& ctx, Transport& transport, Stop& stop, Resource& res
         ::fixy::session::detail::poll_wait<WaitsFor::message>(ctx, wait, resource);
         if constexpr (can_stop) {
             if (::foundation::linear::call_lent(static_cast<step_body_t<Stop>&>(stop))) {
-                ::fixy::session::detail::end_wait<WaitsFor::message, Ctx>(resource);
+                ::fixy::session::detail::end_wait<WaitsFor::message, Ctx>(wait, resource);
                 return ::fixy::Option<T>{};
             }
         }
         ::fixy::Option<T> arrived =
             ::foundation::linear::call_lent(static_cast<step_body_t<Transport, Resource&>&>(transport), resource);
         if (arrived.is_some()) {
-            ::fixy::session::detail::end_wait<WaitsFor::message, Ctx>(resource);
+            ::fixy::session::detail::end_wait<WaitsFor::message, Ctx>(wait, resource);
             if constexpr (can_stop) {
                 return arrived;
             } else {
@@ -431,13 +433,13 @@ wait_for_room(Ctx const& ctx, Transport& transport, Stop& stop, Resource& resour
     for (;;) {
         if constexpr (can_stop) {
             if (::foundation::linear::call_lent(static_cast<step_body_t<Stop>&>(stop))) {
-                ::fixy::session::detail::end_wait<WaitsFor::room, Ctx>(resource);
+                ::fixy::session::detail::end_wait<WaitsFor::room, Ctx>(wait, resource);
                 return ::fixy::Option<T>::some(std::move(value));
             }
         }
         if (::foundation::linear::call_lent(static_cast<step_body_t<Transport, Resource&, T&>&>(transport), resource,
                                             value)) {
-            ::fixy::session::detail::end_wait<WaitsFor::room, Ctx>(resource);
+            ::fixy::session::detail::end_wait<WaitsFor::room, Ctx>(wait, resource);
             if constexpr (can_stop) {
                 return ::fixy::Option<T>{};
             } else {
@@ -477,7 +479,7 @@ template <typename Ctx, typename Transport, typename Stop, typename Resource, ty
     for (;;) {
         if constexpr (can_stop) {
             if (::foundation::linear::call_lent(static_cast<step_body_t<Stop>&>(stop))) {
-                ::fixy::session::detail::end_wait<WaitsFor::room, Ctx>(resource);
+                ::fixy::session::detail::end_wait<WaitsFor::room, Ctx>(wait, resource);
                 return back;
             }
         }
@@ -485,7 +487,7 @@ template <typename Ctx, typename Transport, typename Stop, typename Resource, ty
             ::foundation::linear::call_lent(static_cast<step_body_t<Transport, Resource&, T>&>(transport), resource,
                                             back.take().expect("the wait holds the value"));
         if (returned.is_none()) {
-            ::fixy::session::detail::end_wait<WaitsFor::room, Ctx>(resource);
+            ::fixy::session::detail::end_wait<WaitsFor::room, Ctx>(wait, resource);
             if constexpr (can_stop) {
                 return ::fixy::Option<T>{};
             } else {

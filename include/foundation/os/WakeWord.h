@@ -25,6 +25,8 @@
 //   NapWord                 a word whose consumer naps, with no context and no
 //                           fence of the notifier, which calls the kernel only
 //                           for a consumer that sleeps
+//   WaitGuess, CauseCame    what the consumer of a NapWord learned from its last
+//                           waits: whether the next one should spin
 //   wake_word_waiters(word) wakes each thread that waits on the word
 //
 // Word waits
@@ -88,6 +90,15 @@
 //   and the reads of the consumer go on for about a microsecond, so they find
 //   it.  A store that stays there longer costs the rest of one nap: the time of
 //   the nap ends the wait, and no execution sleeps for ever.
+//
+// Guess of a napper
+//   A spin before the nap catches a cause that comes soon, and it costs a cause
+//   that comes late the whole spin and changes nothing else.  So the consumer keeps
+//   a WaitGuess in its word: the share of its last waits whose cause came after the
+//   spin.  A doze on the word reads it before the wait and changes it after the wait
+//   (foundation/os/WaitEngine.h).  Only the consumer touches the guess, so it has a
+//   cache line of its own.  Each notify reads the line of the word, and a store there
+//   makes the end of a wait about 40 ns longer.
 //
 // Protocol
 //   The consumer half is ParkWord of fixy/concurrent/ParkWord.h: the consumer
@@ -306,6 +317,46 @@ enum class NapEnd : std::uint8_t {
 // (the word waits).  Complexity: one futex call.
 void wake_word_waiters(::foundation::core::Atomic<std::uint32_t> const& word) noexcept;
 
+// When the cause of a wait came (guess of a napper): inside of the spin that the consumer
+// makes or could have made, or after it.
+enum class CauseCame : std::uint8_t {
+    inside_the_spin,
+    after_the_spin,
+};
+
+// The share of the last waits of one consumer whose cause came after the spin, in parts of
+// 256 (guess of a napper).  A new wait weighs one eighth.  A guess of zero bytes is the one
+// of a consumer that did not wait yet.
+class WaitGuess final {
+public:
+    // Each consumer starts with a spin.
+    constexpr WaitGuess() noexcept = default;
+
+    // True when the next wait spins before it naps: the cause of at least one quarter of the
+    // last waits came inside of the spin.
+    [[nodiscard]] constexpr bool should_spin() const noexcept { return late_share_ <= kWhole - kWhole / 4; }
+
+    // The guess after one more wait.  Each step rounds up, so equal waits in a row reach zero or
+    // the whole share, and then the guess does not change.
+    [[nodiscard]] constexpr WaitGuess after(CauseCame came) const noexcept {
+        WaitGuess next = *this;
+        if (came == CauseCame::after_the_spin) {
+            next.late_share_ += (kWhole - late_share_ + kWeight - 1) / kWeight;
+        } else {
+            next.late_share_ -= (late_share_ + kWeight - 1) / kWeight;
+        }
+        return next;
+    }
+
+    [[nodiscard]] friend constexpr bool operator==(WaitGuess, WaitGuess) noexcept = default;
+
+private:
+    static constexpr std::uint32_t kWhole = 256;
+    static constexpr std::uint32_t kWeight = 8;
+
+    std::uint32_t late_share_ = 0;
+};
+
 // The brand of a Ref of a word of a napper (foundation/core/Ref.h).
 struct NapWordBrand final {};
 
@@ -360,6 +411,13 @@ public:
         if (is_marked()) word_.store_release(kRunning);
     }
 
+    // The guess of the consumer, which only the consumer reads and writes (guess of a
+    // napper).  Complexity: one load, and one store for a guess that changed.
+    [[nodiscard]] WaitGuess guess() const noexcept { return guess_.load_acquire(); }
+    void keep_guess(WaitGuess guess) const noexcept {
+        if (!(guess_.load_acquire() == guess)) guess_.store_release(guess);
+    }
+
     // The futex wakes of the notifiers and the naps of the consumer, modulo 2^32,
     // for a test.
     [[nodiscard]] std::uint32_t count_wakes() const noexcept { return wakes_.load_acquire(); }
@@ -380,6 +438,7 @@ private:
     mutable ::foundation::core::Atomic<std::uint32_t> word_{kRunning};
     mutable ::foundation::core::Atomic<std::uint32_t> wakes_{0U};
     mutable ::foundation::core::Atomic<std::uint32_t> naps_{0U};
+    alignas(64) mutable ::foundation::core::Atomic<WaitGuess> guess_{WaitGuess{}};
 };
 
 }  // namespace foundation::os

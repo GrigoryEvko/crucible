@@ -42,15 +42,22 @@ template <class Handle>
     return s::pole_table_t<Pole>::room_word(handle.resource());
 }
 
-// What a side of a late dialog counts of its own word: the wakes that the other side paid, or
-// its own naps.
+// What a side of a late dialog counts of its own word: the wakes that the other side paid, its
+// own naps, or one when its next wait would start with a spin.
 enum class Counted : std::uint8_t {
     wakes,
-    naps
+    naps,
+    next_spin
 };
 template <Counted What>
 [[nodiscard]] std::uint64_t count_of(s::WaitWordRef word) noexcept {
-    return What == Counted::wakes ? word->count_wakes() : word->count_naps();
+    if constexpr (What == Counted::wakes) {
+        return word->count_wakes();
+    } else if constexpr (What == Counted::naps) {
+        return word->count_naps();
+    } else {
+        return word->guess().should_spin() ? 1 : 0;
+    }
 }
 
 // Each side is late before each message, and counts at its own word.
@@ -234,6 +241,15 @@ void test_a_side_with_no_div_never_naps(::fixy::TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, naps.answerer.load_acquire() == 0);
 }
 
+// After some messages that came milliseconds late, each side naps at once in its next wait.
+void test_late_messages_end_the_spin_of_a_wait(::fixy::TestRunnerCtx const& test) {
+    Counts spins{};
+    run_channel<Dialog, NapCtx>(AskLate<Counted::next_spin>{::fixy::to(spins)},
+                                AnswerLate<Counted::next_spin>{::fixy::to(spins)});
+    CRUCIBLE_TEST_ASSERT(test, spins.asker.load_acquire() == 0);
+    CRUCIBLE_TEST_ASSERT(test, spins.answerer.load_acquire() == 0);
+}
+
 // Each late receive makes room, and it ends a nap of the sender.
 void test_late_room_wakes_the_sender(::fixy::TestRunnerCtx const& test) {
     Counts counts{};
@@ -267,6 +283,7 @@ int main() {
     ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
     protocol_channel_test::test_a_side_with_no_div_never_naps(test);
     protocol_channel_test::test_a_late_message_wakes_the_other_side(test);
+    protocol_channel_test::test_late_messages_end_the_spin_of_a_wait(test);
     protocol_channel_test::test_late_room_wakes_the_sender(test);
     protocol_channel_test::test_a_receive_wakes_no_side_that_waits_for_a_message(test);
     protocol_channel_test::test_a_stop_ends_a_wait_that_naps(test);

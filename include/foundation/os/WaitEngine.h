@@ -136,6 +136,27 @@
 //   once.  The time covers a wake that it missed, and a cause that wakes no word,
 //   such as a stop test.
 //
+//   A doze on a word spins only when the guess of the word says so (guess of a napper
+//   of foundation/os/WakeWord.h).  end_on(word) ends the wait.  It takes the mark back,
+//   and it notes whether the cause came inside of the spin.  A wait that napped at once
+//   made no spin, so its time decides, less about the cost of its wake.  About eleven
+//   late causes in a row end the spins, and three early ones start them again.  So a
+//   side whose answers take a millisecond burns no core before its nap, and a side
+//   whose answers take 20 microseconds is awake for each of them.  A wrong guess costs
+//   one wake.  A default spin that the program set turns the guess off, and each wait
+//   then spins for that time.
+//
+//   The first nap of a wait with no spin takes the time of a spin (kNapForSpin), and the
+//   longer naps follow.  So the last sleep of the wait is as short as after a spin, and
+//   its wake is as fast.  A process with a CPU limit has no such nap (has_nap_for_spin).
+//
+//   The guess is not the best rule in one place: more busy threads than cores, with no
+//   CPU limit.  There a spin takes the core that the partner needs.  Two busy threads
+//   for each core and answers of 50 to 300 us went 1.2 to 1.6 times as fast with no spin.
+//   No fact of the process shows this place, and the spin sees no sign, because it keeps
+//   its core.  Such a program sets a default spin of zero (fix_default_spin of
+//   fixy/concurrent/EventCount.h).
+//
 //   A sleep ends with no help of another thread, so a doze adds no way to stop
 //   for ever that a spin does not have.  So Div admits it, and Block is not
 //   necessary (foundation/effects/Effect.h).  The steps take no context, because this
@@ -319,6 +340,9 @@ public:
     constexpr SpinCourse(WaitBudget const& budget, std::uint64_t start) noexcept
         : start_{start}, last_{start}, dense_left_{kDenseRounds * budget.check_pauses().raw()} {}
 
+    // The value of the counter at the start.
+    [[nodiscard]] constexpr std::uint64_t start() const noexcept { return start_; }
+
     // The turns of the round, and whether each of them is a long turn.
     [[nodiscard]] constexpr std::uint32_t turns() const noexcept { return turns_; }
     [[nodiscard]] constexpr bool is_long() const noexcept { return dense_left_ == 0; }
@@ -368,6 +392,23 @@ inline constexpr std::uint32_t kDozePauseNanos = 32;
 // The longest sleep of a doze with no word, which is also its first nap on a word.
 inline constexpr Nap kLongestDoze = Nap::of_microseconds(1000);
 
+// The nap that a wait on a word takes in place of its spin (doze).  It uses one fact of a
+// virtual machine: the hypervisor polls for the wake of a CPU that sleeps for a short time,
+// about 200 microseconds with KVM, and each longer sleep makes the wake about 10
+// microseconds longer.  With this nap, the last sleep of a wait is as short as after a spin.
+// So causes that come after 200 to 250 microseconds keep the fast wake.  The nap costs one
+// more wake for each late cause, which takes about 10 microseconds of CPU time in a virtual
+// machine.  A host with no such poll pays this wake and gets nothing for it.
+inline constexpr Nap kNapForSpin = Nap::of_microseconds(kDozeSpin.nanoseconds / 1000);
+
+// True when a wait with no spin takes kNapForSpin first.  In a process with a CPU limit, the
+// spin takes 10 microseconds, so the nap would help only the causes that come after 200 to
+// 210 microseconds.  Its wake uses the quota of each other wait, so such a wait takes its
+// long nap at once.
+[[nodiscard]] constexpr bool has_nap_for_spin(CpuAllowance allowance) noexcept {
+    return allowance != CpuAllowance::limited;
+}
+
 // The state of one wait that dozes (doze).  The waiter reads its condition, and
 // makes one step after each read that finds it false.  A new wait takes a new
 // state, so its first steps are pauses.
@@ -384,13 +425,24 @@ public:
         return take_a_turn_();
     }
 
-    // The step of a waiter whose partner notifies the word.  The waiter calls
-    // unmark of the word when its wait ends.  Complexity: one turn, or one mark
-    // and one turn, or one futex call.
+    // The step of a waiter whose partner notifies the word.  The waiter calls end_on
+    // when its wait ends.  Complexity: one turn, or one mark and one turn, or one futex
+    // call.
     CRUCIBLE_INLINE SpinPauses step_on(NapWord const& word) noexcept {
-        if (turns_left_ == 0 && !begins_a_round_() && !marks_first_(word)) [[unlikely]]
+        if (turns_left_ == 0 && !begins_a_round_on_(word) && !marks_first_(word)) [[unlikely]]
             return nap_on_(word);
         return take_a_turn_();
+    }
+
+    // The end of a wait whose steps were on the word: takes its mark back, and notes in
+    // its guess when the cause came.  A cause inside of the spin leaves a guess that knows no
+    // late cause as it is, so the end of a short wait is two loads.  Complexity: two loads,
+    // or two stores more and one read of the counter.
+    CRUCIBLE_INLINE void end_on(NapWord const& word) noexcept {
+        word.unmark();
+        if (stage_ == Stage::fresh || (stage_ == Stage::spinning && word.guess() == WaitGuess{})) [[likely]]
+            return;
+        note_cause_(word);
     }
 
     // The sleeps of the wait whose whole time passed, at most kMostSleeps, for a test.
@@ -402,7 +454,8 @@ private:
     enum class Stage : std::uint8_t {
         fresh,  // before the first read of the counter
         spinning,  // in the spin
-        sleeping,  // after the spin
+        resting,  // in the nap that stands for the spin
+        sleeping,  // after the spin, or after the nap that stands for it
     };
 
     // One turn of the round.  The pause stands in the loop of the waiter, and not
@@ -418,6 +471,11 @@ private:
     // True when the spin has a next round, whose turns are then in turns_left_
     // (src/foundation/os/WaitEngine.cpp).
     [[nodiscard]] CRUCIBLE_COLD bool begins_a_round_() noexcept;
+    // The same for a wait on the word, which has no spin when the guess of the word says
+    // that its cause comes late.
+    [[nodiscard]] CRUCIBLE_COLD bool begins_a_round_on_(NapWord const& word) noexcept;
+    // Changes the guess of the word after a wait that began.
+    CRUCIBLE_COLD void note_cause_(NapWord const& word) const noexcept;
     // Marks the word when it has no mark, and gives the pauses after the mark to
     // turns_left_.  True when it marked the word.
     [[nodiscard]] CRUCIBLE_COLD bool marks_first_(NapWord const& word) noexcept;

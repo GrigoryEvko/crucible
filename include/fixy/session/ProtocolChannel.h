@@ -35,9 +35,11 @@
 //   looks for the answer at a better time.  A wrong count costs time and no more.
 //
 // Waits
-//   A side that finds no message, or no room, spins for 50 microseconds, or for the
-//   default spin that the program set (kDozeSpin of foundation/os/WaitBudget.h).  Then it
-//   naps on a word of its own (NapWord of foundation/os/WakeWord.h).  Only a side whose
+//   A side that finds no message, or no room, spins for 50 microseconds, or for 10 in a
+//   process with a CPU limit, or for the default spin that the program set (doze_spin_of
+//   of foundation/os/WaitBudget.h).  Then it naps on a word of its own (NapWord of
+//   foundation/os/WakeWord.h).  A side whose last messages came later than that naps at
+//   once, until they come early again (Doze of foundation/os/WaitEngine.h).  Only a side whose
 //   context owns Effect::Div naps, and each other one spins until its peer moves (the polls
 //   of wait_scope of fixy/session/Watch.h).  So the thread of the program never sleeps
 //   here, and a fork whose sides can wait long names Div in its context.  A side cannot

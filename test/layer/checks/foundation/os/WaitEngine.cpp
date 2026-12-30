@@ -55,6 +55,11 @@ constexpr std::uint64_t walk_a_course(std::uint64_t gap_after) noexcept {
 static_assert(walk_a_course(~std::uint64_t{0}) >= 100000 && walk_a_course(~std::uint64_t{0}) < 100160);
 static_assert(walk_a_course(5000) > 300000 && walk_a_course(5000) < 306000);
 
+// The nap in place of a spin takes the time of the spin of a doze.  Only a process that can
+// use each CPU of its mask takes it.
+static_assert(kNapForSpin == Nap::of_microseconds(50) && kDozeSpin == 50_us);
+static_assert(has_nap_for_spin(CpuAllowance::each_cpu) && !has_nap_for_spin(CpuAllowance::limited));
+
 // A predicate and a park give no exception, and the park gives a ParkOutcome.
 // The call that can throw has no body, so the compiler cannot prove that it
 // does not throw.
