@@ -4421,6 +4421,10 @@ target_link_libraries(test_alloc_held_memory PRIVATE fixy)
 # The census of a slab (foundation/alloc/FreePages.h) against its definition.
 foundation_test(test_alloc_page_census)
 target_link_libraries(test_alloc_page_census PRIVATE fixy)
+# The box marks of the slabs (foundation/alloc/Metadata.h): a random program over all
+# 64 classes beside a purger, with the rule of the marks after each call.
+foundation_test(test_alloc_box_marks)
+target_link_libraries(test_alloc_box_marks PRIVATE fixy)
 # The turns of foundation/alloc/SegmentTurns.h with one thread.  The search of
 # test/model/test_model_segment_turns.cpp runs the threads.
 foundation_test(test_alloc_segment_turns)
