@@ -611,20 +611,27 @@ static_assert(starts_with(check_closure(^^ReadsLimit, loop_policy, "loop"),
 static_assert(holds_text(check_closure(^^ReadsLimit, loop_policy, "loop"), "Give the run to the door in reads()"));
 static_assert(holds_text(check_closure(^^ReadsCallable, loop_policy, "loop"), "The first part that refuses it: "));
 
-// A loop that refuses a wait names the place of a result: the part that it lends, or a
-// region of the results when its elements are const.  The text of a race there tells that
-// an Atomic is no cure.
+// A door that refuses a wait names the place of a result: the part that it lends, a region
+// of the results when its elements are const, or the value of the body when it lends no run.
+// The text of a race there tells that an Atomic is no cure.
 inline constexpr DoorPolicy independent_loop_policy{.crossing = Crossing::ConcurrentThreads,
                                                     .calls = QttGrade::Omega,
                                                     .stores = asked,
                                                     .lends_runs = RunLoan::Exclusive,
                                                     .waits = SiblingWaits::Refused};
-inline constexpr DoorPolicy independent_reads_policy{
+inline constexpr DoorPolicy independent_reads_policy{.crossing = Crossing::ConcurrentThreads,
+                                                     .calls = QttGrade::Omega,
+                                                     .stores = asked,
+                                                     .lends_runs = RunLoan::ReadOnly,
+                                                     .waits = SiblingWaits::Refused};
+inline constexpr DoorPolicy independent_map_policy{
     .crossing = Crossing::ConcurrentThreads, .calls = QttGrade::Omega, .stores = asked, .waits = SiblingWaits::Refused};
 static_assert(holds_text(check_closure(^^AddsToCell, independent_loop_policy, "loop"),
                          "write it into the part that the loop lends the body"));
 static_assert(holds_text(check_closure(^^AddsToCell, independent_reads_policy, "loop"),
                          "open the loop over a region of the results and give the run to it in reads()"));
+static_assert(holds_text(check_closure(^^AddsToCell, independent_map_policy, "reduce"),
+                         "Give a count or a sum back as the value of the body.  Count progress"));
 static_assert(holds_text(check_closure(^^ReadsLimit, independent_loop_policy, "loop"),
                          "This door runs independent bodies, so it takes no Atomic and no channel"));
 static_assert(!holds_text(check_closure(^^ReadsLimit, loop_policy, "loop"), "This door runs independent bodies"));

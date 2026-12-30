@@ -7359,6 +7359,14 @@ fixy_neg_compile_test(neg_pool_grain_writes_a_plain_int
 fixy_neg_compile_test(neg_pool_reduce_map_writes_a_plain_int
   "static assertion failed: reduce_grains: the body captures .written."
   "a write through this reference that is not const races")
+# One member can run each grain of a reduce in order.  So a map that can write an object on
+# which another map can wait is refused, and the message names the value of the map.
+fixy_neg_compile_test(neg_pool_reduce_map_waits_for_a_sibling
+  "static assertion failed: reduce_grains: the body captures .started.*a body that waits there for a sibling never ends"
+  "Give a count or a sum back as the value of the body")
+fixy_neg_compile_test(neg_pool_reduce_map_cancels_its_scope
+  "static assertion failed: reduce_grains: the body captures .scope. .field __scope, type fixy::concurrent::TaskScope&"
+  "The first part that refuses it: fixy::AtomicMonotonic")
 # Rule 11 of foundation/Closure.h: a body of a door of the pool stores no borrow
 # of its own frame in an object of its caller.  Each cell of these fixtures is
 # atomic, so no race rule refuses it.
@@ -7377,12 +7385,14 @@ fixy_neg_compile_test(neg_pool_named_grain_keeps_a_ref
 fixy_neg_compile_test(neg_pool_span_stores_a_ref
   "static assertion failed: for_each_span: the body captures .cell."
   "The body can store a borrow of its own frame in this object")
+# A cell that a map can write is also one on which a sibling can wait.  So the map gets the
+# reason of rule 13, which comes before rule 11.
 fixy_neg_compile_test(neg_pool_reduce_map_stores_a_ref
   "static assertion failed: reduce_grains: the body captures .cell."
-  "The body can store a borrow of its own frame in this object")
+  "The body can write this object, and so can a sibling, so one can wait for the other")
 fixy_neg_compile_test(neg_pool_reduce_map_keeps_a_ref
   "static assertion failed: reduce_grains: the body captures .kept."
-  "The body can store a borrow of its own frame in this object")
+  "The body can write this object, and so can a sibling, so one can wait for the other")
 fixy_neg_compile_test(neg_pool_host_run_stores_a_ref
   "static assertion failed: PoolHost::run: the body captures .cell."
   "The body can store a borrow of its own frame in this object")
@@ -11354,6 +11364,9 @@ set_tests_properties(test_nested_joins PROPERTIES PROCESSORS 8)
 # through const, on one seat and on eight.
 fixy_test(test_const_cells)
 set_tests_properties(test_const_cells PROPERTIES PROCESSORS 8)
+# test_reduce_reads_cells runs the maps of a reduce over such cells, on the same two hosts.
+fixy_test(test_reduce_reads_cells)
+set_tests_properties(test_reduce_reads_cells PROPERTIES PROCESSORS 8)
 # Each fixture gives reads() an input whose run the compare does not see, or a
 # Reads that outlives its call.
 fixy_neg_compile_test(neg_spawn_reads_class_of_two_owners
@@ -12493,7 +12506,7 @@ fixy_neg_compile_test(neg_spawn_mint_spawn_ctx_lacks_bg
 # is refused with each coupling.
 fixy_neg_compile_test(neg_spawn_independent_body_captures_an_atomic
   "mint_spawn: the body captures `ping` .field __ping, type foundation::core::Atomic<int>&.*a body that waits there for a sibling never ends"
-  "Give a count or a sum back as the value of the body, .* takes a thread of its own: state WaitOnEachOther at a spawn")
+  "Give a count or a sum back as the value of the body\\. .* takes a thread of its own: state WaitOnEachOther at a spawn")
 fixy_neg_compile_test(neg_spawn_independent_body_captures_a_holder_of_an_atomic
   "mint_spawn: the body captures `signals` .field __signals, type .*Signals&"
   "The first part that refuses it: foundation::core::Atomic<int>")

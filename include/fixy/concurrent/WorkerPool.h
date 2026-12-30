@@ -308,8 +308,10 @@
 //   (EndNoChannelOfAnother of foundation/core/ChannelOwner.h).  The workers call
 //   the one object of a body of a grain and of a map at the same time, many
 //   times each, so such a body passes pool_grain_policy, and each value that
-//   it owns is Shareable too.  The frame of a half, of a grain and of a map
-//   ends inside the call, so the two policies also refuse a body that can keep
+//   it owns is Shareable too.  A map also passes pool_map_policy, which refuses
+//   one that can wait for the map of another grain: a call can run each grain on
+//   one member, in order.  The frame of a half, of a grain and of a map
+//   ends inside the call, so each policy also refuses a body that can keep
 //   a borrow of that frame in an object of its caller (rule 11 of the check).
 //
 //   The claim holds for the doors of the pool and not for each body.  The
@@ -697,7 +699,10 @@ public:
 
     // The tree of map(grain) over the grains of the plan, in grain order, or
     // no value for a plan of no grain (the determinism).  The plan holds at
-    // most MaxGrains grains.  A value crosses from the thread of its grain to
+    // most MaxGrains grains.  A map leaves its result as its value.  It reads an
+    // Atomic of the caller only as const, because one member can run each map in
+    // order, and a map that waits there for a later one never ends
+    // (pool_map_policy).  A value crosses from the thread of its grain to
     // the caller, so its slot is an Atomic of the base of its bits, a word of
     // 4 or 8 bytes: each grain stores its slot with release order, and the join
     // of the loop orders the stores before the reads of the caller.
@@ -712,7 +717,7 @@ public:
         using Answer = ::foundation::core::Result<::foundation::core::Option<Value>, Cancelled>;
         ::foundation::linear::lend_kept(map);
         constexpr ::foundation::closure::ClosureVerdict verdict =
-            ::foundation::closure::check_closure(^^Map const&, pool_grain_policy, "reduce_grains");
+            ::foundation::closure::check_closure(^^Map const&, pool_map_policy, "reduce_grains");
         static_assert(verdict.is_admitted(), verdict);
         std::size_t const grains = plan.grain_count();
         CRUCIBLE_PRE(grains <= MaxGrains);

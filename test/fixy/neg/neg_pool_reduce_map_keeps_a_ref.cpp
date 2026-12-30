@@ -2,9 +2,10 @@
 //
 // A map of reduce_grains is a named class that could keep a Ref of its own local in a
 // mutable cell of its own, and the next grain reads the cell.  The grains call one copy
-// of the map as a const object, so the door gives the check the map with const,
-// and rule 11 of foundation/Closure.h reads the mutable members of it.  The rule reads
-// only the types, so this map keeps nothing.
+// of the map as a const object, so the door gives the check the map with const, and the
+// check reads the mutable members of it.  The cell is an Atomic, on which another map
+// could also wait, so rule 13 of foundation/Closure.h refuses the map before rule 11 does.
+// The rules read only the types, so this map keeps nothing.
 
 #include "../stored_borrow_rig.h"
 

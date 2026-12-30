@@ -264,36 +264,33 @@ struct CountRows {
     StartSamples idle_join{};
 };
 
-// The start of each grain of one walk.  Each grain stores its own element
-// with release order, on the thread that runs it, and the caller loads them
-// after the end of the call.
-using GrainStarts = ::fixy::FixedArray<::fixy::Atomic<std::uint64_t>, kWalkGrains>;
-
-// Stores the start of the grain.
-void mark_start(GrainStarts& starts, ::foundation::core::GrainId grain) noexcept {
-    std::uint64_t const now = bench::detail::read_monotonic_ns();
-    starts.with_element(::fixy::Index<kWalkGrains>::check(grain.raw()).expect("a grain of the walk"),
-                        [now](::fixy::Atomic<std::uint64_t>& start) noexcept { start.store_release(now); });
+// The start of the first grain of one walk of the caller.  Each grain reads the clock and
+// sums its run, and the reduce gives the least time.
+template <class Caller>
+[[nodiscard]] std::uint64_t start_walk(Caller& caller, ::fixy::View<float const> left,
+                                       ::fixy::View<float const> right) noexcept {
+    cc::TaskScope const scope{};
+    auto const map = [left, right](::foundation::core::GrainId grain) noexcept {
+        std::uint64_t const now = bench::detail::read_monotonic_ns();
+        bench::do_not_optimize(sum_run(left, right, grain.raw() * kGrain, kGrain));
+        return now;
+    };
+    auto const combine = [](std::uint64_t first, std::uint64_t second) noexcept { return ::fixy::min(first, second); };
+    return caller
+        .template reduce_grains<kWalkGrains>(scope, ::foundation::core::GrainPlan<kGrain>{::fixy::ElementCount{kUnits}},
+                                             map, combine)
+        .expect("a walk with no cancel ends")
+        .expect("a walk has grains");
 }
 
-// The start of the first grain of a walk.
-[[nodiscard]] std::uint64_t first_start_of(GrainStarts const& starts) noexcept {
-    std::uint64_t first = ~std::uint64_t{0};
-    for (::fixy::Atomic<std::uint64_t> const& start : starts.view()) {
-        first = ::fixy::min(first, start.load_acquire());
-    }
-    return first;
-}
-
-// The samples of the start row: kWalkSamples walks, each timed from its start
-// to the start of its first grain.
+// The samples of the start row: kWalkSamples walks, each timed from its start to the start
+// of its first grain, which walk gives.
 template <class Walk>
-[[nodiscard]] StartSamples sample_starts(Walk const& walk, GrainStarts const& starts) noexcept {
+[[nodiscard]] StartSamples sample_starts(Walk const& walk) noexcept {
     StartSamples samples{};
     for (std::size_t sample = 0; sample < kWalkSamples; ++sample) {
         std::uint64_t const started_ns = bench::detail::read_monotonic_ns();
-        walk();
-        static_cast<void>(samples.append(first_start_of(starts) - started_ns).expect("a row of samples"));
+        static_cast<void>(samples.append(walk() - started_ns).expect("a row of samples"));
     }
     return samples;
 }
@@ -357,9 +354,7 @@ void join_grains(Worker& worker, WalkPlanes const& planes, std::size_t first, st
                                    kFewRanges, span));
                            }));
                    }
-                   GrainStarts starts{};
-                   auto const map = [left, right, &starts](::foundation::core::GrainId grain) noexcept {
-                       mark_start(starts, grain);
+                   auto const map = [left, right](::foundation::core::GrainId grain) noexcept {
                        return sum_run(left, right, grain.raw() * kGrain, kGrain);
                    };
                    auto const combine = [](float first, float second) noexcept { return first + second; };
@@ -373,7 +368,8 @@ void join_grains(Worker& worker, WalkPlanes const& planes, std::size_t first, st
                                  .expect("a walk has grains");
                    };
                    rows.walk = measure_row(row_name(count, "walk"), core, kWalkWarmup, kWalkSamples, walk);
-                   rows.start = sample_starts(walk, starts);
+                   rows.start =
+                       sample_starts([&caller, left, right]() noexcept { return start_walk(caller, left, right); });
                    bench::do_not_optimize(sum);
                    if (count >= 4) {
                        WalkPlanes const planes{.left = left, .right = right};
@@ -411,9 +407,7 @@ void join_grains(Worker& worker, WalkPlanes const& planes, std::size_t first, st
             });
             bench::do_not_optimize(has_ended);
         });
-    GrainStarts starts{};
-    auto const map = [left, right, &starts](::foundation::core::GrainId grain) noexcept {
-        mark_start(starts, grain);
+    auto const map = [left, right](::foundation::core::GrainId grain) noexcept {
         return sum_run(left, right, grain.raw() * kGrain, kGrain);
     };
     float sum = 0.0F;
@@ -428,7 +422,9 @@ void join_grains(Worker& worker, WalkPlanes const& planes, std::size_t first, st
         });
     };
     rows.walk = measure_row(row_name(count, "host walk"), core, kWalkWarmup, kWalkSamples, walk);
-    rows.start = sample_starts(walk, starts);
+    rows.start = sample_starts([&host, &ctx, left, right]() noexcept {
+        return host->run(ctx, [left, right](Visitor& caller) noexcept { return start_walk(caller, left, right); });
+    });
     bench::do_not_optimize(sum);
     return rows;
 }

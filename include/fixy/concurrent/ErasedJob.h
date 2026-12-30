@@ -104,16 +104,27 @@ inline constexpr ::foundation::closure::DoorPolicy join_half_policy{
     .waits = ::foundation::closure::SiblingWaits::Refused,
 };
 
-// The policy of a body of a grain, of a map of a reduce and of the job of a
-// grain loop: the members of a call call the one object of the body at the
-// same time, many times each (calls_one_object_concurrently of
-// foundation/Closure.h).  So a value that the body owns is read by many
-// threads at the same time, and it must be Shareable as well as Sendable.
+// The policy of a body of a grain and of the job of a grain loop: the members
+// of a call call the one object of the body at the same time, many times each
+// (calls_one_object_concurrently of foundation/Closure.h).  So a value that the
+// body owns is read by many threads at the same time, and it must be Shareable
+// as well as Sendable.
 inline constexpr ::foundation::closure::DoorPolicy pool_grain_policy{
     .crossing = ::foundation::closure::Crossing::ConcurrentThreads,
     .calls = ::foundation::closure::QttGrade::Omega,
     .stores = ::foundation::closure::BodyStores::Refused,
     .calls_one_object_concurrently = true,
+};
+
+// The policy of a map of a reduce of the grains: the one of a grain, and a map
+// cannot wait for the map of another grain (rule 13 of the closure check, the
+// grains of fixy/concurrent/WorkerPool.h).  A map leaves its result as its value.
+inline constexpr ::foundation::closure::DoorPolicy pool_map_policy{
+    .crossing = pool_grain_policy.crossing,
+    .calls = pool_grain_policy.calls,
+    .stores = pool_grain_policy.stores,
+    .calls_one_object_concurrently = pool_grain_policy.calls_one_object_concurrently,
+    .waits = ::foundation::closure::SiblingWaits::Refused,
 };
 
 // The value of a half of a join: what the half gives, or Unit for a half that

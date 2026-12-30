@@ -218,10 +218,12 @@ enum class Crossing : unsigned char {
 
 // Which runs a door lends to its bodies (the policy of a door).
 enum class RunLoan : unsigned char {
-    // The door lends no run, or a run that no body writes.
+    // The door lends no run.
     None = 0,
     // The door lends each body a run that only this body writes.
     Exclusive = 1,
+    // The door lends each body a run that no body writes.
+    ReadOnly = 2,
 };
 
 // The place where a door that lends exclusive runs takes the runs that its
@@ -663,13 +665,15 @@ private:
                             "bodies of run_joined of fixy/os/ThreadTasks.h");
                     break;
                 }
-                if (policy.crossing == Crossing::ConcurrentThreads && !lends_exclusive_runs) {
+                if (policy.lends_runs == RunLoan::ReadOnly) {
                     append_("This loop lends the body only elements to read.  For one result of each shard, open the "
                             "loop over a region of the results and give the run to it in reads().  For one result of "
                             "all, take a reduce of fixy/concurrent/ParallelTree.h.  ");
-                } else {
+                } else if (lends_exclusive_runs) {
                     append_("Give a count or a sum back as the value of the body, or write it into the part that the "
                             "loop lends the body.  ");
+                } else {
+                    append_("Give a count or a sum back as the value of the body.  ");
                 }
                 append_("Count progress in a ShardedTally of foundation/Sharded.h.  ");
                 append_waiting_cure_();

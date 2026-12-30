@@ -1349,7 +1349,8 @@ inline constexpr ::foundation::closure::DoorPolicy parallel_for_body_policy{
     .calls = ::foundation::closure::QttGrade::Omega,
     .stores = ::foundation::closure::BodyStores::Refused,
     .calls_one_object_concurrently = true,
-    .lends_runs = std::is_const_v<T> ? ::foundation::closure::RunLoan::None : ::foundation::closure::RunLoan::Exclusive,
+    .lends_runs =
+        std::is_const_v<T> ? ::foundation::closure::RunLoan::ReadOnly : ::foundation::closure::RunLoan::Exclusive,
     .waits = Waits,
 };
 
