@@ -234,7 +234,7 @@ struct OpenedLanes final {
 };
 template <class Lane>
 struct MergeLaneRun<Lane, lanes_of_the_mint> {
-    using run_type = ::foundation::core::HeapArray<Lane>;
+    using run_type = ::foundation::core::HeapArray<Lane, ::foundation::core::WithHolder>;
     using cursor_type = LaneBlockCursor;
     using claims_type = OpenedLanes;
 };

@@ -180,7 +180,7 @@ template <::foundation::core::DroppableBoxPayload T>
     requires ::foundation::transfer::Sendable<T> && ::foundation::transfer::SendableOwned<T>
 class BoxWordCarrier final {
 public:
-    using payload_type = ::foundation::core::Box<T>;
+    using payload_type = ::foundation::core::Box<T, ::foundation::core::HandedOn>;
     using cell_type = ::foundation::core::BoxCell<T, BoxWordCarrier>;
     template <ChannelForm Form>
     using row_disciplines = detail::box_channel_disciplines<Form>;

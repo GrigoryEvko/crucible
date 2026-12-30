@@ -253,41 +253,31 @@ struct SpscSplitDoor;
 
 }  // namespace detail
 
-// The two mints of a split (the definitions below).  SpscSplitRefDoor names
-// them as friends, so these declarations stand before the door, and the
-// default argument of the brand belongs to the first one.
+// The mint of a split (the definition below).  The default argument of the brand
+// belongs to this first declaration.
 template <class Owner, class Marker, class... Args, ::foundation::brand::IsBrand Fresh = CRUCIBLE_FRESH_BRAND>
     requires CanMintSpscSplit<Owner, Marker, Args...>
 [[nodiscard]] SpscSplitParts<Owner, ::foundation::brand::undeducible_brand_t<Fresh>>
 mint_spsc_split(Marker allocation, Args&&... args) noexcept;
 
-template <class Owner, class Brand>
-    requires CanHoldSpscSplit<Owner, Brand>
-[[nodiscard]] SpscHeldSplit<Owner, Brand> mint_held_spsc_split(::foundation::core::Box<Owner>&& owner) noexcept;
-
 }  // namespace fixy::concurrent
 
 namespace foundation::core {
 
-// The door of the two mints of a split to the door of a Ref (the doors of the
-// owners above foundation/core/Ref.h).  Its one member is private, and the
-// mints of fixy/concurrent/SpscEnds.h are its two friends.  The invariant: a
-// mint lends the owner in the Box that it built or that its caller gave up, with
-// the split brand of the type of the owner, and the split that holds the Box
-// takes the Ref.
+// The door of the two splits to the door of a Ref (the doors of the owners above
+// foundation/core/Ref.h).  Its one member is private, and the splits of
+// fixy/concurrent/SpscEnds.h are its two friends.  The invariant: the constructor
+// of a split lends the owner in the Box that the split holds, with the split brand
+// of the type of the owner, and only to its own two ends.
 // So each Ref of the brand names the owner in the Box of its split.  A home
 // owner row of utils/rule-table.txt keeps this definition in this header.
 class SpscSplitRefDoor final : ::foundation::NoObject<SpscSplitRefDoor> {
-    template <class Owner, class Marker, class... Args, ::foundation::brand::IsBrand Fresh>
-        requires ::fixy::concurrent::CanMintSpscSplit<Owner, Marker, Args...>
-    friend auto ::fixy::concurrent::mint_spsc_split(Marker allocation, Args&&... args) noexcept
-        -> ::fixy::concurrent::SpscSplitParts<Owner, ::foundation::brand::undeducible_brand_t<Fresh>>;
-    template <class Owner, class Brand>
-        requires ::fixy::concurrent::CanHoldSpscSplit<Owner, Brand>
-    friend auto ::fixy::concurrent::mint_held_spsc_split(::foundation::core::Box<Owner>&& owner) noexcept
-        -> ::fixy::concurrent::SpscHeldSplit<Owner, Brand>;
+    template <class, class>
+    friend class ::fixy::concurrent::SpscSplit;
+    template <class, class>
+    friend class ::fixy::concurrent::SpscHeldSplit;
 
-    // The owner in the Box that a mint gives to its split, as a Ref of the split brand.
+    // The owner in the Box of a split, as a Ref of the split brand.
     template <::foundation::brand::IsBrand Brand, RefTarget T>
     [[nodiscard]] CRUCIBLE_INLINE static constexpr Ref<T, Brand> lend_(T& object) noexcept {
         return detail::RefDoor::lend<Brand>(object);
@@ -636,7 +626,6 @@ class [[nodiscard]][[= ::foundation::core::loan_key_mark{}]]
                    [[= spsc_split_statement<::foundation::transfer::Synchronized<Owner>>]] SpscSplit final {
     using producer_end = ProducerEnd<Owner>;
     using consumer_end = ConsumerEnd<Owner>;
-    using owner_ref = ::foundation::core::Ref<Owner, SpscSplitBrand<Owner>>;
 
 public:
     using owner_type = Owner;
@@ -657,13 +646,12 @@ public:
     ~SpscSplit() = default;
 
     // The split of the owner in the Box, for the door of the mint, which
-    // alone holds the key.  The Ref names the object in the Box, and the mint
-    // makes it and the Identity of the split.  The split comes back as a
-    // prvalue, so it does not move.
+    // alone holds the key.  The mint makes the Identity of the split.  The split
+    // comes back as a prvalue, so it does not move.
     [[nodiscard]] static SpscSplit build_(SpscBuildKey<Owner, Brand> const& /*key*/,
-                                          ::foundation::core::Box<Owner>&& owner, owner_ref ref,
+                                          ::foundation::core::Box<Owner>&& owner,
                                           ::foundation::core::Identity identity) noexcept {
-        return SpscSplit{std::move(owner), ref, identity};
+        return SpscSplit{std::move(owner), identity};
     }
 
     // The end of the side of the token, for a frame door, which holds the key
@@ -688,13 +676,14 @@ public:
     }
 
 private:
-    SpscSplit(::foundation::core::Box<Owner>&& owner, owner_ref ref, ::foundation::core::Identity identity) noexcept
+    // The Box stands in its member before each end takes its borrow of the owner.
+    SpscSplit(::foundation::core::Box<Owner>&& owner, ::foundation::core::Identity identity) noexcept
         : owner_{std::move(owner)},
           identity_{identity},
-          producer_{SpscEndKey<Owner>{}, ref},
-          consumer_{SpscEndKey<Owner>{}, ref} {}
+          producer_{SpscEndKey<Owner>{}, ::foundation::core::SpscSplitRefDoor::lend_<SpscSplitBrand<Owner>>(*owner_)},
+          consumer_{SpscEndKey<Owner>{}, ::foundation::core::SpscSplitRefDoor::lend_<SpscSplitBrand<Owner>>(*owner_)} {}
 
-    ::foundation::core::Box<Owner> owner_;
+    ::foundation::core::Box<Owner, ::foundation::core::WithHolder> owner_;
     // The Identity of the mint of this split, which its two tokens hold.
     ::foundation::core::Identity const identity_;
     producer_end producer_;
@@ -1296,8 +1285,6 @@ void with_held_ends(SpscHeldSide<FirstOwner, FirstSide, FirstProof>& first, Firs
 // owns it, and it lends a reference to each side.
 template <class Owner, class Brand>
 class [[nodiscard]] SpscHeldSplit final {
-    using owner_ref = ::foundation::core::Ref<Owner, SpscSplitBrand<Owner>>;
-
 public:
     using owner_type = Owner;
     using brand_type = Brand;
@@ -1372,12 +1359,14 @@ public:
 private:
     friend struct detail::SpscSplitDoor<Owner, Brand>;
 
-    // The held split of the owner in the Box.  The Ref names the object in the
-    // Box, and the mint makes it.
-    SpscHeldSplit(::foundation::core::Box<Owner>&& owner, owner_ref ref) noexcept
-        : owner_{std::move(owner)}, producer_{SpscEndKey<Owner>{}, ref}, consumer_{SpscEndKey<Owner>{}, ref} {}
+    // The held split of the owner in the Box.  The Box stands in its member before
+    // each side takes its borrow of the owner.
+    explicit SpscHeldSplit(::foundation::core::Box<Owner>&& owner) noexcept
+        : owner_{std::move(owner)},
+          producer_{SpscEndKey<Owner>{}, ::foundation::core::SpscSplitRefDoor::lend_<SpscSplitBrand<Owner>>(*owner_)},
+          consumer_{SpscEndKey<Owner>{}, ::foundation::core::SpscSplitRefDoor::lend_<SpscSplitBrand<Owner>>(*owner_)} {}
 
-    ::foundation::core::Box<Owner> owner_;
+    ::foundation::core::Box<Owner, ::foundation::core::WithHolder> owner_;
     producer_side_type producer_;
     consumer_side_type consumer_;
 };
@@ -1390,21 +1379,18 @@ namespace detail {
 // base is a finding.
 template <class Owner, class Brand>
 struct SpscSplitDoor final {
-    [[nodiscard]] static SpscSplitParts<Owner, Brand>
-    build(::foundation::core::Box<Owner>&& owner, ::foundation::core::Ref<Owner, SpscSplitBrand<Owner>> ref) noexcept {
+    [[nodiscard]] static SpscSplitParts<Owner, Brand> build(::foundation::core::Box<Owner>&& owner) noexcept {
         SpscBuildKey<Owner, Brand> const key{};
         ::foundation::core::Identity const identity = ::foundation::core::mint_identity();
-        return {SpscSplit<Owner, Brand>::build_(key, std::move(owner), ref, identity),
-                ProducerToken<Owner, Brand>{identity}, ConsumerToken<Owner, Brand>{identity}};
+        return {SpscSplit<Owner, Brand>::build_(key, std::move(owner), identity), ProducerToken<Owner, Brand>{identity},
+                ConsumerToken<Owner, Brand>{identity}};
     }
 
     // The held split of a held brand, with no token (the held split).
-    [[nodiscard]] static SpscHeldSplit<Owner, Brand>
-    build_held(::foundation::core::Box<Owner>&& owner,
-               ::foundation::core::Ref<Owner, SpscSplitBrand<Owner>> ref) noexcept
+    [[nodiscard]] static SpscHeldSplit<Owner, Brand> build_held(::foundation::core::Box<Owner>&& owner) noexcept
         requires SpscHeldBrand<Brand>
     {
-        return SpscHeldSplit<Owner, Brand>{std::move(owner), ref};
+        return SpscHeldSplit<Owner, Brand>{std::move(owner)};
     }
 };
 
@@ -1419,10 +1405,8 @@ template <class Owner, class Marker, class... Args, ::foundation::brand::IsBrand
     requires CanMintSpscSplit<Owner, Marker, Args...>
 [[nodiscard]] SpscSplitParts<Owner, ::foundation::brand::undeducible_brand_t<Fresh>>
 mint_spsc_split(Marker allocation, Args&&... args) noexcept {
-    ::foundation::core::Box<Owner> owner =
-        ::foundation::core::mint_box<Owner>(allocation, static_cast<Args&&>(args)...);
-    auto const ref = ::foundation::core::SpscSplitRefDoor::lend_<SpscSplitBrand<Owner>>(*owner);
-    return detail::SpscSplitDoor<Owner, ::foundation::brand::undeducible_brand_t<Fresh>>::build(std::move(owner), ref);
+    return detail::SpscSplitDoor<Owner, ::foundation::brand::undeducible_brand_t<Fresh>>::build(
+        ::foundation::core::mint_box<Owner>(allocation, static_cast<Args&&>(args)...));
 }
 
 // The held split of the held brand that holds the owner of a Box with its two sides
@@ -1434,13 +1418,12 @@ mint_spsc_split(Marker allocation, Args&&... args) noexcept {
 template <class Owner, class Brand>
     requires CanHoldSpscSplit<Owner, Brand>
 [[nodiscard]] SpscHeldSplit<Owner, Brand> mint_held_spsc_split(::foundation::core::Box<Owner>&& owner) noexcept {
-    // The test runs under each contract semantic, because the next line binds a Ref to the
+    // The test runs under each contract semantic, because the split binds a Ref to the
     // object.
     if (!owner.holds_object()) [[unlikely]] {
         ::foundation::core::fatal("a held split takes a Box that holds its owner, and a move emptied this one");
     }
-    auto const ref = ::foundation::core::SpscSplitRefDoor::lend_<SpscSplitBrand<Owner>>(*owner);
-    return detail::SpscSplitDoor<Owner, Brand>::build_held(std::move(owner), ref);
+    return detail::SpscSplitDoor<Owner, Brand>::build_held(std::move(owner));
 }
 
 // Builds the owner in a Box of the allocation capability, and gives its held split:

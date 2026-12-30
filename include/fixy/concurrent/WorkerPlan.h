@@ -320,9 +320,9 @@ struct HostPlan {
     WorkerPlan<MaxWorkers> workers;
     // The CPU of each worker, the isolated CPUs of the room, and the mask of each group of
     // the places, in the order of the groups.
-    HeapArray<::fixy::topology::CpuIndex> cpus;
+    HeapArray<::fixy::topology::CpuIndex, ::foundation::core::WithHolder> cpus;
     ::fixy::topology::AffinityMask isolated{};
-    HeapArray<::fixy::topology::AffinityMask> masks;
+    HeapArray<::fixy::topology::AffinityMask, ::foundation::core::WithHolder> masks;
     // The claim of the cores of a plan is a CpuSetClaim beside it (claim_pool_cores below).
     CallerPlace caller = CallerPlace::none;
 

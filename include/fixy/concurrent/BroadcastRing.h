@@ -532,7 +532,7 @@ private:
 
     // The counts of the consumers, and how many of them are open.  No thread writes these
     // words while the ring runs, so each consumer keeps the line.
-    alignas(64)::foundation::core::HeapArray<count_line_> counts_;
+    alignas(64)::foundation::core::HeapArray<count_line_, ::foundation::core::WithHolder> counts_;
     std::uint32_t opened_ = 0;
     std::uint32_t pad_ = 0;
 };
