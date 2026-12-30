@@ -4,14 +4,21 @@ usage: check_frames.py BUILD_DIR SOURCE_ROOT
 
 Rows
     Each row of FRAMES names a source, a part of the name of a function in
-    the object of that source, and the frame that its entry block builds:
+    the object of that source, and the frame that the function builds.  The
+    first three kinds read the entry block, and the other two read each
+    instruction:
       lean    no save of a register (the saves) and no realignment of the
               stack.  A push of rbp for the frame pointer is part of a lean
               frame.
       heavy   at least one save of a register or one realignment of the
               stack.
       moved   at least one save of a register by a mov.
-    A control is a heavy row or a moved row of a function that must save.  The
+      leaf    no call.  A function that keeps an array in its frame calls
+              __stack_chk_fail after the test of its canary, so no array
+              stands in the frame of a leaf.
+      calling at least one call.
+    A control is a heavy row or a moved row of a function that must save, or a
+    calling row of a function that keeps an array in its frame.  The
     controls show that the check reads the frame of a function and each form of
     a save, so a lean row cannot pass on code that the check does not read.
 
@@ -28,11 +35,17 @@ Rows
               slot and replays it from there, and that takes more registers
               than the caller-saved ones.  The row is no control.  When the door
               builds a lean frame, the row becomes a lean row.
+    meta      meta_read_probe of test/shape/hot_frames.cpp, one read_meta of
+              crucible/Serialize.h, is a leaf.  The descriptor comes from its
+              image without a copy of the fields.  A copy goes through the
+              frame: narrow stores of the small fields, and then wide loads
+              that wait for them.
     controls saved_frame_control of test/shape/hot_frames.cpp keeps five
               arguments live across a call, so it pushes registers.
               two_arm_control keeps one argument live across a call on each of
               its two arms and more on one arm, so it moves the register of the
-              first to the stack.
+              first to the stack.  array_frame_control keeps an array in its
+              frame, so it calls __stack_chk_fail.
 
 Saves
     A save is a push of a callee-saved register, or a mov that stores a
@@ -87,11 +100,13 @@ READERS = frozenset({"cmp", "test", "push"})
 LEAN = "lean"
 HEAVY = "heavy"
 MOVED = "moved"
+LEAF = "leaf"
+CALLING = "calling"
 
 
 @dataclass(frozen=True, slots=True)
 class FrameRow:
-    """One row of FRAMES: the source, a part of the name of the function, the frame of its entry block, the claim."""
+    """One row of FRAMES: the source, a part of the name of the function, the kind of its frame, the claim."""
 
     source: str
     part: str
@@ -105,6 +120,8 @@ FRAMES = (
     FrameRow(HOT_FRAMES, "crucible::shape::built_frame_probe", MOVED, "a call of Vigil::dispatch_built_op"),
     FrameRow(HOT_FRAMES, "crucible::shape::saved_frame_control", HEAVY, "five values live across a call, the control"),
     FrameRow(HOT_FRAMES, "crucible::shape::two_arm_control", MOVED, "a save that one arm does not share, the control"),
+    FrameRow(HOT_FRAMES, "crucible::shape::meta_read_probe", LEAF, "a call of read_meta"),
+    FrameRow(HOT_FRAMES, "crucible::shape::array_frame_control", CALLING, "an array in the frame, the control"),
 )
 
 
@@ -119,6 +136,20 @@ def entry_block(code) -> list:
             break
         block.append(instruction)
     return block
+
+
+def call_problems(row: FrameRow, name: str, code) -> list[str]:
+    """Return the problems of the calls of one function against a leaf row or a calling row (the rows).
+
+    Complexity: linear in the instructions of the function.
+    """
+    instructions = [item for part in code.parts() for item in part.instructions]
+    calls = [item.shown for item in instructions if item.mnemonic.startswith("call")]
+    if row.frame == LEAF:
+        return [f"{name}, {row.claim}, is no leaf: {item}" for item in calls]
+    if calls:
+        return []
+    return [f"{name}, {row.claim}, makes no call, so the control does not hold"]
 
 
 def register_operand(instruction, position: int) -> str | None:
@@ -201,7 +232,10 @@ def check_rows(build: Path) -> list[str]:
         if not names:
             problems.append(f"the object of {row.source} holds no function named {row.part}")
         for name in names:
-            problems += frame_problems(row, name, entry_block(codes[name]))
+            if row.frame in (LEAF, CALLING):
+                problems += call_problems(row, name, codes[name])
+            else:
+                problems += frame_problems(row, name, entry_block(codes[name]))
     return problems
 
 

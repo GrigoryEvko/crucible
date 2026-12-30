@@ -421,27 +421,45 @@ struct Reader {
         }
     }
 
-    // A record of the Protocol family from its image.  decode refuses a
-    // bool byte other than 0 and 1, a value that names no enumerator and a
-    // pad byte that is not zero, each as field_out_of_range, and an image
-    // cut short is truncated.  A refused read gives valid_substitute, as
-    // read_gated does.  Complexity: O(encoded_size_v<T>).
-    template <::fixy::Decodable T>
-    [[nodiscard]] T read_image(T const& valid_substitute) {
+    // The value that parse gives from a record of the Protocol family, as an
+    // Option of the value, and the record comes from its image.  decode refuses
+    // a bool byte other than 0 and 1, a value that names no enumerator and a pad
+    // byte that is not zero.  A record that decode or parse refuses is refused
+    // as field_out_of_range, and an image cut short is truncated.  A refused
+    // read gives valid_substitute, as read_gated does.
+    //
+    // parse takes the record by reference, in the place where decode built it.
+    // A copy of the record would go through the frame: narrow stores of its
+    // small fields, and then wide loads that wait for them.
+    // Complexity: O(encoded_size_v<T>), and the cost of parse.
+    template <::fixy::Decodable T, typename Value, typename Parse>
+    [[nodiscard]] Value read_parsed_image(Parse parse, Value const& valid_substitute) {
         constexpr size_t bytes = ::fixy::encoded_size_v<T>;
         return image.template window<bytes>(pos).match(
-            [this, &valid_substitute](::fixy::View<const std::byte, bytes> window) noexcept {
+            [this, parse, &valid_substitute](::fixy::View<const std::byte, bytes> window) noexcept {
                 pos += bytes;
-                return ::fixy::decode<T>(window).match([](T value) noexcept { return value; },
-                                                       [this, &valid_substitute](::fixy::DecodeFault) noexcept {
-                                                           refuse(LoadError::field_out_of_range);
-                                                           return valid_substitute;
-                                                       });
+                ::fixy::Result<T, ::fixy::DecodeFault> const record = ::fixy::decode<T>(window);
+                return record
+                    .match([parse](T const& fields) noexcept { return parse(fields); },
+                           [](::fixy::DecodeFault const&) noexcept { return ::fixy::Option<Value>{::fixy::none}; })
+                    .match([](Value value) noexcept { return value; },
+                           [this, &valid_substitute] noexcept {
+                               refuse(LoadError::field_out_of_range);
+                               return valid_substitute;
+                           });
             },
             [this, &valid_substitute] noexcept {
                 refuse(LoadError::truncated);
                 return valid_substitute;
             });
+    }
+
+    // A record of the Protocol family from its image, with the refusals of
+    // read_parsed_image.  Complexity: O(encoded_size_v<T>).
+    template <::fixy::Decodable T>
+    [[nodiscard]] T read_image(T const& valid_substitute) {
+        return read_parsed_image<T>([](T const& record) noexcept { return ::fixy::Option<T>::some(record); },
+                                    valid_substitute);
     }
 
     [[nodiscard]] size_t remaining() const noexcept { return (pos <= image.size()) ? (image.size() - pos) : 0; }
@@ -479,11 +497,11 @@ inline void write_meta(Sink& w, const TensorMeta& m) {
 // and the parse that follows it is discarded.  The descriptor has no data
 // pointer and no grad_fn.
 inline TensorMeta read_meta(Reader& r) {
-    const UncheckedTensorMeta fields = r.read_image(UncheckedTensorMeta{});
-    ::fixy::Option<TensorMeta> meta = decode_tensor_meta(fields, ::fixy::Option<TensorDataKey>{::fixy::none});
-    if (meta.is_none()) [[unlikely]]
-        r.refuse(LoadError::field_out_of_range);
-    return std::move(meta).value_or(TensorMeta{});
+    return r.read_parsed_image<UncheckedTensorMeta>(
+        [](UncheckedTensorMeta const& fields) noexcept {
+            return decode_tensor_meta(fields, ::fixy::Option<TensorDataKey>{::fixy::none});
+        },
+        TensorMeta{});
 }
 
 // A plan slot and a guard go on the wire as their images of the Protocol

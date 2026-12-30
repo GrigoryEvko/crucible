@@ -5,8 +5,10 @@
 // of a hot path, so its frame is the frame of that path where a caller
 // inlines it.
 
+#include <crucible/Serialize.h>
 #include <crucible/Vigil.h>
 
+#include <cstddef>
 #include <cstdint>
 
 namespace crucible::shape {
@@ -37,7 +39,24 @@ built_frame_probe(VigilOpNest const& nest, RecordedOpSource<2, EntryBuildOfProbe
     return Vigil::dispatch_built_op(nest, source);
 }
 
-// A step that the optimizer cannot see into, for the control below.
+// One read of a tensor descriptor from the image of a region.
+[[gnu::used, gnu::noinline]] static TensorMeta meta_read_probe(detail_ser::Reader& reader) {
+    return detail_ser::read_meta(reader);
+}
+
+// The control of a leaf.  The index comes from outside, so the copy of the array stands in
+// the frame.
+[[gnu::used, gnu::noinline]] static std::uint64_t array_frame_control(::fixy::FixedArray<std::uint64_t, 8> const& words,
+                                                                      std::uint64_t place) noexcept {
+    ::fixy::FixedArray<std::uint64_t, 8> kept = words;
+    kept.set(::fixy::Index<8>::check(place % 8).expect("the remainder is less than 8"), place);
+    std::uint64_t sum = 0;
+    for (std::uint64_t const word : kept.view())
+        sum = sum * 3 + word;
+    return sum;
+}
+
+// A step that the optimizer cannot see into, for the controls below.
 [[gnu::noipa]] static std::uint64_t opaque_step(std::uint64_t value) noexcept { return value + 1; }
 
 // The control of the check.  Each argument stays live across a call, so the
