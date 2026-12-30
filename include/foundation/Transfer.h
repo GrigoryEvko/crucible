@@ -468,9 +468,9 @@ struct synchronized final {};
 // A class that two threads can write, but whose state shows no body what a sibling did.
 // Its doors keep two facts.  A door that shows what another thread did takes the tag of
 // Nondet.  A door that waits runs the work that it waits for, so its wait ends when that
-// work ends.  Limit: the door does not ask that work.  Two grains of a loop of a worker of
-// a PoolHost can wait for each other, and some parts that each do so can hold each member
-// of the pool for ever.
+// work ends.  That work ends, because the bodies that such a door runs cannot wait for
+// each other: a PoolHost takes each half and each grain through rule 13 of
+// foundation/Closure.h.
 // first_shared_cell and first_writable_cell pass such a class for a body with no tag of
 // Nondet.
 // Only a class of the base states the mark, and a class outside it stops the build.

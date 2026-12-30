@@ -168,7 +168,10 @@ void test_a_small_run_wakes_one_helper() {
                 }
             };
             bool const is_complete =
-                caller.for_each_grain(scope, ::foundation::core::GrainPlan<1>{::fixy::ElementCount{2}}, grain).is_ok();
+                caller
+                    .for_each_waiting_grain(kTestRunner, "grain 0 waits until a helper runs grain 1", scope,
+                                            ::foundation::core::GrainPlan<1>{::fixy::ElementCount{2}}, grain)
+                    .is_ok();
             CRUCIBLE_FATAL_INVARIANT(is_complete);
         });
     std::uint64_t const join_wakes = count_wakes_of_small_runs(*host, join_with_a_helper);

@@ -127,10 +127,8 @@
 //     foundation/Sharded.h, and it runs a loop of its own on a PoolHost, also on
 //     the host of the outer loop.  The loops give their body no context, and a
 //     capture of one is refused, so the inner loop names a context of namespace
-//     scope.  Limit: the gate does not ask the work that a body gives to the
-//     host.  Two halves of a join there can wait for each other, and so can two
-//     grains of a loop of a worker.  Some parts that each do so can hold each
-//     seat, so the loop never ends.
+//     scope.  The work that a body gives to the host takes the same rule there,
+//     at the joins and at the loops of the grains of fixy/concurrent/WorkerPool.h.
 //     A loop of waiting parts admits each such body.  That body counts
 //     on its siblings, so a loop never gives it fewer parts than the call
 //     states.  The call of a loop of shards states their count, and each waiting
@@ -239,10 +237,9 @@
 //     dies for a set that the memory feeds.  Range r holds the grains
 //     [shard_start(grains, W, r), shard_start(grains, W, r + 1)).  A waiting
 //     part runs its range as one span.  Independent parts run one call of the
-//     W ranges on the host
-//     (for_each_span of fixy/concurrent/WorkerPool.h), whose members take
-//     spans of whole grains: the owner of a range from its front, each other
-//     member from its back.  Each grain writes the slot of its own index, so
+//     W ranges on the host (the grains of fixy/concurrent/WorkerPool.h), whose
+//     members take spans of whole grains: the owner of a range from its front,
+//     each other member from its back.  Each grain writes the slot of its own index, so
 //     the member of a span changes no bit of a result.
 //
 //     The check comes first, one time for each call, on the calling thread,
@@ -2102,8 +2099,7 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
                              ::fixy::concurrent::CallShape shape) noexcept {
         using Worker = typename Parts::Worker;
         worker_frame_<Loop> const base{&loop, 0, shape.most_ranges.raw()};
-        bool const has_run = parts.run(ctx, [&base, shape](Worker& caller) noexcept {
-            ::fixy::concurrent::TaskScope scope{};
+        static_cast<void>(parts.run(ctx, [&base, shape](Worker& caller) noexcept {
             // Grain w is the work of worker w of the loop.
             auto const work = [&base](Worker& /*worker*/, ::fixy::concurrent::GrainSpan span) noexcept {
                 for (std::size_t grain = span.first().raw(); grain < span.end().raw(); ++grain) {
@@ -2112,12 +2108,9 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
                     Work(frame);
                 }
             };
-            return caller
-                .for_each_span(scope, ::foundation::core::GrainPlan<1>{::foundation::core::ElementCount{base.threads}},
-                               shape, work)
-                .is_ok();
-        });
-        CRUCIBLE_FATAL_INVARIANT(has_run);
+            caller.run_spans_(::foundation::core::GrainPlan<1>{::foundation::core::ElementCount{base.threads}}, shape,
+                              work);
+        }));
     }
 
     // Runs the N parts of one loop on workers, and gives true when the
@@ -2668,17 +2661,13 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
     static void run_spans_on_host_(Ctx const& ctx, Parts const& parts, Loop const& loop,
                                    ::fixy::concurrent::CallShape shape) noexcept {
         using Worker = typename Parts::Worker;
-        bool const has_run = parts.run(ctx, [&loop, shape](Worker& caller) noexcept {
-            ::fixy::concurrent::TaskScope scope{};
+        static_cast<void>(parts.run(ctx, [&loop, shape](Worker& caller) noexcept {
             auto const each = [&loop](Worker& /*worker*/, ::fixy::concurrent::GrainSpan span) noexcept {
                 run_span_(loop, span.first().raw(), span.end().raw());
             };
-            return caller
-                .for_each_span(scope, ::foundation::core::GrainPlan<1>{::foundation::core::ElementCount{loop.grains}},
-                               shape, each)
-                .is_ok();
-        });
-        CRUCIBLE_FATAL_INVARIANT(has_run);
+            caller.run_spans_(::foundation::core::GrainPlan<1>{::foundation::core::ElementCount{loop.grains}}, shape,
+                              each);
+        }));
     }
 
     // The span of the units [first, end) of a loop of cuts (design note 8): a

@@ -28,10 +28,20 @@ static_assert(alignof(Frame) == 64);
 // stays in the worker, and the mark keeps_own_borrows{} is right.
 using Worker = PoolWorker<2, 1>;
 inline constexpr ::foundation::core::TextView worker_names{
-    "Pool PoolWorker operator= index join join_waiting_halves for_each_grain reduce_grains "
-    "for_each_span"};
+    "Pool PoolWorker operator= index join join_waiting_halves for_each_grain for_each_waiting_grain map_grains "
+    "reduce_grains for_each_waiting_span"};
 CRUCIBLE_CLOSED_SURFACE(worker_names, Worker);
 static_assert(::foundation::core::detail::type_parts_v<Worker>.keeps_own_borrows);
+
+// A map gives an object.  A body of a grain gives nothing, or a Result of Unit.
+using Grain = ::foundation::core::GrainId;
+static_assert(GrainMap<int (*)(Worker&, Grain) noexcept, Worker>);
+static_assert(!GrainMap<int const& (*)(Worker&, Grain) noexcept, Worker>);
+static_assert(!GrainMap<void (*)(Worker&, Grain) noexcept, Worker>);
+static_assert(GrainBody<void (*)(Worker&, Grain) noexcept, Worker>);
+static_assert(
+    GrainBody<::foundation::core::Result<::foundation::core::Unit, Cancelled> (*)(Worker&, Grain) noexcept, Worker>);
+static_assert(!GrainBody<::foundation::core::Result<int, Cancelled> (*)(Worker&, Grain) noexcept, Worker>);
 
 // So a body of a frame door can take the worker, and a cell that can keep a borrow stays
 // refused beside it.

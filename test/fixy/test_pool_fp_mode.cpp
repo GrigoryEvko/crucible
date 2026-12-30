@@ -103,7 +103,10 @@ constexpr std::uint32_t kNoMode = ~std::uint32_t{0};
             static_cast<void>(others.fetch_add_acq_rel(1));
         }
     };
-    bool const is_complete = caller.for_each_grain(scope, core::GrainPlan<1>{::fixy::ElementCount{16}}, grain).is_ok();
+    bool const is_complete = caller
+                                 .for_each_waiting_grain(kTest, "grain 0 waits until another member ran a grain", scope,
+                                                         core::GrainPlan<1>{::fixy::ElementCount{16}}, grain)
+                                 .is_ok();
     return is_complete && wrong.load_acquire() == 0;
 }
 

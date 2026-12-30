@@ -117,31 +117,26 @@ void test_each_part_moves_the_key() {
 constexpr std::size_t kElements = 20000;
 
 // The words of a random kernel over kElements elements on a pool of count
-// workers: grain g writes word(g) into slot g.
+// workers: grain g gives word(g).
 [[nodiscard]] std::uint64_t kernel_digest_of_pool(std::size_t count) noexcept {
     cc::WorkerPlan<kMostWorkers> const plan = cc::WorkerPlan<kMostWorkers>::flat(
         cc::WorkerCount{::fixy::narrow<std::uint32_t>(count).expect("a count of at most 64")});
-    ::fixy::FixedArray<core::Atomic<std::uint32_t>, kElements> slots{};
-    core::RandomStream const stream = golden_stream();
-    bool const is_complete =
-        cc::run_worker_pool<kMostWorkers>(
-            PoolCtx{eff::testing::bg()}, ::fixy::thread::ThreadOptions{}, plan,
-            [&slots, stream](Worker& caller) noexcept {
-                cc::TaskScope scope{};
-                auto const draw = [&slots, stream](Worker& /*worker*/, core::GrainId grain) noexcept {
-                    std::uint32_t const word = stream.word(core::RandomElement{grain.raw()});
-                    slots.with_element(
-                        ::fixy::Index<kElements>::check(grain.raw()).expect("a grain of the plan"),
-                        [word](core::Atomic<std::uint32_t>& slot) noexcept { slot.store_release(word); });
-                };
-                return caller.for_each_grain(scope, core::GrainPlan<1>{::fixy::ElementCount{kElements}}, draw).is_ok();
-            })
+    auto const draw = [stream = golden_stream()](Worker&, core::GrainId grain) noexcept {
+        return stream.word(core::RandomElement{grain.raw()});
+    };
+    auto const draw_each = [&draw](Worker& caller) noexcept {
+        cc::TaskScope const scope{};
+        return caller
+            .map_grains(eff::testing::test().alloc, scope, core::GrainPlan<1>{::fixy::ElementCount{kElements}}, draw)
+            .expect("a loop with no cancel ends");
+    };
+    ::fixy::HeapArray<std::uint32_t> const words =
+        cc::run_worker_pool<kMostWorkers>(PoolCtx{eff::testing::bg()}, ::fixy::thread::ThreadOptions{}, plan, draw_each)
             .expect("the test starts the workers of the pool");
-    CRUCIBLE_FATAL_INVARIANT(is_complete);
+    CRUCIBLE_FATAL_INVARIANT(words.size() == kElements);
     std::uint64_t digest = 0xCBF29CE484222325ULL;
-    for (::fixy::Index<kElements> const at : core::IndexRange<kElements>{}) {
-        digest = (digest ^ slots.at(at).load_acquire()) * 0x00000100000001B3ULL;
-    }
+    for (std::uint32_t const word : words)
+        digest = (digest ^ word) * 0x00000100000001B3ULL;
     return digest;
 }
 

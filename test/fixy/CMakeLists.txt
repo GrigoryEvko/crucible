@@ -7359,6 +7359,17 @@ fixy_neg_compile_test(neg_pool_grain_writes_a_plain_int
 fixy_neg_compile_test(neg_pool_reduce_map_writes_a_plain_int
   "static assertion failed: reduce_grains: the body captures .written."
   "a write through this reference that is not const races")
+# One member can run each grain of a loop in order.  So a body that can write an object on
+# which another grain can wait is refused, and the message names the value of the body.
+fixy_neg_compile_test(neg_pool_grain_waits_for_a_sibling
+  "static assertion failed: for_each_grain: the body captures .started.*a body that waits there for a sibling never ends"
+  "Give a count or a sum back as the value of the body")
+fixy_neg_compile_test(neg_pool_grain_cancels_its_scope
+  "static assertion failed: for_each_grain: the body captures .scope. .field __scope, type fixy::concurrent::TaskScope&"
+  "The first part that refuses it: fixy::AtomicMonotonic")
+fixy_neg_compile_test(neg_pool_map_grains_waits_for_a_sibling
+  "static assertion failed: map_grains: the body captures .turns.*a body that waits there for a sibling never ends"
+  "Give a count or a sum back as the value of the body")
 # A joiner can sleep and can help with a job of another caller.  So no body under a lock
 # reaches a worker or a host, and no kernel reaches one by a capture or by an argument.
 fixy_neg_compile_test(neg_locked_body_joins_on_a_worker
@@ -7380,8 +7391,19 @@ fixy_neg_compile_test(neg_lazy_build_joins_on_a_worker
 fixy_neg_compile_test(neg_once_body_joins_on_a_worker
   "use of deleted function .void fixy::handle::Once::call\\("
   "the body of a gate that runs one time reaches no worker and no host of a pool")
-# One member can run each grain of a reduce in order.  So a map that can write an object on
-# which another map can wait is refused, and the message names the value of the map.
+# Only the runner of the loops of Spawn.h reaches the private spans of a worker, and no
+# other file defines a class of its name.
+fixy_neg_compile_test(neg_pool_worker_forged_loop_runner
+  "neg_pool_worker_forged_loop_runner\\.cpp:[0-9]+:[0-9]+: error: this file declares .fixy::spawn::ParallelForRunner. in a namespace of the base, outside the base"
+  "declare the entity in a namespace of this file")
+# Only a test runs grains that wait for each other, and only a test states the shape of a
+# call.
+fixy_neg_compile_test(neg_pool_waiting_grain_without_the_test_atom
+  "no matching function for call to .*for_each_waiting_grain"
+  "CtxRunsRawProbes<TestCtx>")
+fixy_neg_compile_test(neg_pool_waiting_span_without_the_test_atom
+  "no matching function for call to .*for_each_waiting_span"
+  "CtxRunsRawProbes<TestCtx>")
 fixy_neg_compile_test(neg_pool_reduce_map_waits_for_a_sibling
   "static assertion failed: reduce_grains: the body captures .started.*a body that waits there for a sibling never ends"
   "Give a count or a sum back as the value of the body")
@@ -7398,13 +7420,13 @@ fixy_neg_compile_test(neg_pool_join_far_half_stores_a_ref
   "static assertion failed: join: the body captures .cell."
   "The body can store a borrow of its own frame in this object")
 fixy_neg_compile_test(neg_pool_grain_stores_a_ref
-  "static assertion failed: for_each_grain: the body captures .cell."
+  "static assertion failed: for_each_waiting_grain: the body captures .cell."
   "The body can store a borrow of its own frame in this object")
 fixy_neg_compile_test(neg_pool_named_grain_keeps_a_ref
-  "static assertion failed: for_each_grain: the body captures .kept."
+  "static assertion failed: for_each_waiting_grain: the body captures .kept."
   "The body can store a borrow of its own frame in this object")
 fixy_neg_compile_test(neg_pool_span_stores_a_ref
-  "static assertion failed: for_each_span: the body captures .cell."
+  "static assertion failed: for_each_waiting_span: the body captures .cell."
   "The body can store a borrow of its own frame in this object")
 # A cell that a map can write is also one on which a sibling can wait.  So the map gets the
 # reason of rule 13, which comes before rule 11.
@@ -7469,10 +7491,32 @@ fixy_neg_compile_test(neg_pool_join_half_cancels_the_shared_scope
 fixy_neg_compile_test(neg_pool_join_waiting_halves_without_the_test_atom
   "no matching function for call to .*join_waiting_halves"
   "CtxRunsRawProbes<TestCtx>")
-# A loop of grains gives no value, so a body of a grain that gives one fails GrainBody.
+# for_each_grain gives no value, so a body of a grain that gives one fails GrainBody.  The
+# error of a grain shares a word with the number of the grain.  The value of a map holds no
+# borrow of the frame of another member.
 fixy_neg_compile_test(neg_pool_grain_gives_a_value
   "no matching function for call to .*for_each_grain"
   "GrainBody")
+fixy_neg_compile_test(neg_pool_grain_error_of_eight_bytes
+  "no matching function for call to .*for_each_grain"
+  "required for the satisfaction of .GrainErrorValue<")
+fixy_neg_compile_test(neg_pool_map_grains_gives_a_borrow
+  "no matching function for call to .*map_grains"
+  "JoinedValue")
+# An error and a value cross to the thread of the caller, so neither one belongs to a thread
+# or names an object by a number.
+fixy_neg_compile_test(neg_pool_grain_error_not_sendable
+  "no matching function for call to .*for_each_grain"
+  "required for the satisfaction of .JoinedValue<Error>. \\[with Error = thread_token_rig::SlotOfThread\\]")
+fixy_neg_compile_test(neg_pool_grain_error_thread_bound
+  "no matching function for call to .*map_grains"
+  "required for the satisfaction of .JoinedValue<Error>. \\[with Error = thread_token_rig::BoundSlot\\]")
+fixy_neg_compile_test(neg_pool_grain_error_refers_by_number
+  "no matching function for call to .*for_each_grain"
+  "required for the satisfaction of .JoinedValue<Error>. \\[with Error = thread_token_rig::RowNumber<thread_token_rig::Table>\\]")
+fixy_neg_compile_test(neg_pool_reduce_map_gives_a_slot_of_its_thread
+  "no matching function for call to .*reduce_grains"
+  "JoinedValue")
 # Each class makes a proof of its own, so the key of an Owner tells nothing of a
 # body.  Only a frame of a pool publishes a job.
 fixy_neg_compile_test(neg_job_frame_publishes_a_body_of_its_caller
@@ -7561,6 +7605,10 @@ set_tests_properties(test_pool_spread PROPERTIES PROCESSORS 9)
 fixy_test(test_pool_wakes)
 set_tests_properties(test_pool_wakes PROPERTIES PROCESSORS 8)
 
+# test_grain_results lets many grains fail on 1, 2, 7 and 64 workers, and reads the error
+# of each loop and the values of the grains.
+fixy_test(test_grain_results)
+set_tests_properties(test_grain_results PROPERTIES PROCESSORS 16)
 # test_pool_fp_mode reads the floating-point mode of the halves and the grains
 # that other members of a pool run, for callers under a flush of subnormal
 # values and another rounding.

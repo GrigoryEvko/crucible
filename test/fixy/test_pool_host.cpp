@@ -125,20 +125,26 @@ void test_nested_work_runs_on_the_worker_of_the_grain() {
     constexpr std::size_t kGrains = 16;
     constexpr std::uint64_t kLeaves = 987;  // fib(16): the leaves of the tree of 15
     ::fixy::Box<Host> const host = mint_host(4);
-    Atomic<std::uint64_t> leaves{0};
     RunCtx const ctx{eff::testing::bg()};
-    bool const is_complete = host->run(ctx, [&leaves](Worker& caller) noexcept {
-        cc::TaskScope scope{};
-        auto const grain = [&leaves](Worker& worker, ::foundation::core::GrainId /*grain*/) noexcept {
-            static_cast<void>(leaves.fetch_add_acq_rel(count_fib_leaves(worker, 15)));
-        };
-        return caller.for_each_grain(scope, ::foundation::core::GrainPlan<1>{::fixy::ElementCount{kGrains}}, grain)
-            .is_ok();
+    ::fixy::HeapArray<std::uint64_t> const leaves = host->run(ctx, [](Worker& caller) noexcept {
+        cc::TaskScope const scope{};
+        return caller
+            .map_grains(
+                eff::testing::test().alloc, scope, ::foundation::core::GrainPlan<1>{::fixy::ElementCount{kGrains}},
+                [](Worker& worker, ::foundation::core::GrainId) noexcept { return count_fib_leaves(worker, 15); })
+            .expect("a loop with no cancel ends");
     });
-    CRUCIBLE_FATAL_INVARIANT(is_complete && leaves.load_acquire() == kGrains * kLeaves);
+    CRUCIBLE_FATAL_INVARIANT(leaves.size() == kGrains);
+    for (std::uint64_t const counted : leaves)
+        CRUCIBLE_FATAL_INVARIANT(counted == kLeaves);
     ::fixy::check::pass(kTestRunner, "  {} grains each join a tree of {} leaves on the worker of the grain\n", kGrains,
                         kLeaves);
 }
+
+// The error of a grain whose nested run gave another count.
+enum class WrongCount : std::uint8_t {
+    of_the_nested_run,
+};
 
 // Each grain of a run makes a second run on the same host.  On a host of
 // four slots some nested runs claim a slot, and the others run alone.
@@ -153,21 +159,22 @@ template <std::size_t Slots>
                                                 flat_plan(workers))
             .expect("the test starts each seat of the host");
     NestedHost const& shared = *host;
-    Atomic<std::uint64_t> mismatches{0};
     RunCtx const ctx{eff::testing::bg()};
-    bool const is_complete = shared.run(ctx, [&shared, &mismatches](NestedWorker& caller) noexcept {
-        cc::TaskScope scope{};
-        auto const grain = [&shared, &mismatches](NestedWorker& /*worker*/,
-                                                  ::foundation::core::GrainId /*grain*/) noexcept {
+    // A grain fails with the wrong count of its nested run.
+    return shared.run(ctx, [&shared](NestedWorker& caller) noexcept {
+        cc::TaskScope const scope{};
+        auto const grain =
+            [&shared](NestedWorker&,
+                      ::foundation::core::GrainId) noexcept -> ::fixy::Result<::foundation::core::Unit, WrongCount> {
             RunCtx const inner{eff::testing::bg()};
             std::uint64_t const counted =
                 shared.run(inner, [](NestedWorker& visitor) noexcept { return count_fib_leaves(visitor, 15); });
-            if (counted != kLeaves) static_cast<void>(mismatches.fetch_add_acq_rel(1));
+            if (counted != kLeaves) return ::fixy::err(WrongCount::of_the_nested_run);
+            return ::foundation::core::Unit{};
         };
         return caller.for_each_grain(scope, ::foundation::core::GrainPlan<1>{::fixy::ElementCount{kGrains}}, grain)
             .is_ok();
     });
-    return is_complete && mismatches.load_acquire() == 0;
 }
 
 void test_a_nested_run_ends() {
@@ -337,6 +344,13 @@ using MaskCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>>;
         .expect("the process has a CPU that the probe saw online");
 }
 
+// The mask of the thread that ran a grain.
+enum class SeatMask : std::uint8_t {
+    of_no_seat,
+    of_the_plan,
+    other,
+};
+
 // Each seat of a host on the plan of this host has the mask of the plan, which holds
 // its core, and a reduce through the host gives the bits of the scoped pool.  Each
 // grain joins a tree, so the seats steal, and a grain that a seat runs reads the
@@ -348,17 +362,14 @@ void test_each_seat_has_its_mask_of_the_plan() {
     ::fixy::Box<Host> const host =
         cc::mint_pool_host<kMostWorkers, kSlots>(PoolCtx{eff::testing::bg()}, ::fixy::thread::ThreadOptions{}, plan)
             .expect("the test starts each seat with its mask of the plan");
-    Atomic<std::uint64_t> on_seats{0};
-    Atomic<std::uint64_t> mismatches{0};
     RunCtx const ctx{eff::testing::bg()};
-    bool const is_complete = host->run(ctx, [&plan, &on_seats, &mismatches](Worker& caller) noexcept {
-        cc::TaskScope scope{};
-        auto const grain = [&plan, &on_seats, &mismatches](Worker& worker,
-                                                           ::foundation::core::GrainId /*grain*/) noexcept {
+    ::fixy::HeapArray<SeatMask> const masks = host->run(ctx, [&plan](Worker& caller) noexcept {
+        cc::TaskScope const scope{};
+        auto const grain = [&plan](Worker& worker, ::foundation::core::GrainId) noexcept {
             // The joins give the other seats a part of the work.
             static_cast<void>(count_fib_leaves(worker, 12));
             std::uint32_t const member = worker.index(kSnapshot);
-            if (member >= plan.count()) return;
+            if (member >= plan.count()) return SeatMask::of_no_seat;
             MaskCtx const reader{eff::testing::bg()};
             ::fixy::topology::AffinityMask const mask =
                 ::fixy::sched::read_affinity(reader,
@@ -369,17 +380,23 @@ void test_each_seat_has_its_mask_of_the_plan() {
                     return mask.holds(cpu);
                 });
             bool const is_of_the_plan = plan.mask_of(cc::RosterWorker{member}) == ::fixy::some(mask);
-            static_cast<void>(on_seats.fetch_add_acq_rel(1));
-            if (!holds_its_core || !is_of_the_plan) static_cast<void>(mismatches.fetch_add_acq_rel(1));
+            return holds_its_core && is_of_the_plan ? SeatMask::of_the_plan : SeatMask::other;
         };
-        return caller.for_each_grain(scope, ::foundation::core::GrainPlan<1>{::fixy::ElementCount{kGrains}}, grain)
-            .is_ok();
+        return caller
+            .map_grains(eff::testing::test().alloc, scope,
+                        ::foundation::core::GrainPlan<1>{::fixy::ElementCount{kGrains}}, grain)
+            .expect("a loop with no cancel ends");
     });
+    std::uint64_t on_seats = 0;
+    for (SeatMask const mask : masks) {
+        CRUCIBLE_FATAL_INVARIANT(mask != SeatMask::other);
+        if (mask == SeatMask::of_the_plan) ++on_seats;
+    }
     double const sum = host->run(ctx, [](Worker& caller) noexcept { return reduce_grains(caller); });
     bool const has_the_bits = ::fixy::bit_cast<std::uint64_t>(sum) == reduce_bits_of_scoped_pool();
-    CRUCIBLE_FATAL_INVARIANT(is_complete && has_the_bits && mismatches.load_acquire() == 0);
+    CRUCIBLE_FATAL_INVARIANT(masks.size() == kGrains && has_the_bits);
     ::fixy::check::pass(kTestRunner, "  {} grains of {} ran on the seats of a plan of {} workers, each with its mask\n",
-                        on_seats.load_acquire(), kGrains, plan.count());
+                        on_seats, kGrains, plan.count());
 }
 
 // The pauses of the long jobs of a round of a parked joiner: far more than the

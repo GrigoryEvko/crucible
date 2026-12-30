@@ -130,6 +130,9 @@ using PoolCtx =
              eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
 
 constexpr std::size_t kMostSeats = 223;
+
+// The context of the doors that take the shape of a call from a test.
+constexpr ::fixy::TestRunnerCtx kTestRunner{eff::testing::test()};
 using Host = cc::PoolHost<kMostSeats, 1>;
 using Worker = cc::PoolWorker<kMostSeats, 1>;
 
@@ -440,7 +443,10 @@ void add_compute_rows(MemberCount members, bench::Spread const& spread, double i
     auto const run_grains = [&host, &ctx, grains](cc::CallShape shape, auto const& body) noexcept {
         bool const has_ended = host->run(ctx, [&body, shape, grains](Worker& caller) noexcept {
             cc::TaskScope scope{};
-            return caller.for_each_span(scope, GrainPlan<1>{::fixy::ElementCount{grains}}, shape, body).is_ok();
+            return caller
+                .for_each_waiting_span(kTestRunner, "the row states the ranges of the call itself", scope,
+                                       GrainPlan<1>{::fixy::ElementCount{grains}}, shape, body)
+                .is_ok();
         });
         bench::do_not_optimize(has_ended);
     };
@@ -503,7 +509,10 @@ void add_walk_row(MemberCount members, bench::Spread const& spread, WalkKind con
         measure_row(row_name(members, kind.name), spread, kind.samples, [&host, &ctx, &walk, each, grains]() noexcept {
             bool const has_ended = host->run(ctx, [&walk, each, grains](Worker& caller) noexcept {
                 cc::TaskScope scope{};
-                return caller.for_each_span(scope, GrainPlan<1>{::fixy::ElementCount{grains}}, each, walk).is_ok();
+                return caller
+                    .for_each_waiting_span(kTestRunner, "the row states the ranges of the call itself", scope,
+                                           GrainPlan<1>{::fixy::ElementCount{grains}}, each, walk)
+                    .is_ok();
             });
             bench::do_not_optimize(has_ended);
         });
@@ -561,7 +570,10 @@ void add_gap_rows(MemberCount members, bench::Spread const& spread, double alone
             std::uint64_t const started_ns = bench::detail::read_monotonic_ns();
             bool const has_ended = host->run(ctx, [&walk, each, grains](Worker& caller) noexcept {
                 cc::TaskScope scope{};
-                return caller.for_each_span(scope, GrainPlan<1>{::fixy::ElementCount{grains}}, each, walk).is_ok();
+                return caller
+                    .for_each_waiting_span(kTestRunner, "the row states the ranges of the call itself", scope,
+                                           GrainPlan<1>{::fixy::ElementCount{grains}}, each, walk)
+                    .is_ok();
             });
             std::uint64_t const ended_ns = bench::detail::read_monotonic_ns();
             bench::do_not_optimize(has_ended);
@@ -620,8 +632,7 @@ void run_order_arm(PoolCtx const& ctx, Host const& host, OrderArm const& arm, ::
                    ::fixy::HeapArray<float>& slots) noexcept {
     arm.shape.match(
         [&ctx, &host, part, &slots](cc::CallShape shape) noexcept {
-            ::fixy::TestRunnerCtx const runner{eff::testing::test()};
-            run_order_loop<Kind>(ctx, ::fixy::spawn::independent_parts_of_shape(runner, host, shape), part, slots);
+            run_order_loop<Kind>(ctx, ::fixy::spawn::independent_parts_of_shape(kTestRunner, host, shape), part, slots);
         },
         [&ctx, &host, part, &slots]() noexcept {
             run_order_loop<Kind>(ctx, ::fixy::spawn::independent_parts(host), part, slots);

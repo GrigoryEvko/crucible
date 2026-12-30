@@ -166,10 +166,8 @@
 //     table, shows nothing of it.  The numbers of the slot blocks do: a SlotOffset and a
 //     StaticSlotCell of foundation/SlotCell.h, the only ways to a cell there, state
 //     synchronized{}.
-//     They also do not ask the grains that a body gives to a PoolHost.  Two grains of a
-//     loop of a worker there can wait for each other.  Such work in each of some bodies
-//     can hold each member of the pool, so none of them ends.  Two halves of a join there
-//     take rule 13 (join_half_policy of fixy/concurrent/ErasedJob.h).
+//     The work that a body gives to a PoolHost takes rule 13 at its own doors
+//     (join_half_policy and pool_grain_policy of fixy/concurrent/ErasedJob.h).
 //     The properties are those of foundation/Transfer.h.
 //
 // Cost

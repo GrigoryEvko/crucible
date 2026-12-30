@@ -4,6 +4,8 @@
 // reads the cell after the frame of the grain ended.  Only post_and_wait makes a link of
 // an object, so the maker is private.
 
+#include <fixy/Ctx.h>
+
 #include "../marked_link_rig.h"
 
 namespace links = marked_link_rig;
@@ -17,8 +19,11 @@ int main() {
             rig::SharedNumber const local{};
             cell.store_release(links::Link::of_(local));
         };
-        static_cast<void>(
-            caller.for_each_grain(scope, rig::core::GrainPlan<1>{::fixy::ElementCount{4}}, grain).is_ok());
+        static_cast<void>(caller
+                              .for_each_waiting_grain(::fixy::TestRunnerCtx{rig::eff::testing::test()},
+                                                      "each grain writes the cell of the caller", scope,
+                                                      rig::core::GrainPlan<1>{::fixy::ElementCount{4}}, grain)
+                              .is_ok());
         CRUCIBLE_FATAL_INVARIANT(links::number_of(cell.load_acquire()) == 7);
     });
 }

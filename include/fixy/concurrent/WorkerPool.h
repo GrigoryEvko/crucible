@@ -19,16 +19,22 @@
 //   worker.for_each_grain(scope, plan, body)
 //                       runs body(worker, grain) one time for each grain of
 //                       the plan, with the worker that runs the grain, so a
-//                       grain runs its own joins and loops on that worker
+//                       grain runs its own joins and loops on that worker.  A
+//                       grain can fail, and the loop then gives the error of
+//                       the lowest failed grain
+//   worker.map_grains(alloc, scope, plan, map)
+//                       the values of map(worker, grain) in grain order
 //   worker.reduce_grains<MaxGrains>(scope, plan, map, combine)
 //                       the tree of map(grain) over the grains in grain order
-//   worker.for_each_span(scope, plan, shape, body)
+//   worker.for_each_waiting_grain(test, reason, scope, plan, body)
+//                       for_each_grain for a test whose grains wait for each
+//                       other
+//   worker.for_each_waiting_span(test, reason, scope, plan, shape, body)
 //                       runs body(worker, span) one time for each span of the
 //                       grains of the plan that a member of one call of the
-//                       shape takes: the door of a loop that cuts its outputs
-//                       at the spans of its grains.  The shape gives the most
-//                       ranges and the order of the members (CallShape of
-//                       fixy/concurrent/RangeCall.h)
+//                       shape takes, for a test that states the shape.  The
+//                       shape gives the most ranges and the order of the
+//                       members (CallShape of fixy/concurrent/RangeCall.h)
 //
 // Join
 //   Child stealing, as rayon does.  Each worker holds a stack of kDepth frame
@@ -72,8 +78,9 @@
 //                 [&scope = std::as_const(scope)](Worker& right) { ... });
 //
 //   Such a half asks the scope, and each loop that it runs takes the scope too.  A
-//   half that cancels the scope does not compile.  A half that must stop its sibling
-//   takes a loop of two grains under the scope (for_each_grain).
+//   half that cancels the scope does not compile.  Two parts where an error of one
+//   stops the other are two grains of a loop, whose bodies can fail (error of a
+//   grain).
 //
 // Wait of a joiner
 //   The joiner helps while the latch is closed, and it spins for kJoinSpin
@@ -98,7 +105,7 @@
 //   last one.
 //
 // Grains
-//   for_each_grain and reduce_grains run one call of ranges
+//   Each loop of the grains runs one call of ranges
 //   (fixy/concurrent/RangeCall.h).  The call cuts its grains into one
 //   contiguous range for each member that can take one, at most one for each
 //   grain, by shard_start of foundation/core/Arithmetic.h.  The caller runs
@@ -107,7 +114,7 @@
 //   (wake_one of fixy/concurrent/SleepRoster.h).  The map of a worker is its
 //   steal order, and the map of a caller slot is the workers from the first
 //   worker of the slot (first_worker_of_slot of fixy/concurrent/WorkerPlan.h).
-//   A call of for_each_span with MemberOrder::spread takes the workers in the
+//   A call whose shape has MemberOrder::spread takes the workers in the
 //   order that spreads it over the dies of the host in place of the near one
 //   (fixy/concurrent/SpreadOrder.h).  A caller slot counts there as the member
 //   at the place of its first worker, because the pool does not know its CPU,
@@ -123,6 +130,26 @@
 //   member and each depth, and the call returns only when each grain ended and
 //   each ticket settled.  A call of one range, and a call of a worker at the
 //   depth of its deque, runs the grains inline in order.
+//
+// Independent grains
+//   One member can run each grain of a call, in order.  So a grain that waits for a
+//   later one never ends, as a half of a join.  Each loop of the grains thus
+//   refuses a body that can write an object that two threads can write (rule 13 of
+//   foundation/Closure.h).  A grain gives its result as its value, through
+//   map_grains or reduce_grains.  A grain that only adds to a count that no sibling
+//   can wait on takes a ShardedTally of foundation/Sharded.h.  A test whose grains
+//   wait on purpose takes for_each_waiting_grain, which asks for a context of Test.
+//
+// Error of a grain
+//   A body of a grain can give a Result.  No member that sees an error starts a grain
+//   with a higher number, and each lower grain still runs.  So the loop gives the error
+//   of the lowest failed grain, which does not depend on the schedule
+//   (fixy/concurrent/GrainResults.h).  No grain reads that another one failed.  A
+//   loop whose body gives no Result has no word of the errors.
+//
+//   The error stops one loop.  A body that runs a loop of its own gives the error of
+//   that loop as its value, so the error goes up through each loop.  A thread that
+//   must stop all loops of a scope cancels the scope, outside of its grains.
 //
 // Tickets of others
 //   A ticket names its call and its range, and not the member that runs it.
@@ -209,7 +236,10 @@
 // Scope
 //   A TaskScope holds one cancel word on its own cache line.  A grain reads
 //   it at its start, so a cancel stops each grain that did not start, and the
-//   loop gives the error Cancelled.
+//   loop gives the error Cancelled.  Cancelled wins over the error of a grain.  A
+//   grain cannot cancel the scope of its loop, because a sibling could wait for
+//   that (the independent grains).  The caller of the run, a second thread or a
+//   timer cancels it.
 //
 // Workers
 //   The pool holds one deque for each worker, and its constructor mints the
@@ -308,22 +338,22 @@
 //   (EndNoChannelOfAnother of foundation/core/ChannelOwner.h).  The workers call
 //   the one object of a body of a grain and of a map at the same time, many
 //   times each, so such a body passes pool_grain_policy, and each value that
-//   it owns is Shareable too.  A map also passes pool_map_policy, which refuses
-//   one that can wait for the map of another grain: a call can run each grain on
-//   one member, in order.  The frame of a half, of a grain and of a map
-//   ends inside the call, so each policy also refuses a body that can keep
-//   a borrow of that frame in an object of its caller (rule 11 of the check).
+//   it owns is Shareable too.  The policy also refuses a body that can wait for
+//   another grain (the independent grains).  The frame of a half, of a grain
+//   and of a map ends inside the call, so each policy also refuses a body that
+//   can keep a borrow of that frame in an object of its caller (rule 11 of the
+//   check).
 //
-//   The claim holds for the doors of the pool and not for each body.  The
-//   closure check admits a body that borrows a shared Atomic, so a grain can
-//   take a turn with a fetch_add of it, and the order of the turns then
-//   depends on the schedule.  Such a body carries a race of its own that the
-//   gate does not see, until a join gives a proof of its end that a read of
-//   such a cell asks for.
+//   A half and a grain write no Atomic of their caller, so the order of the
+//   members gives no value to a program.  The claim holds for the doors of the
+//   pool and not for a thread outside of the call: a body can read an Atomic
+//   through const while such a thread writes it.  The two doors for a test
+//   admit each race.
 
 #include <fixy/Mutation.h>
 #include <fixy/concurrent/ChaseLevDeque.h>
 #include <fixy/concurrent/ErasedJob.h>
+#include <fixy/concurrent/GrainResults.h>
 #include <fixy/concurrent/PairLatch.h>
 #include <fixy/concurrent/RangeCall.h>
 #include <fixy/concurrent/SleepRoster.h>
@@ -364,17 +394,20 @@
 #include <foundation/os/WaitBudget.h>
 #include <foundation/reflect/Instance.h>
 
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <type_traits>
 #include <utility>
 
-namespace fixy::concurrent {
+namespace fixy::spawn {
 
-// The error of a loop whose scope was cancelled (the scope).
-enum class Cancelled : std::uint8_t {
-    by_scope,
-};
+// The runner of the parallel loops, which fixy/concurrent/Spawn.h defines.
+class ParallelForRunner;
+
+}  // namespace fixy::spawn
+
+namespace fixy::concurrent {
 
 // The scope of the work of a loop: one cancel mark on its own cache line.  Only a holder
 // of a scope that is not const can cancel it.  The holder of a const scope asks it, as each
@@ -587,18 +620,34 @@ concept PoolRunBody = ::foundation::linear::LentNothrowCall<Body&, Worker&>
                    && ::foundation::core::FrameResult<::foundation::linear::lent_result_t<Body&, Worker&>,
                                                       ::foundation::brand::DefaultBrand>;
 
-// A body of a grain: it takes the worker that runs the grain and the GrainId
-// of the grain (foundation/core/Reduce.h), and it gives no value, because the
-// loop would drop it.  A grain that has parallel work of its own runs it
-// through that worker, with its join and its loops, and claims no caller
-// slot.  A grain that gives a value is a map of reduce_grains.
+// What a body of a grain gives, for the worker that runs the grain and the GrainId of
+// the grain (foundation/core/Reduce.h).
 template <class Body, class Worker>
-concept GrainBody =
-    ::foundation::linear::LentNothrowCall<Body const&, Worker&, ::foundation::core::GrainId>
-    && std::is_void_v<::foundation::linear::lent_result_t<Body const&, Worker&, ::foundation::core::GrainId>>;
+using grain_given_t = ::foundation::linear::lent_result_t<Body const&, Worker&, ::foundation::core::GrainId>;
+
+// A body of for_each_grain: it takes the worker that runs the grain and the GrainId of
+// the grain, and it gives nothing, or a Result of Unit with a GrainErrorValue
+// (fixy/concurrent/GrainResults.h).  A grain that has parallel work of its own runs it
+// through that worker, with its join and its loops, and claims no caller slot.  A grain
+// that gives a value is a map of map_grains.
+template <class Body, class Worker>
+concept GrainBody = ::foundation::linear::LentNothrowCall<Body const&, Worker&, ::foundation::core::GrainId>
+                 && GrainGiven<grain_given_t<Body, Worker>>
+                 && (std::is_void_v<grain_given_t<Body, Worker>>
+                     || (GivesGrainError<grain_given_t<Body, Worker>>
+                         && std::same_as<grain_value_t<grain_given_t<Body, Worker>>, ::foundation::core::Unit>));
+
+// A map of map_grains: a body of a grain that gives a value, or a Result of a value with
+// a GrainErrorValue.  The value is an object and no reference.  It crosses to the thread of
+// the caller and holds no borrow of the frame of the grain, as the value of a half of a
+// join (JoinedValue of fixy/os/ThreadTasks.h).
+template <class Map, class Worker>
+concept GrainMap = ::foundation::linear::LentNothrowCall<Map const&, Worker&, ::foundation::core::GrainId>
+                && std::is_object_v<grain_given_t<Map, Worker>> && GrainGiven<grain_given_t<Map, Worker>>
+                && ::fixy::thread::detail::JoinedValue<grain_value_t<grain_given_t<Map, Worker>>>;
 
 // A body of a span: it takes the worker that runs the span and the GrainSpan
-// of fixy/concurrent/RangeCall.h, and it gives no value, as a body of a grain.
+// of fixy/concurrent/RangeCall.h, and it gives no value.
 template <class Body, class Worker>
 concept SpanBody = ::foundation::linear::LentNothrowCall<Body const&, Worker&, GrainSpan>
                 && std::is_void_v<::foundation::linear::lent_result_t<Body const&, Worker&, GrainSpan>>;
@@ -615,6 +664,19 @@ concept GrainValue = std::is_trivially_copyable_v<Value> && (sizeof(Value) == 4 
 // The word of the bits of a value of a grain.
 template <GrainValue Value>
 using GrainWord = std::conditional_t<sizeof(Value) == 4, std::uint32_t, std::uint64_t>;
+
+// What a map of reduce_grains gives for a grain.
+template <class Map>
+using reduce_given_t = ::foundation::linear::lent_result_t<Map const&, ::foundation::core::GrainId>;
+
+// A map of reduce_grains: it takes the GrainId of the grain, and it gives a GrainValue, or
+// a Result of one with a GrainErrorValue.  The value crosses to the thread of the caller,
+// so it passes the test of the value of a half (JoinedValue of fixy/os/ThreadTasks.h).
+template <class Map>
+concept ReduceMap = ::foundation::linear::LentNothrowCall<Map const&, ::foundation::core::GrainId>
+                 && !std::is_void_v<reduce_given_t<Map>> && GrainGiven<reduce_given_t<Map>>
+                 && GrainValue<grain_value_t<reduce_given_t<Map>>>
+                 && ::fixy::thread::detail::JoinedValue<grain_value_t<reduce_given_t<Map>>>;
 
 // The worker of one thread of a pool (the workers).  A body of a join or of a
 // pool takes it by reference.  It names the deque of its thread, so it does
@@ -670,91 +732,165 @@ public:
 
     // Runs body(worker, grain) one time for each grain of the plan that
     // starts before a cancel of the scope, with the worker that runs the grain
-    // (the grains, the scope).
+    // (the grains, the scope).  A body that gives a Result stops the grains
+    // above it with its error, and the loop gives the error of the lowest failed
+    // grain (fixy/concurrent/GrainResults.h).  A body that can wait for another
+    // grain is refused (the independent grains).
     template <std::size_t Grain, GrainBody<PoolWorker> Body>
-    [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, Cancelled>
+    [[nodiscard]] loop_result_t<::foundation::core::Unit, grain_given_t<Body, PoolWorker>>
     for_each_grain(TaskScope const& scope, ::foundation::core::GrainPlan<Grain> plan, Body const& body) noexcept {
         ::foundation::linear::lend_kept(body);
-        constexpr ::foundation::closure::ClosureVerdict verdict =
-            ::foundation::closure::check_closure(^^Body const&, pool_grain_policy, "for_each_grain");
+        constexpr ::foundation::closure::ClosureVerdict verdict = grain_verdict_<GrainDoor::ForEachGrain, Body>();
         static_assert(verdict.is_admitted(), verdict);
-        auto const each = [&scope, &body](PoolWorker& worker, GrainSpan span) noexcept {
-            worker.run_span_(scope, span, body);
-        };
-        run_call_(plan.grain_count(), kEachMember, each);
-        if (scope.is_cancelled(nondet_)) return ::foundation::core::err(Cancelled::by_scope);
-        return ::foundation::core::Unit{};
+        return run_grains_(scope, plan.grain_count(), body);
     }
 
-    // Runs body(worker, span) one time for each span of the grains of the
-    // plan that a member of one call of the shape takes (the grains).  The
-    // spans of the call tile the grains of the plan.  The body reads the scope
-    // itself, and the loop gives Cancelled when the scope was cancelled at its
-    // end.
-    template <std::size_t Grain, SpanBody<PoolWorker> Body>
-    [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, Cancelled>
-    for_each_span(TaskScope const& scope, ::foundation::core::GrainPlan<Grain> plan, CallShape shape,
-                  Body const& body) noexcept {
+    // for_each_grain for a test whose grains wait for each other or write an
+    // Atomic of the test, with the reason of the test (the independent grains).
+    // A call whose grains wait ends only when enough members take part, so the
+    // test keeps them free.
+    template <class TestCtx, std::size_t Grain, GrainBody<PoolWorker> Body>
+        requires ::fixy::thread::CtxRunsRawProbes<TestCtx>
+    [[nodiscard]] loop_result_t<::foundation::core::Unit, grain_given_t<Body, PoolWorker>>
+    for_each_waiting_grain(TestCtx const& /*test*/, ::fixy::thread::RawProbeReason /*reason*/, TaskScope const& scope,
+                           ::foundation::core::GrainPlan<Grain> plan, Body const& body) noexcept {
         ::foundation::linear::lend_kept(body);
         constexpr ::foundation::closure::ClosureVerdict verdict =
-            ::foundation::closure::check_closure(^^Body const&, pool_grain_policy, "for_each_span");
+            grain_verdict_<GrainDoor::ForEachWaitingGrain, Body>();
+        static_assert(verdict.is_admitted(), verdict);
+        return run_grains_(scope, plan.grain_count(), body);
+    }
+
+    // The values of map(worker, grain) for each grain of the plan, in grain
+    // order, in storage of the heap.  The loop gives the values only when each
+    // grain ended well (fixy/concurrent/GrainResults.h).  A map that can wait for
+    // another grain is refused (the independent grains).  Complexity: one move of
+    // each value from its place into the array.
+    template <std::size_t Grain, GrainMap<PoolWorker> Map>
+    [[nodiscard]] auto map_grains(::foundation::effects::cap::Alloc alloc, TaskScope const& scope,
+                                  ::foundation::core::GrainPlan<Grain> plan, Map const& map) noexcept {
+        namespace core = ::foundation::core;
+        using Given = grain_given_t<Map, PoolWorker>;
+        using Value = grain_value_t<Given>;
+        using Place = core::Option<Value>;
+        using Values = core::HeapArray<Value>;
+        using Answer = loop_result_t<Values, Given>;
+        ::foundation::linear::lend_kept(map);
+        constexpr ::foundation::closure::ClosureVerdict verdict = grain_verdict_<GrainDoor::MapGrains, Map>();
+        static_assert(verdict.is_admitted(), verdict);
+        std::size_t const grains = plan.grain_count();
+        core::HeapArray<Place> places = core::mint_heap_array_with<Place>(
+            alloc, core::HeapCount<Place>::expect_fits(grains, "the places of the values of the grains fit the heap"),
+            [](std::size_t) noexcept -> Place { return core::none; });
+        auto [ended, filled] = core::with_mut(std::move(places), [&, this](auto run) noexcept {
+            grain_places_<Value> const kept{core::detail::take_run_(run)};
+            auto const keep = [&kept, &map](PoolWorker& worker, core::GrainId grain) noexcept {
+                if constexpr (GivesGrainError<Given>) {
+                    return ::foundation::linear::call_lent(map, worker, grain)
+                        .map([&kept, grain](Value value) noexcept {
+                            kept.fill(grain, std::move(value));
+                            return core::Unit{};
+                        });
+                } else {
+                    kept.fill(grain, ::foundation::linear::call_lent(map, worker, grain));
+                }
+            };
+            return run_grains_(scope, grains, keep);
+        });
+        return std::move(ended).match(
+            [&filled, alloc](core::Unit) noexcept {
+                return Answer{core::mint_heap_array_with<Value>(
+                    alloc, core::HeapCount<Value>::expect_fits(filled.size(), "the values of the grains fit the heap"),
+                    [&filled](std::size_t grain) noexcept {
+                        return filled.exchange(grain, Place{core::none})
+                            .expect("each grain of a loop that ended well gave its value");
+                    })};
+            },
+            [](auto stop) noexcept { return Answer{core::err(stop)}; });
+    }
+
+    // The tree of map(grain) over the grains of the plan, in grain order, or
+    // no value for a plan of no grain (the determinism).  The plan holds at
+    // most MaxGrains grains.  A map can give a Result: the reduce then gives the
+    // error of the lowest failed grain (fixy/concurrent/GrainResults.h).  A map
+    // that can wait for another grain is refused (the independent grains).  A
+    // value crosses from the thread of its grain to the caller, so its slot is an
+    // Atomic of the base of its bits, a word of 4 or 8 bytes: each grain stores
+    // its slot with release order, and the join of the loop orders the stores
+    // before the reads of the caller.
+    template <std::size_t MaxGrains, std::size_t Grain, ReduceMap Map, class Combine>
+    [[nodiscard]] auto reduce_grains(TaskScope const& scope, ::foundation::core::GrainPlan<Grain> plan, Map const& map,
+                                     Combine combine) noexcept {
+        using Given = reduce_given_t<Map>;
+        using Value = grain_value_t<Given>;
+        using Word = GrainWord<Value>;
+        using Answer = loop_result_t<::foundation::core::Option<Value>, Given>;
+        ::foundation::linear::lend_kept(map);
+        constexpr ::foundation::closure::ClosureVerdict verdict = grain_verdict_<GrainDoor::ReduceGrains, Map>();
+        static_assert(verdict.is_admitted(), verdict);
+        std::size_t const grains = plan.grain_count();
+        CRUCIBLE_PRE(grains <= MaxGrains);
+        ::foundation::core::FixedArray<::foundation::core::Atomic<Word>, MaxGrains> slots{};
+        auto const store = [&slots](::foundation::core::GrainId grain, Value value) noexcept {
+            Word const bits = ::foundation::core::bit_cast<Word>(value);
+            slots.with_element(
+                ::foundation::core::Index<MaxGrains>::check(grain.raw()).expect("a grain of the plan has a slot"),
+                [bits](::foundation::core::Atomic<Word>& slot) noexcept { slot.store_release(bits); });
+        };
+        // A copy of the map, so a map that is a function becomes a pointer to
+        // it, which each thread can read.
+        std::decay_t<Map> const mapper{map};
+        auto const write = [store, mapper](PoolWorker& /*worker*/, ::foundation::core::GrainId grain) noexcept {
+            if constexpr (GivesGrainError<Given>) {
+                return ::foundation::linear::call_lent(mapper, grain).map([&store, grain](Value value) noexcept {
+                    store(grain, value);
+                    return ::foundation::core::Unit{};
+                });
+            } else {
+                store(grain, ::foundation::linear::call_lent(mapper, grain));
+            }
+        };
+        return run_grains_(scope, grains, write)
+            .match(
+                [&slots, &combine, grains](::foundation::core::Unit) noexcept {
+                    ::foundation::core::FixedArray<Value, MaxGrains> values{};
+                    for (::foundation::core::Index<MaxGrains> const at : ::foundation::core::IndexRange<MaxGrains>{}) {
+                        if (at.raw() >= grains) break;
+                        values.set(at, ::foundation::core::bit_cast<Value>(slots.at(at).load_acquire()));
+                    }
+                    ::foundation::core::View<Value const> const written =
+                        values.view().window(0, grains).expect("the grains of the plan fit the slots");
+                    return Answer{::foundation::core::reduce_by_tree(written, std::move(combine))};
+                },
+                [](auto stop) noexcept { return Answer{::foundation::core::err(stop)}; });
+    }
+
+    // Runs body(worker, span) one time for each span of the grains of the plan
+    // that a member of one call of the shape takes, for a test that states the
+    // shape of its call, with the reason of the test.  The spans can wait for each
+    // other, as the grains of for_each_waiting_grain.  The spans of the call tile
+    // the grains of the plan.  The loop gives Cancelled when the scope was
+    // cancelled at its end.  A program cuts its outputs with a loop of
+    // fixy/concurrent/Spawn.h, which checks the body of its caller and runs its
+    // spans through run_spans_.
+    template <class TestCtx, std::size_t Grain, SpanBody<PoolWorker> Body>
+        requires ::fixy::thread::CtxRunsRawProbes<TestCtx>
+    [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, Cancelled>
+    for_each_waiting_span(TestCtx const& /*test*/, ::fixy::thread::RawProbeReason /*reason*/, TaskScope const& scope,
+                          ::foundation::core::GrainPlan<Grain> plan, CallShape shape, Body const& body) noexcept {
+        ::foundation::linear::lend_kept(body);
+        constexpr ::foundation::closure::ClosureVerdict verdict = grain_verdict_<GrainDoor::ForEachWaitingSpan, Body>();
         static_assert(verdict.is_admitted(), verdict);
         run_call_(plan.grain_count(), shape, body);
         if (scope.is_cancelled(nondet_)) return ::foundation::core::err(Cancelled::by_scope);
         return ::foundation::core::Unit{};
     }
 
-    // The tree of map(grain) over the grains of the plan, in grain order, or
-    // no value for a plan of no grain (the determinism).  The plan holds at
-    // most MaxGrains grains.  A map leaves its result as its value.  It reads an
-    // Atomic of the caller only as const, because one member can run each map in
-    // order, and a map that waits there for a later one never ends
-    // (pool_map_policy).  A value crosses from the thread of its grain to
-    // the caller, so its slot is an Atomic of the base of its bits, a word of
-    // 4 or 8 bytes: each grain stores its slot with release order, and the join
-    // of the loop orders the stores before the reads of the caller.
-    template <std::size_t MaxGrains, std::size_t Grain, class Map, class Combine>
-        requires ::foundation::linear::LentNothrowCall<Map const&, ::foundation::core::GrainId>
-              && GrainValue<
-                     std::remove_cvref_t<::foundation::linear::lent_result_t<Map const&, ::foundation::core::GrainId>>>
-    [[nodiscard]] auto reduce_grains(TaskScope const& scope, ::foundation::core::GrainPlan<Grain> plan, Map const& map,
-                                     Combine combine) noexcept {
-        using Value = std::remove_cvref_t<::foundation::linear::lent_result_t<Map const&, ::foundation::core::GrainId>>;
-        using Word = GrainWord<Value>;
-        using Answer = ::foundation::core::Result<::foundation::core::Option<Value>, Cancelled>;
-        ::foundation::linear::lend_kept(map);
-        constexpr ::foundation::closure::ClosureVerdict verdict =
-            ::foundation::closure::check_closure(^^Map const&, pool_map_policy, "reduce_grains");
-        static_assert(verdict.is_admitted(), verdict);
-        std::size_t const grains = plan.grain_count();
-        CRUCIBLE_PRE(grains <= MaxGrains);
-        ::foundation::core::FixedArray<::foundation::core::Atomic<Word>, MaxGrains> slots{};
-        // A copy of the map, so a map that is a function becomes a pointer to
-        // it, which each thread can read.
-        std::decay_t<Map> const mapper{map};
-        auto const write = [&slots, mapper](PoolWorker& /*worker*/, ::foundation::core::GrainId grain) noexcept {
-            Word const bits = ::foundation::core::bit_cast<Word>(::foundation::linear::call_lent(mapper, grain));
-            slots.with_element(
-                ::foundation::core::Index<MaxGrains>::check(grain.raw()).expect("a grain of the plan has a slot"),
-                [bits](::foundation::core::Atomic<Word>& slot) noexcept { slot.store_release(bits); });
-        };
-        auto const each = [&scope, &write](PoolWorker& worker, GrainSpan span) noexcept {
-            worker.run_span_(scope, span, write);
-        };
-        run_call_(grains, kEachMember, each);
-        if (scope.is_cancelled(nondet_)) return Answer{::foundation::core::err(Cancelled::by_scope)};
-        ::foundation::core::FixedArray<Value, MaxGrains> values{};
-        for (::foundation::core::Index<MaxGrains> const at : ::foundation::core::IndexRange<MaxGrains>{}) {
-            if (at.raw() >= grains) break;
-            values.set(at, ::foundation::core::bit_cast<Value>(slots.at(at).load_acquire()));
-        }
-        ::foundation::core::View<Value const> const written =
-            values.view().window(0, grains).expect("the grains of the plan fit the slots");
-        return Answer{::foundation::core::reduce_by_tree(written, std::move(combine))};
-    }
-
 private:
     friend Pool;
+    // The loops of fixy/concurrent/Spawn.h check the body of their caller, and run
+    // their own spans.
+    friend class ::fixy::spawn::ParallelForRunner;
     using Deque = typename Pool::Deque;
     using FrameDepth = typename Pool::FrameDepth;
     using Seat = typename Pool::Seat;
@@ -859,6 +995,101 @@ private:
         pool_.run_call(*this, grains, CallShape{.most_ranges = RangeCount{ranges}, .order = shape.order}, body);
     }
 
+    // The doors of the grains, whose names the refusal of a body gives.
+    enum class GrainDoor : std::uint8_t {
+        ForEachGrain = 0,
+        ForEachWaitingGrain = 1,
+        MapGrains = 2,
+        ReduceGrains = 3,
+        ForEachWaitingSpan = 4,
+        RunSpans = 5,
+    };
+    [[nodiscard]] static consteval ::foundation::core::TextView name_of_(GrainDoor door) noexcept {
+        switch (door) {
+            case GrainDoor::ForEachGrain:
+                return "for_each_grain";
+            case GrainDoor::ForEachWaitingGrain:
+                return "for_each_waiting_grain";
+            case GrainDoor::MapGrains:
+                return "map_grains";
+            case GrainDoor::ReduceGrains:
+                return "reduce_grains";
+            case GrainDoor::ForEachWaitingSpan:
+                return "for_each_waiting_span";
+            case GrainDoor::RunSpans:
+            default:
+                return "a loop of a pool";
+        }
+    }
+
+    // The verdict of the policy of the door on a body.  Each door asserts it itself, so the
+    // compiler stops at a refused body, and gives no second error for the job of the body.
+    template <GrainDoor Door, class Body>
+    [[nodiscard]] static consteval ::foundation::closure::ClosureVerdict grain_verdict_() noexcept {
+        constexpr bool can_wait = Door == GrainDoor::ForEachWaitingGrain || Door == GrainDoor::ForEachWaitingSpan
+                               || Door == GrainDoor::RunSpans;
+        return ::foundation::closure::check_closure(^^Body const&, can_wait ? grain_job_policy : pool_grain_policy,
+                                                    name_of_(Door));
+    }
+
+    // The places of the values of the grains of map_grains, one for each grain.  The
+    // members of the loop fill them through a reference to const at the same time.  The
+    // words of the ranges give each grain to one member (fixy/concurrent/RangeCall.h), and
+    // a member fills only the place of a grain that it runs, one time.  So no two threads
+    // write one place, and the class states shareable{} (foundation/Transfer.h).  The run
+    // lies in the frame of map_grains, which waits until each grain ended.
+    template <class Value>
+    struct[[= ::foundation::transfer::shareable{}]] grain_places_ {
+        ::foundation::core::View<::foundation::core::Option<Value>> places{};
+
+        void fill(::foundation::core::GrainId grain, Value&& value) const noexcept {
+            *places.get(grain.raw()).expect("each grain of the plan has a place") =
+                ::foundation::core::Option<Value>::some(static_cast<Value&&>(value));
+        }
+    };
+
+    // The spans of a loop of fixy/concurrent/Spawn.h, whose body the loop checked before:
+    // body(worker, span) one time for each span that a member of one call of the shape
+    // takes.
+    template <std::size_t Grain, SpanBody<PoolWorker> Body>
+    void run_spans_(::foundation::core::GrainPlan<Grain> plan, CallShape shape, Body const& body) noexcept {
+        ::foundation::linear::lend_kept(body);
+        constexpr ::foundation::closure::ClosureVerdict verdict = grain_verdict_<GrainDoor::RunSpans, Body>();
+        static_assert(verdict.is_admitted(), verdict);
+        run_call_(plan.grain_count(), shape, body);
+    }
+
+    // One call that runs body(worker, grain) for each of the grains, in ranges over each
+    // member that can take one.  The result tells how the loop ended.
+    template <class Body>
+    [[nodiscard]] loop_result_t<::foundation::core::Unit, grain_given_t<Body, PoolWorker>>
+    run_grains_(TaskScope const& scope, std::size_t grains, Body const& body) noexcept {
+        using Given = grain_given_t<Body, PoolWorker>;
+        using Answer = loop_result_t<::foundation::core::Unit, Given>;
+        if constexpr (GivesGrainError<Given>) {
+            using Stop = GrainStop<grain_error_t<Given>>;
+            CRUCIBLE_PRE(grains <= kMostFailingGrains);
+            LowestFailure<grain_error_t<Given>> failure{};
+            auto const each = [&scope, &failure, &body](PoolWorker& worker, GrainSpan span) noexcept {
+                worker.run_failing_span_(scope, failure, span, body);
+            };
+            run_call_(grains, kEachMember, each);
+            if (scope.is_cancelled(nondet_)) return Answer{::foundation::core::err(Stop{Cancelled::by_scope})};
+            return failure.read().match(
+                [](GrainFailure<grain_error_t<Given>> lowest) noexcept {
+                    return Answer{::foundation::core::err(Stop{lowest})};
+                },
+                []() noexcept { return Answer{::foundation::core::Unit{}}; });
+        } else {
+            auto const each = [&scope, &body](PoolWorker& worker, GrainSpan span) noexcept {
+                worker.run_span_(scope, span, body);
+            };
+            run_call_(grains, kEachMember, each);
+            if (scope.is_cancelled(nondet_)) return Answer{::foundation::core::err(Cancelled::by_scope)};
+            return Answer{::foundation::core::Unit{}};
+        }
+    }
+
     // The grains of a span in order (the scope): a grain reads the cancel of
     // the scope at its start.
     template <class Body>
@@ -866,6 +1097,20 @@ private:
         for (std::size_t grain = span.first().raw(); grain < span.end().raw(); ++grain) {
             if (scope.is_cancelled(nondet_)) return;
             ::foundation::linear::call_lent(body, *this, ::foundation::core::GrainId{grain});
+        }
+    }
+
+    // The same for a body that can fail.  The grains of a span go up, so the first grain
+    // above the lowest failed one ends the span.
+    template <class Error, class Body>
+    void run_failing_span_(TaskScope const& scope, LowestFailure<Error>& failure, GrainSpan span,
+                           Body const& body) noexcept {
+        for (std::size_t at = span.first().raw(); at < span.end().raw(); ++at) {
+            ::foundation::core::GrainId const grain{at};
+            if (scope.is_cancelled(nondet_) || failure.stops(grain)) return;
+            ::foundation::linear::call_lent(body, *this, grain)
+                .match([](::foundation::core::Unit) noexcept {},
+                       [&failure, grain](Error error) noexcept { failure.note(GrainFailure<Error>{grain, error}); });
         }
     }
 

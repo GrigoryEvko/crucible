@@ -40,7 +40,7 @@
 //
 //   The job of a grain loop takes the same two reasons in their shared form:
 //     - SharedJobSlot binds it only to a const body that passes the closure
-//       check of a body of a grain (pool_grain_policy below), because each
+//       check of the job of a grain (grain_job_policy below), because each
 //       member of the call runs the one body at the same time.
 //     - The caller keeps the body alive until each member that took a part
 //       of the call settled it: a grain loop of WorkerPool.h returns only
@@ -104,26 +104,27 @@ inline constexpr ::foundation::closure::DoorPolicy join_half_policy{
     .waits = ::foundation::closure::SiblingWaits::Refused,
 };
 
-// The policy of a body of a grain and of the job of a grain loop: the members
-// of a call call the one object of the body at the same time, many times each
+// The policy of the job of a grain loop: the members of a call call the one
+// object of the body at the same time, many times each
 // (calls_one_object_concurrently of foundation/Closure.h).  So a value that the
 // body owns is read by many threads at the same time, and it must be Shareable
 // as well as Sendable.
-inline constexpr ::foundation::closure::DoorPolicy pool_grain_policy{
+inline constexpr ::foundation::closure::DoorPolicy grain_job_policy{
     .crossing = ::foundation::closure::Crossing::ConcurrentThreads,
     .calls = ::foundation::closure::QttGrade::Omega,
     .stores = ::foundation::closure::BodyStores::Refused,
     .calls_one_object_concurrently = true,
 };
 
-// The policy of a map of a reduce of the grains: the one of a grain, and a map
-// cannot wait for the map of another grain (rule 13 of the closure check, the
-// grains of fixy/concurrent/WorkerPool.h).  A map leaves its result as its value.
-inline constexpr ::foundation::closure::DoorPolicy pool_map_policy{
-    .crossing = pool_grain_policy.crossing,
-    .calls = pool_grain_policy.calls,
-    .stores = pool_grain_policy.stores,
-    .calls_one_object_concurrently = pool_grain_policy.calls_one_object_concurrently,
+// The policy of a body of a grain at a loop and at a reduce: the one of its job,
+// and a grain cannot wait for another one (rule 13 of the closure check, the
+// independent grains of fixy/concurrent/WorkerPool.h).  A grain leaves its result
+// as its value.
+inline constexpr ::foundation::closure::DoorPolicy pool_grain_policy{
+    .crossing = grain_job_policy.crossing,
+    .calls = grain_job_policy.calls,
+    .stores = grain_job_policy.stores,
+    .calls_one_object_concurrently = grain_job_policy.calls_one_object_concurrently,
     .waits = ::foundation::closure::SiblingWaits::Refused,
 };
 
@@ -290,7 +291,7 @@ template <class Body, class Arg>
 concept SharedJobBody =
     ::foundation::linear::LentNothrowCall<Body const&, Arg&>
     && std::is_void_v<::foundation::linear::lent_result_t<Body const&, Arg&>> && !std::is_const_v<Body>
-    && ::foundation::closure::check_closure(^^Body const&, pool_grain_policy, "SharedJobSlot::bind").is_admitted();
+    && ::foundation::closure::check_closure(^^Body const&, grain_job_policy, "SharedJobSlot::bind").is_admitted();
 
 // The slot of the job of one grain loop (the slot).  Each member of the call
 // runs the one job through a const reference.

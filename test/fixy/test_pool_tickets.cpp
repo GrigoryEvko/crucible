@@ -71,7 +71,11 @@ void wait_for_flag(::fixy::TextView what, Atomic<bool> const& flag) noexcept {
 template <std::size_t Grains, class Body>
 void run_grains(Worker& caller, Body const& body) noexcept {
     cc::TaskScope scope{};
-    bool const is_complete = caller.for_each_grain(scope, GrainPlan<1>{::fixy::ElementCount{Grains}}, body).is_ok();
+    bool const is_complete =
+        caller
+            .for_each_waiting_grain(kTestRunner, "the grains of a round wait for each other, so each one has a member",
+                                    scope, GrainPlan<1>{::fixy::ElementCount{Grains}}, body)
+            .is_ok();
     CRUCIBLE_FATAL_INVARIANT(is_complete);
 }
 
@@ -167,8 +171,9 @@ struct TwoRangeRun {
     };
     cc::TaskScope scope{};
     bool const is_complete = caller
-                                 .for_each_span(scope, GrainPlan<1>{::fixy::ElementCount{kSumGrains}},
-                                                cc::CallShape{.most_ranges = cc::RangeCount{2}}, body)
+                                 .for_each_waiting_span(kTestRunner, "range 0 waits until another member runs range 1",
+                                                        scope, GrainPlan<1>{::fixy::ElementCount{kSumGrains}},
+                                                        cc::CallShape{.most_ranges = cc::RangeCount{2}}, body)
                                  .is_ok();
     CRUCIBLE_FATAL_INVARIANT(is_complete);
     return TwoRangeRun{.bits = bits_of_sums(sums), .taker = taker.load_acquire()};

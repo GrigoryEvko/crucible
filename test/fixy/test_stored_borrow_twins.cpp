@@ -44,18 +44,20 @@ constexpr cc::WorkBudget kSmallBudget{.read_bytes = 64};
 
 void test_each_grain_reads_a_cell_of_its_caller() {
     rig::Number const number{};
-    Count sum{0};
-    int const kept = rig::read_after_pool([&number, &sum](rig::Worker& caller, rig::Cell& cell) noexcept {
+    int const kept = rig::read_after_pool([&number](rig::Worker& caller, rig::Cell& cell) noexcept {
         cell.store_release(rig::core::some(rig::core::to(number)));
         rig::Cell const& reads = cell;
-        cc::TaskScope scope{};
-        auto const grain = [&reads, &sum](rig::Worker&, rig::core::GrainId) noexcept {
-            static_cast<void>(sum.fetch_add_acq_rel(rig::read_number(reads)));
-        };
-        CRUCIBLE_FATAL_INVARIANT(
-            caller.for_each_grain(scope, rig::core::GrainPlan<1>{::fixy::ElementCount{4}}, grain).is_ok());
+        cc::TaskScope const scope{};
+        auto const grain = [&reads](rig::Worker&, rig::core::GrainId) noexcept { return rig::read_number(reads); };
+        ::fixy::HeapArray<int> const read = caller
+                                                .map_grains(rig::eff::testing::test().alloc, scope,
+                                                            rig::core::GrainPlan<1>{::fixy::ElementCount{4}}, grain)
+                                                .expect("a loop with no cancel ends");
+        CRUCIBLE_FATAL_INVARIANT(read.size() == 4);
+        for (int const value : read)
+            CRUCIBLE_FATAL_INVARIANT(value == 7);
     });
-    CRUCIBLE_FATAL_INVARIANT(kept == 7 && sum.load_acquire() == 28);
+    CRUCIBLE_FATAL_INVARIANT(kept == 7);
     ::fixy::check::pass(kTestRunner, "  each grain reads a cell of its caller through a reference to const\n");
 }
 

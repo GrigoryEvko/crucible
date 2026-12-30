@@ -1,8 +1,8 @@
 // Negative compile test.  This file must fail to compile.
 //
 // for_each_grain drops the value of a body of a grain, so a body that gives a
-// value fails GrainBody.  A grain that gives a value is a map of
-// reduce_grains, which keeps the value of each grain.
+// value fails GrainBody.  A grain that gives a value is a map of map_grains
+// or reduce_grains, which keep the value of each grain.
 //
 // Expected diagnostic: no candidate of for_each_grain, with a note on
 // GrainBody.

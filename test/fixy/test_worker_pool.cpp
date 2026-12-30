@@ -89,7 +89,9 @@ void test_each_grain_runs_one_time() {
                                    [](Atomic<bool>& seen) noexcept { return seen.exchange_acq_rel(true); });
             if (was_marked) static_cast<void>(duplicates.fetch_add_acq_rel(1));
         };
-        return caller.for_each_grain(scope, ::foundation::core::GrainPlan<1>{::fixy::ElementCount{kGrains}}, mark)
+        return caller
+            .for_each_waiting_grain(kTestRunner, "a mark of each grain finds a grain that runs two times", scope,
+                                    ::foundation::core::GrainPlan<1>{::fixy::ElementCount{kGrains}}, mark)
             .is_ok();
     });
     std::size_t missing = 0;
@@ -193,7 +195,9 @@ void test_a_cancel_stops_the_grains_that_did_not_start() {
             static_cast<void>(ran.fetch_add_acq_rel(1));
             if (grain.raw() == 100) scope.cancel();
         };
-        return caller.for_each_grain(scope, ::foundation::core::GrainPlan<1>{::fixy::ElementCount{kGrains}}, count)
+        return caller
+            .for_each_waiting_grain(kTestRunner, "a grain cancels the scope of its loop, as a second thread could",
+                                    scope, ::foundation::core::GrainPlan<1>{::fixy::ElementCount{kGrains}}, count)
             .is_err();
     });
     CRUCIBLE_FATAL_INVARIANT(was_cancelled && ran.load_acquire() < kGrains);
@@ -331,7 +335,10 @@ void test_a_cancelled_loop_returns_after_a_late_thief() {
                 half.has_ended.store_release(true);
             };
             bool const was_cancelled =
-                caller.for_each_grain(scope, ::foundation::core::GrainPlan<1>{::fixy::ElementCount{2}}, grain).is_err();
+                caller
+                    .for_each_waiting_grain(kTestRunner, "grain 0 waits until a thief started grain 1", scope,
+                                            ::foundation::core::GrainPlan<1>{::fixy::ElementCount{2}}, grain)
+                    .is_err();
             return was_cancelled && half.has_ended.load_acquire();
         });
         CRUCIBLE_FATAL_INVARIANT(has_waited);
@@ -392,10 +399,14 @@ void test_nested_loops_run_each_cell_one_time() {
                     marks.with_element(at, [](Atomic<bool>& seen) noexcept { return seen.exchange_acq_rel(true); });
                 if (was_marked) static_cast<void>(duplicates.fetch_add_acq_rel(1));
             };
-            static_cast<void>(
-                worker.for_each_grain(scope, ::foundation::core::GrainPlan<1>{::fixy::ElementCount{kSide}}, cell));
+            static_cast<void>(worker.for_each_waiting_grain(
+                kTestRunner, "a mark of each cell finds a cell that runs two times", scope,
+                ::foundation::core::GrainPlan<1>{::fixy::ElementCount{kSide}}, cell));
         };
-        return caller.for_each_grain(scope, ::foundation::core::GrainPlan<1>{::fixy::ElementCount{kSide}}, row).is_ok();
+        return caller
+            .for_each_waiting_grain(kTestRunner, "a mark of each cell finds a cell that runs two times", scope,
+                                    ::foundation::core::GrainPlan<1>{::fixy::ElementCount{kSide}}, row)
+            .is_ok();
     });
     std::size_t missing = 0;
     for (::fixy::Index<kCells> const at : ::foundation::core::IndexRange<kCells>{}) {
@@ -426,8 +437,9 @@ void test_the_spans_of_a_call_tile_its_grains() {
             }
         };
         return caller
-            .for_each_span(scope, ::foundation::core::GrainPlan<1>{::fixy::ElementCount{kGrains}},
-                           cc::CallShape{.most_ranges = cc::RangeCount{3}}, mark)
+            .for_each_waiting_span(kTestRunner, "a mark of each grain finds a grain that two spans hold", scope,
+                                   ::foundation::core::GrainPlan<1>{::fixy::ElementCount{kGrains}},
+                                   cc::CallShape{.most_ranges = cc::RangeCount{3}}, mark)
             .is_ok();
     });
     std::size_t missing = 0;

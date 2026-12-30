@@ -22,18 +22,23 @@
 // Rows
 //   empty      a loop over 1024 grains with an empty body.  It gives the cost
 //              of the splits, the steals and the joins of one parallel loop
-//   walk       a reduce over the grains of two planes of 1024 x 1024 floats,
-//              8 MiB in the L3 cache of one group: each grain of 16384 floats
-//              sums left + right in 8 lanes, and the tree of the grains gives
-//              the result.  The pool of this bench has no door that splits a
-//              region to write, so the walk reads its two planes and writes
+//   can fail   the empty loop with a body that can give an error and never does: it
+//              compares its grain with a bound that no grain passes.  A gap to
+//              empty is the cost of an error of a grain: one load of the word of
+//              the failure before each grain, and the test of each result
+//   reduce     the walk: a reduce over the grains of two planes of 1024 x 1024
+//              floats, 8 MiB in the L3 cache of one group.  Each grain of 16384
+//              floats sums left + right in 8 lanes, and the tree of the grains
+//              gives the result.  The pool of this bench has no door that splits
+//              a region to write, so the walk reads its two planes and writes
 //              no third one
-//   start      the time from the start of a walk to the start of its first
-//              grain: the posts and the wakes before the first member runs
+//   first map  the time from the start of a walk to the least reading of the
+//              clock in its maps: the posts and the wakes before the first
+//              member runs.  Each map of this walk reads the clock one time
 //   raw        the same sum as one loop on the measuring core, the reference
 //              of the walk
 //   grain      the sum of each grain in a plain loop on the measuring core,
-//              so a gap between raw and walk at 1 worker shows in the kernel
+//              so a gap between raw and reduce at 1 worker shows in the kernel
 //              of a grain or in the pool
 //   few        the empty loop in 3 ranges, for the counts of 4 and 8, so the
 //              other workers sleep.  A gap to empty is the cost of a post
@@ -43,8 +48,8 @@
 //   join idle  the same tree after 50 us in which the caller spins, so each
 //              other worker sleeps before it.  A gap to join is the cost of
 //              the wakes and of the way that the work takes to the workers
-//   host empty, host walk, host start
-//              the empty loop and the walk, each in one host.run of the
+//   host empty, host reduce, host first map
+//              the empty loop and the two walks, each in one host.run of the
 //              caller on a host of count - 1 seats
 //   callers 1, callers 4
 //              a call of 3 ranges over 12 grains of the planes, on a host with
@@ -55,14 +60,14 @@
 //              shows seats that the calls do not use
 //
 // Reports
-//   Each row other than a start row and a join idle row is a report of the
+//   Each row other than a first map row and a join idle row is a report of the
 //   harness (bench::Run): one call of its body in each sample, after a warmup.
 //   So a report has the percentiles, the pause check and the steal of the
 //   cores of the claim, and the JSON tail gives it to loop bench, whose A/B
 //   judges it.  The other two are text rows with the p50, the p99 and the most
 //   time of their own samples in nanoseconds.  The harness does not judge
-//   them, and the line says so.  A walk also gives a text line of raw p50 /
-//   walk p50: 1.0 or more is a walk at least as fast as one core.
+//   them, and the line says so.  A reduce row also gives a text line of raw p50 /
+//   reduce p50: 1.0 or more is a walk at least as fast as one core.
 //
 // Cores
 //   The main thread is worker 0 on the CPU of slot 0 of the spread of the run,
@@ -102,6 +107,9 @@ using PoolCtx =
     eff::Ctx<eff::Bg,
              eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
 
+// The context of the doors that take the shape of a call from a test.
+constexpr ::fixy::TestRunnerCtx kTestRunner{eff::testing::test()};
+
 constexpr std::size_t kMostWorkers = 64;
 using Worker = cc::PoolWorker<kMostWorkers, 0>;
 constexpr std::size_t kHostSeats = 8;
@@ -126,10 +134,10 @@ constexpr std::size_t kLanes = 8;
 constexpr cc::CallShape kFewRanges{.most_ranges = cc::RangeCount{3}};
 constexpr std::size_t kCallerGrains = 12;
 constexpr std::size_t kCallerSamples = 2000;
-// The reports of a run: raw and grain, the empty and the walk of 4 pool
-// counts, the few and the join of 2 of them, the empty and the walk of 3 host
+// The reports of a run: raw and grain, the empty, the can fail and the reduce of 4
+// pool counts, the few and the join of 2 of them, the empty and the reduce of 3 host
 // counts, and the 2 rows of the callers.
-constexpr std::size_t kReports = 2 + 2 * 4 + 2 * 2 + 2 * 3 + 2;
+constexpr std::size_t kReports = 2 + 3 * 4 + 2 * 2 + 2 * 3 + 2;
 // The spin of the caller before each sample of the row join idle.
 constexpr std::uint64_t kIdleNanos = 50000;
 
@@ -180,7 +188,7 @@ template <class Body>
     return run.measure(static_cast<Body&&>(body));
 }
 
-// Prints a start row, which is a text row of the bench and no report.
+// Prints a row of start samples, which is a text row of the bench and no report.
 void print_start_row(std::size_t count, ::fixy::TextView kind, StartSamples const& samples) noexcept {
     ::fixy::View<std::uint64_t const> const view = samples.view();
     std::size_t const size = view.size();
@@ -252,11 +260,18 @@ template <std::size_t Units>
         cc::WorkerCount{::fixy::narrow<std::uint32_t>(count).expect("a count of at most kMostWorkers")});
 }
 
-// The reports of one count of workers, and the samples of its start row.
+// The error of a grain of the can fail row, which no grain gives.
+enum class PastBound : std::uint8_t {
+    by_a_grain,
+};
+
+// The reports of one count of workers, and the samples of its first map row.
 struct CountRows {
     bench::Report empty{};
     bench::Report walk{};
     StartSamples start{};
+    // The can fail row of a pool.  The rows of a host have none.
+    ::fixy::Option<bench::Report> can_fail{};
     // The few row, the join row and the samples of the row join idle, for a
     // count of 4 or more.
     ::fixy::Option<bench::Report> few{};
@@ -283,8 +298,8 @@ template <class Caller>
         .expect("a walk has grains");
 }
 
-// The samples of the start row: kWalkSamples walks, each timed from its start to the start
-// of its first grain, which walk gives.
+// The samples of the first map row: kWalkSamples walks, each timed from its start to the
+// least time of its maps, which walk gives.
 template <class Walk>
 [[nodiscard]] StartSamples sample_starts(Walk const& walk) noexcept {
     StartSamples samples{};
@@ -344,15 +359,33 @@ void join_grains(Worker& worker, WalkPlanes const& planes, std::size_t first, st
                            static_cast<void>(caller.for_each_grain(
                                scope, ::foundation::core::GrainPlan<1>{::fixy::ElementCount{kEmptyGrains}}, empty));
                        });
+                   std::size_t bound = kEmptyGrains;
+                   bench::do_not_optimize(bound);
+                   auto const can_fail = [bound](Worker& /*worker*/, ::foundation::core::GrainId grain) noexcept
+                       -> ::fixy::Result<::foundation::core::Unit, PastBound> {
+                       if (grain.raw() >= bound) return ::fixy::err(PastBound::by_a_grain);
+                       return ::foundation::core::Unit{};
+                   };
+                   rows.can_fail = ::fixy::some(measure_row(
+                       row_name(count, "can fail"), core, kEmptyWarmup, kEmptySamples,
+                       [&caller, &scope, &can_fail]() noexcept {
+                           bench::do_not_optimize(
+                               caller
+                                   .for_each_grain(scope,
+                                                   ::foundation::core::GrainPlan<1>{::fixy::ElementCount{kEmptyGrains}},
+                                                   can_fail)
+                                   .is_ok());
+                       }));
                    if (count >= 4) {
                        auto const span = [](Worker& /*worker*/, cc::GrainSpan /*grains*/) noexcept {};
-                       rows.few = ::fixy::some(measure_row(
-                           row_name(count, "few"), core, kEmptyWarmup, kEmptySamples,
-                           [&caller, &scope, &span]() noexcept {
-                               static_cast<void>(caller.for_each_span(
-                                   scope, ::foundation::core::GrainPlan<1>{::fixy::ElementCount{kEmptyGrains}},
-                                   kFewRanges, span));
-                           }));
+                       rows.few = ::fixy::some(
+                           measure_row(row_name(count, "few"), core, kEmptyWarmup, kEmptySamples,
+                                       [&caller, &scope, &span]() noexcept {
+                                           static_cast<void>(caller.for_each_waiting_span(
+                                               kTestRunner, "the row states the ranges of the call itself", scope,
+                                               ::foundation::core::GrainPlan<1>{::fixy::ElementCount{kEmptyGrains}},
+                                               kFewRanges, span));
+                                       }));
                    }
                    auto const map = [left, right](::foundation::core::GrainId grain) noexcept {
                        return sum_run(left, right, grain.raw() * kGrain, kGrain);
@@ -367,7 +400,7 @@ void join_grains(Worker& worker, WalkPlanes const& planes, std::size_t first, st
                                  .expect("a walk with no cancel ends")
                                  .expect("a walk has grains");
                    };
-                   rows.walk = measure_row(row_name(count, "walk"), core, kWalkWarmup, kWalkSamples, walk);
+                   rows.walk = measure_row(row_name(count, "reduce"), core, kWalkWarmup, kWalkSamples, walk);
                    rows.start =
                        sample_starts([&caller, left, right]() noexcept { return start_walk(caller, left, right); });
                    bench::do_not_optimize(sum);
@@ -421,7 +454,7 @@ void join_grains(Worker& worker, WalkPlanes const& planes, std::size_t first, st
                 .expect("a walk has grains");
         });
     };
-    rows.walk = measure_row(row_name(count, "host walk"), core, kWalkWarmup, kWalkSamples, walk);
+    rows.walk = measure_row(row_name(count, "host reduce"), core, kWalkWarmup, kWalkSamples, walk);
     rows.start = sample_starts([&host, &ctx, left, right]() noexcept {
         return host->run(ctx, [left, right](Visitor& caller) noexcept { return start_walk(caller, left, right); });
     });
@@ -440,8 +473,9 @@ void run_caller(CallerHost const& host, ::fixy::View<float const> left, ::fixy::
     bool const has_ended = host.run(PoolCtx{eff::testing::bg()}, [&span](HostCaller& visitor) noexcept {
         cc::TaskScope scope{};
         return visitor
-            .for_each_span(scope, ::foundation::core::GrainPlan<1>{::fixy::ElementCount{kCallerGrains}}, kFewRanges,
-                           span)
+            .for_each_waiting_span(kTestRunner, "the row states the ranges of the call itself", scope,
+                                   ::foundation::core::GrainPlan<1>{::fixy::ElementCount{kCallerGrains}}, kFewRanges,
+                                   span)
             .is_ok();
     });
     bench::do_not_optimize(has_ended);
@@ -529,12 +563,13 @@ int main() {
     for (std::size_t const count : ::fixy::FixedArray<std::size_t, 4>{1u, 2u, 4u, 8u}) {
         if (count > slots) break;
         CountRows rows = run_rows(count, spread, left.view(), right.view());
-        print_start_row(count, "start", rows.start);
-        print_ratio(count, "walk", raw_p50, rows.walk);
+        print_start_row(count, "first map", rows.start);
+        print_ratio(count, "reduce", raw_p50, rows.walk);
         if (count >= 4) print_start_row(count, "join idle", rows.idle_join);
         auto const add = [&reports](bench::Report row) noexcept { bench::add_report(reports, std::move(row)); };
         auto const skip = []() noexcept {};
         bench::add_report(reports, std::move(rows.empty));
+        std::move(rows.can_fail).match(add, skip);
         std::move(rows.few).match(add, skip);
         bench::add_report(reports, std::move(rows.walk));
         std::move(rows.join).match(add, skip);
@@ -542,8 +577,8 @@ int main() {
     for (std::size_t const count : ::fixy::FixedArray<std::size_t, 3>{2u, 4u, 8u}) {
         if (count > slots || count - 1 > kHostSeats) break;
         CountRows rows = run_host_rows(count, spread, left.view(), right.view());
-        print_start_row(count, "host start", rows.start);
-        print_ratio(count, "host walk", raw_p50, rows.walk);
+        print_start_row(count, "host first map", rows.start);
+        print_ratio(count, "host reduce", raw_p50, rows.walk);
         bench::add_report(reports, std::move(rows.empty));
         bench::add_report(reports, std::move(rows.walk));
     }

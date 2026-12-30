@@ -280,14 +280,21 @@ template <class HostedPlan>
         wait_for("the hold of each worker", [&holds]() noexcept { return holds.load_acquire() == kWorkers; });
         cc::TaskScope scope{};
         cc::CallShape const shape{.most_ranges = cc::RangeCount{3}, .order = order};
-        bool const has_run = worker.for_each_span(scope, GrainPlan<1>{::fixy::ElementCount{3}}, shape, range).is_ok();
+        bool const has_run =
+            worker
+                .for_each_waiting_span(kTestRunner, "range 0 waits for the first range of the free worker", scope,
+                                       GrainPlan<1>{::fixy::ElementCount{3}}, shape, range)
+                .is_ok();
         CRUCIBLE_FATAL_INVARIANT(has_run);
         for (std::uint32_t other = 0; other < kWorkers; ++other)
             release(other);
     };
     bool const has_ended = host.run(RunCtx{eff::testing::bg()}, [&hold](Worker& caller) noexcept {
         cc::TaskScope scope{};
-        return caller.for_each_grain(scope, GrainPlan<1>{::fixy::ElementCount{kWorkers + 1}}, hold).is_ok();
+        return caller
+            .for_each_waiting_grain(kTestRunner, "each grain holds its worker until grain 0 releases it", scope,
+                                    GrainPlan<1>{::fixy::ElementCount{kWorkers + 1}}, hold)
+            .is_ok();
     });
     CRUCIBLE_FATAL_INVARIANT(has_ended);
     return first_range.load_acquire();
@@ -339,7 +346,10 @@ void test_each_order_runs_each_grain_once() {
         bool const has_ended = host->run(RunCtx{eff::testing::bg()}, [&count, order](Worker& caller) noexcept {
             cc::TaskScope scope{};
             cc::CallShape const shape{.most_ranges = cc::RangeCount{kWorkers + 1}, .order = order};
-            return caller.for_each_span(scope, GrainPlan<1>{::fixy::ElementCount{kGrains}}, shape, count).is_ok();
+            return caller
+                .for_each_waiting_span(kTestRunner, "a count of each grain finds a grain that two spans hold", scope,
+                                       GrainPlan<1>{::fixy::ElementCount{kGrains}}, shape, count)
+                .is_ok();
         });
         CRUCIBLE_FATAL_INVARIANT(has_ended);
         for (Atomic<std::uint32_t> const& grain : runs)
