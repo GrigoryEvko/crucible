@@ -1316,9 +1316,15 @@ CRUCIBLE_INLINE decltype(auto) with_number(const at::Scalar& value, Body&& body)
     return body(Number{.kind = NumberKind::integer, .first = ::fixy::bit_cast<uint64_t>(value.toLong())});
 }
 
+// A SymInt of a common integer is the integer itself, in one word.  maybe_as_int gives it
+// as an optional, and GCC copies the optional through the frame with a store of the word, a
+// store of the flag and a load over both, which waits for them.  So the word comes first,
+// and maybe_as_int reads a SymInt with a node.
 template <class Body>
 CRUCIBLE_INLINE decltype(auto) with_number(const c10::SymInt& value, Body&& body) {
-    if (const auto concrete = value.maybe_as_int(); concrete.has_value()) [[likely]]
+    if (!value.is_heap_allocated()) [[likely]]
+        return body(Number{.kind = NumberKind::integer, .first = ::fixy::bit_cast<uint64_t>(value.as_int_unchecked())});
+    if (const auto concrete = value.maybe_as_int(); concrete.has_value())
         return body(Number{.kind = NumberKind::integer, .first = ::fixy::bit_cast<uint64_t>(*concrete)});
     return body(Number{.kind = NumberKind::symbolic});
 }
