@@ -180,27 +180,29 @@
 //   outside the frame makes the store count.  A name keeps each object that the
 //   body gives it, in no order, so a pointer that first names an object of the
 //   caller and then a local counts as a name of the two (fail closed).
-//   A parameter by value whose type is a pointer or states a borrow, such as a
-//   Ref, names an object of the caller too, and so does such a capture by value
-//   (gets_borrow_by_value).  The parameter itself ends with the frame, so its
-//   target is an origin of its own (is_borrowed_target).
+//   A borrow that the caller gave names an object of the caller too.  It is a
+//   parameter by value or a capture by value whose type is a pointer or states a
+//   borrow, such as a Ref, or an object of the caller holds it.  Such a held
+//   borrow is a member of the object of the member function, as in
+//   `owner_->first = local.view()`, a member of a parameter, the pointer behind
+//   the arrow of a class, or a pointer behind a pointer (outer_root).  The holder
+//   can end with the frame, so the target is an origin of its own
+//   (is_borrowed_target).  A body that gives a held pointer a local first is an
+//   error too (fail closed).
 //   Only the walk of the places asks whether an argument of a call can give a
 //   place for writing (lends_only_for_reading).  So a key by a const reference
 //   beside a local table is no place of the store.  The walks of the values and
 //   of the returns do not ask it, because a borrow of a const local ends too.
 //   The rule does not follow these names, and a store through one of them
 //   compiles (fail open):
-//     - a borrow that an object of the caller holds: a Ref, a reference or a
-//       pointer that is a member of the object of the member function, as
-//       `owner_->first = local.view()`, or of a parameter, such as an Option of
-//       a Ref, a class with a std::unique_ptr or a class whose arrow gives a
-//       pointer member
-//     - a reference member or a pointer member of a local object.  The walk
-//       keeps one set of origins for a whole object, so it does not tell the
-//       object that the member names from a borrow that a different member holds
-//     - a pointer behind a pointer, a View or a reference to a pointer, as
-//       `**second` and a parameter `Item*& place`, an element of an array of
-//       pointers, and a pointer that a closure captures by reference
+//     - the element that a range loop reads out of an Option or of a View of
+//       borrows of the caller, as in `for (auto const& held : place)`
+//     - the target of a pointer or of a borrow that an object of static storage
+//       holds, such as the FILE behind stderr
+//     - a reference member of a local object, as `link.to.first`.  The walk
+//       follows a pointer member of a local object
+//     - a pointer behind a local pointer, as `**second` with a local `second`,
+//       and an element of a local array of pointers
 //     - the result of std::ref and of std::tie, whose class holds the pointer
 //       of its argument, and an iterator of a std::vector, also the one of a
 //       range loop
@@ -210,6 +212,11 @@
 //     - a place that a callee gives through a const_cast of a const argument.
 //       The kind const-cast of the rule banned refuses the cast in include/,
 //       src/ and vessel/
+//   The unit limits of the control control-live-limits pins most of these names, so
+//   a change of the walk that follows one of them shows there.
+//   The rule refuses a correct store behind a pointer member of a local object when
+//   a second member of the object holds a pointer of the same class to an object of
+//   the caller (fail closed).  The walk keeps one set of origins for a whole object.
 //   The rule refuses these correct stores into a local (fail closed), because
 //   only the types of a call tell which argument its result names:
 //     - a call that also takes a link of the same class with no const, as
@@ -1488,21 +1495,10 @@ tree bound_part(tree decl) {
     return is_reference ? DECL_VALUE_EXPR(decl) : NULL_TREE;
 }
 
-// True for a declaration that gets a borrow by value from outside the frame: a
-// parameter, or a capture by value of a closure, whose type is a pointer or a
-// class that states a borrow, such as a Ref.
-bool gets_borrow_by_value(tree decl) {
-    bool const is_parameter = TREE_CODE(decl) == PARM_DECL && !DECL_ARTIFICIAL(decl);
-    if (!is_parameter && !is_value_capture_proxy(decl)) {
-        return false;
-    }
-    return TREE_CODE(TREE_TYPE(decl)) == POINTER_TYPE || is_borrow_class(TREE_TYPE(decl));
-}
-
-// True for an origin that stands for the object that such a declaration borrows,
-// which is an object of the caller.  The declaration itself ends with the frame.
-// The origin is a dereference of the declaration with the type of the borrow
-// (add_borrowed_target), and each other origin is a declaration.
+// True for an origin that stands for the target of a borrow that the caller gave: the
+// borrow is a parameter or a capture by value, or an object of the caller holds it.  The
+// origin is a dereference of the declaration where the path to the borrow starts, with the
+// type of the borrow (add_borrowed_target), and each other origin is a declaration.
 bool is_borrowed_target(tree origin) { return origin != NULL_TREE && TREE_CODE(origin) == INDIRECT_REF; }
 
 // The origins of the expressions of one function (the origins).
@@ -1601,7 +1597,9 @@ public:
                 return;
             }
             case INDIRECT_REF:
-                add_read_origins(TREE_OPERAND(expression, 0), TREE_TYPE(expression), out, depth);
+                if (!add_borrowed_target(expression, out)) {
+                    add_read_origins(TREE_OPERAND(expression, 0), TREE_TYPE(expression), out, depth);
+                }
                 return;
             case PARM_DECL:
                 // A parameter by reference as a value names its object, as a
@@ -1643,7 +1641,9 @@ public:
             case COMPONENT_REF:
                 // A member of an object that holds a borrow carries the origins
                 // of the object, as a member of a local aggregate does.
-                add_origins(TREE_OPERAND(expression, 0), out, depth + 1);
+                if (!add_borrowed_target(expression, out)) {
+                    add_origins(TREE_OPERAND(expression, 0), out, depth + 1);
+                }
                 return;
             case CONSTRUCTOR: {
                 unsigned index = 0;
@@ -1795,29 +1795,43 @@ public:
     // path through a pointer other than the object parameter this proves nothing.  A local
     // reference binds one time, so its initializer goes on with the path.  Complexity: linear
     // in the path.
-    bool names_outer_path(tree node) const {
+    // With Path::pointers, the path also goes through pointers, and it can start at a
+    // parameter or at a capture by value.  The object of such a path is a target of a borrow
+    // that the caller gave, unless the body changed a pointer on the way (fail closed for a
+    // place of a store).  The caller gives no borrow of static storage, so such a path does not
+    // start there.  Gives the declaration at the start of the path, or null.
+    enum class Path : std::uint8_t {
+        references,
+        pointers,
+    };
+    tree outer_root(tree node, Path path) const {
         for (int step = 0; step < kEscapeDepth; ++step) {
             node = strip_conversions(node);
             if (node == NULL_TREE || is_this_parameter(node) || is_reference_capture(node)) {
-                return node != NULL_TREE;
+                return node;
             }
             bool const is_reference = TREE_TYPE(node) != NULL_TREE && TREE_CODE(TREE_TYPE(node)) == REFERENCE_TYPE;
             if (TREE_CODE(node) == ADDR_EXPR || TREE_CODE(node) == COMPONENT_REF || TREE_CODE(node) == ARRAY_REF) {
                 node = TREE_OPERAND(node, 0);
             } else if (TREE_CODE(node) == INDIRECT_REF) {
                 node = strip_conversions(TREE_OPERAND(node, 0));
-                if (node == NULL_TREE || (TREE_CODE(TREE_TYPE(node)) != REFERENCE_TYPE && !is_this_parameter(node))) {
-                    return false;
+                bool const is_pointer = node != NULL_TREE && TREE_CODE(TREE_TYPE(node)) != REFERENCE_TYPE;
+                if (is_pointer && path == Path::references && !is_this_parameter(node)) {
+                    return NULL_TREE;
                 }
             } else if (VAR_P(node) && is_reference && !DECL_HAS_VALUE_EXPR_P(node)) {
                 node = reference_value(node);
             } else {
                 bool const is_static = VAR_P(node) && (TREE_STATIC(node) || DECL_EXTERNAL(node));
-                return TREE_CODE(node) == PARM_DECL ? is_reference : is_static;
+                bool const is_value = TREE_CODE(node) == PARM_DECL || is_value_capture_proxy(node);
+                bool const is_start =
+                    is_value ? is_reference || path == Path::pointers : is_static && path == Path::references;
+                return is_start ? node : NULL_TREE;
             }
         }
-        return false;
+        return NULL_TREE;
     }
+    bool names_outer_path(tree node) const { return outer_root(node, Path::references) != NULL_TREE; }
 
     // The objects that NAME, a name of a structured binding over a reference, can name through
     // the arm VALUE of the initializer of that reference.  The part can end with the frame
@@ -2677,21 +2691,40 @@ public:
                 out.insert(out.end(), found->second.begin(), found->second.end());
             }
             add_borrowed_target(stripped, out);
+        } else if (!add_borrowed_target(stripped, out)) {
+            // A pointer that a part of a local holds names what the local borrows.
+            add_named_origins(stripped, TREE_TYPE(stripped), out, depth + 1);
         }
     }
 
-    // The object of the caller that the declaration DECL borrows, when DECL gets
-    // the borrow by value (gets_borrow_by_value).  One node stands for it in each
-    // set, so a set that holds the node does not grow.
-    void add_borrowed_target(tree decl, std::vector<tree>& out) {
-        if (!names_places_ || !gets_borrow_by_value(decl)) {
-            return;
+    // The target of a borrow that the lvalue VALUE holds, in the walk of the places, when the
+    // caller gave the object of VALUE or a borrow of it (outer_root).  That target outlives
+    // the frame, as the owner behind `owner_->first` with a member `Ref<Owner> owner_` does.
+    // A value that gives no place for writing has no such target (gives_writable_place).  Of a
+    // parameter or a capture by value only a pointer or a borrow class counts, because an
+    // owner by value ends with the frame together with its object.  One node stands for the
+    // targets of one type and one declaration in each set, so a set that holds the node does
+    // not grow.  Returns true when VALUE has such a path.
+    bool add_borrowed_target(tree value, std::vector<tree>& out) {
+        tree const root = names_places_ ? outer_root(value, Path::pointers) : NULL_TREE;
+        if (root == NULL_TREE) {
+            return false;
         }
-        auto const [found, is_new] = borrowed_targets_.try_emplace(DECL_UID(decl), NULL_TREE);
-        if (is_new) {
-            found->second = build1(INDIRECT_REF, TREE_TYPE(decl), decl);
+        tree const given = TREE_TYPE(value);
+        tree const type = TREE_CODE(given) == REFERENCE_TYPE ? TREE_TYPE(given) : given;
+        bool const is_by_value = !is_this_parameter(root) && TREE_CODE(TREE_TYPE(root)) != REFERENCE_TYPE
+                              && (TREE_CODE(root) == PARM_DECL || is_value_capture_proxy(root));
+        bool const is_borrow = POINTER_TYPE_P(type) || is_borrow_class(type);
+        ReadClasses visited;
+        if ((is_borrow || !is_by_value) && can_hold_borrow(type) && gives_writable_place(type, visited, 0)) {
+            std::pair const key{DECL_UID(root), TYPE_UID(TYPE_MAIN_VARIANT(type))};
+            auto const [found, is_new] = borrowed_targets_.try_emplace(key, NULL_TREE);
+            if (is_new) {
+                found->second = build1(INDIRECT_REF, type, root);
+            }
+            out.push_back(found->second);
         }
-        out.push_back(found->second);
+        return true;
     }
 
     // True when the walk gives each parameter by reference that an origin
@@ -2717,7 +2750,7 @@ private:
     std::unordered_map<unsigned, std::vector<tree>> reference_origins_;
     std::unordered_map<unsigned, tree> reference_values_;
     std::unordered_map<unsigned, std::vector<tree>> pointer_places_;
-    std::unordered_map<unsigned, tree> borrowed_targets_;
+    std::map<std::pair<unsigned, unsigned>, tree> borrowed_targets_;
     // The kept answers about the calls (add_call_answer).  The walk of one body
     // holds them, so no collection runs between two reads of a key.
     std::map<std::pair<tree, CallQuestion>, std::vector<tree>> call_answers_;
@@ -2970,8 +3003,8 @@ std::string place_text(tree place) {
     }
     if (is_borrowed_target(place)) {
         tree const decl = TREE_OPERAND(place, 0);
-        return (TREE_CODE(decl) == PARM_DECL ? "the target of the parameter " : "the target of the capture ")
-             + (DECL_NAME(decl) != NULL_TREE ? identifier_text(DECL_NAME(decl)) : "(unnamed)");
+        return is_value_capture_proxy(decl) ? "the target of the capture " + identifier_text(DECL_NAME(decl))
+                                            : "the target of " + place_text(decl);
     }
     if (is_this_pointer(place)) {
         return "the object of the member function";

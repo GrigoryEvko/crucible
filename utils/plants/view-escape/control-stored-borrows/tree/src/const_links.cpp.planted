@@ -167,4 +167,28 @@ void store_a_part_of_the_caller(View& out, Row const& given) noexcept {
     out = first.view();
 }
 
+// A borrow that an object holds names a local here, or the function copies its target, so
+// each store goes into a local.
+struct Keeper {
+    Entry* entry = nullptr;
+
+    unsigned long keep_in_a_copy() noexcept {
+        Numbers const local{};
+        Entry copy = *entry;
+        copy.kept = local.view();
+        return copy.kept.size();
+    }
+};
+
+unsigned long store_behind_a_local_keeper(Keeper& given, Table table) noexcept {
+    Numbers const local{};
+    Table mine{};
+    Keeper const keeper{&mine.left};
+    keeper.entry->kept = local.view();
+    table.left.kept = local.view();
+    Entry copy = *given.entry;
+    copy.kept = local.view();
+    return mine.left.kept.size() + table.left.kept.size() + copy.kept.size();
+}
+
 }  // namespace planted

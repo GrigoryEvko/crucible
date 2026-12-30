@@ -1,4 +1,4 @@
-// Three groups of second names share this unit, so they share one parse of the base.
+// Four groups of second names share this unit, so they share one parse of the base.
 // Pointers: a call or an address gave the pointer that names the place of the store, as the
 // row that a table finds, the address of a member, a name of a structured binding over the
 // row, a door behind a door, and a table behind a local pointer.  A const std::unique_ptr
@@ -185,6 +185,58 @@ void set_a_thawed_object(Entry const& entry) noexcept {
 void set_behind_a_thawing_call(Slot const& slot) noexcept {
     int const number = 7;
     thaw(slot).set(&number);
+}
+
+// Held borrows: an object of the caller holds the pointer that names the place, as a member
+// of the object of a member function, behind an arrow, and a pointer behind a pointer.
+struct Keeper {
+    Entry* entry = nullptr;
+
+    void keep() noexcept {
+        Numbers const local{};
+        entry->kept = local.view();
+    }
+    void keep_by_name() noexcept {
+        Numbers const local{};
+        Entry& name = *entry;
+        name.kept = local.view();
+    }
+};
+
+struct Arrow {
+    Entry* to = nullptr;
+
+    Entry* operator->() const noexcept { return to; }
+};
+
+void store_behind_a_held_pointer(Keeper& keeper) noexcept {
+    Numbers const local{};
+    keeper.entry->kept = local.view();
+}
+
+void store_behind_an_arrow(Arrow const& arrow) noexcept {
+    Numbers const local{};
+    arrow->kept = local.view();
+}
+
+void store_behind_a_pointer_to_a_pointer(Entry** place) noexcept {
+    Numbers const local{};
+    (*place)->kept = local.view();
+}
+
+void store_behind_a_captured_pointer(Entry* place) noexcept {
+    auto const put = [&place]() noexcept {
+        Numbers const local{};
+        place->kept = local.view();
+    };
+    put();
+}
+
+// A local object holds the pointer to an object of the caller.
+void store_behind_a_pointer_of_a_local(Entry& out) noexcept {
+    Numbers const local{};
+    Keeper const keeper{&out};
+    keeper.entry->kept = local.view();
 }
 
 }  // namespace planted

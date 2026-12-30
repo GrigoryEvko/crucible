@@ -299,7 +299,11 @@ error captures src/captures.cpp:143 | this function stores a borrow of the local
 # 158).  For one arm of a conditional the walk names the local of that arm (145).
 # A setter stores a borrow of a local in an object that the caller gave as const:
 # through a mutable member (177), a const_cast in the body (182), and one in the callee for an
-# address, which needs no change of a View (187).
+# address, which needs no change of a View (187).  And an object of the caller holds the
+# pointer that names the place: a member of the object of a member function (197, 202), a
+# member of a parameter (214), the pointer behind an arrow (219), a pointer behind a pointer
+# (224) and a pointer that a closure captures by a reference (230).  A pointer member of a
+# local object names an object of the caller too (239).
 
 compile pointer_names src/pointer_names.cpp errors=pointer_names
 flag pointer_names -freflection
@@ -350,3 +354,15 @@ finding pointer_names quarantine raw-pointer-object src/pointer_names.cpp:170:25
 finding pointer_names view-escape stored-borrow src/pointer_names.cpp:177:22 | borrow of the local local into the parameter cache
 finding pointer_names view-escape stored-borrow src/pointer_names.cpp:182:34 | borrow of the local local into the parameter entry
 finding pointer_names view-escape stored-borrow src/pointer_names.cpp:187:19 | borrow of the local number into the parameter slot
+finding pointer_names quarantine raw-pointer-object src/pointer_names.cpp:193:12 | entry
+finding pointer_names view-escape stored-borrow src/pointer_names.cpp:197:34 | borrow of the local local into the target of the object of the member function
+finding pointer_names view-escape stored-borrow src/pointer_names.cpp:202:32 | borrow of the local local into the target of the object of the member function
+finding pointer_names quarantine raw-pointer-object src/pointer_names.cpp:207:12 | to
+finding pointer_names quarantine raw-pointer-object src/pointer_names.cpp:209:12 | operator->
+finding pointer_names view-escape stored-borrow src/pointer_names.cpp:214:37 | borrow of the local local into the target of the parameter keeper
+finding pointer_names view-escape stored-borrow src/pointer_names.cpp:219:30 | borrow of the local local into the target of the parameter arrow
+finding pointer_names quarantine raw-pointer-object src/pointer_names.cpp:222:50 | place
+finding pointer_names view-escape stored-borrow src/pointer_names.cpp:224:33 | borrow of the local local into the target of the parameter place
+finding pointer_names quarantine raw-pointer-object src/pointer_names.cpp:227:45 | place
+finding pointer_names view-escape stored-borrow src/pointer_names.cpp:230:34 | borrow of the local local into the target of the capture place
+finding pointer_names view-escape stored-borrow src/pointer_names.cpp:239:37 | borrow of the local local into the parameter out

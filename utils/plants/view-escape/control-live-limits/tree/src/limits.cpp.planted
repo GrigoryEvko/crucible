@@ -23,6 +23,8 @@
 #include <foundation/core/SegmentList.h>
 #include <foundation/effects/Effect.h>
 
+#include <functional>
+#include <tuple>
 #include <utility>
 
 namespace planted {
@@ -175,6 +177,61 @@ unsigned long callee_that_can_write_the_holder() noexcept {
     fc::PlantedHolder<Items> holder{&items};
     [[maybe_unused]] Items const taken{std::move(*holder.target)};
     return inspect(holder);
+}
+
+// Each function below stores a View of its own array in an object that outlives the frame,
+// through a name that the walk of the places does not follow (the stores of escape.cpp).  A
+// line for one of them means that the walk follows the name now.
+using Numbers = fc::FixedArray<int, 4>;
+
+struct Link {
+    Kept& to;
+};
+
+static Kept* shared = nullptr;
+
+void store_behind_a_static_pointer() noexcept {
+    Numbers const local{};
+    shared->view = local.view();
+}
+
+void store_behind_a_reference_member_of_a_local(Kept& out) noexcept {
+    Numbers const local{};
+    Link const link{out};
+    link.to.view = local.view();
+}
+
+void store_behind_a_pointer_to_a_local_pointer(Kept& out) noexcept {
+    Numbers const local{};
+    Kept* pointer = &out;
+    Kept** const second = &pointer;
+    (*second)->view = local.view();
+}
+
+void store_behind_an_element_of_a_local_array(Kept& out) noexcept {
+    Numbers const local{};
+    Kept* const pointers[1] = {&out};
+    pointers[0]->view = local.view();
+}
+
+void store_through_a_placement_new(View& out) noexcept {
+    Numbers const local{};
+    static_cast<void>(::new (static_cast<void*>(&out)) View{local.view()});
+}
+
+void store_through_a_function_pointer(Kept& out, View& (*give_part)(Kept&) noexcept) noexcept {
+    Numbers const local{};
+    give_part(out) = local.view();
+}
+
+void store_through_a_reference_wrapper(Kept& out) noexcept {
+    Numbers const local{};
+    std::ref(out).get().view = local.view();
+}
+
+void store_through_a_tie(View& out) noexcept {
+    Numbers const local{};
+    std::tie(out) = std::tuple<View>{local.view()};
 }
 
 }  // namespace planted
