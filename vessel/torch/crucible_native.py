@@ -849,6 +849,9 @@ EAGER_REASONS: dict[str, EagerReason] = {
     "getattr": EagerReason("the forward computes another name for getattr in each call", CALLS_TO_REASON),
     "unknown code": EagerReason("the forward runs other code in each call, and the walk of its Python state takes only the "
                                 "code that an earlier call ran", CALLS_TO_REASON),
+    "state of a library": EagerReason("the forward runs other code of a library in each call, and that code reads a dict, a "
+                                      "list or an object that the library holds. The walk of the Python state takes only "
+                                      "what the code of an earlier call read", CALLS_TO_REASON),
     "missed names": EagerReason("a class of tensors came into the process during the forward, or code changed how "
                                 "Python reads a tensor, so the session did not see each name that the forward asks of "
                                 "its tensors", CALLS_TO_REASON),
@@ -4030,8 +4033,8 @@ class CrucibleNative:
         the next garbage collection, with its weights and its plan.
         disable_region_replay ends the replay of one model at once.
 
-        A few facts have no check, such as a state inside an object that a
-        module of the standard library holds, or a call of print.  The head of
+        A few facts have no check, such as the locale of a format, or a call of
+        print.  The head of
         replay_module.cpp lists them under "What a replay does not see".
         Read that list before you call this function.
 
@@ -4119,6 +4122,8 @@ class CrucibleNative:
         needs_namespaces: list[bool] = [False]
         # The code that the traced forwards ran, for a model whose walk of all code is too large, else None.
         known_codes: list[frozenset[types.CodeType] | None] = [None]
+        # The code of a library that read a state in the traced forwards, each with its globals.
+        state_readers: dict[types.CodeType, dict[str, Any]] = {}
         # True once the first plan of the session wrote its warning, and once an error of the session did.
         is_announced: list[bool] = [False]
         has_told_error: list[bool] = [False]
@@ -4352,8 +4357,8 @@ class CrucibleNative:
                 if has_missed[0] and not pace_of_misses.should_verify(0):
                     return run(*args)
             session_hooks = frozenset(handle.id for handle in self._hook_handles)
-            pins = (ReplayPins(model, session_hooks, frozenset(learned), needs_namespaces[0], known_codes[0])
-                    if region != 0 else None)
+            pins = (ReplayPins(model, session_hooks, frozenset(learned), needs_namespaces[0], known_codes[0],
+                               dict(state_readers)) if region != 0 else None)
             if pins is not None and not module.has_plain_classes(*pins.bound):
                 reasons.note("subclass")
                 return run(*args)
@@ -4435,6 +4440,11 @@ class CrucibleNative:
             if unknown:
                 known_codes[0] |= unknown
                 reasons.note("unknown code")
+                return result
+            unknown_readers = pins.unknown_state_readers(trace)
+            if unknown_readers:
+                state_readers.update(unknown_readers)
+                reasons.note("state of a library")
                 return result
             if not pins.learn(asked):
                 reasons.note("getattr")

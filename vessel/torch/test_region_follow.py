@@ -103,11 +103,12 @@ program that ran it.
                   torch.nn.functional or a method of torch.Tensor, or
                   registered a kernel at a key above the one of the CPU, does
                   not replay
-    gap           a state inside an object of the standard library, such as
-                  decimal.DefaultContext, is a known gap of the pins.  A follow sees
-                  the change within every calls and logs an error that calls it
-                  a defect, and each result after it is the eager result.  A
-                  change of the gradient state alone is such a change too
+    gap           the pins miss a state that the forward reads, because the
+                  script tells the walk that no object of a library has one.  A
+                  follow sees the change within every calls and logs an error
+                  that calls it a defect, and each result after it is the eager
+                  result.  A change of the gradient state alone is such a change
+                  too
     warning       the first plan of a session writes one warning to the log
     eager after   when each follow diverges, the third divergence in a row
                   refuses the input, and few later calls try again
@@ -681,9 +682,8 @@ ATTENTION = ("heads = self.lin(x).view(1, 2, -1, 16)\n"
 def gap_source(result: str, eager: str) -> str:
     """The script of a case with a gap: a forward that reads decimal.DefaultContext.prec, which the script then changes.
 
-    A state inside an object of the standard library is a known gap of the pins:
-    they watch the names of its modules and of its classes, and they follow no
-    object there.
+    The pins refuse such a forward.  So the script makes the gap itself: it tells the walk that no object of a
+    library has a state.
 
     Args:
         result: The result of the forward for x, which reads the state
@@ -694,6 +694,9 @@ def gap_source(result: str, eager: str) -> str:
 
 GAP = """
 import decimal
+import replay_pins
+
+replay_pins._is_library_state = lambda value: False
 
 class Net(Linear):
     def forward(self, x):
@@ -1661,7 +1664,8 @@ CASES = {
         "return self.lin(x) * table['settings'].scale", "the global table, which is sys.modules",
         "from sys import modules as table\n" + MODULE_SETUP),
     "list of a library module": state_refusal(
-        "return self.lin(x) * len(sys.argv)", "the forward reads sys.argv"),
+        "return self.lin(x) * len(warnings.filters)", "the forward reads warnings.filters",
+        "import warnings\nmodel = Net()"),
     "recursion limit": state_refusal(
         "return self.lin(x) * sys.getrecursionlimit()", "sys.getrecursionlimit, which can read a state of the process"),
     "context of decimal": state_refusal(
@@ -1846,6 +1850,9 @@ CASES = {
         "def make():\n    count = 0\n    class Counting(Net):\n        def forward(self, x):\n"
         "            nonlocal count\n            count += 1\n            return self.lin(x) * count\n"
         "    return Counting()\n\nmodel = make()"),
+    "write of a set": state_refusal(
+        "NAMES.add(len(NAMES))\nreturn self.lin(x) * len(NAMES)", "the forward writes the global NAMES, a set",
+        "NAMES = {'one'}\nmodel = Net()"),
     "write of a counter": state_refusal("COUNTS['calls'] += 1\nreturn self.lin(x) * 2.0", "wrote the global COUNTS",
                                         "COUNTS = {'calls': 0}\nmodel = Net()"),
     "gap": (gap_source("self.lin(x).relu() if decimal.DefaultContext.prec > 20 else self.lin(x).sigmoid()",

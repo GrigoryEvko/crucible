@@ -29,8 +29,8 @@
 //       holds.  objects is a flat tuple of an object, its class and its __dict__ for
 //       each object.  A replay compares the value of each probe too.
 //       probes holds a pair of a function of C and the value of its call for each
-//       fact with no event.
-//       lists holds pairs of a list and a tuple of its items, and a replay
+//       fact with no event, such as a slot of an object.
+//       lists holds pairs of a list or a set and a tuple of its items, and a replay
 //       compares each item by identity.  It also holds pairs of an OrderedDict
 //       and a tuple of its keys in their order, because move_to_end changes the
 //       order with no event.
@@ -149,10 +149,9 @@
 //
 //   A sampled follow (ReplayFollow) finds a wrong result of these, on the
 //   calls that it follows:
-//   - A state inside an object that a module of torch, of numpy or of the
-//     standard library holds, such as decimal.DefaultContext.prec.  The watch
-//     sees the names of the module and of its classes, such as math.pi, and it
-//     follows no object there.
+//   - A state inside an object of torch, of numpy or of the standard library that
+//     code can call, apart from its attributes, and the tables of logging,
+//     warnings, threading and importlib that only the code of these modules reads.
 //   - Another function in the place of getattr or hasattr of the builtins.  The
 //     recorder of the names puts its own ones there for a traced forward, so a
 //     watch of the two would end the plans of the other models.
@@ -500,7 +499,7 @@ enum class PinnedPart : uint8_t {
     // Each fact that has no event and no reference to compare, as a pair of a
     // function of C and the value of its call with no argument.
     probes,
-    // Each list of plain values that a forward can read, as a pair of the list and a
+    // Each list of plain values and each set that a forward can read, as a pair of it and a
     // tuple of its items, and each OrderedDict, as a pair of it and a tuple of its keys.
     lists,
 };
@@ -822,12 +821,14 @@ using HeapTypePointer = PyHeapTypeObject*;
     return pinned;
 }
 
-// True when an OrderedDict has other keys than a tuple, or the same ones in another
-// order.  The iterator is the one of C, so it runs no code of a subclass.  The walk of
-// the pins holds only keys whose hash and compare are code of C.  Linear in the keys.
+// True when an OrderedDict or a set has other keys than a tuple, or the same ones in
+// another order.  The iterator is the one of C, so it runs no code of a subclass.  The
+// walk of the pins holds only keys whose hash and compare are code of C.  Linear in the
+// keys.
 [[nodiscard]] CRUCIBLE_COLD static bool has_other_order(PyObject* table, PyObject* keys) {
-    if (PyODict_SIZE(table) != count_of(keys)) return true;
-    PyObject* const order = PyODict_Type.tp_iter(table);
+    const bool is_set = PySet_CheckExact(table);
+    if ((is_set ? PySet_GET_SIZE(table) : PyODict_SIZE(table)) != count_of(keys)) return true;
+    PyObject* const order = (is_set ? PySet_Type : PyODict_Type).tp_iter(table);
     const bool is_same = order != nullptr && holds_each(count_of(keys), [order, keys](std::ptrdiff_t place) {
                              PyObject* const key = PyIter_Next(order);
                              Py_XDECREF(key);
@@ -839,7 +840,7 @@ using HeapTypePointer = PyHeapTypeObject*;
 }
 
 // True when the first item of a pair has other items than the tuple, the second one,
-// holds.  The first one is a list, or an OrderedDict, whose items are its keys
+// holds.  The first one is a list, a set, or an OrderedDict, whose items are its keys
 // (has_other_order).  The compare is by identity, because 1, 1.0 and True are equal
 // and give other texts.  A list and a tuple hold their items in one array of addresses.
 // Linear in the items.
@@ -854,11 +855,17 @@ using HeapTypePointer = PyHeapTypeObject*;
 
 // True when a probe gives another value than at the prepare.  A probe is a pair of a
 // function of C and the value of its call with no argument, such as the cache token
-// of abc.  The call runs no Python code, so no plan ends inside of it.  The value is
-// an int.  An error of the call counts as another value, and it ends here.
+// of abc or a slot of an object.  The call runs no Python code, so no plan ends inside
+// of it.  The compare is by identity, apart from two numbers of the class int, because
+// the one of other objects can run Python code.  An error of the call counts as another
+// value, and it ends here.
 [[nodiscard]] CRUCIBLE_COLD static bool gives_other_value(PyObject* probe) {
+    PyObject* const expected = item_of(probe, 1);
     PyObject* const found = PyObject_CallNoArgs(item_of(probe, 0));
-    const bool is_same = found != nullptr && PyObject_RichCompareBool(found, item_of(probe, 1), Py_EQ) == 1;
+    const bool is_same = found != nullptr
+                      && (found == expected
+                          || (PyLong_CheckExact(found) && PyLong_CheckExact(expected)
+                              && PyObject_RichCompareBool(found, expected, Py_EQ) == 1));
     Py_XDECREF(found);
     PyErr_Clear();
     return !is_same;
@@ -1227,10 +1234,11 @@ template <std::ptrdiff_t kCount>
     return is_tuple_with<2>(item) && is_dict(item_of(item, 0)) && PyFrozenSet_Check(item_of(item, 1));
 }
 
-// True when item is a pair of a list or an OrderedDict and a tuple: one entry of the
-// lists of a prepare.
+// True when item is a pair of a list, a set or an OrderedDict and a tuple: one entry of
+// the lists of a prepare.
 [[nodiscard]] static bool is_list_pair(PyObject* item) {
-    return is_tuple_with<2>(item) && (PyList_Check(item_of(item, 0)) || PyODict_Check(item_of(item, 0)))
+    return is_tuple_with<2>(item)
+        && (PyList_Check(item_of(item, 0)) || PySet_CheckExact(item_of(item, 0)) || PyODict_Check(item_of(item, 0)))
         && is_tuple(item_of(item, 1));
 }
 

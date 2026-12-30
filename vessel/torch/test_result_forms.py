@@ -335,13 +335,13 @@ REFUSED: dict[str, tuple[str, Callable[[Net, torch.Tensor], Any]]] = {
     "list in itself": ("an object of the class list that holds itself", return_list_in_itself),
     "object of the program": ("the program holds", lambda net, source: (net.lin(source), net.config)),
     "object with the state of its class": ("the program holds", lambda net, source: (net.lin(source), SharedState())),
-    "mark of a library": ("was there before the call", lambda net, source: (net.lin(source), dataclasses.MISSING)),
+    "mark of a library": ("the program holds", lambda net, source: (net.lin(source), dataclasses.MISSING)),
     "object of a library": (
         "was there before the call",
         lambda net, source: {"hidden": net.lin(source), "map": torch.distributions.identity_transform}),
     "dict of a class of torch": (
-        "was there before the call", lambda net, source: Output(net.lin(source), torch.distributions.Normal.arg_constraints)),
-    "list of a class of torch": ("was there before the call", lambda net, source: (net.lin(source), net.lin.__constants__)),
+        "the program holds", lambda net, source: Output(net.lin(source), torch.distributions.Normal.arg_constraints)),
+    "list of a class of torch": ("the program holds", lambda net, source: (net.lin(source), net.lin.__constants__)),
     "view of a detached tensor": ("different bases", return_view_of(torch.Tensor.detach, slice(None))),
     "view of the data": ("different bases", return_view_of(lambda hidden: hidden.data, slice(None))),
     "views of a tensor and of its data": ("different bases", return_view_of(lambda hidden: hidden.data, slice(1, None))),

@@ -26,12 +26,14 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
+from unittest import mock
 
 import torch
 from torch import nn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import replay_pins
 from case_runner import run_cases
 from crucible_native import CrucibleNative, ReplayFollow, ReplayOutcome
 
@@ -236,12 +238,19 @@ def read_by_context(model: Reader, source: torch.Tensor) -> torch.Tensor:
 
 
 def judge_hidden() -> list[str]:
-    """Change the way by a state inside an object of a library, which no pin sees, and look for a follow that differs.
+    """Change the way by a state that no pin sees, and look for a follow that differs.
 
-    The head of replay_module.cpp names it as a state that a replay does not
-    see.  The tensors hold equal values, so each replay up to the follow gives
-    the right bits, and the results of the follow are equal.
+    The pins refuse this forward.  So the test makes the gap itself: it tells the
+    walk that no object of a library has a state.  The tensors hold equal values,
+    so each replay up to the follow gives the right bits, and the results of the
+    follow are equal.
     """
+    with mock.patch.object(replay_pins, "_is_library_state", lambda value: False):
+        return follow_the_hidden_change()
+
+
+def follow_the_hidden_change() -> list[str]:
+    """Replay the reader of the context, change the context, and tell what the follows found."""
     every = 16
     model = Reader(Reads(read_by_context, read_by_context))
     precision = decimal.DefaultContext.prec

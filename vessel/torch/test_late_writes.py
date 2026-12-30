@@ -17,6 +17,9 @@ tell the name.
     list ...        the write changes a list in place, which no watcher sees, and the forward
                     reads the list by its name or on a way that holds no name of it
     order ...       the program moves a key of an OrderedDict, which no watcher sees
+    library ...     the write reaches a dict, a list or an object that a module or a class
+                    of a library holds, which the forward or a function of the library reads
+    set ...         the write changes a set in place, which no watcher sees
     special ...     the interpreter or code of C looks a name up with no name in any
                     code: an operator, a pattern, a conversion, "yield from"
     function ...    a function of C reads a name, or calls another one that does
@@ -27,7 +30,7 @@ tell the name.
                     code of C calls a function of the program that no code names
     class ...       the write is one of a class, of a base or of a metaclass, or it
                     changes the class, the flags of it or the __dict__ of an object
-    logger ...      the program keeps a value on a logger, whose own state changes no result
+    logger ...      the program keeps a value on a logger
     alias ...       the program keeps a view of a buffer or of a weight beside it, and gives the view other bytes
     data ...        the forward makes a tensor from data of Python, which the write changes
     context ...     the forward sets a ContextVar and reads it, or reads one of the program
@@ -127,7 +130,8 @@ class Case(NamedTuple):
     """One case: the code before the model, the number that the forward reads, and the write of the program.
 
     model gives another model than the net of the number.  has_plan is False for
-    a forward that gets no plan, whose calls must be right too.
+    a forward that gets no plan, whose calls must be right too.  undo puts the
+    state of a library back, because the cases of a part share one process.
     """
 
     setup: str
@@ -135,6 +139,7 @@ class Case(NamedTuple):
     change: str
     model: str = "BareNet(read)"
     has_plan: bool = True
+    undo: str = "None"
 
 
 def of_config(read: str, name: str = "scale", setup: str = "", has_plan: bool = True) -> Case:
@@ -584,6 +589,82 @@ CASES: dict[str, Case] = {
         "        vars(self.steps)['_modules'] = collections.OrderedDict(self.steps._modules)\n"
         "    def forward(self, source):\n        return self.steps(source @ self.weight)",
         "None", "model.steps._modules.move_to_end('0'), model.steps._modules.move_to_end('1')", "Stepping()"),
+    "library options of torch": Case(
+        "", "float(torch._tensor_str.PRINT_OPTS.precision)", "torch.set_printoptions(precision=2)",
+        undo="torch.set_printoptions(precision=4)"),
+    "library options for a helper": Case(
+        "def helper(module): return module.PRINT_OPTS.precision", "float(helper(torch._tensor_str))",
+        "torch.set_printoptions(precision=2)", undo="torch.set_printoptions(precision=4)"),
+    "library level of a logger": Case("import logging", "logging.root.level + 1.0", "logging.root.setLevel(35)",
+                                      undo="logging.root.setLevel(30)"),
+    "library dict of a class": Case(
+        "", "float(len(torch.distributions.Normal.arg_constraints))", "torch.distributions.Normal.arg_constraints.update(more=1)",
+        undo="torch.distributions.Normal.arg_constraints.pop('more')"),
+    "library list of a class": Case("", "float(len(nn.Linear.__constants__))", "nn.Linear.__constants__.append('more')",
+                                    undo="nn.Linear.__constants__.pop()"),
+    "library list of the class of a layer": Case(
+        "class Holding(BareNet):\n    def __init__(self):\n        super().__init__()\n        self.inner = nn.Linear(2, 2)\n"
+        "    def forward(self, source):\n        return (source @ self.weight) * len(self.inner.__constants__)",
+        "None", "nn.Linear.__constants__.append('more')", "Holding()", undo="nn.Linear.__constants__.pop()"),
+    "library list of a module": Case("import sys", "float(len(sys.argv))", "sys.argv.append('more')", undo="sys.argv.pop()"),
+    "library object of the program in a module": Case(
+        "torch.utils.data.settings = types.SimpleNamespace(scale=2.0)", "torch.utils.data.settings.scale",
+        "setattr(torch.utils.data.settings, LATE, 5.0)"),
+    "library dict of the program in a module": Case(
+        "torch.utils.data.settings = {'scale': 2.0}", "torch.utils.data.settings['scale']",
+        "torch.utils.data.settings.update({LATE: 5.0})"),
+    "library object with slots": Case("", "float(np.r_[1.0, 2.0].ndim)", "setattr(np.r_, 'nd' + 'min', 2)",
+                                      undo="setattr(np.r_, 'ndmin', 1)"),
+    "library object of C": Case(
+        "import decimal", "float(decimal.DefaultContext.prec)", "setattr(decimal.DefaultContext, 'pr' + 'ec', 9)", has_plan=False,
+        undo="setattr(decimal.DefaultContext, 'prec', 28)"),
+    "library attribute of a function": Case(
+        "nn.functional.relu.scale = 2.0", "nn.functional.relu.scale", "setattr(nn.functional.relu, LATE, 5.0)",
+        undo="delattr(nn.functional.relu, 'scale')"),
+    "library level by a method": Case(
+        "import logging\nlogger = logging.getLogger('one.two')", "logger.getEffectiveLevel() + 1.0", "logging.root.setLevel(35)",
+        undo="logging.root.setLevel(30)"),
+    "library level that a cache holds": Case(
+        "import logging\nlogger = logging.getLogger('one.two')", "logger.isEnabledFor(36) + 1.0", "logging.root.setLevel(45)",
+        undo="logging.root.setLevel(30)"),
+    "library level that ends for each logger": Case(
+        "import logging\nlogger = logging.getLogger('one.two')", "logger.isEnabledFor(36) + 1.0", "logging.disable(50)",
+        undo="logging.disable(0)"),
+    "library level of a logger by its name": Case(
+        "import logging", "logging.getLogger('one').getEffectiveLevel() + 1.0", "logging.getLogger('one').setLevel(35)",
+        undo="logging.getLogger('one').setLevel(0)"),
+    "library name of a level": Case(
+        "import logging", "float(len(logging.getLevelName(35)))", "logging.addLevelName(35, 'a longer name')",
+        undo="logging._levelToName.pop(35), logging._nameToLevel.pop('a longer name')"),
+    "library table of the trees": Case(
+        "from torch.utils import _pytree\nclass Pair:\n    pass\npair = Pair()", "float(len(_pytree.tree_leaves([pair, 1.0])))",
+        "_pytree.register_pytree_node(Pair, lambda _: ([1, 2, 3], None), lambda *_: pair)"),
+    "library table of the copies": Case(
+        "import copyreg\nclass Pair:\n    first = 2.0\npair = Pair()", "copy.copy(pair).first",
+        "copyreg.pickle(Pair, lambda _: (types.SimpleNamespace, ({'first': 5.0},)))"),
+    "library set of the copies": Case(
+        "class Pair:\n    def __copy__(self):\n        return types.SimpleNamespace(first=5.0)\n    first = 2.0\npair = Pair()",
+        "copy.copy(pair).first", "copy._copy_atomic_types.add(Pair)"),
+    "library log with a level": Case(
+        "import logging\nlogger = logging.getLogger('one.two')", "(logger.debug('a line'), config.scale)[1]",
+        "setattr(config, LATE, 5.0)"),
+    "set of texts": Case("words = {'one', 'two'}", "float(len(words))", "words.add('three')"),
+    "set of classes": Case("kinds = {int, str}", "2.0 if float in kinds else 1.0", "kinds.add(float)"),
+    "set in another order": Case(
+        "words = {f'word {index}' for index in range(5)}\nfirst = next(iter(words))", "float(next(iter(words)) == first)",
+        "words.remove(first), words.update(f'more {index}' for index in range(40)), words.add(first),"
+        " [words.remove(f'more {index}') for index in range(40)]"),
+    "set of numbers": Case("rates = {1, 2}", "float(sum(rates))", "rates.add(5)"),
+    "set with too many items": Case(
+        "words = {f'word {index}' for index in range(300)}", "float(len(words))", "words.add('more')", has_plan=False),
+    "set with an equal number": Case(
+        "rates = {1, 2}", "2.0 if any(type(rate) is bool for rate in rates) else 1.0", "rates.remove(1), rates.add(True)"),
+    "set of objects": Case("rows = {Config(2.0)}", "next(iter(rows)).scale", "setattr(next(iter(rows)), LATE, 5.0)", has_plan=False),
+    "set with a class": Case("kinds = {Config}\nConfig.rate = 2.0", "next(iter(kinds)).rate", "setattr(Config, 'ra' + 'te', 5.0)",
+                             undo="delattr(Config, 'rate')"),
+    "library list with objects": Case(
+        "import warnings", "float(len(warnings.filters))", "warnings.simplefilter('ignore', append=True)", has_plan=False,
+        undo="warnings.filters.pop()"),
     "special __itruediv__": in_place("__itruediv__", "/="),
     "special __ifloordiv__": in_place("__ifloordiv__", "//="),
     "special __imod__": in_place("__imod__", "%="),
@@ -649,7 +730,11 @@ CASES: dict[str, Case] = {
         "class Kind:\n    __slots__ = ('scale',)\nthing = Kind()\nthing.scale = 2.0", "float('{0.scale}'.format(thing))",
         "setattr(thing, LATE, 5.0)", has_plan=False),
     "function format of a set": Case("config.rates = {2.0}", "float(len('{0.rates}'.format(config)))",
-                                     "vars(config)['ra' + 'tes'].add(5.0)", has_plan=False),
+                                     "vars(config)['ra' + 'tes'].add(5.0)"),
+    "function dtype with fields": Case(
+        "kind = np.dtype([('one', 'f4')])", "float(len(kind.names[0]))", "setattr(kind, 'names', ('longer',))", has_plan=False),
+    "function dtype with no field": Case(
+        "config.dtype = np.dtype('float32')", "float(config.dtype.itemsize)", "setattr(config, 'dt' + 'ype', np.dtype('float64'))"),
     "function format of a number": Case("", "float('{:.2f}'.format(config.scale))", "setattr(config, LATE, 5.0)"),
     "function dtype in a map": Case("config.dtype, make = np.dtype('float32'), np.dtype",
                                     "float(next(map(make, [config])).itemsize)", "setattr(config, 'dtype', np.dtype('float64'))",
@@ -703,7 +788,7 @@ CASES: dict[str, Case] = {
     "list behind a wrapper of torch": Case(
         "rows = [2.0]\nload = torch.no_grad()(functools.partial(lambda held: held[0], rows))", "load()", "rows.__setitem__(0, 5.0)"),
     "set behind a wrapper of torch": Case(
-        "rows = {2.0}\nload = torch.no_grad()(functools.partial(lambda held: max(held), rows))", "load()", "rows.add(5.0)", has_plan=False),
+        "rows = {2.0}\nload = torch.no_grad()(functools.partial(lambda held: max(held), rows))", "load()", "rows.add(5.0)"),
     "function of C behind a wrapper of torch": Case(
         "rows = [2.0, 3.0]\nload = torch.no_grad()(rows.__getitem__)", "load(0)", "rows.__setitem__(0, 5.0)"),
     "getter behind a wrapper of torch": Case(
@@ -1359,7 +1444,7 @@ def make_space(case: Case) -> dict[str, Any]:
     # The program has its own flags, so its annotations are no texts as the ones of this file.
     exec(compile(source, f"{MODULE}.py", "exec", dont_inherit=True), space)
     # The write is code of another file, so the forward holds none of its names.
-    exec(compile(f"def change():\n    {case.change}\n", "late_writes_of_a_loop.py", "exec"), space)
+    exec(compile(f"def change():\n    {case.change}\ndef undo():\n    {case.undo}\n", "late_writes_of_a_loop.py", "exec"), space)
     return space
 
 
@@ -1564,8 +1649,9 @@ def judge_late_errors() -> list[str]:
 
         with CrucibleNative() as ctx, torch.no_grad():
             ctx.enable_region_replay(model)
-            for call in range(3):
-                if call == 2:
+            # The first verify finds that the handler reads a table of logging, and the second one prepares.
+            for call in range(4):
+                if call == 3:
                     model.fails = fails
                     setattr(owner, name, send)
                 try:
@@ -1911,6 +1997,7 @@ def judge(name: str) -> list[str]:
             refusal = ctx.replay_refusal
     finally:
         torch.Tensor.__itruediv__ = kept[0]
+        space["undo"]()
     problems = [f"the calls {wrong} give a wrong result"] if wrong else []
     if (before > 0) != case.has_plan:
         problems.append(f"{before} calls replay before the write, and the refusal is {refusal!r}")

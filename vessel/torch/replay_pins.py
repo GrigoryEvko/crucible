@@ -16,9 +16,13 @@ The walk (ReplayPins)
     CPython, a class takes a type watcher, and a function takes a function
     watcher.  CPython has no watcher for a new content of a closure cell, a new
     __dict__ of an object and a new class of an object, so each replay compares
-    these references (ObjectPin).  A value with other state, such as a list or
-    an object with __slots__, has no watcher, and the walk keeps its name
+    these references (ObjectPin).  A value with other state, such as an object
+    with __slots__, has no watcher, and the walk keeps its name
     (UnwatchedState).
+    The walk takes no code of a library, but a library holds state too, such as
+    the options of torch.set_printoptions and the level of a logger.  So the walk
+    follows what the code of the program can read there, and what the code of a
+    library read in an earlier forward (_follow_library_state).
 
 The trace (ForwardTrace)
     The forward that can build a plan runs under sys.monitoring.  The trace
@@ -341,8 +345,6 @@ _MOST_FUNCTIONS = 1_000
 # 1.4 ns up to some thousand names, and more when they leave the cache of the CPU.  The replay of one small layer saves
 # 2,000 ns, and its record holds 15 ops.  An op of a recurrent layer saves less, so the count has an end.
 _NAMES_PER_OP, _MOST_NAMES = 48, 4096
-# The containers whose content a program can change.
-_CONTAINERS = (dict, list, set, bytearray, collections.deque)
 # The functions that give the identity of an object.  hash() of a tensor runs the
 # Python code of Tensor.__hash__, also when a dict or a set asks for it.
 _IDENTITY_FUNCTIONS = (id, object.__hash__, object.__repr__)
@@ -444,21 +446,35 @@ class HeldList(NamedTuple):
     """A list of plain values that a forward can read: itself and each list in it with the items before the forward, its
     place, and the reads that reach it.
 
-    It also stands for an OrderedDict, whose items are its keys in their order.
-    move_to_end changes this order alone, and no watcher of a dict sees it.
+    It also stands for a set (_items_of_set), and for an OrderedDict, whose items are
+    its keys in their order.  move_to_end changes this order alone, and no watcher of
+    a dict sees it.
 
     A plan holds the items.  So when the program clears the list, they live on up to
     the next call of the model, which ends the plan.
     """
 
-    parts: tuple[tuple[list[Any] | collections.OrderedDict[Any, Any], tuple[Any, ...]], ...]
+    parts: tuple[tuple[list[Any] | set[Any] | collections.OrderedDict[Any, Any], tuple[Any, ...]], ...]
     place: str
     readers: set[Read | types.CodeType]
 
     def is_same(self) -> bool:
-        """True when each list and each OrderedDict still holds these items."""
+        """True when each list, each set and each OrderedDict still holds these items."""
         return all(len(items) == len(now) and all(map(operator.is_, now, items))
                    for now, items in ((_ordered_items(rows), items) for rows, items in self.parts))
+
+
+class HeldProbes(NamedTuple):
+    """An object with a state that no watcher sees and that some functions of C tell: each function with the value that it
+    gave before the forward, the place of the object, and the reads that reach it."""
+
+    probes: tuple[tuple[Callable[[], Any], Any], ...]
+    place: str
+    readers: set[Read | types.CodeType]
+
+    def is_same(self) -> bool:
+        """True when each function still gives the same object."""
+        return all(probe() is value for probe, value in self.probes)
 
 
 class HeldMemo(NamedTuple):
@@ -598,8 +614,9 @@ class ObjectPin(NamedTuple):
 
 def is_constant(value: Any) -> bool:
     """True when value is an immutable constant: None, a number, a text, an enum member, a dtype, a device, a range,
-    a slice, a number of numpy, or a tuple or a frozenset of constants.  A row of a structured array of numpy is a view of
-    the array, so it is none.  It runs no code of the value.  Linear in the items of a tuple, a frozenset and a slice."""
+    a slice, a number or an element type of numpy, or a tuple or a frozenset of constants.  A row of a structured array of
+    numpy is a view of the array, and a program can write the names of the fields of an element type, so the two are none.
+    It runs no code of the value.  Linear in the items of a tuple, a frozenset and a slice."""
     if value is None or value is Ellipsis or value is NotImplemented:
         return True
     if _is_a(value, (bool, int, float, complex, str, bytes, enum.Enum, range, torch.dtype, torch.device,
@@ -610,7 +627,8 @@ def is_constant(value: Any) -> bool:
     if _is_a(value, (tuple, frozenset)):
         return all(map(is_constant, value))
     numpy = sys.modules.get("numpy")
-    return numpy is not None and _is_a(value, numpy.generic) and not _is_a(value, numpy.void)
+    return numpy is not None and ((_is_a(value, numpy.generic) and not _is_a(value, numpy.void))
+                                  or (_is_a(value, numpy.dtype) and value.names is None and value.subdtype is None))
 
 
 def _call_of(instructions: list[dis.Instruction], index: int) -> tuple[int, dict[int, dis.Instruction]] | None:
@@ -884,6 +902,13 @@ def _is_library(value: Any) -> bool:
 def _is_library_namespace(value: Any) -> bool:
     """True when value is a module or a class of a library, whose names a program can change."""
     return _is_a(value, (types.ModuleType, type)) and _is_library(value)
+
+
+def _name_of_namespace(holder: types.ModuleType | type) -> str:
+    """The name of a module, or the one of a class with its module, for a person."""
+    if _is_a(holder, type):
+        return f"{_module_of(holder)}.{_class_field(holder, '__qualname__')}"
+    return str(_dict_of_module(holder).get("__name__"))
 
 
 # The classes of the values that hold names for a reader.
@@ -1551,9 +1576,9 @@ def _lists_in(value: Any) -> tuple[tuple[list[Any], tuple[Any, ...]], ...] | Non
     return tuple(parts)
 
 
-def _ordered_items(rows: list[Any] | collections.OrderedDict[Any, Any]) -> tuple[Any, ...]:
-    """The items of a list, or the keys of an OrderedDict in their order, read with no code of a subclass."""
-    return tuple(rows) if type(rows) is list else tuple(collections.OrderedDict.__iter__(rows))
+def _ordered_items(rows: list[Any] | set[Any] | collections.OrderedDict[Any, Any]) -> tuple[Any, ...]:
+    """The items of a list or of a set, or the keys of an OrderedDict, in their order, read with no code of a subclass."""
+    return tuple(rows) if type(rows) in (list, set) else tuple(collections.OrderedDict.__iter__(rows))
 
 
 def _hashes_in_c(key: Any) -> bool:
@@ -2965,6 +2990,100 @@ _CODE_KINDS = (torch.nn.Module, torch.Tensor, types.ModuleType, type, logging.Lo
                *_FIXED_OBJECTS, *_ANNOTATION_KINDS)
 
 
+# The locks.  Their state gives a forward no value.
+_LOCK_KINDS = (_thread.LockType, _thread.RLock)
+# The modules whose own tables give a forward no value, each with the kinds of the exceptions.  A question for a level reads
+# the loggers and the tables of the names.  An import gives a module, whose names have their own watch.
+_QUIET_MODULES: dict[str, tuple[type, ...]] = {
+    "logging": (dict, logging.Logger, logging.Manager), "warnings": (), "_py_warnings": (), "threading": (), "importlib": ()}
+
+
+def _is_library_state(value: Any) -> bool:
+    """True for a value of a module or of a class of a library whose content a program can change: a container, a logger,
+    or an object that no code can call.  It runs no code of a program."""
+    if _is_a(value, logging.Logger):
+        return True
+    return not (is_constant(value) or _is_a(value, (*_CODE_KINDS, *_LOCK_KINDS))
+                or any(_find_in_class(type(value), name) is not _ABSENT for name in ("__call__", "__get__")))
+
+
+class LibraryState(NamedTuple):
+    """A value with a state (_is_library_state) that code of a library reads by a name, with that code and its place."""
+
+    value: Any
+    code: types.CodeType
+    place: str
+
+
+def _states_of(holder: Any, names: Iterable[str]) -> Iterator[tuple[str, Any]]:
+    """The names of a module or of a class, among some that it holds, whose value has a state, with that value."""
+    for name in sorted(names):
+        value = _find_in_class(holder, name) if _is_a(holder, type) else _dict_of_module(holder)[name]
+        if _is_library_state(value):
+            yield name, value
+
+
+def _states_read_by(readers: Mapping[types.CodeType, dict[str, Any]], classes: Iterable[Any],
+                    libraries: dict[int, bool]) -> Iterator[LibraryState]:
+    """Each value with a state that some code of a library can read: in its own module, in the modules and the classes that
+    it names, and in the classes, whose objects it can get.
+
+    Args:
+        readers: The code, each with its globals
+        classes: The classes that the walk reached
+        libraries: What is a module or a class of a library, by the id (_read_namespaces)
+
+    sys.modules does not count, because an import has its own watch.  Linear in
+    the names of the code for each module and each class.
+    """
+    readers_of: dict[str, types.CodeType] = {}
+    for code, namespace in readers.items():
+        found = _names_of(code)
+        module = str(namespace.get("__name__"))
+        kinds = _QUIET_MODULES.get(module.partition(".")[0], (object,))
+        readers_of |= dict.fromkeys(found.attributes, code) if kinds == (object,) else {}
+        values = {name: namespace[name] for name in sorted(found.globals & namespace.keys())}
+        modules = [other for name in found.imports for other in _imported_modules(name, namespace)]
+        states = [(f"{module}.{name}", value) for name, value in values.items() if _is_library_state(value)]
+        for holder, held in _read_namespaces(found.attributes, [*values.values(), *modules], libraries):
+            states.extend((f"{_name_of_namespace(holder)}.{name}", value) for name, value in _states_of(holder, held))
+        yield from (LibraryState(value, code, place) for place, value in states
+                    if _is_a(value, kinds) and value is not sys.modules)
+    for holder, held in _read_namespaces(readers_of.keys(), classes, libraries):
+        yield from (LibraryState(value, readers_of[name], f"{_name_of_namespace(holder)}.{name}")
+                    for name, value in _states_of(holder, held))
+
+
+def _items_of_set(rows: set[Any]) -> tuple[Any, ...] | None:
+    """The items of a set of constants and classes, in the order in which a forward meets them, or None for another set.
+    A question for an item must run no code of Python.  Linear in the items."""
+    items = tuple(rows)
+    return items if all((is_constant(item) or _is_a(item, type)) and _hashes_in_c(item) for item in items) else None
+
+
+def _probes_of_slots(value: Any) -> tuple[tuple[Any, Any], ...] | None:
+    """For an object whose whole state is slots, such as numpy.r_: for each slot the function of C that reads it, and what
+    the slot holds.  None for another object.  Linear in the names of its class."""
+    cls = type(value)
+    slots = [slot for base in _class_field(cls, "__mro__") for slot in _class_field(base, "__dict__").values()
+             if _is_a(slot, types.MemberDescriptorType)]
+    size = object.__basicsize__ + len(slots) * ctypes.sizeof(ctypes.c_void_p)
+    if _class_field(cls, "__dictoffset__") != 0 or cls.__basicsize__ != size or cls.__itemsize__ != 0:
+        return None
+    if not all(_holds_slot(slot, value) for slot in slots):
+        return None
+    return tuple((functools.partial(slot.__get__, value), slot.__get__(value)) for slot in slots)
+
+
+def _holds_slot(slot: types.MemberDescriptorType, value: Any) -> bool:
+    """True when a slot of an object holds a value."""
+    try:
+        slot.__get__(value)
+    except AttributeError:
+        return False
+    return True
+
+
 class _LargeWalkError(Exception):
     """The walk reached more values or functions than one of all code takes (_MOST_VALUES, _MOST_FUNCTIONS)."""
 
@@ -2993,9 +3112,11 @@ class _PinWalk:
     """
 
     def __init__(self, modules: list[nn.Module], places: dict[int, str], learned: frozenset[str],
-                 reads_namespaces: bool, ran: frozenset[types.CodeType] | None) -> None:
+                 reads_namespaces: bool, ran: frozenset[types.CodeType] | None,
+                 state_readers: Mapping[types.CodeType, dict[str, Any]]) -> None:
         """Walk the classes of the modules and the state of each module, whose places have a name for a person.  With no
-        ran, each code object counts, and a walk past its bounds raises _LargeWalkError."""
+        ran, each code object counts, and a walk past its bounds raises _LargeWalkError.  state_readers holds the code of
+        a library that reads a state in the forwards (_follow_library_state)."""
         self._ran = ran
         self._count = 0
         self.dicts: dict[int, dict] = {}
@@ -3032,7 +3153,7 @@ class _PinWalk:
         # The read that reaches each object of C that reads names itself, such as
         # an attrgetter, with the reads of that object.
         self.getters: list[tuple[Read | types.CodeType, frozenset[Read]]] = []
-        # The memos and the lists of plain values that the walked code can read.
+        # The memos, the lists of plain values and the sets that the walked code can read.
         self.memos: dict[int, HeldMemo] = {}
         self.lists: dict[int, HeldList] = {}
         # Whether the walk reached a types.SimpleNamespace, whose text and whose == code
@@ -3060,6 +3181,13 @@ class _PinWalk:
         # class that a read reached.
         self._specials: dict[int, tuple[tuple[str, Any], ...]] = {}
         self._reached: set[tuple[int, Read | types.CodeType]] = set()
+        # The objects whose state is slots (_probes_of_slots).
+        self.held_probes: dict[int, HeldProbes] = {}
+        # The code of a library that reads a state, each with its globals.
+        self._state_readers = state_readers
+        # What is a module or a class of a library, by the id, and each name of one that _follow_library_state looked at.
+        self._are_libraries: dict[int, bool] = {}
+        self._looked_in_library: set[tuple[int, str]] = set()
         # The holders that _follow_holders looked at, and the names that it looked for there.
         self._looked = 0
         self._looked_for: tuple[int, bool, bool] | None = None
@@ -3077,7 +3205,7 @@ class _PinWalk:
                 for name, tensor in owner.items():
                     if tensor is not None:
                         self._hold_lazily(tensor, f"{place}.{name}")
-        while self._pending or self._follow_holders():
+        while self._pending or self._follow_holders() or self._follow_library_state():
             while self._pending:
                 self._walk_function(self._pending.pop())
 
@@ -3173,6 +3301,37 @@ class _PinWalk:
                 holder.followed.add((name, read))
                 self._follow(holder.namespace[name], read, f"{holder.place}.{name}")
         return found
+
+    def _follow_library_state(self) -> bool:
+        """Follow each value with a state that the walked code can read from a module or a class of a library, and return
+        True when there was one.
+
+        A library holds dicts, lists and objects that a program can change, such as the options of
+        torch.set_printoptions, the level of logging.root or Normal.arg_constraints.  The watch of the module sees only
+        that the name gets another value (hold_library_names).  So the walk takes such a value like one of the program:
+        it watches the value, or it keeps it as unwatched, and then a forward that reads the name gets no plan.
+
+        The code of a library reads such a value too, such as the table of the classes in torch.utils._pytree.  Only the
+        code that an earlier forward ran counts there (state_readers), and it is the reader itself.
+
+        A function of a library and an object that code can call are no state here, because the trace judges the calls.
+        A program can keep a value on one, so its attributes count.  Linear in the names of the code for each module and
+        each class.
+        """
+        before = (len(self._seen), len(self.holders))
+        holders = [*self.libraries.values(), *self.types.values()]
+        for holder, names in _read_namespaces(self.names, holders, self._are_libraries):
+            new = {name for name in names if (id(holder), name) not in self._looked_in_library}
+            self._looked_in_library.update((id(holder), name) for name in new)
+            for name, value in _states_of(holder, new):
+                self._follow(value, Read(ReadKind.ATTRIBUTE, name), f"{_name_of_namespace(holder)}.{name}")
+            for name in sorted(new):
+                function = _find_in_class(holder, name) if _is_a(holder, type) else _dict_of_module(holder)[name]
+                if callable(function) and not _is_a(function, type):
+                    self._hold_lazily(function, f"{_name_of_namespace(holder)}.{name}")
+        for value, code, place in _states_read_by(self._state_readers, holders, self._are_libraries):
+            self._follow(value, code, place)
+        return before != (len(self._seen), len(self.holders))
 
     def _reads_of_name(self, name: str, is_told: bool) -> list[Read]:
         """The reads of the walked code that can give a name of a namespace.  A computed key gives each name of the
@@ -3277,6 +3436,15 @@ class _PinWalk:
             if id(value) not in self.lists:
                 self.lists[id(value)] = HeldList(parts, place, set())
             self.lists[id(value)].readers.add(reader)
+        elif cls is set and (items := _items_of_set(value)) is not None:
+            self.lists.setdefault(id(value), HeldList(((value, items),), place, set())).readers.add(reader)
+            for item in items:
+                self._follow(item, reader, f"an item of {place}")
+        elif (probes := _probes_of_slots(value)) is not None:
+            held = self.held_probes.setdefault(id(value), HeldProbes(probes, place, set()))
+            held.readers.add(reader)
+            for _, part in held.probes:
+                self._follow(part, reader, f"a part of {place}")
         elif not _has_only_dict_state(cls):
             self.unwatched.append(UnwatchedState(reader, f"{place}, a value of the type {cls.__qualname__}"))
 
@@ -3355,13 +3523,25 @@ class _PinWalk:
         return True
 
     def _follow_logger(self, logger: logging.Logger, reader: Read | types.CodeType, place: str) -> None:
-        """Follow each value that the program keeps on a logger.  Its class can be one of the program."""
+        """Follow each value that the program keeps on a logger, and watch the fields that decide its level.  Its class can
+        be one of the program.
+
+        A logger with no level has the one of its parent, and the manager can turn off each level.  The logger keeps an
+        answer in a cache, so the code of a forward does not show these reads.  Linear in the parents.
+        """
         namespace = _dict_of(logger)
         if namespace is None:
             self.unwatched.append(UnwatchedState(reader, f"{place}, a logger with an own __dict__"))
             return
         self.loggers.setdefault(id(logger), (place, namespace))
         self._hold(logger, namespace, place, is_lazy=True, skipped=_LOGGER_FIELDS)
+        holder: Any = logger
+        while holder is not None and (fields := _dict_of(holder)) is not None:
+            self.globals.setdefault(id(fields), (fields, set()))[1].update(_names_in_library(type(holder)) & fields.keys())
+            holder = fields.get("parent")
+        manager = _find_in_class(type(logger), "manager")
+        if _is_a(manager, logging.Manager):
+            self.globals.setdefault(id(vars(manager)), (vars(manager), set()))[1].add("_disable")
 
     def _follow_bound(self, function: Any, reader: Read | types.CodeType, place: str) -> None:
         """Follow the object that a stored function of C is bound to, such as the dict of vars(config).get, and keep the
@@ -3417,7 +3597,6 @@ class _PinWalk:
                 if _NAMESPACE_READ in reads and Read(ReadKind.GLOBAL, "globals") in reads:
                     self._follow_whole_globals(owner)
                 self._follow_imports([read for read in reads if read.kind is ReadKind.IMPORT], owner)
-                self._keep_library_tables(function, codes)
                 for value in (*(function.__defaults__ or ()), *(function.__kwdefaults__ or {}).values()):
                     self._follow(value, function.__code__, f"a default of {function.__qualname__}")
                 if function.__kwdefaults__:
@@ -3429,26 +3608,6 @@ class _PinWalk:
                 self._hold_lazily(function, function.__qualname__)
             self._follow_cells(function, is_library)
             function = getattr(function, "__wrapped__", None)
-
-    def _keep_library_tables(self, function: Any, codes: tuple[types.CodeType, ...]) -> None:
-        """Keep each code object of a function that can read a container of a module of a library, such as
-        sys.modules or sys.argv.
-
-        The walk does not follow such a module, and a program can change what
-        its containers hold.  The code reads the module by a global or by an
-        import, and the container by an attribute.  Linear in the reads.
-        """
-        for code in codes:
-            reads = sorted(reads_of(code), key=lambda read: (read.kind.value, read.name))
-            values = [function.__globals__.get(read.name) for read in reads if read.kind is ReadKind.GLOBAL]
-            for read in reads:
-                if read.kind is ReadKind.IMPORT:
-                    values.extend(_imported_modules(read.name, function.__globals__))
-            libraries = {id(value): value for value in values if _is_a(value, types.ModuleType) and _is_library(value)}
-            names = [read.name for read in reads if read.kind is ReadKind.ATTRIBUTE]
-            self.unwatched.extend(UnwatchedState(code, f"{library.__name__}.{name}")
-                                  for library in libraries.values() for name in names
-                                  if _is_a(vars(library).get(name), _CONTAINERS))
 
     def _follow_whole_globals(self, owner: dict[str, Any]) -> None:
         """Watch each write of the globals of a function that reads globals() by a computed key, and follow each one."""
@@ -3552,17 +3711,20 @@ class ReplayPins:
     __slots__ = ("owners", "sizes", "modules", "training", "hooks", "bound", "dicts", "names", "globals", "types",
                  "functions", "codes", "unwatched", "bindings", "cells", "objects", "computes_names", "known",
                  "spaces", "module_spaces", "attribute_dicts", "asked_attributes", "held_tensors", "unbound", "asked_tensors",
-                 "readers", "getters",
+                 "readers", "getters", "held_probes", "state_readers",
                  "held_memos", "memos", "held_lists", "tree_tables", "lists", "has_space", "token", "probes", "read_names", "names_of",
                  "has_library_read", "ran",
                  "libraries", "plan", "form", "build", "loose")
 
     def __init__(self, model: nn.Module, session_hooks: frozenset[int], learned: frozenset[str] = frozenset(),
-                 reads_namespaces: bool = False, ran: frozenset[types.CodeType] | None = None) -> None:
+                 reads_namespaces: bool = False, ran: frozenset[types.CodeType] | None = None,
+                 state_readers: Mapping[types.CodeType, dict[str, Any]] = types.MappingProxyType({})) -> None:
         """Pin the state of model, with the ids of the scope hooks that the session owns, the names that the recorders
-        of its earlier forwards learned (NameRecorder), whether code of a library read a whole namespace there, and the
-        code that they ran, or None for a walk of all code (_PinWalk)."""
+        of its earlier forwards learned (NameRecorder), whether code of a library read a whole namespace there, the
+        code that they ran, or None for a walk of all code (_PinWalk), and the code of a library that read a state there,
+        each with its globals (unknown_state_readers)."""
         self.has_library_read = reads_namespaces
+        self.state_readers = state_readers
         # The plan of the replay module that a prepare built with these pins, or
         # None before it.
         self.plan: Any = None
@@ -3619,16 +3781,17 @@ class ReplayPins:
                 watched.setdefault(id(owner), owner)
         for hooks, _ in self.hooks:
             watched.setdefault(id(hooks), hooks)
-        for field in ("_global_forward_hooks", "_global_forward_pre_hooks", "_global_forward_hooks_always_called"):
+        for field in ("_global_forward_hooks", "_global_forward_pre_hooks", "_global_forward_hooks_always_called",
+                      "_global_backward_hooks", "_global_backward_pre_hooks"):
             hooks = getattr(globals_, field)
             watched.setdefault(id(hooks), hooks)
             self.names.setdefault(id(hooks), f"torch.nn.modules.module.{field}")
         try:
-            walk = _PinWalk(self.modules, places, learned, reads_namespaces, ran)
+            walk = _PinWalk(self.modules, places, learned, reads_namespaces, ran, state_readers)
         except _LargeWalkError:
             # The first forward of such a model tells its code to the next walk.
             ran = frozenset()
-            walk = _PinWalk(self.modules, places, learned, reads_namespaces, ran)
+            walk = _PinWalk(self.modules, places, learned, reads_namespaces, ran, state_readers)
         # The code that the walk took, or None when it took all code.
         self.ran = ran
         self._take(walk, watched)
@@ -3662,6 +3825,7 @@ class ReplayPins:
         self.types: tuple[type, ...] = tuple(walk.types.values())
         self.readers = frozenset(walk.readers)
         self.getters = tuple(walk.getters)
+        self.held_probes: tuple[HeldProbes, ...] = tuple(walk.held_probes.values())
         self.has_space = walk.has_space
         # The memos and the lists of the walk.  A plan holds the dicts of the memos that
         # the traced forward called, and the lists that it can read (_hold_items).
@@ -3764,6 +3928,19 @@ class ReplayPins:
         """The code objects of a traced forward that the walk did not take, because no forward ran them before."""
         return frozenset() if self.ran is None else frozenset(trace.namespaces) - self.ran
 
+    def unknown_state_readers(self, trace: ForwardTrace) -> dict[types.CodeType, dict[str, Any]]:
+        """The code of a library that a traced forward ran, that can read a state there, and that the walk did not know,
+        each with its globals.  A dict that the pins watch, such as the table of the global hooks, does not count.
+
+        The walk does not know before the forward which code of a library runs.  So the
+        next walk follows what this code reads.  Linear in the names of the code.
+        """
+        watched, libraries = {id(owner) for owner in self.dicts}, {}
+        readers = {code: namespace for code, namespace in trace.namespaces.items()
+                   if code not in self.state_readers and is_library_code(code) and not _is_vessel_file(code.co_filename)}
+        return {state.code: readers[state.code] for state in _states_read_by(readers, (*self.types, *self.libraries), libraries)
+                if id(state.value) not in watched}
+
     def learn(self, asked: frozenset[str]) -> bool:
         """Take the names that a forward computed and that the walk did not know, or return False when one of them has a
         value that only another walk follows.
@@ -3853,7 +4030,7 @@ class ReplayPins:
         """
         self.asked_attributes = frozenset(trace.attribute_names)
         if trace.checks_abc:
-            self.probes = ((abc.get_cache_token, self.token),)
+            self.probes += ((abc.get_cache_token, self.token),)
         # With no reader of names, or with a function that code of C calls with no event, the trace does not tell which
         # tensor the forward asked, so each one counts.  A held tensor with no place, such as a sparse one, then gives
         # no replay, also when the forward never asks it: no compare could tell a change of the answer.
@@ -4122,17 +4299,22 @@ class ReplayPins:
         return self._hold_items(readers) or self._hold_names(trace, min(op_count * _NAMES_PER_OP, _MOST_NAMES), ran)
 
     def _hold_items(self, readers: set[Read | types.CodeType]) -> Refusal | None:
-        """Take the lists and the OrderedDicts that some reads reach and the memos that the forward called into the state
-        of the plan, or tell why no plan can hold them.  Linear in their items."""
+        """Take the lists, the OrderedDicts, the sets and the objects with slots that some reads reach and the memos that the
+        forward called into the state of the plan, or tell why no plan can hold them.  Linear in their items."""
         read = [*self.tree_tables, *(held for held in self.held_lists if not held.readers.isdisjoint(readers))]
         for held in read:
             if not held.is_same():
-                kind = "a list" if type(held.parts[0][0]) is list else "an OrderedDict"
+                kind = {list: "a list", set: "a set"}.get(type(held.parts[0][0]), "an OrderedDict")
                 return Refusal(f"the forward writes {held.place}, {kind}, which a replay does not run")
         self.lists = tuple({id(rows): (rows, items) for held in read for rows, items in held.parts}.values())
+        told = [held for held in self.held_probes if not held.readers.isdisjoint(readers)]
+        written = next((held.place for held in told if not held.is_same()), None)
+        if written is not None:
+            return Refusal(f"the forward writes {written}, which a replay does not run")
+        self.probes = tuple(probe for held in told for probe in held.probes)
         if sum(len(items) for _, items in self.lists) > _MOST_ITEMS:
-            return Refusal(f"the forward reads lists and OrderedDicts with more than {_MOST_ITEMS} items together, such as "
-                           f"{read[0].place}, and each replay would compare them. A dict needs no such compare")
+            return Refusal(f"the forward reads lists, sets and OrderedDicts with more than {_MOST_ITEMS} items together, "
+                           f"such as {read[0].place}, and each replay would compare them. A dict needs no such compare")
         # A hit runs no code, so a result can be older than each watched value.  Each new entry and cache_clear() write
         # the dict of the memo, and a hit does not.
         called = [memo for memo in self.held_memos if memo.has_calls()]
