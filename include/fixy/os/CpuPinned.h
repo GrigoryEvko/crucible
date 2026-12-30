@@ -145,7 +145,8 @@ CRUCIBLE_PROCESS_WIDE CRUCIBLE_THREAD_CELL inline constinit thread_local std::ui
 // nothing.  The proof is built by mint_affinity, on its success, and
 // nowhere else.  The gated callers are mint_affinity, apply_affinity_to_mask,
 // change_affinity_to_mask and PriorAffinity::restore in fixy/os/Sched.h.
-// apply_affinity_to_cpu calls apply_affinity_to_mask.
+// apply_affinity_to_cpu calls apply_affinity_to_mask.  The thread door of
+// fixy/os/ThreadTasks.h calls it at the start of the threads that talk.
 [[nodiscard]] ::foundation::core::Result<std::uint64_t, ::foundation::os::Errno>
 sched_setaffinity_sys(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::sched_setaffinity> key,
                       AffinityMask const& mask) noexcept;

@@ -41,7 +41,9 @@
 // Other claims
 //     The same table holds the CPUs of the other pinned threads: the workers
 //     of a pool and the threads that spin.  CpuClaims::claim_each claims
-//     them, and the CpuSetClaim that it gives is their one owner.  A claimer
+//     them, and the CpuSetClaim that it gives is their one owner.  The threads
+//     of run_joined that talk claim a core each too, and they keep a wider mask
+//     (fixy/concurrent/ThreadPlaces.h).  A claimer
 //     reads claimed() first and takes no core that holds a claimed CPU
 //     (one_cpu_of_each_free_core of fixy/os/Topology.h), so no two pinned
 //     threads share the two SMT siblings of one core.  Two claimers that read

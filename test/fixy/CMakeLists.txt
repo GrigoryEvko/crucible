@@ -8092,6 +8092,12 @@ target_compile_definitions(test_stage_placement PRIVATE STAGE_CPUS_SYSFS_ROOT="$
 # fewer CPUs skips the test.
 fixy_test(test_stage_threads)
 set_property(TEST test_stage_threads PROPERTY SKIP_RETURN_CODE 77)
+# The places of the threads that talk, on planted trees of two nodes with two L3 groups
+# each.
+fixy_test(test_thread_places)
+# The real threads of run_joined whose bodies talk, on the planted host of sixteen CPUs.
+fixy_test(test_talking_threads)
+set_property(TEST test_talking_threads PROPERTY SKIP_RETURN_CODE 77)
 # The masks of a stage take the group and then the node, each of its own type.
 fixy_neg_compile_test(neg_stage_masks_in_the_wrong_order
   "cannot convert .const fixy::concurrent::NodeCpus. to .long unsigned int. in initialization"

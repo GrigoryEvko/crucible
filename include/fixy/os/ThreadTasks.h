@@ -38,6 +38,26 @@
 //     call on more than one CPU.  The placement of an empty mask changes
 //     nothing.
 //
+// Threads that talk
+//     Two bodies of one call of run_joined talk when each owns an end of one
+//     channel type (fixy/os/TalkingBodies.h).  The door puts the threads of such
+//     bodies onto the CPUs of one L3 group with a free core for each of them, so
+//     each wake finds an idle CPU near the data.  fixy/concurrent/ThreadPlaces.h
+//     states the rule and the cases in which Linux chooses.  Each other thread
+//     keeps the CPUs of its starter.  Options with a mask take the place of the
+//     rule.
+//
+//     The starter takes the mask of its threads for the time of the starts, because
+//     a new thread takes the mask of the thread that starts it.  Then the starter has
+//     its own mask again.  Each change of the mask ends the pin proofs of the starter
+//     (fixy/os/CpuPinned.h).  A starter with one CPU keeps them, because it has no
+//     core for a second thread.
+//
+//     A thread with a place can start threads of its own.  They start from the CPUs
+//     that the first starter could use (ThreadPlace::allowed), so the masks do not
+//     become narrower from start to start.  When code changes the mask of the thread
+//     after its start, that mask counts.
+//
 // Scheduling policy
 //     A new thread takes the scheduling policy of the thread that starts it,
 //     apart from a real-time policy.  Under SCHED_FIFO or SCHED_RR of the
@@ -394,6 +414,7 @@
 //     the list of the rights, in their order, and the continuation.
 
 #include <fixy/os/Futex.h>
+#include <fixy/os/TalkingBodies.h>
 #include <foundation/algebra/lattices/AffinityLattice.h>
 #include <foundation/Brand.h>
 #include <foundation/Closure.h>
@@ -519,6 +540,26 @@ struct ThreadOptions {
     ThreadPlacement placement = ThreadPlacement::SharedMask;
 };
 
+// The place of one thread of a call whose threads talk (the threads that talk).
+// The call writes the group, and the thread door writes the other fields.
+struct ThreadPlace {
+    TalkGroup group{0};
+    // The CPU that the thread claims in the table of the process, or none for a
+    // thread with no place.
+    ::foundation::core::Option<::foundation::algebra::lattices::CpuIndex> core{};
+    // The mask of the thread, which is empty for a thread with no place.
+    ::foundation::algebra::lattices::AffinityMask cpus{};
+    // The CPUs that the starter of the thread could use.
+    ::foundation::algebra::lattices::AffinityMask allowed{};
+};
+
+// The CPUs from which a thread with the mask now starts its threads: the CPUs that
+// its own starter could use while the mask is the one of its place, else the mask.
+[[nodiscard]] constexpr ::foundation::algebra::lattices::AffinityMask
+widen_to_starter(::foundation::algebra::lattices::AffinityMask const& now, ThreadPlace const& place) noexcept {
+    return now == place.cpus ? place.allowed : now;
+}
+
 // How a new thread takes its scheduling policy (the scheduling policy).
 enum class StartPolicy : std::uint8_t {
     // The policy and the priority of the starter.
@@ -588,7 +629,15 @@ struct thread_task {
     // The memory of the alternate stack of the thread (the alternate stack), from
     // the start to the join.  Both write it, and the thread reads it in between.
     ::foundation::core::Option<::foundation::os::GuardedRegion> signal_stack{};
+    // The place of the thread in the frame of the call, or null for a thread of a
+    // call whose threads do not talk.
+    ThreadPlace const* place = nullptr;
 };
+
+// The CPUs from which the calling thread starts its threads (the threads that
+// talk), or the empty mask when the kernel does not give the mask of the thread.
+// Complexity: one system call.
+[[nodiscard]] ::foundation::algebra::lattices::AffinityMask read_starter_cpus() noexcept;
 
 // Starts one thread for each task with the options, runs each task on its
 // thread, and joins each thread before it returns (the errors).  The tag is for
@@ -596,6 +645,16 @@ struct thread_task {
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 run_thread_tasks(::foundation::core::View<thread_task> tasks, ThreadOptions const& options,
                  ::foundation::core::Alloc alloc) noexcept;
+
+// run_thread_tasks for tasks whose bodies talk, with a place for each task in the
+// order of the tasks (the threads that talk).  The caller wrote the group of each
+// place.  The call claims a core for each thread that gets a place, and it gives
+// the cores back after the joins.  The body is in
+// src/fixy/concurrent/ThreadPlaces.cpp, because the claims and the kept topology
+// are parts of fixy/concurrent.
+[[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
+run_talking_thread_tasks(::foundation::core::View<thread_task> tasks, ::foundation::core::View<ThreadPlace> places,
+                         ThreadOptions const& options, ::foundation::core::Alloc alloc) noexcept;
 
 // Starts one thread for each task with the options (the errors).  The tasks
 // live until join_thread_tasks returns for them.  The tag is for the joins
@@ -913,6 +972,21 @@ using joined_values_t = typename detail::joined_values_<Ctx, Site, std::index_se
 
 namespace detail {
 
+// Runs the task of each body.  Only a call whose bodies talk holds places (the
+// threads that talk).
+template <typename... Bodies, std::size_t... Is>
+[[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
+run_tasks_of_bodies_(::foundation::core::View<thread_task> tasks, ThreadOptions const& options,
+                     ::foundation::core::Alloc alloc, std::index_sequence<Is...> /*order*/) noexcept {
+    if constexpr (any_body_talks_v<Bodies...>) {
+        ThreadPlace places[sizeof...(Bodies)]{
+            ThreadPlace{.group = talk_groups_v<Bodies...>.at(::foundation::core::index<Is>())}...};
+        return run_talking_thread_tasks(tasks, ::foundation::core::detail::view_of_array_(places), options, alloc);
+    } else {
+        return run_thread_tasks(tasks, options, alloc);
+    }
+}
+
 // Each body is a parameter by value, so each body is an object of this frame,
 // also when the caller moves one object two times.  Each body then moves into
 // a frame slot, and its thread takes it out (the bodies by move).
@@ -929,8 +1003,10 @@ run_joined_(Ctx const& ctx, ThreadOptions const& options, std::index_sequence<Is
     using Values = joined_values_t<Ctx, Site, Bodies...>;
     using Joined = ::foundation::core::Result<Values, start_error_t<Bodies...>>;
     ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> const started =
-        run_thread_tasks(::foundation::core::detail::view_of_array_(tasks), options,
-                         ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx));
+        run_tasks_of_bodies_<Bodies...>(
+            ::foundation::core::detail::view_of_array_(tasks), options,
+            ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx),
+            std::index_sequence_for<Bodies...>{});
     for (::foundation::os::Errno const error : started.err()) {
         // No thread ran its task, so each slot still holds its body (the
         // errors).

@@ -7,6 +7,7 @@
 #include <fixy/os/ThreadTasks.h>
 
 #include <fixy/atoms/Syscall.h>
+#include <fixy/os/CpuPinned.h>
 #include <fixy/os/Futex.h>
 #include <fixy/os/GrantKey.h>
 #include <fixy/os/RawThread.h>
@@ -35,12 +36,15 @@
 namespace fixy::thread::detail {
 
 // The calls that the door issues with no context: the read of the policy of
-// the starter at each start, the wait and the wake of a start gate (the wait
-// at a start gate of fixy/os/ThreadTasks.h), the wake at the end of a thread that
-// kept a report (fixy/os/StartReport.h), and the name and the timer slack of a
-// thread at its start.  The keys come from this grant set.
+// the starter at each start, the read and the change of its mask for the threads
+// that talk, the wait and the wake of a start gate (the wait at a start gate of
+// fixy/os/ThreadTasks.h), the wake at the end of a thread that kept a report
+// (fixy/os/StartReport.h), and the name and the timer slack of a thread at its
+// start.  The keys come from this grant set.
 using start_syscall_atoms =
     ::foundation::reflect::Pack<::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::sched_getattr>,
+                                ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::sched_getaffinity>,
+                                ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::sched_setaffinity>,
                                 ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::futex>,
                                 ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::prctl>>;
 
@@ -55,7 +59,15 @@ struct fixy::GrantSet<fixy::thread::detail::start_syscall_atoms> final {
 
 namespace fixy::thread::detail {
 
+// The place of the calling thread, or null for a thread that the door gave no mask
+// (the threads that talk of fixy/os/ThreadTasks.h).  The place is in the frame of the
+// call that started the thread, which waits until the thread ended.
+CRUCIBLE_PROCESS_WIDE CRUCIBLE_THREAD_CELL inline constinit thread_local ThreadPlace const* own_place = nullptr;
+
 namespace {
+
+using ::foundation::algebra::lattices::AffinityLattice;
+using ::foundation::algebra::lattices::AffinityMask;
 
 // The error of a call of <pthread.h> that did not give 0.
 [[nodiscard]] ::foundation::os::Errno error_of(int code) noexcept { return ::foundation::os::error_of_code(code); }
@@ -133,6 +145,67 @@ void take_least_timer_slack() noexcept {
                                                     ::foundation::os::kLeastTimerSlackNanos));
 }
 
+// True when the door gives the thread of the task a mask of its own.
+[[nodiscard]] bool has_place(thread_task const& task) noexcept {
+    return task.place != nullptr && !task.place->cpus.is_empty();
+}
+
+// The mask of the calling thread, or the empty mask when the kernel does not give it.
+[[nodiscard]] AffinityMask read_own_mask() noexcept {
+    return ::fixy::detail::sched_getaffinity_sys(
+               ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::sched_getaffinity, start_syscall_atoms>())
+        .value_or(AffinityMask{});
+}
+
+// Sets the mask of the calling thread.  False when the kernel refuses it, and the thread
+// then keeps its mask.
+bool try_set_own_mask(AffinityMask const& cpus) noexcept {
+    return ::fixy::detail::sched_setaffinity_sys(
+               ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::sched_setaffinity, start_syscall_atoms>(), cpus)
+        .is_ok();
+}
+
+// The mask of the starter during the starts of one call (the threads that talk of
+// fixy/os/ThreadTasks.h).  A new thread takes the mask of its starter, so the starter
+// takes the CPUs of the next thread before the start.  The kernel then starts the thread
+// on one of them.  A mask in the attributes of the thread costs more, because the C
+// library sets it when the thread already began on another CPU.  The end of the object
+// gives the starter its own mask back.
+class StarterMask final {
+public:
+    // Options with a mask give each thread its CPUs, and the starter then keeps its mask.
+    explicit StarterMask(ThreadOptions const& options) noexcept : is_unused_{!options.affinity.is_empty()} {}
+    StarterMask(StarterMask const&) = delete("the starter gets its mask back one time");
+    StarterMask& operator=(StarterMask const&) = delete("the starter gets its mask back one time");
+
+    // A mask of each CPU follows the cpuset of the process, as the mask of a thread that
+    // never set one does.  A starter with fewer CPUs than the cpuset gets the exact mask.
+    ~StarterMask() {
+        if (now_ == before_) return;
+        static_cast<void>(try_set_own_mask(AffinityLattice::top()));
+        if (!(read_own_mask() == before_)) static_cast<void>(try_set_own_mask(before_));
+    }
+
+    // Takes the CPUs of the next thread: the ones of its place, else the ones from which
+    // the starter starts its threads.  A refused mask leaves the thread on the CPUs that
+    // the starter has.
+    void take_cpus_of(thread_task const& task) noexcept {
+        if (is_unused_ || (own_place == nullptr && !has_place(task) && now_ == before_)) return;
+        if (before_.is_empty()) {
+            before_ = read_own_mask();
+            now_ = before_;
+        }
+        AffinityMask const without_place = own_place == nullptr ? before_ : widen_to_starter(before_, *own_place);
+        AffinityMask const& next = has_place(task) ? task.place->cpus : without_place;
+        if (!(next == now_) && try_set_own_mask(next)) now_ = next;
+    }
+
+private:
+    AffinityMask before_{};
+    AffinityMask now_{};
+    bool is_unused_ = false;
+};
+
 // The task of a new thread.  The thread sets its alternate signal stack in the
 // memory that the starter mapped (the alternate stack of fixy/os/ThreadTasks.h), and it
 // takes its timer slack before it waits at its start gate, so the call adds
@@ -156,9 +229,11 @@ void run_task_on_thread(thread_task& task) noexcept {
     if (task.name != nullptr && task.name->is_named()) {
         name_calling_thread(*task.name);
     }
+    if (has_place(task)) own_place = task.place;
     ::foundation::alloc::ThreadHeapDuty heap_duty = ::foundation::alloc::begin_thread_heap();
     task.work();
     static_cast<::foundation::alloc::ThreadHeapDuty&&>(heap_duty).end();
+    own_place = nullptr;
 }
 
 // The function of each new thread.  The task runs, and two last acts follow (the
@@ -236,18 +311,25 @@ void name_calling_thread(ThreadName const& name) noexcept {
                                                     static_cast<void const*>(name.c_str())));
 }
 
+AffinityMask read_starter_cpus() noexcept {
+    AffinityMask const now = read_own_mask();
+    return own_place == nullptr ? now : widen_to_starter(now, *own_place);
+}
+
 ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 start_thread_tasks(::foundation::core::View<thread_task> tasks, ThreadOptions const& options,
                    ::foundation::core::Alloc alloc) noexcept {
     if (options.guard_bytes == 0) return ::foundation::core::err(::foundation::os::Errno::einval);
     CRUCIBLE_TRY(policy, read_start_policy());
     auto start_each = [tasks, &options, alloc](StartAttributes& attributes) noexcept -> int {
+        StarterMask starter_mask{options};
         std::size_t started = 0;
         for (thread_task& task : tasks) {
             // A task with a name of its own keeps it, such as a stage of a
             // pipeline, and each other task takes the name of the options.
             if (task.name == nullptr) task.name = &options.name;
             task.start_gate.store_release(StartGate::wait);
+            starter_mask.take_cpus_of(task);
             int const code = start_thread_of(attributes, options, task, TaskPosition{started});
             if (code != 0) [[unlikely]] {
                 cancel_started_tasks(
@@ -290,6 +372,8 @@ start_thread_task(thread_task& task, ThreadOptions const& options) noexcept {
     auto start_one = [&task, &options](StartAttributes& attributes) noexcept -> int {
         // One thread has no peer that can fail to start, so its gate is open.
         task.start_gate.store_release(StartGate::run);
+        StarterMask starter_mask{options};
+        starter_mask.take_cpus_of(task);
         return start_thread_of(attributes, options, task, TaskPosition{0});
     };
     int const code = with_start_attributes(ThreadDoorKey::make(), options, policy, AttributesCall{start_one});

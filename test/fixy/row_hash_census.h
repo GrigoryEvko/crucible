@@ -2484,6 +2484,9 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::concurrent::StageMasks,
      "the two CPU masks of the thread of a stage: a plain value that the start of the thread reads, and it makes no "
      "claim"},
+    {^^::fixy::concurrent::StarterPlace,
+     "the CPUs of a thread that starts others, and the CPU where it runs: a plain value that the plan of their places "
+     "reads, and it makes no claim"},
     {^^::fixy::concurrent::keeps_cpus_of_starter,
      "the annotation of a stage body that states the place of its thread: it holds a reason and makes no claim"},
     {^^::fixy::concurrent::NearItsFeeder, "a place of the thread of a stage: a tag of a type, which holds no value"},
