@@ -8602,6 +8602,9 @@ set_tests_properties(test_os_args_given test_os_args_reserved test_os_args_inner
 # PublishOnceDoublePublish banner from the child.
 fixy_test(test_handle_publish)
 
+# A fork while a thread runs the body of a gate: the child runs its own body.
+fixy_test(test_handle_once_fork)
+
 # The commit counter: only the publishing stage bumps it, and a reader
 # that sees a count sees the writes made before the bump.  Each write takes
 # the proof of the one writer that the token of that stage makes, and the

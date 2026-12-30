@@ -25,6 +25,7 @@
 #include <foundation/core/Report.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/os/ClaimRegistry.h>
 #include <foundation/os/WaitEngine.h>
 
 #include <cstdint>
@@ -90,10 +91,22 @@ namespace fixy::handle {
 // no atom.
 
 //
-// The states of a gate: 0 before the body, 1 while the body runs, 2 after it, and
-// 3 in the end of the Lazy that holds the gate.
+// The word of a gate holds the states of a claim of foundation/os/ClaimRegistry.h:
+// free before the body, a claim with the mark of the process while the body runs,
+// and published after it.  The end of the Lazy that holds the gate closes it with a
+// word of its own.
+//
+// A fork in the middle of the body copies the claim into the child, where no thread
+// ends the body.  The child has a different mark, so its first call takes the claim
+// over and runs its own body.  A Lazy then builds its value again over the bytes of
+// the build that stopped, and what that build held stays lost in the child.  A body
+// does not fork: a second thread of the child would run the body beside it.
 
 namespace detail {
+
+// The word of a gate that the end of its Lazy closed.  No claiming word has this
+// value, because a mark has at most 31 bits.
+inline constexpr std::uint32_t kGateClosed = ~std::uint32_t{0};
 
 // The fatal exit of a call of a gate whose Lazy ends its value.
 [[noreturn]] CRUCIBLE_COLD inline void report_call_of_an_ended_lazy_() noexcept {
@@ -103,7 +116,7 @@ namespace detail {
 }  // namespace detail
 
 class Once : ::foundation::Pinned<Once> {
-    alignas(64)::foundation::core::Atomic<std::uint8_t> state_{std::uint8_t{0}};
+    alignas(64)::foundation::core::Atomic<std::uint32_t> state_{::foundation::os::detail::kClaimFree};
 
     template <typename T, detail::LazyEnd End>
     friend class Lazy;
@@ -111,7 +124,7 @@ class Once : ::foundation::Pinned<Once> {
     // Closes the gate for the end of its Lazy: done() is then false, and a call of
     // the Lazy ends the process.  No other thread uses the gate at the end of its
     // Lazy.
-    void close_() noexcept { state_.store_release(std::uint8_t{3}); }
+    void close_() noexcept { state_.store_release(detail::kGateClosed); }
 
     // The wait of a call that lost the claim: it backs off until the body
     // ends.  The wait is a function of its own, so its locals are not in the
@@ -121,33 +134,56 @@ class Once : ::foundation::Pinned<Once> {
     template <bool OfALazy>
     void wait_for_the_body_() const noexcept {
         auto const has_run = [this]() noexcept {
-            std::uint8_t const seen = state_.load_acquire();
+            std::uint32_t const seen = state_.load_acquire();
             if constexpr (OfALazy) {
-                if (seen == 3) [[unlikely]] {
+                if (seen == detail::kGateClosed) [[unlikely]] {
                     detail::report_call_of_an_ended_lazy_();
                 }
             }
-            return seen == 2;
+            return seen == ::foundation::os::detail::kClaimPublished;
         };
         ::foundation::os::BackOffTurns backoff = ::foundation::os::BackOffTurns::first();
         ::foundation::os::WaitEngine::back_off_until(::foundation::os::SpinSite::once_wait, backoff, has_run);
     }
 
-    // The body of call.  Only the end of a Lazy closes a gate, so only the call of
-    // a Lazy tests the closed state.
+    // True when the calling thread claimed the body, and false after the end of the
+    // body of another thread.  A claim of a different mark is one of a parent whose
+    // thread this process lacks, so the call takes it over.  Only the end of a Lazy
+    // closes a gate, so only the call of a Lazy tests the closed state.
+    template <bool OfALazy>
+    [[nodiscard, gnu::cold, gnu::noinline]] bool claim_or_wait_() noexcept {
+        std::uint32_t const mark = ::foundation::os::detail::claim_mark_after_arm();
+        for (;;) {
+            std::uint32_t const seen = state_.load_acquire();
+            if (seen == ::foundation::os::detail::kClaimPublished) return false;
+            if constexpr (OfALazy) {
+                if (seen == detail::kGateClosed) [[unlikely]] {
+                    detail::report_call_of_an_ended_lazy_();
+                }
+            }
+            if (::foundation::os::detail::is_claim_of(seen, mark)) {
+                wait_for_the_body_<OfALazy>();
+                return false;
+            }
+            if (state_.cas_acq_rel(seen, ::foundation::os::detail::claiming_word(mark)).is_ok()) return true;
+        }
+    }
+
+    // The body of call.  A call after the end of the body is one load.
     template <bool OfALazy, typename F>
     void run_once_(F&& f) noexcept(noexcept(std::forward<F>(f)())) {
-        if (state_.cas_acq_rel(std::uint8_t{0}, std::uint8_t{1}).is_ok()) {
-            ::foundation::linear::call_lent(std::forward<F>(f));
-            state_.store_release(std::uint8_t{2});
+        if (done()) [[likely]] {
             return;
         }
-        wait_for_the_body_<OfALazy>();
+        if (claim_or_wait_<OfALazy>()) {
+            ::foundation::linear::call_lent(std::forward<F>(f));
+            state_.store_release(::foundation::os::detail::kClaimPublished);
+        }
         // This is a template, so a postcondition would pull the
         // contract-failure symbol into every instantiating translation
         // unit and break the link for a static library that does not
-        // carry the handler.  The two exits above already establish the
-        // completed state.
+        // carry the handler.  Each path to this line leaves the gate
+        // published.
     }
 
 public:
@@ -172,7 +208,9 @@ public:
                   && ::foundation::core::LinearBody<F>
     void call(Ctx const& ctx, F&& f) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
-    [[nodiscard]] bool done() const noexcept { return state_.load_acquire() == 2; }
+    [[nodiscard]] bool done() const noexcept {
+        return state_.load_acquire() == ::foundation::os::detail::kClaimPublished;
+    }
 };
 
 // A Lazy owns one object of its type argument, in its own bytes.  No member has
