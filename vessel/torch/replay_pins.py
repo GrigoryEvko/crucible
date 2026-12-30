@@ -89,6 +89,7 @@ import bisect
 import builtins
 import collections
 import contextlib
+import contextvars
 import ctypes
 import dis
 import enum
@@ -265,8 +266,10 @@ _ERRORS_OF_NAMES = frozenset({"RAISE_VARARGS", "RERAISE", "LOAD_ATTR", "LOAD_SUP
 # (ReplayPins.token).
 _FIXED_OBJECTS = (type(collections.namedtuple("_Pair", "field").field), operator.itemgetter, operator.attrgetter,
                   operator.methodcaller, re.Pattern, torch.jit.ScriptFunction, typing.TypeVar, typing.ParamSpec,
-                  typing.TypeVarTuple,
+                  typing.TypeVarTuple, contextvars.ContextVar,
                   type(vars(abc.ABC)["_abc_impl"]))
+# The code that an import runs only for a module that is not loaded.
+_LOADING_CODE = importlib._bootstrap._find_and_load.__code__
 
 # The flag of a class that the heap holds (Py_TPFLAGS_HEAPTYPE).  Each class of
 # a program is one.
@@ -384,6 +387,8 @@ class ReadKind(enum.Enum):
     FACT = "fact"
     # A function of _READER_NAMES that the code does not call itself.
     READER = "reader"
+    # An import that loads a module, which most imports find loaded.
+    LOAD = "load"
 
 
 class Read(NamedTuple):
@@ -996,6 +1001,16 @@ def _module_of(function: Any) -> str:
         elif owner is not None:
             module = _class_field(owner if _is_a(owner, type) else type(owner), "__module__")
     return module if type(module) is str else ""
+
+
+def _variable_of(function: Any, first: Any) -> contextvars.ContextVar | None:
+    """The ContextVar whose get, set or reset a call runs, or None for a call of another function.  No class derives from
+    ContextVar."""
+    if type(function) is types.BuiltinFunctionType:
+        first = function.__self__
+    elif type(function) is not types.MethodDescriptorType or function.__objclass__ is not contextvars.ContextVar:
+        return None
+    return first if type(first) is contextvars.ContextVar else None
 
 
 def _unseen_state_of(function: Any) -> str | None:
@@ -1850,6 +1865,17 @@ def _has_only_dict_state(cls: type) -> bool:
         cls.__basicsize__ == object.__basicsize__ and cls.__itemsize__ == 0 and cls.__dictoffset__ != 0)
 
 
+class OwnVariable:
+    """A ContextVar that a forward set: what it gave before the forward, or _ABSENT for one with no value, and the count of
+    the sets that wait for their reset."""
+
+    __slots__ = ("variable", "before", "open_sets")
+
+    def __init__(self, variable: contextvars.ContextVar, before: Any) -> None:
+        """Keep the variable at its first set."""
+        self.variable, self.before, self.open_sets = variable, before, 0
+
+
 class ForwardTrace:
     """What one forward ran, for the check of the pins (ReplayPins.refusal_of).
 
@@ -1919,13 +1945,15 @@ class ForwardTrace:
             (_ERROR_CODES)
         own_error: The last error of a judge of the calls, or None
         namespaces: The globals of each function that ran, by its code object
+        context_values: Each ContextVar that the program set in the forward, by its
+            id (OwnVariable)
     """
 
     __slots__ = ("is_active", "codes", "host_read", "refused_name", "attribute_names", "asked_tensors", "unheld_read",
                  "reads_names", "hands_functions", "missed_names", "identity", "impure_call", "flag_read",
                  "state_call", "hidden_ops", "unknown_call", "whole_call", "whole_values", "reads_inside",
                  "checks_abc", "name_readers", "error_readers", "asked_names", "reads_whole", "shows", "own_error",
-                 "namespaces",
+                 "namespaces", "context_values",
                  "_module", "_held", "_given", "_generation_at", "_first_new", "_storages", "_is_open", "_tool",
                  "_codes_with_lines", "_tool_name", "_thread", "_read_ops", "_lines")
 
@@ -1974,6 +2002,7 @@ class ForwardTrace:
         self.error_readers: list[types.CodeType] = []
         self.own_error: Exception | None = None
         self.namespaces: dict[types.CodeType, dict[str, Any]] = {}
+        self.context_values: dict[int, OwnVariable] = {}
         self._is_open = False
         self._tool = 0
         # The code objects of the program that ran, which have events of their own.
@@ -2203,6 +2232,34 @@ class ForwardTrace:
     def own_codes(self) -> list[types.CodeType]:
         """Each code object that ran and that is no code of a library, also the ones that a library made from a text."""
         return self._codes_with_lines
+
+    def _is_own_value(self, variable: contextvars.ContextVar, name: str) -> bool:
+        """True for a get, a set or a reset of a ContextVar that uses only values of this forward.
+
+        A get is known while a set of the forward waits for its reset and the variable
+        gives another object than before the forward, because then the forward itself
+        set it.  At the end each set must have its reset, and the variable must give
+        the object from before again (left_variable).  So no op depends on a value
+        from outside, and code after a replay finds the variable as an eager forward
+        leaves it.  A forward that sets the value that stands there already, with no
+        reset, changes nothing now, but it changes the variable in a later call.
+        """
+        value = variable.get(_ABSENT)
+        if name == "set":
+            self.context_values.setdefault(id(variable), OwnVariable(variable, value)).open_sets += 1
+            return True
+        own = self.context_values.get(id(variable))
+        if own is None or own.open_sets == 0:
+            return False
+        if name == "reset":
+            own.open_sets -= 1
+            return True
+        return value is not own.before
+
+    def left_variable(self) -> str | None:
+        """The name of a ContextVar that the forward set with no reset, or left with another value than before, or None."""
+        return next((own.variable.name for own in self.context_values.values()
+                     if own.open_sets != 0 or own.variable.get(_ABSENT) is not own.before), None)
 
     def _keep_state_call(self, code: types.CodeType, function: Any, first: Any) -> None:
         """Keep a call of the program to a function that can read a state which no watch sees.
@@ -2689,6 +2746,9 @@ class ForwardTrace:
         """Keep the first host read, the first read of a fact or of an identity, the first impure call, the first read
         of a flag, the first guard of a key and the first call that can read another state."""
         is_program = not is_library_code(code)
+        variable = _variable_of(function, first) if is_program else None
+        if variable is not None and self._is_own_value(variable, function.__name__):
+            return
         kind = type(function)
         # Most calls: a function of Python, one of C, and a method of C.
         is_plain = kind is types.FunctionType or kind is types.BuiltinFunctionType or kind is types.MethodDescriptorType
@@ -2857,9 +2917,11 @@ class _Holder(NamedTuple):
 
 # The names that logging itself puts on a logger.  Each other one is a value of the program.
 _LOGGER_FIELDS = frozenset(vars(logging.Logger("the fields of a logger")))
+# The classes of an annotation such as list[float] | None, which no code can change.
+_ANNOTATION_KINDS = (types.UnionType, types.GenericAlias)
 # The classes of the values that _PinWalk._follow_code takes, beside sys.modules.
 _CODE_KINDS = (torch.nn.Module, torch.Tensor, types.ModuleType, type, logging.Logger, *_CALLERS, *_WRAPPERS, *_C_CALLABLES,
-               *_FIXED_OBJECTS)
+               *_FIXED_OBJECTS, *_ANNOTATION_KINDS)
 
 
 class _LargeWalkError(Exception):
@@ -3218,6 +3280,9 @@ class _PinWalk:
                     self._follow_called(accessor, reader, place)
         elif _is_a(value, (staticmethod, classmethod)):
             self._follow(value.__func__, reader, place)
+        elif _is_a(value, _ANNOTATION_KINDS):
+            for part in (typing.get_origin(value), *typing.get_args(value)):
+                self._follow(part, reader, f"a part of {place}")
         else:
             if _is_reader(value):
                 self.readers.add(reader)
@@ -3342,9 +3407,11 @@ class _PinWalk:
         for read in reads:
             modules = _imported_modules(read.name, namespace)
             if not modules:
-                self.unwatched.append(UnwatchedState(read, f"the module {read.name}, which no import loaded yet"))
+                self.unwatched.append(UnwatchedState(
+                    Read(ReadKind.LOAD, read.name), f"the module {read.name}, which no import loaded yet"))
             for module in modules:
-                self._follow(module, read, module.__name__)
+                # A program can put any object into sys.modules, also one with no name.
+                self._follow(module, read, read.name)
 
     def _follow_cells(self, function: Any, is_library: bool) -> None:
         """Follow the content of each closure cell.  A wrapper of a library, such as the one of torch.no_grad, holds
@@ -3911,6 +3978,10 @@ class ReplayPins:
         if "fields" in own and not _FIELD_PARTS.isdisjoint(own | asked):
             return Refusal("the forward reads a part of a field of a dataclass, which no watch of a replay sees",
                            place_of_name(ran, "fields"))
+        if _LOADING_CODE in trace.namespaces:
+            # Some import of the forward loaded a module, or tried to.
+            readers.update({Read(ReadKind.LOAD, reader.name) for reader in readers
+                            if isinstance(reader, Read) and reader.kind is ReadKind.IMPORT})
         # What one getter gives can be another getter, so the last round finds no new name.
         count = -1
         while count != len(readers):
@@ -3918,8 +3989,16 @@ class ReplayPins:
             for reader, reads in self.getters:
                 readers |= reads if reader in readers else frozenset()
         self.read_names = asked | {read.name for reader, reads in self.getters if reader in readers for read in reads}
-        for name in sorted(_ENVIRONMENT_NAMES & {reader.name for reader in readers if isinstance(reader, Read)}):
+        names = {reader.name for reader in readers if isinstance(reader, Read)}
+        for name in sorted(_ENVIRONMENT_NAMES & names):
             return Refusal("the forward reads the environment of the process", place_of_name(ran, name))
+        if trace.context_values and "old_value" in names:
+            return Refusal("the forward reads the old_value of a token, which is a value of a context variable from "
+                           "outside of the forward", place_of_name(ran, "old_value"))
+        left = trace.left_variable()
+        if left is not None:
+            return Refusal(f"the forward leaves another value in the context variable {left}, which a replay does not do",
+                           place_of_name(ran, "set"))
         facts = {reader.name for reader in readers if isinstance(reader, Read) and reader.kind is ReadKind.FACT}
         refusal = None if trace.reads_names else self._fact_refusal(facts | asked_of_tensors, ran, args)
         if refusal is not None:

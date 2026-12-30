@@ -29,6 +29,8 @@ tell the name.
     logger ...      the program keeps a value on a logger, whose own state changes no result
     alias ...       the program keeps a view of a buffer or of a weight beside it, and gives the view other bytes
     data ...        the forward makes a tensor from data of Python, which the write changes
+    context ...     the forward sets a ContextVar and reads it, or reads one of the program
+    import ...      the forward has an import of a module that is not loaded
     dict ...        the write reaches the number by another change of a dict
     model ...       the model itself holds the number
     silent ...      a change with no event: a register() of abc, a new name of a class or
@@ -341,6 +343,17 @@ class Aliased(BareNet):
         self.register_buffer("table", torch.full((8,), 2.0))
         self.alias = PLACES.alias = TABLE["alias"] = self.table.view(8)
         PLACES.other = self.weight.detach()
+"""
+# A forward that sets a ContextVar to the number of the config around a call.
+CONTEXT = """
+import contextvars
+RATE = contextvars.ContextVar("rate")
+def run(body):
+    token = RATE.set(config.scale)
+    try:
+        return body()
+    finally:
+        RATE.reset(token)
 """
 # A function of C that reads a name with no event.
 FORMAT = "text = '{0.' + LATE + '}'\n"
@@ -939,6 +952,12 @@ CASES: dict[str, Case] = {
     "annotations beside ones that raise": Case(
         "def helper(rate: no_such_name = 1.0): return rate\ndef other(rate: 2.0): pass",
         "float(other.__annotations__['rate']) * helper()", "other.__annotations__.update(rate=5.0)"),
+    "annotations of a union": Case(
+        "class Row:\n    rates = [2.0]\ndef helper(row: Row | None = None): return 1.0",
+        "helper.__annotations__['row'].__args__[0].rates[0]", "Row.rates.__setitem__(0, 5.0)"),
+    "annotations of a list of a class": Case(
+        "class Row:\n    rates = [2.0]\ndef helper(rows: list[Row] = ()): return 1.0",
+        "helper.__annotations__['rows'].__args__[0].rates[0]", "Row.rates.__setitem__(0, 5.0)"),
     "annotations of a signature": Case(
         "def helper(rate: 2.0 = 1.0): return rate", "float(inspect.signature(helper).parameters['rate'].annotation) * helper()",
         "helper.__annotations__.update(rate=5.0)"),
@@ -1201,6 +1220,43 @@ CASES: dict[str, Case] = {
     "data that the forward keeps on a logger": Case(
         "import logging\nlog = logging.getLogger('data')\ndef load():\n    log.made = torch.tensor([2.0])\n    return log.made",
         "load()", "log.made.mul_(2.5)", has_plan=False),
+    "context that the forward sets": Case(CONTEXT, "run(lambda: RATE.get())", "setattr(config, LATE, 5.0)"),
+    "context that the forward sets to a list": Case(
+        CONTEXT + "config.scale = [2.0]", "run(lambda: RATE.get()[0])", "config.scale.__setitem__(0, 5.0)"),
+    "context with a value of the program that the forward sets": Case(
+        CONTEXT + "RATE.set(7.0)", "run(lambda: RATE.get())", "setattr(config, LATE, 5.0)"),
+    "context that the forward sets two times": Case(
+        CONTEXT, "run(lambda: run(lambda: RATE.get()) * RATE.get())", "setattr(config, LATE, 5.0)"),
+    "context after its reset": Case(CONTEXT + "RATE.set(2.0)", "run(lambda: 1.0) * RATE.get()", "RATE.set(5.0)", has_plan=False),
+    "context before its set": Case(CONTEXT + "RATE.set(2.0)", "RATE.get() * run(lambda: 1.0)", "RATE.set(5.0)", has_plan=False),
+    "context with a default": Case(CONTEXT, "RATE.get(2.0) * run(lambda: 1.0)", "RATE.set(5.0)", has_plan=False),
+    "context of another variable": Case(
+        CONTEXT + "OTHER = contextvars.ContextVar('other')\nOTHER.set(2.0)", "run(lambda: OTHER.get())", "OTHER.set(5.0)", has_plan=False),
+    "context that the forward leaves": Case(
+        CONTEXT + "def leave():\n    RATE.set(config.scale)\n    return 2.0", "leave()", "setattr(config, LATE, 5.0)", has_plan=False),
+    "context that the forward sets to the value from before": Case(
+        CONTEXT + "RATE.set(config.scale)", "run(lambda: 2.0) * config.scale", "setattr(config, LATE, 5.0)"),
+    "context that gives the value from before": Case(
+        CONTEXT + "RATE.set(config.scale)", "run(lambda: RATE.get())", "setattr(config, LATE, 5.0)", has_plan=False),
+    "context by the old value of a token": Case(
+        CONTEXT + "RATE.set(2.0)\ndef load():\n    token = RATE.set(1.0)\n    try: return token.old_value\n    finally: RATE.reset(token)",
+        "load()", "RATE.set(5.0)", has_plan=False),
+    "context by a getter of the old value": Case(
+        CONTEXT + "RATE.set(2.0)\nOLD = operator.attrgetter('old_value')\ndef load():\n    token = RATE.set(1.0)\n"
+        "    try: return OLD(token)\n    finally: RATE.reset(token)", "load()", "RATE.set(5.0)", has_plan=False),
+    "context in a map": Case(CONTEXT + "RATE.set(2.0)", "next(map(RATE.get, [1.0]))", "RATE.set(5.0)", has_plan=False),
+    "context of a copy": Case(CONTEXT + "RATE.set(2.0)", "contextvars.copy_context()[RATE]", "RATE.set(5.0)", has_plan=False),
+    "context by a stored get": Case(CONTEXT + "RATE.set(2.0)\nask = RATE.get", "ask()", "RATE.set(5.0)", has_plan=False),
+    "import in a branch that does not run": Case(
+        "def load():\n    if config.other > 5.0:\n        import a_module_that_nobody_has\n    return config.scale", "load()",
+        "setattr(config, LATE, 5.0)"),
+    "import that fails": Case(
+        "import sys\ndef load():\n    try:\n        import a_module_that_comes_late\n        return 5.0\n    except ImportError:\n        return 2.0",
+        "load()", "sys.modules.update(a_module_that_comes_late=types.ModuleType('a_module_that_comes_late'))", has_plan=False),
+    "import that a later branch runs": Case(
+        "import sys\ndef load():\n    if config.other > 5.0:\n        import a_module_of_a_branch\n        return a_module_of_a_branch.rate\n"
+        "    return 2.0", "load()",
+        "sys.modules.update(a_module_of_a_branch=types.SimpleNamespace(rate=5.0)), setattr(config, 'oth' + 'er', 9.0)"),
     "dict that is another one": Case("", "config.scale", "setattr(config, '__dict__', {'scale': 5.0, 'other': 1.0})"),
     "dict that is cleared": Case("", "config.scale", "vars(config).clear(), vars(config).update(Config(5.0).__dict__)"),
     "dict that grows": Case("", "config.scale", "vars(config).update({f'name{index}': index for index in range(200)}), "
