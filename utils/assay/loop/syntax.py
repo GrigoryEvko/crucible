@@ -49,8 +49,9 @@ Run
        with no earlier parse starts before it (COSTS_FILE).  With the order
        of the names, units of 20 s to 30 s started last on 2026-12-26, and a
        round of the gate waited for them with idle CPUs.  An
-       interrupt cancels each parse that did not start, and the run ends
-       after the parses that run.
+       interrupt cancels each parse that did not start, and it ends each
+       parse that runs here.  A parse is a process group of its own, so the
+       interrupt of a terminal does not reach it.
     4. The run prints the number of units, the number of kept reports and
        each unit that does not parse.  It also prints the wall time and the
        CPU time of the parses, and the time of step 1.
@@ -156,6 +157,7 @@ import posixpath
 import re
 import shutil
 import tempfile
+import threading
 import time
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -192,6 +194,8 @@ ENFORCE_FILE = Path("quarantine") / "enforce.txt"
 PLUGIN_FILE = Path("quarantine") / "crucible_quarantine.so"
 # The time limit of one parse, in seconds.
 PARSE_TIMEOUT_S = 900.0
+# The most seconds from the interrupt of a run to the stop signal of its parses.
+STOP_LOOK_S = 0.2
 # The time limit of the build of the input targets, in seconds.
 INPUT_TIMEOUT_S = 1800.0
 # The lines of the errors of a unit that the run prints.
@@ -531,7 +535,7 @@ def _build_targets(cmake: str, build_dir: Path, jobs: int, targets: list[str], w
         raise ParseError(f"the build of {what} of {build_dir} exits with {done.exit}:\n{done.out[-4000:]}")
 
 
-def parse_unit(unit: Unit, words: list[str], key: str, report_dir: Path) -> Parsed:
+def parse_unit(unit: Unit, words: list[str], key: str, report_dir: Path, stop: threading.Event) -> Parsed:
     """Parse one unit into its report directory, and write its stamp and its key after a parse with the exit 0.
 
     The run removes the key, the stamp and each old report before the parse, and it reads the start time from
@@ -552,7 +556,7 @@ def parse_unit(unit: Unit, words: list[str], key: str, report_dir: Path) -> Pars
             cpu_s = float(cost["user_s"]) + float(cost["system_s"])
             parsed = Parsed(unit, place.reply.exit_code, cpu_s, place.reply.err.decode("utf-8", "replace"))
         else:
-            parsed, peak_kb = parse_here(unit, words, environment)
+            parsed, peak_kb = parse_here(unit, words, environment, stop)
             place.note(parsed.exit, peak_kb, parsed.cpu_s)
     if parsed.exit == 0 and not paths.listing(report_dir, reports):
         return replace(parsed, exit=1, errors=f"the parse exits 0, and the plugin wrote no report into {report_dir}")
@@ -562,11 +566,14 @@ def parse_unit(unit: Unit, words: list[str], key: str, report_dir: Path) -> Pars
     return parsed
 
 
-def parse_here(unit: Unit, words: list[str], environment: dict[str, str]) -> tuple[Parsed, int]:
-    """Run the parse of one unit on this host, and give its result and its peak memory in KiB."""
+def parse_here(unit: Unit, words: list[str], environment: dict[str, str], stop: threading.Event) -> tuple[Parsed, int]:
+    """Run the parse of one unit on this host, and give its result and its peak memory in KiB.
+
+    The parse ends early when `stop` is set, which the interrupt of the run does (the run, step 3).
+    """
     meter.fit_pages()
     try:
-        done = proc.run(
+        running = proc.start(
             proc.Command(
                 words,
                 timeout_s=PARSE_TIMEOUT_S,
@@ -576,17 +583,20 @@ def parse_here(unit: Unit, words: list[str], environment: dict[str, str]) -> tup
                 stderr=proc.Output.CAPTURE,
             )
         )
+        done = None
+        while done is None:
+            done = running.stop() if stop.is_set() else running.poll(STOP_LOOK_S)
     except proc.ToolFailed as problem:
         return Parsed(unit, 127, 0.0, str(problem)), 0
     return Parsed(unit, done.exit, done.cpu_s, done.err), done.peak_kb
 
 
-def parse_in_slot(item: Planned, report_dir: Path, client: jobserver.Client | None) -> Parsed:
+def parse_in_slot(item: Planned, report_dir: Path, client: jobserver.Client | None, stop: threading.Event) -> Parsed:
     """Parse one unit of the plan, and hold one slot of the jobserver for the parse when a client is given (the jobserver)."""
     if client is None:
-        return parse_unit(item.unit, list(item.words), item.key, report_dir)
+        return parse_unit(item.unit, list(item.words), item.key, report_dir, stop)
     with client.held():
-        return parse_unit(item.unit, list(item.words), item.key, report_dir)
+        return parse_unit(item.unit, list(item.words), item.key, report_dir, stop)
 
 
 def parse_costs(build_dir: Path) -> dict[str, float]:
@@ -731,15 +741,17 @@ def run(build_dir: Path, root: Path, jobs: int) -> int:
         start = time.monotonic()
         results = [Parsed(unit, 0, 0.0, "", True) for unit in plan.kept]
         costs = parse_costs(build_dir)
+        stop = threading.Event()
         try:
             with jobserver.client_of(os.environ) as client, ThreadPoolExecutor(max_workers=jobs) as pool:
                 futures = [
-                    pool.submit(parse_in_slot, item, plan.report_dirs[item.unit], client)
+                    pool.submit(parse_in_slot, item, plan.report_dirs[item.unit], client, stop)
                     for item in longest_first(plan.planned, costs)
                 ]
                 try:
                     results += [future.result() for future in futures]
                 except BaseException:
+                    stop.set()
                     for future in futures:
                         future.cancel()
                     raise

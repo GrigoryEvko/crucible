@@ -11,7 +11,11 @@ check of a planted parse build, which parses nothing.
 
 import contextlib
 import io
+import os
+import signal
 import tempfile
+import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from unittest import mock
@@ -176,7 +180,7 @@ def parsed_unit(unit: syntax.Unit, build: Path, enforce: str) -> tuple[syntax.Pa
     report_dir = sections.report_directory(build, unit.object_path)
     words = syntax.parse_words(unit.words, report_dir)
     key = syntax.words_key(words, enforce)
-    return syntax.parse_unit(unit, words, key, report_dir), words, key, report_dir
+    return syntax.parse_unit(unit, words, key, report_dir, threading.Event()), words, key, report_dir
 
 
 def unit_cases(expect: testing.Expect) -> None:
@@ -330,6 +334,47 @@ def stamp_cases(expect: testing.Expect) -> None:
         )
 
 
+# A compiler whose parse of a.cpp tells its start, and writes a file at its end after a long time.  The probe of the
+# native target gets its answer at once.
+SLOW_COMPILER = """
+import pathlib, sys, time
+if "a.cpp" not in sys.argv:
+    sys.exit(0)
+pathlib.Path("started").write_text("")
+time.sleep(30)
+pathlib.Path("ended").write_text("")
+"""
+
+
+def stop_cases(expect: testing.Expect) -> None:
+    """Hold the interrupt of a run while a parse runs: the parse ends then, and not at its own end."""
+    with tempfile.TemporaryDirectory(prefix="syntax-stop-") as scratch_text:
+        scratch = Path(scratch_text)
+        build, _ = planted_build(scratch)
+        testing.planted_program(scratch, "g++", SLOW_COMPILER)
+
+        def interrupt() -> None:
+            """Send the interrupt of a terminal to this process when the parse runs."""
+            while not (scratch / "started").exists():
+                time.sleep(0.01)
+            os.kill(os.getpid(), signal.SIGINT)
+
+        sender = threading.Thread(target=interrupt, daemon=True)
+        # A shell can start a test with an ignored SIGINT.
+        earlier = signal.signal(signal.SIGINT, signal.default_int_handler)
+        is_interrupted = False
+        try:
+            sender.start()
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                syntax.run(build, scratch, 2)
+        except KeyboardInterrupt:
+            is_interrupted = True
+        finally:
+            signal.signal(signal.SIGINT, earlier)
+        is_ended_early = not (scratch / "ended").exists()
+    expect("the interrupt of a run ends the parse that runs", is_interrupted and is_ended_early)
+
+
 def order_cases(expect: testing.Expect) -> None:
     """Hold the order of the parses, the times that a run keeps, and a file of times that does not read."""
 
@@ -441,8 +486,6 @@ database.write_text(database.read_text().replace("stamp=0ld0ld", "stamp=fe5hfe5h
 
 def jobserver_cases(expect: testing.Expect) -> None:
     """Hold a run with a jobserver: the builds of step 1 get no -j, and the parses hold the slots (the jobserver)."""
-    import os
-
     with jobserver.serving(1) as server:
         flags = {jobserver.VARIABLE: server.makeflags}
         expect(
@@ -601,6 +644,7 @@ def main(argv: list[str]) -> int:
             unit_cases,
             far_cases,
             stamp_cases,
+            stop_cases,
             order_cases,
             check_cases,
             plugin_cases,
