@@ -347,21 +347,22 @@ def judge_first_trace() -> list[str]:
 def judge_region() -> list[str]:
     """Ask for the inputs of two regions, and of a region that nobody ran."""
     inputs = RegionInputs()
-    problems = [] if inputs.can_run(1, 7) else ["a region with no input so far refuses one"]
+    # A region with no input so far takes a call of a row alone.
+    answers = [inputs.can_run(1, 7, True), inputs.can_run(1, 7, False)]
     inputs.note_iteration(1, 7)
-    answers = [inputs.can_run(region, call_input) for region, call_input in ((1, 7), (1, 8), (2, 8))]
+    answers += [inputs.can_run(1, 7, False), inputs.can_run(1, 8, True), inputs.can_run(2, 8, True)]
     inputs.note_iteration(1, 8)
-    answers.append(inputs.can_run(1, 8))
+    answers.append(inputs.can_run(1, 8, False))
     for region in range(10, 10 + REGIONS_WITH_A_PACE):
         inputs.note_iteration(region, 7)
-    answers.append(inputs.can_run(1, 9))
+    answers += [inputs.is_known(10), inputs.is_known(1), inputs.can_run(1, 9, True)]
     # An input that no record holds must not run without a verify for ever.
     for call_input in range(INPUTS_WITH_A_RECORD):
         inputs.note_iteration(50, call_input)
-    answers.append(inputs.can_run(50, 99))
-    if answers != [True, False, True, True, True, True]:
-        problems.append(f"the answers are {answers}")
-    return problems
+    answers.append(inputs.can_run(50, 99, False))
+    if answers != [True, False, True, False, True, True, True, False, True, True]:
+        return [f"the answers are {answers}"]
+    return []
 
 
 def judge_orders() -> list[str]:

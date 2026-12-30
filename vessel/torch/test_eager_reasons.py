@@ -63,7 +63,7 @@ class Net(nn.Module):
         self.register_buffer("known", torch.ones(4, WIDTH))
         self.turn = 0
 
-    def forward(self, source: torch.Tensor, scale: float = 1.0) -> torch.Tensor:
+    def forward(self, source: torch.Tensor, scale: float = 1.0, notes: list[float] | None = None) -> torch.Tensor:
         """Run the two layers with a relu between them."""
         return self.last(functional.relu(self.first(source))) * scale
 
@@ -138,11 +138,13 @@ class Case(NamedTuple):
 
 CASES: dict[str, Case] = {
     "plain call": Case(None, call_plain),
-    "keyword argument": Case("keyword argument", lambda _ctx, model, call: model(source=INPUTS[call])),
+    "keyword argument": Case(None, lambda _ctx, model, call: model(source=INPUTS[call])),
     "grad mode": Case("grad mode", call_with_grad),
     "autocast": Case("autocast", call_under(lambda: torch.autocast("cpu", torch.bfloat16))),
     "default device": Case("function mode", call_under(lambda: torch.device("cpu"))),
-    "number as an argument": Case("argument", lambda _ctx, model, call: model(INPUTS[call], 2.0)),
+    "number as an argument": Case(None, lambda _ctx, model, call: model(INPUTS[call], 2.0)),
+    "list as an argument": Case("argument", lambda _ctx, model, call: model(INPUTS[call], notes=[2.0])),
+    "another number at each call": Case("argument", lambda _ctx, model, call: model(INPUTS[call], float(call))),
     "subclass as an argument": Case(
         "tensor class", lambda _ctx, model, call: model(INPUTS[call].as_subclass(MarkedTensor))),
     "subclass as a buffer": Case("subclass", call_plain, give_subclass),

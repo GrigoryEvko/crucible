@@ -64,6 +64,7 @@ from typing import TYPE_CHECKING, Any, BinaryIO, NamedTuple
 import torch
 from torch.optim.optimizer import register_optimizer_step_post_hook
 
+from call_form import MOST_FORMS, CallForm, CallForms
 from replay_pins import (ForwardTrace, NameRecorder, Refusal, RefusalReach, ReplayPins, is_error_of_session, place_of,
                          place_of_name)
 from result_form import NoFormError, ResultForm, read_result
@@ -828,7 +829,6 @@ class EagerReason(NamedTuple):
 # The reasons of EagerReasons.  A name in uppercase letters is an outcome of a
 # prepare or of a replay (ReplayOutcome) that names no op.
 EAGER_REASONS: dict[str, EagerReason] = {
-    "keyword argument": EagerReason("a call passes a keyword argument, and a replay takes only tensors by position"),
     "grad mode": EagerReason("grad mode is on, and a replay keeps no autograd graph. A call under torch.no_grad() can "
                              "replay"),
     "other thread": EagerReason("a call runs on another thread than the one that opened the session, and only that "
@@ -837,7 +837,11 @@ EAGER_REASONS: dict[str, EagerReason] = {
     "function mode": EagerReason("a mode of the functions of torch is on, such as a default device"),
     "dispatch state": EagerReason("a mode of the dispatcher, a transform such as vmap, a tracer or another default "
                                   "element type is on"),
-    "argument": EagerReason("an argument is no tensor, and a replay takes only tensors"),
+    "argument": EagerReason(f"an argument is no plain tensor and no constant, such as a list, a named tuple or a tensor of a "
+                            f"subclass, or the calls pass another constant each time, or more than {MOST_FORMS} sets of "
+                            f"names and constants"),
+    "numbers": EagerReason(f"the session replays {MOST_WRAPPED_MODELS} other models and sets of names and constants"),
+    "pause": EagerReason("no replay answered the calls before it with the same names"),
     "tensor class": EagerReason("a tensor argument has a subclass of torch.Tensor as its class, or it holds an "
                                 "attribute"),
     "subclass": EagerReason("a parameter or a buffer has a subclass of torch.Tensor as its class"),
@@ -977,8 +981,9 @@ class VerifyPace:
 
     def __init__(self) -> None:
         """Let the first calls verify."""
-        # The verifies and the calls to skip of each region.
+        # The verifies and the calls to skip of each region, and the key of the last call.
         self._counts: dict[int, tuple[int, int]] = {}
+        self._last_key = OTHER_REGIONS
 
     def _key_of(self, region: int) -> int:
         """The key of the count of a region, which is its own one while there is room."""
@@ -987,7 +992,7 @@ class VerifyPace:
 
     def should_verify(self, region: int) -> bool:
         """Count a call with no plan under the region with this content hash, and tell whether it verifies."""
-        key = self._key_of(region)
+        key = self._last_key = self._key_of(region)
         verifies, to_skip = self._counts.get(key, (0, 0))
         if to_skip > 0:
             self._counts[key] = verifies, to_skip - 1
@@ -1000,6 +1005,12 @@ class VerifyPace:
     def note_answered(self, region: int) -> None:
         """Let the next calls under a region verify again, after a plan of it that answered calls."""
         self._counts.pop(self._key_of(region), None)
+
+    def leave_out(self, calls: int) -> None:
+        """Take calls to come that this pace does not see from the wait of the region of the last call."""
+        verifies, to_skip = self._counts.get(self._last_key, (0, 0))
+        if to_skip > 0:
+            self._counts[self._last_key] = verifies, max(to_skip - calls, 0)
 
 
 class RegionInputs:
@@ -1017,6 +1028,12 @@ class RegionInputs:
     inputs again and again.  These first traces count for no region, and they have a
     pace of their own, because each call of a program can have another size.
 
+    The record can also hold two calls with one size side by side when the calls between
+    them ran with no record.  They form a region that no row of the program runs.  So under
+    a region with no known input, only a call of a row verifies, and a first trace needs a
+    row right before it (InputHistory).  A program that gives another size in each call has
+    no row, and it never pays for a trace.
+
     Two inputs can run one region, when only an argument that no op reads
     differs.  The Vigil counts the iterations of each recorded call, so the first
     call of the second input shows that, and the next ones verify.
@@ -1028,11 +1045,16 @@ class RegionInputs:
         self._traced: dict[int, None] = {}
         self._pace = VerifyPace()
 
-    def can_run(self, region: int, call_input: int) -> bool:
+    def can_run(self, region: int, call_input: int, is_in_row: bool) -> bool:
         """True when a call with an input can run one iteration of the region with this content hash, as far as the
-        calls before tell.  A region with INPUTS_WITH_A_RECORD inputs keeps no more, so it takes each one."""
+        calls before tell.  A region with INPUTS_WITH_A_RECORD inputs keeps no more, so it takes each one.  A region
+        with no known input takes only a call of a row (InputHistory.is_in_row)."""
         known = self._inputs.get(region)
-        return known is None or call_input in known or len(known) >= INPUTS_WITH_A_RECORD
+        return is_in_row if known is None else call_input in known or len(known) >= INPUTS_WITH_A_RECORD
+
+    def is_known(self, region: int) -> bool:
+        """True for a region with a call that ran one iteration of it."""
+        return region in self._inputs
 
     def should_trace(self, call_input: int) -> bool:
         """True when a call with an input verifies although it cannot run the region: no trace saw the input so far."""
@@ -1195,6 +1217,7 @@ class InputHistory:
         alone_input: The input of the last call when that call ran alone, or -1.  No input is negative
         alone_record: The record that counts the calls with that input
         last_calls: The calls of the plan before the last call that no plan answered
+        follows_row: True when the row before the last one had two calls or more
     """
 
     def __init__(self) -> None:
@@ -1207,8 +1230,11 @@ class InputHistory:
         # The last row: the input of the last calls that the session recorded or that a plan answered, whether it is
         # one call so far, and the input of the row before it.
         self._row_input = -1
-        self._is_row_of_one = False
+        self._is_row_of_one = True
         self._input_before = -1
+        self.follows_row = False
+        # True from a pause with no row up to the next recorded call (leave_out).
+        self._waits_for_row = False
         # The input of the last call that no plan answered.
         self._last_input = -1
         self.last_calls = 0
@@ -1241,6 +1267,10 @@ class InputHistory:
             if not record.should_try(is_next):
                 self.alone_input, self.alone_record = call_input, record
                 return True
+        elif self._waits_for_row:
+            if not is_next:
+                self.alone_record = self._strangers
+                return True
         elif call_input != self._row_input:
             guess = self._strangers if record is None else record
             if is_next:
@@ -1254,8 +1284,25 @@ class InputHistory:
         self.last_calls = 0
         return False
 
+    def leave_out(self, calls: int) -> bool:
+        """Take calls to come that the history does not see from the wait of the last input that ran alone.
+
+        A row of two calls or more goes on after them.  With no such row, the program
+        gives another input in each call.  Then the next call runs alone, and the session
+        records again from the first call on that has the input of the one before.
+
+        Returns:
+            True when no row goes on
+        """
+        self.alone_record.to_skip = max(self.alone_record.to_skip - calls, 0)
+        if self._is_row_of_one:
+            self._row_input = self._last_input = -1
+            self._waits_for_row = True
+        return self._is_row_of_one
+
     def _note_recorded(self, call_input: int, is_next: bool) -> None:
         """Take a call that the session records into the last row, or start a row with it."""
+        self._waits_for_row = False
         if call_input == self._row_input:
             is_next = True
         else:
@@ -1263,10 +1310,15 @@ class InputHistory:
                 if self._row_input not in self._records:
                     self._strangers.note_row_of_one()
                 self.record_of(self._row_input).note_row_of_one()
+            self.follows_row = not self._is_row_of_one
             self._input_before, self._row_input, self._is_row_of_one = self._row_input, call_input, True
         if is_next and self._is_row_of_one:
             self._is_row_of_one = False
             self._records.get(call_input, self._strangers).note_row()
+
+    def is_in_row(self, call_input: int) -> bool:
+        """True when the last recorded or answered calls, with the one that runs now, are two or more with this input."""
+        return call_input == self._row_input and not self._is_row_of_one
 
     def is_refused(self, call_input: int) -> bool:
         """True for an input with a refusal, whose recorded calls are the ones of a try."""
@@ -1362,6 +1414,9 @@ class SessionForward:
             forward that replays nothing
         has_ended: The cell of True after the end of the wrap, which a kept forward of the session reads
         number: The number of a model of enable_region_replay in the marks of its forwards, or None
+        is_of_form: True for the entry of the replay of a form (CallForm), which never stands in the model
+        history: The inputs that a replay refused, and the ones that come alone
+        pace: The calls that try to get a plan
     """
 
     # Each class with a session forward on a model of it: the count of these
@@ -1386,6 +1441,19 @@ class SessionForward:
         self._entry: Any = None
         self._class_leave: Any = None
         self._forget: Any = None
+        self._end_use: Callable[[], Any] = lambda: None
+        self.is_of_form = False
+        self.history, self.pace = InputHistory(), VerifyPace()
+
+    def leave_out(self, calls: int) -> None:
+        """Take calls that the replay does not see (CallForms.note_unanswered) from the wait up to its next try.
+
+        The Vigil does not see them either.  With no row, a new use of the number keeps it
+        from a region of one call before them and one after them, which the program never runs.
+        """
+        self.pace.leave_out(calls)
+        if self.history.leave_out(calls):
+            self._end_use()
 
     @property
     def model(self) -> "nn.Module | None":
@@ -1414,13 +1482,14 @@ class SessionForward:
         model.__dict__[self._REPLICATE] = types.MethodType(replicate, model)
 
     def take_number(self, number: int, forget: Callable[[], Any]) -> None:
-        """Keep the number of the model, and call forget one time at the end of the wrap or of the model.
+        """Keep the number of the model, and call forget at the end of the wrap or of the model, and at each pause
+        (leave_out).
 
         forget holds no model.  The garbage collector can run it on any
         thread, so the Vigil can refuse it.  The next model with the number
         forgets the one before it for that reason (enable_region_replay).
         """
-        self.number = number
+        self.number, self._end_use = number, forget
         self._forget = weakref.finalize(self.model, forget)
         self._forget.atexit = False
 
@@ -1429,7 +1498,7 @@ class SessionForward:
         if self._forget is not None:
             self._forget()
         model = self.model
-        if model is None:
+        if model is None or self.is_of_form:
             return
         entries = model.__dict__
         above = None
@@ -3993,8 +4062,12 @@ class CrucibleNative:
         teacher, has the outcome PHASE.  It runs eagerly, because the region of
         the iteration holds its ops, and it keeps the plan for the next
         evaluation loop.
-        A keyword argument, an argument that is no tensor and grad mode run
-        the forward eagerly.  prepare_outcomes counts the outcome of each
+        A call can pass its tensors by position or by name, with constants
+        beside them, such as use_cache=True or attention_mask=None.  Each set
+        of names and constants has a replay of its own (call_form.py), with a
+        plan and a place among the 256 plans of the process.  An argument that
+        is no tensor and no constant, such as a list, and grad mode run the
+        forward eagerly.  prepare_outcomes counts the outcome of each
         prepare.  A replay returns the values of the region that the verified
         forward returned, in new containers of the same form: tuples, lists,
         dicts and objects of classes of Python, such as a dataclass, with
@@ -4046,19 +4119,46 @@ class CrucibleNative:
         dispatch = self._dispatch
         if dispatch is None:
             raise RuntimeError("enable_region_replay needs the dispatch library of the session")
+        dispatch.replay_module()
+        # A second call for one model starts its replay again.
+        self.disable_region_replay(model)
+        self.replay_refusal = None
+        original = model.forward
+        code = getattr(getattr(original, "__func__", original), "__code__", None)
+        forms = CallForms(self._end_form, self.replay_refusals)
+        entry, forward = self._begin_replay(model, original, code, follow, [False], forms)
+        entry.install(model, forward)
+
+    def _begin_replay(self, model: "nn.Module", original: Callable[..., Any], code: types.CodeType | None,
+                      follow: ReplayFollow, is_announced: list[bool], forms: CallForms | None,
+                      constants: tuple[Any, ...] = ()) -> tuple[SessionForward, Callable[..., Any]]:
+        """Begin one replay of a model, with a number, a plan and a history of its own.
+
+        A model has one replay for its calls of positional tensors alone, and one
+        for each form of its other calls (CallForm).  The replay of a form gets
+        a forward that takes tensors by position, so nothing below knows of
+        forms, and no call of one form touches the plan of another one.
+
+        Args:
+            model: The model, whose state the pins hold
+            original: The forward, which takes tensors by position
+            code: The code of the forward of the model, whose first line a refusal with no line names, or None
+            follow: The schedule of the follows
+            is_announced: The cell of True once the first plan of the model wrote its warning
+            forms: The forms of the other calls, or None for the replay of a form
+            constants: The constants of the form, whose state the pins hold
+
+        Returns:
+            The entry of the replay in the session, and the function that answers its calls
+        """
+        vessel, dispatch = self._live_vessel(), self._dispatch
         module = dispatch.replay_module()
         replay = module.replay
         mark_forward = module.mark_forward
         input_of = module.input_of
         handle_status_error = module.HandleStatusError
-        # A second call for one model starts its replay again.
-        self.disable_region_replay(model)
-        # The number of the model in the marks of its forwards.
-        model_number = self._free_model_number()
-        if model_number == MOST_WRAPPED_MODELS:
-            # A dropped model holds its number up to the next collection.
-            gc.collect()
-            model_number = self._free_model_number()
+        # The number of the replay in the marks of its forwards.
+        model_number = self._free_model_number() if forms is None else self._take_model_number()
         forget = functools.partial(mark_forward, self._handle, model_number << 3 | ForwardMark.FORGOTTEN)
         # A model that ended on another thread left its region at the number.
         # This call also begins a new use of the number, so the Vigil takes no
@@ -4080,21 +4180,19 @@ class CrucibleNative:
         # The content hash of the region of the plan.
         planned_region: list[int] = [0]
         entry = SessionForward(model, planned)
+        entry.is_of_form = forms is None
         entry.take_number(model_number, forget)
         has_ended = entry.has_ended
-        original = model.forward
         outcomes = self.replay_outcomes
         prepares = self.prepare_outcomes
         reasons = EagerReasons(type(model).__name__, self.replay_refusals)
-        pace = VerifyPace()
+        pauses = None if forms is None else forms.pauses
+        history, pace = entry.history, entry.pace
         # The region of the last plan.
         plan_region = [0]
         # The pace of the calls after a trace that missed a name, for each region together.
         pace_of_misses, has_missed = VerifyPace(), [False]
         done = ReplayOutcome.DONE
-        self.replay_refusal = None
-        # The inputs that a replay refused, and the ones that come alone.
-        history = InputHistory()
         # The inputs that run each region.
         region_inputs = RegionInputs()
         # True once this model runs eagerly for the rest of the session: no place
@@ -4124,8 +4222,7 @@ class CrucibleNative:
         known_codes: list[frozenset[types.CodeType] | None] = [None]
         # The code of a library that read a state in the traced forwards, each with its globals.
         state_readers: dict[types.CodeType, dict[str, Any]] = {}
-        # True once the first plan of the session wrote its warning, and once an error of the session did.
-        is_announced: list[bool] = [False]
+        # True once an error of the session wrote its line.
         has_told_error: list[bool] = [False]
         follows = self.follow_counts
 
@@ -4170,7 +4267,7 @@ class CrucibleNative:
             """Run a call under no_grad that no replay can answer: the forward alone while the thread records nothing.
 
             Such a call is one of a refused model or with a refused input, one
-            with a keyword argument, or one whose arguments or whose thread are
+            with no form (CallForms), or one whose arguments or whose thread are
             not plain.  The exit of
             an eager forward closed the gate of the record, so these calls cost
             what they cost with no session.
@@ -4179,20 +4276,68 @@ class CrucibleNative:
             """
             return run_eagerly(*args, **kwargs) if is_recording() else original(*args, **kwargs)
 
-        def run_elsewhere(*args: Any) -> Any:
+        def run_elsewhere(*args: Any, **kwargs: Any) -> Any:
             """Run a call of another thread than the one of the session: the forward alone, and note the reason.
 
             Such a call reads and writes no state of the replay, because the
             thread of the session can run at the same time.
             """
             reasons.note("other thread", is_verify=False)
-            return original(*args)
+            return original(*args, **kwargs)
+
+        def run_formed(args: tuple[Any, ...], kwargs: Mapping[str, Any]) -> Any:
+            """Answer a call with a name or a constant by the replay of its form, which the second such call begins.
+
+            A call with no form runs eagerly (CallForms).  So does each call of a
+            form that found no free number, because the replays of the models
+            and of the other forms have them all.
+            """
+            # A pause belongs to the thread of the session, so a call of another thread takes and starts none.
+            if threading.get_ident() != self._thread:
+                return run_elsewhere(*args, **kwargs)
+            names, form = tuple(kwargs), forms.usual
+            tensors = None if form is None or form.names != names else form.take_tensors(args, kwargs)
+            if tensors is None:
+                pause = pauses.get(names)
+                if pause is not None and pause.to_skip > 0:
+                    # Most calls with a name and no replay end here, so they pay no frame of run_refused.
+                    pause.to_skip -= 1
+                    return run_eagerly(*args, **kwargs) if is_recording() else original(*args, **kwargs)
+                found = forms.find_call(names, args, kwargs)
+                if found is None:
+                    if not forms.is_waiting:
+                        reasons.note("argument", is_verify=False)
+                    return run_refused(*args, **kwargs)
+                form, tensors = found
+                if form.answer is None and not form.has_ended[0]:
+                    if self._free_model_number() == MOST_WRAPPED_MODELS:
+                        form.has_ended[0] = True
+                    else:
+                        form.entry, form.answer = self._begin_replay(model, form.bind(original), code, follow, is_announced,
+                                                                     None, form.constants())
+                        form.has_ended = form.entry.has_ended
+                forms.usual = form
+            if form.has_ended[0]:
+                reasons.note("numbers", is_verify=False)
+                forms.note_unanswered(form)
+                return run_refused(*args, **kwargs)
+            answered = outcomes[done]
+            result = form.answer(*tensors)
+            if outcomes[done] != answered:
+                form.pause.misses = 0
+            else:
+                forms.note_unanswered(form)
+            return result
 
         def run_unplain(*args: Any) -> Any:
-            """Run a call eagerly whose thread or whose arguments are not plain (input_of), and note the reason."""
+            """Run a call eagerly whose thread or whose arguments are not plain (input_of), and note the reason.  A call
+            with a constant beside its tensors goes to the replay of its form."""
+            # A call with no argument is plain exactly when the thread is.
+            reason = reason_of_arguments(args) if input_of() != 0 else reason_of_mode()
+            if reason == "argument" and not is_refused[0]:
+                return run_formed(args, {})
             if not is_refused[0]:
-                # A call with no argument is plain exactly when the thread is.
-                reasons.note(reason_of_arguments(args) if input_of() != 0 else reason_of_mode(), is_verify=False)
+                reasons.note(reason, is_verify=False)
             return run_refused(*args)
 
         def has_generator_state(state: torch.Tensor) -> bool:
@@ -4222,7 +4367,6 @@ class CrucibleNative:
             when the reason is about the ops of this one.
             """
             place = refusal.place
-            code = getattr(getattr(original, "__func__", original), "__code__", None)
             if place is None and code is not None:
                 place = place_of(code, code.co_firstlineno)
             self.replay_refusal = refusal.reason if place is None else f"{refusal.reason}, at {place}"
@@ -4341,8 +4485,9 @@ class CrucibleNative:
             # The region of this model, or 0.  The Vigil can replay the region of
             # another model up to the entry of the forward.
             region = module.region_of(self._handle, model_number)
-            can_run = region == 0 or region_inputs.can_run(region, call_input)
-            if not can_run and not region_inputs.should_trace(call_input):
+            can_run = region == 0 or region_inputs.can_run(region, call_input, history.is_in_row(call_input))
+            is_from_row = region_inputs.is_known(region) or history.follows_row
+            if not can_run and not (is_from_row and region_inputs.should_trace(call_input)):
                 result = run(*args)
                 after = vessel.status(self._handle)
                 if is_iteration_of(region, before, after):
@@ -4358,7 +4503,7 @@ class CrucibleNative:
                     return run(*args)
             session_hooks = frozenset(handle.id for handle in self._hook_handles)
             pins = (ReplayPins(model, session_hooks, frozenset(learned), needs_namespaces[0], known_codes[0],
-                               dict(state_readers)) if region != 0 else None)
+                               dict(state_readers), constants) if region != 0 else None)
             if pins is not None and not module.has_plain_classes(*pins.bound):
                 reasons.note("subclass")
                 return run(*args)
@@ -4684,7 +4829,8 @@ class CrucibleNative:
             return result
 
         def forward(*args: Any, **kwargs: Any) -> Any:
-            """Replay the region through its plan for a call of tensor arguments under no_grad, else run eagerly.
+            """Replay the region through its plan for a call of tensors by position under no_grad, else run eagerly.  A call
+            with a name or a constant has a replay of its own (run_formed).
 
             A forward can call its own model, or another wrapped model.  Such
             a call is a part of the outer forward, so it runs the forward alone,
@@ -4693,9 +4839,13 @@ class CrucibleNative:
             if is_inside[0] or has_ended[0]:
                 return original(*args, **kwargs)
             if kwargs or torch.is_grad_enabled() or self._handle == 0:
-                if self._handle != 0 and not is_refused[0]:
-                    reasons.note("keyword argument" if kwargs else "grad mode", is_verify=False)
-                return run_eagerly(*args, **kwargs) if torch.is_grad_enabled() else run_refused(*args, **kwargs)
+                if self._handle == 0:
+                    return run_eagerly(*args, **kwargs) if torch.is_grad_enabled() else run_refused(*args, **kwargs)
+                if not torch.is_grad_enabled():
+                    return run_formed(args, kwargs)
+                if not is_refused[0]:
+                    reasons.note("grad mode", is_verify=False)
+                return run_eagerly(*args, **kwargs)
             pins = planned[0]
             if pins is None:
                 if is_refused[0]:
@@ -4749,11 +4899,11 @@ class CrucibleNative:
                 return follow_call(True, *args)
             return run_after_refusal(REPLAY_OUTCOMES[result], *args)
 
-        entry.install(model, forward)
         self._session_forwards.append(weakref.ref(entry))
         if model_number == MOST_WRAPPED_MODELS:
             refuse(Refusal(f"the session wraps {MOST_WRAPPED_MODELS} other models, {MODELS_ARE_FULL}",
                            "enable_region_replay", RefusalReach.MODEL), ())
+        return entry, forward
 
     def disable_region_replay(self, model: "nn.Module") -> None:
         """End the replay of a model of enable_region_replay now, and give the model its forward back.
@@ -4779,6 +4929,26 @@ class CrucibleNative:
         """
         taken = {entry.number for entry in self._live_forwards()}
         return next((number for number in range(MOST_WRAPPED_MODELS) if number not in taken), MOST_WRAPPED_MODELS)
+
+    def _take_model_number(self) -> int:
+        """A number for the plain calls of a model: a free one, else the one of the oldest replay of a form, which ends.
+        MOST_WRAPPED_MODELS when each number has the plain calls of another model.  Linear in the wrapped models."""
+        number = self._free_model_number()
+        if number == MOST_WRAPPED_MODELS:
+            # A dropped model holds its number up to the next collection.
+            gc.collect()
+            number = self._free_model_number()
+        if number == MOST_WRAPPED_MODELS:
+            form = next((entry for entry in self._live_forwards() if entry.is_of_form), None)
+            if form is not None:
+                self._drop_session_forward(form)
+                number = self._free_model_number()
+        return number
+
+    def _end_form(self, form: CallForm) -> None:
+        """End the replay of a form whose place another form takes."""
+        if form.entry is not None:
+            self._drop_session_forward(form.entry)
 
     @property
     def _replay_planned(self) -> list[ReplayPins | None]:

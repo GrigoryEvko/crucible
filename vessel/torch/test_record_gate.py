@@ -17,8 +17,8 @@ closed gate an op takes the path of a program with no session.
                unrecorded() still records nothing
     refused    a refused model runs with a closed gate but for its rare tries,
                and the log says that the session tries again
-    unanswered a call with a keyword argument, and one under autocast, run with
-               a closed gate, and later plain calls of the model replay
+    unanswered a call with a tensor of a subclass, and one under autocast, run
+               with a closed gate, and later plain calls of the model replay
     training   the first iteration of a training loop after an evaluation loop
                is whole, a step of an optimizer keeps the gate open, and a
                refused teacher is a part of the iteration
@@ -51,6 +51,10 @@ LATE_CALLS = 24
 INPUTS = [torch.randn(4, WIDTH, generator=torch.Generator().manual_seed(500 + call))
           for call in range(WARM_CALLS + LATE_CALLS)]
 LABELS = torch.arange(4) % WIDTH
+
+
+class MarkedTensor(torch.Tensor):
+    """A subclass of torch.Tensor with no code of its own."""
 
 
 class Net(nn.Module):
@@ -301,9 +305,9 @@ def judge_refused() -> list[str]:
             # calls hold one try, and the session records no other one of them.
             if ctx.replay_refusal is None or not gates[0] or sum(gates[-LATE_CALLS:]) > 1:
                 problems.append(f"the refusal is {ctx.replay_refusal!r}, and the gates are {gates}")
-            model(source=INPUTS[0])
+            model(INPUTS[0].as_subclass(MarkedTensor))
             if model.gates[-1]:
-                problems.append("a call with a keyword opens the gate")
+                problems.append("a call with a tensor of a subclass opens the gate")
     finally:
         log.removeHandler(handler)
     if not any("tries calls like this one again less and less often" in record.getMessage() for record in records):
@@ -320,7 +324,7 @@ def call_under_autocast(model: nn.Module, source: torch.Tensor) -> torch.Tensor:
 def judge_unanswered() -> list[str]:
     """Call a model in the ways that no replay answers, read the gate in its forward, and then let it replay."""
     calls: dict[str, Callable[[nn.Module, torch.Tensor], torch.Tensor]] = {
-        "with a keyword": lambda model, source: model(source=source),
+        "with a tensor of a subclass": lambda model, source: model(source.as_subclass(MarkedTensor)),
         "under autocast": call_under_autocast,
     }
     problems = []

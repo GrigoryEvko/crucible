@@ -1694,7 +1694,8 @@ _VESSEL_DIRECTORY = os.path.join(os.path.dirname(os.path.realpath(__file__)), ""
 # The files of the session that run beside a forward: its scope hooks and the
 # wrap of the forward.
 _VESSEL_FILES = frozenset(_VESSEL_DIRECTORY + name
-                          for name in ("calls_of_c.py", "crucible_native.py", "replay_pins.py", "tensor_names.py"))
+                          for name in ("call_form.py", "calls_of_c.py", "crucible_native.py", "replay_pins.py",
+                                       "tensor_names.py"))
 
 
 @functools.cache
@@ -3111,10 +3112,11 @@ class _PinWalk:
 
     def __init__(self, modules: list[nn.Module], places: dict[int, str], learned: frozenset[str],
                  reads_namespaces: bool, ran: frozenset[types.CodeType] | None,
-                 state_readers: Mapping[types.CodeType, dict[str, Any]]) -> None:
+                 state_readers: Mapping[types.CodeType, dict[str, Any]], constants: tuple[Any, ...]) -> None:
         """Walk the classes of the modules and the state of each module, whose places have a name for a person.  With no
         ran, each code object counts, and a walk past its bounds raises _LargeWalkError.  state_readers holds the code of
-        a library that reads a state in the forwards (_follow_library_state)."""
+        a library that reads a state in the forwards (_follow_library_state).  constants are the arguments that each call
+        of the plan has, and a member of an enum among them can hold a state."""
         self._ran = ran
         self._count = 0
         self.dicts: dict[int, dict] = {}
@@ -3202,6 +3204,8 @@ class _PinWalk:
                 for name, tensor in owner.items():
                     if tensor is not None:
                         self._hold_lazily(tensor, f"{place}.{name}")
+        for constant in constants:
+            self._follow(constant, _LAYER_READ, "an argument of the call")
         while self._pending or self._follow_holders() or self._follow_library_state():
             while self._pending:
                 self._walk_function(self._pending.pop())
@@ -3738,11 +3742,12 @@ class ReplayPins:
 
     def __init__(self, model: nn.Module, session_hooks: frozenset[int], learned: frozenset[str] = frozenset(),
                  reads_namespaces: bool = False, ran: frozenset[types.CodeType] | None = None,
-                 state_readers: Mapping[types.CodeType, dict[str, Any]] = types.MappingProxyType({})) -> None:
+                 state_readers: Mapping[types.CodeType, dict[str, Any]] = types.MappingProxyType({}),
+                 constants: tuple[Any, ...] = ()) -> None:
         """Pin the state of model, with the ids of the scope hooks that the session owns, the names that the recorders
         of its earlier forwards learned (NameRecorder), whether code of a library read a whole namespace there, the
-        code that they ran, or None for a walk of all code (_PinWalk), and the code of a library that read a state there,
-        each with its globals (unknown_state_readers)."""
+        code that they ran, or None for a walk of all code (_PinWalk), the code of a library that read a state there,
+        each with its globals (unknown_state_readers), and the constants of the form of the call (CallForm)."""
         self.has_library_read = reads_namespaces
         self.state_readers = state_readers
         # The plan of the replay module that a prepare built with these pins, or
@@ -3807,11 +3812,11 @@ class ReplayPins:
             watched.setdefault(id(hooks), hooks)
             self.names.setdefault(id(hooks), f"torch.nn.modules.module.{field}")
         try:
-            walk = _PinWalk(self.modules, places, learned, reads_namespaces, ran, state_readers)
+            walk = _PinWalk(self.modules, places, learned, reads_namespaces, ran, state_readers, constants)
         except _LargeWalkError:
             # The first forward of such a model tells its code to the next walk.
             ran = frozenset()
-            walk = _PinWalk(self.modules, places, learned, reads_namespaces, ran, state_readers)
+            walk = _PinWalk(self.modules, places, learned, reads_namespaces, ran, state_readers, constants)
         # The code that the walk took, or None when it took all code.
         self.ran = ran
         self._take(walk, watched)
