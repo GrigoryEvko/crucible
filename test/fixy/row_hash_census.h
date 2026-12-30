@@ -1789,6 +1789,7 @@ inline constexpr StatedZero kZeros[] = {
     {^^::foundation::core::RandomRegionTag, "the tag of the region of a random stream: it holds no value"},
     {^^::foundation::core::RandomOpTag, "the tag of the op of a random stream: it holds no value"},
     {^^::foundation::core::RandomElementTag, "the tag of the element of a draw of a random stream: it holds no value"},
+    {^^::foundation::core::RandomDrawTag, "the tag of the number of a draw of one element: it holds no value"},
     {^^::foundation::core::FrameSegments,
      "the parts of checked segments that the frame of a loop keeps: a borrow of the frame, never a value"},
     {^^::foundation::core::IndexOrder,

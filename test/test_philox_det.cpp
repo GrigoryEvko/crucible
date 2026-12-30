@@ -5,6 +5,7 @@
 
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <foundation/core/RandomStream.h>
 #include <foundation/effects/Effect.h>
 
 #include <bit>
@@ -28,21 +29,13 @@ using ::fixy::Philox4x32;
 using Counter = Philox4x32::Counter;
 using Key = Philox4x32::Key;
 
-[[nodiscard]] static constexpr uint64_t reference_fnv_mix(uint64_t h, uint64_t v) noexcept {
-    for (int i = 0; i < 8; ++i) {
-        h ^= (v >> (i * 8)) & 0xFFULL;
-        h *= 0x100000001b3ULL;
-    }
-    return h;
-}
-
+// The key of the random stream of the op, which each op key equals.
 [[nodiscard]] static constexpr uint64_t reference_op_key(uint64_t master_counter, uint32_t op_index,
                                                          ContentHash content_hash) noexcept {
-    uint64_t h = 0xcbf29ce484222325ULL;
-    h = reference_fnv_mix(h, master_counter);
-    h = reference_fnv_mix(h, static_cast<uint64_t>(op_index));
-    h = reference_fnv_mix(h, content_hash.raw());
-    return h;
+    return ::foundation::core::mint_random_stream(::foundation::core::RandomSeed{master_counter},
+                                                  ::foundation::core::RandomRegion{content_hash.raw()},
+                                                  ::foundation::core::RandomOp{op_index})
+        .key();
 }
 
 static void test_generate_det_bit_equal_to_raw() {

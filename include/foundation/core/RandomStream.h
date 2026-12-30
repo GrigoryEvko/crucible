@@ -7,26 +7,46 @@
 //
 //   mint_random_stream(seed, region, op)
 //                       the stream of the op of the region under the seed
+//   stream.block(element, draw)
+//                       the four words of the block draw of the element
 //   stream.block(element)
-//                       the four words of the block of the element
+//                       the first block of the element, its block 0
 //   stream.word(element)
-//                       the first word of the block of the element
+//                       the first word of the first block of the element
 //
 // Key
 //   The key is 64 bits of a fold of the seed, the region and the op through
-//   combine_ids of foundation/reflect/Mix.h, in that order.  The counter of
-//   an element holds its global index in its two low words and zero above.
+//   combine_ids of foundation/reflect/Mix.h, in that order.  It is the one key
+//   of an op in the tree, so a draw and its replay read one stream.
+//   The counter of a block holds the global index of its element in its two low
+//   words, the number of the draw in its third word, and zero in its fourth.
 //   A stream holds its key alone, so a copy of a stream is the same stream,
-//   and a draw has no state: a block depends only on the key and the element.
+//   and a draw has no state: a block depends only on the key, the element and
+//   the draw.
+//
+// Draws of one element
+//   An element has 2^32 blocks of four words, one for each RandomDraw.  Under one
+//   key, Philox gives each counter its own block, so no two blocks of a stream are
+//   equal, and no element shares a block with another one.
+//
+//   An op that needs a fixed count of words for an element takes the draws from 0
+//   up to that count.  A sampler whose data tells the count, such as a rejection
+//   loop, counts its tries from the draw 0 of its element.  So the value of an
+//   element does not depend on the tries of another element.  The loop states the
+//   most tries that it makes, far below 2^32, and what it does after them.
+//
+//   The element after it is never a way to more words.  Its blocks are the values of
+//   that element, so two elements would then get equal numbers.
 //
 // Doors
 //   Each door takes a strong type of this header: RandomSeed, RandomRegion,
-//   RandomOp and RandomElement.  No door takes a worker index, a seat, a grain,
-//   a shard or a raw word, so the index of the thread that runs a draw cannot
-//   reach the key or the counter.  The generate of Philox4x32 takes two raw
-//   words, and it stays the primitive under the stream.
+//   RandomOp, RandomElement and RandomDraw.  No door takes a worker index, a
+//   seat, a grain, a shard or a raw word, so the index of the thread that runs a
+//   draw cannot reach the key or the counter.  The generate of Philox4x32 takes
+//   raw words, and it stays the primitive under the stream.
 
 #include <foundation/ByteSeal.h>
+#include <foundation/core/Convert.h>
 #include <foundation/core/Id.h>
 #include <foundation/core/Philox.h>
 #include <foundation/reflect/Mix.h>
@@ -54,6 +74,10 @@ using RandomOp = Id<RandomOpTag, std::uint32_t>;
 struct RandomElementTag final {};
 using RandomElement = Id<RandomElementTag, std::uint64_t>;
 
+// The number of a block of one element, from zero (the draws of one element).
+struct RandomDrawTag final {};
+using RandomDraw = Id<RandomDrawTag, std::uint32_t>;
+
 // The three parts of the key of a stream, each of its own strong type.
 template <class Seed, class Region, class Op>
 concept RandomStreamKey =
@@ -69,13 +93,21 @@ template <class Seed, class Region, class Op>
 // one.
 class RandomStream final {
 public:
-    // The block of ten rounds of the counter of the element.  Complexity: one
-    // Philox block, about one hundred integer instructions.
-    [[nodiscard]] constexpr Philox4x32::Counter block(RandomElement element) const noexcept {
-        return Philox4x32::generate(element.raw(), key_);
+    // The block of ten rounds of the counter of the element and the draw.
+    // Complexity: one Philox block, about one hundred integer instructions.
+    [[nodiscard]] constexpr Philox4x32::Counter block(RandomElement element, RandomDraw draw) const noexcept {
+        return Philox4x32::generate(
+            Philox4x32::Counter{wrapping_narrow<std::uint32_t>(element.raw()),
+                                wrapping_narrow<std::uint32_t>(element.raw() >> 32), draw.raw(), 0u},
+            Philox4x32::Key{wrapping_narrow<std::uint32_t>(key_), wrapping_narrow<std::uint32_t>(key_ >> 32)});
     }
 
-    // The first word of the block of the element.
+    // The first block of the element.
+    [[nodiscard]] constexpr Philox4x32::Counter block(RandomElement element) const noexcept {
+        return block(element, RandomDraw{0});
+    }
+
+    // The first word of the first block of the element.
     [[nodiscard]] constexpr std::uint32_t word(RandomElement element) const noexcept {
         Philox4x32::Counter const drawn = block(element);
         return drawn.at(index<0>());

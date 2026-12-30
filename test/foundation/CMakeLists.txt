@@ -10759,6 +10759,9 @@ foundation_neg_compile_test(neg_random_stream_keyed_by_a_worker_index
 foundation_neg_compile_test(neg_random_stream_drawn_at_a_grain
   "cannot convert .Id<foundation::core::GrainTag"
   "initializing argument 1 of .constexpr uint32_t foundation::core::RandomStream::word")
+foundation_neg_compile_test(neg_random_stream_swaps_element_and_draw
+  "no matching function for call to .foundation::core::RandomStream::block"
+  "Id<foundation::core::RandomDrawTag")
 
 # The x86-64 level door: the level of words that lack one feature, the level
 # of this host against the probes of GCC, and the pick of a requested level.

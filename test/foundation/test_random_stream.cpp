@@ -54,6 +54,48 @@ void test_the_golden_stream() {
     ::fixy::check::pass(kTestRunner, "  the key and two blocks of a stream keep their golden bits\n");
 }
 
+// True when the block draw of the element starts with first and ends with last.
+[[nodiscard]] bool has_ends(std::uint64_t element, std::uint32_t draw, std::uint32_t first,
+                            std::uint32_t last) noexcept {
+    core::Philox4x32::Counter const drawn = golden_stream().block(core::RandomElement{element}, core::RandomDraw{draw});
+    return drawn.at(core::index<0>()) == first && drawn.at(core::index<3>()) == last;
+}
+
+// The draw 0 of an element is its first block.  Each later draw is a block of its
+// own, and it is not the block of the element after it.  The golden words come from a
+// model apart from this code.
+void test_the_draws_of_one_element() {
+    CRUCIBLE_FATAL_INVARIANT(has_ends(0, 0, 0x0937BB79u, 0x159400C4u));
+    CRUCIBLE_FATAL_INVARIANT(has_ends(0, 1, 0xCCBE0F20u, 0xEE60D4C8u));
+    CRUCIBLE_FATAL_INVARIANT(has_ends(1, 0, 0x3E84FE63u, 0x3B127077u));
+    CRUCIBLE_FATAL_INVARIANT(has_ends(123456789, 1, 0xE6F196F5u, 0xC848040Au));
+    CRUCIBLE_FATAL_INVARIANT(has_ends(123456789, 0xFFFFFFFFu, 0xA35ED9DEu, 0x36424904u));
+    core::RandomElement const far{123456789};
+    CRUCIBLE_FATAL_INVARIANT(golden_stream().block(far) == golden_stream().block(far, core::RandomDraw{0}));
+    ::fixy::check::pass(kTestRunner, "  each draw of an element is a block of its own\n");
+}
+
+// No two of the first 32 draws of 34 elements are one block.  The elements are neighbours,
+// also over the step from the low word of the counter to its second word.
+void test_neighbours_share_no_block() {
+    constexpr std::size_t kNeighbours = 34;
+    constexpr std::size_t kDraws = 32;
+    constexpr std::uint64_t kLastOfLowWord = 0xFFFFFFFFu;
+    ::fixy::FixedList<core::Philox4x32::Counter, kNeighbours * kDraws> blocks{};
+    for (std::uint64_t neighbour = 0; neighbour < kNeighbours; ++neighbour) {
+        std::uint64_t const element = neighbour < 32 ? neighbour : kLastOfLowWord + (neighbour - 32);
+        for (std::uint32_t draw = 0; draw < kDraws; ++draw) {
+            core::Philox4x32::Counter const drawn =
+                golden_stream().block(core::RandomElement{element}, core::RandomDraw{draw});
+            for (core::Philox4x32::Counter const& earlier : blocks) {
+                CRUCIBLE_FATAL_INVARIANT(earlier != drawn);
+            }
+            CRUCIBLE_FATAL_INVARIANT(blocks.append(drawn).is_ok());
+        }
+    }
+    ::fixy::check::pass(kTestRunner, "  neighbour elements share no block over {} draws\n", kDraws);
+}
+
 // A change of the seed, the region or the op gives another key, and a stream
 // of zero parts has a key other than zero.
 void test_each_part_moves_the_key() {
@@ -127,6 +169,8 @@ void test_a_parallel_kernel_gives_the_serial_bits() {
 int main() {
     ::fixy::check::pass(kTestRunner, "test_random_stream:\n");
     test_the_golden_stream();
+    test_the_draws_of_one_element();
+    test_neighbours_share_no_block();
     test_each_part_moves_the_key();
     test_a_parallel_kernel_gives_the_serial_bits();
     ::fixy::check::pass(kTestRunner, "test_random_stream: ALL PASSED\n");

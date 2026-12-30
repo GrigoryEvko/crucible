@@ -13,6 +13,7 @@
 #include <fixy/fp/Polynomial.h>
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
+#include <foundation/core/RandomStream.h>
 
 #include <cstdint>
 #include <utility>
@@ -96,37 +97,23 @@ struct Philox {
                                                          ::fixy::fp::box_muller_polynomial(u1_raw, u2_raw));
     }
 
+    // The key of the random stream of the op op_index of the region with the content
+    // content_hash, under the seed master_counter (foundation/core/RandomStream.h).  So
+    // a draw with this key and a draw of the stream give the same blocks.
     [[nodiscard]] static constexpr DetSafePureKey op_key_det(uint64_t master_counter, uint32_t op_index,
                                                              ContentHash content_hash) {
-        return ::fixy::mint_band<DetSafePureKey>(::fixy::DetSafeKeyGrant<PhiloxDetGrant>::make_(),
-                                                 op_key_bytes_(master_counter, op_index, content_hash));
+        return ::fixy::mint_band<DetSafePureKey>(
+            ::fixy::DetSafeKeyGrant<PhiloxDetGrant>::make_(),
+            ::foundation::core::mint_random_stream(::foundation::core::RandomSeed{master_counter},
+                                                   ::foundation::core::RandomRegion{content_hash.raw()},
+                                                   ::foundation::core::RandomOp{op_index})
+                .key());
     }
 
 private:
     // 2^-32, exact in both formats.
     static constexpr float kTwoToMinus32f_ = 0x1p-32f;
     static constexpr double kTwoToMinus32_ = 0x1p-32;
-
-    [[nodiscard]] static constexpr uint64_t fnv_mix_(uint64_t h, uint64_t v) {
-        for (int i = 0; i < 8; i++) {
-            h ^= (v >> (i * 8)) & 0xFFULL;
-            h *= 0x100000001b3ULL;
-        }
-        return h;
-    }
-
-    // Private so that a caller cannot obtain these bytes without the tier
-    // that op_key_det attaches to them.
-    [[nodiscard]] static constexpr uint64_t op_key_bytes_(uint64_t master_counter, uint32_t op_index,
-                                                          ContentHash content_hash) {
-        // The mix is not cryptographic. It only has to decorrelate the
-        // streams of two different operations.
-        uint64_t h = 0xcbf29ce484222325ULL;
-        h = fnv_mix_(h, master_counter);
-        h = fnv_mix_(h, static_cast<uint64_t>(op_index));
-        h = fnv_mix_(h, content_hash.raw());
-        return h;
-    }
 };
 
 }  // namespace crucible
