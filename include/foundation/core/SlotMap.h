@@ -35,6 +35,9 @@
 //                       brand, for a class that holds the map as a member.
 //                       The fourth template argument is the word of a
 //                       generation
+//   mint_member_slot_map<T, Tag, MemberTag>(alloc, capacity, note)
+//                       the same map, or the map of no slots and the reason in
+//                       the note when the host refuses the storage
 //
 // Brands
 //   Each call site of mint_slot_map gives its own brand, so the maps of two
@@ -632,6 +635,11 @@ template <class T, class Tag, class MemberTag, class Generation = std::uint32_t,
 [[nodiscard]] SlotMap<T, Tag, MemberTag, Generation, Marker>
 mint_member_slot_map(Marker allocation, Quantity<unit::Element, std::uint32_t> capacity) noexcept;
 
+template <class T, class Tag, class MemberTag, class Generation = std::uint32_t, class... Refused, class Marker>
+    requires(sizeof...(Refused) == 0) && CanMintMemberSlotMap<T, Tag, MemberTag, Generation, Marker>
+[[nodiscard]] SlotMap<T, Tag, MemberTag, Generation, Marker>
+mint_member_slot_map(Marker allocation, Quantity<unit::Element, std::uint32_t> capacity, TakeNote& note) noexcept;
+
 // True when no value of Root reaches the slots of a SlotMap of the value T and
 // the word Generation (the walks): no part of it, by value, through a
 // reference, a pointer, a borrow, a base or a type argument, at each depth, is such
@@ -743,6 +751,28 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
         return SlotMap{block};
     }
 
+    // The same map, or the map of no slots and the reason in the note when the host
+    // refuses the storage.  A note that holds a refusal already gives the map of no
+    // slots with no take.  Complexity: one allocation.
+    [[nodiscard]] static SlotMap build_slots_noting_(Place const& allocation, std::uint32_t slots,
+                                                     TakeNote& note) noexcept {
+        using Facts = typename State::facts;
+        if (slots == 0 || note.refusal().is_some()) {
+            return SlotMap{};
+        }
+        auto taken = detail::try_take_storage_<Facts>(
+            allocation, Facts::count::check(slots).expect("the slots of a SlotMap are a layout"));
+        if (taken.is_err_and([&note](::foundation::alloc::AllocError refusal) noexcept {
+                note.keep(refusal);
+                return true;
+            })) {
+            return SlotMap{};
+        }
+        detail::HeldBlock<Facts> const block = std::move(taken).value_or(detail::HeldBlock<Facts>{});
+        detail::poison_slots_(block.first, slots);
+        return SlotMap{block};
+    }
+
     template <class OtherT, class OtherTag, class OtherGeneration, class... Refused, ::foundation::brand::IsBrand Fresh,
               class Marker>
         requires(sizeof...(Refused) == 0) && CanMintSlotMap<OtherT, OtherTag, OtherGeneration, Marker>
@@ -753,6 +783,11 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
         requires(sizeof...(Refused) == 0) && CanMintMemberSlotMap<OtherT, OtherTag, MemberTag, OtherGeneration, Marker>
     friend SlotMap<OtherT, OtherTag, MemberTag, OtherGeneration, Marker>
     mint_member_slot_map(Marker allocation, Quantity<unit::Element, std::uint32_t> capacity) noexcept;
+
+    template <class OtherT, class OtherTag, class MemberTag, class OtherGeneration, class... Refused, class Marker>
+        requires(sizeof...(Refused) == 0) && CanMintMemberSlotMap<OtherT, OtherTag, MemberTag, OtherGeneration, Marker>
+    friend SlotMap<OtherT, OtherTag, MemberTag, OtherGeneration, Marker>
+    mint_member_slot_map(Marker allocation, Quantity<unit::Element, std::uint32_t> capacity, TakeNote& note) noexcept;
 
     // The live generation of the value that word names, or no value when the
     // slot of word does not hold the value of word.  A word is outside data,
@@ -1159,6 +1194,16 @@ template <class T, class Tag, class MemberTag, class Generation, class... Refuse
 [[nodiscard]] SlotMap<T, Tag, MemberTag, Generation, Marker>
 mint_member_slot_map(Marker allocation, Quantity<unit::Element, std::uint32_t> capacity) noexcept {
     return SlotMap<T, Tag, MemberTag, Generation, Marker>::build_slots_(allocation, capacity.raw());
+}
+
+// The same map for an owner whose caller goes on when the host has no memory.  After a
+// refusal the note holds the reason, and the map has no slots (TakeNote of
+// foundation/core/Storage.h).  Complexity: one allocation.
+template <class T, class Tag, class MemberTag, class Generation, class... Refused, class Marker>
+    requires(sizeof...(Refused) == 0) && CanMintMemberSlotMap<T, Tag, MemberTag, Generation, Marker>
+[[nodiscard]] SlotMap<T, Tag, MemberTag, Generation, Marker>
+mint_member_slot_map(Marker allocation, Quantity<unit::Element, std::uint32_t> capacity, TakeNote& note) noexcept {
+    return SlotMap<T, Tag, MemberTag, Generation, Marker>::build_slots_noting_(allocation, capacity.raw(), note);
 }
 
 }  // namespace foundation::core

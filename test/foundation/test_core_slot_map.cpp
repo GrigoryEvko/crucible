@@ -15,11 +15,13 @@
 #include <foundation/core/List.h>
 #include <foundation/effects/Effect.h>
 
+#include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <fixy/check/Property.h>
 #include <fixy/os/Process.h>
 
+#include "limited_child.h"
 #include "property_main.h"
 
 #include <cstddef>
@@ -132,6 +134,37 @@ struct KeyedTable {
     ::foundation::core::SlotMap<Value, HandleTag, MapTag> map =
         ::foundation::core::mint_member_slot_map<Value, HandleTag, MapTag>(kAlloc, Capacity{2});
 };
+
+// An owner of two member maps that hands its note to the mint of each one.
+struct NotedTables {
+    struct[[= ::foundation::brand::arena_member_brand{}]] FirstTag final {};
+    struct[[= ::foundation::brand::arena_member_brand{}]] SecondTag final {};
+    ::foundation::core::TakeNote note{};
+    ::foundation::core::SlotMap<int, HandleTag, FirstTag> first;
+    ::foundation::core::SlotMap<int, HandleTag, SecondTag> second;
+
+    NotedTables(Capacity of_first, Capacity of_second) noexcept
+        : first{::foundation::core::mint_member_slot_map<int, HandleTag, FirstTag>(kAlloc, of_first, note)},
+          second{::foundation::core::mint_member_slot_map<int, HandleTag, SecondTag>(kAlloc, of_second, note)} {}
+};
+
+// A map whose storage the host refuses is empty and takes no value, and the note holds the reason.  A take that works
+// leaves the note as it is.  After a refusal, the mint of the next map takes nothing, also when the host has room for it.
+void test_member_mint_with_a_note(::fixy::TestRunnerCtx const& test) {
+    NotedTables whole{Capacity{2}, Capacity{0}};
+    CRUCIBLE_FATAL_INVARIANT(whole.note.refusal().is_none());
+    CRUCIBLE_FATAL_INVARIANT(whole.first.insert(7).is_ok() && whole.second.insert(7).is_err());
+    ::crucible::test::require_clean_exit(
+        test, ::crucible::test::run_under_limit(test, [&test] noexcept {
+            // The largest count of slots takes more than two times the margin of the limit.
+            NotedTables refused{Capacity{~std::uint32_t{0}}, Capacity{2}};
+            CRUCIBLE_TEST_ASSERT(
+                test, refused.note.refusal().is_some_and([](::foundation::alloc::AllocError reason) noexcept {
+                    return reason == ::foundation::alloc::AllocError::out_of_memory;
+                }));
+            CRUCIBLE_TEST_ASSERT(test, refused.first.insert(7).is_err() && refused.second.insert(7).is_err());
+        }));
+}
 
 // The build of a value of the payload for the key of its slot.
 [[nodiscard]] auto build_keyed(int payload) noexcept {
@@ -900,6 +933,7 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, PropertyPl
     test_each_value_ends_once_in_slot_order();
     test_moves();
     test_member_map();
+    test_member_mint_with_a_note(test);
     test_key_of_second_object_of_member_map();
     test_key_of_second_map_of_one_site();
     test_stale_key_of_ended_slots();

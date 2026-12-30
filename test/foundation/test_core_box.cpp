@@ -11,9 +11,11 @@
 #include <foundation/Linear.h>
 #include <foundation/Platform.h>
 #include <foundation/Quarantine.h>
+#include <foundation/core/Array.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/permissions/Permission.h>
 
+#include "limited_child.h"
 #include "property_main.h"
 
 #include <cstddef>
@@ -169,6 +171,37 @@ void test_mint_built_object_that_cannot_move() {
         CRUCIBLE_FATAL_INVARIANT(built->label() == 7);
     }
     CRUCIBLE_FATAL_INVARIANT(live_objects == 0);
+}
+
+// An object whose storage is two times the margin of a child with a limit.
+struct HugeObject {
+    ::foundation::core::FixedArray<unsigned char, 2 * ::crucible::test::kChildMargin> bytes{};
+};
+
+// The try form gives the Box of a build that ran one time.  When the host has no room, it gives the reason, and the
+// build does not run.
+void test_try_mint_built_object(::fixy::TestRunnerCtx const& test) {
+    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    {
+        auto const built =
+            ::foundation::core::try_mint_box_built<CountedObject>(alloc, []() noexcept { return CountedObject{7}; });
+        CRUCIBLE_FATAL_INVARIANT(live_objects == 1);
+        CRUCIBLE_FATAL_INVARIANT(built.is_ok_and([](Box<CountedObject> const& box) { return box->label() == 7; }));
+    }
+    CRUCIBLE_FATAL_INVARIANT(live_objects == 0);
+    ::crucible::test::require_clean_exit(
+        test, ::crucible::test::run_under_limit(test, [&test, alloc] noexcept {
+            bool is_called = false;
+            auto const refused =
+                ::foundation::core::try_mint_box_built<HugeObject>(alloc, [&is_called]() noexcept -> HugeObject {
+                    is_called = true;
+                    return HugeObject{};
+                });
+            CRUCIBLE_TEST_ASSERT(test, refused.is_err_and([](::foundation::alloc::AllocError error) noexcept {
+                return error == ::foundation::alloc::AllocError::out_of_memory;
+            }));
+            CRUCIBLE_TEST_ASSERT(test, !is_called);
+        }));
 }
 
 // Moves the source into the target through two names.  The kind self-move of
@@ -900,6 +933,7 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, PropertyPl
     test_mint_and_access();
     test_destruction_counts();
     test_mint_built_object_that_cannot_move();
+    test_try_mint_built_object(test);
     test_self_move_assignment_keeps_the_object();
     test_consume();
     test_consume_of_moved_from_aborts(test);

@@ -19,7 +19,7 @@
 //   take_storage_<Facts>(alloc, count)
 //                                  the storage of count elements, or the block of count
 //                                  rows of some runs, with the start of each run
-//   try_take_storage_<Facts>(alloc, count)
+//   try_take_storage_<Facts>(alloc), try_take_storage_<Facts>(alloc, count)
 //                                  the same, or the reason of a refusal
 //   take_zeroed_storage_, try_take_zeroed_storage_
 //                                  the two takes of a count whose bytes read zero
@@ -175,6 +175,31 @@ concept StatedPlace = std::is_class_v<Place> && !std::is_trivially_copyable_v<Pl
 // of an arena and give an owner of the heap, with no message.
 template <class Place>
 concept StoragePlace = AllocationCapability<Place> || StatedPlace<Place>;
+
+// The note of the refused takes of one owner.  A member that must be built in place,
+// such as the map of a member tag, cannot come out of a Result.  So its mint takes a
+// note: a refused take keeps its reason there, and the mint gives the empty member.  The
+// owner hands one note to each such member.  A mint asks the host for nothing when the note
+// holds a refusal already, so no later take meets the same limit.  The mint of the owner
+// reads the note, and it ends an owner that a refusal left with an empty member.
+class TakeNote final {
+public:
+    constexpr TakeNote() noexcept = default;
+    TakeNote(TakeNote const&) = delete("a note belongs to one owner, and a copy would miss a later refusal");
+    TakeNote& operator=(TakeNote const&) = delete("a note belongs to one owner, and a copy would miss a later refusal");
+    ~TakeNote() = default;
+
+    // Keeps the reason of a refused take.  The first reason stays.
+    constexpr void keep(::foundation::alloc::AllocError reason) noexcept {
+        if (refusal_.is_none()) refusal_ = Option<::foundation::alloc::AllocError>::some(reason);
+    }
+
+    // The reason of the first refused take, or none when the host refused none.
+    [[nodiscard]] constexpr Option<::foundation::alloc::AllocError> refusal() const noexcept { return refusal_; }
+
+private:
+    Option<::foundation::alloc::AllocError> refusal_{};
+};
 
 }  // namespace foundation::core
 
@@ -451,6 +476,8 @@ using StorageTake = Result<typename Facts::element*, ::foundation::alloc::AllocE
 class StorageDoor final : ::foundation::NoObject<StorageDoor> {
     template <ConstantStorage Facts>
     friend typename Facts::element* take_storage_(PlaceRight<typename Facts::place> const& right) noexcept;
+    template <ConstantStorage Facts>
+    friend StorageTake<Facts> try_take_storage_(PlaceRight<typename Facts::place> const& right) noexcept;
     template <RunStorage Facts>
     friend typename Facts::element* take_storage_(PlaceRight<typename Facts::place> const& right,
                                                   typename Facts::count count) noexcept;
@@ -466,6 +493,9 @@ class StorageDoor final : ::foundation::NoObject<StorageDoor> {
     template <SharedStorage Facts>
     friend HeldBlock<Facts> take_storage_(PlaceRight<typename Facts::place> const& right,
                                           typename Facts::count count) noexcept;
+    template <SharedStorage Facts>
+    friend Result<HeldBlock<Facts>, ::foundation::alloc::AllocError>
+    try_take_storage_(PlaceRight<typename Facts::place> const& right, typename Facts::count count) noexcept;
     template <SharedStorage Facts>
     friend HeldBlock<Facts> take_zeroed_storage_(PlaceRight<typename Facts::place> const& right,
                                                  typename Facts::count count) noexcept;
@@ -643,6 +673,15 @@ take_storage_([[maybe_unused]] PlaceRight<typename Facts::place> const& right) n
     }
 }
 
+// The same storage of a constant layout, for an owner that takes a refusal as a value.
+template <ConstantStorage Facts>
+[[nodiscard, gnu::always_inline]] inline StorageTake<Facts>
+try_take_storage_(PlaceRight<typename Facts::place> const& /*right*/) noexcept {
+    static_assert(AllocationCapability<typename Facts::place>, "the place of the facts has no arm in this take");
+    CRUCIBLE_TRY(storage, StorageDoor::try_take_(Facts::layout));
+    return StorageTake<Facts>{as_storage_of_<Facts>(storage)};
+}
+
 // Gives the storage of count elements, with the same promises.  The take of some runs
 // gives a block and stands after HeldBlock below.
 template <RunStorage Facts>
@@ -736,6 +775,14 @@ take_storage_(PlaceRight<typename Facts::place> const& /*right*/, typename Facts
     static_assert(AllocationCapability<typename Facts::place>, "the place of the facts has no arm in this take");
     return split_runs_<Facts>(StorageDoor::take_by_call_(Facts::layout_of(count)), count.elements(),
                               std::make_index_sequence<Facts::run_count - 1>{});
+}
+template <SharedStorage Facts>
+[[nodiscard, gnu::always_inline]] inline Result<HeldBlock<Facts>, ::foundation::alloc::AllocError>
+try_take_storage_(PlaceRight<typename Facts::place> const& /*right*/, typename Facts::count count) noexcept {
+    static_assert(AllocationCapability<typename Facts::place>, "the place of the facts has no arm in this take");
+    CRUCIBLE_TRY(storage, StorageDoor::try_take_(Facts::layout_of(count)));
+    return Result<HeldBlock<Facts>, ::foundation::alloc::AllocError>{
+        split_runs_<Facts>(storage, count.elements(), std::make_index_sequence<Facts::run_count - 1>{})};
 }
 template <SharedStorage Facts>
 [[nodiscard, gnu::always_inline]] inline HeldBlock<Facts>

@@ -3133,6 +3133,25 @@ template <class T, std::size_t Align = alignof(T), class Marker>
         HeapArray<T, Align, Marker>{detail::HeapArrayDoor::key(), std::move(fresh), fill}};
 }
 
+// mint_heap_array for a member of an owner whose caller goes on when the host has
+// no memory.  After a refusal the note holds the reason, and the array is empty
+// (TakeNote of foundation/core/Storage.h).  A note that holds a refusal already gives
+// the empty array with no take.  Complexity: one allocation and O(count) copies.
+template <class T, std::size_t Align = alignof(T), class Marker>
+    requires CanMintHeapArray<T, Align, Marker>
+[[nodiscard]] HeapArray<T, Align, Marker> mint_heap_array(Marker allocation, HeapCount<T, Align> count,
+                                                          std::type_identity_t<T> const& fill,
+                                                          TakeNote& note) noexcept {
+    if (note.refusal().is_some())
+        return mint_heap_array<T, Align>(allocation, HeapCount<T, Align>::template constant<0>(), fill);
+    return try_mint_heap_array<T, Align>(allocation, count.elements(), fill)
+        .match([](HeapArray<T, Align, Marker> array) noexcept { return array; },
+               [&allocation, &fill, &note](::foundation::alloc::AllocError refusal) noexcept {
+                   note.keep(refusal);
+                   return mint_heap_array<T, Align>(allocation, HeapCount<T, Align>::template constant<0>(), fill);
+               });
+}
+
 // count elements at the alignment Align, each built in place from
 // init(position), in the order of the positions.  init gives a T with no
 // throw, and no element moves after its construction.  Complexity: one

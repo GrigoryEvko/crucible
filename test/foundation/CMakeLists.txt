@@ -6029,6 +6029,13 @@ foundation_neg_compile_test(neg_core_box_built_of_another_type
 foundation_neg_compile_test(neg_core_box_built_of_a_throwing_build
   "no matching function for call to .mint_box_built<int>\\(foundation::core::Alloc, main\\(\\)::<lambda\\(\\)>\\)."
   "the expression .__is_nothrow_invocable\\(Callee, Arguments ...\\) \\[with Callee = main::._anon_[0-9]+&&; Arguments = \\{\\}\\]. evaluated to .false.")
+# The try form takes the same builds.
+foundation_neg_compile_test(neg_core_box_try_built_of_another_type
+  "no matching function for call to .try_mint_box_built<int>\\(foundation::core::Alloc, main\\(\\)::<lambda\\(\\)>\\)."
+  "required for the satisfaction of .__same_as<_Tp, _Up>. \\[with _Tp = long int; _Up = int\\]")
+foundation_neg_compile_test(neg_core_box_try_built_holds_a_linear_value
+  "use of deleted function .void foundation::core::try_mint_box_built\\(Marker, Build&&\\)"
+  "the body holds a linear value by value, and the door calls it with no consume")
 # Only a member of the authority builds the key of its box words, and a key
 # of a second authority claims no word of the first.
 foundation_neg_compile_test(neg_core_box_word_key_outside_authority

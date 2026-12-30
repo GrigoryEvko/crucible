@@ -507,6 +507,22 @@ void test_try_forms_refuse_counts(::fixy::TestRunnerCtx const& test) {
                 CRUCIBLE_TEST_ASSERT(test, zeroed == expected && written == expected);
             }
             CRUCIBLE_TEST_ASSERT(test, !is_called);
+            // The mint with a note gives the empty array and keeps the reason.  The next mint with that note takes
+            // nothing, and a mint with a note of no refusal gives its array.
+            ::foundation::core::TakeNote note{};
+            ::foundation::core::TakeNote other{};
+            auto const count_of = [](std::size_t count) noexcept {
+                return ::foundation::core::HeapCount<std::uint64_t>::check(count).expect("the count fits a layout");
+            };
+            auto const refused = mint_heap_array(alloc, count_of(past_limit.raw()), std::uint64_t{5}, note);
+            auto const skipped = mint_heap_array(alloc, count_of(3), std::uint64_t{5}, note);
+            auto const taken = mint_heap_array(alloc, count_of(3), std::uint64_t{5}, other);
+            CRUCIBLE_TEST_ASSERT(test, refused.size() == 0 && skipped.size() == 0);
+            CRUCIBLE_TEST_ASSERT(test, taken.size() == 3 && other.refusal().is_none());
+            CRUCIBLE_TEST_ASSERT(test, *taken.get(2).expect("the array has three elements") == 5);
+            CRUCIBLE_TEST_ASSERT(test, note.refusal().is_some_and([](AllocError reason) noexcept {
+                return reason == AllocError::out_of_memory;
+            }));
         }));
 }
 

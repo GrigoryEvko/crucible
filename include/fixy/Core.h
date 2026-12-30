@@ -222,6 +222,8 @@ using ::foundation::core::Hole;
 using ::foundation::core::mint_box;
 using ::foundation::core::mint_box_built;
 using ::foundation::core::mint_hole;
+using ::foundation::core::TakeNote;
+using ::foundation::core::try_mint_box_built;
 using ::foundation::core::Address;
 using ::foundation::core::address_of;
 using ::foundation::core::as_ref;

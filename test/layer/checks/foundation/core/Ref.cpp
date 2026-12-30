@@ -853,12 +853,13 @@ inline void check_read_frame_bodies(Box<int>& writer, Box<int> const& reader,
 // of a type of the family is a shared verb, a language protocol or a name of
 // this list.  Ref and Box have no empty state that a caller reads, so they
 // take the dereference.  The test is_emptied of a Box takes the key that only
-// the storage of an Option builds (the emptied niche).
+// the storage of an Option builds (the emptied niche).  The test holds_object of
+// a Box is for the precondition of a door that takes the Box of its caller.
 inline constexpr TextView ref_names{
     "Ref to as_ref same_object downcast KindFamily KindTagged Box mint_box BumpArena make "
     "array copy_text Slot emplace clear FnRef CallRef Address address_of is_aligned "
     "AddressKey mint_address_key of_null hash lower_by Hole mint_hole BoxWord box_word_key "
-    "release_to_word claim_box is_empty is_emptied borrow borrow_unchecked BoxCell seal open"};
+    "release_to_word claim_box is_empty is_emptied holds_object borrow borrow_unchecked BoxCell seal open"};
 CRUCIBLE_CLOSED_SURFACE(ref_names, Ref<int, CheckBrand>, DereferenceProtocol);
 CRUCIBLE_CLOSED_SURFACE(ref_names, Ref<int const, CheckBrand>, DereferenceProtocol);
 CRUCIBLE_CLOSED_SURFACE(ref_names, Ref<Abstract, CheckBrand>, DereferenceProtocol);

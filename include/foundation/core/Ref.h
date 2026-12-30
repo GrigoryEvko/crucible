@@ -1794,6 +1794,16 @@ public:
         : Core{State{::new(detail::take_storage_<typename State::facts>(right))
                          T(::foundation::linear::call_lent(static_cast<Build&&>(build)))}} {}
 
+    // Builds the T of build, as the constructor above, in the storage that a take
+    // with a refusal gave.  Only try_mint_box_built holds the key, and it gives the
+    // storage of its take with no path between the two.
+    template <class Build>
+        requires CompleteBoxPayload<T> && ::foundation::linear::LentNothrowCall<Build&&>
+              && std::same_as<::foundation::linear::lent_result_t<Build&&>, T>
+    [[nodiscard]] CRUCIBLE_INLINE explicit Box(detail::BoxKey const& /*key*/, detail::BoxBuild /*form*/, T* storage,
+                                               Build&& build) noexcept
+        : Core{State{::new(storage) T(::foundation::linear::call_lent(static_cast<Build&&>(build)))}} {}
+
     // A Box of the object of a word of the authority of the key (the word of
     // a Box), and the word then holds no object.  claim_box calls it.  The
     // empty word ends the process through fatal().  An explicit
@@ -1871,6 +1881,10 @@ public:
         "a Box gives its storage back to the place that gave it, so no Box of a different place goes into this one, and "
         "each heap scope is a place of its own: mint the object in the place of this Box, or move the object out with "
         "consume");
+
+    // False after a move or a consume of this Box.  A door that keeps the Box of its
+    // caller tests it, because the read of an object at the address zero gives no text.
+    [[nodiscard]] constexpr bool holds_object() const noexcept { return this->state_.object != nullptr; }
 
     [[nodiscard]] T& operator*() & noexcept { return *held_(); }
     [[nodiscard]] T const& operator*() const& noexcept { return *held_(); }
@@ -1957,11 +1971,32 @@ template <class T, class Marker, class Build>
                           static_cast<Build&&>(build)};
 }
 
-// A build that holds a linear value by value binds to this overload, so the
+// The result of a try mint of a Box: the Box, or the reason that the door gave no
+// storage.
+template <class T, StoragePlace Place = Alloc>
+using BoxTake = Result<Box<T, Place>, ::foundation::alloc::AllocError>;
+
+// The try form of mint_box_built, for an object whose caller goes on when the host
+// has no memory (the fallible doors of foundation/alloc/Layout.h).  The build runs
+// only after the storage came.
+template <class T, class Marker, class Build>
+    requires CanMintBoxBuilt<T, Marker, Build>
+[[nodiscard]] BoxTake<T, Marker> try_mint_box_built(Marker allocation, Build&& build) noexcept {
+    ::foundation::linear::lend_kept(build);
+    using Facts = typename detail::owner::BoxState<T, Marker>::facts;
+    CRUCIBLE_TRY(storage, detail::try_take_storage_<Facts>(static_cast<Marker&&>(allocation)));
+    return BoxTake<T, Marker>{
+        Box<T, Marker>{detail::BoxDoor::key(), detail::BoxBuild{}, storage, static_cast<Build&&>(build)}};
+}
+
+// A build that holds a linear value by value binds to these overloads, so the
 // refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
 template <class T, class Marker, class Build>
     requires LinearBody<Build>
 void mint_box_built(Marker /*allocation*/, Build&& build) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+template <class T, class Marker, class Build>
+    requires LinearBody<Build>
+void try_mint_box_built(Marker /*allocation*/, Build&& build) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 // The Box of the object of a word that the authority gives up (the word of a
 // Box).  The word holds no object after the claim, so a second claim of it
