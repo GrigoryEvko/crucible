@@ -3,8 +3,9 @@
 // The Resource names a mailbox through a Ref, and the mailbox holds a View.
 // Const does not reach the target of a Ref.  So a transport that gets the
 // Resource as const could still put a View of its own array into the mailbox,
-// and the caller would read it after the array ended.  The mint refuses the
-// Resource (KeepsNoLentBorrow of fixy/session/Admission.h).
+// and the caller would read it after the array ended.  The mint reads only the
+// types and refuses the Resource (KeepsNoLentBorrow of fixy/session/Admission.h),
+// so this transport writes nothing.
 //
 // Expected diagnostic: the deleted mint of a Resource that can keep a borrow,
 // with its reason.
@@ -37,11 +38,7 @@ int main() {
     const auto ctx = ::foundation::effects::testing::foreground();
     Mailbox box{};
     auto head = s::mint_session<Proto>(ctx, Port{::fixy::to(box)});
-    auto at_end = std::move(head).send(1, [](Port const& port, int&) noexcept {
-        ::fixy::FixedArray<int, 4> const local{7, 7, 7, 7};
-        port.box->note = local.view();
-        return true;
-    });
+    auto at_end = std::move(head).send(1, [](Port const&, int&) noexcept { return true; });
     static_cast<void>(std::move(at_end).close());
     return static_cast<int>(box.note.size());
 }

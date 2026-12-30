@@ -1,10 +1,11 @@
 // Negative compile test.  This file must fail to compile.
 //
 // The Resource names a CallRef that gives a slot of the caller.  The type of a
-// CallRef does not show the slot behind it.  This write calls it and puts a View
+// CallRef does not show the slot behind it.  A write could call it and put a View
 // of its own array into the slot, and the caller would read it after the array
-// ended.  The mint refuses a Resource that reaches an erased object
-// (KeepsNoLentBorrow of fixy/session/Admission.h).
+// ended.  The mint reads only the types and refuses a Resource that reaches an
+// erased object (KeepsNoLentBorrow of fixy/session/Admission.h), so this write
+// stores nothing.
 //
 // Expected diagnostic: the deleted mint of a Resource that can keep a borrow,
 // with the erased object in its reason.
@@ -38,11 +39,7 @@ int main() {
     auto place = [&kept]() noexcept -> Slot& { return kept; };
     Where const where{place};
     auto head = s::mint_session<Proto>(ctx, Port{.where = where});
-    auto at_end = std::move(head).send(1, [](Port const& port, int&) noexcept {
-        ::fixy::FixedArray<int, 4> const local{7, 7, 7, 7};
-        port.where().note = local.view();
-        return true;
-    });
+    auto at_end = std::move(head).send(1, [](Port const&, int&) noexcept { return true; });
     static_cast<void>(std::move(at_end).close());
     return static_cast<int>(kept.note.size());
 }
