@@ -54,6 +54,21 @@ void wait_word_while(core::Atomic<std::uint32_t> const& word, std::uint32_t valu
     }
 }
 
+void wait_word_briefly(core::Atomic<std::uint32_t> const& word, std::uint32_t value, Nap nap) noexcept {
+    KernelTimespec const time{.seconds = 0, .nanoseconds = std::int64_t{nap.microseconds()} * 1000};
+    long const answer = raw_syscall(detail::WakeWordKey::make_(), Word{static_cast<void const*>(&word)},
+                                    Word{kFutexWaitPrivate}, Word{value}, Word{static_cast<void const*>(&time)});
+    // The answers of wait_word_while, and etimedout for the end of the nap.
+    bool const is_end_of_nap = answer == 0 || answer == -static_cast<long>(Errno::eagain)
+                            || answer == -static_cast<long>(Errno::eintr)
+                            || answer == -static_cast<long>(Errno::etimedout);
+    if (!is_end_of_nap) {
+        core::fatal("foundation: the kernel refused a futex wait with a time on a word of the process, with the "
+                    "answer {}",
+                    answer);
+    }
+}
+
 void wake_word_waiters(core::Atomic<std::uint32_t> const& word) noexcept {
     // A wake on a word of the process gives the count of the woken waiters,
     // and no error, so the answer is not read.

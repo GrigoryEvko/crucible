@@ -93,12 +93,14 @@ void keep_destructor_of_key(model::Address destructor) noexcept {
 void refuse_system_call(os::Syscall call) noexcept {
     if (call != os::Syscall::write) refuse_in_execution(core::enum_name_text(call));
 }
-// The wake and the wait of a word of the process through the raw system call, as
-// src/foundation/os/WakeWord.cpp makes them.  They are the two calls of the futex door
-// with the answers of the kernel, so the runtime takes them.
+// The wake and the two waits of a word of the process through the raw system call, as
+// src/foundation/os/WakeWord.cpp makes them.  They are the calls of the futex door
+// with the answers of the kernel, so the runtime takes them.  The time of a nap ends its
+// wait as a deadline does.
 [[nodiscard]] bool is_raw_futex(os::Syscall call, os::Word operation) noexcept {
     return model::detail::is_running_() && call == os::Syscall::futex
-        && (operation.bits() == os::kFutexWakePrivate || operation.bits() == os::kFutexWaitBitsetPrivate);
+        && (operation.bits() == os::kFutexWakePrivate || operation.bits() == os::kFutexWaitBitsetPrivate
+            || operation.bits() == os::kFutexWaitPrivate);
 }
 [[nodiscard]] long raw_futex_in_execution(os::Word word, os::Word operation, os::Word value, os::Word deadline,
                                           model::Site site) noexcept {

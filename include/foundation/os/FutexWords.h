@@ -21,6 +21,11 @@ namespace foundation::os {
 // deadline has the address zero there.
 inline constexpr std::uint32_t kFutexWaitBitsetPrivate = 9U | 128U;
 
+// A wait that the time in the fourth word ends, on a word of one process
+// (FUTEX_WAIT_PRIVATE).  The time counts from the call, so the caller reads no
+// clock.
+inline constexpr std::uint32_t kFutexWaitPrivate = 0U | 128U;
+
 // A wake of at most the count in the third word of the waiters, on a word of
 // one process (FUTEX_WAKE_PRIVATE).
 inline constexpr std::uint32_t kFutexWakePrivate = 1U | 128U;

@@ -246,6 +246,8 @@ static_assert(kCounterSendsSignal == PR_TSC_SIGSEGV, "kCounterSendsSignal is not
 // kernel headers.
 static_assert(kFutexWaitBitsetPrivate == FUTEX_WAIT_BITSET_PRIVATE,
               "kFutexWaitBitsetPrivate is not FUTEX_WAIT_BITSET_PRIVATE of <linux/futex.h>");
+static_assert(kFutexWaitPrivate == FUTEX_WAIT_PRIVATE,
+              "kFutexWaitPrivate is not FUTEX_WAIT_PRIVATE of <linux/futex.h>");
 static_assert(kFutexWakePrivate == FUTEX_WAKE_PRIVATE,
               "kFutexWakePrivate is not FUTEX_WAKE_PRIVATE of <linux/futex.h>");
 static_assert(kFutexBitsetMatchAny == FUTEX_BITSET_MATCH_ANY,

@@ -1,6 +1,6 @@
 // The door file of foundation/os/WaitEngine.h: the counts of the signs of a
-// lost core of the spins with no park (counts of the signs of the header).
-// The file includes no system header.
+// lost core of the spins with no park (counts of the signs of the header), and
+// the sleeps of a doze.  The file includes no system header.
 
 #include <foundation/os/WaitEngine.h>
 
@@ -8,7 +8,10 @@
 #include <foundation/ThreadSlot.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
+#include <foundation/core/Convert.h>
 #include <foundation/core/Index.h>
+#include <foundation/os/WaitBudget.h>
+#include <foundation/os/WakeWord.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -64,6 +67,64 @@ void WaitEngine::count_sign_(SpinSite site) noexcept {
                 static_cast<void>(count.fetch_add_relaxed(1));
             });
     });
+}
+
+bool Doze::begins_a_round_() noexcept {
+    if (stage_ == Stage::sleeping) return false;
+    // A spin has few rounds, so each one reads the budget again, and the state of the
+    // waiter stays small.
+    WaitBudget const budget = detail::process_wait_facts.read_default_budget();
+    bool has_a_round = false;
+    if (stage_ == Stage::spinning) {
+        has_a_round = course_.goes_on(budget, EngineCounter::read_());
+    } else if (budget.spin_ticks().raw() != 0) {
+        course_ = SpinCourse{budget, EngineCounter::read_()};
+        has_a_round = true;
+    }
+    stage_ = has_a_round ? Stage::spinning : Stage::sleeping;
+    if (!has_a_round) return false;
+    turns_left_ = course_.turns();
+    is_long_ = course_.is_long();
+    return true;
+}
+
+bool Doze::marks_first_(NapWord const& word) noexcept {
+    // A partner that took the mark can have stored a cause that the waiter does not wait
+    // for.  So the waiter marks the word again before its next nap.
+    if (word.is_marked()) return false;
+    word.mark();
+    turns_left_ = kPausesAfterTheMark;
+    is_long_ = false;
+    return true;
+}
+
+SpinPauses Doze::note_sleep_(Nap nap) noexcept {
+    if (sleeps_ != kMostSleeps) ++sleeps_;
+    return SpinPauses{nap.microseconds() * 1000 / kDozePauseNanos};
+}
+
+SpinPauses Doze::sleep_() noexcept {
+    // The first sleep takes 50 microseconds, and five doublings pass the longest one.
+    constexpr std::uint32_t kFirstMicroseconds = 50;
+    constexpr std::uint32_t kMostDoublings = 5;
+    std::uint32_t const doublings = count_sleeps() < kMostDoublings ? count_sleeps() : kMostDoublings;
+    std::uint32_t const asked = kFirstMicroseconds << doublings;
+    Nap const nap = asked < kLongestDoze.microseconds() ? Nap::of_microseconds(asked) : kLongestDoze;
+    // No thread knows the word, so only the time or a signal ends the sleep.
+    ::foundation::core::Atomic<std::uint32_t> const own_word{0};
+    wait_word_briefly(own_word, 0, nap);
+    return note_sleep_(nap);
+}
+
+SpinPauses Doze::nap_on_(NapWord const& word) noexcept {
+    // Four doublings reach the longest nap.
+    constexpr std::uint32_t kMostDoublings = 4;
+    std::uint32_t const doublings = count_sleeps() < kMostDoublings ? count_sleeps() : kMostDoublings;
+    Nap const nap = Nap::of_microseconds(kLongestDoze.microseconds() << doublings);
+    // A partner that took the mark in this moment lets no nap begin, and the waiter reads
+    // its condition again.
+    if (!word.nap(nap)) return SpinPauses{std::uint32_t{0}};
+    return note_sleep_(nap);
 }
 
 SpinSigns spin_signs_of(::foundation::core::Nondet /*nondet*/, SpinSite site) noexcept {

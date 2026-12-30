@@ -4,11 +4,17 @@
 //
 //   Alloc   heap allocation and arena allocation
 //   IO      file and socket traffic
-//   Block   a wait in the kernel: a futex wait, a sleep, a blocking system
-//           call.  A spin never carries Block.  A spin whose fallback is a
-//           kernel wait carries Block through the fallback
+//   Block   a wait in the kernel that another thread or the kernel must end: a
+//           futex wait, a sleep of a time that the caller gives, a blocking
+//           system call.  A wake that comes too early and is lost can make such
+//           a wait last for ever.  A spin never carries Block.  A spin whose
+//           fallback is such a wait carries Block through the fallback
 //   Div     a body that can run with no end: a spin with no exit until the
-//           value arrives, a loop with no bound
+//           value arrives, a loop with no bound, a doze.  A doze is a spin whose
+//           later turns are sleeps that each end by themselves (doze of
+//           foundation/os/WaitEngine.h).  No lost wake can stop it, so it adds
+//           nothing that a spin does not admit.  It can see its value late, by a
+//           sleep of at most a millisecond and the delay of the kernel
 //   Bg      the background-thread context, which holds the value atoms
 //   Init    the initialization context
 //   Test    the test-driver context

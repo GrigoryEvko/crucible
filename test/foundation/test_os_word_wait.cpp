@@ -3,6 +3,7 @@
 //
 //   - A wait on a word that holds another value returns at once.
 //   - A wake with no waiter is harmless.
+//   - A nap on a word that holds its value ends with no wake.
 //   - Two waiters wait while a word holds zero.  A waker stores one and wakes
 //     each waiter, and each waiter reads the new value and ends.  A waiter
 //     that the store reaches before its wait does not wait, because the
@@ -43,6 +44,18 @@ void wait_on_another_value_returns(TestRunnerCtx const& test) {
     pass(test, "  wait_on_another_value_returns: PASSED\n");
 }
 
+// A nap on a word that holds the value ends with no wake.  Without the time in the
+// call of the kernel, the first nap here would last for ever.
+void naps_end_with_no_wake(TestRunnerCtx const& test) {
+    core::Atomic<std::uint32_t> word{0};
+    for (std::uint32_t const microseconds : ::fixy::FixedArray<std::uint32_t, 3>{1, 50, 1000}) {
+        os::wait_word_briefly(word, 0, os::Nap::of_microseconds(microseconds));
+    }
+    os::wait_word_briefly(word, 1, os::Nap::longest());
+    CRUCIBLE_TEST_ASSERT(test, word.load_acquire() == 0);
+    pass(test, "  naps_end_with_no_wake: PASSED\n");
+}
+
 // A waiter: it waits while the word holds zero, as the caller loop of the
 // door does.
 struct Waiter {
@@ -80,6 +93,7 @@ void wake_ends_each_wait(TestRunnerCtx const& test) {
 int main() {
     TestRunnerCtx const test{::foundation::effects::testing::test()};
     wait_on_another_value_returns(test);
+    naps_end_with_no_wake(test);
     wake_ends_each_wait(test);
     pass(test, "test_os_word_wait: PASSED\n");
     return 0;

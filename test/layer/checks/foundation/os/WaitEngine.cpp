@@ -38,6 +38,23 @@ static_assert(next_round_turns({.turns = 4, .most = 25, .elapsed = 40000, .left 
 static_assert(next_round_turns({.turns = 1, .most = 25, .elapsed = 200000, .left = 1000000, .gap = 250000}) == 1);
 static_assert(next_round_turns({.turns = 1, .most = 1, .elapsed = 0, .left = 1, .gap = 0}) == 1);
 
+// The course of a spin of 100000 ticks whose turn takes 40 ticks, and 160 in the long part.
+// It ends at the first round past its time, which has one turn too many at most.  A gap
+// between two reads ends it at once.
+constexpr std::uint64_t walk_a_course(std::uint64_t gap_after) noexcept {
+    WaitBudget const budget = WaitBudget::of(SpinCounterTicks{std::uint64_t{100000}}, SpinPauses{std::uint32_t{25}},
+                                             SpinCounterTicks{std::uint64_t{250000}});
+    std::uint64_t now = 1000;
+    SpinCourse course{budget, now};
+    do {
+        now += course.turns() * (course.is_long() ? std::uint64_t{160} : std::uint64_t{40});
+        if (now > gap_after) now += 300000;
+    } while (course.goes_on(budget, now));
+    return now - 1000;
+}
+static_assert(walk_a_course(~std::uint64_t{0}) >= 100000 && walk_a_course(~std::uint64_t{0}) < 100160);
+static_assert(walk_a_course(5000) > 300000 && walk_a_course(5000) < 306000);
+
 // A predicate and a park give no exception, and the park gives a ParkOutcome.
 // The call that can throw has no body, so the compiler cannot prove that it
 // does not throw.

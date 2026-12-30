@@ -30,6 +30,8 @@
 //   SpinSite                       the kind of a site of a spin with no park
 //   spin_signs_of(nondet, site)    the signs of a lost core that the spins
 //                                  of a site kind counted in the process
+//   Doze                           the state of a wait whose partner wakes
+//                                  nobody: step() pauses, and later sleeps
 //
 // Spin
 //   The spin reads the predicate after each turn of the plain arm of the
@@ -109,6 +111,40 @@
 //   header).  The count changes no result, and a read of it takes the bare
 //   tag of Nondet.
 //
+// Doze
+//   A waiter whose partner cannot wake it, such as the reader of a word that a
+//   hot thread writes, cannot park: nobody would end the park.  It dozes.  It
+//   makes one step after each read that found nothing.  A step is one turn
+//   while the spin lasts.  The spin takes the default spin of the process
+//   (foundation/os/WaitBudget.h), over the rounds of the engine, and the sign of
+//   a lost core ends it.  Each later step is a sleep that ends by itself: 50
+//   microseconds first, and twice the time after each one, up to one millisecond
+//   (kLongestDoze).
+//
+//   So a long wait costs one or two calls of the kernel in each millisecond in
+//   place of a whole core.  The partner can end the wait during a sleep, and
+//   then the waiter reads it at the end of that sleep.  This delay is the sleep,
+//   the timer slack of the kernel, and the time until the kernel runs the
+//   thread, which can be some milliseconds on a loaded host.  So a doze stands
+//   only where no partner can wake the waiter.
+//
+//   step_on(word) is the step of a waiter whose partner wakes a word
+//   (NapWord of foundation/os/WakeWord.h).  After the spin, the waiter marks the
+//   word, makes kPausesAfterTheMark more pauses, and then naps on the word:
+//   one millisecond first, and twice the time up to Nap::longest().  The
+//   partner ends such a nap at once.  The time covers a wake that it missed,
+//   and a cause that wakes no word, such as a stop test.
+//
+//   A sleep ends with no help of another thread, so a doze adds no way to stop
+//   for ever that a spin does not have.  So a context that owns Div and no
+//   Block can doze (foundation/effects/Effect.h).  As a spin, a doze posts no
+//   open envelope of a remote free (foundation/alloc/Outbox.h).
+//
+//   A sleep tells the pauses that it stands for, one for each kDozePauseNanos.  A
+//   turn of the spin tells none, because the counter decides how many turns a
+//   spin has.  So a waiter that counts the pauses, such as the watch of
+//   fixy/session/Watch.h, gives the same count in each wait with the same sleeps.
+//
 // Counter with no tag
 //   Each other read of the counter of the base takes the bare tag of Nondet
 //   (fixy/os/SpinBudget.h), because its value can reach a result.  The read
@@ -134,6 +170,7 @@
 
 #include <foundation/Linear.h>
 #include <foundation/NoObject.h>
+#include <foundation/Platform.h>
 #include <foundation/core/Backoff.h>
 #include <foundation/core/CaptureStore.h>
 #include <foundation/core/Convert.h>
@@ -141,6 +178,7 @@
 #include <foundation/core/Quantity.h>
 #include <foundation/os/SpinHint.h>
 #include <foundation/os/WaitBudget.h>
+#include <foundation/os/WakeWord.h>
 
 #include <concepts>
 #include <cstddef>
@@ -167,16 +205,18 @@ enum class WaitOutcome : std::uint8_t {
 };
 
 class WaitEngine;
+class Doze;
 
 namespace detail {
 class UnaskedWait;
 }  // namespace detail
 
 // The read of the counter of the core with no tag of Nondet (counter with
-// no tag).  Its read is private, and its two readers are the engine and the wait of
-// the engine that asks nothing (UnaskedWait).
+// no tag).  Its read is private, and its three readers are the engine, the wait of
+// the engine that asks nothing (UnaskedWait) and a doze.
 class EngineCounter final : ::foundation::NoObject<EngineCounter> {
     friend class ::foundation::os::WaitEngine;
+    friend class ::foundation::os::Doze;
     friend class ::foundation::os::detail::UnaskedWait;
 
     [[nodiscard]] static std::uint64_t read_() noexcept { return read_spin_counter(); }
@@ -259,6 +299,49 @@ struct SpinRound final {
     return fitting == 0 ? 1 : ::foundation::core::saturating_narrow<std::uint32_t>(fitting);
 }
 
+// The course of one spin over its rounds (rounds, long part): the start, the last read
+// of the counter, the turns that are left of the dense part, and the turns of the round.
+// The spin of the engine and the spin of a doze follow it, so both end at the same time.
+class SpinCourse final {
+public:
+    // No spin.
+    constexpr SpinCourse() noexcept = default;
+
+    // The course of a spin by the budget that starts at this value of the counter.
+    constexpr SpinCourse(WaitBudget const& budget, std::uint64_t start) noexcept
+        : start_{start}, last_{start}, dense_left_{kDenseRounds * budget.check_pauses().raw()} {}
+
+    // The turns of the round, and whether each of them is a long turn.
+    [[nodiscard]] constexpr std::uint32_t turns() const noexcept { return turns_; }
+    [[nodiscard]] constexpr bool is_long() const noexcept { return dense_left_ == 0; }
+
+    // Ends the round at this value of the counter.  True when the spin has a next
+    // round, and false when its time passed or when the waiter lost its core.
+    [[nodiscard]] CRUCIBLE_INLINE constexpr bool goes_on(WaitBudget const& budget, std::uint64_t now) noexcept {
+        dense_left_ -= turns_ < dense_left_ ? turns_ : dense_left_;
+        std::uint64_t const gap = budget.gap_ticks().raw();
+        if (gap != 0 && now - last_ > gap) [[unlikely]]
+            return false;
+        std::uint64_t const spin = budget.spin_ticks().raw();
+        std::uint64_t const spun = now - start_;
+        if (spun >= spin) return false;
+        std::uint32_t const check = budget.check_pauses().raw();
+        turns_ = next_round_turns(SpinRound{.turns = turns_,
+                                            .most = is_long() ? check / kLongRoundShare : check,
+                                            .elapsed = now - last_,
+                                            .left = spin - spun,
+                                            .gap = gap});
+        last_ = now;
+        return true;
+    }
+
+private:
+    std::uint64_t start_ = 0;
+    std::uint64_t last_ = 0;
+    std::uint32_t dense_left_ = 0;
+    std::uint32_t turns_ = 1;
+};
+
 // The most turns between two reads of a spin with no park (back-off).
 inline constexpr std::int64_t kMostBackOffTurns = 128;
 
@@ -270,6 +353,82 @@ struct BackOffTurnDomain final {};
 // kMostBackOffTurns (back-off).
 using BackOffTurns =
     ::foundation::core::Backoff<::foundation::core::unit::Count<BackOffTurnDomain>, 1, kMostBackOffTurns>;
+
+// The time that one pause of a sleep of a doze stands for (doze).
+inline constexpr std::uint32_t kDozePauseNanos = 32;
+
+// The longest sleep of a doze with no word, which is also its first nap on a word.
+inline constexpr Nap kLongestDoze = Nap::of_microseconds(1000);
+
+// The pauses between the mark of a word and the first nap on it, about one
+// microsecond (word of a napper of foundation/os/WakeWord.h).
+inline constexpr std::uint16_t kPausesAfterTheMark = 32;
+
+// The state of one wait that dozes (doze).  The waiter reads its condition, and
+// makes one step after each read that finds it false.  A new wait takes a new
+// state, so its first steps are pauses.
+class Doze final {
+public:
+    constexpr Doze() noexcept = default;
+
+    // One turn while the spin lasts, and then one sleep.  Gives the pauses that
+    // a sleep stands for, and none for a turn.  Complexity: one turn, or one futex
+    // call.
+    CRUCIBLE_INLINE SpinPauses step() noexcept {
+        if (turns_left_ == 0 && !begins_a_round_()) [[unlikely]]
+            return sleep_();
+        return take_a_turn_();
+    }
+
+    // The step of a waiter whose partner notifies the word.  The waiter calls
+    // unmark of the word when its wait ends.  Complexity: one turn, or one mark
+    // and one turn, or one futex call.
+    CRUCIBLE_INLINE SpinPauses step_on(NapWord const& word) noexcept {
+        if (turns_left_ == 0 && !begins_a_round_() && !marks_first_(word)) [[unlikely]]
+            return nap_on_(word);
+        return take_a_turn_();
+    }
+
+    // The sleeps that the wait made, at most kMostSleeps, for a test.
+    [[nodiscard]] constexpr std::uint32_t count_sleeps() const noexcept { return sleeps_; }
+
+private:
+    static constexpr std::uint16_t kMostSleeps = 0xFFFF;
+
+    enum class Stage : std::uint8_t {
+        fresh,  // before the first read of the counter
+        spinning,  // in the spin
+        sleeping,  // after the spin
+    };
+
+    // One turn of the round.  The pause stands in the loop of the waiter, and not
+    // behind a call.
+    CRUCIBLE_INLINE SpinPauses take_a_turn_() noexcept {
+        --turns_left_;
+        CRUCIBLE_SPIN_PAUSE;
+        if (is_long_) [[unlikely]]
+            run_cycles_between_pauses();
+        return SpinPauses{std::uint32_t{0}};
+    }
+
+    // True when the spin has a next round, whose turns are then in turns_left_
+    // (src/foundation/os/WaitEngine.cpp).
+    [[nodiscard]] CRUCIBLE_COLD bool begins_a_round_() noexcept;
+    // Marks the word when it has no mark, and gives the pauses after the mark to
+    // turns_left_.  True when it marked the word.
+    [[nodiscard]] CRUCIBLE_COLD bool marks_first_(NapWord const& word) noexcept;
+    CRUCIBLE_COLD SpinPauses sleep_() noexcept;
+    CRUCIBLE_COLD SpinPauses nap_on_(NapWord const& word) noexcept;
+    // Counts one sleep, and gives the pauses that it stands for.
+    SpinPauses note_sleep_(Nap nap) noexcept;
+
+    SpinCourse course_{};
+    std::uint32_t turns_left_ = 0;
+    std::uint16_t sleeps_ = 0;
+    Stage stage_ = Stage::fresh;
+    // True when each turn of the round is a long turn.
+    bool is_long_ = false;
+};
 
 // The kind of a site of a spin with no park, whose signs of a lost core the
 // process counts (counts of the signs).  The shard of the counts holds one
@@ -496,37 +655,18 @@ private:
     [[nodiscard]] static bool spin_(Read& read, WaitBudget const& budget, Predicate& predicate,
                                     Lent&... lent) noexcept {
         if (predicate(lent...)) return true;
-        std::uint64_t const spin = budget.spin_ticks().raw();
-        if (spin == 0) return false;
-        std::uint64_t const gap = budget.gap_ticks().raw();
-        std::uint32_t const check = budget.check_pauses().raw();
+        if (budget.spin_ticks().raw() == 0) return false;
         SpinArm const arm = spin_choice_of_process().plain;
-        std::uint64_t const start = read();
-        std::uint64_t last = start;
-        // The turns that are left of the dense part, and the turns of the next round.
-        std::uint32_t dense = kDenseRounds * check;
-        std::uint32_t turns = 1;
-        for (;;) {
-            for (std::uint32_t turn = 0; turn < turns; ++turn) {
+        SpinCourse course{budget, read()};
+        do {
+            for (std::uint32_t turn = 0; turn < course.turns(); ++turn) {
                 spin_turn(arm);
-                if (dense == 0) [[unlikely]]
+                if (course.is_long()) [[unlikely]]
                     run_cycles_between_pauses();
                 if (predicate(lent...)) return true;
             }
-            dense -= turns < dense ? turns : dense;
-            std::uint64_t const now = read();
-            if (gap != 0 && now - last > gap) [[unlikely]] {
-                return false;
-            }
-            std::uint64_t const spun = now - start;
-            if (spun >= spin) return false;
-            turns = next_round_turns(SpinRound{.turns = turns,
-                                               .most = dense == 0 ? check / kLongRoundShare : check,
-                                               .elapsed = now - last,
-                                               .left = spin - spun,
-                                               .gap = gap});
-            last = now;
-        }
+        } while (course.goes_on(budget, read()));
+        return false;
     }
 
     // The parks after a spin that ended with no predicate that holds (park).

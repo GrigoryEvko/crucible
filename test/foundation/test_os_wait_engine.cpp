@@ -18,15 +18,21 @@
 
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/os/ThreadTasks.h>
+#include <foundation/Platform.h>
+#include <foundation/core/Arithmetic.h>
 #include <foundation/core/Array.h>
+#include <foundation/core/Atomic.h>
 #include <foundation/core/Backoff.h>
 #include <foundation/core/IoTag.h>
 #include <foundation/core/Region.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/WaitBudget.h>
+#include <foundation/os/WakeWord.h>
 
 #include <cstdint>
+#include <utility>
 
 namespace {
 
@@ -483,6 +489,89 @@ void test_the_lent_wait(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, held.reads == 1 && held.parks == 0);
 }
 
+// A doze spins for the default spin of the process, and a turn counts no pause.  Then each
+// step is a sleep, and it stands for the pauses of its time: 50 microseconds first, and
+// twice the time up to one millisecond.
+void test_a_doze_spins_and_then_sleeps(TestRunnerCtx const& test) {
+    os::Doze doze{};
+    os::SpinPauses step = doze.step();
+    CRUCIBLE_TEST_ASSERT(test, doze.count_sleeps() == 0);
+    while (doze.count_sleeps() == 0) {
+        CRUCIBLE_TEST_ASSERT(test, step.raw() == 0);
+        step = doze.step();
+    }
+    std::uint32_t microseconds = 50;
+    for (std::uint32_t sleeps = 1; sleeps <= 7; ++sleeps) {
+        CRUCIBLE_TEST_ASSERT(test, doze.count_sleeps() == sleeps);
+        CRUCIBLE_TEST_ASSERT(test, step.raw() == microseconds * 1000 / os::kDozePauseNanos);
+        microseconds = ::foundation::core::min(2 * microseconds, os::kLongestDoze.microseconds());
+        step = doze.step();
+    }
+    // A new wait spins again.
+    os::Doze next{};
+    CRUCIBLE_TEST_ASSERT(test, next.step().raw() == 0 && next.count_sleeps() == 0);
+}
+
+// A doze on a word marks the word after its spin, and pauses kPausesAfterTheMark more times
+// before its first nap.  A notifier that takes the mark there calls no kernel, and the waiter
+// marks the word again before it naps.  After a nap that its time ended, a notifier calls the
+// kernel one time.  After the wait, a notifier finds no mark.
+void test_a_doze_on_a_word_naps_after_its_mark(TestRunnerCtx const& test) {
+    os::NapWord const word{};
+    word.notify();
+    CRUCIBLE_TEST_ASSERT(test, word.count_wakes() == 0);
+    os::Doze doze{};
+    while (!word.is_marked()) {
+        CRUCIBLE_TEST_ASSERT(test, doze.step_on(word).raw() == 0 && doze.count_sleeps() == 0);
+    }
+    word.notify();
+    CRUCIBLE_TEST_ASSERT(test, word.count_wakes() == 0 && !word.is_marked());
+    // A notifier can also take the mark right before the nap, and then no nap begins.
+    CRUCIBLE_TEST_ASSERT(test, !word.nap(os::Nap::longest()) && word.count_naps() == 0);
+    std::uint32_t pauses = 0;
+    while (doze.count_sleeps() == 0) {
+        static_cast<void>(doze.step_on(word));
+        ++pauses;
+    }
+    // The rest of the pauses after the first mark, those after the second one, and the nap.
+    CRUCIBLE_TEST_ASSERT(test, pauses == 2 * os::kPausesAfterTheMark);
+    CRUCIBLE_TEST_ASSERT(test, word.count_naps() == 1 && word.is_marked());
+    // The next nap needs no new mark.
+    CRUCIBLE_TEST_ASSERT(test, word.nap(os::Nap::of_microseconds(1)) && word.count_naps() == 2);
+    word.notify();
+    CRUCIBLE_TEST_ASSERT(test, word.count_wakes() == 1 && !word.is_marked());
+    word.mark();
+    word.unmark();
+    word.notify();
+    CRUCIBLE_TEST_ASSERT(test, word.count_wakes() == 1);
+}
+
+// A nap of the longest time ends at the notify of another thread: the word counts one wake
+// for the mark that the notifier took.
+void test_a_notify_ends_a_nap(TestRunnerCtx const& test) {
+    os::NapWord const word{};
+    ::foundation::core::Atomic<std::uint32_t> value{0};
+    auto waiter = [&word, &value]() noexcept {
+        os::Doze doze{};
+        while (value.load_acquire() == 0) {
+            static_cast<void>(doze.step_on(word));
+        }
+        word.unmark();
+    };
+    auto notifier = [&word, &value]() noexcept {
+        while (word.count_naps() == 0) {
+            CRUCIBLE_SPIN_PAUSE;
+        }
+        value.store_release(1);
+        word.notify();
+    };
+    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+    ::fixy::thread::run_joined_raw_probe(bg, test, "a waiter and its notifier share one word on purpose",
+                                         ::fixy::thread::ThreadOptions{}, std::move(waiter), std::move(notifier))
+        .expect("the host starts the two threads of the test");
+    CRUCIBLE_TEST_ASSERT(test, word.count_wakes() == 1 && !word.is_marked());
+}
+
 }  // namespace
 
 int main() {
@@ -507,6 +596,9 @@ int main() {
     test_a_back_off_keeps_the_const_of_its_bodies(test);
     test_the_core_counter_wait(test);
     test_the_lent_wait(test);
+    test_a_doze_spins_and_then_sleeps(test);
+    test_a_doze_on_a_word_naps_after_its_mark(test);
+    test_a_notify_ends_a_nap(test);
     ::fixy::check::pass(test, "test_os_wait_engine: all PASSED\n");
     return 0;
 }

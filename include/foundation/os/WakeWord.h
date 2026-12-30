@@ -18,6 +18,13 @@
 //   wait_word_while(word, value)
 //                           sleeps while a word of the process holds the
 //                           value, for a waiter of the base with no context
+//   wait_word_briefly(word, value, nap)
+//                           the same sleep, which also ends after the time of
+//                           the nap
+//   Nap                     the time of such a sleep, at most Nap::longest()
+//   NapWord                 a word whose consumer naps, with no context and no
+//                           fence of the notifier, which calls the kernel only
+//                           for a consumer that sleeps
 //   wake_word_waiters(word) wakes each thread that waits on the word
 //
 // Word waits
@@ -32,6 +39,55 @@
 //   The kernel reads the word in the lock of its queue of waiters, so a wake
 //   after the store of the caller is not lost.  The waits of the base share
 //   this one door.
+//
+// Nap on a word
+//   wait_word_briefly ends by itself, so a caller that no thread wakes goes on
+//   after the nap.  Such a wait needs no fence against a notifier: a wake that
+//   it misses costs the rest of one nap and never a hang.  The type Nap holds
+//   the top of that price.  The kernel adds its timer slack to the nap, 50
+//   microseconds for a thread that asked for no other one.  A nap takes at most
+//   Nap::longest(), 16 milliseconds.
+//
+//   A wake before the end of the time cancels the timer of the nap.  On a CPU
+//   with a tick, this costs nothing that shows.  On a CPU with no tick
+//   (nohz_full), the timer is the next event of the CPU, so the kernel sets the
+//   clock hardware again.  There the waiter sees its wake about 4 microseconds
+//   later than in a wait with no time, on an EPYC 9754 under KVM.
+//
+// Word of a napper
+//   A NapWord is the word of one consumer that has no context and naps.  It
+//   holds one of three states:
+//     running     the consumer does not wait, or it spins before its mark
+//     pausing     the consumer marked the word, and it reads its condition some
+//                 more times before it naps
+//     sleeping    the consumer naps on the word, or it is about to
+//
+//   A notifier stores its condition and calls notify(): one load, and nothing
+//   more while the word holds running.  In another state, it takes the word
+//   back to running with one exchange.  The state that it took tells the rest,
+//   because only a consumer that sleeps needs a call of the kernel.
+//
+//   The consumer goes from pausing to sleeping with one compare-and-swap, so
+//   one side wins the word.  When the notifier takes pausing, the step to
+//   sleeping fails, and the consumer reads its condition again in place of a
+//   nap.  When the consumer was first, the notifier takes sleeping and wakes it.
+//   A notifier that comes late can take the state of a later wait.  This costs
+//   that wait one more round of pauses or the early end of one nap.  No wake is
+//   lost, because the notifier of the later condition loads the word after its
+//   own store.
+//
+//   The side of the consumer is exact.  A full fence of the processor stands
+//   between the mark and the last reads, so no read runs before the mark is
+//   visible.  Without that fence, both sides could read the old value.  The
+//   fence costs nothing that counts, because the consumer is about to sleep.
+//
+//   The side of the notifier has no fence, because it can be a hot path.  Its
+//   processor can run the load of the word before the store of the condition
+//   leaves the store buffer.  Then it can miss a mark whose consumer does not
+//   see the condition yet.  The store leaves the buffer some nanoseconds later,
+//   and the reads of the consumer go on for about a microsecond, so they find
+//   it.  A store that stays there longer costs the rest of one nap: the time of
+//   the nap ends the wait, and no execution sleeps for ever.
 //
 // Protocol
 //   The consumer half is ParkWord of fixy/concurrent/ParkWord.h: the consumer
@@ -92,6 +148,7 @@
 #include <foundation/Platform.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Id.h>
+#include <foundation/core/Index.h>
 
 #include <cstdint>
 
@@ -202,8 +259,116 @@ private:
 // answer ends the process.  Complexity: one futex call.
 void wait_word_while(::foundation::core::Atomic<std::uint32_t> const& word, std::uint32_t value) noexcept;
 
+// The time of a nap on a word: at least one microsecond, and at most 16
+// milliseconds (nap on a word).
+class Nap final {
+public:
+    // A nap of the microseconds, clamped to the range.
+    [[nodiscard]] static constexpr Nap of_microseconds(std::uint32_t microseconds) noexcept {
+        return Nap{microseconds < 1 ? 1 : (microseconds > kMostMicroseconds ? kMostMicroseconds : microseconds)};
+    }
+    [[nodiscard]] static constexpr Nap longest() noexcept { return Nap{kMostMicroseconds}; }
+
+    [[nodiscard]] constexpr std::uint32_t microseconds() const noexcept { return microseconds_.raw(); }
+
+    [[nodiscard]] friend constexpr bool operator==(Nap, Nap) noexcept = default;
+
+private:
+    static constexpr std::uint32_t kMostMicroseconds = 16000;
+
+    // No byte route builds the range, so no nap is longer than the longest one.
+    using Time = ::foundation::core::Ranged<1, kMostMicroseconds>;
+
+    explicit constexpr Nap(std::uint32_t microseconds) noexcept
+        : microseconds_{Time::check(microseconds).expect("each door of a nap clamps its time")} {}
+
+    Time microseconds_;
+};
+
+// Sleeps while the word holds the value, as wait_word_while does, and at most
+// for the time of the nap (nap on a word).  The caller reads its condition
+// again after each return.  Complexity: one futex call.
+void wait_word_briefly(::foundation::core::Atomic<std::uint32_t> const& word, std::uint32_t value, Nap nap) noexcept;
+
 // Wakes each thread that waits on the word, after the store of the caller
 // (the word waits).  Complexity: one futex call.
 void wake_word_waiters(::foundation::core::Atomic<std::uint32_t> const& word) noexcept;
+
+// The brand of a Ref of a word of a napper (foundation/core/Ref.h).
+struct NapWordBrand final {};
+
+// The word of one consumer that naps (word of a napper).  It does not copy or
+// move, because the consumer sleeps on its address.
+class NapWord final : ::foundation::Pinned<NapWord> {
+public:
+    using brand_type = NapWordBrand;
+
+    constexpr NapWord() noexcept = default;
+
+    // The notifier after the store of its condition.  Complexity: one load, and
+    // one exchange when the word is marked, and one futex call when the consumer
+    // sleeps.
+    CRUCIBLE_INLINE void notify() const noexcept {
+        // The compiler keeps the store of the caller before the load.
+        __atomic_signal_fence(__ATOMIC_SEQ_CST);
+        if (word_.load_acquire() != kRunning) [[unlikely]]
+            take_mark_();
+    }
+
+    // The consumer marks the word before its last reads, which the fence keeps
+    // after the mark.  Complexity: one store and one fence.
+    void mark() const noexcept {
+        word_.store_release(kPausing);
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    }
+
+    // True while no notifier took the mark: the word holds pausing or sleeping.
+    [[nodiscard]] bool is_marked() const noexcept { return word_.load_acquire() != kRunning; }
+
+    // The consumer sleeps, at most for the time of the nap, and gives true.  A
+    // word that a notifier took gives false with no sleep, and the consumer reads
+    // its condition again.  The word holds sleeping after a nap that no notifier
+    // ended, so the next nap needs no mark.  Complexity: one compare-and-swap, and
+    // one futex call.
+    [[nodiscard]] CRUCIBLE_COLD bool nap(Nap time) const noexcept {
+        bool const is_asleep = word_.cas_acq_rel(kPausing, kSleeping)
+                                   .match([](::foundation::core::Unit) noexcept { return true; },
+                                          [](::foundation::core::CasRefusal<std::uint32_t> refusal) noexcept {
+                                              return refusal.observed == kSleeping;
+                                          });
+        if (!is_asleep) return false;
+        static_cast<void>(naps_.fetch_add_acq_rel(1U));
+        wait_word_briefly(word_, kSleeping, time);
+        return true;
+    }
+
+    // The consumer takes the mark back at the end of its wait, so a later
+    // notifier makes one load only.  Complexity: one load, and one store for a
+    // marked word.
+    void unmark() const noexcept {
+        if (is_marked()) word_.store_release(kRunning);
+    }
+
+    // The futex wakes of the notifiers and the naps of the consumer, modulo 2^32,
+    // for a test.
+    [[nodiscard]] std::uint32_t count_wakes() const noexcept { return wakes_.load_acquire(); }
+    [[nodiscard]] std::uint32_t count_naps() const noexcept { return naps_.load_acquire(); }
+
+private:
+    static constexpr std::uint32_t kRunning = 0;
+    static constexpr std::uint32_t kPausing = 1;
+    static constexpr std::uint32_t kSleeping = 2;
+
+    // Takes the word back to running, and wakes the consumer when it sleeps.
+    CRUCIBLE_COLD void take_mark_() const noexcept {
+        if (word_.exchange_acq_rel(kRunning) != kSleeping) return;
+        wake_word_waiters(word_);
+        static_cast<void>(wakes_.fetch_add_acq_rel(1U));
+    }
+
+    mutable ::foundation::core::Atomic<std::uint32_t> word_{kRunning};
+    mutable ::foundation::core::Atomic<std::uint32_t> wakes_{0U};
+    mutable ::foundation::core::Atomic<std::uint32_t> naps_{0U};
+};
 
 }  // namespace foundation::os

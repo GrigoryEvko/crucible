@@ -362,7 +362,7 @@ concept CtxSetsDefaultSpin = ::foundation::effects::CtxOwnsCapability<Ctx, ::fou
 
 // Sets the default spin of the process, one time, at the start of the program.  True
 // for the first call.  A later call changes nothing and gives false.  A wait that
-// started before the call keeps the spin that it had.
+// started before the call can keep the spin that it had.
 template <class Ctx>
     requires CtxSetsDefaultSpin<Ctx>
 [[nodiscard]] bool fix_default_spin(Ctx const& /*init*/, SpinTime time) noexcept {
