@@ -12,7 +12,7 @@
 //   locked.with_turns(turns, body)   the lock after at most turns pauses of a
 //                                    spin: the result of body, or no value
 //                                    when the turns run out
-//   locked.with(ctx, body)           the lock after a spin with no bound: the
+//   locked.with(ctx, body)           the lock after a wait with no bound: the
 //                                    result of body
 //
 // Holder check
@@ -22,10 +22,10 @@
 //   claim ends the process too (the claim cell).
 //
 // Effect of a wait
-//   with spins until the holder gives the lock back, a wait with no bound.  So
+//   with waits until the holder gives the lock back, a wait with no bound.  So
 //   its context owns Div (foundation/effects/Effect.h), and it owns neither
-//   IO nor Block: either one lets the holder make a system call or sleep in
-//   the section while each waiter spins.  try_with does not wait.  with_turns
+//   IO nor Block: either one lets the holder make a system call or block in
+//   the section while each waiter waits.  try_with does not wait.  with_turns
 //   waits at most its turns and reads no clock, so it takes no context.  A
 //   caller with no context, such as the release of a span at the end of an
 //   owner of pages, takes the lock through it.  Its turns are a stated
@@ -40,16 +40,17 @@
 //   A waiter reads the claim and pauses while a thread holds it, and it tries
 //   the claim only when a read finds the claim free.  So the cache line stays
 //   shared while the holder runs, and the holder pays no miss for its
-//   release.  The spin never yields, because sched_yield is a system call.
-//   The spin with no bound of with and hold_for_fork is the back-off of
+//   release.  The wait of with and hold_for_fork is the back-off of
 //   foundation/os/WaitEngine.h: the turns between two reads of the claim
 //   double after each read that finds it held, from one turn up to
-//   kMostBackOffTurns.  So a waiter on a holder that lost its core, or on a
-//   long queue of holders, reads the claim at a falling rate, and its spin
-//   costs few instructions and little traffic on the line.  A waiter of a
-//   short section reads the claim again after a few turns, and a waiter
-//   finds a free claim at most kMostBackOffTurns turns after the release.
-//   with_turns reads the claim after each pause of its turns.
+//   kMostBackOffTurns.  So a waiter of a short section reads the claim again after a
+//   few turns, and a waiter that spins finds a free claim at most
+//   kMostBackOffTurns turns after the release.  One thread that holds the lock for longer
+//   than the default spin of the process has most often lost its core.  So the waiter then
+//   sleeps for 50 to 200 microseconds between two spins, and the holder can take its core
+//   (long back-off of that header).  A lock that goes from thread to thread keeps its
+//   waiters awake.
+//   with_turns reads the claim after each pause of its turns, and it never sleeps.
 //
 // Body
 //   A body takes T& with no throw, its result leaves the lock (void, or a
@@ -74,7 +75,7 @@
 //   block keeps its address, so the claim of the forking thread is the claim
 //   of the thread of the child (ThreadIdentity of foundation/core/Atomic.h),
 //   and only the holder frees a claim, also in the child.  The wait of the
-//   prepare hook spins with no bound, so its context owns Div.  Its length is
+//   prepare hook has no bound, so its context owns Div.  Its length is
 //   the longest section of a holder of the lock.  Both doors take the key
 //   detail::LockedForkKey, and the rule owners admits the key only in the
 //   fork hooks of the owners of a lock.
@@ -107,7 +108,7 @@ struct SpinTurnDomain final {};
 // CRUCIBLE_SPIN_PAUSE.
 using SpinTurns = core::CountOf<SpinTurnDomain, std::uint32_t>;
 
-// A context that may wait in the spin of with: it owns Div, because the wait
+// A context that may wait in with: it owns Div, because the wait
 // has no exit until the release, and it owns neither IO nor Block.  A context
 // that owns one of the two narrows its row first (in_row of
 // foundation/effects/Ctx.h).
@@ -181,17 +182,19 @@ class Locked final : Pinned<Locked<T>> {
         return true;
     }
 
-    // Claims the lock after a spin with no bound, whose turns between two
+    // Claims the lock after a wait with no bound, whose turns between two
     // reads of the claim back off (the spin).  The back-off is a delay after
     // a release: a waiter at the cap reads the claim again only after
-    // kMostBackOffTurns turns, so a waiter can see the lock free for about
-    // 4 us before its next read (back-off of foundation/os/WaitEngine.h).  A
-    // caller with a bound on the latency of a handoff takes the lock through
-    // with_turns, which reads the claim after each pause.
+    // kMostBackOffTurns turns, so a lock can be free for about 4 us before the
+    // next read, and for about 200 us while the waiter sleeps (back-off and long
+    // back-off of foundation/os/WaitEngine.h).  A caller with a bound on the
+    // latency of a handoff takes the lock through with_turns, which reads the
+    // claim after each pause.  The progress of the wait is the holder.
     void claim_with_no_bound_() noexcept {
         auto const try_claim = [this]() noexcept { return holder_.try_claim_by_caller(); };
         auto const is_free = [this]() noexcept { return holder_.load_acquire() == core::ThreadIdentity::no_thread; };
-        os::WaitEngine::claim_with_back_off(os::SpinSite::locked_claim, try_claim, is_free);
+        auto const holder = [this]() noexcept { return static_cast<std::uint64_t>(holder_.load_acquire()); };
+        os::WaitEngine::claim_with_back_off(os::SpinSite::locked_claim, try_claim, is_free, holder);
     }
 
 public:
@@ -252,7 +255,7 @@ public:
         }
     }
 
-    // Takes the lock after a spin with no bound, runs body on the value, and
+    // Takes the lock after a wait with no bound, runs body on the value, and
     // gives the lock back.  The result of body.  The context owns Div
     // (SpinWaitCtx).  Complexity: the wait for each earlier holder, and the
     // cost of body.
@@ -274,7 +277,7 @@ public:
 
     // Takes the lock for a fork, with no body, and keeps it past the return
     // (the fork).  The prepare hook of the owner of the lock calls it, so no
-    // section is open at the fork.  The spin has no bound, so the context owns
+    // section is open at the fork.  The wait has no bound, so the context owns
     // Div, and the wait lasts at most the longest section of a holder.
     // Complexity: the wait for each earlier holder.
     template <SpinWaitCtx CtxT>

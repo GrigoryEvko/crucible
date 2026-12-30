@@ -11,7 +11,8 @@
 // ends the wait with gave_up only when the predicate still does not hold.
 // The back-off doubles its turns after each read that fails, up to the cap
 // of its type.  A gap of a back-off counts one sign for its site, and a
-// predicate that holds at once reads no counter.  The counter of the test
+// predicate that holds at once reads no counter.  A long back-off sleeps at each
+// site that can sleep.  The counter of the test
 // fakes each time, so no test reads a clock.
 
 #include <foundation/os/WaitEngine.h>
@@ -268,7 +269,8 @@ void test_a_park_that_gives_up(TestRunnerCtx const& test) {
 // predicate that holds at its fifth call doubles the turns four times, from
 // 1 to 16.  A predicate that holds at its tenth call brings the turns to the
 // cap of 128, and the cap holds.  The state carries over to the next spin.
-// The budget reads no sign, so no back-off reads the counter.
+// The budget reads no sign and the site never sleeps, so no back-off reads the
+// counter.
 void test_the_back_off_doubles_to_its_cap(TestRunnerCtx const& test) {
     std::uint64_t calls = 0;
     std::uint64_t holds_at = 1;
@@ -279,20 +281,17 @@ void test_the_back_off_doubles_to_its_cap(TestRunnerCtx const& test) {
     TestCounter counter{10, 0, 0};
     os::WaitBudget const no_sign = budget_with_gap(0);
     os::BackOffTurns backoff = os::BackOffTurns::first();
-    os::WaitEngine::back_off_until_with_counter(counter, no_sign, os::SpinSite::locked_claim, backoff,
-                                                holds_at_its_call);
+    os::WaitEngine::back_off_until_with_counter(counter, no_sign, os::SpinSite::spin_gate, backoff, holds_at_its_call);
     CRUCIBLE_TEST_ASSERT(test, calls == 1 && backoff.count().raw() == 1);
 
     calls = 0;
     holds_at = 5;
-    os::WaitEngine::back_off_until_with_counter(counter, no_sign, os::SpinSite::locked_claim, backoff,
-                                                holds_at_its_call);
+    os::WaitEngine::back_off_until_with_counter(counter, no_sign, os::SpinSite::spin_gate, backoff, holds_at_its_call);
     CRUCIBLE_TEST_ASSERT(test, calls == 5 && backoff.count().raw() == 16);
 
     calls = 0;
     holds_at = 10;
-    os::WaitEngine::back_off_until_with_counter(counter, no_sign, os::SpinSite::locked_claim, backoff,
-                                                holds_at_its_call);
+    os::WaitEngine::back_off_until_with_counter(counter, no_sign, os::SpinSite::spin_gate, backoff, holds_at_its_call);
     CRUCIBLE_TEST_ASSERT(test, calls == 10 && backoff.count().raw() == os::kMostBackOffTurns);
     CRUCIBLE_TEST_ASSERT(test, counter.reads() == 0);
 }
@@ -345,6 +344,75 @@ void test_a_gap_of_a_back_off_counts_one_sign(TestRunnerCtx const& test) {
 
     CRUCIBLE_TEST_ASSERT(test, os::spin_signs_of(nondet, os::SpinSite::snapshot_read).raw() == before.raw() + 1);
     CRUCIBLE_TEST_ASSERT(test, os::spin_signs_of(nondet, os::SpinSite::once_wait).raw() == before_other.raw());
+}
+
+// The reads of the counter of one back-off whose predicate holds at the call holds_at.  The
+// progress is none, or the calls of the predicate divided by calls_of_a_step.
+[[nodiscard]] std::uint64_t count_reads_of_a_back_off(TestCounter counter, std::uint64_t holds_at) noexcept {
+    std::uint64_t calls = 0;
+    auto const holds = [&calls, holds_at]() noexcept { return ++calls == holds_at; };
+    os::BackOffTurns backoff = os::BackOffTurns::first();
+    os::WaitEngine::back_off_until_with_counter(counter, budget_with_gap(500), os::SpinSite::spin_gate, backoff, holds);
+    return counter.reads();
+}
+[[nodiscard]] std::uint64_t count_reads_beside_a_progress(TestCounter counter, std::uint64_t holds_at,
+                                                          std::uint64_t calls_of_a_step) noexcept {
+    std::uint64_t calls = 0;
+    auto const holds = [&calls, holds_at]() noexcept { return ++calls == holds_at; };
+    auto const progress = [&calls, calls_of_a_step]() noexcept { return calls / calls_of_a_step; };
+    os::BackOffTurns backoff = os::BackOffTurns::first();
+    os::WaitEngine::back_off_until_with_counter(counter, budget_with_gap(500), os::SpinSite::locked_claim, backoff,
+                                                holds, progress);
+    return counter.reads();
+}
+
+// A back-off whose progress stands still takes one sleep after its spin, and then it spins
+// again from one turn on.  A read adds 10 ticks after each 8 turns, so the 1000 ticks of
+// the spin pass in the thirteenth round, after 895 turns and 112 reads.  The sleep makes no
+// turn, so the next read is the one that starts the new spin.  A lost core ends the spin at
+// the second read.  A back-off with no progress goes on with its turns for the whole wait.
+void test_a_long_back_off_sleeps(TestRunnerCtx const& test) {
+    TestCounter const steps{10, 0, 0};
+    TestCounter const loses_the_core{10, 2, 5000};
+    constexpr std::uint64_t kStandsStill = 1000;
+    constexpr std::uint64_t kLook = os::kLastLookTurns;
+    CRUCIBLE_TEST_ASSERT(test, count_reads_beside_a_progress(steps, 14, kStandsStill) == 112);
+    CRUCIBLE_TEST_ASSERT(test, count_reads_beside_a_progress(steps, 14 + kLook, kStandsStill) == 112);
+    CRUCIBLE_TEST_ASSERT(test, count_reads_beside_a_progress(steps, 15 + kLook, kStandsStill) == 113);
+    CRUCIBLE_TEST_ASSERT(test, count_reads_beside_a_progress(steps, 2 * (14 + kLook), kStandsStill) == 2 * 112);
+    CRUCIBLE_TEST_ASSERT(test, count_reads_beside_a_progress(steps, 2 * (14 + kLook) + 1, kStandsStill) == 2 * 112 + 1);
+    // The sign comes in the fourth round, so the last look starts with the sixth call, and
+    // the first call after it reads the predicate after the sleep.
+    CRUCIBLE_TEST_ASSERT(test, count_reads_beside_a_progress(loses_the_core, 5 + kLook, kStandsStill) == 2);
+    CRUCIBLE_TEST_ASSERT(test, count_reads_beside_a_progress(loses_the_core, 6 + kLook, kStandsStill) == 3);
+    // The back-off reads the counter after 1023 turns in the first line, and after 31 turns
+    // in the second one.
+    CRUCIBLE_TEST_ASSERT(test, count_reads_of_a_back_off(steps, 15) == 128);
+    CRUCIBLE_TEST_ASSERT(test, count_reads_of_a_back_off(loses_the_core, 6) == 4);
+}
+
+// A back-off whose progress changes in the last look does not sleep, also after a sign.  The
+// time of its spin starts again.
+void test_a_back_off_stays_awake_beside_a_progress(TestRunnerCtx const& test) {
+    TestCounter const steps{10, 0, 0};
+    TestCounter const loses_the_core{10, 2, 5000};
+    // The first turn of the last look is the call 15, and it changes the progress.  Each later
+    // round has 128 turns and 16 reads.  The spin takes 1000 ticks, so seven rounds stand
+    // between two looks.  The calls 15 and 23 are the ones of the looks.
+    CRUCIBLE_TEST_ASSERT(test, count_reads_beside_a_progress(steps, 15, 1) == 112);
+    for (std::uint64_t round = 1; round <= 7; ++round) {
+        CRUCIBLE_TEST_ASSERT(test, count_reads_beside_a_progress(steps, 15 + round, 1) == 112 + 16 * round);
+    }
+    CRUCIBLE_TEST_ASSERT(test, count_reads_beside_a_progress(steps, 23, 1) == 112 + 16 * 7);
+    CRUCIBLE_TEST_ASSERT(test, count_reads_beside_a_progress(steps, 24, 1) == 112 + 16 * 8);
+    // A progress that changes at the last turn of the look also keeps the wait awake, and one
+    // that changes after it comes too late.
+    constexpr std::uint64_t kLook = os::kLastLookTurns;
+    CRUCIBLE_TEST_ASSERT(test, count_reads_beside_a_progress(steps, 15 + kLook, 14 + kLook) == 112 + 16);
+    CRUCIBLE_TEST_ASSERT(test, count_reads_beside_a_progress(steps, 15 + kLook, 15 + kLook) == 113);
+    // After a sign in the fourth round, the call 6 is the one of the look.
+    CRUCIBLE_TEST_ASSERT(test, count_reads_beside_a_progress(loses_the_core, 6, 1) == 2);
+    CRUCIBLE_TEST_ASSERT(test, count_reads_beside_a_progress(loses_the_core, 7, 1) == 4);
 }
 
 // A predicate of a class that holds a View by value and has a const call.
@@ -653,6 +721,8 @@ int main() {
     test_the_back_off_doubles_to_its_cap(test);
     test_a_back_off_keeps_the_cap_of_its_type(test);
     test_a_gap_of_a_back_off_counts_one_sign(test);
+    test_a_long_back_off_sleeps(test);
+    test_a_back_off_stays_awake_beside_a_progress(test);
     test_the_core_counter_back_off(test);
     test_a_claim_with_a_back_off(test);
     test_a_back_off_keeps_the_const_of_its_bodies(test);

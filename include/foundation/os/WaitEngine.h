@@ -72,8 +72,8 @@
 //   last read of the predicate that does not hold.
 //
 // Back-off
-//   A wait of a context with no Block cannot park, so it spins until its
-//   predicate holds.  The turns between two reads of the predicate double
+//   A wait of a context with no Block cannot park, so it spins, and a long wait of some
+//   sites then sleeps (long back-off).  The turns between two reads of the predicate double
 //   after each read that finds it false, from one turn up to
 //   kMostBackOffTurns.  So a waiter on a holder that lost its core, or on a
 //   long queue of holders, reads the predicate at a falling rate, and its
@@ -88,19 +88,44 @@
 //   type of the state, so a site with a cap of its own, such as the fork
 //   sweep of src/foundation/ThreadSlot.cpp, keeps it.
 //
+// Long back-off
+//   A holder of a lock holds it for some 100 ns.  A wait that lasts longer than the
+//   default spin of the process (foundation/os/WaitBudget.h) has a holder that lost its
+//   core, or many threads that take the lock in turns.  In the first case the waiter holds a
+//   core that the holder could take, so it must sleep.  In the second case a sleep only
+//   makes the wait longer.  The progress tells the two cases apart: a value that a site
+//   reads beside its predicate, such as the holder of a lock or the sequence of a snapshot.
+//   After the default spin, the back-off takes a last look of kLastLookTurns turns, and it
+//   reads the progress after each turn.  A progress that stands still in the look makes the
+//   back-off sleep, and it spins again after the sleep.  A progress that changes starts the
+//   time of the spin again.  The look reads often, because one thread can take a lock again
+//   and again, and it can then be the holder at each read of a back-off at its cap.
+//
+//   The sleeps of one wait take the times of a doze, up to kLongestBackOffSleep.  The new
+//   spin starts with one turn, because a lock that many threads take is free only for
+//   moments, and a waiter that reads it once after each sleep would miss most of them.  A
+//   spin reaches its cap of turns before a sleep, also with a default spin of zero.
+//
+//   Only Div admits such a sleep (doze), so a door names a progress only when it asks the
+//   context of its caller for Div.  A back-off with no progress never sleeps.  Such is the
+//   one of a spin gate, whose strategy claims that its wait stays out of the kernel
+//   (foundation/algebra/lattices/WaitLattice.h), and the one of each site with no context.
+//   The holder wakes nobody, so it pays nothing for a waiter, and the waiter sees the
+//   release at the end of its sleep.
+//
 // Sign of a back-off
-//   A spin with no park cannot end at the sign of a lost core, but the sign
-//   tells that a holder or the waiter lost its core, such as on a host that
-//   steals time.  So the back-off counts each sign for the kind of its site,
+//   The sign of a lost core tells that a holder or the waiter lost its core, such as on
+//   a host that steals time.  So the back-off counts each sign for the kind of its site,
 //   and spin_signs_of reads the count.  The back-off reads no counter before
 //   the first read of the predicate that fails, so a wait that finds its
 //   predicate at once reads no counter and writes no count.  After that
-//   read, it reads the gap and the pauses of a check of the wait budget of
+//   read, it reads the wait budget of
 //   the process one time (foundation/os/WaitBudget.h), and it reads the
 //   counter once each check_pauses turns, as the spin does.  Two reads more
 //   than the gap apart are one sign.  A budget with no sign, such as the one
-//   before the start-up hook, counts nothing.  The sign changes no turn of
-//   the back-off.
+//   before the start-up hook, counts nothing.  The sign ends the spin of a back-off whose
+//   progress stands still, as it ends the spin of the engine.  In a back-off with no
+//   progress it changes no turn.
 //
 // Counts of the signs
 //   The process holds one count for each kind of SpinSite, in shards of one
@@ -274,6 +299,18 @@ template <class Park>
 concept WaitPark =
     ::foundation::core::StoresNoBorrowOutside<Park&> && ::foundation::linear::LentNothrowCallTo<ParkOutcome, Park&>;
 
+// The progress of a back-off that can sleep (long back-off): a call with no argument that
+// gives a value.  A value that stands still for some microseconds says that the thread that
+// the wait waits for does not go on.
+template <class Progress>
+concept WaitProgress = ::foundation::core::StoresNoBorrowOutside<Progress&>
+                    && ::foundation::linear::LentNothrowCallTo<std::uint64_t, Progress&>;
+
+// The progress of a back-off as a pack: none for a wait that never sleeps, or one.
+template <class... Progress>
+concept AtMostOneProgress = sizeof...(Progress) <= 1 && (WaitProgress<Progress> && ...)
+                         && (std::is_nothrow_copy_constructible_v<Progress> && ...);
+
 // A predicate and a park of a wait that borrow one object of the caller: a
 // call with a reference to the LENT object (lent).  The object can keep no borrow
 // of a local of the predicate or of the park (LentArgument of
@@ -286,11 +323,10 @@ template <class Park, class Lent>
 concept LentWaitPark = ::foundation::core::StoresNoBorrowOutside<Park&> && ::foundation::core::LentArgument<Lent&>
                     && ::foundation::linear::LentNothrowCallTo<ParkOutcome, Park&, Lent&>;
 
-// Two bodies of a wait, of which one stores a borrow outside its call.  The refused
+// The bodies of a wait, of which one stores a borrow outside its call.  The refused
 // overload of each door of the engine states it.
-template <class First, class Second>
-concept StoringWaitBodies =
-    !::foundation::core::StoresNoBorrowOutside<First&> || !::foundation::core::StoresNoBorrowOutside<Second&>;
+template <class... Bodies>
+concept StoringWaitBodies = (!::foundation::core::StoresNoBorrowOutside<Bodies&> || ...);
 
 // The full rounds whose turns the dense part of a spin has, about 10 microseconds,
 // and the share of the turns of a full round that a round of long turns has (long
@@ -409,6 +445,15 @@ inline constexpr Nap kNapForSpin = Nap::of_microseconds(kDozeSpin.nanoseconds / 
     return allowance != CpuAllowance::limited;
 }
 
+// The longest sleep of a long back-off.  A release wakes no waiter, so a longer sleep adds
+// to the longest wait.  Eight threads on four cores took one lock for 1 us, and then worked
+// for 10 us.  The p99.9 of a take was 85 us with it, and 4.4 ms with no sleep.
+inline constexpr Nap kLongestBackOffSleep = Nap::of_microseconds(200);
+
+// The turns of the last look of a back-off before its sleep, with a read after each one:
+// about 2 microseconds.  Threads that take one lock in turns change it in that time.
+inline constexpr std::uint32_t kLastLookTurns = 64;
+
 // The state of one wait that dozes (doze).  The waiter reads its condition, and
 // makes one step after each read that finds it false.  A new wait takes a new
 // state, so its first steps are pauses.
@@ -421,7 +466,7 @@ public:
     // Complexity: one turn, or one futex call.
     CRUCIBLE_INLINE SpinPauses step() noexcept {
         if (turns_left_ == 0 && !begins_a_round_()) [[unlikely]]
-            return sleep_();
+            return sleep(kLongestDoze);
         return take_a_turn_();
     }
 
@@ -444,6 +489,11 @@ public:
             return;
         note_cause_(word);
     }
+
+    // The next sleep, with no spin before it, and with a time of at most longest.  The
+    // back-off of the engine calls it after a spin of its own (long back-off).
+    // Complexity: one futex call.
+    CRUCIBLE_COLD SpinPauses sleep(Nap longest) noexcept;
 
     // The sleeps of the wait whose whole time passed, at most kMostSleeps, for a test.
     [[nodiscard]] constexpr std::uint32_t count_sleeps() const noexcept { return sleeps_; }
@@ -479,7 +529,6 @@ private:
     // Marks the word when it has no mark, and gives the pauses after the mark to
     // turns_left_.  True when it marked the word.
     [[nodiscard]] CRUCIBLE_COLD bool marks_first_(NapWord const& word) noexcept;
-    CRUCIBLE_COLD SpinPauses sleep_() noexcept;
     CRUCIBLE_COLD SpinPauses nap_on_(NapWord const& word) noexcept;
     // Counts a sleep whose time passed, chooses the time of the next one between the least
     // and the most doublings, and gives the pauses that the sleep stands for.
@@ -593,36 +642,40 @@ public:
     // and no budget.  The rest of the wait runs in a cold function that takes
     // a copy of the predicate, which holds the same references, so the
     // predicate copies with no exception.  The copy of a const predicate is
-    // const, so each turn runs the call that the gate judged.  Complexity: one
-    // read of the predicate for each cap of turns at the cap, and one read of
-    // the counter for each check_pauses turns of the budget of the process.
-    template <class Domain, std::int64_t Most, class Predicate>
+    // const, so each turn runs the call that the gate judged.  A caller whose
+    // context owns Div can name the progress of the thread that it waits for,
+    // and then a long wait sleeps while that progress stands still (long
+    // back-off).  Complexity: one read of the predicate for each cap of turns
+    // at the cap, and one read of the counter for each check_pauses turns of
+    // the budget of the process.
+    template <class Domain, std::int64_t Most, class Predicate, class... Progress>
         requires WaitPredicate<Predicate> && std::is_nothrow_copy_constructible_v<Predicate>
+              && AtMostOneProgress<Progress...>
     static void back_off_until(SpinSite site,
                                ::foundation::core::Backoff<::foundation::core::unit::Count<Domain>, 1, Most>& backoff,
-                               Predicate& predicate) noexcept {
+                               Predicate& predicate, Progress&... progress) noexcept {
         if (::foundation::linear::call_lent(predicate)) [[likely]]
             return;
         using Turns = ::foundation::core::Backoff<::foundation::core::unit::Count<Domain>, 1, Most>;
-        backoff = back_off_with_the_core_counter_<Turns, Predicate>(site, backoff, predicate);
+        backoff = back_off_with_the_core_counter_<Turns, Predicate, Progress...>(site, backoff, predicate, progress...);
     }
-    template <class Domain, std::int64_t Most, class Predicate>
-        requires(!::foundation::core::StoresNoBorrowOutside<Predicate&>)
+    template <class Domain, std::int64_t Most, class Predicate, class... Progress>
+        requires StoringWaitBodies<Predicate, Progress...>
     static void back_off_until(SpinSite, ::foundation::core::Backoff<::foundation::core::unit::Count<Domain>, 1, Most>&,
-                               Predicate&) = delete(CRUCIBLE_WAIT_BODY_REFUSAL);
+                               Predicate&, Progress&...) = delete(CRUCIBLE_WAIT_BODY_REFUSAL);
 
     // The back-off with a counter of a test and the budget of the test, which
     // fake the time between two reads: the test door of the sign of a
     // back-off.
-    template <class Counter, class Domain, std::int64_t Most, class Predicate>
-        requires SpinCounterSource<Counter> && WaitPredicate<Predicate>
+    template <class Counter, class Domain, std::int64_t Most, class Predicate, class... Progress>
+        requires SpinCounterSource<Counter> && WaitPredicate<Predicate> && AtMostOneProgress<Progress...>
     static void
     back_off_until_with_counter(Counter& counter, WaitBudget const& budget, SpinSite site,
                                 ::foundation::core::Backoff<::foundation::core::unit::Count<Domain>, 1, Most>& backoff,
-                                Predicate& predicate) noexcept {
+                                Predicate& predicate, Progress&... progress) noexcept {
         if (::foundation::linear::call_lent(predicate)) return;
         auto read = [&counter]() noexcept { return counter.read(); };
-        back_off_(read, budget, site, backoff, predicate);
+        back_off_(read, budget, site, backoff, predicate, progress...);
     }
 
     // Claims a lock of the form test and test-and-set (claim with a
@@ -630,19 +683,21 @@ public:
     // and is_free reads that the lock is free with no write.  A first claim
     // that takes the lock reads no counter and keeps the frame of a test and
     // a return.  Else the claim backs off on is_free between two claims in
-    // a cold function, which counts each sign for site.  Complexity: one
+    // a cold function, which counts each sign for site.  The progress is the
+    // one of back_off_until: the holder of the lock.  Complexity: one
     // claim, and after a failed claim the back-off for each later holder.
-    template <class TryClaim, class IsFree>
+    template <class TryClaim, class IsFree, class... Progress>
         requires WaitPredicate<TryClaim> && WaitPredicate<IsFree> && std::is_nothrow_copy_constructible_v<TryClaim>
-              && std::is_nothrow_copy_constructible_v<IsFree>
-    static void claim_with_back_off(SpinSite site, TryClaim& try_claim, IsFree& is_free) noexcept {
+              && std::is_nothrow_copy_constructible_v<IsFree> && AtMostOneProgress<Progress...>
+    static void claim_with_back_off(SpinSite site, TryClaim& try_claim, IsFree& is_free,
+                                    Progress&... progress) noexcept {
         if (::foundation::linear::call_lent(try_claim)) [[likely]]
             return;
-        claim_after_a_back_off_<TryClaim, IsFree>(site, try_claim, is_free);
+        claim_after_a_back_off_<TryClaim, IsFree, Progress...>(site, try_claim, is_free, progress...);
     }
-    template <class TryClaim, class IsFree>
-        requires StoringWaitBodies<TryClaim, IsFree>
-    static void claim_with_back_off(SpinSite, TryClaim&, IsFree&) = delete(CRUCIBLE_WAIT_BODY_REFUSAL);
+    template <class TryClaim, class IsFree, class... Progress>
+        requires StoringWaitBodies<TryClaim, IsFree, Progress...>
+    static void claim_with_back_off(SpinSite, TryClaim&, IsFree&, Progress&...) = delete(CRUCIBLE_WAIT_BODY_REFUSAL);
 
 private:
     friend class detail::UnaskedWait;
@@ -655,12 +710,14 @@ private:
     // copy that is not const runs a different call of a class with two calls,
     // and no gate judged that call.  The back-off is the one of back_off_until
     // with no question about the captures, which claim_with_back_off asked.
-    template <class TryClaim, class IsFree>
-    CRUCIBLE_COLD static void claim_after_a_back_off_(SpinSite site, TryClaim try_claim, IsFree is_free) noexcept {
+    template <class TryClaim, class IsFree, class... Progress>
+    CRUCIBLE_COLD static void claim_after_a_back_off_(SpinSite site, TryClaim try_claim, IsFree is_free,
+                                                      Progress... progress) noexcept {
         BackOffTurns backoff = BackOffTurns::first();
         do {
             if (!::foundation::linear::call_lent(is_free)) {
-                backoff = back_off_with_the_core_counter_<BackOffTurns, IsFree>(site, backoff, is_free);
+                backoff = back_off_with_the_core_counter_<BackOffTurns, IsFree, Progress...>(site, backoff, is_free,
+                                                                                             progress...);
             }
         } while (!::foundation::linear::call_lent(try_claim));
     }
@@ -673,40 +730,72 @@ private:
     // return.  back_off_ calls the copy of the predicate through call_lent
     // (foundation/Linear.h).  The caller names Predicate, so the copy of a
     // const predicate stays const (claim_after_a_back_off_).
-    template <class Turns, class Predicate>
-    [[nodiscard]] CRUCIBLE_COLD static Turns back_off_with_the_core_counter_(SpinSite site, Turns backoff,
-                                                                             Predicate predicate) noexcept {
+    template <class Turns, class Predicate, class... Progress>
+    [[nodiscard]] CRUCIBLE_COLD static Turns
+    back_off_with_the_core_counter_(SpinSite site, Turns backoff, Predicate predicate, Progress... progress) noexcept {
         auto read = []() noexcept { return EngineCounter::read_(); };
-        // The back-off reads only the check and the gap of the budget, so it states no spin.
-        back_off_(read, detail::process_wait_facts.read_stated_budget(SpinTime{}), site, backoff, predicate);
+        back_off_(read, detail::process_wait_facts.read_default_budget(), site, backoff, predicate, progress...);
         return backoff;
     }
 
     // The back-off after a first read that failed (back-off, sign of a
     // back-off).  The counter is read once each check_pauses turns of the
-    // budget, over the rounds, and only when the budget reads the sign.
-    template <class Read, class Turns, class Predicate>
-    static void back_off_(Read& read, WaitBudget const& budget, SpinSite site, Turns& backoff,
-                          Predicate& predicate) noexcept {
+    // budget, over the rounds, and only when the budget reads the sign or the caller
+    // names a progress.
+    template <class Read, class Turns, class Predicate, class... Progress>
+    static void back_off_(Read& read, WaitBudget const& budget, SpinSite site, Turns& backoff, Predicate& predicate,
+                          Progress&... progress) noexcept {
+        constexpr bool can_sleep = sizeof...(Progress) == 1;
         SpinArm const arm = spin_choice_of_process().plain;
         std::uint64_t const gap = budget.gap_ticks().raw();
         std::uint32_t const check = budget.check_pauses().raw();
         bool const has_sign = budget.has_sign();
-        std::uint64_t last = has_sign ? read() : 0;
+        bool const has_counter = can_sleep || has_sign;
+        std::uint64_t start = has_counter ? read() : 0;
+        std::uint64_t last = start;
         std::uint32_t since_read = 0;
+        bool is_long = false;
+        Doze doze{};
         do {
+            if constexpr (can_sleep) {
+                if (is_long) {
+                    is_long = false;
+                    // The last look before a sleep reads after each turn (long back-off).
+                    std::uint64_t const before = (::foundation::linear::call_lent(progress), ...);
+                    bool stands_still = true;
+                    for (std::uint32_t turn = 0; turn < kLastLookTurns && stands_still; ++turn) {
+                        spin_turn(arm);
+                        if (::foundation::linear::call_lent(predicate)) return;
+                        stands_still = (::foundation::linear::call_lent(progress), ...) == before;
+                    }
+                    if (stands_still) {
+                        // A new spin follows the sleep, with a read after its first turn.
+                        static_cast<void>(doze.sleep(kLongestBackOffSleep));
+                        backoff = Turns::first();
+                        start = read();
+                        last = start;
+                        since_read = 0;
+                        continue;
+                    }
+                    // The awaited thread went on, so the time of the spin starts again.
+                    start = last;
+                }
+            }
             for (std::int64_t turn = 0; turn < backoff.count().raw(); ++turn) {
                 spin_turn(arm);
-                if (has_sign && ++since_read == check) {
+                if (has_counter && ++since_read == check) {
                     since_read = 0;
                     std::uint64_t const now = read();
-                    if (now - last > gap) [[unlikely]] {
+                    if (has_sign && now - last > gap) [[unlikely]] {
                         count_sign_(site);
+                        is_long = can_sleep;
                     }
                     last = now;
                 }
             }
-            backoff = backoff.doubled();
+            Turns const next = backoff.doubled();
+            if (can_sleep && next == backoff && last - start >= budget.spin_ticks().raw()) is_long = true;
+            backoff = next;
         } while (!::foundation::linear::call_lent(predicate));
     }
 

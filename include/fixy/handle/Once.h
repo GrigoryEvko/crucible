@@ -1,7 +1,7 @@
 #pragma once
 
-// Two initialize-once handles: a cross-thread once-gate that spins rather
-// than parks, and a lazily-constructed value built on top of it.
+// Two initialize-once handles: a cross-thread once-gate whose losers wake by
+// themselves, and a lazily-constructed value built on top of it.
 //
 //   Lazy<T>          a value built at the first get_or_init, ended with the
 //                    Lazy
@@ -19,6 +19,7 @@
 #include <foundation/Transfer.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Convert.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/Owner.h>
 #include <foundation/core/Ref.h>
@@ -77,19 +78,20 @@ class LazyRefDoor final : ::foundation::NoObject<LazyRefDoor> {
 namespace fixy::handle {
 
 // std::call_once is rejected here.  The library implementation reaches
-// pthread_once, which parks a losing thread in the kernel.  The losers
-// below spin instead, because the winner runs a startup registration
-// and the wait is short.
+// pthread_once, which parks a losing thread in the kernel at once, and the winner
+// then pays the call that wakes it.  The losers below spin first, because most
+// winners run a short startup registration.
 //
-// A loser spins until the winner ends, with no exit: a winner that never
-// ends its body leaves each loser in the spin.  The reads of the spin back
+// A loser waits until the winner ends, with no exit: a winner that never
+// ends its body leaves each loser in the wait.  The reads of the wait back
 // off and count each sign of a lost core (back_off_until of
 // foundation/os/WaitEngine.h), and a call after the end of the body reads no
-// counter of the core.  A spin with no exit carries
+// counter of the core.  A long body, such as the load of the facts of a host, takes
+// milliseconds, and the losers then sleep between two reads (long back-off of that
+// header).  A wait with no exit carries
 // Div (foundation/effects/Effect.h), so call and get_or_init take the context
 // of the caller, and the context owns Div.  The context of the hot path owns
 // no atom.
-
 //
 // The word of a gate holds the states of a claim of foundation/os/ClaimRegistry.h:
 // free before the body, a claim with the mark of the process while the body runs,
@@ -143,7 +145,11 @@ class Once : ::foundation::Pinned<Once> {
             return seen == ::foundation::os::detail::kClaimPublished;
         };
         ::foundation::os::BackOffTurns backoff = ::foundation::os::BackOffTurns::first();
-        ::foundation::os::WaitEngine::back_off_until(::foundation::os::SpinSite::once_wait, backoff, has_run);
+        // One thread runs the body for the whole wait, so the state is the progress.
+        auto const state = [this]() noexcept {
+            return ::foundation::core::widen<std::uint64_t>(state_.load_acquire());
+        };
+        ::foundation::os::WaitEngine::back_off_until(::foundation::os::SpinSite::once_wait, backoff, has_run, state);
     }
 
     // True when the calling thread claimed the body, and false after the end of the

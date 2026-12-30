@@ -133,12 +133,12 @@ SpinPauses Doze::note_end_(Nap nap, NapEnd end, std::int8_t least, std::int8_t m
     return SpinPauses{std::uint32_t{0}};
 }
 
-SpinPauses Doze::sleep_() noexcept {
-    // The first sleep takes 50 microseconds, and five doublings pass the longest one.
+SpinPauses Doze::sleep(Nap longest) noexcept {
+    // The first sleep takes 50 microseconds, and five doublings pass kLongestDoze.
     constexpr std::uint32_t kFirstMicroseconds = 50;
     constexpr std::int8_t kMostDoublings = 5;
     std::uint32_t const asked = kFirstMicroseconds << doublings_;
-    Nap const nap = asked < kLongestDoze.microseconds() ? Nap::of_microseconds(asked) : kLongestDoze;
+    Nap const nap = asked < longest.microseconds() ? Nap::of_microseconds(asked) : longest;
     // No thread knows the word, so only the time or a signal ends the sleep.
     ::foundation::core::Atomic<std::uint32_t> const own_word{0};
     return note_end_(nap, wait_word_briefly(own_word, 0, nap), 0, kMostDoublings);

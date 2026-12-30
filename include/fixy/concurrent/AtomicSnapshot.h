@@ -169,11 +169,14 @@ public:
         seq_.store_release(proof, even + 2);
     }
 
-    // Spins until it observes a coherent snapshot.
+    // Waits until it observes a coherent snapshot.
     //
-    // The spin has no exit while a write is in flight: a writer that stops
-    // inside publish leaves the counter odd, and the reader spins with no
-    // end.  A spin with no exit carries Div (foundation/effects/Effect.h), so
+    // The wait has no exit while a write is in flight: a writer that stops
+    // inside publish leaves the counter odd, and the reader waits with no
+    // end.  A write takes some nanoseconds, so a reader that waits longer than the
+    // default spin has a writer that lost its core, and it sleeps between two reads
+    // (long back-off of foundation/os/WaitEngine.h).
+    // A wait with no exit carries Div (foundation/effects/Effect.h), so
     // the load takes the context of the caller, and the context owns Div.
     // The context of the hot path owns no atom.  try_load is the read with no
     // wait.
@@ -247,8 +250,11 @@ private:
     [[nodiscard]] CRUCIBLE_COLD T load_after_a_wait_() const noexcept {
         ::foundation::os::BackOffTurns backoff = ::foundation::os::BackOffTurns::first();
         auto const is_even = [this]() noexcept { return (seq_.load_acquire() & 1u) == 0u; };
+        // The progress of the wait: each write changes the sequence.
+        auto const sequence = [this]() noexcept { return seq_.load_acquire(); };
         for (;;) {
-            ::foundation::os::WaitEngine::back_off_until(::foundation::os::SpinSite::snapshot_read, backoff, is_even);
+            ::foundation::os::WaitEngine::back_off_until(::foundation::os::SpinSite::snapshot_read, backoff, is_even,
+                                                         sequence);
             ::fixy::Option<T> copy = try_load();
             if (copy.is_some()) return std::move(copy).expect("a copy that try_load gives holds a value");
             CRUCIBLE_SPIN_PAUSE;

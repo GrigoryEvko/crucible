@@ -114,6 +114,18 @@ static_assert(WaitsUnasked<Test<View>, Park<View>>);
 // No object of the engine or of its counter exists.
 static_assert(!std::is_default_constructible_v<WaitEngine> && !std::is_default_constructible_v<EngineCounter>);
 
+// A back-off takes no progress or one, and the progress throws nothing and stores no borrow
+// outside its call.
+template <class... Progress>
+inline constexpr bool backs_off_beside_v = requires(BackOffTurns backoff, Test<int> test, Progress... progress) {
+    WaitEngine::back_off_until(SpinSite::once_wait, backoff, test, progress...);
+};
+template <class Kept>
+using Progress = Body<Kept, std::uint64_t>;
+static_assert(backs_off_beside_v<> && backs_off_beside_v<Progress<int>>);
+static_assert(!backs_off_beside_v<Progress<View>> && !backs_off_beside_v<MayThrow>
+              && !backs_off_beside_v<Progress<int>, Progress<int>>);
+
 // The counts of the signs: a shard is one cache line of eight counts of 8
 // bytes, so SpinSite holds at most eight kinds, and each kind is a cell of
 // the shard.  The kinds of a dense enum hold the values 0 to N - 1, each one
