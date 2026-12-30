@@ -56,7 +56,7 @@
 //   depth of the deque, and in a pool of one worker.  Then an a that waits for
 //   b never ends.  Some joins at the same time can also hold each member of
 //   the pool in such a wait, so a free member at the start proves nothing.
-//   So join refuses a half that reaches an object that two threads can write,
+//   So join refuses a half that can write an object that two threads can write,
 //   such as an Atomic or a channel (rule 13 of foundation/Closure.h).  The rule
 //   refuses it for b too.  A b that waits for a always ends, because the joiner
 //   runs a in any case, but no type tells the direction of a wait.  Two bodies
@@ -64,15 +64,16 @@
 //   fixy/os/ThreadTasks.h).  A test of a steal waits on purpose, so it takes
 //   join_waiting_halves, which asks for a context of Test.
 //
-//   The rule reads types, so it also refuses two programs that would end.
-//     - Two halves that share the TaskScope of their caller.  A half that polls
-//       the scope can wait there for a cancel of the other half.  The form that
-//       works is a loop of two grains under that scope (for_each_grain), whose
-//       grains each run one part.
-//     - Two halves that only read an object that holds a cell, through a
-//       reference to const, such as a node of a graph that publishes a value in
-//       an Atomic.  The door judges each half alone, so it does not see that
-//       neither half can write the cell.  No form of a join does that today.
+//   A half can read such an object through const, because then no half writes it.
+//   So two halves can walk one graph whose nodes publish a value in an Atomic, and
+//   they can share the TaskScope of their caller:
+//
+//     worker.join([&scope = std::as_const(scope)](Worker& left) { ... },
+//                 [&scope = std::as_const(scope)](Worker& right) { ... });
+//
+//   Such a half asks the scope, and each loop that it runs takes the scope too.  A
+//   half that cancels the scope does not compile.  A half that must stop its sibling
+//   takes a loop of two grains under the scope (for_each_grain).
 //
 // Wait of a joiner
 //   The joiner helps while the latch is closed, and it spins for kJoinSpin
@@ -372,7 +373,9 @@ enum class Cancelled : std::uint8_t {
     by_scope,
 };
 
-// The scope of the work of a loop: one cancel mark on its own cache line.
+// The scope of the work of a loop: one cancel mark on its own cache line.  Only a holder
+// of a scope that is not const can cancel it.  The holder of a const scope asks it, as each
+// loop does, so two halves of a join can share it (the independent halves).
 class alignas(64) TaskScope : ::foundation::Pinned<TaskScope> {
 public:
     constexpr TaskScope() noexcept = default;
@@ -661,7 +664,7 @@ public:
     // (the grains, the scope).
     template <std::size_t Grain, GrainBody<PoolWorker> Body>
     [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, Cancelled>
-    for_each_grain(TaskScope& scope, ::foundation::core::GrainPlan<Grain> plan, Body const& body) noexcept {
+    for_each_grain(TaskScope const& scope, ::foundation::core::GrainPlan<Grain> plan, Body const& body) noexcept {
         ::foundation::linear::lend_kept(body);
         constexpr ::foundation::closure::ClosureVerdict verdict =
             ::foundation::closure::check_closure(^^Body const&, pool_grain_policy, "for_each_grain");
@@ -681,7 +684,7 @@ public:
     // end.
     template <std::size_t Grain, SpanBody<PoolWorker> Body>
     [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, Cancelled>
-    for_each_span(TaskScope& scope, ::foundation::core::GrainPlan<Grain> plan, CallShape shape,
+    for_each_span(TaskScope const& scope, ::foundation::core::GrainPlan<Grain> plan, CallShape shape,
                   Body const& body) noexcept {
         ::foundation::linear::lend_kept(body);
         constexpr ::foundation::closure::ClosureVerdict verdict =
@@ -702,7 +705,7 @@ public:
         requires ::foundation::linear::LentNothrowCall<Map const&, ::foundation::core::GrainId>
               && GrainValue<
                      std::remove_cvref_t<::foundation::linear::lent_result_t<Map const&, ::foundation::core::GrainId>>>
-    [[nodiscard]] auto reduce_grains(TaskScope& scope, ::foundation::core::GrainPlan<Grain> plan, Map const& map,
+    [[nodiscard]] auto reduce_grains(TaskScope const& scope, ::foundation::core::GrainPlan<Grain> plan, Map const& map,
                                      Combine combine) noexcept {
         using Value = std::remove_cvref_t<::foundation::linear::lent_result_t<Map const&, ::foundation::core::GrainId>>;
         using Word = GrainWord<Value>;
@@ -847,7 +850,7 @@ private:
     // The grains of a span in order (the scope): a grain reads the cancel of
     // the scope at its start.
     template <class Body>
-    void run_span_(TaskScope& scope, GrainSpan span, Body const& body) noexcept {
+    void run_span_(TaskScope const& scope, GrainSpan span, Body const& body) noexcept {
         for (std::size_t grain = span.first().raw(); grain < span.end().raw(); ++grain) {
             if (scope.is_cancelled(nondet_)) return;
             ::foundation::linear::call_lent(body, *this, ::foundation::core::GrainId{grain});

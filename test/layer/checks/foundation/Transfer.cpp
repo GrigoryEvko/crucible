@@ -3,6 +3,8 @@
 #include <foundation/Transfer.h>
 
 #include <foundation/ChannelBinding.h>
+#include <foundation/Sharded.h>
+#include <foundation/SlotCell.h>
 #include <foundation/SoleWriterProof.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
@@ -988,6 +990,57 @@ static_assert(!is_consteval_function(first_constructor_of(^^LooseSite)),
               "display_string_of of a constexpr constructor holds no word consteval");
 static_assert(first_open_static_part(^^::foundation::core::StaticText, static_walk_depth) == std::meta::info{},
               "each constructor of StaticText passes the check of refers_static{}");
+
+// The holder of a const object writes a cell in it through a mutable member, through a
+// borrow or a pointer that is not const, or through a number that names the cell
+// (first_writable_cell).  Else const protects the cell.
+struct CellBrand final {};
+using Cell = ::foundation::core::Atomic<int>;
+struct HoldsACell {
+    Cell cell{0};
+};
+struct HoldsAMutableCell {
+    mutable Cell cell{0};
+};
+struct NamesACell {
+    HoldsACell& holder;
+};
+struct[[= synchronized{}]] ShowsNoCell {};
+// A const door of the class can write the run, which shows no cell.
+struct[[= synchronized{}]] KeepsARunBesideACell {
+private:
+    Cell cell_{0};
+    ::foundation::core::View<int> const run_{};
+};
+struct[[= synchronized{}]] ShowsItsCell {
+private:
+    Cell cell_{0};
+    int const limit_ = 1;
+};
+template <class T>
+consteval bool writes_as_const() {
+    return first_writable_cell(^^T const&, NondetTag::Held) != std::meta::info{};
+}
+template <class T>
+consteval bool writes() {
+    return first_writable_cell(^^T&, NondetTag::Held) != std::meta::info{};
+}
+static_assert(writes<Cell>() && writes<HoldsACell>() && writes<ShowsItsCell>());
+static_assert(!writes_as_const<Cell>() && !writes_as_const<HoldsACell>() && !writes_as_const<ShowsItsCell>());
+static_assert(writes_as_const<HoldsAMutableCell>() && writes_as_const<NamesACell>());
+static_assert(writes_as_const<ShowsNoCell>() && writes_as_const<KeepsARunBesideACell>());
+static_assert(writes_as_const<::foundation::core::Ref<Cell, CellBrand>>());
+static_assert(!writes_as_const<::foundation::core::Ref<Cell const, CellBrand>>());
+static_assert(writes_as_const<::foundation::core::View<Cell>>());
+static_assert(!writes_as_const<::foundation::core::View<Cell const>>());
+static_assert(writes_as_const<::foundation::core::Box<Cell>>());
+// A tally adds through const to a word that a number names.
+static_assert(writes_as_const<::foundation::SlotOffset<unsigned long long>>());
+static_assert(writes_as_const<::foundation::ShardedTally>());
+// A value, a pointer and a type that is const itself give the access of their object.
+static_assert(first_writable_cell(^^Cell*, NondetTag::Absent) == ^^::foundation::core::Atomic<int>);
+static_assert(first_writable_cell(^^Cell const*, NondetTag::Absent) == std::meta::info{});
+static_assert(first_writable_cell(^^HoldsACell const, NondetTag::Absent) == std::meta::info{});
 
 }  // namespace detail::transfer_self_test
 

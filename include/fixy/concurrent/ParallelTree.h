@@ -20,9 +20,9 @@
 // independent_parts(host), or waiting_parts(ranges) for a stated count of
 // threads.  The bodies of these forms wait for no sibling, so a run of fewer
 // grains than ranges takes one range for each grain.  The combine of a reduce is
-// a body of the caller.  When it or an element reaches an object that two
-// threads can write, it can count on each range, so the reduce keeps the stated
-// count and gives FewerGrainsThanRanges for fewer grains.
+// a body of the caller.  When it can write an object that two threads can write,
+// also through an element, it can count on each range, so the reduce keeps the
+// stated count and gives FewerGrainsThanRanges for fewer grains.
 //
 // Errors
 //   Each form gives the error of its serial form of foundation/core for the
@@ -236,16 +236,16 @@ template <typename T>
                                                                    : ::foundation::core::ScanError::LengthMismatch;
 }
 
-// True for a reduce whose combine can wait for a sibling: the combine or an element
-// reaches an object that two threads can write (rule 13 of foundation/Closure.h).  The
+// True for a reduce whose combine can wait for a sibling: the combine can write an object
+// that two threads can write, also through an element (rule 13 of foundation/Closure.h).  The
 // tag of Nondet of the call comes from the combine or from an element, as in each loop
 // (loop_waits of fixy/concurrent/Spawn.h).
 template <class Combine, class T>
 inline constexpr bool can_combine_wait_ = [] consteval {
     ::foundation::transfer::NondetTag const tag =
         ::foundation::closure::detail::nondet_tag_of(^^Combine, spawn::loop_waits<spawn::BodyCoupling::Independent, T>);
-    return ::foundation::transfer::first_shared_cell(^^Combine, tag) != std::meta::info{}
-        || ::foundation::transfer::first_shared_cell(^^T, tag) != std::meta::info{};
+    return ::foundation::transfer::first_writable_cell(^^Combine, tag) != std::meta::info{}
+        || ::foundation::transfer::first_writable_cell(^^T, tag) != std::meta::info{};
 }();
 
 // The parts of a reduce of a plan of grains grains: the parts as they are for a combine

@@ -68,10 +68,12 @@
 //     of a channel, always get one thread each: on one thread the first
 //     wait never ends, because the other body runs only after it returns.
 //     Their liveness then does not change with the budget or with the host.
-//     The gate of independent bodies refuses each body that reaches an object
+//     The gate of independent bodies refuses each body that can write an object
 //     that two threads can write, such as an Atomic or a channel (rule 13 of
 //     foundation/Closure.h).  Such a body could wait there for a sibling that
-//     runs after it.  A count or a sum comes back as the value of its body.
+//     runs after it.  A body can read such an object through const, such as a stop
+//     flag, because no sibling writes it.  A count or a sum comes back as the value
+//     of its body.
 //     A PoolHost and a cell of foundation/Sharded.h pass, unless the context of
 //     the spawn owns Nondet, which their doors ask before they show what another
 //     thread did.  The gate reads types, so it does not see a wait on an object of static
@@ -109,15 +111,17 @@
 //     loop.
 //
 //     The parts also give the gate of the body.  A loop of independent parts
-//     refuses each body that reaches an object that two threads can write, as
+//     refuses each body that can write an object that two threads can write, as
 //     mint_spawn does, and the body writes its result into the part that the
 //     loop lends.  A region of const elements lends no part to write.  Shards
 //     that only read then give one result each through a loop over a region of
 //     the results, with the run in reads().  The loop also refuses its own
-//     elements where two parts reach such an object through them (rule 14 of
+//     elements where two parts can write such an object through them (rule 14 of
 //     foundation/Closure.h): an element of an input, of a window, of the run or
-//     of a CheckedSegments that holds a cell, and an element of a shard or of
-//     another output that holds a borrow that leads to one.  Two classes pass
+//     of a CheckedSegments whose cell a const element still lets a part write, and
+//     an element of a shard or of another output that holds a borrow that leads to
+//     a cell.  When the elements that the parts write hold cells of their own, no
+//     capture and no element leads to a cell as const either.  Two classes pass
 //     both rules, because their state shows a body with no tag of Nondet nothing
 //     of its siblings.  A body adds its progress to a cell of
 //     foundation/Sharded.h, and it runs a loop of its own on a PoolHost, also on
@@ -521,7 +525,7 @@ concept CtxFitsSpawnOnHost =
 enum class BodyCoupling : std::uint8_t {
     // No body waits on another body of the call.  The bodies can run one
     // after another on one thread, and the budget chooses the arm.  mint_spawn
-    // holds the statement: a body reaches no object that two threads can write.
+    // holds the statement: a body writes no object that two threads can write.
     Independent = 0,
     // A body can wait on another body of the call, for example on a message
     // through a channel.  Each body runs on a thread of its own.
@@ -1890,10 +1894,31 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
     template <LoopDoor Door, ::foundation::closure::SiblingWaits Waits, typename Body, typename... Elements>
     static void check_written_elements_() noexcept {
         (check_lent_element_<Door, Waits, Body, ::foundation::closure::LentTo::OneBody, Elements>(), ...);
+        check_reader_<Door, Waits, Body, ::foundation::closure::LentTo::EachBody, Body, Elements...>();
+        (check_reader_<Door, Waits, Body, ::foundation::closure::LentTo::OneBody, Elements, Elements...>(), ...);
     }
-    template <LoopDoor Door, ::foundation::closure::SiblingWaits Waits, typename Body, typename... Elements>
+    // Written holds the elements that one part writes, as a Pack.
+    template <LoopDoor Door, ::foundation::closure::SiblingWaits Waits, typename Body, typename Written,
+              typename... Elements>
     static void check_read_elements_() noexcept {
         (check_lent_element_<Door, Waits, Body, ::foundation::closure::LentTo::EachBody, Elements>(), ...);
+        [&]<typename... Outs>(::foundation::reflect::Pack<Outs...>) {
+            (check_reader_<Door, Waits, Body, ::foundation::closure::LentTo::EachBody, Elements, Outs...>(), ...);
+        }(Written{});
+    }
+    // Refuses each written element that holds an object that two threads can write, when
+    // the reader leads to such an object too (rule 14 of foundation/Closure.h).
+    template <LoopDoor Door, ::foundation::closure::SiblingWaits Waits, typename Body,
+              ::foundation::closure::LentTo Bodies, typename Reader, typename... Written>
+    static void check_reader_() noexcept {
+        (check_written_beside_<Door, Waits, Body, Bodies, Reader, Written>(), ...);
+    }
+    template <LoopDoor Door, ::foundation::closure::SiblingWaits Waits, typename Body,
+              ::foundation::closure::LentTo Bodies, typename Reader, typename Written>
+    static void check_written_beside_() noexcept {
+        constexpr ::foundation::closure::ClosureVerdict verdict =
+            ::foundation::closure::check_written_element(^^Written, ^^Reader, Bodies, ^^Body, Waits, name_of_(Door));
+        static_assert(verdict.is_admitted(), verdict);
     }
 
     // Refuses a body that the policy of the loop refuses, with the message of
@@ -2131,7 +2156,8 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
             loop_waits<Parts::coupling, T, typename read_run_t<Inputs>::element_type...>;
         check_body_<T, waits, Body>();
         check_written_elements_<LoopDoor::ParallelFor, waits, Body, T>();
-        check_read_elements_<LoopDoor::ParallelFor, waits, Body, typename read_run_t<Inputs>::element_type...>();
+        check_read_elements_<LoopDoor::ParallelFor, waits, Body, ::foundation::reflect::Pack<T>,
+                             typename read_run_t<Inputs>::element_type...>();
         auto const runs = open_inputs_(inputs, std::index_sequence_for<Inputs...>{});
         check_inputs_apart_<T, Inputs...>(runs, ::fixy::mint_borrowed(region), std::index_sequence_for<Inputs...>{});
         using Runs = std::remove_cvref_t<decltype(runs)>;
@@ -2255,7 +2281,8 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
             ::foundation::closure::check_closure(^^Body, parallel_for_body_policy<T, waits>, "mint_parallel_for_n");
         static_assert(verdict.is_admitted(), verdict);
         check_written_elements_<LoopDoor::ParallelForN, waits, Body, T>();
-        check_read_elements_<LoopDoor::ParallelForN, waits, Body, typename read_run_t<Inputs>::element_type...>();
+        check_read_elements_<LoopDoor::ParallelForN, waits, Body, ::foundation::reflect::Pack<T>,
+                             typename read_run_t<Inputs>::element_type...>();
         auto const runs = open_inputs_(inputs, std::index_sequence_for<Inputs...>{});
         check_inputs_apart_<T, Inputs...>(runs, ::fixy::mint_borrowed(region), std::index_sequence_for<Inputs...>{});
         using Runs = std::remove_reference_t<decltype(runs)>;
@@ -2710,8 +2737,10 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
         constexpr ::foundation::closure::SiblingWaits waits =
             loop_waits<Parts::coupling, T, typename Outs::element_type...>;
         check_grain_body_<waits, Body>();
-        check_written_elements_<LoopDoor::GrainRange, waits, Body, typename Outs::element_type...>();
-        check_read_elements_<LoopDoor::GrainRange, waits, Body, T>();
+        // Each grain writes its slot, which is a T too.
+        check_written_elements_<LoopDoor::GrainRange, waits, Body, T, typename Outs::element_type...>();
+        check_read_elements_<LoopDoor::GrainRange, waits, Body,
+                             ::foundation::reflect::Pack<T, typename Outs::element_type...>, T>();
         std::size_t const grains = plan.grain_count();
         auto checked = check_grain_call_<Inputs>(plan, run, slots, outputs.outs_, std::index_sequence_for<Outs...>{});
         if (checked.is_ok()) checked = check_range_count_(parts, grains);
@@ -2768,7 +2797,14 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
         (check_lent_element_<LoopDoor::Cut, waits, Body, detail::cut_elements_lent_to_<Outs>,
                              typename Outs::element_type>(),
          ...);
-        check_read_elements_<LoopDoor::Cut, waits, Body, typename Ins::element_type...>();
+        // A CheckedSegments writes elements of the type that it reads.
+        check_reader_<LoopDoor::Cut, waits, Body, ::foundation::closure::LentTo::EachBody, Body,
+                      typename Outs::element_type...>();
+        (check_reader_<LoopDoor::Cut, waits, Body, detail::cut_elements_lent_to_<Outs>, typename Outs::element_type,
+                       typename Outs::element_type...>(),
+         ...);
+        check_read_elements_<LoopDoor::Cut, waits, Body, ::foundation::reflect::Pack<typename Outs::element_type...>,
+                             typename Ins::element_type...>();
         std::size_t const units = plan.units().raw();
         auto checked = check_cut_call_(plan, outputs.outs_, inputs.ins_, std::index_sequence_for<Outs...>{},
                                        std::index_sequence_for<Ins...>{});

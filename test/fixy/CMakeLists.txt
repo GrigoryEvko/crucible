@@ -7429,6 +7429,11 @@ fixy_neg_compile_test(neg_pool_join_far_half_waits_for_the_near_half
 fixy_neg_compile_test(neg_pool_join_halves_wait_in_a_class_family
   "static assertion failed: join: the body captures .shape. .field __shape, type const class_family_rig::Shape<class_family_rig::Flagged>&"
   "a body that waits there for a sibling never ends.* The first part that refuses it: foundation::core::Atomic<int>")
+# Two halves can share a const scope, and test_const_cells runs them.  A half that can
+# cancel the scope is refused.
+fixy_neg_compile_test(neg_pool_join_half_cancels_the_shared_scope
+  "static assertion failed: join: the body captures .cancelled. .field __cancelled, type fixy::concurrent::TaskScope&"
+  "a body that waits there for a sibling never ends.*The first part that refuses it: fixy::AtomicMonotonic")
 # Only a test runs two halves that wait for each other.
 fixy_neg_compile_test(neg_pool_join_waiting_halves_without_the_test_atom
   "no matching function for call to .*join_waiting_halves"
@@ -11335,6 +11340,10 @@ set_tests_properties(test_nested_independent_loops PROPERTIES PROCESSORS 8)
 # has seats, and each join ends.
 fixy_test(test_nested_joins)
 set_tests_properties(test_nested_joins PROPERTIES PROCESSORS 8)
+# test_const_cells runs halves and loops whose bodies read an Atomic and a scope only
+# through const, on one seat and on eight.
+fixy_test(test_const_cells)
+set_tests_properties(test_const_cells PROPERTIES PROCESSORS 8)
 # Each fixture gives reads() an input whose run the compare does not see, or a
 # Reads that outlives its call.
 fixy_neg_compile_test(neg_spawn_reads_class_of_two_owners
@@ -11580,6 +11589,14 @@ fixy_neg_compile_test(neg_spawn_cut_loop_output_names_a_cell
 fixy_neg_compile_test(neg_spawn_grain_loop_output_names_a_cell
   "static assertion failed: for_each_grain_range: the elements sibling_wait_rig::NamedOutput hold a borrow that leads to"
   "a body that waits on such an object for a sibling never ends")
+# Each part writes the cell inside its own element.  A const name of a cell can lead to
+# that element, so the loop takes no such name beside it, in a capture or in an element.
+fixy_neg_compile_test(neg_spawn_parallel_for_capture_beside_written_cells
+  "static assertion failed: mint_parallel_for: each body writes its own elements sibling_wait_rig::Signals"
+  "a capture or an element also leads to such an object as const")
+fixy_neg_compile_test(neg_spawn_parallel_for_element_beside_written_cells
+  "static assertion failed: mint_parallel_for: each body writes its own elements sibling_wait_rig::OwnWordAndName"
+  "Give the door elements that hold no such object, or keep each other one out of the loop")
 # One tag of Nondet counts for the whole call, wherever it comes from.
 fixy_neg_compile_test(neg_spawn_parallel_for_input_gives_the_tag
   "mint_parallel_for: the body captures `tally` .field __tally, type const foundation::ShardedCell"

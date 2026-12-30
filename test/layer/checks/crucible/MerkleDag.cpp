@@ -2,6 +2,8 @@
 
 #include <crucible/MerkleDag.h>
 
+#include <fixy/concurrent/ErasedJob.h>
+#include <foundation/Closure.h>
 #include <foundation/Transfer.h>
 #include <foundation/core/Array.h>
 #include <foundation/reflect/EnumPins.h>
@@ -169,6 +171,23 @@ static_assert(std::is_same_v<decltype(std::declval<BranchNode::Arm&>().target.op
 static_assert(::foundation::transfer::Shareable<RegionNode const>);
 static_assert(::foundation::transfer::Shareable<TraceEntry const>
               && ::foundation::transfer::Shareable<MemoryPlan const>);
+
+// Two halves of a join walk one graph through const nodes: no half can publish a kernel,
+// so no half waits for one (rule 13 of foundation/Closure.h).  A half that can publish is
+// refused.
+template <class Node>
+struct WalksFrom {
+    Node& node;
+    void operator()() const noexcept {}
+};
+template <class Node>
+consteval bool can_half_walk() {
+    return ::foundation::closure::check_closure(^^WalksFrom<Node>, ::fixy::concurrent::join_half_policy, "join")
+        .is_admitted();
+}
+static_assert(can_half_walk<TraceNode const>() && can_half_walk<RegionNode const>());
+static_assert(can_half_walk<BranchNode const>() && can_half_walk<LoopNode const>());
+static_assert(!can_half_walk<TraceNode>() && !can_half_walk<RegionNode>());
 
 // The guard hash, the merkle hash of a loop and the header of a serialized
 // node fold the values of these enums.  A value pin holds each value and lets

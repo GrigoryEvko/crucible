@@ -36,6 +36,11 @@ inline constexpr core::GrainPlan<1> kPlan{::fixy::ElementCount{64}};
 struct Signals {
     Word started{0};
 };
+[[nodiscard]] inline ::fixy::HeapArray<Signals> make_signals() noexcept {
+    return ::fixy::mint_heap_array_with<Signals>(rig::eff::testing::test().alloc,
+                                                 ::fixy::HeapCount<Signals>::constant<64>(),
+                                                 [](std::size_t) noexcept { return Signals{}; });
+}
 
 // An element of an input whose const door writes its word, as an element with a counter
 // of its reads has.  Each part of a loop reads the one element.
@@ -57,6 +62,11 @@ struct NamedWord {
 };
 struct Named {
     core::Ref<NamedWord, WordBrand> const word;
+};
+// An element that holds a word of its own and names one more word as const.
+struct OwnWordAndName {
+    core::Ref<NamedWord const, WordBrand> const peer;
+    Word own{0};
 };
 // The same as an output of a loop of ranges, whose elements state that no second range
 // writes what they name.

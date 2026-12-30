@@ -93,10 +93,6 @@ inline constexpr std::size_t kMaxSlotCellAlign = 64;
 // The words of the map of the offsets.
 inline constexpr std::uint32_t kSlotOffsetWords = kSlotBlockBytes / kMaxSlotCellBytes;
 
-namespace detail {
-class SlotCellDoor;
-}  // namespace detail
-
 // A type of a cell of the blocks: its lifetime starts over the zero bytes of a
 // free run with the value T{} (the zero bytes), and it fits one word of the
 // map.  Each closed enumeration in it names zero, so the zero bytes are a value.
@@ -104,29 +100,6 @@ template <class T>
 concept SlotCell = ::foundation::lifetime::ValueInitIsZeroBytes<T> && core::detail::names_zero_throughout_at(^^T)
                 && !std::is_const_v<T> && !std::is_volatile_v<T> && sizeof(T) <= kMaxSlotCellBytes
                 && alignof(T) <= kMaxSlotCellAlign;
-
-// The offset of one cell of T in each block.  Only mint_slot_offset makes
-// one.  It is pinned: no copy of it outlives release_slot_offset.
-template <SlotCell T>
-class SlotOffset {
-public:
-    SlotOffset(SlotOffset const&) = delete(
-        "a slot offset has one owner, which gives it back through release_slot_offset; a copy would outlive "
-        "that release and name the cell of a later owner of the run");
-    SlotOffset& operator=(SlotOffset const&) =
-        delete("a slot offset has one owner, which gives it back through release_slot_offset");
-    ~SlotOffset() = default;
-
-    // The byte of the block where the cell starts.
-    [[nodiscard]] constexpr std::uint32_t byte_offset() const noexcept { return byte_offset_; }
-
-private:
-    friend class detail::SlotCellDoor;
-    constexpr explicit SlotOffset(std::uint32_t byte_offset) noexcept : byte_offset_{byte_offset} {}
-    std::uint32_t byte_offset_ = 0;
-    // A copy of bytes builds no offset (foundation/ByteSeal.h).
-    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
-};
 
 namespace detail {
 
@@ -156,21 +129,48 @@ public:
     template <SlotCell T>
     static constexpr std::uint32_t align_units_of =
         static_cast<std::uint32_t>(alignof(T) < kSlotUnitBytes ? 1 : alignof(T) / kSlotUnitBytes);
-
-    template <SlotCell T>
-    [[nodiscard]] static SlotOffset<T> mint() noexcept {
-        return SlotOffset<T>{take_run(units_of<T>, align_units_of<T>)};
-    }
 };
 
 }  // namespace detail
+
+// The offset of one cell of T in each block (mint_slot_offset).  It is pinned: no copy
+// of it outlives release_slot_offset.  Each thread that reads the offset writes the cell
+// of its own block (own_slot_cell), so the class states synchronized{}.  It shows only a
+// number, so const protects no cell that it names (first_writable_cell of
+// foundation/Transfer.h).
+template <SlotCell T>
+class[[= ::foundation::transfer::synchronized{}]] SlotOffset {
+public:
+    SlotOffset(SlotOffset const&) = delete(
+        "a slot offset has one owner, which gives it back through release_slot_offset; a copy would outlive "
+        "that release and name the cell of a later owner of the run");
+    SlotOffset& operator=(SlotOffset const&) =
+        delete("a slot offset has one owner, which gives it back through release_slot_offset");
+    ~SlotOffset() = default;
+
+    // An offset of a free run that this call takes from the map.  Ends the process when the
+    // map has no free run for T.  Cold.  Complexity: linear in the units of the map.
+    [[nodiscard]] static SlotOffset take_free_run() noexcept {
+        using Door = detail::SlotCellDoor;
+        return SlotOffset{Door::take_run(Door::units_of<T>, Door::align_units_of<T>)};
+    }
+
+    // The byte of the block where the cell starts.
+    [[nodiscard]] constexpr std::uint32_t byte_offset() const noexcept { return byte_offset_; }
+
+private:
+    constexpr explicit SlotOffset(std::uint32_t byte_offset) noexcept : byte_offset_{byte_offset} {}
+    std::uint32_t byte_offset_ = 0;
+    // A copy of bytes builds no offset (foundation/ByteSeal.h).
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+};
 
 // A new offset of a cell of T in each block, where each block holds T{} (the
 // zero bytes).  Ends the process when the map has no free run for T.  Cold.
 // Complexity: linear in the units of the map.
 template <SlotCell T>
 [[nodiscard]] SlotOffset<T> mint_slot_offset() noexcept {
-    return detail::SlotCellDoor::mint<T>();
+    return SlotOffset<T>::take_free_run();
 }
 
 // The cell of T at the offset in the block of the calling thread.  The

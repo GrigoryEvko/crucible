@@ -203,7 +203,7 @@ static_assert(!shares_its_copy_(^^decltype(HoldsABodyWithNoName::body)));
 // thread, so a context that owns Nondet gives it the tag.
 template <class Shared>
 consteval bool lends_a_wait(::foundation::transfer::NondetTag tag) {
-    return ::foundation::transfer::first_shared_cell(^^Shared const&, tag) != std::meta::info{};
+    return ::foundation::transfer::first_writable_cell(^^Shared const&, tag) != std::meta::info{};
 }
 using ::foundation::transfer::NondetTag;
 using SmallHost = ::fixy::concurrent::PoolHost<8, 1>;

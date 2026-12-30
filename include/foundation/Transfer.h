@@ -471,7 +471,8 @@ struct synchronized final {};
 // work ends.  Limit: the door does not ask that work.  Two grains of a loop of a worker of
 // a PoolHost can wait for each other, and some parts that each do so can hold each member
 // of the pool for ever.
-// first_shared_cell passes such a class for a body with no tag of Nondet.
+// first_shared_cell and first_writable_cell pass such a class for a body with no tag of
+// Nondet.
 // Only a class of the base states the mark, and a class outside it stops the build.
 struct lends_no_wait final {};
 struct shares final {};
@@ -2239,33 +2240,72 @@ struct ReferenceAnswer {
     return true;
 }
 
+// What a walk of first_reached_class keeps of the const on the way to a class.
+enum class ConstPaths : unsigned char {
+    // Nothing: each goal has the property Send.
+    Dropped = 0,
+    // A goal has the property Share when the root gives only const access to it, and else
+    // Send.
+    Kept = 1,
+};
+
+// The property of a node that a goal of the property holder leads to (ConstPaths::Kept).
+// A reference gives the access of its target.  A member that is mutable is not const in
+// a const object.  A member that is const is const in each object.
+[[nodiscard]] consteval Property access_of(::foundation::reflect::TypeNode const& node, Property holder) {
+    if (node.is_mutable) return Property::Send;
+    if (node.was_const) return Property::Share;
+    return node.was_reference ? Property::Send : holder;
+}
+
 // Puts each type argument that a mark names as an object of the class on the list: an
-// owned position of by_arguments, and the payload of a cell.
-consteval void push_owned_objects(std::meta::info type, GoalList& pending) {
+// owned position of by_arguments, and the payload of a cell.  With ConstPaths::Kept, only
+// an argument that is const itself has the property Share.  The owner can keep its object
+// behind a pointer, and a read of a cell gives a copy of the payload, which is not const.
+consteval void push_owned_objects(std::meta::info type, GoalList& pending, ConstPaths paths = ConstPaths::Dropped) {
     if (!std::meta::has_template_arguments(type)) return;
     const StatedMarks marks{type};
     for (const ::foundation::reflect::TypeNode& argument : owned_argument_nodes(type, marks.owned())) {
-        pending.push(Goal{argument.type});
+        const bool is_kept_const = paths == ConstPaths::Kept && argument.was_const;
+        pending.push(Goal{argument.type, is_kept_const ? Property::Share : Property::Send});
     }
     if (marks.has(^^payload_cell) && payload_of_cell(type) != std::meta::info{}) {
         pending.push(Goal{payload_of_cell(type)});
     }
 }
 
-// Puts the parts of the class that the check of a statement of sendable{}
-// reads on the list: each base and each member, each type argument that is an
-// object of the class (push_owned_objects), and the target of a borrow.  Each
-// other type argument can name no object, as the proof type of the doors of a
-// transaction log does.
-consteval void push_held_parts(std::meta::info type, GoalList& pending) {
-    namespace refl = ::foundation::reflect;
-    for (const refl::TypeNode& part : refl::member_components_of(refl::TypeNode{type, true})) {
-        pending.push(Goal{part.type, Property::Send, reach_of(part)});
-    }
-    if (!std::meta::has_template_arguments(type)) return;
-    push_owned_objects(type, pending);
+// True for a class of the base whose const object gives only const access to the target of
+// the borrow (rule 1): it states refers_deep{}, and its target is const or no copy comes
+// from a const object.
+[[nodiscard]] consteval bool keeps_const_of_target(std::meta::info type) {
+    if (!states(type, ^^refers_deep) || !::foundation::reflect::is_class_of_the_base_(type)) return false;
     const BorrowTarget target = borrow_target_of(type);
-    if (target.is_found) pending.push(Goal{target.node.type});
+    if (!target.is_found) return false;
+    return target.node.was_const
+        || (!std::meta::is_copy_constructible_type(type) && !std::meta::is_copy_assignable_type(type));
+}
+
+// Puts the parts of the class of the goal on the list: each base and each member, each
+// type argument that is an object of the class (push_owned_objects), and the target of a
+// borrow.  Each other type argument can name no object, as the proof type of the doors
+// of a transaction log does.  A const borrow of keeps_const_of_target gives its target
+// alone, because its pointer names the same object.
+consteval void push_held_parts(Goal holder, GoalList& pending, ConstPaths paths = ConstPaths::Dropped) {
+    namespace refl = ::foundation::reflect;
+    const bool keeps_const = paths == ConstPaths::Kept;
+    if (holder.property == Property::Share && keeps_const && keeps_const_of_target(holder.type)) {
+        pending.push(Goal{borrow_target_of(holder.type).node.type, Property::Share});
+        return;
+    }
+    for (const refl::TypeNode& part : refl::member_components_of(refl::TypeNode{holder.type, true})) {
+        pending.push(Goal{part.type, keeps_const ? access_of(part, holder.property) : Property::Send, reach_of(part)});
+    }
+    // A class with no annotation owns no argument and is no borrow.
+    if (!::foundation::reflect::has_annotations(holder.type)) return;
+    push_owned_objects(holder.type, pending, paths);
+    const BorrowTarget target = borrow_target_of(holder.type);
+    if (!target.is_found) return;
+    pending.push(Goal{target.node.type, keeps_const ? access_of(target.node, Property::Send) : Property::Send});
 }
 
 // The answer of a walk that reads each class.
@@ -2283,27 +2323,37 @@ consteval void push_held_parts(std::meta::info type, GoalList& pending) {
 // include.  The walk also follows one pointer of each goal, so what a pointer to a
 // pointer or an array of pointers names stays hidden.
 // Outside the base such storage and such pointers are findings of the rule quarantine.
-// The walk reads no class that is_passed admits, and no part of it.
+// The walk reads no class that is_passed admits, and no part of it.  paths tells
+// whether each goal keeps the const of its way (ConstPaths).  Then a class can have two
+// goals, and a goal of the property Send answers the one of Share too.
 // Complexity: linear in the distinct types that the walk reaches, times the
 // scan of the visited list.
-[[nodiscard]] consteval std::meta::info first_reached_class(GoalList& pending, bool (*is_sought)(std::meta::info type),
-                                                            bool (*is_passed)(std::meta::info type) = &passes_none) {
+[[nodiscard]] consteval std::meta::info first_reached_class(GoalList& pending, bool (*is_sought)(Goal goal),
+                                                            bool (*is_passed)(std::meta::info type) = &passes_none,
+                                                            ConstPaths paths = ConstPaths::Dropped) {
     namespace refl = ::foundation::reflect;
     GoalList visited;
     while (!pending.is_empty()) {
         Goal goal = pending.pop();
         std::meta::info type = refl::bare_type(goal.type);
-        if (std::meta::is_pointer_type(type)) type = refl::bare_type(std::meta::remove_pointer(type));
+        if (std::meta::is_pointer_type(type)) {
+            const std::meta::info pointee = std::meta::remove_pointer(type);
+            if (paths == ConstPaths::Kept) {
+                goal.property = std::meta::is_const_type(pointee) ? Property::Share : Property::Send;
+            }
+            type = refl::bare_type(pointee);
+        }
         if (std::meta::is_array_type(type)) type = refl::bare_type(std::meta::remove_all_extents(type));
         goal.type = type;
         if (!is_class_or_union(type)) continue;
+        if (goal.property == Property::Share && visited.holds(Goal{type, Property::Send, goal.reach})) continue;
         const GoalList::Left left = visited.enter(goal);
         if (left == GoalList::Left::Nothing) continue;
         // Rule 9, before each answer for the class itself.
         if (std::meta::is_complete_type(type)) push_family_members(goal, pending);
         if (left == GoalList::Left::Family || is_passed(type)) continue;
-        if (is_sought(type)) return type;
-        if (std::meta::is_complete_type(type)) push_held_parts(type, pending);
+        if (is_sought(goal)) return type;
+        if (std::meta::is_complete_type(type)) push_held_parts(goal, pending, paths);
     }
     return std::meta::info{};
 }
@@ -2313,9 +2363,9 @@ consteval void push_held_parts(std::meta::info type, GoalList& pending) {
 // Complexity: the walk of first_reached_class.
 [[nodiscard]] consteval std::meta::info first_bound_part(std::meta::info root) {
     GoalList pending;
-    push_held_parts(root, pending);
-    return first_reached_class(pending, [](std::meta::info type) consteval {
-        return std::meta::is_complete_type(type) && states(type, ^^thread_bound);
+    push_held_parts(Goal{root}, pending);
+    return first_reached_class(pending, [](Goal goal) consteval {
+        return std::meta::is_complete_type(goal.type) && states(goal.type, ^^thread_bound);
     });
 }
 
@@ -2329,6 +2379,66 @@ consteval void push_held_parts(std::meta::info type, GoalList& pending) {
     if (states(type, ^^synchronized) || states(type, ^^payload_cell)) return true;
     const bool is_borrow = states(type, ^^refers) || states(type, ^^refers_unique) || states(type, ^^refers_deep);
     return is_borrow && !borrow_target_of(type).is_found;
+}
+
+// True when a const object of the complete class gives access that is not const to an
+// object behind it: a part that the class holds by value is a reference, a pointer or a
+// borrow of a target that is not const, or a borrow that names no target.  A borrow of
+// keeps_const_of_target leads nowhere, and a pointer to a function names code.
+// Complexity: linear in the distinct types of the parts that the class holds by value,
+// times the scan of the visited list.
+[[nodiscard]] consteval bool leads_out_of_const(std::meta::info type) {
+    namespace refl = ::foundation::reflect;
+    GoalList pending;
+    GoalList visited;
+    pending.push(Goal{type});
+    while (!pending.is_empty()) {
+        const Goal holder = pending.pop();
+        if (visited.enter(holder) == GoalList::Left::Nothing) continue;
+        for (const refl::TypeNode& part : refl::member_components_of(refl::TypeNode{holder.type, true})) {
+            const std::meta::info element = refl::bare_type(std::meta::remove_all_extents(part.type));
+            const bool is_pointer = std::meta::is_pointer_type(element);
+            if (part.was_reference || is_pointer) {
+                const std::meta::info target = is_pointer ? std::meta::remove_pointer(element) : element;
+                const bool is_const = is_pointer ? std::meta::is_const_type(target) : part.was_const;
+                if (!is_const && !std::meta::is_function_type(target)) return true;
+                continue;
+            }
+            if (!is_class_or_union(element) || keeps_const_of_target(element)) continue;
+            const bool is_borrow =
+                states(element, ^^refers) || states(element, ^^refers_unique) || states(element, ^^refers_deep);
+            if (is_borrow && !borrow_target_of(element).node.was_const) return true;
+            pending.push(Goal{element});
+        }
+    }
+    return false;
+}
+
+// True when a part of the complete class reaches a shared cell (is_shared_cell).
+// Complexity: the walk of first_reached_class.
+[[nodiscard]] consteval bool shows_shared_cell(std::meta::info type) {
+    GoalList pending;
+    push_held_parts(Goal{type}, pending);
+    const std::meta::info cell =
+        first_reached_class(pending, [](Goal goal) consteval { return is_shared_cell(goal.type); });
+    return cell != std::meta::info{};
+}
+
+// True for a shared cell that a body can write through the access of the goal
+// (first_writable_cell).  An access that is not const writes each shared cell.  A const
+// function writes a mutable member, which the walk reaches with the property Send, or an
+// object to which its own object leads (leads_out_of_const).  The bytes of a payload cell
+// lie in the cell itself, so const protects them.  A class that states synchronized{} and
+// shows no cell hides the place that two threads write, as a number that names it does.
+// Such a class, a class that is only declared and a borrow that names no target count as
+// cells that a body can write.  So does a class that states lends_no_wait{}, because a body
+// writes it through const: it adds its progress, or it runs a loop.
+[[nodiscard]] consteval bool is_writable_cell(Goal goal) {
+    if (!is_shared_cell(goal.type)) return false;
+    if (goal.property != Property::Share || !std::meta::is_complete_type(goal.type)) return true;
+    if (states(goal.type, ^^payload_cell)) return false;
+    if (!states(goal.type, ^^synchronized) || states(goal.type, ^^lends_no_wait)) return true;
+    return leads_out_of_const(goal.type) || !shows_shared_cell(goal.type);
 }
 
 // This function has no constant definition, so a call to it stops the constant
@@ -2607,8 +2717,29 @@ enum class NondetTag : unsigned char {
     detail::GoalList pending;
     pending.push(detail::Goal{type});
     return detail::first_reached_class(
-        pending, [](std::meta::info reached) consteval { return detail::is_shared_cell(reached); },
+        pending, [](detail::Goal goal) consteval { return detail::is_shared_cell(goal.type); },
         tag == NondetTag::Absent ? &detail::is_no_wait_class : &detail::passes_none);
+}
+
+// The first class of first_shared_cell that the holder of a value of the type can write,
+// or a null reflection (is_writable_cell).  The type can be a reference, a pointer or a
+// const type, which give the access to their object.  A cell that the value reaches only
+// through const takes no write from its holder, because each door of the base that
+// writes a cell needs an object that is not const, and no code of the tree casts const
+// away.
+//
+// Limit, beside those of first_shared_cell: a number that names an object outside of its
+// class, as an index of a static table does, hides that object.  So a class of the base
+// that names a shared cell by a number states synchronized{} (SlotOffset of
+// foundation/SlotCell.h).  Complexity: the walk of first_reached_class, one time more for
+// each class that states synchronized{} and that the value reaches through const.
+[[nodiscard]] consteval std::meta::info first_writable_cell(std::meta::info type, NondetTag tag) {
+    const ::foundation::reflect::TypeNode root = ::foundation::reflect::node_reached_indirectly(type);
+    detail::GoalList pending;
+    pending.push(detail::Goal{root.type, detail::access_of(root, Property::Send)});
+    return detail::first_reached_class(pending, &detail::is_writable_cell,
+                                       tag == NondetTag::Absent ? &detail::is_no_wait_class : &detail::passes_none,
+                                       detail::ConstPaths::Kept);
 }
 
 // A value of T can move to another thread.

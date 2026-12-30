@@ -293,9 +293,10 @@ static_assert(check_closure(^^CapturesErased, closed_here_policy, "closed here")
 static_assert(check_closure(^^CapturesErased, walk_policy, "walk").is_admitted());
 static_assert(holds_erased_call(^^Erased&) && holds_erased_call(^^CapturesErased) && !holds_erased_call(^^HoldsView));
 
-// Rule 13: at a door that refuses a wait, no field reaches an object that two threads
-// can write.  The route does not matter: a borrow, a borrow that only reads, a pointer, a
-// member at a depth, an owner on the heap, a View, or a class that hides what it reaches.
+// Rule 13: at a door that refuses a wait, no field gives the body a write of an object that
+// two threads can write.  The route does not matter: a borrow, a pointer, a member at a
+// depth, an owner on the heap, a View, or a class that hides what it reaches.  A borrow
+// that only reads passes.
 inline constexpr DoorPolicy in_turn_policy{
     .crossing = Crossing::SameThread, .calls = QttGrade::One, .stores = asked, .waits = SiblingWaits::Refused};
 template <class Body>
@@ -333,10 +334,10 @@ struct ReadsTheDeclaredClass {
     void operator()() const noexcept {}
 };
 static_assert(refusal_in_turn<AddsToCell>() == Refusal::SharedCell);
-static_assert(refusal_in_turn<ReadsOneCell>() == Refusal::SharedCell);
+static_assert(refusal_in_turn<ReadsOneCell>() == Refusal::None);
 static_assert(::foundation::transfer::first_shared_cell(^^Atomic<int>*, ::foundation::transfer::NondetTag::Absent)
               == ^^Atomic<int>);
-static_assert(refusal_in_turn<ReadsPartWithACell>() == Refusal::SharedCell);
+static_assert(refusal_in_turn<ReadsPartWithACell>() == Refusal::None);
 static_assert(refusal_in_turn<OwnsCellOnTheHeap>() == Refusal::SharedCell);
 static_assert(refusal_in_turn<HoldsOptionOfCellRef>() == Refusal::SharedCell);
 static_assert(refusal_in_turn<HoldsCellView>() == Refusal::SharedCell);
@@ -397,17 +398,22 @@ static_assert(refusal_in_turn<ReadsThroughAHolder<PartWithACell>>() == Refusal::
 static_assert(refusal_in_turn<ReadsThroughAHolder<int>>() == Refusal::None);
 static_assert(check_closure(^^AddsProgress, in_turn_with_nondet_policy, "in turn").reason() == Refusal::SharedCell);
 
-// Rule 14: a cell inside an element is shared when each body reads the element, and it is
-// the own cell of a body that writes the element.  A borrow leads each of them to one cell.
+// Rule 14: each body reads an element of an input as const, so only a cell that it can
+// write there counts.  A cell inside an element that one body writes is its own.  A borrow
+// that is not const leads each of them to one cell.
 struct BorrowsACell {
     ::foundation::core::Ref<Atomic<int>, HeldBrand> const cell;
+};
+struct CountsItsReads {
+    mutable Atomic<int> reads{0};
 };
 template <class Element, class Body = AddsProgress>
 consteval bool passes(LentTo bodies, SiblingWaits waits = SiblingWaits::Refused) {
     return check_lent_element(^^Element, bodies, ^^Body, waits, "loop").is_admitted();
 }
 static_assert(passes<float const>(LentTo::EachBody) && passes<View<int const>>(LentTo::EachBody));
-static_assert(!passes<PartWithACell>(LentTo::EachBody) && passes<PartWithACell>(LentTo::OneBody));
+static_assert(passes<PartWithACell>(LentTo::EachBody) && passes<PartWithACell>(LentTo::OneBody));
+static_assert(!passes<CountsItsReads>(LentTo::EachBody) && passes<CountsItsReads>(LentTo::OneBody));
 static_assert(!passes<BorrowsACell>(LentTo::EachBody) && !passes<BorrowsACell>(LentTo::OneBody));
 static_assert(passes<View<int const>>(LentTo::OneBody) && passes<Atomic<int>>(LentTo::OneBody));
 static_assert(passes<AddsProgress>(LentTo::EachBody) && !passes<AddsProgress, ReadsProgress>(LentTo::EachBody));
@@ -429,12 +435,28 @@ struct KeepsTheBorrowInside {
     View<int const> run;
     BorrowsACell inner;
 };
-static_assert(passes<OwnCellAndARun>(LentTo::OneBody) && !passes<OwnCellAndARun>(LentTo::EachBody));
+static_assert(passes<OwnCellAndARun>(LentTo::OneBody) && passes<OwnCellAndARun>(LentTo::EachBody));
 static_assert(passes<::foundation::core::HeapArray<Atomic<int>>>(LentTo::OneBody));
 static_assert(!passes<::foundation::core::HeapArray<Atomic<int>>>(LentTo::EachBody));
 static_assert(!passes<NamesACellByReference>(LentTo::OneBody) && !passes<Atomic<int>*>(LentTo::OneBody));
 static_assert(!passes<KeepsTheBorrowInside>(LentTo::OneBody));
 static_assert(!passes<View<BorrowsACell const>>(LentTo::OneBody) && !passes<Atomic<int>* [2]>(LentTo::OneBody));
+// A const name of a cell passes alone.  Beside written elements that hold a cell, it can
+// name the cell of a sibling, so the pair does not pass.
+struct NamesACellAsConst {
+    ::foundation::core::Ref<Atomic<int> const, HeldBrand> const cell;
+};
+template <class Written, class Reader>
+consteval bool passes_beside(LentTo bodies, SiblingWaits waits = SiblingWaits::Refused) {
+    return check_written_element(^^Written, ^^Reader, bodies, ^^AddsProgress, waits, "loop").is_admitted();
+}
+static_assert(passes<NamesACellAsConst>(LentTo::OneBody) && passes<NamesACellAsConst>(LentTo::EachBody));
+static_assert(passes_beside<int, ReadsOneCell>(LentTo::EachBody) && passes_beside<int, PartWithACell>(LentTo::OneBody));
+static_assert(!passes_beside<PartWithACell, ReadsOneCell>(LentTo::EachBody));
+static_assert(passes_beside<PartWithACell, AddsProgress>(LentTo::EachBody));
+static_assert(!passes_beside<PartWithACell, NamesACellAsConst>(LentTo::OneBody));
+static_assert(passes_beside<PartWithACell, PartWithACell>(LentTo::OneBody));
+static_assert(passes_beside<PartWithACell, ReadsOneCell>(LentTo::EachBody, SiblingWaits::Open));
 // An owner leads where its elements lead, and its own pointer leads nowhere.
 using ::foundation::core::Box;
 using ::foundation::core::HeapArray;
