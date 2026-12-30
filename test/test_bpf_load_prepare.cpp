@@ -158,6 +158,9 @@ void prepare_object(::fixy::TextView name, perf::ObjectBytes bytes, btf::TargetR
         perf::ProgramPlace const program_place{place++};
         ::fixy::Result<perf::PreparedProgram, PrepareRefusal> ready =
             perf::prepare_program(allocation(), model, program_place, kernel, text);
+        // A load asks has_event which program it leaves out.
+        CRUCIBLE_TEST_ASSERT(kTest, perf::has_event(program, kernel)
+                                        == (ready.err() != ::fixy::some(PrepareRefusal::event_absent)));
         if (ready.is_ok()) {
             lines += check_program(model, program_place, std::move(ready).expect("the program is prepared"));
             ++counts.prepared;
@@ -192,6 +195,11 @@ void prepare_object(::fixy::TextView name, perf::ObjectBytes bytes, btf::TargetR
     counts.lines += lines;
 }
 
+// The tracing programs of the embedded objects: 13 of the sense hub, one of
+// sched_tp_btf and two of syscall_tp_btf.  The fixed records hold no raw tracepoint, so
+// each of them is refused.
+constexpr std::size_t kTracingPrograms = 13 + 1 + 2;
+
 // Each program has a prepared form, or the refusal of the part that the fixed
 // records lack.
 void test_prepares_each_program() {
@@ -203,7 +211,7 @@ void test_prepares_each_program() {
     };
     ::crucible::test::for_each_perf_object(visit);
     ::crucible::test::for_each_stub_object(visit);
-    CRUCIBLE_TEST_ASSERT(kTest, counts.with_no_event == 3 && counts.with_no_variable == 1);
+    CRUCIBLE_TEST_ASSERT(kTest, counts.with_no_event == kTracingPrograms && counts.with_no_variable == 1);
     CRUCIBLE_TEST_ASSERT(kTest, counts.prepared != 0 && counts.lines != 0);
     ::fixy::check::pass(kTest, "  test_prepares_each_program: {} programs with {} lines, {} with no event\n",
                         counts.prepared, counts.lines, counts.with_no_event);
@@ -221,6 +229,22 @@ void test_prepares_each_program() {
     builder.member(builder.name("pid"), integer, 32 * 8);
     ::crucible::test::BtfBlob const blob = builder.bytes();
     return records_of(blob);
+}
+
+// A kernel that has one raw tracepoint of the hub and lacks the others.  The load of
+// the hub leaves out only the programs of the others, so one absent event does not
+// refuse the hub.
+void test_leaves_out_only_the_absent_events() {
+    btf::TargetRecords const kernel = task_records(4);
+    perf::ObjectModel const model = model_of("sense_hub", perf::sense_hub_bpf_object());
+    std::size_t left_out = 0;
+    for (perf::ObjectProgram const& program : model.programs) {
+        bool const is_present = program.type != bpf::ProgramType::tracing || program.event.view() == "sched_switch";
+        CRUCIBLE_TEST_ASSERT(kTest, perf::has_event(program, kernel) == is_present);
+        left_out += is_present ? 0U : 1U;
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, left_out == 12);
+    ::fixy::check::pass(kTest, "  test_leaves_out_only_the_absent_events: PASSED\n");
 }
 
 // The first program of the object of name with the records kernel must give
@@ -478,6 +502,7 @@ void test_refuses_a_sense_with_no_process() {
 int main() {
     ::fixy::report(::fixy::Sink::Out, "test_bpf_load_prepare:\n");
     test_prepares_each_program();
+    test_leaves_out_only_the_absent_events();
     test_names_the_field_of_a_refusal();
     test_refuses_a_record_between_instructions();
     test_needs_the_release_of_the_index();

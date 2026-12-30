@@ -149,6 +149,10 @@ struct PreparedProgram final {
     ::fixy::btf::TypeId event{0};
 };
 
+// True when a kernel with the type records kernel has the raw tracepoint of a tracing
+// program, and for a program of each other type, which names no type of the kernel.
+[[nodiscard]] bool has_event(ObjectProgram const& program, ::fixy::btf::TargetRecords const& kernel) noexcept;
+
 // The program at place of model for a kernel with the type records kernel.  A
 // refusal writes its reason into text.  Complexity: linear in the instructions
 // and in the records of the section, and for each relocation logarithmic in the

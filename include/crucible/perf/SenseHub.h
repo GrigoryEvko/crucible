@@ -157,8 +157,8 @@ public:
     void counters_view(this SenseHub const&& self, ::foundation::effects::cap::Nondet nondet) =
         delete("the words borrow the mapping of the hub, which a temporary hub ends");
 
-    // An unattachable tracepoint drops one program silently, so these
-    // two counts report how much of the map is live.
+    // A tracepoint or a raw tracepoint that the kernel lacks drops one program
+    // silently, so these two counts report how much of the map is live.
     [[nodiscard]] ::fixy::Refined<::fixy::bounded_above<64>, std::size_t> attached_programs() const noexcept;
 
     // A load with the reports each_step of its LoadOptions names the

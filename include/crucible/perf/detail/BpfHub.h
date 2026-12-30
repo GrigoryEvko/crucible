@@ -300,8 +300,10 @@ public:
                            [](ProgramPlace, ObjectProgram const&) noexcept { return true; });
     }
 
-    // The load as above, with no program whose tracepoint the kernel lacks.  The
-    // probe reads beneath the sys root of roots.
+    // The load as above, with no program whose tracepoint or raw tracepoint the kernel
+    // lacks.  The probe of a tracepoint reads beneath the sys root of roots, and the
+    // one of a raw tracepoint reads the type records of the kernel.  Records that did
+    // not read leave no program out, so the load refuses them with their own step.
     template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsFacadeLoad<Ctx>
     [[nodiscard]] bool open_and_load(Ctx const& ctx, ::foundation::os::RootSetRef const& roots, LoadFacts const& facts,
@@ -316,12 +318,17 @@ public:
                                     },
                                     []() noexcept { return ::fixy::Option<::fixy::perf::TracepointId>{}; }));
         }
-        return load_model_(
-            ctx, facts, spec, std::move(model),
-            [&tracepoints = std::as_const(tracepoints_)](ProgramPlace place, ObjectProgram const& program) noexcept {
-                return program.type != ::fixy::bpf::ProgramType::tracepoint
-                    || tracepoint_in_(tracepoints, place).is_some();
-            });
+        return load_model_(ctx, facts, spec, std::move(model),
+                           [&tracepoints = std::as_const(tracepoints_),
+                            &kernel = *facts.kernel](ProgramPlace place, ObjectProgram const& program) noexcept {
+                               if (program.type == ::fixy::bpf::ProgramType::tracepoint)
+                                   return tracepoint_in_(tracepoints, place).is_some();
+                               return kernel.match(
+                                   [&program](::fixy::btf::TargetRecords const& records) noexcept {
+                                       return has_event(program, records);
+                                   },
+                                   [](::fixy::btf::KernelRecordsError const&) noexcept { return true; });
+                           });
     }
 
     // Records the outcome of one attach.  True means that the object keeps the

@@ -8,6 +8,8 @@
 //   1. The process makes kEvents events, and the count grows by at least kEvents.
 //   2. A child makes kEvents events, and the count grows by the few events of the
 //      wait of the process alone.
+// The scheduler programs of the hub get one comparison more: their switches and their CPU
+// time against the ones that the kernel keeps.
 // A busy host cannot disturb either bound.  Each event is a system call, a read or
 // a switch of the process itself, so other work adds nothing to the count.  A sleep
 // whose timer ends before the thread leaves its CPU makes no switch.  So the test
@@ -211,6 +213,75 @@ void test_counts_its_process(ObjectCount const& row, perf::ObjectBytes bytes, pe
     CRUCIBLE_TEST_ASSERT(kTest, of_the_child < kMostEventsOfAWait);
 }
 
+// The CPU time that this process used, in nanoseconds.  The read settles the time of the
+// running thread first, so the scheduler program gets it before the read returns.
+[[nodiscard]] std::uint64_t read_cpu_time() noexcept {
+    auto const clock = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::ProcessCpu>(kTest);
+    return clock.read(::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(kTest))
+        .expect("the host gives the CPU clock of a process")
+        .peek();
+}
+
+// Computes until this process used nanoseconds more of CPU time.
+void burn_cpu_time(std::uint64_t nanoseconds) noexcept {
+    std::uint64_t const end = read_cpu_time() + nanoseconds;
+    while (read_cpu_time() < end) {}
+}
+
+// The scheduler counts of the hub agree with the ones that the kernel keeps for the
+// thread and for the process.  A hub count can hold a few events more, because the reads
+// of the kernel lie inside the reads of the hub.  The time of a child is no time of this
+// process, and its switches and wakeups are none of this thread.
+void test_scheduler_counts_agree_with_the_kernel(perf::LoadFacts const& facts) noexcept {
+    constexpr std::uint64_t kBurn = 100000000;
+    ::foundation::os::RootSet const roots = ::fixy::fs::mint_root_set(kStartup, ::fixy::fs::RootPlan{});
+    perf::LoadSpec const spec{.facade = "the scheduler counts",
+                              .bytecode = perf::sense_hub_bpf_object(),
+                              .attach_advice = "no program attached"};
+    perf::BpfObject<64> object{};
+    CRUCIBLE_TEST_ASSERT(kTest, object.load(kStartup, roots.ref(), facts, spec));
+    perf::ReadOnlyMapping<WatchedCountTag> const mapped =
+        perf::map_array<WatchedCountTag>(
+            kStartup, object, spec, "counters",
+            ::fixy::ByteCount{std::size_t{crucible::perf::NUM_COUNTERS} * sizeof(std::uint64_t)})
+            .expect("the map of the counters maps");
+    auto const count_of_hub = [&mapped](crucible::perf::Idx counter) noexcept {
+        return read_count(mapped, std::size_t{counter} * sizeof(std::uint64_t));
+    };
+
+    std::uint64_t const hub_switches = count_of_hub(crucible::perf::SCHED_CTX_VOL);
+    std::uint64_t const hub_wakeups = count_of_hub(crucible::perf::WAKEUPS_RECEIVED);
+    std::uint64_t const kernel_switches = read_voluntary_switches();
+    make_events(Events::voluntary_switches);
+    std::uint64_t const of_the_kernel = read_voluntary_switches() - kernel_switches;
+    std::uint64_t const of_the_hub = count_of_hub(crucible::perf::SCHED_CTX_VOL) - hub_switches;
+    std::uint64_t const wakeups = count_of_hub(crucible::perf::WAKEUPS_RECEIVED) - hub_wakeups;
+    ::fixy::report(::fixy::Sink::Out, "  {} voluntary switches of the hub, {} of the kernel, {} wakeups\n", of_the_hub,
+                   of_the_kernel, wakeups);
+    CRUCIBLE_TEST_ASSERT(kTest, of_the_hub >= of_the_kernel && of_the_hub - of_the_kernel < kMostEventsOfAWait);
+    CRUCIBLE_TEST_ASSERT(kTest, wakeups >= kEvents);
+
+    static_cast<void>(read_cpu_time());
+    std::uint64_t const hub_time = count_of_hub(crucible::perf::SCHED_RUNTIME_NS);
+    std::uint64_t const kernel_time = read_cpu_time();
+    burn_cpu_time(kBurn);
+    std::uint64_t const time_of_the_kernel = read_cpu_time() - kernel_time;
+    std::uint64_t const time_of_the_hub = count_of_hub(crucible::perf::SCHED_RUNTIME_NS) - hub_time;
+    ::fixy::report(::fixy::Sink::Out, "  {} ns of CPU time of the hub, {} of the kernel\n", time_of_the_hub,
+                   time_of_the_kernel);
+    CRUCIBLE_TEST_ASSERT(kTest, time_of_the_hub >= time_of_the_kernel - time_of_the_kernel / 100);
+    CRUCIBLE_TEST_ASSERT(kTest, time_of_the_hub <= time_of_the_kernel + time_of_the_kernel / 100);
+
+    std::uint64_t const before_child = count_of_hub(crucible::perf::SCHED_RUNTIME_NS);
+    auto child = ::fixy::process::spawn_child(kTest, []() noexcept { burn_cpu_time(kBurn); });
+    ::fixy::process::ChildReport const report =
+        ::fixy::process::wait(std::move(child).expect("the child starts")).expect("the child ends");
+    static_cast<void>(read_cpu_time());
+    std::uint64_t const beside_the_child = count_of_hub(crucible::perf::SCHED_RUNTIME_NS) - before_child;
+    CRUCIBLE_TEST_ASSERT(kTest, report.is_exit_with(0));
+    CRUCIBLE_TEST_ASSERT(kTest, beside_the_child < kBurn / 2);
+}
+
 }  // namespace
 
 int main() {
@@ -229,6 +300,7 @@ int main() {
             test_counts_its_process(row, bytes, facts);
         });
         CRUCIBLE_TEST_ASSERT(kTest, watching == kCounts.size());
+        test_scheduler_counts_agree_with_the_kernel(facts);
     });
     ::fixy::check::pass(kTest, "test_bpf_watched_process: all PASSED\n");
     return 0;

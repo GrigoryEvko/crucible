@@ -159,6 +159,23 @@ static __always_inline bool is_target(void) {
 static __always_inline __u32 get_tid(void) { return (__u32)bpf_get_current_pid_tgid(); }
 
 /*
+ * A load of a field through a pointer that a raw tracepoint (tp_btf) hands
+ * over.  The verifier knows the type of such a pointer, so the program loads
+ * from it with no call of a helper.  The offset relocates at the load of the
+ * program, as the one of BPF_CORE_READ does.
+ */
+#define TRUSTED_READ(src, field) (*__builtin_preserve_access_index(&(src)->field))
+
+/*
+ * True when task is a thread of the target process.  A raw tracepoint of the
+ * scheduler runs for each task of the host.  This test is one load, so a
+ * program does it before each other work.
+ */
+static __always_inline bool is_target_task(struct task_struct* task) {
+    return target_tgid != 0 && (__u32)TRUSTED_READ(task, tgid) == target_tgid;
+}
+
+/*
  * The state that the sched_switch tracepoint gives for an outgoing task when
  * __schedule runs in its preempt mode: TASK_REPORT_MAX of the kernel, which
  * is TASK_REPORT_IDLE << 1, that is 0x80 << 1 = 0x100.

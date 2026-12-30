@@ -183,24 +183,34 @@ copy_records(Alloc alloc, ObjectModel const& model, ObjectProgram const& program
 }
 
 // The type in kernel of the event of program: the alias btf_trace_EVENT of a
-// tracing program, and void for each other program.
-[[nodiscard]] ::fixy::Result<btf::TypeId, PrepareRefusal>
-find_event(ObjectProgram const& program, btf::TargetRecords const& kernel, PrepareText& text) noexcept {
-    if (program.type != bpf::ProgramType::tracing) return btf::TypeId{0};
+// tracing program, and void for each other program.  A tracing program whose event
+// the kernel lacks gives no value.
+[[nodiscard]] ::fixy::Option<btf::TypeId> event_type_of(ObjectProgram const& program,
+                                                        btf::TargetRecords const& kernel) noexcept {
+    if (program.type != bpf::ProgramType::tracing) return ::fixy::some(btf::TypeId{0});
     constexpr ::fixy::TextView kPrefix = "btf_trace_";
     ::fixy::FixedText<kPrefix.size() + sizeof(ModelName)> name{};
     bool const is_whole = name.append(kPrefix).is_ok() && name.append(program.event.view()).is_ok();
-    btf::TypeId const event =
-        is_whole ? kernel.find(btf::Kind::type_alias, name.view()).value_or(btf::TypeId{0}) : btf::TypeId{0};
-    if (event == btf::TypeId{0}) {
+    if (!is_whole) return ::fixy::none;
+    return kernel.find(btf::Kind::type_alias, name.view());
+}
+
+// The type of event_type_of, or a refusal with its reason in text.
+[[nodiscard]] ::fixy::Result<btf::TypeId, PrepareRefusal>
+find_event(ObjectProgram const& program, btf::TargetRecords const& kernel, PrepareText& text) noexcept {
+    ::fixy::Option<btf::TypeId> event = event_type_of(program, kernel);
+    if (event.is_none()) {
         static_cast<void>(
             ::fixy::format(text, "{}: the kernel has no raw tracepoint {}", program.name.view(), program.event.view()));
-        return ::fixy::err(PrepareRefusal::event_absent);
     }
-    return event;
+    return std::move(event).ok_or(PrepareRefusal::event_absent);
 }
 
 }  // namespace
+
+bool has_event(ObjectProgram const& program, btf::TargetRecords const& kernel) noexcept {
+    return event_type_of(program, kernel).is_some();
+}
 
 ::fixy::Result<PreparedProgram, PrepareRefusal> prepare_program(::foundation::effects::Alloc alloc,
                                                                 ObjectModel const& model, ProgramPlace place,

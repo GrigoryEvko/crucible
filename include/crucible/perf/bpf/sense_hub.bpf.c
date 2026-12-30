@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause */
-/* target_tgid, is_target(), get_tid() and is_involuntary_switch() come from
- * the included header. */
+/* target_tgid, is_target(), is_target_task(), get_tid() and TRUSTED_READ() come
+ * from the included header. */
 #include "common.h"
 
 #define AF_INET 2
@@ -334,60 +334,6 @@ static __always_inline void note_map_full(void) { counter_add(MAP_FULL_DROPS, 1)
  * takes it and reads through BPF_CORE_READ so that the offsets relocate at
  * load time.
  */
-
-/* sched/sched_waking */
-struct sense_sched_waking_ctx {
-    __u16 common_type;
-    __u8 common_flags;
-    __u8 common_preempt_count;
-    __s32 common_pid;
-    char comm[16]; /* offset 8 */
-    __s32 pid; /* offset 24 */
-    __s32 prio; /* offset 28 */
-    __s32 target_cpu; /* offset 32 */
-};
-
-/* sched/sched_process_exit */
-struct sense_sched_exit_ctx {
-    __u16 common_type;
-    __u8 common_flags;
-    __u8 common_preempt_count;
-    __s32 common_pid;
-    char comm[16]; /* offset 8 */
-    __s32 pid; /* offset 24 */
-    __s32 prio; /* offset 28 */
-    __u8 group_dead; /* offset 32 */
-};
-
-/* power/cpu_frequency */
-struct sense_cpu_freq_ctx {
-    __u16 common_type;
-    __u8 common_flags;
-    __u8 common_preempt_count;
-    __s32 common_pid;
-    __u32 state; /* offset 8: frequency in KHz */
-    __u32 cpu_id; /* offset 12 */
-};
-
-/* lock/contention_begin */
-struct sense_lock_begin_ctx {
-    __u16 common_type;
-    __u8 common_flags;
-    __u8 common_preempt_count;
-    __s32 common_pid;
-    __u64 lock_addr; /* offset 8 */
-    __u32 flags; /* offset 16 */
-};
-
-/* lock/contention_end */
-struct sense_lock_end_ctx {
-    __u16 common_type;
-    __u8 common_flags;
-    __u8 common_preempt_count;
-    __s32 common_pid;
-    __u64 lock_addr; /* offset 8 */
-    __s32 ret; /* offset 16 */
-};
 
 /* vmscan/mm_vmscan_direct_reclaim_end */
 struct sense_reclaim_end_ctx {
@@ -953,28 +899,51 @@ int sense_extfrag(struct sense_extfrag_ctx* ctx) {
 }
 
 /*
- * This one runs for every switch on the host, not only for the target. The
- * two map lookups are the filter. A separate flag saying the tid map is
- * populated would gate them earlier, but it would also open a window where
- * the flag and the map disagree.
+ * The programs of the scheduler, of the locks and of the softirqs are raw
+ * tracepoints (tp_btf). The context is the array of the arguments of the
+ * tracepoint, and each comment names the slots that the program reads.
+ *
+ * The end of a tracepoint program waits for the kernel one time for each program,
+ * and the end of a raw one does not. So the hub ends faster. The kernel also skips
+ * a tracepoint program while any other BPF program runs on the CPU, and a raw one
+ * only while the same program runs there. So a raw program misses fewer events.
  */
-SEC("tracepoint/sched/sched_switch")
-int sense_sched_switch(struct trace_event_raw_sched_switch* ctx) {
-    __u64 now = bpf_ktime_get_ns();
-    __u32 prev_pid = ctx->prev_pid;
-    __u32 next_pid = ctx->next_pid;
 
-    __u8* is_prev = bpf_map_lookup_elem(&our_tids, &prev_pid);
+/* The entry of task in our_tids, or NULL. The process comes first, because a task
+ * of another process then costs one load and no lookup. The result is the entry
+ * and no bool: the compiler computes a bool from the pointer with arithmetic,
+ * which the verifier refuses. So a caller tests each entry with an if. */
+static __always_inline __u8* find_our_thread(struct task_struct* task) {
+    if (!is_target_task(task)) return NULL;
+    __u32 pid = TRUSTED_READ(task, pid);
+    return bpf_map_lookup_elem(&our_tids, &pid);
+}
+
+/*
+ * This one runs for every switch on the host, not only for the target, and the
+ * two tests of the tasks are the filter. Slot 0 is the preempt flag, slot 1 the
+ * outgoing task, slot 2 the incoming task and slot 3 the state of the outgoing
+ * one. The kernel counts a switch in nivcsw of the task when the flag is set or
+ * the state is 0, and in nvcsw otherwise. The same rule stands here. A kernel
+ * whose tracepoint has no slot 3 refuses the program, and with it the hub.
+ */
+SEC("tp_btf/sched_switch")
+int sense_sched_switch(__u64* ctx) {
+    struct task_struct* prev = (struct task_struct*)ctx[1];
+    struct task_struct* next = (struct task_struct*)ctx[2];
+    if (!is_target_task(prev) && !is_target_task(next)) return 0;
+
+    __u64 now = bpf_ktime_get_ns();
+    __u8* is_prev = find_our_thread(prev);
     if (is_prev) {
-        if (is_involuntary_switch(ctx->prev_state))
-            counter_add(SCHED_CTX_INVOL, 1);
-        else
-            counter_add(SCHED_CTX_VOL, 1);
+        bool is_involuntary = (__u8)ctx[0] != 0 || (__u32)ctx[3] == 0;
+        counter_add(is_involuntary ? SCHED_CTX_INVOL : SCHED_CTX_VOL, 1);
+        __u32 prev_pid = TRUSTED_READ(prev, pid);
         if (bpf_map_update_elem(&switch_ts, &prev_pid, &now, BPF_ANY) != 0) note_map_full();
     }
-
-    __u8* is_next = bpf_map_lookup_elem(&our_tids, &next_pid);
+    __u8* is_next = find_our_thread(next);
     if (is_next) {
+        __u32 next_pid = TRUSTED_READ(next, pid);
         __u64* ts = bpf_map_lookup_elem(&switch_ts, &next_pid);
         if (ts && *ts > 0) {
             counter_add(SCHED_WAIT_NS, now - *ts);
@@ -985,85 +954,76 @@ int sense_sched_switch(struct trace_event_raw_sched_switch* ctx) {
     return 0;
 }
 
-SEC("tracepoint/sched/sched_migrate_task")
-int sense_migrate(struct trace_event_raw_sched_migrate_task* ctx) {
-    __u32 pid = ctx->pid;
-    __u8* is_ours = bpf_map_lookup_elem(&our_tids, &pid);
-    if (is_ours) counter_add(SCHED_MIGRATIONS, 1);
+/* Slot 0 is the task that moves. */
+SEC("tp_btf/sched_migrate_task")
+int sense_migrate(__u64* ctx) {
+    if (find_our_thread((struct task_struct*)ctx[0])) counter_add(SCHED_MIGRATIONS, 1);
     return 0;
 }
 
-SEC("tracepoint/sched/sched_stat_runtime")
-int sense_runtime(struct trace_event_raw_sched_stat_runtime* ctx) {
-    if (!is_target()) return 0;
-    counter_add(SCHED_RUNTIME_NS, ctx->runtime);
+/* Slot 0 is the task that ran and slot 1 its time in nanoseconds. A CPU can
+ * settle the time of a task of another CPU, so the program tests the task of
+ * the slot and not the current one. */
+SEC("tp_btf/sched_stat_runtime")
+int sense_runtime(__u64* ctx) {
+    if (is_target_task((struct task_struct*)ctx[0])) counter_add(SCHED_RUNTIME_NS, ctx[1]);
     return 0;
 }
 
 /*
  * The three handlers below stay silent unless the kernel is built with
- * CONFIG_SCHEDSTATS and sched_schedstats is on at run time. They take the
- * kernel's own context type and read through BPF_CORE_READ, so a field
- * reordering relocates rather than corrupting the read.
+ * CONFIG_SCHEDSTATS and sched_schedstats is on at run time. Slot 0 is the task
+ * and slot 1 the delay in nanoseconds.
  */
 
-SEC("tracepoint/sched/sched_stat_sleep")
-int sense_stat_sleep(struct trace_event_raw_sched_stat_template* ctx) {
-    __u32 pid = (__u32)BPF_CORE_READ(ctx, pid);
-    __u8* is_ours = bpf_map_lookup_elem(&our_tids, &pid);
-    if (is_ours) counter_add(SCHED_SLEEP_NS, BPF_CORE_READ(ctx, delay));
+SEC("tp_btf/sched_stat_sleep")
+int sense_stat_sleep(__u64* ctx) {
+    if (find_our_thread((struct task_struct*)ctx[0])) counter_add(SCHED_SLEEP_NS, ctx[1]);
     return 0;
 }
 
-SEC("tracepoint/sched/sched_stat_iowait")
-int sense_stat_iowait(struct trace_event_raw_sched_stat_template* ctx) {
-    __u32 pid = (__u32)BPF_CORE_READ(ctx, pid);
-    __u8* is_ours = bpf_map_lookup_elem(&our_tids, &pid);
-    if (is_ours) counter_add(SCHED_IOWAIT_NS, BPF_CORE_READ(ctx, delay));
+SEC("tp_btf/sched_stat_iowait")
+int sense_stat_iowait(__u64* ctx) {
+    if (find_our_thread((struct task_struct*)ctx[0])) counter_add(SCHED_IOWAIT_NS, ctx[1]);
     return 0;
 }
 
-SEC("tracepoint/sched/sched_stat_blocked")
-int sense_stat_blocked(struct trace_event_raw_sched_stat_template* ctx) {
-    __u32 pid = (__u32)BPF_CORE_READ(ctx, pid);
-    __u8* is_ours = bpf_map_lookup_elem(&our_tids, &pid);
-    if (is_ours) counter_add(SCHED_BLOCKED_NS, BPF_CORE_READ(ctx, delay));
+SEC("tp_btf/sched_stat_blocked")
+int sense_stat_blocked(__u64* ctx) {
+    if (find_our_thread((struct task_struct*)ctx[0])) counter_add(SCHED_BLOCKED_NS, ctx[1]);
     return 0;
 }
 
-SEC("tracepoint/sched/sched_waking")
-int sense_waking(struct sense_sched_waking_ctx* ctx) {
-    __u32 wakee = (__u32)ctx->pid;
+/* Slot 0 is the task that wakes. The current task wakes it. */
+SEC("tp_btf/sched_waking")
+int sense_waking(__u64* ctx) {
+    if (find_our_thread((struct task_struct*)ctx[0])) counter_add(WAKEUPS_RECEIVED, 1);
+
+    if (!is_target()) return 0;
     __u32 waker = get_tid();
-
-    __u8* wakee_ours = bpf_map_lookup_elem(&our_tids, &wakee);
-    if (wakee_ours) counter_add(WAKEUPS_RECEIVED, 1);
-
-    __u8* waker_ours = bpf_map_lookup_elem(&our_tids, &waker);
-    if (waker_ours) counter_add(WAKEUPS_SENT, 1);
-
+    if (bpf_map_lookup_elem(&our_tids, &waker)) counter_add(WAKEUPS_SENT, 1);
     return 0;
 }
 
-SEC("tracepoint/sched/sched_process_exit")
-int sense_process_exit(struct sense_sched_exit_ctx* ctx) {
-    __u32 pid = (__u32)ctx->pid;
-    __u8* is_ours = bpf_map_lookup_elem(&our_tids, &pid);
-    if (is_ours) {
-        counter_add(THREADS_EXITED, 1);
-        bpf_map_delete_elem(&our_tids, &pid);
-        bpf_map_delete_elem(&switch_ts, &pid);
-        bpf_map_delete_elem(&futex_ts, &pid);
-        bpf_map_delete_elem(&lock_ts, &pid);
-        bpf_map_delete_elem(&reclaim_ts, &pid);
-    }
+/* Slot 0 is the task that ends. */
+SEC("tp_btf/sched_process_exit")
+int sense_process_exit(__u64* ctx) {
+    struct task_struct* task = (struct task_struct*)ctx[0];
+    if (!find_our_thread(task)) return 0;
+    __u32 pid = TRUSTED_READ(task, pid);
+    counter_add(THREADS_EXITED, 1);
+    bpf_map_delete_elem(&our_tids, &pid);
+    bpf_map_delete_elem(&switch_ts, &pid);
+    bpf_map_delete_elem(&futex_ts, &pid);
+    bpf_map_delete_elem(&lock_ts, &pid);
+    bpf_map_delete_elem(&reclaim_ts, &pid);
     return 0;
 }
 
 /* Not filtered to the target. A frequency change moves the clock for every
  * task on that CPU. */
-SEC("tracepoint/power/cpu_frequency")
-int sense_cpu_freq(struct sense_cpu_freq_ctx* ctx) {
+SEC("tp_btf/cpu_frequency")
+int sense_cpu_freq(__u64* ctx) {
     counter_add(CPU_FREQ_CHANGES, 1);
     return 0;
 }
@@ -1101,8 +1061,8 @@ int sense_futex_exit(struct trace_event_raw_sys_exit* ctx) {
     return 0;
 }
 
-SEC("tracepoint/lock/contention_begin")
-int sense_lock_begin(struct sense_lock_begin_ctx* ctx) {
+SEC("tp_btf/contention_begin")
+int sense_lock_begin(__u64* ctx) {
     if (!is_target()) return 0;
     __u32 tid = get_tid();
     __u64 ts = bpf_ktime_get_ns();
@@ -1110,8 +1070,8 @@ int sense_lock_begin(struct sense_lock_begin_ctx* ctx) {
     return 0;
 }
 
-SEC("tracepoint/lock/contention_end")
-int sense_lock_end(struct sense_lock_end_ctx* ctx) {
+SEC("tp_btf/contention_end")
+int sense_lock_end(__u64* ctx) {
     if (!is_target()) return 0;
     __u64 now = bpf_ktime_get_ns();
     __u32 tid = get_tid();
@@ -1130,21 +1090,21 @@ int sense_lock_end(struct sense_lock_end_ctx* ctx) {
  * when the interrupt arrived, so bpf_get_current_pid_tgid() names that task
  * and not the owner of the work. Filtering on it here would be wrong, and
  * SOFTIRQ_STOLEN_NS is a per-CPU total summed across CPUs rather than a
- * per-process figure.
+ * per-process figure. Slot 0 is the vector.
  */
 
-SEC("tracepoint/irq/softirq_entry")
-int sense_softirq_entry(struct trace_event_raw_softirq* ctx) {
-    __u32 vec = BPF_CORE_READ(ctx, vec);
+SEC("tp_btf/softirq_entry")
+int sense_softirq_entry(__u64* ctx) {
+    __u32 vec = (__u32)ctx[0];
     if (vec >= 10) return 0; /* the kernel defines NR_SOFTIRQS vectors */
     __u64 ts = bpf_ktime_get_ns();
     if (bpf_map_update_elem(&softirq_ts, &vec, &ts, BPF_ANY) != 0) note_map_full();
     return 0;
 }
 
-SEC("tracepoint/irq/softirq_exit")
-int sense_softirq_exit(struct trace_event_raw_softirq* ctx) {
-    __u32 vec = BPF_CORE_READ(ctx, vec);
+SEC("tp_btf/softirq_exit")
+int sense_softirq_exit(__u64* ctx) {
+    __u32 vec = (__u32)ctx[0];
     if (vec >= 10) return 0;
     __u64 now = bpf_ktime_get_ns();
     __u64* start = bpf_map_lookup_elem(&softirq_ts, &vec);
