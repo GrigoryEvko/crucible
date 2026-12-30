@@ -91,6 +91,13 @@ static_assert(std::is_nothrow_move_constructible_v<Plain::ConsumerPosition>
 static_assert(!std::is_move_constructible_v<Plain::DeferredPosition>
               && !std::is_copy_constructible_v<Plain::DeferredPosition>);
 
+// The first member of a position that defers is the kind of its consumer, which no pop stores, and
+// each other member stands after the first 8 bytes.  A holder keeps the words that each pop loads
+// in the first 8 bytes of their lines (the start of a position).
+using ::foundation::core::detail::member_offset_at;
+static_assert(member_offset_at(^^Plain::DeferredPosition, 0) == 0 && member_offset_at(^^Plain::DeferredPosition, 1) == 8
+              && sizeof(Plain::DeferredPosition) <= 64);
+
 // No static object holds a position with which a consumer pops, and the producer
 // position can stand there (the pop inside a visit).
 using ::foundation::core::states_mark;

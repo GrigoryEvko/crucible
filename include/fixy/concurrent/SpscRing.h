@@ -84,9 +84,10 @@
 //   the throughput in one L3 cache by approximately 14%.
 //
 // Deferred tail
-//   try_pop_deferred_proven moves only the own tail of a DeferredPosition, and
-//   it counts its pops there.  The pop that makes the count reach or pass its
-//   Interval publishes the tail with one release store, and publish_tail_proven
+//   try_pop_deferred_proven moves only the own tail of a DeferredPosition.  The
+//   position also keeps the tail of the last publish, so the distance of the two
+//   is the count of the deferred pops.  The pop that makes the count reach or pass
+//   its Interval publishes the tail with one release store, and publish_tail_proven
 //   publishes it at any time.  The producer sees the free cells of a pop only
 //   after the publish of the tail.  When the ring is full, a pop with a publish
 //   moves the line of the tail two times, and the push after it reads that line
@@ -105,6 +106,27 @@
 //   It takes the items that the cached head shows, and it reads the head only
 //   when the cached head shows no item.  So a row of batches reads the head one
 //   time for all the items that one read found.
+//
+//   A pop with no publish stores one word, its own tail.  A count that each pop raises is a
+//   load, a step and a store of one word, and each pop then waits for the store of the pop
+//   before it.  So no holder of a DeferredPosition counts pops in a word of its own: it keeps
+//   the position of a start, and it takes the distance (next_position_proven).  A merge of seven
+//   producers in one L3 group of an EPYC 9754 gives 480 million items a second in that form, and
+//   430 million with two such counts.
+//
+// Start of a position
+//   The core compares the low 12 bits of the address of a load with those of the stores before
+//   it.  When they are equal, the load waits, also when the two addresses lie in two pages.  A
+//   deferred pop stores words of its position, and the next pop loads the words of its holder,
+//   such as the cursor of a merge.  Such words stand at the start of their lines, and a holder on
+//   the stack lies at another place in each run.  With the own tail at the start of the position,
+//   21 of 100 runs of a merge of seven producers had such a pair.  They lost 3 to 5 %, and five of
+//   them lost 17 to 40 %.  No other run lost so much.
+//
+//   So the first word of a DeferredPosition is one that no pop stores, and a holder keeps the
+//   words that each pop loads in the first 8 bytes of their lines.  No load and no store of the
+//   two then have the same low bits, wherever the two objects lie.  In that form, 44 of 200 runs
+//   had the two objects at such places, and they lost nothing.
 //
 // Rest of a stream
 //   A consumer that is faster than its producer uses up its cached head again and again.
@@ -480,17 +502,23 @@ public:
     // (the pop inside a visit).
     class[[= ::foundation::transfer::not_shareable{}]][[= ::foundation::core::loan_key_mark{}]] DeferredPosition final
         : ::foundation::Pinned<DeferredPosition> {
+        // The first word of the position is the one that no pop stores (the start of a position).
+        ConsumerReads const reads_ = ConsumerReads::some_rings;
         ::fixy::WideMonotonic<Capacity> own_tail_ = ::fixy::mint_wide_monotonic<Capacity>();
         ::fixy::Monotonic<std::uint64_t> cached_head_ = ::fixy::mint_monotonic<std::uint64_t>(0);
-        std::uint64_t deferred_pops_ = 0;
+        // The tail of the last publish.
+        ::fixy::Monotonic<std::uint64_t> published_tail_ = ::fixy::mint_monotonic<std::uint64_t>(0);
         // The stream of the consumer in one word, so a reload has one test for all of it (the rest
         // of a stream).  The low half has the pauses before the next reload.  The high half has
         // the count of the long reloads since the last wait, up to runs_before_a_rest.  The word is
         // zero for a consumer that waits and for one that reads some rings.
         std::uint64_t stream_ = 0;
-        ConsumerReads const reads_ = ConsumerReads::some_rings;
         friend class SpscRing;
 
+        // True when a pop moved the own tail since the last publish.
+        [[nodiscard, gnu::always_inline]] bool has_deferred_pops_() const noexcept {
+            return own_tail_.get() != published_tail_.get();
+        }
         [[nodiscard, gnu::always_inline]] std::uint32_t rest_pauses_() const noexcept {
             return ::foundation::core::wrapping_narrow<std::uint32_t>(stream_);
         }
@@ -595,11 +623,10 @@ public:
     // the producer waits for at most Interval - 1 pops that the consumer
     // took.  A count passes Interval only after pops with a larger Interval.
     // An Interval of 1 publishes at each pop, as try_pop_proven does.  Each
-    // publish stores the tail from the copy and the count, and it loads
-    // nothing from the published tail.  The reload of the head is in line,
-    // with no branch hint, as in try_pop_proven (the reloads).  With a Rest of
-    // one ring, the consumer of this ring alone rests before it in a stream (the
-    // rest of a stream).
+    // publish stores the tail from the copy, and it loads nothing from the
+    // published tail.  The reload of the head is in line, with no branch hint,
+    // as in try_pop_proven (the reloads).  With a Rest of one ring, the consumer
+    // of this ring alone rests before it in a stream (the rest of a stream).
     template <std::size_t Interval, StreamRest Rest = StreamRest::never>
     [[nodiscard]] CRUCIBLE_HOT ::foundation::core::Option<T> try_pop_deferred_proven(consumer_proof const& /*proof*/,
                                                                                      DeferredPosition& own) noexcept {
@@ -607,23 +634,22 @@ public:
                       "fixy::concurrent::SpscRing::try_pop_deferred_proven: the interval of the publish is at least "
                       "one pop and at most the capacity.  A larger interval would hold free cells of a full ring "
                       "until the ring is empty.");
-        const std::uint64_t t = own.own_tail_.get();
+        std::uint64_t t = own.own_tail_.get();
         if (own.cached_head_.get() <= t) {
             const std::uint64_t items = items_after_reload_<Rest>(own);
             if (items == 0) return ::foundation::core::none;
             if constexpr (Rest == StreamRest::of_one_ring) {
                 if (items >= items_for_a_pause) own.note_long_run_(items);
             }
+            // The acquire load of the head ends what the compiler knows about the position, so it
+            // reads the tail again for the step below.  With the read here, the pop has one copy of
+            // the tail, and a pop from the cached head has no jump to join the two.
+            t = own.own_tail_.get();
         }
         const T result = cells_.load(cell_of_(t));
         own.own_tail_.bump();
-        const std::uint64_t deferred = own.deferred_pops_ + 1;
-        if (deferred >= Interval) [[unlikely]] {
-            tail_.advance_sole_writer_by_proof_from(prove_tail_writer_(), t + 1 - deferred, t + 1);
-            own.deferred_pops_ = 0;
-        } else {
-            own.deferred_pops_ = deferred;
-        }
+        if (t + 1 - own.published_tail_.get() >= Interval) [[unlikely]]
+            publish_tail_from_(own, t + 1);
         return ::foundation::core::Option<T>::some(result);
     }
 
@@ -652,7 +678,6 @@ public:
         const auto step = ::fixy::WideStep<Capacity>::check_within_bound(count);
         cells_.load_run(cell_of_(t), run.prefix_up_to(count));
         own.own_tail_.advance(step);
-        own.deferred_pops_ += count;
         return count;
     }
 
@@ -685,7 +710,6 @@ public:
         const std::size_t count = lend_oldest_(own, most < visit_bound ? most : visit_bound, body);
         if (count == 0) return 0;
         own.own_tail_.advance(::fixy::WideStep<Capacity>::check_within_bound(count));
-        own.deferred_pops_ += count;
         return count;
     }
 
@@ -693,10 +717,16 @@ public:
     // last publish (the deferred tail).  The producer then sees each cell that
     // the consumer freed.
     void publish_tail_proven(consumer_proof const& /*proof*/, DeferredPosition& own) noexcept {
-        if (own.deferred_pops_ == 0) return;
         const std::uint64_t t = own.own_tail_.get();
-        tail_.advance_sole_writer_by_proof_from(prove_tail_writer_(), t - own.deferred_pops_, t);
-        own.deferred_pops_ = 0;
+        if (t != own.published_tail_.get()) publish_tail_from_(own, t);
+    }
+
+    // The position of the next item: the count of the items that the consumer took since the ring
+    // began.  A holder that bounds a run of pops keeps the position of its start, and the distance
+    // of the two is the count of the run (the deferred tail).
+    [[nodiscard, gnu::always_inline]] std::uint64_t next_position_proven(consumer_proof const& /*proof*/,
+                                                                         DeferredPosition const& own) const noexcept {
+        return own.own_tail_.get();
     }
 
     // True when a deferred pop moved the copy of the tail since its last
@@ -704,7 +734,7 @@ public:
     // is false only when that pop published the tail.
     [[nodiscard, gnu::always_inline]] bool has_deferred_pops_proven(consumer_proof const& /*proof*/,
                                                                     DeferredPosition const& own) const noexcept {
-        return own.deferred_pops_ != 0;
+        return own.has_deferred_pops_();
     }
 
     // True when a pop of the one consumer that the proof names gives an item.
@@ -863,6 +893,12 @@ private:
         return own.cached_head_.get() - own.own_tail_.get();
     }
 
+    // Publishes next as the tail, from the tail of the last publish (the deferred tail).
+    [[gnu::always_inline]] void publish_tail_from_(DeferredPosition& own, std::uint64_t next) noexcept {
+        tail_.advance_sole_writer_by_proof_from(prove_tail_writer_(), own.published_tail_.get(), next);
+        own.published_tail_.advance(next);
+    }
+
     // The items that the reload of a deferred pop finds.  In a stream, the consumer rests before
     // the reload.  An empty answer with no deferred pop says that the consumer waits, so it
     // forgets the stream (the rest of a stream).
@@ -872,7 +908,7 @@ private:
             if (own.stream_ != 0) [[unlikely]] {
                 own.take_rest_();
                 const std::uint64_t items = items_after_head_load_(own);
-                if (items == 0 && own.deferred_pops_ == 0) own.stream_ = 0;
+                if (items == 0 && !own.has_deferred_pops_()) own.stream_ = 0;
                 return items;
             }
         }

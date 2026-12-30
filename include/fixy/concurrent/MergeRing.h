@@ -243,9 +243,13 @@ struct MergeLaneOf {
     // The position of the consumer in this lane.  The consumer walks the lanes,
     // so its positions stay beside them, on lines that only it touches.
     alignas(64) position_type consumer{};
-    // The bytes after the position to the end of its line, so a lane holds no
-    // padding byte.
-    ::foundation::core::FixedArray<std::uint8_t, 64 - sizeof(position_type)> const pad{};
+    // The position of the consumer at the start of its visit of this lane.  The visit took the
+    // items from there to its next one, so a pop writes no count of the visit (the deferred tail
+    // of fixy/concurrent/SpscRing.h).
+    std::uint64_t visit_start = 0;
+    // The bytes after them to the end of their line, so a lane holds no padding
+    // byte.
+    ::foundation::core::FixedArray<std::uint8_t, 64 - sizeof(position_type) - sizeof(std::uint64_t)> const pad{};
 };
 
 }  // namespace detail
@@ -612,9 +616,9 @@ public:
             lane_type& lane = cursor_lane_();
             ::foundation::core::Option<T> item = pop_cursor_lane_(lane);
             if (item.is_some()) [[likely]] {
-                taken_ += 1;
                 call_if_published_(lane, freed);
-                if (taken_ >= quota) leave_cursor_lane_(lane, freed);
+                if (count_taken_(lane) >= quota) [[unlikely]]
+                    leave_cursor_lane_(lane, freed);
                 return item;
             }
             leave_cursor_lane_(lane, freed);
@@ -686,7 +690,8 @@ public:
             lane_type& lane = cursor_lane_();
             bool is_visit_over = false;
             while (!is_visit_over && rest.size() != 0) {
-                std::size_t const room = quota - taken_ < rest.size() ? quota - taken_ : rest.size();
+                std::size_t const left_of_quota = quota - count_taken_(lane);
+                std::size_t const room = left_of_quota < rest.size() ? left_of_quota : rest.size();
                 // The lane writes a prefix of at most room cells of the rest, and
                 // the rest then starts after the cells that the lane wrote.
                 std::size_t count = 0;
@@ -700,8 +705,7 @@ public:
                 rest = ::foundation::core::take_window(static_cast<run_type&&>(back), count, left)
                            .expect("a lane writes at most the room of its visit");
                 written += count;
-                taken_ += count;
-                is_visit_over = count == 0 || taken_ >= quota;
+                is_visit_over = count == 0 || count_taken_(lane) >= quota;
             }
             if (is_visit_over) {
                 leave_cursor_lane_(lane, freed);
@@ -749,11 +753,10 @@ public:
             std::size_t visits = 0;
             do {
                 lane_type& lane = cursor_lane_();
-                std::size_t const count =
-                    lane.ring.try_visit_deferred_proven(prove_lane_consumer_(), lane.consumer, quota - taken_, body);
+                std::size_t const count = lane.ring.try_visit_deferred_proven(prove_lane_consumer_(), lane.consumer,
+                                                                              quota - count_taken_(lane), body);
                 if (count != 0) [[likely]] {
-                    taken_ += count;
-                    if (taken_ >= quota) {
+                    if (count_taken_(lane) >= quota) {
                         leave_cursor_lane_(lane, freed);
                     } else {
                         publish_cursor_lane_(lane, freed);
@@ -790,13 +793,13 @@ public:
                             [] noexcept { return false; });
             }
             held.ring.publish_tail_proven(prove_lane_consumer_(), held.consumer);
+            start_next_visit_(held);
         }
         if constexpr (has_lane_block) {
             cursor_.rewind();
         } else {
             cursor_ = ::foundation::core::index<0>();
         }
-        taken_ = 0;
     }
 
     // Snapshots.  Each one reads the indexes or the set that the producers
@@ -938,13 +941,26 @@ private:
     // receive).
     template <class Freed>
     void leave_cursor_lane_(lane_type& lane, Freed& freed) noexcept {
-        publish_cursor_lane_(lane, freed);
+        // A visit starts with each pop published, so a visit that took no item has no deferred pop.
+        // An empty pop thus makes one test here, and it stores nothing in the lane.
+        if (count_taken_(lane) != 0) {
+            publish_cursor_lane_(lane, freed);
+            start_next_visit_(lane);
+        }
         if constexpr (has_lane_block) {
             cursor_.step();
         } else {
             cursor_ = cursor_.next_cyclic();
         }
-        taken_ = 0;
+    }
+
+    // The items that the visit of a lane took so far.  Only a visit takes items of a lane, so the
+    // position at the end of one visit is the start of the next one.
+    [[nodiscard, gnu::always_inline]] static std::size_t count_taken_(lane_type const& lane) noexcept {
+        return lane.ring.next_position_proven(prove_lane_consumer_(), lane.consumer) - lane.visit_start;
+    }
+    [[gnu::always_inline]] static void start_next_visit_(lane_type& lane) noexcept {
+        lane.visit_start = lane.ring.next_position_proven(prove_lane_consumer_(), lane.consumer);
     }
 
     // The lanes.  Each one holds the lines of its SPSC ring, so no two lanes
@@ -958,12 +974,10 @@ private:
     // lanes here.
     alignas(64) typename lane_run::claims_type claimed_{};
 
-    // The consumer is the one reader and the one writer of the cursor and of
-    // the count of the items of the visit of the lane of the cursor.  The proof
-    // of the consumer admits each write of them.  They start on a line of
-    // their own, so a push or a claim never reads them.
+    // The consumer is the one reader and the one writer of the cursor.  The
+    // proof of the consumer admits each write of it.  It has a line of its own,
+    // so a push or a claim never reads it.
     alignas(64) typename lane_run::cursor_type cursor_{::foundation::core::index<0>()};
-    std::size_t taken_ = 0;
 };
 
 }  // namespace fixy::concurrent

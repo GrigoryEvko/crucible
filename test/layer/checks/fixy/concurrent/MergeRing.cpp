@@ -38,6 +38,16 @@ static_assert(!std::is_copy_constructible_v<BlockRing::lane_writer>
               && !std::is_default_constructible_v<BlockRing::lane_writer>);
 static_assert(sizeof(BlockRing) == 3 * 64);
 
+// Each pop loads the address of the block and the cursor, and both stay in the first 8 bytes of
+// their lines.  The start of a visit, which a pop can store, stays after the first 8 bytes of its
+// line.  So no such load has the low bits of the address of a store of the consumer (the start of
+// a position of fixy/concurrent/SpscRing.h).
+using ::foundation::core::detail::member_offset_at;
+static_assert(member_offset_at(^^BlockRing, 0) == 0 && member_offset_at(^^BlockRing, 2) == 2 * 64);
+static_assert(sizeof(detail::LaneBlockCursor) == 8);
+using BlockLane = detail::MergeLaneOf<std::uint64_t, 8, MergeOwner>;
+static_assert(member_offset_at(^^BlockLane, 1) % 64 == 0 && member_offset_at(^^BlockLane, 2) % 64 >= 8);
+
 // A lane holds no padding byte, so a ring of more lanes than padded_list_limit
 // compiles (foundation/core/Scalar.h): one line of the set of the claimed
 // lanes, one line of the cursor, and the lanes of six lines each.
