@@ -13,6 +13,7 @@
 #include <fixy/os/Path.h>
 #include <fixy/os/Process.h>
 #include <fixy/os/Sched.h>
+#include <fixy/os/StarterMask.h>
 #include <fixy/os/ThreadTasks.h>
 
 #include <foundation/algebra/lattices/AffinityLattice.h>
@@ -227,6 +228,34 @@ void test_program_gets_the_cpus_of_the_starter(AffinityMask const& room) {
     ::fixy::check::pass(kTest, "  a program of a thread with a place gets the CPUs of the starter\n");
 }
 
+// The threads that do not talk begin on the four cores of the L3 group of the starter, and
+// the ones past them on its node.  Each of them then has the mask of the starter, and the
+// starter keeps its own.
+void test_threads_begin_near_the_starter(Cpus const& cpus, AffinityMask const& room) {
+    ::fixy::BgLoadCtx const ctx{eff::testing::bg()};
+    ::fixy::thread::BeginCpus const begin =
+        ::fixy::thread::read_begin_cpus().expect("the process keeps the planted host");
+    CRUCIBLE_TEST_ASSERT(kTest, is_one_group(cpus, begin.near));
+    CRUCIBLE_TEST_ASSERT(kTest, begin.near_cores == own_host::kCpusOfGroup);
+    CRUCIBLE_TEST_ASSERT(kTest, begin.node.popcount() == own_host::kCpusOfNode);
+    CRUCIBLE_TEST_ASSERT(kTest, own_host::AffinityLattice::leq(begin.near, begin.node));
+    CRUCIBLE_TEST_ASSERT(kTest, begin.allowed == room);
+
+    ::fixy::Atomic<std::uint32_t> wide_masks{0};
+    constexpr std::size_t kThreads = 7;
+    ::fixy::thread::run_beside_each(
+        ctx, ThreadOptions{}, ::fixy::Index<kThreads + 1>::check(kThreads).expect("seven threads"),
+        [&wide_masks, room](::fixy::thread::BesideIndex) noexcept {
+            if (own_mask(::fixy::BgLoadCtx{eff::testing::bg()}) == room)
+                static_cast<void>(wide_masks.fetch_add_acq_rel(1));
+        },
+        []() noexcept {})
+        .expect("the test starts seven threads");
+    CRUCIBLE_TEST_ASSERT(kTest, wide_masks.load_acquire() == kThreads);
+    CRUCIBLE_TEST_ASSERT(kTest, own_mask(ctx) == room);
+    ::fixy::check::pass(kTest, "  each other thread begins near its starter and can use each CPU of it\n");
+}
+
 }  // namespace
 
 int main() {
@@ -237,6 +266,7 @@ int main() {
             test_other_calls_keep_their_cpus(cpus, room);
             test_places_do_not_narrow(cpus, room);
             test_program_gets_the_cpus_of_the_starter(room);
+            test_threads_begin_near_the_starter(cpus, room);
             ::fixy::check::pass(kTest, "test_talking_threads passed\n");
             return 0;
         },

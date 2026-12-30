@@ -167,10 +167,16 @@ struct OwnMaskDoor final {
     }
 };
 
+// The CPUs on which the threads of a call with the options begin.  Options with a mask give
+// each thread its CPUs, and the starter then keeps its mask.
+[[nodiscard]] ::foundation::core::Option<BeginCpus> read_begin_cpus_for(ThreadOptions const& options) noexcept {
+    return options.affinity.is_empty() ? read_begin_cpus() : ::foundation::core::none;
+}
+
 // The task of a new thread.  The thread sets its alternate signal stack in the
 // memory that the starter mapped (the alternate stack of fixy/os/ThreadTasks.h), and it
-// takes its timer slack before it waits at its start gate, so the call adds
-// nothing to the time from the open gate to the task.  It ends with no task when
+// takes its timer slack and its own mask before it waits at its start gate, so the
+// calls add nothing to the time from the open gate to the task.  It ends with no task when
 // the door closes the gate.  When the door opens it, the thread takes its name,
 // so its task reads the name of the call, and it runs the task.  The thread
 // holds the duty to end its heap for the time of its task (the life of a heap of
@@ -186,6 +192,10 @@ void run_task_on_thread(thread_task& task) noexcept {
             ::foundation::core::fatal("a thread of the thread door runs with no memory for its alternate stack");
         });
     take_least_timer_slack();
+    if (!task.own_cpus.is_empty()) {
+        OwnMaskDoor own_mask{};
+        take_mask_back(own_mask, task.own_cpus);
+    }
     if (wait_at_start_gate(task) == StartGate::cancel) return;
     if (task.name != nullptr && task.name->is_named()) {
         name_calling_thread(*task.name);
@@ -281,16 +291,14 @@ start_thread_tasks(::foundation::core::View<thread_task> tasks, ThreadOptions co
     CRUCIBLE_TRY(policy, read_start_policy());
     auto start_each = [tasks, &options, alloc](StartAttributes& attributes) noexcept -> int {
         OwnMaskDoor own_mask{};
-        StarterMask starter_mask{own_mask, own_place};
+        StarterMask starter_mask{own_mask, own_place, read_begin_cpus_for(options)};
         std::size_t started = 0;
         for (thread_task& task : tasks) {
             // A task with a name of its own keeps it, such as a stage of a
             // pipeline, and each other task takes the name of the options.
             if (task.name == nullptr) task.name = &options.name;
             task.start_gate.store_release(StartGate::wait);
-            // Options with a mask give each thread its CPUs, and the starter then keeps its
-            // mask.
-            if (options.affinity.is_empty()) starter_mask.take_cpus_of(task.place);
+            if (options.affinity.is_empty()) task.own_cpus = starter_mask.take_cpus_of(task.place);
             int const code = start_thread_of(attributes, options, task, TaskPosition{started});
             if (code != 0) [[unlikely]] {
                 cancel_started_tasks(
@@ -334,8 +342,8 @@ start_thread_task(thread_task& task, ThreadOptions const& options) noexcept {
         // One thread has no peer that can fail to start, so its gate is open.
         task.start_gate.store_release(StartGate::run);
         OwnMaskDoor own_mask{};
-        StarterMask starter_mask{own_mask, own_place};
-        if (options.affinity.is_empty()) starter_mask.take_cpus_of(task.place);
+        StarterMask starter_mask{own_mask, own_place, read_begin_cpus_for(options)};
+        if (options.affinity.is_empty()) task.own_cpus = starter_mask.take_cpus_of(task.place);
         return start_thread_of(attributes, options, task, TaskPosition{0});
     };
     int const code = with_start_attributes(ThreadDoorKey::make(), options, policy, AttributesCall{start_one});

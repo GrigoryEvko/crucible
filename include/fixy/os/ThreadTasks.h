@@ -43,15 +43,8 @@
 //     channel type (fixy/os/TalkingBodies.h).  The door puts the threads of such
 //     bodies onto the CPUs of one L3 group with a free core for each of them, so
 //     each wake finds an idle CPU near the data.  fixy/concurrent/ThreadPlaces.h
-//     states the rule and the cases in which Linux chooses.  Each other thread
-//     keeps the CPUs of its starter.  Options with a mask take the place of the
-//     rule.
-//
-//     The starter takes the mask of its threads for the time of the starts, because
-//     a new thread takes the mask of the thread that starts it (fixy/os/StarterMask.h).
-//     Then the starter has its own mask again.  Each change of the mask ends the pin
-//     proofs of the starter (fixy/os/CpuPinned.h).  A starter with one CPU keeps them,
-//     because it has no core for a second thread.
+//     states the rule and the cases in which Linux chooses.  Options with a mask take
+//     the place of the rule.
 //
 //     A thread with a place can start threads of its own.  They start from the CPUs
 //     that the first starter could use (ThreadPlace::allowed), so the masks do not
@@ -64,6 +57,21 @@
 //     group for their life, also after the call.  The door cannot see them.  So a caller
 //     whose body starts them gives the call ThreadOptions with the mask of its own CPUs.
 //     Then no thread of the call gets a place.
+//
+// Start near the starter
+//     Each other thread begins on a CPU of the L3 group of its starter, and then it
+//     can use each CPU of its starter.  So it starts beside the data that its starter
+//     wrote, and the kernel wakes no far CPU for it.  Its mask is wide from then on,
+//     because a thread that is alone in a full L3 group would wait there while other
+//     CPUs are idle.  When a call starts more threads than the group has cores, the
+//     rest begins on the node.  Before the load of the host facts, and with a mask in
+//     the options, Linux and the options choose.
+//
+//     The starter takes the mask of its threads for the time of the starts, because
+//     a new thread takes the mask of the thread that starts it (fixy/os/StarterMask.h).
+//     Then the starter has its own mask again.  Each change of the mask ends the pin
+//     proofs of the starter (fixy/os/CpuPinned.h).  A starter with one CPU keeps them,
+//     because its threads begin on that CPU too.
 //
 // Scheduling policy
 //     A new thread takes the scheduling policy of the thread that starts it,
@@ -660,6 +668,10 @@ struct thread_task {
     // The place of the thread in the frame of the call, or null for a thread of a
     // call whose threads do not talk.
     ThreadPlace const* place = nullptr;
+    // The mask that the thread takes when it runs, or the empty mask for a thread that
+    // keeps the mask of its start (the start near the starter).  The starter writes it
+    // before the start.
+    ::foundation::algebra::lattices::AffinityMask own_cpus{};
 };
 
 // The CPUs from which the calling thread starts its threads (the threads that

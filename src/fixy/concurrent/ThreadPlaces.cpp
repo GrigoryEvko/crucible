@@ -8,6 +8,7 @@
 #include <fixy/concurrent/ParallelismRule.h>
 #include <fixy/concurrent/StageCpus.h>
 #include <fixy/os/MachineModel.h>
+#include <fixy/os/StarterMask.h>
 #include <fixy/os/ThreadTasks.h>
 #include <fixy/os/Topology.h>
 #include <foundation/algebra/lattices/AffinityLattice.h>
@@ -205,3 +206,33 @@ run_talking_thread_tasks(::foundation::core::View<thread_task> tasks, ::foundati
 }
 
 }  // namespace fixy::thread::detail
+
+namespace fixy::thread {
+
+::foundation::core::Option<BeginCpus> read_begin_cpus() noexcept {
+    using ::fixy::concurrent::ParallelismRule;
+    using ::foundation::algebra::lattices::AffinityMask;
+    using ::foundation::algebra::lattices::CpuIndex;
+    return ParallelismRule::with_host_topology(
+        [](::fixy::topology::Topology const& host) noexcept -> ::fixy::Option<BeginCpus> {
+            AffinityMask const allowed = detail::read_starter_cpus();
+            if (allowed.is_empty()) return ::fixy::none;
+            return ::foundation::os::read_current_cpu_place().match(
+                [&host, &allowed](::foundation::os::CpuPlace here) noexcept -> ::fixy::Option<BeginCpus> {
+                    ::fixy::topology::HostTrust const trust = ParallelismRule::host_trust();
+                    AffinityMask const near =
+                        ::fixy::topology::nearby_cpus_of(host, trust, CpuIndex{here.cpu}, allowed);
+                    AffinityMask const cores =
+                        ::fixy::topology::one_cpu_of_each_trusted_core(host, trust, near, AffinityMask{});
+                    return ::fixy::some(
+                        BeginCpus{.allowed = allowed,
+                                  .near = near,
+                                  .near_cores = cores.popcount(),
+                                  .node = ::fixy::topology::node_cpus_of(host, trust, CpuIndex{here.cpu}, allowed)});
+                },
+                [](::foundation::os::Errno) noexcept -> ::fixy::Option<BeginCpus> { return ::fixy::none; });
+        },
+        []() noexcept -> ::fixy::Option<BeginCpus> { return ::fixy::none; });
+}
+
+}  // namespace fixy::thread

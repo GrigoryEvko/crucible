@@ -2,7 +2,7 @@
 
 // The mask of a thread while it starts other threads.
 //
-//   StarterMask<Door> mask{door, own_place};
+//   StarterMask<Door> mask{door, own_place, read_begin_cpus()};
 //   mask.take_cpus_of(place)   before each start, with the place of the new thread
 //   the end of the object      after the last start
 //
@@ -11,6 +11,11 @@
 // the attributes of the thread costs more, because the C library sets it when the thread
 // already began on another CPU.  The end of the object gives the starter its own mask
 // back.
+//
+// Thread with no place
+//     The thread begins on the CPUs near its starter, and take_cpus_of gives the mask that
+//     the thread itself takes when it runs (the start near the starter of
+//     fixy/os/ThreadTasks.h).  With no begin CPUs, it starts with each CPU of the starter.
 //
 // Mask that follows the cpuset
 //     The kernel keeps the last mask that a thread asked for, and it runs the thread on
@@ -23,8 +28,8 @@
 //
 // Refused mask
 //     The kernel refuses a mask with no CPU of the cpuset, such as after the cpuset
-//     shrank between the plan and the start.  The new thread then starts as a thread with
-//     no place does, and not on the CPUs of the thread that started before it.
+//     shrank between the plan and the start.  The new thread then starts with each CPU of
+//     the starter, and not on the CPUs of the thread that started before it.
 //
 // Door
 //     The two calls of the kernel come through a door: read() gives the mask of the
@@ -34,10 +39,29 @@
 
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/algebra/lattices/AffinityLattice.h>
+#include <foundation/core/Choice.h>
 
 #include <concepts>
+#include <cstddef>
 
 namespace fixy::thread {
+
+// The CPUs on which the threads of one call begin (the thread with no place).
+struct BeginCpus {
+    // The CPUs from which the starter starts its threads.
+    ::foundation::algebra::lattices::AffinityMask allowed{};
+    // The CPUs near the starter, and the count of their cores.
+    ::foundation::algebra::lattices::AffinityMask near{};
+    std::size_t near_cores = 0;
+    // The CPUs of the node of the starter, for the threads past that count.
+    ::foundation::algebra::lattices::AffinityMask node{};
+};
+
+// The CPUs on which the threads of the calling thread begin, or no value before the
+// load of the host facts.  The body is in src/fixy/concurrent/ThreadPlaces.cpp, beside
+// the kept topology.  Complexity: one system call, and linear in the CPUs near the
+// starter.
+[[nodiscard]] ::foundation::core::Option<BeginCpus> read_begin_cpus() noexcept;
 
 // The two calls for the mask of a thread (the door).
 template <class Door>
@@ -60,54 +84,80 @@ class StarterMask final {
     using AffinityMask = ::foundation::algebra::lattices::AffinityMask;
 
 public:
-    // own_place is the place of the starter itself, or null.  The door and the place live
-    // longer than the object.
-    StarterMask(Door& door, ThreadPlace const* own_place) noexcept : door_{door}, own_place_{own_place} {}
+    // own_place is the place of the starter itself, or null.  begin is what read_begin_cpus
+    // gave to the starter, or no value.  The door and the place live longer than the object.
+    StarterMask(Door& door, ThreadPlace const* own_place, ::foundation::core::Option<BeginCpus> const& begin) noexcept
+        : door_{door}, own_place_{own_place}, begin_{begin} {}
     StarterMask(StarterMask const&) = delete("the starter gets its mask back one time");
     StarterMask& operator=(StarterMask const&) = delete("the starter gets its mask back one time");
 
     ~StarterMask() {
-        if (is_of_a_place_ || !(now_ == before_)) take_mask_back(door_, before_);
+        if (is_exact_ || !(now_ == before_)) take_mask_back(door_, before_);
     }
 
-    // Takes the CPUs of the next thread: the ones of its place, else the ones from which the
-    // starter starts its threads.  place is null, or its mask is empty, for a thread with no
-    // place.  Complexity: no system call while no thread and not the starter has a place.
-    void take_cpus_of(ThreadPlace const* place) noexcept {
+    // Takes the CPUs of the next thread, and gives the mask that this thread takes itself
+    // when it runs.  The empty mask means that it keeps the one of its start.  place is null,
+    // or its mask is empty, for a thread with no place.  Complexity: no system call while no
+    // thread has a place and the starter has no begin CPUs.
+    [[nodiscard]] AffinityMask take_cpus_of(ThreadPlace const* place) noexcept {
         bool const has_place = place != nullptr && !place->cpus.is_empty();
-        if (!has_place && own_place_ == nullptr && !is_of_a_place_) return;
+        if (!has_place && own_place_ == nullptr && begin_.is_none() && !is_exact_) return AffinityMask{};
         if (before_.is_empty()) {
-            before_ = door_.read();
+            before_ = read_before_();
             now_ = before_;
         }
-        if (has_place && take_place_(place->cpus)) return;
-        take_wide_(own_place_ == nullptr ? before_ : widen_to_starter(before_, *own_place_));
+        AffinityMask const wide = own_place_ == nullptr ? before_ : widen_to_starter(before_, *own_place_);
+        AffinityMask const first = has_place ? place->cpus : take_next_begin_(wide);
+        if (!(first == wide) && take_exact_(first)) return has_place ? AffinityMask{} : wide;
+        take_wide_(wide);
+        return AffinityMask{};
     }
 
 private:
+    // The begin CPUs of a starter with no place hold its mask, so no second read is necessary.
+    [[nodiscard]] AffinityMask read_before_() noexcept {
+        if (own_place_ != nullptr) return door_.read();
+        return begin_.match([](BeginCpus const& begin) noexcept { return begin.allowed; },
+                            [&door = door_]() noexcept { return door.read(); });
+    }
+
+    // The CPUs on which the next thread with no place begins.
+    [[nodiscard]] AffinityMask take_next_begin_(AffinityMask const& wide) noexcept {
+        std::size_t const position = begun_;
+        ++begun_;
+        return begin_.match(
+            [position](BeginCpus const& begin) noexcept {
+                return position < begin.near_cores ? begin.near : begin.node;
+            },
+            [&wide]() noexcept { return wide; });
+    }
+
     // False when the kernel refuses the mask.
-    [[nodiscard]] bool take_place_(AffinityMask const& cpus) noexcept {
+    [[nodiscard]] bool take_exact_(AffinityMask const& cpus) noexcept {
         if (cpus == now_) return true;
         if (!door_.try_set(cpus)) return false;
         now_ = cpus;
-        is_of_a_place_ = true;
+        is_exact_ = true;
         return true;
     }
 
     void take_wide_(AffinityMask const& cpus) noexcept {
-        if (!is_of_a_place_ && now_ == cpus) return;
+        if (!is_exact_ && now_ == cpus) return;
         take_mask_back(door_, cpus);
         now_ = cpus;
-        is_of_a_place_ = false;
+        is_exact_ = false;
     }
 
     Door& door_;
     ThreadPlace const* own_place_ = nullptr;
+    ::foundation::core::Option<BeginCpus> begin_{};
+    // The threads with no place that began near the starter or on its node.
+    std::size_t begun_ = 0;
     // The mask of the starter before the first start, and its mask now.
     AffinityMask before_{};
     AffinityMask now_{};
-    // True while the starter has the exact mask of the place of a thread.
-    bool is_of_a_place_ = false;
+    // True while the starter has the exact mask of the start of a thread.
+    bool is_exact_ = false;
 };
 
 }  // namespace fixy::thread

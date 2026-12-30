@@ -22,7 +22,9 @@ namespace {
 namespace eff = ::foundation::effects;
 using ::foundation::algebra::lattices::AffinityLattice;
 using ::foundation::algebra::lattices::AffinityMask;
+using ::fixy::thread::BeginCpus;
 using ::fixy::thread::StarterMask;
+using ::fixy::thread::take_mask_back;
 using ::fixy::thread::ThreadPlace;
 
 constexpr ::fixy::TestRunnerCtx kTest{eff::testing::test()};
@@ -66,6 +68,11 @@ public:
     return place;
 }
 
+// The begin CPUs of a starter on the CPU 0: four cores near it, and eight CPUs of its node.
+[[nodiscard]] ::fixy::Option<BeginCpus> begin_near_cpu_0(::fixy::TextView allowed) {
+    return ::fixy::some(BeginCpus{.allowed = mask(allowed), .near = mask("0-3"), .near_cores = 4, .node = mask("0-7")});
+}
+
 // The starter and a thread with no place follow the cpuset when it grows, for each order of
 // the threads of the call.
 void test_masks_follow_the_cpuset() {
@@ -75,16 +82,16 @@ void test_masks_follow_the_cpuset() {
         kernel.cpuset = mask("0-15");
         TestKernel silent{};
         {
-            StarterMask starter{kernel, nullptr};
+            StarterMask starter{kernel, nullptr, ::fixy::none};
             if (!is_silent_last) {
-                starter.take_cpus_of(nullptr);
+                CRUCIBLE_TEST_ASSERT(kTest, starter.take_cpus_of(nullptr).is_empty());
                 silent = kernel;
             }
-            starter.take_cpus_of(&place);
+            CRUCIBLE_TEST_ASSERT(kTest, starter.take_cpus_of(&place).is_empty());
             CRUCIBLE_TEST_ASSERT(kTest, kernel.cpus_of_thread() == mask("0-3"));
-            starter.take_cpus_of(&place);
+            CRUCIBLE_TEST_ASSERT(kTest, starter.take_cpus_of(&place).is_empty());
             if (is_silent_last) {
-                starter.take_cpus_of(nullptr);
+                CRUCIBLE_TEST_ASSERT(kTest, starter.take_cpus_of(nullptr).is_empty());
                 silent = kernel;
             }
         }
@@ -105,9 +112,9 @@ void test_narrow_starter_keeps_its_cpus() {
     kernel.cpuset = mask("0-15");
     kernel.asked = mask("0-7");
     {
-        StarterMask starter{kernel, nullptr};
-        starter.take_cpus_of(&place);
-        starter.take_cpus_of(nullptr);
+        StarterMask starter{kernel, nullptr, ::fixy::none};
+        CRUCIBLE_TEST_ASSERT(kTest, starter.take_cpus_of(&place).is_empty());
+        CRUCIBLE_TEST_ASSERT(kTest, starter.take_cpus_of(nullptr).is_empty());
         CRUCIBLE_TEST_ASSERT(kTest, kernel.cpus_of_thread() == mask("0-7"));
     }
     kernel.cpuset = mask("0-31");
@@ -123,12 +130,12 @@ void test_refused_mask_gives_the_cpus_of_the_starter() {
     TestKernel kernel{};
     kernel.cpuset = mask("0-15");
     {
-        StarterMask starter{kernel, nullptr};
-        starter.take_cpus_of(&first);
+        StarterMask starter{kernel, nullptr, ::fixy::none};
+        CRUCIBLE_TEST_ASSERT(kTest, starter.take_cpus_of(&first).is_empty());
         kernel.cpuset = mask("0-7");
-        starter.take_cpus_of(&second);
+        CRUCIBLE_TEST_ASSERT(kTest, starter.take_cpus_of(&second).is_empty());
         CRUCIBLE_TEST_ASSERT(kTest, kernel.cpus_of_thread() == mask("0-7"));
-        starter.take_cpus_of(&first);
+        CRUCIBLE_TEST_ASSERT(kTest, starter.take_cpus_of(&first).is_empty());
         CRUCIBLE_TEST_ASSERT(kTest, kernel.cpus_of_thread() == mask("0-3"));
     }
     CRUCIBLE_TEST_ASSERT(kTest, kernel.cpus_of_thread() == mask("0-7"));
@@ -144,25 +151,80 @@ void test_starter_with_a_place() {
     kernel.cpuset = mask("0-15");
     kernel.asked = own.cpus;
     {
-        StarterMask starter{kernel, &own};
-        starter.take_cpus_of(nullptr);
+        StarterMask starter{kernel, &own, ::fixy::none};
+        CRUCIBLE_TEST_ASSERT(kTest, starter.take_cpus_of(nullptr).is_empty());
         CRUCIBLE_TEST_ASSERT(kTest, kernel.cpus_of_thread() == mask("0-15"));
-        starter.take_cpus_of(&next);
+        CRUCIBLE_TEST_ASSERT(kTest, starter.take_cpus_of(&next).is_empty());
         CRUCIBLE_TEST_ASSERT(kTest, kernel.cpus_of_thread() == mask("8-11"));
     }
     CRUCIBLE_TEST_ASSERT(kTest, kernel.cpus_of_thread() == mask("0-3"));
     ::fixy::check::pass(kTest, "  a starter with a place widens its threads and keeps its place\n");
 }
 
-// The starts of threads with no place cost no call.
-void test_silent_starts_cost_nothing() {
+// The first threads begin on the cores near the starter, and the rest on its node.  Each of
+// them gets the mask that it takes when it runs, and that mask follows the cpuset.
+void test_threads_begin_near_the_starter() {
     TestKernel kernel{};
     kernel.cpuset = mask("0-15");
     {
-        StarterMask starter{kernel, nullptr};
-        ThreadPlace const none{};
-        starter.take_cpus_of(nullptr);
-        starter.take_cpus_of(&none);
+        StarterMask starter{kernel, nullptr, begin_near_cpu_0("0-15")};
+        for (std::uint32_t started = 0; started < 6; ++started) {
+            AffinityMask const own = starter.take_cpus_of(nullptr);
+            CRUCIBLE_TEST_ASSERT(kTest, kernel.cpus_of_thread() == (started < 4 ? mask("0-3") : mask("0-7")));
+            CRUCIBLE_TEST_ASSERT(kTest, own == mask("0-15"));
+            TestKernel thread = kernel;
+            take_mask_back(thread, own);
+            thread.cpuset = mask("0-31");
+            CRUCIBLE_TEST_ASSERT(kTest, thread.cpus_of_thread() == mask("0-31"));
+        }
+    }
+    kernel.cpuset = mask("0-31");
+    CRUCIBLE_TEST_ASSERT(kTest, kernel.cpus_of_thread() == mask("0-31"));
+    ::fixy::check::pass(kTest, "  the threads begin near the starter and then follow the cpuset\n");
+}
+
+// The CPUs near the starter leave the cpuset before the start.  The thread then starts with
+// each CPU of the starter, and it has no mask to take.
+void test_refused_begin_gives_the_cpus_of_the_starter() {
+    TestKernel kernel{};
+    kernel.cpuset = mask("8-15");
+    StarterMask starter{kernel, nullptr, begin_near_cpu_0("0-15")};
+    CRUCIBLE_TEST_ASSERT(kTest, starter.take_cpus_of(nullptr).is_empty());
+    CRUCIBLE_TEST_ASSERT(kTest, kernel.cpus_of_thread() == mask("8-15"));
+    ::fixy::check::pass(kTest, "  a refused begin gives the thread the CPUs of its starter\n");
+}
+
+// A starter with a place starts a thread with no place on the CPUs near it, and the thread
+// then takes the CPUs of the first starter.
+void test_begin_near_a_starter_with_a_place() {
+    ThreadPlace const own = place_on("0-3", "0-15");
+    TestKernel kernel{};
+    kernel.cpuset = mask("0-15");
+    kernel.asked = own.cpus;
+    {
+        StarterMask starter{kernel, &own, begin_near_cpu_0("0-15")};
+        CRUCIBLE_TEST_ASSERT(kTest, starter.take_cpus_of(nullptr) == mask("0-15"));
+        CRUCIBLE_TEST_ASSERT(kTest, kernel.cpus_of_thread() == mask("0-3"));
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, kernel.cpus_of_thread() == mask("0-3"));
+    ::fixy::check::pass(kTest, "  a thread begins near a starter with a place and gets the wide mask\n");
+}
+
+// The starts of threads with no place cost no call before the load of the host facts, and
+// on a host whose CPUs are all near the starter.
+void test_silent_starts_cost_nothing() {
+    TestKernel kernel{};
+    kernel.cpuset = mask("0-3");
+    ThreadPlace const none{};
+    {
+        StarterMask starter{kernel, nullptr, ::fixy::none};
+        CRUCIBLE_TEST_ASSERT(kTest, starter.take_cpus_of(nullptr).is_empty());
+        CRUCIBLE_TEST_ASSERT(kTest, starter.take_cpus_of(&none).is_empty());
+    }
+    {
+        StarterMask starter{kernel, nullptr, begin_near_cpu_0("0-3")};
+        CRUCIBLE_TEST_ASSERT(kTest, starter.take_cpus_of(nullptr).is_empty());
+        CRUCIBLE_TEST_ASSERT(kTest, starter.take_cpus_of(&none).is_empty());
     }
     CRUCIBLE_TEST_ASSERT(kTest, kernel.calls == 0);
     ::fixy::check::pass(kTest, "  a call with no place reads and changes no mask\n");
@@ -175,6 +237,9 @@ int main() {
     test_narrow_starter_keeps_its_cpus();
     test_refused_mask_gives_the_cpus_of_the_starter();
     test_starter_with_a_place();
+    test_threads_begin_near_the_starter();
+    test_refused_begin_gives_the_cpus_of_the_starter();
+    test_begin_near_a_starter_with_a_place();
     test_silent_starts_cost_nothing();
     ::fixy::check::pass(kTest, "test_starter_mask passed\n");
     return 0;
