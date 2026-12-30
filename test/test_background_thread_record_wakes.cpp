@@ -105,7 +105,9 @@ void wait_for_pipeline(BackgroundThread const& bt, TraceRig const& rig) {
 
 // Waits until the drain stage sleeps on the word of the ring.  Each wake of a
 // test meets a drain that sleeps, so each wake ends one sleep, and the drain
-// sleeps when it began one sleep more.
+// sleeps when it began one sleep more.  A test calls it before each step that can
+// wake the drain.  A wake between the mark of a park and its sleep counts with no
+// sleep, and then this wait never ends.
 void wait_for_drain_sleep(TraceRig const& rig) {
     wait_until([&rig]() noexcept { return rig.ring_consumer_sleeps() - rig.ring_consumer_wakes() == 1; });
 }
@@ -230,7 +232,11 @@ void test_an_exit_after_its_last_op_cuts_its_forward(bool stops_at_once) {
 void test_an_exit_that_gives_no_region_wakes_no_drain() {
     TraceRig rig{};
     with_parked_drain(rig, [&rig](BackgroundThread const& bt) noexcept {
-        static_cast<void>(record_ops(rig, 0, 3));
+        for (uint64_t position = 0; position < 3; ++position) {
+            wait_for_drain_sleep(rig);
+            static_cast<void>(record_ops(rig, position, 1));
+        }
+        wait_for_drain_sleep(rig);
         CRUCIBLE_TEST_ASSERT(kTest, bt.flush(kTest).is_ok());
         wait_for_drain_sleep(rig);
         uint32_t const wakes = rig.ring_consumer_wakes();
