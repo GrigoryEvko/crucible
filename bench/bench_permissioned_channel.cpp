@@ -1,16 +1,17 @@
-// The push and the pop of the permissioned channels, across threads.
+// The push and the pop of the wire of fixy/concurrent/PermissionedChannel.h and
+// of the merge channel of fixy/concurrent/MergeChannel.h, across threads.
 //
 // Ops
 //   spsc push   try_push of the producer handle of an SPSC channel on the main
 //               thread, and try_pop of its consumer handle on one worker
 //   spsc pop    try_pop of the consumer handle on the main thread, and try_push
 //               of the producer handle on one worker
-//   mpsc push   try_push of a producer handle of a merge channel on the main
-//               thread and on each worker but the last, and try_pop of the
-//               consumer handle on the last worker.  The merge holds one lane
-//               of kCapacity cells for each producer.
-//   mpsc pop    try_pop of the consumer handle on the main thread, and try_push
-//               of a producer handle on each worker
+//   merge push  try_push of a producer of a merge channel on the main thread and
+//               on each worker but the last, and try_pop of the consumer on the
+//               last worker.  The merge holds one lane of kCapacity cells for
+//               each producer.
+//   merge pop   try_pop of the consumer on the main thread, and try_push of a
+//               producer on each worker
 //   A push into a full ring and a pop of an empty ring wait with the spin hint.
 //   The wait of a worker stops when the row stops.
 //
@@ -22,14 +23,19 @@
 //      maximum of one op, with the wait for the other side in it.
 //
 // Rows
-//   spsc push and spsc pop with 2 threads, mpsc push and mpsc pop with 2 and
+//   spsc push and spsc pop with 2 threads, merge push and merge pop with 2 and
 //   4 threads.  Slot k of the spread holds thread k, and slot 0 is the main
 //   thread (the spread of a run of bench/bench_harness.h).  The bench states
 //   four cores, so loop bench gives it one L3 group:
 //       python3 utils/bin/loop bench bench_permissioned_channel
+//
+//   The rows of the merge do not compare with a record of "mpsc push" or "mpsc pop".  Those rows
+//   ran a producer of a pool, which pushed through the lease of its lane.  With the same ring, a
+//   push over the merge channel gives about two times the ops of that producer with 2 threads.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
+#include <fixy/concurrent/MergeChannel.h>
 #include <fixy/concurrent/PermissionedChannel.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/Linear.h>
@@ -66,7 +72,6 @@ constexpr std::uint64_t kOpsPerClock = 1024;
 // Each row mints the root of its channel in its body, so the brand of the
 // root stays in the scope that made it.
 struct SpscBenchTag {};
-struct MpscBenchTag {};
 
 // The phase of a row.  The main thread writes it.
 enum class Phase : std::uint32_t {
@@ -216,9 +221,8 @@ template <class Op>
 // slots from the first slot on, in the order of the bodies.  Each worker runs
 // beside the main thread through run_beside, and the continuation of each
 // call starts the next worker, so the measure runs in the continuation of the
-// last one.  Each worker owns the end of its channel.  A worker of a linear
-// end moves the end onto its own stack, and a worker of a producer of a merge
-// lends its end in a frame on its own stack.  So no object that the main
+// last one.  Each worker owns the end of its channel, and it moves the end onto
+// its own stack.  So no object that the main
 // thread writes shares a cache line with an end.  A worker reaches the state
 // of the row only through atomics.  The call returns when the measure returns
 // and each worker has joined, so a caller in the body of a frame door joins
@@ -325,99 +329,93 @@ template <class Consumer>
     return result;
 }
 
-// The body of a worker that lends its producer end from the pool of the
-// channel, in a frame on its own stack, and pushes into it until the row
-// stops.  The lend comes before the worker counts itself ready, so it is
-// outside the window.  No exclusive is out in the bench, so an empty lend ends
-// the process.  The end goes back to the pool of the channel at the end of
-// its frame.
-template <class Channel>
-[[nodiscard]] auto make_pusher(RowControl& control, Channel& channel) noexcept {
-    return [&control, &channel]() noexcept {
-        auto lent = cc::with_producer(channel, eff::testing::test().nondet, [&control](auto end) noexcept {
-            Item next = 0;
-            run_worker(control, [&control, &end, &next]() noexcept { push_one(control, end, ++next); });
-        });
-        static_cast<void>(std::move(lent).expect("the channel lends a producer while no exclusive is out"));
+// The body of a worker that pushes into the lane of its producer until the row
+// stops, and then closes the producer.  The push reaches the linear end through
+// a Ref.
+template <class Producer>
+[[nodiscard]] auto make_pusher(RowControl& control, Producer&& producer) noexcept {
+    return [&control, owned = std::move(producer)]() mutable noexcept {
+        auto end = std::move(owned);
+        auto const target = ::fixy::to(end);
+        Item next = 0;
+        run_worker(control, [&control, target, &next]() noexcept { push_one(control, *target, ++next); });
+        static_cast<void>(std::move(end).close());
     };
 }
 
-// mpsc push: the main thread and the workers of slots 1 to Threads - 2 push,
-// and the worker of the last slot pops.  The frame of the producer of the main
-// thread opens first, and the consumer frame opens in its body, so each end
-// of the main thread lives until each worker has joined.  The workers start
-// and join in the inner body.
+// The merge channel of a row: one lane for each thread but the one consumer.
+template <std::uint32_t Threads>
+using RowMerge = cc::MergeOf<Item, cc::LaneCells{kCapacity}, cc::LaneCount{Threads - 1}>;
+
+// merge push: the main thread and the workers of slots 1 to Threads - 2 push,
+// and the worker of the last slot pops.  The channel opens before the row, and
+// the workers start and join in its body.
 template <std::uint32_t Threads, std::size_t... Producers>
-[[nodiscard]] RowResult mpsc_push_row(bench::Spread const& spread, bench::Run run,
-                                      std::index_sequence<Producers...> /*producers*/) {
-    auto root = perm::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::merge, MpscBenchTag>>();
-    // One lane for the main thread and one for each worker that pushes.
-    using Mpsc = cc::channel_t<Item, kCapacity, decltype(root), cc::LaneCount{Threads - 1}>;
+[[nodiscard]] RowResult merge_push_row(bench::Spread const& spread, bench::Run run,
+                                       std::index_sequence<Producers...> /*producers*/) {
+    using Merge = RowMerge<Threads>;
     RowControl control{};
-    auto [producer_root, consumer_perm] =
-        perm::mint_permission_split<typename Mpsc::producer_tag, typename Mpsc::consumer_tag>(std::move(root));
-    Mpsc channel{std::move(producer_root)};
     eff::cap::Nondet const merge = eff::testing::test().nondet;
     RowResult result{};
-    auto lent = cc::with_producer(
-        channel, merge,
-        [&control, &spread, &run, &channel, &result, merge,
-         consumer_perm = std::move(consumer_perm)](auto producer) mutable noexcept {
-            cc::with_consumer(
-                channel, std::move(consumer_perm),
-                [&control, &spread, &run, &channel, &result, &producer, merge](auto consumer) noexcept {
-                    Item next = 0;
-                    auto push = [&control, &producer, &next]() noexcept { push_one(control, producer, ++next); };
-                    auto measure = [&control, &spread, &run, &push]() noexcept {
-                        return measure_main(control, spread, ThreadCount{Threads}, std::move(run), push);
-                    };
-                    // The pop of the worker reaches the linear consumer end through a Ref.
-                    auto popper = [&control, owned = std::move(consumer), merge]() mutable noexcept {
-                        auto end = std::move(owned);
-                        auto const source = ::fixy::to(end);
-                        run_worker(control, [&control, source, merge]() noexcept {
-                            pop_one(control, [source, merge]() noexcept { return source->try_pop(merge); });
-                        });
-                        ::foundation::linear::drop(std::move(end));
-                    };
-                    result = run_beside_workers(spread, bench::ThreadSlot{1}, measure,
-                                                (static_cast<void>(Producers), make_pusher(control, channel))...,
-                                                std::move(popper));
-                });
-        });
-    static_cast<void>(std::move(lent).expect("the channel lends a producer while no exclusive is out"));
+    auto body = [&control, &spread, &run, &result, merge](auto&, auto consumer, auto producers) noexcept {
+        auto producer = producers.take_last().expect("the main thread has a producer");
+        Item next = 0;
+        auto const push = [&control, target = ::fixy::to(producer), &next]() noexcept {
+            push_one(control, *target, ++next);
+        };
+        auto measure = [&control, &spread, &run, &push]() noexcept {
+            return measure_main(control, spread, ThreadCount{Threads}, std::move(run), push);
+        };
+        // The pop of the worker reaches the linear consumer through a Ref.
+        auto popper = [&control, owned = std::move(consumer), merge]() mutable noexcept {
+            auto end = std::move(owned);
+            auto const source = ::fixy::to(end);
+            run_worker(control, [&control, source, merge]() noexcept {
+                pop_one(control, [source, merge]() noexcept { return source->try_pop(merge); });
+            });
+            static_cast<void>(std::move(end).close());
+        };
+        result = run_beside_workers(
+            spread, bench::ThreadSlot{1}, measure,
+            (static_cast<void>(Producers),
+             make_pusher(control, producers.take_last().expect("each worker that pushes has a producer")))...,
+            std::move(popper));
+        static_cast<void>(std::move(producer).close());
+        std::move(producers).expect_empty("each producer has a thread");
+    };
+    static_cast<void>(cc::mint_merge<Merge>(eff::testing::test().alloc,
+                                            Merge::producer_count::template constant<Threads - 1>(), body));
     return result;
 }
 
-// mpsc pop: the main thread pops, and the workers of slots 1 to Threads - 1
-// push.  The consumer frame opens before the row, and the workers start and
-// join in its body.
+// merge pop: the main thread pops, and the workers of slots 1 to Threads - 1
+// push.  The channel opens before the row, and the workers start and join in
+// its body.
 template <std::uint32_t Threads, std::size_t... Producers>
-[[nodiscard]] RowResult mpsc_pop_row(bench::Spread const& spread, bench::Run run,
-                                     std::index_sequence<Producers...> /*producers*/) {
-    auto root = perm::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::merge, MpscBenchTag>>();
-    // One lane for each worker, and each worker pushes.
-    using Mpsc = cc::channel_t<Item, kCapacity, decltype(root), cc::LaneCount{Threads - 1}>;
+[[nodiscard]] RowResult merge_pop_row(bench::Spread const& spread, bench::Run run,
+                                      std::index_sequence<Producers...> /*producers*/) {
+    using Merge = RowMerge<Threads>;
     RowControl control{};
-    auto [producer_root, consumer_perm] =
-        perm::mint_permission_split<typename Mpsc::producer_tag, typename Mpsc::consumer_tag>(std::move(root));
-    Mpsc channel{std::move(producer_root)};
     eff::cap::Nondet const merge = eff::testing::test().nondet;
     RowResult result{};
-    cc::with_consumer(channel, std::move(consumer_perm),
-                      [&control, &spread, &run, &channel, &result, merge](auto consumer) noexcept {
-                          // The pop reaches the linear consumer end through a Ref.  It
-                          // is const, as in the row above.
-                          auto const pop = [&control, source = ::fixy::to(consumer), merge]() noexcept {
-                              pop_one(control, [source, merge]() noexcept { return source->try_pop(merge); });
-                          };
-                          auto measure = [&control, &spread, &run, &pop]() noexcept {
-                              return measure_main(control, spread, ThreadCount{Threads}, std::move(run), pop);
-                          };
-                          result = run_beside_workers(spread, bench::ThreadSlot{1}, measure,
-                                                      (static_cast<void>(Producers), make_pusher(control, channel))...);
-                          ::foundation::linear::drop(std::move(consumer));
-                      });
+    auto body = [&control, &spread, &run, &result, merge](auto&, auto consumer, auto producers) noexcept {
+        // The pop reaches the linear consumer through a Ref.  It is const, as in
+        // the row above.
+        auto const pop = [&control, source = ::fixy::to(consumer), merge]() noexcept {
+            pop_one(control, [source, merge]() noexcept { return source->try_pop(merge); });
+        };
+        auto measure = [&control, &spread, &run, &pop]() noexcept {
+            return measure_main(control, spread, ThreadCount{Threads}, std::move(run), pop);
+        };
+        result =
+            run_beside_workers(spread, bench::ThreadSlot{1}, measure,
+                               (static_cast<void>(Producers),
+                                make_pusher(control, producers.take_last().expect("each worker has a producer")))...);
+        static_cast<void>(std::move(consumer).close());
+        std::move(producers).expect_empty("each producer has a thread");
+    };
+    static_cast<void>(cc::mint_merge<Merge>(eff::testing::test().alloc,
+                                            Merge::producer_count::template constant<Threads - 1>(), body));
     return result;
 }
 
@@ -452,15 +450,16 @@ int run_bench() {
     keep_row(reports, spsc_push_row(spread));
     bench::print("\n=== spsc pop ===\n");
     keep_row(reports, spsc_pop_row(spread));
-    bench::print("\n=== mpsc push: the last thread is the one consumer ===\n");
-    keep_row(reports, mpsc_push_row<2>(spread, bench::Run{"mpsc push, 2 threads"}, std::make_index_sequence<0>{}));
+    bench::print("\n=== merge push: the last thread is the one consumer ===\n");
+    keep_row(reports, merge_push_row<2>(spread, bench::Run{"merge push, 2 threads"}, std::make_index_sequence<0>{}));
     if (has_four) {
-        keep_row(reports, mpsc_push_row<4>(spread, bench::Run{"mpsc push, 4 threads"}, std::make_index_sequence<2>{}));
+        keep_row(reports,
+                 merge_push_row<4>(spread, bench::Run{"merge push, 4 threads"}, std::make_index_sequence<2>{}));
     }
-    bench::print("\n=== mpsc pop: the main thread is the one consumer ===\n");
-    keep_row(reports, mpsc_pop_row<2>(spread, bench::Run{"mpsc pop, 2 threads"}, std::make_index_sequence<1>{}));
+    bench::print("\n=== merge pop: the main thread is the one consumer ===\n");
+    keep_row(reports, merge_pop_row<2>(spread, bench::Run{"merge pop, 2 threads"}, std::make_index_sequence<1>{}));
     if (has_four)
-        keep_row(reports, mpsc_pop_row<4>(spread, bench::Run{"mpsc pop, 4 threads"}, std::make_index_sequence<3>{}));
+        keep_row(reports, merge_pop_row<4>(spread, bench::Run{"merge pop, 4 threads"}, std::make_index_sequence<3>{}));
     bench::emit_reports_json(reports.view(), bench::env_json());
     return 0;
 }
