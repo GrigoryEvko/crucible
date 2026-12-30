@@ -2731,7 +2731,7 @@ static_assert(doors_are_pinned<11, door_count<OptionSlot<SlotNumber>>()>,
               "a new door of the niche Option slot: test it below, then pin the count");
 static_assert(doors_are_pinned<10, door_count<ResultSlot<std::uint64_t, Code>>()>,
               "a new door of the Result slot: test it below, then pin the count");
-static_assert(doors_are_pinned<47, door_count<Option<std::uint64_t>>()>,
+static_assert(doors_are_pinned<52, door_count<Option<std::uint64_t>>()>,
               "a new door of Option: test it below, then pin the count");
 static_assert(doors_are_pinned<45, door_count<Result<std::uint64_t, Code>>()>,
               "a new door of Result: test it below, then pin the count");
@@ -2839,6 +2839,211 @@ static_assert(runs_option_frame_door());
     return is_held && out.handle == 6;
 }
 static_assert(runs_owning_option_doors());
+
+// ── Owner that stays with its holder ──────────────────────────────────
+
+// Three words for the end of one owner: the owner that moves, the owner that ends with
+// its holder, and the owner that a new one can replace.  The first set takes the owning
+// form of an Option.
+struct LooseOwner {
+    std::uint32_t handle = 0;
+    constexpr explicit LooseOwner(std::uint32_t value) noexcept : handle{value} {}
+    constexpr LooseOwner(LooseOwner&& other) noexcept : handle{other.handle} { other.handle = 0; }
+    LooseOwner& operator=(LooseOwner&&) = delete;
+    constexpr ~LooseOwner() {}
+};
+struct StayingOwner {
+    std::uint32_t handle = 0;
+    constexpr explicit StayingOwner(LooseOwner&& from) noexcept : handle{from.handle} { from.handle = 0; }
+    constexpr StayingOwner(StayingOwner&& from,
+                           WholeMove const& = whole_move_at(std::meta::access_context::current())) noexcept
+        : handle{from.handle} {
+        from.handle = 0;
+    }
+    constexpr ~StayingOwner() {}
+};
+struct ReplacedOwner {
+    std::uint32_t handle = 0;
+    constexpr explicit ReplacedOwner(LooseOwner&& from) noexcept : handle{from.handle} { from.handle = 0; }
+    constexpr ReplacedOwner(ReplacedOwner&& from,
+                            WholeMove const& = whole_move_at(std::meta::access_context::current())) noexcept
+        : handle{from.handle} {
+        from.handle = 0;
+    }
+    constexpr ReplacedOwner& operator=(LooseOwner&& from) noexcept {
+        handle = from.handle;
+        from.handle = 0;
+        return *this;
+    }
+    constexpr ~ReplacedOwner() {}
+};
+
+// The second set stands on the core of an owner and takes the emptied form, as a Box does.
+struct CellState {
+    using owner_state_mark = OwnerStateMark;
+    static constexpr bool runs_element_code = false;
+    std::uint32_t handle = 0;
+
+    [[nodiscard]] static constexpr CellState emptied(CellState const& /*state*/) noexcept { return {}; }
+    [[nodiscard]] static constexpr bool is_emptied(CellState const& state) noexcept { return state.handle == 0; }
+    static constexpr void release(CellState const& /*state*/) noexcept {}
+};
+struct LooseCell final : public OwnerCore<CellState, LooseCell> {
+    constexpr explicit LooseCell(std::uint32_t value) noexcept : OwnerCore{CellState{.handle = value}} {}
+    constexpr explicit LooseCell(emptied_key<LooseCell> const& /*key*/) noexcept : OwnerCore{CellState{}} {}
+    [[nodiscard]] constexpr bool is_emptied(emptied_key<LooseCell> const& /*key*/) const noexcept {
+        return CellState::is_emptied(state_);
+    }
+    [[nodiscard]] constexpr CellState give() noexcept { return take_state_(); }
+};
+struct StayingCell final : public OwnerCore<CellState, StayingCell> {
+    constexpr explicit StayingCell(LooseCell&& from) noexcept : OwnerCore{from.give()} {}
+    constexpr explicit StayingCell(emptied_key<StayingCell> const& /*key*/) noexcept : OwnerCore{CellState{}} {}
+    constexpr StayingCell(StayingCell&& from,
+                          WholeMove const& = whole_move_at(std::meta::access_context::current())) noexcept
+        : OwnerCore{static_cast<OwnerCore&&>(from)} {}
+    [[nodiscard]] constexpr bool is_emptied(emptied_key<StayingCell> const& /*key*/) const noexcept {
+        return CellState::is_emptied(state_);
+    }
+    [[nodiscard]] constexpr std::uint32_t handle() const noexcept { return state_.handle; }
+};
+struct ReplacedCell final : public OwnerCore<CellState, ReplacedCell> {
+    constexpr explicit ReplacedCell(LooseCell&& from) noexcept : OwnerCore{from.give()} {}
+    constexpr explicit ReplacedCell(emptied_key<ReplacedCell> const& /*key*/) noexcept : OwnerCore{CellState{}} {}
+    constexpr ReplacedCell(ReplacedCell&& from,
+                           WholeMove const& = whole_move_at(std::meta::access_context::current())) noexcept
+        : OwnerCore{static_cast<OwnerCore&&>(from)} {}
+    constexpr ReplacedCell& operator=(LooseCell&& from) noexcept {
+        state_ = from.give();
+        return *this;
+    }
+    [[nodiscard]] constexpr bool is_emptied(emptied_key<ReplacedCell> const& /*key*/) const noexcept {
+        return CellState::is_emptied(state_);
+    }
+    [[nodiscard]] constexpr std::uint32_t handle() const noexcept { return state_.handle; }
+};
+
+// The owner is a payload of an Option alone.  Each other sum gives its payload on, so its
+// gate refuses the owner.  An owner on the core with the key stays a bare owner.
+static_assert(OptionPayload<StayingOwner> && OptionPayload<StayingCell> && OptionPayload<int>);
+static_assert(!ChoicePayload<StayingOwner> && !ChoicePayload<StayingCell>);
+static_assert(BareOwner<StayingCell> && BareOwner<ReplacedCell> && BareOwner<LooseCell>);
+static_assert(option_form_of<StayingOwner> == OptionForm::owning && option_form_of<StayingCell> == OptionForm::emptied);
+static_assert(sizeof(Option<StayingCell>) == sizeof(CellState));
+static_assert(sizeof(Option<StayingOwner>) == sizeof(Option<LooseOwner>));
+
+// An Option of such an owner is one itself: it moves with its holder and has no free
+// move, no copy and no assignment from its own class.
+static_assert(MovesWithHolder<Option<StayingOwner>> && MovesWithHolder<Option<StayingCell>>);
+static_assert(MovesWithHolder<Option<Option<StayingCell>>>);
+static_assert(!std::is_copy_constructible_v<Option<StayingCell>> && !std::is_move_assignable_v<Option<StayingCell>>);
+static_assert(!std::is_move_assignable_v<Option<StayingOwner>> && !std::is_move_assignable_v<Option<ReplacedOwner>>);
+
+// The owner that moves settles into the other two, and it replaces only the third.
+static_assert(SettlesFrom<StayingOwner, LooseOwner> && SettlesFrom<StayingCell, LooseCell>);
+static_assert(!SettlesFrom<StayingOwner, LooseCell> && !SettlesFrom<LooseOwner, LooseOwner> && !SettlesFrom<int, int>);
+static_assert(ReplacedBy<ReplacedOwner, LooseOwner> && ReplacedBy<ReplacedCell, LooseCell>);
+static_assert(!ReplacedBy<StayingOwner, LooseOwner> && !ReplacedBy<StayingCell, LooseCell>);
+static_assert(!std::is_assignable_v<Option<StayingCell>&, Option<LooseCell>>);
+
+// A fill of the emptied form takes the owner that moves and no value that converts to it,
+// because the conversion could fill the Option first.  Each other payload is built before
+// it goes into the Option, so its fill takes such a value too.
+struct ConvertsToACell {
+    constexpr operator LooseCell() && noexcept { return LooseCell{1}; }
+};
+template <class Holder, class Value>
+concept CanFill = requires(Holder& holder, Value&& value) { holder.fill(static_cast<Value&&>(value)); };
+static_assert(CanFill<Option<StayingCell>, LooseCell> && !CanFill<Option<StayingCell>, ConvertsToACell>);
+static_assert(CanFill<Option<LooseCell>, LooseCell> && CanFill<Option<LooseCell>, ConvertsToACell>);
+
+// An assignment ends what the owner holds, so an owner with a linear part takes no other
+// owner, as an Option of a linear payload takes none.
+struct[[= ::foundation::linear::linear{}]] LinearPart {
+    std::uint32_t handle = 0;
+    constexpr explicit LinearPart(std::uint32_t value) noexcept : handle{value} {}
+    constexpr LinearPart(LinearPart&& other) noexcept : handle{other.handle} { other.handle = 0; }
+    constexpr LinearPart& operator=(LinearPart&& other) noexcept {
+        handle = other.handle;
+        other.handle = 0;
+        return *this;
+    }
+    constexpr ~LinearPart() {}
+};
+struct StayingLinearPart {
+    LinearPart part;
+    constexpr explicit StayingLinearPart(LinearPart&& from) noexcept : part{static_cast<LinearPart&&>(from)} {}
+    constexpr StayingLinearPart(StayingLinearPart&& from,
+                                WholeMove const& = whole_move_at(std::meta::access_context::current())) noexcept
+        : part{static_cast<LinearPart&&>(from.part)} {}
+    StayingLinearPart& operator=(LinearPart&& from) noexcept;
+    constexpr ~StayingLinearPart() = default;
+};
+static_assert(SettlesFrom<StayingLinearPart, LinearPart> && !ReplacedBy<StayingLinearPart, LinearPart>);
+static_assert(!std::is_assignable_v<Option<StayingLinearPart>&, Option<LinearPart>>);
+
+// An object that does not move and that builds itself from any arguments takes no key, so
+// it is no payload of an Option.
+struct BuildsFromEachArgument {
+    BuildsFromEachArgument() noexcept = default;
+    template <class... Arguments>
+    constexpr explicit BuildsFromEachArgument(Arguments&&... /*arguments*/) noexcept {}
+    BuildsFromEachArgument(BuildsFromEachArgument&&) = delete;
+};
+static_assert(!OptionPayload<BuildsFromEachArgument> && !ChoicePayload<BuildsFromEachArgument>);
+
+[[nodiscard]] constexpr std::uint64_t handle_of(auto const& owner) noexcept {
+    if constexpr (requires { owner.handle(); }) {
+        return owner.handle();
+    } else {
+        return owner.handle;
+    }
+}
+
+// Each door of the Option of such an owner, in a constant evaluation: the build in place
+// with some, fill and an Option of the owner that moves, the move with the holder, and the
+// replacement by a full and by an empty Option.
+template <class Loose, class Staying, class Replaced>
+[[nodiscard]] consteval bool runs_doors_of_an_owner_that_stays() {
+    struct Holder {
+        Option<Staying> kept;
+        Option<Replaced> changed;
+    };
+    auto const read = [](auto const& owner) noexcept { return handle_of(owner); };
+    Option<Loose> source = Option<Loose>::some(Loose{3});
+    Option<Loose> empty_source{};
+    Holder holder{static_cast<Option<Loose>&&>(source), static_cast<Option<Loose>&&>(empty_source)};
+    bool is_held = source.is_none() && state_of(holder.kept, read) == 4 && holder.changed.is_none();
+    holder.changed.fill(Loose{5});
+    Holder next{static_cast<Holder&&>(holder)};
+    is_held = is_held && holder.kept.is_none() && holder.changed.is_none() && state_of(next.kept, read) == 4
+           && state_of(next.changed, read) == 6;
+    next.changed = Option<Loose>::some(Loose{7});
+    is_held = is_held && state_of(next.changed, read) == 8;
+    next.changed = Option<Loose>{};
+    is_held = is_held && next.changed.is_none();
+    next.changed = Option<Loose>::some(Loose{9});
+    Option<Staying> const built = Option<Staying>::some(Loose{10});
+    Holder const last{static_cast<Holder&&>(next)};
+    return is_held && state_of(last.changed, read) == 10 && state_of(built, read) == 11 && last.kept.is_some();
+}
+static_assert(runs_doors_of_an_owner_that_stays<LooseOwner, StayingOwner, ReplacedOwner>());
+static_assert(runs_doors_of_an_owner_that_stays<LooseCell, StayingCell, ReplacedCell>());
+
+// An Option of a holder replaces the holder: it ends the old one and builds the next one
+// with its move constructor, so the holder needs no assignment.
+[[nodiscard]] consteval bool replaces_a_holder() {
+    struct Holder {
+        Option<StayingCell> kept;
+        int count = 0;
+    };
+    static_assert(!std::is_move_assignable_v<Holder>);
+    Option<Holder> place = Option<Holder>::some(Holder{Option<LooseCell>::some(LooseCell{3}), 1});
+    place = Option<Holder>::some(Holder{Option<LooseCell>::some(LooseCell{4}), 2});
+    return place.match([](Holder const& holder) noexcept { return holder.count == 2 && holder.kept.is_some(); },
+                       [] noexcept { return false; });
+}
+static_assert(replaces_a_holder());
 
 // Each door of a Result, in a constant evaluation.  The state is the value
 // plus 1, 100 for the error full and 200 for the error closed.

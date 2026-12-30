@@ -168,6 +168,7 @@
 #include <foundation/Linear.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Equatable.h>
+#include <foundation/core/WholeMove.h>
 #include <foundation/reflect/Members.h>
 
 #include <cstddef>
@@ -470,7 +471,10 @@ template <class Bases>
 // its own.  A base of doors is an empty class that each code can build
 // (is_free_empty_class_at) and whose copies, moves and end are trivial, such as
 // the base of the read verbs of foundation/core/Array.h.  It holds no byte and
-// runs no code, so it does not count.  Only a class of the base builds a core,
+// runs no code, so it does not count.  A move constructor with the key of a whole
+// move (foundation/core/WholeMove.h) does not count either: the language defaults
+// no constructor with a second parameter, so an owner that ends with its holder
+// writes it, and its body is the move of the core.  Only a class of the base builds a core,
 // so no other class is such an owner.  A class that is only declared is no
 // bare owner.  The core is found first, so a class with no core of its own
 // reads no annotation of a base.  Complexity: O(bases + members).
@@ -503,7 +507,7 @@ template <class Bases>
         std::meta::info const member = members[index];
         bool const is_move_or_end = std::meta::is_move_constructor(member) || std::meta::is_move_assignment(member)
                                  || std::meta::is_destructor(member);
-        if (is_move_or_end && std::meta::is_user_provided(member)) {
+        if (is_move_or_end && std::meta::is_user_provided(member) && !takes_whole_move(member)) {
             return false;
         }
     }

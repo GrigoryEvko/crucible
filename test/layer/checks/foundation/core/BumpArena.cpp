@@ -91,6 +91,10 @@ static_assert(!std::is_constructible_v<ArenaRun<int, Family>, View<int>>);
 static_assert(std::is_convertible_v<ArenaRun<int, Family>, ArenaRun<int const, Family>>);
 static_assert(std::is_convertible_v<ArenaRun<int, Family> const&, ArenaRun<int const, Family>>);
 static_assert(!std::is_convertible_v<ArenaRun<int const, Family>, ArenaRun<int, Family>>);
+// A run copies only from a run that is not const, and so does an array of runs.
+using Runs = FixedArray<ArenaRun<int, Family>, 2>;
+static_assert(std::is_constructible_v<Runs, Runs&> && std::is_assignable_v<Runs&, Runs&>);
+static_assert(!std::is_copy_constructible_v<Runs> && !std::is_copy_assignable_v<Runs>);
 static_assert(!std::is_constructible_v<ArenaRun<int, Owner::Member>, ArenaRun<int, Family>>);
 static_assert(!std::is_constructible_v<ArenaRun<int const, Owner::Member>, ArenaRun<int, Family>>);
 static_assert(

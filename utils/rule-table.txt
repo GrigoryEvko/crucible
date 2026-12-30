@@ -1487,6 +1487,9 @@ witness <foundation/core/Choice.h> private | foundation::core::niche_key<int> | 
 # An emptied key comes only from the reader of the emptied niche, so only the
 # storage of an Option builds an emptied owner or tests one with the key.
 witness <foundation/core/Choice.h> private | foundation::core::emptied_key<int> | foundation::core::emptied_key<int>{}
+# The key of a whole move comes only from whole_move_at, which gives one only for
+# the context of a move constructor (the limits of foundation/core/WholeMove.h).
+witness <foundation/core/WholeMove.h> private | foundation::core::WholeMove | foundation::core::WholeMove{}
 # The place of a niche statement comes only from the default argument of the
 # constructor of the mark, so no file outside the base names the place of a
 # header of the base, and a class outside the base states no niche fact.

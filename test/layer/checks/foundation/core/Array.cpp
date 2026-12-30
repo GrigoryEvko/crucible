@@ -67,6 +67,37 @@ static_assert(!HasFixedArray<int&, 2>);
 static_assert(std::is_default_constructible_v<FixedArray<int, 4>>);
 static_assert(!std::is_default_constructible_v<FixedArray<NoDefault, 2>>);
 static_assert(std::is_constructible_v<FixedArray<int, 3>, int, int, int>);
+
+// The class of an array asks nothing about the move of its element.  An element can be a
+// nested class of the class around the array, and the noexcept of its move is then not yet
+// known.  A question at that point gives false, and the compiler keeps that answer.
+struct AroundNestedElement {
+    struct Element {
+        int value = 0;
+        Element() noexcept = default;
+        Element(Element&& from) noexcept(noexcept(int(from.value))) : value{from.value} {}
+        ~Element() {}
+    };
+    FixedArray<Element, 2> elements{};
+};
+static_assert(std::is_nothrow_move_constructible_v<AroundNestedElement::Element>);
+static_assert(std::is_nothrow_move_constructible_v<AroundNestedElement>);
+
+// An array declares no copy and no move, so it copies as its elements do.  A Link copies
+// only from a Link that is not const, and so does an array of Links, and each class with
+// such an array.  The check file of foundation/core/BumpArena.h asks the same of an ArenaRun.
+struct ArrayChain final {};
+struct ArrayNode {
+    using brand_type = ArrayChain;
+    int value = 0;
+};
+using Links = FixedArray<Link<ArrayNode, ArrayChain>, 2>;
+struct HoldsLinks {
+    Links links{};
+};
+static_assert(std::is_constructible_v<Links, Links&> && std::is_assignable_v<Links&, Links&>);
+static_assert(!std::is_copy_constructible_v<Links> && !std::is_copy_assignable_v<Links>);
+static_assert(std::is_constructible_v<HoldsLinks, HoldsLinks&> && std::is_assignable_v<HoldsLinks&, HoldsLinks&>);
 static_assert(!std::is_constructible_v<FixedArray<int, 3>, int, int>);
 static_assert(!std::is_constructible_v<FixedArray<int, 3>, int, int, int, int>);
 static_assert(std::is_constructible_v<FixedArray<int, 1>, int>);

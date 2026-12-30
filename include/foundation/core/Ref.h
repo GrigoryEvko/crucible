@@ -820,7 +820,7 @@ as_ref(Option<T> const& option) noexcept {
     return none;
 }
 
-template <class... Refused, ChoicePayload T>
+template <class... Refused, OptionPayload T>
     requires(detail::option_form_of<T> == detail::OptionForm::owning)
 void as_ref(Option<T> const& option) =
     delete("a Ref of the payload of an owning Option outlives each lend that the Option counts, and a write of the "
@@ -829,7 +829,7 @@ void as_ref(Option<T> const& option) =
 // An emptied Option holds an owner, and a Ref of the owner outlives each read
 // of its state: a write of the Option then releases the storage of the owner
 // that the Ref names.
-template <class... Refused, ChoicePayload T>
+template <class... Refused, OptionPayload T>
     requires(detail::option_form_of<T> == detail::OptionForm::emptied)
 void as_ref(Option<T> const& option) =
     delete("a Ref of the owner of an Option outlives each read of its state, and a write of the Option then releases "

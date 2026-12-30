@@ -3345,11 +3345,52 @@ foundation_neg_compile_test(neg_core_heap_array_temporary_discarded
   "ignoring return value of .constexpr foundation::core::HeapArray<T, Align, Place>::HeapArray\\(\\)"
   "declared with attribute .nodiscard.")
 foundation_neg_compile_test(neg_core_option_reference_payload
-  "template constraint failure for .template<class T>  requires  ChoicePayload<T> class foundation::core::Option."
+  "template constraint failure for .template<class T>  requires  OptionPayload<T> class foundation::core::Option."
   "the expression .is_object_v<T> \\[with T = int&\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_core_option_throwing_move_payload
-  "template constraint failure for .template<class T>  requires  ChoicePayload<T> class foundation::core::Option."
-  "the expression .is_nothrow_move_constructible_v<T> \\[with T = ThrowingMove\\]. evaluated to .false.")
+  "template constraint failure for .template<class T>  requires  OptionPayload<T> class foundation::core::Option."
+  "the expression .is_nothrow_move_constructible_v<typename std::conditional<MovesWithHolder<T>, foundation::core::NoValue, T>::type> \\[with T = ThrowingMove\\]. evaluated to .false.")
+# An owner that ends with its holder moves only as a part of the holder
+# (foundation/core/WholeMove.h).  A move at each other place gets no key: a
+# local, a capture, an Option and a door that gives the payload out.  A class
+# template around the owner, such as a FixedArray, has no move that the key takes.
+# A holder has no move assignment.
+foreach(_staying IN ITEMS "whole_move_out_of_its_holder;26" "whole_move_into_a_capture;26"
+                          "option_of_a_staying_owner_moves_out;28")
+  list(POP_FRONT _staying _name)
+  foundation_neg_compile_test(neg_core_${_name}
+    "error: constexpr message: this owner ends with its holder, so it moves only as a part of its holder: move the holder, or hold an owner that moves"
+    "neg_core_${_name}\\.cpp:${_staying}:[0-9]+: error: call to consteval function .* is not a constant expression"
+    "${CRUCIBLE_REFUSAL_STOP_REGEX}")
+endforeach()
+foundation_neg_compile_test(neg_core_option_of_a_staying_owner_takes
+  "error: constexpr message: this owner ends with its holder, so it moves only as a part of its holder: move the holder, or hold an owner that moves"
+  "neg_core_option_of_a_staying_owner_takes\\.cpp:27:[0-9]+: error: call to consteval function .* is not a constant expression")
+foundation_neg_compile_test(neg_core_whole_move_out_of_a_wrapper
+  "error: constexpr message: this class template wraps an owner that ends with its holder, so a free move of the wrapper would take the owner out"
+  "neg_core_whole_move_out_of_a_wrapper\\.cpp:30:[0-9]+: error: call to consteval function .Wrapper<Kept>\\(holder\\.Holder::wrapped\\). is not a constant expression"
+  "error: call to non-.constexpr. function .Wrapper<Kept>::Wrapper\\(Wrapper<Kept>&&\\).")
+foundation_neg_compile_test(neg_core_fixed_array_of_staying_owners_moves_out
+  "error: constexpr message: this class template wraps an owner that ends with its holder, so a free move of the wrapper would take the owner out"
+  "neg_core_fixed_array_of_staying_owners_moves_out\\.cpp:26:[0-9]+: error: call to consteval function .* is not a constant expression"
+  "error: call to non-.constexpr. function .foundation::core::FixedArray<Kept, 2>::FixedArray\\(foundation::core::FixedArray<Kept, 2>&&\\).")
+foundation_neg_compile_test(neg_core_whole_move_of_an_owner_that_can_throw
+  "error: constexpr message: this class takes the key of a whole move, but it is no owner that ends with its holder: its move with the key and its end must be noexcept, and it must have no assignment from its own class"
+  "neg_core_whole_move_of_an_owner_that_can_throw\\.cpp:26:[0-9]+: error: call to consteval function .Holder\\(first\\). is not a constant expression"
+  "error: call to non-.constexpr. function .Holder::Holder\\(Holder&&\\).")
+foundation_neg_compile_test(neg_core_option_of_a_staying_linear_part_assigned
+  "use of deleted function .foundation::core::Option<T>& foundation::core::Option<T>::operator=\\(foundation::core::Option<From>&&\\) \\[with From = Ticket; T = Kept\\]."
+  "hold an owner that a new one can replace and that has no linear part, which an assignment would drop")
+foundation_neg_compile_test(neg_core_whole_move_assigns_a_holder
+  "error: static assertion failed: the fixture assigns a holder"
+  "use of deleted function .Holder& Holder::operator=\\(Holder&&\\)."
+  "use of deleted function .constexpr Kept& Kept::operator=\\(const Kept&\\).")
+foundation_neg_compile_test(neg_core_option_of_a_staying_owner_assigned
+  "use of deleted function .foundation::core::Option<T>& foundation::core::Option<T>::operator=\\(foundation::core::Option<From>&&\\)"
+  "the payload ends with its holder, so no other owner takes its place")
+foundation_neg_compile_test(neg_core_result_of_a_staying_owner
+  "template constraint failure for .template<class T, class E>  requires \\(ChoicePayload<T>\\) && \\(ErrorValue<E>\\)"
+  "the expression .is_nothrow_move_constructible_v<T> \\[with T = Kept\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_core_option_expect_runtime_reason
   "cannot convert .const char\\*. to .foundation::core::Fmt<>."
   "initializing argument 1 of .constexpr T foundation::core::Option<T>::expect\\(foundation::core::Fmt<>\\) && \\[with T = int\\].")
@@ -3494,7 +3535,7 @@ foundation_neg_compile_test(neg_core_option_match_arm_types
   "no matching function for call to .foundation::core::Option<int>::match\\(main\\(\\)::<lambda\\(int\\)>, main\\(\\)::<lambda\\(\\)>\\)."
   "the expression .is_same_v<_Tp, _Up> \\[with _Tp = int. _Up = long int\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_core_option_err_payload
-  "template constraint failure for .template<class T>  requires  ChoicePayload<T> class foundation::core::Option."
+  "template constraint failure for .template<class T>  requires  OptionPayload<T> class foundation::core::Option."
   "the expression .!\\(ErrMark<T>\\) \\[with T = foundation::core::Err<Code>\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_core_result_other_err_payload
   "template constraint failure for .template<class T, class E>  requires \\(ChoicePayload<T>\\) && \\(ErrorValue<E>\\)"
@@ -3503,24 +3544,24 @@ foundation_neg_compile_test(neg_core_result_err_mark_error
   "template constraint failure for .template<class T, class E>  requires \\(ChoicePayload<T>\\) && \\(ErrorValue<E>\\)"
   "the expression .!\\(ErrMark<E>\\) \\[with E = foundation::core::Err<Code>\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_core_option_niche_throwing_empty
-  "template constraint failure for .template<class T>  requires  ChoicePayload<T> class foundation::core::Option."
+  "template constraint failure for .template<class T>  requires  OptionPayload<T> class foundation::core::Option."
   "required for the satisfaction of .WellFormedNiche<T>. \\[with T = SlotNumber\\]")
 foundation_neg_compile_test(neg_core_option_niche_owning_payload
-  "template constraint failure for .template<class T>  requires  ChoicePayload<T> class foundation::core::Option."
+  "template constraint failure for .template<class T>  requires  OptionPayload<T> class foundation::core::Option."
   "required for the satisfaction of .WellFormedNiche<T>. \\[with T = Handle\\]")
 foundation_neg_compile_test(neg_core_option_niche_member_half_protocol
-  "template constraint failure for .template<class T>  requires  ChoicePayload<T> class foundation::core::Option."
+  "template constraint failure for .template<class T>  requires  OptionPayload<T> class foundation::core::Option."
   "required for the satisfaction of .WellFormedNiche<T>. \\[with T = SlotNumber\\]")
 # The statement of the member protocol is a bool, and it names the protocol,
 # so a statement with no member pair is a niche that is not well formed.
 foundation_neg_compile_test(neg_core_option_niche_member_statement_not_bool
-  "template constraint failure for .template<class T>  requires  ChoicePayload<T> class foundation::core::Option."
+  "template constraint failure for .template<class T>  requires  OptionPayload<T> class foundation::core::Option."
   "required for the satisfaction of .WellFormedNiche<T>. \\[with T = SlotNumber\\]")
 foundation_neg_compile_test(neg_core_option_niche_member_statement_alone
-  "template constraint failure for .template<class T>  requires  ChoicePayload<T> class foundation::core::Option."
+  "template constraint failure for .template<class T>  requires  OptionPayload<T> class foundation::core::Option."
   "required for the satisfaction of .WellFormedNiche<T>. \\[with T = SlotNumber\\]")
 foundation_neg_compile_test(neg_core_option_niche_member_wrong_type
-  "template constraint failure for .template<class T>  requires  ChoicePayload<T> class foundation::core::Option."
+  "template constraint failure for .template<class T>  requires  OptionPayload<T> class foundation::core::Option."
   "required for the satisfaction of .WellFormedNiche<T>. \\[with T = SlotNumber\\]")
 # The payload gate holds three checks of the statement that no door builds
 # the empty value (the check of the statement of foundation/core/Choice.h):
@@ -3625,7 +3666,7 @@ set_property(TEST neg_core_option_niche_statement_private_value APPEND PROPERTY 
 foundation_neg_compile_test(neg_core_option_niche_statement_incomplete_holder
   "static assertion failed: the check of the statement of a type that states its niche meets an incomplete class"
   "In instantiation of .struct foundation::core::detail::IncompleteCheckedClass<LaterBox>."
-  "template constraint failure for .template<class T>  requires  ChoicePayload<T> class foundation::core::Option.")
+  "template constraint failure for .template<class T>  requires  OptionPayload<T> class foundation::core::Option.")
 # A door that gives a class whose state reflection does not show, such as a
 # class that holds only an unnamed bit-field: the walk of the doors cannot tell
 # if the door gives a value that holds the stated class.  The walk engine stops
@@ -3633,7 +3674,7 @@ foundation_neg_compile_test(neg_core_option_niche_statement_incomplete_holder
 foundation_neg_compile_test(neg_core_option_niche_statement_unread_holder
   "static assertion failed: the walk of a gate reaches a class that it cannot read"
   "static assertion failed: unshown_holder::Unshown"
-  "template constraint failure for .template<class T>  requires  ChoicePayload<T> class foundation::core::Option.")
+  "template constraint failure for .template<class T>  requires  OptionPayload<T> class foundation::core::Option.")
 # A nested class has the access of the class, so each nested class of each
 # access passes the arms of the own doors: a static door, a member function
 # of a private nested class, a conversion function, a field, a writable
@@ -3674,7 +3715,7 @@ set_property(TEST neg_core_option_niche_statement_nested_template APPEND PROPERT
 foundation_neg_compile_test(neg_core_option_niche_statement_nested_incomplete
   "static assertion failed: the check of the statement of a type that states its niche meets an incomplete class"
   "In instantiation of .struct foundation::core::detail::IncompleteCheckedClass<NestedLaterSlot::Later>."
-  "template constraint failure for .template<class T>  requires  ChoicePayload<T> class foundation::core::Option.")
+  "template constraint failure for .template<class T>  requires  OptionPayload<T> class foundation::core::Option.")
 foundation_neg_compile_test(neg_core_option_niche_statement_constructor_template
   "required for the satisfaction of .BuildsNoEmptyValue<T>. \\[with T = TemplateDoorSlot\\]"
   "the expression .vouches_each_door\\(.*\\(\\^\\^ T\\) \\[with T = TemplateDoorSlot\\]. evaluated to .false.")

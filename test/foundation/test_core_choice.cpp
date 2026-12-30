@@ -13,6 +13,7 @@
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Ref.h>
+#include <foundation/core/WholeMove.h>
 
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
@@ -228,6 +229,69 @@ void test_owning_assignment() {
         CRUCIBLE_FATAL_INVARIANT(live_owners == 1 && handle_of(target) == 23);
         target = none;
         CRUCIBLE_FATAL_INVARIANT(live_owners == 0 && target.is_none());
+    }
+    CRUCIBLE_FATAL_INVARIANT(live_owners == 0);
+}
+
+// A Box that ends with its holder: it takes the block of a Box that moves, and it moves
+// only as a part of its holder.  With CanBeReplaced, a new Box can take its place.
+template <bool CanBeReplaced>
+class StayingBox {
+public:
+    explicit StayingBox(Box<CountedOwner>&& from) noexcept : box_{static_cast<Box<CountedOwner>&&>(from)} {}
+    StayingBox(StayingBox&& from, ::foundation::core::WholeMove const& =
+                                      ::foundation::core::whole_move_at(std::meta::access_context::current())) noexcept
+        : box_{static_cast<Box<CountedOwner>&&>(from.box_)} {}
+    StayingBox& operator=(Box<CountedOwner>&& from) noexcept
+        requires CanBeReplaced
+    {
+        box_ = static_cast<Box<CountedOwner>&&>(from);
+        return *this;
+    }
+    ~StayingBox() = default;
+
+    [[nodiscard]] int handle() const noexcept { return box_->handle(); }
+
+private:
+    Box<CountedOwner> box_;
+};
+
+struct BoxHolder {
+    Option<StayingBox<false>> kept{};
+    Option<StayingBox<true>> changed{};
+};
+
+[[nodiscard]] int staying_handle_of(auto const& holder) noexcept {
+    return holder.match([](auto const& box) noexcept { return box.handle(); }, [] noexcept { return 0; });
+}
+
+// An Option of an owner that ends with its holder moves as a part of the holder, and the
+// block goes along.  A new payload ends the old one, and each block ends one time.
+void test_owner_that_stays() {
+    auto const box_of = [](int handle) noexcept {
+        return ::foundation::core::mint_box<CountedOwner>(::foundation::effects::testing::test().alloc, handle);
+    };
+    {
+        BoxHolder first{Option<Box<CountedOwner>>::some(box_of(31)), Option<Box<CountedOwner>>::some(box_of(32))};
+        CRUCIBLE_FATAL_INVARIANT(live_owners == 2);
+        BoxHolder second{static_cast<BoxHolder&&>(first)};
+        CRUCIBLE_FATAL_INVARIANT(live_owners == 2);
+        CRUCIBLE_FATAL_INVARIANT(staying_handle_of(second.kept) == 31 && staying_handle_of(second.changed) == 32);
+        second.changed = Option<Box<CountedOwner>>::some(box_of(33));
+        CRUCIBLE_FATAL_INVARIANT(live_owners == 2 && staying_handle_of(second.changed) == 33);
+        second.changed = Option<Box<CountedOwner>>{};
+        CRUCIBLE_FATAL_INVARIANT(live_owners == 1 && second.changed.is_none());
+        second.changed.fill(box_of(34));
+        CRUCIBLE_FATAL_INVARIANT(live_owners == 2 && staying_handle_of(second.changed) == 34);
+
+        // An Option of the holder replaces it with the move constructor of the holder.
+        Option<BoxHolder> place = Option<BoxHolder>::some(static_cast<BoxHolder&&>(second));
+        CRUCIBLE_FATAL_INVARIANT(live_owners == 2);
+        place = Option<BoxHolder>::some(BoxHolder{Option<Box<CountedOwner>>::some(box_of(35)), none});
+        CRUCIBLE_FATAL_INVARIANT(live_owners == 1);
+        int const held = place.match([](BoxHolder const& holder) noexcept { return staying_handle_of(holder.kept); },
+                                     [] noexcept { return 0; });
+        CRUCIBLE_FATAL_INVARIANT(held == 35);
     }
     CRUCIBLE_FATAL_INVARIANT(live_owners == 0);
 }
@@ -1575,6 +1639,7 @@ int crucible::test::run_properties(Test const& test, PropertyPlan const& plan) {
     test_end_cursor_read_aborts();
     test_owning_payload();
     test_owning_assignment();
+    test_owner_that_stays();
     test_equality_agrees_with_plain_model(test, plan);
     test_linear_payload();
     test_lvalue_copy_payload();

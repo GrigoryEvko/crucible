@@ -100,6 +100,11 @@
 // err() drops the value, and filter() drops a refused payload.  The loop
 // gives each payload as const, so no cursor moves a payload out.
 //
+// An owner that ends with its holder (foundation/core/WholeMove.h) is a
+// payload of an Option alone.  It takes the emptied or the owning form, and
+// the Option then moves only together with the holder too (the owner that
+// stays).  A Result and a OneOf give their payload on, so they refuse it.
+//
 // The families of foundation/core use only the language, the compiler
 // builtins and the headers of the base allowance.  fixy/Core.h puts their
 // public names into namespace fixy.  A check of a family does the same
@@ -128,6 +133,7 @@
 #include <foundation/core/StatedValues.h>
 #include <foundation/core/TypeParts.h>
 #include <foundation/core/TypeWalk.h>
+#include <foundation/core/WholeMove.h>
 #include <foundation/reflect/Annotation.h>
 #include <foundation/reflect/Instance.h>
 #include <foundation/reflect/TypeComponents.h>
@@ -1127,13 +1133,35 @@ concept WellFormedNiche =
         typename std::bool_constant<detail::NicheRead<T>::holds_its_empty()>;
     } && detail::NicheRead<T>::holds_its_empty() && detail::NicheRead<T>::is_statement_well_formed() && (!detail::NicheRead<T>::is_empty_never_built() || detail::CheckedStatement<T>));
 
-// The payload of an Option: an object type that is not an array, not
-// cv-qualified, not the empty marker itself and not the mark of an error.
-// The move and the destructor do not throw, so a move never leaves a
-// half-moved Option.  A niche that the type declares is well formed.
+namespace detail {
+
+// An object type that is not an array, not cv-qualified, not the empty marker
+// itself and not the mark of an error.
 template <class T>
-concept ChoicePayload = std::is_object_v<T> && !std::is_array_v<T> && !std::is_const_v<T> && !std::is_volatile_v<T>
-                     && !std::same_as<T, NoValue> && !detail::ErrMark<T> && std::is_nothrow_move_constructible_v<T>
+concept PayloadObject = std::is_object_v<T> && !std::is_array_v<T> && !std::is_const_v<T> && !std::is_volatile_v<T>
+                     && !std::same_as<T, NoValue> && !ErrMark<T>;
+
+// The type whose free move the gate of an Option asks for: the payload, or the empty
+// marker for an owner that moves with its holder, which needs no free move.  The gate
+// then asks the trait alone.  A disjunction of two concepts would name no reason in the
+// error, and the trait gives the reason that the author of a deleted move wrote.
+template <class T>
+using asked_move_t = std::conditional_t<MovesWithHolder<T>, NoValue, T>;
+
+}  // namespace detail
+
+// The payload of each sum: an object whose move and destructor do not throw,
+// so a move never leaves a half-moved sum.  A niche that the type declares is
+// well formed.
+template <class T>
+concept ChoicePayload = detail::PayloadObject<T> && std::is_nothrow_move_constructible_v<T>
+                     && std::is_nothrow_destructible_v<T> && WellFormedNiche<T>;
+
+// The payload of an Option: a payload of each sum, or an owner that moves only
+// together with its holder (foundation/core/WholeMove.h).  Such an owner writes its
+// move, and a niche asks for a trivial one, so the owner declares no niche.
+template <class T>
+concept OptionPayload = detail::PayloadObject<T> && std::is_nothrow_move_constructible_v<detail::asked_move_t<T>>
                      && std::is_nothrow_destructible_v<T> && WellFormedNiche<T>;
 
 // A payload that a member can drop or copy.  A linear payload is not one,
@@ -1235,7 +1263,7 @@ template <class... Ts>
 concept OneOfAlternatives = sizeof...(Ts) >= 2 && sizeof...(Ts) <= 255 && (ChoicePayload<Ts> && ...)
                          && (::foundation::reflect::OccursOnce<Ts, Ts...> && ...);
 
-template <ChoicePayload T>
+template <OptionPayload T>
 class Option;
 
 template <ChoicePayload T, ErrorValue E>
@@ -1249,7 +1277,7 @@ class Result;
 // home owner row of utils/rule-table.txt keeps this definition in this
 // header.
 class ChoiceFrameKeyDoor final : ::foundation::NoObject<ChoiceFrameKeyDoor> {
-    template <ChoicePayload T>
+    template <OptionPayload T>
     friend class Option;
     template <ChoicePayload T, ErrorValue E>
     friend class Result;
@@ -2368,7 +2396,7 @@ template <class T>
 class OptionSlot<T, OptionForm::niche> : NicheLifetime<NicheRead<T>::empty_has_zero_bytes()> {
     T value_ = NicheRead<T>::empty_();
 
-    template <ChoicePayload U>
+    template <OptionPayload U>
     friend class ::foundation::core::Option;
 
     [[nodiscard]] constexpr bool holds_() const noexcept { return !NicheRead<T>::is_empty_(value_); }
@@ -2485,7 +2513,7 @@ template <class T>
 class OptionSlot<T, OptionForm::emptied> {
     T value_ = EmptiedRead<T>::empty_();
 
-    template <ChoicePayload U>
+    template <OptionPayload U>
     friend class ::foundation::core::Option;
 
     // One test of the state of the owner, such as the null test of the
@@ -2519,10 +2547,16 @@ class OptionSlot<T, OptionForm::emptied> {
     constexpr void end_take_() noexcept {}
 
     // Puts the payload into an empty slot.  The move assignment of the owner
-    // releases the emptied state, which owns nothing.
+    // releases the emptied state, which owns nothing.  An owner that stays with its
+    // holder has no such assignment, so it starts in the place of the emptied one,
+    // whose end releases nothing.  No code of a caller runs between the two steps
+    // (FillsWithNoConversion).
     template <class U>
     constexpr void fill_(U&& value) noexcept(std::is_nothrow_constructible_v<T, U&&>) {
-        if constexpr (std::same_as<std::remove_cvref_t<U>, T>) {
+        if constexpr (MovesWithHolder<T>) {
+            value_.~T();
+            ::new(static_cast<void*>(&value_)) T(static_cast<U&&>(value));
+        } else if constexpr (std::same_as<std::remove_cvref_t<U>, T>) {
             value_ = static_cast<U&&>(value);
         } else {
             value_ = T(static_cast<U&&>(value));
@@ -2532,9 +2566,19 @@ class OptionSlot<T, OptionForm::emptied> {
 public:
     constexpr OptionSlot() noexcept = default;
 
-    template <class U>
-    constexpr OptionSlot(SomeTag, U&& value) noexcept(std::is_nothrow_constructible_v<T, U&&>)
-        : value_(static_cast<U&&>(value)) {}
+    // A key goes on to an owner that stays with its holder (the owner that stays).
+    template <class U, class... Key>
+    constexpr OptionSlot(SomeTag, U&& value,
+                         Key const&... key) noexcept(std::is_nothrow_constructible_v<T, U&&, Key const&...>)
+        : value_(static_cast<U&&>(value), key...) {}
+
+    // The slot of an owner that stays has no free move (the owner that stays).
+    constexpr OptionSlot(OptionSlot const&) = default;
+    constexpr OptionSlot(OptionSlot&&)
+        requires(!MovesWithHolder<T>)
+    = default;
+    constexpr OptionSlot& operator=(OptionSlot const&) = default;
+    constexpr OptionSlot& operator=(OptionSlot&&) = default;
 };
 
 // The one layout rule of the plain forms of the family: the storage, and
@@ -2578,6 +2622,29 @@ public:
 
 }  // namespace detail
 
+// An owner T that ends with its holder and that takes the storage of the owner
+// From, which moves.  An owner T of the emptied form takes the state of From with no
+// test of it, so From has that form too.
+template <class T, class From>
+concept SettlesFrom = MovesWithHolder<T> && ChoicePayload<From> && std::is_nothrow_constructible_v<T, From&&>
+                   && (detail::option_form_of<T> != detail::OptionForm::emptied
+                       || detail::option_form_of<From> == detail::OptionForm::emptied);
+
+// A fill of an Option of T from a value of U runs no conversion between the end of the
+// empty value and the start of the payload.  Each other payload is built first.  An owner
+// of the emptied form that ends with its holder starts in the place of the empty value, so
+// a conversion there could fill the Option first, and that owner would never end.  Such a
+// fill takes only an owner on the core, whose move is a door of the base.  Convert each
+// other value before the fill, or build a full Option with some(value).
+template <class T, class U>
+concept FillsWithNoConversion =
+    detail::option_form_of<T> != detail::OptionForm::emptied || !MovesWithHolder<T> || BareOwner<U>;
+
+// Such an owner that also takes the storage of From in the place of its own.  The
+// assignment ends what the owner holds, so an owner of a linear part takes none.
+template <class T, class From>
+concept ReplacedBy = SettlesFrom<T, From> && std::is_nothrow_assignable_v<T&, From&&> && DroppablePayload<T>;
+
 // The position of a loop over an Option.  It points at the payload, or it
 // is null at the end, so a loop has zero turns or one turn.  The seal
 // refuses std::bit_cast and a lifetime start over bytes, so a cursor comes
@@ -2587,7 +2654,7 @@ class OptionCursor {
     Element* at_ = nullptr;
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 
-    template <ChoicePayload T>
+    template <OptionPayload T>
     friend class Option;
 
     constexpr explicit OptionCursor(Element* at) noexcept : at_{at} {}
@@ -2699,14 +2766,40 @@ concept ResultFrameArms = ResultFrameGates<T, E, OnOk, OnErr> && LentElement<T> 
                        && ResultFrameCallables<T, E, OnOk, OnErr, Brand>
                        && FrameResult<::foundation::linear::lent_result_t<OnErr&&, RefMut<E, Brand>>, Brand>;
 
-template <ChoicePayload T>
+template <OptionPayload T>
 class [[nodiscard]][[= equal_parts{}]][[= ::foundation::linear::linear_when<HoldsLinearAlternative<T>>]]
                    [[= ::foundation::linear::sum{}]] Option {
     detail::OptionSlot<T> slot_;
 
+    template <OptionPayload U>
+    friend class Option;
+
     template <class U>
     [[nodiscard]] constexpr Option(detail::SomeTag tag, U&& value) noexcept(std::is_nothrow_constructible_v<T, U&&>)
         : slot_{tag, static_cast<U&&>(value)} {}
+
+    // The slot with the owner of from, or an empty one, and from is empty after it (the
+    // owner that stays).  An owner of the emptied form carries its state along, so the
+    // move tests nothing.  Each other owner starts in the new slot, and then its old place
+    // ends.  The key is there when from holds an owner that stays.
+    template <class From, class... Key>
+    [[nodiscard]] static constexpr detail::OptionSlot<T> settled_(Option<From>& from, Key const&... key) noexcept {
+        if constexpr (detail::option_form_of<T> == detail::OptionForm::emptied) {
+            return detail::OptionSlot<T>{detail::SomeTag{}, static_cast<From&&>(from.slot_.value_), key...};
+        } else {
+            struct TakeEnd {
+                detail::OptionSlot<From>& slot;
+                constexpr ~TakeEnd() { slot.end_take_(); }
+            };
+            if (!from.slot_.holds_()) {
+                // The clear of an empty slot only refuses a lend, as the free move does.
+                if constexpr (detail::option_form_of<From> == detail::OptionForm::owning) from.slot_.clear_();
+                return detail::OptionSlot<T>{};
+            }
+            TakeEnd const end{from.slot_};
+            return detail::OptionSlot<T>{detail::SomeTag{}, from.slot_.begin_take_(), key...};
+        }
+    }
 
 public:
     // The two constructors of an empty Option carry the annotation empties,
@@ -2715,6 +2808,57 @@ public:
     // Option, also Option<T>{}, is a compile error.
     [[= ::foundation::linear::empties{}]] [[nodiscard]] constexpr Option() noexcept = default;
     [[= ::foundation::linear::empties{}]] [[nodiscard]] constexpr Option(NoValue) noexcept {}
+
+    // Owner that stays
+    //   An owner that ends with its holder moves only together with it
+    //   (foundation/core/WholeMove.h).  An Option of such an owner is a part of the
+    //   holder too, so its own move asks for the key: the Option moves with its
+    //   holder, and no code moves it out.  The Option builds the owner in place
+    //   from an owner that moves (SettlesFrom): with some(owner), with fill(owner),
+    //   or from an Option of that owner.  An assignment from such an Option ends the
+    //   old owner, and it needs an owner with an assignment of its own
+    //   (ReplacedBy).  The doors that give the payload out, such as expect() and
+    //   take(), move it, so they do not compile for such an owner.  The reads and
+    //   the frame door are those of each Option.
+    //
+    //   The move with the key is a constructor template, which is never a move
+    //   constructor for the language.  So an Option declares no special member, and
+    //   each other payload costs what it costs with no such door.  The slot of an
+    //   owner that stays has no free move, so the implicit move constructor of its
+    //   Option is deleted.  Overload resolution ignores a deleted implicit move, and
+    //   it takes this template, also for the implicit move of a holder.
+    template <std::same_as<T> Same>
+        requires MovesWithHolder<Same>
+    constexpr Option(Option<Same>&& from,
+                     WholeMove const& key = whole_move_at(std::meta::access_context::current())) noexcept
+        : slot_{settled_(from, key)} {}
+
+    template <class From>
+        requires SettlesFrom<T, From>
+    [[nodiscard]] constexpr Option(Option<From>&& from) noexcept : slot_{settled_(from)} {}
+
+    template <class From>
+        requires ReplacedBy<T, From>
+    constexpr Option& operator=(Option<From>&& from) noexcept {
+        if constexpr (detail::option_form_of<T> == detail::OptionForm::emptied) {
+            slot_.value_ = static_cast<From&&>(from.slot_.value_);
+        } else if (from.slot_.holds_()) {
+            // The source can live inside the old payload, so its owner moves first.
+            From taken(from.slot_.begin_take_());
+            from.slot_.end_take_();
+            slot_.clear_();
+            slot_.fill_(static_cast<From&&>(taken));
+        } else {
+            slot_.clear_();
+        }
+        return *this;
+    }
+
+    template <class From>
+        requires(SettlesFrom<T, From> && !ReplacedBy<T, From>)
+    Option& operator=(Option<From>&& from) =
+        delete("the payload ends with its holder, so no other owner takes its place: hold an owner that a new one can "
+               "replace and that has no linear part, which an assignment would drop, or fill an Option that is empty");
 
     template <class F>
     Option(Err<F>) = delete("a Result carries an error that an Option drops: write std::move(result).ok()");
@@ -2823,7 +2967,7 @@ public:
     // The rule must-consume refuses fill() on an Option that it shows full
     // (needs_empty), so the test stays only where the state is not known.
     template <class U>
-        requires std::constructible_from<T, U&&>
+        requires std::constructible_from<T, U&&> && FillsWithNoConversion<T, U>
     [[= ::foundation::linear::fills{}]][[= ::foundation::linear::needs_empty{}]] constexpr void
         fill(U&& value) & noexcept(std::is_nothrow_constructible_v<T, U&&>) {
         slot_.require_empty_();
@@ -3322,9 +3466,12 @@ private:
     friend constexpr auto& alternative_of_(Storage& storage) noexcept;
 
 public:
-    template <class U>
-    constexpr Alternatives(AlternativeAt<0>, U&& value) noexcept(std::is_nothrow_constructible_v<Last, U&&>)
-        : head_(static_cast<U&&>(value)) {}
+    // The key of a whole move goes on to an owner that ends with its holder
+    // (foundation/core/WholeMove.h).
+    template <class U, class... Key>
+    constexpr Alternatives(AlternativeAt<0>, U&& value,
+                           Key const&... key) noexcept(std::is_nothrow_constructible_v<Last, U&&, Key const&...>)
+        : head_(static_cast<U&&>(value), key...) {}
 
     // No member is active until the body builds the alternative of the
     // index, so the active member of the source tells which member to build.
@@ -3359,15 +3506,17 @@ private:
     friend constexpr auto& alternative_of_(Storage& storage) noexcept;
 
 public:
-    template <class U>
-    constexpr Alternatives(AlternativeAt<0>, U&& value) noexcept(std::is_nothrow_constructible_v<Head, U&&>)
-        : head_(static_cast<U&&>(value)) {}
+    // Each of the two gives a key on, as the constructor of the last union.
+    template <class U, class... Key>
+    constexpr Alternatives(AlternativeAt<0>, U&& value,
+                           Key const&... key) noexcept(std::is_nothrow_constructible_v<Head, U&&, Key const&...>)
+        : head_(static_cast<U&&>(value), key...) {}
 
-    template <std::size_t Index, class U>
+    template <std::size_t Index, class U, class... Key>
         requires(Index > 0 && Index < 2 + sizeof...(Rest))
-    constexpr Alternatives(AlternativeAt<Index>, U&& value) noexcept(
-        std::is_nothrow_constructible_v<Alternatives<Next, Rest...>, AlternativeAt<Index - 1>, U&&>)
-        : tail_(AlternativeAt<Index - 1>{}, static_cast<U&&>(value)) {}
+    constexpr Alternatives(AlternativeAt<Index>, U&& value, Key const&... key) noexcept(
+        std::is_nothrow_constructible_v<Alternatives<Next, Rest...>, AlternativeAt<Index - 1>, U&&, Key const&...>)
+        : tail_(AlternativeAt<Index - 1>{}, static_cast<U&&>(value), key...) {}
 
     constexpr Alternatives(MoveActive, std::size_t index, Alternatives& source) noexcept { move_in_(index, source); }
 
@@ -3953,7 +4102,7 @@ template <class T>
 class OptionSlot<T, OptionForm::plain> {
     SumSlot<NoPayload, T> sum_{AlternativeAt<0>{}, NoPayload{}};
 
-    template <ChoicePayload U>
+    template <OptionPayload U>
     friend class ::foundation::core::Option;
 
     [[nodiscard]] constexpr bool holds_() const noexcept { return sum_.index_(SumDoor::key()) != 0; }
@@ -4091,7 +4240,7 @@ class[[= ::foundation::lifetime::no_start_over_bytes{}]] OptionSlot<T, OptionFor
     // of a payload).
     static constexpr bool runs_code_ = MoveRunsCode<T> || EndRunsCode<T>;
 
-    template <ChoicePayload U>
+    template <OptionPayload U>
     friend class ::foundation::core::Option;
 
     [[nodiscard]] constexpr bool holds_() const noexcept { return is_engaged_; }
@@ -4184,14 +4333,19 @@ public:
 
     constexpr OptionSlot() noexcept = default;
 
-    template <class U>
-    constexpr OptionSlot(SomeTag, U&& value) noexcept(std::is_nothrow_constructible_v<T, U&&>)
-        : storage_(AlternativeAt<1>{}, static_cast<U&&>(value)), is_engaged_{true} {}
+    // A key goes on to an owner that stays with its holder (the owner that stays).
+    template <class U, class... Key>
+    constexpr OptionSlot(SomeTag, U&& value,
+                         Key const&... key) noexcept(std::is_nothrow_constructible_v<T, U&&, Key const&...>)
+        : storage_(AlternativeAt<1>{}, static_cast<U&&>(value), key...), is_engaged_{true} {}
 
     // The move builds one alternative in place: the payload of a full source,
     // or a new empty alternative.  Only the flag of a source tells that it is
-    // empty, so the move reads no alternative of an empty source.
-    constexpr OptionSlot(OptionSlot&& other) noexcept : storage_(NoAlternativeYet{}) {
+    // empty, so the move reads no alternative of an empty source.  The slot of an
+    // owner that stays has no free move (the owner that stays).
+    constexpr OptionSlot(OptionSlot&& other) noexcept
+        requires(!MovesWithHolder<T>)
+        : storage_(NoAlternativeYet{}) {
         if (other.is_engaged_) {
             ::new(static_cast<void*>(&storage_)) Storage(AlternativeAt<1>{}, other.begin_take_());
             other.end_take_();
@@ -4207,7 +4361,7 @@ public:
     // source.  A self assignment then moves the payload out and back, with
     // no test of the address.  The source is empty after the call.
     constexpr OptionSlot& operator=(OptionSlot&& other) noexcept
-        requires DroppablePayload<T>
+        requires(DroppablePayload<T> && !MovesWithHolder<T>)
     {
         if (!other.is_engaged_) {
             clear_();

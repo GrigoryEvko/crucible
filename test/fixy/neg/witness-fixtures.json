@@ -1707,6 +1707,11 @@
       "constructor": "(?<!~)\\bViewMutChunks\\("
     },
     {
+      "name": "neg_witness_core_wholemove_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bWholeMove\\("
+    },
+    {
       "name": "neg_witness_core_windowloan_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bWindowLoan\\("
@@ -4290,6 +4295,10 @@
     {
       "type": "foundation::core::emptied_key<int>",
       "header": "foundation/core/Choice.h"
+    },
+    {
+      "type": "foundation::core::WholeMove",
+      "header": "foundation/core/WholeMove.h"
     },
     {
       "type": "foundation::core::NicheStatementPlace",

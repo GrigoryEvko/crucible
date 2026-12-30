@@ -1359,6 +1359,9 @@ inline constexpr StatedZero kZeros[] = {
      "what an owner holds"},
     {^^::foundation::core::MintedBrand,
      "the proof that the mint of a keyed owner of one brand runs: it is empty and is only an argument of a maker"},
+    {^^::foundation::core::WholeMove,
+     "the key of the move of an owner together with its holder: only a move constructor gets one at compile time, it is "
+     "empty, and it is never a value in a kernel signature"},
     {^^::foundation::core::HolderKey,
      "the one key of a holder, a private member of the holder: it is empty, holds no value and makes no claim about "
      "what the owner holds"},

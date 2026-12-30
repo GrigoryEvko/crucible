@@ -6437,7 +6437,7 @@ fixy_neg_compile_test(neg_spsc_ends_state_holds_a_borrow
   "no matching function for call to .mint_spsc_split<.anonymous.::Owner>\\("
   "required for the satisfaction of .HoldsNoBorrow<State>. \\[with State = <unnamed>::BorrowState\\]")
 fixy_neg_compile_test(neg_spsc_ends_end_in_an_outer_option
-  "template constraint failure for .template<class T>  requires  ChoicePayload<T> class foundation::core::Option."
+  "template constraint failure for .template<class T>  requires  OptionPayload<T> class foundation::core::Option."
   "an end lives in its split beside its owner, so a move would let the end outlive the owner")
 fixy_neg_compile_test(neg_spsc_ends_owner_builds_a_second_end
   ".constexpr fixy::concurrent::SpscEndKey<Owner>::SpscEndKey\\(\\) \\[with Owner = .anonymous.::Owner\\]. is private within this context"
