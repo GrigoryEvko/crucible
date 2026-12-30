@@ -38,13 +38,16 @@
 //                          constant with its unit or as a template argument
 //                          (stated time)
 //   kShortSpin             the spin of a wait behind a short holder
+//   kDefaultSpin           the spin of a wait that states no time, in a program
+//                          that sets none (default spin)
 //   stated_budget_of(time, facts, rate)
 //                          the budget of a wait that states its time
 //   RateCell               a rate that its first writer fixes
 //   ProcessWaitFacts       the rate and the facts of the process, in one
 //                          object for each process (facts of the process)
 //   tick_rate_of_process(nondet), wait_facts_of_process(nondet),
-//   wait_budget_of_process(nondet), stated_budget_of_process(nondet, time)
+//   wait_budget_of_process(nondet), stated_budget_of_process(nondet, time),
+//   default_budget_of_process(nondet)
 //                          the reads of that object, with the tag of Nondet
 //
 // Stated time
@@ -64,8 +67,15 @@
 //   foundation/os/WaitEngine.h, which reads only the gap and the check of
 //   a budget of the process for the count of the sign.
 //
+// Default spin
+//   A wait that states no time takes the default spin of the process.  It is
+//   kDefaultSpin, or the time that the program sets one time at its start
+//   (fix_default_spin of fixy/concurrent/EventCount.h).  The statement at the
+//   wait wins over the setting of the program, and the setting wins over
+//   kDefaultSpin.  So one call changes each wait that states no time.
+//
 // Measured rule
-//   A waiter that states no time can take the budget of the measured facts.  It
+//   A waiter can also take the budget of the measured facts.  It
 //   spins while it has cost less than one park and its wake, and then it
 //   parks: the bound of two of the ski-rental problem.  So the spin of that
 //   budget is the cost of a park and a wake, and a high steal share shortens
@@ -242,6 +252,15 @@ inline constexpr SpinTime kLongestSpin = 10_ms;
 // The spin of a wait behind a short holder: about the cost of one park and its
 // wake (stated time).
 inline constexpr SpinTime kShortSpin = 10_us;
+
+// The spin of a wait that states no time, in a program that sets none (default
+// spin).  It is 10 microseconds by a measurement of whole programs on an EPYC 9754.
+// With a quota of 4 CPUs, the p99 of a server is 0.6 ms with this spin, and 53 ms or
+// more with a spin of 50 us or more.  With two threads for each core, short loops
+// take 1.7 times as long with 50 us, and 19 times as long with 2.5 ms.  A longer spin
+// wins only where each thread has a core of its own: an item of a pipeline then takes
+// 1.2 us and not 16 us.  Such a path states its time.
+inline constexpr SpinTime kDefaultSpin = 10_us;
 
 // The defaults of a fact that the host gives no measure of (unknown facts):
 // the cost of a park and its wake, and the cost of one pause.
@@ -443,21 +462,28 @@ private:
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 };
 
-// The budget of a waiter from the facts of the host at rate (the rule): the
-// spin and the gap in ticks, and the pauses between two reads.  The rate of
-// zero, before the start-up hook or after a failed calibration, gives no spin
-// and no sign, so the waiter parks at once.
+namespace detail {
+
+// The budget of a spin of some nanoseconds at rate: the spin and the gap in ticks,
+// and the pauses between two reads from the facts.  The rate of zero, before the
+// start-up hook or after a failed calibration, gives no spin and no sign, so the
+// waiter parks at once.
+[[nodiscard]] constexpr WaitBudget budget_of_nanoseconds(WaitNanoseconds spin, WaitFacts const& facts,
+                                                         TickRate rate) noexcept {
+    return WaitBudget::of(ticks_of(rate, spin), check_pauses_of(facts), ticks_of(rate, kLostCoreNanos));
+}
+
+}  // namespace detail
+
+// The budget of a waiter from the facts of the host at rate (the rule).
 [[nodiscard]] constexpr WaitBudget wait_budget_of(WaitFacts const& facts, TickRate rate) noexcept {
-    return WaitBudget::of(ticks_of(rate, spin_nanoseconds_of(facts)), check_pauses_of(facts),
-                          ticks_of(rate, kLostCoreNanos));
+    return detail::budget_of_nanoseconds(spin_nanoseconds_of(facts), facts, rate);
 }
 
 // The budget of a wait that states its time (stated time), at rate.  The facts
-// give only the pauses between two reads.  The rate of zero gives no spin and
-// no sign, as for wait_budget_of.
+// give only the pauses between two reads.
 [[nodiscard]] constexpr WaitBudget stated_budget_of(SpinTime time, WaitFacts const& facts, TickRate rate) noexcept {
-    return WaitBudget::of(ticks_of(rate, WaitNanoseconds{std::uint64_t{time.nanoseconds}}), check_pauses_of(facts),
-                          ticks_of(rate, kLostCoreNanos));
+    return detail::budget_of_nanoseconds(WaitNanoseconds{std::uint64_t{time.nanoseconds}}, facts, rate);
 }
 
 // A rate that its first writer fixes (facts of the process).  The cell holds
@@ -524,6 +550,12 @@ class WaitFactsDoor;
 //             and the nanoseconds, up to 2^32 - 1, in the low 32 bits
 //   is_wake_probe_claimed_
 //             true after the first claim of the probe of the wake cost
+// The default spin is no fact of the host.  The program sets it, and the object
+// holds it beside the facts, because each budget comes from here:
+//   default_spin_
+//             the nanoseconds of kDefaultSpin, or of the time that the program set
+//   is_default_spin_claimed_
+//             true after the first call that sets the default spin
 class ProcessWaitFacts final : ::foundation::Pinned<ProcessWaitFacts> {
 public:
     constexpr ProcessWaitFacts() noexcept = default;
@@ -542,6 +574,10 @@ public:
     // The budget of a wait that states its time, at the rate (stated time).
     [[nodiscard]] WaitBudget read_stated_budget(SpinTime time) const noexcept;
 
+    // The budget of a wait that states no time: the default spin of the process, at
+    // the rate (default spin).
+    [[nodiscard]] WaitBudget read_default_budget() const noexcept;
+
 private:
     friend class WaitFactsDoor;
 
@@ -559,11 +595,17 @@ private:
     // caller, while no source wrote the wake cost.
     [[nodiscard]] bool claim_wake_probe_() noexcept;
 
+    // Writes the default spin.  True for the first call of the process, and a later
+    // call writes nothing.
+    [[nodiscard]] bool fix_default_spin_(SpinTime time) noexcept;
+
     RateCell rate_{};
     ::foundation::core::Atomic<std::uint32_t> pause_{0};
     ::foundation::core::Atomic<std::uint32_t> steal_{0};
     ::foundation::core::Atomic<std::uint64_t> wake_{0};
     ::foundation::core::Atomic<bool> is_wake_probe_claimed_{false};
+    ::foundation::core::Atomic<bool> is_default_spin_claimed_{false};
+    ::foundation::core::Atomic<std::uint32_t> default_spin_{kDefaultSpin.nanoseconds};
 };
 
 namespace detail {
@@ -604,6 +646,12 @@ CRUCIBLE_PROCESS_WIDE inline constinit ProcessWaitFacts process_wait_facts{};
 [[nodiscard]] inline WaitBudget stated_budget_of_process(::foundation::core::Nondet /*nondet*/,
                                                          SpinTime time) noexcept {
     return detail::process_wait_facts.read_stated_budget(time);
+}
+
+// The budget of a wait that states no time, at the rate of the process (default
+// spin).  The read takes the bare tag of Nondet, as above.
+[[nodiscard]] inline WaitBudget default_budget_of_process(::foundation::core::Nondet /*nondet*/) noexcept {
+    return detail::process_wait_facts.read_default_budget();
 }
 
 }  // namespace foundation::os

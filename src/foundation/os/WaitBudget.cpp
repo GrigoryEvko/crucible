@@ -49,6 +49,17 @@ WaitBudget ProcessWaitFacts::read_stated_budget(SpinTime time) const noexcept {
     return stated_budget_of(time, read_facts(), read_rate());
 }
 
+WaitBudget ProcessWaitFacts::read_default_budget() const noexcept {
+    return detail::budget_of_nanoseconds(WaitNanoseconds{std::uint64_t{default_spin_.load_acquire()}}, read_facts(),
+                                         read_rate());
+}
+
+bool ProcessWaitFacts::fix_default_spin_(SpinTime time) noexcept {
+    if (is_default_spin_claimed_.exchange_acq_rel(true)) return false;
+    default_spin_.store_release(time.nanoseconds);
+    return true;
+}
+
 bool ProcessWaitFacts::fix_pause_(WaitNanoseconds pause) noexcept { return write_first_fact(pause_, pause.raw()); }
 
 bool ProcessWaitFacts::fix_steal_(StealShare steal) noexcept { return write_first_fact(steal_, steal.raw()); }

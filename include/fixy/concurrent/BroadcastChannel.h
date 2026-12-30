@@ -277,7 +277,7 @@ public:
     // Waits by Policy until a receive gives an item or the end of the stream.  A producer that
     // notifies events after each push and after its close loses no wake.  Each consumer waits for
     // the same event, so the one wake of events goes to all of them.
-    template <WaitPolicy Policy, class Ctx>
+    template <WaitPolicy Policy = DefaultSpin, class Ctx>
         requires CtxFitsWaitPolicy<Ctx, Policy>
     [[nodiscard]] ::foundation::core::OneOf<item_type, StreamEnded>
     receive_waiting(Ctx const& ctx, GroupEventCount& events) & noexcept {

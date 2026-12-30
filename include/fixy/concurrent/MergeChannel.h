@@ -492,7 +492,7 @@ public:
     // condition of the wait is a receive, so a producer that notifies events after each
     // push and after its close loses no wake.  The close of a pool can be the last one of
     // the stream, so the holder of a pool notifies events after that close too.
-    template <WaitPolicy Policy, class Ctx>
+    template <WaitPolicy Policy = DefaultSpin, class Ctx>
         requires CtxFitsWaitPolicy<Ctx, Policy>
     [[nodiscard]] ::foundation::core::OneOf<item_type, StreamEnded> receive_waiting(Ctx const& ctx, EventCount& events,
                                                                                     nondet_ nondet) & noexcept {

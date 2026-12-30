@@ -135,7 +135,7 @@ public:
     // foundation/core/DoorGates.h).  The wait calls the poll from a closure of
     // its own, so it asks the poll here, and it waits with no second question
     // (UnaskedWait of foundation/os/WaitEngine.h).
-    template <class Policy, class Ctx, LatchPoll Poll>
+    template <class Policy = DefaultSpin, class Ctx, LatchPoll Poll>
         requires CtxFitsWaitPolicy<Ctx, Policy> && ::fixy::futex::CtxMayUseFutex<Ctx>
               && ::foundation::core::RepeatGates<Poll>
     void wait(Ctx const& ctx, Poll&& poll) noexcept {
@@ -147,8 +147,8 @@ public:
         // The spin is the one of the engine of foundation/os/WaitEngine.h, for
         // the time of the policy.  The park posts the outbox, moves the latch
         // to parked, and sleeps on the word until the opener moves it to open.
-        ::foundation::os::WaitBudget const budget = ::foundation::os::stated_budget_of_process(
-            ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx), Policy::time);
+        ::foundation::os::WaitBudget const budget = detail::budget_of_<Policy>(
+            ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx));
         auto park = [this, &ctx]() noexcept {
             ::foundation::alloc::OutboxFlushed const flushed = ::foundation::alloc::flush_thread_outbox(
                 ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx));
@@ -171,7 +171,7 @@ public:
 
     // A poll that keeps a borrow past its call binds to this overload, so the
     // refusal gives its reason.
-    template <class Policy, class Ctx, LatchPoll Poll>
+    template <class Policy = DefaultSpin, class Ctx, LatchPoll Poll>
         requires ::foundation::core::StoringRepeatBody<Poll>
     void wait(Ctx const&, Poll&&) = delete(CRUCIBLE_WAIT_BODY_REFUSAL);
 

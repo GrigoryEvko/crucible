@@ -7191,6 +7191,14 @@ fixy_neg_compile_test(neg_recording_endpoint_wrong_log_type
 fixy_test(test_concurrent_event_count)
 set_tests_properties(test_concurrent_event_count PROPERTIES PROCESSORS 3)
 
+# test_concurrent_default_spin sets the default spin of its process and runs each door
+# that waits with no policy.  Only a context of the start sets the default.
+fixy_test(test_concurrent_default_spin)
+set_tests_properties(test_concurrent_default_spin PROPERTIES PROCESSORS 2)
+fixy_neg_compile_test(neg_default_spin_from_a_worker
+  "no matching function for call to .fix_default_spin"
+  "required for the satisfaction of .CtxSetsDefaultSpin<")
+
 # test_concurrent_asymmetric_fence runs the race of the store and the load of
 # two threads on the kind of fence that the host gives, and on the fenced
 # kind: no round loses the order.  The membarrier door registers the process

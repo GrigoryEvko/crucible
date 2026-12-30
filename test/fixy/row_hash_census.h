@@ -2718,6 +2718,8 @@ inline constexpr StatedZero kZeros[] = {
      "never a template argument of a kernel signature"},
     {^^::fixy::concurrent::SpinFor,
      "a wait policy: a tag that names the time that a consumer spins before its park, and it is never a value"},
+    {^^::fixy::concurrent::DefaultSpin,
+     "a wait policy: a tag that names the spin time of the process, and it is never a value"},
     {^^::fixy::concurrent::SequenceCells,
      "the cells of a bounded queue with a turn word in each cell: a part of a ring, whose own row folds the claims, "
      "and it is never a template argument of a kernel signature"},

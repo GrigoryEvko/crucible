@@ -142,6 +142,11 @@ namespace detail {
 // while no source wrote the wake cost (fixy/os/WakeProbe.h).
 [[nodiscard]] bool claim_wake_probe_() noexcept;
 
+// Writes the default spin of the process (default spin of
+// foundation/os/WaitBudget.h), for fix_default_spin of fixy/concurrent/EventCount.h.
+// True for the first call, and a later call writes nothing.
+[[nodiscard]] bool fix_default_spin_(::foundation::os::SpinTime time) noexcept;
+
 }  // namespace detail
 
 // The budget with a spin of at most cap: the spin of the budget or the cap,

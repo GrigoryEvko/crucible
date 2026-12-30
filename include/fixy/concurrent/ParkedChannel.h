@@ -442,7 +442,7 @@ public:
         // spins for the time of the policy and then parks on room.  The
         // condition of the wait is a push, or the close of the consumer, so
         // the call ends with ConsumerGone when the consumer closes.
-        template <WaitPolicy Policy, class Ctx>
+        template <WaitPolicy Policy = DefaultSpin, class Ctx>
             requires CtxFitsWaitPolicy<Ctx, Policy> && ::fixy::futex::CtxMayUseFutex<Ctx> && (!moves_its_items)
         [[nodiscard]] push_result push_waiting(Ctx const& ctx, value_type const& item) noexcept {
             auto attempt = [this, &item]() noexcept { return inner_.try_push(item); };
@@ -454,7 +454,7 @@ public:
 
         // As push_waiting of a wire of values, for a wire that moves its
         // items: the refusal gives the item back.
-        template <WaitPolicy Policy, class Ctx>
+        template <WaitPolicy Policy = DefaultSpin, class Ctx>
             requires CtxFitsWaitPolicy<Ctx, Policy> && ::fixy::futex::CtxMayUseFutex<Ctx> && moves_its_items
         [[nodiscard]] push_result push_waiting(Ctx const& ctx, value_type&& item) noexcept {
             ::foundation::core::Option<value_type> refused = inner_.try_push(std::move(item));
@@ -467,7 +467,7 @@ public:
 
         // As push_waiting, but the wait ends at deadline with
         // PushRefusal::Full.
-        template <WaitPolicy Policy, class Ctx>
+        template <WaitPolicy Policy = DefaultSpin, class Ctx>
             requires CtxFitsWaitPolicy<Ctx, Policy> && ::fixy::futex::CtxMayUseFutex<Ctx> && (!moves_its_items)
         [[nodiscard]] push_result push_waiting_until(Ctx const& ctx, value_type const& item,
                                                      ::fixy::futex::Deadline const& deadline) noexcept {
@@ -480,7 +480,7 @@ public:
 
         // As push_waiting_until of a wire of values, for a wire that moves its
         // items: the refusal gives the item back.
-        template <WaitPolicy Policy, class Ctx>
+        template <WaitPolicy Policy = DefaultSpin, class Ctx>
             requires CtxFitsWaitPolicy<Ctx, Policy> && ::fixy::futex::CtxMayUseFutex<Ctx> && moves_its_items
         [[nodiscard]] push_result push_waiting_until(Ctx const& ctx, value_type&& item,
                                                      ::fixy::futex::Deadline const& deadline) noexcept {
@@ -678,7 +678,7 @@ public:
         // The oldest item, or StreamEnded after the last item.  While the
         // ring is empty and the stream is open, the call waits by Policy on
         // items.  A receive that takes an item notifies room.
-        template <WaitPolicy Policy, class Ctx>
+        template <WaitPolicy Policy = DefaultSpin, class Ctx>
             requires CtxFitsWaitPolicy<Ctx, Policy> && ::fixy::futex::CtxMayUseFutex<Ctx>
         [[nodiscard]] ::foundation::core::OneOf<value_type, StreamEnded> receive_waiting(Ctx const& ctx) noexcept {
             Received<value_type> received = receive_(ctx);
@@ -693,7 +693,7 @@ public:
         // As receive_waiting, but the wait ends at deadline with RingEmpty.  The
         // wait keeps the answer of its last receive, so that answer alone tells
         // the result.
-        template <WaitPolicy Policy, class Ctx>
+        template <WaitPolicy Policy = DefaultSpin, class Ctx>
             requires CtxFitsWaitPolicy<Ctx, Policy> && ::fixy::futex::CtxMayUseFutex<Ctx>
         [[nodiscard]] Received<value_type> receive_waiting_until(Ctx const& ctx,
                                                                  ::fixy::futex::Deadline const& deadline) noexcept {
@@ -718,7 +718,7 @@ public:
         // for the end of the stream, and it publishes its tails before it waits
         // (the lanes form).  The call is out of line, so its caller holds no code
         // of the wait.
-        template <WaitPolicy Policy, class Ctx>
+        template <WaitPolicy Policy = DefaultSpin, class Ctx>
             requires CtxFitsWaitPolicy<Ctx, Policy> && ::fixy::futex::CtxMayUseFutex<Ctx>
         [[nodiscard]] CRUCIBLE_COLD EventWaitEnd wait_for_item_until(Ctx const& ctx,
                                                                      ::fixy::futex::Deadline const& deadline) noexcept {
@@ -978,14 +978,14 @@ public:
         return End::try_push(ctx, std::move(item));
     }
 
-    template <WaitPolicy Policy, class Ctx>
+    template <WaitPolicy Policy = DefaultSpin, class Ctx>
     [[nodiscard]] auto push_waiting(Ctx const& ctx, value_type const& item) noexcept
         requires requires(End& end) { end.template push_waiting<Policy>(ctx, item); }
     {
         return End::template push_waiting<Policy>(ctx, item);
     }
 
-    template <WaitPolicy Policy, class Ctx>
+    template <WaitPolicy Policy = DefaultSpin, class Ctx>
     [[nodiscard]] auto push_waiting(Ctx const& ctx, value_type&& item) noexcept
         requires(Channel::moves_its_items)
              && requires(End& end) { end.template push_waiting<Policy>(ctx, std::move(item)); }
@@ -993,7 +993,7 @@ public:
         return End::template push_waiting<Policy>(ctx, std::move(item));
     }
 
-    template <WaitPolicy Policy, class Ctx>
+    template <WaitPolicy Policy = DefaultSpin, class Ctx>
     [[nodiscard]] auto push_waiting_until(Ctx const& ctx, value_type const& item,
                                           ::fixy::futex::Deadline const& deadline) noexcept
         requires requires(End& end) { end.template push_waiting_until<Policy>(ctx, item, deadline); }
@@ -1001,7 +1001,7 @@ public:
         return End::template push_waiting_until<Policy>(ctx, item, deadline);
     }
 
-    template <WaitPolicy Policy, class Ctx>
+    template <WaitPolicy Policy = DefaultSpin, class Ctx>
     [[nodiscard]] auto push_waiting_until(Ctx const& ctx, value_type&& item,
                                           ::fixy::futex::Deadline const& deadline) noexcept
         requires(Channel::moves_its_items)
@@ -1078,21 +1078,21 @@ public:
         return End::try_receive(ctx);
     }
 
-    template <WaitPolicy Policy, class Ctx>
+    template <WaitPolicy Policy = DefaultSpin, class Ctx>
     [[nodiscard]] auto receive_waiting(Ctx const& ctx) noexcept
         requires requires(End& end) { end.template receive_waiting<Policy>(ctx); }
     {
         return End::template receive_waiting<Policy>(ctx);
     }
 
-    template <WaitPolicy Policy, class Ctx>
+    template <WaitPolicy Policy = DefaultSpin, class Ctx>
     [[nodiscard]] auto receive_waiting_until(Ctx const& ctx, ::fixy::futex::Deadline const& deadline) noexcept
         requires requires(End& end) { end.template receive_waiting_until<Policy>(ctx, deadline); }
     {
         return End::template receive_waiting_until<Policy>(ctx, deadline);
     }
 
-    template <WaitPolicy Policy, class Ctx>
+    template <WaitPolicy Policy = DefaultSpin, class Ctx>
     [[nodiscard]] EventWaitEnd wait_for_item_until(Ctx const& ctx, ::fixy::futex::Deadline const& deadline) noexcept
         requires requires(End& end) { end.template wait_for_item_until<Policy>(ctx, deadline); }
     {

@@ -295,7 +295,7 @@ public:
         // Gives the payload to the ring, with the wait of push_waiting of the
         // channel of the cells while the ring is full.  The payload is sealed
         // one time, so a wait moves no payload.
-        template <WaitPolicy Policy, class Ctx>
+        template <WaitPolicy Policy = DefaultSpin, class Ctx>
             requires CtxFitsWaitPolicy<Ctx, Policy>
         void push_waiting(Ctx const& ctx, EventCount& room, value_type&& payload) noexcept {
             cell_type const cell = seal_(std::move(payload));
@@ -382,7 +382,7 @@ public:
         // The oldest payload, or StreamEnded after the last payload of a
         // closed channel, with the wait of receive_waiting of the channel of
         // the cells.
-        template <WaitPolicy Policy, class Ctx>
+        template <WaitPolicy Policy = DefaultSpin, class Ctx>
             requires CtxFitsWaitPolicy<Ctx, Policy>
         [[nodiscard]] ::foundation::core::OneOf<value_type, StreamEnded> receive_waiting(Ctx const& ctx,
                                                                                          EventCount& events) noexcept {

@@ -6,9 +6,12 @@
 //   mint_merge<Shape>(alloc, count, [&](auto& channel, auto consumer, auto producers) noexcept {
 //       ... each thread owns one producer, and one thread owns the consumer ...
 //   });
-//   producer.send_waiting<Policy>(ctx, item).match(on_taken, on_gone);
+//   producer.send_waiting(ctx, item).match(on_taken, on_gone);
 //   std::move(producer).close(ctx);
-//   consumer.receive_waiting<Policy>(ctx).match(on_item, on_end);
+//   consumer.receive_waiting(ctx).match(on_item, on_end);
+//
+//   Each wait takes a policy, such as receive_waiting<SpinFor<500_us>>(ctx), or the default
+//   spin (the policy of fixy/concurrent/EventCount.h).
 //
 // Counts of the waits
 //   A wait that parks ends only when the other side notifies the same count after it changed the
@@ -204,14 +207,14 @@ public:
 
     // Sends the item, and waits by Policy on the room of the lane while the lane is full.  The
     // call ends when the lane took the item or when the consumer closed.
-    template <WaitPolicy Policy, class Ctx>
+    template <WaitPolicy Policy = DefaultSpin, class Ctx>
         requires CtxFitsWaitPolicy<Ctx, Policy> && ::fixy::futex::CtxMayUseFutex<Ctx> && ChannelValue<item_type>
     [[nodiscard]] Waited send_waiting(Ctx const& ctx, item_type const& item) & noexcept {
         if (try_push(ctx, item)) [[likely]]
             return Waited{ItemTaken{}};
         return without_full_(send_after_wait_<Policy>(ctx, item));
     }
-    template <WaitPolicy Policy, class Ctx>
+    template <WaitPolicy Policy = DefaultSpin, class Ctx>
         requires CtxFitsWaitPolicy<Ctx, Policy> && ::fixy::futex::CtxMayUseFutex<Ctx> && ChannelBox<item_type>
     [[nodiscard]] Waited send_waiting(Ctx const& ctx, item_type&& box) & noexcept {
         ::foundation::core::Option<item_type> refused = try_push(ctx, std::move(box));
@@ -221,7 +224,7 @@ public:
     }
 
     // As send_waiting, and the wait ends at deadline with LaneFull.
-    template <WaitPolicy Policy, class Ctx>
+    template <WaitPolicy Policy = DefaultSpin, class Ctx>
         requires CtxFitsWaitPolicy<Ctx, Policy> && ::fixy::futex::CtxMayUseFutex<Ctx> && ChannelValue<item_type>
     [[nodiscard]] Tried send_waiting_until(Ctx const& ctx, item_type const& item,
                                            ::fixy::futex::Deadline const& deadline) & noexcept {
@@ -229,7 +232,7 @@ public:
             return Tried{ItemTaken{}};
         return send_after_wait_<Policy>(ctx, item, deadline);
     }
-    template <WaitPolicy Policy, class Ctx>
+    template <WaitPolicy Policy = DefaultSpin, class Ctx>
         requires CtxFitsWaitPolicy<Ctx, Policy> && ::fixy::futex::CtxMayUseFutex<Ctx> && ChannelBox<item_type>
     [[nodiscard]] Tried send_waiting_until(Ctx const& ctx, item_type&& box,
                                            ::fixy::futex::Deadline const& deadline) & noexcept {
@@ -392,7 +395,7 @@ public:
     // Waits by Policy on items until a receive gives an item or the end of the stream.  The
     // condition of each wait here captures this consumer, so no wait asks its captures
     // (wait_unasked_ of fixy/concurrent/EventCount.h).
-    template <WaitPolicy Policy, CtxReceivesParked Ctx>
+    template <WaitPolicy Policy = DefaultSpin, CtxReceivesParked Ctx>
         requires CtxFitsWaitPolicy<Ctx, Policy>
     [[nodiscard]] ::foundation::core::OneOf<item_type, StreamEnded> receive_waiting(Ctx const& ctx) & noexcept {
         return detail::receive_by_waiting<Policy, item_type>(ctx, items_,
@@ -400,7 +403,7 @@ public:
     }
 
     // As receive_waiting, and the wait ends at deadline with RingEmpty.
-    template <WaitPolicy Policy, CtxReceivesParked Ctx>
+    template <WaitPolicy Policy = DefaultSpin, CtxReceivesParked Ctx>
         requires CtxFitsWaitPolicy<Ctx, Policy>
     [[nodiscard]] Received<item_type> receive_waiting_until(Ctx const& ctx,
                                                             ::fixy::futex::Deadline const& deadline) & noexcept {
@@ -419,7 +422,7 @@ public:
     // The call takes no item, so the caller can do other work before its receive.  It reads a
     // snapshot of the lanes.  After a receive with no item the snapshot counts only items, and
     // after a receive with an item the wait can end at once (the room of a lane).
-    template <WaitPolicy Policy, CtxReceivesParked Ctx>
+    template <WaitPolicy Policy = DefaultSpin, CtxReceivesParked Ctx>
         requires CtxFitsWaitPolicy<Ctx, Policy>
     [[nodiscard]] CRUCIBLE_COLD EventWaitEnd wait_for_item_until(Ctx const& ctx,
                                                                  ::fixy::futex::Deadline const& deadline) & noexcept {

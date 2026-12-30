@@ -1007,7 +1007,7 @@ public:
 template <ChannelForm Form, typename T, typename Handle>
 class consumer_waits {
 public:
-    template <WaitPolicy Policy, class Ctx, typename... PopTag>
+    template <WaitPolicy Policy = DefaultSpin, class Ctx, typename... PopTag>
         requires CtxFitsWaitPolicy<Ctx, Policy>
               && (sizeof...(PopTag) == (Form == ChannelForm::merge ? std::size_t{1} : std::size_t{0}))
     [[nodiscard]] ::foundation::core::OneOf<T, StreamEnded> receive_waiting(Ctx const& ctx, EventCount& events,
@@ -3043,7 +3043,7 @@ public:
 
     // The push that waits of an end that gives it as a member, such as the
     // end of a channel of Box objects.
-    template <WaitPolicy Policy, class Ctx>
+    template <WaitPolicy Policy = DefaultSpin, class Ctx>
         requires requires(End& end, Ctx const& ctx, EventCount& room, row_payload&& item) {
             end.template push_waiting<Policy>(ctx, room, std::move(item));
         }
@@ -3099,7 +3099,7 @@ public:
     [[nodiscard]] bool is_closed() const noexcept { return End::is_closed(); }
 
     // The wait states the gate of the wait of the end, so a refusal names it.
-    template <WaitPolicy Policy, class Ctx, class... PopTag>
+    template <WaitPolicy Policy = DefaultSpin, class Ctx, class... PopTag>
         requires CtxFitsWaitPolicy<Ctx, Policy>
               && requires(End& end, Ctx const& ctx, EventCount& events, PopTag... tag) {
                      end.template receive_waiting<Policy>(ctx, events, tag...);
@@ -3319,7 +3319,7 @@ concept ValueProducer =
 // context owns no Block.  The call is a free function, and
 // it reaches the channel only through the push of the end, so an end has
 // no door that the check of foundation/Transfer.h cannot read.
-template <WaitPolicy Policy, class Ctx, class Producer>
+template <WaitPolicy Policy = DefaultSpin, class Ctx, class Producer>
     requires CtxFitsWaitPolicy<Ctx, Policy> && ValueProducer<Producer>
 void push_waiting(Ctx const& ctx, Producer& producer, EventCount& room,
                   typename Producer::row_payload const& item) noexcept {

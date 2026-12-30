@@ -40,8 +40,8 @@
 // The door of the writes of the facts of the process (facts of the process
 // of foundation/os/WaitBudget.h).  This file holds its one definition, so
 // only the code of this file writes the object of the process: the start-up
-// hook, fix_wake_cost_ and claim_wake_probe_.  No object of the class
-// exists.
+// hook, fix_wake_cost_, claim_wake_probe_ and fix_default_spin_.  No object of
+// the class exists.
 class foundation::os::WaitFactsDoor final : ::foundation::NoObject<WaitFactsDoor> {
 public:
     // The rate of the process: the rate that it holds, or else the rate of
@@ -69,6 +69,11 @@ public:
 
     // True for the one caller that may probe the wake cost.
     [[nodiscard]] static bool claim_wake_probe() noexcept { return detail::process_wait_facts.claim_wake_probe_(); }
+
+    // Writes the default spin of the process.  True for the first call.
+    [[nodiscard]] static bool fix_default_spin(SpinTime time) noexcept {
+        return detail::process_wait_facts.fix_default_spin_(time);
+    }
 };
 
 namespace fixy::time {
@@ -288,6 +293,10 @@ bool fix_wake_cost_(::foundation::os::WakeSource source, ::foundation::os::WaitN
 }
 
 bool claim_wake_probe_() noexcept { return ::foundation::os::WaitFactsDoor::claim_wake_probe(); }
+
+bool fix_default_spin_(::foundation::os::SpinTime time) noexcept {
+    return ::foundation::os::WaitFactsDoor::fix_default_spin(time);
+}
 
 }  // namespace detail
 
