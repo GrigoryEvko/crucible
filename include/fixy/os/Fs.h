@@ -2566,12 +2566,16 @@ concept CtxFitsEntryListing =
     && eff::CtxOwnsCapability<Ctx, eff::Effect::IO> && eff::CtxOwnsCapability<Ctx, eff::Effect::Block>
     && eff::CtxOwnsCapability<Ctx, eff::Effect::Nondet>;
 
+// A context that can list a directory in the byte order of the names, into storage of
+// an allocation door that the caller gives.
+template <typename Ctx, ::fixy::os::RightSet Held>
+concept CtxFitsListingInto =
+    eff::IsCtx<Ctx> && ::fixy::os::HoldsRights<Held, ::fixy::os::RightSet::list>
+    && eff::CtxOwnsCapability<Ctx, eff::Effect::IO> && eff::CtxOwnsCapability<Ctx, eff::Effect::Block>;
+
 // A context that can list a directory in the byte order of the names.
 template <typename Ctx, ::fixy::os::RightSet Held>
-concept CtxFitsSortedListing =
-    eff::IsCtx<Ctx> && ::fixy::os::HoldsRights<Held, ::fixy::os::RightSet::list>
-    && eff::CtxOwnsCapability<Ctx, eff::Effect::Alloc> && eff::CtxOwnsCapability<Ctx, eff::Effect::IO>
-    && eff::CtxOwnsCapability<Ctx, eff::Effect::Block>;
+concept CtxFitsSortedListing = CtxFitsListingInto<Ctx, Held> && eff::CtxOwnsCapability<Ctx, eff::Effect::Alloc>;
 
 namespace detail {
 
@@ -2631,6 +2635,19 @@ list_entries(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::os::EntryBo
     return ::foundation::os::detail::list_entries_at_(
         eff::extract_bare_from_ctx<eff::Effect::Alloc>(ctx), eff::extract_bare_from_ctx<eff::Effect::IO>(ctx),
         eff::extract_bare_from_ctx<eff::Effect::Block>(ctx), directory, bound);
+}
+
+// The entries of the directory of dir, as the door list_entries above gives them, for
+// a caller whose context owns no Alloc and that holds the allocation door apart.
+template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
+    requires CtxFitsListingInto<Ctx, Rights>
+[[nodiscard]] ::foundation::core::Result<::foundation::os::EntryList, ::foundation::os::ListingError>
+list_entries(Ctx const& ctx, eff::Alloc allocation, DirectoryRef<Rights> dir,
+             ::foundation::os::EntryBound bound) noexcept {
+    CRUCIBLE_TRY(directory, detail::listing_number_(dir));
+    return ::foundation::os::detail::list_entries_at_(allocation, eff::extract_bare_from_ctx<eff::Effect::IO>(ctx),
+                                                      eff::extract_bare_from_ctx<eff::Effect::Block>(ctx), directory,
+                                                      bound);
 }
 
 // Temporary directory

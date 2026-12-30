@@ -332,6 +332,11 @@ struct LogLine {
 // hash, a comma, and an order of one digit.
 constexpr std::size_t kSmallestRecordBytes = ::fixy::fs::kFrameOverheadBytes + 1 + 1 + 16 + 1 + 1;
 
+// The start of the second name of a damaged log (log_aside_name of fixy/os/Fs.h), and
+// the most entries of a root that an open lists.
+constexpr ::fixy::TextView kSetAsidePrefix{"log.damaged-"};
+constexpr ::foundation::os::EntryBound kRootEntryBound = ::foundation::os::EntryBound::constant<65536>();
+
 [[nodiscard]] ::fixy::Option<LogLine> parse_log_line_(::fixy::TextView line) noexcept {
     CRUCIBLE_TRY(first_split, split_at_comma_(line));
     CRUCIBLE_TRY(hash_split, split_at_comma_(first_split.tail));
@@ -1634,6 +1639,7 @@ Cipher::open_proc_root_(FileCtx const& file_ctx, ::foundation::os::RootSetRef co
         file_ctx, [&](auto ctx) { return make_durable_directory_at_(ctx, root_directory_, "objects"); }));
 
     CRUCIBLE_TRY(_, load_log(file_ctx, allocation));
+    find_set_aside_commits_(file_ctx, allocation);
 
     // The log is the record of the commits, so its last commit is the
     // head.  HEAD can lag the log after a failed HEAD write, so it gives the
@@ -1662,6 +1668,83 @@ bool Cipher::holds_commit_of_(ContentHash content_hash) const noexcept {
         if (commits_head_(entry) && committed_hash_(entry) == content_hash) return true;
     }
     return false;
+}
+
+bool Cipher::holds_commit_at_(::fixy::session::StepId step, ContentHash content_hash,
+                              ::fixy::session::CipherEventOrder order) const noexcept {
+    std::size_t first = 0;
+    std::size_t end = log_.size();
+    while (first < end) {
+        const auto middle = ::fixy::midpoint(first, end);
+        if (log_[middle].cipher_event_order().raw() < order.raw()) {
+            first = middle + 1;
+        } else {
+            end = middle;
+        }
+    }
+    if (first == log_.size()) return false;
+    const LogEntry& entry = log_[first];
+    return entry.cipher_event_order() == order && entry.step_id() == step && committed_hash_(entry) == content_hash;
+}
+
+void Cipher::find_set_aside_commits_(FileCtx const& file_ctx, ::foundation::effects::Alloc allocation) {
+    const auto read_file = [this, &file_ctx](const ::foundation::os::EntryName name) noexcept {
+        std::size_t lost = 0;
+        // A record that no load of a log takes (load_log) is no commit.
+        const auto take_record = [this, name, &lost](::fixy::View<std::byte const> payload) noexcept {
+            for (const LogLine& line : parse_log_line_(record_text_(payload))) {
+                if (line.hash == 0 || line.step > MAX_COMMIT_STEP || line.order > MAX_COMMIT_ORDER) continue;
+                if (holds_commit_at_(::fixy::session::StepId{line.step}, ContentHash{line.hash},
+                                     ::fixy::session::CipherEventOrder{line.order})) {
+                    continue;
+                }
+                ++lost;
+                const ::fixy::FixedText<16> hash_digits = hex_digits_(line.hash);
+                ::fixy::report(::fixy::Sink::Err,
+                               "[crucible] the file {} of the Cipher store holds a commit that the store does not "
+                               "have: the hash {} at the step {} with the place {}\n",
+                               name.view(), hash_digits.view(), line.step, line.order);
+            }
+            return ::foundation::os::Visit::proceed;
+        };
+        const bool is_read = with_file_ctx_(file_ctx, [&](auto const& ctx) {
+            return ::fixy::fs::read_frames_past_damage_at(ctx, root_directory_.ref(), name.c_text(),
+                                                          ::fixy::ByteCount{MAX_LOG_BYTES}, take_record)
+                .is_ok();
+        });
+        log_loss_.set_aside_commits += lost;
+        if (is_read) return;
+        ++log_loss_.unread_set_aside_logs;
+        ::fixy::report(::fixy::Sink::Err,
+                       "[crucible] the file {} of the Cipher store does not read as a log, so no open can tell if it "
+                       "holds a commit that the store does not have\n",
+                       name.view());
+    };
+    with_file_ctx_(file_ctx,
+                   [&](auto const& ctx) {
+                       return ::fixy::fs::list_entries(ctx, allocation, root_directory_.ref(), kRootEntryBound);
+                   })
+        .match(
+            [&read_file](::foundation::os::EntryList entries) noexcept {
+                entries.for_each([&read_file](::foundation::os::DirectoryEntry const& entry) noexcept {
+                    if (::fixy::starts_with(entry.name().view(), kSetAsidePrefix)) read_file(entry.name());
+                    return ::foundation::os::Visit::proceed;
+                });
+            },
+            [this](::foundation::os::ListingError fault) noexcept {
+                ++log_loss_.unread_set_aside_logs;
+                ::fixy::report(
+                    ::fixy::Sink::Err,
+                    "[crucible] the root of the Cipher store does not list, with the errno {}, so no open can "
+                    "tell if a file log.damaged-* holds a commit that the store does not have\n",
+                    ::foundation::os::error_number(fault.error));
+            });
+    if (log_loss_.set_aside_commits != 0) {
+        ::fixy::report(::fixy::Sink::Err,
+                       "[crucible] each open of the Cipher store names these {} commits until you move the files "
+                       "log.damaged-* out of its root\n",
+                       log_loss_.set_aside_commits);
+    }
 }
 
 // The load of the log reports each record that it skips, with its number and

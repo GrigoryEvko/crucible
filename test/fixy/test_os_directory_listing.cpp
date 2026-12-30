@@ -132,6 +132,26 @@ void test_lists_in_the_byte_order() {
     CRUCIBLE_FATAL_INVARIANT(holds_entry_at(kept, 3, core::TextView{"c"}, os::FileType::directory));
 }
 
+// A context that owns no Alloc lists with the allocation door apart, in the same
+// order.
+void test_lists_with_the_allocation_door_apart() {
+    fs::TemporaryDirectory const owner = make_owner();
+    fill(owner.ref());
+    auto const reader =
+        kCtx.in_row<foundation::effects::Row<foundation::effects::Effect::IO, foundation::effects::Effect::Block>>();
+    KeptEntries kept{};
+    bool const is_listed = fs::list_entries(reader, kCtx.cap().alloc, owner.ref(), os::EntryBound::constant<16>())
+                               .match(
+                                   [&kept](os::EntryList list) noexcept {
+                                       list.for_each(keep_into(kept));
+                                       return true;
+                                   },
+                                   [](os::ListingError) noexcept { return false; });
+    CRUCIBLE_FATAL_INVARIANT(is_listed && kept.size() == 4);
+    CRUCIBLE_FATAL_INVARIANT(holds_entry_at(kept, 0, core::TextView{"B"}, os::FileType::regular));
+    CRUCIBLE_FATAL_INVARIANT(holds_entry_at(kept, 3, core::TextView{"c"}, os::FileType::directory));
+}
+
 // Each listing reads a new open of the directory, so a second listing of one
 // handle gives each entry again.  A listing of the descriptor of the handle
 // would leave its offset at the end, and the second listing would give no
@@ -214,6 +234,7 @@ void test_an_empty_handle_gives_ebadf() {
 
 int main() {
     test_lists_in_the_byte_order();
+    test_lists_with_the_allocation_door_apart();
     test_two_listings_give_each_entry();
     test_streams_the_entries_of_the_list();
     test_bounds_the_sorted_list();

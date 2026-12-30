@@ -13,8 +13,9 @@
 // names the lost commit, and the open states it.  Damage with a whole record
 // after it refuses the open, and the open keeps each byte.  The owner of the
 // store can go on past such a damage with Cipher::open_past_damage, which keeps
-// the damaged log under a second name.  The load of a session goes on past a
-// damage of its index, and its account states the damage.
+// the damaged log under a second name.  Each later open reads that file too and
+// names each commit in it that the store does not have.  The load of a session
+// goes on past a damage of its index, and its account states the damage.
 
 #include "cipher_session_log.h"
 #include "cipher_store_files.h"
@@ -923,6 +924,92 @@ void test_a_damaged_header(fs::TemporaryDirectory const& scratch) {
     CRUCIBLE_TEST_ASSERT(kTest, ::fixy::equal(kept.view(), other.view()) && "no door touches a file of another kind");
 }
 
+// A writer that takes no lock adds the commit 6 to the damaged log after the new log
+// took its whole records, so the commit stands in the file at the second name alone.
+// Each open counts it and names it, also after another commit took its place, and no
+// open takes it into the log.  A file at a second name that is no log is counted too.
+void test_an_open_names_a_commit_of_a_set_aside_log(fs::TemporaryDirectory const& scratch) {
+    constexpr ::fixy::CText kSecondName{"log.damaged-0000000000000034-00"};
+    static_cast<void>(make_damaged_store(scratch, "net", "net", record_at(2) + 4, std::byte{'7'}));
+    {
+        const Cipher past = open_past(scratch, "net", damage_of(scratch, "net")).expect("the owner goes on");
+        CRUCIBLE_TEST_ASSERT(kTest, past.log_loss().damaged_bytes.raw() == kSmallRecord
+                                        && past.log_loss().set_aside_commits == 0
+                                        && past.log_loss().unread_set_aside_logs == 0);
+    }
+    {
+        Cipher donor = open_store(scratch, "late");
+        for (std::uint64_t order = 1; order <= 6; ++order) {
+            commit(donor, order, order);
+        }
+    }
+    Bytes late = read_bytes(open_directory(scratch, "late"), "log");
+    late.set(record_at(2) + 4, std::byte{'7'});
+    const fs::DirectoryHandle dir = open_directory(scratch, "net");
+    put_bytes(dir, kSecondName, late.view());
+    {
+        Cipher cipher = open_store(scratch, "net");
+        CRUCIBLE_TEST_ASSERT(kTest, cipher.head() == hash_of(5) && cipher.log_loss().set_aside_commits == 1
+                                        && cipher.log_loss().unread_set_aside_logs == 0);
+        commit(cipher, 7, 7);
+    }
+    const ::fixy::process::ChildReport report =
+        report_of([&scratch] noexcept { static_cast<void>(open_result(scratch, "net").is_ok()); });
+    CRUCIBLE_TEST_ASSERT(kTest, report.is_exit_with(0));
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         holds_text(report, "the file log.damaged-0000000000000034-00 of the Cipher store holds"));
+    CRUCIBLE_TEST_ASSERT(kTest, holds_text(report, "at the step 6 with the place 6\n"));
+    CRUCIBLE_TEST_ASSERT(kTest, holds_text(report, "names these 1 commits until you move"));
+
+    const Bytes head = read_bytes(dir, "HEAD");
+    put_bytes(dir, "log.damaged-copy", head.view());
+    const Cipher beside_a_copy = open_store(scratch, "net");
+    CRUCIBLE_TEST_ASSERT(kTest, beside_a_copy.head() == hash_of(7) && beside_a_copy.log_loss().set_aside_commits == 1
+                                    && beside_a_copy.log_loss().unread_set_aside_logs == 1);
+}
+
+// A log that a person removed opens as the empty log of a new store, and the head comes
+// from HEAD.  The file at the second name still holds the commits, and the open names each
+// of them.
+void test_a_set_aside_log_beside_no_log(fs::TemporaryDirectory const& scratch) {
+    static_cast<void>(make_damaged_store(scratch, "gone", "gone", record_at(2) + 4, std::byte{'7'}));
+    CRUCIBLE_TEST_ASSERT(kTest, open_past(scratch, "gone", damage_of(scratch, "gone")).is_ok());
+    const fs::DirectoryHandle dir = open_directory(scratch, "gone");
+    CRUCIBLE_TEST_ASSERT(kTest, fs::unlink_at(kTest, dir.ref(), "log").is_ok());
+    const Cipher cipher = open_store(scratch, "gone");
+    CRUCIBLE_TEST_ASSERT(kTest, cipher.head() == hash_of(5) && cipher.log_loss().set_aside_commits == 4
+                                    && "the open names the commits 1, 3, 4 and 5");
+}
+
+// A root with more entries than an open lists.  The open gives each commit of its own
+// log, and it counts one log that it could not look for, so no caller reads that no
+// commit is missing.
+void test_a_root_that_does_not_list(fs::TemporaryDirectory const& scratch) {
+    using NewFile = ::fixy::atom::fs::mode<fs::open_mode::WriteExclusive>;
+    {
+        Cipher cipher = open_store(scratch, "crowded");
+        commit(cipher, 1, 1);
+    }
+    const fs::DirectoryHandle dir = open_directory(scratch, "crowded");
+    // The bound of the listing is 65536 entries, and the root also holds the log, HEAD
+    // and objects.
+    for (std::uint64_t at = 0; at < 65536; ++at) {
+        ::foundation::os::PathText<16> name{};
+        name.append(::fixy::TextView{"entry-"}).expect("the name fits its text");
+        name.append_hex<5>(at).expect("the name fits its text");
+        const bool is_made = fs::mint_file_at<NewFile>(kTest, dir.ref(), name.c_text())
+                                 .match(
+                                     [](::fixy::Linear<fs::FileOf<NewFile>> made) noexcept {
+                                         return std::move(made).consume().is_open();
+                                     },
+                                     [](::foundation::os::Errno) noexcept { return false; });
+        CRUCIBLE_TEST_ASSERT(kTest, is_made);
+    }
+    const Cipher cipher = open_store(scratch, "crowded");
+    CRUCIBLE_TEST_ASSERT(kTest, cipher.head() == hash_of(1) && cipher.log_loss().unread_set_aside_logs == 1
+                                    && cipher.log_loss().set_aside_commits == 0);
+}
+
 // A commit whose append fails takes a place with no record.  The next open gives
 // the count of such places as a value, and it reports no loss.
 void test_a_failed_append_is_no_loss(fs::TemporaryDirectory const& scratch) {
@@ -1021,6 +1108,9 @@ int main() {
     test_the_one_write_of_an_owner_stays(scratch);
     test_no_owner_removes_the_file_of_a_live_one(scratch);
     test_a_file_system_with_no_keep(scratch);
+    test_an_open_names_a_commit_of_a_set_aside_log(scratch);
+    test_a_set_aside_log_beside_no_log(scratch);
+    test_a_root_that_does_not_list(scratch);
     test_a_log_of_a_later_version(scratch);
     test_a_changed_log_refuses_the_door(scratch);
     test_a_damaged_header(scratch);

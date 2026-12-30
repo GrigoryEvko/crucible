@@ -348,6 +348,14 @@ public:
         // zeros behind the last record, and records that turned into zeros look the
         // same.  So a commit there is in no count.  Only open_past_damage gives it.
         ::fixy::ByteCount zero_bytes{0};
+        // The records of the files log.damaged-* of the root whose commit this store
+        // does not have.  A writer that takes no lock can add a commit to the damaged
+        // log after the new log took its whole records.  Each open counts and names
+        // them, until a person moves the file out of the root.
+        std::size_t set_aside_commits = 0;
+        // The files log.damaged-* that the open could not read, or one for a root that
+        // it could not list.  A commit there is in no count.
+        std::size_t unread_set_aside_logs = 0;
     };
 
     // What the open of this store found lost.  A commit does not change it.
@@ -465,11 +473,10 @@ public:
     // zero, and only its missing_places and the file at the second name show the
     // damage.
     //
-    // An open does not look for a file at a second name.  So a commit of a writer
-    // that does not take the lock can stand in such a file alone, and no open names
-    // it.  Only a person calls this door, who reads the report.  A program can call
-    // it only when each open reads the files log.damaged-* and names each commit
-    // that log lacks.
+    // A commit of a writer that does not take the lock can stand in the file at the
+    // second name alone.  Each open of the store reads the files log.damaged-* and
+    // names each commit there that the store does not have (set_aside_commits of
+    // log_loss()).  No open takes such a commit into the log.
     template <typename CtxT>
         requires ::crucible::CtxFitsCipherPersistence<CtxT>
     [[gnu::cold]] static auto open_past_damage(CtxT const& ctx, ::foundation::effects::Alloc allocation,
@@ -895,6 +902,16 @@ private:
     // write of HEAD.  Complexity: linear in the commits after the one that it
     // finds.
     [[nodiscard]] bool holds_commit_of_(ContentHash content_hash) const noexcept;
+
+    // True when the log has the commit of content_hash at step with the place order.
+    // The places of the log grow.  Complexity: logarithmic in the commits.
+    [[nodiscard]] bool holds_commit_at_(::fixy::session::StepId step, ContentHash content_hash,
+                                        ::fixy::session::CipherEventOrder order) const noexcept;
+
+    // Names each commit of the files log.damaged-* that the log does not have, and
+    // puts the two counts of these files into log_loss_.  Complexity: one listing of
+    // the root, and one read of each such file.
+    void find_set_aside_commits_(FileCtx const& file_ctx, ::foundation::effects::Alloc allocation);
 
     // Reports each part of log_loss_ one time on the standard error.
     void report_log_loss_() const noexcept;
