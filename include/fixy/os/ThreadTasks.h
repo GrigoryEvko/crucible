@@ -302,6 +302,27 @@
 //     it uses, or it calls the object through a class whose doors take no
 //     borrow (synchronized_by_proof of foundation/core/TypeParts.h).
 //
+// Channel of another body
+//     One body can hold a side of a channel while another body of the same call
+//     owns the channel, such as through a Box.  The owner can see the end of the
+//     other side and end the channel before the last touch of that side.  So
+//     each door that runs two bodies of its caller at the same time refuses that
+//     pair (EndNoChannelOfAnother of foundation/core/ChannelOwner.h).  The owner
+//     stays in the frame around the call, which ends after the join.  The doors:
+//       - run_joined, run_beside, run_beside_each and run_beside_rights here.  A
+//         right of run_beside_rights counts as a body.
+//       - mint_permission_fork of fixy/concurrent/PermissionFork.h, and thus the
+//         threads of mint_spawn and the fork of a session.
+//       - join of a worker of fixy/concurrent/WorkerPool.h.
+//     These doors ask nothing:
+//       - run_joined_raw_probe, which asks no fact of the state that its bodies
+//         share (the raw probe).
+//       - A loop of a pool or of mint_parallel_for.  Its threads call one const
+//         object, so no thread moves an owner out of the captures of that object.
+//       - A run of a pipeline, with its start call.  Its stages hold handles, and
+//         the frame door that gave a handle refused an owner of the channel in its
+//         body, which holds the whole run.
+//
 // Closure of a body
 //     run_joined checks each body with check_closure of foundation/Closure.h,
 //     and a refusal is a static_assert whose message is the verdict.  One
@@ -433,6 +454,7 @@
 #include <foundation/core/Array.h>
 #include <foundation/core/CallRef.h>
 #include <foundation/core/CaptureStore.h>
+#include <foundation/core/ChannelOwner.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Convert.h>
 #include <foundation/core/Frame.h>
@@ -1123,6 +1145,8 @@ template <typename Ctx, typename... Bodies, ::foundation::brand::IsBrand Site = 
     Site, ::foundation::core::Result<joined_values_t<Ctx, Site, Bodies...>, start_error_t<Bodies...>>>
 run_joined(Ctx const& ctx, ThreadOptions const& options, Bodies&&... bodies) noexcept {
     (detail::check_joined_body_<joined_policy_v<sizeof...(Bodies)>, Bodies>(), ...);
+    static_assert(::foundation::core::EndNoChannelOfAnother<Bodies...>,
+                  "run_joined: " CRUCIBLE_CHANNEL_OF_ANOTHER_BODY_REFUSAL);
     return detail::run_joined_<Ctx, Site>(ctx, options, std::index_sequence_for<Bodies...>{},
                                           static_cast<Bodies&&>(bodies)...);
 }
@@ -1251,6 +1275,8 @@ run_beside(Ctx const& ctx, ThreadOptions const& options, Body&& body, Continuati
     constexpr ::foundation::closure::ClosureVerdict verdict =
         ::foundation::closure::check_closure(^^Body, beside_caller_policy, "run_beside");
     static_assert(verdict.is_admitted(), verdict);
+    static_assert(::foundation::core::EndNoChannelOfAnother<Body, Continuation>,
+                  "run_beside: " CRUCIBLE_CHANNEL_OF_ANOTHER_BODY_REFUSAL);
     return detail::run_beside_<Ctx, Site>(ctx, options, static_cast<Body&&>(body),
                                           static_cast<Continuation&&>(continuation));
 }
@@ -1520,6 +1546,8 @@ run_beside_each(Ctx const& ctx, ThreadOptions const& options, ::foundation::core
     constexpr ::foundation::closure::ClosureVerdict verdict =
         ::foundation::closure::check_closure(^^Body const&, beside_each_policy, "run_beside_each");
     static_assert(verdict.is_admitted(), verdict);
+    static_assert(::foundation::core::EndNoChannelOfAnother<Body, Continuation>,
+                  "run_beside_each: " CRUCIBLE_CHANNEL_OF_ANOTHER_BODY_REFUSAL);
     using Continued = ::foundation::core::Result<detail::beside_result_t_<Continuation>, start_error_t<Continuation>>;
     detail::counted_threads_<Body, detail::holds_nothing_, Bound> threads{};
     // The start keeps a test and an expect.  A fixture refuses the body with
@@ -1572,6 +1600,9 @@ run_beside_rights(Ctx const& ctx, ThreadOptions const& options, ::foundation::co
     constexpr ::foundation::closure::ClosureVerdict verdict =
         ::foundation::closure::check_closure(^^Body const&, beside_each_policy, "run_beside_rights");
     static_assert(verdict.is_admitted(), verdict);
+    // A right can borrow a channel too, so it stands beside the two bodies.
+    static_assert(::foundation::core::EndNoChannelOfAnother<Body, Continuation, Right>,
+                  "run_beside_rights: " CRUCIBLE_CHANNEL_OF_ANOTHER_BODY_REFUSAL);
     using Rights = ::foundation::core::FixedList<Right, Max>;
     using Continued =
         ::foundation::core::Result<detail::beside_result_t_<Continuation>, RefusedStart<Rights, Continuation>>;

@@ -1,9 +1,6 @@
 // The compile-time checks of fixy/concurrent/HandleTraits.h.
 
 #include <fixy/concurrent/HandleTraits.h>
-#include <foundation/Pinned.h>
-#include <foundation/core/HandoffSlot.h>
-#include <foundation/core/Ref.h>
 
 namespace fixy::concurrent {
 
@@ -390,106 +387,6 @@ static_assert(ReportsChannelIdentity<reporting_consumer_on_a> && !ReportsChannel
 static_assert(HandlesShareChannel<reporting_producer_on_a, reporting_consumer_on_a>);
 static_assert(!HandlesShareChannel<producer_on_a, reporting_consumer_on_a>,
               "a handle that reports its identity meets no handle that hides it");
-
-// ── the owner of a channel behind a body ────────────────────────────
-
-// Two channels that do not move, and an end of the first one.
-template <class Item>
-struct pinned_channel : ::foundation::Pinned<pinned_channel<Item>> {
-    static constexpr int channel_form = 0;
-    using whole_tag = channel_a;
-    Item item{};
-};
-using channel_of_int = pinned_channel<int>;
-struct end_of_int {
-    static constexpr int channel_form = 0;
-};
-
-template <class Part>
-struct holds {
-    Part part{};
-};
-using box_of_int = ::foundation::core::Box<channel_of_int>;
-using box_of_holder = ::foundation::core::Box<holds<channel_of_int>>;
-
-// A body with one capture, by value or by reference.  No code calls the two functions.
-template <class Capture>
-auto capture_value(Capture held) noexcept {
-    return [held = static_cast<Capture&&>(held)]() noexcept {};
-}
-template <class Object>
-auto capture_reference(Object& held) noexcept {
-    return [&held]() noexcept {};
-}
-template <class Capture>
-using value_body = decltype(capture_value(std::declval<Capture>()));
-template <class Object>
-using reference_body = decltype(capture_reference(std::declval<Object&>()));
-
-// An owner that the body holds or can write is a hit, also behind a pointer, in a
-// class that a capture names, in a closure behind a capture, and through a class that
-// the owner owns.
-static_assert(!ReachesNoOwnerOf<value_body<box_of_int>, channel_of_int>
-              && !ReachesNoOwnerOf<reference_body<box_of_int>, channel_of_int>
-              && !ReachesNoOwnerOf<value_body<box_of_int*>, channel_of_int>);
-static_assert(!ReachesNoOwnerOf<reference_body<::foundation::core::Option<box_of_int>>, channel_of_int>
-              && !ReachesNoOwnerOf<reference_body<holds<box_of_int>>, channel_of_int>
-              && !ReachesNoOwnerOf<reference_body<box_of_holder>, channel_of_int>);
-static_assert(!ReachesNoOwnerOf<reference_body<::foundation::core::Box<holds<box_of_int>>>, channel_of_int>
-              && !ReachesNoOwnerOf<reference_body<reference_body<box_of_int>>, channel_of_int>);
-
-// A reference to the channel, an end, a const owner, and an owner of a different
-// class end no channel of the class.
-static_assert(ReachesNoOwnerOf<reference_body<channel_of_int>, channel_of_int>
-              && ReachesNoOwnerOf<value_body<end_of_int>, channel_of_int>
-              && ReachesNoOwnerOf<reference_body<holds<channel_of_int>>, channel_of_int>);
-static_assert(ReachesNoOwnerOf<reference_body<box_of_int const>, channel_of_int>
-              && ReachesNoOwnerOf<reference_body<box_of_int>, pinned_channel<long>>);
-// The walk goes one borrow deep, so it does not follow the pointer of an object.
-static_assert(ReachesNoOwnerOf<reference_body<holds<box_of_int*>>, channel_of_int>);
-
-// A const pointer and a const Ref still give a write of the owner, in a capture by value
-// and by reference, and inside a class or an Option that the body holds.
-struct ref_brand {};
-using ref_of_box = ::foundation::core::Ref<box_of_int, ref_brand>;
-static_assert(!ReachesNoOwnerOf<reference_body<box_of_int* const>, channel_of_int>
-              && !ReachesNoOwnerOf<reference_body<box_of_int*>, channel_of_int>
-              && !ReachesNoOwnerOf<value_body<holds<box_of_int* const>>, channel_of_int>);
-static_assert(!ReachesNoOwnerOf<value_body<ref_of_box>, channel_of_int>
-              && !ReachesNoOwnerOf<reference_body<ref_of_box const>, channel_of_int>
-              && !ReachesNoOwnerOf<value_body<::foundation::core::Option<ref_of_box>>, channel_of_int>);
-// A pointer and a Ref of a const owner give no write.
-static_assert(ReachesNoOwnerOf<value_body<box_of_int const*>, channel_of_int>
-              && ReachesNoOwnerOf<reference_body<box_of_int const* const>, channel_of_int>
-              && ReachesNoOwnerOf<value_body<::foundation::core::Ref<box_of_int const, ref_brand>>, channel_of_int>);
-
-// A class that the unit only declares is clear, also behind an owner, and the answer
-// stops no build.
-struct declared_only;
-static_assert(ReachesNoOwnerOf<value_body<declared_only*>, channel_of_int>
-              && ReachesNoOwnerOf<reference_body<declared_only>, channel_of_int>
-              && ReachesNoOwnerOf<reference_body<holds<declared_only*>>, channel_of_int>);
-// After the definition of the class, a second body that names it gets the answer of the
-// definition.
-struct declared_first;
-static_assert(ReachesNoOwnerOf<value_body<declared_first*>, channel_of_int>);
-struct declared_first {
-    explicit declared_first(box_of_int&& wire) noexcept : wire_{static_cast<box_of_int&&>(wire)} {}
-
-private:
-    box_of_int wire_;
-};
-static_assert(!ReachesNoOwnerOf<reference_body<declared_first*>, channel_of_int>
-              && !ReachesNoOwnerOf<reference_body<declared_first>, channel_of_int>);
-
-// A HandoffSlot holds its value in raw words, and the gate reads that value too.
-struct slot_filler {};
-struct slot_role {};
-template <class Value>
-using slot_of = ::foundation::core::HandoffSlot<Value, slot_filler, slot_role>;
-static_assert(!ReachesNoOwnerOf<reference_body<slot_of<box_of_int>>, channel_of_int>
-              && !ReachesNoOwnerOf<reference_body<slot_of<holds<box_of_int>>>, channel_of_int>
-              && ReachesNoOwnerOf<reference_body<slot_of<::foundation::core::Box<int>>>, channel_of_int>);
 
 }  // namespace detail::handle_traits_self_test
 

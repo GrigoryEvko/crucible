@@ -267,7 +267,9 @@
 //   Shareable, such as a View of the inputs of a loop.  A half of a join
 //   passes join_half_policy of fixy/concurrent/ErasedJob.h: the door checks
 //   each half alone, so each value that it owns is SendableBeside, and the
-//   other half cannot write what it reads through it.  The workers call
+//   other half cannot write what it reads through it.  The door also refuses a
+//   half that can end a channel that the other half names
+//   (EndNoChannelOfAnother of foundation/core/ChannelOwner.h).  The workers call
 //   the one object of a body of a grain and of a map at the same time, many
 //   times each, so such a body passes pool_grain_policy, and each value that
 //   it owns is Shareable too.  The frame of a half, of a grain and of a map
@@ -306,6 +308,7 @@
 #include <foundation/core/Atomic.h>
 #include <foundation/core/AtomicBitSet.h>
 #include <foundation/core/BitSet.h>
+#include <foundation/core/ChannelOwner.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Compare.h>
 #include <foundation/core/Fatal.h>
@@ -599,6 +602,8 @@ public:
         // The slot of the job asks the same check in its constraint, so a refused
         // half stops here, and its one error names the capture.
         if constexpr (far_verdict.is_admitted()) {
+            static_assert(::foundation::core::EndNoChannelOfAnother<A, B>,
+                          "join: " CRUCIBLE_CHANNEL_OF_ANOTHER_BODY_REFUSAL);
             A left{static_cast<A&&>(a)};
             B right{static_cast<B&&>(b)};
             join_(left, right);

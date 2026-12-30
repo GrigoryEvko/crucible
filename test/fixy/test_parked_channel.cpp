@@ -600,11 +600,60 @@ void expect_two_boxed_channels_of_one_class(::fixy::BgLoadCtx const& ctx) {
                   });
 }
 
+// An object around the call owns the Box of its channel, and it runs the two sides on two threads.
+// Each body captures the channel and the members that it needs, and no body captures this, which
+// reaches the owner.
+template <class Parked>
+class Station final {
+    using ProducerPerm = perm::Permission<typename Parked::producer_tag, typename Parked::brand_type>;
+    using ConsumerPerm = perm::Permission<typename Parked::consumer_tag, typename Parked::brand_type>;
+
+    ::fixy::Box<Parked> wire_;
+    Item sum_ = 0;
+
+public:
+    explicit Station(::fixy::Box<Parked>&& wire) noexcept : wire_{std::move(wire)} {}
+
+    [[nodiscard]] Item run(::fixy::BgLoadCtx const& ctx, ProducerPerm&& producer_perm,
+                           ConsumerPerm&& consumer_perm) noexcept {
+        ::fixy::thread::run_beside(
+            ctx, ::fixy::thread::ThreadOptions{},
+            [&wire = *wire_, token = std::move(producer_perm)](auto const& bg) mutable noexcept {
+                cc::with_producer(wire, std::move(token), [&bg](auto producer) noexcept {
+                    CRUCIBLE_FATAL_INVARIANT(producer.try_push(bg, Item{5}).is_ok());
+                    std::move(producer).close(bg);
+                });
+            },
+            [&ctx, &wire = *wire_, &sum = sum_, token = std::move(consumer_perm)]() mutable noexcept {
+                cc::with_consumer(wire, std::move(token), [&ctx, &sum](auto consumer) noexcept {
+                    for (bool has_ended = false; !has_ended;) {
+                        consumer.template receive_waiting<ParkAtOnce>(ctx).match(
+                            [&sum](Item item) noexcept { sum += item; },
+                            [&has_ended](cc::StreamEnded) noexcept { has_ended = true; });
+                    }
+                    std::move(consumer).close(ctx);
+                });
+            })
+            .expect("the thread door starts a producer");
+        return sum_;
+    }
+};
+
+void expect_an_object_around_two_bodies_owns_the_channel(::fixy::BgLoadCtx const& ctx) {
+    auto root = perm::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::wire, WireTag>>();
+    using Parked = cc::ParkedChannel<cc::channel_t<Item, 4, decltype(root)>>;
+    auto [producer_perm, consumer_perm] =
+        perm::mint_permission_split<Parked::producer_tag, Parked::consumer_tag>(std::move(root));
+    Station<Parked> station{::fixy::mint_box<Parked>(eff::testing::test().alloc)};
+    CRUCIBLE_FATAL_INVARIANT(station.run(ctx, std::move(producer_perm), std::move(consumer_perm)) == 5);
+}
+
 }  // namespace
 
 int main() {
     ::fixy::BgLoadCtx const ctx{eff::testing::bg()};
     expect_two_boxed_channels_of_one_class(ctx);
+    expect_an_object_around_two_bodies_owns_the_channel(ctx);
     constexpr ParkWait kAtStride = ParkWait::producer_at_stride;
     expect_each_item_through_a_full_wire<4>(ctx,
                                             ConsumerPlan{PopDoor::receive_waiting, Pace::with_delays, kAtStride, 11});

@@ -10,9 +10,10 @@
 //   run_an_owner_in_a_side  the thread of one side owns the Box and ends it after its own close.
 //                           The search must find the race of the last touch with the end of the Box
 //
-// So each frame door refuses a body that reaches an owner of its channel (ReachesNoOwnerOf of
-// fixy/concurrent/HandleTraits.h), and a thread door that does not join refuses an end.  The
-// wrong form hands the channel over through a place that both threads name.
+// So each frame door refuses a body that reaches an owner of its channel, and each door that runs
+// two bodies at the same time refuses a body that owns a channel of the other one (ReachesNoOwnerOf
+// and EndNoChannelOfAnother of foundation/core/ChannelOwner.h).  A thread door that does not join
+// refuses an end.  The wrong form hands the channel over through a place that both threads name.
 
 #include "Litmus.h"
 #include "Runtime.h"

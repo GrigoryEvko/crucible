@@ -11666,6 +11666,34 @@ fixy_neg_compile_test(neg_thread_run_beside_reads_a_ref_in_a_const_member
 fixy_neg_compile_test(neg_thread_run_beside_holds_a_ref_of_a_cell
   "static assertion failed: run_beside: the body captures .reader. "
   "its type is not SendableBeside")
+# A door that runs more than one body at the same time refuses a body that owns a channel
+# that another body of the call names.
+fixy_neg_compile_test(neg_thread_run_beside_owns_a_channel_of_its_body
+  "static assertion failed: run_beside: "
+  "one body of this call can end a channel that another body of the call names")
+fixy_neg_compile_test(neg_thread_run_joined_owns_a_channel_of_another_body
+  "static assertion failed: run_joined: "
+  "one body of this call can end a channel that another body of the call names")
+fixy_neg_compile_test(neg_thread_run_beside_each_owns_a_channel_of_its_body
+  "static assertion failed: run_beside_each: "
+  "one body of this call can end a channel that another body of the call names")
+fixy_neg_compile_test(neg_thread_run_beside_rights_owns_a_channel_of_its_body
+  "static assertion failed: run_beside_rights: "
+  "one body of this call can end a channel that another body of the call names")
+fixy_neg_compile_test(neg_permission_fork_body_owns_a_channel_of_another_body
+  "static assertion failed: mint_permission_fork: "
+  "one body of this call can end a channel that another body of the call names")
+fixy_neg_compile_test(neg_pool_join_half_owns_a_channel_of_the_other_half
+  "static assertion failed: join: "
+  "one body of this call can end a channel that another body of the call names")
+# The other body can name the channel through an object that borrows it, or through the
+# right of its thread.
+fixy_neg_compile_test(neg_thread_run_beside_names_a_channel_through_an_object
+  "static assertion failed: run_beside: "
+  "one body of this call can end a channel that another body of the call names")
+fixy_neg_compile_test(neg_thread_run_beside_rights_right_names_a_channel
+  "static assertion failed: run_beside_rights: "
+  "one body of this call can end a channel that another body of the call names")
 # A body of run_beside takes no Box whose object a frame door of the Box lends:
 # the arm gate call_arm of the frame refuses a body that reaches a writer of
 # the Box.

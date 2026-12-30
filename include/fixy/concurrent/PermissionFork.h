@@ -33,6 +33,7 @@
 #include <foundation/NoObject.h>
 #include <foundation/Transfer.h>
 #include <foundation/core/AllocTag.h>
+#include <foundation/core/ChannelOwner.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/ScopeMint.h>
@@ -417,6 +418,8 @@ mint_permission_fork(Ctx const& ctx, ::foundation::permissions::Permission<Paren
                      Callables&&... callables) noexcept {
     (::foundation::linear::lend_kept(callables), ...);
     (detail::check_fork_body_<std::remove_cvref_t<Callables>>(), ...);
+    static_assert(::foundation::core::EndNoChannelOfAnother<Callables...>,
+                  "mint_permission_fork: " CRUCIBLE_CHANNEL_OF_ANOTHER_BODY_REFUSAL);
     return PermissionForkThreads::run_<Site, Children...>(ctx, std::move(parent),
                                                           std::forward<Callables>(callables)...);
 }
