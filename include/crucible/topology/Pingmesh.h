@@ -399,13 +399,13 @@ public:
                 auto const z =
                     detail::zscore_milli(stats.p99_latency_ns, stats.mean_latency_ns, stats.stddev_latency_ns);
                 if (z >= threshold || stats.lost != 0 || stats.rejected != 0) {
-                    // The report holds one entry for each pair, so the push
-                    // cannot find the report full.
-                    static_cast<void>(report.entries.append(PingmeshAnomaly{
-                        .stats = stats,
-                        .zscore_milli = z,
-                        .anomalous = true,
-                    }));
+                    static_cast<void>(report.entries
+                                          .append(PingmeshAnomaly{
+                                              .stats = stats,
+                                              .zscore_milli = z,
+                                              .anomalous = true,
+                                          })
+                                          .expect("the report has room for one entry of each pair"));
                 }
             }
         }

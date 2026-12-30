@@ -364,7 +364,7 @@ public:
         requires CtxFitsNicTelemetryRecord<Ctx>
     [[nodiscard]] constexpr NicTelemetryError record(Ctx const&, NicTelemetrySnapshot const& snapshot) noexcept {
         if (snapshots_.size() < Window) {
-            static_cast<void>(snapshots_.append(snapshot));
+            static_cast<void>(snapshots_.append(snapshot).expect("the history has room below its window"));
         } else {
             snapshots_.set(::fixy::Index<Window>::check(next_).expect("the next position is below the window"),
                            snapshot);
