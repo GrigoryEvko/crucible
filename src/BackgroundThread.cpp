@@ -297,6 +297,12 @@ struct BuildHand {
     ::fixy::Box<BgBuildWork> work;
     ::fixy::Option<::fixy::Box<BgGraphPublish>> made{};
 };
+// The columns that the build stage makes from the rows of its work.  The chunks of the rows end
+// one by one while the columns fill, so the work and the columns stand at one time.
+struct GatheredHand {
+    static constexpr ::fixy::ElementCount most_rows = BgBuildWork::most_rows;
+    GatheredOps columns{};
+};
 // The publish stage can hold a second message: a receive in the check of a park, or in a turn
 // with a packing in hand.  Received is the result of a receive.
 template <class Received>
@@ -621,26 +627,34 @@ private:
 };
 
 // The rows are constants, so a type of a message that loses its bound stops the build here.
-::fixy::FixedArray<BackgroundThread::PartRow, 3> BackgroundThread::list_bounded_parts() noexcept {
+::fixy::FixedArray<BackgroundThread::PartRow, 4> BackgroundThread::list_bounded_parts() noexcept {
     using ::foundation::alloc::bound_part;
     using ::foundation::alloc::PartBound;
     using detail::bg_pipeline::BuildHand;
     using detail::bg_pipeline::DetectHand;
     using detail::bg_pipeline::DrainHand;
+    using detail::bg_pipeline::GatheredHand;
     using detail::bg_pipeline::PublishHand;
     static constexpr PartBound ring = bound_part<TraceRing>();
     static constexpr PartBound batches = bound_part<Pipeline::TraceBatchChannel, DrainHand, DetectHand>();
     static constexpr PartBound works = bound_part<Pipeline::BuildWorkChannel, DetectHand, BuildHand>();
     // Each channel holds 64 messages, and the stage on each side of it has one more in hand.
-    static_assert(batches.contents.raw() == 66 && works.contents.raw() == 66);
+    static_assert(
+        batches.contents.raw() == 66 && works.contents.raw() == 66,
+        "a stage has another count of messages in hand, or a channel has another count of places, so the most "
+        "memory of the pipeline changes with this edit");
+    // The build stage builds one work at a time.
+    static constexpr PartBound gathered{.contents = ::fixy::ElementCount{size_t{1}},
+                                        .memory = ::foundation::alloc::most_memory_of<GatheredHand>()};
     // The publish stage can have two messages in hand (PublishHand).
     using Published = ::fixy::Box<BgGraphPublish>;
     static_assert(
         ::foundation::alloc::count_slots_of<Published, PublishHand<::fixy::concurrent::Received<Published>>>().raw()
         == 2);
-    return ::fixy::FixedArray<PartRow, 3>{PartRow{.part = MessagePart::trace_ring, .bound = ring},
+    return ::fixy::FixedArray<PartRow, 4>{PartRow{.part = MessagePart::trace_ring, .bound = ring},
                                           PartRow{.part = MessagePart::trace_batches, .bound = batches},
-                                          PartRow{.part = MessagePart::build_works, .bound = works}};
+                                          PartRow{.part = MessagePart::build_works, .bound = works},
+                                          PartRow{.part = MessagePart::gathered_ops, .bound = gathered}};
 }
 
 namespace {
@@ -1353,8 +1367,10 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
 
         // The columns and the tails of the ops, for which each chunk of the work ends.
         ::foundation::effects::Alloc const alloc = ctx.cap().alloc;
-        auto const [gathered, work] = ::fixy::with_mut(
-            std::move(hand.work), [alloc](BgBuildWork& cut) noexcept { return cut.ops.gather(alloc); });
+        auto [gathered, gathered_work] = ::fixy::with_mut(std::move(hand.work), [alloc](BgBuildWork& cut) noexcept {
+            return detail::bg_pipeline::GatheredHand{.columns = cut.ops.gather(alloc)};
+        });
+        hand.work = std::move(gathered_work);
 
         // One epoch of the build scratch covers this work item, with the slot
         // of the graph as its plan (TraceGraphPlan).  The graph
@@ -1380,10 +1396,11 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
         TraceBuildState& build_state = build.trace;
         const MetaLogConsumerView meta_log = owner.meta_log_->owner_view();
         build.scratch.arena.with_epoch<TraceGraphPlan>(
-            [&build_state, meta_log, alloc, &gathered, &work, &publish = hand.made, &is_refused,
+            [&build_state, meta_log, alloc, &columns = std::as_const(gathered.columns),
+             &work = std::as_const(hand.work), &publish = hand.made, &is_refused,
              &refused](TraceScratch::Epoch& epoch, TraceGraphSlot graph_slot) noexcept {
                 BackgroundThread::build_trace_(build_state, meta_log, alloc, epoch, std::move(graph_slot),
-                                               gathered.ops.view(), gathered.tails.view().column(::fixy::index<0>()),
+                                               columns.ops.view(), columns.tails.view().column(::fixy::index<0>()),
                                                work->numerics)
                     .match(
                         [&](BuiltTrace trace) noexcept {

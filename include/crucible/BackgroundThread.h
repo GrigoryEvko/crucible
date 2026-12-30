@@ -1727,6 +1727,9 @@ public:
         trace_batches = 1,
         // The works from the detect stage to the build stage.
         build_works = 2,
+        // The columns that the build stage gathers from the rows of one work.  They stand
+        // beside the rows until the last one is gathered.
+        gathered_ops = 3,
     };
     // The most messages of a part, and the most memory of them (bound_part of
     // foundation/alloc/Demand.h).
@@ -1736,9 +1739,11 @@ public:
     };
     // The parts of the pipeline whose messages have a bound, in the order of the enumerators.
     // The compiler makes each number from the types of the channel, of the message and of what
-    // the two stages have in hand.  The messages to the publish stage stand in no row, because
-    // the arena of a built region states no most bytes.
-    [[nodiscard]] static ::fixy::FixedArray<PartRow, 3> list_bounded_parts() noexcept;
+    // the two stages have in hand.  All rows can be full at one time, so their sum is a bound
+    // too.  These stand in no row, because no type states their most bytes: the messages to the
+    // publish stage with the arena of a built region, the held ops and the history of the
+    // detector, the metadata log, the scratch of the build and the tensor pool.
+    [[nodiscard]] static ::fixy::FixedArray<PartRow, 4> list_bounded_parts() noexcept;
 
 private:
     // The build stage is the one writer.
