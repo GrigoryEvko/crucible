@@ -12,6 +12,8 @@ static_assert(sizeof(TraceOpRecord) == 88, "TraceOpRecord must be 88 bytes");
 static_assert(offsetof(TraceOpRecord, depth) == 80, "the depth follows the packed op flags");
 static_assert(offsetof(TraceOpRecord, scalar_types) == 82, "the tags of the scalars follow the depth");
 static_assert(offsetof(TraceOpRecord, data_slots) == 84, "the data slots follow the tags of the scalars");
+static_assert(::fixy::encoded_size_v<TraceOpRecord> == sizeof(TraceOpRecord), "the image has no hidden padding");
+static_assert(::fixy::Decodable<TraceOpRecord>);
 static_assert(std::is_trivially_copyable_v<TraceOpRecord>);
 static_assert(std::is_standard_layout_v<TraceOpRecord>);
 

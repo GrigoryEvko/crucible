@@ -9,7 +9,7 @@
 //     uint32   op count
 //     uint32   metadata-record count
 //
-//   Op records, 88 bytes each, at the offsets of TraceOpRecord:
+//   Op records, 88 bytes each, the image of a TraceOpRecord:
 //     uint64 schema hash, uint64 shape hash,
 //     uint64 scope hash, uint64 callsite hash,
 //     int64  scalar values, five of them,
@@ -17,7 +17,7 @@
 //     uint8  gradient flag, uint8 packed operation flags,
 //     uint16 nesting depth (OpDepth),
 //     uint16 tags of the scalar values (ScalarType2), two bits for each,
-//     four zero bytes
+//     uint8  data slots (DataSlots), three zero bytes
 //
 //   Metadata records, 176 bytes each, the image of a TraceMetaRecord.  Each
 //   record goes through decode_tensor_meta, the checked door of TensorMeta.
@@ -77,6 +77,7 @@
 #include <fixy/os/Fs.h>
 #include <fixy/os/Path.h>
 #include <fixy/Refined.h>
+#include <foundation/core/ImageMembers.h>
 #include <foundation/core/Sort.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/os/Errno.h>
@@ -116,7 +117,12 @@ inline constexpr uint16_t SCHEMA_NAME_LEN_MIN = 1;
 inline constexpr uint16_t SCHEMA_NAME_LEN_MAX{SCHEMA_NAME_MAX};
 inline constexpr auto kSchemaNameLenRange = ::fixy::in_range<SCHEMA_NAME_LEN_MIN, SCHEMA_NAME_LEN_MAX>;
 
-struct TraceOpRecord {
+// One op record, as its image of the Protocol family: each field in the order of the
+// declarations, the low byte first.  The writer encodes the record whole, and the loader
+// binds each field of it by name (decode_trace_op_).  So a field that a person adds is in
+// the file, and it stops the build until the loader reads it.  It changes the format,
+// which needs a new TRACE_FORMAT_VERSION.
+struct[[= ::fixy::derive_protocol{}]] TraceOpRecord {
     SchemaHash schema_hash;
     ShapeHash shape_hash;
     ScopeHash scope_hash;
@@ -136,8 +142,8 @@ struct TraceOpRecord {
     // holds a data scalar.  Only the bits of the slots below the count can be
     // set.
     uint8_t data_slots = 0;
-    // The writer writes zero here, and the loader reads nothing.
-    ::fixy::FixedArray<uint8_t, 3> pad{};
+    // No writer sets a value here, and the loader refuses each byte other than zero.
+    [[= ::fixy::pad_part{}]] ::fixy::FixedArray<uint8_t, 3> pad{};
 };
 
 struct LoadedTrace {
@@ -344,9 +350,6 @@ concept CtxFitsTraceLoad = ::foundation::effects::IsCtx<Ctx> && ::fixy::fs::CtxF
 
 namespace detail {
 
-// The bytes of the inline scalar values of an op record.
-inline constexpr std::size_t kTraceScalarBlockBytes = sizeof(int64_t) * decltype(TraceOpRecord::scalar_values)::size();
-
 // The Bytes bytes at the offset Offset of a record.  The bound of the
 // template proves that they lie inside the record.
 template <std::size_t Offset, std::size_t Bytes, std::size_t RecordBytes>
@@ -407,26 +410,41 @@ using LoadedOpRow = ::fixy::Record<TraceRing::Entry, MetaIndex, ScopeHash, Calls
 // MetaRunPastCount.  A record of the first version is the first
 // TRACE_FIRST_OP_BYTES bytes of a record of today, so the op takes the depth
 // 0, the tag 0 on each scalar slot and no data slot (the first format).
-template <std::size_t RecordBytes>
-    requires(RecordBytes == sizeof(TraceOpRecord) || RecordBytes == TRACE_FIRST_OP_BYTES)
+//
+// OpRecord is TraceOpRecord.  The type is a parameter, so that a fixture can give a
+// record with one field more, which the binding refuses.
+template <class OpRecord, std::size_t RecordBytes>
+    requires(RecordBytes == ::fixy::encoded_size_v<OpRecord> || RecordBytes == TRACE_FIRST_OP_BYTES)
 [[nodiscard]] inline ::fixy::Result<LoadedOpRow, TraceLoadError>
-decode_trace_op_(::fixy::View<std::byte const, RecordBytes> op_record, std::size_t i, uint32_t num_metas,
+decode_trace_op_(::fixy::View<std::byte const, RecordBytes> raw, std::size_t i, uint32_t num_metas,
                  uint32_t& meta_cursor) noexcept {
     constexpr bool is_first_format = RecordBytes == TRACE_FIRST_OP_BYTES;
+    // The binding names each field of the record, so a new one stops the build here.  Each
+    // read below takes the bytes of one field, and no copy of the record stands in memory.
+    const auto [schema_hash_at, shape_hash_at, scope_hash_at, callsite_hash_at, scalar_values_at, inputs_at, outputs_at,
+                scalars_at, gradient_at, flags_at, depth_at, tags_at, data_slots_at, pad_at] =
+        ::foundation::core::member_indexes<OpRecord>();
+    const auto read = [raw](auto member_at) noexcept {
+        return ::foundation::core::decode_member<OpRecord>(raw, member_at);
+    };
     TraceRing::Entry entry{};
-    entry.schema_hash = SchemaHash{read_record_field_<uint64_t, offsetof(TraceOpRecord, schema_hash)>(op_record)};
-    entry.shape_hash = ShapeHash{read_record_field_<uint64_t, offsetof(TraceOpRecord, shape_hash)>(op_record)};
-    const auto num_inputs = read_record_field_<uint16_t, offsetof(TraceOpRecord, num_inputs)>(op_record);
-    const auto num_outputs = read_record_field_<uint16_t, offsetof(TraceOpRecord, num_outputs)>(op_record);
-    const auto num_scalars = read_record_field_<uint16_t, offsetof(TraceOpRecord, num_scalars)>(op_record);
-    const auto grad_enabled = read_record_field_<uint8_t, offsetof(TraceOpRecord, grad_enabled)>(op_record);
+    entry.schema_hash = read(schema_hash_at);
+    entry.shape_hash = read(shape_hash_at);
+    const uint16_t num_inputs = read(inputs_at);
+    const uint16_t num_outputs = read(outputs_at);
+    const uint16_t num_scalars = read(scalars_at);
     uint8_t data_bits = 0;
     uint16_t scalar_types = 0;
     OpDepth depth{};
     if constexpr (!is_first_format) {
-        data_bits = read_record_field_<uint8_t, offsetof(TraceOpRecord, data_slots)>(op_record);
-        scalar_types = read_record_field_<uint16_t, offsetof(TraceOpRecord, scalar_types)>(op_record);
-        depth = OpDepth{read_record_field_<uint16_t, offsetof(TraceOpRecord, depth)>(op_record)};
+        data_bits = read(data_slots_at);
+        scalar_types = read(tags_at);
+        depth = read(depth_at);
+        // A writer that puts a value into the pad writes another format.
+        const auto pad = read(pad_at);
+        const bool has_empty_pad = pad == decltype(OpRecord::pad){};
+        if (!has_empty_pad) [[unlikely]]
+            return ::fixy::err(TraceLoadError::OpCorrupt);
     }
     // The word of the data slots and the count of the scalars must fit the
     // fields of an entry: no bit past the inline slots, and at most
@@ -450,8 +468,7 @@ decode_trace_op_(::fixy::View<std::byte const, RecordBytes> op_record, std::size
     // the gradient mode holds 0 or 1 (OpFlags::from_record).  The tags hold
     // only the bits of the five slots.  A record of another pattern is not a
     // record that a writer produced.
-    const auto stored_flags = read_record_field_<uint8_t, offsetof(TraceOpRecord, inference_mode)>(op_record);
-    const bool has_flags = OpFlags::from_record(stored_flags, grad_enabled)
+    const bool has_flags = OpFlags::from_record(read(flags_at), read(gradient_at))
                                .match(
                                    [&entry](OpFlags flags) noexcept {
                                        entry.op_flags = flags;
@@ -470,8 +487,9 @@ decode_trace_op_(::fixy::View<std::byte const, RecordBytes> op_record, std::size
                                   [] noexcept { return false; });
     if (!has_tags) [[unlikely]]
         return ::fixy::err(TraceLoadError::OpCorrupt);
+    // A value past the count goes nowhere, so the lane of the entry keeps its zero.
     uint16_t lane = 0;
-    const auto scalar_block = record_block_<offsetof(TraceOpRecord, scalar_values), kTraceScalarBlockBytes>(op_record);
+    const auto scalar_block = ::foundation::core::member_image<OpRecord>(raw, scalar_values_at);
     using ScalarLane = ::fixy::Index<decltype(entry.scalar_values)::size()>;
     for (::fixy::View<std::byte const, sizeof(int64_t)> scalar : scalar_block.template chunks<sizeof(int64_t)>()) {
         if (lane == num_scalars) break;
@@ -512,9 +530,7 @@ decode_trace_op_(::fixy::View<std::byte const, RecordBytes> op_record, std::size
         meta_cursor += total_tensors;
     }
 
-    return LoadedOpRow{
-        entry, meta_start, ScopeHash{read_record_field_<uint64_t, offsetof(TraceOpRecord, scope_hash)>(op_record)},
-        CallsiteHash{read_record_field_<uint64_t, offsetof(TraceOpRecord, callsite_hash)>(op_record)}, depth};
+    return LoadedOpRow{entry, meta_start, read(scope_hash_at), read(callsite_hash_at), depth};
 }
 
 // The error of a load for a refusal of the schema table: a different name of
@@ -1064,8 +1080,8 @@ decode_trace_records_(::foundation::effects::Alloc allocation, CheckedTraceImage
     uint32_t meta_cursor = 0;
     std::size_t position = 0;
     uint32_t tail_cursor = 0;
-    for (const ::fixy::View<std::byte const, OpBytes> op_record : image.op_records().template chunks<OpBytes>()) {
-        CRUCIBLE_TRY(row, decode_trace_op_<OpBytes>(op_record, position, trace.num_metas, meta_cursor));
+    for (const ::fixy::View<std::byte const, OpBytes> raw : image.op_records().template chunks<OpBytes>()) {
+        CRUCIBLE_TRY(row, decode_trace_op_<TraceOpRecord>(raw, position, trace.num_metas, meta_cursor));
         // The op of the next tail, when the tail is of this op.  Only an
         // entry that holds the overflow digest in its last slot has a tail
         // with a value scalar.  A tail of list lengths, or of the count of the
@@ -1205,25 +1221,11 @@ encode_trace_header(uint32_t num_ops, uint32_t num_metas) noexcept {
     });
 }
 
-// The bytes of one op record, at the offsets of TraceOpRecord.
-[[nodiscard]] inline ::fixy::FixedArray<std::byte, sizeof(TraceOpRecord)>
+// The bytes of one op record: its image.
+[[nodiscard]] inline ::fixy::FixedArray<std::byte, ::fixy::encoded_size_v<TraceOpRecord>>
 encode_trace_op(TraceOpRecord const& record) noexcept {
-    using detail::write_record_field_;
-    return ::fixy::build_fixed_array<std::byte, sizeof(TraceOpRecord)>([&record](auto run) noexcept {
-        write_record_field_<offsetof(TraceOpRecord, schema_hash)>(run, record.schema_hash.raw());
-        write_record_field_<offsetof(TraceOpRecord, shape_hash)>(run, record.shape_hash.raw());
-        write_record_field_<offsetof(TraceOpRecord, scope_hash)>(run, record.scope_hash.raw());
-        write_record_field_<offsetof(TraceOpRecord, callsite_hash)>(run, record.callsite_hash.raw());
-        write_record_field_<offsetof(TraceOpRecord, scalar_values)>(run, record.scalar_values);
-        write_record_field_<offsetof(TraceOpRecord, num_inputs)>(run, record.num_inputs);
-        write_record_field_<offsetof(TraceOpRecord, num_outputs)>(run, record.num_outputs);
-        write_record_field_<offsetof(TraceOpRecord, num_scalars)>(run, record.num_scalars);
-        write_record_field_<offsetof(TraceOpRecord, grad_enabled)>(run, record.grad_enabled);
-        write_record_field_<offsetof(TraceOpRecord, inference_mode)>(run, record.inference_mode);
-        write_record_field_<offsetof(TraceOpRecord, depth)>(run, record.depth.raw());
-        write_record_field_<offsetof(TraceOpRecord, scalar_types)>(run, record.scalar_types);
-        write_record_field_<offsetof(TraceOpRecord, data_slots)>(run, record.data_slots);
-    });
+    return ::fixy::build_fixed_array<std::byte, ::fixy::encoded_size_v<TraceOpRecord>>(
+        [&record](auto run) noexcept { ::fixy::encode(record, std::move(run)); });
 }
 
 // The bytes of one metadata record: the image of its TraceMetaRecord.

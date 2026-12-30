@@ -519,13 +519,13 @@ static void test_recorded_first_format_trace_loads() {
     ::fixy::check::pass(kTest, "  test_recorded_first_format:     PASSED\n");
 }
 
-// The load of a trace of one op record with no tensor, no tail and an empty
-// name table, through the encoders.
-static ::fixy::Result<LoadedTrace, TraceLoadError> load_one_op(TraceOpRecord const& record) {
+// The load of a trace of the bytes of one op record, with no tensor, no tail and an
+// empty name table.
+static ::fixy::Result<LoadedTrace, TraceLoadError>
+load_op_bytes(::fixy::FixedArray<std::byte, sizeof(TraceOpRecord)> const& op_bytes) {
     constexpr size_t kOpAt = TRACE_HEADER_BYTES;
     constexpr size_t kBytes = kOpAt + sizeof(TraceOpRecord) + kNoTails + sizeof(uint32_t);
     const ::fixy::FixedArray<std::byte, TRACE_HEADER_BYTES> header_bytes = encode_trace_header(1, 0);
-    const ::fixy::FixedArray<std::byte, sizeof(TraceOpRecord)> op_bytes = encode_trace_op(record);
     const ::fixy::FixedArray<std::byte, kBytes> image =
         ::fixy::build_fixed_array<std::byte, kBytes>([&header_bytes, &op_bytes](auto run) noexcept {
             run = ::fixy::reborrow(std::move(run), [&header_bytes](auto lent) noexcept {
@@ -538,6 +538,44 @@ static ::fixy::Result<LoadedTrace, TraceLoadError> load_one_op(TraceOpRecord con
                 op_bytes.view());
         });
     return load_image(image.view(), "crtrace-one-op.bin");
+}
+
+// The load of a trace of one op record, through the encoder of the record.
+static ::fixy::Result<LoadedTrace, TraceLoadError> load_one_op(TraceOpRecord const& record) {
+    return load_op_bytes(encode_trace_op(record));
+}
+
+// The bytes past the data slots of an op record are zero in each file of the format.  A
+// writer that puts a value there writes another format, so the load refuses the op and
+// does not lose the value.  The bytes of an op with a value in each field load.
+static void test_op_record_with_a_byte_in_its_pad_is_refused() {
+    TraceOpRecord record{};
+    record.schema_hash = SchemaHash{0x5CA1A4ULL};
+    record.shape_hash = ShapeHash{0x5CA1A5ULL};
+    record.scope_hash = ScopeHash{0x5CA1A6ULL};
+    record.callsite_hash = CallsiteHash{0x5CA1A7ULL};
+    record.num_scalars = 1;
+    record.scalar_values.set(::fixy::index<0>(), int64_t{-3});
+    record.depth = OpDepth{2};
+    const ::fixy::FixedArray<std::byte, sizeof(TraceOpRecord)> bytes = encode_trace_op(record);
+    const LoadedTrace trace = load_op_bytes(bytes).expect("the bytes of the encoder load");
+    const OpRow op = first_op(trace);
+    const TraceRing::Entry& entry = op.at(::fixy::index<0>());
+    CRUCIBLE_TEST_ASSERT(kTest, entry.schema_hash == record.schema_hash && entry.shape_hash == record.shape_hash
+                                    && entry.num_scalar_args == 1 && entry.scalar_values.at(::fixy::index<0>()) == -3);
+    CRUCIBLE_TEST_ASSERT(kTest, op.at(::fixy::index<2>()) == record.scope_hash
+                                    && op.at(::fixy::index<3>()) == record.callsite_hash
+                                    && op.at(::fixy::index<4>()) == record.depth);
+    constexpr std::size_t kPadAt = offsetof(TraceOpRecord, data_slots) + sizeof(TraceOpRecord::data_slots);
+    static_assert(kPadAt == 85 && sizeof(TraceOpRecord) == 88);
+    const auto refuses_a_byte_at = [&bytes](auto place) {
+        ::fixy::FixedArray<std::byte, sizeof(TraceOpRecord)> changed = bytes;
+        changed.set(place, std::byte{1});
+        return is_refused_as(load_op_bytes(changed), TraceLoadError::OpCorrupt);
+    };
+    CRUCIBLE_TEST_ASSERT(kTest, refuses_a_byte_at(::fixy::index<85>()) && refuses_a_byte_at(::fixy::index<86>())
+                                    && refuses_a_byte_at(::fixy::index<87>()));
+    ::fixy::check::pass(kTest, "  test_op_record_with_a_byte_in_its_pad_is_refused: PASSED\n");
 }
 
 // The writers set only the four fields of the context in the flags byte of a
@@ -1584,6 +1622,7 @@ int main() {
     test_first_format_loads();
     test_recorded_first_format_trace_loads();
     test_op_with_scalars_past_the_slots_is_refused();
+    test_op_record_with_a_byte_in_its_pad_is_refused();
     test_flags_and_tags_that_no_writer_gives_are_refused();
     test_schema_name_table_round_trip();
     test_schema_name_table_corrupt_zero_len();

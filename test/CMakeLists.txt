@@ -3229,6 +3229,10 @@ crucible_neg_compile_test(neg_trace_record_new_field_of_a_descriptor
   "non-constant condition for static assertion"
   "error: .__builtin_unreachable\\(\\). is not a constant expression"
   "the field WiderFields::is_sparse has no partner")
+# The loader of a trace binds each field of an op record.
+crucible_neg_compile_test(neg_trace_op_record_new_field
+  "error: only 14 names provided for structured binding"
+  "note: while .const foundation::core::Record<.*StaticIndex<14>.*>. decomposes into 15 elements")
 # decode_tensor_shape is the door of the fields of a writer outside the
 # process.  The constructor of a shape from such fields and the write of a
 # whole block take what the door checked, so each is private.
