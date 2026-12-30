@@ -101,4 +101,48 @@ unsigned long steps_of_a_view(ItemsView view) noexcept {
     return sum;
 }
 
+// ── A temporary Ref that goes on by an rvalue reference ──
+
+template <class Borrow>
+unsigned long size_through(Borrow&& ref) noexcept {
+    return ref->size();
+}
+
+unsigned long size_of_object(Items& items) noexcept { return size_through(fc::to(items)); }
+
+unsigned long view_past_a_read_two_calls_deep(Items& items) noexcept {
+    ItemsView const kept = items.view();
+    unsigned long const size = size_of_object(items);
+    return size + kept.size();
+}
+
+// A function with no body in the unit that takes a Ref by an rvalue reference most often
+// keeps it or moves it, so it counts as no change, also for the caller of its caller.
+void keep_elsewhere(ItemsRef&& items) noexcept;
+
+void keep_object(ItemsRef items) noexcept { keep_elsewhere(ItemsRef{items}); }
+
+unsigned long view_past_a_function_with_no_body(ItemsRef items) noexcept {
+    ItemsView const kept = items->view();
+    keep_object(items);
+    return kept.size();
+}
+
+// An object that owns a list of its own beside its borrow.  The callee ends that list, and
+// not the object behind the borrow.
+struct Lease {
+    ItemsRef home;
+    Items own{};
+};
+
+void end_own_list(Lease&& lease) noexcept { lease.own = Items{}; }
+
+void give_lease(ItemsRef items) noexcept { end_own_list(Lease{items}); }
+
+unsigned long view_past_the_end_of_a_lease(ItemsRef items) noexcept {
+    ItemsView const kept = items->view();
+    give_lease(items);
+    return kept.size();
+}
+
 }  // namespace planted

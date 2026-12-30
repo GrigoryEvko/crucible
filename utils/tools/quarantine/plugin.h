@@ -2530,10 +2530,16 @@ struct Taking {
     bool is_capture = false;
     bool is_inner = false;  // the result of the call gets an owner inside the object
     unsigned owners = kOwnsNothing;
+    // Only a body that the call reaches ends the object, and a function with no body
+    // ends none, also behind each call of that body (a borrow by a reference).  Then
+    // OWNERS names the owners that the argument itself owns.  An end of one of them is no
+    // end of the object behind the borrow, also when that object is of the same class
+    // (fail open).
+    bool is_body_only = false;
 
     bool operator<(const Taking& other) const {
-        return std::tie(key, callee, is_capture, is_inner, owners)
-             < std::tie(other.key, other.callee, other.is_capture, other.is_inner, other.owners);
+        return std::tie(key, callee, is_capture, is_inner, owners, is_body_only)
+             < std::tie(other.key, other.callee, other.is_capture, other.is_inner, other.owners, other.is_body_only);
     }
 };
 

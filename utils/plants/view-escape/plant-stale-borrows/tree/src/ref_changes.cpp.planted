@@ -45,4 +45,15 @@ unsigned long view_past_a_change_through_an_arrow() noexcept {
     return view.size();
 }
 
+// A body gives a temporary Ref of its own parameter on by an rvalue reference, as a frame
+// door gives the View of its owner to its body.  The change counts for its caller too.
+void reset_object(Items& items) noexcept { reset_through(fc::to(items)); }
+
+unsigned long view_past_a_change_two_calls_deep() noexcept {
+    Items items{};
+    View const view = items.view();
+    reset_object(items);
+    return view.size();
+}
+
 }  // namespace planted

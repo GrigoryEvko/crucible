@@ -462,7 +462,10 @@ finding session_ends quarantine raw-pointer-object src/session_ends.cpp:36:14 | 
 # before the helper that renews the object, also through a copy of the Ref and through a
 # moved RefMut.  A View comes after the change, names a different run or a different
 # object, or names the run that the body gave the parameter later.  A store through the
-# Ref after a move builds the object again.
+# Ref after a move builds the object again.  A body gives a temporary Ref of its parameter
+# on by an rvalue reference, to a callee that only reads, and to a function with no body in
+# the unit, which counts as no change.  A callee ends a list that its argument owns itself
+# beside a borrow.
 compile parameter_loans src/parameter_loans.cpp
 flag parameter_loans -freflection
 exit parameter_loans pass

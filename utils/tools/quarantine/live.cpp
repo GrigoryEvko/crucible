@@ -7197,7 +7197,9 @@ private:
     // borrow, as a constructor of a holder does.  A forwarding reference is a
     // template, so its body is in the unit.  The route that stays open is a
     // function of a different unit with a parameter such as Ref<T>&&, which
-    // can end the object through it (fail open).
+    // can end the object through it (fail open).  The object can be one of a
+    // parameter, so the effect of this body keeps the call for its own callers.  A
+    // frame door gives a temporary View of its owner on in this way.
     void end_borrowed_objects(const CallFacts& facts, const Argument& argument, std::size_t index) {
         if (!state_.is_reachable) {
             return;
@@ -7213,6 +7215,9 @@ private:
             end.taking = taking_of_parameter(facts.callee, index, argument.held);
             end.is_body_only = true;
             end_other_loans(argument, place, end);
+            Taking taking = end.taking;
+            taking.is_body_only = true;
+            note_taking(place, taking);
         }
     }
 
@@ -8307,8 +8312,19 @@ struct TakingEnds {
     std::set<unsigned> unseen_callees;  // the functions with no body in the unit that a taking reaches
 };
 
-void collect_ends(const Taking& taking, TakingEnds& ends, std::set<std::pair<std::uint64_t, bool>>& seen) {
+// The takings that collect_ends read: the key of the effect, is_inner, is_body_only and OWN.
+using SeenTakings = std::set<std::tuple<std::uint64_t, bool, bool, TypeSet>>;
+
+// Adds what the calls of TAKING can end to ENDS.  Behind a taking with is_body_only a
+// function with no body in the unit ends nothing, at each depth.  Such a taking tells only
+// what a body ends: a lend or a move inside of it counts at its own call.  OWN holds the
+// owners that the arguments on the way to TAKING own themselves.  An end of such an owner
+// is no end behind their borrow (Taking::owners).
+void collect_ends(const Taking& taking, const TypeSet& own, TakingEnds& ends, SeenTakings& seen) {
     if (!taking.is_capture && read_functions.count(taking.callee) == 0) {
+        if (taking.is_body_only) {
+            return;
+        }
         auto owners = taken_owners.find(taking.owners);
         if (owners != taken_owners.end()) {
             add_types(ends.unseen, owners->second);
@@ -8318,7 +8334,7 @@ void collect_ends(const Taking& taking, TakingEnds& ends, std::set<std::pair<std
         }
         return;
     }
-    if (!seen.emplace(taking.key, taking.is_inner).second) {
+    if (!seen.emplace(taking.key, taking.is_inner, taking.is_body_only, own).second) {
         return;
     }
     auto effect = unit_effects.find(taking.key);
@@ -8326,14 +8342,24 @@ void collect_ends(const Taking& taking, TakingEnds& ends, std::set<std::pair<std
         return;
     }
     const Ends& of_call = taking.is_inner ? effect->second.inner : effect->second.all;
-    add_types(ends.ended, of_call.ended);
-    add_types(ends.moved, of_call.moved);
-    add_types(ends.lent, of_call.lent);
+    TypeSet behind;
+    std::set_difference(of_call.ended.begin(), of_call.ended.end(), own.begin(), own.end(), std::back_inserter(behind));
+    add_types(ends.ended, behind);
     add_types(ends.displaced, of_call.displaced);
-    ends.is_lent = ends.is_lent || of_call.is_lent;
-    ends.is_captured = ends.is_captured || of_call.is_captured;
-    for (const Taking& next : of_call.takings) {
-        collect_ends(next, ends, seen);
+    if (!taking.is_body_only) {
+        add_types(ends.moved, of_call.moved);
+        add_types(ends.lent, of_call.lent);
+        ends.is_lent = ends.is_lent || of_call.is_lent;
+        ends.is_captured = ends.is_captured || of_call.is_captured;
+    }
+    for (Taking next : of_call.takings) {
+        TypeSet next_own = own;
+        auto const owners = next.is_body_only ? taken_owners.find(next.owners) : taken_owners.end();
+        if (owners != taken_owners.end()) {
+            add_types(next_own, owners->second);
+        }
+        next.is_body_only = next.is_body_only || taking.is_body_only;
+        collect_ends(next, next_own, ends, seen);
     }
 }
 
@@ -8344,8 +8370,8 @@ const TakingEnds& ends_of(const Taking& taking) {
     auto found = taking_ends.find(taking);
     if (found == taking_ends.end()) {
         TakingEnds ends;
-        std::set<std::pair<std::uint64_t, bool>> seen;
-        collect_ends(taking, ends, seen);
+        SeenTakings seen;
+        collect_ends(taking, TypeSet{}, ends, seen);
         found = taking_ends.emplace(taking, std::move(ends)).first;
     }
     return found->second;

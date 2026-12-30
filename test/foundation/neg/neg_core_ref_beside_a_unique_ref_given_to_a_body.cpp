@@ -2,14 +2,22 @@
 // forwarding reference, and a closure that reads the member through a shared
 // Ref of the caller.  The body can change the member through the unique Ref
 // while the shared Ref reads it, so the read sees a size of 0 in place of 4.
-// The kind stale-borrow of the rule view-escape refuses the shared Ref beside
-// the lend at the call of the callee, as it does for a unique Ref by value.
+// A function of another unit does that change, so no body of this unit shows
+// it.  The kind stale-borrow of the rule view-escape refuses the shared Ref
+// beside the lend at the call of the callee, as it does for a unique Ref by
+// value.
 
 #include <foundation/core/Array.h>
 #include <foundation/core/Ref.h>
 #include <foundation/effects/Effect.h>
 
 namespace fc = ::foundation::core;
+
+namespace outside {
+
+void replace_items(fc::HeapArray<int>& items) noexcept;
+
+}  // namespace outside
 
 namespace {
 
@@ -35,7 +43,7 @@ int main() {
     Items const& items = holder.items;
     auto const kept = fc::to(items);
     return static_cast<int>(lend_a_ref(holder, kept, [](auto&& lent, auto&& read) noexcept {
-        *lent = Items{};
+        outside::replace_items(*lent);
         read();
     }));
 }
