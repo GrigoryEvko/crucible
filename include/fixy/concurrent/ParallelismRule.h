@@ -81,6 +81,7 @@
 //     costs the join of one worker of the pool and no start:
 //     apply_pool_join_cost gives the facts with kPoolJoinBytes.
 
+#include <fixy/Ctx.h>
 #include <fixy/concurrent/CallShape.h>
 #include <fixy/handle/Once.h>
 #include <fixy/os/HostProfile.h>
@@ -92,6 +93,7 @@
 #include <foundation/core/Arithmetic.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Convert.h>
+#include <foundation/core/Ref.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/os/WaitBudget.h>
 
@@ -328,13 +330,6 @@ inline void fix_wake_cost_of(::fixy::topology::HostProfile const& profile) noexc
 
 }  // namespace parallelism_rule_detail
 
-// The load of the host facts reads sysfs, which can wait on the file system,
-// and the gate of the load spins while a second load probes.  So the context
-// owns Init, IO and Block for the probe, and Div for the spin.
-template <typename Ctx>
-concept CtxFitsHostFactsLoad = ::fixy::topology::CtxFitsTopologyLoad<Ctx>
-                            && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Div>;
-
 // The shape of a call of independent parts whose thread count the count door
 // gives.
 //   own_threads    the stages of a pipeline: one thread for each part, or each
@@ -374,54 +369,32 @@ class ParallelismRule final : ::foundation::NoObject<ParallelismRule> {
 public:
     // Probes the topology of the host one time for the process, keeps it in
     // the cell, and gives its facts.  A second load probes nothing and gives
-    // the facts of the first.  The probe reads sysfs with the tags of the
-    // context, so only a context with IO reads the files of the host.
-    template <typename Ctx>
-        requires CtxFitsHostFactsLoad<Ctx>
-    [[gnu::cold]] static HostFacts
-    load_host_facts(Ctx const& ctx, ::foundation::core::Option<::fixy::topology::ProfileDirectory> const& profiles =
-                                        ::foundation::core::none) noexcept {
-        static_cast<void>(load_host_topology(ctx, profiles));
-        return read_host_facts_();
-    }
+    // the facts of the first.  The first load also keeps the host profile of
+    // profiles, the directory of the host profiles that the entry of the
+    // program gives, and writes its measured futex wake as the wake cost of
+    // the process.  No directory keeps the defaults of the facts, and a later
+    // load with a directory reads no file.
+    //
+    // The load reads sysfs, which can wait on the file system, and its gate spins
+    // while a second load probes.  So it takes the context of a start, which owns
+    // Init, IO and Block for the probe, and Div for the spin.  Its body is in
+    // src/fixy/concurrent/ParallelismRule.cpp, so a unit that loads the facts
+    // compiles no part of the probe.  The probe makes small takes of the heap, more
+    // than one for each CPU, with a door that cannot refuse.  So a host with no memory
+    // for them ends the process.
+    [[gnu::cold]] static HostFacts load_host_facts(::fixy::InitLoadCtx const& ctx,
+                                                   ::foundation::core::Option<::fixy::topology::ProfileDirectory> const&
+                                                       profiles = ::foundation::core::none) noexcept;
 
-    // Probes the topology of the host one time for the process, as
-    // load_host_facts does, and gives the kept topology as a Ref of the erased
+    // The same load, which gives the kept topology as a Ref of the erased
     // brand.  The cell lives to the end of the process, so the Ref does too.
-    // The first load also keeps the host profile of profiles, the directory
-    // of the host profiles that the entry of the program gives, and writes
-    // its measured futex wake as the wake cost of the process.  No directory
-    // keeps the defaults of the facts, and a later load with a directory
-    // reads no file.
-    template <typename Ctx>
-        requires CtxFitsHostFactsLoad<Ctx>
     [[nodiscard, gnu::cold]] static auto
-    load_host_topology(Ctx const& ctx, ::foundation::core::Option<::fixy::topology::ProfileDirectory> const& profiles =
-                                           ::foundation::core::none) noexcept {
-        static_cast<void>(parallelism_rule_detail::host_topology.get_or_init(
-            ctx, [&ctx]() noexcept { return ::fixy::topology::Topology::load(ctx); }));
-        auto topology = ::foundation::core::erase_brand(
+    load_host_topology(::fixy::InitLoadCtx const& ctx,
+                       ::foundation::core::Option<::fixy::topology::ProfileDirectory> const& profiles =
+                           ::foundation::core::none) noexcept {
+        static_cast<void>(load_host_facts(ctx, profiles));
+        return ::foundation::core::erase_brand(
             std::as_const(parallelism_rule_detail::host_topology).get().expect("the load above ends the build"));
-        // The read of the file comes before the gate of the cell, so a second
-        // load that races the first spins only for the move of the profile
-        // and not for a read of a file.  Two racing loads read the file two
-        // times, and the cell keeps the profile of the first.  Each load
-        // writes the wake cost from the kept profile, so the two write the
-        // measure of one file.
-        if (!parallelism_rule_detail::host_profile_cell.initialized()) {
-            ::fixy::topology::HostProfile profile = ::fixy::topology::load_host_profile_in(
-                ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::IO>(ctx),
-                ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Block>(ctx),
-                ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx), *topology,
-                profiles);
-            parallelism_rule_detail::fix_wake_cost_of(*parallelism_rule_detail::host_profile_cell.get_or_init(
-                ctx, [&profile]() noexcept { return std::move(profile); }));
-        }
-        // The facts come after the profile, because the count of the cores of a
-        // group reads the trust that the profile measured.
-        static_cast<void>(parallelism_rule_detail::host_facts_cell.get_or_init(
-            ctx, [&topology]() noexcept { return parallelism_rule_detail::host_facts_of(*topology, host_trust()); }));
-        return topology;
     }
 
     // Gives the value of visit on the host profile that a load keeps, or the
