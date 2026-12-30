@@ -248,13 +248,21 @@ class [[nodiscard]] ChunkQueue final {
         chunks_.replace(std::move(wider));
     }
 
+    // A new chunk of default rows.  A new object starts as zero bytes, and then its
+    // constructor writes each column.  The compiler drops one of the two only when it has
+    // the constructor inside of the body, so the body takes each call inline.  Out of line,
+    // each chunk is cleared two times.  Complexity: one allocation and O(N).
+    [[nodiscard]] CRUCIBLE_FLATTEN static Box<Chunk> mint_chunk_(Alloc allocation) noexcept {
+        return mint_box<Chunk>(allocation);
+    }
+
     // Puts a chunk of default rows after the last one.  The end of the queue is
     // at the edge of a chunk.  Complexity: one allocation and O(N), and the
     // growth of a full directory.
     CRUCIBLE_COLD void open_chunk_(Alloc allocation) noexcept {
         std::uint64_t const chunk = end_ / N;
         if (chunk - first_ / N == chunks_.size()) grow_directory_(allocation);
-        chunks_.with_masked(chunk, [fresh = mint_box<Chunk>(allocation)](HeldChunk& held) mutable noexcept {
+        chunks_.with_masked(chunk, [fresh = mint_chunk_(allocation)](HeldChunk& held) mutable noexcept {
             held = HeldChunk::some(std::move(fresh));
         });
     }
@@ -285,7 +293,7 @@ class [[nodiscard]] ChunkQueue final {
     // two.  Complexity: one allocation and O(N).
     [[nodiscard]] static Box<Chunk> copy_rest_(Alloc allocation, Chunk const& from, std::uint64_t position,
                                                std::uint64_t end) noexcept {
-        return ::foundation::core::with_mut(mint_box<Chunk>(allocation), [&from, position, end](Chunk& rest) noexcept {
+        return ::foundation::core::with_mut(mint_chunk_(allocation), [&from, position, end](Chunk& rest) noexcept {
             copy_rows_(std::index_sequence_for<Ts...>{}, from, rest, position, end);
         });
     }
