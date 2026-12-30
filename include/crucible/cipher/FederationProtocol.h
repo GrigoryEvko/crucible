@@ -525,7 +525,7 @@ struct[[= ::foundation::reflect::stable_number{7}]] FederationPull {
 // The codec reads an entry in place through FederationEntryView, and
 // copy_federation_body below makes the one copy of the body.
 struct[[= ::foundation::reflect::stable_number{8}]] FederationEntryBody {
-    ::fixy::HeapArray<std::byte> bytes{};
+    ::fixy::HeapArray<std::byte, ::fixy::HandedOn> bytes{};
 };
 
 // The owned body of an entry: a copy of the bytes of its payload in new

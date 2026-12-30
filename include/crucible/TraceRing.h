@@ -716,7 +716,7 @@ public:
 
     // The columns of the popped ops, one row for each op: the entry, the meta
     // start, the scope hash, the callsite hash and the depth.
-    using OpColumns = ::fixy::HeapColumns<Entry, MetaIndex, ScopeHash, CallsiteHash, OpDepth>;
+    using OpColumns = ::fixy::HeapColumnsOf<::fixy::HandedOn, Entry, MetaIndex, ScopeHash, CallsiteHash, OpDepth>;
 
     // Pops at most most ops into new columns of exactly their count, and gives
     // columns of no row for an empty ring.  Each element starts in its column

@@ -304,8 +304,8 @@ private:
     // members: the ring, the metadata log, and the memory of the scratch of the build
     // stage.  The scratch takes the most address space, about 1 GiB.
     struct Parts {
-        ::fixy::Box<TraceRing> ring;
-        ::fixy::Box<MetaLog> log;
+        ::fixy::Box<TraceRing, ::fixy::HandedOn> ring;
+        ::fixy::Box<MetaLog, ::fixy::HandedOn> log;
         TraceScratch::Backing scratch;
     };
     Vigil(Config cfg, ::fixy::InitLoadCtx const& startup, Parts parts, ::fixy::Option<WatchdogStart> watchdog,
@@ -1117,15 +1117,11 @@ public:
                                        return slots_of_plan;
                                    })
                                    .value_or(uint32_t{0});
-        watched_slots_ = WatchedSlots{.storages = ::fixy::mint_heap_array(
-                                          allocation_, ::fixy::HeapCount<::fixy::Option<StorageKey>>::of_width(slots),
-                                          ::fixy::Option<StorageKey>{::fixy::none}),
-                                      .has_other_storage = false};
-        watched_outputs_ =
-            WatchedOutputs{.outputs = ::fixy::mint_heap_array(
-                               allocation_, ::fixy::HeapCount<WatchedOutput>::of_width(most_outputs), WatchedOutput{}),
-                           .count = 0,
-                           .has_each_output = true};
+        watched_slots_.restart(::fixy::mint_heap_array(allocation_,
+                                                       ::fixy::HeapCount<::fixy::Option<StorageKey>>::of_width(slots),
+                                                       ::fixy::Option<StorageKey>{::fixy::none}));
+        watched_outputs_.restart(::fixy::mint_heap_array(
+            allocation_, ::fixy::HeapCount<WatchedOutput>::of_width(most_outputs), WatchedOutput{}));
         const uint32_t tensors_without_address = replay_.context()
                                                      .with_active_region([](RegionNode const& region) noexcept {
                                                          uint32_t count = 0;
@@ -1138,11 +1134,8 @@ public:
                                                          return count;
                                                      })
                                                      .value_or(uint32_t{0});
-        watched_empties_ = WatchedEmpties{
-            .tensors = ::fixy::mint_heap_array(
-                allocation_, ::fixy::HeapCount<WatchedEmpty>::of_width(tensors_without_address), WatchedEmpty{}),
-            .count = 0,
-            .has_each_tensor = true};
+        watched_empties_.restart(::fixy::mint_heap_array(
+            allocation_, ::fixy::HeapCount<WatchedEmpty>::of_width(tensors_without_address), WatchedEmpty{}));
         op_record_stack_.mark_watched_outputs(true);
     }
     [[gnu::cold]] void end_output_watch(VigilFgCtx const& /*fg*/) noexcept {
@@ -1719,9 +1712,16 @@ private:
     // or from another region, so the watch then misses an output and answers
     // nothing.  Only the producer thread reads or writes it.
     struct WatchedOutputs {
-        ::fixy::HeapArray<WatchedOutput> outputs{};
+        ::fixy::HeapArray<WatchedOutput, ::fixy::UntilReplaced> outputs{};
         uint32_t count = 0;
         bool has_each_output = false;
+
+        // Starts a watch with an element for each output of the region.
+        void restart(::fixy::HeapArray<WatchedOutput> fresh) noexcept {
+            outputs = std::move(fresh);
+            count = 0;
+            has_each_output = true;
+        }
 
         // Keeps the storage of each output of the live op, which matched the
         // op of the region at matched.  Linear in the outputs of the op.
@@ -1773,9 +1773,16 @@ private:
     // one element for each of them in the region.  With one more, the live op has
     // an output that the region does not have, so the watch answers nothing.
     struct WatchedEmpties {
-        ::fixy::HeapArray<WatchedEmpty> tensors{};
+        ::fixy::HeapArray<WatchedEmpty, ::fixy::UntilReplaced> tensors{};
         uint32_t count = 0;
         bool has_each_tensor = false;
+
+        // Starts a watch with an element for each such tensor of the region.
+        void restart(::fixy::HeapArray<WatchedEmpty> fresh) noexcept {
+            tensors = std::move(fresh);
+            count = 0;
+            has_each_tensor = true;
+        }
 
         // Keeps each such tensor of the live op, which matched the op of the region
         // at matched.  The first op of an iteration forgets the iteration before.
@@ -1822,8 +1829,14 @@ private:
     // tensor that the forward gave it.  Only the producer thread reads or writes
     // the slots.
     struct WatchedSlots {
-        ::fixy::HeapArray<::fixy::Option<StorageKey>> storages{};
+        ::fixy::HeapArray<::fixy::Option<StorageKey>, ::fixy::UntilReplaced> storages{};
         bool has_other_storage = false;
+
+        // Starts a watch with an element for each slot of the plan.
+        void restart(::fixy::HeapArray<::fixy::Option<StorageKey>> fresh) noexcept {
+            storages = std::move(fresh);
+            has_other_storage = false;
+        }
 
         // Keeps or compares the storage of each input and each output of the
         // live op, which matched the op recorded of the region.  The first op of
@@ -2676,11 +2689,11 @@ private:
     // The arena of one load, which holds each byte of the region of the load.
     // A lease of the region names the slot of the arena (HeldRegions::Origin).
     struct LoadedRegion {
-        ::fixy::Box<::fixy::BumpArena<DagArena>> arena;
+        ::fixy::Box<::fixy::BumpArena<DagArena>, ::fixy::WithHolder> arena;
     };
     // The arena of a load, and the position of its head region in it: the
     // owned data that the frame of the store gives out (load).
-    using LoadArena = ::fixy::Box<::fixy::BumpArena<DagArena>>;
+    using LoadArena = ::fixy::Box<::fixy::BumpArena<DagArena>, ::fixy::HandedOn>;
     using HeadPosition = ::fixy::ArenaPosition<RegionNode, DagArena>;
     // The bytes of the first block of the arena of a load.  A larger region
     // takes a block of its own size.

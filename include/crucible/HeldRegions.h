@@ -301,7 +301,7 @@ private:
     // slots of the table.  Complexity: O(CAP).
     [[gnu::cold]] void write_cells_() noexcept;
 
-    ::fixy::SlotMap<Lease, LeaseSlots, LeaseMember> leases_;
+    ::fixy::SlotMap<Lease, LeaseSlots, LeaseMember, uint32_t, ::fixy::WithHolder> leases_;
     ::fixy::concurrent::AtomicSnapshot<CellWords, CellsWriter> cells_{};
 };
 

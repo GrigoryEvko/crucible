@@ -825,7 +825,7 @@ private:
 
     struct CachedObjectBytes {
         ContentHash hash;
-        ::fixy::HeapArray<std::byte> bytes{};
+        ::fixy::HeapArray<std::byte, ::fixy::WithHolder> bytes{};
     };
 
     static constexpr size_t MAX_RESIDENT_CACHE_BYTES = size_t{8} << 20;

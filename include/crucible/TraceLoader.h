@@ -151,15 +151,16 @@ struct LoadedTrace {
     // One row for each op, in the order of the ops: the ring entry, the
     // metadata start, the scope hash, the callsite hash, the depth and the
     // tail.  The columns have one count, the count of the ops.
-    ::fixy::HeapColumns<TraceRing::Entry, MetaIndex, ScopeHash, CallsiteHash, OpDepth, OpTail> ops;
+    ::fixy::HeapColumnsOf<::fixy::UntilReplaced, TraceRing::Entry, MetaIndex, ScopeHash, CallsiteHash, OpDepth, OpTail>
+        ops;
 
     // The metadata of each op, one run after the other.  The metadata start
     // of an op is the offset of its run in this array.
-    ::fixy::HeapArray<TensorMeta> metas;
+    ::fixy::HeapArray<TensorMeta, ::fixy::UntilReplaced> metas;
 
     // The tails of the ops, in the order of the ops.  The column of the tails
     // names each.
-    ::fixy::HeapArray<ScalarTail> tails;
+    ::fixy::HeapArray<ScalarTail, ::fixy::UntilReplaced> tails;
 
     uint32_t num_metas = 0;
 };

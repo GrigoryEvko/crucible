@@ -79,7 +79,7 @@ private:
                    ::fixy::ByteCount cut_index_bytes) noexcept
         : log_{std::move(log)}, cut_index_bytes_{cut_index_bytes} {}
 
-    ::fixy::Box<::fixy::session::RestoredSessionEventLog> log_;
+    ::fixy::Box<::fixy::session::RestoredSessionEventLog, ::fixy::WithHolder> log_;
     ::fixy::ByteCount cut_index_bytes_{0};
 };
 
@@ -96,7 +96,7 @@ public:
     // The steps that no batch of the load holds, from the first step that the caller
     // asked for to the last step of the log, in their order.  The list can be empty: a
     // batch was skipped, and another batch holds its steps.  account() counts the skip.
-    [[nodiscard]] ::fixy::SegmentList<StepRange> const& gaps() const& noexcept { return gaps_; }
+    [[nodiscard]] ::fixy::SegmentList<StepRange, ::fixy::WithHolder> const& gaps() const& noexcept { return gaps_; }
     void gaps() const&& = delete("the gaps live in the result of the load, so keep that result");
 
     [[nodiscard]] SessionLoadAccount const& account() const& noexcept { return account_; }
@@ -109,9 +109,9 @@ private:
                    ::fixy::SegmentList<StepRange>&& gaps) noexcept
         : log_{std::move(log)}, account_{account}, gaps_{std::move(gaps)} {}
 
-    ::fixy::Box<::fixy::session::RestoredSessionEventLog> log_;
+    ::fixy::Box<::fixy::session::RestoredSessionEventLog, ::fixy::WithHolder> log_;
     SessionLoadAccount account_{};
-    ::fixy::SegmentList<StepRange> gaps_{};
+    ::fixy::SegmentList<StepRange, ::fixy::WithHolder> gaps_{};
 };
 
 // The result of a load of the events of a session.

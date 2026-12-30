@@ -198,8 +198,8 @@ using ExternalBlock = ::foundation::AlignedBytes<kExternalBlockAlignment>;
 // no block, and a window of it gives NoBlock.  An Option of a block has the
 // two words of the block (the emptied niche of foundation/core/Owner.h).
 struct ExternalBlocks {
-    ::fixy::HeapArray<::fixy::Option<ExternalBlock>> blocks{};
-    ::fixy::HeapArray<ExternalWindow> windows{};
+    ::fixy::HeapArray<::fixy::Option<ExternalBlock>, ::fixy::HandedOn> blocks{};
+    ::fixy::HeapArray<ExternalWindow, ::fixy::HandedOn> windows{};
 };
 
 // The bytes of one external slot whose owner is outside the program, for
@@ -1080,7 +1080,7 @@ private:
     // the ops (list_external_reads), and the next read of the iteration, at
     // most the count of the reads.  The list is empty while the context
     // records, and from a change of the active region to the next list.
-    ::fixy::HeapArray<ExternalRead> external_reads_{};  // 16 bytes, offset 72
+    ::fixy::HeapArray<ExternalRead, ::fixy::UntilReplaced> external_reads_{};  // 16 bytes, offset 72
     uint32_t next_external_read_ = 0;  // offset 88
     // True while the replay of the region of the guard stands between two
     // iterations (pause).  The context then holds no plan, so each reader of

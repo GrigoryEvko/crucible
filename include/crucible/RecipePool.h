@@ -161,33 +161,33 @@ private:
     [[gnu::cold, gnu::noinline]]
     void grow_(::foundation::effects::Alloc a) {
         const uint32_t old_size = size_.get();
-        const ::fixy::MaskedArray<Slot> old_slots = std::move(slots_);
         const uint32_t new_cap = capacity_.value() * 2;
-
-        slots_ = ::fixy::mint_masked_array<Slot>(
+        ::fixy::MaskedArray<Slot> grown = ::fixy::mint_masked_array<Slot>(
             a, ::fixy::MaskedCount::check(new_cap).expect("the doubled capacity of a RecipePool is at most 2^31"));
-        capacity_ = ::fixy::mint_power_of_two<RecipeCapacityTag>(new_cap).expect(
-            "the doubled capacity of a RecipePool fits 32 bits");
 
         // Each probe reads its slot of the new table, and the first empty slot
         // takes the slot of the old table.
         uint32_t reinserted = 0;
-        for (const Slot& s : old_slots.view()) {
-            if (s.recipe.is_none()) continue;
-            for (uint32_t probe = 0; probe < new_cap; ++probe) {
-                if (slots_.at_masked(s.hash + probe).recipe.is_some()) continue;
-                slots_.set_masked(s.hash + probe, s);
-                ++reinserted;
-                break;
+        for (const Slot& s : slots_.view()) {
+            for (const RecipeRef stored : s.recipe) {
+                for (uint32_t probe = 0; probe < new_cap; ++probe) {
+                    if (grown.at_masked(s.hash + probe).recipe.is_some()) continue;
+                    grown.set_masked(s.hash + probe, Slot{.hash = s.hash, .recipe = ::fixy::some(stored)});
+                    ++reinserted;
+                    break;
+                }
             }
         }
+        // The new table takes the place of the old one, whose storage ends here.
+        slots_ = std::move(grown);
+        capacity_ = ::fixy::mint_power_of_two<RecipeCapacityTag>(new_cap).expect(
+            "the doubled capacity of a RecipePool fits 32 bits");
         CRUCIBLE_POST(0, reinserted == old_size);
         size_.advance(reinserted);
-        // The old table ends here, and its destructor frees it.
     }
 
     ArenaBorrow arena_;
-    ::fixy::MaskedArray<Slot> slots_;
+    ::fixy::MaskedArray<Slot, ::fixy::UntilReplaced> slots_;
     Capacity capacity_;
     Size size_;
 };

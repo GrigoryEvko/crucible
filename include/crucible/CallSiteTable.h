@@ -34,7 +34,7 @@ struct CallSiteTable {
     // name back to something that wants an External or an internal name.  A
     // stored name is a HeapText, so no append changes it, and a view of it
     // lives as long as the entry.
-    using InternedName = ::fixy::Tagged<::fixy::HeapText, ::fixy::tags::source::Interned>;
+    using InternedName = ::fixy::Tagged<::fixy::HeapTextOf<::fixy::HandedOn>, ::fixy::tags::source::Interned>;
 
     struct Entry {
         CallsiteHash hash;
