@@ -62,18 +62,18 @@
 //   - a function with no body in the unit that takes a holder by lvalue
 //     reference and moves the handle out of a public member of the holder: the
 //     kind hidden-move refuses such a body in its own unit
+//   - a destructor that uses the handle, as the destructor of a scope guard
+//     does, when the guard took the handle by reference before the move
+//   - a member function that moves the handle out of a member of its own
+//     object, and then uses that member in the same body
 //
-// These routes to a moved-from or unbound handle compile:
+// This route to a moved-from or unbound handle compiles:
 //
 //   - a handle that a class holds as a member, when a member function moves it
-//     and the same function or a later call uses it: the order of two member
-//     calls is a state of the object, and only the run time knows it
-//   - a destructor that uses the handle, as the destructor of a scope guard
-//     does, when the guard took the handle by reference before the move: the
-//     end of a scope is no use that the walk reads
+//     and a later call uses it: the order of two member calls is a state of
+//     the object, and only the run time knows it
 //
-// So the check runs in each build, Release too.  It stays, because the first
-// route has no answer before the run time.
+// So the check runs in each build, Release too, and it stays.
 //
 // A handle that declares its own move operations defaulted gets this
 // behaviour with no further code.  A handle that turns into a handle of
