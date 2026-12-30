@@ -720,7 +720,8 @@ namespace detail {
     std::size_t const value = number;
     if (value <= kSmallClassBytes / kSlotStepBytes) return value * kSlotStepBytes;
     std::size_t const above = value - kSmallClassBytes / kSlotStepBytes - 1;
-    return ((kSmallClassBytes << (above >> 2)) * (5 + (above & 3))) >> 2;
+    // Four classes share each power of two, in steps of a quarter of it.
+    return ((5 + (above & 3)) * (kSmallClassBytes / 4)) << (above >> 2);
 }
 
 }  // namespace detail

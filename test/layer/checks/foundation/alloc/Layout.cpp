@@ -296,6 +296,21 @@ namespace layout_check {
     return true;
 }
 
+// The slot of each class above 128 bytes is 5 to 8 quarters of a power of two from
+// 128 bytes on.  A quarter of 128 is the whole number 32, so the formula of the slot
+// takes the quarter first and loses no bit.  The slot of the last class is 2 MiB, so
+// no shift passes the word.  Complexity: O(64).
+[[nodiscard]] consteval bool slots_are_quarters_of_a_power() {
+    static_assert(kSmallClassBytes % 4 == 0);
+    constexpr std::uint8_t kFirst{kSmallClassBytes / kSlotStepBytes + 1};
+    for (std::uint8_t value = kFirst; value <= kSizeClassCount; ++value) {
+        std::size_t const above = std::size_t{value} - kFirst;
+        std::size_t const power = kSmallClassBytes << (above / 4);
+        if (slot_at(value) != power * (5 + above % 4) / 4) return false;
+    }
+    return true;
+}
+
 // For each alignment from 1 byte to 2 MiB and each class bound, the slot of
 // class_for holds the bytes and is a whole count of the alignment, and the
 // class below it does not hold both.  Complexity: O(22 * 64).
@@ -336,6 +351,7 @@ static_assert(slot_bytes(SizeClass::constant<12>()).raw() == 256);
 static_assert(slot_bytes(SizeClass::constant<32>()).raw() == 8192);
 static_assert(slot_bytes(SizeClass::constant<52>()).raw() == 256 * 1024);
 static_assert(slot_bytes(SizeClass::constant<64>()).raw() == kLargestSlotBytes);
+static_assert(layout_check::slots_are_quarters_of_a_power());
 static_assert(layout_check::classes_hold_their_bounds());
 static_assert(layout_check::classes_hold_each_alignment());
 
