@@ -463,6 +463,14 @@ void test_a_body_holds_a_view_or_a_state() {
     ::fixy::check::pass(kTestRunner, "  a body holds a View by value, and a mutable body writes its state\n");
 }
 
+// A body that gives nothing runs one time.
+void test_a_body_that_gives_nothing() {
+    Atomic<std::uint32_t> runs{0};
+    run_pool(2, [&runs](Worker&) noexcept { static_cast<void>(runs.fetch_add_acq_rel(1)); });
+    CRUCIBLE_FATAL_INVARIANT(runs.load_acquire() == 1);
+    ::fixy::check::pass(kTestRunner, "  a body that gives nothing runs one time\n");
+}
+
 }  // namespace
 
 int main() {
@@ -470,6 +478,7 @@ int main() {
     static_cast<void>(kSnapshot);
     test_a_pool_of_the_caller_alone();
     test_a_body_holds_a_view_or_a_state();
+    test_a_body_that_gives_nothing();
     test_a_join_returns_after_its_own_b();
     test_a_join_returns_after_a_late_thief();
     test_the_value_of_a_stolen_half_arrives();

@@ -579,8 +579,8 @@ using join_value_t =
 
 // A body of a run of a pool: it takes the worker that runs it, and its value
 // is a FrameResult of foundation/core/Choice.h, no value or a value that
-// holds no borrow.  The worker is a local of the run, so a Ref of it in the
-// value would dangle after the run.
+// holds no borrow.  The run gives Unit for no value.  The worker is a local of
+// the run, so a Ref of it in the value would dangle after the run.
 template <class Body, class Worker>
 concept PoolRunBody = ::foundation::linear::LentNothrowCall<Body&, Worker&>
                    && ::foundation::core::FrameResult<::foundation::linear::lent_result_t<Body&, Worker&>,
@@ -1483,6 +1483,18 @@ private:
         return stealers;
     }
 
+    // Runs body(worker), and gives its value, or Unit for a body that gives nothing.
+    template <class Body>
+    [[nodiscard]] static ::foundation::core::body_value_t<::foundation::linear::lent_result_t<Body&, Worker&>>
+    value_of_run_(Body& body, Worker& self) noexcept {
+        if constexpr (std::is_void_v<::foundation::linear::lent_result_t<Body&, Worker&>>) {
+            ::foundation::linear::call_lent(body, self);
+            return ::foundation::core::Unit{};
+        } else {
+            return ::foundation::linear::call_lent(body, self);
+        }
+    }
+
     // Runs body(worker) as the worker of the index on the calling thread.  The
     // release of the owner end and of the seat gives the claims of the deque
     // and of the slot of the roster back, so the next caller of a slot takes
@@ -1498,7 +1510,7 @@ private:
         Worker self{*this, nondet_, index, ends.owner, seat};
         // Worker 0 runs the body and not the loop, so its mark stays set.
         start_run_(self);
-        auto result = ::foundation::linear::call_lent(body, self);
+        auto result = value_of_run_(body, self);
         std::move(seat).release();
         std::move(ends.owner).release();
         ::foundation::alloc::OutboxFlushed const flushed = ::foundation::alloc::flush_thread_outbox(alloc_);
@@ -1518,7 +1530,7 @@ private:
         Seat seat = roster_.make_empty_seat();
         Worker self{*this, nondet_, kAlone, ends.owner, seat};
         self.depth_ = static_cast<std::uint32_t>(kDepth);
-        auto result = ::foundation::linear::call_lent(body, self);
+        auto result = value_of_run_(body, self);
         ::foundation::linear::drop(std::move(seat));
         ::foundation::linear::drop(std::move(ends.owner));
         return result;
