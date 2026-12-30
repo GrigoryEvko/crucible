@@ -86,11 +86,16 @@ inline void put_bytes(::fixy::fs::DirectoryHandle const& dir, ::fixy::CText name
         ::fixy::fs::replace_file_at<::fixy::fs::atomicity::Rename>(kTest, proc.ref(), dir.ref(), name, bytes).is_ok());
 }
 
+// The object of cipher with the hash of the place order, which no store wrote.
+[[nodiscard]] inline StoredObject object_of(Cipher const& cipher, std::uint64_t order) {
+    return cipher.mint_test_stored_object(kTest, hash_of(order));
+}
+
 // Commits the hash of the place order of the order at step.
 inline void commit(Cipher& cipher, std::uint64_t order, std::uint64_t step) {
     const auto view = cipher.mint_open_view(kTest);
-    CRUCIBLE_TEST_ASSERT(kTest,
-                         cipher.record_event(kTest, view, hash_of(order), ::fixy::session::StepId{step}).is_ok());
+    CRUCIBLE_TEST_ASSERT(
+        kTest, cipher.record_event(kTest, view, object_of(cipher, order), ::fixy::session::StepId{step}).is_ok());
 }
 
 // The bytes of a frame of a commit other than the digits of its step and of its

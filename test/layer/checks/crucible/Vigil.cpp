@@ -5,6 +5,12 @@
 
 namespace crucible {
 
+// Each reason of a refused persist has a text of its own.
+static_assert(vigil_persist_refusal_text(VigilPersistRefusal::no_store).size() != 0
+              && vigil_persist_refusal_text(VigilPersistRefusal::no_region).size() != 0
+              && vigil_persist_refusal_text(VigilPersistRefusal::no_store)
+                     != vigil_persist_refusal_text(VigilPersistRefusal::no_region));
+
 // A scoped view must not outlive the scope that minted it, so no field of
 // Vigil, transitively, is allowed to be one.
 static_assert(::fixy::no_scoped_view_field_check<Vigil>());

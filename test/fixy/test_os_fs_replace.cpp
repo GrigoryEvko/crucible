@@ -32,7 +32,7 @@ using ::foundation::os::Errno;
 
 using Exclusive = ::fixy::atom::fs::mode<fs::open_mode::WriteExclusive>;
 using ReadFile = fs::FileOf<fs::read_only>;
-using Placed = ::fixy::Result<fs::ReplaceOutcome, Errno>;
+using Placed = ::fixy::Result<fs::ReplaceOutcome, fs::DurableFault>;
 
 // The written durable file of the commit Commit, or the fault of its write:
 // what the write of a replace gives.
@@ -41,6 +41,12 @@ using Written = ::fixy::Result<fs::DurableFile<fs::durable_state::Written, Commi
 
 // The fault of a write that a test refuses with error.
 [[nodiscard]] fs::DurableFault write_fault(Errno error) { return fs::DurableFault{fs::DurableStep::write, error}; }
+
+// True when step refused the replace with error.
+[[nodiscard]] bool is_refused_at(Placed const& placed, fs::DurableStep step, Errno error) {
+    return placed.is_err_and(
+        [step, error](fs::DurableFault const& fault) { return fault.step == step && fault.error == error; });
+}
 
 // The two commits of a replace: the rename replaces the entry at the name, or
 // keeps it.
@@ -172,7 +178,7 @@ template <::fixy::os::RightSet Rights>
                     return fixy::err(write_fault(Errno::enospc));
                 });
         });
-    if (!replaced.is_err_and([](Errno const& error) { return error == Errno::enospc; })) return 12;
+    if (!is_refused_at(replaced, fs::DurableStep::write, Errno::enospc)) return 12;
     if (!holds_bytes(dir.ref(), "file", old_bytes.view())) return 13;
     ::foundation::os::PathText<64> const first = temporary_name(0);
     if (holds_entry(dir.ref(), first.c_text())) return 14;
@@ -306,16 +312,36 @@ template <::fixy::os::RightSet Rights>
         fs::abandon(kCtx, std::move(file));
         return Written<Commit>{fixy::err(write_fault(Errno::eexist))};
     };
-    auto const is_eexist = [](Errno const& error) { return error == Errno::eexist; };
     fs::ProcRoot const proc = open_test_proc_root();
     Placed const replaced =
         fs::detail::replace_file_steps_<Rename>(kCtx, proc.ref(), dir.ref(), "file", fail_the_write);
-    if (!replaced.is_err_and(is_eexist)) return 82;
+    if (!is_refused_at(replaced, fs::DurableStep::write, Errno::eexist)) return 82;
     Placed const kept = fs::detail::replace_file_steps_<Keep>(kCtx, proc.ref(), dir.ref(), "file", fail_the_write);
-    if (!kept.is_err_and(is_eexist)) return 83;
+    if (!is_refused_at(kept, fs::DurableStep::write, Errno::eexist)) return 83;
     if (!holds_bytes(dir.ref(), "file", old_bytes.view())) return 84;
     ::foundation::os::PathText<64> const first = temporary_name(0);
     if (holds_entry(dir.ref(), first.c_text())) return 85;
+    return 0;
+}
+
+// Two refusals of the keep commit give eopnotsupp, and only the step tells them apart.  A
+// file system that refuses the link of the file gives the step link, and one with no call
+// that keeps an entry gives the step keep.
+[[nodiscard]] int check_only_a_refused_keep_gives_the_step_keep() {
+    fs::TemporaryDirectory const dir = make_owner();
+    Contents const bytes = contents_of(kOldText);
+    {
+        fs::RenameFaultScope const fault = fs::RenameFaultScope::arm(kCtx, fs::RenameFailure::call_refused);
+        if (!is_refused_at(replace_in<Keep>(dir.ref(), "file", bytes.view()), fs::DurableStep::link,
+                           Errno::eopnotsupp)) {
+            return 91;
+        }
+    }
+    fs::PlainFileSystemScope const plain = fs::PlainFileSystemScope::arm(kCtx, fs::PlainLinks::absent);
+    if (!is_refused_at(replace_in<Keep>(dir.ref(), "file", bytes.view()), fs::DurableStep::keep, Errno::eopnotsupp)) {
+        return 92;
+    }
+    if (holds_entry(dir.ref(), "file")) return 93;
     return 0;
 }
 
@@ -372,6 +398,7 @@ int main() {
     if (failed == 0) failed = check_each_name_in_use_gives_eexist();
     if (failed == 0) failed = check_keep_commit_keeps_an_entry();
     if (failed == 0) failed = check_write_error_is_no_kept_entry();
+    if (failed == 0) failed = check_only_a_refused_keep_gives_the_step_keep();
     if (failed == 0) failed = check_replace_of_a_text();
     if (failed == 0) failed = check_replace_of_a_path();
     if (failed != 0) {

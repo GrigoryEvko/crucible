@@ -16,6 +16,7 @@ int main() {
                       .expect("the fixture opens its store");
     const auto view = cipher.mint_open_view(store_ctx);
     const auto block_only = store_ctx.in_row<eff::Row<eff::Effect::Block>>();
-    cipher.record_event(block_only, view, ::crucible::ContentHash{1u}, ::fixy::session::StepId{1u});
+    const auto object = cipher.mint_test_stored_object(store_ctx, ::crucible::ContentHash{1u});
+    cipher.record_event(block_only, view, object, ::fixy::session::StepId{1u});
     return 0;
 }

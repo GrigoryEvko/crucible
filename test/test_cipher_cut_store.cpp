@@ -44,6 +44,7 @@ using crucible::test::kCommitOverhead;
 using crucible::test::kSmallRecord;
 using crucible::test::kTest;
 using crucible::test::make_damaged_store;
+using crucible::test::object_of;
 using crucible::test::open_directory;
 using crucible::test::open_past;
 using crucible::test::open_result;
@@ -680,27 +681,32 @@ void test_the_next_open_removes_left_files(fs::TemporaryDirectory const& scratch
 }
 
 // A file system with neither RENAME_NOREPLACE nor hard links has no call that keeps an
-// entry.  The persist of a batch fails there and writes no entry, and the report names the
-// file system.
+// entry.  The persist of a batch gives a reason of its own there, and the text of the
+// reason names the cause.  A refused link gives the same errno, and it gives the reason of
+// each other failed write.
 void test_a_file_system_with_no_keep(fs::TemporaryDirectory const& scratch) {
-    const ::fixy::process::ChildReport report = report_of([&scratch] noexcept {
-        const fs::PlainFileSystemScope plain = fs::PlainFileSystemScope::arm(kTest, fs::PlainLinks::absent);
-        ::fixy::session::PersistedSessionEventLog log{cipher_session_log::kSession};
-        cipher_session_log::record_ticks(kTest, kTest.cap().alloc, log, 5);
-        Cipher cipher = open_store(scratch, "nokeep");
-        const auto view = cipher.mint_open_view(kTest);
+    ::fixy::session::PersistedSessionEventLog log{cipher_session_log::kSession};
+    cipher_session_log::record_ticks(kTest, kTest.cap().alloc, log, 5);
+    Cipher cipher = open_store(scratch, "nokeep");
+    const auto view = cipher.mint_open_view(kTest);
+    const auto is_refused_with = [&cipher, &view, &log](Cipher::PersistRefusal expected) {
         const Cipher::SessionEventWindow window{.first = StepId{1}, .last = StepId{5}};
-        CRUCIBLE_TEST_ASSERT(kTest, cipher.persist_session_events(kTest, view, kTest.cap().alloc, log, window)
-                                        .is_err_and([](Cipher::PersistError const& error) {
-                                            return error.match(
-                                                [](Cipher::PersistRefusal refusal) {
-                                                    return refusal == Cipher::PersistRefusal::batch_write_failed;
-                                                },
-                                                [](crucible::LoadError) { return false; });
-                                        }));
-    });
-    CRUCIBLE_TEST_ASSERT(kTest, report.is_exit_with(0));
-    CRUCIBLE_TEST_ASSERT(kTest, holds_text(report, "neither RENAME_NOREPLACE nor hard links"));
+        return cipher.persist_session_events(kTest, view, kTest.cap().alloc, log, window)
+            .is_err_and([expected](Cipher::PersistError const& error) {
+                return error.match([expected](Cipher::PersistRefusal refusal) { return refusal == expected; },
+                                   [](crucible::LoadError) { return false; });
+            });
+    };
+    {
+        const fs::PlainFileSystemScope plain = fs::PlainFileSystemScope::arm(kTest, fs::PlainLinks::absent);
+        CRUCIBLE_TEST_ASSERT(kTest, is_refused_with(Cipher::PersistRefusal::no_keep_commit));
+    }
+    {
+        const fs::RenameFaultScope fault = fs::RenameFaultScope::arm(kTest, fs::RenameFailure::call_refused);
+        CRUCIBLE_TEST_ASSERT(kTest, is_refused_with(Cipher::PersistRefusal::batch_write_failed));
+    }
+    const ::fixy::TextView text = Cipher::persist_refusal_text(Cipher::PersistRefusal::no_keep_commit);
+    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::find(text, "neither RENAME_NOREPLACE nor hard links").is_some());
 }
 
 // A log of a later version is no damaged log, also with whole records behind its
@@ -761,7 +767,7 @@ void test_a_failed_append_is_no_loss(fs::TemporaryDirectory const& scratch) {
         {
             const fs::WriteFaultScope fault =
                 fs::WriteFaultScope::arm(kTest, ::fixy::ByteCount{0}, fs::WriteFailure::no_space);
-            CRUCIBLE_TEST_ASSERT(kTest, cipher.record_event(kTest, view, hash_of(2), StepId{2}).is_err());
+            CRUCIBLE_TEST_ASSERT(kTest, cipher.record_event(kTest, view, object_of(cipher, 2), StepId{2}).is_err());
         }
         commit(cipher, 3, 3);
     }

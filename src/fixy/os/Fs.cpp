@@ -745,6 +745,8 @@ namespace {
             return os::Errno::enospc;
         case RenameFailure::device_error:
             return os::Errno::eio;
+        case RenameFailure::call_refused:
+            return os::Errno::eopnotsupp;
         default:
             core::unreachable();
     }

@@ -41,6 +41,7 @@
 #include <crucible/ValidatedOp.h>
 #include <crucible/VigilRecorder.h>
 #include <crucible/cipher/SessionPersistenceSurface.h>
+#include <crucible/cipher/StoreError.h>
 #include <crucible/cipher/StoreOpenError.h>
 #include <crucible/perf/LoadOptions.h>
 #include <crucible/warden/Policy.h>
@@ -107,6 +108,30 @@ struct VigilLogSides final {
 // Vigil.
 template <class Ctx>
 concept CtxFitsVigil = ::foundation::effects::IsCtx<Ctx> && std::same_as<Ctx, ::fixy::InitLoadCtx>;
+
+// The reason that Vigil::persist asks its store for nothing.
+enum class VigilPersistRefusal : std::uint8_t {
+    // The Vigil has no store (has_store).
+    no_store,
+    // No region is active.
+    no_region,
+};
+
+// The text of a reason, for a report to a person.
+[[nodiscard]] constexpr ::fixy::TextView vigil_persist_refusal_text(VigilPersistRefusal reason) noexcept {
+    switch (reason) {
+        case VigilPersistRefusal::no_store:
+            return ::fixy::TextView{"the Vigil has no store"};
+        case VigilPersistRefusal::no_region:
+            return ::fixy::TextView{"no region is active"};
+        default:
+            ::fixy::unreachable();
+    }
+}
+
+// The reason that Vigil::persist commits no region: a refusal of the Vigil, the error of
+// the store of the region, or the error of its commit.
+using VigilPersistError = ::fixy::OneOf<VigilPersistRefusal, StoreError, StoreCommitError>;
 
 // The producer claim, the stack of the record slots and the nest of an op stand in the
 // base class VigilRecorder, which a recording kernel reads with no other part of a Vigil.
@@ -757,7 +782,7 @@ public:
 
     // True when the Vigil has a store.  A Vigil has no store when the
     // configuration names no path, or when the store at the path does not
-    // open.  Then persist and load give false.
+    // open.  Then persist gives no_store, and load gives false.
     [[nodiscard]] bool has_store() const noexcept { return cipher_.is_some(); }
 
     // The reason that the store at the path of the configuration did not open, or
@@ -828,16 +853,19 @@ public:
     }
 
     // Serializes the active region to the store and advances its head.
-    // A no-op when no store path was configured.  The store writes and
-    // flushes files, so the caller's context must fit the store.  The head
-    // commit reads no clock.  False when the store or the commit failed.
+    // The store writes and flushes files, so the caller's context must fit
+    // the store.  The head commit reads no clock.  Each failure gives its
+    // reason, and no_store is the one of a Vigil with no store.  The Vigil
+    // reports no failure, so a caller in the product must print the reason
+    // (vigil_persist_refusal_text, and the two texts of
+    // crucible/cipher/StoreError.h).
     //
     // This header only declares the store.  A caller of persist or load
     // includes crucible/Cipher.h, as each caller of a member of the store
     // does (crucible/cipher/SessionPersistenceSurface.h).
     template <class Ctx>
         requires ::crucible::CtxFitsCipherPersistence<Ctx>
-    [[nodiscard, gnu::cold]] bool persist(Ctx const& ctx) {
+    [[nodiscard, gnu::cold]] ::fixy::Result<::fixy::Unit, VigilPersistError> persist(Ctx const& ctx) {
         // The body of the store takes the step and the active region, and no
         // part of the Vigil.  The store is made only from open(), so holding
         // one proves that it is open, and one mint of the open view serves
@@ -846,21 +874,30 @@ public:
         // claims the thread, as load does, and the store reads the region in
         // the body that lends it.  The frame door of the Option of the store
         // lends the store itself, the object of its Box.
+        using Persisted = ::fixy::Result<::fixy::Unit, VigilPersistError>;
+        // A Vigil with no store gives no_store with a region and with none.  The arm of the
+        // store answers for the first one.
+        VigilPersistRefusal const with_no_region =
+            has_store() ? VigilPersistRefusal::no_region : VigilPersistRefusal::no_store;
         ::fixy::session::StepId const step{current_step()};
-        return with_newest_region_(assert_producer_thread_(),
-                                   [&ctx, &held_cipher = cipher_, step](RegionNode const& region) noexcept {
-                                       return held_cipher.with_mut(
-                                           [&ctx, &region, step](auto cipher) noexcept {
-                                               auto& store = *cipher;
-                                               auto open_view = store.mint_open_view(ctx);
-                                               const ContentHash hash = store.store(
-                                                   ctx, open_view, store.content_addressed(::fixy::to(region)));
-                                               if (!hash) return false;
-                                               return store.record_event(ctx, open_view, hash, step).is_ok();
-                                           },
-                                           [] noexcept { return false; });
-                                   })
-            .value_or(false);
+        return with_newest_region_(
+                   assert_producer_thread_(),
+                   [&ctx, &held_cipher = cipher_, step](RegionNode const& region) noexcept -> Persisted {
+                       return held_cipher.with_mut(
+                           [&ctx, &region, step](auto cipher) noexcept -> Persisted {
+                               const auto name_reason = [](auto reason) noexcept { return VigilPersistError{reason}; };
+                               auto& store = *cipher;
+                               auto open_view = store.mint_open_view(ctx);
+                               CRUCIBLE_TRY(object,
+                                            store.store(ctx, open_view, store.content_addressed(::fixy::to(region)))
+                                                .map_err(name_reason));
+                               return store.record_event(ctx, open_view, object, step).map_err(name_reason);
+                           },
+                           [] noexcept -> Persisted {
+                               return ::fixy::err(VigilPersistError{VigilPersistRefusal::no_store});
+                           });
+                   })
+            .value_or(Persisted{::fixy::err(VigilPersistError{with_no_region})});
     }
 
     // Loads the most recent stored region and makes it active, activating

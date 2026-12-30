@@ -1,10 +1,12 @@
 #include "cipher_log_text.h"
 #include "cipher_root.h"
 #include "cipher_session_log.h"
+#include "cipher_stored.h"
 #include "scratch_dir.h"
 
 #include <crucible/Cipher.h>
 #include <crucible/MerkleDag.h>
+#include <crucible/NumericalRecipe.h>
 #include <crucible/Serialize.h>
 #include <crucible/cipher/FederationProtocol.h>
 #include <foundation/core/KeyedHash.h>
@@ -31,6 +33,7 @@ using StepId = ::fixy::session::StepId;
 }  // namespace
 
 using crucible::DagArena;
+using crucible::test::is_store_error;
 
 // Opening the store and its open view need a context whose row admits IO
 // and Block.
@@ -86,10 +89,60 @@ static crucible::DagRef<crucible::RegionNode> make_test_region(::fixy::BumpArena
     });
 }
 
+// A region of one op whose content hash folds a numerical recipe.  Its image does not
+// carry the recipe, so no load folds the same hash.
+static crucible::DagRef<crucible::RegionNode> make_recipe_region(::fixy::BumpArena<DagArena>& dag_arena) {
+    return ::foundation::core::with_arena_frame(dag_arena, [](auto& frame) noexcept {
+        auto ops_run = crucible::make_op_run(g_test.alloc, frame, 1);
+        ops_run.view().get(0).expect("the run holds one op")->schema_hash = crucible::SchemaHash{0xCAFE0001};
+        return crucible::make_region(g_test.alloc, frame, ops_run,
+                                     crucible::compute_recipe_hash(crucible::NumericalRecipe{}))
+            .weaken();
+    });
+}
+
+// A region whose image is past the bound of a load.  Each op has the most inputs and
+// outputs of an op, and all ops share one run for each array.  So the region itself takes
+// some megabytes.
+static crucible::DagRef<crucible::RegionNode> make_oversized_region(::fixy::BumpArena<DagArena>& dag_arena) {
+    return ::foundation::core::with_arena_frame(dag_arena, [](auto& frame) noexcept {
+        constexpr std::uint32_t kOps = 14000;
+        constexpr std::uint32_t kTensors = 64;
+        crucible::TensorMeta meta{};
+        meta.set_shape(::crucible::vector_tensor_shape(::crucible::tensor_dim(16)));
+        const auto metas = frame.template array<crucible::TensorMeta>(g_test.alloc, kTensors, meta);
+        const auto sources =
+            frame.template array<crucible::StorageSource>(g_test.alloc, kTensors, crucible::StorageSource{});
+        const auto slots = frame.template array<crucible::SlotId>(g_test.alloc, kTensors, crucible::SlotId{});
+        auto ops_run = crucible::make_op_run(g_test.alloc, frame, kOps);
+        for (std::uint32_t at = 0; at < kOps; ++at) {
+            const auto op = crucible::hold_op(ops_run, at);
+            op->schema_hash = crucible::SchemaHash{0xCAFE0002};
+            crucible::TraceEntry::set_inputs(frame, op, metas, sources, slots);
+            crucible::TraceEntry::set_outputs(frame, op, metas, sources, slots);
+        }
+        return crucible::make_region(g_test.alloc, frame, ops_run).weaken();
+    });
+}
+
+// The commit of hash at step, an object that no store wrote.
+[[nodiscard]] static crucible::Cipher::CommitResult
+commit_hash(crucible::Cipher& cipher, crucible::Cipher::OpenView const& view, crucible::ContentHash hash, StepId step) {
+    return cipher.record_event(store_ctx(), view, cipher.mint_test_stored_object(store_ctx(), hash), step);
+}
+
+// The hash of the object that cipher stores for payload, or the none hash when the store
+// fails.
+[[nodiscard]] static crucible::ContentHash store_hash(crucible::Cipher& cipher,
+                                                      crucible::Cipher::ContentAddressedRegionPayload payload) {
+    const crucible::StoreResult stored = cipher.store(store_ctx(), cipher.mint_open_view(store_ctx()), payload);
+    return crucible::test::hash_of_stored(stored);
+}
+
 // Commits a head and requires that the commit happened.
 static void commit_head(crucible::Cipher& cipher, crucible::Cipher::OpenView const& view, crucible::ContentHash hash,
                         StepId step) {
-    const auto committed = cipher.record_event(store_ctx(), view, hash, step);
+    const auto committed = commit_hash(cipher, view, hash, step);
     CRUCIBLE_TEST_ASSERT(kTest, committed.is_ok() && "record_event must commit when the writes pass");
 }
 
@@ -462,9 +515,9 @@ static void test_commit_below_the_last_step(::fixy::TextView root) {
                                          [root, &child_ctx, step, is_refusal_expected] noexcept {
                                              auto run = open_cipher_under(root, ::fixy::TextView{"steps"});
                                              const bool is_refused =
-                                                 run.record_event(child_ctx, run.mint_open_view(child_ctx),
-                                                                  crucible::ContentHash{0x5800000000000000ULL + step},
-                                                                  StepId{step})
+                                                 commit_hash(run, run.mint_open_view(child_ctx),
+                                                             crucible::ContentHash{0x5800000000000000ULL + step},
+                                                             StepId{step})
                                                      .is_err();
                                              if (is_refused != is_refusal_expected) {
                                                  ::fixy::fatal("the commit gave another result than the test expects");
@@ -485,14 +538,13 @@ static void test_commit_below_the_last_step(::fixy::TextView root) {
     using crucible::Cipher;
     auto second_run = open_cipher_under(root, ::fixy::TextView{"steps"});
     auto second_ov = second_run.mint_open_view(store_ctx());
+    CRUCIBLE_TEST_ASSERT(kTest, is_commit_error(commit_hash(second_run, second_ov,
+                                                            crucible::ContentHash{0x5800000000000001ULL}, StepId{1}),
+                                                Cipher::CommitError::step_order));
     CRUCIBLE_TEST_ASSERT(
-        kTest, is_commit_error(second_run.record_event(store_ctx(), second_ov,
-                                                       crucible::ContentHash{0x5800000000000001ULL}, StepId{1}),
-                               Cipher::CommitError::step_order));
-    CRUCIBLE_TEST_ASSERT(kTest, is_commit_error(second_run.record_event(store_ctx(), second_ov,
-                                                                        crucible::ContentHash{0x5800000000000002ULL},
-                                                                        StepId{Cipher::MAX_COMMIT_STEP + 1}),
-                                                Cipher::CommitError::step_above_limit));
+        kTest, is_commit_error(commit_hash(second_run, second_ov, crucible::ContentHash{0x5800000000000002ULL},
+                                           StepId{Cipher::MAX_COMMIT_STEP + 1}),
+                               Cipher::CommitError::step_above_limit));
     commit_head(second_run, second_ov, crucible::ContentHash{0x5800000000000003ULL}, StepId{11});
     CRUCIBLE_TEST_ASSERT(kTest, second_run.head() == crucible::ContentHash{0x5800000000000003ULL});
     CRUCIBLE_TEST_ASSERT(kTest, second_run.last_committed_step().is_some_and(
@@ -522,18 +574,17 @@ static void test_step_above_the_ceiling_is_corrupt(::fixy::TextView root) {
     }
     const ::fixy::TestRunnerCtx child_ctx = store_ctx();
     const ::fixy::process::ChildReport report =
-        ::fixy::process::wait(::fixy::process::spawn_child(
-                                  child_ctx,
-                                  [root, &child_ctx] noexcept {
-                                      auto cipher = open_cipher_under(root, ::fixy::TextView{"high_step"});
-                                      if (cipher
-                                              .record_event(child_ctx, cipher.mint_open_view(child_ctx),
-                                                            crucible::ContentHash{0x5900000000000003ULL}, StepId{6})
-                                              .is_err()) {
-                                          ::fixy::fatal("a commit after the last sound step fails");
-                                      }
-                                  })
-                                  .expect("the test starts a child"))
+        ::fixy::process::wait(
+            ::fixy::process::spawn_child(child_ctx,
+                                         [root, &child_ctx] noexcept {
+                                             auto cipher = open_cipher_under(root, ::fixy::TextView{"high_step"});
+                                             if (commit_hash(cipher, cipher.mint_open_view(child_ctx),
+                                                             crucible::ContentHash{0x5900000000000003ULL}, StepId{6})
+                                                     .is_err()) {
+                                                 ::fixy::fatal("a commit after the last sound step fails");
+                                             }
+                                         })
+                .expect("the test starts a child"))
             .expect("the test waits for its child");
     CRUCIBLE_TEST_ASSERT(kTest, report.is_exit_with(0) && "a corrupt step of the log ends no later commit");
 
@@ -544,10 +595,9 @@ static void test_step_above_the_ceiling_is_corrupt(::fixy::TextView root) {
     CRUCIBLE_TEST_ASSERT(kTest, at_ceiling.last_committed_step().is_some_and([](::fixy::session::StepId step) {
         return step.raw() == crucible::Cipher::MAX_COMMIT_STEP;
     }) && "a line at the ceiling is a commit");
-    CRUCIBLE_TEST_ASSERT(
-        kTest, is_commit_error(at_ceiling.record_event(store_ctx(), at_ceiling_ov,
-                                                       crucible::ContentHash{0x5900000000000005ULL}, StepId{1}),
-                               crucible::Cipher::CommitError::step_order));
+    CRUCIBLE_TEST_ASSERT(kTest, is_commit_error(commit_hash(at_ceiling, at_ceiling_ov,
+                                                            crucible::ContentHash{0x5900000000000005ULL}, StepId{1}),
+                                                crucible::Cipher::CommitError::step_order));
     commit_head(at_ceiling, at_ceiling_ov, crucible::ContentHash{0x5900000000000006ULL},
                 StepId{crucible::Cipher::MAX_COMMIT_STEP});
 }
@@ -721,11 +771,9 @@ static void test_store_leaves_the_file_of_another_writer(::fixy::TextView root) 
     const crucible::ContentHash writer_hash = writer_region.content_hash;
     {
         auto cipher = open_cipher_under(root, ::fixy::TextView{"writers"});
-        auto ov = cipher.mint_open_view(store_ctx());
         write_beside_object(root_of(cipher), writer_hash, ::fixy::TextView{".tmp"}, ::fixy::TextView{"another writer"});
-        CRUCIBLE_TEST_ASSERT(
-            kTest, cipher.store(store_ctx(), ov, crucible::Cipher::content_addressed(::fixy::to(writer_region)))
-                       == writer_hash);
+        CRUCIBLE_TEST_ASSERT(kTest, store_hash(cipher, crucible::Cipher::content_addressed(::fixy::to(writer_region)))
+                                        == writer_hash);
         CRUCIBLE_TEST_ASSERT(kTest, holds_beside_object(root_of(cipher), writer_hash, ::fixy::TextView{".tmp"},
                                                         ::fixy::TextView{"another writer"})
                                         && "the store leaves the temporary file of another writer");
@@ -751,12 +799,10 @@ static void test_store_leaves_the_file_of_another_writer(::fixy::TextView root) 
     CRUCIBLE_TEST_ASSERT(kTest, plain.content_hash == variant.content_hash);
     {
         auto cipher = open_cipher_under(root, ::fixy::TextView{"writers"});
-        auto ov = cipher.mint_open_view(store_ctx());
         write_object_file(root_of(cipher), variant.content_hash,
                           variant_image.view().window(0, variant_bytes).expect("the writer writes inside its image"));
-        CRUCIBLE_TEST_ASSERT(kTest,
-                             cipher.store(store_ctx(), ov, crucible::Cipher::content_addressed(::fixy::to(plain)))
-                                 == plain.content_hash);
+        CRUCIBLE_TEST_ASSERT(kTest, store_hash(cipher, crucible::Cipher::content_addressed(::fixy::to(plain)))
+                                        == plain.content_hash);
     }
     const crucible::Cipher fresh = open_cipher_under(root, ::fixy::TextView{"writers"});
     const auto fresh_ov = fresh.mint_open_view(store_ctx());
@@ -792,18 +838,16 @@ static void test_store_beside_a_process_that_removes_the_object(::fixy::TextView
             ::fixy::process::spawn_child(child_ctx, remove_again_and_again).expect("the test starts a child");
         bool is_each_stored = true;
         for (std::size_t round = 0; round < 80; ++round) {
-            is_each_stored =
-                cipher.store(store_ctx(), ov, crucible::Cipher::content_addressed(::fixy::to(removed_region)))
-                    == removed_region.content_hash
-                && is_each_stored;
+            is_each_stored = store_hash(cipher, crucible::Cipher::content_addressed(::fixy::to(removed_region)))
+                              == removed_region.content_hash
+                          && is_each_stored;
         }
         CRUCIBLE_TEST_ASSERT(kTest, ::fixy::fs::make_directory_at(store_ctx(), store_root.ref(), "end").is_ok());
         CRUCIBLE_TEST_ASSERT(
             kTest, ::fixy::process::wait(std::move(remover)).expect("the test waits for its child").is_exit_with(0));
         CRUCIBLE_TEST_ASSERT(kTest, is_each_stored && "a store beside a remove of its object gives the hash");
-        CRUCIBLE_TEST_ASSERT(
-            kTest, cipher.store(store_ctx(), ov, crucible::Cipher::content_addressed(::fixy::to(removed_region)))
-                       == removed_region.content_hash);
+        CRUCIBLE_TEST_ASSERT(kTest, store_hash(cipher, crucible::Cipher::content_addressed(::fixy::to(removed_region)))
+                                        == removed_region.content_hash);
     }
     const crucible::Cipher fresh = open_cipher_under(root, ::fixy::TextView{"removed_object"});
     const auto fresh_ov = fresh.mint_open_view(store_ctx());
@@ -859,19 +903,40 @@ static void test_keep_rename_faults_of_a_new_object(::fixy::TextView root) {
         auto ov = cipher.mint_open_view(store_ctx());
         {
             const ::fixy::fs::PlainFileSystemScope plain = ::fixy::fs::PlainFileSystemScope::arm(kTest);
-            CRUCIBLE_TEST_ASSERT(
-                kTest, cipher.store(store_ctx(), ov, crucible::Cipher::content_addressed(::fixy::to(written_region)))
-                               == written_region.content_hash
-                           && "a store writes its object on a plain file system");
+            CRUCIBLE_TEST_ASSERT(kTest,
+                                 store_hash(cipher, crucible::Cipher::content_addressed(::fixy::to(written_region)))
+                                         == written_region.content_hash
+                                     && "a store writes its object on a plain file system");
         }
         CRUCIBLE_TEST_ASSERT(kTest, !holds_object_temporary(cipher, written_region.content_hash));
+        {
+            const ::fixy::fs::PlainFileSystemScope plain =
+                ::fixy::fs::PlainFileSystemScope::arm(kTest, ::fixy::fs::PlainLinks::absent);
+            CRUCIBLE_TEST_ASSERT(
+                kTest, is_store_error(cipher.store(store_ctx(), ov,
+                                                   crucible::Cipher::content_addressed(::fixy::to(failed_region))),
+                                      crucible::StoreError::no_keep_commit)
+                           && "a store tells that its file system has no call that keeps an object");
+        }
         {
             const ::fixy::fs::RenameFaultScope fault =
                 ::fixy::fs::RenameFaultScope::arm(kTest, ::fixy::fs::RenameFailure::device_error);
             CRUCIBLE_TEST_ASSERT(
-                kTest, cipher.store(store_ctx(), ov, crucible::Cipher::content_addressed(::fixy::to(failed_region)))
-                               == crucible::ContentHash{}
-                           && "a store reports a device error of the keep rename");
+                kTest, is_store_error(cipher.store(store_ctx(), ov,
+                                                   crucible::Cipher::content_addressed(::fixy::to(failed_region))),
+                                      crucible::StoreError::write_failed)
+                           && "a store reports a device error of the keep commit");
+        }
+        {
+            // A refused link gives the errno of a file system with no keep call, and it
+            // is no reason to put the store on another file system.
+            const ::fixy::fs::RenameFaultScope fault =
+                ::fixy::fs::RenameFaultScope::arm(kTest, ::fixy::fs::RenameFailure::call_refused);
+            CRUCIBLE_TEST_ASSERT(
+                kTest, is_store_error(cipher.store(store_ctx(), ov,
+                                                   crucible::Cipher::content_addressed(::fixy::to(failed_region))),
+                                      crucible::StoreError::write_failed)
+                           && "only a refused keep gives no_keep_commit");
         }
         CRUCIBLE_TEST_ASSERT(kTest, !holds_object_file(cipher, failed_region.content_hash));
         CRUCIBLE_TEST_ASSERT(kTest, !holds_object_temporary(cipher, failed_region.content_hash));
@@ -884,6 +949,51 @@ static void test_keep_rename_faults_of_a_new_object(::fixy::TextView root) {
         fresh.load_content_addressed(store_ctx(), fresh_ov, g_test.alloc, written_region.content_hash, fresh_arena);
     CRUCIBLE_TEST_ASSERT(kTest,
                          loaded.is_ok() && !is_cache_hit(loaded) && "the object after einval loads from the disk");
+}
+
+// A store refuses a region whose object no load takes, for the hash of a recipe and for an
+// image past the bound of a load.  It writes no object, so no commit can name one.
+static void test_store_refuses_a_region_that_no_load_takes(::fixy::TextView root) {
+    ::fixy::BumpArena<DagArena> refused_dag = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 23});
+    auto cipher = open_cipher_under(root, ::fixy::TextView{"unloadable"});
+    auto ov = cipher.mint_open_view(store_ctx());
+
+    const crucible::RegionNode& of_recipe = *make_recipe_region(refused_dag);
+    CRUCIBLE_TEST_ASSERT(
+        kTest, is_store_error(cipher.store(store_ctx(), ov, crucible::Cipher::content_addressed(::fixy::to(of_recipe))),
+                              crucible::StoreError::unloadable_hash));
+    CRUCIBLE_TEST_ASSERT(kTest, !holds_object_file(cipher, of_recipe.content_hash));
+
+    const crucible::RegionNode& oversized = *make_oversized_region(refused_dag);
+    CRUCIBLE_TEST_ASSERT(kTest, crucible::region_image_size(oversized).raw() > crucible::Cipher::MAX_OBJECT_BYTES);
+    CRUCIBLE_TEST_ASSERT(
+        kTest, is_store_error(cipher.store(store_ctx(), ov, crucible::Cipher::content_addressed(::fixy::to(oversized))),
+                              crucible::StoreError::unloadable_size));
+    CRUCIBLE_TEST_ASSERT(kTest, !holds_object_file(cipher, oversized.content_hash));
+}
+
+// An object belongs to one open of its store.  The next open of the same root refuses it,
+// although the root is the same directory with the same object, and the refused commit
+// takes no place.  A store of the region in that open gives an object that commits.
+static void test_object_of_an_earlier_open(::fixy::TextView root) {
+    ::fixy::BumpArena<DagArena> kept_dag = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 16});
+    const crucible::RegionNode& kept_region = *make_test_region(kept_dag, 0x73);
+    const auto payload = crucible::Cipher::content_addressed(::fixy::to(kept_region));
+    const auto store_in = [&payload](crucible::Cipher& cipher) {
+        return cipher.store(store_ctx(), cipher.mint_open_view(store_ctx()), payload)
+            .expect("the store holds the region");
+    };
+    const crucible::StoredObject kept = [&root, &store_in] {
+        auto earlier = open_cipher_under(root, ::fixy::TextView{"reopened"});
+        return store_in(earlier);
+    }();
+    auto cipher = open_cipher_under(root, ::fixy::TextView{"reopened"});
+    auto ov = cipher.mint_open_view(store_ctx());
+    CRUCIBLE_TEST_ASSERT(kTest, is_commit_error(cipher.record_event(store_ctx(), ov, kept, StepId{1}),
+                                                crucible::Cipher::CommitError::object_of_another_store));
+    CRUCIBLE_TEST_ASSERT(kTest, !static_cast<bool>(cipher.head()));
+    CRUCIBLE_TEST_ASSERT(kTest, cipher.record_event(store_ctx(), ov, store_in(cipher), StepId{1}).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, cipher.head() == kept_region.content_hash && last_log_order(cipher) == 1u);
 }
 
 // The whole text of the index of the events of session under the root of
@@ -967,16 +1077,16 @@ static void test_child_does_not_write_the_store_of_its_parent(::fixy::TextView r
     const ::fixy::FixedList<std::byte, 256> before = log_bytes_of(dir);
     const ::fixy::TestRunnerCtx child_ctx = store_ctx();
     const auto write_in_child = [&cipher, &ov, &child_ctx, &ticks, &forked_region] noexcept {
-        if (!is_commit_error(
-                cipher.record_event(child_ctx, ov, crucible::ContentHash{0x5e00000000000002ULL}, StepId{2}),
-                crucible::Cipher::CommitError::forked_child)) {
+        if (!is_commit_error(commit_hash(cipher, ov, crucible::ContentHash{0x5e00000000000002ULL}, StepId{2}),
+                             crucible::Cipher::CommitError::forked_child)) {
             ::fixy::fatal("a child commits to the store of its parent");
         }
         if (!is_refused_with(cipher.persist_session_events(child_ctx, ov, g_test.alloc, ticks, session_batch(10, 5)),
                              crucible::Cipher::PersistRefusal::forked_child)) {
             ::fixy::fatal("a child persists to the store of its parent");
         }
-        if (cipher.store(child_ctx, ov, crucible::Cipher::content_addressed(::fixy::to(forked_region)))) {
+        if (!is_store_error(cipher.store(child_ctx, ov, crucible::Cipher::content_addressed(::fixy::to(forked_region))),
+                            crucible::StoreError::forked_child)) {
             ::fixy::fatal("a child stores a region in the store of its parent");
         }
     };
@@ -1158,19 +1268,16 @@ int main() {
 
     {
         auto cipher = open_cipher(dir);
-        auto ov = cipher.mint_open_view(store_ctx());
-        const crucible::ContentHash stored_hash =
-            cipher.store(store_ctx(), ov, crucible::Cipher::content_addressed(::fixy::to(region)));
-        CRUCIBLE_TEST_ASSERT(kTest, stored_hash == expected_hash);
+        CRUCIBLE_TEST_ASSERT(kTest, store_hash(cipher, crucible::Cipher::content_addressed(::fixy::to(region)))
+                                        == expected_hash);
 
         CRUCIBLE_TEST_ASSERT(kTest, holds_object_file(cipher, expected_hash)
                                         && "serialized object file must exist after store()");
 
         // The content decides the name, so storing the same region
         // again names the same object.
-        const crucible::ContentHash second_hash =
-            cipher.store(store_ctx(), ov, crucible::Cipher::content_addressed(::fixy::to(region)));
-        CRUCIBLE_TEST_ASSERT(kTest, second_hash == expected_hash);
+        CRUCIBLE_TEST_ASSERT(kTest, store_hash(cipher, crucible::Cipher::content_addressed(::fixy::to(region)))
+                                        == expected_hash);
     }
 
     {
@@ -1188,11 +1295,13 @@ int main() {
     {
         auto cipher = open_cipher(dir);
         auto ov = cipher.mint_open_view(store_ctx());
-        (void)cipher.store(store_ctx(), ov, crucible::Cipher::content_addressed(::fixy::to(region)));
+        const crucible::StoredObject object =
+            cipher.store(store_ctx(), ov, crucible::Cipher::content_addressed(::fixy::to(region)))
+                .expect("the store holds the region");
 
         // The log line of the first commit of the store holds the first
         // place, one.
-        commit_head(cipher, ov, expected_hash, StepId{10});
+        CRUCIBLE_TEST_ASSERT(kTest, cipher.record_event(store_ctx(), ov, object, StepId{10}).is_ok());
         CRUCIBLE_TEST_ASSERT(kTest, cipher.head() == expected_hash);
         CRUCIBLE_TEST_ASSERT(kTest, last_log_order(cipher) == 1u);
 
@@ -1203,9 +1312,8 @@ int main() {
         CRUCIBLE_TEST_ASSERT(kTest,
                              has_first_line(cipher, "HEAD", hex.view()) && "HEAD file must contain the hex hash");
 
-        // Nothing was ever stored under this hash.  Advancing to it
-        // still succeeds, because the head names a commit rather than
-        // an object that has to be resident.
+        // The second commit takes the next place.  Its object comes from the
+        // mint of a test, because the case needs no second region.
         const crucible::ContentHash hash2{0xDEADBEEF12345678ULL};
         commit_head(cipher, ov, hash2, StepId{50});
         CRUCIBLE_TEST_ASSERT(kTest, cipher.head() == hash2);
@@ -1287,7 +1395,7 @@ int main() {
 
         auto cipher = open_cipher(dir_ca.path().view());
         auto ov = cipher.mint_open_view(store_ctx());
-        const crucible::ContentHash hash = cipher.store(store_ctx(), ov, ca_payload);
+        const crucible::ContentHash hash = store_hash(cipher, ca_payload);
         CRUCIBLE_TEST_ASSERT(kTest, hash == ca_region.content_hash);
 
         CRUCIBLE_TEST_ASSERT(kTest, holds_object_file(cipher, hash));
@@ -1300,8 +1408,7 @@ int main() {
         write_beside_object(root_of(cipher), hash, ::fixy::TextView{}, ::fixy::TextView{"hash-only"});
         const std::int64_t corrupted_size = object_file_size(cipher, hash);
 
-        const crucible::ContentHash second = cipher.store(store_ctx(), ov, ca_payload);
-        CRUCIBLE_TEST_ASSERT(kTest, second == hash);
+        CRUCIBLE_TEST_ASSERT(kTest, store_hash(cipher, ca_payload) == hash);
         CRUCIBLE_TEST_ASSERT(kTest, object_file_size(cipher, hash) > corrupted_size
                                         && "a store writes a damaged object of its hash again");
 
@@ -1348,7 +1455,7 @@ int main() {
                 cipher.load_content_addressed(store_ctx(), ov, g_test.alloc, kept_hash, old_read_arena);
             CRUCIBLE_TEST_ASSERT(kTest, reason_of(refused) == crucible::LoadError::version_mismatch);
             const auto payload = crucible::Cipher::content_addressed(::fixy::to(kept_region));
-            CRUCIBLE_TEST_ASSERT(kTest, cipher.store(store_ctx(), ov, payload) == kept_hash);
+            CRUCIBLE_TEST_ASSERT(kTest, store_hash(cipher, payload) == kept_hash);
         }
         auto reopened = open_cipher(old_dir.path().view());
         auto ov = reopened.mint_open_view(store_ctx());
@@ -1374,9 +1481,21 @@ int main() {
         auto receiver = open_cipher(receiver_dir.path().view());
         auto sender_ov = sender.mint_open_view(store_ctx());
         auto receiver_ov = receiver.mint_open_view(store_ctx());
-        const crucible::ContentHash sender_hash = sender.store(store_ctx(), sender_ov, ca_payload);
-        const crucible::ContentHash receiver_hash = receiver.store(store_ctx(), receiver_ov, ca_payload);
+        const crucible::StoredObject sent =
+            sender.store(store_ctx(), sender_ov, ca_payload).expect("the sender stores the region");
+        const crucible::StoredObject received =
+            receiver.store(store_ctx(), receiver_ov, ca_payload).expect("the receiver stores the region");
+        const crucible::ContentHash sender_hash = sent.hash();
+        const crucible::ContentHash receiver_hash = received.hash();
         CRUCIBLE_TEST_ASSERT(kTest, sender_hash == receiver_hash);
+
+        // An object proves only that its own store holds it, also when the
+        // two stores hold one hash.  The refused commit takes no place.
+        CRUCIBLE_TEST_ASSERT(kTest, is_commit_error(receiver.record_event(store_ctx(), receiver_ov, sent, StepId{1}),
+                                                    crucible::Cipher::CommitError::object_of_another_store));
+        CRUCIBLE_TEST_ASSERT(kTest, !static_cast<bool>(receiver.head()));
+        CRUCIBLE_TEST_ASSERT(kTest, receiver.record_event(store_ctx(), receiver_ov, received, StepId{1}).is_ok());
+        CRUCIBLE_TEST_ASSERT(kTest, receiver.head() == receiver_hash && last_log_order(receiver) == 1u);
 
         remove_object_file(receiver, receiver_hash);
         ::fixy::BumpArena<DagArena> read_arena = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 16});
@@ -1395,23 +1514,25 @@ int main() {
         // Minting the view is itself the check.  Every call below takes
         // it as proof and repeats no check of its own.
         auto ov = cipher.mint_open_view(store_ctx());
-        const auto hash =
-            cipher.store(store_ctx(), ov, crucible::Cipher::content_addressed(make_test_region(dag_arena)));
+        const crucible::StoredObject object =
+            cipher.store(store_ctx(), ov, crucible::Cipher::content_addressed(make_test_region(dag_arena)))
+                .expect("the store holds the region");
+        const crucible::ContentHash hash = object.hash();
         CRUCIBLE_TEST_ASSERT(kTest, static_cast<bool>(hash));
-        commit_head(cipher, ov, hash, StepId{100});
+        CRUCIBLE_TEST_ASSERT(kTest, cipher.record_event(store_ctx(), ov, object, StepId{100}).is_ok());
         CRUCIBLE_TEST_ASSERT(kTest, cipher.head() == hash);
         CRUCIBLE_TEST_ASSERT(kTest, cipher.hash_at_step(ov, StepId{100}) == hash);
     }
 
     {
-        // The empty payload stores nothing, and the store gives the none
-        // hash.  Only content_addressed_payload makes the empty payload.
+        // The empty payload stores nothing.  Only content_addressed_payload
+        // makes the empty payload.
         auto cipher = open_cipher(dir);
         auto ov = cipher.mint_open_view(store_ctx());
-        const crucible::ContentHash hash = cipher.store(
+        const crucible::StoreResult stored = cipher.store(
             store_ctx(), ov,
             crucible::cipher::content_addressed_payload<crucible::RegionNode, crucible::DagArena>(::fixy::none));
-        CRUCIBLE_TEST_ASSERT(kTest, !static_cast<bool>(hash));
+        CRUCIBLE_TEST_ASSERT(kTest, is_store_error(stored, crucible::StoreError::no_payload));
     }
 
     {
@@ -1636,8 +1757,8 @@ int main() {
                     kTest, is_cache_hit(cipher.load_content_addressed(store_ctx(), ov, g_test.alloc,
                                                                       hashes.at(::fixy::index<0>()), read_arena)));
             }
-            crucible::ContentHash const stored = cipher.store(
-                store_ctx(), ov, crucible::Cipher::content_addressed(make_test_region(cache_dag_arena, i + 1)));
+            crucible::ContentHash const stored =
+                store_hash(cipher, crucible::Cipher::content_addressed(make_test_region(cache_dag_arena, i + 1)));
             hashes.set(::fixy::Index<kStoreCount>::check(i).expect(
                            "a test reads an element at or past the count of its array"),
                        stored);
@@ -1674,6 +1795,8 @@ int main() {
         test_child_does_not_write_the_store_of_its_parent(root_of(anchor));
         test_failed_index_sync_poisons_the_index(root_of(anchor));
         test_keep_rename_faults_of_a_new_object(root_of(anchor));
+        test_store_refuses_a_region_that_no_load_takes(root_of(anchor));
+        test_object_of_an_earlier_open(root_of(anchor));
         test_log_past_the_room_opens(root_of(anchor));
         test_index_past_the_room_loads(root_of(anchor));
         test_object_past_the_room_refuses_the_load(root_of(anchor));

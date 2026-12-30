@@ -3,12 +3,13 @@
 // one at compile time.  The tiers order Hot above Warm above Cold, and a
 // value may weaken its claim but never strengthen it.
 //
-// Only the warm path writes anything today.  The hot and cold paths
-// return a none-hash of the right type, which is enough to pin the type
+// Only the warm path writes anything.  The hot and cold paths give
+// tier_not_built in the band of their tier, which is enough to pin the type
 // surface and the fence behaviour, and the assertions below say so
-// wherever the returned hash is read.
+// wherever the result is read.
 
 #include "cipher_root.h"
+#include "cipher_stored.h"
 
 #include <crucible/Cipher.h>
 #include <crucible/MerkleDag.h>
@@ -55,6 +56,10 @@ using crucible::Cipher;
 }
 
 using crucible::ContentHash;
+using crucible::StoreError;
+using crucible::StoreResult;
+using crucible::test::hash_of_stored;
+using crucible::test::is_store_error;
 using crucible::RegionNode;
 using crucible::TraceEntry;
 using crucible::SchemaHash;
@@ -106,9 +111,9 @@ static void test_publish_warm_bit_equality(const char* dir) {
     // The second write of the same region takes the already-exists
     // path, so publishing after storing must still report the hash the
     // raw store produced.
-    ContentHash raw = cipher.store(store_ctx(), view, payload);
+    ContentHash raw = hash_of_stored(cipher.store(store_ctx(), view, payload));
     auto warm = cipher.publish_warm(store_ctx(), view, payload);
-    ContentHash via_wrapper = std::move(warm).consume();
+    ContentHash via_wrapper = hash_of_stored(std::move(warm).consume());
     CRUCIBLE_TEST_ASSERT(kTest, raw == via_wrapper);
     CRUCIBLE_TEST_ASSERT(kTest, static_cast<bool>(raw));
 }
@@ -121,8 +126,8 @@ static void test_publish_warm_type_identity(const char* dir) {
     auto payload = Cipher::content_addressed(region);
 
     using Got = decltype(cipher.publish_warm(store_ctx(), view, payload));
-    using Want = CipherTier<CipherTierTag_v::Warm, ContentHash>;
-    static_assert(std::is_same_v<Got, Want>, "publish_warm must return CipherTier<Warm, ContentHash>");
+    using Want = CipherTier<CipherTierTag_v::Warm, StoreResult>;
+    static_assert(std::is_same_v<Got, Want>, "publish_warm must return CipherTier<Warm, StoreResult>");
     static_assert(tier_v<Got> == CipherTierTag_v::Warm);
 
     auto p = cipher.publish_warm(store_ctx(), view, payload);
@@ -137,14 +142,13 @@ static void test_publish_hot_type_identity(const char* dir) {
     auto payload = Cipher::content_addressed(region);
 
     using Got = decltype(cipher.publish_hot(view, payload));
-    using Want = CipherTier<CipherTierTag_v::Hot, ContentHash>;
-    static_assert(std::is_same_v<Got, Want>, "publish_hot must return CipherTier<Hot, ContentHash>");
+    using Want = CipherTier<CipherTierTag_v::Hot, StoreResult>;
+    static_assert(std::is_same_v<Got, Want>, "publish_hot must return CipherTier<Hot, StoreResult>");
     static_assert(tier_v<Got> == CipherTierTag_v::Hot);
 
-    // The hot path writes nothing yet, so the hash it returns is none.
+    // The store has no hot tier, and the result says so.
     auto p = cipher.publish_hot(view, payload);
-    ContentHash h = std::move(p).consume();
-    CRUCIBLE_TEST_ASSERT(kTest, !static_cast<bool>(h));
+    CRUCIBLE_TEST_ASSERT(kTest, is_store_error(std::move(p).consume(), StoreError::tier_not_built));
 }
 
 static void test_publish_cold_type_identity(const char* dir) {
@@ -155,14 +159,13 @@ static void test_publish_cold_type_identity(const char* dir) {
     auto payload = Cipher::content_addressed(region);
 
     using Got = decltype(cipher.publish_cold(view, payload));
-    using Want = CipherTier<CipherTierTag_v::Cold, ContentHash>;
-    static_assert(std::is_same_v<Got, Want>, "publish_cold must return CipherTier<Cold, ContentHash>");
+    using Want = CipherTier<CipherTierTag_v::Cold, StoreResult>;
+    static_assert(std::is_same_v<Got, Want>, "publish_cold must return CipherTier<Cold, StoreResult>");
     static_assert(tier_v<Got> == CipherTierTag_v::Cold);
 
-    // The cold path writes nothing yet, so the hash it returns is none.
+    // The store has no cold tier, and the result says so.
     auto p = cipher.publish_cold(view, payload);
-    ContentHash h = std::move(p).consume();
-    CRUCIBLE_TEST_ASSERT(kTest, !static_cast<bool>(h));
+    CRUCIBLE_TEST_ASSERT(kTest, is_store_error(std::move(p).consume(), StoreError::tier_not_built));
 }
 
 static void test_view_and_payload_route(const char* dir) {
@@ -174,13 +177,13 @@ static void test_view_and_payload_route(const char* dir) {
     auto payload = Cipher::content_addressed(region);
 
     using WarmGot = decltype(cipher.publish_warm(store_ctx(), view, payload));
-    static_assert(std::is_same_v<WarmGot, CipherTier<CipherTierTag_v::Warm, ContentHash>>);
+    static_assert(std::is_same_v<WarmGot, CipherTier<CipherTierTag_v::Warm, StoreResult>>);
 
     using HotGot = decltype(cipher.publish_hot(view, payload));
-    static_assert(std::is_same_v<HotGot, CipherTier<CipherTierTag_v::Hot, ContentHash>>);
+    static_assert(std::is_same_v<HotGot, CipherTier<CipherTierTag_v::Hot, StoreResult>>);
 
     using ColdGot = decltype(cipher.publish_cold(view, payload));
-    static_assert(std::is_same_v<ColdGot, CipherTier<CipherTierTag_v::Cold, ContentHash>>);
+    static_assert(std::is_same_v<ColdGot, CipherTier<CipherTierTag_v::Cold, StoreResult>>);
 
     (void)std::move(cipher.publish_warm(store_ctx(), view, payload)).consume();
     (void)std::move(cipher.publish_hot(view, payload)).consume();
@@ -188,7 +191,7 @@ static void test_view_and_payload_route(const char* dir) {
 }
 
 static void test_hot_satisfies_weaker_tiers() {
-    using Hot = CipherTier<CipherTierTag_v::Hot, ContentHash>;
+    using Hot = CipherTier<CipherTierTag_v::Hot, StoreResult>;
 
     static_assert(::fixy::satisfies_v<Hot, CipherTierTag_v::Hot>);
     static_assert(::fixy::satisfies_v<Hot, CipherTierTag_v::Warm>);
@@ -196,7 +199,7 @@ static void test_hot_satisfies_weaker_tiers() {
 }
 
 static void test_warm_rejected_at_hot_fence() {
-    using Warm = CipherTier<CipherTierTag_v::Warm, ContentHash>;
+    using Warm = CipherTier<CipherTierTag_v::Warm, StoreResult>;
 
     static_assert(::fixy::satisfies_v<Warm, CipherTierTag_v::Warm>);
     static_assert(::fixy::satisfies_v<Warm, CipherTierTag_v::Cold>);
@@ -205,7 +208,7 @@ static void test_warm_rejected_at_hot_fence() {
 }
 
 static void test_cold_rejected_at_higher_fences() {
-    using Cold = CipherTier<CipherTierTag_v::Cold, ContentHash>;
+    using Cold = CipherTier<CipherTierTag_v::Cold, StoreResult>;
 
     static_assert(::fixy::satisfies_v<Cold, CipherTierTag_v::Cold>);
     static_assert(!::fixy::satisfies_v<Cold, CipherTierTag_v::Warm>);
@@ -223,19 +226,18 @@ static void test_relax_to_weaker_tiers(const char* dir) {
     // carries the same value the whole way down.
     auto hot = cipher.publish_hot(view, payload);
     auto warm = ::fixy::relax<CipherTierTag_v::Warm>(std::move(hot));
-    static_assert(std::is_same_v<decltype(warm), CipherTier<CipherTierTag_v::Warm, ContentHash>>);
+    static_assert(std::is_same_v<decltype(warm), CipherTier<CipherTierTag_v::Warm, StoreResult>>);
 
     auto cold = ::fixy::relax<CipherTierTag_v::Cold>(std::move(warm));
-    static_assert(std::is_same_v<decltype(cold), CipherTier<CipherTierTag_v::Cold, ContentHash>>);
+    static_assert(std::is_same_v<decltype(cold), CipherTier<CipherTierTag_v::Cold, StoreResult>>);
 
-    ContentHash h = std::move(cold).consume();
-    (void)h;
+    CRUCIBLE_TEST_ASSERT(kTest, is_store_error(std::move(cold).consume(), StoreError::tier_not_built));
 }
 
 static void test_layout_invariant() {
-    static_assert(sizeof(CipherTier<CipherTierTag_v::Hot, ContentHash>) == sizeof(ContentHash));
-    static_assert(sizeof(CipherTier<CipherTierTag_v::Warm, ContentHash>) == sizeof(ContentHash));
-    static_assert(sizeof(CipherTier<CipherTierTag_v::Cold, ContentHash>) == sizeof(ContentHash));
+    static_assert(sizeof(CipherTier<CipherTierTag_v::Hot, StoreResult>) == sizeof(StoreResult));
+    static_assert(sizeof(CipherTier<CipherTierTag_v::Warm, StoreResult>) == sizeof(StoreResult));
+    static_assert(sizeof(CipherTier<CipherTierTag_v::Cold, StoreResult>) == sizeof(StoreResult));
 }
 
 // The shape of the hot-tier reincarnation admission gate: the tier
@@ -243,7 +245,7 @@ static void test_layout_invariant() {
 // the body.
 template <typename W>
     requires(::fixy::satisfies_v<W, CipherTierTag_v::Hot>)
-static ContentHash hot_reshard_consumer(W wrapped) noexcept {
+static StoreResult hot_reshard_consumer(W wrapped) noexcept {
     return std::move(wrapped).consume();
 }
 
@@ -255,16 +257,15 @@ static void test_e2e_hot_fence_consumer(const char* dir) {
     auto payload = Cipher::content_addressed(region);
 
     auto pinned = cipher.publish_hot(view, payload);
-    ContentHash h = hot_reshard_consumer(std::move(pinned));
-    // Passing the gate is the property under test.  The hash is none
-    // because the hot path writes nothing yet.
-    CRUCIBLE_TEST_ASSERT(kTest, !static_cast<bool>(h));
+    // Passing the gate is the property under test.  The store has no hot
+    // tier, so the result holds no object.
+    CRUCIBLE_TEST_ASSERT(kTest, is_store_error(hot_reshard_consumer(std::move(pinned)), StoreError::tier_not_built));
 }
 
 template <typename W>
     requires(::fixy::satisfies_v<W, CipherTierTag_v::Warm>)
 static ContentHash warm_publish_consumer(W wrapped) noexcept {
-    return std::move(wrapped).consume();
+    return hash_of_stored(std::move(wrapped).consume());
 }
 
 static void test_e2e_warm_fence_admits_hot_and_warm(const char* dir) {
@@ -299,10 +300,8 @@ static void test_phase5_stub_semantics(const char* dir) {
     // the check belongs with that change rather than here.
     auto hot = cipher.publish_hot(view, payload);
     auto cold = cipher.publish_cold(view, payload);
-    ContentHash h_hot = std::move(hot).consume();
-    ContentHash h_cold = std::move(cold).consume();
-    CRUCIBLE_TEST_ASSERT(kTest, !static_cast<bool>(h_hot));
-    CRUCIBLE_TEST_ASSERT(kTest, !static_cast<bool>(h_cold));
+    CRUCIBLE_TEST_ASSERT(kTest, is_store_error(std::move(hot).consume(), StoreError::tier_not_built));
+    CRUCIBLE_TEST_ASSERT(kTest, is_store_error(std::move(cold).consume(), StoreError::tier_not_built));
 }
 
 // Drift attribution has to tell a hot-tier problem apart from a
@@ -343,7 +342,7 @@ static void test_runtime_tier_reader_pattern(const char* dir) {
 template <typename W>
     requires(::fixy::satisfies_v<W, CipherTierTag_v::Cold>)
 static ContentHash replay_consumer(W wrapped) noexcept {
-    return std::move(wrapped).consume();
+    return hash_of_stored(std::move(wrapped).consume());
 }
 
 static void test_replay_engine_admits_all_tiers(const char* dir) {
@@ -387,14 +386,10 @@ static void test_sequential_three_tier_publish(const char* dir) {
     static_assert(!std::is_same_v<decltype(w_pub), decltype(c_pub)>);
     static_assert(!std::is_same_v<decltype(h_pub), decltype(c_pub)>);
 
-    ContentHash h_hash = std::move(h_pub).consume();
-    ContentHash w_hash = std::move(w_pub).consume();
-    ContentHash c_hash = std::move(c_pub).consume();
-
     // Only the warm publication has written anything.
-    CRUCIBLE_TEST_ASSERT(kTest, !static_cast<bool>(h_hash));
-    CRUCIBLE_TEST_ASSERT(kTest, static_cast<bool>(w_hash));
-    CRUCIBLE_TEST_ASSERT(kTest, !static_cast<bool>(c_hash));
+    CRUCIBLE_TEST_ASSERT(kTest, is_store_error(std::move(h_pub).consume(), StoreError::tier_not_built));
+    CRUCIBLE_TEST_ASSERT(kTest, static_cast<bool>(hash_of_stored(std::move(w_pub).consume())));
+    CRUCIBLE_TEST_ASSERT(kTest, is_store_error(std::move(c_pub).consume(), StoreError::tier_not_built));
 }
 
 // Relaxing weakens a claim, and no argument to it can strengthen one.
@@ -407,9 +402,9 @@ concept can_tighten = requires(W&& w) {
 };
 
 static void test_cannot_tighten_to_stronger_tier() {
-    using HotT = CipherTier<CipherTierTag_v::Hot, ContentHash>;
-    using WarmT = CipherTier<CipherTierTag_v::Warm, ContentHash>;
-    using ColdT = CipherTier<CipherTierTag_v::Cold, ContentHash>;
+    using HotT = CipherTier<CipherTierTag_v::Hot, StoreResult>;
+    using WarmT = CipherTier<CipherTierTag_v::Warm, StoreResult>;
+    using ColdT = CipherTier<CipherTierTag_v::Cold, StoreResult>;
 
     static_assert(can_tighten<HotT, CipherTierTag_v::Warm>);
     static_assert(can_tighten<HotT, CipherTierTag_v::Cold>);
@@ -437,11 +432,11 @@ static void test_content_addressed_publish_overloads(const char* dir) {
     using WarmGot = decltype(cipher.publish_warm(store_ctx(), view, payload));
     using HotGot = decltype(cipher.publish_hot(view, payload));
     using ColdGot = decltype(cipher.publish_cold(view, payload));
-    static_assert(std::is_same_v<WarmGot, CipherTier<CipherTierTag_v::Warm, ContentHash>>);
-    static_assert(std::is_same_v<HotGot, CipherTier<CipherTierTag_v::Hot, ContentHash>>);
-    static_assert(std::is_same_v<ColdGot, CipherTier<CipherTierTag_v::Cold, ContentHash>>);
+    static_assert(std::is_same_v<WarmGot, CipherTier<CipherTierTag_v::Warm, StoreResult>>);
+    static_assert(std::is_same_v<HotGot, CipherTier<CipherTierTag_v::Hot, StoreResult>>);
+    static_assert(std::is_same_v<ColdGot, CipherTier<CipherTierTag_v::Cold, StoreResult>>);
 
-    ContentHash warm_hash = std::move(cipher.publish_warm(store_ctx(), view, payload)).consume();
+    ContentHash warm_hash = hash_of_stored(std::move(cipher.publish_warm(store_ctx(), view, payload)).consume());
     CRUCIBLE_TEST_ASSERT(kTest, static_cast<bool>(warm_hash));
     (void)std::move(cipher.publish_hot(view, payload)).consume();
     (void)std::move(cipher.publish_cold(view, payload)).consume();

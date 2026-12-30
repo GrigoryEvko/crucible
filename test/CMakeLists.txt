@@ -4923,8 +4923,19 @@ crucible_neg_compile_test(neg_cipher_record_event_bg_only
 # record_event and hash_at_step take the step as a step id, so a raw
 # integer of another kind cannot stand for it.
 crucible_neg_compile_test(neg_cipher_record_event_raw_step
-  "no matching function for call to .crucible::Cipher::record_event.const fixy::TestRunnerCtx&, const fixy::ScopedView<crucible::Cipher, crucible::cipher_state::Open>&, crucible::ContentHash, const uint64_t&.."
+  "no matching function for call to .crucible::Cipher::record_event.const fixy::TestRunnerCtx&, const fixy::ScopedView<crucible::Cipher, crucible::cipher_state::Open>&, const crucible::StoredObject&, const uint64_t&.."
   "cannot convert .commit_order. .type .const uint64_t. .aka .const long unsigned int... to type .fixy::session::StepId.")
+# A commit takes an object that a store wrote, and only the store and the mint of
+# a test make one.
+crucible_neg_compile_test(neg_cipher_record_event_of_a_hash
+  "no matching function for call to .crucible::Cipher::record_event."
+  "to type .crucible::StoredObject.")
+crucible_neg_compile_test(neg_cipher_test_stored_object_bg_ctx
+  "no matching function for call to .crucible::Cipher::mint_test_stored_object."
+  "CtxFitsTestStoredObject<CtxT>. .with CtxT = foundation::effects::Ctx<foundation::effects::Bg,")
+crucible_neg_compile_test(neg_cipher_test_stored_object_narrowed_ctx
+  "no matching function for call to .crucible::Cipher::mint_test_stored_object."
+  "CtxFitsTestStoredObject<CtxT>. .with CtxT = foundation::effects::Ctx<foundation::effects::Test,")
 crucible_neg_compile_test(neg_cipher_hash_at_step_raw_step
   "neg_cipher_hash_at_step_raw_step.cpp:[0-9]+:[0-9]+: error: cannot convert .const uint64_t. .aka .const long unsigned int.. to .fixy::session::StepId."
   "aka .foundation::core::Id<fixy::session::StepKind, long unsigned int>.")

@@ -3344,6 +3344,8 @@ enum class RenameFailure : std::uint8_t {
     no_space,
     // EIO: the device gave an error.
     device_error,
+    // EOPNOTSUPP: the file system refuses the call.
+    call_refused,
 };
 
 namespace detail {
@@ -3587,7 +3589,9 @@ read_whole_at(Ctx const& ctx, Marker allocation, DirectoryRef<Rights> dir, ::fou
 //   ReplaceOutcome::kept_entry, and it gives ReplaceOutcome::written when it
 //   made the entry.  A file system with neither RENAME_NOREPLACE nor hard links
 //   has no call that keeps an entry.  The door then gives eopnotsupp and makes no
-//   entry, and it never replaces one: the caller chose the keep.
+//   entry, and it never replaces one: the caller chose the keep.  Another step
+//   can give eopnotsupp too.  So an error of RenameAt2NoReplace is the whole
+//   DurableFault, and its step DurableStep::keep tells that case from the others.
 //
 //   name and seven characters must fit in one entry of the file system, for
 //   the temporary name of the replace commit, else the door gives
@@ -3626,13 +3630,6 @@ enum class ReplaceOutcome : std::uint8_t {
 template <typename Commit>
 concept ReplaceCommit =
     std::is_same_v<Commit, atomicity::Rename> || std::is_same_v<Commit, atomicity::RenameAt2NoReplace>;
-
-// The result of a durable replace with the commit Commit: Unit for Rename,
-// and the ReplaceOutcome for RenameAt2NoReplace.
-template <ReplaceCommit Commit>
-using ReplaceResult = ::foundation::core::Result<
-    std::conditional_t<std::is_same_v<Commit, atomicity::Rename>, ::foundation::core::Unit, ReplaceOutcome>,
-    ::foundation::os::Errno>;
 
 // Durable file
 //   A durable file is a file that a writer fills and then puts at a name
@@ -3763,6 +3760,13 @@ struct DurableFault {
 template <ReplaceCommit Commit>
 using DurableCommitted =
     std::conditional_t<std::is_same_v<Commit, atomicity::Rename>, ::foundation::core::Unit, ReplaceOutcome>;
+
+// The result of a durable replace with the commit Commit: Unit or an errno for Rename,
+// and the ReplaceOutcome or the whole fault for RenameAt2NoReplace.
+template <ReplaceCommit Commit>
+using ReplaceResult =
+    ::foundation::core::Result<DurableCommitted<Commit>, std::conditional_t<std::is_same_v<Commit, atomicity::Rename>,
+                                                                            ::foundation::os::Errno, DurableFault>>;
 
 // The rights of a directory under which a door puts a durable file: the
 // lookup and the create of the file, the remove of a file of a failed step,
@@ -5917,14 +5921,16 @@ namespace detail {
 // bytes.  The keep commit gives kept_entry for an entry at name, and the
 // replace commit never gives it.
 template <ReplaceCommit Commit, class Ctx, ::fixy::os::RightSet Rights, class Write>
-[[nodiscard]] ::foundation::core::Result<ReplaceOutcome, ::foundation::os::Errno>
+[[nodiscard]] ::foundation::core::Result<ReplaceOutcome, DurableFault>
 replace_file_steps_(Ctx const& ctx, ProcRootRef proc, DirectoryRef<Rights> dir, ::foundation::core::CText name,
                     Write&& write) noexcept {
     namespace core = ::foundation::core;
     using ::foundation::os::Errno;
     // A name that is no name of one entry opens no file, and the commit checks
     // the same name again before its entry.
-    if (::foundation::os::EntryName::try_from(name).is_none()) return core::err(Errno::einval);
+    if (::foundation::os::EntryName::try_from(name).is_none()) {
+        return core::err(DurableFault{DurableStep::open, Errno::einval});
+    }
     return DurableFileDoor::open_<Commit>(ctx, proc, dir, FileMode::owner_read_write_others_read)
         .and_then([&write](DurableFile<durable_state::Open, Commit> opened) noexcept {
             return ::foundation::linear::call_lent(write, std::move(opened));
@@ -5942,18 +5948,19 @@ replace_file_steps_(Ctx const& ctx, ProcRootRef proc, DirectoryRef<Rights> dir, 
                         return committed;
                     }
                 });
-        })
-        .map_err([](DurableFault fault) noexcept { return fault.error; });
+        });
 }
 
 // The result of a durable replace with the commit Commit from the placement
 // of its steps.  The replace commit gives Unit, because it never keeps an
-// entry.
+// entry, and the errno of its fault.
 template <ReplaceCommit Commit>
 [[nodiscard]] constexpr ReplaceResult<Commit>
-replace_result_(::foundation::core::Result<ReplaceOutcome, ::foundation::os::Errno> placed) noexcept {
+replace_result_(::foundation::core::Result<ReplaceOutcome, DurableFault> placed) noexcept {
     if constexpr (std::is_same_v<Commit, atomicity::Rename>) {
-        return std::move(placed).map([](ReplaceOutcome) noexcept { return ::foundation::core::Unit{}; });
+        return std::move(placed)
+            .map([](ReplaceOutcome) noexcept { return ::foundation::core::Unit{}; })
+            .map_err([](DurableFault fault) noexcept { return fault.error; });
     } else {
         return placed;
     }

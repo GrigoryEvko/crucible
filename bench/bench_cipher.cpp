@@ -142,7 +142,9 @@ int main() {
         const RegionNode& warm_region = *synth_region(warm_dag_arena, num_ops, 0xC0FFEE + num_ops);
         check_unset_ids(warm_region);
         const auto warm_payload = Cipher::content_addressed(::fixy::to(warm_region));
-        (void)cipher.store(ctx, open_view, warm_payload);  // prime the warm path
+        // The first store primes the warm path, and it gives the object of the commits.
+        const StoredObject warm_object =
+            cipher.store(ctx, open_view, warm_payload).expect("the bench stores its warm region");
         const ContentHash warm_h = warm_region.content_hash;
 
         // Cold write: distinct content_hash per iteration, so every
@@ -163,20 +165,23 @@ int main() {
             uint64_t salt = static_cast<uint64_t>(num_ops) << 32;
             return bench::run(label_cold, [&] {
                 ::fixy::BumpArena<DagArena> region_dag_arena = ::fixy::mint_bump_arena<DagArena>(kArenaBlock);
-                auto h = cipher.store(ctx, open_view,
-                                      Cipher::content_addressed(synth_region(region_dag_arena, num_ops, ++salt)));
-                bench::do_not_optimize(h);
+                const bool is_stored =
+                    cipher
+                        .store(ctx, open_view,
+                               Cipher::content_addressed(synth_region(region_dag_arena, num_ops, ++salt)))
+                        .is_ok();
+                bench::do_not_optimize(is_stored);
             });
         }());
 
         bench::add_report(reports, bench::run(label_warm, [&] {
-                              auto h = cipher.store(ctx, open_view, warm_payload);
-                              bench::do_not_optimize(h);
+                              const bool is_stored = cipher.store(ctx, open_view, warm_payload).is_ok();
+                              bench::do_not_optimize(is_stored);
                           }));
 
         bench::add_report(reports, bench::run(label_ca_warm, [&] {
-                              auto h = cipher.store(ctx, open_view, warm_payload);
-                              bench::do_not_optimize(h);
+                              const bool is_stored = cipher.store(ctx, open_view, warm_payload).is_ok();
+                              bench::do_not_optimize(is_stored);
                           }));
 
         bench::add_report(reports, bench::run(label_read, [&] {
@@ -198,8 +203,7 @@ int main() {
 
         bench::add_report(reports, bench::run(label_record_event, [&] {
                               const ::fixy::session::StepId step{++record_step};
-                              const ContentHash event_hash{warm_h.raw() ^ step.raw()};
-                              const bool recorded = cipher.record_event(ctx, open_view, event_hash, step).is_ok();
+                              const bool recorded = cipher.record_event(ctx, open_view, warm_object, step).is_ok();
                               bench::do_not_optimize(recorded);
                           }));
 

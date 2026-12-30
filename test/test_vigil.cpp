@@ -123,15 +123,26 @@ static std::filesystem::path object_path_for(const std::filesystem::path& root, 
     return root / "objects" / std::string(hex, 2) / std::string(hex + 2, 14);
 }
 
+// True when a persist gave the refusal of the Vigil and no error of its store.
+[[nodiscard]] static bool is_refused_with(::fixy::Result<::fixy::Unit, crucible::VigilPersistError> const& persisted,
+                                          crucible::VigilPersistRefusal refusal) {
+    return persisted.is_err_and([refusal](crucible::VigilPersistError const& error) noexcept {
+        return error.match([refusal](crucible::VigilPersistRefusal const& given) noexcept { return given == refusal; },
+                           [](crucible::StoreError const&) noexcept { return false; },
+                           [](crucible::StoreCommitError const&) noexcept { return false; });
+    });
+}
+
 // A store root under /dev/null, which is no directory, gives a Vigil with no
-// store.  The Vigil reports the reason, and persist gives false.
+// store.  The Vigil reports the reason, and persist gives no_store.
 static void test_store_that_does_not_open_gives_no_store() {
     const ::fixy::TestRunnerCtx ctx{::foundation::effects::testing::test()};
     ::fixy::fs::RootPlan plan{};
     crucible::Cipher::RootKey const key = plan_store(plan, "/dev/null", "/store");
     const ::foundation::os::RootSet set = ::fixy::fs::mint_test_root_set(ctx, plan);
     crucible::Vigil vigil = vigil_of_store(set.ref(), key);
-    if (vigil.has_store() || static_cast<bool>(vigil.head_hash()) || vigil.persist(ctx)) {
+    if (vigil.has_store() || static_cast<bool>(vigil.head_hash())
+        || !is_refused_with(vigil.persist(ctx), crucible::VigilPersistRefusal::no_store)) {
         ::fixy::fatal("a store path under /dev/null gave a Vigil with a store");
     }
     ::fixy::check::pass(kTest, "  store_that_does_not_open_gives_no_store: PASSED\n");
@@ -151,7 +162,9 @@ static void test_refused_load_reports_its_reason(::fixy::TextView directory) {
         crucible::Cipher store =
             crucible::Cipher::open(ctx, ctx.cap().alloc, set.ref(), key).expect("the test opens its store");
         const auto open_view = store.mint_open_view(ctx);
-        store.record_event(ctx, open_view, crucible::ContentHash{0x0123456789ABCDEFULL}, ::fixy::session::StepId{1})
+        const crucible::StoredObject object =
+            store.mint_test_stored_object(ctx, crucible::ContentHash{0x0123456789ABCDEFULL});
+        store.record_event(ctx, open_view, object, ::fixy::session::StepId{1})
             .expect("the store commits a head that names no object");
     }
     crucible::Vigil vigil = vigil_of_store(set.ref(), key);
@@ -193,7 +206,9 @@ static int run_beside_the_owner_of_a_store(::fixy::CText root) {
     divrig::feed_one_region(vigil, 0);
     crucible::test::flush_and_wait_region_published(kTest, vigil);
     if (!has_newest_region(vigil)) ::fixy::fatal("a Vigil with no store records no region");
-    if (vigil.persist(ctx)) ::fixy::fatal("a Vigil with no store persists a region");
+    if (!is_refused_with(vigil.persist(ctx), crucible::VigilPersistRefusal::no_store)) {
+        ::fixy::fatal("a Vigil with no store persists a region");
+    }
     return 0;
 }
 
@@ -221,6 +236,8 @@ static void test_second_process_runs_with_no_store(::fixy::TextView directory) {
     const ::foundation::os::RootSet set = ::fixy::fs::mint_test_root_set(ctx, plan);
     crucible::Vigil vigil = vigil_of_store(set.ref(), key);
     CRUCIBLE_TEST_ASSERT(kTest, vigil.has_store() && vigil.store_refusal().is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, is_refused_with(vigil.persist(ctx), crucible::VigilPersistRefusal::no_region)
+                                    && "a persist before the first region commits nothing and tells why");
     divrig::feed_one_region(vigil, 0);
     crucible::test::flush_and_wait_region_published(kTest, vigil);
 
@@ -239,7 +256,8 @@ static void test_second_process_runs_with_no_store(::fixy::TextView directory) {
                                     && holds_one_time(report.output(), crucible::Cipher::open_error_text(
                                                                            crucible::Cipher::OpenError::store_in_use))
                                     && "the second process reports one time that its store does not open");
-    CRUCIBLE_TEST_ASSERT(kTest, vigil.persist(ctx) && "the owner of the store commits beside the second process");
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         vigil.persist(ctx).is_ok() && "the owner of the store commits beside the second process");
     ::fixy::check::pass(kTest, "  second_process_runs_with_no_store: PASSED\n");
 }
 
@@ -280,7 +298,8 @@ static void test_store_of_an_earlier_run_takes_a_later_step(::fixy::TextView dir
         const auto open_view = store.mint_open_view(ctx);
         for (std::uint64_t step = 1; step <= 10; ++step) {
             store
-                .record_event(ctx, open_view, crucible::ContentHash{0x5A00000000000000ULL + step},
+                .record_event(ctx, open_view,
+                              store.mint_test_stored_object(ctx, crucible::ContentHash{0x5A00000000000000ULL + step}),
                               ::fixy::session::StepId{step})
                 .expect("the earlier run commits its step");
         }
@@ -289,7 +308,7 @@ static void test_store_of_an_earlier_run_takes_a_later_step(::fixy::TextView dir
     if (!vigil.has_store()) ::fixy::fatal("the store of the earlier run does not open");
     divrig::feed_one_region(vigil, 0);
     crucible::test::flush_and_wait_region_published(kTest, vigil);
-    CRUCIBLE_TEST_ASSERT(kTest, vigil.persist(ctx) && "a persist to the store of an earlier run commits");
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.persist(ctx).is_ok() && "a persist to the store of an earlier run commits");
     CRUCIBLE_TEST_ASSERT(kTest, vigil.current_step() > 10 && "the new run starts after the last committed step");
     ::fixy::check::pass(kTest, "  store_of_an_earlier_run_takes_a_later_step: PASSED\n");
 }
@@ -353,7 +372,7 @@ static void test_region_of_other_numerics_does_not_replay(::fixy::TextView direc
             (void)crucible::test::dispatch_synthetic(recorder, aligned.entry, aligned.metas, aligned.n_metas);
         }
         CRUCIBLE_TEST_ASSERT(kTest, recorder.context().is_compiled() && "the recorder replays its region");
-        CRUCIBLE_TEST_ASSERT(kTest, recorder.persist(ctx) && "the recorder stores its region");
+        CRUCIBLE_TEST_ASSERT(kTest, recorder.persist(ctx).is_ok() && "the recorder stores its region");
     }
 
     crucible::NumericsPolicy strict{};
@@ -562,7 +581,7 @@ int main() {
 
     // The store writes and flushes files, so persist takes a context whose row
     // admits IO and Block.
-    const bool persisted = vigil.persist(::fixy::TestRunnerCtx{::foundation::effects::testing::test()});
+    const bool persisted = vigil.persist(::fixy::TestRunnerCtx{::foundation::effects::testing::test()}).is_ok();
     CRUCIBLE_TEST_ASSERT(kTest, persisted && "persist() must succeed with a store root");
     CRUCIBLE_TEST_ASSERT(kTest, static_cast<bool>(vigil.head_hash()) && "Cipher HEAD must be non-zero after persist()");
     CRUCIBLE_TEST_ASSERT(kTest, std::filesystem::exists(object_path)

@@ -4,6 +4,7 @@
 // wait refuses the value at compile time instead of stalling on it.
 
 #include "cipher_root.h"
+#include "cipher_stored.h"
 
 #include <crucible/Cipher.h>
 #include <crucible/MerkleDag.h>
@@ -49,6 +50,8 @@ using crucible::Cipher;
 }
 
 using crucible::ContentHash;
+using crucible::StoreResult;
+using crucible::test::hash_of_stored;
 using crucible::RegionNode;
 using crucible::TraceEntry;
 using crucible::SchemaHash;
@@ -93,10 +96,10 @@ static void test_store_pinned_bit_equality(const char* dir) {
     auto view = cipher.mint_open_view(store_ctx());
     auto payload = Cipher::content_addressed(region);
 
-    ContentHash raw = cipher.store(store_ctx(), view, payload);
+    ContentHash raw = hash_of_stored(cipher.store(store_ctx(), view, payload));
     auto pinned = cipher.store_pinned(store_ctx(), view, payload);
-    ContentHash via_wrapper = std::move(pinned).consume();
-    CRUCIBLE_TEST_ASSERT(kTest, raw == via_wrapper);
+    ContentHash via_wrapper = hash_of_stored(std::move(pinned).consume());
+    CRUCIBLE_TEST_ASSERT(kTest, static_cast<bool>(raw) && raw == via_wrapper);
 }
 
 static void test_store_pinned_type_identity(const char* dir) {
@@ -108,8 +111,8 @@ static void test_store_pinned_type_identity(const char* dir) {
     auto payload = Cipher::content_addressed(region);
 
     using Got = decltype(cipher.store_pinned(store_ctx(), view, payload));
-    using Want = Wait<WaitStrategy_v::Block, ContentHash>;
-    static_assert(std::is_same_v<Got, Want>, "store_pinned must return Wait<Block, ContentHash>");
+    using Want = Wait<WaitStrategy_v::Block, StoreResult>;
+    static_assert(std::is_same_v<Got, Want>, "store_pinned must return Wait<Block, StoreResult>");
     static_assert(::fixy::band_tier_v<Got> == WaitStrategy_v::Block);
 
     // The result must not be discarded.
@@ -126,18 +129,18 @@ static void test_store_pinned_payload_route(const char* dir) {
     auto view = cipher.mint_open_view(store_ctx());
     auto payload = Cipher::content_addressed(region);
     using Got = decltype(cipher.store_pinned(store_ctx(), view, payload));
-    using Want = Wait<WaitStrategy_v::Block, ContentHash>;
+    using Want = Wait<WaitStrategy_v::Block, StoreResult>;
     static_assert(std::is_same_v<Got, Want>);
 
     auto p = cipher.store_pinned(store_ctx(), view, payload);
-    ContentHash h = std::move(p).consume();
+    ContentHash h = hash_of_stored(std::move(p).consume());
     CRUCIBLE_TEST_ASSERT(kTest, static_cast<bool>(h));
 }
 
 // Block sits at the bottom of the wait lattice, so it satisfies only
 // itself and no stronger requirement.
 static void test_block_fence_simulation() {
-    using B = Wait<WaitStrategy_v::Block, ContentHash>;
+    using B = Wait<WaitStrategy_v::Block, StoreResult>;
     static_assert(::fixy::satisfies_v<B, WaitStrategy_v::Block>);
     static_assert(!::fixy::satisfies_v<B, WaitStrategy_v::Park>);
     static_assert(!::fixy::satisfies_v<B, WaitStrategy_v::AcquireWait>);
@@ -147,13 +150,13 @@ static void test_block_fence_simulation() {
 }
 
 static void test_layout_invariant() {
-    static_assert(sizeof(Wait<WaitStrategy_v::Block, ContentHash>) == sizeof(ContentHash));
+    static_assert(sizeof(Wait<WaitStrategy_v::Block, StoreResult>) == sizeof(StoreResult));
 }
 
 template <typename W>
     requires(::fixy::satisfies_v<W, WaitStrategy_v::Block>)
 static ContentHash block_fence_consumer(W wrapped) noexcept {
-    return std::move(wrapped).consume();
+    return hash_of_stored(std::move(wrapped).consume());
 }
 
 static void test_e2e_block_fence_consumer(const char* dir) {

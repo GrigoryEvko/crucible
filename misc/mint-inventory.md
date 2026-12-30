@@ -45,7 +45,8 @@ that the axis does not apply to the row.
 |---|---|---|---|---|---|---|---|---|
 | `CKernelTable::mint_mutable_view` | `include/crucible/CKernel.h` | Y | · | Y | · | member | · | HS14: 5 |
 | `CKernelTable::mint_sealed_view` | `include/crucible/CKernel.h` | Y | · | Y | · | member | · | HS14: 2 |
-| `Cipher::mint_open_view` | `include/crucible/Cipher.h` | Y | · | Y | Y | member | · | HS14: 18 |
+| `Cipher::mint_open_view` | `include/crucible/Cipher.h` | Y | · | Y | Y | member | · | HS14: 19 |
+| `Cipher::mint_test_stored_object` | `include/crucible/Cipher.h` | Y | - | Y | Y | member | · | HS14: 8 |
 | `PoolAllocator::mint_initialized_view` | `include/crucible/PoolAllocator.h` | Y | Y | Y | · | member | · | HS14: 4 |
 | `ReplayEngine::mint_active_view` | `include/crucible/ReplayEngine.h` | Y | Y | Y | · | member | · | HS14: 4 |
 | `SchemaTableOf::mint_mutable_view` | `include/crucible/SchemaTable.h` | Y | · | Y | · | member | · | HS14: 9 |
@@ -523,5 +524,5 @@ that the axis does not apply to the row.
 
 | layer | mints | ctx | token | member | ctx with no fit | under the HS14 floor |
 |---|---|---|---|---|---|---|
-| crucible (`include/crucible/`) | 88 | 51 | 29 | 8 | 0 | 0 |
+| crucible (`include/crucible/`) | 89 | 51 | 29 | 9 | 0 | 0 |
 | substrate (`include/foundation/`, `include/fixy/`) | 272 | 111 | 156 | 5 | 0 | 0 |

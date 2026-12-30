@@ -24,6 +24,7 @@
 // fails gives root_not_lockable.
 
 #include "cipher_root.h"
+#include "cipher_stored.h"
 
 #include <crucible/Cipher.h>
 #include <crucible/MerkleDag.h>
@@ -471,9 +472,9 @@ using PathBuffer = foundation::os::PathText<fixy::kPathBytes>;
             ops.get(0).expect("the region holds one op")->schema_hash = crucible::SchemaHash{0xE5C};
             return crucible::make_region(alloc, frame, ops_run).weaken();
         });
-    const crucible::ContentHash stored = cipher.store(ctx, view, crucible::Cipher::content_addressed(region));
-    if (static_cast<bool>(stored)) {
-        fixy::report(fixy::Sink::Err, "a store through a link at objects gave a hash\n");
+    const crucible::StoreResult stored = cipher.store(ctx, view, crucible::Cipher::content_addressed(region));
+    if (!crucible::test::is_store_error(stored, crucible::StoreError::directory_failed)) {
+        fixy::report(fixy::Sink::Err, "a store through a link at objects did not give directory_failed\n");
         return 1;
     }
     return 0;

@@ -756,11 +756,11 @@ TraceLog g_trace_log{};
             ops.get(0).expect("the region holds one op")->schema_hash = crucible::SchemaHash{0x5EC0};
             return crucible::make_region(alloc, frame, ops_run).weaken();
         });
-    const crucible::ContentHash stored = cipher.store(ctx, view, crucible::Cipher::content_addressed(region));
+    const crucible::StoreResult stored = cipher.store(ctx, view, crucible::Cipher::content_addressed(region));
     fixy::session::PersistedSessionEventLog log{cipher_session_log::kSession};
     cipher_session_log::record_ticks(ctx, ctx.cap().alloc, log, 1);
     const crucible::Cipher::PersistResult persisted = cipher.persist_session_events(ctx, view, ctx.cap().alloc, log);
-    return static_cast<bool>(stored) && persisted.is_ok();
+    return stored.is_ok() && persisted.is_ok();
 }
 
 }  // namespace

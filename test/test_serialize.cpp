@@ -166,14 +166,18 @@ template <class MakePlan>
     });
 }
 
-// The image of a region.
+// The image of a region.  The size that region_image_size gives before the write is the
+// count of the bytes that the writer writes, also for a region with a plan.
 [[nodiscard]] static auto image_of(::foundation::effects::Alloc alloc, crucible::DagRef<crucible::RegionNode> region) {
     const crucible::DagRef<crucible::RegionNode const> region_reader = region;
-    return ::fixy::with_mut(
-        ::fixy::mint_heap_array(alloc, ::fixy::HeapCount<std::byte>::constant<65536>(), std::byte{0}),
-        [&region_reader](auto run) noexcept {
-            return crucible::serialize_region(::fixy::to(*region_reader), std::move(run));
-        });
+    auto written =
+        ::fixy::with_mut(::fixy::mint_heap_array(alloc, ::fixy::HeapCount<std::byte>::constant<65536>(), std::byte{0}),
+                         [&region_reader](auto run) noexcept {
+                             return crucible::serialize_region(::fixy::to(*region_reader), std::move(run));
+                         });
+    auto const& [bytes, image] = written;
+    CRUCIBLE_TEST_ASSERT(kTest, bytes == crucible::region_image_size(*region_reader).raw());
+    return written;
 }
 
 // The load of the image of the region that reader names.  The writer writes
@@ -189,6 +193,7 @@ reload_region(::foundation::effects::Alloc alloc, crucible::DagRef<crucible::Reg
             std::byte{0}),
         [&reader](auto run) noexcept { return crucible::serialize_region(::fixy::to(*reader), std::move(run)); });
     CRUCIBLE_TEST_ASSERT(kTest, n > 0 && "the writer writes the image of the region");
+    CRUCIBLE_TEST_ASSERT(kTest, n == crucible::region_image_size(*reader).raw());
     ::fixy::BumpArena<DagArena> load_arena = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 20});
     using Loaded = ::fixy::Result<::fixy::Unit, crucible::LoadError>;
     return crucible::deserialize_region(alloc, buf.view().window(0, n).expect("the writer writes inside its image"),

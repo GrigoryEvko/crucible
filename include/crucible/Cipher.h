@@ -37,14 +37,14 @@
 // leave the file of that write under a name that starts with ".durable-".  The file
 // hides no commit.  The next open removes each such file below the root, because its lock
 // proves that the owner ended.  On a file system with neither RENAME_NOREPLACE nor hard
-// links, the store writes no object and no batch, and it tells so on the standard error.
+// links, the store writes no object and no batch, and each of them gives no_keep_commit.
 //
 // A child after a fork shares the store of its parent and does not own it.  A
-// commit and a persist of the child give forked_child, a store of a region
-// gives the none hash, and the end of the store in the child leaves the lock to
-// the parent.  A child that lives on after its parent does not keep the root in
-// use, and a daemon opens the store again after its parent ended.  A child of _Fork
-// looks like its parent (foundation/os/Fork.h), so it must not touch the store.
+// commit, a persist and a store of a region in the child give forked_child, and
+// the end of the store in the child leaves the lock to the parent.  A child that
+// lives on after its parent does not keep the root in use, and a daemon opens the
+// store again after its parent ended.  A child of _Fork looks like its parent
+// (foundation/os/Fork.h), so it must not touch the store.
 //
 // The members that read or write files, and the members that encode a
 // region or a session-event batch, are in src/Cipher.cpp.  This header
@@ -55,7 +55,9 @@
 #include <crucible/Types.h>
 #include <crucible/cipher/SessionLoad.h>
 #include <crucible/cipher/SessionPersistenceSurface.h>
+#include <crucible/cipher/StoreError.h>
 #include <crucible/cipher/StoreOpenError.h>
+#include <crucible/cipher/StoredObject.h>
 #include <fixy/Bands.h>
 #include <fixy/Core.h>
 #include <fixy/Mutation.h>
@@ -362,6 +364,9 @@ public:
         stored_batch_differs,
         // The write or the flush of the batch file fails.
         batch_write_failed,
+        // The file system of the store has neither RENAME_NOREPLACE nor hard links,
+        // so it has no call that keeps a batch file, and the persist writes nothing.
+        no_keep_commit,
         // The append or the flush of the index line fails.
         index_append_failed,
         // A failed sync of the index of the session in this process poisoned
@@ -502,39 +507,52 @@ public:
         return true;
     }
 
-    // Writes the region to its object file, flushes it, and returns its
-    // content hash.  A failure gives the none hash.
+    // Writes the region to its object file, flushes it, and gives the stored
+    // object, which record_event commits.  An object that the store holds
+    // already gives it too, with no write.  A failure gives its reason.  A
+    // region whose object no load would take, for its hash or for its size,
+    // is such a failure, and the store writes no object for it.  The store
+    // checks these two before a write alone, so an object that is there
+    // costs no walk over the region.
     template <typename CtxT>
         requires ::crucible::CtxFitsCipherPersistence<CtxT>
-    [[nodiscard]] ContentHash store(CtxT const& ctx, OpenView const& view, ContentAddressedRegionPayload payload) {
+    [[nodiscard]] StoreResult store(CtxT const& ctx, OpenView const& view, ContentAddressedRegionPayload payload) {
         return store_(file_ctx_(ctx), view, payload);
     }
 
     template <typename CtxT>
         requires ::crucible::CtxFitsCipherPersistence<CtxT>
-    [[nodiscard]] ::fixy::wait::Block<ContentHash> store_pinned(CtxT const& ctx, OpenView const& view,
+    [[nodiscard]] ::fixy::wait::Block<StoreResult> store_pinned(CtxT const& ctx, OpenView const& view,
                                                                 ContentAddressedRegionPayload payload) {
-        return ::fixy::mint_band<::fixy::wait::Block<ContentHash>>(store(ctx, view, payload));
+        return ::fixy::mint_band<::fixy::wait::Block<StoreResult>>(store(ctx, view, payload));
     }
 
     template <typename CtxT>
         requires ::crucible::CtxFitsCipherPersistence<CtxT>
-    [[nodiscard]] ::fixy::cipher_tier::Warm<ContentHash> publish_warm(CtxT const& ctx, OpenView const& view,
+    [[nodiscard]] ::fixy::cipher_tier::Warm<StoreResult> publish_warm(CtxT const& ctx, OpenView const& view,
                                                                       ContentAddressedRegionPayload payload) {
-        return ::fixy::mint_band<::fixy::cipher_tier::Warm<ContentHash>>(store(ctx, view, payload));
+        return ::fixy::mint_band<::fixy::cipher_tier::Warm<StoreResult>>(store(ctx, view, payload));
     }
 
-    // The type declares Hot residency, but nothing is replicated.  The
-    // returned none hash lets a caller testing the hash tell that no
-    // Hot-tier store happened.
-    [[nodiscard]] ::fixy::cipher_tier::Hot<ContentHash> publish_hot(OpenView const&,
+    // The type declares Hot residency, but the store has no Hot tier, so the
+    // result is tier_not_built.
+    [[nodiscard]] ::fixy::cipher_tier::Hot<StoreResult> publish_hot(OpenView const&,
                                                                     ContentAddressedRegionPayload payload) noexcept;
 
-    // The type declares Cold residency, but nothing is written to durable
-    // storage.  The returned none hash lets a caller testing the hash tell
-    // that no Cold-tier store happened.
-    [[nodiscard]] ::fixy::cipher_tier::Cold<ContentHash> publish_cold(OpenView const&,
+    // The type declares Cold residency, but the store has no Cold tier, so the
+    // result is tier_not_built.
+    [[nodiscard]] ::fixy::cipher_tier::Cold<StoreResult> publish_cold(OpenView const&,
                                                                       ContentAddressedRegionPayload payload) noexcept;
+
+    // A stored object of this store with the hash content_hash, which no store
+    // wrote.  A test of the commits and of the log takes it, because it needs
+    // many commits and no regions.  Only a context that owns Test gets it.
+    template <typename CtxT>
+        requires CtxFitsTestStoredObject<CtxT>
+    [[nodiscard]] StoredObject mint_test_stored_object(CtxT const&, ContentHash content_hash) const noexcept {
+        CRUCIBLE_PRE(::foundation::decide::is_non_zero(content_hash));
+        return StoredObject{content_hash, open_id_};
+    }
 
     // The commit_per_* family pairs a declared data lifetime with the
     // storage tier that matches it.  The rejection direction is the point:
@@ -544,7 +562,7 @@ public:
 
     template <typename W>
         requires cipher::LifetimePinnedRegion<W, ::fixy::Lifetime_v::PER_REQUEST>
-    [[nodiscard]] ::fixy::cipher_tier::Hot<ContentHash> commit_per_request(OpenView const& view,
+    [[nodiscard]] ::fixy::cipher_tier::Hot<StoreResult> commit_per_request(OpenView const& view,
                                                                            W lifetime_pinned_region) noexcept {
         return publish_hot(view, content_addressed(std::move(lifetime_pinned_region).consume()));
     }
@@ -552,14 +570,14 @@ public:
     template <typename CtxT, typename W>
         requires ::crucible::CtxFitsCipherPersistence<CtxT>
               && cipher::LifetimePinnedRegion<W, ::fixy::Lifetime_v::PER_PROGRAM>
-    [[nodiscard]] ::fixy::cipher_tier::Warm<ContentHash> commit_per_program(CtxT const& ctx, OpenView const& view,
+    [[nodiscard]] ::fixy::cipher_tier::Warm<StoreResult> commit_per_program(CtxT const& ctx, OpenView const& view,
                                                                             W lifetime_pinned_region) {
         return publish_warm(ctx, view, content_addressed(std::move(lifetime_pinned_region).consume()));
     }
 
     template <typename W>
         requires cipher::LifetimePinnedRegion<W, ::fixy::Lifetime_v::PER_FLEET>
-    [[nodiscard]] ::fixy::cipher_tier::Cold<ContentHash> commit_per_fleet(OpenView const& view,
+    [[nodiscard]] ::fixy::cipher_tier::Cold<StoreResult> commit_per_fleet(OpenView const& view,
                                                                           W lifetime_pinned_region) noexcept {
         return publish_cold(view, content_addressed(std::move(lifetime_pinned_region).consume()));
     }
@@ -632,31 +650,11 @@ public:
     static constexpr std::uint64_t MAX_COMMIT_ORDER = (std::uint64_t{1} << 62U) - 1U;
 
     // The step of a commit that failed, or the reason that refused it.
-    enum class CommitError : std::uint8_t {
-        // The place of the last commit is MAX_COMMIT_ORDER, so the next
-        // commit has no place.  A store gets there only after that many
-        // commits, or from a log line at the ceiling.
-        order_exhausted,
-        log_append,
-        head_write,
-        // A failed sync of the log in this process poisoned its file, so no
-        // append to it reports a durable record.  The commit takes its place,
-        // as a failed append does.
-        log_poisoned,
-        // The step is below the step of the last commit of the store.  The
-        // commit writes nothing and takes no place.
-        step_order,
-        // The step is above MAX_COMMIT_STEP.  The commit writes nothing and
-        // takes no place.
-        step_above_limit,
-        // The calling process is a child after a fork, and its parent owns the
-        // store.  The commit writes nothing and takes no place.
-        forked_child,
-    };
+    using CommitError = StoreCommitError;
 
     using CommitResult = ::fixy::Result<::fixy::Unit, CommitError>;
 
-    // Appends the commit of content_hash at step_id to the log, with the
+    // Appends the commit of object at step_id to the log, with the
     // next place of the count of the commits, and then writes HEAD.  The
     // steps of the log do not go down: a step below the last commit gives
     // step_order, and a step above MAX_COMMIT_STEP gives step_above_limit.
@@ -674,15 +672,16 @@ public:
     // the head moves, and only HEAD lags the log.  Each failure gives the
     // step that failed.
     //
-    // content_hash must be non-zero.  Zero is the sentinel for "no content",
-    // so a step recorded with hash zero is indistinguishable from "before
-    // the first commit" and corrupts the binary search in hash_at_step.
+    // object comes from a store of this Cipher, so the head never names an
+    // object that the store did not write.  An object of another store, or of
+    // an earlier open of this root, gives object_of_another_store.  Its hash is
+    // not zero, because the store refuses such a payload.  Zero is the sentinel
+    // for "no content", and it would corrupt the binary search in hash_at_step.
     template <typename CtxT>
         requires ::crucible::CtxFitsCipherPersistence<CtxT>
-    [[nodiscard]] CommitResult record_event(CtxT const& ctx, OpenView const& view, ContentHash content_hash,
+    [[nodiscard]] CommitResult record_event(CtxT const& ctx, OpenView const& view, StoredObject object,
                                             ::fixy::session::StepId step_id) {
-        CRUCIBLE_PRE(::foundation::decide::is_non_zero(content_hash));
-        return advance_head(file_ctx_(ctx), view, content_hash, step_id);
+        return advance_head(file_ctx_(ctx), view, object, step_id);
     }
 
     // The steps of a log that one batch stores, from first to last, both
@@ -847,6 +846,8 @@ private:
     // each durable file of the store links a file with no name through its
     // magic link beneath it when the kernel refuses the descriptor.
     ::fixy::fs::ProcRoot proc_root_;
+    // The id of this open, which each StoredObject of this store holds.
+    StoreOpenId open_id_{};
     ContentHash head_{};
     // What the open found that the log lost.  Only the open writes it.
     LogLoss log_loss_{};
@@ -896,7 +897,7 @@ private:
         return ctx.template in_row<persist_session_events_required_row>();
     }
 
-    [[nodiscard]] ContentHash store_(FileCtx const& file_ctx, OpenView const&, ContentAddressedRegionPayload payload);
+    [[nodiscard]] StoreResult store_(FileCtx const& file_ctx, OpenView const&, ContentAddressedRegionPayload payload);
 
     [[nodiscard]] LoadResult load_content_addressed_(FileCtx const& file_ctx, OpenView const&,
                                                      ::foundation::effects::Alloc a, ContentHash content_hash,
@@ -918,7 +919,7 @@ private:
     // The commit that record_event starts.  The commit takes the next place
     // of commits_, and the in-memory event and the log line each hold that
     // place.
-    [[nodiscard]] CommitResult advance_head(FileCtx const& file_ctx, OpenView const&, ContentHash content_hash,
+    [[nodiscard]] CommitResult advance_head(FileCtx const& file_ctx, OpenView const&, StoredObject object,
                                             ::fixy::session::StepId step_id);
 
     [[nodiscard]] PersistResult persist_session_events_(FileCtx const& file_ctx, OpenView const&,
@@ -1035,9 +1036,8 @@ using CipherOpenResult = ::fixy::Result<Cipher, Cipher::OpenRefusal>;
 // indistinguishable from a step before the first commit and corrupts the
 // binary search in hash_at_step.
 //
-// This catches the value where it is produced.  The precondition on
-// record_event catches it at the function boundary.  Both layers stay,
-// because either alone can be bypassed.
+// This catches the value where it is produced.  A commit takes a StoredObject,
+// and the store makes none for the none hash.
 using ValidCipherHead = ::fixy::Refined<::fixy::non_zero, ContentHash>;
 
 [[nodiscard, gnu::pure]] inline constexpr ContentHash make_cipher_head(ValidCipherHead raw) noexcept {

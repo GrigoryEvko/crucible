@@ -7,7 +7,6 @@
 #include <crucible/MerkleDag.h>
 #include <crucible/Serialize.h>
 #include <crucible/cipher/CipherDurable.h>
-#include <crucible/cipher/CipherTierPromotion.h>
 #include <crucible/cipher/FederationProtocol.h>
 #include <fixy/os/Fs.h>
 #include <foundation/core/Oracle.h>
@@ -20,6 +19,15 @@
 #include <vector>
 
 namespace crucible {
+
+namespace detail_store_open {
+
+// The id that the next open of a store takes.  One count for the process, whatever shared
+// library opens the store, so no two opens have one id.  The id zero names no open, so
+// the count starts at one.  Only Cipher::read_root_state_ changes it.
+CRUCIBLE_PROCESS_WIDE inline constinit ::fixy::Atomic<std::uint64_t> next_open{std::uint64_t{1}};
+
+}  // namespace detail_store_open
 
 namespace {
 
@@ -87,14 +95,11 @@ template <class Call>
 // ReplaceOutcome::kept_entry, and the caller checks the entry.
 using EntryCommit = ::fixy::fs::atomicity::RenameAt2NoReplace;
 
-// Tells a person the one error of an EntryCommit that no later try repairs: the file
-// system of the store has no call that keeps an entry (DurableStep::keep of
-// fixy/os/Fs.h).  Each other error writes nothing.
-void report_no_keep_(::foundation::os::Errno error) noexcept {
-    if (error != ::foundation::os::Errno::eopnotsupp) return;
-    ::fixy::report(::fixy::Sink::Err,
-                   "[crucible] the file system of the Cipher store has neither RENAME_NOREPLACE nor hard links, so the "
-                   "store writes no object and no batch there: put the store on another file system\n");
+// True for the one fault of an EntryCommit that no later try repairs: the file system of
+// the store has no call that keeps an entry (DurableStep::keep of fixy/os/Fs.h).  Another
+// step can give the same errno, and then the reason is another one.
+[[nodiscard]] bool has_no_keep_(::fixy::fs::DurableFault const& fault) noexcept {
+    return fault.step == ::fixy::fs::DurableStep::keep;
 }
 
 // One name of an entry in a directory: a constant text with no slash.  The
@@ -412,47 +417,19 @@ struct IndexLine {
     return ::foundation::os::join_path<EntryPath::capacity>(::fixy::HexText<16>{hash}, ::fixy::TextLiteral{".cfed"});
 }
 
-// Conservative upper bound on the serialized size of a RegionNode.
-//
-// The four unconditional terms sum to 384 bytes, so the result is
-// positive by construction.  Stating that in the return type means a
-// refactor that drops the headroom or makes a header conditional trips
-// the mint's precondition here, instead of silently handing the caller
-// a zero-length buffer to serialize into.
-::fixy::Positive<std::size_t> estimate_serial_size(RegionNode const& region) {
-    size_t sz = 64;  // header
-    sz += 32;  // region fixed fields
-    sz += detail_ser::kRegionChecksumBytes;
-    for (const DagRef<MemoryPlan const>& plan : region.plan) {
-        sz += 64 + plan->num_slots() * sizeof(TensorSlot);
-    }
-    for (const TraceEntry& te : region.ops.view()) {
-        const size_t n_in = te.num_inputs();
-        const size_t n_out = te.num_outputs();
-        const size_t n_sca = te.num_scalar_args();
-        sz += 41;  // fixed per-op header, with the count of the tail
-        sz += (n_in + n_out) * sizeof(TensorMeta);
-        sz += n_sca * sizeof(int64_t);
-        sz += size_t{te.num_tail_scalars()} * (sizeof(int64_t) + 2);  // the tail
-        sz += (n_in + n_out) * sizeof(StorageSource);
-        sz += n_in * sizeof(uint32_t);  // input_slot_ids
-        sz += n_out * sizeof(uint32_t);  // output_slot_ids
-    }
-    return ::fixy::mint_refined<::fixy::positive>(sz + 256);  // headroom
-}
-
 }  // namespace
 
 // Each receiver of an open view below takes OpenView, the view on the erased
 // identity that mint_open_view gives.  The bodies are in this file and are not
 // templates, so no receiver can take the brand of a caller.
-ContentHash Cipher::store_(FileCtx const& file_ctx, OpenView const&, ContentAddressedRegionPayload payload) {
-    CRUCIBLE_LET_ELSE(held, payload.get(), ContentHash{});
+StoreResult Cipher::store_(FileCtx const& file_ctx, OpenView const&, ContentAddressedRegionPayload payload) {
+    CRUCIBLE_LET_ELSE(held, payload.get(), ::fixy::err(StoreError::no_payload));
     const RegionNode& region = *held;
     const ContentHash hash = region.content_hash;
-    if (!hash) return ContentHash{};
+    if (!hash) return ::fixy::err(StoreError::no_payload);
     // A child after a fork owns no store, so it writes nothing.
-    if (!root_lock_.is_of_this_process()) return ContentHash{};
+    if (!root_lock_.is_of_this_process()) return ::fixy::err(StoreError::forked_child);
+    const StoredObject stored{hash, open_id_};
 
     // The object is objects/<shard>/<leaf>.  The shard directory holds the
     // objects of one first byte of the hash, and it holds the rename of the
@@ -463,7 +440,7 @@ ContentHash Cipher::store_(FileCtx const& file_ctx, OpenView const&, ContentAddr
     const ::fixy::fs::DirectoryHandle shard_dir = with_file_ctx_(file_ctx, [&](auto ctx) {
         return open_durable_directory_at_(ctx, open_level_(ctx, root_directory_, "objects"), shard.c_text());
     });
-    if (!shard_dir.is_open()) return ContentHash{};
+    if (!shard_dir.is_open()) return ::fixy::err(StoreError::directory_failed);
 
     // An object of the hash that is there counts as durable only when it is
     // a sound image of the hash: a crash or a second writer can leave a cut
@@ -480,17 +457,30 @@ ContentHash Cipher::store_(FileCtx const& file_ctx, OpenView const&, ContentAddr
     const bool is_present = with_file_ctx_(file_ctx, [&](auto const& ctx) {
         return ::fixy::fs::has_entry_at(ctx, shard_dir.ref(), leaf.c_text()).value_or(false);
     });
-    if (is_present && with_file_ctx_(file_ctx, is_sound_and_flushed)) return hash;
+    if (is_present && with_file_ctx_(file_ctx, is_sound_and_flushed)) return stored;
 
-    const size_t cap = estimate_serial_size(region).value();
-    auto [n, image] = ::fixy::with_mut(
-        ::fixy::mint_heap_array(
-            allocation_, ::fixy::HeapCount<std::byte>::expect_fits(cap, "the serial size of a region fits a layout"),
-            std::byte{0}),
-        [&region](auto run) noexcept { return serialize_region(::fixy::to(region), std::move(run)); });
-    if (n == 0) return ContentHash{};
-    const ::fixy::View<const std::byte> written =
-        image.view().window(0, n).expect("the writer writes inside its image");
+    // A commit of a StoredObject must give a head that loads.  So the store writes no region
+    // that no load takes: an image past the bound of a load, more ops than a load takes, or
+    // a hash that is not the fold of the load.  The two walks of these checks stand on the
+    // path of a write alone, because the store that wrote an object made them.  The build of
+    // a region in the background pipeline holds the other claims that a load checks, and the
+    // store does not check them for a region that a caller made by hand.
+    const ::fixy::ByteCount image_size = region_image_size(region);
+    if (image_size.raw() > MAX_OBJECT_BYTES || region.num_ops() > CDAG_MAX_OPS) {
+        return ::fixy::err(StoreError::unloadable_size);
+    }
+    if (loadable_content_hash(region.ops.view(), region.numerics) != ::fixy::some(hash)) {
+        return ::fixy::err(StoreError::unloadable_hash);
+    }
+
+    auto [written_bytes, image] =
+        ::fixy::with_mut(::fixy::mint_heap_array(allocation_,
+                                                 ::fixy::HeapCount<std::byte>::expect_fits(
+                                                     image_size.raw(), "the image of a region fits a layout"),
+                                                 std::byte{0}),
+                         [&region](auto run) noexcept { return serialize_region(::fixy::to(region), std::move(run)); });
+    CRUCIBLE_FATAL_INVARIANT(written_bytes == image_size.raw());
+    const ::fixy::View<const std::byte> written = image.view();
 
     // The write puts the image in a temporary file of this writer in the
     // shard, flushes its bytes, renames it onto the object, and syncs the
@@ -500,47 +490,44 @@ ContentHash Cipher::store_(FileCtx const& file_ctx, OpenView const&, ContentAddr
     // writer made in the meantime: a sound one counts as durable, and a
     // damaged one takes the image of this writer.  A damaged object that was
     // there before takes it at once.
-    using Placed = ::fixy::Result<::fixy::fs::ReplaceOutcome, ::foundation::os::Errno>;
+    using Placed = ::fixy::Result<::fixy::fs::ReplaceOutcome, StoreError>;
     const auto replace_object = [&]() -> Placed {
         return with_file_ctx_(file_ctx, [&](auto const& ctx) -> Placed {
             return ::fixy::fs::replace_file_at<::fixy::fs::atomicity::Rename>(ctx, proc_root_.ref(), shard_dir.ref(),
                                                                               leaf.c_text(), written)
-                .map([](::fixy::Unit) noexcept { return ::fixy::fs::ReplaceOutcome::written; });
+                .map([](::fixy::Unit) noexcept { return ::fixy::fs::ReplaceOutcome::written; })
+                .map_err([](::foundation::os::Errno) noexcept { return StoreError::write_failed; });
         });
     };
     const auto place_object = [&]() -> Placed {
         return with_file_ctx_(file_ctx, [&](auto const& ctx) -> Placed {
             return ::fixy::fs::replace_file_at<EntryCommit>(ctx, proc_root_.ref(), shard_dir.ref(), leaf.c_text(),
-                                                            written);
+                                                            written)
+                .map_err([](::fixy::fs::DurableFault fault) noexcept {
+                    return has_no_keep_(fault) ? StoreError::no_keep_commit : StoreError::write_failed;
+                });
         });
     };
-    const Placed placed = is_present ? replace_object() : place_object();
-    const bool is_kept = placed.is_ok_and([](::fixy::fs::ReplaceOutcome const& place) noexcept {
-        return place == ::fixy::fs::ReplaceOutcome::kept_entry;
-    });
-    if (is_kept && with_file_ctx_(file_ctx, is_sound_and_flushed)) return hash;
-    const bool is_stored = is_kept ? replace_object().is_ok() : placed.is_ok();
-    if (!is_stored) {
-        for (const ::foundation::os::Errno error : placed.err()) {
-            report_no_keep_(error);
-        }
-        return ContentHash{};
+    CRUCIBLE_TRY(placed, is_present ? replace_object() : place_object());
+    if (placed == ::fixy::fs::ReplaceOutcome::kept_entry) {
+        if (with_file_ctx_(file_ctx, is_sound_and_flushed)) return stored;
+        CRUCIBLE_TRY(_, replace_object());
     }
 
     remember_cached_bytes(hash, written);
-    return hash;
+    return stored;
 }
 
-::fixy::cipher_tier::Hot<ContentHash> Cipher::publish_hot(OpenView const&,
+::fixy::cipher_tier::Hot<StoreResult> Cipher::publish_hot(OpenView const&,
                                                           ContentAddressedRegionPayload /*payload*/) noexcept {
-    return cipher::mint_promote<::fixy::CipherTierTag_v::Cold, ::fixy::CipherTierTag_v::Hot>(
-        ::fixy::mint_band<::fixy::cipher_tier::Cold<ContentHash>>(ContentHash{}));
+    return ::fixy::mint_band<::fixy::cipher_tier::Hot<StoreResult>>(
+        StoreResult{::fixy::err(StoreError::tier_not_built)});
 }
 
-::fixy::cipher_tier::Cold<ContentHash> Cipher::publish_cold(OpenView const&,
+::fixy::cipher_tier::Cold<StoreResult> Cipher::publish_cold(OpenView const&,
                                                             ContentAddressedRegionPayload /*payload*/) noexcept {
-    return cipher::mint_demote<::fixy::CipherTierTag_v::Hot, ::fixy::CipherTierTag_v::Cold>(
-        ::fixy::mint_band<::fixy::cipher_tier::Hot<ContentHash>>(ContentHash{}));
+    return ::fixy::mint_band<::fixy::cipher_tier::Cold<StoreResult>>(
+        StoreResult{::fixy::err(StoreError::tier_not_built)});
 }
 
 Cipher::LoadResult Cipher::load_content_addressed_(FileCtx const& file_ctx, OpenView const&,
@@ -774,18 +761,14 @@ Cipher::PersistResult Cipher::persist_session_events_(FileCtx const& file_ctx, O
         if (is_batch_present) {
             CRUCIBLE_TRY(_, check_stored_batch());
         } else {
-            using Placed = ::fixy::Result<::fixy::fs::ReplaceOutcome, ::foundation::os::Errno>;
-            const Placed placed =
-                ::fixy::fs::replace_file_at<EntryCommit>(ctx, proc_root_.ref(), session_dir.ref(), batch.c_text(),
-                                                         ::fixy::View<std::byte const>{encoded.view()});
-            for (const ::foundation::os::Errno error : placed.err()) {
-                report_no_keep_(error);
-                return ::fixy::err(PersistRefusal::batch_write_failed);
-            }
-            const bool is_kept = placed.is_ok_and([](::fixy::fs::ReplaceOutcome const& place) noexcept {
-                return place == ::fixy::fs::ReplaceOutcome::kept_entry;
-            });
-            if (is_kept) {
+            CRUCIBLE_TRY(placed, ::fixy::fs::replace_file_at<EntryCommit>(ctx, proc_root_.ref(), session_dir.ref(),
+                                                                          batch.c_text(),
+                                                                          ::fixy::View<std::byte const>{encoded.view()})
+                                     .map_err([](::fixy::fs::DurableFault fault) noexcept {
+                                         return has_no_keep_(fault) ? PersistRefusal::no_keep_commit
+                                                                    : PersistRefusal::batch_write_failed;
+                                     }));
+            if (placed == ::fixy::fs::ReplaceOutcome::kept_entry) {
                 CRUCIBLE_TRY(_, check_stored_batch());
             }
         }
@@ -1243,8 +1226,9 @@ ContentHash Cipher::latest_committed_head() const noexcept {
     return ContentHash{};
 }
 
-Cipher::CommitResult Cipher::advance_head(FileCtx const& file_ctx, OpenView const&, ContentHash content_hash,
+Cipher::CommitResult Cipher::advance_head(FileCtx const& file_ctx, OpenView const&, StoredObject object,
                                           ::fixy::session::StepId step_id) {
+    const ContentHash content_hash = object.hash();
     // Weakly increasing, not strictly: duplicate step ids are accepted
     // at this gate.  The strict consecutive-by-one check belongs to the
     // session-event batch invariant, not to the head log.  The log of an
@@ -1254,6 +1238,9 @@ Cipher::CommitResult Cipher::advance_head(FileCtx const& file_ctx, OpenView cons
     // commit that this function makes loads again.
     if (!root_lock_.is_of_this_process()) {
         return ::fixy::err(CommitError::forked_child);
+    }
+    if (object.open_ != open_id_) {
+        return ::fixy::err(CommitError::object_of_another_store);
     }
     if (step_id.raw() > MAX_COMMIT_STEP) {
         return ::fixy::err(CommitError::step_above_limit);
@@ -1455,6 +1442,9 @@ Cipher::CommitResult Cipher::advance_head(FileCtx const& file_ctx, OpenView cons
             return ::fixy::TextView{"the store holds a batch file of the hash with different bytes"};
         case PersistRefusal::batch_write_failed:
             return ::fixy::TextView{"the write or the flush of the batch file fails"};
+        case PersistRefusal::no_keep_commit:
+            return ::fixy::TextView{"the file system of the store has neither RENAME_NOREPLACE nor hard links, so the "
+                                    "store writes no batch there: put the store on another file system"};
         case PersistRefusal::index_append_failed:
             return ::fixy::TextView{"the append or the flush of the index line fails"};
         case PersistRefusal::index_poisoned:
@@ -1594,6 +1584,8 @@ Cipher::open_proc_root_(FileCtx const& file_ctx, ::foundation::os::RootSetRef co
 
 ::fixy::Result<::fixy::Unit, Cipher::OpenRefusal> Cipher::read_root_state_(FileCtx const& file_ctx,
                                                                            ::foundation::effects::Alloc allocation) {
+    open_id_ = StoreOpenId{detail_store_open::next_open.fetch_add_acq_rel(std::uint64_t{1})};
+
     // The open makes objects when it is missing and syncs the root, which
     // holds it.  A store opens objects again, so a failure here shows in
     // the first store.

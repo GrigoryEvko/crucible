@@ -83,10 +83,20 @@ static void make_store_directory(::fixy::fs::TemporaryDirectory const& scratch, 
     static_cast<void>(::fixy::fs::make_directory_at(store_ctx(), scratch.ref(), name).is_ok());
 }
 
+// An object of cipher with hash, which no store wrote.
+[[nodiscard]] static crucible::StoredObject object_of(Cipher const& cipher, ContentHash hash) {
+    return cipher.mint_test_stored_object(store_ctx(), hash);
+}
+
+// True when a commit of a Cipher takes an Object.
+template <typename Store, typename Object>
+concept CommitTakes = requires(Store& cipher, ::fixy::TestRunnerCtx const& ctx, Cipher::OpenView const& view,
+                               Object object) { cipher.record_event(ctx, view, object, StepId{1u}); };
+
 // Records one event and requires that the commit happened.
 template <typename Ctx>
 static void record(Cipher& cipher, Ctx const& ctx, Cipher::OpenView const& view, ContentHash hash, StepId step) {
-    const auto recorded = cipher.record_event(ctx, view, hash, step);
+    const auto recorded = cipher.record_event(ctx, view, object_of(cipher, hash), step);
     CRUCIBLE_TEST_ASSERT(kTest, recorded.is_ok() && "record_event must commit when the writes pass");
 }
 
@@ -262,9 +272,12 @@ static void test_t02_subrow_accepted_shapes() {
     // no Nondet.
     using StoreOnly = decltype(store_ctx().in_row<Required>());
     static_assert(crucible::CtxFitsCipherPersistence<StoreOnly>);
-    static_assert(requires(Cipher& cipher, StoreOnly const& ctx, Cipher::OpenView const& view) {
-        cipher.record_event(ctx, view, ContentHash{1u}, StepId{1u});
-    });
+    static_assert(requires(Cipher& cipher, StoreOnly const& ctx, Cipher::OpenView const& view,
+                           crucible::StoredObject object) { cipher.record_event(ctx, view, object, StepId{1u}); });
+
+    // A commit names an object that a store wrote, and no number.
+    static_assert(CommitTakes<Cipher, crucible::StoredObject>);
+    static_assert(!CommitTakes<Cipher, ContentHash>);
 
     ::fixy::check::pass(kTest, "  T02 subrow_accepted_shapes:              PASSED\n");
 }
@@ -438,14 +451,16 @@ static void test_t10_api_surface_pinned(::fixy::fs::TemporaryDirectory const& sc
     auto view = cipher.mint_open_view(store_ctx());
 
     using Ctx = ::fixy::TestRunnerCtx;
-    using Result = decltype(cipher.record_event(std::declval<Ctx const&>(), view, ContentHash{1u}, StepId{1u}));
+    using Result = decltype(cipher.record_event(std::declval<Ctx const&>(), view,
+                                                std::declval<crucible::StoredObject>(), StepId{1u}));
     static_assert(std::is_same_v<Result, ::fixy::Result<::fixy::Unit, Cipher::CommitError>>);
 
     // A context, the view and two runtime arguments.
     static_assert(std::is_invocable_r_v<::fixy::Result<::fixy::Unit, Cipher::CommitError>,
-                                        decltype([](Cipher& c, Ctx const& ctx, Cipher::OpenView const& v, ContentHash h,
-                                                    StepId s) { return c.record_event(ctx, v, h, s); }),
-                                        Cipher&, Ctx const&, Cipher::OpenView const&, ContentHash, StepId>);
+                                        decltype([](Cipher& c, Ctx const& ctx, Cipher::OpenView const& v,
+                                                    crucible::StoredObject object,
+                                                    StepId s) { return c.record_event(ctx, v, object, s); }),
+                                        Cipher&, Ctx const&, Cipher::OpenView const&, crucible::StoredObject, StepId>);
 
     record(cipher, store_ctx(), view, ContentHash{42u}, StepId{0u});
     CRUCIBLE_TEST_ASSERT(kTest, cipher.head() == ContentHash{42u});
@@ -574,8 +589,9 @@ static void test_t15_no_place_after_the_ceiling(::fixy::fs::TemporaryDirectory c
     auto cipher = open_store(scratch, "t15");
     const auto view = cipher.mint_open_view(store_ctx());
     CRUCIBLE_TEST_ASSERT(kTest, cipher.head() == ContentHash{0x6002u} && "the commit at the ceiling loads again");
-    CRUCIBLE_TEST_ASSERT(kTest, failure_of(cipher.record_event(store_ctx(), view, ContentHash{0x6003u}, StepId{3u}))
-                                    == Cipher::CommitError::order_exhausted);
+    CRUCIBLE_TEST_ASSERT(
+        kTest, failure_of(cipher.record_event(store_ctx(), view, object_of(cipher, ContentHash{0x6003u}), StepId{3u}))
+                   == Cipher::CommitError::order_exhausted);
     CRUCIBLE_TEST_ASSERT(kTest, cipher.head() == ContentHash{0x6002u});
     const ::fixy::HeapText log = log_text_of(cipher);
     CRUCIBLE_TEST_ASSERT(kTest, log.view()
@@ -842,8 +858,9 @@ static void test_failed_log_append_moves_no_head(::fixy::fs::TemporaryDirectory 
         {
             const ::fixy::fs::WriteFaultScope fault = ::fixy::fs::WriteFaultScope::arm(
                 kTest, ::foundation::core::ByteCount{0}, ::fixy::fs::WriteFailure::no_space);
-            CRUCIBLE_TEST_ASSERT(kTest, failure_of(cipher.record_event(store_ctx(), view, kHash, StepId{kStep}))
-                                            == Cipher::CommitError::log_append);
+            CRUCIBLE_TEST_ASSERT(
+                kTest, failure_of(cipher.record_event(store_ctx(), view, object_of(cipher, kHash), StepId{kStep}))
+                           == Cipher::CommitError::log_append);
         }
         CRUCIBLE_TEST_ASSERT(kTest, cipher.head() == ContentHash{});
         CRUCIBLE_TEST_ASSERT(kTest, cipher.hash_at_step(view, StepId{kStep}) == ContentHash{});
@@ -887,9 +904,9 @@ static void test_failed_log_append_cuts_back(::fixy::fs::TemporaryDirectory cons
         {
             const ::fixy::fs::WriteFaultScope fault = ::fixy::fs::WriteFaultScope::arm(
                 kTest, ::foundation::core::ByteCount{5}, ::fixy::fs::WriteFailure::no_space);
-            CRUCIBLE_TEST_ASSERT(kTest,
-                                 failure_of(cipher.record_event(store_ctx(), view, ContentHash{0xA002u}, StepId{2u}))
-                                     == Cipher::CommitError::log_append);
+            CRUCIBLE_TEST_ASSERT(kTest, failure_of(cipher.record_event(
+                                            store_ctx(), view, object_of(cipher, ContentHash{0xA002u}), StepId{2u}))
+                                            == Cipher::CommitError::log_append);
         }
         const ::fixy::HeapText after = log_text_of(cipher);
         CRUCIBLE_TEST_ASSERT(kTest, after.view() == before.view() && "the failed append leaves no part of its line");
@@ -916,11 +933,12 @@ static void test_failed_log_sync_poisons_the_log(::fixy::fs::TemporaryDirectory 
         record(cipher, store_ctx(), view, ContentHash{0xB001u}, StepId{1u});
         {
             const ::fixy::fs::SyncFaultScope fault = ::fixy::fs::SyncFaultScope::arm(kTest);
-            CRUCIBLE_TEST_ASSERT(kTest,
-                                 failure_of(cipher.record_event(store_ctx(), view, ContentHash{0xB002u}, StepId{2u}))
-                                     == Cipher::CommitError::log_append);
+            CRUCIBLE_TEST_ASSERT(kTest, failure_of(cipher.record_event(
+                                            store_ctx(), view, object_of(cipher, ContentHash{0xB002u}), StepId{2u}))
+                                            == Cipher::CommitError::log_append);
         }
-        CRUCIBLE_TEST_ASSERT(kTest, failure_of(cipher.record_event(store_ctx(), view, ContentHash{0xB003u}, StepId{3u}))
+        CRUCIBLE_TEST_ASSERT(kTest, failure_of(cipher.record_event(store_ctx(), view,
+                                                                   object_of(cipher, ContentHash{0xB003u}), StepId{3u}))
                                         == Cipher::CommitError::log_poisoned);
         CRUCIBLE_TEST_ASSERT(kTest, cipher.head() == ContentHash{0xB001u});
     }
@@ -950,9 +968,9 @@ static void test_failed_head_write_keeps_the_old_head(::fixy::fs::TemporaryDirec
             const ::fixy::fs::WriteFaultScope fault = ::fixy::fs::WriteFaultScope::arm(
                 kTest, ::foundation::core::ByteCount{kSecondRecord.size() + ::fixy::fs::kFrameOverheadBytes + 5},
                 ::fixy::fs::WriteFailure::no_space);
-            CRUCIBLE_TEST_ASSERT(kTest,
-                                 failure_of(cipher.record_event(store_ctx(), view, ContentHash{0xB002u}, StepId{2u}))
-                                     == Cipher::CommitError::head_write);
+            CRUCIBLE_TEST_ASSERT(kTest, failure_of(cipher.record_event(
+                                            store_ctx(), view, object_of(cipher, ContentHash{0xB002u}), StepId{2u}))
+                                            == Cipher::CommitError::head_write);
         }
         CRUCIBLE_TEST_ASSERT(kTest, holds_text(scratch, "head_fault/HEAD", "000000000000b001\n")
                                         && "the failed write keeps the old HEAD whole");
@@ -984,8 +1002,9 @@ static void test_failed_head_write_keeps_the_logged_commit(::fixy::fs::Temporary
         CRUCIBLE_TEST_ASSERT(kTest, ::fixy::fs::unlink_at(store_ctx(), root.ref(), "HEAD").is_ok()
                                         && ::fixy::fs::make_directory_at(store_ctx(), root.ref(), "HEAD").is_ok());
 
-        CRUCIBLE_TEST_ASSERT(kTest, failure_of(cipher.record_event(store_ctx(), view, kSecond, StepId{2u}))
-                                        == Cipher::CommitError::head_write);
+        CRUCIBLE_TEST_ASSERT(kTest,
+                             failure_of(cipher.record_event(store_ctx(), view, object_of(cipher, kSecond), StepId{2u}))
+                                 == Cipher::CommitError::head_write);
         CRUCIBLE_TEST_ASSERT(kTest, !::fixy::fs::has_entry_at(store_ctx(), root.ref(), "HEAD.tmp-00").value_or(true)
                                         && "a failed HEAD write removes its temporary file");
         CRUCIBLE_TEST_ASSERT(kTest, cipher.head() == kSecond);

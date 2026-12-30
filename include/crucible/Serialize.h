@@ -261,6 +261,28 @@ struct Writer {
     }
 };
 
+// The writer of no image: it takes the calls of a Writer and counts the bytes that they
+// write.  So the body of an image gives its size before a caller has storage for it.
+struct SizeCounter {
+    size_t pos = 0;
+
+    // An enumerator has the size of its underlying integer, and a bool takes one byte.
+    template <typename T>
+    constexpr void w(T /*value*/) noexcept {
+        pos += sizeof(T);
+    }
+
+    template <size_t N>
+    constexpr void write_zero_pad() noexcept {
+        pos += N;
+    }
+
+    template <::fixy::Encodable T>
+    constexpr void write_image(T const& /*value*/) noexcept {
+        pos += ::fixy::encoded_size_v<T>;
+    }
+};
+
 // The reader of an image.  It reads each value from its bytes, the low byte
 // first, as the writer laid them out on a little-endian host.  A read past
 // the end of the image records the reason truncated and gives zero, and the
@@ -441,8 +463,8 @@ struct Reader {
 // The data pointer, the storage generation and the hash of the grad_fn are
 // local parts of a TensorMeta, so the image holds no byte of them, and no
 // image can carry an address or an identity of one process to another.
-template <class Brand, std::size_t Extent>
-inline void write_meta(Writer<Brand, Extent>& w, const TensorMeta& m) {
+template <class Sink>
+inline void write_meta(Sink& w, const TensorMeta& m) {
     w.write_image(m);
 }
 
@@ -478,9 +500,8 @@ inline constexpr size_t kScalarTailSlotWireBytes = sizeof(int64_t) + 2;
 // The zero bytes between the node kind and the merkle hash of a header.
 inline constexpr size_t kHeaderPadBytes = 7;
 
-template <class Brand, std::size_t Extent>
-inline void write_header(Writer<Brand, Extent>& w, TraceNodeKind kind, MerkleHash merkle_hash,
-                         ContentHash content_hash) {
+template <class Sink>
+inline void write_header(Sink& w, TraceNodeKind kind, MerkleHash merkle_hash, ContentHash content_hash) {
     w.w(CDAG_MAGIC);
     w.w(CDAG_VERSION.value());
     w.w(std::to_underlying(kind));
@@ -596,14 +617,10 @@ concept SerializedNode = std::same_as<std::remove_const_t<Node>, Kind>;
 
 namespace detail_ser {
 
-// The body of serialize_region.  It takes the ViewMut of the frame, so it is
-// a template on the brand of the frame, and each frame of a caller makes one
-// copy of it.
-template <class Brand, std::size_t Extent>
-CRUCIBLE_COLD [[nodiscard]] inline size_t write_region_image(const RegionNode& region,
-                                                             ::fixy::ViewMut<std::byte, Brand, Extent> image) {
-    Writer<Brand, Extent> w{.image = std::move(image)};
-
+// Each byte of the image of region before its checksum, into the sink w: a Writer or a
+// SizeCounter.
+template <class Sink>
+CRUCIBLE_INLINE void write_region_body(Sink& w, const RegionNode& region) {
     write_header(w, TraceNodeKind::REGION, region.merkle_hash, region.content_hash);
 
     w.w(region.num_ops());
@@ -686,6 +703,16 @@ CRUCIBLE_COLD [[nodiscard]] inline size_t write_region_image(const RegionNode& r
             w.w(slot_id.raw());
         }
     }
+}
+
+// The body of serialize_region.  It takes the ViewMut of the frame, so it is
+// a template on the brand of the frame, and each frame of a caller makes one
+// copy of it.
+template <class Brand, std::size_t Extent>
+CRUCIBLE_COLD [[nodiscard]] inline size_t write_region_image(const RegionNode& region,
+                                                             ::fixy::ViewMut<std::byte, Brand, Extent> image) {
+    Writer<Brand, Extent> w{.image = std::move(image)};
+    write_region_body(w, region);
 
     // The checksum of each byte before it is the last field (the checksum of
     // a region image).
@@ -744,6 +771,26 @@ template <class Region, ::foundation::brand::IsBrand Brand, class ImageBrand, st
     return detail_ser::write_region_image(*node, std::move(image));
 }
 
+// The bytes that serialize_region writes for region.  Complexity: linear in the ops,
+// the arrays of the ops and the slots of the plan.
+CRUCIBLE_COLD [[nodiscard]] inline ::fixy::ByteCount region_image_size(const RegionNode& region) {
+    detail_ser::SizeCounter counter{};
+    detail_ser::write_region_body(counter, region);
+    return ::fixy::ByteCount{counter.pos + detail_ser::kRegionChecksumBytes};
+}
+
+// The content hash that the load of an image folds over ops, for a region that states
+// the numerics hash numerics: the fold of the background pipeline under that policy, or
+// the fold of make_region with no recipe when the hash is zero.  It gives none for the
+// sentinel, which names no policy.  A region hashed under a recipe has another hash,
+// because its image does not carry the recipe.  Complexity: linear in the ops.
+[[nodiscard]] inline ::fixy::Option<ContentHash> loadable_content_hash(::fixy::View<const TraceEntry> ops,
+                                                                       NumericsHash numerics) noexcept {
+    if (numerics.is_sentinel()) return ::fixy::none;
+    if (!::foundation::decide::is_non_zero(numerics)) return ::fixy::some(compute_content_hash(ops));
+    return ::fixy::some(compute_content_hash(ops, ::fixy::mint_refined<foldable_hash>(numerics)));
+}
+
 namespace detail_ser {
 
 // The load of deserialize_region below, in one frame on its arena: the node,
@@ -766,13 +813,6 @@ read_region_(::foundation::effects::Alloc a, ::fixy::View<const std::byte> image
     if (numerics.is_sentinel()) [[unlikely]] {
         return ::fixy::err(r.reason_or(LoadError::content_hash_mismatch));
     }
-    // The policy of the fold: no policy for the hash zero, and the hash as a
-    // FoldableNumericsHash for each other value.  The test above refuses the
-    // sentinel, so the mint holds for each value that reaches it.
-    const ::fixy::Option<FoldableNumericsHash> policy =
-        ::foundation::decide::is_non_zero(numerics)
-            ? ::fixy::Option<FoldableNumericsHash>::some(::fixy::mint_refined<foldable_hash>(numerics))
-            : ::fixy::Option<FoldableNumericsHash>{};
     // RegionNode::set_measured_ms keeps the time finite and not negative.
     // The comparison also refuses a NaN.
     const float measured_ms =
@@ -1074,15 +1114,7 @@ read_region_(::foundation::effects::Alloc a, ::fixy::View<const std::byte> image
     // so the loader folds the operations again and refuses a region whose
     // stated hash is not the hash of its operations.  A peer that could state
     // any hash could make this region take the kernels of another one.
-    //
-    // The fold is the one of the background pipeline under the numerics hash
-    // of the image, or the one make_region uses with no recipe when the hash
-    // is zero.  A region hashed under a recipe is refused here, because the
-    // image does not carry the recipe and the loader cannot fold it.
-    const ContentHash folded =
-        policy.match([ops](FoldableNumericsHash run) noexcept { return compute_content_hash(ops, run); },
-                     [ops]() noexcept { return compute_content_hash(ops); });
-    if (folded != hdr.content_hash) [[unlikely]] {
+    if (loadable_content_hash(ops, numerics) != ::fixy::some(hdr.content_hash)) [[unlikely]] {
         return ::fixy::err(LoadError::content_hash_mismatch);
     }
     // make_region sets the first schema from the operations, so the field is

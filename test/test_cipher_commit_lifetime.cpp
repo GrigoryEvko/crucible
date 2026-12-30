@@ -14,6 +14,7 @@
 // rejected directions are both pinned.
 
 #include "cipher_root.h"
+#include "cipher_stored.h"
 
 #include <crucible/Cipher.h>
 #include <crucible/MerkleDag.h>
@@ -52,6 +53,8 @@ using crucible::DagArena;
 
 using crucible::Cipher;
 using crucible::ContentHash;
+using crucible::StoreResult;
+using crucible::test::hash_of_stored;
 using crucible::RegionNode;
 using ::fixy::CipherTierTag_v;
 using ::fixy::Lifetime_v;
@@ -136,8 +139,8 @@ static void test_commit_per_fleet_type_identity() {
     auto wrapped = pinned<Lifetime_v::PER_FLEET>(region);
 
     using Got = decltype(c.commit_per_fleet(c.mint_open_view(store_ctx()), std::declval<decltype(wrapped)&&>()));
-    using Want = Cold<ContentHash>;
-    static_assert(std::is_same_v<Got, Want>, "commit_per_fleet must return CipherTier<Cold, ContentHash>");
+    using Want = Cold<StoreResult>;
+    static_assert(std::is_same_v<Got, Want>, "commit_per_fleet must return CipherTier<Cold, StoreResult>");
     static_assert(::fixy::band_tier_v<Got> == CipherTierTag_v::Cold);
 
     auto result = c.commit_per_fleet(c.mint_open_view(store_ctx()), pinned<Lifetime_v::PER_FLEET>(region));
@@ -154,13 +157,13 @@ static void test_commit_per_program_type_identity() {
 
     using Got =
         decltype(c.commit_per_program(store_ctx(), c.mint_open_view(store_ctx()), std::declval<decltype(wrapped)&&>()));
-    using Want = Warm<ContentHash>;
-    static_assert(std::is_same_v<Got, Want>, "commit_per_program must return CipherTier<Warm, ContentHash>");
+    using Want = Warm<StoreResult>;
+    static_assert(std::is_same_v<Got, Want>, "commit_per_program must return CipherTier<Warm, StoreResult>");
     static_assert(::fixy::band_tier_v<Got> == CipherTierTag_v::Warm);
 
     auto result =
         c.commit_per_program(store_ctx(), c.mint_open_view(store_ctx()), pinned<Lifetime_v::PER_PROGRAM>(region));
-    ContentHash hash = std::move(result).consume();
+    ContentHash hash = hash_of_stored(std::move(result).consume());
     // Warm is the tier with a real store behind it, so a hash comes back.
     CRUCIBLE_TEST_ASSERT(kTest, static_cast<bool>(hash));
 }
@@ -174,8 +177,8 @@ static void test_commit_per_request_type_identity() {
     auto wrapped = pinned<Lifetime_v::PER_REQUEST>(region);
 
     using Got = decltype(c.commit_per_request(c.mint_open_view(store_ctx()), std::declval<decltype(wrapped)&&>()));
-    using Want = Hot<ContentHash>;
-    static_assert(std::is_same_v<Got, Want>, "commit_per_request must return CipherTier<Hot, ContentHash>");
+    using Want = Hot<StoreResult>;
+    static_assert(std::is_same_v<Got, Want>, "commit_per_request must return CipherTier<Hot, StoreResult>");
     static_assert(::fixy::band_tier_v<Got> == CipherTierTag_v::Hot);
 }
 
@@ -189,7 +192,7 @@ static void test_fleet_satisfies_request() {
 
     auto result = c.commit_per_request(c.mint_open_view(store_ctx()), std::move(fleet_wrapped));
     using Got = decltype(result);
-    static_assert(std::is_same_v<Got, Hot<ContentHash>>,
+    static_assert(std::is_same_v<Got, Hot<StoreResult>>,
                   "commit_per_request always returns Hot, regardless of input scope");
     (void)std::move(result).consume();
 }
@@ -203,8 +206,8 @@ static void test_fleet_satisfies_program() {
     auto fleet_wrapped = pinned<Lifetime_v::PER_FLEET>(region);
 
     auto result = c.commit_per_program(store_ctx(), c.mint_open_view(store_ctx()), std::move(fleet_wrapped));
-    static_assert(std::is_same_v<decltype(result), Warm<ContentHash>>);
-    ContentHash hash = std::move(result).consume();
+    static_assert(std::is_same_v<decltype(result), Warm<StoreResult>>);
+    ContentHash hash = hash_of_stored(std::move(result).consume());
     CRUCIBLE_TEST_ASSERT(kTest, static_cast<bool>(hash));
 }
 
@@ -217,7 +220,7 @@ static void test_program_satisfies_request() {
     auto program_wrapped = pinned<Lifetime_v::PER_PROGRAM>(region);
 
     auto result = c.commit_per_request(c.mint_open_view(store_ctx()), std::move(program_wrapped));
-    static_assert(std::is_same_v<decltype(result), Hot<ContentHash>>);
+    static_assert(std::is_same_v<decltype(result), Hot<StoreResult>>);
     (void)std::move(result).consume();
 }
 
@@ -229,8 +232,8 @@ static void test_program_self_match() {
 
     auto wrapped = pinned<Lifetime_v::PER_PROGRAM>(region);
     auto result = c.commit_per_program(store_ctx(), c.mint_open_view(store_ctx()), std::move(wrapped));
-    static_assert(std::is_same_v<decltype(result), Warm<ContentHash>>);
-    ContentHash hash = std::move(result).consume();
+    static_assert(std::is_same_v<decltype(result), Warm<StoreResult>>);
+    ContentHash hash = hash_of_stored(std::move(result).consume());
     CRUCIBLE_TEST_ASSERT(kTest, static_cast<bool>(hash));
 }
 
@@ -246,12 +249,12 @@ static void test_single_open_view_type_identity() {
     auto w_request = pinned<Lifetime_v::PER_REQUEST>(region);
 
     static_assert(
-        std::is_same_v<decltype(c.commit_per_fleet(view, std::declval<decltype(w_fleet)&&>())), Cold<ContentHash>>);
+        std::is_same_v<decltype(c.commit_per_fleet(view, std::declval<decltype(w_fleet)&&>())), Cold<StoreResult>>);
     static_assert(
         std::is_same_v<decltype(c.commit_per_program(store_ctx(), view, std::declval<decltype(w_program)&&>())),
-                       Warm<ContentHash>>);
+                       Warm<StoreResult>>);
     static_assert(
-        std::is_same_v<decltype(c.commit_per_request(view, std::declval<decltype(w_request)&&>())), Hot<ContentHash>>);
+        std::is_same_v<decltype(c.commit_per_request(view, std::declval<decltype(w_request)&&>())), Hot<StoreResult>>);
 }
 
 static void test_round_trip_via_program_commit() {
@@ -264,7 +267,7 @@ static void test_round_trip_via_program_commit() {
 
     auto wrapped = pinned<Lifetime_v::PER_PROGRAM>(region);
     auto result = c.commit_per_program(store_ctx(), view, std::move(wrapped));
-    ContentHash written = std::move(result).consume();
+    ContentHash written = hash_of_stored(std::move(result).consume());
     CRUCIBLE_TEST_ASSERT(kTest, written == original_hash);
 
     ::fixy::BumpArena<DagArena> loader_arena = ::fixy::mint_bump_arena<DagArena>(kArenaBlock);
@@ -320,7 +323,7 @@ static void test_per_request_cannot_satisfy_per_program() {
 static void test_non_opaque_lifetime_rejected() {
     static_assert(!::fixy::is_band_of_v<::fixy::LifetimeLattice, int>);
     static_assert(!::fixy::is_band_of_v<::fixy::LifetimeLattice, ContentHash>);
-    static_assert(!::fixy::is_band_of_v<::fixy::LifetimeLattice, Cold<ContentHash>>);
+    static_assert(!::fixy::is_band_of_v<::fixy::LifetimeLattice, Cold<StoreResult>>);
     static_assert(::fixy::is_band_of_v<::fixy::LifetimeLattice, OpaqueLifetime<Lifetime_v::PER_FLEET, ContentHash>>);
     static_assert(!crucible::cipher::LifetimePinnedRegion<RegionRef, Lifetime_v::PER_REQUEST>);
     static_assert(!crucible::cipher::LifetimePinnedRegion<Cold<RegionRef>, Lifetime_v::PER_REQUEST>);
@@ -351,7 +354,7 @@ static void test_relax_down_then_commit_per_request() {
     static_assert(std::is_same_v<decltype(request), OpaqueLifetime<Lifetime_v::PER_REQUEST, RegionRef>>);
 
     auto result = c.commit_per_request(c.mint_open_view(store_ctx()), std::move(request));
-    static_assert(std::is_same_v<decltype(result), Hot<ContentHash>>);
+    static_assert(std::is_same_v<decltype(result), Hot<StoreResult>>);
     (void)std::move(result).consume();
 }
 
@@ -386,11 +389,11 @@ static void test_idempotent_commit_per_program() {
 
     auto first =
         c.commit_per_program(store_ctx(), c.mint_open_view(store_ctx()), pinned<Lifetime_v::PER_PROGRAM>(region));
-    ContentHash first_hash = std::move(first).consume();
+    ContentHash first_hash = hash_of_stored(std::move(first).consume());
 
     auto second =
         c.commit_per_program(store_ctx(), c.mint_open_view(store_ctx()), pinned<Lifetime_v::PER_PROGRAM>(region));
-    ContentHash second_hash = std::move(second).consume();
+    ContentHash second_hash = hash_of_stored(std::move(second).consume());
 
     CRUCIBLE_TEST_ASSERT(kTest, first_hash == second_hash);
     CRUCIBLE_TEST_ASSERT(kTest, static_cast<bool>(first_hash));
@@ -424,10 +427,10 @@ static void test_api_completeness_matrix() {
     using PF = OpaqueLifetime<Lifetime_v::PER_FLEET, RegionRef>;
     auto view = c.mint_open_view(store_ctx());
 
-    static_assert(std::is_same_v<decltype(c.commit_per_request(view, std::declval<PR&&>())), Hot<ContentHash>>);
+    static_assert(std::is_same_v<decltype(c.commit_per_request(view, std::declval<PR&&>())), Hot<StoreResult>>);
     static_assert(
-        std::is_same_v<decltype(c.commit_per_program(store_ctx(), view, std::declval<PP&&>())), Warm<ContentHash>>);
-    static_assert(std::is_same_v<decltype(c.commit_per_fleet(view, std::declval<PF&&>())), Cold<ContentHash>>);
+        std::is_same_v<decltype(c.commit_per_program(store_ctx(), view, std::declval<PP&&>())), Warm<StoreResult>>);
+    static_assert(std::is_same_v<decltype(c.commit_per_fleet(view, std::declval<PF&&>())), Cold<StoreResult>>);
 
     auto a = c.commit_per_request(view, pinned<Lifetime_v::PER_REQUEST>(region));
     auto b = c.commit_per_program(store_ctx(), view, pinned<Lifetime_v::PER_PROGRAM>(region));
@@ -443,7 +446,7 @@ static void test_content_hash_equality_across_overlay() {
     ::fixy::BumpArena<DagArena> arena = ::fixy::mint_bump_arena<DagArena>(kArenaBlock);
     const crucible::DagRef<RegionNode> region = mint_region(arena, 0xCAFEBABEULL);
     auto view = c.mint_open_view(store_ctx());
-    ContentHash bare_hash = c.store(store_ctx(), view, Cipher::content_addressed(region));
+    ContentHash bare_hash = hash_of_stored(c.store(store_ctx(), view, Cipher::content_addressed(region)));
 
     // A second Cipher in a different directory, to show the hash does
     // not depend on the store it was written to.  The lifetime axis
@@ -453,9 +456,9 @@ static void test_content_hash_equality_across_overlay() {
 
     auto wrapped = pinned<Lifetime_v::PER_PROGRAM>(region);
     auto result = c2.commit_per_program(store_ctx(), c2.mint_open_view(store_ctx()), std::move(wrapped));
-    ContentHash via_overlay = std::move(result).consume();
+    ContentHash via_overlay = hash_of_stored(std::move(result).consume());
 
-    CRUCIBLE_TEST_ASSERT(kTest, bare_hash == via_overlay);
+    CRUCIBLE_TEST_ASSERT(kTest, static_cast<bool>(bare_hash) && bare_hash == via_overlay);
 }
 
 int main() {

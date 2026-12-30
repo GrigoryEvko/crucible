@@ -16,7 +16,8 @@ int main() {
                       .expect("the fixture opens its store");
     const auto view = cipher.mint_open_view(store_ctx);
     std::uint64_t const commit_order = 1;
-    auto committed = cipher.record_event(store_ctx, view, ::crucible::ContentHash{1u}, commit_order);
+    const auto object = cipher.mint_test_stored_object(store_ctx, ::crucible::ContentHash{1u});
+    auto committed = cipher.record_event(store_ctx, view, object, commit_order);
     (void)committed;
     return 0;
 }

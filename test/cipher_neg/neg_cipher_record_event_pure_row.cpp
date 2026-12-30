@@ -16,7 +16,7 @@ int main() {
                                                    ::fixy::TextView{"/tmp/crucible_neg_record_event"})
                       .expect("the fixture opens its store");
     const auto view = cipher.mint_open_view(store_ctx);
-    cipher.record_event(::foundation::effects::testing::foreground(), view, ::crucible::ContentHash{1u},
-                        ::fixy::session::StepId{1u});
+    const auto object = cipher.mint_test_stored_object(store_ctx, ::crucible::ContentHash{1u});
+    cipher.record_event(::foundation::effects::testing::foreground(), view, object, ::fixy::session::StepId{1u});
     return 0;
 }

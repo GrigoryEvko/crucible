@@ -385,7 +385,8 @@ inline void run_cipher_store(::fixy::View<std::byte const> bytes) noexcept {
     const ::fixy::session::StepId step = cipher.last_committed_step().match(
         [](::fixy::session::StepId last) noexcept { return last; }, [] noexcept { return ::fixy::session::StepId{0}; });
     constexpr ContentHash kCommitted{0x5eed5eed5eed5eedULL};
-    const Cipher::CommitResult committed = cipher.record_event(kHarnessCtx, view, kCommitted, step);
+    const Cipher::CommitResult committed =
+        cipher.record_event(kHarnessCtx, view, cipher.mint_test_stored_object(kHarnessCtx, kCommitted), step);
     const auto is_error = [&committed](Cipher::CommitError error) noexcept {
         return committed.is_err_and([error](Cipher::CommitError const& given) noexcept { return given == error; });
     };
