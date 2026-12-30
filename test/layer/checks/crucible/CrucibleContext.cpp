@@ -1,9 +1,12 @@
 // The compile-time checks of crucible/CrucibleContext.h.
 
 #include <crucible/CrucibleContext.h>
+#include <foundation/core/EndOrder.h>
 #include <foundation/core/LendTable.h>
 
 namespace crucible {
+
+static_assert(::foundation::core::check_end_order<CrucibleContext>());
 
 // The result of a dispatch is one word, so it comes back in one register.  Its
 // word keeps the status of a matched step as the raw value, and it reads zero as

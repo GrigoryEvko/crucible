@@ -70,7 +70,7 @@ Each check asks about its own life:
 | `ArenaKeeps` | Does each borrow in the object outlive the arena? |
 | `SendableBeside` | Does each borrow outlive the join of the thread? |
 | `SendableOwned` | Does each borrow live as long as the process? |
-| `lends_before`, the last-member check of a thread | Does the lender outlive the borrower? |
+| `check_end_order`, the last-member check of a thread | Does the lender outlive the borrower? |
 
 No value that names a call leaves the door of that call. Thus, each other call that a result names is still open, and the first three checks ask for no order.
 

@@ -118,6 +118,7 @@ fixy/concurrent/PayloadRow.cpp | 1.9 | ::foundation::effects::cap
 fixy/concurrent/PermissionedChannel.cpp | 14.7 | ::foundation::transfer::door_probe_contexts, unknown
 fixy/concurrent/Phaser.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 fixy/concurrent/Pipeline.cpp | 0.9 | ::foundation::transfer::door_probe_contexts, unknown
+fixy/concurrent/PoolHost.cpp | unmeasured | ::foundation::effects::cap, ::foundation::transfer::door_probe_contexts, unknown
 fixy/concurrent/ProducerPool.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 fixy/concurrent/SequenceCells.cpp | 0.4 | ::foundation::transfer::door_probe_contexts, unknown
 fixy/concurrent/SlotScope.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
@@ -161,15 +162,12 @@ fixy/session/Witnessed.cpp | 0.2 | ::fixy::session::combinators, ::foundation::p
 foundation/AlignedBytes.cpp | 0.7 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/ChannelBinding.cpp | 0.1 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/Closure.cpp | 5.7 | ::foundation::transfer::door_probe_contexts, unknown
-foundation/MemberOrder.cpp | 0.1 | unknown
 foundation/Platform.cpp | 51.2 | ::, unknown
 foundation/Transfer.cpp | 10.9 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/algebra/net/Reflect.cpp | 2.4 | unknown
 foundation/alloc/EpochArena.cpp | 2.5 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/alloc/FreePages.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/alloc/HeapSeat.cpp | 0.1 | ::foundation::transfer::door_probe_contexts, unknown
-foundation/alloc/Metadata.cpp | 0.4 | unknown
-foundation/alloc/RecordLease.cpp | 0.1 | unknown
 foundation/core/ArenaFrame.cpp | 1.1 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/Array.cpp | 4.2 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/Atomic.cpp | 1.1 | ::foundation::transfer::door_probe_contexts, unknown

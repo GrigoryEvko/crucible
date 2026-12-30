@@ -2694,6 +2694,13 @@ crucible_neg_compile_test(neg_background_thread_handle_in_static_storage
   "neg_background_thread_handle_in_static_storage\\.cpp:19:[0-9]+: error:"
   "holds a borrow that names no object of static storage"
   "holds a value of a class that states .thread_bound.")
+# The end of a started background thread joins the pipeline, which uses its owner
+# until then.  So no member of the owner stands after it.
+crucible_neg_compile_test(neg_end_order_background_thread_before_a_member
+  "static assertion failed: end order: the end of a member runs code and can use a later member of the class"
+  "static assertion failed: .anonymous.::Owner::thread"
+  "static assertion failed: .anonymous.::Owner::observed"
+  "neg_end_order_background_thread_before_a_member\\.cpp:[0-9]+:[0-9]+: error: static assertion failed")
 crucible_neg_compile_test(neg_background_thread_frame_named_body
   "use of deleted function .void crucible::with_background_thread\\("
   "with_background_thread owns its body and calls it one time")

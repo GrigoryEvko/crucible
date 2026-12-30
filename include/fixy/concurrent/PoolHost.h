@@ -19,10 +19,10 @@
 //   steals, runs the stolen halves, and parks through the SleepRoster.  The
 //   seats are the last part of the host, so they stop and join before the
 //   pool ends: the end of a seat calls the stop of the pool and joins its
-//   thread.  The constructor states that order with lends_before of
-//   foundation/MemberOrder.h, so a move of a member breaks the build.  The
-//   host is Pinned and lives in a Box, so each seat and each reference of a
-//   thread to the pool keep one address.
+//   thread.  The check file of this header reads that order from the class
+//   with check_end_order of foundation/core/EndOrder.h, so a move of a member
+//   breaks the build.  The host is Pinned and lives in a Box, so each seat and
+//   each reference of a thread to the pool keep one address.
 //
 // Callers
 //   A caller is a temporary worker of the pool (the caller slots of
@@ -108,7 +108,6 @@
 #include <foundation/ByteSeal.h>
 #include <foundation/Closure.h>
 #include <foundation/Linear.h>
-#include <foundation/MemberOrder.h>
 #include <foundation/NoObject.h>
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
@@ -406,11 +405,7 @@ private:
              Plan const& plan, std::index_sequence<Is...> /*seats*/) noexcept
         : pool_{PoolKey<MaxWorkers, MaxCallers>{}, ctx, workers},
           seats_{Seat{SeatKey<MaxWorkers, MaxCallers>{}, lend_pool_(pool_), static_cast<std::uint32_t>(Is), ctx,
-                      seat_options(plan, options, static_cast<std::uint32_t>(Is)), workers.count()}...} {
-        static_assert(::foundation::lends_before<^^PoolHost::pool_, ^^PoolHost::seats_>(),
-                      "each seat borrows the pool of the host, so the pool comes before the seats, and the seats "
-                      "end first (the seats)");
-    }
+                      seat_options(plan, options, static_cast<std::uint32_t>(Is)), workers.count()}...} {}
 
     // The Ref of the pool that each seat holds (the seats).
     [[nodiscard]] static typename Seat::PoolRef lend_pool_(Pool const& pool) noexcept {

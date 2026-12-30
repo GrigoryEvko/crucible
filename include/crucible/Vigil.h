@@ -13,9 +13,10 @@
 // An observer reads the mode through mode().  The foreground dispatch path
 // reads the status flag directly.
 //
-// Member declaration order is load-bearing for destruction safety.  bg_ is
-// declared last, so it is destroyed first and joins the background thread
-// before every member that thread touches is invalidated.
+// The order of the members keeps the end of a Vigil safe.  bg_ stands last, so
+// it ends first and joins the background thread before each member that the
+// thread uses ends.  check_end_order of foundation/core/EndOrder.h reads that
+// order from the class, in the check file of this header.
 //
 // All live Vigils of a process share one foreground thread.  The schema
 // table and the kernel table are global, and each has one writer: the
@@ -2606,9 +2607,9 @@ private:
         return true;
     }
 
-    // Declaration order below is destruction order reversed, and that is
-    // load-bearing.  bg_ must stay last so it is destroyed first and joins
-    // the background thread before anything that thread touches goes away.
+    // The members end in the reverse order of their declarations.  bg_ stands
+    // last, so it joins the background thread before each member that the
+    // thread uses ends (check_end_order in the check file of this header).
 
     Config cfg_;
     // The ring and the metadata log, each in a held split with its two ends
@@ -2968,8 +2969,8 @@ private:
     BackgroundThread::RegionMarksCall const region_marks_;
 
     // The thread of the pipeline, which the constructor starts after each other
-    // member is complete.
-    StartedBackgroundThread bg_;  // Must stay last.
+    // member is complete.  It stands last, which check_end_order proves.
+    StartedBackgroundThread bg_;
 };
 
 // A Vigil of the configuration with no deadline watchdog.  A Vigil cannot

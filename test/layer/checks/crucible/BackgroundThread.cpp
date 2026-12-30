@@ -3,11 +3,16 @@
 #include <crucible/BackgroundThread.h>
 
 #include <foundation/Transfer.h>
+#include <foundation/core/EndOrder.h>
 #include <foundation/core/LendTable.h>
 
 #include <type_traits>
 
 namespace crucible {
+
+// The end of thread_ joins the pipeline thread, which uses each other member.
+static_assert(::foundation::core::check_end_order<BackgroundThread>());
+static_assert(::foundation::core::check_end_order<StartedBackgroundThread>());
 
 namespace {
 

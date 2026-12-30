@@ -1,6 +1,7 @@
 // The compile-time checks of crucible/Vigil.h.
 
 #include <crucible/Vigil.h>
+#include <foundation/core/EndOrder.h>
 #include <foundation/core/LendTable.h>
 
 namespace crucible {
@@ -10,6 +11,9 @@ static_assert(vigil_persist_refusal_text(VigilPersistRefusal::no_store).size() !
               && vigil_persist_refusal_text(VigilPersistRefusal::no_region).size() != 0
               && vigil_persist_refusal_text(VigilPersistRefusal::no_store)
                      != vigil_persist_refusal_text(VigilPersistRefusal::no_region));
+
+// bg_ joins the pipeline thread before each member that the thread uses ends.
+static_assert(::foundation::core::check_end_order<Vigil>());
 
 // A scoped view must not outlive the scope that minted it, so no field of
 // Vigil, transitively, is allowed to be one.
