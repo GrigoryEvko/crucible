@@ -72,12 +72,15 @@
 //   same order.
 //
 // Rest
-//   A single pop from a ring of one lane rests before it reads the head of its lane
+//   A single pop from a lane block of one lane rests before it reads the head of its lane
 //   again in the middle of a stream (the rest of a stream of fixy/concurrent/SpscRing.h).
 //   The consumer of one lane has no other work in that time, and without the rest it takes
-//   the line of the head from the producer for each line of cells.  In a ring of more lanes
+//   the line of the head from the producer for each line of cells.  In a block of more lanes
 //   the walk takes the items of the next lane in that time, so it does not rest.  A batch and
 //   a visit take all the items that one read of the head shows, so they do not rest either.
+//   The code of the rest costs an empty pop about one cycle.  A ring with a fixed count of
+//   lanes does not hold it: its producer pushes through a lease and is the slower side, so a
+//   rest gains little there.
 //
 // Room
 //   The consumer keeps a DeferredPosition beside each lane (the positions of
@@ -235,13 +238,14 @@ struct MergeLaneRun<Lane, lanes_of_the_mint> {
 template <RingValue T, std::size_t Capacity, class RingOwner>
 struct MergeLaneOf {
     using ring_type = SpscRing<T, Capacity, RingOwner>;
+    using position_type = typename ring_type::DeferredPosition;
     ring_type ring{};
     // The position of the consumer in this lane.  The consumer walks the lanes,
     // so its positions stay beside them, on lines that only it touches.
-    alignas(64) typename ring_type::DeferredPosition consumer{};
+    alignas(64) position_type consumer{};
     // The bytes after the position to the end of its line, so a lane holds no
     // padding byte.
-    ::foundation::core::FixedArray<std::uint8_t, 64 - sizeof(typename ring_type::DeferredPosition)> const pad{};
+    ::foundation::core::FixedArray<std::uint8_t, 64 - sizeof(position_type)> const pad{};
 };
 
 }  // namespace detail
@@ -528,7 +532,11 @@ public:
               alloc,
               ::foundation::core::HeapCount<lane_type>::expect_fits(static_cast<std::size_t>(lanes.raw()),
                                                                     "the lanes of a merge ring fit no block"),
-              [](std::size_t /*lane*/) noexcept { return lane_type{}; })},
+              // The consumer of a block of one lane reads one ring alone (the rest).
+              [reads = lanes.raw() == 1 ? ConsumerReads::one_ring
+                                        : ConsumerReads::some_rings](std::size_t /*lane*/) noexcept {
+                  return lane_type{.consumer{typename lane_type::position_type{reads}}};
+              })},
           cursor_{lanes} {}
 
     // A lease names its ring, so no lease outlives the ring.  The end of a ring
@@ -608,7 +616,7 @@ public:
                 if (taken_ >= quota) leave_cursor_lane_(freed);
                 return item;
             }
-            leave_cursor_lane_(freed);
+            leave_cursor_lane_<PublishReason::empty_pop>(freed);
         } while (++visits < count_lanes_());
         return ::foundation::core::none;
     }
@@ -616,9 +624,7 @@ public:
     // The pauses that the next try_pop makes before it reads the head of its lane (the rest).
     [[nodiscard]] ::foundation::os::SpinPauses count_rest_pauses(ConsumerProof const& /*proof*/) noexcept {
         lane_type const& lane = cursor_lane_();
-        return lane.ring.needs_reload_proven(prove_lane_consumer_(), lane.consumer)
-                 ? rest_pauses_(lane)
-                 : ::foundation::os::SpinPauses{std::uint32_t{0}};
+        return lane.ring.count_rest_pauses_proven(prove_lane_consumer_(), lane.consumer);
     }
 
     // Whether the next try_pop gives an item.  It walks the lanes as try_pop does and takes no
@@ -891,22 +897,22 @@ private:
         return typename lane_type::ring_type::consumer_proof{};
     }
 
-    // The pauses before a pop that reads the head of the lane of the cursor (the rest).
-    [[nodiscard, gnu::always_inline]] ::foundation::os::SpinPauses rest_pauses_(lane_type const& lane) const noexcept {
-        return count_lanes_() == 1 ? lane.ring.rest_pauses_proven(prove_lane_consumer_(), lane.consumer)
-                                   : ::foundation::os::SpinPauses{std::uint32_t{0}};
-    }
+    // Whether a pop of a lane holds the code of a rest: only in a ring with a lane block (the
+    // rest).
+    static constexpr StreamRest lane_rest = has_lane_block ? StreamRest::of_one_ring : StreamRest::never;
 
-    // The deferred pop of the lane of the cursor (the room), after its rest.  The count of the
-    // pauses stands behind the test of the copy of the head, so a pop that finds its item in
-    // the copy pays nothing for the rest.
+    // Why a consumer publishes the tail of the lane of its cursor: a pop found the lane empty,
+    // or another reason, such as the end of the quota.
+    enum class PublishReason : std::uint8_t {
+        empty_pop,
+        other,
+    };
+
+    // The deferred pop of the lane of the cursor (the room).
     [[nodiscard, gnu::always_inline]] ::foundation::core::Option<T> pop_cursor_lane_() noexcept {
         lane_type& lane = cursor_lane_();
-        if (lane.ring.needs_reload_proven(prove_lane_consumer_(), lane.consumer)) {
-            for (std::uint32_t pauses = rest_pauses_(lane).raw(); pauses != 0; --pauses)
-                CRUCIBLE_SPIN_PAUSE;
-        }
-        return lane.ring.template try_pop_deferred_proven<tail_interval>(prove_lane_consumer_(), lane.consumer);
+        return lane.ring.template try_pop_deferred_proven<tail_interval, lane_rest>(prove_lane_consumer_(),
+                                                                                    lane.consumer);
     }
 
     // Calls freed with the lane of the cursor when the deferred pop before the
@@ -921,23 +927,26 @@ private:
     }
 
     // The lane of the cursor publishes its tail when it holds deferred pops, and
-    // freed then takes the lane (the room).
-    template <class Freed>
+    // freed then takes the lane (the room).  An empty pop with no deferred pop says
+    // that the consumer waits, so the lane forgets its stream (the rest).
+    template <PublishReason Why = PublishReason::other, class Freed>
     [[gnu::always_inline]] void publish_cursor_lane_(Freed& freed) noexcept {
         lane_type& lane = cursor_lane_();
         if (lane.ring.has_deferred_pops_proven(prove_lane_consumer_(), lane.consumer)) {
             lane.ring.publish_tail_proven(prove_lane_consumer_(), lane.consumer);
             ::foundation::linear::call_lent(static_cast<::foundation::core::repeat_body_t<Freed, lane_index>&>(freed),
                                             cursor_index_());
+        } else if constexpr (Why == PublishReason::empty_pop && lane_rest == StreamRest::of_one_ring) {
+            lane.ring.forget_runs_proven(prove_lane_consumer_(), lane.consumer);
         }
     }
 
     // The cursor leaves its lane: the lane publishes its tail, and the cursor
     // moves to the next lane with no item of the visit taken (the order of a
     // receive).
-    template <class Freed>
+    template <PublishReason Why = PublishReason::other, class Freed>
     void leave_cursor_lane_(Freed& freed) noexcept {
-        publish_cursor_lane_(freed);
+        publish_cursor_lane_<Why>(freed);
         if constexpr (has_lane_block) {
             cursor_.step();
         } else {

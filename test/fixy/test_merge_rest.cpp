@@ -5,15 +5,17 @@
 // answer follows from the calls before it, and no clock decides.  A run is some pushes and then
 // a pop of each item, so the consumer reads the head one time for each run.
 //
-//   start_after_some_runs     The first runs give no rest, and the next one does.
+//   start_after_some_runs     The first runs of eight items or more give no rest, and the next
+//                             one does.  A shorter run does not count.
 //   follow_the_last_run       The rest has one pause for each eight items of the last run.  A
 //                             short run and a run past the bound give none, and both keep the
 //                             count of the runs.
-//   forget_after_a_wait       One empty answer keeps the count of the runs, and two in a row
-//                             forget it.
+//   forget_after_a_wait       An empty answer after a deferred pop keeps the count of the runs,
+//                             and one with no deferred pop forgets it: the second one in a row,
+//                             or the first one after a pop that published the tail.
 //   burst_gives_no_rest       Bursts of fewer runs, each with a wait after it, never give a rest.
-//   lanes_of_the_type,        A ring of one lane rests, and a ring of two lanes does not: with
-//   lanes_of_the_constructor  the count of the lanes in the type and from the constructor.
+//   rest_with_one_lane_alone  A lane block of one lane rests.  A block of two lanes and a ring
+//                             with a fixed count of lanes do not.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -41,12 +43,14 @@ struct RestOwner final {
     }
 };
 
-// A lane of 64 cells: the bound of a run that gives a rest is 16 items.
+// A lane of 64 cells: the bound of a run that gives a rest is 16 items, and each 16th pop
+// publishes the tail.
 template <c::LaneCount Lanes>
 using Ring = c::MergeRing<std::uint64_t, c::LaneCells{64}, Lanes, RestOwner>;
-using OneLane = Ring<c::LaneCount{1}>;
+using Block = Ring<c::lanes_of_the_mint>;
+static_assert(Block::tail_interval == 16);
 
-// The runs with items before the first rest.
+// The runs of eight items or more before the first rest.
 constexpr std::uint32_t kRunsBefore = 16;
 
 template <class Ring>
@@ -74,31 +78,32 @@ void pass_a_run(Ring& ring, Producer& producer, std::uint64_t size) noexcept {
     }
 }
 
-// The runs of one item that come before the first rest.  After them, each run of eight items or
-// more can give a rest.
+// The runs that come before the first rest.  After them, each run of eight items or more can give
+// a rest.
 template <class Ring, class Producer>
 void pass_the_first_runs(Ring& ring, Producer& producer) noexcept {
     for (std::uint32_t run = 0; run < kRunsBefore; ++run)
-        pass_a_run(ring, producer, 1);
+        pass_a_run(ring, producer, 8);
 }
 
 void start_after_some_runs() noexcept {
-    OneLane ring{};
-    OneLane::LaneLease lease = ring.claim_lane(kNondet).expect("the ring has a free lane");
+    Block ring{eff::testing::test().alloc, c::MintedLaneCount::constant<1>()};
+    auto writer = ring.open_next_lane(RestOwner::consumer<Block>());
     CRUCIBLE_TEST_ASSERT(kTest, count_pauses(ring) == 0);
+    for (std::uint32_t run = 0; run < 2 * kRunsBefore; ++run)
+        pass_a_run(ring, writer, 7);
     for (std::uint32_t run = 1; run < kRunsBefore; ++run) {
-        pass_a_run(ring, lease, 8);
+        pass_a_run(ring, writer, 8);
         CRUCIBLE_TEST_ASSERT(kTest, count_pauses(ring) == 0);
     }
-    pass_a_run(ring, lease, 8);
+    pass_a_run(ring, writer, 8);
     CRUCIBLE_TEST_ASSERT(kTest, count_pauses(ring) == 1);
-    std::move(lease).release();
 }
 
 void follow_the_last_run() noexcept {
-    OneLane ring{};
-    OneLane::LaneLease lease = ring.claim_lane(kNondet).expect("the ring has a free lane");
-    pass_the_first_runs(ring, lease);
+    Block ring{eff::testing::test().alloc, c::MintedLaneCount::constant<1>()};
+    auto writer = ring.open_next_lane(RestOwner::consumer<Block>());
+    pass_the_first_runs(ring, writer);
     struct Case {
         std::uint64_t items = 0;
         std::uint32_t pauses = 0;
@@ -106,41 +111,47 @@ void follow_the_last_run() noexcept {
     constexpr ::fixy::FixedArray<Case, 9> kCases{Case{1, 0},  Case{7, 0},  Case{8, 1},  Case{15, 1}, Case{16, 2},
                                                  Case{17, 0}, Case{64, 0}, Case{16, 2}, Case{1, 0}};
     for (Case const expected : kCases.view()) {
-        pass_a_run(ring, lease, expected.items);
+        pass_a_run(ring, writer, expected.items);
         CRUCIBLE_TEST_ASSERT(kTest, count_pauses(ring) == expected.pauses);
     }
-    std::move(lease).release();
 }
 
 void forget_after_a_wait() noexcept {
-    OneLane ring{};
-    OneLane::LaneLease lease = ring.claim_lane(kNondet).expect("the ring has a free lane");
-    pass_the_first_runs(ring, lease);
-    pass_a_run(ring, lease, 16);
-    CRUCIBLE_TEST_ASSERT(kTest, count_pauses(ring) == 2);
+    Block ring{eff::testing::test().alloc, c::MintedLaneCount::constant<1>()};
+    auto writer = ring.open_next_lane(RestOwner::consumer<Block>());
+    pass_the_first_runs(ring, writer);
+    pass_a_run(ring, writer, 9);
+    CRUCIBLE_TEST_ASSERT(kTest, count_pauses(ring) == 1);
 
-    // The pop after an empty answer reads the head at once, and one such answer is no wait.
+    // The pop after an empty answer reads the head at once.  The nine pops wait for their
+    // publish, so the consumer does not wait yet.
     CRUCIBLE_TEST_ASSERT(kTest, finds_no_item(ring) && count_pauses(ring) == 0);
-    pass_a_run(ring, lease, 16);
-    CRUCIBLE_TEST_ASSERT(kTest, count_pauses(ring) == 2);
+    pass_a_run(ring, writer, 9);
+    CRUCIBLE_TEST_ASSERT(kTest, count_pauses(ring) == 1);
 
     CRUCIBLE_TEST_ASSERT(kTest, finds_no_item(ring) && finds_no_item(ring));
-    pass_a_run(ring, lease, 16);
+    pass_a_run(ring, writer, 9);
     CRUCIBLE_TEST_ASSERT(kTest, count_pauses(ring) == 0);
-    std::move(lease).release();
+
+    // The last pop of a run of 16 items publishes the tail, so one empty answer is enough.
+    CRUCIBLE_TEST_ASSERT(kTest, finds_no_item(ring));
+    pass_the_first_runs(ring, writer);
+    pass_a_run(ring, writer, 16);
+    CRUCIBLE_TEST_ASSERT(kTest, count_pauses(ring) == 2 && finds_no_item(ring));
+    pass_a_run(ring, writer, 16);
+    CRUCIBLE_TEST_ASSERT(kTest, count_pauses(ring) == 0);
 }
 
 void burst_gives_no_rest() noexcept {
-    OneLane ring{};
-    OneLane::LaneLease lease = ring.claim_lane(kNondet).expect("the ring has a free lane");
+    Block ring{eff::testing::test().alloc, c::MintedLaneCount::constant<1>()};
+    auto writer = ring.open_next_lane(RestOwner::consumer<Block>());
     for (std::uint32_t burst = 0; burst < 100; ++burst) {
         for (std::uint32_t run = 1; run < kRunsBefore; ++run) {
-            pass_a_run(ring, lease, 16);
+            pass_a_run(ring, writer, 16);
             CRUCIBLE_TEST_ASSERT(kTest, count_pauses(ring) == 0);
         }
         CRUCIBLE_TEST_ASSERT(kTest, finds_no_item(ring) && finds_no_item(ring));
     }
-    std::move(lease).release();
 }
 
 // The pauses after a run of 16 items through one lane, past the first runs.
@@ -151,31 +162,22 @@ template <class Ring, class Producer>
     return count_pauses(ring);
 }
 
-template <c::LaneCount Lanes>
-[[nodiscard]] std::uint32_t count_pauses_with_lanes_of_the_type() noexcept {
-    Ring<Lanes> ring{};
-    typename Ring<Lanes>::LaneLease lease = ring.claim_lane(kNondet).expect("the ring has a free lane");
-    std::uint32_t const pauses = count_pauses_of_a_stream(ring, lease);
-    std::move(lease).release();
-    return pauses;
-}
-
 template <std::uint32_t Lanes>
-[[nodiscard]] std::uint32_t count_pauses_with_lanes_of_the_constructor() noexcept {
-    using Block = Ring<c::lanes_of_the_mint>;
+[[nodiscard]] std::uint32_t count_pauses_of_a_block() noexcept {
     Block ring{eff::testing::test().alloc, c::MintedLaneCount::constant<Lanes>()};
     auto writer = ring.open_next_lane(RestOwner::consumer<Block>());
     return count_pauses_of_a_stream(ring, writer);
 }
 
-void lanes_of_the_type() noexcept {
-    CRUCIBLE_TEST_ASSERT(kTest, count_pauses_with_lanes_of_the_type<c::LaneCount{1}>() == 2);
-    CRUCIBLE_TEST_ASSERT(kTest, count_pauses_with_lanes_of_the_type<c::LaneCount{2}>() == 0);
-}
+void rest_with_one_lane_alone() noexcept {
+    CRUCIBLE_TEST_ASSERT(kTest, count_pauses_of_a_block<1>() == 2);
+    CRUCIBLE_TEST_ASSERT(kTest, count_pauses_of_a_block<2>() == 0);
 
-void lanes_of_the_constructor() noexcept {
-    CRUCIBLE_TEST_ASSERT(kTest, count_pauses_with_lanes_of_the_constructor<1>() == 2);
-    CRUCIBLE_TEST_ASSERT(kTest, count_pauses_with_lanes_of_the_constructor<2>() == 0);
+    using Fixed = Ring<c::LaneCount{1}>;
+    Fixed ring{};
+    Fixed::LaneLease lease = ring.claim_lane(kNondet).expect("the ring has a free lane");
+    CRUCIBLE_TEST_ASSERT(kTest, count_pauses_of_a_stream(ring, lease) == 0);
+    std::move(lease).release();
 }
 
 }  // namespace
@@ -185,8 +187,7 @@ int main() {
     follow_the_last_run();
     forget_after_a_wait();
     burst_gives_no_rest();
-    lanes_of_the_type();
-    lanes_of_the_constructor();
+    rest_with_one_lane_alone();
     ::fixy::check::pass(kTest, "test_merge_rest: PASSED\n");
     return 0;
 }

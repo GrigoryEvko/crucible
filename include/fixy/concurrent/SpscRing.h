@@ -113,27 +113,35 @@
 //   sides pay for two ways of the line of the head for about 12 items.  So a faster pop can
 //   give a slower stream.
 //
-//   needs_reload_proven tells such a consumer that its next pop reads the head, and
-//   rest_pauses_proven tells how long to rest before it: one pause for each
-//   items_for_a_pause items that the last reload gave.  The next reload then gives more
+//   try_pop_deferred_proven of a StreamRest rests before such a reload: it pauses one time for
+//   each items_for_a_pause items that the last reload gave.  The next reload then gives more
 //   items, and the line of the head moves rarely.  The rest is shorter than the time in
 //   which these items came, so the consumer keeps the rate of the producer.
-//     - The rest starts only after runs_before_a_rest reloads that gave items.  Two empty
-//       reloads in a row forget the count.  In a stream an empty reload comes alone, and
+//     - Only the consumer of this ring alone rests.  A consumer of some rings reads the
+//       other ones in that time (fixy/concurrent/MergeRing.h).  Its position says which of
+//       the two it is (ConsumerReads).
+//     - A reload of fewer than items_for_a_pause items gives no rest and does not count.  So
+//       the items of a slow producer arrive as fast as with no rest.
+//     - The rest starts only after runs_before_a_rest longer reloads.  A consumer that waits
+//       forgets the count (forget_runs_proven).  In a stream an empty answer comes alone, and
 //       between two bursts they come in a row.  So a stream pays the first reloads one time,
-//       and a dialog and a burst pay nothing.  A burst of 64 items has 8 to 10 such reloads.
-//     - A reload of fewer than items_for_a_pause items gives no rest, so the items of a slow
-//       producer arrive as fast as with no rest.
-//     - A reload that gave no item gives no rest.  So the end of a stream costs one rest,
-//       and the pop after an empty answer reads the head at once.
+//       and a dialog and a burst pay nothing.  A burst of 64 items has about 6 such reloads.
+//     - One rest belongs to one reload.  So the end of a stream costs one rest, and the pop
+//       after an empty answer reads the head at once.
 //     - A reload of more than visit_bound items says that the producer is far ahead.  One
 //       way of the line then serves many items, so the consumer does not rest.
+//
+//   The rest costs a pop nothing where it gives nothing.  A pop that finds its item in the
+//   cached head has no new instruction.  A reload has one test before it, whether a rest
+//   waits, and one test after it, whether it gave a long run.  It writes no word of the rest
+//   for a short run and for an empty ring, because a push and a pop of one thread, or a
+//   message, reload the head on each pop.  A batch and a visit take all the items that one
+//   reload shows, and they do not rest.
+//
 //   The rows of bench/bench_merge_pair.cpp hold both sides of this rule: the rate of a
 //   stream, and the time of a message and of a burst.  On an EPYC 9754 in one L3 group, the
-//   rest takes a pop of a stream from 8.2 to 6.1 ns, and a push from 10.8 to 7.9 ns.  With no
-//   count of the reloads, a burst of 64 items took 829 ns against 761 ns.
-//   The rest is for a consumer that has only this ring to read.  A consumer of some lanes
-//   reads the other lanes in that time (fixy/concurrent/MergeRing.h).
+//   rest takes a pop of a stream from 8.3 to 6.3 ns, and a push from 10.4 to 8.1 ns.  A rest
+//   with no count of the reloads made a burst of 64 items 9 % slower.
 //
 // Visit in place
 //   A visit lends the oldest items to a body in their cells, with no copy.
@@ -274,6 +282,20 @@ namespace fixy::concurrent {
 struct SpscProducerRole final {};
 struct SpscConsumerRole final {};
 
+// What a consumer that defers its tail reads (the rest of a stream): some rings, such as the
+// lanes of a merge, or one ring alone.  It takes a whole word, so a position has no padding.
+enum class ConsumerReads : std::uint64_t {
+    some_rings,
+    one_ring,
+};
+
+// Whether a pop holds the code of a rest: never, or for a consumer that can read one ring
+// alone.  The position then decides.
+enum class StreamRest : std::uint8_t {
+    never,
+    of_one_ring,
+};
+
 namespace detail {
 
 // The body of a visit of a ring (the visit in place): the body of a lent run of
@@ -352,8 +374,8 @@ public:
     using consumer_proof = ::fixy::SoleWriterProof<Owner, SpscConsumerRole>;
     // The most items that one visit in place lends (the visit in place).
     static constexpr std::size_t visit_bound = Capacity / 4 == 0 ? 1 : Capacity / 4 > 256 ? 256 : Capacity / 4;
-    // The items of the last reload for one pause of a rest, and the count of the reloads with
-    // items before the first rest (the rest of a stream).
+    // The items of the last reload for one pause of a rest, and the count of the reloads of so
+    // many items before the first rest (the rest of a stream).
     static constexpr std::uint64_t items_for_a_pause = 8;
     static constexpr std::uint64_t runs_before_a_rest = 16;
 
@@ -456,23 +478,33 @@ public:
         ::fixy::WideMonotonic<Capacity> own_tail_ = ::fixy::mint_wide_monotonic<Capacity>();
         ::fixy::Monotonic<std::uint64_t> cached_head_ = ::fixy::mint_monotonic<std::uint64_t>(0);
         std::uint64_t deferred_pops_ = 0;
-        // The items that the last reload of the head gave, and the count of the reloads that
-        // gave items since two empty ones in a row (the rest of a stream).
-        std::uint64_t last_run_ = 0;
-        std::uint64_t count_of_runs_ = 0;
+        // The pauses before the next reload, and the count of the long reloads since the last
+        // wait (the rest of a stream).
+        std::uint64_t rest_ = 0;
+        std::uint64_t long_runs_ = 0;
+        ConsumerReads const reads_ = ConsumerReads::some_rings;
         friend class SpscRing;
 
-        [[gnu::always_inline]] void note_reload_(std::uint64_t items) noexcept {
-            if (items != 0) {
-                ++count_of_runs_;
-            } else if (last_run_ == 0) {
-                count_of_runs_ = 0;
-            }
-            last_run_ = items;
+        // Notes a reload of items_for_a_pause items or more.  No rest waits here, because the pop
+        // takes it before the reload.  So a burst, which ends before runs_before_a_rest such
+        // reloads, pays the count and one test.
+        [[gnu::always_inline]] void note_long_run_(std::uint64_t items) noexcept {
+            ++long_runs_;
+            if (long_runs_ < runs_before_a_rest) return;
+            if (reads_ == ConsumerReads::one_ring && items <= visit_bound) rest_ = items / items_for_a_pause;
+        }
+
+        // Makes the pauses of the rest.
+        [[gnu::always_inline]] void take_rest_() noexcept {
+            std::uint64_t pauses = rest_;
+            rest_ = 0;
+            for (; pauses != 0; --pauses)
+                CRUCIBLE_SPIN_PAUSE;
         }
 
     public:
         DeferredPosition() noexcept = default;
+        explicit DeferredPosition(ConsumerReads reads) noexcept : reads_{reads} {}
     };
 
     SpscRing() noexcept = default;
@@ -553,8 +585,10 @@ public:
     // An Interval of 1 publishes at each pop, as try_pop_proven does.  Each
     // publish stores the tail from the copy and the count, and it loads
     // nothing from the published tail.  The reload of the head is in line,
-    // with no branch hint, as in try_pop_proven (the reloads).
-    template <std::size_t Interval>
+    // with no branch hint, as in try_pop_proven (the reloads).  With a Rest of
+    // one ring, the consumer of this ring alone rests before it in a stream (the
+    // rest of a stream).
+    template <std::size_t Interval, StreamRest Rest = StreamRest::never>
     [[nodiscard]] CRUCIBLE_HOT ::foundation::core::Option<T> try_pop_deferred_proven(consumer_proof const& /*proof*/,
                                                                                      DeferredPosition& own) noexcept {
         static_assert(Interval > 0 && Interval <= Capacity,
@@ -563,7 +597,15 @@ public:
                       "until the ring is empty.");
         const std::uint64_t t = own.own_tail_.get();
         if (own.cached_head_.get() <= t) {
-            if (items_after_head_load_(own) == 0) return ::foundation::core::none;
+            if constexpr (Rest == StreamRest::of_one_ring) {
+                if (own.rest_ != 0) [[unlikely]]
+                    own.take_rest_();
+            }
+            const std::uint64_t items = items_after_head_load_(own);
+            if (items == 0) return ::foundation::core::none;
+            if constexpr (Rest == StreamRest::of_one_ring) {
+                if (items >= items_for_a_pause) own.note_long_run_(items);
+            }
         }
         const T result = cells_.load(cell_of_(t));
         own.own_tail_.bump();
@@ -664,22 +706,20 @@ public:
         return own.cached_head_.get() > own.own_tail_.get() || items_after_head_load_(own) != 0;
     }
 
-    // True when the next pop reads the head again, because the cached head shows no item.
-    // The pop makes the same test, so the two are one branch after they inline.
-    [[nodiscard, gnu::always_inline]] bool needs_reload_proven(consumer_proof const& /*proof*/,
-                                                               DeferredPosition const& own) const noexcept {
-        return own.cached_head_.get() <= own.own_tail_.get();
+    // The pauses that the next try_pop_deferred_proven with the rest of one ring makes before
+    // it reads the head again (the rest of a stream).
+    [[nodiscard]] ::foundation::os::SpinPauses count_rest_pauses_proven(consumer_proof const& /*proof*/,
+                                                                        DeferredPosition const& own) const noexcept {
+        bool const has_item = own.cached_head_.get() > own.own_tail_.get();
+        return ::foundation::os::SpinPauses{
+            ::foundation::core::wrapping_narrow<std::uint32_t>(has_item ? 0 : own.rest_)};
     }
 
-    // The pauses that a consumer of this ring alone makes before a pop that reads the head
-    // again (the rest of a stream).
-    [[nodiscard, gnu::always_inline]] ::foundation::os::SpinPauses
-    rest_pauses_proven(consumer_proof const& /*proof*/, DeferredPosition const& own) const noexcept {
-        if (own.count_of_runs_ < runs_before_a_rest || own.last_run_ > visit_bound) {
-            return ::foundation::os::SpinPauses{std::uint32_t{0}};
-        }
-        return ::foundation::os::SpinPauses{
-            ::foundation::core::wrapping_narrow<std::uint32_t>(own.last_run_ / items_for_a_pause)};
+    // Forgets the reloads of the stream, because its consumer waits (the rest of a stream).
+    // The holder of the ring calls it for an empty answer with no deferred pop: the second one
+    // in a row, or the first one after a pop that published the tail.
+    [[gnu::always_inline]] void forget_runs_proven(consumer_proof const& /*proof*/, DeferredPosition& own) noexcept {
+        own.long_runs_ = 0;
     }
 
     // The batch push of the one producer that the proof names.  The copies go
@@ -816,13 +856,11 @@ private:
     // few items.  Only the consumer calls it.  It always inlines, and it is
     // not cold: a consumer that spins runs it on each empty pop, so a cold
     // call there would sit on the path that waits for the next item (the
-    // reloads).  A position that defers keeps the count (the rest of a stream).
+    // reloads).
     template <class Position>
     [[nodiscard, gnu::always_inline]] std::uint64_t items_after_head_load_(Position& own) const noexcept {
         own.cached_head_.advance(head_.get());
-        std::uint64_t const items = own.cached_head_.get() - own.own_tail_.get();
-        if constexpr (std::is_same_v<Position, DeferredPosition>) own.note_reload_(items);
-        return items;
+        return own.cached_head_.get() - own.own_tail_.get();
     }
 
     // head_ and tail_ occupy separate cache lines.  On one shared line

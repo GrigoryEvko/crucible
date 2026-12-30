@@ -6251,7 +6251,7 @@ fixy_neg_compile_test(neg_spsc_ring_position_copied
   "use of deleted function .fixy::concurrent::SpscRing<T, Capacity, Owner>::ProducerPosition::ProducerPosition\\(const "
   "a ring has one producer, and a copy of its position is a second")
 fixy_neg_compile_test(neg_spsc_ring_deferred_pop_from_a_consumer_position
-  "cannot convert .fixy::concurrent::SpscRing<int, 8, .anonymous.::Owner>::ConsumerPosition. to .fixy::concurrent::SpscRing<int, 8, .anonymous.::Owner>::DeferredPosition&"
+  "cannot convert .own. .type .fixy::concurrent::SpscRing<int, 8, .anonymous.::Owner>::ConsumerPosition.. to type .fixy::concurrent::SpscRing<int, 8, .anonymous.::Owner>::DeferredPosition&"
   "neg_spsc_ring_deferred_pop_from_a_consumer_position\\.cpp:[0-9]+:[0-9]+: error")
 fixy_neg_compile_test(neg_spsc_ring_deferred_position_moved
   "use of deleted function .fixy::concurrent::SpscRing<int, 8, .anonymous.::Owner>::DeferredPosition::DeferredPosition\\("
