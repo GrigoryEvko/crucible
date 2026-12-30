@@ -51,8 +51,7 @@ static_assert(cc::CtxSetsDefaultSpin<::fixy::ColdInitCtx> && !cc::CtxSetsDefault
 // True when the default of the process spins for time.
 [[nodiscard]] bool spins_by_default(cc::SpinTime time) noexcept {
     os::WaitBudget const stated = os::stated_budget_of_process(kNondet, time);
-    return os::default_budget_of_process(kNondet) == stated
-        && cc::detail::budget_of_<cc::DefaultSpin>(kNondet) == stated;
+    return os::default_budget_of_process(kNondet) == stated && cc::wait_budget_of<cc::DefaultSpin>(kNondet) == stated;
 }
 
 [[nodiscard]] ::fixy::futex::Deadline after_a_moment(WorkerCtx const& ctx) noexcept {
@@ -66,9 +65,9 @@ void test_the_first_setting_wins() {
     CRUCIBLE_TEST_ASSERT(kTest, cc::fix_default_spin(start, 50_us));
     CRUCIBLE_TEST_ASSERT(kTest, spins_by_default(50_us) && !spins_by_default(os::kDefaultSpin));
     CRUCIBLE_TEST_ASSERT(kTest, !cc::fix_default_spin(start, 0_us) && spins_by_default(50_us));
-    CRUCIBLE_TEST_ASSERT(kTest, cc::detail::budget_of_<cc::SpinFor<2_ms>>(kNondet)
-                                    == os::stated_budget_of_process(kNondet, 2_ms));
-    CRUCIBLE_TEST_ASSERT(kTest, cc::detail::budget_of_<cc::SpinFor<0_us>>(kNondet).spin_ticks().raw() == 0);
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         cc::wait_budget_of<cc::SpinFor<2_ms>>(kNondet) == os::stated_budget_of_process(kNondet, 2_ms));
+    CRUCIBLE_TEST_ASSERT(kTest, cc::wait_budget_of<cc::SpinFor<0_us>>(kNondet).spin_ticks().raw() == 0);
     ::fixy::check::pass(kTest, "  the first setting of the default spin wins, and a stated time keeps its value\n");
 }
 
@@ -114,6 +113,7 @@ void test_the_doors_of_a_merge(WorkerCtx const& ctx) {
         static_cast<void>(std::move(producer).close(ctx));
         CRUCIBLE_TEST_ASSERT(kTest, consumer.receive_waiting(ctx).template is<cc::StreamEnded>());
         static_cast<void>(std::move(consumer).close(ctx));
+        std::move(producers).expect_empty("the channel has one producer");
         return ::fixy::Unit{};
     };
     static_cast<void>(cc::mint_merge<Shape>(eff::testing::test().alloc, Shape::producer_count::constant<1>(), body));

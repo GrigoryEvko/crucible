@@ -147,7 +147,7 @@ public:
         // The spin is the one of the engine of foundation/os/WaitEngine.h, for
         // the time of the policy.  The park posts the outbox, moves the latch
         // to parked, and sleeps on the word until the opener moves it to open.
-        ::foundation::os::WaitBudget const budget = detail::budget_of_<Policy>(
+        ::foundation::os::WaitBudget const budget = wait_budget_of<Policy>(
             ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx));
         auto park = [this, &ctx]() noexcept {
             ::foundation::alloc::OutboxFlushed const flushed = ::foundation::alloc::flush_thread_outbox(

@@ -95,6 +95,7 @@
 //   spin of foundation/os/WaitBudget.h).  State a longer time only on a path whose
 //   thread has a core of its own.  A count latch, a barrier and a phaser take their
 //   policy with their type, so each one names it, and it can name DefaultSpin.
+//   wait_budget_of<POLICY>(nondet) gives the budget of such a wait.
 //
 //   The spin reads the counter of the core and the park blocks, so a wait needs
 //   a context that owns Nondet, Block and Alloc.  A context of the hot path owns
@@ -409,11 +410,10 @@ concept CtxFitsWaitPolicy =
 template <class Condition>
 concept WaitCondition = ::foundation::linear::LentNothrowCallTo<bool, Condition&>;
 
-namespace detail {
-
-// The budget of a wait by POLICY: the time of the policy, or the default spin.
-template <class Policy>
-[[nodiscard]] ::foundation::os::WaitBudget budget_of_(::foundation::effects::cap::Nondet nondet) noexcept {
+// The budget of a wait by POLICY in this process: the time of the policy, or the default
+// spin.
+template <WaitPolicy Policy>
+[[nodiscard]] ::foundation::os::WaitBudget wait_budget_of(::foundation::effects::cap::Nondet nondet) noexcept {
     if constexpr (std::is_same_v<Policy, DefaultSpin>) {
         return ::foundation::os::default_budget_of_process(nondet);
     } else {
@@ -421,13 +421,15 @@ template <class Policy>
     }
 }
 
+namespace detail {
+
 // The budget of a wait by POLICY that ends at DEADLINE: its spin takes the time of
 // the policy or the time that is left, the less.  A deadline that passed gives no
 // spin.  A policy that parks at once reads no clock.
 template <class Policy>
 [[nodiscard]] ::foundation::os::WaitBudget budget_until_(::foundation::effects::cap::Nondet nondet,
                                                          ::fixy::futex::Deadline const& deadline) noexcept {
-    ::foundation::os::WaitBudget const whole = budget_of_<Policy>(nondet);
+    ::foundation::os::WaitBudget const whole = wait_budget_of<Policy>(nondet);
     if constexpr (parks_at_once_v<Policy>) {
         return whole;
     } else {
@@ -462,7 +464,7 @@ park_wait_(Ctx const& ctx, EventCount& events, Test& test,
     }
     ::foundation::os::WaitBudget const budget = deadline.match(
         [nondet](::fixy::futex::Deadline const& until) noexcept { return budget_until_<Policy>(nondet, until); },
-        [nondet]() noexcept { return budget_of_<Policy>(nondet); });
+        [nondet]() noexcept { return wait_budget_of<Policy>(nondet); });
     auto park = [&ctx, &events, &held, &deadline]() noexcept {
         ::foundation::alloc::OutboxFlushed const flushed = ::foundation::alloc::flush_thread_outbox(
             ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx));
@@ -482,8 +484,8 @@ park_wait_(Ctx const& ctx, EventCount& events, Test& test,
 template <class Policy, class Ctx, class Lent, class Condition>
 [[nodiscard]] ::foundation::os::WaitOutcome park_wait_lent_(Ctx const& ctx, EventCount& events, Lent& lent,
                                                             Condition& condition) noexcept {
-    ::foundation::os::WaitBudget const budget =
-        budget_of_<Policy>(::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx));
+    ::foundation::os::WaitBudget const budget = wait_budget_of<Policy>(
+        ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx));
     bool is_held = false;
     auto held = [&is_held, &condition](Lent& object) noexcept {
         if (!is_held) is_held = ::foundation::linear::call_lent(condition, object);

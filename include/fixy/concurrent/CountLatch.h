@@ -233,7 +233,7 @@ private:
     // open envelopes of the thread first (foundation/alloc/Outbox.h).
     template <class Ctx>
     void park_until_open_(Ctx const& ctx) noexcept {
-        ::foundation::os::WaitBudget const budget = detail::budget_of_<Policy>(
+        ::foundation::os::WaitBudget const budget = wait_budget_of<Policy>(
             ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx));
         auto held = [this]() noexcept { return is_open(); };
         auto park = [this, &ctx]() noexcept {
