@@ -76,6 +76,7 @@
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
+#include <foundation/alloc/PlaceFacts.h>
 #include <foundation/alloc/SpanCache.h>
 #include <foundation/core/AllocTag.h>
 #include <foundation/core/Array.h>
@@ -220,6 +221,11 @@ class [[nodiscard]][[= ::foundation::transfer::by_arguments<0>{}]] PageArray fin
 public:
     using element_type = T;
 
+    // The pages of the elements (foundation/alloc/Demand.h).
+    [[nodiscard]] static consteval MemoryBound most_memory() noexcept {
+        return MemoryBound{.own_pages = whole_pages(core::ByteCount{N * sizeof(T)})};
+    }
+
     PageArray(PageArray&& other) noexcept : span_{static_cast<ResidentSpan&&>(other.span_)}, first_{other.first_} {
         other.first_ = nullptr;
     }
@@ -272,6 +278,11 @@ class [[nodiscard]][[= ::foundation::transfer::by_arguments<0>{}]] PageBox final
 
 public:
     using element_type = T;
+
+    // The pages of the object (foundation/alloc/Demand.h).
+    [[nodiscard]] static consteval MemoryBound most_memory() noexcept {
+        return MemoryBound{.own_pages = whole_pages(core::ByteCount{sizeof(T)})};
+    }
 
     PageBox(PageBox&& other) noexcept : span_{static_cast<ResidentSpan&&>(other.span_)}, object_{other.object_} {
         other.object_ = nullptr;

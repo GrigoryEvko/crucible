@@ -183,6 +183,8 @@ Each part keeps its own code, because each has its own hot path. But each part s
 5. What a start does when no place is empty: it waits, it refuses, it grows to a stated limit, or it ends the oldest content.
 6. The most that a side holds back before it publishes or gives back.
 
+`foundation/alloc/PlaceFacts.h` holds the facts and the concept `StatesPlaces`. A part that cannot state a bound does not satisfy it. `foundation/alloc/Demand.h` folds the bytes of the contents from their types, and `bound_part` gives the most memory of a part.
+
 The order of the ends selects the marks. Ends that come together, first in first out, or last in first out cost one mark for the part. Ends with no order cost one mark for each place, such as a turn word, a bit or a generation. Thus, a part states the strongest order that is true.
 
 ### Settle before a wait

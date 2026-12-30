@@ -60,6 +60,10 @@
 //   class_for(layout)              the smallest class whose slot holds the
 //                                  bytes and is a whole count of the
 //                                  alignment, or none past 2 MiB
+//   whole_pages(bytes)             the bytes, rounded up to whole pages of the
+//                                  largest base page of the platform
+//   block_bytes(bytes)             the most bytes that a block of the heap
+//                                  takes for so many bytes
 //   slab_kind_of(size_class)       the kind of the slab of the class
 //   slab_slots(size_class)         the slots of one slab of the class
 //   large_run_units(size_class)    the units of 64 KiB of the run of a class
@@ -189,6 +193,7 @@
 #include <foundation/core/PowerOfTwo.h>
 #include <foundation/core/Quantity.h>
 
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <new>
@@ -781,6 +786,35 @@ class_of_rounded_bytes(::foundation::core::ByteCount bytes) noexcept {
 // Complexity: O(1), one compare.
 [[nodiscard]] constexpr ::foundation::core::Option<SizeClass> class_for(Layout layout) noexcept {
     return class_of_rounded_bytes(rounded_bytes_of(layout));
+}
+
+// The largest base page of the platform.  A kernel for aarch64 can have pages of 64 KiB.
+#if defined(__aarch64__)
+inline constexpr std::size_t kMostPageBytes = 65536;
+#else
+inline constexpr std::size_t kMostPageBytes = 4096;
+#endif
+
+// The two doors of the bytes that a storage takes, for a bound.  Each unit includes this
+// header, and few ask for a bound.  So each door is a template, and only a unit that calls it
+// compiles its body.
+
+// The bytes of one storage, rounded up to whole pages.  The bytes are at most
+// kMaxBlockBytes, so no step wraps.
+template <std::same_as<::foundation::core::ByteCount> Bytes>
+[[nodiscard]] constexpr Bytes whole_pages(Bytes bytes) noexcept {
+    CRUCIBLE_FATAL_INVARIANT(bytes.raw() <= kMaxBlockBytes);
+    return Bytes{(bytes.raw() + kMostPageBytes - 1) / kMostPageBytes * kMostPageBytes};
+}
+
+// The most bytes that a block of the heap takes for bytes bytes: the slot of its size
+// class up to 2 MiB, and whole pages past it.  A span past 2 MiB can have more
+// address space, but the block touches only its own bytes.
+template <std::same_as<::foundation::core::ByteCount> Bytes>
+[[nodiscard]] constexpr Bytes block_bytes(Bytes bytes) noexcept {
+    if (bytes.raw() == 0) return bytes;
+    if (bytes.raw() > kLargestSlotBytes) return whole_pages(bytes);
+    return slot_bytes(class_of_rounded_bytes(bytes).expect("bytes up to the largest slot have a size class"));
 }
 
 [[nodiscard]] constexpr SlabKind slab_kind_of(SizeClass size_class) noexcept {

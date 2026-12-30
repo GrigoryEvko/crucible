@@ -4495,6 +4495,14 @@ foundation_neg_compile_test(neg_alloc_page_box_of_another_type
 foundation_neg_compile_test(neg_alloc_page_box_with_a_destructor
   "no matching function for call to .mint_page_box<.anonymous.::EndsWithAReport>"
   "required for the satisfaction of .PageObject<T>.")
+# A bound of the memory of a type names the class with no bound, and no part without a bound
+# of its places has one.
+foundation_neg_compile_test(neg_alloc_most_memory_of_an_unbounded_run
+  "static assertion failed: most_memory_of: a block of this type has no bound"
+  "static assertion failed: foundation::core::.*HeapArrayState<")
+foundation_neg_compile_test(neg_alloc_bound_of_a_part_with_no_places
+  "no matching function for call to .bound_part<.anonymous.::Endless>"
+  "required for the satisfaction of .StatesPlaces<Part>.")
 # An owner whose end runs no code for its object holds no linear value.
 foundation_neg_compile_test(neg_alloc_page_box_of_a_linear_value
   "static assertion failed: PageBox: the release of the pages runs no code of the object, so a linear object would be lost"

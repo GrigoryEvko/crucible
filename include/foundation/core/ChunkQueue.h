@@ -40,6 +40,9 @@
 //                       gives the rows before position as a queue of their own
 //                       (the front of a queue, below)
 //   clear()             drops each row, and the next row has the position 0
+//   most_heap_bytes(rows)
+//                       the most bytes of the heap of a queue of at most rows
+//                       rows (foundation/alloc/Demand.h)
 //
 // Front of a queue
 //   After front = queue.take_front(alloc, position), front holds the rows from
@@ -94,7 +97,9 @@
 
 #include <foundation/Linear.h>
 #include <foundation/Platform.h>
+#include <foundation/alloc/Layout.h>
 #include <foundation/core/AllocTag.h>
+#include <foundation/core/Arithmetic.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Bits.h>
 #include <foundation/core/Choice.h>
@@ -316,6 +321,20 @@ public:
 
     // The count of the chunks that the queue holds.
     [[nodiscard]] constexpr std::uint64_t chunk_count() const noexcept { return (end_ + (N - 1)) / N - first_ / N; }
+
+    // The most bytes of the heap of a queue that holds at most rows rows: its chunks, when the
+    // first row is the last one of a chunk, and its directory beside the smaller one that it
+    // replaces.  The rows are above zero.
+    [[nodiscard]] static consteval ByteCount most_heap_bytes(ElementCount rows) noexcept {
+        std::size_t const chunks = strict_add(rows.raw(), N - 2) / N + 1;
+        std::size_t const slots =
+            max(bit_ceil(chunks).expect("the most rows of a queue lie in fewer than 2^63 chunks"), kFirstSlots);
+        std::size_t const directory = strict_mul(slots, sizeof(HeldChunk));
+        std::size_t const directories = strict_add(::foundation::alloc::block_bytes(ByteCount{directory}).raw(),
+                                                   ::foundation::alloc::block_bytes(ByteCount{directory / 2}).raw());
+        std::size_t const chunk = ::foundation::alloc::block_bytes(ByteCount{sizeof(Chunk)}).raw();
+        return ByteCount{strict_add(strict_mul(chunk, chunks), directories)};
+    }
 
     // Puts a row after the newest one.  Complexity: O(1), and one chunk for
     // each N rows.

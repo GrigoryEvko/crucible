@@ -479,4 +479,14 @@ static_assert([] consteval {
     return true;
 }());
 
+// The bytes that a storage takes: whole pages, and the slot of a block of the heap.  896 bytes
+// hold 800, and 4,096 bytes hold 4,000.  Past 2 MiB a block takes whole pages.
+constexpr core::ByteCount bytes_of(std::size_t bytes) noexcept { return core::ByteCount{bytes}; }
+static_assert(whole_pages(bytes_of(0)).raw() == 0 && whole_pages(bytes_of(1)).raw() == kMostPageBytes);
+static_assert(whole_pages(bytes_of(kMostPageBytes)).raw() == kMostPageBytes);
+static_assert(block_bytes(bytes_of(0)).raw() == 0 && block_bytes(bytes_of(1)).raw() == 16);
+static_assert(block_bytes(bytes_of(800)).raw() == 896 && block_bytes(bytes_of(4000)).raw() == 4096);
+static_assert(block_bytes(bytes_of(kLargestSlotBytes)).raw() == kLargestSlotBytes);
+static_assert(block_bytes(bytes_of(kLargestSlotBytes + 1)).raw() == kLargestSlotBytes + kMostPageBytes);
+
 }  // namespace foundation::alloc
