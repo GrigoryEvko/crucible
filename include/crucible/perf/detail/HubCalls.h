@@ -32,7 +32,7 @@ struct HubCall final {
     std::uint32_t pad_at_the_end = 0;
 };
 
-inline constexpr ::fixy::FixedArray<HubCall, 17> kHubCalls{
+inline constexpr ::fixy::FixedArray<HubCall, 18> kHubCalls{
     HubCall{"read", 0, HubGroup::file_io},          HubCall{"write", 1, HubGroup::file_io},
     HubCall{"close", 3, HubGroup::descriptors},     HubCall{"mmap", 9, HubGroup::address_space},
     HubCall{"munmap", 11, HubGroup::address_space}, HubCall{"brk", 12, HubGroup::address_space},
@@ -41,7 +41,7 @@ inline constexpr ::fixy::FixedArray<HubCall, 17> kHubCalls{
     HubCall{"recvfrom", 45, HubGroup::socket_io},   HubCall{"sendmsg", 46, HubGroup::socket_io},
     HubCall{"recvmsg", 47, HubGroup::socket_io},    HubCall{"clone", 56, HubGroup::threads},
     HubCall{"futex", 202, HubGroup::futexes},       HubCall{"openat", 257, HubGroup::descriptors},
-    HubCall{"clone3", 435, HubGroup::threads},
+    HubCall{"clone3", 435, HubGroup::threads},      HubCall{"openat2", 437, HubGroup::descriptors},
 };
 
 // True when text, the file syscall of a thread in /proc, says that the thread runs.  The

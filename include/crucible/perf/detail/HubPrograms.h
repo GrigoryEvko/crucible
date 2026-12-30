@@ -45,7 +45,7 @@ struct HubGroupRange final {
 // The groups of the system calls.
 inline constexpr HubGroupRange kSystemCallGroups{.first = HubGroup::file_io, .last = HubGroup::threads};
 
-inline constexpr ::fixy::FixedArray<HubProgram, 69> kHubPrograms{
+inline constexpr ::fixy::FixedArray<HubProgram, 70> kHubPrograms{
     // The form probed_functions.
     HubProgram{"sense_call_enters", kSystemCallGroups.first, kSystemCallGroups.last},
     HubProgram{"sense_call_exits", kSystemCallGroups.first, kSystemCallGroups.last},
@@ -70,6 +70,7 @@ inline constexpr ::fixy::FixedArray<HubProgram, 69> kHubPrograms{
     program_of("sense_socket_enter", HubGroup::descriptors),
     program_of("sense_socket_exit", HubGroup::descriptors),
     program_of("sense_openat_exit", HubGroup::descriptors),
+    program_of("sense_openat2_exit", HubGroup::descriptors),
     program_of("sense_close_enter", HubGroup::descriptors),
     program_of("sense_mmap_exit", HubGroup::address_space),
     program_of("sense_munmap_enter", HubGroup::address_space),

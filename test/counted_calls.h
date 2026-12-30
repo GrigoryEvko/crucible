@@ -29,6 +29,8 @@ struct SocketPair final {
 }  // namespace crucible::test
 
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[calls-of-one-number]: a door of the base chooses its own system call, and the test needs one call of each number")
+#include <fcntl.h>
+#include <linux/openat2.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
@@ -48,6 +50,19 @@ namespace crucible::test {
 [[nodiscard]] inline bool close_the_pair(SocketPair pair) noexcept {
     return ::syscall(SYS_close, pair.sender) == 0 && ::syscall(SYS_close, pair.receiver) == 0;
 }
+
+// A descriptor of /dev/null by one call of openat, and by one of openat2, or a negative number.
+[[nodiscard]] inline int open_by_openat() noexcept {
+    return ::fixy::wrapping_narrow<int>(::syscall(SYS_openat, AT_FDCWD, "/dev/null", O_RDONLY | O_CLOEXEC, 0));
+}
+[[nodiscard]] inline int open_by_openat2() noexcept {
+    ::open_how how{};
+    how.flags = O_RDONLY | O_CLOEXEC;
+    return ::fixy::wrapping_narrow<int>(::syscall(SYS_openat2, AT_FDCWD, "/dev/null", &how, sizeof how));
+}
+
+// True when one call of close closed descriptor.
+[[nodiscard]] inline bool close_one(int descriptor) noexcept { return ::syscall(SYS_close, descriptor) == 0; }
 
 // One turn of calls: a page that comes and goes, a munmap that runs and fails, a brk that
 // moves nothing, and four bytes through the pair in each way that the hub counts.  True when
@@ -116,6 +131,7 @@ namespace crucible::test {
     CRUCIBLE_TEST_NUMBER_OF(recvmsg)
     CRUCIBLE_TEST_NUMBER_OF(socket)
     CRUCIBLE_TEST_NUMBER_OF(openat)
+    CRUCIBLE_TEST_NUMBER_OF(openat2)
     CRUCIBLE_TEST_NUMBER_OF(close)
     CRUCIBLE_TEST_NUMBER_OF(mmap)
     CRUCIBLE_TEST_NUMBER_OF(munmap)

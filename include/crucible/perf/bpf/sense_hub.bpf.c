@@ -193,6 +193,21 @@ struct {
  * the thread ends (sense_process_exit).
  */
 
+/*
+ * One bit for each descriptor whose open the hub counted, until its close. So the close of
+ * another descriptor takes nothing from the gauge, such as one from before the load or one
+ * of a call that the hub does not count. A close that the kernel did not show to the hub
+ * leaves its bit, and the next open of that number then adds nothing, so the gauge is right
+ * again. A descriptor past the last bit counts a drop.
+ */
+#define FD_WORDS 1024
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(max_entries, FD_WORDS);
+    __type(key, __u32);
+    __type(value, __u64);
+} open_fds SEC(".maps");
+
 /* The kind of each open socket, by the number of its descriptor. */
 struct {
     __uint(type, BPF_MAP_TYPE_HASH);
@@ -213,6 +228,38 @@ struct {
     __type(key, __u32);
     __type(value, struct socket_args);
 } socket_enter SEC(".maps");
+
+/* The TCP sockets of the process, by the address of the socket. The low 16 bits hold the slot
+ * of the gauge that has the socket. The high 16 bits hold the port of a listening socket that
+ * tcp_listeners counts, or zero. A socket of another process has no entry. */
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(max_entries, 4096);
+    __type(key, __u64);
+    __type(value, __u32);
+} tcp_socks SEC(".maps");
+
+/* The network namespace whose listening sockets tcp_listeners counts: the one of the first
+ * listening socket of the process, or zero before it. */
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(max_entries, 1);
+    __type(key, __u32);
+    __type(value, __u64);
+} tcp_listen_net SEC(".maps");
+
+/* The count of the listening sockets of the process on each port. A word holds the counts of
+ * four ports, with 16 bits for each. Each change is one atomic addition, and no entry comes or
+ * goes, so threads that open and close listening sockets on one port at one time lose none. A
+ * count does not go below zero, because only a socket that it holds leaves it (tcp_socks). */
+#define PORTS_OF_A_WORD 4
+#define MOST_LISTENERS 0xFF00
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(max_entries, 65536 / PORTS_OF_A_WORD);
+    __type(key, __u32);
+    __type(value, __u64);
+} tcp_listeners SEC(".maps");
 
 /* The time at which each thread of our_tids left its CPU. */
 struct {
@@ -395,7 +442,11 @@ struct sense_extfrag_ctx {
     __s32 change_ownership; /* offset 32 */
 };
 
+/* The compiler can make a table of this switch. After a test of the state in the caller, it
+ * also leaves out the check of the place in the table, and the verifier refuses the read then.
+ * The empty statement makes the compiler forget that test. */
 static __always_inline __u32 tcp_state_to_idx(int state) {
+    asm volatile("" : "+r"(state));
     switch (state) {
         case 1:
             return NET_TCP_ESTABLISHED;
@@ -433,28 +484,109 @@ static __always_inline __u32 tcp_state_to_idx(int state) {
  * the kernel would skip many of their raw runs under a load of more threads than CPUs.
  */
 
+/* The network namespace of the socket of a change. A connection that comes in has the one of
+ * its listening socket, and its port too. */
+static __always_inline __u64 net_of(struct trace_event_raw_inet_sock_set_state* ctx) {
+    const struct sock* sock = ctx->skaddr;
+    return (__u64)BPF_CORE_READ(sock, __sk_common.skc_net.net);
+}
+
+static __always_inline __u64* find_listen_net(void) {
+    __u32 only = 0;
+    return bpf_map_lookup_elem(&tcp_listen_net, &only);
+}
+
+/* The word of tcp_listeners that holds the count of port, and the place of the count in it. */
+static __always_inline __u64* find_listeners(__u32 port) {
+    __u32 word = port / PORTS_OF_A_WORD;
+    return bpf_map_lookup_elem(&tcp_listeners, &word);
+}
+static __always_inline __u32 shift_of(__u32 port) { return port % PORTS_OF_A_WORD * 16; }
+
+/* True when a listening socket of the process has the network and the port of the connection
+ * that comes in with ctx. */
+static __always_inline bool has_listener(struct trace_event_raw_inet_sock_set_state* ctx) {
+    __u64* net = find_listen_net();
+    if (!net || *net == 0 || *net != net_of(ctx)) return false;
+    __u32 port = ctx->sport;
+    __u64* listeners = find_listeners(port);
+    return listeners && (*listeners >> shift_of(port) & 0xFFFF) != 0;
+}
+
+/* Counts the listening socket of ctx, and gives its port. Gives zero for a socket that
+ * tcp_listeners cannot hold, and counts a drop: a socket with no port yet, one of a second
+ * network, or one more than the count of a port takes. */
+static __always_inline __u32 add_listener(struct trace_event_raw_inet_sock_set_state* ctx) {
+    __u32 port = ctx->sport;
+    __u64 net = net_of(ctx);
+    __u64* kept_net = find_listen_net();
+    __u64* listeners = find_listeners(port);
+    if (port != 0 && kept_net && listeners && (*listeners >> shift_of(port) & 0xFFFF) < MOST_LISTENERS) {
+        __u64 first = __sync_val_compare_and_swap(kept_net, 0, net);
+        if (first == 0 || first == net) {
+            __sync_fetch_and_add(listeners, 1ULL << shift_of(port));
+            return port;
+        }
+    }
+    counter_add(TCP_DROPS, 1);
+    return 0;
+}
+
+/* Takes a socket from the count of port, which add_listener gave. Zero stands for no socket. */
+static __always_inline void remove_listener(__u32 port) {
+    if (port == 0) return;
+    __u64* listeners = find_listeners(port);
+    if (listeners) __sync_fetch_and_sub(listeners, 1ULL << shift_of(port));
+}
+
+/*
+ * A change of a TCP socket can fire on any task: a softirq handles a packet on the task that
+ * it interrupts, or on the idle task. So the task of a change does not tell whose socket it
+ * is, and the hub knows the sockets of the process by their addresses.
+ *
+ * Two changes come only from a call of the owner: the one to LISTEN and the one to SYN_SENT.
+ * A new connection starts as a copy of its listening socket, so its first change leaves the
+ * state LISTEN. It belongs to the process when a listening socket of the process has its port.
+ * The hub does not know a socket from before the load, and one that listens with no bind has
+ * no port yet at its change, so the connections to such a socket do not count.
+ *
+ * A change of a socket of another process costs one lookup of its address. The first change of
+ * a connection that comes in also compares its network and reads the count of its port.
+ *
+ * The lock of a socket orders its changes.
+ */
 SEC("tracepoint/sock/inet_sock_set_state")
 int sense_tcp_state(struct trace_event_raw_inet_sock_set_state* ctx) {
     int oldstate = ctx->oldstate;
     int newstate = ctx->newstate;
-    if (ctx->protocol != IPPROTO_TCP) return 0;
+    if (ctx->protocol != IPPROTO_TCP || target_tgid == 0) return 0;
 
-    __u32 tgid = bpf_get_current_pid_tgid() >> 32;
-    /* A tgid of 0 is allowed through because a TCP state change can fire from
-     * softirq, where the current task is the idle task rather than the socket
-     * owner. A target_tgid of 0 still rejects everything. */
-    if (target_tgid == 0) return 0;
-    if (tgid != target_tgid && tgid != 0) return 0;
-
-    /* The socket of an accepted connection starts as a copy of the listening one, so its
-     * first change leaves the state LISTEN. The listening socket itself stays open. */
-    bool is_copy = oldstate == TCP_LISTEN && newstate == TCP_SYN_RECV;
-    if (oldstate != TCP_CLOSE && !is_copy) {
-        __u32 gauge = tcp_state_to_idx(oldstate);
+    __u64 address = (__u64)ctx->skaddr;
+    __u32* kept = bpf_map_lookup_elem(&tcp_socks, &address);
+    if (kept) {
+        __u32 entry = *kept;
+        __u32 gauge = entry & 0xFFFF;
         gauge_sub(gauge, NET_TCP_ESTABLISHED_DEBT + gauge, TCP_DROPS);
+        remove_listener(entry >> 16);
+    } else if (oldstate == TCP_LISTEN && newstate == TCP_SYN_RECV) {
+        if (!has_listener(ctx)) return 0;
+    } else if ((newstate != TCP_LISTEN && newstate != TCP_SYN_SENT) || !is_target()) {
+        return 0;
     }
-    if (newstate != TCP_CLOSE) gauge_add(tcp_state_to_idx(newstate));
 
+    if (newstate == TCP_CLOSE) {
+        bpf_map_delete_elem(&tcp_socks, &address);
+        return 0;
+    }
+    __u32 gauge = tcp_state_to_idx(newstate);
+    __u32 port = newstate == TCP_LISTEN ? add_listener(ctx) : 0;
+    __u32 entry = port << 16 | gauge;
+    if (bpf_map_update_elem(&tcp_socks, &address, &entry, BPF_ANY) != 0) {
+        remove_listener(port);
+        counter_add(TCP_DROPS, 1);
+        return 0;
+    }
+    gauge_add(gauge);
     return 0;
 }
 
@@ -495,12 +627,24 @@ static __always_inline void keep_socket(__u32 fd, __u8 kind, enum sense_idx gaug
         gauge_add(gauge);
 }
 
+/* Counts the open of fd, the result of a call, and adds it to the gauge one time until its
+ * close (open_fds). */
+static __always_inline void count_open(long fd) {
+    if (fd < 0) return;
+    counter_add(FD_OPEN_OPS, 1);
+    __u32 word = (__u64)fd / 64;
+    __u64* bits = bpf_map_lookup_elem(&open_fds, &word);
+    if (!bits) {
+        counter_add(SOCKET_DROPS, 1);
+        return;
+    }
+    __u64 bit = 1ULL << ((__u64)fd % 64);
+    if (!(__sync_fetch_and_or(bits, bit) & bit)) gauge_add(FD_CURRENT);
+}
+
 /* The open counts with no arguments too. Only the kind of the socket needs them. */
 static __always_inline void exit_socket(long fd) {
-    if (fd >= 0) {
-        gauge_add(FD_CURRENT);
-        counter_add(FD_OPEN_OPS, 1);
-    }
+    count_open(fd);
 
     __u32 tid = get_tid();
     struct socket_args* args = bpf_map_lookup_elem(&socket_enter, &tid);
@@ -517,10 +661,13 @@ static __always_inline void exit_socket(long fd) {
     }
 }
 
+/* The kernel frees the number of fd only after this enter, so no open of another thread gets
+ * it before its bit is gone. */
 static __always_inline void enter_close(__u32 fd) {
-    /* A descriptor inherited through exec is closed here without ever having
-     * been counted at open. */
-    gauge_sub(FD_CURRENT, FD_CURRENT_DEBT, SOCKET_DROPS);
+    __u32 word = fd / 64;
+    __u64* bits = bpf_map_lookup_elem(&open_fds, &word);
+    __u64 bit = 1ULL << (fd % 64);
+    if (bits && (__sync_fetch_and_and(bits, ~bit) & bit)) gauge_sub(FD_CURRENT, FD_CURRENT_DEBT, SOCKET_DROPS);
 
     __u8* stype = bpf_map_lookup_elem(&socket_fds, &fd);
     if (stype) {
@@ -628,9 +775,7 @@ static __always_inline void exit_call(__u32 call, long result) {
             add_transfer(IO_WRITE_BYTES, IO_WRITE_OPS, result);
             break;
         case CALL_OPEN:
-            if (result < 0) break;
-            gauge_add(FD_CURRENT);
-            counter_add(FD_OPEN_OPS, 1);
+            count_open(result);
             break;
         case CALL_MMAP:
             if (result >= 0) counter_add(MEM_MMAP_COUNT, 1);
@@ -653,7 +798,7 @@ static __always_inline void exit_call(__u32 call, long result) {
  * The system calls have three forms, and a load takes one of them. LoadOptions.h gives
  * their prices.
  *
- * One tracepoint program for each call, for a load that names no form. Each of these 19
+ * One tracepoint program for each call, for a load that names no form. Each of these 20
  * programs waits for the kernel at its end, and the kernel lets no two of them wait at one
  * time.
  *
@@ -699,7 +844,8 @@ static __always_inline void exit_call(__u32 call, long result) {
     ENTRY(set, recvmsg, CALL_RECEIVE)
 #define HUB_DESCRIPTOR_EXITS(ENTRY, set) \
     ENTRY(set, socket, CALL_SOCKET)      \
-    ENTRY(set, openat, CALL_OPEN)
+    ENTRY(set, openat, CALL_OPEN)        \
+    ENTRY(set, openat2, CALL_OPEN)
 #define HUB_UNMAPS(ENTRY, set) ENTRY(set, munmap, CALL_MUNMAP)
 #define HUB_MEMORY_EXITS(ENTRY, set) \
     ENTRY(set, mmap, CALL_MMAP)      \

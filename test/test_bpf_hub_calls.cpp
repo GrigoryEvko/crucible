@@ -6,6 +6,7 @@
 //      holds it.
 //   4. Each wait counts when more threads wait at one time than the hub can time.
 //   5. The calls of a thread count in the row of its CPU.
+//   6. The gauge of the descriptors holds the ones that a counted call opened.
 //
 // test_bpf_watched_process holds the hub to the events of its own process, and
 // test_bpf_load_prepare holds the lists of the calls to the programs of the object.
@@ -172,6 +173,41 @@ void test_a_read_of_one_counter(SenseHub const& hub) noexcept {
     CRUCIBLE_TEST_ASSERT(kTest, seen > crucible::perf::kRowWords / 2);
     CRUCIBLE_TEST_ASSERT(kTest, hub.read_counter(crucible::perf::IO_READ_OPS, kNondet) != 0);
     CRUCIBLE_TEST_ASSERT(kTest, hub.read_counter(crucible::perf::NUM_COUNTERS, kNondet) == 0);
+}
+
+// The gauge of the descriptors holds the ones that a counted call opened and that are still
+// open.  The ends of a socketpair come from a call that the hub does not count, so their
+// closes take nothing from it, and neither does a close that fails.  A skipped run leaves the
+// gauge at most one off.
+void test_a_lone_close_takes_nothing(SenseHub const& hub) noexcept {
+    constexpr std::uint64_t kPairs = 100;
+    ::fixy::FixedArray<int, 16> files{};
+    std::uint64_t const before = hub.read(kNondet)[crucible::perf::FD_CURRENT];
+    HubWindow const opened = count_over(hub, [&files]() noexcept {
+        for (auto const at : files.indices()) {
+            files.set(at, at.raw() % 2 == 0 ? crucible::test::open_by_openat() : crucible::test::open_by_openat2());
+            CRUCIBLE_TEST_ASSERT(kTest, files.at(at) >= 0);
+        }
+    });
+    crucible::test::expect_made("opened files", hub, opened,
+                                Made{crucible::perf::FD_OPEN_OPS, files.size(), files.size()});
+    HubWindow const alone = count_over(hub, []() noexcept {
+        for (std::uint64_t pair = 0; pair < kPairs; ++pair)
+            CRUCIBLE_TEST_ASSERT(kTest, crucible::test::close_the_pair(open_connected_pair()));
+        CRUCIBLE_TEST_ASSERT(kTest, !crucible::test::close_one(-1));
+    });
+    HubWindow const closed = count_over(hub, [&files]() noexcept {
+        for (int const file : files)
+            CRUCIBLE_TEST_ASSERT(kTest, crucible::test::close_one(file));
+    });
+    std::uint64_t const skipped = skipped_of(closed.skipped_since_load, HubGroup::descriptors);
+    std::uint64_t const while_open = alone.end[crucible::perf::FD_CURRENT];
+    std::uint64_t const at_the_end = closed.end[crucible::perf::FD_CURRENT];
+    ::fixy::report(::fixy::Sink::Out, "  {} open files after {} lone closes, from {} to {}, with {} skipped\n",
+                   while_open, 2 * kPairs, before, at_the_end, skipped);
+    CRUCIBLE_TEST_ASSERT(kTest, while_open + skipped >= before + files.size()
+                                    && while_open <= before + files.size() + skipped);
+    CRUCIBLE_TEST_ASSERT(kTest, at_the_end + skipped >= before && at_the_end <= before + skipped);
 }
 
 // The calls of a thread count in the row of its CPU, and none of them in the word that all
@@ -382,6 +418,7 @@ int main() {
             test_counts_more_waits_than_starts(hub);
             test_a_cpu_counts_in_its_row(hub);
             test_a_read_of_one_counter(hub);
+            test_a_lone_close_takes_nothing(hub);
         }
     });
     ::fixy::check::pass(kTest, "test_bpf_hub_calls: all PASSED\n");

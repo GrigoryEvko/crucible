@@ -104,17 +104,22 @@ namespace counter {
 // in the numbering are reserved slots that read zero and keep each subsystem on its own
 // cache line.
 enum Idx : uint32_t {
-    // The TCP sockets by state.  The hub also counts a change that fires on an idle CPU,
-    // which can belong to another process.  A change of a socket from before the load takes
-    // from a state that never got it.  The kernel gives no event for TIME_WAIT.
+    // The TCP sockets by state: the ones that the process connected or that listen since the
+    // load, and the connections that came in for them.  A connection to a socket that listens
+    // since before the load, or that listens with no bind, does not count.  When another
+    // process listens on the same port, its connections count too, also when it listens on
+    // another address: the hub knows the port of a listening socket and not its address.  The
+    // sockets that listen in a second network namespace count, but not their connections.  The
+    // kernel gives no event for TIME_WAIT.
     NET_TCP_ESTABLISHED[[= counter::estimate(HubGroup::tcp_states)]] = 0,
     NET_TCP_LISTEN[[= counter::estimate(HubGroup::tcp_states)]] = 1,
     NET_TCP_TIME_WAIT[[= counter::estimate(HubGroup::tcp_states)]] = 2,
     NET_TCP_CLOSE_WAIT[[= counter::estimate(HubGroup::tcp_states)]] = 3,
     NET_TCP_OTHER[[= counter::estimate(HubGroup::tcp_states)]] = 4,
-    // The descriptors that the calls socket and openat opened and that close closed.  The
-    // other calls that make or end a descriptor, such as openat2, accept and dup2, do not
-    // count.
+    // The descriptors that the calls socket, openat and openat2 opened since the load, and
+    // that close did not close yet.  The other calls that make or end a descriptor, such as
+    // accept, dup2 and close_range, do not count, and the close of a descriptor that no counted
+    // call opened takes nothing.
     NET_UDP_ACTIVE[[= counter::estimate(HubGroup::descriptors)]] = 5,
     NET_UNIX_ACTIVE[[= counter::estimate(HubGroup::descriptors)]] = 6,
     FD_CURRENT[[= counter::estimate(HubGroup::descriptors)]] = 7,
@@ -122,7 +127,7 @@ enum Idx : uint32_t {
     // The bytes of the calls recvfrom and recvmsg, and of sendto and sendmsg.
     NET_RX_BYTES[[= counter::amount(HubGroup::socket_io)]] = 8,
     NET_TX_BYTES[[= counter::amount(HubGroup::socket_io)]] = 9,
-    // The calls of socket and of openat that gave a descriptor.
+    // The calls of socket, of openat and of openat2 that gave a descriptor.
     FD_OPEN_OPS[[= counter::events(HubGroup::descriptors)]] = 10,
     IO_READ_BYTES[[= counter::amount(HubGroup::file_io)]] = 11,
     IO_WRITE_BYTES[[= counter::amount(HubGroup::file_io)]] = 12,

@@ -6,7 +6,7 @@
 // The records stand in place of the records of a kernel.  They hold each
 // struct that the objects read, with only the fields that they read.  Each
 // field has another offset than in Linux 7.2, two structs hold their fields in
-// an embedded struct, an array is longer, and two unsigned fields have
+// an embedded struct, an array is longer, and three unsigned fields have
 // another size.
 //
 // libbpf 1.6.3 and the resolver of fixy/os/BtfCore.h both gave these answers:
@@ -75,7 +75,17 @@ namespace crucible::test {
     structure("trace_event_raw_rss_stat", 2);
     field("member", signed32, 20);
     field("size", signed64, 32);
-    structure("trace_event_raw_inet_sock_set_state", 3);
+    std::uint32_t const address = records.type(0, Kind::pointer, 0, 0);
+    std::uint32_t const network = embedded(1);
+    field("net", address, 16);
+    std::uint32_t const network_name = records.type(records.name("possible_net_t"), Kind::type_alias, 0, network);
+    std::uint32_t const common = structure("sock_common", 1);
+    field("skc_net", network_name, 80);
+    structure("sock", 1);
+    field("__sk_common", common, 24);
+    structure("trace_event_raw_inet_sock_set_state", 5);
+    field("skaddr", address, 16);
+    field("sport", unsigned32, 28);
     field("protocol", unsigned32, 36);
     field("newstate", signed32, 40);
     field("oldstate", signed32, 44);
@@ -107,9 +117,9 @@ inline constexpr std::uint8_t kLoad32 = 0x61;
 inline constexpr std::uint8_t kLoad64 = 0x79;
 inline constexpr std::uint8_t kImmediate64 = 0x18;
 
-// One row for each field and each opcode that the objects hold.  The two rows
+// One row for each field and each opcode that the objects hold.  The three rows
 // with two opcodes are the unsigned fields of another size.
-inline constexpr ::fixy::FixedArray<KnownAnswer, 29> kKnownAnswers{
+inline constexpr ::fixy::FixedArray<KnownAnswer, 32> kKnownAnswers{
     KnownAnswer{"trace_event_raw_sys_enter.id", kLoad32, kLoad32, 24},
     KnownAnswer{"trace_event_raw_sys_enter.args[0]", kLoad32, kLoad32, 40},
     KnownAnswer{"trace_event_raw_sys_enter.args[0]", kLoad64, kLoad64, 40},
@@ -130,6 +140,9 @@ inline constexpr ::fixy::FixedArray<KnownAnswer, 29> kKnownAnswers{
     KnownAnswer{"task_struct.tgid", kLoad32, kLoad32, 104},
     KnownAnswer{"trace_event_raw_rss_stat.member", kImmediate64, kImmediate64, 20},
     KnownAnswer{"trace_event_raw_rss_stat.size", kImmediate64, kImmediate64, 32},
+    KnownAnswer{"sock.__sk_common.skc_net.net", kImmediate64, kImmediate64, 120},
+    KnownAnswer{"trace_event_raw_inet_sock_set_state.skaddr", kLoad64, kLoad64, 16},
+    KnownAnswer{"trace_event_raw_inet_sock_set_state.sport", kLoad16, kLoad32, 28},
     KnownAnswer{"trace_event_raw_inet_sock_set_state.protocol", kLoad16, kLoad32, 36},
     KnownAnswer{"trace_event_raw_inet_sock_set_state.oldstate", kLoad32, kLoad32, 44},
     KnownAnswer{"trace_event_raw_inet_sock_set_state.newstate", kLoad32, kLoad32, 40},

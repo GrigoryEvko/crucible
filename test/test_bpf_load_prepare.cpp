@@ -392,7 +392,7 @@ void test_each_form_counts_the_same_calls() {
             }
         }
     }
-    CRUCIBLE_TEST_ASSERT(kTest, tracepoints == 19);
+    CRUCIBLE_TEST_ASSERT(kTest, tracepoints == 20);
     ::fixy::check::pass(kTest, "  test_each_form_counts_the_same_calls: PASSED\n");
 }
 
@@ -476,8 +476,8 @@ void test_the_table_of_the_calls() {
         }
         CRUCIBLE_TEST_ASSERT(kTest, has_program);
     }
-    // The 19 programs of one call each: socket and futex have one at each side.
-    CRUCIBLE_TEST_ASSERT(kTest, covered == 19);
+    // The 20 programs of one call each: socket and futex have one at each side.
+    CRUCIBLE_TEST_ASSERT(kTest, covered == 20);
     ::fixy::check::pass(kTest, "  test_the_table_of_the_calls: PASSED\n");
 }
 #endif

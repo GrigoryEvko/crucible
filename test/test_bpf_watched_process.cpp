@@ -55,7 +55,11 @@
 #include "sense_hub_rig.h"
 #include "tcp_socket.h"
 
+#include <cerrno>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <poll.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 
 #include <cstddef>
@@ -111,9 +115,8 @@ enum class Events : std::uint8_t {
     // The open and the close of a listening TCP socket: two changes of the state of the
     // socket, which need no network.
     tcp_listeners,
-    // Some closes of descriptors whose open the hub does not count, and the open and the
-    // close of a socket, which it does count.
-    lone_closes,
+    // The opens and the closes of some descriptors: a socket, and the roots of a set.
+    descriptors,
 };
 
 // The count of the events of make_events.
@@ -165,16 +168,21 @@ constexpr ::fixy::FixedArray<ObjectCount, 7> kCounts{
             []() noexcept -> std::uint64_t { ::fixy::fatal("the status file holds the count"); });
 }
 
-// The two calls that the socket door does not have.  Each one takes the numbers of open
-// sockets, and gives 0 or a negative number for a call that failed.
+// The option of a socket whose calls do not wait, the one of a socket that shares its port, and
+// the milliseconds after which the kernel gives up a connection at the next timer.
+constexpr int kWaitsForNothing = 1;
+constexpr int kSharesItsPort = 1;
+constexpr int kFirstTimer = 1;
+
+// The calls that the socket door does not have.  Each one takes the numbers of open sockets.
+// The ones that give an int give 0, or a negative number for a call that failed.
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[tcp-socket-calls](downcast): the socket door has no listen and no connect, and these calls of C take an address as a sockaddr")
-// Binds socket to a free port of the loopback, and listens on it.
-[[nodiscard]] int listen_on_the_loopback(int socket) noexcept {
+// Binds socket to a free port of the loopback.
+[[nodiscard]] int bind_to_the_loopback(int socket) noexcept {
     ::sockaddr_in address{};
     address.sin_family = AF_INET;
     address.sin_addr.s_addr = ::htonl(INADDR_LOOPBACK);
-    int const bound = ::bind(socket, reinterpret_cast<::sockaddr*>(&address), sizeof(address));
-    return bound == 0 ? ::listen(socket, 1) : bound;
+    return ::bind(socket, reinterpret_cast<::sockaddr*>(&address), sizeof(address));
 }
 
 // Connects socket to the address of listener.  size is the size of a sockaddr_in.
@@ -183,12 +191,44 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[tcp-socket-calls](downcast): the socket door 
     int const named = ::getsockname(listener, reinterpret_cast<::sockaddr*>(&address), &size);
     return named == 0 ? ::connect(socket, reinterpret_cast<::sockaddr*>(&address), size) : named;
 }
+
+// Lets socket share its port with other sockets of this user.
+[[nodiscard]] int share_the_port(int socket) noexcept {
+    return ::setsockopt(socket, SOL_SOCKET, SO_REUSEPORT, &kSharesItsPort, sizeof kSharesItsPort);
+}
+
+// Binds socket to the address of first.  size is the size of a sockaddr_in.
+[[nodiscard]] int bind_beside(int socket, int first, ::socklen_t size) noexcept {
+    ::sockaddr_in address{};
+    int const named = ::getsockname(first, reinterpret_cast<::sockaddr*>(&address), &size);
+    return named == 0 ? ::bind(socket, reinterpret_cast<::sockaddr*>(&address), size) : named;
+}
+
+// Listens on socket, which has its address.
+[[nodiscard]] int listen_on(int socket) noexcept { return ::listen(socket, 1); }
+
+// Starts a connection of socket to the address of listener with no wait for the answer.  True
+// when the kernel sent the first packet and got none back.
+[[nodiscard]] bool start_a_connection(int socket, int listener) noexcept {
+    return ::ioctl(socket, FIONBIO, &kWaitsForNothing) == 0 && connect_to(socket, listener, sizeof(::sockaddr_in)) == -1
+        && errno == EINPROGRESS;
+}
+
+// Lets the kernel give up the connection of socket at its first timer, and waits for that.
+[[nodiscard]] bool gives_up_at_the_first_timer(int socket) noexcept {
+    return ::setsockopt(socket, IPPROTO_TCP, TCP_USER_TIMEOUT, &kFirstTimer, sizeof kFirstTimer) == 0;
+}
+[[nodiscard]] bool wait_for_the_refusal(int socket) noexcept {
+    ::pollfd answer{.fd = socket, .events = POLLOUT, .revents = 0};
+    return ::poll(&answer, 1, -1) == 1 && (answer.revents & POLLERR) != 0;
+}
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 // A TCP socket that listens on the loopback.  A failed call ends the test.
 [[nodiscard]] crucible::test::TcpSocket open_a_listener() noexcept {
     crucible::test::TcpSocket listener = crucible::test::open_tcp_socket(kTest);
-    CRUCIBLE_TEST_ASSERT(kTest, listen_on_the_loopback(listener.ref().abi_descriptor()) == 0);
+    int const socket = listener.ref().abi_descriptor();
+    CRUCIBLE_TEST_ASSERT(kTest, bind_to_the_loopback(socket) == 0 && listen_on(socket) == 0);
     return listener;
 }
 
@@ -234,9 +274,9 @@ void make_event(Events events) noexcept {
             crucible::test::TcpSocket const listener = open_a_listener();
             return;
         }
-        case Events::lone_closes: {
+        case Events::descriptors: {
             // The set opens its roots with openat2.
-            crucible::test::TcpSocket const counted = crucible::test::open_tcp_socket(kTest);
+            crucible::test::TcpSocket const socket = crucible::test::open_tcp_socket(kTest);
             ::foundation::os::RootSet const roots = ::fixy::fs::mint_root_set(kStartup, ::fixy::fs::RootPlan{});
             return;
         }
@@ -419,22 +459,142 @@ void test_a_storm_keeps_a_gauge(SenseHub const& hub, Events events, std::uint64_
     }
 }
 
-// The socket of a new connection takes nothing from the gauge of the listening sockets.  The
-// other gauges of TCP get no check here: the hub counts a change that fires on an idle CPU,
-// and that change can belong to another process.
-void test_a_connection_keeps_its_listener(SenseHub const& hub) noexcept {
-    std::uint64_t const before = read_counter(hub, crucible::perf::NET_TCP_LISTEN);
-    read_with_a_connection([&hub]() noexcept { return read_counter(hub, crucible::perf::NET_TCP_LISTEN); })
+// The value of gauge, after a wait of some milliseconds until it is wanted.  A softirq thread
+// can make the change of a socket after the call that caused it.
+[[nodiscard]] std::uint64_t settle_gauge(SenseHub const& hub, Idx gauge, std::uint64_t wanted) noexcept {
+    constexpr int kMostPauses = 1000;
+    for (int pause = 0; pause < kMostPauses && read_counter(hub, gauge) != wanted; ++pause)
+        make_event(Events::voluntary_switches);
+    return read_counter(hub, gauge);
+}
+
+// The gauges of TCP hold the sockets of this process.  A connection to a listening socket of
+// the process has two ends here, and the socket of its new end takes nothing from the
+// listening one.  All of them are gone after the closes.
+void test_the_gauges_hold_the_own_sockets(SenseHub const& hub) noexcept {
+    std::uint64_t const listening = read_counter(hub, crucible::perf::NET_TCP_LISTEN);
+    std::uint64_t const connected = read_counter(hub, crucible::perf::NET_TCP_ESTABLISHED);
+    read_with_a_connection([&hub, connected]() noexcept {
+        std::uint64_t const ends = settle_gauge(hub, crucible::perf::NET_TCP_ESTABLISHED, connected + 2);
+        CRUCIBLE_TEST_ASSERT(kTest, ends == connected + 2);
+        return read_counter(hub, crucible::perf::NET_TCP_LISTEN);
+    })
         .match(
-            [before](std::uint64_t listening) noexcept {
+            [listening](std::uint64_t while_open) noexcept {
                 ::fixy::report(::fixy::Sink::Out, "  a connection to one listening socket leaves {}\n",
-                               listening - before);
-                CRUCIBLE_TEST_ASSERT(kTest, listening == before + 1);
+                               while_open - listening);
+                CRUCIBLE_TEST_ASSERT(kTest, while_open == listening + 1);
             },
             []() noexcept {
                 ::fixy::report(::fixy::Sink::Out, "  the loopback is down, so the test opens no connection\n");
             });
-    CRUCIBLE_TEST_ASSERT(kTest, read_counter(hub, crucible::perf::NET_TCP_LISTEN) == before);
+    CRUCIBLE_TEST_ASSERT(kTest, read_counter(hub, crucible::perf::NET_TCP_LISTEN) == listening);
+    CRUCIBLE_TEST_ASSERT(kTest, settle_gauge(hub, crucible::perf::NET_TCP_ESTABLISHED, connected) == connected);
+}
+
+// The sockets of another process move no gauge of this one, also when their changes fire on
+// an idle CPU.  Both processes start connections that get no answer, because the listening
+// socket has a full queue.  The kernel gives up the ones of the child at a timer, and this
+// process keeps its own ones.
+void test_a_neighbor_moves_no_gauge(SenseHub const& hub) noexcept {
+    using crucible::test::TcpSocket;
+    constexpr std::uint64_t kOwn = 4;
+    constexpr std::uint64_t kOfTheChild = 8;
+    TcpSocket const listener = open_a_listener();
+    int const listening = listener.ref().abi_descriptor();
+    // The queue of the listening socket takes two connections.
+    ::fixy::FixedList<TcpSocket, 2 + kOwn> sockets{};
+    for (int made = 0; made < 2; ++made) {
+        TcpSocket socket = crucible::test::open_tcp_socket(kTest);
+        if (connect_to(socket.ref().abi_descriptor(), listening, sizeof(::sockaddr_in)) != 0) {
+            ::fixy::report(::fixy::Sink::Out, "  the loopback is down, so the test opens no connection\n");
+            return;
+        }
+        CRUCIBLE_TEST_ASSERT(kTest, sockets.append(std::move(socket)).is_ok());
+    }
+    std::uint64_t const before = read_counter(hub, crucible::perf::NET_TCP_OTHER);
+    for (std::uint64_t made = 0; made < kOwn; ++made) {
+        TcpSocket socket = crucible::test::open_tcp_socket(kTest);
+        CRUCIBLE_TEST_ASSERT(kTest, start_a_connection(socket.ref().abi_descriptor(), listening));
+        CRUCIBLE_TEST_ASSERT(kTest, sockets.append(std::move(socket)).is_ok());
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, read_counter(hub, crucible::perf::NET_TCP_OTHER) == before + kOwn);
+    run_in_a_child([listening]() noexcept {
+        ::fixy::FixedList<TcpSocket, kOfTheChild> own{};
+        for (std::uint64_t made = 0; made < kOfTheChild; ++made) {
+            TcpSocket socket = crucible::test::open_tcp_socket(kTest);
+            CRUCIBLE_TEST_ASSERT(kTest, gives_up_at_the_first_timer(socket.ref().abi_descriptor())
+                                            && start_a_connection(socket.ref().abi_descriptor(), listening));
+            CRUCIBLE_TEST_ASSERT(kTest, own.append(std::move(socket)).is_ok());
+        }
+        for (TcpSocket const& socket : own)
+            CRUCIBLE_TEST_ASSERT(kTest, wait_for_the_refusal(socket.ref().abi_descriptor()));
+    });
+    std::uint64_t const after = read_counter(hub, crucible::perf::NET_TCP_OTHER);
+    ::fixy::report(::fixy::Sink::Out, "  {} starting connections stay while {} of a child end\n", after - before,
+                   kOfTheChild);
+    CRUCIBLE_TEST_ASSERT(kTest, after == before + kOwn);
+    sockets.clear();
+    CRUCIBLE_TEST_ASSERT(kTest, settle_gauge(hub, crucible::perf::NET_TCP_OTHER, before) == before);
+}
+
+// The threads that stand at the common start of a turn of test_threads_share_a_port.  A thread
+// can live longer than the frame that starts it, so the count is no object of a frame.
+constinit ::fixy::Atomic<std::uint32_t> at_the_start{0};
+
+// The threads of a server listen on one port at one moment, each on a socket of its own.  The
+// hub counts each of them.  So a connection to the last one still has both of its ends in the
+// gauge, after all the other ones closed.  A turn finds a lost thread only when two of them
+// listen at one time, so the test makes some turns.
+void test_threads_share_a_port(SenseHub const& hub) noexcept {
+    using crucible::test::TcpSocket;
+    constexpr std::uint32_t kThreads = 4;
+    constexpr int kTurns = 100;
+    ::fixy::BgLoadCtx const background{::foundation::effects::testing::bg()};
+    std::uint64_t const connected = read_counter(hub, crucible::perf::NET_TCP_ESTABLISHED);
+    int lost = 0;
+    for (int turn = 0; turn < kTurns; ++turn) {
+        TcpSocket const last = crucible::test::open_tcp_socket(kTest);
+        int const first = last.ref().abi_descriptor();
+        CRUCIBLE_TEST_ASSERT(kTest, share_the_port(first) == 0 && bind_to_the_loopback(first) == 0);
+        ::fixy::FixedList<TcpSocket, kThreads - 1> others{};
+        for (std::uint32_t made = 1; made < kThreads; ++made) {
+            TcpSocket other = crucible::test::open_tcp_socket(kTest);
+            int const socket = other.ref().abi_descriptor();
+            CRUCIBLE_TEST_ASSERT(kTest,
+                                 share_the_port(socket) == 0 && bind_beside(socket, first, sizeof(::sockaddr_in)) == 0);
+            CRUCIBLE_TEST_ASSERT(kTest, others.append(std::move(other)).is_ok());
+        }
+        at_the_start.store_release(0);
+        auto const listen_at_the_start = [&background](int socket) noexcept {
+            auto const body = [socket]() noexcept {
+                static_cast<void>(at_the_start.fetch_add_acq_rel(1));
+                while (at_the_start.load_acquire() < kThreads)
+                    CRUCIBLE_SPIN_PAUSE;
+                CRUCIBLE_TEST_ASSERT(kTest, listen_on(socket) == 0);
+            };
+            return ::fixy::thread::mint_owned_thread(background, ::fixy::thread::ThreadOptions{}, body)
+                .expect("the thread starts");
+        };
+        {
+            ::fixy::FixedList<::fixy::thread::OwnedThread, kThreads> threads{};
+            CRUCIBLE_TEST_ASSERT(kTest, threads.append(listen_at_the_start(first)).is_ok());
+            for (TcpSocket const& other : others)
+                CRUCIBLE_TEST_ASSERT(kTest, threads.append(listen_at_the_start(other.ref().abi_descriptor())).is_ok());
+        }
+        others.clear();
+        CRUCIBLE_TEST_ASSERT(kTest, settle_gauge(hub, crucible::perf::NET_TCP_ESTABLISHED, connected) == connected);
+        TcpSocket const client = crucible::test::open_tcp_socket(kTest);
+        if (connect_to(client.ref().abi_descriptor(), first, sizeof(::sockaddr_in)) != 0) {
+            ::fixy::report(::fixy::Sink::Out, "  the loopback is down, so the test opens no connection\n");
+            return;
+        }
+        std::uint64_t const ends = settle_gauge(hub, crucible::perf::NET_TCP_ESTABLISHED, connected + 2) - connected;
+        CRUCIBLE_TEST_ASSERT(kTest, ends == 1 || ends == 2);
+        lost += ends == 1 ? 1 : 0;
+    }
+    ::fixy::report(::fixy::Sink::Out, "  {} of {} turns lost a thread that listens beside others\n", lost, kTurns);
+    CRUCIBLE_TEST_ASSERT(kTest, lost == 0);
 }
 
 // The CPU time that this process used, in nanoseconds.  The read settles the time of the
@@ -580,11 +740,13 @@ void test_the_hub_of(perf::LoadFacts const& facts, SystemCallForm form) noexcept
     test_a_hub_counts_its_process(hub);
     test_a_hub_follows_the_open_sockets(hub);
     test_a_storm_loses_no_call_in_silence(hub);
-    test_a_storm_keeps_a_gauge(hub, Events::lone_closes, 250, crucible::perf::FD_CURRENT, HubGroup::descriptors);
+    test_a_storm_keeps_a_gauge(hub, Events::descriptors, 250, crucible::perf::FD_CURRENT, HubGroup::descriptors);
     // The programs of the other events are the same ones in each form.
     if (form != SystemCallForm::tracepoints) return;
     test_hub_counts_agree_with_the_kernel(hub);
-    test_a_connection_keeps_its_listener(hub);
+    test_the_gauges_hold_the_own_sockets(hub);
+    test_a_neighbor_moves_no_gauge(hub);
+    test_threads_share_a_port(hub);
     test_a_storm_keeps_a_gauge(hub, Events::tcp_listeners, 1000, crucible::perf::NET_TCP_LISTEN, HubGroup::tcp_states);
 }
 
