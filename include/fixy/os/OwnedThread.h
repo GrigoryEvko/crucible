@@ -59,7 +59,8 @@
 //
 // Errors
 //     A start that the C library refuses is the error of the Result, and no
-//     thread runs then.  When the body holds a linear value, the error is a
+//     thread runs then.  A heap that refuses the frame of the thread gives
+//     enomem.  When the body holds a linear value, the error is a
 //     RefusedStart of fixy/os/ThreadTasks.h with the error number and the
 //     body, which no thread ran, so no door drops a linear value in silence.
 //     The caller starts the body again, or ends it through end_unrun_body of
@@ -428,12 +429,25 @@ struct owned_thread_door {
         Frame* const frame_ = nullptr;
     };
 
+    // The refusal of a start whose body no frame holds yet (the errors).
+    template <typename Body>
+    [[nodiscard]] static ::foundation::core::Result<OwnedThread, start_error_t<Body>>
+    refuse_(::foundation::os::Errno error, Body&& body) noexcept {
+        if constexpr (holds_linear_part_<Body>) {
+            return ::foundation::core::err(
+                RefusedStart<Body>{error, ::foundation::core::Record<Body>{static_cast<Body&&>(body)}});
+        } else {
+            static_cast<void>(body);
+            return ::foundation::core::err(error);
+        }
+    }
+
     // Arms the epoch of a fork, moves the body into a frame, and starts the
-    // thread of the frame (the frame, the fork).  A refused arm or start gives
-    // back a body that holds a linear value, and ends each other body (the
-    // errors).  The mint passes the allocation token of its context.  The take of
-    // the frame asks for it, and the frame keeps it for the post of the join.
-    // Complexity: one arm, one allocation and one start.
+    // thread of the frame (the frame, the fork).  A refused arm, a refused frame
+    // and a refused start give back a body that holds a linear value, and end each
+    // other body (the errors).  The mint passes the allocation token of its context.
+    // The take of the frame asks for it, and the frame keeps it for the post of the
+    // join.  Complexity: one arm, one allocation and one start.
     template <typename Body>
     [[nodiscard]] static ::foundation::core::Result<OwnedThread, start_error_t<Body>>
     start(::foundation::core::Alloc alloc, ThreadOptions const& options, Body&& body) noexcept {
@@ -442,17 +456,15 @@ struct owned_thread_door {
         ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> const armed =
             ::foundation::os::arm_fork_epoch();
         if (armed.is_err()) [[unlikely]] {
-            ::foundation::os::Errno const error = armed.err().value_or(::foundation::os::Errno::enomem);
-            if constexpr (holds_linear_part_<Body>) {
-                return ::foundation::core::err(
-                    RefusedStart<Body>{error, ::foundation::core::Record<Body>{static_cast<Body&&>(body)}});
-            } else {
-                return ::foundation::core::err(error);
-            }
+            return refuse_<Body>(armed.err().value_or(::foundation::os::Errno::enomem), static_cast<Body&&>(body));
         }
         ::foundation::os::ForkEpoch const epoch = ::foundation::os::current_fork_epoch();
-        Frame* const frame = ::new(::foundation::core::detail::take_storage_<typename Frame::state::facts>(alloc))
-            Frame{alloc, static_cast<Body&&>(body), options.name};
+        Frame* const storage =
+            ::foundation::core::detail::try_take_storage_<typename Frame::state::facts>(alloc).value_or(nullptr);
+        if (storage == nullptr) [[unlikely]] {
+            return refuse_<Body>(::foundation::os::Errno::enomem, static_cast<Body&&>(body));
+        }
+        Frame* const frame = ::new(storage) Frame{alloc, static_cast<Body&&>(body), options.name};
         // The owner holds the address of the frame, so the match reads a
         // named Result, and each arm builds the result of the mint.  An arm
         // reaches the body through the frame, so the match takes the value
