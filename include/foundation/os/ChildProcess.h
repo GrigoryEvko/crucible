@@ -115,12 +115,11 @@ inline constexpr std::uint8_t kChildSetupFailed = 127;
 //
 //   Fork hooks and signals between the fork and the exec.  The fork of the C
 //   library runs the fork hooks of the process in the child, and the child
-//   makes raw calls only after them.  The tree registers one hook through
-//   the fork hook door of fixy/os/ThreadTasks.h: forget_records_in_child of
-//   src/fixy/session/Watch.cpp:106, which install_hooks_ registers at
-//   Watch.cpp:171.  It reads and stores atomic words of the table of the
-//   watch, with no lock, no allocation and no system call, so it is safe in
-//   the child.  The C library and the sanitizer
+//   makes raw calls only after them.  Each hook of the base stands in the
+//   table of foundation/os/Fork.h.  A child hook there runs on the one thread
+//   of the child, so it allocates nothing, and it waits for no thread.  A lock
+//   that it gives back is one that the prepare hook of the same fork took.  So
+//   each one is safe in the child.  The C library and the sanitizer
 //   runtime run their own.  The child keeps the signal mask of the thread
 //   that started it, because the base issues no rt_sigprocmask outside the
 //   block of SIGPIPE (foundation/os/PipeSignal.h), and that block ends with
