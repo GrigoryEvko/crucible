@@ -1022,6 +1022,7 @@ from assay.loop import (
     heavy,
     machine,
     memory_use,
+    metrics,
     page_cache,
     speed,
     suite,
@@ -2197,14 +2198,29 @@ def keep_counts(root: Path, work: Path, logs: Path, final: str) -> None:
         )
 
 
-def keep_speed(work: Path, tested: str, final: str) -> None:
+def has_same_code(root: Path, measured: str, final: str) -> bool:
+    """Return True if two commits differ only in files that the gate writes and no compile reads.
+
+    These files are the ledgers, the built files and the times of the landings.  The gate folds them into the commit
+    of a run, so the commit that a bench measured is often not the one that lands.
+    """
+    try:
+        changed = git.tree_changes(root, measured, final)
+    except git.GitError:
+        return False
+    return all(path in BUILT_FILES or path.startswith((LEDGER_PREFIX, f"{metrics.FOLDER}/")) for path in changed)
+
+
+def keep_speed(repository: Path, work: Path, final: str) -> None:
     """Keep the benches of a landed run as the ones of main (assay.loop.speed), and print a line when one is left out.
 
-    `work` is the work directory of the gate, whose warm tree holds the builds of the run, `tested` is the commit of
-    the accepted run, and `final` is the commit that landed.
+    `work` is the work directory of the gate, whose warm tree holds the builds of the run, and `final` is the commit
+    that landed.
     """
     tree = work / TREE
-    line = speed.keep_programs(build_directory(tree, CELLS), tree, tested, final)
+    line = speed.keep_programs(
+        build_directory(tree, CELLS), tree, lambda measured: has_same_code(repository, measured, final), final
+    )
     if line:
         check_report.write_line(line)
 

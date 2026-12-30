@@ -1712,6 +1712,17 @@ def kept_cases(expect: testing.Expect) -> None:
             commits == {final}
             and all((kept / item.configuration_name / "door-unit.json").is_file() for item in checkers),
         )
+        folded = {f"{gate.LEDGER_PREFIX}door-unit.txt": b"a new row\n", "test/metrics/2026-12/01/run.sqlite": b"times"}
+        landed = git.replaced_commit(root, final, {**folded, next(iter(gate.BUILT_FILES)): b"a new list\n"})
+        stranger = git.replaced_commit(root, final, {**folded, "notes.txt": b"other notes\n"})
+        expect(
+            "the commit that a bench measured has the code of the landed one when only files of the gate changed",
+            landed != final and gate.has_same_code(root, final, landed) and gate.has_same_code(root, final, final),
+        )
+        expect(
+            "a commit with a different file, and one that the repository lacks, have other code",
+            not gate.has_same_code(root, stranger, landed) and not gate.has_same_code(root, "0" * 40, landed),
+        )
         gate.keep_counts(root, planted.work, planted.logs, head)
         expect(
             "a landing of a commit that is not in the history of the kept commit keeps no folder: a different lane "

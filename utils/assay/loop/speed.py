@@ -582,19 +582,21 @@ def forget_result(build: Path) -> None:
     (build / DIRECTORY / RESULT).unlink(missing_ok=True)
 
 
-def keep_programs(build: Path, root: Path, tested: str, commit: str, now: float | None = None) -> str:
+def keep_programs(
+    build: Path, root: Path, is_landed: Callable[[str], bool], commit: str, now: float | None = None
+) -> str:
     """Keep the programs of a landed build as the ones of main, and return a line for a person or "" (the programs of
     main).
 
-    A run with no compare, such as one of a change of a text, keeps nothing.  A build of another commit than `tested`
-    keeps nothing either: the search of a red batch can build one more commit after the accepted one.  The programs also
+    A run with no compare, such as one of a change of a text, keeps nothing.  A build of other code than the
+    landed one keeps nothing either: the search of a red batch can build one more commit after the accepted one.  The programs also
     replace the older main of their bench when that one is older than EARLIER_DAYS days, absent or not usable.
     Complexity: two copies of each program.
 
     Args:
         build: The build directory of the run
         root: The tree with the exceptions
-        tested: The commit of the accepted run of the gate
+        is_landed: Tells if a commit holds the code of the landed one
         commit: The commit that landed, which can hold the metrics too
         now: The time of the landing in seconds since the epoch, or None for the clock
     """
@@ -604,9 +606,9 @@ def keep_programs(build: Path, root: Path, tested: str, commit: str, now: float 
         return ""
     try:
         result: dict[str, Any] = json.loads((directory / RESULT).read_text(encoding="utf-8"))
-        if result["head"] != tested:
+        if not is_landed(result["head"]):
             return (
-                f"{VOICE}: the build is of {result['head'][:10]} and not of the landed run, so main keeps its programs"
+                f"{VOICE}: the build is of {result['head'][:10]} and not of the landed code, so main keeps its programs"
             )
         text = root.joinpath(EXCEPTIONS).read_text(encoding="utf-8")
         benches = read_benches(directory)

@@ -382,7 +382,7 @@ def store_cases(expect: testing.Expect) -> None:
         directory, store = build / speed.DIRECTORY, root / "cache" / speed.STORE
         expect(
             "a landing with no compare keeps nothing",
-            speed.keep_programs(build, root, "t1", "c1") == "",
+            speed.keep_programs(build, root, "t1".__eq__, "c1") == "",
         )
         expect("and the store has no program of main", kept_commit(root) == "")
         status = speed.compare_build(build, store, 16)
@@ -391,7 +391,7 @@ def store_cases(expect: testing.Expect) -> None:
             status == ExitCode.SKIPPED,
         )
         write_result(build, "t1")
-        line = speed.keep_programs(build, root, "t1", "c1")
+        line = speed.keep_programs(build, root, "t1".__eq__, "c1")
         expect(
             f"the landing after it keeps its programs: {line!r}",
             line == "" and kept_commit(root) == "c1",
@@ -402,13 +402,13 @@ def store_cases(expect: testing.Expect) -> None:
         )
         write_programs(directory, "second")
         write_result(build, "t2")
-        line = speed.keep_programs(build, root, "t1", "c2")
+        line = speed.keep_programs(build, root, "t1".__eq__, "c2")
         expect(
             f"a build of another commit than the accepted run is not kept: {line}",
             kept_commit(root) == "c1",
         )
         write_programs(directory, "third")
-        line = speed.keep_programs(build, root, "t2", "c2")
+        line = speed.keep_programs(build, root, "t2".__eq__, "c2")
         expect(
             f"a program with no compare is not kept: {line}",
             "bench_a" in line and kept_commit(root) == "c1",
@@ -416,12 +416,12 @@ def store_cases(expect: testing.Expect) -> None:
         speed.forget_result(build)
         expect(
             "a run with no compare says nothing",
-            speed.keep_programs(build, root, "t3", "c3") == "",
+            speed.keep_programs(build, root, "t3".__eq__, "c3") == "",
         )
         expect("and it changes nothing", kept_commit(root) == "c1")
         (directory / speed.PROGRAMS).write_text("", encoding="utf-8")
         (directory / speed.RESULT).write_text('{"head": "t4", "passed": {}, "unusable": []}', encoding="utf-8")
-        speed.keep_programs(build, root, "t4", "c4")
+        speed.keep_programs(build, root, "t4".__eq__, "c4")
         left = sorted(path.name for path in (store / speed.MAIN).iterdir())
         expect(f"a bench that left the build leaves the store: {left}", not left)
 
@@ -438,7 +438,7 @@ def older_cases(expect: testing.Expect) -> None:
         ):
             write_programs(directory, commit)
             write_result(build, commit, unusable)
-            speed.keep_programs(build, root, commit, commit, day * speed.DAY_S)
+            speed.keep_programs(build, root, commit.__eq__, commit, day * speed.DAY_S)
             seen.append((kept_commit(root), kept_commit(root, speed.EARLIER)))
         expect(
             f"the older main stays for 14 days, and an unusable one goes at once: {seen}",
@@ -451,7 +451,7 @@ def verdict_cases(expect: testing.Expect) -> None:
     with planted() as (build, root):
         directory, store = build / speed.DIRECTORY, root / "cache" / speed.STORE
         write_result(build, "t1")
-        speed.keep_programs(build, root, "t1", "c1")
+        speed.keep_programs(build, root, "t1".__eq__, "c1")
         write_programs(directory, "second")
         path = speed.verdict_path(build, store, speed.Bench("bench_a", 1))
         if path is None:
