@@ -133,6 +133,36 @@ def compare_cases(expect: testing.Expect) -> None:
     )
 
 
+def step_cases(expect: testing.Expect) -> None:
+    """Hold that one step of the clock refuses no row, and that a larger loss still does."""
+
+    def with_step(main_ns: float, build_ns: float, step_ns: float) -> tuple[int, list[str], int]:
+        """Return the result of a compare of two constant rows, whose build gives the step of its clock."""
+
+        def run_one(side: str, order: int) -> bench_record.RunRecord:
+            """Give the planted record of one side."""
+            record = record_of(side, order, build_ns if side == speed.BUILD else main_ns)
+            fields = {"step_ns": step_ns} if side == speed.BUILD else {}
+            return replace(record, reports=({**record.reports[0], **fields},))
+
+        groups, slower, status = judged(run_one)
+        return groups, [kind for kind, _beside in slower], status
+
+    step, most, good, bad = speed.STEP, speed.ORDERS, ExitCode.OK, ExitCode.FINDINGS
+    expect(
+        "a p50 one step of the clock above main passes, also when the step is 7.5 %",
+        with_step(8.151, 8.763, 0.612) == (step, [], good),
+    )
+    expect(
+        "the same two medians on a fine clock are refused",
+        with_step(8.151, 8.763, 0.01) == (most, ["p50"], bad),
+    )
+    expect(
+        "a p50 two such steps above main is refused",
+        with_step(8.151, 9.375, 0.612) == (most, ["p50"], bad),
+    )
+
+
 def raised(run_one: RunOne) -> str:
     """Return the class and the text of the error of a compare, or ""."""
     try:
@@ -475,6 +505,7 @@ def main(argv: list[str]) -> int:
     """Run each case, and return 0 when each case holds."""
     cases = (
         compare_cases,
+        step_cases,
         broken_cases,
         unmeasured_cases,
         earlier_cases,

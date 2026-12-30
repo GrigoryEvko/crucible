@@ -27,6 +27,9 @@ Report
     bench/bench_harness.h).  A report with no such field reads as a report
     with no spread.
 
+    step_ns is optional too: one step of the clock over the calls of a sample,
+    in ns of one operation.  The p50 and the p99 lie on a grid of that step.
+
     The fields of the steal and of the other threads are optional for the same
     reason (the pause check of bench/bench_harness.h).  steal_ticks is the sum
     of the growth of the steal ticks of the cores of the claim over the
@@ -116,6 +119,7 @@ OPTIONAL_NUMBERS = (
     "pause_ns",
     "paused",
     "window_spread",
+    "step_ns",
     "steal_ticks",
     "steal_cores",
     "stolen_cores",
@@ -169,7 +173,7 @@ class BenchError(ValueError):
 @dataclass(frozen=True, slots=True)
 class Report:
     """One report of a bench: its name, its samples, its percentiles, its variation, its wall time, its drift, its
-    pause, the spread of its windows, the steal of the cores of its claim, the kinds of its other threads, the
+    pause, the spread of its windows, the step of its clock, the steal of the cores of its claim, the kinds of its other threads, the
     judgment of each of its windows, the host profile of its run, the end read of its samples and the timer tick of its
     CPUs."""
 
@@ -184,6 +188,7 @@ class Report:
     pause_ns: float = 0.0
     paused: float = 0.0
     window_spread: float = 0.0
+    step_ns: float = 0.0
     steal_ticks: float = 0.0
     steal_cores: float = 0.0
     stolen_cores: float = 0.0

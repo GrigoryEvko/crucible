@@ -164,6 +164,17 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[fenced-reads-tsc]: the fenced reads of th
 #endif
 }
 
+// A read of the TSC with no fence.  Two of them in a row stand closer than one
+// step of a TSC that counts from a slower reference, so they show that step
+// (Timer::grain_cycles).  It brackets no sample.
+[[nodiscard, gnu::always_inline]] inline uint64_t rdtsc_with_no_fence() noexcept {
+#if defined(__x86_64__) || defined(__i386__)
+    return __builtin_ia32_rdtsc();
+#else
+    return rdtsc_start();
+#endif
+}
+
 // The drain, the read and the fence after it are one asm statement with a
 // memory clobber, so the optimizer puts no instruction between the drain
 // and the read, and moves no store of the caller past the drain.
@@ -548,12 +559,13 @@ private:
         return best;
     }
 
-    // The least positive difference of two reads of the TSC in a row.
+    // The least positive difference of two reads of the TSC in a row.  A fence
+    // between them takes longer than one step, and two steps would then read as one.
     [[nodiscard]] static uint64_t measure_grain_() noexcept {
         uint64_t best = UINT64_MAX;
         for (int i = 0; i < 10000; ++i) {
-            const uint64_t t0 = rdtsc_start();
-            const uint64_t t1 = rdtsc_start();
+            const uint64_t t0 = rdtsc_with_no_fence();
+            const uint64_t t1 = rdtsc_with_no_fence();
             if (t1 > t0 && t1 - t0 < best) best = t1 - t0;
         }
         return best == UINT64_MAX ? 1 : best;
@@ -3992,6 +4004,13 @@ struct[[= ::foundation::transfer::sendable{}]] Report {
 #endif
     }
 
+    // The least difference of two samples in ns of one operation: one step of the
+    // TSC over the calls of a batch.  A percentile lies on a grid of that step, so
+    // two medians one step apart can come from two almost equal times.
+    [[nodiscard]] double step_ns() const noexcept {
+        return static_cast<double>(Timer::grain_cycles()) * Timer::ns_per_cycle() / static_cast<double>(batch);
+    }
+
     // Writes the JSON object of the report to standard output: the name as
     // a JSON string (detail::json_name_of), each percentile and time with
     // three decimals, the variation and the spread with five, the wall time
@@ -4003,8 +4022,8 @@ struct[[= ::foundation::transfer::sendable{}]] Report {
         using ::fixy::Fixed;
         using ::fixy::Sink;
         const detail::JsonName json_name = detail::json_name_of(name.view());
-        ::fixy::report(Sink::Out, "{{\"name\":{},\"batch\":{},\"n\":{},\"cpu\":{},\"cpu_count\":{},", json_name.view(),
-                       batch, pct.n, printed_cpu(pinned_cpu), pinned_cpu_count);
+        ::fixy::report(Sink::Out, "{{\"name\":{},\"batch\":{},\"step_ns\":{},\"n\":{},\"cpu\":{},\"cpu_count\":{},",
+                       json_name.view(), batch, Fixed<5>{step_ns()}, pct.n, printed_cpu(pinned_cpu), pinned_cpu_count);
         ::fixy::report(Sink::Out,
                        "\"p50\":{},\"p75\":{},\"p90\":{},\"p95\":{},\"p99\":{},\"p99_9\":{},\"p99_99\":{},"
                        "\"min\":{},\"max\":{},\"mean\":{},\"stddev\":{},",

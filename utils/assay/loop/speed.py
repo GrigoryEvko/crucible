@@ -19,6 +19,10 @@ The compare
       - The runs of the build are slower than the ones of main by more than the
         noise.  The rank test of Mann and Whitney gives the chance of such an
         order of the runs for two equal programs, and CHANCE bounds it.
+    The clock moves in steps, such as 10 ns on a host whose TSC counts from a
+    clock of 100 MHz.  A sample of 16 calls of 8 ns then moves in steps of 7.5 %, and
+    two medians one step apart can come from two almost equal times.  So one step
+    comes off the median of the build before the limit judges it.
     A row also refuses the build when the runs of main are clean and the ones of
     the build are not, with a chance below CHANCE too.  A body that sleeps now
     gives such runs.
@@ -224,7 +228,8 @@ class Clean:
 class Row:
     """One number of one row of a bench over the pairs: the values of one main and the values of the build, in ns.
 
-    `beside` names the main: MAIN, or EARLIER for the older one.  A row with no clean pair has no values.
+    `beside` names the main: MAIN, or EARLIER for the older one.  A row with no clean pair has no values.  `step_ns` is
+    the largest step of the clock of its runs, or 0 when no program gives it.
     """
 
     name: str
@@ -233,6 +238,7 @@ class Row:
     build: tuple[float, ...]
     beside: str = MAIN
     clean: Clean = Clean(0, 0, 0)
+    step_ns: float = 0.0
 
     def change_pct(self) -> float:
         """Return the change of the median from main to the build, in percent, or 0 for a row with no values."""
@@ -241,8 +247,12 @@ class Row:
         return bench_compare.change_pct(statistics.median(self.main), statistics.median(self.build))
 
     def is_past(self, limit_pct: float) -> bool:
-        """True when the median of the clean pairs is past the limit.  A row with no clean pair is not."""
-        return self.change_pct() > limit_pct
+        """True when the median of the clean pairs is past the limit also with one step of the clock less (the compare).
+        A row with no clean pair is not."""
+        if not self.main:
+            return False
+        least = statistics.median(self.build) - self.step_ns
+        return bench_compare.change_pct(statistics.median(self.main), least) > limit_pct
 
     def is_slower(self, limit_pct: float) -> bool:
         """True when the median is past the limit, and the runs of the build are slower by more than the noise.  True
@@ -383,6 +393,7 @@ def rows_beside(groups: Sequence[Group], beside: str) -> list[Row]:
     for name in sorted(names_of(groups, beside) & names_of(groups, BUILD)):
         kept = result.clean_pairs(name)
         clean = [sum(group[side].clean_report(name) is not None for group in groups) for side in (beside, BUILD)]
+        step_ns = max((bench_record.number_of(report, "step_ns") for pair in kept for report in pair), default=0.0)
         for kind in LIMITS_PCT:
             sides = [tuple(bench_record.copy_number(pair[side], kind) for pair in kept) for side in (0, 1)]
             found.append(
@@ -393,6 +404,7 @@ def rows_beside(groups: Sequence[Group], beside: str) -> list[Row]:
                     sides[1],
                     beside,
                     Clean(clean[0], clean[1], len(groups)),
+                    step_ns,
                 )
             )
     return found

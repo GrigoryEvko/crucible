@@ -1689,6 +1689,7 @@ void test_per_operation_divides_each_time() {
     body.drift_pct = 1.5;
     body.wall_ns = 1e6;
     body.samples = run_of(3, [](std::size_t index) noexcept { return 1024.0 * static_cast<double>(index + 1); });
+    double const step_of_body = body.step_ns();
 
     bench::Report const one = bench::per_operation(std::move(body), ::fixy::ElementCount{1024});
     CHECK(holds_planted_times(one.clean_pct, 2.0));
@@ -1696,6 +1697,7 @@ void test_per_operation_divides_each_time() {
     CHECK(approx(one.windows.median, 4.0) && approx(one.windows.spread, 0.25));
     CHECK(approx(one.cycles_per_op, 5.0) && approx(one.p50_cycles, 6.0));
     CHECK(one.batch == 2048u);
+    CHECK(step_of_body > 0.0 && approx(one.step_ns() * 1024.0, step_of_body));
     CHECK(approx(one.drift_pct, 1.5) && approx(one.wall_ns, 1e6));
     CHECK(one.has_clean_windows() && one.name == bench::name_of("a body of 1024 operations"));
     double expected = 1.0;
