@@ -10533,6 +10533,12 @@ fixy_test(test_os_btf_core)
 fixy_test(test_os_bpf)
 set_property(TEST test_os_bpf APPEND PROPERTY LABELS bpf)
 set_property(TEST test_os_bpf PROPERTY SKIP_RETURN_CODE 77)
+# A signal during the load of a program.  The wrapper of the raw make plays the kernel,
+# so the test needs no capability.  The name is the symbol of the make, so a make with
+# another signature fails the test.
+fixy_test(test_os_bpf_signal)
+target_link_options(test_os_bpf_signal PRIVATE
+  "-Wl,--wrap=_ZN4fixy3bpf6detail12make_object_ENS_8GrantKeyILNS_4atom7syscall9SyscallIdE41EEEjN10foundation4core4ViewIKSt4byteLm18446744073709551615EEE")
 # Each mint of the bpf door needs a context that admits the row of the bpf
 # syscall atom, IO and Block.  A load takes a log of at least kMinimumLogBytes
 # characters, a typed map takes entries whose each bit pattern is a value and

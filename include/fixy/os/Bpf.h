@@ -228,6 +228,10 @@ inline constexpr std::size_t kMostNameCharacters = 15;
 inline constexpr std::size_t kMinimumLogBytes = 128;
 inline constexpr std::size_t kMostLogBytes = std::size_t{UINT32_MAX} >> 2U;
 
+// The most calls of the kernel for one make of an object, when a signal ends the check of a
+// program again and again.
+inline constexpr std::uint32_t kMostMakeCalls = 5;
+
 // The refusal of a load: the error of the kernel, and whether the log of the
 // caller holds the whole log of the kernel.
 struct LoadRefusal final {
@@ -418,6 +422,23 @@ using CallKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::bpf>;
 // keeps a descriptor.  The key names the call (fixy/os/GrantKey.h).
 [[nodiscard]] ::foundation::core::Result<int, ::foundation::os::Errno>
 make_object_(CallKey key, std::uint32_t command, ::foundation::core::View<std::byte const> attributes) noexcept;
+
+// The make of an object, also when a signal comes during the check of a program.  The
+// verifier ends its check with eagain when a signal waits for the thread, and that error says
+// nothing about the program.  The handler of the signal runs at the end of the call, so the
+// next call starts the check again.  A thread whose signals come faster than the check of its
+// program gets eagain after kMostMakeCalls calls.
+[[nodiscard]] inline ::foundation::core::Result<int, ::foundation::os::Errno>
+make_object_past_signals_(CallKey key, std::uint32_t command,
+                          ::foundation::core::View<std::byte const> attributes) noexcept {
+    using ::foundation::os::Errno;
+    ::foundation::core::Result<int, Errno> made = make_object_(key, command, attributes);
+    for (std::uint32_t calls = 1; calls < kMostMakeCalls; ++calls) {
+        if (!made.is_err_and([](Errno error) noexcept { return error == Errno::eagain; })) break;
+        made = make_object_(key, command, attributes);
+    }
+    return made;
+}
 
 // A command that gives no descriptor: a lookup, an update, a freeze and a run.
 // The kernel writes the words that the command gives back, such as the value
@@ -766,7 +787,7 @@ template <class Kind, ::fixy::os::RightSet Rights>
 struct MakeDoor_ final : ::foundation::NoObject<MakeDoor_<Kind, Rights>> {
     [[nodiscard]] static ::foundation::core::Result<Linear<::fixy::os::Handle<Kind, Rights>>, ::foundation::os::Errno>
     make(detail::CallKey key, std::uint32_t command, ::foundation::core::View<std::byte const> attributes) noexcept {
-        return BpfDoor::admit_<Kind, Rights>(detail::make_object_(key, command, attributes))
+        return BpfDoor::admit_<Kind, Rights>(detail::make_object_past_signals_(key, command, attributes))
             .map([](::fixy::os::Handle<Kind, Rights> handle) noexcept {
                 return mint_linear<::fixy::os::Handle<Kind, Rights>>(std::move(handle));
             });
