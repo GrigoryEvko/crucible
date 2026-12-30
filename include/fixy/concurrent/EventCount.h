@@ -63,6 +63,13 @@
 //   sleep door: the test of the condition comes between the entry and the
 //   sleep, and a temporary leaves no place for it.
 //
+// Life
+//   A notifier stores its condition first, and then it reads the count of the
+//   waiters.  A waiter that is awake can see the condition between the two and
+//   go on.  So the owner of an event count keeps it alive until each notifier
+//   returned from its notify, and not only until each waiter woke.  A join of
+//   the notifiers gives that.
+//
 // Gate
 //   commit_wait sleeps, so it takes a context that owns Block.  A notify that
 //   finds a waiter makes a system call, so it takes such a context too.  The

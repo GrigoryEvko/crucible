@@ -73,6 +73,15 @@
 //     would notify nothing, and a waiter of the other side would park with
 //     no wake.
 //
+// Life
+//     Each door that notifies touches the counts after the other side can see
+//     its change.  So neither side ends the channel: its owner stands outside
+//     both, and it ends the channel after both came back.  No door counts the
+//     ends.  A frame door refuses a body that reaches the owner.  No type
+//     refuses the closure of a thread that owns the channel outside each frame
+//     door, so the program keeps the owner in the frame around both threads (the
+//     owner of the channel of fixy/concurrent/PermissionedChannel.h).
+//
 // Stages
 //     A stage takes a parked handle as an input or an output.  Each door of
 //     the handle takes the context of its caller, so the body of the stage

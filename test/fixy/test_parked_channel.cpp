@@ -580,10 +580,31 @@ void expect_the_timed_push_ends_at_its_deadline(::fixy::BgLoadCtx const& ctx) {
         });
 }
 
+// Two channels of one class, each in a Box.  The door of the first one refuses a
+// body that captures the Box of either one, because it judges by type.  So the
+// body names each channel by reference and not its Box.
+void expect_two_boxed_channels_of_one_class(::fixy::BgLoadCtx const& ctx) {
+    auto root = perm::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::wire, WireTag>>();
+    using Parked = cc::ParkedChannel<cc::channel_t<Item, 4, decltype(root)>>;
+    ::fixy::Box<Parked> first = ::fixy::mint_box<Parked>(eff::testing::test().alloc);
+    ::fixy::Box<Parked> second = ::fixy::mint_box<Parked>(eff::testing::test().alloc);
+    auto [producer_perm, consumer_perm] =
+        perm::mint_permission_split<Parked::producer_tag, Parked::consumer_tag>(std::move(root));
+    cc::with_ends(*first, std::move(producer_perm), std::move(consumer_perm),
+                  [&ctx, &own = *first, &other = *second](auto producer, auto consumer) noexcept {
+                      CRUCIBLE_FATAL_INVARIANT(producer.try_push(ctx, Item{5}).is_ok());
+                      std::move(producer).close(ctx);
+                      CRUCIBLE_FATAL_INVARIANT(own.is_closed() && !other.is_closed());
+                      CRUCIBLE_FATAL_INVARIANT(std::move(consumer.try_pop(ctx)).expect("one item is there") == 5);
+                      std::move(consumer).close(ctx);
+                  });
+}
+
 }  // namespace
 
 int main() {
     ::fixy::BgLoadCtx const ctx{eff::testing::bg()};
+    expect_two_boxed_channels_of_one_class(ctx);
     constexpr ParkWait kAtStride = ParkWait::producer_at_stride;
     expect_each_item_through_a_full_wire<4>(ctx,
                                             ConsumerPlan{PopDoor::receive_waiting, Pace::with_delays, kAtStride, 11});

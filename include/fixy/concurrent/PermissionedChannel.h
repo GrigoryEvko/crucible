@@ -203,13 +203,27 @@
 //     free functions and no members, because the door check cannot read a
 //     member template with a pack before a defaulted brand.
 //
-//     What the brand does not cover:
-//       - A channel in a Box or an Option that the body ends.  The body can
-//         end the owner of the channel while it holds a handle, and the next
-//         push then writes a channel that ended.
-//       - An owner thread that keeps the closure past the body.  A thread
-//         door of an object that outlives the body can keep a closure that
-//         holds a handle, and the type of the thread erases the closure.
+// Owner of the channel
+//     A side touches the channel after it stored its end: the end of a wire
+//     gives its role back, and a parked end notifies the other side.  A side
+//     that is awake can see that end first.  So the owner of a channel stands
+//     outside both sides, and it ends the channel after both came back
+//     (test/model/test_model_channel_owner.cpp).  Two doors ask the types for
+//     that:
+//       - A thread door that takes a handle, the token of a lane or a
+//         reference to the channel joins before it returns.  The one door that
+//         does not, mint_owned_thread, refuses each of them.
+//       - A frame door refuses a body that reaches an owner of a channel of
+//         this class, such as a Box (ReachesNoOwnerOf of
+//         fixy/concurrent/HandleTraits.h).  The body captures the channel by
+//         reference in place of its owner.
+//     The types do not prove it for the closure of a thread outside each frame
+//     door.  One closure can borrow the channel and open its producer, while the
+//     other one owns the Box, opens the consumer and ends the Box after it.  The
+//     last touch of the producer then races with that end.  So the program keeps
+//     the Box in the frame around both threads, and each closure borrows the
+//     channel.  The gate of a frame door also reads only the captures of its
+//     body, and ReachesNoOwnerOf states the owners that it does not see.
 
 #include <fixy/concurrent/ChannelEnd.h>
 #include <fixy/concurrent/EventCount.h>
@@ -1148,6 +1162,13 @@ concept PooledProducerChannel = ChannelOfForm<Channel, ChannelForm::merge> || Ch
 template <class Channel>
 concept PooledConsumerChannel = ChannelOfForm<Channel, ChannelForm::pool>;
 
+// A body of a frame door that the caller gives up, and that reaches an owner of
+// the channel that it can write (ReachesNoOwnerOf of
+// fixy/concurrent/HandleTraits.h).  The owner twin of each door binds to it.
+template <class Body, class Channel>
+concept OwnerReachingBody =
+    requires { Channel::channel_form; } && (!std::is_lvalue_reference_v<Body>) && (!ReachesNoOwnerOf<Body, Channel>);
+
 namespace detail {
 
 // The handle that a frame door of the channel gives its body on the scope
@@ -1280,6 +1301,7 @@ using ends_body_result_t = ::foundation::linear::once_result_t<Body, producer_ha
 template <class... Refused, class Channel, class Body, ::foundation::brand::IsBrand Scope = CRUCIBLE_SCOPE_BRAND>
     requires(sizeof...(Refused) == 0) && ChannelOfForm<Channel, ChannelForm::wire>
          && HandleFrameLeaves<Body, Scope, detail::producer_handle_of_t<Channel, Scope>>
+         && ReachesNoOwnerOf<Body, Channel>
 auto with_producer(
     Channel& channel,
     ::foundation::permissions::Permission<typename Channel::producer_tag, typename Channel::brand_type>&& token,
@@ -1295,6 +1317,7 @@ auto with_producer(
 template <class... Refused, class Channel, class Body, ::foundation::brand::IsBrand Scope = CRUCIBLE_SCOPE_BRAND>
     requires(sizeof...(Refused) == 0) && PooledProducerChannel<Channel>
          && HandleFrameLeaves<Body, Scope, detail::producer_handle_of_t<Channel, Scope>> && LendDoorBody<Body>
+         && ReachesNoOwnerOf<Body, Channel>
 [[nodiscard]] auto with_producer(Channel& channel, ::foundation::effects::cap::Nondet nondet, Body&& body) noexcept
     -> ::foundation::core::scope_result_t<
         Scope, detail::lend_result_t<Body, detail::producer_body_result_t<Body, Channel, Scope>>>;
@@ -1312,7 +1335,7 @@ template <class... Refused, class Channel, class Body, ::foundation::brand::IsBr
 template <class... Refused, class Token, class Body, ::foundation::brand::IsBrand Scope = CRUCIBLE_SCOPE_BRAND>
     requires(sizeof...(Refused) == 0) && LaneLendCanRefuse<Token>
          && HandleFrameLeaves<Body, Scope, detail::producer_handle_of_t<typename Token::channel_type, Scope>>
-         && LendDoorBody<Body>
+         && LendDoorBody<Body> && ReachesNoOwnerOf<Body, typename Token::channel_type>
 [[nodiscard]] auto with_producer(::foundation::effects::cap::Nondet nondet, Token&& token, Body&& body) noexcept
     -> ::foundation::core::scope_result_t<
         Scope, detail::lane_lend_result_t<Token, Body, detail::lane_body_result_t<Body, Token, Scope>>>;
@@ -1323,6 +1346,7 @@ template <class... Refused, class Token, class Body, ::foundation::brand::IsBran
 template <class... Refused, class Token, class Body, ::foundation::brand::IsBrand Scope = CRUCIBLE_SCOPE_BRAND>
     requires(sizeof...(Refused) == 0) && LaneTokenByMove<Token> && (!LaneLendCanRefuse<Token>)
          && HandleFrameLeaves<Body, Scope, detail::producer_handle_of_t<typename Token::channel_type, Scope>>
+         && ReachesNoOwnerOf<Body, typename Token::channel_type>
 auto with_producer(::foundation::effects::cap::Nondet nondet, Token&& token, Body&& body) noexcept
     -> ::foundation::core::scope_result_t<Scope, detail::lane_body_result_t<Body, Token, Scope>>;
 
@@ -1331,6 +1355,7 @@ auto with_producer(::foundation::effects::cap::Nondet nondet, Token&& token, Bod
 template <class... Refused, class Channel, class Body, ::foundation::brand::IsBrand Scope = CRUCIBLE_SCOPE_BRAND>
     requires(sizeof...(Refused) == 0) && (!PooledConsumerChannel<Channel>)
          && HandleFrameLeaves<Body, Scope, detail::consumer_handle_of_t<Channel, Scope>>
+         && ReachesNoOwnerOf<Body, Channel>
 auto with_consumer(
     Channel& channel,
     ::foundation::permissions::Permission<typename Channel::consumer_tag, typename Channel::brand_type>&& token,
@@ -1343,6 +1368,7 @@ auto with_consumer(
 template <class... Refused, class Channel, class Body, ::foundation::brand::IsBrand Scope = CRUCIBLE_SCOPE_BRAND>
     requires(sizeof...(Refused) == 0) && PooledConsumerChannel<Channel>
          && HandleFrameLeaves<Body, Scope, detail::consumer_handle_of_t<Channel, Scope>> && LendDoorBody<Body>
+         && ReachesNoOwnerOf<Body, Channel>
 [[nodiscard]] auto with_consumer(Channel& channel, ::foundation::effects::cap::Nondet nondet, Body&& body) noexcept
     -> ::foundation::core::scope_result_t<
         Scope, detail::lend_result_t<Body, detail::consumer_body_result_t<Body, Channel, Scope>>>;
@@ -1353,6 +1379,7 @@ template <class... Refused, class Channel, class Body, ::foundation::brand::IsBr
     requires(sizeof...(Refused) == 0) && ChannelOfForm<Channel, ChannelForm::wire>
          && HandleFrameLeaves<Body, Scope, detail::producer_handle_of_t<Channel, Scope>,
                               detail::consumer_handle_of_t<Channel, Scope>>
+         && ReachesNoOwnerOf<Body, Channel>
 auto with_ends(Channel& channel,
                ::foundation::permissions::Permission<typename Channel::producer_tag, typename Channel::brand_type>&&
                    producer_token,
@@ -1408,6 +1435,31 @@ void with_ends(Channel& channel,
                    consumer_token,
                Body&& body) = delete(CRUCIBLE_HANDLE_FRAME_NAMED_BODY_REFUSAL);
 
+// A body that can end the channel binds to these overloads, so the refusal gives
+// its reason (the owner of the channel).  The overloads read only the captures of
+// the body, so they compile no body.
+template <class... Refused, class Channel, class Token, class Body>
+    requires(sizeof...(Refused) == 0) && OwnerReachingBody<Body, Channel>
+void with_producer(Channel& channel, Token&& token, Body&& body) = delete(CRUCIBLE_CHANNEL_OWNER_BODY_REFUSAL);
+
+template <class... Refused, class Token, class Body>
+    requires(sizeof...(Refused) == 0) && LaneTokenByMove<Token> && OwnerReachingBody<Body, typename Token::channel_type>
+void with_producer(::foundation::effects::cap::Nondet nondet, Token&& token,
+                   Body&& body) = delete(CRUCIBLE_CHANNEL_OWNER_BODY_REFUSAL);
+
+template <class... Refused, class Channel, class Token, class Body>
+    requires(sizeof...(Refused) == 0) && OwnerReachingBody<Body, Channel>
+void with_consumer(Channel& channel, Token&& token, Body&& body) = delete(CRUCIBLE_CHANNEL_OWNER_BODY_REFUSAL);
+
+template <class... Refused, class Channel, class Body>
+    requires(sizeof...(Refused) == 0) && OwnerReachingBody<Body, Channel>
+void with_ends(Channel& channel,
+               ::foundation::permissions::Permission<typename Channel::producer_tag, typename Channel::brand_type>&&
+                   producer_token,
+               ::foundation::permissions::Permission<typename Channel::consumer_tag, typename Channel::brand_type>&&
+                   consumer_token,
+               Body&& body) = delete(CRUCIBLE_CHANNEL_OWNER_BODY_REFUSAL);
+
 // A drop of the drain of a channel of the form Form: it takes each item and
 // does not throw.  The drop of a merge and of a pool is empty, because the
 // order of its items reads the merge.  A body of the recombined access takes
@@ -1442,6 +1494,7 @@ class ChannelFrameKey final {
     template <class... Refused, class Channel, class Body, ::foundation::brand::IsBrand Scope>
         requires(sizeof...(Refused) == 0) && ChannelOfForm<Channel, ChannelForm::wire>
              && HandleFrameLeaves<Body, Scope, detail::producer_handle_of_t<Channel, Scope>>
+             && ReachesNoOwnerOf<Body, Channel>
     friend auto with_producer(
         Channel& channel,
         ::foundation::permissions::Permission<typename Channel::producer_tag, typename Channel::brand_type>&& token,
@@ -1451,6 +1504,7 @@ class ChannelFrameKey final {
     template <class... Refused, class Channel, class Body, ::foundation::brand::IsBrand Scope>
         requires(sizeof...(Refused) == 0) && PooledProducerChannel<Channel>
              && HandleFrameLeaves<Body, Scope, detail::producer_handle_of_t<Channel, Scope>> && LendDoorBody<Body>
+             && ReachesNoOwnerOf<Body, Channel>
     friend auto with_producer(Channel& channel, ::foundation::effects::cap::Nondet nondet, Body&& body) noexcept
         -> ::foundation::core::scope_result_t<
             Scope, detail::lend_result_t<Body, detail::producer_body_result_t<Body, Channel, Scope>>>;
@@ -1458,7 +1512,7 @@ class ChannelFrameKey final {
     template <class... Refused, class Token, class Body, ::foundation::brand::IsBrand Scope>
         requires(sizeof...(Refused) == 0) && LaneLendCanRefuse<Token>
              && HandleFrameLeaves<Body, Scope, detail::producer_handle_of_t<typename Token::channel_type, Scope>>
-             && LendDoorBody<Body>
+             && LendDoorBody<Body> && ReachesNoOwnerOf<Body, typename Token::channel_type>
     friend auto with_producer(::foundation::effects::cap::Nondet nondet, Token&& token, Body&& body) noexcept
         -> ::foundation::core::scope_result_t<
             Scope, detail::lane_lend_result_t<Token, Body, detail::lane_body_result_t<Body, Token, Scope>>>;
@@ -1466,12 +1520,14 @@ class ChannelFrameKey final {
     template <class... Refused, class Token, class Body, ::foundation::brand::IsBrand Scope>
         requires(sizeof...(Refused) == 0) && LaneTokenByMove<Token> && (!LaneLendCanRefuse<Token>)
              && HandleFrameLeaves<Body, Scope, detail::producer_handle_of_t<typename Token::channel_type, Scope>>
+             && ReachesNoOwnerOf<Body, typename Token::channel_type>
     friend auto with_producer(::foundation::effects::cap::Nondet nondet, Token&& token, Body&& body) noexcept
         -> ::foundation::core::scope_result_t<Scope, detail::lane_body_result_t<Body, Token, Scope>>;
 
     template <class... Refused, class Channel, class Body, ::foundation::brand::IsBrand Scope>
         requires(sizeof...(Refused) == 0) && (!PooledConsumerChannel<Channel>)
              && HandleFrameLeaves<Body, Scope, detail::consumer_handle_of_t<Channel, Scope>>
+             && ReachesNoOwnerOf<Body, Channel>
     friend auto with_consumer(
         Channel& channel,
         ::foundation::permissions::Permission<typename Channel::consumer_tag, typename Channel::brand_type>&& token,
@@ -1481,6 +1537,7 @@ class ChannelFrameKey final {
     template <class... Refused, class Channel, class Body, ::foundation::brand::IsBrand Scope>
         requires(sizeof...(Refused) == 0) && PooledConsumerChannel<Channel>
              && HandleFrameLeaves<Body, Scope, detail::consumer_handle_of_t<Channel, Scope>> && LendDoorBody<Body>
+             && ReachesNoOwnerOf<Body, Channel>
     friend auto with_consumer(Channel& channel, ::foundation::effects::cap::Nondet nondet, Body&& body) noexcept
         -> ::foundation::core::scope_result_t<
             Scope, detail::lend_result_t<Body, detail::consumer_body_result_t<Body, Channel, Scope>>>;
@@ -1489,6 +1546,7 @@ class ChannelFrameKey final {
         requires(sizeof...(Refused) == 0) && ChannelOfForm<Channel, ChannelForm::wire>
              && HandleFrameLeaves<Body, Scope, detail::producer_handle_of_t<Channel, Scope>,
                                   detail::consumer_handle_of_t<Channel, Scope>>
+             && ReachesNoOwnerOf<Body, Channel>
     friend auto
     with_ends(Channel& channel,
               ::foundation::permissions::Permission<typename Channel::producer_tag, typename Channel::brand_type>&&
@@ -3111,6 +3169,7 @@ public:
 template <class... Refused, class Channel, class Body, ::foundation::brand::IsBrand Scope>
     requires(sizeof...(Refused) == 0) && ChannelOfForm<Channel, ChannelForm::wire>
          && HandleFrameLeaves<Body, Scope, detail::producer_handle_of_t<Channel, Scope>>
+         && ReachesNoOwnerOf<Body, Channel>
 auto with_producer(
     Channel& channel,
     ::foundation::permissions::Permission<typename Channel::producer_tag, typename Channel::brand_type>&& token,
@@ -3125,6 +3184,7 @@ auto with_producer(
 template <class... Refused, class Channel, class Body, ::foundation::brand::IsBrand Scope>
     requires(sizeof...(Refused) == 0) && PooledProducerChannel<Channel>
          && HandleFrameLeaves<Body, Scope, detail::producer_handle_of_t<Channel, Scope>> && LendDoorBody<Body>
+         && ReachesNoOwnerOf<Body, Channel>
 auto with_producer(Channel& channel, ::foundation::effects::cap::Nondet nondet, Body&& body) noexcept
     -> ::foundation::core::scope_result_t<
         Scope, detail::lend_result_t<Body, detail::producer_body_result_t<Body, Channel, Scope>>> {
@@ -3146,7 +3206,7 @@ auto with_producer(Channel& channel, ::foundation::effects::cap::Nondet nondet, 
 template <class... Refused, class Token, class Body, ::foundation::brand::IsBrand Scope>
     requires(sizeof...(Refused) == 0) && LaneLendCanRefuse<Token>
          && HandleFrameLeaves<Body, Scope, detail::producer_handle_of_t<typename Token::channel_type, Scope>>
-         && LendDoorBody<Body>
+         && LendDoorBody<Body> && ReachesNoOwnerOf<Body, typename Token::channel_type>
 auto with_producer(::foundation::effects::cap::Nondet nondet, Token&& token, Body&& body) noexcept
     -> ::foundation::core::scope_result_t<
         Scope, detail::lane_lend_result_t<Token, Body, detail::lane_body_result_t<Body, Token, Scope>>> {
@@ -3171,6 +3231,7 @@ auto with_producer(::foundation::effects::cap::Nondet nondet, Token&& token, Bod
 template <class... Refused, class Token, class Body, ::foundation::brand::IsBrand Scope>
     requires(sizeof...(Refused) == 0) && LaneTokenByMove<Token> && (!LaneLendCanRefuse<Token>)
          && HandleFrameLeaves<Body, Scope, detail::producer_handle_of_t<typename Token::channel_type, Scope>>
+         && ReachesNoOwnerOf<Body, typename Token::channel_type>
 auto with_producer(::foundation::effects::cap::Nondet nondet, Token&& token, Body&& body) noexcept
     -> ::foundation::core::scope_result_t<Scope, detail::lane_body_result_t<Body, Token, Scope>> {
     using Channel = typename Token::channel_type;
@@ -3184,6 +3245,7 @@ auto with_producer(::foundation::effects::cap::Nondet nondet, Token&& token, Bod
 template <class... Refused, class Channel, class Body, ::foundation::brand::IsBrand Scope>
     requires(sizeof...(Refused) == 0) && (!PooledConsumerChannel<Channel>)
          && HandleFrameLeaves<Body, Scope, detail::consumer_handle_of_t<Channel, Scope>>
+         && ReachesNoOwnerOf<Body, Channel>
 auto with_consumer(
     Channel& channel,
     ::foundation::permissions::Permission<typename Channel::consumer_tag, typename Channel::brand_type>&& token,
@@ -3198,6 +3260,7 @@ auto with_consumer(
 template <class... Refused, class Channel, class Body, ::foundation::brand::IsBrand Scope>
     requires(sizeof...(Refused) == 0) && PooledConsumerChannel<Channel>
          && HandleFrameLeaves<Body, Scope, detail::consumer_handle_of_t<Channel, Scope>> && LendDoorBody<Body>
+         && ReachesNoOwnerOf<Body, Channel>
 auto with_consumer(Channel& channel, ::foundation::effects::cap::Nondet nondet, Body&& body) noexcept
     -> ::foundation::core::scope_result_t<
         Scope, detail::lend_result_t<Body, detail::consumer_body_result_t<Body, Channel, Scope>>> {
@@ -3220,6 +3283,7 @@ template <class... Refused, class Channel, class Body, ::foundation::brand::IsBr
     requires(sizeof...(Refused) == 0) && ChannelOfForm<Channel, ChannelForm::wire>
          && HandleFrameLeaves<Body, Scope, detail::producer_handle_of_t<Channel, Scope>,
                               detail::consumer_handle_of_t<Channel, Scope>>
+         && ReachesNoOwnerOf<Body, Channel>
 auto with_ends(Channel& channel,
                ::foundation::permissions::Permission<typename Channel::producer_tag, typename Channel::brand_type>&&
                    producer_token,

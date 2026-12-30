@@ -743,7 +743,7 @@ test/fixy/neg/ | opted-out | 1 | PROBE[verdict-cell-binding](specialization) | e
 test/fixy/neg/ | opted-out | 2 | PROBE[wrong-atom-samples](declaration) | a PROBE region holds a declaration that a test plants in a namespace of the base, so that a check of the base can refuse it
 test/fixy/neg/ | raw-function-pointer | 2 | - | -
 test/fixy/neg/ | raw-new-delete | 1 | - | -
-test/fixy/neg/ | raw-pointer-object | 15 | - | a fixture names a raw pointer as the subject of its route: neg_holder_frame_joined_pointer gives a frame body a pointer to its holder, which the gate of the holder refuses
+test/fixy/neg/ | raw-pointer-object | 17 | - | the owner decision of 2026-11-15 on budget limits: a fixture names a raw pointer as the subject of its route. neg_holder_frame_joined_pointer gives a frame body a pointer to its holder, and two fixtures give a frame body a const pointer to the Box of its channel, by copy and by reference
 test/fixy/neg/ | region | 1 | ABI[foreign-door-address] | the two fixtures of the foreign region door stand in an ABI region, as each call of that door does
 test/fixy/neg/ | region | 1 | ABI[stands-buffer-foreign] | the two fixtures of the foreign region door stand in an ABI region, as each call of that door does
 test/fixy/neg/ | region | 1 | PROBE[async-channel-door](declaration) | a PROBE region holds a declaration that a test plants in a namespace of the base, so that a check of the base can refuse it

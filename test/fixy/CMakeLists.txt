@@ -6837,6 +6837,34 @@ fixy_neg_compile_test(neg_session_static_member_of_a_transferable
 fixy_neg_compile_test(neg_channel_frame_named_body
   "use of deleted function"
   "a frame door of a channel owns its body")
+# The owner of a channel stands outside both sides.  Each frame door refuses a
+# body that reaches a Box of its channel, or a Box of a class that holds it.
+fixy_neg_compile_test(neg_channel_frame_body_owns_its_channel
+  "use of deleted function .void fixy::concurrent::with_ends\\("
+  "a body of a frame door of a channel reaches an owner of a channel of this type that it can write")
+fixy_neg_compile_test(neg_channel_producer_body_owns_its_channel
+  "use of deleted function .void fixy::concurrent::with_producer\\(Channel&"
+  "a body of a frame door of a channel reaches an owner of a channel of this type that it can write")
+fixy_neg_compile_test(neg_lanes_frame_body_owns_a_holder
+  "use of deleted function .void fixy::concurrent::with_consumer\\("
+  "a body of a frame door of a channel reaches an owner of a channel of this type that it can write")
+fixy_neg_compile_test(neg_lanes_producer_body_owns_a_holder
+  "use of deleted function .void fixy::concurrent::with_producer\\(foundation::effects::cap::Nondet"
+  "a body of a frame door of a channel reaches an owner of a channel of this type that it can write")
+# A const pointer and a const Ref still give a write of the owner behind them,
+# in a capture by copy and in a capture by reference.
+fixy_neg_compile_test(neg_channel_body_copies_const_pointer_to_owner
+  "use of deleted function .void fixy::concurrent::with_ends\\("
+  "a body of a frame door of a channel reaches an owner of a channel of this type that it can write")
+fixy_neg_compile_test(neg_channel_body_names_const_pointer_to_owner
+  "use of deleted function .void fixy::concurrent::with_ends\\("
+  "a body of a frame door of a channel reaches an owner of a channel of this type that it can write")
+fixy_neg_compile_test(neg_channel_body_copies_const_ref_to_owner
+  "use of deleted function .void fixy::concurrent::with_ends\\("
+  "a body of a frame door of a channel reaches an owner of a channel of this type that it can write")
+fixy_neg_compile_test(neg_channel_body_names_const_ref_to_owner
+  "use of deleted function .void fixy::concurrent::with_ends\\("
+  "a body of a frame door of a channel reaches an owner of a channel of this type that it can write")
 # No code outside the frame doors opens an end, and no caller names the
 # scope brand of a door.
 fixy_neg_compile_test(neg_channel_claim_door_without_the_key
@@ -11814,6 +11842,10 @@ fixy_neg_compile_test(neg_owned_thread_from_the_foreground
 fixy_neg_compile_test(neg_owned_thread_holds_an_index_of_a_call
   "static assertion failed: mint_owned_thread: the body captures .position. \\(field __position, type const foundation::core::BrandedIndex<"
   "The type names the brand of a call, and the door runs the body past the end of that call")
+fixy_neg_compile_test(neg_owned_thread_holds_an_end_of_a_channel
+  "static assertion failed: mint_owned_thread: the body captures .handle. \\(field __handle, type fixy::concurrent::ParkedProducerHandle<"
+  "static assertion failed: mint_owned_thread: the body captures .wire. \\(field __wire, type fixy::concurrent::ParkedChannel<"
+  "static assertion failed: mint_owned_thread: the body captures .token. \\(field __token, type fixy::concurrent::ParkedChannel<")
 fixy_neg_compile_test(neg_owned_thread_copied
   "use of deleted function .fixy::thread::OwnedThread::OwnedThread.const fixy::thread::OwnedThread&."
   "one thread has one owner of its join.  A copy would join it two times")

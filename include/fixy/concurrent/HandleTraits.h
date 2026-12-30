@@ -30,10 +30,13 @@
 #include <foundation/ChannelBinding.h>
 #include <foundation/Linear.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/TypeParts.h>
+#include <foundation/core/TypeWalk.h>
 #include <foundation/effects/Effect.h>
 
 #include <concepts>
 #include <cstddef>
+#include <meta>
 #include <type_traits>
 #include <utility>
 
@@ -524,6 +527,177 @@ concept HandleFrameLeaves =
     HandleFrameBody<Body, Handles...>
     && ::foundation::core::FrameResult<::foundation::linear::once_result_t<Body, Handles...>, Scope>;
 
+namespace detail {
+
+// A pointer to a class that states the form of a channel converts to this class:
+// a channel, an end of a channel, or a handle or a token of an end.
+struct ChannelPartTest final {
+    template <class Class>
+        requires requires { Class::channel_form; }
+    consteval ChannelPartTest(Class*) noexcept {}
+};
+
+// A pointer to a channel converts to this class, and a pointer to an end or to a
+// handle of a channel does not: only a channel names the tag of its whole.
+struct ChannelTest final {
+    template <class Class>
+        requires requires {
+            Class::channel_form;
+            typename Class::whole_tag;
+        }
+    consteval ChannelTest(Class*) noexcept {}
+};
+
+// The predicate "a body of a frame door can end a channel".  A hit is a channel
+// that an owner of storage owns, such as a Box, when the body can write the
+// owner.  The channel can also lie by value in a class that the owner owns.  With
+// a target, only a channel of that class is a hit.
+//
+// Regions
+//   captured  the bytes of the body, and what an owner in them owns.  Each reference,
+//             each pointer and each borrow, such as a Ref, gives its target when that
+//             is not const (list_capture_).  A closure behind a capture is a part of
+//             the body, so it stays here
+//   object    an object that a capture names, and each part that it holds by
+//             value.  A channel is no hit here, because a channel does not move,
+//             so a reference to it ends nothing
+//   owned     an object that an owner of captured or of object owns, and each part
+//             that it holds by value.  A channel is a hit here
+//
+// The walk goes one borrow deep: it follows no borrow that an object holds.  So a
+// capture of this costs the parts of its class, and not each class that the
+// object can reach.
+//
+// A class that the unit only declares is no node, such as the handle of a C
+// library.  No code of the unit can end a channel in an object of it.
+struct ReachesChannelOwner final {
+    using TypeWalk = ::foundation::core::detail::TypeWalk;
+    using TypeNode = ::foundation::reflect::TypeNode;
+    using WalkNode = ::foundation::core::detail::WalkNode;
+    using WalkRegion = ::foundation::core::detail::WalkRegion;
+    static constexpr WalkRegion captured = WalkRegion::first;
+    static constexpr WalkRegion object = WalkRegion::second;
+    static constexpr WalkRegion owned = WalkRegion::third;
+
+    std::meta::info target{};
+
+    [[nodiscard]] static consteval bool converts_to_(std::meta::info type, std::meta::info test) {
+        return std::meta::is_convertible_type(std::meta::add_pointer(type), test);
+    }
+
+    // Lists the type in the region, unless the unit only declares its class.
+    static consteval void list_(TypeWalk& walk, std::meta::info type, WalkRegion region) {
+        WalkNode const node = ::foundation::core::detail::reached_node_(type, region);
+        if (node.may_read || !::foundation::core::detail::is_class_or_union_(node.type)) walk.push(node);
+    }
+
+    // Lists what a part of the body names: the part itself, or the object behind its
+    // reference, its pointer or its borrow.  A pointer and a borrow behind a reference give
+    // their object too.  The constness of that object decides, and not the constness of its
+    // name: a const pointer and a const Ref still give a write.  Only a const borrow with
+    // refers_deep{} gives const access.  A pointer and a borrow are no nodes, so no kept
+    // answer of them is older than the definition of the class of their object.
+    static consteval void list_capture_(TypeWalk& walk, TypeNode const& part) {
+        namespace tr = ::foundation::transfer;
+        std::meta::info type = ::foundation::reflect::bare_type(std::meta::remove_all_extents(part.type));
+        bool is_const = part.was_const;
+        bool is_held = !part.was_reference;
+        if (std::meta::is_pointer_type(type)) {
+            type = std::meta::dealias(std::meta::remove_pointer(type));
+            if (std::meta::is_function_type(type)) return;
+            is_const = std::meta::is_const_type(type);
+            is_held = false;
+        } else if (::foundation::core::detail::is_class_or_union_(type) && std::meta::is_complete_type(type)) {
+            tr::detail::BorrowTarget const borrow = tr::detail::borrow_target_of(type);
+            if (borrow.is_found) {
+                is_const = borrow.node.was_const || (is_const && tr::detail::states(type, ^^tr::refers_deep));
+                type = borrow.node.type;
+                is_held = false;
+            }
+        }
+        if (is_held || ::foundation::core::detail::is_closure_class_(::foundation::reflect::bare_type(type))) {
+            list_(walk, type, captured);
+        } else if (!is_const) {
+            list_(walk, type, object);
+        }
+    }
+
+    // A class with a trivial move holds no owner, because the move of an owner empties
+    // its source, and it holds no channel, because a channel does not move.  It can hold
+    // a borrow, so the walk reads a capture of it.  The test is not the one of a
+    // trivially copyable class, which GCC gives also to a class with no move.  An end,
+    // a handle or a token of a channel owns no channel, and a channel is clear while no
+    // owner owns it.
+    [[nodiscard]] static consteval bool is_free(WalkNode const& node) {
+        if (!node.may_read || !::foundation::core::detail::is_class_or_union_(node.type)) return false;
+        if (node.region != captured && std::meta::is_trivially_move_constructible_type(node.type)) return true;
+        return node.region != owned && converts_to_(node.type, ^^ChannelPartTest);
+    }
+
+    [[nodiscard]] consteval bool visit(TypeWalk& walk, WalkNode const& node) const {
+        namespace core = ::foundation::core::detail;
+        namespace tr = ::foundation::transfer;
+        std::meta::info const type = node.type;
+        if (std::meta::is_array_type(type)) {
+            list_(walk, std::meta::remove_all_extents(type), node.region);
+            return false;
+        }
+        if (!core::is_class_or_union_(type) || is_free(node)) return false;
+        if (!core::is_closure_class_(type)) {
+            if (node.region == owned && converts_to_(type, ^^ChannelPartTest)) {
+                return converts_to_(type, ^^ChannelTest) && (target == std::meta::info{} || type == target);
+            }
+            tr::detail::StatedMarks const marks{type};
+            tr::detail::OwnedArguments const own = marks.owned();
+            for (TypeNode const& argument : tr::detail::owned_argument_nodes(type, own)) {
+                if (node.region == captured) list_capture_(walk, argument);
+                list_(walk, argument.type, owned);
+            }
+            // The members of an owner are the address of its own storage.
+            if (own.is_stated()) return false;
+            // A cell holds its payload in raw words, as a HandoffSlot does, so no member names it.
+            if (marks.has(^^tr::payload_cell) && tr::detail::payload_of_cell(type) != std::meta::info{}) {
+                list_(walk, tr::detail::payload_of_cell(type), node.region);
+            }
+        }
+        ::foundation::reflect::TypeNodeList const held = walk.direct_parts(node);
+        if (walk.is_stopped()) return true;
+        for (TypeNode const& part : held) {
+            if (node.region == captured) {
+                list_capture_(walk, part);
+            } else if (!part.was_reference && (node.region == owned || !part.was_const)) {
+                list_(walk, part.type, node.region);
+            }
+        }
+        return false;
+    }
+};
+
+}  // namespace detail
+
+// A body that cannot end a channel of the class Channel through its captures
+// (ReachesChannelOwner).  The first question names no class, so a unit keeps one
+// answer of each capture type for each channel.  Only a body that reaches an owner of
+// some channel asks for the class.  The gate judges by type, so it also refuses an
+// owner of a different channel of the class.
+//
+// The gate does not see these owners:
+//   - An owner in static storage that the body names with no capture.
+//   - An owner that an object names through a borrow of its own.
+//   - An owner in a mutable member of an object that the body names as const.
+//   - An owner that states no by_arguments{} of foundation/Transfer.h, such as
+//     std::unique_ptr or std::optional.
+//   - An owner of a class with a public channel_form of its own, which counts as a
+//     part of a channel.
+//
+// Complexity: linear in the types that the captures name and hold, at compile time
+// only.
+template <class Body, class Channel>
+concept ReachesNoOwnerOf = ::foundation::core::detail::is_clear_named_root_<detail::ReachesChannelOwner>(
+                               ^^std::remove_cvref_t<Body>, detail::ReachesChannelOwner::captured)
+                        || ::foundation::core::detail::is_clear_named_root_<detail::ReachesChannelOwner, Channel>(
+                               ^^std::remove_cvref_t<Body>, detail::ReachesChannelOwner::captured);
+
 // A body that a door can end with no call: it holds no linear value, or each
 // linear value that it holds states its own end (end_unrun_body of
 // foundation/Linear.h).
@@ -660,3 +834,11 @@ template <class Body, class Given, class Value>
 #define CRUCIBLE_HANDLE_FRAME_NAMED_BODY_REFUSAL                                                           \
     "a frame door of a channel owns its body and calls it one time, and a named body keeps a second name " \
     "that can call it again: pass the body with std::move, or write it at the call"
+
+// The reason of the owner twin of each frame door of a channel.
+#define CRUCIBLE_CHANNEL_OWNER_BODY_REFUSAL                                                                   \
+    "a body of a frame door of a channel reaches an owner of a channel of this type that it can write, such " \
+    "as a Box, so it could end the channel while an end still touches it: capture the channel by reference, " \
+    "[&wire = *box], in place of its owner, also for a different channel of this type, and end the owner "    \
+    "after the door.  If the body captures this, capture only the member that it needs, as in "               \
+    "[&count = count_], because this reaches each member of its class"
