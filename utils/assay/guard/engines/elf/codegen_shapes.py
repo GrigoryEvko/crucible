@@ -1566,6 +1566,11 @@ PROBES: tuple[Probe, ...] = (
     ),
     Probe("memory_load_word", "load_word is one load"),
     Probe("memory_store_word", "store_word is one store"),
+    Probe(
+        "byte_word_read",
+        "read_word of 7 bytes is a load of 4, of 2 and of 1 byte, which it joins in registers, with no store",
+    ),
+    Probe("byte_word_write", "the store of the low 7 bytes of a word is a store of 4, of 2 and of 1 byte with no load"),
     # The Scalar family.
     Probe(
         "scalar_checked_add",

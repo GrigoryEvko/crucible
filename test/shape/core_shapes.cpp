@@ -2153,6 +2153,18 @@ using ::foundation::core::foreign_first;
     ::foundation::os::store_word<2>(foreign_first(bytes), word);
 }
 
+[[gnu::used]] std::uint64_t byte_word_read(fixy::View<std::byte const, 7> bytes) noexcept {
+    return fixy::read_word<fixy::ByteOrder::little>(bytes);
+}
+
+// The brand of the holder of the seven bytes of the probe.
+struct ShapeBytesBrand final {};
+
+[[gnu::used]] void byte_word_write(::foundation::core::Keyed<fixy::FixedArray<std::byte, 7>, ShapeBytesBrand>& bytes,
+                                   std::uint64_t word) noexcept {
+    bytes.with_mut([word](auto run) noexcept { fixy::write_low_bytes<fixy::ByteOrder::little>(run, word); });
+}
+
 // ── Scalar ──────────────────────────────────────────────────────────────────
 
 [[gnu::used]] fixy::Option<std::uint32_t> scalar_checked_add(std::uint32_t left, std::uint32_t right) noexcept {
@@ -3952,6 +3964,13 @@ struct RawFourWords final {
 typedef std::uint64_t RawLoadedWord __attribute__((aligned(1), may_alias));
 typedef std::uint16_t RawStoredWord __attribute__((aligned(1), may_alias));
 
+// Seven bytes at any address, as a part of 4, of 2 and of 1 byte.
+struct [[gnu::packed, gnu::may_alias]] RawSevenBytes final {
+    std::uint32_t low{};
+    std::uint16_t middle{};
+    std::uint8_t high{};
+};
+
 [[gnu::used]] void memory_copy_fixed_raw(RawFourWords& to, RawFourWords const& from) noexcept { to = from; }
 
 [[gnu::used]] void memory_copy_run_raw(RawHeap to, RawWindow from) noexcept {
@@ -4006,6 +4025,19 @@ typedef std::uint16_t RawStoredWord __attribute__((aligned(1), may_alias));
 [[gnu::used]] std::uint64_t memory_load_word_raw(RawLoadedWord const& bytes) noexcept { return bytes; }
 
 [[gnu::used]] void memory_store_word_raw(RawStoredWord& bytes, std::uint16_t word) noexcept { bytes = word; }
+
+[[gnu::used]] std::uint64_t byte_word_read_raw(RawSevenBytes const& bytes) noexcept {
+    std::uint64_t const low = bytes.low;
+    std::uint64_t const middle = bytes.middle;
+    std::uint64_t const high = bytes.high;
+    return low | (middle << 32) | (high << 48);
+}
+
+[[gnu::used]] void byte_word_write_raw(RawSevenBytes& bytes, std::uint64_t word) noexcept {
+    bytes.low = static_cast<std::uint32_t>(word & 0xffffffff);
+    bytes.middle = static_cast<std::uint16_t>((word >> 32) & 0xffff);
+    bytes.high = static_cast<std::uint8_t>((word >> 48) & 0xff);
+}
 
 [[gnu::used]] std::optional<std::uint32_t> scalar_checked_add_raw(std::uint32_t left, std::uint32_t right) noexcept {
     std::uint32_t sum = 0;
