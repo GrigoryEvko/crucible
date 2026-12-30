@@ -1548,7 +1548,7 @@ bool is_bit_field_read(tree source, tree target) {
 // name of the type, the parenthesis of a cast of C, the initializer of a
 // declaration such as E name{2}, or the operator of the operand when the fold
 // moves the conversion onto it, as in static_cast<E>(byte % count).  A line
-// that the file cache cannot read counts as a cast, so the check fails closed.
+// that the plugin cannot read counts as a cast, so the check fails closed.
 // Complexity: O(1) after the read of the line.
 bool spells_enum_cast_at(location_t location) {
     location_t caret =
@@ -1557,13 +1557,13 @@ bool spells_enum_cast_at(location_t location) {
     if (at.file == nullptr || at.line <= 0 || at.column <= 0) {
         return true;
     }
-    diagnostics::char_span line = global_dc->get_file_cache().get_source_line(at.file, at.line);
+    std::string_view const line = source_line(at.file, at.line);
     std::size_t const index = static_cast<std::size_t>(at.column - 1);
-    return !line || index >= line.length() || line.get_buffer()[index] != '?';
+    return index >= line.size() || line[index] != '?';
 }
 
 // True when the source spells an empty brace at the caret of LOCATION: the
-// name of a type and {} as in E{}, or {} itself.  A line that the file cache
+// name of a type and {} as in E{}, or {} itself.  A line that the plugin
 // cannot read gives false, so the brace counts as a cast.  The function reads
 // only the line of the caret, so an empty brace with a comment inside it or a
 // line break in it counts as a cast too, and the check fails closed.  The
@@ -1576,11 +1576,7 @@ bool spells_empty_brace_at(location_t location) {
     if (at.file == nullptr || at.line <= 0 || at.column <= 0) {
         return false;
     }
-    diagnostics::char_span line = global_dc->get_file_cache().get_source_line(at.file, at.line);
-    if (!line) {
-        return false;
-    }
-    std::string const text(line.get_buffer(), line.length());
+    std::string_view const text = source_line(at.file, at.line);
     std::size_t index = static_cast<std::size_t>(at.column - 1);
     auto const is_name_byte = [](char byte) {
         return (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || (byte >= '0' && byte <= '9')

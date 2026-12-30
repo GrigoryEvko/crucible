@@ -325,6 +325,67 @@ bool read_file(const std::string& path, std::string& text) {
     return is_read;
 }
 
+namespace {
+
+// The text of one source file and the place of the first byte of each line.
+struct SourceText {
+    std::string text;
+    std::vector<std::size_t> starts;
+};
+
+// Reads the source file FILE and finds its lines.  A mark of UTF-8 at the start
+// of the file is no part of its first line.  A file that the plugin cannot read
+// has no line.  Complexity: linear in the bytes of the file.
+SourceText source_text_of(const char* file) {
+    SourceText source;
+    if (!read_file(file, source.text)) {
+        source.text.clear();
+        return source;
+    }
+    constexpr std::string_view kMark = "\xEF\xBB\xBF";
+    std::size_t start = source.text.compare(0, kMark.size(), kMark) == 0 ? kMark.size() : 0;
+    while (start < source.text.size()) {
+        source.starts.push_back(start);
+        std::size_t const end = source.text.find('\n', start);
+        start = end == std::string::npos ? source.text.size() : end + 1;
+    }
+    return source;
+}
+
+}  // namespace
+
+std::string_view source_line(const char* file, int line) {
+    // The line maps give one address for the name of a file, so the last file needs no search.
+    static std::unordered_map<std::string, SourceText> sources;
+    static const char* last_file = nullptr;
+    static SourceText const* last_source = nullptr;
+    if (file == nullptr || line <= 0) {
+        return {};
+    }
+    if (file != last_file) {
+        auto const [found, is_new] = sources.try_emplace(file);
+        if (is_new) {
+            found->second = source_text_of(file);
+        }
+        last_file = file;
+        last_source = &found->second;
+    }
+    std::size_t const index = static_cast<std::size_t>(line) - 1;
+    if (index >= last_source->starts.size()) {
+        return {};
+    }
+    std::string_view const text = last_source->text;
+    std::size_t const start = last_source->starts[index];
+    std::size_t end = index + 1 < last_source->starts.size() ? last_source->starts[index + 1] : text.size();
+    if (end > start && text[end - 1] == '\n') {
+        --end;
+    }
+    if (end > start && text[end - 1] == '\r') {
+        --end;
+    }
+    return text.substr(start, end - start);
+}
+
 std::string directory_of(const std::string& relative) {
     std::size_t slash = relative.rfind('/');
     return slash == std::string::npos ? std::string("./") : relative.substr(0, slash + 1);

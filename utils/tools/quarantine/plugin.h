@@ -324,7 +324,6 @@
 #include "c-family/c-pragma.h"
 #include "diagnostic-core.h"
 #include "diagnostic.h"
-#include "diagnostics/file-cache.h"
 #include "input.h"
 #include "stringpool.h"
 #include "attribs.h"
@@ -1937,6 +1936,15 @@ void add_dependency(const std::string& path);
 // Appends the bytes of the file at PATH to TEXT.  Returns false, with no
 // error, when the file cannot be read.
 bool read_file(const std::string& path, std::string& text);
+
+// The line LINE of the source file FILE, with no end of a line, as the disk
+// holds it.  A null address when the plugin cannot read the file, or when the
+// file has no such line.  The plugin reads each file one time and keeps its
+// text to the end of the compile, so the view stays valid.  The file cache of
+// GCC reads a file again from its start for a line before the last ones, and
+// the events of a unit go from file to file.  Complexity: O(1) after the read
+// of the file.
+std::string_view source_line(const char* file, int line);
 // The directory of a path relative to the root, with '/' at its end, as the
 // key of a ledger row (directory_of of assay.guard.engines.plugin.quarantine).
 // A file at the root has the directory "./".

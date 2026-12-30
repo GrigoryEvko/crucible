@@ -139,22 +139,18 @@ Place region_place(location_t location, const char* macro, const char* pragma, l
 
 // The line of the source that holds expansion, and the index of the column of
 // expansion in it.  Returns false when the plugin cannot read the line, or
-// when the column is past the end of the line that the file cache gives: the
-// file cache reads the line from the disk, and a #line directive, a line
+// when the column is past the end of the line that source_line gives: that
+// function reads the line from the disk, and a #line directive, a line
 // marker or an edit of the file during the compile moves the line.  The
 // callers then refuse the region.
-bool region_line_at(location_t expansion, std::string& text, std::size_t& at) {
+bool region_line_at(location_t expansion, std::string_view& text, std::size_t& at) {
     expanded_location where = expand_location(expansion);
     if (where.file == nullptr || where.line <= 0 || where.column <= 0) {
         return false;
     }
-    diagnostics::char_span line = global_dc->get_file_cache().get_source_line(where.file, where.line);
-    if (!line) {
-        return false;
-    }
-    text.assign(line.get_buffer(), line.length());
+    text = source_line(where.file, where.line);
     at = static_cast<std::size_t>(where.column - 1);
-    return at <= text.size();
+    return text.data() != nullptr && at <= text.size();
 }
 
 bool is_blank(char byte) { return byte == ' ' || byte == '\t' || byte == '\r'; }
@@ -165,7 +161,7 @@ bool is_blank(char byte) { return byte == ' ' || byte == '\t' || byte == '\r'; }
 // or its reason only in this form.
 // Complexity: O(length of the line).
 bool is_plain_region_call(location_t expansion, const std::string& reason) {
-    std::string text;
+    std::string_view text;
     std::size_t at = 0;
     if (!region_line_at(expansion, text, at)) {
         return false;
@@ -189,7 +185,7 @@ bool is_plain_region_call(location_t expansion, const std::string& reason) {
 // line of a macro would be inside the region.  Complexity: O(length of the
 // line).
 bool is_alone_on_line(location_t expansion, const std::string& call) {
-    std::string text;
+    std::string_view text;
     std::size_t at = 0;
     if (!region_line_at(expansion, text, at) || text.compare(at, call.size(), call) != 0) {
         return false;

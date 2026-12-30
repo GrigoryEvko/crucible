@@ -119,7 +119,7 @@ struct SpelledName {
 // The identifier that the source spells at the start of the range of
 // LOCATION, after each space, '(' and ':' there, or "" when none.  The
 // spelling location decides, so a macro of a system header gives the
-// identifier of its definition.  The file cache reads the line from the
+// identifier of its definition.  source_line reads the line from the
 // disk, so the column can be past the end of the line that it gives: after a
 // #line directive or a line marker, or after an edit of the file during the
 // compile.  Such a column gives "".  Complexity: O(length of the line).
@@ -130,11 +130,7 @@ SpelledName spelled_name_at(location_t location) {
     if (from.file == nullptr || from.line <= 0 || from.column <= 0) {
         return spelled;
     }
-    diagnostics::char_span line = global_dc->get_file_cache().get_source_line(from.file, from.line);
-    if (!line) {
-        return spelled;
-    }
-    std::string text(line.get_buffer(), line.length());
+    std::string_view const text = source_line(from.file, from.line);
     std::size_t at = static_cast<std::size_t>(from.column - 1);
     if (at > text.size()) {
         return spelled;
@@ -161,7 +157,7 @@ SpelledName spelled_name_at(location_t location) {
 // the declaration too.  The instantiation of a template gives a member access
 // the range of the whole access, with its caret at the member.  The spelling
 // location decides, so a macro of the tree gives the text of its definition.
-// A line that the file cache cannot read keeps the event.  Complexity:
+// A line that the plugin cannot read keeps the event.  Complexity:
 // O(length of the identifier).
 bool spells_identifier_at(location_t location, tree identifier, bool is_caret = false) {
     location_t point = is_caret ? get_pure_location(line_table, location) : get_start(location);
@@ -170,17 +166,16 @@ bool spells_identifier_at(location_t location, tree identifier, bool is_caret = 
     if (from.file == nullptr || from.line <= 0 || from.column <= 0) {
         return true;
     }
-    diagnostics::char_span line = global_dc->get_file_cache().get_source_line(from.file, from.line);
-    if (!line) {
+    std::string_view const line = source_line(from.file, from.line);
+    if (line.data() == nullptr) {
         return true;
     }
     auto at = static_cast<std::size_t>(from.column - 1);
     auto length = static_cast<std::size_t>(IDENTIFIER_LENGTH(identifier));
-    if (at + length > line.length()
-        || std::memcmp(line.get_buffer() + at, IDENTIFIER_POINTER(identifier), length) != 0) {
+    if (at + length > line.size() || std::memcmp(line.data() + at, IDENTIFIER_POINTER(identifier), length) != 0) {
         return false;
     }
-    return at + length == line.length() || !is_identifier_byte(line[at + length]);
+    return at + length == line.size() || !is_identifier_byte(line[at + length]);
 }
 
 // The first character before the start of the range of LOCATION that is not a
@@ -192,11 +187,8 @@ char spelled_before_at(location_t location) {
     if (from.file == nullptr || from.line <= 0 || from.column <= 1) {
         return '\0';
     }
-    diagnostics::char_span line = global_dc->get_file_cache().get_source_line(from.file, from.line);
-    if (!line) {
-        return '\0';
-    }
-    std::size_t at = std::min(static_cast<std::size_t>(from.column - 1), line.length());
+    std::string_view const line = source_line(from.file, from.line);
+    std::size_t at = std::min(static_cast<std::size_t>(from.column - 1), line.size());
     while (at > 0 && (line[at - 1] == ' ' || line[at - 1] == '\t')) {
         --at;
     }

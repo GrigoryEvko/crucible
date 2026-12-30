@@ -62,8 +62,8 @@
 //     compares, and that place spells an operator.  A cast of a pointer
 //     difference keeps the place of the operator '-', so the source must
 //     spell the cast right before the difference (spells_cast_before).  The
-//     text tests read the line of the place in the file cache, and a line
-//     that the cache cannot read counts as a cast.  The offset
+//     text tests read the line of the place (source_line), and a line
+//     that the plugin cannot read counts as a cast.  The offset
 //     of a pointer sum is the one place where the front end converts a
 //     pointer difference to an unsigned type with no check, and a fold can
 //     give that conversion the place of the sum.  So a conversion there to
@@ -400,9 +400,9 @@ bool is_pointer_difference(tree operand) {
 }
 
 // The text of the line of the spelling place of LOCATION, and the index of
-// its column, or no line when the file cache cannot read it.
+// its column, or no line when the plugin cannot read it.
 struct SpelledLine {
-    std::string text;
+    std::string_view text;
     std::size_t index = 0;
     bool is_read = false;
 };
@@ -415,11 +415,7 @@ SpelledLine spelled_line_at(location_t location) {
     if (at.file == nullptr || at.line <= 0 || at.column <= 0) {
         return line;
     }
-    diagnostics::char_span const span = global_dc->get_file_cache().get_source_line(at.file, at.line);
-    if (!span) {
-        return line;
-    }
-    line.text.assign(span.get_buffer(), span.length());
+    line.text = source_line(at.file, at.line);
     line.index = static_cast<std::size_t>(at.column - 1);
     line.is_read = line.index < line.text.size();
     return line;
@@ -434,7 +430,7 @@ constexpr std::string_view kStaticCast = "static_cast";
 // The index after the template arguments that start at INDEX of TEXT, or
 // INDEX when no '<' is there.  An argument list with no closing '>' on the
 // line ends at the end of the line.
-std::size_t after_template_arguments(std::string const& text, std::size_t index) {
+std::size_t after_template_arguments(std::string_view text, std::size_t index) {
     if (index >= text.size() || text[index] != '<') {
         return index;
     }
@@ -451,14 +447,14 @@ std::size_t after_template_arguments(std::string const& text, std::size_t index)
 // casts): the keyword static_cast, or the name of a type, with its scopes and
 // its template arguments, before '(' or '{', which is a functional cast.  A
 // call has its caret at '(', and an operation at its operator, so neither
-// reads as a cast.  A line that the file cache cannot read counts as a cast,
+// reads as a cast.  A line that the plugin cannot read counts as a cast,
 // so the check fails closed.  Complexity: linear in the length of the line.
 bool spells_cast_at(location_t location) {
     SpelledLine const line = spelled_line_at(location);
     if (!line.is_read) {
         return true;
     }
-    std::string const& text = line.text;
+    std::string_view const text = line.text;
     std::size_t index = line.index;
     if (text.compare(index, kStaticCast.size(), kStaticCast) == 0) {
         return true;
@@ -483,7 +479,7 @@ bool spells_cast_at(location_t location) {
 // such cast, or when the operand ends on a later line.  Complexity: linear in
 // the length of the line.
 std::string_view cast_operand_at(SpelledLine const& line) {
-    std::string const& text = line.text;
+    std::string_view const text = line.text;
     std::size_t index = line.index;
     if (text.compare(index, kStaticCast.size(), kStaticCast) == 0) {
         index += kStaticCast.size();
@@ -509,7 +505,7 @@ std::string_view cast_operand_at(SpelledLine const& line) {
     for (int depth = 0; index < text.size(); ++index) {
         depth += text[index] == '(' ? 1 : text[index] == ')' ? -1 : 0;
         if (depth == 0) {
-            return std::string_view(text).substr(start, index - start);
+            return text.substr(start, index - start);
         }
     }
     return {};
@@ -705,7 +701,7 @@ tree folded_cast_type(tree wrapped, tree constant, tree value) {
 // when the source spells no cast there.  Complexity: linear in the length of
 // the line.
 std::size_t cast_start_before(SpelledLine const& line) {
-    std::string const& text = line.text;
+    std::string_view const text = line.text;
     std::size_t index = line.index;
     auto const skip_spaces_back = [&text, &index] {
         while (index > 0 && text[index - 1] == ' ') {
@@ -743,7 +739,7 @@ std::size_t cast_start_before(SpelledLine const& line) {
 // True when the source spells a cast right before the start of the operand
 // at LOCATION (cast_start_before).  A cast of a pointer difference keeps the
 // place of the difference, so the text before the difference tells the cast
-// (is_pointer_difference).  A line that the file cache cannot read counts as
+// (is_pointer_difference).  A line that the plugin cannot read counts as
 // a cast.
 bool spells_cast_before(location_t location) {
     SpelledLine const line = spelled_line_at(get_start(location));
@@ -1094,7 +1090,7 @@ void check_conversion(tree node, CastWalk& walk) {
 // line counts when the chain changed its value.  The type of the wrapper
 // must give the value from the literal, or a narrower type must (the type of
 // the cast), so a text that is not the operand gives no line.  A line that
-// the file cache cannot read gives no line here, because the value of the
+// the plugin cannot read gives no line here, because the value of the
 // literal is in the text only.
 void check_folded_cast(tree node) {
     tree const value = TREE_OPERAND(node, 0);
