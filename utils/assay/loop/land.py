@@ -1333,12 +1333,15 @@ class Run:
 class RunRecord:
     """One run of the gate with the result of each of its requests, in the sequence of its chain (the record).
 
-    `admitted` holds each row of an opt-out region that the chain adds or raises (the admitted rows).
+    `admitted` holds each row of an opt-out region that the chain adds or raises (the admitted rows).  `final` is the
+    commit to which the run moved the branch, or "" for a run that moved no branch.  It is not the commit of the
+    verdict when the landing added the times of earlier landings to that commit (with_metrics()).
     """
 
     run: Run
     results: tuple[str, ...]
     admitted: tuple[str, ...] = ()
+    final: str = ""
 
 
 # The check of the gate: the candidate and the retry flag give the verdict (the gate).
@@ -3071,6 +3074,7 @@ class BatchLanding:
         "joined",
         "journal",
         "landed",
+        "landed_commit",
         "landed_run",
         "noise",
         "pause",
@@ -3137,6 +3141,7 @@ class BatchLanding:
         self.base_run = -1
         self.runs: list[Run] = []
         self.landed_run = -1
+        self.landed_commit = ""
         self.refused_by: dict[int, int] = {}
         self.dropped: dict[int, int] = {}
         self.deferred: list[Queued] = []
@@ -4051,6 +4056,7 @@ class BatchLanding:
         if swap(self.repository, self.branch, final, self.base, subject):
             # The branch holds the requests from here on, so an error of a later step must not refuse them (settle()).
             self.landed_run = run
+            self.landed_commit = final
             self.landed = {queued.number: decision for queued, decision in decisions}
             if self.runs[run].verdict.logs:
                 logs = Path(self.runs[run].verdict.logs)
@@ -4098,7 +4104,8 @@ class BatchLanding:
             if run.numbers:
                 with contextlib.suppress(git.GitError):
                     admitted = admitted_rows(self.repository, run.candidate.head, run.candidate.commit)
-            found.append(RunRecord(run, tuple(results), admitted))
+            final = self.landed_commit if index == self.landed_run else ""
+            found.append(RunRecord(run, tuple(results), admitted, final))
         return found
 
 
@@ -4130,6 +4137,7 @@ def write_records(work: Path, mode: str, records: Sequence[RunRecord], lane: int
                     )
                 ],
                 **asdict(run.verdict),
+                "final": record.final or run.verdict.final,
             }
         )
     database.add_rounds(work, rounds)

@@ -5255,6 +5255,13 @@ def after_swap_cases(expect: testing.Expect, scratch: Path) -> None:
         all((root / name).read_bytes() == git.show(root, "HEAD", name) for name in files)
         and not git.work_changes(root, "HEAD", [metrics.FOLDER]),
     )
+    carrier = git.head(root)
+    status, printed, is_moved = land_file("last.txt")
+    names = [name.removesuffix(metrics.SUFFIX)[-12:] for name in metrics.file_names(root, "HEAD")]
+    expect(
+        f"the file of a landing that carried earlier files names the commit on the branch: {names}",
+        (status, is_moved) == (0, True) and sorted(names) == sorted(name[:12] for name in (*earlier, carrier)),
+    )
     accepted = gate.Verdict(("default",), (), 1.0, (1.0,), final=git.head(root), logs=str(logs))
     session = mock.Mock(check_in_run=lambda _candidate, _is_retry: accepted)
     request, chosen = land.parse(["--check", "--"], root)

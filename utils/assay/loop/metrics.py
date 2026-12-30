@@ -43,6 +43,10 @@ Join
 
     A joined round gets a number of its own, in the sequence of the landings.
 
+    Most files from before 2026-12-31 name a commit that no branch holds: the commit of the landing before the times
+    of earlier landings went into it.  The next landing started from the commit that landed, so the join gives such
+    a round the `head` of the round after it (name_landed_commits()).
+
 `python3 utils/bin/guard selftest tests.loop.test_metrics` does the test of the module.
 """
 
@@ -52,7 +56,7 @@ import itertools
 import os
 import sqlite3
 import sys
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Container, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -358,6 +362,24 @@ def add_part(whole: sqlite3.Connection, image: bytes, names: dict[int, str], num
         whole.execute("DETACH DATABASE part")
 
 
+def name_landed_commits(whole: sqlite3.Connection, held: Container[str]) -> None:
+    """Name the commit of the branch in each round whose commit the branch does not hold (the join).
+
+    `held` has each commit of the branch.  A round keeps its commit when the round after it started from no commit of
+    the branch, or when no round came after it.  Complexity: linear in the rounds.
+
+    Raises:
+        sqlite3.Error: If a statement fails
+    """
+    rounds = whole.execute("SELECT id, head, final FROM rounds ORDER BY id").fetchall()
+    named = [
+        (head, number)
+        for (number, _, final), (_, head, _) in itertools.pairwise(rounds)
+        if final not in held and head in held
+    ]
+    whole.executemany("UPDATE rounds SET final = ? WHERE id = ?", named)
+
+
 def join(root: Path, revision: str, output: Path) -> tuple[int, int]:
     """Write one database with each file of a revision, and return its rounds and its jobs.
 
@@ -386,6 +408,7 @@ def join(root: Path, revision: str, output: Path) -> tuple[int, int]:
                 names = {number: name for name, number in names_of(images).items()}
                 for image in images:
                     add_part(whole, image, names, next(numbers))
+            name_landed_commits(whole, frozenset(git.run(root, "rev-list", revision).decode().split()))
             counts = whole.execute("SELECT (SELECT count(*) FROM rounds), (SELECT count(*) FROM jobs)").fetchone()
         os.replace(staging, output)
         return int(counts[0]), int(counts[1])

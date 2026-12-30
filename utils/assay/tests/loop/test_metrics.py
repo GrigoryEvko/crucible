@@ -37,9 +37,14 @@ def add_round(
     hosts: Sequence[machine.Machine] = (NEAR, FAR),
     landed: bool = True,
     day: int = 26,
+    head: str = "a" * 40,
+    commit: str = "",
 ) -> str:
-    """Write one round with a value of its run in each table, and return its commit, which the repository holds."""
-    commit = git.added_commit(root, None, {"run.txt": f"{work} {run}\n".encode()}, f"Change {run}\n")
+    """Write one round with a value of its run in each table, and return its commit, which the repository holds.
+
+    With no `commit`, the round names a commit of its own that no branch holds.
+    """
+    commit = commit or git.added_commit(root, None, {"run.txt": f"{work} {run}\n".encode()}, f"Change {run}\n")
     logs = work / "logs" / f"run-{run:06d}"
     if jobs:
         database.add_jobs(logs, "default", jobs)
@@ -48,7 +53,7 @@ def add_round(
         "time": f"2026-12-{day}T20:{run // 60:02d}:{run % 60:02d}Z",
         "mode": "land",
         "base": False,
-        "head": "a" * 40,
+        "head": head,
         "commit": "b" * 40,
         "final": commit,
         "landed": landed,
@@ -200,6 +205,29 @@ def join_cases(expect: testing.Expect, work: Path, root: Path) -> None:
     )
 
 
+def commit_cases(expect: testing.Expect, work: Path, root: Path) -> None:
+    """Hold the commit of a joined round whose file names a commit that the branch does not hold."""
+    first = git.head(root)
+    (root / "b.txt").write_text("b\n", encoding="utf-8")
+    second = git.commit_all(root, "The second commit")
+    # files_of() replaces the last commit, so the second one stays only below a third one.
+    (root / "c.txt").write_text("c\n", encoding="utf-8")
+    git.commit_all(root, "The third commit")
+    jobs = (job("test_a"),)
+    add_round(work, root, 1, jobs)
+    add_round(work, root, 2, jobs, head=first, commit=second)
+    third = add_round(work, root, 3, jobs, head=first)
+    last = add_round(work, root, 4, jobs, head="c" * 40)
+    output = work / "all.sqlite"
+    metrics.join(root, files_of(work, root), output)
+    found = [commit for (commit,) in read(output, "SELECT DISTINCT commit_id FROM job_times ORDER BY run")]
+    expect(
+        "a round takes the start of the next round for a commit that the branch lacks, a right commit stays, and a "
+        f"round with no such start keeps its own: {[name[:8] for name in found]}",
+        found == [first, second, third, last],
+    )
+
+
 def day_cases(expect: testing.Expect, work: Path, root: Path) -> None:
     """Hold the names of a day: one file for each name, a late file, a new day, and a database that starts again."""
 
@@ -283,7 +311,7 @@ def main(argv: list[str]) -> int:
 
     def in_scratch(expect: testing.Expect) -> None:
         """Run the groups."""
-        for group in (file_cases, join_cases, day_cases, source_cases, failure_cases):
+        for group in (file_cases, join_cases, commit_cases, day_cases, source_cases, failure_cases):
             with git.scratch_repository({"a.txt": b"a\n"}) as root, tempfile.TemporaryDirectory(prefix="work-") as work:
                 git.commit_all(root, "The first commit")
                 group(expect, Path(work), root)
