@@ -1995,6 +1995,7 @@ if(NOT CRUCIBLE_BENCH AND NOT CRUCIBLE_SYNTAX_ONLY AND CMAKE_BUILD_TYPE STREQUAL
   crucible_speed_program(bench_record_leaf 6 CRUCIBLE_RECORD_LEAF_TIER="" CRUCIBLE_RECORD_LEAF_BASELINE="/no-baseline")
   crucible_speed_program(bench_worker_pool 9)
   crucible_speed_program(bench_merge_pair 2)
+  crucible_speed_program(bench_merge_many 8)
   crucible_write_speed_programs()
 endif()
 
