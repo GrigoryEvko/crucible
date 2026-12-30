@@ -8589,6 +8589,17 @@ fixy_neg_compile_test(neg_check_property_body_holds_a_linear_value
 fixy_neg_compile_test(neg_check_oracle_generate_holds_a_linear_value
   "use of deleted function .void fixy::check::oracle\\("
   "the body holds a linear value by value, and the door calls it with no consume")
+# Each run of a property has a Draw and an input of its own, so no body keeps a borrow of
+# them: not in an object of the caller, and not in itself for its next run.
+fixy_neg_compile_test(neg_check_property_body_keeps_its_draw
+  "use of deleted function .void fixy::check::property\\("
+  "a body of a frame door stores no borrow outside the frame")
+fixy_neg_compile_test(neg_check_property_body_keeps_a_view_for_its_next_run
+  "use of deleted function .void fixy::check::property\\("
+  "refuses a View or a Ref that the body holds by value and that its call can change")
+fixy_neg_compile_test(neg_check_oracle_model_keeps_its_input
+  "use of deleted function .void fixy::check::oracle\\("
+  "a body of a frame door stores no borrow outside the frame")
 # Only a test mints a plan, and a call that drops the plan does not compile.
 # The witness fixture of PropertyPlan holds its private constructor.
 fixy_neg_compile_test(neg_check_property_plan_without_test_context

@@ -1197,22 +1197,43 @@ private:
     std::uint32_t budget_ = kShrinkRuns;
 };
 
+namespace detail {
+
+// The runs of body for property and for oracle, whose gates read the bodies of the
+// caller.
+template <PropertyContext Ctx, typename Body>
+void run_property_(Ctx const& test, PropertyPlan const& plan, ::foundation::core::TextView name, RunCount count,
+                   Body& body, ::foundation::core::Site site) noexcept {
+    ::foundation::linear::lend_kept(body);
+    std::uint64_t const key = key_of_name_(name) ^ plan.seed();
+    RunCount const runs{::foundation::core::saturating_mul<std::uint64_t>(count.raw(), plan.scale())};
+    PropertyRunner<Body>::run_all(eff::extract_bare_from_ctx<eff::Effect::Alloc>(test), body, key, runs, name, plan,
+                                  site);
+}
+
+}  // namespace detail
+
 // Runs body on the stated count of runs, times the scale of the plan, of the
 // property NAME (the plan, the key and words).  On the first run that fails,
 // the shrink finds a smaller input, and the test ends with the report of the
 // shrunk input and the site of the call.  The door calls the body for each
-// run with no consume, so the body holds no linear value by value
-// (HoldsNoLinearValue of foundation/Linear.h).
+// run with no consume, so the body holds no linear value by value.  Each run has
+// a Draw of its own, so the body stores no borrow of it outside its call and keeps
+// none for its next run (RepeatGates of foundation/core/DoorGates.h).
 template <PropertyContext Ctx, typename Body>
-    requires PropertyBody<Body> && ::foundation::linear::HoldsNoLinearValue<Body>
+    requires PropertyBody<Body> && ::foundation::core::RepeatGates<Body, Draw&>
 void property(Ctx const& test, PropertyPlan const& plan, ::foundation::core::TextView name, RunCount count, Body&& body,
               ::foundation::core::Site site = ::foundation::core::Site{}) noexcept {
-    ::foundation::linear::lend_kept(body);
-    std::uint64_t const key = detail::key_of_name_(name) ^ plan.seed();
-    RunCount const runs{::foundation::core::saturating_mul<std::uint64_t>(count.raw(), plan.scale())};
-    PropertyRunner<std::remove_reference_t<Body>>::run_all(eff::extract_bare_from_ctx<eff::Effect::Alloc>(test), body,
-                                                           key, runs, name, plan, site);
+    ::foundation::core::repeat_body_t<Body, Draw&>& take_draw = body;
+    detail::run_property_(test, plan, name, count, take_draw, site);
 }
+
+// A body that can store a borrow of its Draw outside its call binds to this overload,
+// so the refusal gives its reason.
+template <PropertyContext Ctx, typename Body>
+    requires PropertyBody<Body> && ::foundation::core::StoringRepeatBody<Body, Draw&>
+void property(Ctx const& test, PropertyPlan const& plan, ::foundation::core::TextView name, RunCount count, Body&& body,
+              ::foundation::core::Site site = ::foundation::core::Site{}) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 // A body that holds a linear value by value binds to this overload, so the
 // refusal gives its reason (LinearBody of foundation/core/DoorGates.h).  The
@@ -1223,31 +1244,51 @@ template <PropertyContext Ctx, typename Body>
 void property(Ctx const& test, PropertyPlan const& plan, ::foundation::core::TextView name, RunCount count, Body&& body,
               ::foundation::core::Site site = ::foundation::core::Site{}) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
+// The input of one run of an oracle, as the family and the model get it.
+template <typename Generate>
+using oracle_input_t = ::foundation::linear::lent_result_t<Generate&, Draw&> const&;
+
+// The three bodies of an oracle: generate draws an input, and family and model give
+// results of it that compare.  None throws.
+template <typename Generate, typename Family, typename Model>
+concept OracleBodies =
+    ::foundation::linear::LentNothrowCall<Generate&, Draw&>
+    && ::foundation::linear::LentNothrowCall<Family&, oracle_input_t<Generate>>
+    && ::foundation::linear::LentNothrowCall<Model&, oracle_input_t<Generate>>
+    && std::equality_comparable_with<::foundation::linear::lent_result_t<Family&, oracle_input_t<Generate>>,
+                                     ::foundation::linear::lent_result_t<Model&, oracle_input_t<Generate>>>;
+
 // The property that family and model give the same result for each input
 // that generate draws (the oracle).  The door calls the three for each run
-// with no consume, so none holds a linear value by value.
+// with no consume, so none holds a linear value by value.  The Draw and the input
+// end with their run, so none of the three keeps a borrow of them, as for property.
 template <PropertyContext Ctx, typename Generate, typename Family, typename Model>
-    requires ::foundation::linear::LentNothrowCall<Generate&, Draw&>
-          && ::foundation::linear::LentNothrowCall<Family&,
-                                                   ::foundation::linear::lent_result_t<Generate&, Draw&> const&>
-          && ::foundation::linear::LentNothrowCall<Model&, ::foundation::linear::lent_result_t<Generate&, Draw&> const&>
-          && std::equality_comparable_with<::foundation::linear::lent_result_t<
-                                               Family&, ::foundation::linear::lent_result_t<Generate&, Draw&> const&>,
-                                           ::foundation::linear::lent_result_t<
-                                               Model&, ::foundation::linear::lent_result_t<Generate&, Draw&> const&>>
-          && ::foundation::linear::HoldsNoLinearValue<Generate> && ::foundation::linear::HoldsNoLinearValue<Family>
-          && ::foundation::linear::HoldsNoLinearValue<Model>
+    requires OracleBodies<Generate, Family, Model> && ::foundation::core::RepeatGates<Generate, Draw&>
+          && ::foundation::core::RepeatGates<Family, oracle_input_t<Generate>>
+          && ::foundation::core::RepeatGates<Model, oracle_input_t<Generate>>
 void oracle(Ctx const& test, PropertyPlan const& plan, ::foundation::core::TextView name, RunCount count,
             Generate&& generate, Family&& family, Model&& model,
             ::foundation::core::Site site = ::foundation::core::Site{}) noexcept {
-    property(
-        test, plan, name, count,
-        [&generate, &family, &model](Draw& draw) noexcept -> bool {
-            auto const input = ::foundation::linear::call_lent(generate, draw);
-            return ::foundation::linear::call_lent(family, input) == ::foundation::linear::call_lent(model, input);
-        },
-        site);
+    ::foundation::core::repeat_body_t<Generate, Draw&>& take_draw = generate;
+    ::foundation::core::repeat_body_t<Family, oracle_input_t<Generate>>& run_family = family;
+    ::foundation::core::repeat_body_t<Model, oracle_input_t<Generate>>& run_model = model;
+    auto const compare = [&take_draw, &run_family, &run_model](Draw& draw) noexcept -> bool {
+        auto const input = ::foundation::linear::call_lent(take_draw, draw);
+        return ::foundation::linear::call_lent(run_family, input) == ::foundation::linear::call_lent(run_model, input);
+    };
+    detail::run_property_(test, plan, name, count, compare, site);
 }
+
+// A generate, a family or a model that can store a borrow of its argument outside its
+// call binds to this overload, so the refusal gives its reason.
+template <PropertyContext Ctx, typename Generate, typename Family, typename Model>
+    requires OracleBodies<Generate, Family, Model>
+              && (::foundation::core::StoringRepeatBody<Generate, Draw&>
+                  || ::foundation::core::StoringRepeatBody<Family, oracle_input_t<Generate>>
+                  || ::foundation::core::StoringRepeatBody<Model, oracle_input_t<Generate>>)
+void oracle(Ctx const& test, PropertyPlan const& plan, ::foundation::core::TextView name, RunCount count,
+            Generate&& generate, Family&& family, Model&& model,
+            ::foundation::core::Site site = ::foundation::core::Site{}) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 // A generate, a family or a model that holds a linear value by value binds to
 // this overload, so the refusal gives its reason.  The overload tests no call,

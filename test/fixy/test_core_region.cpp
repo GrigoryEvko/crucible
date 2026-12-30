@@ -736,7 +736,7 @@ void test_agrees_with_plain_model(::fixy::TestRunnerCtx const& test, ::fixy::che
         word = fill.word();
     }
     ::fixy::check::property(test, plan, "a window of a View of a mapping agrees with its offsets",
-                            ::fixy::check::RunCount{4096}, [&first, &second, base](::fixy::check::Draw& draw) noexcept {
+                            ::fixy::check::RunCount{4096}, [first, second, base](::fixy::check::Draw& draw) noexcept {
                                 std::size_t const offset = draw.integer<std::size_t>(0, first.size() + 7);
                                 std::size_t const count = draw.integer<std::size_t>(0, first.size() + 7);
                                 bool const model_fits = offset <= first.size() && count <= first.size() - offset;
