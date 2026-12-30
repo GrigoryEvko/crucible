@@ -1157,8 +1157,8 @@ concept CtxMaySleepInWait = ::foundation::effects::IsCtx<Ctx>
 // Three polls differ in what the thread does:
 //   poll()             pauses once, for a thread with each context
 //   poll(ctx)          dozes for a context that owns Div (Doze of
-//                      foundation/os/WaitEngine.h): one turn of a spin for the default
-//                      spin of the process, and then one short sleep
+//                      foundation/os/WaitEngine.h): one turn of a spin for kDozeSpin, and
+//                      then one short sleep
 //   poll_on(ctx, word) the same for a Resource whose peer notifies the word, which ends
 //                      the sleep
 // The type of the context decides, and no value of the run.  A step over a pole of a

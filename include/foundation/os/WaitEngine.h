@@ -115,9 +115,9 @@
 //   A waiter whose partner cannot wake it, such as the reader of a word that a
 //   hot thread writes, cannot park: nobody would end the park.  It dozes.  It
 //   makes one step after each read that found nothing.  A step is one turn
-//   while the spin lasts.  The spin takes the default spin of the process
-//   (foundation/os/WaitBudget.h), over the rounds of the engine, and the sign of
-//   a lost core ends it.  Each later step is a sleep that ends by itself: 50
+//   while the spin lasts.  The spin takes kDozeSpin, or the default spin that the
+//   program set (foundation/os/WaitBudget.h), over the rounds of the engine, and the
+//   sign of a lost core ends it.  Each later step is a sleep that ends by itself: 50
 //   microseconds first, and twice the time after each one, up to one millisecond
 //   (kLongestDoze).
 //

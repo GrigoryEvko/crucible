@@ -489,9 +489,9 @@ void test_the_lent_wait(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, held.reads == 1 && held.parks == 0);
 }
 
-// A doze spins for the default spin of the process, and a turn counts no pause.  Then each
-// step is a sleep, and it stands for the pauses of its time: 50 microseconds first, and
-// twice the time up to one millisecond.
+// A doze spins for kDozeSpin, and a turn counts no pause.  Then each step is a sleep, and it
+// stands for the pauses of its time: 50 microseconds first, and twice the time up to one
+// millisecond.
 void test_a_doze_spins_and_then_sleeps(TestRunnerCtx const& test) {
     os::Doze doze{};
     os::SpinPauses step = doze.step();
@@ -534,7 +534,7 @@ void test_a_doze_on_a_word_naps_after_its_mark(TestRunnerCtx const& test) {
         ++pauses;
     }
     // The rest of the pauses after the first mark, those after the second one, and the nap.
-    std::uint32_t const check = os::default_budget_of_process(test.cap().nondet).check_pauses().raw();
+    std::uint32_t const check = os::doze_budget_of_process(test.cap().nondet).check_pauses().raw();
     CRUCIBLE_TEST_ASSERT(test, pauses == 2 * check);
     CRUCIBLE_TEST_ASSERT(test, word.count_naps() == 1 && word.is_marked());
     // The next nap needs no new mark.

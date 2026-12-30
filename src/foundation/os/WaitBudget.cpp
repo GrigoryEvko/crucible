@@ -49,15 +49,18 @@ WaitBudget ProcessWaitFacts::read_stated_budget(SpinTime time) const noexcept {
     return stated_budget_of(time, read_facts(), read_rate());
 }
 
-WaitBudget ProcessWaitFacts::read_default_budget() const noexcept {
-    return detail::budget_of_nanoseconds(WaitNanoseconds{std::uint64_t{default_spin_.load_acquire()}}, read_facts(),
-                                         read_rate());
+WaitBudget ProcessWaitFacts::read_budget_or_(SpinTime preset) const noexcept {
+    std::uint32_t const word = default_spin_.load_acquire();
+    std::uint32_t const nanoseconds = word == 0 ? preset.nanoseconds : word - 1;
+    return detail::budget_of_nanoseconds(WaitNanoseconds{std::uint64_t{nanoseconds}}, read_facts(), read_rate());
 }
 
+WaitBudget ProcessWaitFacts::read_default_budget() const noexcept { return read_budget_or_(kDefaultSpin); }
+
+WaitBudget ProcessWaitFacts::read_doze_budget() const noexcept { return read_budget_or_(kDozeSpin); }
+
 bool ProcessWaitFacts::fix_default_spin_(SpinTime time) noexcept {
-    if (is_default_spin_claimed_.exchange_acq_rel(true)) return false;
-    default_spin_.store_release(time.nanoseconds);
-    return true;
+    return write_first_fact(default_spin_, time.nanoseconds);
 }
 
 bool ProcessWaitFacts::fix_pause_(WaitNanoseconds pause) noexcept { return write_first_fact(pause_, pause.raw()); }

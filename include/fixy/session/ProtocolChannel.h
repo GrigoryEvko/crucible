@@ -35,13 +35,14 @@
 //   looks for the answer at a better time.  A wrong count costs time and no more.
 //
 // Waits
-//   A side that finds no message, or no room, spins for the default spin of the process
-//   (foundation/os/WaitBudget.h), and then it naps on a word of its own (NapWord of
-//   foundation/os/WakeWord.h).  Only a side whose context owns Effect::Div naps, and each
-//   other one spins until its peer moves (the polls of wait_scope of fixy/session/Watch.h).
-//   So the thread of the program never sleeps here, and a fork whose sides can wait long
-//   names Div in its context.  A side cannot post the open envelopes of its heap before a
-//   nap, because its context can own no Alloc (foundation/alloc/Outbox.h).
+//   A side that finds no message, or no room, spins for 50 microseconds, or for the
+//   default spin that the program set (kDozeSpin of foundation/os/WaitBudget.h).  Then it
+//   naps on a word of its own (NapWord of foundation/os/WakeWord.h).  Only a side whose
+//   context owns Effect::Div naps, and each other one spins until its peer moves (the polls
+//   of wait_scope of fixy/session/Watch.h).  So the thread of the program never sleeps
+//   here, and a fork whose sides can wait long names Div in its context.  A side cannot
+//   post the open envelopes of its heap before a nap, because its context can own no Alloc
+//   (foundation/alloc/Outbox.h).
 //
 //   A side has one word for a message.  A side that sends a stream has a second one for room.
 //   The other side notifies the first word after each send, and the second one after each

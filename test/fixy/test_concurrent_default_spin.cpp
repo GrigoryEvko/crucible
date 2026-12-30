@@ -1,11 +1,11 @@
 // The wait that names no policy, and the one setting of its spin
 // (DefaultSpin and fix_default_spin of fixy/concurrent/EventCount.h).
 //
-// Before the setting, the default spin is kDefaultSpin.  The first setting of the
-// process wins, and a later one changes nothing.  A wait that states its time keeps
-// that time.  The setting is a fact of the process, so this program tests nothing
-// else that depends on it.  Each door of a channel that waits runs one time with no
-// policy.
+// Before the setting, the default spin is kDefaultSpin, and kDozeSpin for a wait that
+// dozes.  The first setting of the process wins for both, and a later one changes
+// nothing.  A wait that states its time keeps that time.  The setting is a fact of the
+// process, so this program tests nothing else that depends on it.  Each door of a
+// channel that waits runs one time with no policy.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -54,6 +54,12 @@ static_assert(cc::CtxSetsDefaultSpin<::fixy::ColdInitCtx> && !cc::CtxSetsDefault
     return os::default_budget_of_process(kNondet) == stated && cc::wait_budget_of<cc::DefaultSpin>(kNondet) == stated;
 }
 
+// True when a wait that dozes, such as the one of a side of a conversation, sleeps after a
+// spin of time.
+[[nodiscard]] bool dozes_after(cc::SpinTime time) noexcept {
+    return os::doze_budget_of_process(kNondet) == os::stated_budget_of_process(kNondet, time);
+}
+
 [[nodiscard]] ::fixy::futex::Deadline after_a_moment(WorkerCtx const& ctx) noexcept {
     auto const clock = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(ctx);
     return ::fixy::futex::Deadline::after(clock, kNondet, 1000000).expect("the clock reads");
@@ -62,9 +68,11 @@ static_assert(cc::CtxSetsDefaultSpin<::fixy::ColdInitCtx> && !cc::CtxSetsDefault
 void test_the_first_setting_wins() {
     ::fixy::ColdInitCtx const start{eff::testing::init()};
     CRUCIBLE_TEST_ASSERT(kTest, spins_by_default(os::kDefaultSpin) && os::kDefaultSpin == 10_us);
-    CRUCIBLE_TEST_ASSERT(kTest, cc::fix_default_spin(start, 50_us));
-    CRUCIBLE_TEST_ASSERT(kTest, spins_by_default(50_us) && !spins_by_default(os::kDefaultSpin));
-    CRUCIBLE_TEST_ASSERT(kTest, !cc::fix_default_spin(start, 0_us) && spins_by_default(50_us));
+    CRUCIBLE_TEST_ASSERT(kTest, dozes_after(os::kDozeSpin) && os::kDozeSpin == 50_us);
+    CRUCIBLE_TEST_ASSERT(kTest, cc::fix_default_spin(start, 20_us));
+    CRUCIBLE_TEST_ASSERT(kTest, spins_by_default(20_us) && !spins_by_default(os::kDefaultSpin));
+    CRUCIBLE_TEST_ASSERT(kTest, dozes_after(20_us) && !dozes_after(os::kDozeSpin));
+    CRUCIBLE_TEST_ASSERT(kTest, !cc::fix_default_spin(start, 0_us) && spins_by_default(20_us) && dozes_after(20_us));
     CRUCIBLE_TEST_ASSERT(kTest,
                          cc::wait_budget_of<cc::SpinFor<2_ms>>(kNondet) == os::stated_budget_of_process(kNondet, 2_ms));
     CRUCIBLE_TEST_ASSERT(kTest, cc::wait_budget_of<cc::SpinFor<0_us>>(kNondet).spin_ticks().raw() == 0);

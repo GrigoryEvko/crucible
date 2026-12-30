@@ -361,9 +361,10 @@ struct DefaultSpin final {};
 template <class Ctx>
 concept CtxSetsDefaultSpin = ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Init>;
 
-// Sets the default spin of the process, one time, at the start of the program.  True
-// for the first call.  A later call changes nothing and gives false.  A wait that
-// started before the call can keep the spin that it had.
+// Sets the default spin of the process, one time, at the start of the program, also for a
+// wait that dozes (kDozeSpin of foundation/os/WaitBudget.h).  True for the first call.  A
+// later call changes nothing and gives false.  A wait that started before the call can
+// keep the spin that it had.
 template <class Ctx>
     requires CtxSetsDefaultSpin<Ctx>
 [[nodiscard]] bool fix_default_spin(Ctx const& /*init*/, SpinTime time) noexcept {

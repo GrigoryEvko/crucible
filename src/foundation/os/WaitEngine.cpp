@@ -73,7 +73,7 @@ bool Doze::begins_a_round_() noexcept {
     if (stage_ == Stage::sleeping) return false;
     // A spin has few rounds, so each one reads the budget again, and the state of the
     // waiter stays small.
-    WaitBudget const budget = detail::process_wait_facts.read_default_budget();
+    WaitBudget const budget = detail::process_wait_facts.read_doze_budget();
     bool has_a_round = false;
     if (stage_ == Stage::spinning) {
         has_a_round = course_.goes_on(budget, EngineCounter::read_());
@@ -93,7 +93,7 @@ bool Doze::marks_first_(NapWord const& word) noexcept {
     // for.  So the waiter marks the word again before its next nap.
     if (word.is_marked()) return false;
     word.mark();
-    turns_left_ = detail::process_wait_facts.read_default_budget().check_pauses().raw();
+    turns_left_ = detail::process_wait_facts.read_doze_budget().check_pauses().raw();
     is_long_ = false;
     return true;
 }
