@@ -560,8 +560,10 @@
 //     so a copy, an alias, a member and a closure around the two keep it.  A CallRef counts
 //     as one closure, and a closure that a body puts into a CallRef has no order there, so
 //     each order counts (fail closed).
-//     Limits: a closure behind a pointer in a class behind a pointer, and the order of a
-//     closure that a destructor in a callee runs, give no use (fail open).  Two closures of
+//     The end of a guard in a callee is a run of the closure that the guard keeps
+//     (run_by_destructor).
+//     Limits: a closure behind a pointer in a class behind a pointer, and a closure behind a
+//     CallRef in a member of an argument, give no use (fail open).  Two closures of
 //     one class are one closure for the order (fail closed).  A constructor that only keeps
 //     a closure counts as a call of it (fail closed).  A closure that moves the
 //     object in one round of a loop is a use in the next round, also when a value of the
@@ -6437,6 +6439,25 @@ private:
         }
     }
 
+    // The end of the scope of VARIABLE runs each closure of the caller that its destructor, or
+    // the one of a member, runs (the reads of a capture).  Complexity: the members of the
+    // class to the depth kMemberDepth.
+    void run_by_destructor(tree variable) {
+        tree const type = TREE_TYPE(variable);
+        if (given_closures_.empty() || !CLASS_TYPE_P(type) || !has_end(type) || closures_in(type).empty()) {
+            return;
+        }
+        std::vector<std::pair<int, tree>> parts;
+        add_ended_parts(places_.root(variable), type, 0, parts);
+        for (const auto& [part, ended] : parts) {
+            Argument object;
+            object.held = ended;
+            if (CLASSTYPE_DESTRUCTOR(ended) != NULL_TREE) {
+                note_runs(CLASSTYPE_DESTRUCTOR(ended), NULL_TREE, {object});
+            }
+        }
+    }
+
     // The destructor of each local of BLOCK can end the object of a borrow that the local
     // holds, as a guard does that clears a list at the end of its scope.  So the end of the
     // local is a call of the destructor, and a body of the unit judges it.  The destructor
@@ -6454,6 +6475,7 @@ private:
             }
             tree const type = TREE_TYPE(variable);
             use_by_destructor(variable);
+            run_by_destructor(variable);
             auto const held = state_.loans.find(static_cast<int>(DECL_UID(variable)));
             if (held == state_.loans.end() || !CLASS_TYPE_P(type) || !has_end(type)
                 || CLASSTYPE_DESTRUCTOR(type) == NULL_TREE) {

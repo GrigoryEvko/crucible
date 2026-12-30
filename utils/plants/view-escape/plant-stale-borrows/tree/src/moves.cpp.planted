@@ -314,4 +314,18 @@ struct Shelf {
 
 unsigned long own_members(Shelf& shelf) noexcept { return shelf.give_and_read() + shelf.give_and_run(); }
 
+// The end of a guard in a callee runs the closure that the guard keeps, after the mover.
+template <class First, class Second>
+void run_at_the_end(First first, Second second) noexcept {
+    AtEnd const guard{second};
+    first();
+}
+
+void guard_in_a_callee() noexcept {
+    Items items{};
+    auto const give = [&items]() noexcept { sink(std::move(items)); };
+    auto const read = [&items]() noexcept { note(items.size()); };
+    run_at_the_end(give, read);
+}
+
 }  // namespace planted

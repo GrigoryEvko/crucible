@@ -298,4 +298,35 @@ unsigned long guards_at_the_end_of_a_scope(Holder first, Holder second) noexcept
     return size + static_cast<unsigned long>(name.count);
 }
 
+// A guard in a callee runs the mover at its end, after the reader, and a guard that only
+// keeps the reader runs nothing.
+template <class Body>
+struct AtEnd {
+    Body body;
+    explicit AtEnd(Body given) noexcept : body{given} {}
+    AtEnd(AtEnd const&) = delete;
+    ~AtEnd() { note(body()); }
+};
+
+template <class First, class Second>
+unsigned long run_at_the_end(First first, Second second) noexcept {
+    AtEnd const guard{second};
+    return first();
+}
+
+template <class First, class Second>
+unsigned long keep_to_the_end(First first, Second second) noexcept {
+    Kept const kept{second};
+    return first();
+}
+
+unsigned long guards_in_a_callee() noexcept {
+    Items items{};
+    auto const give = [&items]() noexcept { return take(items).size(); };
+    auto const read = [&items]() noexcept { return items.size(); };
+    unsigned long const size = run_at_the_end(read, give);
+    items = Items{};
+    return size + keep_to_the_end(give, read);
+}
+
 }  // namespace planted
