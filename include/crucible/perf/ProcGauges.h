@@ -1,5 +1,6 @@
 #pragma once
 
+#include <crucible/perf/ProcText.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <foundation/os/PathText.h>
@@ -89,6 +90,11 @@ private:
     // Every block device carries its own stat file.  The set is fixed at
     // init, and a device plugged in afterwards needs a fresh instance.
     ::fixy::FixedList<BlockStatPath, MAX_BLOCK_DEVS> block_stat_paths_{};
+
+    // The interrupts and the packets of the host since its start, which the kernel counts in
+    // 32 bits for each CPU.
+    proc_text::GrowingTotal hardirqs_{};
+    proc_text::GrowingTotal napi_packets_{};
 
     // Reads the file at path into the scratch buffer, and gives the reading
     // that parse takes from the text, in the frame of the buffer.  It gives

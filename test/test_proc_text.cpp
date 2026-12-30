@@ -138,9 +138,41 @@ void test_numa_hit_ratio() {
     ::fixy::check::pass(kTest, "  numa_hit_ratio: PASSED\n");
 }
 
+// The sum of true, a count for each CPU, as the kernel gives it: each count modulo 2^32.
+template <std::size_t Cpus>
+[[nodiscard]] proc_text::CountPoll poll_of(::fixy::FixedArray<std::uint64_t, Cpus> const& true_counts) {
+    proc_text::CountPoll poll{.sum = 0, .counts = Cpus};
+    for (std::uint64_t const count : true_counts)
+        poll.sum += count % (std::uint64_t{1} << 32U);
+    return poll;
+}
+
+void test_growing_total() {
+    constexpr std::uint64_t kWrap = std::uint64_t{1} << 32U;
+    proc_text::GrowingTotal total{};
+    ::fixy::FixedArray<std::uint64_t, 3> counts{kWrap - 10, 500, kWrap - 1};
+    std::uint64_t const first = total.advance(poll_of(counts));
+    CRUCIBLE_TEST_ASSERT(kTest, first == 2 * kWrap + 489);
+    // Two of the three counts wrap, and the sum of the kernel goes back.
+    counts = ::fixy::FixedArray<std::uint64_t, 3>{kWrap + 90, 700, kWrap + 4};
+    CRUCIBLE_TEST_ASSERT(kTest, poll_of(counts).sum < first);
+    CRUCIBLE_TEST_ASSERT(kTest, total.advance(poll_of(counts)) == first + 100 + 200 + 5);
+    // A growth of more than 2^32 with no wrap counts whole.
+    counts = ::fixy::FixedArray<std::uint64_t, 3>{2 * kWrap - 1, kWrap - 1, 2 * kWrap - 1};
+    std::uint64_t const large = total.advance(poll_of(counts));
+    CRUCIBLE_TEST_ASSERT(kTest, large - first > 2 * kWrap);
+    // A CPU goes off and takes its count with it, and later it comes back.
+    ::fixy::FixedArray<std::uint64_t, 2> const fewer{5, 6};
+    CRUCIBLE_TEST_ASSERT(kTest, total.advance(poll_of(fewer)) == large);
+    CRUCIBLE_TEST_ASSERT(kTest, total.advance(poll_of(counts)) == large);
+    CRUCIBLE_TEST_ASSERT(kTest, total.advance(poll_of(counts)) == large);
+    ::fixy::check::pass(kTest, "  growing_total: PASSED\n");
+}
+
 }  // namespace
 
 int main() {
+    test_growing_total();
     test_decimal_reads();
     test_hex_reads();
     test_snmp_columns();

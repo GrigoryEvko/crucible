@@ -161,4 +161,40 @@ struct NumaCounts {
     return denominator == 0 ? 0 : (hit * kHundredthsOfAPercent) / denominator;
 }
 
+// One poll of counts that the kernel holds in 32 bits each: their sum, and how many they are.
+struct CountPoll final {
+    std::uint64_t sum = 0;
+    std::uint64_t counts = 0;
+};
+
+// The total of such counts over the polls, which never goes back.
+//
+// A count starts again at zero after 2^32 events, and the sum of the counts then goes back.
+// The sum and the sum of the true counts are equal modulo 2^32.  So a sum that went back tells
+// the growth modulo 2^32, which is the growth itself while all counts together grow by less
+// than 2^32 between two polls.
+//
+// The kernel lists the counts of the CPUs that are online.  A poll with more or fewer counts
+// than the one before it tells no growth, so it adds nothing.
+class GrowingTotal final {
+public:
+    // The total after poll.  The first poll gives its sum.
+    [[nodiscard]] constexpr std::uint64_t advance(CountPoll poll) noexcept {
+        constexpr std::uint64_t kLowBits = 0xFFFFFFFF;
+        if (last_.counts == 0) {
+            total_ = poll.sum;
+        } else if (poll.counts == last_.counts) {
+            std::uint64_t const grown = ::fixy::wrapping_sub(poll.sum, last_.sum);
+            total_ = ::fixy::saturating_add(total_, poll.sum < last_.sum ? grown & kLowBits : grown);
+        }
+        last_ = poll;
+        return total_;
+    }
+
+private:
+    std::uint64_t total_ = 0;
+    // No counts before the first poll.
+    CountPoll last_{};
+};
+
 }  // namespace crucible::perf::proc_text

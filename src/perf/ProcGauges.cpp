@@ -225,14 +225,13 @@ uint64_t ProcGauges::read_slab_total_bytes_(IO io, Block block) noexcept {
 
 uint64_t ProcGauges::read_hardirq_total_count_(IO io, Block block) noexcept {
     if (!is_interrupts_readable_) return UNAVAILABLE;
-    return parse_scratch_(io, block, kInterruptsPath, [](::fixy::TextView text) noexcept {
+    return parse_scratch_(io, block, kInterruptsPath, [&hardirqs = hardirqs_](::fixy::TextView text) noexcept {
         // A header line of CPU names comes first, then one line per
         // interrupt:
         //   "  <N>:  <count_cpu0>  <count_cpu1>  ...  <handler_name>"
-        // The kernel holds each count in 32 bits, so the total goes back by
-        // 2^32 when one count wraps.
         Read total = ::fixy::some(uint64_t{0});
-        for_each_line(after_lines(text, 1), [&total](::fixy::TextView line) noexcept {
+        uint64_t counts = 0;
+        for_each_line(after_lines(text, 1), [&total, &counts](::fixy::TextView line) noexcept {
             skip_blanks(line);
             skip_past(line, ':');
             // The handler name follows the last count, so the first non-digit
@@ -241,28 +240,37 @@ uint64_t ProcGauges::read_hardirq_total_count_(IO io, Block block) noexcept {
                 skip_blanks(line);
                 if (leading_count(line, is_decimal_digit) == 0) break;
                 total = add_read(total, take_decimal(line));
+                ++counts;
             }
         });
-        return std::move(total).value_or(UNAVAILABLE);
+        return std::move(total)
+            .map([&hardirqs, counts](uint64_t sum) noexcept {
+                return hardirqs.advance(proc_text::CountPoll{.sum = sum, .counts = counts});
+            })
+            .value_or(UNAVAILABLE);
     });
 }
 
 uint64_t ProcGauges::read_napi_poll_total_(IO io, Block block) noexcept {
     if (!is_softnet_stat_readable_) return UNAVAILABLE;
-    return parse_scratch_(io, block, kSoftnetStatPath, [](::fixy::TextView rest) noexcept {
+    return parse_scratch_(io, block, kSoftnetStatPath, [&packets = napi_packets_](::fixy::TextView rest) noexcept {
         // One hex-formatted line per CPU.  Column 0 is packets_processed.
-        // The last line counts also when no newline ends it.  The kernel holds
-        // each count in 32 bits, so the total goes back by 2^32 when one count
-        // wraps.
+        // The last line counts also when no newline ends it.
         Read total = ::fixy::some(uint64_t{0});
+        uint64_t counts = 0;
         while (rest.size() > 0) {
             std::size_t const newline = position_of(rest, '\n');
             ::fixy::TextView line = prefix(rest, newline);
             skip_blanks(line);
             total = add_read(total, take_hex(line));
+            ++counts;
             rest = suffix(rest, newline + 1);
         }
-        return std::move(total).value_or(UNAVAILABLE);
+        return std::move(total)
+            .map([&packets, counts](uint64_t sum) noexcept {
+                return packets.advance(proc_text::CountPoll{.sum = sum, .counts = counts});
+            })
+            .value_or(UNAVAILABLE);
     });
 }
 
