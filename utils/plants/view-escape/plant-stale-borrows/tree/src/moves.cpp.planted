@@ -328,4 +328,32 @@ void guard_in_a_callee() noexcept {
     run_at_the_end(give, read);
 }
 
+// The result of a call can tell whether the call moved the array.  A use where the result is
+// true reads the moved array, and so does a use where a callee moved it and gave false.
+static bool give_when(Items& items, int turn) noexcept {
+    if (turn < 2) {
+        return false;
+    }
+    sink(std::move(items));
+    return true;
+}
+
+static bool give_and_deny(Items& items) noexcept {
+    sink(std::move(items));
+    return false;
+}
+
+unsigned long use_where_the_call_moved(int turn) noexcept {
+    Items items{};
+    return give_when(items, turn) ? items.size() : 0;
+}
+
+unsigned long use_after_a_denied_move() noexcept {
+    Items items{};
+    if (!give_and_deny(items)) {
+        return items.size();
+    }
+    return 0;
+}
+
 }  // namespace planted

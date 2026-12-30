@@ -245,7 +245,8 @@
 # destructor of a member runs too (297).  A member function that moves a member of its
 # own object reads it by its name (306) and through a closure that captures this (311).
 # The end of a guard in a callee runs the closure that the guard keeps, after the one that
-# moves the array (328).
+# moves the array (328).  A call that gives true can have moved the array (348), and a
+# callee can move it and give false (354).
 # The pointer local and the placement new are quarantine lines.
 #
 # In the unit placement a payload whose move runs code goes into storage through a
@@ -943,6 +944,8 @@ finding moves view-escape moved-use src/moves.cpp:297:17 | items in the destruct
 finding moves view-escape moved-use src/moves.cpp:306:16 | this->items after a call of planted::take with this->items, which can move it
 finding moves view-escape moved-use src/moves.cpp:311:20 | *this in the body of a closure after a call of planted::take with this->items, which can move it
 finding moves view-escape moved-use src/moves.cpp:328:19 | items in the body of a closure after a call of a closure that captures items, which can move it
+finding moves view-escape moved-use src/moves.cpp:348:37 | items after a call of planted::give_when with items, which can move it
+finding moves view-escape moved-use src/moves.cpp:354:16 | items after a call of planted::give_and_deny with items, which can move it
 error moves src/moves.cpp:45 | this use reads items after a call of planted::take with items, which can move it
 error moves src/moves.cpp:51 | this use reads items after a call of planted::take_on_one_path with items, which can move it
 error moves src/moves.cpp:57 | this use reads items after a call of planted::take_through_a_callee with items, which can move it
@@ -973,6 +976,8 @@ error moves src/moves.cpp:297 | this use reads items in the destructor of guard 
 error moves src/moves.cpp:306 | this use reads this->items after a call of planted::take with this->items, which can move it
 error moves src/moves.cpp:311 | this use reads *this in the body of a closure after a call of planted::take with this->items, which can move it
 error moves src/moves.cpp:328 | this use reads items in the body of a closure after a call of a closure that captures items, which can move it
+error moves src/moves.cpp:348 | this use reads items after a call of planted::give_when with items, which can move it
+error moves src/moves.cpp:354 | this use reads items after a call of planted::give_and_deny with items, which can move it
 
 compile placement src/placement.cpp
 flag placement -freflection

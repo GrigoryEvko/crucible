@@ -329,4 +329,34 @@ unsigned long guards_in_a_callee() noexcept {
     return size + keep_to_the_end(give, read);
 }
 
+// A call that gives false kept the array: a closure in a loop that ends after the move, a
+// use where a callee gives false, and a loop that stops when the callee gives true.
+static bool give_when(Items& items, int turn) noexcept {
+    if (turn < 2) {
+        return false;
+    }
+    [[maybe_unused]] Items const taken = take(items);
+    return true;
+}
+
+int loop_that_ends_after_the_move() noexcept {
+    Items items{};
+    auto const hold = [&items](int turn) noexcept { return try_hold(std::move(items), turn); };
+    for (int turn = 0; turn < 3; ++turn) {
+        if (hold(turn)) {
+            return turn;
+        }
+    }
+    return 0;
+}
+
+unsigned long use_where_the_call_kept_it(int turn) noexcept {
+    Items items{};
+    Items other{};
+    while (!give_when(other, turn)) {
+        ++turn;
+    }
+    return !give_when(items, turn) && items.size() > 0 ? items.size() : 0;
+}
+
 }  // namespace planted

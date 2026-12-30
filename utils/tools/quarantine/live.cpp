@@ -565,10 +565,21 @@
 //     Limits: a closure behind a pointer in a class behind a pointer, and a closure behind a
 //     CallRef in a member of an argument, give no use (fail open).  Two closures of
 //     one class are one closure for the order (fail closed).  A constructor that only keeps
-//     a closure counts as a call of it (fail closed).  A closure that moves the
-//     object in one round of a loop is a use in the next round, also when a value of the
-//     first call ends the loop (fail closed).  The units moves of the plant
+//     a closure counts as a call of it (fail closed).  The units moves of the plant
 //     plant-stale-borrows and of the control control-live-borrows pin these forms.
+//
+// Refused calls
+//     The result of a call can tell whether the call moved an object, as in a loop with
+//     if (hold(turn)) { return; }.  So a condition that is a call with the result bool, or
+//     a !, a && or a || of such calls, splits the path (assume).  Where the call gave false,
+//     its move counts only at an exit of the body that can give false (refused_heads).  An
+//     exit that gives true counts for no such path, and an exit that gives the result of a
+//     second call asks that call.  A try_ door keeps an argument by an rvalue reference when
+//     it gives false, as the rule use-after-move reads it.
+//     Limits: a result that a local keeps, a result of a different type, such as an Option,
+//     and a call that keeps the object when it gives true count as a move (fail closed).  The
+//     units moves of the plant plant-stale-borrows and of the control control-live-borrows
+//     pin these forms.
 //
 // Uses of a destructor
 //     The end of a scope runs the destructor of each local, in the reverse order of the
@@ -1641,6 +1652,10 @@ struct ClosureRuns {
 
 // The history nodes of the unit (the moves).
 std::vector<HistoryNode> history_nodes;
+
+// The head of a history at an exit of a function with the result bool, with the heads that
+// count there when the exit gives false (the refused calls).
+std::unordered_map<int, std::set<int>> refused_heads;
 
 // The paths of fields to each member that names one object, of each complete
 // class that a walk of the unit reads, by its TYPE_UID (the members).  The
@@ -6570,6 +6585,7 @@ private:
                     for (std::size_t index = scopes_.size(); index > 0; --index) {
                         run_guards(scopes_[index - 1]);
                     }
+                    note_refused_exit(TREE_OPERAND(node, 0));
                     leave();
                 }
                 state_.is_reachable = false;
@@ -6632,6 +6648,120 @@ private:
         note_parameter_copies(places_.root(decl), value);
     }
 
+    // The path goes on where CONDITION gave VALUE (the refused calls).  Complexity: linear in
+    // the nodes of the condition, times the moved places.
+    void assume(tree condition, bool value) {
+        tree const node = strip_value(condition);
+        if (node == NULL_TREE || state_.moved_from.empty()) {
+            return;
+        }
+        switch (TREE_CODE(node)) {
+            case TRUTH_NOT_EXPR:
+                assume(TREE_OPERAND(node, 0), !value);
+                return;
+            case TRUTH_ANDIF_EXPR:
+            case TRUTH_ORIF_EXPR:
+                if (value == (TREE_CODE(node) == TRUTH_ANDIF_EXPR)) {
+                    assume(TREE_OPERAND(node, 0), value);
+                    assume(TREE_OPERAND(node, 1), value);
+                }
+                return;
+            case CALL_EXPR:
+                if (!value) {
+                    refuse(node);
+                }
+                return;
+            default:
+                return;
+        }
+    }
+
+    // The call CALL gave false, so its newest event on each place counts only at the exits of
+    // the body that can give false.  A try_ door keeps an argument by an rvalue reference
+    // when it gives false.  Complexity: linear in the moved places.
+    void refuse(tree call) {
+        auto const nodes = nodes_of_calls_.find(call);
+        if (nodes == nodes_of_calls_.end()) {
+            return;
+        }
+        bool const is_try = is_try_door(cp_get_callee_fndecl_nofold(call));
+        std::map<int, int> heads;
+        for (const auto& [place, head] : state_.moved_from) {
+            // The object of a member function is no argument of the door.
+            tree const root = places_.root_decl(place);
+            bool const is_own_object =
+                root != closure_object_ && is_object_parameter(root) && is_whole_of_caller(place);
+            int const refused = refused_head(head, nodes->second, is_try && !is_own_object);
+            if (refused >= 0) {
+                heads.emplace(place, refused);
+            }
+        }
+        state_.moved_from = std::move(heads);
+    }
+
+    // The history at HEAD where the call that made NODES gave false, or -1 when it has no
+    // event.  With KEEPS_ARGUMENT, an event that counts for the effect only is none then.  A
+    // join after the call, as a && makes one, keeps its two paths.  Complexity: the joins
+    // after the call.
+    int refused_head(int head, std::pair<int, int> nodes, bool keeps_argument) {
+        if (head < nodes.first) {
+            return head;
+        }
+        HistoryNode node = history_nodes[static_cast<std::size_t>(head)];
+        if (head >= nodes.second) {
+            if (node.kind != HistoryKind::join) {
+                return head;
+            }
+            HistoryNode joined;
+            joined.kind = HistoryKind::join;
+            joined.previous = refused_head(node.previous, nodes, keeps_argument);
+            joined.other = refused_head(node.other, nodes, keeps_argument);
+            return std::min(joined.previous, joined.other) < 0 ? std::max(joined.previous, joined.other)
+                                                               : add_history_node(std::move(joined));
+        }
+        if (node.kind != HistoryKind::event || !node.event.is_call) {
+            return head;
+        }
+        if (keeps_argument && node.event.is_effect_only) {
+            return node.previous;
+        }
+        node.event.taking.is_refused = true;
+        return add_history_node(std::move(node));
+    }
+
+    // Joins the path where CONDITION gave VALUE to INTO, and goes on with the state before it.
+    void join_assumed(FlowState& into, tree condition, bool value) {
+        std::map<int, int> const heads = state_.moved_from;
+        assume(condition, value);
+        join(into, state_);
+        state_.moved_from = heads;
+    }
+
+    // An exit of a function with the result bool gives RETURNED.  Keeps the history of each
+    // place there when the exit gives false.  An exit that gives true keeps none (the
+    // refused calls).  Complexity: linear in the moved places.
+    void note_refused_exit(tree returned) {
+        if (state_.moved_from.empty() || TREE_CODE(TREE_TYPE(TREE_TYPE(function_))) != BOOLEAN_TYPE) {
+            return;
+        }
+        tree value = strip_value(returned);
+        if (value != NULL_TREE && (TREE_CODE(value) == INIT_EXPR || TREE_CODE(value) == MODIFY_EXPR)) {
+            value = strip_value(TREE_OPERAND(value, 1));
+        }
+        if (value != NULL_TREE && integer_nonzerop(value)) {
+            return;
+        }
+        std::map<int, int> const heads = state_.moved_from;
+        assume(value, false);
+        for (const auto& [place, head] : heads) {
+            auto const kept = state_.moved_from.find(place);
+            if (kept != state_.moved_from.end()) {
+                refused_heads[head].insert(kept->second);
+            }
+        }
+        state_.moved_from = heads;
+    }
+
     void walk_branches(tree condition, tree first, tree second) {
         walk_expression(condition);
         // The condition of an if constexpr or of an if consteval is a constant.
@@ -6641,8 +6771,10 @@ private:
             return;
         }
         FlowState const entry = state_;
+        assume(condition, true);
         walk_statement(first);
         FlowState const after = std::exchange(state_, entry);
+        assume(condition, false);
         walk_statement(second);
         join(state_, after);
     }
@@ -6662,7 +6794,8 @@ private:
             if (!is_condition_last) {
                 walk_expression(condition);
                 if (!is_always_true(condition)) {
-                    join(exits, state_);
+                    join_assumed(exits, condition, false);
+                    assume(condition, true);
                 }
             }
             jumps_.push_back(JumpTarget{});
@@ -6678,7 +6811,8 @@ private:
             if (is_condition_last) {
                 walk_expression(condition);
                 if (!is_always_true(condition)) {
-                    join(exits, state_);
+                    join_assumed(exits, condition, false);
+                    assume(condition, true);
                 }
             }
             for (const FlowState& jumped : target.breaks) {
@@ -6689,7 +6823,7 @@ private:
         if (!is_condition_last && !is_always_true(condition)) {
             state_ = head;
             walk_expression(condition);
-            join(exits, state_);
+            join_assumed(exits, condition, false);
         }
         state_ = exits;
     }
@@ -6828,6 +6962,7 @@ private:
             case TRUTH_ORIF_EXPR: {
                 walk_expression(TREE_OPERAND(node, 0));
                 FlowState const entry = state_;
+                assume(TREE_OPERAND(node, 0), TREE_CODE(node) == TRUTH_ANDIF_EXPR);
                 walk_expression(TREE_OPERAND(node, 1));
                 join(state_, entry);
                 return;
@@ -7247,6 +7382,7 @@ private:
             is_unread_object_ = outer;
         }
         location_ = here;
+        int const first_node = static_cast<int>(history_nodes.size());
         if (is_identity_call(callee)) {
             return;
         }
@@ -7344,6 +7480,10 @@ private:
         }
         if (is_refill) {
             note_built(place_of_pointee(argument_at(call, 0)));
+        }
+        int const last_node = static_cast<int>(history_nodes.size());
+        if (last_node > first_node && TREE_CODE(TREE_TYPE(type)) == BOOLEAN_TYPE) {
+            nodes_of_calls_.insert_or_assign(call, std::make_pair(first_node, last_node));
         }
         if (callee != NULL_TREE && TREE_THIS_VOLATILE(callee)) {
             state_.is_reachable = false;
@@ -8972,6 +9112,9 @@ private:
     TypeSet given_closures_;
     bool orders_closures_ = false;
     int calls_ = 0;  // the calls that the walk read, which numbers the call of a closure (the reads of a capture)
+    // For each call with the result bool: the first node of the histories that it made, and
+    // the node after the last one (the refused calls).
+    std::unordered_map<tree, std::pair<int, int>> nodes_of_calls_;
     location_t location_ = UNKNOWN_LOCATION;
     // The walk is in the object of a member access or of an element, and the name
     // whose part the outermost access read (the parts of the moves).
@@ -9881,13 +10024,14 @@ bool builds_part(const Taking& taking, const std::vector<unsigned>& path) {
 // node of a history, which is the head of the key, for one way of reading it, or -1, the
 // answer of each taking, the takings in hand, and a count of the cycles that cut an answer.
 std::map<HistoryRead, int> holding_memo;
-std::unordered_map<std::uint64_t, bool> moves_memo;
-std::set<std::uint64_t> moves_in_progress;
+using MoveKey = std::pair<std::uint64_t, bool>;  // the key of the taking and is_refused
+std::map<MoveKey, bool> moves_memo;
+std::set<MoveKey> moves_in_progress;
 std::unordered_map<std::uint64_t, bool> unbinds_memo;
 std::set<std::uint64_t> unbinds_in_progress;
 // The answers of moves_part for each taking, path of a part and kind of read, and
 // the questions in hand (the parts of the moves).
-using PartKey = std::tuple<std::uint64_t, std::vector<unsigned>, bool>;
+using PartKey = std::tuple<MoveKey, std::vector<unsigned>, bool>;
 std::map<PartKey, bool> parts_memo;
 std::set<PartKey> parts_in_progress;
 unsigned moves_cuts = 0;
@@ -9895,6 +10039,20 @@ unsigned moves_cuts = 0;
 bool moves_whole(const Taking& taking);
 bool unbinds_whole(const Taking& taking);
 bool moves_part(const Taking& taking, const std::vector<unsigned>& path, bool is_unbind);
+
+// True when HOLDS gives true for one of HEADS, the heads of a history at the exits of the
+// body of TAKING.  For a call that gave false, only an exit that can give false counts
+// (refused_heads).  Complexity: linear in the heads.
+template <class Holds>
+bool any_head(const Taking& taking, const std::set<int>& heads, Holds holds) {
+    return std::any_of(heads.begin(), heads.end(), [&](int head) {
+        if (!taking.is_refused) {
+            return holds(head);
+        }
+        auto const refused = refused_heads.find(head);
+        return refused != refused_heads.end() && std::any_of(refused->second.begin(), refused->second.end(), holds);
+    });
+}
 
 // The end of the text of a consuming call of a callee with no body in the unit.
 constexpr const char* kNoBodyText = ", which reaches a function with no body in this unit";
@@ -10190,11 +10348,12 @@ bool moves_whole(const Taking& taking) {
     if (!taking.is_capture && read_functions.count(taking.callee) == 0) {
         return false;
     }
-    auto const memo = moves_memo.find(taking.key);
+    MoveKey const key{taking.key, taking.is_refused};
+    auto const memo = moves_memo.find(key);
     if (memo != moves_memo.end()) {
         return memo->second;
     }
-    if (!moves_in_progress.insert(taking.key).second) {
+    if (!moves_in_progress.insert(key).second) {
         ++moves_cuts;
         return false;
     }
@@ -10202,16 +10361,12 @@ bool moves_whole(const Taking& taking) {
     bool is_moved = false;
     auto const effect = unit_effects.find(taking.key);
     if (effect != unit_effects.end()) {
-        for (int head : effect->second.all.moving) {
-            if (holding_event(HistoryRead{head, 0, false, true}) >= 0) {
-                is_moved = true;
-                break;
-            }
-        }
+        is_moved = any_head(taking, effect->second.all.moving,
+                            [](int head) { return holding_event(HistoryRead{head, 0, false, true}) >= 0; });
     }
-    moves_in_progress.erase(taking.key);
+    moves_in_progress.erase(key);
     if (is_moved || cuts == moves_cuts) {
-        moves_memo.emplace(taking.key, is_moved);
+        moves_memo.emplace(key, is_moved);
     }
     return is_moved;
 }
@@ -10263,7 +10418,7 @@ bool moves_part(const Taking& taking, const std::vector<unsigned>& path, bool is
     if (path.empty() || (!taking.is_capture && read_functions.count(taking.callee) == 0)) {
         return false;
     }
-    PartKey const key{taking.key, path, is_unbind};
+    PartKey const key{MoveKey{taking.key, taking.is_refused}, path, is_unbind};
     auto const memo = parts_memo.find(key);
     if (memo != parts_memo.end()) {
         return memo->second;
@@ -10294,12 +10449,11 @@ bool moves_part(const Taking& taking, const std::vector<unsigned>& path, bool is
                 continue;
             }
             std::vector<unsigned> const rest(path.begin() + static_cast<std::ptrdiff_t>(part.size()), path.end());
-            is_moved = std::any_of(heads.begin(), heads.end(), [&](int head) { return holds(head, rest); });
+            is_moved = any_head(taking, heads, [&](int head) { return holds(head, rest); });
         }
-        const std::set<int>& wholes = effect->second.all.moving;
         is_moved =
             is_moved
-            || (least == 0 && std::any_of(wholes.begin(), wholes.end(), [&](int head) { return holds(head, path); }));
+            || (least == 0 && any_head(taking, effect->second.all.moving, [&](int head) { return holds(head, path); }));
     }
     parts_in_progress.erase(key);
     if (is_moved || cuts == moves_cuts) {
@@ -10483,6 +10637,7 @@ void judge_moved_uses() {
     }
     moved_uses.clear();
     history_nodes.clear();
+    refused_heads.clear();
     holding_memo.clear();
     moves_memo.clear();
     moves_in_progress.clear();

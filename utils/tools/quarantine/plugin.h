@@ -2542,10 +2542,14 @@ struct Taking {
     // end of the object behind the borrow, also when that object is of the same class
     // (fail open).
     bool is_body_only = false;
+    // The call gave false on the path, so a move counts only at an exit of the body that can
+    // give false (the refused calls of live.cpp).
+    bool is_refused = false;
 
     bool operator<(const Taking& other) const {
-        return std::tie(key, callee, is_capture, is_inner, owners, is_body_only)
-             < std::tie(other.key, other.callee, other.is_capture, other.is_inner, other.owners, other.is_body_only);
+        return std::tie(key, callee, is_capture, is_inner, owners, is_body_only, is_refused)
+             < std::tie(other.key, other.callee, other.is_capture, other.is_inner, other.owners, other.is_body_only,
+                        other.is_refused);
     }
 };
 

@@ -99,7 +99,8 @@
 # runs no closure.  The destructor of a guard is good when the array lives at the end of
 # the scope, when it stores the array first, when it reads a different array, and when it
 # runs no closure that the guard keeps.  A guard in a callee can run the mover at its end,
-# after the reader.  A member function can move a member of its own
+# after the reader.  A call that gives false kept the array, so a loop can end after the
+# move, and the other path can use the array.  A member function can move a member of its own
 # object and store it again, or read a different member.  The pointer local, the pointer
 # member and the placement new are quarantine lines.
 # In the unit late_holders a door moves an array into its result, which can hold
