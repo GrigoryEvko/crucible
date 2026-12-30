@@ -41,6 +41,7 @@
 #include <utility>
 
 #include "bench_harness.h"
+#include "bench_places.h"
 
 namespace {
 
@@ -87,11 +88,7 @@ template <class Body>
     bench::Report first = run_shifted<64>(name, body);
     bench::Report second = run_shifted<1344>(name, body);
     bench::Report third = run_shifted<2688>(name, body);
-    bool const is_second_slower = second.pct.p50 > first.pct.p50;
-    bool const is_third_slower = third.pct.p50 > first.pct.p50;
-    if (is_second_slower != is_third_slower) return first;
-    bool const is_third_past_second = third.pct.p50 > second.pct.p50;
-    return is_second_slower == is_third_past_second ? std::move(second) : std::move(third);
+    return bench::middle_of(std::move(first), std::move(second), std::move(third));
 }
 
 // The item of a pop, or zero for no item.
