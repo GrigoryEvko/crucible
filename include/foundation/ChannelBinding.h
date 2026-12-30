@@ -57,15 +57,23 @@
 //     take it through a door of the owner, as *box of a Box or at() of a Record
 //   - a function that takes the handle by lvalue reference and moves it out,
 //     when the code takes that function as a value, as a function pointer
-//
-// This route to a moved-from or unbound handle compiles:
-//
 //   - a closure that captures the handle by reference, and a call of the
-//     closure after the move: the capture reads nothing, and the walk does not
-//     join the use in the body of the closure with the move
+//     closure after the move
+//   - a function with no body in the unit that takes a holder by lvalue
+//     reference and moves the handle out of a public member of the holder: the
+//     kind hidden-move refuses such a body in its own unit
 //
-// So the check runs in each build, Release too.  It can go when the rules
-// refuse this route for each holder of a binding.
+// These routes to a moved-from or unbound handle compile:
+//
+//   - a handle that a class holds as a member, when a member function moves it
+//     and the same function or a later call uses it: the order of two member
+//     calls is a state of the object, and only the run time knows it
+//   - a destructor that uses the handle, as the destructor of a scope guard
+//     does, when the guard took the handle by reference before the move: the
+//     end of a scope is no use that the walk reads
+//
+// So the check runs in each build, Release too.  It stays, because the first
+// route has no answer before the run time.
 //
 // A handle that declares its own move operations defaulted gets this
 // behaviour with no further code.  A handle that turns into a handle of
