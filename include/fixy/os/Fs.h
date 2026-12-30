@@ -5387,7 +5387,7 @@ private:
     // image, and the counts of the damaged and of the torn bytes of the old log.
     template <class Marker>
     struct RebuiltLog {
-        ::foundation::core::HeapArray<std::byte, alignof(std::byte), Marker> image;
+        ::foundation::core::HeapArray<std::byte, Marker> image;
         std::size_t size = 0;
         ::foundation::core::ByteCount damaged_bytes{0};
         ::foundation::core::ByteCount torn_bytes{0};

@@ -110,7 +110,7 @@ void take_zeroed_owners(TestRunnerCtx const& test) {
         check_zeroed<Align>(test, std::as_const(block).view());
         *block.view().get(0).expect("the first byte") = kStamp;
         *block.view().get(Bytes - 1).expect("the last byte") = kStamp;
-        core::HeapArray<std::uint8_t, Align> array = core::mint_heap_array_zeroed<std::uint8_t, Align>(
+        core::HeapArray<std::uint8_t, core::Alloc, Align> array = core::mint_heap_array_zeroed<std::uint8_t, Align>(
             alloc_of_test(), core::HeapCount<std::uint8_t, Align>::template constant<Bytes>());
         check_zeroed<Align>(test, array.view());
         array.set(0, kStamp);
@@ -343,7 +343,7 @@ void written_blocks_come_back_zeroed(TestRunnerCtx const& test) {
     pass(test, "  written_blocks_come_back_zeroed: PASSED\n");
 }
 
-using Bytes = core::HeapArray<std::uint8_t, 64>;
+using Bytes = core::HeapArray<std::uint8_t, core::Alloc, 64>;
 
 [[nodiscard]] Bytes zeroed_bytes(std::size_t count) noexcept {
     return core::mint_heap_array_zeroed<std::uint8_t, 64>(

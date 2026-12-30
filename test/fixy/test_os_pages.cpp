@@ -136,7 +136,7 @@ constexpr std::size_t kPastTheLockLimit = std::size_t{16} * 1024 * 1024;
 // each case.
 void lock_and_unlock_reach_the_kernel() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
-    core::HeapArray<std::byte, kPageBytes> page = core::mint_heap_array<std::byte, kPageBytes>(
+    core::HeapArray<std::byte, core::Alloc, kPageBytes> page = core::mint_heap_array<std::byte, kPageBytes>(
         alloc, core::HeapCount<std::byte, kPageBytes>::constant<kPageBytes>(), std::byte{0});
     pages::PageRange const range = pages::storage_of(page.view());
 
@@ -153,7 +153,7 @@ void lock_and_unlock_reach_the_kernel() {
         pages::unlock_pages(kStartup, kMunlock, range).expect("the unlock of the page locked on fault works");
     }
 
-    core::HeapArray<std::byte, kPageBytes> large = core::mint_heap_array<std::byte, kPageBytes>(
+    core::HeapArray<std::byte, core::Alloc, kPageBytes> large = core::mint_heap_array<std::byte, kPageBytes>(
         alloc, core::HeapCount<std::byte, kPageBytes>::constant<kPastTheLockLimit>(), std::byte{0});
     pages::PageRange const large_range = pages::storage_of(large.view());
     core::Result<core::Unit, os::Errno> const locked = pages::lock_pages(kStartup, kMlock, large_range);
@@ -170,7 +170,7 @@ void lock_and_unlock_reach_the_kernel() {
 // refuses the advice with einval.
 void huge_page_advice_covers_the_whole_huge_pages() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
-    core::HeapArray<std::byte, core::kHugePageBytes.raw()> region =
+    core::HeapArray<std::byte, core::Alloc, core::kHugePageBytes.raw()> region =
         core::mint_heap_array<std::byte, core::kHugePageBytes.raw()>(
             alloc, core::HeapCount<std::byte, core::kHugePageBytes.raw()>::constant<2 * core::kHugePageBytes.raw()>(),
             std::byte{0});

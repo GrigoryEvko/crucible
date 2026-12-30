@@ -766,7 +766,7 @@ struct MoveOnlyElement final {
     MoveOnlyElement(MoveOnlyElement const&) = delete;
 };
 static_assert(sizeof(HeapArray<std::uint32_t>) == 2 * sizeof(std::size_t));
-static_assert(sizeof(HeapArray<std::uint8_t, 4096>) == 2 * sizeof(std::size_t));
+static_assert(sizeof(HeapArray<std::uint8_t, Alloc, 4096>) == 2 * sizeof(std::size_t));
 static_assert(std::is_nothrow_move_constructible_v<HeapArray<int>>
               && std::is_nothrow_move_assignable_v<HeapArray<int>>);
 static_assert(!std::is_copy_constructible_v<HeapArray<int>> && !std::is_copy_assignable_v<HeapArray<int>>);
@@ -957,7 +957,7 @@ struct PinnedElement final {
     PinnedElement(PinnedElement&&) = delete;
 };
 static_assert(sizeof(MaskedArray<std::uint64_t>) == 2 * sizeof(std::size_t));
-static_assert(sizeof(MaskedArray<std::uint8_t, 4096>) == 2 * sizeof(std::size_t));
+static_assert(sizeof(MaskedArray<std::uint8_t, Alloc, 4096>) == 2 * sizeof(std::size_t));
 static_assert(std::is_nothrow_move_constructible_v<MaskedArray<int>>
               && std::is_nothrow_move_assignable_v<MaskedArray<int>>);
 static_assert(!std::is_copy_constructible_v<MaskedArray<int>> && !std::is_copy_assignable_v<MaskedArray<int>>);
@@ -1041,10 +1041,10 @@ static_assert(!GivesMaskedRef<MaskedArray<Atomic<int>>> && !GivesMaskedRef<Maske
 // flag ends the process at the end of a full Option.  Only the reader of the
 // niche builds the key of the empty array.
 static_assert(!std::is_default_constructible_v<MaskedArray<int>>);
-static_assert(!std::is_default_constructible_v<MaskedArray<std::uint8_t, 4096>>);
+static_assert(!std::is_default_constructible_v<MaskedArray<std::uint8_t, Alloc, 4096>>);
 static_assert(detail::option_form_of<MaskedArray<int>> == detail::OptionForm::emptied);
 static_assert(sizeof(Option<MaskedArray<std::uint64_t>>) == 2 * sizeof(std::size_t));
-static_assert(sizeof(Option<MaskedArray<std::uint8_t, 4096>>) == 2 * sizeof(std::size_t));
+static_assert(sizeof(Option<MaskedArray<std::uint8_t, Alloc, 4096>>) == 2 * sizeof(std::size_t));
 static_assert(detail::option_form_of<MaskedArray<LinearToken>> == detail::OptionForm::owning);
 static_assert(!std::is_default_constructible_v<emptied_key<MaskedArray<int>>>);
 

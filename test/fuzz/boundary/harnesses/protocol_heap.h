@@ -50,7 +50,7 @@ struct[[= ::fixy::derive_protocol{}]] Message {
     ::fixy::HeapText name = ::fixy::freeze(::fixy::mint_grow_text(0));
     ::fixy::HeapArray<Sample> samples{};
     ::fixy::HeapArray<Tag> tags{};
-    ::fixy::HeapArray<std::uint8_t, kLineAlign> line{};
+    ::fixy::HeapArray<std::uint8_t, ::foundation::core::Alloc, kLineAlign> line{};
     Kind kind = Kind::first;
     [[= ::fixy::pad_part{}]] std::uint8_t pad = 0;
 };

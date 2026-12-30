@@ -85,10 +85,11 @@ enum class RegionPhase : uint8_t {
 // byte past an aligned element.
 template <class Element, std::size_t Count>
 struct CallerBytes {
-    ::fixy::HeapArray<std::byte, alignof(Element)> bytes = ::fixy::mint_heap_array_zeroed<std::byte, alignof(Element)>(
-        ::foundation::effects::testing::test().alloc,
-        ::fixy::HeapCount<std::byte, alignof(Element)>::expect_fits(sizeof(Element) * Count + 1,
-                                                                    "the count of the test fits a layout"));
+    ::fixy::HeapArray<std::byte, ::foundation::core::Alloc, alignof(Element)> bytes =
+        ::fixy::mint_heap_array_zeroed<std::byte, alignof(Element)>(
+            ::foundation::effects::testing::test().alloc,
+            ::fixy::HeapCount<std::byte, alignof(Element)>::expect_fits(sizeof(Element) * Count + 1,
+                                                                        "the count of the test fits a layout"));
 };
 
 // True when the loader reads the file of the exports beneath the root of the

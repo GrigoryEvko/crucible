@@ -182,7 +182,7 @@ template <std::size_t Alignment>
 void test_alignment() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
     for (std::size_t count = 1; count < 70; count += 23) {
-        HeapArray<std::uint8_t, Alignment> bytes = mint_heap_array<std::uint8_t, Alignment>(
+        HeapArray<std::uint8_t, ::foundation::core::Alloc, Alignment> bytes = mint_heap_array<std::uint8_t, Alignment>(
             alloc,
             ::foundation::core::HeapCount<std::uint8_t, Alignment>::expect_fits(count,
                                                                                 "the count of the test fits a layout"),
@@ -213,7 +213,7 @@ struct[[= ::foundation::lifetime::no_start_over_bytes{}]] Stamped {
 
 void test_sealed_element() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
-    HeapArray<Stamped, 64> const filled =
+    HeapArray<Stamped, ::foundation::core::Alloc, 64> const filled =
         mint_heap_array<Stamped, 64>(alloc, ::foundation::core::HeapCount<Stamped, 64>::constant<3>(), Stamped{});
     HeapArray<Stamped> const built = mint_heap_array_with<Stamped>(
         alloc, ::foundation::core::HeapCount<Stamped>::constant<3>(), [](std::size_t) noexcept { return Stamped{}; });
@@ -352,15 +352,15 @@ void test_copy_past_layout_aborts(::fixy::TestRunnerCtx const& test) {
 void test_copy_of_array() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
     using WideCount = ::foundation::core::HeapCount<std::size_t, 64>;
-    HeapArray<std::size_t, 64> const source = mint_heap_array_with<std::size_t, 64>(
+    HeapArray<std::size_t, ::foundation::core::Alloc, 64> const source = mint_heap_array_with<std::size_t, 64>(
         alloc, WideCount::constant<5>(), [](std::size_t position) noexcept { return position * 3; });
-    HeapArray<std::size_t, 64> const copied = mint_heap_array_copy(alloc, source);
+    HeapArray<std::size_t, ::foundation::core::Alloc, 64> const copied = mint_heap_array_copy(alloc, source);
     CRUCIBLE_FATAL_INVARIANT(copied == source);
     CRUCIBLE_FATAL_INVARIANT(WideCount::of(copied).raw() == 5);
     auto const first = copied.get(0).expect("the copy holds 5 elements");
     CRUCIBLE_FATAL_INVARIANT(::foundation::core::address_of(first).template is_aligned<64>());
-    HeapArray<std::size_t, 64> const empty{};
-    HeapArray<std::size_t, 64> const copied_empty = mint_heap_array_copy(alloc, empty);
+    HeapArray<std::size_t, ::foundation::core::Alloc, 64> const empty{};
+    HeapArray<std::size_t, ::foundation::core::Alloc, 64> const copied_empty = mint_heap_array_copy(alloc, empty);
     CRUCIBLE_FATAL_INVARIANT(copied_empty.size() == 0);
     {
         HeapArray<CountedCopy> const counted =
@@ -449,7 +449,7 @@ void test_try_forms_give_arrays() {
     CRUCIBLE_FATAL_INVARIANT(built.size() == 3);
     CRUCIBLE_FATAL_INVARIANT(*built.get(2).expect("the position is below the count") == 20);
 
-    HeapArray<std::uint64_t, 64> const zeros =
+    HeapArray<std::uint64_t, ::foundation::core::Alloc, 64> const zeros =
         try_mint_heap_array_zeroed<std::uint64_t, 64>(alloc, ElementCount{5}).expect("five elements fit");
     CRUCIBLE_FATAL_INVARIANT(zeros.size() == 5);
     for (std::uint64_t const element : zeros) {
@@ -637,7 +637,7 @@ void test_with_builds_in_place() {
     // An Atomic is pinned, and each cell builds in place at the alignment of
     // a cache line.
     using Cell = ::foundation::core::Atomic<std::uint64_t>;
-    HeapArray<Cell, 64> const cells =
+    HeapArray<Cell, ::foundation::core::Alloc, 64> const cells =
         mint_heap_array_with<Cell, 64>(alloc, ::foundation::core::HeapCount<Cell, 64>::constant<5>(),
                                        [](std::size_t position) noexcept { return Cell{position * 3}; });
     std::uint64_t total = 0;
@@ -680,7 +680,7 @@ void test_copy_of_view() {
     copied.set(0, std::uint32_t{2});
     CRUCIBLE_FATAL_INVARIANT(*source.get(0).expect("the position is below the count") == 4);
 
-    HeapArray<std::uint32_t, 64> const window =
+    HeapArray<std::uint32_t, ::foundation::core::Alloc, 64> const window =
         mint_heap_array_copy<std::uint32_t, 64>(alloc, source.view().window(7, 2).expect("two elements fit"));
     CRUCIBLE_FATAL_INVARIANT(window.size() == 2);
     CRUCIBLE_FATAL_INVARIANT(*window.get(1).expect("the position is below the count") == 11);
@@ -696,11 +696,11 @@ void test_copy_of_view() {
 void test_zeroed() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
     {
-        HeapArray<std::uint64_t, 64> const poison = mint_heap_array<std::uint64_t, 64>(
+        HeapArray<std::uint64_t, ::foundation::core::Alloc, 64> const poison = mint_heap_array<std::uint64_t, 64>(
             alloc, ::foundation::core::HeapCount<std::uint64_t, 64>::constant<512>(), 0xABABABABABABABABu);
         CRUCIBLE_FATAL_INVARIANT(poison.size() == 512);
     }
-    HeapArray<std::uint64_t, 64> const zeros = mint_heap_array_zeroed<std::uint64_t, 64>(
+    HeapArray<std::uint64_t, ::foundation::core::Alloc, 64> const zeros = mint_heap_array_zeroed<std::uint64_t, 64>(
         alloc, ::foundation::core::HeapCount<std::uint64_t, 64>::constant<512>());
     CRUCIBLE_FATAL_INVARIANT(zeros.size() == 512);
     for (std::uint64_t const element : zeros) {
@@ -730,7 +730,7 @@ void test_written() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
     HeapArray<std::uint32_t> const run =
         mint_heap_array(alloc, ::foundation::core::HeapCount<std::uint32_t>::constant<3>(), std::uint32_t{40});
-    HeapArray<std::uint32_t, 64> const written = mint_heap_array_written<std::uint32_t, 64>(
+    HeapArray<std::uint32_t, ::foundation::core::Alloc, 64> const written = mint_heap_array_written<std::uint32_t, 64>(
         alloc, ::foundation::core::HeapCount<std::uint32_t, 64>::constant<6>(),
         [&](WriteLease<std::uint32_t>& lease) noexcept {
             CRUCIBLE_FATAL_INVARIANT(lease.remaining() == 6);

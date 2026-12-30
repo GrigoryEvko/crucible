@@ -11,7 +11,7 @@
 #include <foundation/effects/Effect.h>
 
 template <>
-[[noreturn]] foundation::core::HeapArray<int, alignof(int)>
+[[noreturn]] foundation::core::HeapArray<int, foundation::core::Alloc, alignof(int)>
 foundation::core::mint_heap_array<int, alignof(int), foundation::effects::Alloc>(foundation::effects::Alloc,
                                                                                  foundation::core::HeapCount<int>,
                                                                                  int const&) noexcept {

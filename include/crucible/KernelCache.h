@@ -461,7 +461,7 @@ private:
         return entry.kernel_.load_acquire();
     }
 
-    ::fixy::MaskedArray<KernelCacheSlot, 64> table_;
+    ::fixy::MaskedArray<KernelCacheSlot, ::foundation::core::Alloc, 64> table_;
     ::fixy::Atomic<uint32_t> size_{};
 };
 

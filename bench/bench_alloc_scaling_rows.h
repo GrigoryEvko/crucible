@@ -1451,7 +1451,7 @@ namespace bench_alloc {
 // The Mailboxes of a row, one for each thread: the Mailbox of slot k is the
 // inbox of slot k.
 template <class Item>
-using Mailboxes = ::fixy::HeapArray<Mailbox<Item>, 64>;
+using Mailboxes = ::fixy::HeapArray<Mailbox<Item>, ::foundation::core::Alloc, 64>;
 
 template <class Item>
 [[nodiscard]] Mailboxes<Item> mint_mailboxes(ThreadCount threads) noexcept {

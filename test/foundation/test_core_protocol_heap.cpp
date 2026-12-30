@@ -642,7 +642,7 @@ void test_heap_decode_refuses_storage_past_the_budget() {
 // A heap part of a wider alignment takes the storage that its mint
 // allocates: three bytes at an alignment of 64 take one line of 64 bytes.
 struct[[= derive_protocol{}]] Lined {
-    HeapArray<std::uint8_t, 64> line{};
+    HeapArray<std::uint8_t, ::foundation::core::Alloc, 64> line{};
 };
 
 void test_heap_decode_charges_the_rounded_storage() {

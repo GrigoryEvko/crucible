@@ -637,8 +637,9 @@ template <typename Tag, class... Refused, typename T, std::size_t Align, typenam
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires(sizeof...(Refused) == 0) && RegionScopeTag<Tag> && RegionScopeBody<Body, T, Tag, Fresh>
 [[nodiscard]] ::foundation::core::scope_result_t<
-    Fresh, detail::region_scope_return_t<Body, T, Tag, Fresh, ::foundation::core::HeapArray<T, Align>>>
-with_region(::foundation::core::HeapArray<T, Align>&& storage, Body&& body) noexcept;
+    Fresh, detail::region_scope_return_t<Body, T, Tag, Fresh,
+                                         ::foundation::core::HeapArray<T, ::foundation::core::Alloc, Align>>>
+with_region(::foundation::core::HeapArray<T, ::foundation::core::Alloc, Align>&& storage, Body&& body) noexcept;
 
 // The region scope door over a ViewMut, declared here for the same reason.
 template <typename Tag, class... Refused, typename T, typename RunBrand, std::size_t Extent, typename Body,
@@ -655,7 +656,8 @@ with_region(::foundation::core::ViewMut<T, RunBrand, Extent>&& run, Body&& body)
 template <typename Tag, class... Refused, typename T, std::size_t Align, typename Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires ::foundation::core::LinearBody<Body> && (sizeof...(Refused) == 0) && RegionScopeTag<Tag>
-void with_region(::foundation::core::HeapArray<T, Align>&& storage, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+void with_region(::foundation::core::HeapArray<T, ::foundation::core::Alloc, Align>&& storage,
+                 Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 template <typename Tag, class... Refused, typename T, typename RunBrand, std::size_t Extent, typename Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires ::foundation::core::LinearBody<Body> && (sizeof...(Refused) == 0) && RegionScopeTag<Tag>
@@ -668,7 +670,7 @@ template <typename Tag, class... Refused, typename T, std::size_t Align, typenam
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires ::foundation::core::StoringBody<Body> && (sizeof...(Refused) == 0)
               && RegionScopeTag<Tag> && ::foundation::linear::LentCall<Body&&, OwnedRegion<T, Tag, Fresh>&&>
-void with_region(::foundation::core::HeapArray<T, Align>&& storage,
+void with_region(::foundation::core::HeapArray<T, ::foundation::core::Alloc, Align>&& storage,
                  Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 template <typename Tag, class... Refused, typename T, typename RunBrand, std::size_t Extent, typename Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
@@ -682,8 +684,9 @@ class RegionScopeDoor final : ::foundation::NoObject<RegionScopeDoor> {
               ::foundation::brand::IsBrand Fresh>
         requires(sizeof...(Refused) == 0) && RegionScopeTag<Tag> && RegionScopeBody<Body, T, Tag, Fresh>
     friend ::foundation::core::scope_result_t<
-        Fresh, detail::region_scope_return_t<Body, T, Tag, Fresh, ::foundation::core::HeapArray<T, Align>>>
-    with_region(::foundation::core::HeapArray<T, Align>&& storage, Body&& body) noexcept;
+        Fresh, detail::region_scope_return_t<Body, T, Tag, Fresh,
+                                             ::foundation::core::HeapArray<T, ::foundation::core::Alloc, Align>>>
+    with_region(::foundation::core::HeapArray<T, ::foundation::core::Alloc, Align>&& storage, Body&& body) noexcept;
 
     template <typename Tag, class... Refused, typename T, typename RunBrand, std::size_t Extent, typename Body,
               ::foundation::brand::IsBrand Fresh>
@@ -845,9 +848,11 @@ class OwnedRegionFrameKeyDoor final : ::foundation::NoObject<OwnedRegionFrameKey
     template <typename Tag, class... Refused, typename T, std::size_t Align, typename Body,
               ::foundation::brand::IsBrand Fresh>
         requires(sizeof...(Refused) == 0) && ::fixy::RegionScopeTag<Tag> && ::fixy::RegionScopeBody<Body, T, Tag, Fresh>
-    friend auto ::fixy::with_region(::foundation::core::HeapArray<T, Align>&& storage, Body&& body) noexcept
+    friend auto ::fixy::with_region(::foundation::core::HeapArray<T, ::foundation::core::Alloc, Align>&& storage,
+                                    Body&& body) noexcept
         -> ::foundation::core::scope_result_t<
-            Fresh, ::fixy::detail::region_scope_return_t<Body, T, Tag, Fresh, ::foundation::core::HeapArray<T, Align>>>;
+            Fresh, ::fixy::detail::region_scope_return_t<
+                       Body, T, Tag, Fresh, ::foundation::core::HeapArray<T, ::foundation::core::Alloc, Align>>>;
 
     // The key of the frame doors, for the run of what a door holds.
     [[nodiscard]] CRUCIBLE_INLINE static constexpr detail::FrameKey key_() noexcept { return detail::FrameDoor::key(); }
@@ -885,10 +890,11 @@ with_mut(OwnedRegion<T, Tag, Brand>&& region, Body&& body) noexcept {
 template <typename Tag, class... Refused, typename T, std::size_t Align, typename Body,
           ::foundation::brand::IsBrand Fresh>
     requires(sizeof...(Refused) == 0) && RegionScopeTag<Tag> && RegionScopeBody<Body, T, Tag, Fresh>
-auto with_region(::foundation::core::HeapArray<T, Align>&& storage, Body&& body) noexcept
+auto with_region(::foundation::core::HeapArray<T, ::foundation::core::Alloc, Align>&& storage, Body&& body) noexcept
     -> ::foundation::core::scope_result_t<
-        Fresh, detail::region_scope_return_t<Body, T, Tag, Fresh, ::foundation::core::HeapArray<T, Align>>> {
-    ::foundation::core::HeapArray<T, Align> held{std::move(storage)};
+        Fresh, detail::region_scope_return_t<Body, T, Tag, Fresh,
+                                             ::foundation::core::HeapArray<T, ::foundation::core::Alloc, Align>>> {
+    ::foundation::core::HeapArray<T, ::foundation::core::Alloc, Align> held{std::move(storage)};
     using Value =
         typename detail::region_scope_value<::foundation::linear::lent_result_t<Body&&, OwnedRegion<T, Tag, Fresh>&&>,
                                             OwnedRegion<T, Tag, Fresh>>::type;
@@ -901,7 +907,8 @@ auto with_region(::foundation::core::HeapArray<T, Align>&& storage, Body&& body)
         return held;
     } else {
         Value value = RegionScopeDoor::run(std::move(region), static_cast<Body&&>(body));
-        return detail::region_scope_return_t<Body, T, Tag, Fresh, ::foundation::core::HeapArray<T, Align>>{
+        return detail::region_scope_return_t<Body, T, Tag, Fresh,
+                                             ::foundation::core::HeapArray<T, ::foundation::core::Alloc, Align>>{
             std::move(value), std::move(held)};
     }
 }

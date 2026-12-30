@@ -42,7 +42,7 @@ namespace spawn = ::fixy::spawn;
 using ::fixy::concurrent::HostFacts;
 using ::fixy::concurrent::WorkBudget;
 using BgCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
-using Storage = ::fixy::HeapArray<float, 64>;
+using Storage = ::fixy::HeapArray<float, ::foundation::core::Alloc, 64>;
 
 constexpr std::size_t kMiB = std::size_t{1} << 20;
 constexpr std::size_t kWallMs = 1500;

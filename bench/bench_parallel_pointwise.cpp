@@ -95,7 +95,7 @@ namespace {
 namespace eff = ::foundation::effects;
 
 using PlaneRead = ::fixy::StridedView<float const, 2>;
-using Storage = ::fixy::HeapArray<float, 64>;
+using Storage = ::fixy::HeapArray<float, ::foundation::core::Alloc, 64>;
 // The context of the parallel form: it owns Bg for the threads of the waiting
 // shards, and Block for the park of the caller on the joins of the host.
 using BgCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::Block>>;

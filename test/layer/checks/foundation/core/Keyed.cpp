@@ -81,9 +81,9 @@ static_assert(std::is_same_v<typename[:keyed_owner_index_of_(^^MaskedArray<int>)
 // holder of a heap array of a const element, or of an alignment that is no
 // power of two, names no type.
 template <class T, std::size_t Align, class Brand>
-concept NamesHeapHolder = requires { typename Keyed<HeapArray<T, Align>, Brand>; };
+concept NamesHeapHolder = requires { typename Keyed<HeapArray<T, Alloc, Align>, Brand>; };
 template <class T, std::size_t Align, class Brand>
-concept NamesMaskedHolder = requires { typename Keyed<MaskedArray<T, Align>, Brand>; };
+concept NamesMaskedHolder = requires { typename Keyed<MaskedArray<T, Alloc, Align>, Brand>; };
 static_assert(NamesHeapHolder<int, alignof(int), CheckBrand> && NamesMaskedHolder<int, alignof(int), CheckBrand>);
 static_assert(!NamesHeapHolder<int const, alignof(int), CheckBrand>
               && !NamesMaskedHolder<int const, alignof(int), CheckBrand>);

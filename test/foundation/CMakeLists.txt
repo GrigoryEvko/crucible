@@ -1479,7 +1479,7 @@ foundation_neg_compile_test(neg_core_lent_window_element_keeps_a_view
   "use of deleted function .void foundation::core::WindowStack<T, N>::with_window\\(foundation::core::WindowCount, OnOpen&&, OnClosed&&\\) &"
   "a body of a frame door stores no borrow outside the frame.*lends no element that can keep a borrow of a local")
 foundation_neg_compile_test(neg_core_lent_atomic_slot_keeps_a_ref
-  "use of deleted function .void foundation::core::HeapArray<T, Align, Place>::with_element\\(std::size_t, OnSome&&, OnNone&&\\) &"
+  "use of deleted function .void foundation::core::HeapArray<T, Place, Align>::with_element\\(std::size_t, OnSome&&, OnNone&&\\) &"
   "a body of a frame door stores no borrow outside the frame.*lends no element that can keep a borrow of a local")
 foundation_neg_compile_test(neg_core_lent_reborrow_keeps_a_view
   "use of deleted function .void foundation::core::reborrow\\(ViewMut<T, Brand, Extent>&&, Body&&\\)"
@@ -3342,7 +3342,7 @@ foundation_neg_compile_test(neg_core_option_temporary_discarded
   "ignoring return value of .constexpr foundation::core::Option<T>::Option\\(\\)"
   "declared with attribute .nodiscard.")
 foundation_neg_compile_test(neg_core_heap_array_temporary_discarded
-  "ignoring return value of .constexpr foundation::core::HeapArray<T, Align, Place>::HeapArray\\(\\)"
+  "ignoring return value of .constexpr foundation::core::HeapArray<T, Place, Align>::HeapArray\\(\\)"
   "declared with attribute .nodiscard.")
 foundation_neg_compile_test(neg_core_option_reference_payload
   "template constraint failure for .template<class T>  requires  OptionPayload<T> class foundation::core::Option."
@@ -5349,10 +5349,10 @@ foundation_neg_compile_test(neg_core_heap_array_frame_view_kept_past_its_frame
   "use of deleted function .void foundation::core::with_mut\\(Owner&&, Body&&\\)"
   "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_core_heap_array_element_ref_kept_past_its_frame
-  "use of deleted function .void foundation::core::HeapArray<T, Align, Place>::with_element\\(std::size_t, OnSome&&, OnNone&&\\) &"
+  "use of deleted function .void foundation::core::HeapArray<T, Place, Align>::with_element\\(std::size_t, OnSome&&, OnNone&&\\) &"
   "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_core_masked_array_element_ref_kept_past_its_frame
-  "use of deleted function .void foundation::core::MaskedArray<T, Align, Place>::with_masked\\(uint64_t, Body&&\\) &"
+  "use of deleted function .void foundation::core::MaskedArray<T, Place, Align>::with_masked\\(uint64_t, Body&&\\) &"
   "a body of a frame door stores no borrow outside the frame")
 # The store twin of each element door and each update door of an array
 # refuses a body that keeps a Ref of its element in a capture.
@@ -5363,16 +5363,16 @@ foundation_neg_compile_test(neg_core_fixed_array_const_element_keeps_a_ref
   "use of deleted function .void foundation::core::FixedRunDoors<Owner, T, N>::with_element\\(this const Owner&, "
   "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_core_heap_array_const_element_keeps_a_ref
-  "use of deleted function .void foundation::core::HeapArray<T, Align, Place>::with_element\\(std::size_t, OnSome&&, OnNone&&\\) const &"
+  "use of deleted function .void foundation::core::HeapArray<T, Place, Align>::with_element\\(std::size_t, OnSome&&, OnNone&&\\) const &"
   "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_core_heap_array_update_stores_reference
-  "use of deleted function .void foundation::core::HeapArray<T, Align, Place>::update\\(std::size_t, Body&&\\) &"
+  "use of deleted function .void foundation::core::HeapArray<T, Place, Align>::update\\(std::size_t, Body&&\\) &"
   "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_core_masked_array_const_element_keeps_a_ref
-  "use of deleted function .void foundation::core::MaskedArray<T, Align, Place>::with_masked\\(uint64_t, Body&&\\) const &"
+  "use of deleted function .void foundation::core::MaskedArray<T, Place, Align>::with_masked\\(uint64_t, Body&&\\) const &"
   "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_core_masked_array_update_stores_reference
-  "use of deleted function .void foundation::core::MaskedArray<T, Align, Place>::update_masked\\(uint64_t, Body&&\\) &"
+  "use of deleted function .void foundation::core::MaskedArray<T, Place, Align>::update_masked\\(uint64_t, Body&&\\) &"
   "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_core_option_frame_ref_kept_past_its_frame
   "use of deleted function .void foundation::core::Option<T>::with_mut\\(OnSome&&, OnNone&&\\) & \\[with OnSome = main\\(\\)::<lambda\\(auto:[0-9]+\\)>; OnNone = main\\(\\)::<lambda\\(\\)>; Refused = \\{\\}; Fresh = main\\(\\)::<lambda\\(\\)>; T = foundation::core::Box<.anonymous.::Node>\\]."
@@ -5456,20 +5456,20 @@ foundation_neg_compile_test(neg_core_fixed_array_build_at_unread_class
 # The exchange of a HeapArray moves a value into an element with no body.
 # A temporary array and a const array have no exchange.
 foundation_neg_compile_test(neg_core_heap_array_exchange_on_temporary
-  "use of deleted function .void foundation::core::HeapArray<T, Align, Place>::exchange\\(std::size_t, T\\) &&"
+  "use of deleted function .void foundation::core::HeapArray<T, Place, Align>::exchange\\(std::size_t, T\\) &&"
   "an exchange in a temporary HeapArray writes storage that the full expression frees")
 foundation_neg_compile_test(neg_core_heap_array_exchange_on_const
-  "use of deleted function .void foundation::core::HeapArray<T, Align, Place>::exchange\\(std::size_t, T\\) const &"
+  "use of deleted function .void foundation::core::HeapArray<T, Place, Align>::exchange\\(std::size_t, T\\) const &"
   "a const HeapArray has no writer of its elements")
 # The update doors of a HeapArray and of a MaskedArray copy the element out of
 # the heap storage and put it back while the array holds the storage, so they
 # take only a trivially copyable element: code of a copy or of an assignment
 # could free the storage under the slot.
 foundation_neg_compile_test(neg_core_heap_array_update_element_code
-  "use of deleted function .void foundation::core::HeapArray<T, Align, Place>::update\\(std::size_t, Body&&\\) &"
+  "use of deleted function .void foundation::core::HeapArray<T, Place, Align>::update\\(std::size_t, Body&&\\) &"
   "update of a HeapArray copies the element out of the storage and puts it back while the array holds the")
 foundation_neg_compile_test(neg_core_masked_array_update_element_code
-  "use of deleted function .void foundation::core::MaskedArray<T, Align, Place>::update_masked\\([a-z:]*uint64_t, Body&&\\) &"
+  "use of deleted function .void foundation::core::MaskedArray<T, Place, Align>::update_masked\\([a-z:]*uint64_t, Body&&\\) &"
   "update_masked copies the element out of the storage and puts it back while the array holds the storage")
 # The position of an object of a BumpArena: only position_of builds one, and
 # a temporary arena gives no object of a position.
@@ -8683,10 +8683,10 @@ foundation_neg_compile_test(neg_core_masked_array_element_gives_a_ref_out
 # The door ref_masked gives a Ref only of a Synchronized element, and the plugin
 # follows the Ref as a borrow of the array.
 foundation_neg_compile_test(neg_core_masked_array_ref_of_a_plain_element
-  "use of deleted function .void foundation::core::MaskedArray<T, Align, Place>::ref_masked\\(uint64_t\\) &"
+  "use of deleted function .void foundation::core::MaskedArray<T, Place, Align>::ref_masked\\(uint64_t\\) &"
   "a MaskedArray gives a Ref of an element only when two threads can write the element")
 foundation_neg_compile_test(neg_core_masked_array_ref_of_a_partly_plain_element
-  "use of deleted function .void foundation::core::MaskedArray<T, Align, Place>::ref_masked\\(uint64_t\\) &"
+  "use of deleted function .void foundation::core::MaskedArray<T, Place, Align>::ref_masked\\(uint64_t\\) &"
   "a MaskedArray gives a Ref of an element only when two threads can write the element")
 foundation_neg_compile_test(neg_core_masked_array_ref_used_after_a_replace
   "neg_core_masked_array_ref_used_after_a_replace\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of table in kept"
@@ -10087,10 +10087,10 @@ foundation_neg_compile_test(neg_core_heap_array_alignment_not_power
   "no matching function for call to .mint_heap_array<int, 12>\\(foundation::core::Alloc, foundation::core::HeapCount<int>, int\\)."
   "the expression .\\(Align & Align - 1\\) == 0 \\[with Align = 12\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_core_heap_array_copied
-  "use of deleted function .foundation::core::HeapArray<T, Align, Place>::HeapArray\\(const foundation::core::HeapArray<T, Align, Place>&\\) \\[with T = int; long unsigned int Align = 4; Place = foundation::core::Alloc\\]."
+  "use of deleted function .foundation::core::HeapArray<T, Place, Align>::HeapArray\\(const foundation::core::HeapArray<T, Place, Align>&\\) \\[with T = int; Place = foundation::core::Alloc; long unsigned int Align = 4\\]."
   "a HeapArray owns its storage alone: a copy would free the storage two times")
 foundation_neg_compile_test(neg_core_heap_array_view_of_temporary
-  "use of deleted function .void foundation::core::RunReadVerbs<Owner, T, Extent, Bound, Verbs>::view\\(this const Owner&&\\) .with Owner = foundation::core::HeapArray<int, 4, foundation::core::Alloc>."
+  "use of deleted function .void foundation::core::RunReadVerbs<Owner, T, Extent, Bound, Verbs>::view\\(this const Owner&&\\) .with Owner = foundation::core::HeapArray<int, foundation::core::Alloc, 4>."
   "a view of a temporary owner points into elements that the full expression ends: name the owner first")
 # The element door of a HeapArray calls its arm through the arm gate call_arm,
 # so an arm that reaches a writer of the array, such as a second door of the
@@ -10102,10 +10102,10 @@ foundation_neg_compile_test(neg_core_heap_array_nested_element_door
 # replaces the array through a captured Ref of it, or that opens the door of
 # the array again and replaces the element, does not compile.
 foundation_neg_compile_test(neg_core_heap_array_plain_element_written_in_place
-  "use of deleted function .void foundation::core::HeapArray<T, Align, Place>::with_element\\(std::size_t, OnSome&&, OnNone&&\\) &"
+  "use of deleted function .void foundation::core::HeapArray<T, Place, Align>::with_element\\(std::size_t, OnSome&&, OnNone&&\\) &"
   "a HeapArray lends an element that an arm writes in place only when two threads can write the element")
 foundation_neg_compile_test(neg_core_heap_array_owner_element_written_in_place
-  "use of deleted function .void foundation::core::HeapArray<T, Align, Place>::with_element\\(std::size_t, OnSome&&, OnNone&&\\) &"
+  "use of deleted function .void foundation::core::HeapArray<T, Place, Align>::with_element\\(std::size_t, OnSome&&, OnNone&&\\) &"
   "T = foundation::core::HeapArray<long unsigned int>")
 # view() of a HeapArray gives a View of the const elements, so two Views of
 # one array write no element.
@@ -10504,7 +10504,7 @@ foundation_neg_compile_test(neg_core_heap_array_written_keeps_a_view
   "use of deleted function .void foundation::core::mint_heap_array_written\\(Marker, HeapCount<T, Align>, Writer\\)"
   "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_core_masked_array_copied
-  "use of deleted function .foundation::core::MaskedArray<T, Align, Place>::MaskedArray\\(const foundation::core::MaskedArray<T, Align, Place>&\\) \\[with T = int; long unsigned int Align = 4; Place = foundation::core::Alloc\\]."
+  "use of deleted function .foundation::core::MaskedArray<T, Place, Align>::MaskedArray\\(const foundation::core::MaskedArray<T, Place, Align>&\\) \\[with T = int; Place = foundation::core::Alloc; long unsigned int Align = 4\\]."
   "a MaskedArray owns its storage alone: a copy would free the storage two times")
 foundation_neg_compile_test(neg_core_masked_array_element_not_default_constructible
   "no matching function for call to .mint_masked_array<NoDefault>\\(foundation::core::Alloc, foundation::core::MaskedCount\\)."
@@ -10524,7 +10524,7 @@ foundation_neg_compile_test(neg_core_masked_array_nested_element_door
 # opens the door of the table again and replaces the element does not
 # compile.
 foundation_neg_compile_test(neg_core_masked_array_owner_element_written_in_place
-  "use of deleted function .void foundation::core::MaskedArray<T, Align, Place>::with_masked\\(uint64_t, Body&&\\) &"
+  "use of deleted function .void foundation::core::MaskedArray<T, Place, Align>::with_masked\\(uint64_t, Body&&\\) &"
   "a MaskedArray lends an element that a body writes in place only when two threads can write the element")
 # The header instantiates the View of bytes of HexBytes, and with it the
 # friend first_of_ of that View, which is no template.  GCC then names the
@@ -10663,7 +10663,7 @@ foundation_neg_compile_test(neg_core_fixed_array_get_const_brand_from_target_typ
   "foundation::core::Option<foundation::core::Ref<const int, \\{anonymous\\}::Held> > \\(\\*\\)\\(const foundation::core::FixedArray<int, 4>&, long unsigned int\\) noexcept")
 foundation_neg_compile_test(neg_core_heap_array_get_const_brand_from_target_type
   "invalid .static_cast. from type .<unresolved overloaded function type>. to type .Pick."
-  "foundation::core::Option<foundation::core::Ref<const int, \\{anonymous\\}::Held> > \\(\\*\\)\\(const foundation::core::HeapArray<int, 4, foundation::core::Alloc>&, long unsigned int\\) noexcept")
+  "foundation::core::Option<foundation::core::Ref<const int, \\{anonymous\\}::Held> > \\(\\*\\)\\(const foundation::core::HeapArray<int, foundation::core::Alloc, 4>&, long unsigned int\\) noexcept")
 foundation_neg_compile_test(neg_core_fixed_list_get_const_brand_from_target_type
   "invalid .static_cast. from type .<unresolved overloaded function type>. to type .Pick."
   "foundation::core::Option<foundation::core::Ref<const int, \\{anonymous\\}::Held> > \\(\\*\\)\\(const foundation::core::FixedList<int, 4>&, long unsigned int\\) noexcept")

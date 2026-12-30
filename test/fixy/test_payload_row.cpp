@@ -190,7 +190,8 @@ void a_container_reports_its_element() {
     // The batch is an object of the test, and its holders hold their arrays.
     HeldWords const held{};
     EXPECT(held.words.size() == 4);
-    EXPECT((std::is_same_v<c::payload_row_t<::fixy::HeapArray<unsigned long, 64>>, eff::Row<>>));
+    EXPECT((
+        std::is_same_v<c::payload_row_t<::fixy::HeapArray<unsigned long, ::foundation::core::Alloc, 64>>, eff::Row<>>));
     EXPECT((std::is_same_v<c::payload_row_t<std::vector<std::uint32_t>>, eff::Row<>>));
 }
 

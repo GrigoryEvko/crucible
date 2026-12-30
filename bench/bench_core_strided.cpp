@@ -95,7 +95,7 @@
 namespace {
 
 using PlaneRead = ::fixy::StridedView<float const, 2>;
-using Storage = ::fixy::HeapArray<float, 64>;
+using Storage = ::fixy::HeapArray<float, ::foundation::core::Alloc, 64>;
 
 // The side of the FixedArray rows of the L1 size.
 constexpr std::size_t kSmallRows = 32;

@@ -36,7 +36,7 @@ constexpr std::size_t kWallMs = 600;
 constexpr double kMaxDrift = 5.0;
 
 using PlaneRead = ::fixy::StridedView<float const, 2>;
-using Storage = ::fixy::HeapArray<float, 64>;
+using Storage = ::fixy::HeapArray<float, ::foundation::core::Alloc, 64>;
 
 struct AddOp final {
     template <class X>

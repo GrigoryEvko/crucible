@@ -234,7 +234,8 @@ static_assert(!gives_a_ref<std::uint64_t>);
 
 void test_ref_door_names_one_element() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
-    MaskedArray<PinnedSlot, 64> slots = mint_masked_array<PinnedSlot, 64>(alloc, MaskedCount::constant<8>());
+    MaskedArray<PinnedSlot, ::foundation::core::Alloc, 64> slots =
+        mint_masked_array<PinnedSlot, 64>(alloc, MaskedCount::constant<8>());
     auto const first = slots.ref_masked(3);
     auto const second = slots.ref_masked(3 + 8 * 5);
     first->key.store_release(7);
@@ -269,7 +270,7 @@ template <std::size_t Alignment>
 void test_alignment() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
     for (std::size_t count = 1; count <= 256; count *= 4) {
-        MaskedArray<std::uint8_t, Alignment> bytes =
+        MaskedArray<std::uint8_t, ::foundation::core::Alloc, Alignment> bytes =
             mint_masked_array<std::uint8_t, Alignment>(alloc, masked_count_of(count));
         auto const first = bytes.view().get(0).expect("the array holds an element");
         CRUCIBLE_FATAL_INVARIANT(::foundation::core::address_of(first).template is_aligned<Alignment>());
@@ -287,7 +288,8 @@ void test_each_alignment() {
 // low bits.
 void test_pinned_slots() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
-    MaskedArray<PinnedSlot, 64> table = mint_masked_array<PinnedSlot, 64>(alloc, MaskedCount::constant<16>());
+    MaskedArray<PinnedSlot, ::foundation::core::Alloc, 64> table =
+        mint_masked_array<PinnedSlot, 64>(alloc, MaskedCount::constant<16>());
     CRUCIBLE_FATAL_INVARIANT(table.size() == 16);
     for (PinnedSlot const& slot : table.view()) {
         CRUCIBLE_FATAL_INVARIANT(slot.key.load_acquire() == 0);

@@ -66,7 +66,7 @@ struct HugePageAllocationFailed : tag_base {
     static constexpr tag_text_literal name = "HugePageAllocationFailed";
     static constexpr tag_text_literal description = "The allocation door of foundation/core/Heap.h received a null "
                                                     "pointer from std::aligned_alloc(kHugePageBytes, bytes), for a "
-                                                    "HeapArray<T, kHugePageBytes.raw()> or an AlignedBytes at the "
+                                                    "HeapArray or an AlignedBytes at the "
                                                     "alignment of a huge page.  bytes is count * sizeof(T) rounded "
                                                     "up to the huge-page size.  The heap could not supply an extent "
                                                     "of that size at 2 MiB alignment.  The usual causes are an "

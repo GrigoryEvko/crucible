@@ -288,8 +288,8 @@ struct hidden_payload<::foundation::core::FixedArray<T, N>> {
 };
 
 template <class T, std::size_t Align>
-struct hidden_payload<::foundation::core::HeapArray<T, Align>> {
-    using type = typename ::foundation::core::HeapArray<T, Align>::element_type;
+struct hidden_payload<::foundation::core::HeapArray<T, ::foundation::core::Alloc, Align>> {
+    using type = typename ::foundation::core::HeapArray<T, ::foundation::core::Alloc, Align>::element_type;
 };
 
 template <::foundation::core::BoxPayload T>

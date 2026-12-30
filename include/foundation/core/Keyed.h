@@ -3,8 +3,10 @@
 // The holder of a keyed owner: one object that owns an owner and the one key
 // of its frames.
 //
-//   Keyed<HeapArray<T, Align>, Brand>     holds a HeapArray
-//   Keyed<MaskedArray<T, Align>, Brand>   holds a MaskedArray
+//   Keyed<HeapArray<T, Place, Align>, Brand>
+//                                         holds a HeapArray
+//   Keyed<MaskedArray<T, Place, Align>, Brand>
+//                                         holds a MaskedArray
 //   Keyed<FixedArray<T, N>, Brand>        holds a FixedArray
 //   Keyed<FixedHeapArray<T, N, Align>, Brand>
 //                                         holds a FixedHeapArray

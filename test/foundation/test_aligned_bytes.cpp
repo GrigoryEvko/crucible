@@ -672,7 +672,7 @@ template <class T>
 // The code of the answer of the door of a ViewMut over a run of the model.  Each
 // byte of the run holds its position, so the first word of a view names the start of
 // its window, and a view at a wrong place gives a code of its own.
-using ModelStorage = ::foundation::core::HeapArray<std::uint8_t, 64>;
+using ModelStorage = ::foundation::core::HeapArray<std::uint8_t, ::foundation::core::Alloc, 64>;
 template <class T>
 [[nodiscard]] std::size_t code_of_the_door(ModelStorage& storage, FixedList<ByteWindow, 3> const& windows,
                                            std::size_t first_byte) noexcept {
