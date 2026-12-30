@@ -132,6 +132,12 @@
 //   set.  A wrong bit costs memory or one call and never a live byte, because a
 //   step gives only pages that the bitmap holds free.  So a page past the last
 //   slot of a slab costs one call more after each time that the slab was full.
+//   Clean is a fact about memory and no promise of zero bytes.  It has two readers: a
+//   step passes over a clean page, and the start of a slab copies the bits of its units.
+//   An answer of the purger comes late (foundation/alloc/RunBox.h), and it can write a
+//   clean bit of a full slab whose page a live block uses.  So no door can give out a
+//   clean page as zero bytes, unless each writer of the set keeps that rule for each slab
+//   first.  A zeroed take writes its zeros itself (foundation/os/Heap.cpp).
 //
 //   A small slab holds the two sets of its 16 pages in the header of its
 //   record.  A medium slab has 512 pages.  Its slots use at most the first
@@ -151,6 +157,22 @@
 //   the chunk sets the mark, and so does the take of a dirty chunk.  A step ends it
 //   when it leaves no page that is free and not clean.  A give-back writes the mark
 //   on a cache line that its check of the slab read.
+//
+// Box marks
+//   A box of a heap can hold free pages of a slab while the purger gives them back
+//   (foundation/alloc/RunBox.h).  A take of a block on such a page has to take the page
+//   out of the box first.  The header of each slab has one bit for each box, which a
+//   take reads on a line that it reads anyway.  The rule is: while an open box holds a
+//   page of the slab, the bit of the box is set.  A box is open until its runs have an
+//   answer.  A bit of a box that is not open costs one compare, and a bit of an open box
+//   with no such page costs one take a look at the boxes.  A page of an open box with no
+//   bit would lose a live block, so each writer keeps the rule:
+//     the slice that fills a box sets its bit in each slab of the runs
+//     the start of a slab takes the bits of its chunk over
+//     a take that looked at the boxes writes the exact bits of its slab
+//     the read of an answer clears the bit in each slab of the runs, which end there
+//   The start of a class in an empty slab leaves the bits.  The record of a chunk has the
+//   same bits for its units that no slab holds.
 //
 // This header is in the layer F0_primitives of utils/rule-table.txt.  It
 // holds plain arrays and includes no core/Array.h, because core/Array.h
@@ -372,6 +394,23 @@ private:
     }
 };
 
+// The boxes of the heap that can hold a page of a slab or of the units of a chunk with no slab: bit k is
+// the box k (the box marks).
+enum class BoxMarks : std::uint8_t {
+};
+[[nodiscard]] constexpr BoxMarks with_marks(BoxMarks marks, BoxMarks added) noexcept {
+    std::uint32_t const bits = static_cast<std::uint32_t>(marks) | static_cast<std::uint32_t>(added);
+    return BoxMarks{::foundation::core::wrapping_narrow<std::uint8_t>(bits)};
+}
+[[nodiscard]] constexpr BoxMarks without_marks(BoxMarks marks, BoxMarks removed) noexcept {
+    std::uint32_t const bits = static_cast<std::uint32_t>(marks) & ~static_cast<std::uint32_t>(removed);
+    return BoxMarks{::foundation::core::wrapping_narrow<std::uint8_t>(bits)};
+}
+[[nodiscard]] constexpr BoxMarks common_marks(BoxMarks left, BoxMarks right) noexcept {
+    std::uint32_t const bits = static_cast<std::uint32_t>(left) & static_cast<std::uint32_t>(right);
+    return BoxMarks{::foundation::core::wrapping_narrow<std::uint8_t>(bits)};
+}
+
 // A set of the units of a chunk: bit k is the unit k.
 enum class UnitBits : std::uint32_t {
 };
@@ -584,6 +623,10 @@ public:
     constexpr void note_free_frames() noexcept { can_hold_free_frames_ = true; }
     constexpr void forget_free_frames() noexcept { can_hold_free_frames_ = false; }
 
+    // The boxes that can hold a page of a unit with no slab (the box marks).
+    [[nodiscard]] constexpr BoxMarks box_marks() const noexcept { return box_marks_; }
+    constexpr void set_box_marks(BoxMarks marks) noexcept { box_marks_ = marks; }
+
 private:
     friend class detail::BuiltUnitsMint;
     friend class detail::DirtyChunkDoor;
@@ -603,6 +646,11 @@ private:
     // The link of the record on a dirty stack of the chunk source, which
     // only the stack writes.
     ::foundation::core::Atomic<RecordLink<ChunkMeta, ChunkRecordTag>> dirty_link_{};
+    // The aged and the clean units that no slab holds, which only the owner heap and the
+    // take of the chunk write (the page sets).  The two sets do not lie side by side.
+    // GCC makes one vector update of two such words in take_units, which has three
+    // instructions more than the update of each word.
+    UnitBits aged_units_{};
     // The refused decommits of the chunk while it is dirty, which only the
     // purger and the take write (the back-off of the purge).
     PurgeRefusals purge_refusals_{};
@@ -611,10 +659,9 @@ private:
     // The mark of the page steps, which only the owner heap and the take of the chunk
     // write (the page sets).
     bool can_hold_free_frames_ = false;
-    std::uint8_t spare_{};
-    // The aged and the clean units that no slab holds, which only the owner
-    // heap and the take of the chunk write (the page sets).
-    UnitBits aged_units_{};
+    // The boxes with a page of a unit that no slab holds, which only the owner heap and the take of the
+    // chunk write (the box marks).
+    BoxMarks box_marks_{};
     UnitBits clean_units_{};
 };
 
@@ -727,6 +774,11 @@ public:
     // remove (the page sets).  A slab in steady use has both empty until the next
     // step of its heap.  Complexity: O(1), one load.
     [[nodiscard]] constexpr bool has_page_marks() const noexcept { return page_marks_ != 0; }
+    // False only when both page sets are empty and no box holds a page of the slab (the box marks), so a take
+    // has nothing to do for a page.  Complexity: O(1), one load of 8 bytes and one compare.
+    [[nodiscard]] constexpr bool has_marks() const noexcept {
+        return (std::uint64_t{page_marks_} | std::uint64_t{box_marks_} << 32) != 0;
+    }
 
     constexpr void set_size_class(SizeClass size_class) noexcept { size_class_ = size_class.number; }
     // Writes the byte zero, which names no class: the unit of a free run.
@@ -767,6 +819,11 @@ public:
             bitmap_[place++] = SlotBits{static_cast<std::uint64_t>(word)};
         settle_medium_marks_();
     }
+    // The boxes that can hold a page of the slab (the box marks).  Complexity: O(1), one load.
+    [[nodiscard]] constexpr BoxMarks box_marks() const noexcept {
+        return BoxMarks{::foundation::core::wrapping_narrow<std::uint8_t>(box_marks_)};
+    }
+    constexpr void set_box_marks(BoxMarks marks) noexcept { box_marks_ = static_cast<std::uint32_t>(marks); }
     // Makes both page sets empty: each page of the slab held a block since the last
     // step (the page sets).  Complexity: O(1), one store.
     constexpr void forget_page_marks() noexcept { page_marks_ = 0; }
@@ -852,7 +909,10 @@ private:
     // medium slab holds its sets in the bitmap, and 1 here while one of them can hold
     // a page, else 0.  So one load tells a take that no page has a mark.
     std::uint32_t page_marks_{0};
-    std::uint8_t spare_[28]{};
+    // The bits of BoxMarks (the box marks).  The word fills the 8 bytes of the marks, so one compare tells a
+    // take that the slab has none of the two (has_marks).
+    std::uint32_t box_marks_{0};
+    std::uint8_t spare_[24]{};
     SlotBits bitmap_[kSlabBitmapWords]{};
 };
 

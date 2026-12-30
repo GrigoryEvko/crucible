@@ -19,8 +19,9 @@ namespace foundation::alloc {
 // A ChunkMeta is one cache line, and each byte is a named member: owner,
 // placement, partition, page kind, role, one spare byte, the unit map, the
 // built units, the decay stamp, the source word, the mark stamp, the lease
-// cell of 8 bytes, the dirty link, the count of refused decommits, the count of
-// the empty slabs, two spare bytes, and the aged and the clean units.
+// cell of 8 bytes, the dirty link, the aged units, the count of refused decommits,
+// the count of the empty slabs, the mark of the page steps, the marks of the boxes,
+// and the clean units.
 static_assert(sizeof(ChunkMeta) == kChunkMetaBytes && alignof(ChunkMeta) == 64);
 static_assert(::foundation::reflect::NamedBytes<ChunkMeta>);
 
@@ -34,7 +35,8 @@ static_assert(backoff_flips(PurgeRefusals{2}) == 2 && backoff_flips(PurgeRefusal
 // A SlabMeta is a header of one cache line and a bitmap of 512 bytes, and
 // each byte of the header is a named member: the class, its padding, the free
 // count, its padding, the summary, the three links and the mark of the slab
-// heap, its padding, the marks of the pages, 28 spare bytes and the bitmap.
+// heap, its padding, the marks of the pages, the marks of the boxes, 24 spare bytes
+// and the bitmap.
 static_assert(sizeof(SlabMeta) == kSlabMetaBytes && alignof(SlabMeta) == 64);
 static_assert(kSlabBitmapWords == 64);
 static_assert(::foundation::reflect::NamedBytes<SlabMeta>);
