@@ -3424,6 +3424,22 @@ bool gives_place_for_writing(tree type) {
     return gives_writable_place(type, visited, 0);
 }
 
+// A type argument that is incomplete at the first question counts as one with no mutable
+// member (fail open).
+bool can_change_behind_const(tree type) {
+    static std::unordered_map<unsigned, bool> known;
+    type = TYPE_MAIN_VARIANT(type);
+    if (!CLASS_TYPE_P(type) || !COMPLETE_TYPE_P(type)) {
+        return false;
+    }
+    auto const [found, is_new] = known.try_emplace(TYPE_UID(type), false);
+    if (is_new) {
+        ReadClasses visited;
+        found->second = holds_mutable_member(type, visited, 0);
+    }
+    return found->second;
+}
+
 OwnedPositions held_owner_arguments(tree type) {
     type = TYPE_MAIN_VARIANT(type);
     if (!CLASS_TYPE_P(type)) {

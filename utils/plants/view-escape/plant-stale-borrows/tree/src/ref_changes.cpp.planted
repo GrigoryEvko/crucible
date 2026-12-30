@@ -56,4 +56,63 @@ unsigned long view_past_a_change_two_calls_deep() noexcept {
     return view.size();
 }
 
+// A guard changes the object behind its Ref at the end of its scope, also in a callee that
+// returns out of the scope.
+class ResetAtEnd {
+public:
+    explicit ResetAtEnd(fc::Ref<Items> items) noexcept : items_{items} {}
+    ~ResetAtEnd() { *items_ = Items{}; }
+    ResetAtEnd(ResetAtEnd const&) = delete("a guard has one scope");
+    ResetAtEnd& operator=(ResetAtEnd const&) = delete("a guard has one scope");
+
+private:
+    fc::Ref<Items> items_;
+};
+
+unsigned long view_past_the_scope_of_a_guard() noexcept {
+    Items items{};
+    View const view = items.view();
+    {
+        ResetAtEnd const guard{fc::erase_brand(fc::to(items))};
+    }
+    return view.size();
+}
+
+unsigned long size_under_a_guard(Items& items) noexcept {
+    ResetAtEnd const guard{fc::erase_brand(fc::to(items))};
+    return items.size();
+}
+
+unsigned long view_past_a_guard_of_a_callee() noexcept {
+    Items items{};
+    View const view = items.view();
+    unsigned long const size = size_under_a_guard(items);
+    return size + view.size();
+}
+
+// A const door gives a mutable member a new value, also through a function that takes the
+// object by a reference to const.
+class Cache {
+public:
+    View find() const noexcept { return items_.view(); }
+    void refill() const noexcept { items_ = Items{}; }
+
+private:
+    mutable Items items_{};
+};
+
+unsigned long view_past_a_const_door(Cache const& cache) noexcept {
+    View const view = cache.find();
+    cache.refill();
+    return view.size();
+}
+
+void refill_cache(Cache const& cache) noexcept { cache.refill(); }
+
+unsigned long view_past_a_function_that_takes_a_const_object(Cache const& cache) noexcept {
+    View const view = cache.find();
+    refill_cache(cache);
+    return view.size();
+}
+
 }  // namespace planted

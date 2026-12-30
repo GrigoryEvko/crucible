@@ -2358,6 +2358,9 @@ tree outside_run_core(tree type);
 bool states_its_storage(tree type);
 bool states_data_bytes(tree type);
 bool gives_place_for_writing(tree type);
+// True when a const object of the class TYPE can change through a mutable member of its own
+// (holds_mutable_member of escape.cpp).
+bool can_change_behind_const(tree type);
 void set_wide_borrows(bool is_wide);
 
 // route.cpp: the family borrow route, how a borrow of one type reaches an object

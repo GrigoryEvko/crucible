@@ -145,4 +145,53 @@ unsigned long view_past_the_end_of_a_lease(ItemsRef items) noexcept {
     return kept.size();
 }
 
+// ── The guards and the const doors ──
+
+class ResetAtEnd {
+public:
+    explicit ResetAtEnd(ItemsRef items) noexcept : items_{items} {}
+    ~ResetAtEnd() { *items_ = Items{}; }
+    ResetAtEnd(ResetAtEnd const&) = delete("a guard has one scope");
+    ResetAtEnd& operator=(ResetAtEnd const&) = delete("a guard has one scope");
+
+private:
+    ItemsRef items_;
+};
+
+unsigned long read_before_the_end_of_the_guard(ItemsRef items) noexcept {
+    ItemsView const kept = items->view();
+    ResetAtEnd const guard{items};
+    return kept.size();
+}
+
+unsigned long view_of_a_different_object_than_the_guard(ItemsRef items, fc::Ref<Items, OtherBrand> other) noexcept {
+    ItemsView const kept = other->view();
+    {
+        ResetAtEnd const guard{items};
+    }
+    return kept.size();
+}
+
+class Cache {
+public:
+    ItemsView find() const noexcept { return items_.view(); }
+    void refill() const noexcept { items_ = Items{}; }
+    unsigned long count() const noexcept { return ++reads_; }
+
+private:
+    mutable Items items_{};
+    mutable unsigned long reads_ = 0;
+};
+
+unsigned long read_before_the_const_door(Cache const& cache) noexcept {
+    unsigned long const size = cache.find().size();
+    cache.refill();
+    return size;
+}
+
+unsigned long view_past_a_const_door_that_ends_no_owner(Cache const& cache) noexcept {
+    ItemsView const kept = cache.find();
+    return cache.count() + kept.size();
+}
+
 }  // namespace planted

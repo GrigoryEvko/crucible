@@ -114,6 +114,10 @@
 //           the owner and its body ends it
 //       a call that takes the place by a reference that is not const, when its
 //           body ends an owner of the route or a target
+//       a call that takes an object by a reference to const, when the object holds a
+//           mutable member and a body of the unit ends an owner in it
+//       the end of a local that holds a borrow of the place, when its destructor in the
+//           unit ends an owner there, as a guard does
 //       a call that consumes an owner and takes a closure with a loan of it
 //       a door of an owner of a resource by its number that takes the owner by
 //           an rvalue reference (the numbers)
@@ -4727,6 +4731,10 @@ private:
         if (end.is_closure) {
             return "a call of a closure that captures " + places_.text(end.place);
         }
+        // The end of a guard at the end of its scope (run_guards).
+        if (end.callee != NULL_TREE && DECL_DESTRUCTOR_P(end.callee)) {
+            return "the destructor of " + type_text(DECL_CONTEXT(end.callee)) + " with " + places_.text(end.place);
+        }
         return "a call of " + (end.callee != NULL_TREE ? qualified_name(end.callee) : std::string("a function pointer"))
              + " with " + places_.text(end.place);
     }
@@ -5618,10 +5626,35 @@ private:
         }
     }
 
+    // The destructor of each local of BLOCK can end the object of a borrow that the local
+    // holds, as a guard does that clears a list at the end of its scope.  So the end of the
+    // local is a call of the destructor, and a body of the unit judges it.  The destructor
+    // of a member or of a base counts only when a body calls it (fail open).
+    void run_guards(tree block) {
+        for (tree variable = BIND_EXPR_VARS(block); variable != NULL_TREE; variable = DECL_CHAIN(variable)) {
+            if (!VAR_P(variable) || TREE_STATIC(variable) || DECL_EXTERNAL(variable)) {
+                continue;
+            }
+            tree const type = TREE_TYPE(variable);
+            auto const held = state_.loans.find(static_cast<int>(DECL_UID(variable)));
+            if (held == state_.loans.end() || !CLASS_TYPE_P(type) || !has_end(type)
+                || CLASSTYPE_DESTRUCTOR(type) == NULL_TREE) {
+                continue;
+            }
+            CallFacts facts;
+            facts.callee = CLASSTYPE_DESTRUCTOR(type);
+            Argument guard;
+            guard.held = type;
+            guard.loans = held->second;
+            end_borrowed_objects(facts, guard, 0);
+        }
+    }
+
     // Ends the scope of each variable of BLOCK.  A reference and a variable of the front
     // end, as the hidden cursor of a range loop, have no object whose end counts, but
     // their names end too, so they hold no loan after the scope.
     void end_scope(tree block) {
+        run_guards(block);
         for (tree variable = BIND_EXPR_VARS(block); variable != NULL_TREE; variable = DECL_CHAIN(variable)) {
             if (!VAR_P(variable) || TREE_STATIC(variable) || DECL_EXTERNAL(variable)) {
                 continue;
@@ -5694,6 +5727,9 @@ private:
             case RETURN_EXPR:
                 walk_expression(TREE_OPERAND(node, 0));
                 if (state_.is_reachable) {
+                    for (std::size_t index = scopes_.size(); index > 0; --index) {
+                        run_guards(scopes_[index - 1]);
+                    }
                     leave();
                 }
                 state_.is_reachable = false;
@@ -7084,6 +7120,31 @@ private:
         }
     }
 
+    // A call that takes an object by a reference to const.  The object can hold a mutable
+    // member, and a const door can give that member a new value, as the door of a cache
+    // does.  So a body that the call reaches can end an owner in the object.  A function
+    // with no body in the unit ends none here, because the const states that it reads
+    // (fail open).
+    void end_behind_const(const CallFacts& facts, const Argument& argument, std::size_t index) {
+        tree const held = element_class(argument.held);
+        if (argument.is_closure || !is_indirect_type(argument.parameter) || held == NULL_TREE || !CLASS_TYPE_P(held)
+            || owner_classes(held).empty() || !can_change_behind_const(held)) {
+            return;
+        }
+        // The object itself changes here, so each of its owners counts.
+        Taking taking = taking_of_parameter(facts.callee, index, argument.held);
+        taking.owners = kOwnsNothing;
+        taking.is_body_only = true;
+        for (int place : argument.places) {
+            End end = make_end(EndKind::call, place);
+            end.callee = facts.callee;
+            end.taking = taking;
+            end.is_body_only = true;
+            end_loans(place, end, argument.held, argument.through);
+            note_taking(place, taking);
+        }
+    }
+
     // What the call does to the object of one argument (the ends, the transfer and
     // the effects).
     void take_argument(const CallFacts& facts, const std::vector<Argument>& arguments, std::size_t index) {
@@ -7094,9 +7155,9 @@ private:
         if (argument.is_borrow) {
             take_borrow(facts, argument, index);
             pass_borrowed_parameters(facts, argument, index);
-            return;
         }
         if (!argument.is_write) {
+            end_behind_const(facts, argument, index);
             return;
         }
         // A callee that gets a borrow by a reference that writes it, as the rvalue
@@ -7974,7 +8035,7 @@ bool has_effect(tree function) {
             continue;
         }
         if (is_closure_type(held) || !COMPLETE_TYPE_P(held) || holds_borrow(held)
-            || (!is_const && !owner_classes(held).empty())
+            || (!owner_classes(held).empty() && (!is_const || can_change_behind_const(held)))
             || (!is_const && is_indirect_type(type) && (has_complex_move(type) || holds_displaceable_elements(held)))) {
             return true;
         }
