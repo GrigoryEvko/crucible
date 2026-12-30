@@ -2469,7 +2469,7 @@ private:
             reference_values_.emplace(DECL_UID(decl), value);
             std::vector<tree> objects;
             std::vector<tree> origins;
-            add_reference_value(value, objects, origins);
+            add_reference_value(value, objects, origins, 0);
             add_new(reference_objects_[DECL_UID(decl)], objects);
             add_new(reference_origins_[DECL_UID(decl)], origins);
             return;
@@ -2563,10 +2563,21 @@ private:
 
     // The objects that the initializer VALUE of a local reference names, and
     // the origins of the borrows that they hold.  The origins of a pointer
-    // value are the objects that it names, so they go into the two sets.
-    void add_reference_value(tree value, std::vector<tree>& objects, std::vector<tree>& origins) {
+    // value are the objects that it names, so they go into the two sets.  The
+    // front end gives a conditional of two lvalues as a conditional of their
+    // addresses, so each arm is an initializer of its own.
+    void add_reference_value(tree value, std::vector<tree>& objects, std::vector<tree>& origins, int depth) {
         tree stripped = strip_conversions(value);
         if (stripped == NULL_TREE || TREE_TYPE(stripped) == NULL_TREE || !POINTER_TYPE_P(TREE_TYPE(stripped))) {
+            return;
+        }
+        if (depth > kEscapeDepth) {
+            objects.push_back(error_mark_node);
+            return;
+        }
+        if (TREE_CODE(stripped) == COND_EXPR) {
+            add_reference_value(TREE_OPERAND(stripped, 1), objects, origins, depth + 1);
+            add_reference_value(TREE_OPERAND(stripped, 2), objects, origins, depth + 1);
             return;
         }
         bool const is_address = TREE_CODE(stripped) == ADDR_EXPR;

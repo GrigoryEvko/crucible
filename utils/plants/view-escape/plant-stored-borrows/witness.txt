@@ -149,7 +149,8 @@ text frame_stores | a body that this call reaches keeps the borrow in that objec
 # closure it is a second name of a capture by reference (100), one of a capture by value
 # (109), and the pointer this as a capture (128).  A call takes the second name of a list
 # and appends the View (118).  A walk that reads only the names of the parameters gives no
-# line of these.  The rule quarantine names each local pointer.
+# line of these.  A name of one of two objects can also give the View, and one of the two is
+# a local (150).  The rule quarantine names each local pointer.
 compile second_names src/second_names.cpp errors=second_names
 flag second_names -freflection
 exit second_names fail
@@ -172,6 +173,8 @@ finding second_names view-escape stored-borrow src/second_names.cpp:109:27 | bor
 finding second_names view-escape stored-borrow src/second_names.cpp:118:34 | borrow of the local local into the parameter out
 finding second_names view-escape stored-borrow src/second_names.cpp:128:36 | borrow of the local local into the object of the member function
 finding second_names view-escape stored-borrow src/second_names.cpp:137:30 | borrow of the local local into the parameter out
+finding second_names lifetime-twin unmarked-store src/second_names.cpp:147:55 | planted::store_a_part_of_one_of_two() parameter 2 into parameter 1
+finding second_names view-escape stored-borrow src/second_names.cpp:150:28 | borrow of the local mine into the parameter out
 
 # In the unit whole_stores a call takes a View of the caller by reference and a View of a
 # local, and a body stores the second one as a whole object: a free function (39), one
@@ -293,7 +296,8 @@ error captures src/captures.cpp:143 | this function stores a borrow of the local
 # gives its object for writing too.  Each store of a View of a local is an error (54 to 90).
 # A name of a structured binding names a part of a local that the walk cannot name.  The name
 # itself stands for the part, so each borrow of it that goes to the caller is an error (112 to
-# 158).  A setter stores a borrow of a local in an object that the caller gave as const:
+# 158).  For one arm of a conditional the walk names the local of that arm (145).
+# A setter stores a borrow of a local in an object that the caller gave as const:
 # through a mutable member (177), a const_cast in the body (182), and one in the callee for an
 # address, which needs no change of a View (187).
 
@@ -337,7 +341,7 @@ finding pointer_names quarantine c-array-object src/pointer_names.cpp:135:15 | r
 finding pointer_names quarantine raw-pointer-object src/pointer_names.cpp:136:21 | at
 finding pointer_names view-escape stored-borrow src/pointer_names.cpp:138:28 | borrow of the local numbers into the parameter out
 finding pointer_names lifetime-twin unmarked-store src/pointer_names.cpp:142:52 | planted::store_a_part_of_one_arm() parameter 2 into parameter 1
-finding pointer_names view-escape stored-borrow src/pointer_names.cpp:145:24 | borrow of the local numbers into the parameter out
+finding pointer_names view-escape stored-borrow src/pointer_names.cpp:145:24 | borrow of the local mine into the parameter out
 finding pointer_names lifetime-twin unmarked-store src/pointer_names.cpp:148:69 | planted::store_a_part_behind_a_pointer_of_the_caller() parameter 2 into parameter 1
 finding pointer_names view-escape stored-borrow src/pointer_names.cpp:152:24 | borrow of the local numbers into the parameter out
 finding pointer_names view-escape escaped-borrow src/pointer_names.cpp:158:25 | borrow of the local numbers

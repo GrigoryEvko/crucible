@@ -93,4 +93,23 @@ struct Arms {
     }
 };
 
+struct Row {
+    Numbers numbers{};
+    View note{};
+};
+
+// A name of one of two objects of the caller gives a part of one of them.  And a View that a
+// local holds names an array of the caller, also when the name of the local is one of two.
+void store_a_part_of_one_of_two(View& out, Row const& given, Row const& other, bool is_first) noexcept {
+    Row const& row = is_first ? given : other;
+    out = row.numbers.view();
+}
+
+void store_a_held_view_of_one_of_two(View& out, Row const& given, bool is_mine) noexcept {
+    Row mine{};
+    mine.note = given.note;
+    Row const& row = is_mine ? mine : given;
+    out = row.note;
+}
+
 }  // namespace planted

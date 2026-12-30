@@ -34,8 +34,9 @@ exit frame_stores pass
 # enough.  The name names a local that ends with the array, or the View names an array of
 # the caller.  A name of a binding over a copy names a part of the copy.  An arm of match
 # stores a View of the caller through the pointer this.  A judge that takes this capture
-# for an object of static storage refuses the arm.  The rule quarantine names each local
-# pointer.
+# for an object of static storage refuses the arm.  A name of one of two objects of the
+# caller gives a part of one of them, and a name of a local or of an object of the caller
+# gives a View that the two hold.  The rule quarantine names each local pointer.
 
 compile second_names src/second_names.cpp
 flag second_names -freflection
@@ -44,6 +45,9 @@ finding second_names quarantine raw-pointer-object src/second_names.cpp:24:22 | 
 finding second_names quarantine raw-pointer-object src/second_names.cpp:34:18 | pointer
 finding second_names quarantine raw-pointer-object src/second_names.cpp:48:17 | pointer
 finding second_names quarantine raw-pointer-object src/second_names.cpp:68:17 | pointer
+finding second_names lifetime-twin unmarked-store src/second_names.cpp:103:55 | planted::store_a_part_of_one_of_two() parameter 2 into parameter 1
+finding second_names lifetime-twin unmarked-store src/second_names.cpp:103:73 | planted::store_a_part_of_one_of_two() parameter 3 into parameter 1
+finding second_names lifetime-twin unmarked-store src/second_names.cpp:108:60 | planted::store_a_held_view_of_one_of_two() parameter 2 into parameter 1
 
 # In the unit whole_stores a call takes a View of the caller by reference and a View of a
 # local, and no body keeps the second one there.  A body compares the two counts, one makes

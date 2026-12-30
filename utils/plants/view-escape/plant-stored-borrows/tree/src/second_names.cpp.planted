@@ -137,4 +137,17 @@ void store_through_an_arrow(Notes& out) noexcept {
     name->first = local.view();
 }
 
+// The View comes from a name of one of two objects.  The class of the two holds a View, so the
+// name stands for the object and for the borrows that the object holds.
+struct Row {
+    Numbers numbers{};
+    View note{};
+};
+
+void store_a_part_of_one_of_two(View& out, Row const& given, bool is_mine) noexcept {
+    Row const mine{};
+    Row const& row = is_mine ? mine : given;
+    out = row.numbers.view();
+}
+
 }  // namespace planted
