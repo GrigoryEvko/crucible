@@ -82,6 +82,26 @@ public:
     }
 };
 
+// A payload of Bytes bytes, for a snapshot whose last word is full, as with 24 bytes, or holds
+// a tail, as with 23 bytes.
+template <std::size_t Bytes>
+struct SizedPayload final {
+    ::fixy::FixedArray<std::uint8_t, Bytes> bytes{};
+};
+
+// The one writer of a snapshot of a sized payload.
+template <std::size_t Bytes>
+class SizedWriter final {
+public:
+    using Payload = SizedPayload<Bytes>;
+    using Snapshot = AtomicSnapshot<Payload, ::foundation::SoleWriterProof<SizedWriter, SnapPublishRole>>;
+
+    // Publishes value into snapshot as its one writer.
+    static void publish(Snapshot& snapshot, Payload const& value) noexcept {
+        snapshot.publish(::foundation::SoleWriterProof<SizedWriter, SnapPublishRole>{}, value);
+    }
+};
+
 // A ring of two lanes of 16 cells each.  The round trip pushes into the lane
 // of the turn and receives the item, so each receive steps the turn.
 // The owner of the ring of lanes of the round trip.  It mints the proof of a
@@ -98,6 +118,37 @@ using TwoLanes = TwoLanesOwner::Ring;
 
 // The allocation capability of the rings and the snapshots of the rows.
 constexpr ::foundation::effects::Alloc kAlloc = ::foundation::effects::testing::test().alloc;
+
+// The rows of a snapshot of a sized payload.  The payloads stand in memory before the loop, so a
+// wait in a row comes from the snapshot, and the turn picks one of two, so no row repeats a value.
+template <std::size_t Bytes>
+[[nodiscard]] bench::Report report_on_a_sized_publish(::fixy::TextView name) {
+    using Writer = SizedWriter<Bytes>;
+    auto box = ::fixy::mint_box<typename Writer::Snapshot>(kAlloc);
+    bench::Report report{};
+    box = ::fixy::with_mut(std::move(box), [name, &report](typename Writer::Snapshot& snapshot) noexcept {
+        ::fixy::FixedArray<typename Writer::Payload, 2> payloads{};
+        bench::do_not_optimize(payloads);
+        std::uint64_t turn = 0;
+        report = bench::run(name, [&] { Writer::publish(snapshot, payloads.at(::fixy::Index<2>::mask(++turn))); });
+    });
+    return report;
+}
+
+template <std::size_t Bytes>
+[[nodiscard]] bench::Report report_on_a_sized_read(::fixy::TextView name) {
+    using Writer = SizedWriter<Bytes>;
+    auto box = ::fixy::mint_box<typename Writer::Snapshot>(kAlloc);
+    bench::Report report{};
+    box = ::fixy::with_mut(std::move(box), [name, &report](typename Writer::Snapshot& snapshot) noexcept {
+        const ::fixy::TestRunnerCtx reader{::foundation::effects::testing::test()};
+        report = bench::run(name, [&] {
+            const auto value = snapshot.load(reader);
+            bench::do_not_optimize(value);
+        });
+    });
+    return report;
+}
 
 // The report of a row on a T of its own, made from args.  The T lives on the
 // heap, and the row runs in the frame with_mut(std::move(box), body) of its
@@ -124,7 +175,7 @@ int main() {
     bench::print("  AtomicSnapshot<uint64> sizeof: {} bytes\n", sizeof(Snap));
     bench::print("\n");
 
-    ::fixy::FixedArray<bench::Report, 11> reports{
+    ::fixy::FixedArray<bench::Report, 15> reports{
         // ── Harness baseline: the cost of one sink ────────────────────
         // Measures the bench-loop overhead: ++i and one sink of i.  The
         // sink is an empty asm statement with no call (the sink of
@@ -280,6 +331,12 @@ int main() {
                 bench::do_not_optimize(v);
             });
         }),
+
+        // ── AtomicSnapshot: a last word with a tail, beside a full one ─
+        report_on_a_sized_publish<23>("atomic_snapshot.publish of 23 bytes"),
+        report_on_a_sized_publish<24>("atomic_snapshot.publish of 24 bytes"),
+        report_on_a_sized_read<23>("atomic_snapshot.load of 23 bytes (uncontended)"),
+        report_on_a_sized_read<24>("atomic_snapshot.load of 24 bytes (uncontended)"),
     };
 
     bench::emit_reports_text(reports.view());
