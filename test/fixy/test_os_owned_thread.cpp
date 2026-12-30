@@ -187,6 +187,20 @@ void test_option_holds_the_owner() {
     CRUCIBLE_FATAL_INVARIANT(has_finished.load_acquire());
 }
 
+// A body that holds a sum by value, such as the Option of a value that the starter may
+// not have, goes into the frame of its thread, and the thread reads it there.
+void test_body_holds_an_option() {
+    reset_cells();
+    auto const asked = ::foundation::core::Option<std::uint32_t>::some(std::uint32_t{7});
+    OwnedThread thread = start_or_end(
+        ::fixy::thread::mint_owned_thread(StarterCtx{eff::testing::bg()}, ThreadOptions{}, [asked]() noexcept {
+            consumed_value.store_release(asked.match([](std::uint32_t value) noexcept { return value; },
+                                                     []() noexcept { return std::uint32_t{0}; }));
+        }));
+    std::move(thread).join();
+    CRUCIBLE_FATAL_INVARIANT(consumed_value.load_acquire() == 7);
+}
+
 // The frame keeps a copy of the name, so the thread takes its name after
 // the options of the call end.
 void test_name_outlives_the_options() {
@@ -536,6 +550,7 @@ int main() {
     test_end_of_the_owner_joins();
     test_move_takes_the_source_first();
     test_option_holds_the_owner();
+    test_body_holds_an_option();
     test_name_outlives_the_options();
     test_refused_start_runs_no_body();
     test_refused_start_gives_back_a_linear_body();

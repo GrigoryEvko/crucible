@@ -451,8 +451,8 @@ struct owned_thread_door {
             }
         }
         ::foundation::os::ForkEpoch const epoch = ::foundation::os::current_fork_epoch();
-        void* const storage = ::foundation::core::detail::take_storage_<typename Frame::state::facts>(alloc);
-        Frame* const frame = ::new(storage) Frame{alloc, static_cast<Body&&>(body), options.name};
+        Frame* const frame = ::new(::foundation::core::detail::take_storage_<typename Frame::state::facts>(alloc))
+            Frame{alloc, static_cast<Body&&>(body), options.name};
         // The owner holds the address of the frame, so the match reads a
         // named Result, and each arm builds the result of the mint.  An arm
         // reaches the body through the frame, so the match takes the value
