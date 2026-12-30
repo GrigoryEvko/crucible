@@ -883,6 +883,12 @@ struct fixy::GrantSet<fixy::concurrent::detail::pipeline_syscall_atoms> final {
 };
 
 namespace fixy::concurrent {
+
+// The start call of a run of a pipeline: a call with no argument that gives
+// nothing and does not throw.  The run lends it and calls it at most one time.
+template <class Call>
+concept StageStartCall = ::foundation::linear::LentNothrowCallTo<void, Call const&>;
+
 namespace detail {
 
 // The CPUs that the calling thread can run on.  A core that the process must
@@ -902,6 +908,11 @@ template <class Ctx>
 
 // The pins of a run whose stages all keep the CPUs of their starter.
 struct NoStagePins final {};
+
+// The start call of a run that tells nobody (run_stages).
+struct NoStartCall final {
+    constexpr void operator()() const noexcept {}
+};
 
 // What a linear pipeline and a graph do after their gate holds.  The two
 // differ in their gate and in the claim that they fold into the row hash, and
@@ -978,16 +989,22 @@ public:
     // stages (ThreadName of fixy/os/ThreadTasks.h).  A stage with an empty
     // name keeps the name of the thread that runs the pipeline.  A run inline
     // starts no thread, so it names none.
-    template <class Ctx>
+    //
+    // The run returns only after each stage ended.  So it makes the start call
+    // one time on its caller, when the thread of each stage has started.  A run
+    // inline makes the call before its first stage, and a run that gives an error
+    // makes none.
+    template <class Ctx, StageStartCall StartCall>
         requires CtxStartsStageThreads<Ctx>
     [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
     run_stages(Ctx const& ctx, thread_names_type const& names,
-               ::foundation::algebra::lattices::AffinityMask const& avoided) && noexcept {
+               ::foundation::algebra::lattices::AffinityMask const& avoided, StartCall const& start_call) && noexcept {
         if (will_run_inline()) {
+            ::foundation::linear::call_lent(start_call);
             std::move(*this).run_inline_(ctx, std::index_sequence_for<Stages...>{});
             return ::foundation::core::Unit{};
         }
-        return std::move(*this).run_threaded_(ctx, names, avoided, std::index_sequence_for<Stages...>{});
+        return std::move(*this).run_threaded_(ctx, names, avoided, start_call, std::index_sequence_for<Stages...>{});
     }
 
     // True when a threaded run on the caller, with no stage on a CPU of
@@ -1119,14 +1136,14 @@ private:
     // the error of a stage thread that did not start, and then no stage ran.
     // The CPUs go back in each case.  A stage that keeps the CPUs of its starter
     // claims none, so a run of such stages reads no mask and no topology.
-    template <class Ctx, std::size_t... Is>
+    template <class Ctx, StageStartCall StartCall, std::size_t... Is>
     [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
     run_threaded_(Ctx const& ctx, thread_names_type const& names,
-                  ::foundation::algebra::lattices::AffinityMask const& avoided,
+                  ::foundation::algebra::lattices::AffinityMask const& avoided, StartCall const& start_call,
                   std::index_sequence<Is...> positions) && noexcept {
         constexpr std::size_t placed = count_placed_before_(sizeof...(Is));
         if constexpr (placed == 0) {
-            return start_stages_(ctx, names, NoStagePins{}, positions);
+            return start_stages_(ctx, names, NoStagePins{}, start_call, positions);
         } else {
             using Placement =
                 ::foundation::core::Record<StageCpuClaim<placed>, ::foundation::core::FixedArray<StagePin, placed>>;
@@ -1145,16 +1162,17 @@ private:
                 });
             auto& [affinity_cpus, pins] = placement;
             ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> started =
-                start_stages_(ctx, names, pins, positions);
+                start_stages_(ctx, names, pins, start_call, positions);
             give_back_stage_cpus(std::move(affinity_cpus));
             return started;
         }
     }
 
-    // Starts the thread of each stage with its frame, and joins the threads.
-    template <class Ctx, class Pins, std::size_t... Is>
+    // Starts the thread of each stage with its frame, makes the start call, and
+    // joins the threads.
+    template <class Ctx, class Pins, StageStartCall StartCall, std::size_t... Is>
     [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-    start_stages_(Ctx const& ctx, thread_names_type const& names, Pins const& pins,
+    start_stages_(Ctx const& ctx, thread_names_type const& names, Pins const& pins, StartCall const& start_call,
                   std::index_sequence<Is...>) noexcept {
         ::foundation::core::Record<stage_frame_<Stages, Ctx>...> frames{
             frame_of_stage_<Is>(stages_.at(::foundation::core::index<Is>()), ctx, pins)...};
@@ -1164,9 +1182,15 @@ private:
             ::fixy::thread::detail::thread_task{::foundation::core::ErasedCall::of<&run_threaded_stage_<Stages, Ctx>>(
                                                     frames.at(::foundation::core::index<Is>())),
                                                 &names.at(::foundation::core::index<Is>())}...};
-        return ::fixy::thread::detail::run_thread_tasks(
-            ::foundation::core::detail::view_of_array_(tasks), ::fixy::thread::ThreadOptions{},
-            ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx));
+        ::foundation::core::View<::fixy::thread::detail::thread_task> const threads =
+            ::foundation::core::detail::view_of_array_(tasks);
+        ::foundation::core::Alloc const alloc =
+            ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx);
+        CRUCIBLE_TRY(started,
+                     ::fixy::thread::detail::start_thread_tasks(threads, ::fixy::thread::ThreadOptions{}, alloc));
+        ::foundation::linear::call_lent(start_call);
+        ::fixy::thread::detail::join_thread_tasks(threads, alloc);
+        return started;
     }
 
     ::foundation::core::Record<Stages...> stages_;
@@ -1255,17 +1279,19 @@ public:
         requires CtxFitsPipeline<RunCtx, Stages...>
     [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
     run(RunCtx const& ctx, thread_names_type const& names = thread_names_type{}) && noexcept {
-        return static_cast<runner_type&&>(*this).run_stages(ctx, names, {});
+        return static_cast<runner_type&&>(*this).run_stages(ctx, names, {}, detail::NoStartCall{});
     }
 
     // As run, and no stage pins to a CPU of avoided: the CPUs of the threads
-    // that feed the run.
-    template <::foundation::effects::IsCtx RunCtx>
+    // that feed the run.  The run makes the start call when the thread of each
+    // stage has started (run_stages).
+    template <::foundation::effects::IsCtx RunCtx, StageStartCall StartCall = detail::NoStartCall>
         requires CtxFitsPipeline<RunCtx, Stages...>
     [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
     run_avoiding(RunCtx const& ctx, ::foundation::algebra::lattices::AffinityMask const& avoided,
-                 thread_names_type const& names = thread_names_type{}) && noexcept {
-        return static_cast<runner_type&&>(*this).run_stages(ctx, names, avoided);
+                 thread_names_type const& names = thread_names_type{},
+                 StartCall const& start_call = StartCall{}) && noexcept {
+        return static_cast<runner_type&&>(*this).run_stages(ctx, names, avoided, start_call);
     }
 
 private:
@@ -1343,16 +1369,18 @@ public:
         requires CtxFitsPipelineDag<RunCtx, graph_type>
     [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
     run(RunCtx const& ctx, thread_names_type const& names = thread_names_type{}) && noexcept {
-        return static_cast<runner_type&&>(*this).run_stages(ctx, names, {});
+        return static_cast<runner_type&&>(*this).run_stages(ctx, names, {}, detail::NoStartCall{});
     }
 
-    // As run, and no stage pins to a CPU of avoided.
-    template <::foundation::effects::IsCtx RunCtx>
+    // As run, and no stage pins to a CPU of avoided.  The run makes the start
+    // call when the thread of each stage has started (run_stages).
+    template <::foundation::effects::IsCtx RunCtx, StageStartCall StartCall = detail::NoStartCall>
         requires CtxFitsPipelineDag<RunCtx, graph_type>
     [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
     run_avoiding(RunCtx const& ctx, ::foundation::algebra::lattices::AffinityMask const& avoided,
-                 thread_names_type const& names = thread_names_type{}) && noexcept {
-        return static_cast<runner_type&&>(*this).run_stages(ctx, names, avoided);
+                 thread_names_type const& names = thread_names_type{},
+                 StartCall const& start_call = StartCall{}) && noexcept {
+        return static_cast<runner_type&&>(*this).run_stages(ctx, names, avoided, start_call);
     }
 
 private:
