@@ -67,6 +67,15 @@
 //     rest begins on the node.  Before the load of the host facts, and with a mask in
 //     the options, Linux and the options choose.
 //
+//     Threads whose data does not fit one L3 cache read it from the memory, and the
+//     links of one L3 group carry less than the links of the host.  So such threads
+//     begin where Linux puts them (ThreadBegin::Anywhere).  The loops and the spawns of
+//     fixy/concurrent/Spawn.h know their bytes, and ParallelismRule chooses for them.
+//     The caller of a door of this header states ThreadOptions::begin itself.  Four
+//     threads that sum an array beside a starter that wrote it, in medians of five runs:
+//     278 us before and 171 us near the starter for 1 MiB, 567 and 439 us for 16 MiB, and
+//     6.2 and 7.6 ms for 256 MiB, on a host with 16 MiB in each L3 cache.
+//
 //     The starter takes the mask of its threads for the time of the starts, because
 //     a new thread takes the mask of the thread that starts it (fixy/os/StarterMask.h).
 //     Then the starter has its own mask again.  Each change of the mask ends the pin
@@ -567,6 +576,14 @@ enum class ThreadPlacement : std::uint8_t {
     OneCpuEach,
 };
 
+// Where the threads of one call begin (the start near the starter).
+enum class ThreadBegin : std::uint8_t {
+    // On the CPUs of the L3 group of the starter.
+    NearStarter,
+    // On the CPU that Linux chooses on the CPUs of the starter.
+    Anywhere,
+};
+
 // The options of each thread of one call (the options).
 struct ThreadOptions {
     std::size_t stack_bytes = default_stack_bytes;
@@ -574,6 +591,9 @@ struct ThreadOptions {
     ThreadName name{};
     ::foundation::algebra::lattices::AffinityMask affinity{};
     ThreadPlacement placement = ThreadPlacement::SharedMask;
+    // No value for a call that leaves the choice to its door: a loop chooses by its bytes,
+    // and each other call begins near its starter.
+    ::foundation::core::Option<ThreadBegin> begin{};
 };
 
 // The place of one thread of a call whose threads talk (the threads that talk).

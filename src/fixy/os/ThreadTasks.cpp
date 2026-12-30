@@ -168,9 +168,12 @@ struct OwnMaskDoor final {
 };
 
 // The CPUs on which the threads of a call with the options begin.  Options with a mask give
-// each thread its CPUs, and the starter then keeps its mask.
+// each thread its CPUs, and ThreadBegin::Anywhere gives the choice to Linux.  The starter
+// then keeps its mask.
 [[nodiscard]] ::foundation::core::Option<BeginCpus> read_begin_cpus_for(ThreadOptions const& options) noexcept {
-    return options.affinity.is_empty() ? read_begin_cpus() : ::foundation::core::none;
+    bool const is_near = options.begin.match(
+        [](ThreadBegin begin) noexcept { return begin == ThreadBegin::NearStarter; }, []() noexcept { return true; });
+    return is_near && options.affinity.is_empty() ? read_begin_cpus() : ::foundation::core::none;
 }
 
 // The task of a new thread.  The thread sets its alternate signal stack in the
