@@ -137,6 +137,7 @@
 #include <foundation/core/CaptureStore.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/DoorGates.h>
+#include <foundation/core/Fatal.h>
 #include <foundation/core/Frame.h>
 #include <foundation/core/Identity.h>
 #include <foundation/core/Record.h>
@@ -211,11 +212,14 @@ concept SpscHeldBrand = ::foundation::brand::IsFreshBrand<Brand> && SpscNamesSid
                      && SpscSideProof<typename Brand::producer_proof> && SpscSideProof<typename Brand::consumer_proof>
                      && !std::is_same_v<typename Brand::producer_proof, typename Brand::consumer_proof>;
 
-// The gate of mint_held_spsc_split: an owner that splits, a held brand, an
-// allocation capability, and arguments that build the owner.
+// The gate of a held split: an owner that splits, and a held brand.
+template <class Owner, class Brand>
+concept CanHoldSpscSplit = SpscSplitOwner<Owner> && SpscHeldBrand<Brand>;
+
+// The gate of the mint of a held split that also builds the owner: an allocation
+// capability, and arguments that build the owner.
 template <class Owner, class Brand, class Marker, class... Args>
-concept CanMintHeldSpscSplit =
-    SpscSplitOwner<Owner> && SpscHeldBrand<Brand> && ::foundation::core::CanMintBox<Owner, Marker, Args...>;
+concept CanMintHeldSpscSplit = CanHoldSpscSplit<Owner, Brand> && ::foundation::core::CanMintBox<Owner, Marker, Args...>;
 
 // The statement of a split (two threads): synchronized{} for a split whose
 // owner two threads can write, and no statement for each other split.
@@ -257,9 +261,9 @@ template <class Owner, class Marker, class... Args, ::foundation::brand::IsBrand
 [[nodiscard]] SpscSplitParts<Owner, ::foundation::brand::undeducible_brand_t<Fresh>>
 mint_spsc_split(Marker allocation, Args&&... args) noexcept;
 
-template <class Owner, class Brand, class Marker, class... Args>
-    requires CanMintHeldSpscSplit<Owner, Brand, Marker, Args...>
-[[nodiscard]] SpscHeldSplit<Owner, Brand> mint_held_spsc_split(Marker allocation, Args&&... args) noexcept;
+template <class Owner, class Brand>
+    requires CanHoldSpscSplit<Owner, Brand>
+[[nodiscard]] SpscHeldSplit<Owner, Brand> mint_held_spsc_split(::foundation::core::Box<Owner>&& owner) noexcept;
 
 }  // namespace fixy::concurrent
 
@@ -268,8 +272,9 @@ namespace foundation::core {
 // The door of the two mints of a split to the door of a Ref (the doors of the
 // owners above foundation/core/Ref.h).  Its one member is private, and the
 // mints of fixy/concurrent/SpscEnds.h are its two friends.  The invariant: a
-// mint lends the owner that it just built in a new Box, with the split brand
-// of the type of the owner, and the split that holds the Box takes the Ref.
+// mint lends the owner in the Box that it built or that its caller gave up, with
+// the split brand of the type of the owner, and the split that holds the Box
+// takes the Ref.
 // So each Ref of the brand names the owner in the Box of its split.  A home
 // owner row of utils/rule-table.txt keeps this definition in this header.
 class SpscSplitRefDoor final : ::foundation::NoObject<SpscSplitRefDoor> {
@@ -277,12 +282,12 @@ class SpscSplitRefDoor final : ::foundation::NoObject<SpscSplitRefDoor> {
         requires ::fixy::concurrent::CanMintSpscSplit<Owner, Marker, Args...>
     friend auto ::fixy::concurrent::mint_spsc_split(Marker allocation, Args&&... args) noexcept
         -> ::fixy::concurrent::SpscSplitParts<Owner, ::foundation::brand::undeducible_brand_t<Fresh>>;
-    template <class Owner, class Brand, class Marker, class... Args>
-        requires ::fixy::concurrent::CanMintHeldSpscSplit<Owner, Brand, Marker, Args...>
-    friend auto ::fixy::concurrent::mint_held_spsc_split(Marker allocation, Args&&... args) noexcept
+    template <class Owner, class Brand>
+        requires ::fixy::concurrent::CanHoldSpscSplit<Owner, Brand>
+    friend auto ::fixy::concurrent::mint_held_spsc_split(::foundation::core::Box<Owner>&& owner) noexcept
         -> ::fixy::concurrent::SpscHeldSplit<Owner, Brand>;
 
-    // The owner in the new Box of a mint, as a Ref of the split brand.
+    // The owner in the Box that a mint gives to its split, as a Ref of the split brand.
     template <::foundation::brand::IsBrand Brand, RefTarget T>
     [[nodiscard]] CRUCIBLE_INLINE static constexpr Ref<T, Brand> lend_(T& object) noexcept {
         return detail::RefDoor::lend<Brand>(object);
@@ -1420,18 +1425,31 @@ mint_spsc_split(Marker allocation, Args&&... args) noexcept {
     return detail::SpscSplitDoor<Owner, ::foundation::brand::undeducible_brand_t<Fresh>>::build(std::move(owner), ref);
 }
 
-// Builds the owner in a Box of the allocation capability and the held split of
-// the held brand that holds it with its two sides (the held split).  It gives
-// no token.  Each end starts with its first state.  The held split comes back
-// as a prvalue, so a holder builds its member in place:
+// The held split of the held brand that holds the owner of a Box with its two sides
+// (the held split).  It gives no token.  Each end starts with its first state.  The
+// held split comes back as a prvalue, so a holder builds its member in place.  A
+// holder that goes on after a refusal of the host builds the Box first
+// (try_mint_box_built of foundation/core/Ref.h), and this mint takes no storage.  A Box
+// that a move emptied ends the process.
+template <class Owner, class Brand>
+    requires CanHoldSpscSplit<Owner, Brand>
+[[nodiscard]] SpscHeldSplit<Owner, Brand> mint_held_spsc_split(::foundation::core::Box<Owner>&& owner) noexcept {
+    // The test runs under each contract semantic, because the next line binds a Ref to the
+    // object.
+    if (!owner.holds_object()) [[unlikely]] {
+        ::foundation::core::fatal("a held split takes a Box that holds its owner, and a move emptied this one");
+    }
+    auto const ref = ::foundation::core::SpscSplitRefDoor::lend_<SpscSplitBrand<Owner>>(*owner);
+    return detail::SpscSplitDoor<Owner, Brand>::build_held(std::move(owner), ref);
+}
+
+// Builds the owner in a Box of the allocation capability, and gives its held split:
 //   SpscHeldSplit<Log, HeldBrand> split_ = mint_held_spsc_split<Log, HeldBrand>(alloc);
 template <class Owner, class Brand, class Marker, class... Args>
     requires CanMintHeldSpscSplit<Owner, Brand, Marker, Args...>
 [[nodiscard]] SpscHeldSplit<Owner, Brand> mint_held_spsc_split(Marker allocation, Args&&... args) noexcept {
-    ::foundation::core::Box<Owner> owner =
-        ::foundation::core::mint_box<Owner>(allocation, static_cast<Args&&>(args)...);
-    auto const ref = ::foundation::core::SpscSplitRefDoor::lend_<SpscSplitBrand<Owner>>(*owner);
-    return detail::SpscSplitDoor<Owner, Brand>::build_held(std::move(owner), ref);
+    return mint_held_spsc_split<Owner, Brand>(
+        ::foundation::core::mint_box<Owner>(allocation, static_cast<Args&&>(args)...));
 }
 
 namespace spsc_ends_witness {

@@ -6514,6 +6514,12 @@ fixy_neg_compile_test(neg_spsc_ends_owner_that_moves
 fixy_neg_compile_test(neg_spsc_ends_held_brand_without_proofs
   "no matching function for call to .mint_held_spsc_split<.*Owner, .*PlainBrand>\\("
   "SpscHeldBrand")
+fixy_neg_compile_test(neg_spsc_ends_held_split_of_a_box_without_proofs
+  "no matching function for call to .mint_held_spsc_split<.*Owner, .*PlainBrand>\\(foundation::core::Box<.*Owner, foundation::core::Alloc>\\)"
+  "SpscHeldBrand")
+fixy_neg_compile_test(neg_spsc_ends_held_split_of_a_named_box
+  "no matching function for call to .mint_held_spsc_split<.*Owner, .*HeldBrand>\\(foundation::core::Box<.*Owner>&\\)"
+  "cannot bind rvalue reference of type .foundation::core::Box<.*Owner>&&. to lvalue of type .foundation::core::Box<.*Owner>.")
 fixy_neg_compile_test(neg_spsc_ends_held_proof_of_the_other_side
   "no matching function for call to .fixy::concurrent::SpscHeldSide<.*Owner, fixy::concurrent::SpscSide::producer, .*ProducerProof>::with_end\\("
   "ConsumerProof")

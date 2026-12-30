@@ -738,6 +738,10 @@ public:
         : split_{::fixy::concurrent::mint_held_spsc_split<CountLog, HeldBrand>(
               ::foundation::effects::testing::test().alloc, capacity)} {}
 
+    // The holder of a log that its caller built in a Box.
+    explicit LogHolder(::fixy::Box<CountLog>&& log) noexcept
+        : split_{::fixy::concurrent::mint_held_spsc_split<CountLog, HeldBrand>(std::move(log))} {}
+
     // Writes items until the log is full, and gives their count.
     [[nodiscard]] std::uint64_t write_all(ProducerProof const& proof) noexcept {
         return split_.producer_side().with_end(proof, [](ProducerEnd<CountLog>& end) noexcept {
@@ -883,7 +887,31 @@ int check_held_split() {
 
     // The consumer side gives a view of the log outside a frame.
     if (holder.write_all(ProofDoor::producer()) != 2 || !holder.has_view_of_the_log()) return 6;
+
+    // A held split of a log that its caller built in a Box.
+    LogHolder boxed{::fixy::mint_box<CountLog>(::foundation::effects::testing::test().alloc, std::uint64_t{3})};
+    if (boxed.write_all(ProofDoor::producer()) != 3 || boxed.held() != 3) return 7;
+    if (boxed.read_each(ProofDoor::consumer()) != 3 || boxed.held() != 0) return 8;
     return 0;
+}
+
+// Splits the Box of two names.  The two names are two parameters, so no rule sees one name.
+void split_two_times(::fixy::Box<CountLog>& first, ::fixy::Box<CountLog>& second) noexcept {
+    LogHolder const holder{std::move(first)};
+    LogHolder const refused{std::move(second)};
+}
+
+// A Box that a move emptied holds no owner, so a held split of it ends the process with
+// its reason.
+void split_of_an_emptied_box_ends_the_process(::fixy::TestRunnerCtx const& test) {
+    ::fixy::check::expect_dies(
+        test,
+        [] noexcept {
+            ::fixy::Box<CountLog> source =
+                ::fixy::mint_box<CountLog>(::foundation::effects::testing::test().alloc, std::uint64_t{2});
+            split_two_times(source, source);
+        },
+        "a held split takes a Box that holds its owner, and a move emptied this one");
 }
 
 // A class that two threads share, which holds a held split of a cell log
@@ -1014,5 +1042,6 @@ int main() {
     token_of_a_second_split_ends_the_process(test);
     foreign_token_on_a_second_thread_ends_the_process(test);
     old_name_of_a_moved_token_ends_the_process(test);
+    split_of_an_emptied_box_ends_the_process(test);
     return 0;
 }
