@@ -96,6 +96,9 @@ from assay.readers import compdb, sarif
 
 OPS_RULE = "header-constexpr-ops"
 STANDALONE_RULE = "header-standalone"
+# The rule header-standalone reads only the exit of a compile.  With each error, the kernel header vmlinux.h gives
+# 95 MB of text, because the plugin refuses each of its fields with no first value.
+FIRST_ERROR_ONLY = "-fmax-errors=1"
 REGISTRY = "utils/registry.txt"
 LIST = "test/layer/header-constexpr-ops.txt"
 NOT_STANDALONE = "test/layer/crucible-not-standalone.txt"
@@ -617,7 +620,7 @@ def standalone_findings(context: BuildContext) -> list[check_report.Finding]:
             index, row = item
             alone = Path(work) / f"alone_{index}.cpp"
             alone.write_text(f"#include <{row.words[0]}>\n", encoding="utf-8")
-            argv = syntax_argv(unit.argv(), [], (unit.file, str(alone)))
+            argv = syntax_argv(unit.argv(), [FIRST_ERROR_ONLY], (unit.file, str(alone)))
             try:
                 return proc.run(proc.Command(argv, timeout_s=proc.TOOL_S, cwd=unit.directory)).exit == 0
             except proc.ToolFailed as problem:
