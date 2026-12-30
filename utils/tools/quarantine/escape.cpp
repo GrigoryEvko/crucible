@@ -84,10 +84,12 @@
 //   of the run is a part of the region, and a run that a door takes from a
 //   region names no region, also at a parameter that CRUCIBLE_LIFETIMEBOUND
 //   marks.  So a constructor that consumes a region keeps its run, as
-//   fixy/SharedRegion.h does.  The rule does not follow the arena of a region,
-//   and the arena can be a local of the same frame.  So the walk of the
-//   returns keeps the region as the origin of its run, and the return of a
-//   run of a local region stays a finding.
+//   fixy/SharedRegion.h does.  In each walk such an owner holds a borrow of the
+//   storage of its run.  mint_owned_region marks its arena, so a region of a
+//   local arena leaves the frame through no return and no store.  A mint with
+//   no mark hides the storage, as mint_foreign_owned_region does.  So the walk
+//   of the returns keeps the region as an origin of its run too, and the return
+//   of a run of a local region stays a finding.
 //
 // Marked owners
 //   A parameter that CRUCIBLE_LIFETIMEBOUND marks states that the result
@@ -556,6 +558,11 @@ bool reaches_borrow(tree type, ReachWalk& walk, int depth, BorrowReach reach) {
         if (is_base_storage_owner(type)) {
             visit_type_arguments(type, read);
             return walk.leave(type, is_held);
+        }
+        // An owner whose run lives outside it, such as a region, names the storage
+        // of another owner, so it holds a borrow of that storage (the runs outside).
+        if (outside_run_core(type) != NULL_TREE) {
+            return walk.leave(type, true);
         }
         // An owner holds its pointers, and a value of each type argument that it
         // owns, so the walk reads those arguments and no member.
@@ -2161,7 +2168,8 @@ public:
     // of the call do.  In the walk of the stores, an owner whose run lives
     // outside it (the runs outside) is no such owner: the run that the call
     // gives names the storage of the run, and the end of the owner ends no
-    // element of it.
+    // element of it.  The walk of the returns keeps it as an origin beside the
+    // storage that the owner borrows.
     bool is_marked_owner_argument(tree callee, int index, tree argument) const {
         tree parameter = DECL_ARGUMENTS(callee);
         for (int position = 0; parameter != NULL_TREE && position < index; ++position) {
@@ -2175,9 +2183,13 @@ public:
             return false;
         }
         tree object_type = TREE_TYPE(TREE_TYPE(stripped));
-        bool const is_run_outside = runs_ == OutsideRuns::read && outside_run_core(object_type) != NULL_TREE;
-        return object_type != NULL_TREE && !is_run_outside
-            && (can_hold_no_borrow(object_type) || owns_storage_of_no_borrow(object_type));
+        if (object_type == NULL_TREE) {
+            return false;
+        }
+        if (outside_run_core(object_type) != NULL_TREE) {
+            return runs_ != OutsideRuns::read;
+        }
+        return can_hold_no_borrow(object_type) || owns_storage_of_no_borrow(object_type);
     }
 
     // The object that an argument by reference names: the operand of an

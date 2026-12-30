@@ -161,6 +161,28 @@ void test_adopt_and_view(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, place == 64);
 }
 
+// A helper gives a region of the arena of its caller, and the mark states that borrow.
+template <class Brand>
+[[nodiscard]] OwnedRegion<std::uint64_t, DataA, Brand>
+region_of(Arena& arena CRUCIBLE_LIFETIMEBOUND, ::fixy::ElementCount count,
+          ::foundation::permissions::Permission<DataA, Brand>&& perm) noexcept {
+    return ::fixy::mint_owned_region<std::uint64_t>(test_alloc_token(), arena, count, std::move(perm));
+}
+template <class Brand>
+void region_of(Arena&& arena, ::fixy::ElementCount count,
+               ::foundation::permissions::Permission<DataA, Brand>&& perm) = delete(CRUCIBLE_ARENA_TEMPORARY_REFUSAL);
+
+// A region that a helper made ends inside the life of its arena, so it is a correct one.
+void test_helper_gives_a_region_of_the_arena_of_its_caller(TestRunnerCtx const& test) {
+    Arena arena = region_arena();
+    auto region = region_of(arena, ::fixy::ElementCount{4}, mint_permission_root<DataA>());
+    std::uint64_t sum = region.size();
+    for (std::uint64_t const element : ::fixy::mint_borrowed(region))
+        sum += element;
+    CRUCIBLE_TEST_ASSERT(test, sum == 4);
+    ::foundation::linear::drop(std::move(region).release());
+}
+
 // Two regions of one arena hold two runs, so no element of one lies in the run
 // of the other, and each element of a fresh run holds the value of T{}.
 void test_two_regions_of_one_arena_share_no_element(TestRunnerCtx const& test) {
@@ -350,6 +372,8 @@ int main() {
     pass(test, "  test_adopt_zero_length: PASSED\n");
     test_adopt_and_view(test);
     pass(test, "  test_adopt_and_view: PASSED\n");
+    test_helper_gives_a_region_of_the_arena_of_its_caller(test);
+    pass(test, "  test_helper_gives_a_region_of_the_arena_of_its_caller: PASSED\n");
     test_two_regions_of_one_arena_share_no_element(test);
     pass(test, "  test_two_regions_of_one_arena_share_no_element: PASSED\n");
     test_region_scope_door_writes_its_storage(test);

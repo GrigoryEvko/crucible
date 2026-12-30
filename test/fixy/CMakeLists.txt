@@ -12837,6 +12837,11 @@ fixy_neg_compile_test(neg_owned_region_two_regions_over_one_buffer
 fixy_neg_compile_test(neg_owned_region_kept_by_a_body
   "use of deleted function .void foundation::core::find_if\\(View<T, Extent>, Predicate\\)"
   "A capture by a reference that is not const holds the value too")
+# A region borrows the storage of its arena, so it does not leave the function that owns
+# the arena.
+fixy_neg_compile_test(neg_owned_region_leaves_the_owner_of_its_arena
+  "neg_owned_region_leaves_the_owner_of_its_arena\\.cpp:1[4-6]:[0-9]+: error: this function gives back a borrow of the local arena, and that object ends with the frame of the function"
+  "a read of the result reads the dead stack frame of the call")
 # The foreign door takes a run of objects, and the token by move.
 fixy_neg_compile_test(neg_foreign_owned_region_of_functions
   "no matching function for call to .mint_foreign_owned_region\\(void \\(\\*\\)\\(\\) noexcept"

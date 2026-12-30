@@ -203,7 +203,9 @@ class SharedRegion;
 // class ABI.  Each other region comes from a region scope door (with_region),
 // which holds its storage for its frame.  The static member adopt on the
 // class is the erased arena door: it takes a permission of the class's own
-// brand, and a class spelled without one is on the erased identity.
+// brand, and a class spelled without one is on the erased identity.  The arena
+// releases the elements at its own end.  So each arena door marks its arena, and
+// a function that owns the arena cannot give a region of it to its caller.
 template <typename T, typename Tag, typename Brand>
     requires std::is_object_v<T>
 [[nodiscard]] constexpr OwnedRegion<T, Tag, Brand>
@@ -213,8 +215,16 @@ mint_foreign_owned_region(T* base, ::foundation::core::ElementCount count,
 template <typename T, typename Arena, typename Tag, typename Brand>
     requires RegionArena<Arena, T>
 [[nodiscard]] OwnedRegion<T, Tag, Brand>
-mint_owned_region(::foundation::effects::Alloc alloc_token, Arena& arena, ::foundation::core::ElementCount count,
+mint_owned_region(::foundation::effects::Alloc alloc_token, Arena& arena CRUCIBLE_LIFETIMEBOUND,
+                  ::foundation::core::ElementCount count,
                   ::foundation::permissions::Permission<Tag, Brand>&& perm) noexcept;
+
+// A temporary arena binds to this overload, so the refusal gives its reason.
+template <typename T, typename Arena, typename Tag, typename Brand>
+    requires std::is_rvalue_reference_v<Arena&&> && RegionArena<Arena, T>
+void mint_owned_region(::foundation::effects::Alloc alloc_token, Arena&& arena, ::foundation::core::ElementCount count,
+                       ::foundation::permissions::Permission<Tag, Brand>&& perm) =
+    delete(CRUCIBLE_ARENA_TEMPORARY_REFUSAL);
 
 // The scope door of a region over the storage of a frame (with_region).  Only
 // it builds the key of the scope mint of a region tag, and it builds a region
@@ -328,11 +338,16 @@ public:
     // spellings cannot drift apart.
     template <typename Arena>
         requires RegionArena<Arena, T>
-    [[nodiscard]] static OwnedRegion adopt(::foundation::effects::Alloc alloc_token, Arena& arena,
-                                           ::foundation::core::ElementCount count,
+    [[nodiscard]] static OwnedRegion adopt(::foundation::effects::Alloc alloc_token,
+                                           Arena& arena CRUCIBLE_LIFETIMEBOUND, ::foundation::core::ElementCount count,
                                            ::foundation::permissions::Permission<Tag, Brand>&& perm) noexcept {
         return ::fixy::mint_owned_region<T>(alloc_token, arena, count, std::move(perm));
     }
+    template <typename Arena>
+        requires std::is_rvalue_reference_v<Arena&&> && RegionArena<Arena, T>
+    static void
+    adopt(::foundation::effects::Alloc alloc_token, Arena&& arena, ::foundation::core::ElementCount count,
+          ::foundation::permissions::Permission<Tag, Brand>&& perm) = delete(CRUCIBLE_ARENA_TEMPORARY_REFUSAL);
 
     // The release door.  The region gives its token back to the caller,
     // and it covers no byte after the call.  The storage stays with its
@@ -444,7 +459,8 @@ mint_foreign_owned_region(T* base, ::foundation::core::ElementCount count,
 template <typename T, typename Arena, typename Tag, typename Brand>
     requires RegionArena<Arena, T>
 [[nodiscard]] OwnedRegion<T, Tag, Brand>
-mint_owned_region(::foundation::effects::Alloc alloc_token, Arena& arena, ::foundation::core::ElementCount count,
+mint_owned_region(::foundation::effects::Alloc alloc_token, Arena& arena CRUCIBLE_LIFETIMEBOUND,
+                  ::foundation::core::ElementCount count,
                   ::foundation::permissions::Permission<Tag, Brand>&& perm) noexcept {
     // The run ends with this call, so the region is the one name of its elements.
     auto run = arena.array(alloc_token, count.raw(), T{});
