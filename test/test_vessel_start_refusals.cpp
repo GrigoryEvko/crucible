@@ -12,7 +12,7 @@
 //   - A Vigil that a mint gives in place cannot give an error, so that mint ends the process with its text.
 
 #include "../vessel/torch/vessel_api.h"
-#include "bounded_wait.h"
+#include "threads_at_rest.h"
 
 #include <crucible/Vigil.h>
 #include <fixy/Core.h>
@@ -22,7 +22,6 @@
 #include <foundation/Quarantine.h>
 #include <foundation/core/Text.h>
 #include <foundation/effects/Effect.h>
-#include <foundation/os/Directory.h>
 #include <foundation/os/File.h>
 
 #include <cstddef>
@@ -145,19 +144,6 @@ void a_lost_pipeline_thread_ends_the_wait() {
     ::fixy::check::pass(kTest, "  a_lost_pipeline_thread_ends_the_wait: PASSED\n");
 }
 
-// The entries of a directory of /proc/self.  Complexity: O(n) in the entries.
-[[nodiscard]] std::uint64_t count_entries(::foundation::os::AbsoluteCText path) noexcept {
-    std::uint64_t entries = 0;
-    auto count = [&entries](::foundation::os::DirectoryEntry const& /*entry*/) noexcept {
-        ++entries;
-        return ::foundation::os::Visit::proceed;
-    };
-    CRUCIBLE_TEST_ASSERT(
-        kTest,
-        ::foundation::os::for_each_entry(kTest.cap().io, kTest.cap().block, kTest.cap().nondet, path, count).is_ok());
-    return entries;
-}
-
 // The text of /proc/self/maps.  The buffer is static, so a read adds no mapping.
 constexpr std::size_t kMapsBytes = std::size_t{4} << 20;
 constinit ::foundation::core::FixedText<kMapsBytes> maps_text{};
@@ -173,7 +159,7 @@ constinit ::foundation::core::FixedText<kMapsBytes> maps_text{};
     return lines;
 }
 
-void refused_creates_leave_nothing_behind() {
+void refused_creates_leave_nothing_behind(crucible::test::ThreadsAtRest const& at_rest) {
     constexpr std::uint32_t kRounds = 20;
     auto const refuse_each_start = [](std::uint32_t rounds) noexcept {
         for (std::uint32_t round = 0; round < rounds; ++round)
@@ -182,14 +168,12 @@ void refused_creates_leave_nothing_behind() {
     };
     // The first creates fill the caches of the C library and of the allocator.
     refuse_each_start(kRounds);
-    std::uint64_t const threads = count_entries("/proc/self/task");
-    std::uint64_t const descriptors = count_entries("/proc/self/fd");
+    at_rest.wait_until_reached();
+    std::uint64_t const descriptors = crucible::test::count_entries("/proc/self/fd");
     std::uint64_t const mappings = count_mappings();
     refuse_each_start(kRounds);
-    CRUCIBLE_TEST_ASSERT(kTest, count_entries("/proc/self/fd") == descriptors);
-    // The kernel can show a thread for some time after its join.
-    bounded_wait::wait_for("the threads of the refused creates end",
-                           [threads]() noexcept { return count_entries("/proc/self/task") == threads; });
+    at_rest.wait_until_reached();
+    CRUCIBLE_TEST_ASSERT(kTest, crucible::test::count_entries("/proc/self/fd") == descriptors);
     // An allocator can map one more range at each time.  A mapping that one of the five refusals leaves behind gives
     // kRounds more.
     std::uint64_t const mappings_after = count_mappings();
@@ -216,10 +200,11 @@ void a_mint_in_place_ends_the_process() {
 }  // namespace
 
 int main() {
+    crucible::test::ThreadsAtRest const at_rest{};
     create_and_destroy();
     a_mint_in_place_ends_the_process();
     each_refused_start_gives_no_vigil();
-    refused_creates_leave_nothing_behind();
+    refused_creates_leave_nothing_behind(at_rest);
     a_lost_pipeline_thread_ends_the_wait();
     ::fixy::check::pass(kTest, "test_vessel_start_refusals: PASSED\n");
     return 0;

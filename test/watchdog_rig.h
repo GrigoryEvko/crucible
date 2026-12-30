@@ -20,14 +20,12 @@
 #include <fixy/os/Fs.h>
 #include <fixy/os/Path.h>
 #include <fixy/os/Process.h>
-#include <fixy/os/ThreadTasks.h>
-#include <foundation/core/Atomic.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/Errno.h>
 
-#include "bounded_wait.h"
 #include "scratch_dir.h"
+#include "threads_at_rest.h"
 
 #include <cstdint>
 #include <utility>
@@ -111,34 +109,9 @@ claim_of(::crucible::warden::RecordingThread thread) noexcept {
     return ::crucible::warden::PreemptionCounter::open(test, roots.ref(), planted.folder());
 }
 
-// The id of a thread that ended, and that the kernel took out of /proc.  A join returns
-// when the thread gave its stack back, and the kernel takes the entry of the thread away
-// after that.  So this waits until the folder of the thread is gone.
+// The id of a thread that ended, and that the kernel took out of /proc.
 [[nodiscard]] inline ::crucible::warden::RecordingThread id_of_an_ended_thread() noexcept {
-    ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
-    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
-    ::fixy::Atomic<::crucible::warden::RecordingThread> cell{::crucible::warden::kNoRecordingThread};
-    bool const is_run = ::fixy::thread::run_joined(bg, ::fixy::thread::ThreadOptions{}, [&cell]() noexcept {
-                            cell.store_release(this_recording_thread());
-                        }).is_ok();
-    CRUCIBLE_TEST_ASSERT(test, is_run);
-    ::crucible::warden::RecordingThread const ended = cell.load_acquire();
-
-    ::fixy::FixedText<64> text{};
-    static_cast<void>(
-        ::fixy::format(text, "/proc/self/task/{}", std::to_underlying(ended)).expect("the path fits its text"));
-    ::fixy::AbsolutePath const path =
-        ::fixy::sanitize_absolute_path(::fixy::mint_tagged<::fixy::tags::source::External>(text.view()))
-            .expect("the path of a thread passes the checks of a path");
-    ::foundation::os::RootSet const roots = ::fixy::fs::mint_test_root_set(test, ::fixy::fs::RootPlan{});
-    bounded_wait::wait_for("the kernel takes the entry of a joined thread out of /proc/self/task", [&test, &roots,
-                                                                                                    &path] {
-        return ::fixy::fs::open_directory_at(test, ::fixy::fs::locate<::fixy::fs::read_root_rights>(roots.ref(), path)
-                                                       .expect("the set holds the root of /proc"))
-                   .err()
-            == ::fixy::some(::foundation::os::Errno::enoent);
-    });
-    return ended;
+    return ::crucible::warden::RecordingThread{std::to_underlying(end_one_thread())};
 }
 
 }  // namespace crucible::test

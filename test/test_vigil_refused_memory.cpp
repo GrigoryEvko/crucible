@@ -20,9 +20,9 @@
 // the process in the heap.  Only the thread of a create counts its requests, because the stage threads of a Vigil take
 // memory at any time.
 
-#include "bounded_wait.h"
 #include "cipher_store_files.h"
 #include "scratch_dir.h"
+#include "threads_at_rest.h"
 
 #include <crucible/Cipher.h>
 #include <crucible/Vigil.h>
@@ -32,7 +32,6 @@
 #include <foundation/Quarantine.h>
 #include <foundation/core/Text.h>
 #include <foundation/effects/Effect.h>
-#include <foundation/os/Directory.h>
 #include <foundation/os/File.h>
 #include <foundation/os/PageSource.h>
 
@@ -403,19 +402,6 @@ void a_refused_open_past_a_damage_keeps_each_record() {
     ::fixy::check::pass(kTest, "  a_refused_open_past_a_damage_keeps_each_record: PASSED for {} requests\n", refusals);
 }
 
-// The entries of a directory of /proc/self.  Complexity: O(n) in the entries.
-[[nodiscard]] std::uint64_t count_entries(::foundation::os::AbsoluteCText path) noexcept {
-    std::uint64_t entries = 0;
-    auto count = [&entries](::foundation::os::DirectoryEntry const& /*entry*/) noexcept {
-        ++entries;
-        return ::foundation::os::Visit::proceed;
-    };
-    CRUCIBLE_TEST_ASSERT(
-        kTest,
-        ::foundation::os::for_each_entry(kTest.cap().io, kTest.cap().block, kTest.cap().nondet, path, count).is_ok());
-    return entries;
-}
-
 // The bytes that the process maps: the first field of /proc/self/statm, in pages.  The kernel merges two mappings that
 // touch, so a count of the mappings hides a lost one, and the bytes do not.
 [[nodiscard]] std::uint64_t count_mapped_bytes() noexcept {
@@ -430,15 +416,13 @@ void a_refused_open_past_a_damage_keeps_each_record() {
     return pages * ::foundation::os::host_page_bytes().raw();
 }
 
-void refused_creates_leave_nothing_behind() {
+void refused_creates_leave_nothing_behind(crucible::test::ThreadsAtRest const& at_rest) {
     constexpr std::uint32_t kRounds = 20;
-    std::uint64_t const threads = count_entries("/proc/self/task");
+    at_rest.wait_until_reached();
     std::uint64_t const bytes = count_mapped_bytes();
     for (std::uint32_t round = 0; round < kRounds; ++round)
         refuse_each_request();
-    // The kernel can show a thread for some time after its join.
-    bounded_wait::wait_for("the threads of the creates end",
-                           [threads]() noexcept { return count_entries("/proc/self/task") == threads; });
+    at_rest.wait_until_reached();
     // The smallest map that one refusal can lose is a ring, and a loss in one place of the create gives kRounds of them.
     // The heap of a sanitizer keeps ended blocks for some time, which are less than that.
     std::uint64_t const bytes_after = count_mapped_bytes();
@@ -505,12 +489,13 @@ void a_refused_watchdog_ends_the_process_with_its_text() {
 }  // namespace
 
 int main() {
+    crucible::test::ThreadsAtRest const at_rest{};
     refused_pages_of_the_ring_give_no_memory();
     refused_host_facts_give_no_memory();
     each_refused_request_has_its_outcome();
     a_refused_store_gives_no_memory();
     a_refused_open_past_a_damage_keeps_each_record();
-    refused_creates_leave_nothing_behind();
+    refused_creates_leave_nothing_behind(at_rest);
     a_mint_in_place_ends_the_process();
     a_refused_watchdog_ends_the_process_with_its_text();
     ::fixy::check::pass(kTest, "test_vigil_refused_memory: PASSED\n");
