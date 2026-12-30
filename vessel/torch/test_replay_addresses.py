@@ -9,7 +9,7 @@ nothing: NOT_REPLAYING while the Vigil records, and REFUSED for a block that
 breaks its rule.  Python raises CrucibleNotReplayingError and ValueError for
 them.
 
-The check runs in a child process, because the defect that it finds ends the
+Each check runs in a child process, because the defect that it finds ends the
 process:
 
     record    op_addresses of a session that records raises
@@ -22,6 +22,11 @@ process:
               block, its read raises CrucibleWrongThreadError, and the
               thread that holds the Vigil reads its own addresses again.
               The session replays on
+    storage   the first read of a replay takes the block of the pool.  With no
+              room for it in the address space, op_addresses raises
+              CrucibleNoMemoryError, and the session replays on with the
+              values of an eager run.  With room again, the next read gives
+              the addresses
 
 Usage:
     python test_replay_addresses.py
@@ -53,7 +58,10 @@ REFUSED_ERROR = "ValueError"
 # The name of the error of a read on a thread that does not hold the Vigil.
 WRONG_THREAD_ERROR = "CrucibleWrongThreadError"
 
-# The child prints the name of the class of each error, so that it runs on a
+# The name of the error of a read for whose pool the host has no memory.
+NO_MEMORY_ERROR = "CrucibleNoMemoryError"
+
+# Each child prints the name of the class of each error, so that it runs on a
 # module with no such class too.  The loop flushes after each iteration, so its
 # replay does not depend on the speed of the background thread.
 RECORD = """
@@ -136,6 +144,55 @@ with CrucibleNative() as ctx:
 print("the child ended", flush=True)
 """
 
+# Each tensor of the loop has 32 MiB, so the pool is past the room of 8 MiB that
+# the child leaves for one read.  The limit stands for the read alone: the kernels of
+# the loop take their own blocks.
+STORAGE = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import resource
+import torch
+torch.set_num_threads(1)
+torch.set_num_interop_threads(1)
+from crucible_native import CrucibleNative
+
+def mapped_bytes():
+    with open("/proc/self/statm", encoding="ascii") as statm:
+        return int(statm.read().split()[0]) * resource.getpagesize()
+
+def error_of(call):
+    try:
+        call()
+    except Exception as error:
+        return type(error).__name__
+    return "no error"
+
+source = torch.ones(1 << 23)
+eager = torch.relu(source * 2.0 + 1.0)
+with CrucibleNative() as ctx:
+    vessel = ctx._live_vessel()
+    for _ in range(32):
+        torch.relu(source * 2.0 + 1.0)
+        ctx.flush()
+        if ctx.is_compiled():
+            break
+    print(f"the session replays: {ctx.is_compiled()}", flush=True)
+    torch.relu(source * 2.0 + 1.0)
+    scaled = source * 2.0
+    soft, hard = resource.getrlimit(resource.RLIMIT_AS)
+    resource.setrlimit(resource.RLIMIT_AS, (mapped_bytes() + (8 << 20), hard))
+    refused = error_of(lambda: vessel.op_addresses(ctx._handle))
+    resource.setrlimit(resource.RLIMIT_AS, (soft, hard))
+    print(f"a read with no room for the pool: {refused}", flush=True)
+    result = torch.relu(scaled + 1.0)
+    print(f"the session replays after the refusal: {ctx.is_compiled()}", flush=True)
+    source * 2.0
+    addresses = vessel.op_addresses(ctx._handle)
+    print(f"a read with room gives the addresses: {ctx.is_compiled() and all(addresses.outputs)}", flush=True)
+print(f"the replay gives the values of the eager run: {torch.equal(result, eager)}", flush=True)
+print("the child ended", flush=True)
+"""
+
 
 def run_child(code: str) -> subprocess.CompletedProcess[str] | None:
     """Run CODE in a child interpreter with the vessel directory, and give its result, or None after a timeout."""
@@ -147,27 +204,38 @@ def run_child(code: str) -> subprocess.CompletedProcess[str] | None:
         return None
 
 
-def main() -> int:
-    """Run the check and report."""
-    problems: list[str] = []
-    child = run_child(RECORD)
+def check_child(name: str, code: str, markers: tuple[str, ...]) -> list[str]:
+    """Run CODE in a child, and give a line for each marker that it does not print and for a bad end."""
+    child = run_child(code)
     if child is None:
-        problems.append(f"record: the child did not end in {CHILD_SECONDS} s")
-    else:
-        if child.returncode != 0:
-            problems.append(f"record: the child ends with {child.returncode}: {child.stderr[-2000:]!r}")
-        for marker in (f"op_addresses while the Vigil records: {NOT_REPLAYING_ERROR}",
-                       "the session replays after the refusals: True",
-                       "the op has inputs and outputs: True",
-                       "a capacity of 0 gives the counts: True",
-                       f"a null array with a capacity of 1: {REFUSED_ERROR}",
-                       "the other thread has its own block: True",
-                       f"the read of the other thread: {WRONG_THREAD_ERROR}",
-                       "the arrays of this thread hold its addresses: True",
-                       "this thread reads its own addresses again: True",
-                       "the session replays after the reads: True", "the child ended"):
-            if marker not in child.stdout:
-                problems.append(f"record: the child does not print {marker!r}: {child.stdout!r}")
+        return [f"{name}: the child did not end in {CHILD_SECONDS} s"]
+    problems: list[str] = []
+    if child.returncode != 0:
+        problems.append(f"{name}: the child ends with {child.returncode}: {child.stderr[-2000:]!r}")
+    problems.extend(f"{name}: the child does not print {marker!r}: {child.stdout!r}"
+                    for marker in markers if marker not in child.stdout)
+    return problems
+
+
+def main() -> int:
+    """Run each check and report."""
+    problems = check_child("record", RECORD,
+                           (f"op_addresses while the Vigil records: {NOT_REPLAYING_ERROR}",
+                            "the session replays after the refusals: True",
+                            "the op has inputs and outputs: True",
+                            "a capacity of 0 gives the counts: True",
+                            f"a null array with a capacity of 1: {REFUSED_ERROR}",
+                            "the other thread has its own block: True",
+                            f"the read of the other thread: {WRONG_THREAD_ERROR}",
+                            "the arrays of this thread hold its addresses: True",
+                            "this thread reads its own addresses again: True",
+                            "the session replays after the reads: True", "the child ended"))
+    problems += check_child("storage", STORAGE,
+                            ("the session replays: True",
+                             f"a read with no room for the pool: {NO_MEMORY_ERROR}",
+                             "the session replays after the refusal: True",
+                             "a read with room gives the addresses: True",
+                             "the replay gives the values of the eager run: True", "the child ended"))
     for line in problems:
         print(f"  FAIL: {line}")
     if problems:

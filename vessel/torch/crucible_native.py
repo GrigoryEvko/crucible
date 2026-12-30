@@ -1819,7 +1819,8 @@ class HandleStatus(enum.IntEnum):
     FOREIGN_ERROR = 7
     # The host refused a thread of the background pipeline, so the create makes no Vigil.
     NO_THREAD = 8
-    # The host refused the memory of the ring, of the Vigil or of one of its tables, so the create makes no Vigil.
+    # The host refused memory: that of the ring, of the Vigil or of one of its tables, so the create makes no Vigil, or
+    # that of the pool of the active region, so op_addresses has no address and the replay goes on.
     NO_MEMORY = 9
 
 
@@ -1896,14 +1897,16 @@ class CrucibleNoThreadError(RuntimeError):
 
 
 class CrucibleNoMemoryError(MemoryError):
-    """The host refused memory of a session, so no session starts.
+    """The host refused memory of a session, so the call changed nothing.
 
-    The process is at a limit of its address space, of its mappings or of the committed memory of the host.  The
-    program goes on with no session, and a later session can start.
+    The process is at a limit of its address space, of its mappings or of the committed memory of the host.  An open
+    then starts no session, the program goes on, and a later session can start.  A read of the addresses of the replay
+    then gives none, the session replays on, and a later read asks the host again.
 
-    The error covers the ring, the Vigil with its tables, the scratch of its build stage, and the probe of the host in the
-    first open.  Other refused memory still ends the process: the address space of the metadata log, the store of a
-    configured root, and each take of a stage thread after its start.  So a process near its limit can end in an open.
+    The error covers the ring, the Vigil with its tables, the scratch of its build stage, the probe of the host in the
+    first open, and the pool of a region.  Other refused memory still ends the process: the address space of the
+    metadata log, the store of a configured root, and each take of a stage thread after its start.  So a process near
+    its limit can end in an open.
     """
 
 
@@ -1924,7 +1927,8 @@ def check_handle_status(status: int, entry: str) -> None:
         CrucibleHandleError: A subclass for STALE, WRONG_THREAD, BUSY and FULL
         CrucibleNotReplayingError: For NOT_REPLAYING, from a read of an address of the replay while the Vigil records
         CrucibleNoThreadError: For NO_THREAD, from a create for which the host refused a thread
-        CrucibleNoMemoryError: For NO_MEMORY, from a create for which the host refused memory
+        CrucibleNoMemoryError: For NO_MEMORY, from a create or a read of the addresses for which the host refused
+            memory
         ValueError: For REFUSED, which names an argument other than the handle, and for a status that HandleStatus
             does not name
     """
@@ -1949,7 +1953,7 @@ def check_handle_status(status: int, entry: str) -> None:
                                     f"pipeline.  Raise the limit of the threads of the user (ulimit -u), the limit of "
                                     f"the control group (pids.max) or vm.max_map_count, or end other threads")
     if named == HandleStatus.NO_MEMORY:
-        raise CrucibleNoMemoryError(f"{entry} started no session, because the host refused its memory.  Raise the "
+        raise CrucibleNoMemoryError(f"{entry} changed nothing, because the host refused its memory.  Raise the "
                                     f"limit of the address space (ulimit -v), vm.max_map_count or the limit of the "
                                     f"committed memory (vm.overcommit_memory), or give memory of the process back")
     raise _HANDLE_ERRORS[named](f"{entry} refused the handle of the Vigil: {named.name}")
@@ -3227,6 +3231,7 @@ class _VesselLib:
 
         Raises:
             CrucibleNotReplayingError: If the Vigil records, so it has no address
+            CrucibleNoMemoryError: If the host refuses the pool, which the first call of a replay takes
             CrucibleHandleError: If the library refuses the handle (check_handle_status)
             ValueError: If no op matched since the start of the replay
         """
