@@ -1,5 +1,6 @@
 #pragma once
 
+#include <crucible/perf/CountRange.h>
 #include <crucible/perf/CounterDelta.h>
 #include <crucible/perf/GlobalId.h>
 #include <crucible/perf/LoadOptions.h>
@@ -10,6 +11,7 @@
 #include <fixy/os/OwnedMmap.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Row.h>
+#include <foundation/os/Errno.h>
 #include <foundation/os/RootSet.h>
 
 #include <cstddef>
@@ -54,6 +56,18 @@ public:
 
     [[nodiscard]] Snapshot snapshot() const noexcept;
 
+    // The calls that ended since older, a snapshot of this facade, and that began after the
+    // load.  The range starts at the ones that the programs counted.  It ends at these with
+    // each call that a skipped run or a lost start can have hidden since the load
+    // (crucible/perf/CountRange.h).  The read makes one bpf system call for each program, and
+    // a moved-from facade gives ebadf.
+    template <::foundation::effects::IsCtx Ctx>
+        requires CtxMayReadSkippedRuns<Ctx>
+    [[nodiscard]] ::fixy::Result<CountRange, ::foundation::os::Errno>
+    count_since(Ctx const& ctx, Snapshot const& older) const noexcept {
+        return count_since_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::bpf>(ctx), older.total_syscalls);
+    }
+
     // Reading the count is one load of the mapped counter.  It makes no
     // system call, so a read adds nothing to the count.
     [[nodiscard]] uint64_t total_syscalls() const noexcept;
@@ -72,8 +86,9 @@ public:
     // `write_idx - 1`, and its slot is that ticket masked to the capacity.
     [[nodiscard]] uint64_t timeline_write_index() const noexcept;
 
-    // The count of the claims whose write dropped.  A count that grows
-    // with each lap of the ring shows a slot that a program never left.
+    // The count of the claims whose write dropped, and of the calls whose
+    // start found no room.  A count that grows with each lap of the ring
+    // shows a slot that a program never left.
     [[nodiscard]] uint64_t timeline_dropped() const noexcept;
 
     [[nodiscard]] ::fixy::Refined<::fixy::bounded_above<8>, std::size_t> attached_programs() const noexcept;
@@ -98,6 +113,9 @@ private:
     using OwnerKey = ::foundation::core::box_owner_key<SyscallLatency>;
     struct State;
     explicit SyscallLatency(::fixy::Box<State> state) noexcept;
+
+    [[nodiscard]] ::fixy::Result<CountRange, ::foundation::os::Errno> count_since_(SkippedRunsKey key,
+                                                                                   uint64_t older) const noexcept;
 
     // A moved-from facade holds no state.  Each constructor sets the member,
     // so it has no default initializer: one here would end a Box in each unit

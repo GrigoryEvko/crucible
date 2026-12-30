@@ -72,6 +72,11 @@ uint64_t LockContention::timeline_dropped() const noexcept { return detail::ring
     return detail::attach_failures(state_);
 }
 
+::fixy::Result<CountRange, ::foundation::os::Errno> LockContention::count_since_(SkippedRunsKey key,
+                                                                                 uint64_t older) const noexcept {
+    return detail::ring_count_since(state_, key, older);
+}
+
 LockContention::Snapshot LockContention::snapshot() const noexcept {
     return Snapshot{
         .wait_count = wait_count(),

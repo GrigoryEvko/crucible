@@ -39,7 +39,6 @@
 #include <fixy/os/Futex.h>
 #include <fixy/os/OwnedThread.h>
 #include <fixy/os/Process.h>
-#include <fixy/os/Sched.h>
 #include <fixy/os/SignalTesting.h>
 #include <fixy/os/Socket.h>
 #include <fixy/os/ThreadTasks.h>
@@ -52,6 +51,7 @@
 #include "bpf_embedded_objects.h"
 #include "bpf_object_model.h"
 #include "counted_faults.h"
+#include "event_storm.h"
 #include "perf_capabilities.h"
 #include "sense_hub_rig.h"
 #include "tcp_socket.h"
@@ -88,10 +88,12 @@ using crucible::test::expect_made;
 using crucible::test::has_form;
 using crucible::test::kMostEventsOfAWait;
 using crucible::test::kStartup;
+using crucible::test::kStormThreads;
 using crucible::test::kTest;
 using crucible::test::load_hub;
 using crucible::test::Made;
 using crucible::test::skipped_of;
+using crucible::test::StormCpus;
 using crucible::test::WatchedCountTag;
 
 namespace perf = crucible::perf::detail;
@@ -398,37 +400,9 @@ void test_a_hub_follows_the_open_sockets(SenseHub const& hub) noexcept {
     CRUCIBLE_TEST_ASSERT(kTest, at_the_end <= skipped);
 }
 
-// The threads of a storm.
-constexpr std::size_t kStormThreads = 8;
-
-// The CPUs of the threads of a storm.
-enum class StormCpus : std::uint8_t {
-    // All threads share one CPU.  So the scheduler takes it from a thread at each place of
-    // a call, also inside of a program that runs with preemption on.
-    one = 1,
-    // Each thread runs where the scheduler puts it.  So some programs write the same
-    // counter at one time.
-    each,
-};
-
 // Each of kStormThreads threads makes calls events of the kind events on cpus.
-void make_storm(Events events, std::uint64_t calls, StormCpus cpus) noexcept {
-    ::fixy::BgLoadCtx const background{::foundation::effects::testing::bg()};
-    ::fixy::thread::ThreadOptions options{};
-    if (cpus == StormCpus::one) {
-        ::fixy::CpuIndex const cpu = ::fixy::sched::read_current_cpu(kTest).expect("the kernel gives the current CPU");
-        options.affinity = ::foundation::algebra::lattices::mask_of_cpu(cpu).expect("the CPU has a mask");
-    }
-    ::fixy::FixedList<::fixy::thread::OwnedThread, kStormThreads> threads{};
-    for (std::size_t made = 0; made < kStormThreads; ++made) {
-        ::fixy::thread::OwnedThread thread =
-            ::fixy::thread::mint_owned_thread(background, options, [events, calls]() noexcept {
-                for (std::uint64_t call = 0; call < calls; ++call)
-                    make_event(events);
-            }).expect("the thread starts");
-        CRUCIBLE_TEST_ASSERT(kTest, threads.append(std::move(thread)).is_ok());
-    }
-    // The end of the list joins each thread.
+void make_storm_of(Events events, std::uint64_t calls, StormCpus cpus) noexcept {
+    crucible::test::make_storm(calls, cpus, [events]() noexcept { make_event(events); });
 }
 
 // No hub loses a call in silence when threads share a CPU.  The join of a thread can wait
@@ -438,7 +412,7 @@ void test_a_storm_loses_no_call_in_silence(SenseHub const& hub) noexcept {
     constexpr std::uint64_t kCalls = 4000;
     constexpr std::uint64_t kMade = kStormThreads * kCalls;
     HubWindow const window =
-        count_over(hub, []() noexcept { make_storm(Events::futex_waits, kCalls, StormCpus::one); });
+        count_over(hub, []() noexcept { make_storm_of(Events::futex_waits, kCalls, StormCpus::one); });
     expect_made("a storm of waits", hub, window,
                 Made{crucible::perf::FUTEX_WAIT_COUNT, kMade, kMade + kMostEventsOfAWait});
     expect_made("threads of the storm", hub, window,
@@ -452,7 +426,8 @@ void test_a_storm_loses_no_call_in_silence(SenseHub const& hub) noexcept {
 void test_a_storm_keeps_a_gauge(SenseHub const& hub, Events events, std::uint64_t calls, Idx gauge,
                                 HubGroup group) noexcept {
     for (StormCpus const cpus : ::fixy::FixedArray<StormCpus, 2>{StormCpus::each, StormCpus::one}) {
-        HubWindow const window = count_over(hub, [events, calls, cpus]() noexcept { make_storm(events, calls, cpus); });
+        HubWindow const window =
+            count_over(hub, [events, calls, cpus]() noexcept { make_storm_of(events, calls, cpus); });
         std::uint64_t const skipped = skipped_of(window.skipped_since_load, group);
         ::fixy::report(::fixy::Sink::Out, "  the gauge {} is {} after a storm of {}, with {} skipped runs\n",
                        std::uint32_t{gauge}, window.end[gauge], kStormThreads * calls, skipped);

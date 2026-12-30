@@ -76,7 +76,7 @@ int handle_futex_enter(struct trace_event_raw_sys_enter* ctx) {
         .ts = bpf_ktime_get_ns(),
         .stack_id = sid >= 0 ? sid : -1,
     };
-    bpf_map_update_elem(&wait_start, &tid, &info, BPF_ANY);
+    if (bpf_map_update_elem(&wait_start, &tid, &info, BPF_ANY) != 0) count_lost_start(&lock_timeline);
 
     return 0;
 }

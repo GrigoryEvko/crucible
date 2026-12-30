@@ -95,7 +95,7 @@ struct LoadThreads final {
 // The end of the second step, after the attach and the mapping: the programs that the kernel
 // lacks, and the calls in progress.  False means that no program of a traced or a probed
 // function runs, and the reason is already reported.
-[[nodiscard]] bool settle_attached_hub(HubState& state, HubReports reports, HubWindowKey key,
+[[nodiscard]] bool settle_attached_hub(HubState& state, HubReports reports, SkippedRunsKey key,
                                        ::foundation::effects::cap::IO io, ::foundation::effects::cap::Block block,
                                        ::foundation::effects::cap::Nondet nondet, LoadThreads own) noexcept;
 

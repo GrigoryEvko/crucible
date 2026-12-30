@@ -63,7 +63,7 @@ int handle_sys_enter_btf(u64* ctx) {
         .ts = bpf_ktime_get_ns(),
         .nr = (__u32)syscall_id,
     };
-    bpf_map_update_elem(&syscall_start, &tid, &val, BPF_ANY);
+    if (bpf_map_update_elem(&syscall_start, &tid, &val, BPF_ANY) != 0) count_lost_start(&syscall_timeline);
 
     return 0;
 }

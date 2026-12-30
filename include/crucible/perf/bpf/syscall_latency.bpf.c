@@ -51,7 +51,7 @@ int handle_sys_enter(struct trace_event_raw_sys_enter* ctx) {
         .ts = bpf_ktime_get_ns(),
         .nr = (__u32)ctx->id,
     };
-    bpf_map_update_elem(&syscall_start, &tid, &val, BPF_ANY);
+    if (bpf_map_update_elem(&syscall_start, &tid, &val, BPF_ANY) != 0) count_lost_start(&syscall_timeline);
 
     return 0;
 }

@@ -178,7 +178,7 @@ void add_skipped(SkippedRuns& skipped, detail::HubGroupRange groups, uint64_t co
 
 // The skipped runs of each group since the load.
 [[nodiscard]] ::fixy::Result<SkippedRuns, ::foundation::os::Errno>
-read_skipped(HubState const& state, HubWindowKey key, ::foundation::effects::cap::IO io,
+read_skipped(HubState const& state, SkippedRunsKey key, ::foundation::effects::cap::IO io,
              ::foundation::effects::cap::Block block) noexcept {
     SkippedRuns skipped = state.missing;
     CRUCIBLE_TRY(_,
@@ -192,7 +192,7 @@ read_skipped(HubState const& state, HubWindowKey key, ::foundation::effects::cap
 
 // The runs of the programs for the file calls that the kernel skipped, or zero when it does
 // not tell them.
-[[nodiscard]] uint64_t count_skipped_file_runs(HubState const& state, HubWindowKey key) noexcept {
+[[nodiscard]] uint64_t count_skipped_file_runs(HubState const& state, SkippedRunsKey key) noexcept {
     uint64_t skipped = 0;
     bool const is_told = state.object
                              .visit_skipped_runs(key,
@@ -210,7 +210,7 @@ constexpr ::fixy::TextView kSwitchIsOff = "count no call, because kernel.ftrace_
 // Why the programs of many functions of state do not run at a read of this thread, or no
 // value when they do.  The kernel skips the run of a program that is busy on its CPU, and a
 // skipped run also proves that the kernel calls the programs.
-[[nodiscard]] ::fixy::Option<::fixy::TextView> find_silence(HubState const& state, HubWindowKey key,
+[[nodiscard]] ::fixy::Option<::fixy::TextView> find_silence(HubState const& state, SkippedRunsKey key,
                                                             ::foundation::effects::cap::IO io,
                                                             ::foundation::effects::cap::Block block) noexcept {
     uint64_t const skipped = count_skipped_file_runs(state, key);
@@ -336,7 +336,7 @@ detail::LoadSpec detail::spec_of_hub(LoadReports reports, SystemCallForm calls) 
     };
 }
 
-bool detail::settle_attached_hub(HubState& state, HubReports reports, HubWindowKey key,
+bool detail::settle_attached_hub(HubState& state, HubReports reports, SkippedRunsKey key,
                                  ::foundation::effects::cap::IO io, ::foundation::effects::cap::Block block,
                                  ::foundation::effects::cap::Nondet nondet, LoadThreads own) noexcept {
     state.rows = count_written_rows(io, block);
@@ -405,8 +405,8 @@ uint64_t SenseHub::read_counter(Idx counter, ::foundation::effects::cap::Nondet 
 // read of the page faults is the last one here and the first one there, so the window holds
 // no fault of the calls of its own ends.
 ::fixy::Result<HubWindowStart, ::foundation::os::Errno>
-SenseHub::begin_window_(HubWindowKey key, ::fixy::process::PageFaultsKey faults_key, ::foundation::effects::cap::IO io,
-                        ::foundation::effects::cap::Block block) const noexcept {
+SenseHub::begin_window_(SkippedRunsKey key, ::fixy::process::PageFaultsKey faults_key,
+                        ::foundation::effects::cap::IO io, ::foundation::effects::cap::Block block) const noexcept {
     using Start = ::fixy::Result<HubWindowStart, ::foundation::os::Errno>;
     return detail::read_held(state_, Start{::fixy::err(::foundation::os::Errno::ebadf)},
                              [key, faults_key, io, block](State const& state) noexcept -> Start {
@@ -419,7 +419,7 @@ SenseHub::begin_window_(HubWindowKey key, ::fixy::process::PageFaultsKey faults_
 }
 
 ::fixy::Result<HubWindow, ::foundation::os::Errno>
-SenseHub::end_window_(HubWindowKey key, ::fixy::process::PageFaultsKey faults_key, ::foundation::effects::cap::IO io,
+SenseHub::end_window_(SkippedRunsKey key, ::fixy::process::PageFaultsKey faults_key, ::foundation::effects::cap::IO io,
                       ::foundation::effects::cap::Block block, HubWindowStart const& start) const noexcept {
     using Window = ::fixy::Result<HubWindow, ::foundation::os::Errno>;
     return detail::read_held(state_, Window{::fixy::err(::foundation::os::Errno::ebadf)},

@@ -37,8 +37,9 @@ struct TimelineSchedEvent {
     uint64_t commit = 0;  // the ticket of the write
 };
 
-// write_idx counts each claim of a slot, and dropped counts the claims whose
-// write dropped (the ring ticket of fixy/os/OwnedMmap.h).
+// write_idx counts each claim of a slot.  dropped counts the claims whose
+// write dropped (the ring ticket of fixy/os/OwnedMmap.h), and the events whose
+// start found no room.
 struct TimelineHeader {
     uint64_t write_idx = 0;
     uint64_t dropped = 0;

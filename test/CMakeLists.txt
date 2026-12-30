@@ -1157,7 +1157,11 @@ if(CRUCIBLE_HAVE_BPF)
   # The start and the end of the sense hub on a thread give the hub of a load, and
   # they leave no program.
   crucible_test(test_bpf_hub_handles)
-  set(_bpf_load_tests test_bpf_load test_bpf_watched_process test_bpf_hub_calls test_bpf_hub_handles)
+  # The range of each sense of the system calls holds a storm of events on one CPU,
+  # where the kernel skips many runs of its programs.
+  crucible_test(test_bpf_ring_ranges)
+  set(_bpf_load_tests test_bpf_load test_bpf_watched_process test_bpf_hub_calls test_bpf_hub_handles
+    test_bpf_ring_ranges)
   foreach(_bpf_rights network steal_time)
     crucible_part_test(test_bpf_load_${_bpf_rights} test_bpf_load ${_bpf_rights})
     list(APPEND _bpf_load_tests test_bpf_load_${_bpf_rights})

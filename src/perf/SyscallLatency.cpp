@@ -73,6 +73,11 @@ uint64_t SyscallLatency::timeline_dropped() const noexcept { return detail::ring
     return detail::attach_failures(state_);
 }
 
+::fixy::Result<CountRange, ::foundation::os::Errno> SyscallLatency::count_since_(SkippedRunsKey key,
+                                                                                 uint64_t older) const noexcept {
+    return detail::ring_count_since(state_, key, older);
+}
+
 SyscallLatency::Snapshot SyscallLatency::snapshot() const noexcept {
     return Snapshot{
         .total_syscalls = total_syscalls(),

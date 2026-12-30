@@ -97,8 +97,9 @@ struct timeline_lock_event {
 };
 
 /*
- * write_idx counts each claim of a slot, and dropped counts the claims whose
- * write dropped. Neither resets. The slot is write_idx masked to the capacity.
+ * write_idx counts each claim of a slot. dropped counts the claims whose write
+ * dropped, and the events whose start found no room (count_lost_start). Neither
+ * resets. The slot is write_idx masked to the capacity.
  * The header fills a whole cache line so that the events array starts
  * cache-aligned.
  */
@@ -122,6 +123,17 @@ struct lock_timeline {
     struct timeline_header hdr;
     struct timeline_lock_event events[TIMELINE_CAPACITY];
 };
+
+/*
+ * Counts an event whose start found no room in its map as dropped, in the map of
+ * the ring. The end of the event finds no start, so neither the ring nor the
+ * counter of the object holds the event.
+ */
+static __always_inline void count_lost_start(void* ring_map) {
+    __u32 zero = 0;
+    struct timeline_header* header = bpf_map_lookup_elem(ring_map, &zero);
+    if (header) __sync_fetch_and_add(&header->dropped, 1);
+}
 
 #define PMU_SAMPLE_CAPACITY 32768
 #define PMU_SAMPLE_MASK (PMU_SAMPLE_CAPACITY - 1)

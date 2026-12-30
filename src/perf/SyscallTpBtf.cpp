@@ -70,6 +70,11 @@ uint64_t SyscallTpBtf::timeline_dropped() const noexcept { return detail::ring_d
     return detail::attach_failures(state_);
 }
 
+::fixy::Result<CountRange, ::foundation::os::Errno> SyscallTpBtf::count_since_(SkippedRunsKey key,
+                                                                               uint64_t older) const noexcept {
+    return detail::ring_count_since(state_, key, older);
+}
+
 SyscallTpBtf::Snapshot SyscallTpBtf::snapshot() const noexcept {
     return Snapshot{
         .total_syscalls = total_syscalls(),

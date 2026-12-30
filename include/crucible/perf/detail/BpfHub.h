@@ -24,6 +24,7 @@
 //   5. The mapping of the maps that the facade reads.  Each read of a facade is
 //      a read of memory and no call of the kernel.
 
+#include <crucible/perf/CountRange.h>
 #include <crucible/perf/LoadOptions.h>
 #include <crucible/perf/LockContention.h>
 #include <crucible/perf/PmuSample.h>
@@ -1073,6 +1074,27 @@ template <class State>
 template <class State>
 [[nodiscard]] uint64_t ring_dropped(HeldState<State> const& held) noexcept {
     return read_held(held, uint64_t{0}, [](State const& state) noexcept { return state.dropped(); });
+}
+
+// The events since the counter of a ring facade stood at older, for the count_since of the
+// facade: at least the growth of the counter, and at most the growth with each event that the
+// programs can have lost since the load.  A loss before older can hide an event after it,
+// because the exit of a call finds the start that its enter kept.  A moved-from facade gives
+// ebadf.  Complexity: one bpf system call for each program.
+template <class State>
+[[nodiscard]] ::fixy::Result<CountRange, ::foundation::os::Errno>
+ring_count_since(HeldState<State> const& held, SkippedRunsKey key, uint64_t older) noexcept {
+    using Range = ::fixy::Result<CountRange, ::foundation::os::Errno>;
+    return read_held(held, Range{::fixy::err(::foundation::os::Errno::ebadf)},
+                     [key, older](State const& state) noexcept -> Range {
+                         uint64_t const grown = ::fixy::saturating_sub(state.count(), older);
+                         uint64_t lost = state.dropped();
+                         CRUCIBLE_TRY(_, state.object.visit_skipped_runs(
+                                             key, [&lost](::fixy::TextView /*program*/, uint64_t skipped) noexcept {
+                                                 lost = ::fixy::saturating_add(lost, skipped);
+                                             }));
+                         return CountRange{.low = grown, .high = ::fixy::saturating_add(grown, lost)};
+                     });
 }
 
 // The view of the events of the ring, with the key of the facade.

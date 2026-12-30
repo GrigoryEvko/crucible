@@ -1,5 +1,6 @@
 #pragma once
 
+#include <crucible/perf/CountRange.h>
 #include <crucible/perf/LoadOptions.h>
 
 #include <fixy/Core.h>
@@ -316,20 +317,6 @@ struct Snapshot {
     }
 };
 
-// The end of a range with no upper end, and the skipped runs of a group that nobody can
-// count.
-inline constexpr uint64_t kNoBound = ~uint64_t{0};
-
-// The values that a counter can truly have.  The true value lies from low to high, and it
-// is low when both ends are equal.  A high of kNoBound says that no upper end is known.
-struct CountRange final {
-    uint64_t low = 0;
-    uint64_t high = kNoBound;
-
-    [[nodiscard]] constexpr bool is_exact() const noexcept { return low == high; }
-    [[nodiscard]] constexpr bool operator==(CountRange const&) const noexcept = default;
-};
-
 // The runs that the kernel skipped, by the number of the group of their programs.  The
 // kernel counts them for each process of the host.  kNoBound stands for a group with a
 // program that does not count.  A window adds the calls from before the load to them (the
@@ -362,18 +349,14 @@ struct HubWindow final {
     [[nodiscard]] CountRange range_of(Idx counter) const noexcept;
 };
 
-// The key of the bpf system calls of a window.
-using HubWindowKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::bpf>;
-
 // Each end of a window is one bpf system call for each program, and one getrusage for the page
 // faults.  A form other than the tracepoints also reads one file of the kernel.  The host
 // changes the counts from read to read.
 template <class Ctx>
-concept CtxFitsHubWindow =
-    ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::bpf, Ctx> && ::fixy::process::CtxMayReadPageFaults<Ctx>
-    && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::IO>
-    && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Block>
-    && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Nondet>;
+concept CtxFitsHubWindow = CtxMayReadSkippedRuns<Ctx> && ::fixy::process::CtxMayReadPageFaults<Ctx>
+                        && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::IO>
+                        && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Block>
+                        && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Nondet>;
 
 class SenseHub {
 public:
@@ -465,10 +448,10 @@ private:
 
     // The two ends of a window with the keys of their calls.
     [[nodiscard]] ::fixy::Result<HubWindowStart, ::foundation::os::Errno>
-    begin_window_(HubWindowKey key, ::fixy::process::PageFaultsKey faults_key, ::foundation::effects::cap::IO io,
+    begin_window_(SkippedRunsKey key, ::fixy::process::PageFaultsKey faults_key, ::foundation::effects::cap::IO io,
                   ::foundation::effects::cap::Block block) const noexcept;
     [[nodiscard]] ::fixy::Result<HubWindow, ::foundation::os::Errno>
-    end_window_(HubWindowKey key, ::fixy::process::PageFaultsKey faults_key, ::foundation::effects::cap::IO io,
+    end_window_(SkippedRunsKey key, ::fixy::process::PageFaultsKey faults_key, ::foundation::effects::cap::IO io,
                 ::foundation::effects::cap::Block block, HubWindowStart const& start) const noexcept;
 
     // A moved-from facade holds no state.  Each constructor sets the two members,

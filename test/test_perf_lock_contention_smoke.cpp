@@ -163,6 +163,12 @@ int main() {
                            write_idx_after);
             return 1;
         }
+        if (hub.count_since(kTest, crucible::perf::LockContention::Snapshot{}).err()
+            != ::fixy::some(::foundation::os::Errno::ebadf)) {
+            ::fixy::report(::fixy::Sink::Err,
+                           "perf::LockContention::count_since() on moved-from — expected the error ebadf\n");
+            return 1;
+        }
         if (const uint64_t dropped_after = hub.timeline_dropped(); dropped_after != 0u) {
             ::fixy::report(::fixy::Sink::Err,
                            "perf::LockContention::timeline_dropped() on "
