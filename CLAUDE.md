@@ -149,6 +149,7 @@ Other entries:
 | A declaration in `foundation` or `fixy` from a file outside the base | Put it in the base, or beside your own type |
 | A `static_assert` at namespace scope in a header | Move it to the check file of the header in `test/layer/checks/` |
 | A mint with fewer than two fixtures | Add two fixtures that must not compile |
+| A bench row is slower than main (`speed_beside_main`) | Make it as fast as before. If the price is right, the owner decides, and the words of the owner go into `utils/speed-exceptions.txt` |
 | A ledger or a generated file is different | Run `python3 utils/bin/guard write --rule RULE --build-dir build` or `python3 utils/bin/loop derive`. Do not edit such a file by hand |
 | The series does not apply | Rebase the branch onto main, and run `loop land` again. Do not merge main into the branch |
 

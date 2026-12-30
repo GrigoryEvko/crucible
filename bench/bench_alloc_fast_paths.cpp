@@ -583,8 +583,8 @@ void print_rows(fixy::TextView name, RowSet const& rows) noexcept {
     print_row("warm release           ", rows.warm_release);
 }
 
-// The ratios of the base over one reference, row by row.
-void print_ratios(fixy::TextView name, RowSet const& base, RowSet const& reference) noexcept {
+// The ratios of the base over one reference, row by row.  A build with no reference does not call it.
+[[maybe_unused]] void print_ratios(fixy::TextView name, RowSet const& base, RowSet const& reference) noexcept {
     bench::print("  over {}:\n", name);
     print_ratio("pair                   ", base.pair, reference.pair);
     print_ratio("allocate, with refills ", base.allocate, reference.allocate);

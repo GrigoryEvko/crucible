@@ -1023,6 +1023,7 @@ from assay.loop import (
     machine,
     memory_use,
     page_cache,
+    speed,
     suite,
     tiers,
 )
@@ -2196,6 +2197,18 @@ def keep_counts(root: Path, work: Path, logs: Path, final: str) -> None:
         )
 
 
+def keep_speed(work: Path, final: str) -> None:
+    """Keep the benches of a landed run as the ones of main (assay.loop.speed), and print a line when one is left out.
+
+    `work` is the work directory of the gate, whose warm tree holds the builds of the run, and `final` is the commit
+    that landed.
+    """
+    tree = work / TREE
+    line = speed.keep_programs(build_directory(tree, CELLS), tree, final)
+    if line:
+        check_report.write_line(line)
+
+
 # ── The warm tree ──────────────────────────────────────────────────────────
 
 
@@ -3058,9 +3071,11 @@ class Gate:
         repair_builds(self.tree, builds)
         for cell_suite in cell_record.SUITES:
             cell_record.record_path(build_directory(self.tree, CELLS), cell_suite).unlink(missing_ok=True)
+        speed.forget_result(build_directory(self.tree, CELLS))
         based = proc.environment({git.CHANGE_BASE_VARIABLE: candidate.head})
         environment = {name: value for name, value in based.items() if name != git.CHANGE_BASE_VARIABLE}
         environment.update(handed)
+        environment[speed.LANDING_VARIABLE] = "1"
         selection = self.plan_of(candidate, based)
         candidate, plan, others = selection.candidate, selection.runs, selection.others
         counted, is_each = selection.counted, selection.is_each

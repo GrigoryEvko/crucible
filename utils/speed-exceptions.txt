@@ -1,0 +1,5 @@
+# The rows that the owner lets become slower one time (utils/assay/loop/speed.py, "The exceptions").
+#
+#     BENCH | ROW | p50 or p99 | PERCENT | the owner, DATE: WORDS
+#
+# A line counts in the landing that adds it.  After that landing, the slower program is the one of main.

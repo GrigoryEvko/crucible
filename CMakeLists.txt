@@ -1973,6 +1973,18 @@ if(NOT CRUCIBLE_BENCH AND NOT CRUCIBLE_SYNTAX_ONLY AND CMAKE_BUILD_TYPE STREQUAL
   add_executable(bench_alloc_cells bench/bench_alloc_cells.cpp bench/bench_alloc_cells_turns.cpp)
   target_link_libraries(bench_alloc_cells PRIVATE crucible)
   set_target_properties(bench_alloc_cells PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bench")
+
+  # The benches that a landing compares with the ones of main, each with the count of its cores.  They stand here for
+  # the same reasons as the cells.
+  include(cmake/SpeedPrograms.cmake)
+  crucible_speed_program(bench_alloc_fast_paths 1)
+  crucible_speed_program(bench_channel_forms 1)
+  crucible_speed_program(bench_trace_ring 1)
+  crucible_speed_program(bench_replay_engine 1)
+  crucible_speed_program(bench_swiss_table 1)
+  crucible_speed_program(bench_record_leaf 6 CRUCIBLE_RECORD_LEAF_TIER="" CRUCIBLE_RECORD_LEAF_BASELINE="/no-baseline")
+  crucible_speed_program(bench_worker_pool 9)
+  crucible_write_speed_programs()
 endif()
 
 # Tests — built for Debug and Release. Release catches codegen,

@@ -187,6 +187,9 @@ LIMITS: dict[str, int] = {
     "alloc-cells": 16 << 20,
     # The kept records of the cells of the loops and the channels, with the same limit.
     "door-cells": 16 << 20,
+    # The programs of main that `loop speed` compares with (utils/assay/loop/speed.py): each bench in each order of its
+    # sections, with no debug information.  A landing replaces them, so nothing evicts them.
+    "speed": 1 << 30,
 }
 # The bytes on the disk of one entry of the cost store.  An entry holds approximately 200 bytes, and the file system
 # gives each file one block of 4 KB.

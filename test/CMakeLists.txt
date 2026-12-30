@@ -6499,6 +6499,13 @@ if(TARGET bench_alloc_cells AND NOT CRUCIBLE_BENCH)
   set_tests_properties(alloc_cells_record PROPERTIES LABELS "ci_guard;build;first" FIXTURES_SETUP alloc_cells)
   set_tests_properties(guard_alloc_memory guard_alloc_work PROPERTIES FIXTURES_REQUIRED alloc_cells)
 endif()
+# The compare of the benches of this build with the ones of main, which refuses a slower row (cmake/SpeedPrograms.cmake,
+# utils/assay/loop/speed.py).  It runs only in a landing, on the reserved cores of this host, so it stays near.
+if(TARGET speed_bench_trace_ring_1)
+  crucible_script_test(NAME speed_beside_main TRACE never NEAR
+    COMMAND python3 ${CMAKE_SOURCE_DIR}/utils/bin/loop speed ${CMAKE_BINARY_DIR} --landing)
+  set_tests_properties(speed_beside_main PROPERTIES LABELS "ci_guard;build;first" SKIP_RETURN_CODE 77)
+endif()
 # Stop the configure step of a build whose cells have rows when no test writes the record.  A target that stands after
 # this directory gives no such test and no message, and the two rules can then judge a record of an earlier build.  The
 # rules read the name of the configuration from the same file.  A host with no python3 has no such file and no test of
@@ -6610,6 +6617,7 @@ foreach(_assay_test core.test_rows core.test_registry core.test_ledger core.test
         loop.test_suite
         loop.test_levels
         loop.test_cells
+        loop.test_speed
         loop.test_caps
         loop.test_reconfigure_key
         loop.test_bench_record loop.test_bench_compare loop.test_bench_scale loop.test_bench_leftovers
