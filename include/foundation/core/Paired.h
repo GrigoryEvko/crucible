@@ -11,6 +11,10 @@
 //                       the new dependent from the storage of the new owner and
 //                       the values that project gives for the elements of run,
 //                       and keeps the two
+//   pair.adopt(std::move(owner), run, project, fill)
+//                       gives a pair whose owner has no storage its owner,
+//                       and keeps the dependent.  fill writes borrows of the
+//                       storage and the values of run into the dependent
 //   pair.end()          ends the dependent and then the owner
 //   pair.take()         ends the dependent, and gives the owner to the caller
 //   pair.peek()         the dependent, for a read
@@ -64,6 +68,16 @@
 //   A build that can refuse gives a Result of the dependent.  After a refusal
 //   the pair is empty, the new owner stays with the caller, and replace gives
 //   the error.
+//
+// Late owner
+//   A dependent can stand before its storage, such as a table of addresses with
+//   no address yet.  An owner of no storage lends no element, so such a dependent
+//   holds no borrow of it, and adopt can change the owner and keep the
+//   dependent.  An owner with storage ends the process there.  fill has the gates
+//   of a build, and it gives nothing, so it cannot refuse: a caller takes the
+//   storage first, and a refused take leaves the pair as it was.
+//   adopt fills the dependent outside of the pair and puts the two parts back
+//   together, because the checker of the borrows refuses a store beside the owner.
 //
 // Second name of a pair
 //   While update_dependent, with_storage_mut or with_owner_out calls its body, the
@@ -311,6 +325,17 @@ concept PairBuild =
     HoldsNoBorrow<Build> && ::foundation::linear::HoldsNoLinearValue<Build> && detail::CallsBuild<Build, Part, Source>
     && detail::TakesSourceByValue<Build, Part, Source> && detail::GivesDependent<Build, Part, Dependent, Source>;
 
+// The fill of adopt (the late owner): it takes the storage, the dependent by reference
+// and the source by value, throws nothing, gives nothing, and holds no borrow.
+template <class Fill, class Owner, class Dependent, class Source>
+concept PairFill =
+    HoldsNoBorrow<Fill> && ::foundation::linear::HoldsNoLinearValue<Fill>
+    && requires(Fill const& fill, detail::pair_storage_t<Owner> storage, Dependent& dependent, Source (*make)() noexcept) {
+           { fill(storage, dependent, make()) } noexcept -> std::same_as<void>;
+       } && !requires(Fill const& fill, detail::pair_storage_t<Owner> storage, Dependent& dependent, Source const& source) {
+           fill(storage, dependent, source);
+       };
+
 template <class Owner, class Dependent>
     requires PairOwner<Owner> && PairDependent<Dependent>
 class [[nodiscard]] Paired final : ::foundation::Pinned<Paired<Owner, Dependent>> {
@@ -380,15 +405,36 @@ public:
         end();
         [[maybe_unused]] StoragePlace_ const held = place_of_(part.view());
         if constexpr (std::same_as<detail::pair_build_result_t<Build, Part, Source>, Dependent>) {
-            Dependent built = ::foundation::linear::call_lent_with_made(build, part.view(), make_source);
+            Dependent built = ::foundation::linear::call_lent_with_made(build, make_source, part.view());
             parts_ = Parts_{std::move(part), std::move(built)};
             CRUCIBLE_ORACLE(OracleKind::restated_write, held == place_of_(storage()));
         } else {
-            CRUCIBLE_TRY(built, ::foundation::linear::call_lent_with_made(build, part.view(), make_source));
+            CRUCIBLE_TRY(built, ::foundation::linear::call_lent_with_made(build, make_source, part.view()));
             parts_ = Parts_{std::move(part), std::move(built)};
             CRUCIBLE_ORACLE(OracleKind::restated_write, held == place_of_(storage()));
             return Unit{};
         }
+    }
+
+    // Keeps owner in place of an owner of no storage, and lets fill write borrows
+    // of its storage and the values of run into the dependent (the late owner).  An
+    // owner that holds storage ends the process in each build.  The dependent leads
+    // to no pair of this type (the second name of a pair).  Complexity: two moves of
+    // each part, and the cost of fill.
+    template <class Element, std::size_t Extent, class Project, class Fill>
+        requires GivesPlainValue<Project, Element> && PairFill<Fill, Owner, Dependent, ValueSource<Element, Project>>
+              && LeadsToNoPair<Dependent, Paired>
+    CRUCIBLE_INLINE void adopt(Owner&& owner, View<Element const, Extent> run, Project const& project,
+                               Fill const& fill) noexcept {
+        using Source = ValueSource<Element, Project>;
+        ::foundation::linear::lend_kept(project);
+        auto const make_source = [&run, &project]() noexcept -> Source { return Source{run, project}; };
+        CRUCIBLE_FATAL_INVARIANT(storage().size() == 0);
+        [[maybe_unused]] StoragePlace_ const held = place_of_(owner.view());
+        Dependent standing = std::move(parts_.dependent_);
+        ::foundation::linear::call_lent_with_made(fill, make_source, owner.view(), standing);
+        parts_ = Parts_{std::move(owner), std::move(standing)};
+        CRUCIBLE_ORACLE(OracleKind::restated_write, held == place_of_(storage()));
     }
 
     // body changes the dependent in place, for the time of the call, and the

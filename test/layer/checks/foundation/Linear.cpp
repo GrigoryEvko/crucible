@@ -509,8 +509,8 @@ struct GivesReference {
 };
 }  // namespace linear_checks
 inline constexpr auto made_probe =
-    [](auto&& body) -> decltype(call_lent_with_made(static_cast<decltype(body)&&>(body), 3, lc::MakesSeated{})) {
-    return call_lent_with_made(static_cast<decltype(body)&&>(body), 3, lc::MakesSeated{});
+    [](auto&& body) -> decltype(call_lent_with_made(static_cast<decltype(body)&&>(body), lc::MakesSeated{}, 3)) {
+    return call_lent_with_made(static_cast<decltype(body)&&>(body), lc::MakesSeated{}, 3);
 };
 static_assert(made_probe(lc::AddsSeated{}) == 7);
 static_assert(!std::is_invocable_v<decltype(lent_probe), lc::AddsSeated, int&&, lc::Seated&&>);

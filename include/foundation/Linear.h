@@ -938,33 +938,34 @@ template <class Body, class... Arguments>
     requires LentCall<Body&&, Arguments&&...> && ReturnsIntoRvalueArgument<Body, Arguments...>
 constexpr void call_lent(Body&& body, Arguments&&... arguments) = delete(CRUCIBLE_LENT_RVALUE_REFERENCE_REFUSAL);
 
-// A body that a door can call with ARGUMENT and with the value that MAKE gives, and
-// whose result is no reference, so it names no storage of the two.
-template <class Body, class Argument, class Make>
-concept LentCallOfMade =
-    HoldsNoLinearValue<Body> && HoldsNoLinearValue<Make>
-    && requires(Body&& body, Argument&& argument, Make const& make) {
-           requires !__is_reference(decltype(static_cast<Body&&>(body)(static_cast<Argument&&>(argument), make())));
-       };
+// A body that a door can call with ARGUMENTS and then with the value that MAKE gives,
+// and whose result is no reference, so it names no storage of them.
+template <class Body, class Make, class... Arguments>
+concept LentCallOfMade = HoldsNoLinearValue<Body> && HoldsNoLinearValue<Make>
+                      && requires(Body&& body, Make const& make, Arguments&&... arguments) {
+                             requires !__is_reference(
+                                 decltype(static_cast<Body&&>(body)(static_cast<Arguments&&>(arguments)..., make())));
+                         };
 
 // The lent door for a body that takes a value with no copy and no move, such as the
 // source of the build of a Paired.  call_lent gives its arguments on by reference, so
 // it cannot build such a parameter.  Here the result of make builds the parameter of
-// the body in place.  make is a closure of the door, and not of its caller.
-template <class Body, class Argument, class Make>
-    requires LentCallOfMade<Body&&, Argument&&, Make>
-[[= lent_door{}]]
-    CRUCIBLE_INLINE constexpr auto call_lent_with_made(Body&& body, Argument&& argument, Make const& make) noexcept(
-        noexcept(static_cast<Body&&>(body)(static_cast<Argument&&>(argument), make()))) {
-    return static_cast<Body&&>(body)(static_cast<Argument&&>(argument), make());
+// the body in place, after the arguments.  make is a closure of the door, and not of
+// its caller.
+template <class Body, class Make, class... Arguments>
+    requires LentCallOfMade<Body&&, Make, Arguments&&...>
+[[= lent_door{}]] CRUCIBLE_INLINE constexpr auto
+    call_lent_with_made(Body&& body, Make const& make, Arguments&&... arguments) noexcept(
+        noexcept(static_cast<Body&&>(body)(static_cast<Arguments&&>(arguments)..., make()))) {
+    return static_cast<Body&&>(body)(static_cast<Arguments&&>(arguments)..., make());
 }
 
 // A body that holds a linear value by value binds to this overload, so the
 // refusal gives its reason.
-template <class Body, class Argument, class Make>
+template <class Body, class Make, class... Arguments>
     requires(!HoldsNoLinearValue<Body>)
-constexpr void call_lent_with_made(Body&& body, Argument&& argument,
-                                   Make const& make) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+constexpr void call_lent_with_made(Body&& body, Make const& make,
+                                   Arguments&&... arguments) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 // The lent check of a door that keeps a body of its caller and calls it
 // later, such as the stage of a walk, a frame slot or a handle that a deeper

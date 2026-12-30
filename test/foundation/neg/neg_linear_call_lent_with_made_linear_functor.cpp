@@ -21,5 +21,5 @@ struct[[= ::foundation::linear::linear{}]][[= ::foundation::lifetime::no_start_o
 
 int main() {
     Ticket ticket{3};
-    return ::foundation::linear::call_lent_with_made(ticket, 1, []() noexcept -> int { return 2; });
+    return ::foundation::linear::call_lent_with_made(ticket, []() noexcept -> int { return 2; }, 1);
 }

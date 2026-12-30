@@ -391,6 +391,60 @@ void test_part_of_an_owner() {
     CRUCIBLE_TEST_ASSERT(kTest, sum(pair.peek()) == 12 && sum(pair.storage()) == 12);
 }
 
+// A dependent that stands before its storage: a number of its caller, and a window of
+// the rows that come later.
+struct LateTable {
+    int number = 0;
+    View<int const> window{};
+};
+using LatePair = Paired<LoggedRows, LateTable>;
+
+// Puts a table with no window into the pair, and no owner.
+void place_table(LatePair& pair, int number) noexcept {
+    pair.replace(LoggedRows{}, kNoNumbers, kSameNumber,
+                 [number](View<int const>, auto) noexcept -> LateTable { return LateTable{.number = number}; });
+}
+
+// Gives the pair its rows, whose owner has the number owner, and a window of them.
+void adopt_rows(LatePair& pair, int value, std::uint64_t owner) noexcept {
+    FixedArray<std::size_t, 2> const plan{2, 4};
+    pair.adopt(rows_of(value, owner), plan.view(), kSameNumber,
+               [](View<int const> rows, LateTable& table, auto places) noexcept {
+                   table.window = rows.window(places.at(0), places.at(1)).expect("the window is in the rows");
+               });
+}
+
+// adopt gives a pair with no storage its owner.  The table keeps the number of its
+// caller and gets a window of the rows, and no owner ends.  The end of the pair then
+// ends the owner, and the pair takes a second table and a second owner.
+void test_late_owner() {
+    static_cast<void>(take_events());
+    LatePair pair{};
+    for (std::uint64_t round = 1; round < 3; ++round) {
+        place_table(pair, 42);
+        CRUCIBLE_TEST_ASSERT(kTest, pair.storage().size() == 0 && pair.peek().window.size() == 0);
+        adopt_rows(pair, 3, round);
+        CRUCIBLE_TEST_ASSERT(kTest, pair.peek().number == 42 && sum(pair.peek().window) == 12);
+        CRUCIBLE_TEST_ASSERT(kTest, pair.storage().size() == 8 && take_events() == 0);
+        pair.end();
+        CRUCIBLE_TEST_ASSERT(kTest, take_events() == round && pair.peek().number == 0);
+    }
+}
+
+// The dependent of a pair with storage can hold a borrow of it, so an adopt there
+// ends the process in each build.
+void test_adopt_over_an_owner_ends_the_process(::fixy::TestRunnerCtx const& test) {
+    ::fixy::check::expect_dies(
+        test,
+        [] noexcept {
+            LatePair pair{};
+            place_table(pair, 42);
+            adopt_rows(pair, 3, 0);
+            adopt_rows(pair, 5, 0);
+        },
+        ::fixy::TextView{"fatal invariant failed: storage().size() == 0"});
+}
+
 // The owner of a block of a run-time alignment takes a block at each of two alignments,
 // and the build gets the writable bytes of the block.
 using EitherBlock = ::foundation::AnyAlignedBytes<64>;
@@ -427,6 +481,8 @@ int main() {
     test_false_statement_ends_the_process(kTest);
     test_source_bounds_its_position(kTest);
     test_part_of_an_owner();
+    test_late_owner();
+    test_adopt_over_an_owner_ends_the_process(kTest);
     test_blocks_of_two_alignments();
     return 0;
 }

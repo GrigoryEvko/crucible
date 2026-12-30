@@ -1823,7 +1823,7 @@ foundation_neg_compile_test(neg_linear_call_lent_with_made_linear_functor
   "the body holds a linear value by value, and the door calls it with no consume")
 foundation_neg_compile_test(neg_linear_call_lent_with_made_reference_result
   "no matching function for call to .call_lent_with_made\\("
-  "required for the satisfaction of .LentCallOfMade<Body&&, Argument&&, Make>.")
+  "required for the satisfaction of .LentCallOfMade<Body&&, Make, Arguments&& ...>.")
 # The lent door refuses a call whose reference result can name the storage of
 # a temporary argument: a member of a temporary record, and a temporary scalar
 # that the body takes by a reference.  Its deleted twin gives the reason.
@@ -7990,6 +7990,12 @@ foundation_neg_compile_test(neg_paired_source_gives_plan_view
 foundation_neg_compile_test(neg_paired_source_by_reference
   "no matching function for call to .foundation::core::Paired<foundation::core::HeapArray<int>, foundation::core::View<const int> >::replace\\("
   "required for the satisfaction of .TakesSourceByValue<Build, Part, Source>.")
+foundation_neg_compile_test(neg_paired_adopt_captures_plan_view
+  "no matching function for call to .foundation::core::Paired<foundation::core::HeapArray<int>, foundation::core::View<const int> >::adopt\\("
+  "required for the satisfaction of .HoldsNoBorrow<Fill>.")
+foundation_neg_compile_test(neg_paired_adopt_source_by_reference
+  "no matching function for call to .foundation::core::Paired<foundation::core::HeapArray<int>, foundation::core::View<const int> >::adopt\\("
+  "required for the satisfaction of .PairFill<Fill, Owner, Dependent, ")
 foundation_neg_compile_test(neg_paired_keeps_source_copy
   "use of deleted function .foundation::core::ValueSource<Element, Project>::ValueSource\\(const foundation::core::ValueSource<Element, Project>&\\) \\[with Element = int; Project = SameRow\\]."
   "a source of values stays in the build that it serves")

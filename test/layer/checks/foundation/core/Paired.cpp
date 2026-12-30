@@ -86,6 +86,23 @@ static_assert(!PairBuild<ThrowingBuild, Rows, Window, Source>);
 static_assert(!PairBuild<OtherResult, Rows, Window, Source>);
 static_assert(!PairBuild<KeepsWindow, Rows, Window, Source>);
 
+// A fill takes the storage and the source by value and the dependent by a reference,
+// does not throw, holds no borrow, and gives nothing.
+using GoodFill = decltype([](Window rows, Window& window, auto) noexcept { window = rows; });
+using FillByReference = decltype([](Window rows, Window& window, auto const&) noexcept { window = rows; });
+using ThrowingFill = decltype([](Window rows, Window& window, auto) { window = rows; });
+using FillWithAnswer = decltype([](Window rows, Window& window, auto) noexcept -> bool {
+    window = rows;
+    return true;
+});
+struct FillKeepsWindow {
+    Window kept{};
+    void operator()(Window, Window& window, Source) const noexcept { window = kept; }
+};
+static_assert(PairFill<GoodFill, Rows, Window, Source>);
+static_assert(!PairFill<FillByReference, Rows, Window, Source> && !PairFill<ThrowingFill, Rows, Window, Source>);
+static_assert(!PairFill<FillWithAnswer, Rows, Window, Source> && !PairFill<FillKeepsWindow, Rows, Window, Source>);
+
 // No door of a pair gives a writer of the owner, and a temporary pair lends
 // nothing.
 template <class Pair>

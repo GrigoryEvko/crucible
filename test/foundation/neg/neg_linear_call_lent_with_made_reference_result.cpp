@@ -15,5 +15,5 @@ struct PlaceOf {
 }  // namespace
 
 int main() {
-    return ::foundation::linear::call_lent_with_made(PlaceOf{}, 1, []() noexcept -> Seated { return Seated{2}; });
+    return ::foundation::linear::call_lent_with_made(PlaceOf{}, []() noexcept -> Seated { return Seated{2}; }, 1);
 }
