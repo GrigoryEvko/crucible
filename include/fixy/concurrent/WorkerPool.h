@@ -811,7 +811,12 @@ public:
     // a slot of the roster.
     static constexpr std::size_t kMembers = MaxWorkers + MaxCallers;
     // The spin of a joiner between two jobs before it parks in the roster
-    // (the wait of a joiner).
+    // (the wait of a joiner).  The basis is a join whose stolen half takes a
+    // fixed time, on four free cores of an EPYC 9754 (2026-12-30).  A spin of
+    // 10 us is too short: the joiner notices the end of a half of 25 us after
+    // 8.8 us, and after 0.3 us with this one.  A spin of 50 us gains for a half
+    // of 40 to 60 us, but then a longer half costs the joiner 73 us of its core
+    // and not 43, and it notices the end no earlier.
     static constexpr ::fixy::time::SpinBudget kJoinSpin{20000};
     // The most workers of a pool whose workers spin before a park (the spin of
     // fixy/concurrent/SleepRoster.h).  Each worker of a larger pool parks right
