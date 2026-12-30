@@ -20,6 +20,10 @@ tell the name.
     library ...     the write reaches a dict, a list or an object that a module or a class
                     of a library holds, which the forward or a function of the library reads
     set ...         the write changes a set in place, which no watcher sees
+    slot ..., field ...
+                    the write changes a slot of an object or of a field of a dataclass, which no
+                    watcher sees
+    proxy ...       the forward reads a dict through a proxy
     special ...     the interpreter or code of C looks a name up with no name in any
                     code: an operator, a pattern, a conversion, "yield from"
     function ...    a function of C reads a name, or calls another one that does
@@ -155,6 +159,8 @@ def in_place(name: str, operator: str) -> Case:
 
 
 KIND = "class Kind:\n    scale = 2.0\nthing = Kind()\n"
+SLOTTED = "class Kind:\n    __slots__ = ('scale', 'other')\nthing = Kind()\nthing.scale = 2.0\n"
+FIELDS = "@dataclasses.dataclass\nclass Row:\n    rate: float = 2.0\nrow = Row()\nfield = dataclasses.fields(Row)[0]\n"
 BASES = "class Base:\n    pass\nclass Middle(Base):\n    pass\nclass Kind(Middle):\n    pass\nBase.scale = 2.0\nthing = Kind()\n"
 ROWS = "first, second = Config(2.0), Config(3.0)\nfirst.rate, second.rate = 1.0, 2.0\n"
 GETTER = "getter = operator.attrgetter(LATE)\n"
@@ -428,12 +434,10 @@ CASES: dict[str, Case] = {
         "setattr(helper, '__dict__', {'rate_' + 'warm': 5.0})"),
     "computed name of a part of a field": Case(
         "table = {'scale': 2.0}\n@dataclasses.dataclass\nclass Row:\n    rate: float = dataclasses.field(default=1.0, metadata=table)\n"
-        "row, part = Row(), 'data'", "getattr(row.__dataclass_fields__['rate'], f'meta{part}')['scale']", "table.update(scale=5.0)",
-        has_plan=False),
+        "row, part = Row(), 'data'", "getattr(row.__dataclass_fields__['rate'], f'meta{part}')['scale']", "table.update(scale=5.0)"),
     "computed name of the fields of a class": Case(
         "table = {'scale': 2.0}\n@dataclasses.dataclass\nclass Row:\n    rate: float = dataclasses.field(default=1.0, metadata=table)\n"
-        "row, part = Row(), 'fields'", "getattr(row, f'__dataclass_{part}__')['rate'].metadata['scale']", "table.update(scale=5.0)",
-        has_plan=False),
+        "row, part = Row(), 'fields'", "getattr(row, f'__dataclass_{part}__')['rate'].metadata['scale']", "table.update(scale=5.0)"),
     "name for an original getattr": Case("read_name, part = getattr, 'ale'", "read_name(config, f'sc{part}')",
                                          "setattr(config, LATE, 5.0)"),
     "name for an original getattr with its name": Case("getattr, part = getattr, 'ale'", "getattr(config, f'sc{part}')",
@@ -728,7 +732,7 @@ CASES: dict[str, Case] = {
         "config.__doc__ = '2.0'", "float('{0.__doc__}'.format(config))", "setattr(config, '__do' + 'c__', '5.0')"),
     "function format of a slot": Case(
         "class Kind:\n    __slots__ = ('scale',)\nthing = Kind()\nthing.scale = 2.0", "float('{0.scale}'.format(thing))",
-        "setattr(thing, LATE, 5.0)", has_plan=False),
+        "setattr(thing, LATE, 5.0)"),
     "function format of a set": Case("config.rates = {2.0}", "float(len('{0.rates}'.format(config)))",
                                      "vars(config)['ra' + 'tes'].add(5.0)"),
     "function dtype with fields": Case(
@@ -775,7 +779,7 @@ CASES: dict[str, Case] = {
         "load = functools.lru_cache(lambda: config.scale)\ndel load.__wrapped__", "load()", "None", has_plan=False),
     "class of dicts with a slot": Case(
         "class Table(dict):\n    __slots__ = ('scale',)\ntable = Table()\ntable.scale = 2.0", "table.scale",
-        "setattr(table, LATE, 5.0)", has_plan=False),
+        "setattr(table, LATE, 5.0)"),
     "class of a number for an item": Case(
         "class Place:\n    at = 0\n    def __index__(self): return self.at\nplace, known = Place(), Place()\n"
         "pick = operator.itemgetter(place)", "pick((2.0, 5.0)) * (1.0 if known.at == 0 else 2.0)", "setattr(place, 'a' + 't', 1)"),
@@ -796,19 +800,49 @@ CASES: dict[str, Case] = {
         "vars(config)['ra' + 'tes'].__setitem__(0, 5.0)"),
     "slot of the model": Case(
         "class Slotted(BareNet):\n    __slots__ = ('rate',)\n    def forward(self, source): return (source @ self.weight) * self.rate\n"
-        "slotted = Slotted()\nslotted.rate = 2.0", "None", "setattr(model, 'ra' + 'te', 5.0)", "slotted", has_plan=False),
+        "slotted = Slotted()\nslotted.rate = 2.0", "None", "setattr(model, 'ra' + 'te', 5.0)", "slotted"),
+    "slot of an object": Case(SLOTTED, "thing.scale", "setattr(thing, LATE, 5.0)"),
+    "slot that is empty": Case(SLOTTED + "del thing.scale", "getattr(thing, 'scale', 1.0)", "setattr(thing, LATE, 5.0)"),
+    "slot that gets empty": Case(SLOTTED, "getattr(thing, 'scale', 1.0)", "delattr(thing, LATE)"),
+    "slot with a list": Case(SLOTTED + "thing.scale = [2.0]", "thing.scale[0]", "thing.scale.__setitem__(0, 5.0)"),
+    "slot with an equal list": Case(
+        SLOTTED + "thing.scale = [2.0]", "thing.scale[0]", "setattr(thing, LATE, [2.0]), getattr(thing, LATE).__setitem__(0, 5.0)"),
+    "slot of an object in a slot": Case(
+        SLOTTED + "thing.other = Kind()\nthing.other.scale = 2.0", "thing.other.scale", "setattr(thing.other, LATE, 5.0)"),
+    "slot beside a dict": Case(
+        "class Kind:\n    __slots__ = ('__dict__', 'scale')\nthing = Kind()\nthing.scale, thing.rate = 2.0, 3.0",
+        "thing.scale * thing.rate", "setattr(thing, LATE, 5.0)"),
+    "slot of a base": Case(
+        SLOTTED + "class Second(Kind):\n    __slots__ = ('rate',)\nthing = Second()\nthing.scale, thing.rate = 2.0, 3.0",
+        "thing.scale * thing.rate", "setattr(thing, LATE, 5.0)"),
+    "slot of another class": Case(
+        SLOTTED + "class Second:\n    __slots__ = ('rate',)\n    borrowed = Kind.scale\nsecond = Second()\nsecond.rate = 2.0",
+        "second.rate", "setattr(second, 'ra' + 'te', 5.0)"),
+    "proxy of a dict": Case(
+        "table = {'scale': 2.0}\nproxy = types.MappingProxyType(table)", "proxy['scale']", "table.update({LATE: 5.0})"),
+    "proxy of a class": Case(KIND + "space = vars(Kind)", "space['scale']", "setattr(Kind, LATE, 5.0)"),
+    "slot by a copy": Case(SLOTTED, "copy.copy(thing).scale", "setattr(thing, LATE, 5.0)"),
+    "slot that the forward writes": Case(
+        SLOTTED + "def choose():\n    thing.scale = config.scale + 1.0\n    return thing.scale", "choose()", "setattr(config, LATE, 5.0)",
+        has_plan=False),
+    "class of an object with slots": Case(
+        SLOTTED + "class Second:\n    __slots__ = ('other', 'scale')\n    rate = 5.0\nKind.rate = 2.0", "thing.rate",
+        "setattr(thing, '__class__', Second)"),
+    "field with a preset value": Case(FIELDS, "float(dataclasses.fields(row)[0].default)", "setattr(field, 'default', 5.0)"),
+    "field with another name": Case(FIELDS, "float(len(dataclasses.fields(row)[0].name))", "setattr(field, 'name', 'longer name')"),
+    "field of another kind": Case(FIELDS, "float(len(dataclasses.fields(row)))", "setattr(field, '_field_type', None)"),
     "slot that the code of torch reads": Case(
         "class Pool(nn.AdaptiveAvgPool1d):\n    __slots__ = ('output_size',)\n"
         + LAYERED.replace("nn.LSTM(8, 8)", "Pool(2)").replace("(source @ self.weight)[0]", "(source @ self.weight)"),
-        "1.0", "setattr(model.layer, 'output_' + 'size', 4)", "Layered(read)", has_plan=False),
+        "1.0", "setattr(model.layer, 'output_' + 'size', 4)", "Layered(read)"),
     "slot of the model by a function of C": Case(
         "class Slotted(BareNet):\n    __slots__ = ('rate',)\n    def forward(self, source):\n"
         "        return (source @ self.weight) * object.__getattribute__(self, FIELD)\nFIELD = 'ra' + 'te'\nslotted = Slotted()\n"
-        "slotted.rate = 2.0", "None", "setattr(model, FIELD, 5.0)", "slotted", has_plan=False),
+        "slotted.rate = 2.0", "None", "setattr(model, FIELD, 5.0)", "slotted"),
     "slot of the model by a stored reader": Case(
         "class Slotted(BareNet):\n    __slots__ = ('rate',)\n    def forward(self, source):\n"
         "        return (source @ self.weight) * ask(self, FIELD)\nFIELD, ask = 'ra' + 'te', getattr\nslotted = Slotted()\n"
-        "slotted.rate = 2.0", "None", "setattr(model, FIELD, 5.0)", "slotted", has_plan=False),
+        "slotted.rate = 2.0", "None", "setattr(model, FIELD, 5.0)", "slotted"),
     "slot of a layer that the forward does not read": Case(
         "class Slotted(BareNet):\n    __slots__ = ('rate',)", "config.scale", "setattr(config, LATE, 5.0)", "Slotted(read)"),
     "name on a memo": Case(
@@ -1104,13 +1138,12 @@ CASES: dict[str, Case] = {
                                    "setattr(Middle, '__bases__', (Other,))", has_plan=True),
     "class with the metadata of a field": Case(
         "table = {'scale': 2.0}\n@dataclasses.dataclass\nclass Row:\n    rate: float = dataclasses.field(default=1.0, metadata=table)\n"
-        "row = Row()", "row.__dataclass_fields__['rate'].metadata['scale']", "table.update(scale=5.0)", has_plan=False),
+        "row = Row()", "row.__dataclass_fields__['rate'].metadata['scale']", "table.update(scale=5.0)"),
     "class with the metadata of its fields": Case(
         "table = {'scale': 2.0}\n@dataclasses.dataclass\nclass Row:\n    rate: float = dataclasses.field(default=1.0, metadata=table)\n"
-        "row = Row()", "dataclasses.fields(row)[0].metadata['scale']", "table.update(scale=5.0)", has_plan=False),
+        "row = Row()", "dataclasses.fields(row)[0].metadata['scale']", "table.update(scale=5.0)"),
     "class with the default of a field": Case(
-        "row = Data()", "row.__dataclass_fields__['scale'].default", "setattr(Data.__dataclass_fields__['scale'], 'default', 5.0)",
-        has_plan=False),
+        "row = Data()", "row.__dataclass_fields__['scale'].default", "setattr(Data.__dataclass_fields__['scale'], 'default', 5.0)"),
     "class with a dispatch": Case(
         "@functools.singledispatch\ndef rate_of(value):\n    return 2.0", "rate_of(config)",
         "rate_of.register(Config, lambda value: 5.0)"),

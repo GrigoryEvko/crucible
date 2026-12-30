@@ -3911,9 +3911,9 @@ class CrucibleNative:
           or of a C extension that can read a state, such as
           sys.getrecursionlimit(), a read of the gradient of a tensor, and an
           import of a module by a name that the code does not hold
-        - a read of a value that no watch sees, such as a list or an object
-          with __slots__, and code that ran in the forward and that the pins
-          did not reach
+        - a read of a value that no watch sees, such as a deque or a list with
+          objects, and code that ran in the forward and that the pins did not
+          reach
         - a write of the forward to a watched dict, such as self.calls += 1, to
           a global, to a class or to a closure variable
 

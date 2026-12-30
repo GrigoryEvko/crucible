@@ -56,9 +56,9 @@ program that ran it.
     hidden ops    a forward that runs ops with the Crucible key excluded, or in
                   CrucibleNative.unrecorded, refuses, because the record holds
                   no such op
-    no watcher    a forward that reads a list of its config object, a config
-                  object with __slots__, a global list or a module outside of
-                  the tree refuses with an error that names the value
+    no watcher    a forward that reads a deque of its config object, a list with
+                  objects or a module outside of the tree refuses with an error
+                  that names the value
     missed code   a forward that makes a function from a text and calls it
                   refuses, because the walk did not reach the code that ran
     computed name a forward that computes a name for getattr replays when the
@@ -1637,8 +1637,9 @@ CASES = {
     "deque of a config": state_refusal(
         "return self.lin(x) * self.config.sizes[0]", "Net.config.sizes, a value of the type deque",
         "class Config:\n    def __init__(self):\n        self.sizes = collections.deque([2.0])\n\nmodel = Net(Config())"),
-    "slots": state_refusal(
-        "return self.lin(x) * self.config.scale", "Net.config, a value of the type Config",
+    "write into a slot": state_refusal(
+        "self.config.scale = self.config.scale + 1.0\nreturn self.lin(x) * self.config.scale",
+        "the forward writes Net.config.scale, a slot",
         "@dataclasses.dataclass(slots=True)\nclass Config:\n    scale: float = 2.0\n\nmodel = Net(Config())"),
     "write into a list": state_refusal(
         "SIZES[0] = 2.0 + 0.0 * SIZES[0]\nreturn self.lin(x) * SIZES[0]", "writes the global SIZES, a list",

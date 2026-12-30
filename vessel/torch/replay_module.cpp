@@ -23,13 +23,14 @@
 //       globals for the names of its set, each type of the tuple types, and
 //       each function of the tuple functions.  Each replay also compares the
 //       parts references and objects, which no watcher of CPython sees.
-//       references is a flat tuple of a number, a holder and an object for each
+//       references is a flat tuple of a name, a holder and an object for each
 //       reference: 0, a closure cell and its content, or the number of a field
 //       (_OWN_NAMES of replay_pins.py), a class or a function, and what the field
-//       holds.  objects is a flat tuple of an object, its class and its __dict__ for
-//       each object.  A replay compares the value of each probe too.
-//       probes holds a pair of a function of C and the value of its call for each
-//       fact with no event, such as a slot of an object.
+//       holds, or the descriptor of a slot, an object, and what the slot holds.  An
+//       empty slot has its descriptor there.  objects is a flat tuple of an object, its
+//       class and its __dict__, or None, for each object.  A replay compares the value
+//       of each probe too.  probes holds a pair of a function of C and the value of its
+//       call for each fact with no event.
 //       lists holds pairs of a list or a set and a tuple of its items, and a replay
 //       compares each item by identity.  It also holds pairs of an OrderedDict
 //       and a tuple of its keys in their order, because move_to_end changes the
@@ -131,9 +132,9 @@
 // type, so none is freed while a plan holds it.  A submodule removed from
 // _modules ends the plan through the write to that dict.
 //
-// The compare: CPython has no watcher for four changes: a new content of a closure
-// cell, a new __dict__ of an object, a new class of an object and a new name of a
-// class or of a function.
+// The compare: CPython has no watcher for five changes: a new content of a closure
+// cell, a new content of a slot of an object, a new __dict__ of an object, a new class
+// of an object and a new name of a class or of a function.
 // Each of them is one reference in the memory of the object, so a replay reads
 // it and compares it by identity (holds_references).  The tuples hold a strong
 // reference of each expected object, so no other object can take its address
@@ -490,11 +491,11 @@ enum class PinnedPart : uint8_t {
     types,
     // The watched functions.
     functions,
-    // A flat tuple with three items for each content of a closure cell and for each
-    // field of a class or of a function: the number of the field, the holder, and the
-    // content or the value.
+    // A flat tuple with three items for each content of a closure cell, for each field of
+    // a class or of a function and for each slot of an object: the number of the field or
+    // the descriptor of the slot, the holder, and the content or the value.
     references,
-    // A flat tuple of an object, its class and its __dict__ for each object.
+    // A flat tuple of an object, its class and its __dict__ or None for each object.
     objects,
     // Each fact that has no event and no reference to compare, as a pair of a
     // function of C and the value of its call with no argument.
@@ -654,6 +655,7 @@ struct PinnedReference {
 struct PinnedObject {
     PyObject* object = nullptr;
     PyObject* cls = nullptr;
+    // The __dict__, or None for an object that has none.
     PyObject* dict = nullptr;
 };
 
@@ -746,6 +748,8 @@ CRUCIBLE_PROCESS_WIDE inline constinit ::foundation::core::Immortal<std::vector<
 
 [[nodiscard]] static bool is_function(PyObject* item) noexcept { return PyFunction_Check(item) != 0; }
 
+[[nodiscard]] static bool is_slot(PyObject* item) noexcept { return Py_IS_TYPE(item, &PyMemberDescr_Type) != 0; }
+
 // The status or the outcome of a call that gives no tensor, as an int of Python.
 static PyObject* outcome_object(uint32_t outcome) noexcept { return PyLong_FromUnsignedLong(outcome); }
 
@@ -783,13 +787,29 @@ static void for_each_item(PyObject* tuple, Body&& body) {
 // The objects of CPython that keep a reference with no event for its write.
 using CellPointer = PyCellObject*;
 using HeapTypePointer = PyHeapTypeObject*;
+using SlotPointer = PyMemberDescrObject*;
+using BytePointer = char const*;
+using ReferencePointer = PyObject* const*;
 
-// The place where a closure cell keeps its content, or where a function or a class of
-// the heap keeps a field, or null for another holder and for another number.  The
-// numbers follow _OWN_NAMES of replay_pins.py.  A write replaces the reference there,
-// and CPython gives no event for it.
-[[nodiscard]] static PyObject* const* place_of_reference(PyObject* holder, std::ptrdiff_t field) noexcept {
+// The place where an object keeps a slot, or null for an object of another class.  Only
+// a class of Python has such a member: a reference at a fixed distance from the start
+// of the object, which is null while the slot is empty.
+[[nodiscard]] static PyObject* const* place_of_slot(PyObject* holder, PyObject* slot) noexcept {
+    PyMemberDef const& member = *_Py_CAST(SlotPointer, slot)->d_member;
+    if (!PyObject_TypeCheck(holder, PyDescr_TYPE(slot)) || member.type != Py_T_OBJECT_EX || member.flags != 0)
+        return nullptr;
+    return _Py_CAST(ReferencePointer, _Py_CAST(BytePointer, holder) + member.offset);
+}
+
+// The place where a closure cell keeps its content, where an object keeps a slot, or
+// where a function or a class of the heap keeps a field, or null for another holder and
+// for another number.  name is the descriptor of the slot, or a number, which follows
+// _OWN_NAMES of replay_pins.py.  A write replaces the reference there, and CPython gives
+// no event for it.
+[[nodiscard]] static PyObject* const* place_of_reference(PyObject* holder, PyObject* name) noexcept {
+    if (is_slot(name)) return place_of_slot(holder, name);
     if (PyCell_Check(holder)) return &_Py_CAST(CellPointer, holder)->ob_ref;
+    const std::ptrdiff_t field = PyLong_AsLong(name);
     if (is_function(holder)) {
         PyFunctionObject const& function = *_PyFunction_CAST(holder);
         return value_at<PyObject* const*>(field, nullptr, &function.func_name, &function.func_qualname,
@@ -808,10 +828,12 @@ using HeapTypePointer = PyHeapTypeObject*;
     PinnedState pinned{.tuple = tuple, .references = {}, .objects = {}};
     for_each_entry(
         count_of(part_of(tuple, PinnedPart::references)), kReferenceItems, [&pinned, tuple](std::ptrdiff_t place) {
+            PyObject* const name = item_of(part_of(tuple, PinnedPart::references), place);
+            PyObject* const object = item_of(part_of(tuple, PinnedPart::references), place + 2);
             pinned.references.push_back(PinnedReference{
-                .place = place_of_reference(item_of(part_of(tuple, PinnedPart::references), place + 1),
-                                            PyLong_AsLong(item_of(part_of(tuple, PinnedPart::references), place))),
-                .object = item_of(part_of(tuple, PinnedPart::references), place + 2)});
+                .place = place_of_reference(item_of(part_of(tuple, PinnedPart::references), place + 1), name),
+                // An empty slot comes with its descriptor as the object.
+                .object = is_slot(name) && object == name ? nullptr : object});
         });
     for_each_entry(count_of(part_of(tuple, PinnedPart::objects)), kObjectItems, [&pinned, tuple](std::ptrdiff_t place) {
         pinned.objects.push_back(PinnedObject{.object = item_of(part_of(tuple, PinnedPart::objects), place),
@@ -855,10 +877,9 @@ using HeapTypePointer = PyHeapTypeObject*;
 
 // True when a probe gives another value than at the prepare.  A probe is a pair of a
 // function of C and the value of its call with no argument, such as the cache token
-// of abc or a slot of an object.  The call runs no Python code, so no plan ends inside
-// of it.  The compare is by identity, apart from two numbers of the class int, because
-// the one of other objects can run Python code.  An error of the call counts as another
-// value, and it ends here.
+// of abc.  The call runs no Python code, so no plan ends inside of it.  The compare is
+// by identity, apart from two numbers of the class int, because the one of other objects
+// can run Python code.  An error of the call counts as another value, and it ends here.
 [[nodiscard]] CRUCIBLE_COLD static bool gives_other_value(PyObject* probe) {
     PyObject* const expected = item_of(probe, 1);
     PyObject* const found = PyObject_CallNoArgs(item_of(probe, 0));
@@ -883,8 +904,8 @@ using HeapTypePointer = PyHeapTypeObject*;
         && holds_every(pinned.objects,
                        [](PinnedObject const& held) {
                            PyObject* const* const dict = _PyObject_GetDictPtr(held.object);
-                           return &Py_TYPE(held.object)->ob_base.ob_base == held.cls && dict != nullptr
-                               && *dict == held.dict;
+                           return &Py_TYPE(held.object)->ob_base.ob_base == held.cls
+                               && (dict == nullptr ? Py_None : *dict) == held.dict;
                        })
         && !has_item(part_of(pinned.tuple, PinnedPart::probes), gives_other_value)
         && !has_item(part_of(pinned.tuple, PinnedPart::lists), has_other_items);
