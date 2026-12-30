@@ -310,9 +310,12 @@ inline constexpr ::foundation::closure::DoorPolicy host_run_policy{
 // Two halves of a join cannot wait for each other (the independent halves of
 // fixy/concurrent/WorkerPool.h).  The counts
 // of the steals and of the wakes take the tag of Nondet, and each other read gives a
-// fact of the mint.
+// fact of the mint.  A caller of run can sleep and can help with a job of another
+// caller, as a worker does, so the host states parks_its_caller{} too: no body under a
+// lock runs work on it.
 template <std::size_t MaxWorkers, std::size_t MaxCallers>
-class[[= ::foundation::transfer::synchronized{}]][[= ::foundation::transfer::lends_no_wait{}]] PoolHost
+class[[= ::foundation::transfer::synchronized{}]][[= ::foundation::transfer::lends_no_wait{}]]
+     [[= ::foundation::transfer::parks_its_caller{}]] PoolHost
     : ::foundation::Pinned<PoolHost<MaxWorkers, MaxCallers>> {
     static_assert(MaxCallers >= 1, "a host serves its callers through caller slots, so it holds one");
 

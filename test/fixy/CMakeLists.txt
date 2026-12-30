@@ -7359,6 +7359,27 @@ fixy_neg_compile_test(neg_pool_grain_writes_a_plain_int
 fixy_neg_compile_test(neg_pool_reduce_map_writes_a_plain_int
   "static assertion failed: reduce_grains: the body captures .written."
   "a write through this reference that is not const races")
+# A joiner can sleep and can help with a job of another caller.  So no body under a lock
+# reaches a worker or a host, and no kernel reaches one by a capture or by an argument.
+fixy_neg_compile_test(neg_locked_body_joins_on_a_worker
+  "no matching function for call to .foundation::Locked<int>::try_with\\("
+  "ReachesNoParkingDoor")
+fixy_neg_compile_test(neg_locked_body_runs_on_a_host
+  "no matching function for call to .foundation::Locked<int>::try_with\\("
+  "ReachesNoParkingDoor")
+fixy_neg_compile_test(neg_kernel_joins_on_a_worker
+  "use of deleted function .void foundation::effects::run_kernel\\(KernelCtx<Brand, "
+  "a kernel reaches no worker and no host of a pool")
+fixy_neg_compile_test(neg_kernel_takes_a_worker
+  "use of deleted function .void foundation::effects::run_kernel\\(KernelCtx<Brand, "
+  "a kernel reaches no worker and no host of a pool")
+# A call that loses a gate waits for the body of the winner, so that body reaches none too.
+fixy_neg_compile_test(neg_lazy_build_joins_on_a_worker
+  "use of deleted function .void fixy::handle::Lazy<T, End>::get_or_init\\("
+  "the body of a gate that runs one time reaches no worker and no host of a pool")
+fixy_neg_compile_test(neg_once_body_joins_on_a_worker
+  "use of deleted function .void fixy::handle::Once::call\\("
+  "the body of a gate that runs one time reaches no worker and no host of a pool")
 # One member can run each grain of a reduce in order.  So a map that can write an object on
 # which another map can wait is refused, and the message names the value of the map.
 fixy_neg_compile_test(neg_pool_reduce_map_waits_for_a_sibling

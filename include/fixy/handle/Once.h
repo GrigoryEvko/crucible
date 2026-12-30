@@ -104,6 +104,12 @@ namespace fixy::handle {
 // the build that stopped, and what that build held stays lost in the child.  A body
 // does not fork: a second thread of the child would run the body beside it.
 
+// The reason of the twin that refuses a build with a worker or a host of a pool.
+#define CRUCIBLE_PARKING_BUILD_REFUSAL                                                                               \
+    "the body of a gate that runs one time reaches no worker and no host of a pool: a join there can help with a "   \
+    "job that calls the same gate, and that call waits for the end of the body on the thread of the body.  Compute " \
+    "the parts of the value before the gate, and let the body put them together"
+
 namespace detail {
 
 // The word of a gate that the end of its Lazy closed.  No claiming word has this
@@ -198,10 +204,13 @@ public:
     // Runs f on the first call of the gate, and waits for its end on each
     // other call.  A call that loses runs no f, and no call consumes f, so f
     // holds no linear value by value (HoldsNoLinearValue of
-    // foundation/Linear.h).
+    // foundation/Linear.h).  f reaches no worker and no host of a pool
+    // (parks_its_caller of foundation/Transfer.h): a join in f could help with a
+    // job that calls the same gate, and that call would wait for its own thread.
     template <typename Ctx, typename F>
         requires ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Div>
               && ::foundation::linear::LentCall<F> && ::foundation::linear::HoldsNoLinearValue<F>
+              && ::foundation::transfer::ReachesNoParkingDoor<F>
     void call(Ctx const& /*ctx*/, F&& f) noexcept(noexcept(std::forward<F>(f)())) {
         run_once_<false>(std::forward<F>(f));
     }
@@ -213,6 +222,14 @@ public:
         requires ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Div>
                   && ::foundation::core::LinearBody<F>
     void call(Ctx const& ctx, F&& f) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+
+    // An f that reaches a door that parks its caller binds to this overload, so the
+    // refusal gives its reason.
+    template <typename Ctx, typename F>
+        requires ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Div>
+                  && ::foundation::linear::LentCall<F> && ::foundation::linear::HoldsNoLinearValue<F>
+                  && (!::foundation::transfer::ReachesNoParkingDoor<F>)
+    void call(Ctx const& ctx, F&& f) = delete(CRUCIBLE_PARKING_BUILD_REFUSAL);
 
     [[nodiscard]] bool done() const noexcept {
         return state_.load_acquire() == ::foundation::os::detail::kClaimPublished;
@@ -284,11 +301,13 @@ public:
     // returns after the build, so the read of the value needs no test.  The
     // pack refuses each explicit argument, so no caller names the brand.  A
     // call that loses runs no f, and no call consumes f, so f holds no linear
-    // value by value (HoldsNoLinearValue of foundation/Linear.h).
+    // value by value (HoldsNoLinearValue of foundation/Linear.h).  f reaches no
+    // worker and no host of a pool, as at the gate (Once::call).
     template <class... Refused, typename Ctx, typename F, ::foundation::brand::IsBrand Fresh = CRUCIBLE_FRESH_BRAND>
         requires(sizeof...(Refused) == 0)
              && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Div>
              && ::foundation::linear::LentCallTo<T, F> && ::foundation::linear::HoldsNoLinearValue<F>
+             && ::foundation::transfer::ReachesNoParkingDoor<F>
     [[nodiscard]] ::foundation::core::Ref<T, ::foundation::core::carrier_brand_t<T, Fresh>>
     get_or_init(Ctx const& /*ctx*/, F&& f) noexcept {
         static_assert(::foundation::linear::HoldsNoLinearValue<T>,
@@ -313,6 +332,15 @@ public:
                  && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Div>
                  && ::foundation::core::LinearBody<F>
     void get_or_init(Ctx const& ctx, F&& f) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+
+    // An f that reaches a door that parks its caller binds to this overload, so the
+    // refusal gives its reason.
+    template <class... Refused, typename Ctx, typename F>
+        requires(sizeof...(Refused) == 0)
+                 && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Div>
+                 && ::foundation::linear::LentCallTo<T, F> && ::foundation::linear::HoldsNoLinearValue<F>
+                 && (!::foundation::transfer::ReachesNoParkingDoor<F>)
+    void get_or_init(Ctx const& ctx, F&& f) = delete(CRUCIBLE_PARKING_BUILD_REFUSAL);
 
     // The value as a Ref, or none before the end of the build.  Another
     // thread can run the build at the same time, so a value can be absent.

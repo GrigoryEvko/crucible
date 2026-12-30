@@ -1440,13 +1440,17 @@ concept KernelArgument = !detail::holds_owner_by_value_(^^Argument);
 // foundation/core/CaptureStore.h), so no borrow of the token leaves the call.
 // Each argument is a KernelArgument, so the kernel frees no owner.  No argument can
 // keep a borrow of a local of the kernel or of its token (LentArgument of
-// foundation/core/CaptureStore.h).
+// foundation/core/CaptureStore.h).  Neither the kernel nor an argument reaches a
+// door that parks its caller, such as a join of a worker of a pool
+// (parks_its_caller of foundation/Transfer.h): a kernel waits for nobody, and its
+// thread runs no job of another caller.
 template <class Kernel, class Brand, ::foundation::core::FpMode Mode, class... Args>
 concept IsKernelOf =
     ::foundation::linear::LentNothrowCallTo<void, Kernel&, KernelCall<Brand, Mode> const&, Args&&...>
     && std::is_void_v<::foundation::linear::lent_result_t<Kernel&, KernelCall<Brand, Mode> const&, Args&&...>>
     && ::foundation::linear::HoldsNoLinearValue<Kernel> && ::foundation::core::StoresNoBorrowOutside<Kernel>
-    && (KernelArgument<Args> && ...) && (::foundation::core::LentArgument<Args> && ...);
+    && (KernelArgument<Args> && ...) && (::foundation::core::LentArgument<Args> && ...)
+    && ::foundation::transfer::ReachesNoParkingDoor<Kernel, Args...>;
 
 // The one door of a token, declared here so that the token can name it as a
 // friend.  The definition is below the token.
@@ -1517,6 +1521,18 @@ template <class Brand, ::foundation::core::FpMode Mode, class Kernel, class... A
                   || ((KernelArgument<Args> && ...) && !(::foundation::core::LentArgument<Args> && ...)))
 void run_kernel(KernelCtx<Brand, Mode> const& ctx, Kernel&& kernel,
                 Args&&... args) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+
+// A kernel that reaches a door that parks its caller, by a capture or by an argument,
+// binds to this overload, so the refusal gives its reason (ReachesNoParkingDoor).
+template <class Brand, ::foundation::core::FpMode Mode, class Kernel, class... Args>
+    requires ::foundation::linear::LentCallTo<void, Kernel&, KernelCall<Brand, Mode> const&, Args&&...>
+              && ::foundation::linear::HoldsNoLinearValue<Kernel> && ::foundation::core::StoresNoBorrowOutside<Kernel>
+              && (KernelArgument<Args> && ...) && (::foundation::core::LentArgument<Args> && ...)
+              && (!::foundation::transfer::ReachesNoParkingDoor<Kernel, Args...>)
+void run_kernel(KernelCtx<Brand, Mode> const& ctx, Kernel&& kernel, Args&&... args) = delete(
+    "a kernel reaches no worker and no host of a pool: a join or a loop there can park the thread, and the thread "
+    "then runs jobs of other callers under the context of the kernel.  Split the work before the kernels, and run one "
+    "kernel in each grain");
 
 // A kernel that takes an owner, or a class that holds one by value, binds to
 // this overload, so the refusal gives its reason (KernelArgument).

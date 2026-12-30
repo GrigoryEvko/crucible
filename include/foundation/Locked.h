@@ -57,7 +57,10 @@
 //   value that holds no borrow and fits a Record), and it passes the gates of
 //   a body (FrameGates of foundation/core/DoorGates.h).  A capture by
 //   reference can still store a borrow of T in an object outside the lock, as
-//   for each frame door.
+//   for each frame door.  The body reaches no worker and no host of a pool
+//   (parks_its_caller of foundation/Transfer.h).  A join in the section would
+//   sleep there, or it would run a job that takes the same lock, and the holder
+//   check would end the process.
 //
 // Fork
 //   A child after a fork holds only the thread that called fork.  A thread
@@ -86,6 +89,7 @@
 #include <foundation/Linear.h>
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
+#include <foundation/Transfer.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/DoorGates.h>
@@ -123,10 +127,12 @@ template <class Given>
 concept LeavesTheLock =
     std::is_void_v<Given> || (core::HoldsNoBorrow<Given> && core::RecordElement<std::remove_cv_t<Given>>);
 
-// A body of a door of Locked<T> (the body of the header comment).
+// A body of a door of Locked<T> (the body of the header comment).  Neither the body nor
+// the value reaches a door that parks its caller, such as a join of a worker of a pool.
 template <class Body, class T>
 concept LockBody = core::LentElement<T> && ::foundation::linear::LentNothrowCall<Body&&, T&>
-                && LeavesTheLock<::foundation::linear::lent_result_t<Body&&, T&>> && core::FrameGates<Body>;
+                && LeavesTheLock<::foundation::linear::lent_result_t<Body&&, T&>> && core::FrameGates<Body>
+                && transfer::ReachesNoParkingDoor<Body, T>;
 
 namespace detail {
 

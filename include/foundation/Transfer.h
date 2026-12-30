@@ -475,6 +475,12 @@ struct synchronized final {};
 // Nondet.
 // Only a class of the base states the mark, and a class outside it stops the build.
 struct lends_no_wait final {};
+// A class with a door that can park the calling thread, and that can run a job of another
+// caller on it while it waits, such as a worker of a pool.  A door that holds a lock while
+// its body runs refuses a body that reaches such a class (ReachesNoParkingDoor): the other
+// holders would spin for the time of the wait, and the job can take the same lock on the
+// same thread.  A kernel refuses it too, because a kernel waits for nobody.
+struct parks_its_caller final {};
 struct shares final {};
 // An owner of a resource of the kernel by its number, and a borrow of such a
 // resource by its number.  The quarantine plugin reads the two marks, and the
@@ -2741,6 +2747,23 @@ enum class NondetTag : unsigned char {
                                        tag == NondetTag::Absent ? &detail::is_no_wait_class : &detail::passes_none,
                                        detail::ConstPaths::Kept);
 }
+
+// True when a value of the type reaches a class that states parks_its_caller{}, by value
+// or by a borrow and at each depth.  Complexity: the walk of first_reached_class.
+[[nodiscard]] consteval bool reaches_parking_door(std::meta::info type) {
+    detail::GoalList pending;
+    pending.push(detail::Goal{type});
+    return detail::first_reached_class(pending,
+                                       [](detail::Goal goal) consteval {
+                                           return std::meta::is_complete_type(goal.type)
+                                               && detail::states(goal.type, ^^parks_its_caller);
+                                       })
+        != std::meta::info{};
+}
+
+// No value of the types reaches a door that parks its caller (parks_its_caller).
+template <class... Reached>
+concept ReachesNoParkingDoor = (!reaches_parking_door(^^Reached) && ...);
 
 // A value of T can move to another thread.
 template <class T>

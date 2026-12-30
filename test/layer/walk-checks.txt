@@ -126,6 +126,7 @@ fixy/concurrent/Spawn.cpp | 0.4 | ::foundation::effects::cap, ::foundation::tran
 fixy/concurrent/SpscEnds.cpp | 1.1 | ::foundation::transfer::door_probe_contexts, unknown
 fixy/concurrent/Stage.cpp | 3.2 | ::foundation::transfer::door_probe_contexts, unknown
 fixy/concurrent/TurnWire.cpp | 0.1 | ::foundation::transfer::door_probe_contexts, unknown
+fixy/concurrent/WorkerPool.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 fixy/handle/Once.cpp | 0.3 | ::foundation::transfer::door_probe_contexts, unknown
 fixy/handle/OneShotFlag.cpp | 0.1 | ::foundation::transfer::door_probe_contexts, unknown
 fixy/handle/ProofCell.cpp | 0.5 | ::foundation::transfer::door_probe_contexts, unknown
@@ -163,6 +164,7 @@ fixy/session/Witnessed.cpp | 0.2 | ::fixy::session::combinators, ::foundation::p
 foundation/AlignedBytes.cpp | 0.7 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/ChannelBinding.cpp | 0.1 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/Closure.cpp | 5.7 | ::foundation::transfer::door_probe_contexts, unknown
+foundation/Locked.cpp | unmeasured | unknown
 foundation/Platform.cpp | 51.2 | ::, unknown
 foundation/Transfer.cpp | 10.9 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/algebra/net/Reflect.cpp | 2.4 | unknown
@@ -170,6 +172,7 @@ foundation/alloc/Demand.cpp | unmeasured | ::foundation::transfer::door_probe_co
 foundation/alloc/EpochArena.cpp | 2.5 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/alloc/FreePages.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/alloc/HeapSeat.cpp | 0.1 | ::foundation::transfer::door_probe_contexts, unknown
+foundation/alloc/SpanCache.cpp | unmeasured | unknown
 foundation/core/ArenaFrame.cpp | 1.1 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/Array.cpp | 4.2 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/Atomic.cpp | 1.1 | ::foundation::transfer::door_probe_contexts, unknown
