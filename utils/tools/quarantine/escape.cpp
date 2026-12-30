@@ -3262,8 +3262,8 @@ void note_borrowed_parameters(tree function, const std::vector<tree>& nodes) {
 // such node in a list, and each reading of the body passes the list: the
 // stores, each round of record_locals, the returns and the borrowed parameters.
 // No reading sets walk_subtrees, gives back a tree that stops the walk, or
-// changes a tree.  And cp_walk_tree_without_duplicates visits each node one
-// time, in the same order at each walk.  So each reading sees the nodes that a
+// changes a tree.  And visit_body gives each node one time, in the order of
+// cp_walk_tree_without_duplicates.  So each reading sees the nodes that a
 // walk of its own gave, in the same order and with the same rule for a node
 // that two places share.  Complexity: linear in the nodes of the body.
 tree collect_body_node(tree* node, int*, void* data) {
@@ -3290,7 +3290,7 @@ void read_body(tree function) {
     tree body = DECL_SAVED_TREE(function);
     bool const returns_borrow = can_hold_borrow(TREE_TYPE(DECL_RESULT(function)));
     std::vector<tree> nodes;
-    cp_walk_tree_without_duplicates(&body, collect_body_node, &nodes);
+    visit_body(body, collect_body_node, &nodes);
     std::vector<Store> stores;
     for (tree node : nodes) {
         collect_store(node, stores);

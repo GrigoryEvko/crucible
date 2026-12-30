@@ -1337,19 +1337,16 @@ tree collect_language_doors(tree* node_pointer, int* walk_subtrees, void* data) 
     return NULL_TREE;
 }
 
-// Marks the arguments of the language doors of BODY, the body of FUNCTION or
-// an initializer in it, as no view of bytes (the byte views): each argument
-// of an operator delete, of an end registration and of a free door, each
-// conversion of a parameter in the body of an erasure door, and the place of
-// each placement new that builds the type of its place.  The place of a
-// placement new that builds a different type in a type that holds a closed
-// tag, or a type that the walk did not find, stays a view of bytes.  The
-// place can come from a temporary, so its initializer counts as the place.
-// Complexity: one visit for each node of the body.
-void exempt_language_doors(tree* body, tree function) {
-    LanguageDoors found;
-    found.is_erasure_door = is_erasure_door(function);
-    cp_walk_tree_without_duplicates(body, collect_language_doors, &found);
+// Marks the arguments of the language doors that FOUND holds, from a body or an
+// initializer, as no view of bytes (the byte views): each argument of an
+// operator delete, of an end registration and of a free door, each conversion
+// of a parameter in the body of an erasure door, and the place of each
+// placement new that builds the type of its place.  The place of a placement
+// new that builds a different type in a type that holds a closed tag, or a type
+// that the walk did not find, stays a view of bytes.  The place can come from a
+// temporary, so its initializer counts as the place.  The caller fills FOUND
+// with collect_language_doors.  Complexity: linear in the doors in FOUND.
+void exempt_language_doors(const LanguageDoors& found) {
     for (tree argument : found.arguments) {
         exempt_conversions_of(argument);
     }
@@ -1474,8 +1471,11 @@ void on_pre_genericize_tags(void* gcc_data, void*) {
     }
     location_t fallback = DECL_SOURCE_LOCATION(function);
     tree body = DECL_SAVED_TREE(function);
-    exempt_language_doors(&body, function);
-    cp_walk_tree_without_duplicates(&body, walk_bit_copies, &fallback);
+    LanguageDoors found;
+    found.is_erasure_door = is_erasure_door(function);
+    visit_body(body, collect_language_doors, &found);
+    exempt_language_doors(found);
+    visit_body(body, walk_bit_copies, &fallback);
     exempt_conversions.clear();
 }
 
@@ -1489,7 +1489,10 @@ void on_folded_initializer_tags(void* gcc_data, void*) {
     }
     location_t fallback = data->location;
     tree original = data->original;
-    exempt_language_doors(&original, current_function_decl);
+    LanguageDoors found;
+    found.is_erasure_door = is_erasure_door(current_function_decl);
+    cp_walk_tree_without_duplicates(&original, collect_language_doors, &found);
+    exempt_language_doors(found);
     cp_walk_tree_without_duplicates(&original, walk_bit_copies, &fallback);
     exempt_conversions.clear();
 }

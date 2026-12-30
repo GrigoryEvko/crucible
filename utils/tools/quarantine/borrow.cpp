@@ -937,8 +937,7 @@ void on_pre_genericize(void* gcc_data, void*) {
     record_arm(function);
     record_door(function);
     CallWalk walk;
-    tree body = DECL_SAVED_TREE(function);
-    cp_walk_tree_without_duplicates(&body, walk_calls, &walk);
+    visit_body(DECL_SAVED_TREE(function), walk_calls, &walk);
     reference_stores.clear();
 }
 

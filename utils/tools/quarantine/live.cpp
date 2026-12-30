@@ -8010,9 +8010,7 @@ tree find_move(tree* node, int* walk_subtrees, void*) {
 
 // True when a body can leave an object moved from (the moves).  Complexity: linear
 // in the nodes of the body.
-bool has_move(tree function) {
-    return cp_walk_tree_without_duplicates(&DECL_SAVED_TREE(function), find_move, nullptr) != NULL_TREE;
-}
+bool has_move(tree function) { return visit_body(DECL_SAVED_TREE(function), find_move, nullptr) != NULL_TREE; }
 
 // Adds to ROOTS each local or parameter that the argument NODE names, through its
 // addresses, members, elements, casts, std::move, the move into a parameter by
@@ -8123,7 +8121,7 @@ bool has_borrow(tree function) {
             return true;
         }
     }
-    return cp_walk_tree_without_duplicates(&DECL_SAVED_TREE(function), find_borrow, nullptr) != NULL_TREE;
+    return visit_body(DECL_SAVED_TREE(function), find_borrow, nullptr) != NULL_TREE;
 }
 
 // The last reading that an open question left open.

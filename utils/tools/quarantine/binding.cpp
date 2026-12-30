@@ -204,8 +204,7 @@ void on_pre_genericize(void* gcc_data, void*) {
     }
     HookWalk walk;
     walk.fallback = DECL_SOURCE_LOCATION(function);
-    tree body = DECL_SAVED_TREE(function);
-    cp_walk_tree_without_duplicates(&body, walk_hook_calls, &walk);
+    visit_body(DECL_SAVED_TREE(function), walk_hook_calls, &walk);
 }
 
 // PLUGIN_FOLDED_INITIALIZER (the folds).  The event comes while the front end

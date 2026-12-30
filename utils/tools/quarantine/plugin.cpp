@@ -877,6 +877,31 @@ void on_finish_unit(void*, void*) {
 // PLUGIN_FINISH, so the report adds no dependency.
 void on_finish(void*, void*) { report(false); }
 
+// The nodes of the last body that a rule read (visit_body).
+struct BodyNodes {
+    tree body = NULL_TREE;
+    std::vector<tree> nodes;
+};
+
+BodyNodes body_nodes;
+
+// Drops the list.  The front end changes a body in place after its event, and a
+// collection can free a tree and use its address again.
+void forget_body_nodes() { body_nodes.body = NULL_TREE; }
+
+// The callback of the one walk of a body.
+tree add_body_node(tree* node, int* walk_subtrees, void* data) {
+    if (*node == NULL_TREE) {
+        return NULL_TREE;
+    }
+    if (TYPE_P(*node)) {
+        *walk_subtrees = 0;
+        return NULL_TREE;
+    }
+    static_cast<std::vector<tree>*>(data)->push_back(*node);
+    return NULL_TREE;
+}
+
 void on_collection(void*, void*) {
     for (int use = 0; use < 2; ++use) {
         state.library_class_of[use].clear();
@@ -889,9 +914,31 @@ void on_collection(void*, void*) {
     state.walked.clear();
     state.contract_walked.clear();
     state.top_facts.clear();
+    forget_body_nodes();
 }
 
 }  // namespace
+
+tree visit_body(tree body, walk_tree_fn visit, void* data) {
+    if (body_nodes.body != body) {
+        body_nodes.nodes.clear();
+        cp_walk_tree_without_duplicates(&body, add_body_node, &body_nodes.nodes);
+    }
+    // The visit holds the list, so an event for a different function that starts
+    // inside it makes a list of its own.
+    std::vector<tree> nodes = std::move(body_nodes.nodes);
+    body_nodes = BodyNodes{};
+    tree found = NULL_TREE;
+    for (tree node : nodes) {
+        int walk_subtrees = 1;
+        found = visit(&node, &walk_subtrees, data);
+        if (found != NULL_TREE) {
+            break;
+        }
+    }
+    body_nodes = BodyNodes{body, std::move(nodes)};
+    return found;
+}
 
 void check_or_wait(CheckSubject subject, const std::function<void()>& check) {
     if (state.is_unit_parsed) {
@@ -1809,10 +1856,16 @@ int plugin_init(plugin_name_args* plugin_info, plugin_gcc_version* version) {
     front_end_parse_file = lang_hooks.parse_file;
     lang_hooks.parse_file = parse_and_walk;
     // The fact of stores_own_part comes from each body before the front end
-    // releases it, so this event comes before the walks that read the fact.
+    // releases it, so this event comes before the walks that read the fact.  GCC
+    // runs the callback that it registers last first, so the nodes of the body
+    // before go here too.
     register_callback(
         plugin_info->base_name, PLUGIN_PRE_GENERICIZE,
-        [](void* gcc_data, void*) { note_own_part_body(static_cast<tree>(gcc_data)); }, nullptr);
+        [](void* gcc_data, void*) {
+            forget_body_nodes();
+            note_own_part_body(static_cast<tree>(gcc_data));
+        },
+        nullptr);
     register_callback(plugin_info->base_name, PLUGIN_FINISH_UNIT, on_finish_unit, nullptr);
     register_callback(plugin_info->base_name, PLUGIN_FINISH, on_finish, nullptr);
     register_callback(plugin_info->base_name, PLUGIN_GGC_START, on_collection, nullptr);

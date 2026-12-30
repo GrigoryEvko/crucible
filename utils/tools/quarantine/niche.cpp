@@ -89,12 +89,12 @@ struct AccessSite {
 // of the unit can read.
 std::vector<AccessSite> access_sites;
 
-// The state of the walk of one body.
+// The state of the walk of one body.  VISITED holds the nodes of the initializers
+// of the locals, which the list of the nodes of the body does not hold.
 struct NicheWalk {
     tree function = NULL_TREE;
-    std::string function_name;
-    hash_set<tree>* read_addresses = nullptr;
-    hash_set<tree>* visited = nullptr;
+    hash_set<tree> read_addresses;
+    hash_set<tree> visited;
 };
 
 // The phrase of a shape and its member in the entity of a finding.
@@ -192,7 +192,7 @@ void note_access(const NicheWalk& walk, tree owner, location_t location, AccessS
     site.location = location != UNKNOWN_LOCATION ? location : DECL_SOURCE_LOCATION(walk.function);
     site.shape = shape;
     site.member = member != NULL_TREE && DECL_NAME(member) != NULL_TREE ? identifier_text(DECL_NAME(member)) : "";
-    site.function = walk.function_name;
+    site.function = qualified_name(walk.function);
     access_sites.push_back(std::move(site));
 }
 
@@ -251,7 +251,7 @@ tree callee_of(tree call) {
 // the call, and the object that a constructor builds is no argument of the
 // caller (is_built_object_argument).  The walk visits the call before its
 // arguments, so the mark comes first.  Complexity: linear in the arguments.
-void mark_read_arguments(const NicheWalk& walk, tree call, tree callee) {
+void mark_read_arguments(NicheWalk& walk, tree call, tree callee) {
     int const count = argument_count(call);
     tree parameter = TYPE_ARG_TYPES(TREE_TYPE(callee));
     for (int index = 0; index < count && parameter != NULL_TREE && parameter != void_list_node;
@@ -262,7 +262,7 @@ void mark_read_arguments(const NicheWalk& walk, tree call, tree callee) {
         tree argument = argument_at(call, index);
         STRIP_NOPS(argument);
         if (argument != NULL_TREE && TREE_CODE(argument) == ADDR_EXPR) {
-            walk.read_addresses->add(argument);
+            walk.read_addresses.add(argument);
         }
     }
 }
@@ -271,7 +271,7 @@ void mark_read_arguments(const NicheWalk& walk, tree call, tree callee) {
 // not public, which can build or write the class: a constructor other than
 // copy and move, and a member function that is static or not const, other
 // than the destructor, the copy and the move assignment.
-void note_call(const NicheWalk& walk, tree call) {
+void note_call(NicheWalk& walk, tree call) {
     tree callee = callee_of(call);
     if (callee == NULL_TREE) {
         return;
@@ -337,16 +337,6 @@ bool has_access_of(tree function, tree owner) {
     return false;
 }
 
-tree visit_niche_node(tree* node, int* walk_subtrees, void* data);
-
-// The walk of one expression of the body, with the set of visited nodes of
-// the body.
-void walk_niche_expression(tree* expression, NicheWalk& walk) {
-    if (expression != nullptr && *expression != NULL_TREE) {
-        cp_walk_tree(expression, visit_niche_node, &walk, walk.visited);
-    }
-}
-
 tree visit_niche_node(tree* node, int* walk_subtrees, void* data) {
     NicheWalk& walk = *static_cast<NicheWalk*>(data);
     tree current = *node;
@@ -370,12 +360,12 @@ tree visit_niche_node(tree* node, int* walk_subtrees, void* data) {
             // reads, as the object of a call of a const member does.
             tree operand = TREE_OPERAND(current, 0);
             if (operand != NULL_TREE && TREE_CODE(operand) == ADDR_EXPR && points_to_const(TREE_TYPE(current))) {
-                walk.read_addresses->add(operand);
+                walk.read_addresses.add(operand);
             }
             break;
         }
         case ADDR_EXPR:
-            if (!walk.read_addresses->contains(current) && !points_to_const(TREE_TYPE(current))) {
+            if (!walk.read_addresses.contains(current) && !points_to_const(TREE_TYPE(current))) {
                 note_written_fields(walk, TREE_OPERAND(current, 0), location);
             }
             break;
@@ -404,7 +394,7 @@ tree visit_niche_node(tree* node, int* walk_subtrees, void* data) {
                     && has_access_of(walk.function, type)) {
                     note_access(walk, type, DECL_SOURCE_LOCATION(decl), AccessShape::folded_constant, NULL_TREE);
                 }
-                walk_niche_expression(&DECL_INITIAL(decl), walk);
+                cp_walk_tree(&DECL_INITIAL(decl), visit_niche_node, &walk, &walk.visited);
             }
             break;
         }
@@ -425,14 +415,9 @@ void on_pre_genericize_niche(void* gcc_data, void*) {
         || takes_niche_key(function)) {
         return;
     }
-    hash_set<tree> read_addresses;
-    hash_set<tree> visited;
     NicheWalk walk;
     walk.function = function;
-    walk.function_name = qualified_name(function);
-    walk.read_addresses = &read_addresses;
-    walk.visited = &visited;
-    walk_niche_expression(&DECL_SAVED_TREE(function), walk);
+    visit_body(DECL_SAVED_TREE(function), visit_niche_node, &walk);
 }
 
 // PLUGIN_GGC_MARKING: each site of a class that the collection frees goes.

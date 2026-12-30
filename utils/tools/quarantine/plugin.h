@@ -1478,11 +1478,8 @@ inline bool in_library_file_at(location_t location) {
 // therefore owns what it spells, and a quarantined file owns each system macro
 // that it uses.  An unclassified file owns a place only in the scope of the
 // tree.
-inline Place place_of(location_t location, Scope scope) {
+inline Place find_place(location_t location, Scope scope) {
     Place place;
-    if (location == UNKNOWN_LOCATION || location <= BUILTINS_LOCATION) {
-        return place;
-    }
     location_t current = location;
     for (int depth = 0; depth < kMacroDepth; ++depth) {
         location_t spelled = linemap_resolve_location(line_table, current, LRK_SPELLING_LOCATION, nullptr);
@@ -1505,6 +1502,29 @@ inline Place place_of(location_t location, Scope scope) {
         current = linemap_unwind_toward_expansion(line_table, current, &map);
     }
     return place;
+}
+
+// The place of LOCATION in SCOPE (find_place).  Several rules ask the place of
+// one location, one after the other, so a table keeps the last answers.  The
+// line map gives a location one meaning for the whole unit, and so does the
+// class of a file, so an answer stays right.  Complexity: constant for a kept
+// answer.
+inline Place place_of(location_t location, Scope scope) {
+    struct KeptPlace {
+        location_t location = UNKNOWN_LOCATION;
+        Place place;
+    };
+    constexpr unsigned kIndexBits = 10;
+    static std::array<std::array<KeptPlace, std::size_t{1} << kIndexBits>, 2> kept_places;
+    if (location <= BUILTINS_LOCATION) {
+        return Place{};
+    }
+    std::uint64_t const mixed = static_cast<std::uint64_t>(location) * 0x9E3779B97F4A7C15U;
+    KeptPlace& kept = kept_places[static_cast<std::size_t>(scope)][mixed >> (64U - kIndexBits)];
+    if (kept.location != location) {
+        kept = KeptPlace{location, find_place(location, scope)};
+    }
+    return kept.place;
 }
 
 // The place of the expansion point of LOCATION: the place where the outermost
@@ -1716,6 +1736,18 @@ struct BodyReader {
 // FUNCTION and reads it again (plugin.cpp, the kept bodies).  Returns true when
 // the reading waits.
 bool read_or_keep_body(tree function, const BodyReader& reader);
+
+// Gives each node of BODY, the saved tree of a function, to VISIT, a callback
+// of cp_walk_tree, with DATA.  The order is the one of
+// cp_walk_tree_without_duplicates: a node comes before its operands, and it
+// comes one time.  VISIT gets no type and no node below one: the build refuses
+// an array with a bound of the run time, so a type holds no call that runs.
+// VISIT must leave out no other node and change no tree, so it sees what a walk
+// of its own gives.  The first result of VISIT that is not null ends the visit,
+// and the function returns it.  Several rules read each node of each body, so
+// the first call for a body walks it and keeps the list of its nodes for the
+// later calls in the same event.  Complexity: linear in the nodes of the body.
+tree visit_body(tree body, walk_tree_fn visit, void* data);
 
 // True in a check or a reading that the end of the unit runs again.  A check
 // that records a fact in a table of its own records none then.  The count of

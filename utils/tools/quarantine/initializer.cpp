@@ -782,7 +782,7 @@ void on_pre_genericize(void* gcc_data, void*) {
     }
     BodyWrites writes;
     writes.function = function;
-    cp_walk_tree_without_duplicates(&DECL_SAVED_TREE(function), read_body_node, &writes);
+    visit_body(DECL_SAVED_TREE(function), read_body_node, &writes);
     if (DECL_CONSTRUCTOR_P(function)) {
         check_constructor(function, writes);
     }
