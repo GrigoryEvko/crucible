@@ -10,7 +10,7 @@
 // no worker, and its end joins no seat.  A host that
 // ends right after its last run stops and joins its seats, a host whose seats
 // cannot start gives the refusal, and seat k of a flat plan takes the CPU k
-// of a mask.  Each seat of a host on the plan of this host runs on its CPU of
+// of a mask.  Each seat of a host on the plan of this host has the mask of
 // the plan.
 
 #include <fixy/Core.h>
@@ -332,32 +332,32 @@ using MaskCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>>;
 
 // The plan of at most eight workers on the cores of the CPUs of this process,
 // with no worker for the caller.
-[[nodiscard]] cc::WorkerPlan<kMostWorkers> plan_of_this_host() noexcept {
+[[nodiscard]] cc::HostPlan<kMostWorkers> plan_of_this_host() noexcept {
     MaskCtx const ctx{eff::testing::bg()};
     ::fixy::topology::AffinityMask const allowed =
         ::fixy::sched::read_affinity(ctx, crucible::test::door_key_v<crucible::test::DoorCall::sched_getaffinity>)
             .expect("the kernel gives the mask of the thread");
     ::fixy::InitLoadCtx const startup{eff::testing::init()};
     ::fixy::topology::Topology const& topology = *::fixy::concurrent::ParallelismRule::load_host_topology(startup);
-    return cc::WorkerPlan<kMostWorkers>::of_host(
+    return cc::build_host_plan<kMostWorkers>(
                eff::testing::test().alloc, topology,
-               ::fixy::topology::HostTrust::of_declaration(::fixy::topology::SmtDeclaration::trusted), allowed,
+               ::fixy::topology::HostTrust::of_declaration(::fixy::topology::SmtDeclaration::trusted),
+               cc::PoolCpus{.cores = allowed, .room = allowed, .starter = ::fixy::sched::read_current_cpu(startup)},
                cc::WorkerCount{8}, cc::CallerPlace::none)
         .expect("the process has a CPU that the probe saw online");
 }
 
-// Each seat of a host on the plan of this host runs on its CPU of the plan,
-// and a reduce through the host gives the bits of the scoped pool.  Each grain
-// joins a tree, so the seats steal, and a grain that a seat runs reads the
+// Each seat of a host on the plan of this host has the mask of the plan, which holds
+// its core, and a reduce through the host gives the bits of the scoped pool.  Each
+// grain joins a tree, so the seats steal, and a grain that a seat runs reads the
 // mask of its thread.  The schedule decides which seats run grains, so the
-// test reads the mask of each grain on a seat, and each one must hold only the
-// CPU of the seat.
-void test_each_seat_runs_on_its_cpu_of_the_plan() {
+// test reads the mask of each grain on a seat.
+void test_each_seat_has_its_mask_of_the_plan() {
     constexpr std::size_t kGrains = 64;
-    cc::WorkerPlan<kMostWorkers> const plan = plan_of_this_host();
+    cc::HostPlan<kMostWorkers> const plan = plan_of_this_host();
     ::fixy::Box<Host> const host =
         cc::mint_pool_host<kMostWorkers, kSlots>(PoolCtx{eff::testing::bg()}, ::fixy::thread::ThreadOptions{}, plan)
-            .expect("the test starts each seat on its CPU of the plan");
+            .expect("the test starts each seat with its mask of the plan");
     Atomic<std::uint64_t> on_seats{0};
     Atomic<std::uint64_t> mismatches{0};
     RunCtx const ctx{eff::testing::bg()};
@@ -374,12 +374,13 @@ void test_each_seat_runs_on_its_cpu_of_the_plan() {
                 ::fixy::sched::read_affinity(reader,
                                              crucible::test::door_key_v<crucible::test::DoorCall::sched_getaffinity>)
                     .expect("a seat reads the mask of its thread");
-            bool const is_own_cpu =
+            bool const holds_its_core =
                 plan.cpu_of(cc::RosterWorker{member}).is_some_and([&mask](::fixy::topology::CpuIndex cpu) noexcept {
-                    return mask.popcount() == 1 && mask.holds(cpu);
+                    return mask.holds(cpu);
                 });
+            bool const is_of_the_plan = plan.mask_of(cc::RosterWorker{member}) == ::fixy::some(mask);
             static_cast<void>(on_seats.fetch_add_acq_rel(1));
-            if (!is_own_cpu) static_cast<void>(mismatches.fetch_add_acq_rel(1));
+            if (!holds_its_core || !is_of_the_plan) static_cast<void>(mismatches.fetch_add_acq_rel(1));
         };
         return caller.for_each_grain(scope, ::foundation::core::GrainPlan<1>{::fixy::ElementCount{kGrains}}, grain)
             .is_ok();
@@ -387,7 +388,7 @@ void test_each_seat_runs_on_its_cpu_of_the_plan() {
     double const sum = host->run(ctx, [](Worker& caller) noexcept { return reduce_grains(caller); });
     bool const has_the_bits = ::fixy::bit_cast<std::uint64_t>(sum) == reduce_bits_of_scoped_pool();
     CRUCIBLE_FATAL_INVARIANT(is_complete && has_the_bits && mismatches.load_acquire() == 0);
-    ::fixy::check::pass(kTestRunner, "  {} grains of {} ran on the seats of a plan of {} workers, each on its CPU\n",
+    ::fixy::check::pass(kTestRunner, "  {} grains of {} ran on the seats of a plan of {} workers, each with its mask\n",
                         on_seats.load_acquire(), kGrains, plan.count());
 }
 
@@ -504,7 +505,7 @@ int main() {
     test_a_reduce_gives_the_bits_of_the_scoped_pool();
     test_a_reduce_that_runs_alone_gives_the_bits_of_the_scoped_pool();
     test_a_child_sees_no_seat();
-    test_each_seat_runs_on_its_cpu_of_the_plan();
+    test_each_seat_has_its_mask_of_the_plan();
     test_a_parked_joiner_takes_new_work();
     test_a_host_ends_after_its_last_run();
     test_a_refused_seat_gives_the_refusal();

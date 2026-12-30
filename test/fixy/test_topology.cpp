@@ -1005,6 +1005,71 @@ template <std::size_t Count>
     return true;
 }
 
+// The CPUs of the scaled host.
+constexpr cc::PoolCpus kScaledCpus = cc::PoolCpus::in_mask(AffinityMask::range(0, 47));
+
+// A pool of few workers begins in the L3 group of the thread that starts it, then goes
+// to its node, its package and the rest.  The claim and the plan take the same cores.
+void test_pool_begins_near_its_starter() {
+    FakeSysfsTree const tree{};
+    plant_scaled_host(tree);
+    const auto ctx = TreeCtx{eff::testing::test()};
+    const auto topo = Topology::probe_tree(ctx, tree.root());
+    // CPU 33 is the sibling of the core 9, in the group of the cores 8 to 11.
+    cc::PoolCpus cpus = kScaledCpus;
+    cpus.starter = ::fixy::some(CpuIndex{33});
+    for (auto const& [count, cores] : ::fixy::FixedArray<::fixy::Record<std::uint32_t, ::fixy::TextView>, 4>{
+             ::fixy::Record<std::uint32_t, ::fixy::TextView>{4u, "8-11"},
+             ::fixy::Record<std::uint32_t, ::fixy::TextView>{6u, "4-5,8-11"},
+             ::fixy::Record<std::uint32_t, ::fixy::TextView>{10u, "0-1,4-11"},
+             ::fixy::Record<std::uint32_t, ::fixy::TextView>{13u, "0-12"}}) {
+        cc::CpuClaims claims{};
+        cc::CpuSetClaim const claim =
+            cc::claim_pool_cores(eff::testing::test().alloc, claims, topo, kDeclared, cpus, cc::WorkerCount{count});
+        CRUCIBLE_TEST_ASSERT(kTest, claim.cpus() == mask_of_list(cores));
+        cc::HostPlan<64> const plan = cc::build_host_plan<64>(eff::testing::test().alloc, topo, kDeclared, cpus,
+                                                              cc::WorkerCount{count}, cc::CallerPlace::none)
+                                          .expect("the scaled host has cores");
+        AffinityMask planned{};
+        for (std::uint32_t worker = 0; worker < plan.count(); ++worker) {
+            for (CpuIndex const cpu : plan.cpu_of(cc::RosterWorker{worker}))
+                planned = join_of(planned, ::foundation::algebra::lattices::mask_of_cpu(cpu).expect("a CPU of a mask"));
+        }
+        CRUCIBLE_TEST_ASSERT(kTest, planned == claim.cpus());
+    }
+    pass(kTest, "  a pool of few workers begins in the L3 group of its starter\n");
+}
+
+// The mask of a worker is its L3 group, with no isolated CPU.  A worker on an isolated
+// CPU takes that CPU alone, and a host with no trusted L3 group gives the node.
+void test_masks_of_the_workers() {
+    FakeSysfsTree const tree{};
+    plant_scaled_host(tree);
+    const auto ctx = TreeCtx{eff::testing::test()};
+    const auto topo = Topology::probe_tree(ctx, tree.root());
+    cc::HostPlan<64> const plan = cc::build_host_plan<64>(eff::testing::test().alloc, topo, kDeclared, kScaledCpus,
+                                                          cc::WorkerCount{64}, cc::CallerPlace::first_worker)
+                                      .expect("the scaled host has cores");
+    CRUCIBLE_TEST_ASSERT(kTest, plan.mask_of(cc::RosterWorker{0}).is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, plan.mask_of(cc::RosterWorker{3}) == ::fixy::some(mask_of_list("0-3,24-26")));
+    CRUCIBLE_TEST_ASSERT(kTest, plan.mask_of(cc::RosterWorker{17}) == ::fixy::some(mask_of_list("16-19,40-43")));
+    CRUCIBLE_TEST_ASSERT(kTest, plan.mask_of(cc::RosterWorker{21}) == ::fixy::some(AffinityMask::single(21)));
+    CRUCIBLE_TEST_ASSERT(kTest, plan.mask_of(cc::RosterWorker{24}).is_none());
+
+    ::fixy::topology::HostTrust const no_groups = ::fixy::topology::HostTrust::of_measure(
+        ::fixy::topology::MeasuredTrust{
+            .levels =
+                ::fixy::topology::LevelTrust::of_declaration(::fixy::topology::SmtDeclaration::trusted)
+                    .with(::fixy::topology::TopologyLevel::l3_group, ::fixy::topology::LevelConfidence::contradicted),
+            .covered = AffinityMask::range(0, 47)},
+        ::fixy::topology::SmtDeclaration::trusted);
+    cc::HostPlan<64> const on_nodes = cc::build_host_plan<64>(eff::testing::test().alloc, topo, no_groups, kScaledCpus,
+                                                              cc::WorkerCount{64}, cc::CallerPlace::none)
+                                          .expect("the scaled host has cores");
+    CRUCIBLE_TEST_ASSERT(kTest, on_nodes.mask_of(cc::RosterWorker{5}) == ::fixy::some(mask_of_list("4-11,28-35")));
+    pass(kTest, "  each worker takes the CPUs of its L3 group, and an isolated CPU alone\n");
+}
+
 // The plan of each core of the scaled host: one worker on the lowest CPU of
 // each core, in the order of the topology, with dense groups and nodes that a
 // roster takes.
@@ -1013,10 +1078,9 @@ void test_worker_plan_of_the_scaled_host() {
     plant_scaled_host(tree);
     const auto ctx = TreeCtx{eff::testing::test()};
     const auto topo = Topology::probe_tree(ctx, tree.root());
-    cc::WorkerPlan<64> const plan =
-        cc::WorkerPlan<64>::of_host(eff::testing::test().alloc, topo, kDeclared, AffinityMask::range(0, 47),
-                                    cc::WorkerCount{64}, cc::CallerPlace::none)
-            .expect("the scaled host has cores");
+    cc::HostPlan<64> const plan = cc::build_host_plan<64>(eff::testing::test().alloc, topo, kDeclared, kScaledCpus,
+                                                          cc::WorkerCount{64}, cc::CallerPlace::none)
+                                      .expect("the scaled host has cores");
     CRUCIBLE_TEST_ASSERT(kTest, plan.count() == 24);
     bool is_each_core = true;
     for (std::uint32_t worker = 0; worker < 24; ++worker) {
@@ -1025,12 +1089,12 @@ void test_worker_plan_of_the_scaled_host() {
         });
     }
     CRUCIBLE_TEST_ASSERT(kTest, is_each_core && plan.cpu_of(cc::RosterWorker{24}).is_none());
-    CRUCIBLE_TEST_ASSERT(kTest,
-                         has_places(plan, ::fixy::FixedArray<std::uint16_t, 24>{0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
-                                                                                3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5},
-                                    ::fixy::FixedArray<std::uint16_t, 24>{0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1,
-                                                                          2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3}));
-    cc::SleepRoster<64> const roster{plan.places(), ::foundation::os::WaitBudget::zero()};
+    CRUCIBLE_TEST_ASSERT(kTest, has_places(plan.workers,
+                                           ::fixy::FixedArray<std::uint16_t, 24>{0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
+                                                                                 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5},
+                                           ::fixy::FixedArray<std::uint16_t, 24>{0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1,
+                                                                                 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3}));
+    cc::SleepRoster<64> const roster{plan.workers.places(), ::foundation::os::WaitBudget::zero()};
     static_cast<void>(roster);
 }
 
@@ -1041,11 +1105,10 @@ void test_worker_plan_of_few_workers() {
     plant_scaled_host(tree);
     const auto ctx = TreeCtx{eff::testing::test()};
     const auto topo = Topology::probe_tree(ctx, tree.root());
-    cc::WorkerPlan<64> const plan =
-        cc::WorkerPlan<64>::of_host(eff::testing::test().alloc, topo, kDeclared, AffinityMask::range(0, 47),
-                                    cc::WorkerCount{6}, cc::CallerPlace::first_worker)
-            .expect("the scaled host has cores");
-    CRUCIBLE_TEST_ASSERT(kTest, has_places(plan, ::fixy::FixedArray<std::uint16_t, 6>{0, 0, 0, 0, 1, 1},
+    cc::HostPlan<64> const plan = cc::build_host_plan<64>(eff::testing::test().alloc, topo, kDeclared, kScaledCpus,
+                                                          cc::WorkerCount{6}, cc::CallerPlace::first_worker)
+                                      .expect("the scaled host has cores");
+    CRUCIBLE_TEST_ASSERT(kTest, has_places(plan.workers, ::fixy::FixedArray<std::uint16_t, 6>{0, 0, 0, 0, 1, 1},
                                            ::fixy::FixedArray<std::uint16_t, 6>{0, 0, 0, 0, 1, 1}));
     CRUCIBLE_TEST_ASSERT(kTest, plan.cpu_of(cc::RosterWorker{0}).is_none());
     CRUCIBLE_TEST_ASSERT(
@@ -1061,13 +1124,12 @@ void test_worker_plan_walks() {
     plant_scaled_host(tree);
     const auto ctx = TreeCtx{eff::testing::test()};
     const auto topo = Topology::probe_tree(ctx, tree.root());
-    cc::WorkerPlan<64> const plan =
-        cc::WorkerPlan<64>::of_host(eff::testing::test().alloc, topo, kDeclared, AffinityMask::range(0, 47),
-                                    cc::WorkerCount{64}, cc::CallerPlace::none)
-            .expect("the scaled host has cores");
+    cc::HostPlan<64> const plan = cc::build_host_plan<64>(eff::testing::test().alloc, topo, kDeclared, kScaledCpus,
+                                                          cc::WorkerCount{64}, cc::CallerPlace::none)
+                                      .expect("the scaled host has cores");
     using Some = ::fixy::Option<cc::RosterWorker>;
 
-    ::fixy::FixedList<cc::VictimWorker, 256> const of_zero = walk_of(plan, Some::some(cc::RosterWorker{0}));
+    ::fixy::FixedList<cc::VictimWorker, 256> const of_zero = walk_of(plan.workers, Some::some(cc::RosterWorker{0}));
     CRUCIBLE_TEST_ASSERT(kTest, of_zero.size() == 2 * 23);
     CRUCIBLE_TEST_ASSERT(kTest,
                          is_worker_walk(of_zero.view(), 0, ::fixy::FixedArray<std::uint32_t, 6>{1, 2, 3, 1, 2, 3},
@@ -1080,7 +1142,7 @@ void test_worker_plan_walks() {
                               ::fixy::FixedArray<std::uint32_t, 12>{12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23},
                               CpuDistance::Remote));
 
-    ::fixy::FixedList<cc::VictimWorker, 256> const of_five = walk_of(plan, Some::some(cc::RosterWorker{5}));
+    ::fixy::FixedList<cc::VictimWorker, 256> const of_five = walk_of(plan.workers, Some::some(cc::RosterWorker{5}));
     CRUCIBLE_TEST_ASSERT(
         kTest,
         is_worker_walk(of_five.view(), 0, ::fixy::FixedArray<std::uint32_t, 6>{6, 7, 4, 6, 7, 4}, CpuDistance::L3Group)
@@ -1089,8 +1151,8 @@ void test_worker_plan_walks() {
             && is_worker_walk(of_five.view(), 14, ::fixy::FixedArray<std::uint32_t, 8>{0, 1, 2, 3, 0, 1, 2, 3},
                               CpuDistance::Package));
 
-    ::fixy::FixedList<cc::VictimWorker, 256> const of_caller = walk_of(plan, Some{});
-    ::fixy::FixedList<cc::VictimWorker, 256> const of_past = walk_of(plan, Some::some(cc::RosterWorker{30}));
+    ::fixy::FixedList<cc::VictimWorker, 256> const of_caller = walk_of(plan.workers, Some{});
+    ::fixy::FixedList<cc::VictimWorker, 256> const of_past = walk_of(plan.workers, Some::some(cc::RosterWorker{30}));
     CRUCIBLE_TEST_ASSERT(kTest, of_caller.size() == 24 && of_past.size() == 24);
     CRUCIBLE_TEST_ASSERT(
         kTest, is_worker_walk(of_caller.view(), 0, ::fixy::FixedArray<std::uint32_t, 3>{0, 1, 2}, CpuDistance::Remote)
@@ -1112,20 +1174,23 @@ void test_pool_keeps_off_the_spin_cores() {
     cc::CpuSetClaim const spin = claims.claim_each(spin_cpu.view(), 1);
     CRUCIBLE_TEST_ASSERT(kTest, spin.cpus() == AffinityMask::single(4));
     {
-        cc::CpuSetClaim const pool = cc::claim_pool_cores(eff::testing::test().alloc, claims, topo, kDeclared,
-                                                          AffinityMask::range(0, 47), cc::WorkerCount{64});
+        cc::CpuSetClaim const pool =
+            cc::claim_pool_cores(eff::testing::test().alloc, claims, topo, kDeclared, kScaledCpus, cc::WorkerCount{64});
         CRUCIBLE_TEST_ASSERT(kTest, pool.cpus() == mask_of_list("0-3,5-19"));
-        cc::WorkerPlan<64> const plan =
-            cc::WorkerPlan<64>::of_host(eff::testing::test().alloc, topo, kDeclared, pool.cpus(), cc::WorkerCount{64},
-                                        cc::CallerPlace::none)
+        cc::HostPlan<64> const plan =
+            cc::build_host_plan<64>(eff::testing::test().alloc, topo, kDeclared,
+                                    cc::PoolCpus{.cores = pool.cpus(), .room = kScaledCpus.room}, cc::WorkerCount{64},
+                                    cc::CallerPlace::none)
                 .expect("the claim holds cores");
         CRUCIBLE_TEST_ASSERT(kTest, plan.count() == 19);
-        cc::CpuSetClaim const second = cc::claim_pool_cores(eff::testing::test().alloc, claims, topo, kDeclared,
-                                                            AffinityMask::range(0, 47), cc::WorkerCount{64});
+        // The masks hold the whole groups, also the CPUs that the pool did not claim.
+        CRUCIBLE_TEST_ASSERT(kTest, plan.mask_of(cc::RosterWorker{4}) == ::fixy::some(mask_of_list("4-7,28-31")));
+        cc::CpuSetClaim const second =
+            cc::claim_pool_cores(eff::testing::test().alloc, claims, topo, kDeclared, kScaledCpus, cc::WorkerCount{64});
         CRUCIBLE_TEST_ASSERT(kTest, second.cpus().is_empty());
     }
-    cc::CpuSetClaim const after = cc::claim_pool_cores(eff::testing::test().alloc, claims, topo, kDeclared,
-                                                       AffinityMask::range(0, 47), cc::WorkerCount{4});
+    cc::CpuSetClaim const after =
+        cc::claim_pool_cores(eff::testing::test().alloc, claims, topo, kDeclared, kScaledCpus, cc::WorkerCount{4});
     CRUCIBLE_TEST_ASSERT(kTest, after.cpus() == mask_of_list("0-3"));
     CRUCIBLE_TEST_ASSERT(kTest, claims.claimed() == mask_of_list("0-4"));
 }
@@ -1139,23 +1204,22 @@ void test_pool_of_untrusted_pairs() {
     plant_scaled_host(tree);
     const auto ctx = TreeCtx{eff::testing::test()};
     const auto topo = Topology::probe_tree(ctx, tree.root());
-    cc::WorkerPlan<64> const plan =
-        cc::WorkerPlan<64>::of_host(eff::testing::test().alloc, topo, kNoPairs, AffinityMask::range(0, 47),
-                                    cc::WorkerCount{64}, cc::CallerPlace::none)
-            .expect("the scaled host has CPUs");
+    cc::HostPlan<64> const plan = cc::build_host_plan<64>(eff::testing::test().alloc, topo, kNoPairs, kScaledCpus,
+                                                          cc::WorkerCount{64}, cc::CallerPlace::none)
+                                      .expect("the scaled host has CPUs");
     CRUCIBLE_TEST_ASSERT(kTest, plan.count() == 46);
     cc::CpuClaims claims{};
     ::fixy::FixedArray<CpuIndex, 1> const spin_cpu{CpuIndex{4}};
     cc::CpuSetClaim const spin = claims.claim_each(spin_cpu.view(), 1);
     CRUCIBLE_TEST_ASSERT(kTest, spin.cpus() == AffinityMask::single(4));
-    cc::CpuSetClaim const pool = cc::claim_pool_cores(eff::testing::test().alloc, claims, topo, kNoPairs,
-                                                      AffinityMask::range(0, 47), cc::WorkerCount{64});
+    cc::CpuSetClaim const pool =
+        cc::claim_pool_cores(eff::testing::test().alloc, claims, topo, kNoPairs, kScaledCpus, cc::WorkerCount{64});
     CRUCIBLE_TEST_ASSERT(kTest, pool.cpus() == mask_of_list("0-3,5-19,24-26,28-38,40-43"));
     pass(kTest, "  a contradicted SMT level gives a plan and a pool each online CPU\n");
 }
 
 // A mask with no online CPU and a refused tree give a refusal.  A flat plan
-// holds one group and one node, no CPU, and one ring of each worker.
+// holds one group and one node, and one ring of each worker.
 void test_worker_plan_refusals_and_flat_plan() {
     const auto ctx = TreeCtx{eff::testing::test()};
     {
@@ -1163,8 +1227,9 @@ void test_worker_plan_refusals_and_flat_plan() {
         plant_scaled_host(tree);
         const auto topo = Topology::probe_tree(ctx, tree.root());
         CRUCIBLE_TEST_ASSERT(
-            kTest, cc::WorkerPlan<8>::of_host(eff::testing::test().alloc, topo, kDeclared, AffinityMask::single(39),
-                                              cc::WorkerCount{2}, cc::CallerPlace::none)
+            kTest, cc::build_host_plan<8>(eff::testing::test().alloc, topo, kDeclared,
+                                          cc::PoolCpus::in_mask(AffinityMask::single(39)), cc::WorkerCount{2},
+                                          cc::CallerPlace::none)
                        .is_err_and([](cc::PlanRefusal refusal) noexcept { return refusal == cc::PlanRefusal::NoCpu; }));
     }
     {
@@ -1172,9 +1237,9 @@ void test_worker_plan_refusals_and_flat_plan() {
         tree.add_cpu_facts(0, 0, 0, "0,1024", "0-1");
         tree.add_cpu_facts(1, 0, 1, "1", "0-1");
         const auto topo = Topology::probe_tree(ctx, tree.root());
-        CRUCIBLE_TEST_ASSERT(kTest, cc::WorkerPlan<8>::of_host(eff::testing::test().alloc, topo, kDeclared,
-                                                               AffinityMask::range(0, 1), cc::WorkerCount{2},
-                                                               cc::CallerPlace::none)
+        CRUCIBLE_TEST_ASSERT(kTest, cc::build_host_plan<8>(eff::testing::test().alloc, topo, kDeclared,
+                                                           cc::PoolCpus::in_mask(AffinityMask::range(0, 1)),
+                                                           cc::WorkerCount{2}, cc::CallerPlace::none)
                                         .is_err_and([](cc::PlanRefusal refusal) noexcept {
                                             return refusal == cc::PlanRefusal::CpuPastCapacity;
                                         }));
@@ -1182,8 +1247,6 @@ void test_worker_plan_refusals_and_flat_plan() {
     cc::WorkerPlan<8> const flat = cc::WorkerPlan<8>::flat(cc::WorkerCount{3});
     CRUCIBLE_TEST_ASSERT(kTest, has_places(flat, ::fixy::FixedArray<std::uint16_t, 3>{0, 0, 0},
                                            ::fixy::FixedArray<std::uint16_t, 3>{0, 0, 0}));
-    CRUCIBLE_TEST_ASSERT(kTest,
-                         flat.cpu_of(cc::RosterWorker{0}).is_none() && flat.cpu_of(cc::RosterWorker{2}).is_none());
     ::fixy::FixedList<cc::VictimWorker, 256> const of_one =
         walk_of(flat, ::fixy::Option<cc::RosterWorker>::some(cc::RosterWorker{1}));
     CRUCIBLE_TEST_ASSERT(
@@ -1217,13 +1280,13 @@ void test_level_orders_of_planted_hosts() {
             is_walk(of_zero.walk.view(), 0, ::fixy::FixedArray<std::uint32_t, 2>{1, 1}, CpuDistance::Node)
                 && is_walk(of_zero.walk.view(), 2, ::fixy::FixedArray<std::uint32_t, 2>{2, 3}, CpuDistance::L3Group));
         // The plan of the host keeps the nodes inside its one L3 group.
-        cc::WorkerPlan<8> const plan =
-            cc::WorkerPlan<8>::of_host(eff::testing::test().alloc, topo, kDeclared, AffinityMask::range(0, 3),
-                                       cc::WorkerCount{4}, cc::CallerPlace::none)
-                .expect("the tree has cores");
-        CRUCIBLE_TEST_ASSERT(kTest, has_places(plan, ::fixy::FixedArray<std::uint16_t, 4>{0, 0, 0, 0},
+        cc::HostPlan<8> const plan = cc::build_host_plan<8>(eff::testing::test().alloc, topo, kDeclared,
+                                                            cc::PoolCpus::in_mask(AffinityMask::range(0, 3)),
+                                                            cc::WorkerCount{4}, cc::CallerPlace::none)
+                                         .expect("the tree has cores");
+        CRUCIBLE_TEST_ASSERT(kTest, has_places(plan.workers, ::fixy::FixedArray<std::uint16_t, 4>{0, 0, 0, 0},
                                                ::fixy::FixedArray<std::uint16_t, 4>{0, 0, 1, 1}));
-        cc::SleepRoster<8> const roster{plan.places(), ::foundation::os::WaitBudget::zero()};
+        cc::SleepRoster<8> const roster{plan.workers.places(), ::foundation::os::WaitBudget::zero()};
         static_cast<void>(roster);
     }
     {
@@ -1245,15 +1308,15 @@ void test_level_orders_of_planted_hosts() {
                 && is_walk(of_zero.walk.view(), 2, ::fixy::FixedArray<std::uint32_t, 2>{1, 3}, CpuDistance::Package));
         // The plan of the host has no L3 level, so the group of a worker is
         // its node: the workers of CPUs 0 and 2, then of CPUs 1 and 3.
-        cc::WorkerPlan<8> const plan =
-            cc::WorkerPlan<8>::of_host(eff::testing::test().alloc, topo, kDeclared, AffinityMask::range(0, 3),
-                                       cc::WorkerCount{4}, cc::CallerPlace::none)
-                .expect("the tree has cores");
-        CRUCIBLE_TEST_ASSERT(kTest, has_places(plan, ::fixy::FixedArray<std::uint16_t, 4>{0, 0, 1, 1},
+        cc::HostPlan<8> const plan = cc::build_host_plan<8>(eff::testing::test().alloc, topo, kDeclared,
+                                                            cc::PoolCpus::in_mask(AffinityMask::range(0, 3)),
+                                                            cc::WorkerCount{4}, cc::CallerPlace::none)
+                                         .expect("the tree has cores");
+        CRUCIBLE_TEST_ASSERT(kTest, has_places(plan.workers, ::fixy::FixedArray<std::uint16_t, 4>{0, 0, 1, 1},
                                                ::fixy::FixedArray<std::uint16_t, 4>{0, 0, 1, 1}));
         CRUCIBLE_TEST_ASSERT(
             kTest, plan.cpu_of(cc::RosterWorker{1}).is_some_and([](auto cpu) noexcept { return cpu == CpuIndex{2}; }));
-        cc::SleepRoster<8> const roster{plan.places(), ::foundation::os::WaitBudget::zero()};
+        cc::SleepRoster<8> const roster{plan.workers.places(), ::foundation::os::WaitBudget::zero()};
         static_cast<void>(roster);
     }
 }
@@ -1427,6 +1490,8 @@ int main() {
     test_steal_order_retry_and_stop();
     test_steal_order_names_each_other_worker_twice();
     test_one_cpu_of_each_free_core();
+    test_pool_begins_near_its_starter();
+    test_masks_of_the_workers();
     test_worker_plan_of_the_scaled_host();
     test_worker_plan_of_few_workers();
     test_worker_plan_walks();
@@ -1437,6 +1502,6 @@ int main() {
     test_map_refuses_a_cpu_past_the_capacity();
     test_two_probes_give_one_map();
     test_probe_reads_each_file_of_a_cpu_once();
-    pass(test, "test_topology: 34 groups, ALL PASSED\n");
+    pass(test, "test_topology: 36 groups, ALL PASSED\n");
     return 0;
 }

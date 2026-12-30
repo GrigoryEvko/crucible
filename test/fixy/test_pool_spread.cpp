@@ -120,9 +120,10 @@ template <class... Levels>
                                  SmtDeclaration::trusted);
 }
 
-[[nodiscard]] Plan plan_of(Topology const& topology, HostTrust const& trust) {
-    return Plan::of_host(eff::testing::test().alloc, topology, trust, shape_tree::mask("0-7"),
-                         cc::WorkerCount{kWorkers}, cc::CallerPlace::none)
+[[nodiscard]] cc::HostPlan<kWorkers> plan_of(Topology const& topology, HostTrust const& trust) {
+    return cc::build_host_plan<kWorkers>(eff::testing::test().alloc, topology, trust,
+                                         cc::PoolCpus::in_mask(shape_tree::mask("0-7")), cc::WorkerCount{kWorkers},
+                                         cc::CallerPlace::none)
         .expect("the planted host has eight cores");
 }
 
@@ -142,19 +143,19 @@ template <class... Levels>
 void test_the_trust_picks_the_units() {
     ShapeTree const tree{};
     Topology const topology = probe_shape(tree, HostShape{});
-    Plan const dies = plan_of(topology, HostTrust::of_declaration(SmtDeclaration::trusted));
-    Plan const groups = plan_of(topology, trust_without(TopologyLevel::die));
-    Plan const neither = plan_of(topology, trust_without(TopologyLevel::die, TopologyLevel::l3_group));
-    CRUCIBLE_FATAL_INVARIANT(spread_of(dies, 0) == (Named{4U, 2U, 6U, 1U, 5U, 3U, 7U, 0U}));
-    CRUCIBLE_FATAL_INVARIANT(spread_of(dies, 5) == (Named{3U, 7U, 0U, 4U, 2U, 6U, 1U, 5U}));
-    CRUCIBLE_FATAL_INVARIANT(spread_of(groups, 0) == (Named{2U, 4U, 6U, 1U, 3U, 5U, 7U, 0U}));
+    auto const dies = plan_of(topology, HostTrust::of_declaration(SmtDeclaration::trusted));
+    auto const groups = plan_of(topology, trust_without(TopologyLevel::die));
+    auto const neither = plan_of(topology, trust_without(TopologyLevel::die, TopologyLevel::l3_group));
+    CRUCIBLE_FATAL_INVARIANT(spread_of(dies.workers, 0) == (Named{4U, 2U, 6U, 1U, 5U, 3U, 7U, 0U}));
+    CRUCIBLE_FATAL_INVARIANT(spread_of(dies.workers, 5) == (Named{3U, 7U, 0U, 4U, 2U, 6U, 1U, 5U}));
+    CRUCIBLE_FATAL_INVARIANT(spread_of(groups.workers, 0) == (Named{2U, 4U, 6U, 1U, 3U, 5U, 7U, 0U}));
     Plan const flat = Plan::flat(cc::WorkerCount{kWorkers});
-    CRUCIBLE_FATAL_INVARIANT(neither.spread().size() == 0 && flat.spread().size() == 0);
+    CRUCIBLE_FATAL_INVARIANT(neither.workers.spread().size() == 0 && flat.spread().size() == 0);
     ::fixy::check::pass(kTestRunner, "  the trust picks the dies, else the L3 groups, else no order\n");
 }
 
 constexpr std::uint32_t kMostCores = 32;
-using ShapePlan = cc::WorkerPlan<kMostCores>;
+using ShapePlan = cc::HostPlan<kMostCores>;
 using DieCounts = ::fixy::FixedArray<std::uint32_t, kMostCores>;
 
 // The plan of one worker for each allowed CPU of a shape.
@@ -162,8 +163,9 @@ using DieCounts = ::fixy::FixedArray<std::uint32_t, kMostCores>;
     ShapeTree const tree{};
     auto const cpus = shape_tree::mask(allowed);
     cc::WorkerCount const count{::fixy::narrow<std::uint32_t>(cpus.popcount()).expect("at most 32 cores")};
-    return ShapePlan::of_host(eff::testing::test().alloc, probe_shape(tree, shape),
-                              HostTrust::of_declaration(SmtDeclaration::trusted), cpus, count, cc::CallerPlace::none)
+    return cc::build_host_plan<kMostCores>(eff::testing::test().alloc, probe_shape(tree, shape),
+                                           HostTrust::of_declaration(SmtDeclaration::trusted),
+                                           cc::PoolCpus::in_mask(cpus), count, cc::CallerPlace::none)
         .expect("the planted host has a core for each worker");
 }
 
@@ -177,8 +179,9 @@ using DieCounts = ::fixy::FixedArray<std::uint32_t, kMostCores>;
 // call are as many on each die of the node, with a difference of at most one.
 void check_each_start(HostShape shape, ::fixy::TextView allowed, bool is_even) {
     ShapePlan const plan = plan_of_shape(shape, allowed);
+    ::fixy::View<cc::SpreadSeat const> const spread = plan.workers.spread();
     std::uint32_t const workers = ::fixy::narrow<std::uint32_t>(plan.count()).expect("at most 32 workers");
-    CRUCIBLE_FATAL_INVARIANT(plan.spread().size() == workers);
+    CRUCIBLE_FATAL_INVARIANT(spread.size() == workers);
     for (std::uint32_t start = 0; start < workers; ++start) {
         std::uint32_t const node = cpu_of(plan, start) / shape.cpus_of_node();
         ::fixy::BitSet<kMostCores> seen{};
@@ -194,7 +197,7 @@ void check_each_start(HostShape shape, ::fixy::TextView allowed, bool is_even) {
         };
         count_worker(start);
         for (std::uint32_t step = 0; step + 1 < workers; ++step) {
-            std::uint32_t const member = cc::pick_spread_member(plan.spread(), cc::RosterWorker{start}, step).raw();
+            std::uint32_t const member = cc::pick_spread_member(spread, cc::RosterWorker{start}, step).raw();
             CRUCIBLE_FATAL_INVARIANT(!seen.test(::fixy::Index<kMostCores>::check(member).expect("a worker")));
             count_worker(member);
             bool const is_near = cpu_of(plan, member) / shape.cpus_of_node() == node;
@@ -209,8 +212,7 @@ void check_each_start(HostShape shape, ::fixy::TextView allowed, bool is_even) {
             }
             CRUCIBLE_FATAL_INVARIANT(!is_even || most - least <= 1);
         }
-        CRUCIBLE_FATAL_INVARIANT(cc::pick_spread_member(plan.spread(), cc::RosterWorker{start}, workers - 1).raw()
-                                 == start);
+        CRUCIBLE_FATAL_INVARIANT(cc::pick_spread_member(spread, cc::RosterWorker{start}, workers - 1).raw() == start);
     }
 }
 
@@ -232,14 +234,15 @@ void test_a_round_skips_a_die_with_no_worker_left() {
     ShapePlan const plan = plan_of_shape(HostShape{}, "3-7");
     ::fixy::FixedArray<std::uint32_t, 5> cpus{};
     for (std::uint32_t step = 0; step < 5; ++step) {
-        std::uint32_t const member = cc::pick_spread_member(plan.spread(), cc::RosterWorker{0}, step).raw();
+        std::uint32_t const member = cc::pick_spread_member(plan.workers.spread(), cc::RosterWorker{0}, step).raw();
         cpus.set(::fixy::Index<5>::check(step).expect("five workers"), cpu_of(plan, member));
     }
     CRUCIBLE_FATAL_INVARIANT(cpus == (::fixy::FixedArray<std::uint32_t, 5>{4U, 6U, 5U, 7U, 3U}));
     ::fixy::check::pass(kTestRunner, "  a round skips a die with no worker left\n");
 }
 
-[[nodiscard]] ::fixy::Box<Host> mint_host(Plan const& plan) noexcept {
+template <class HostedPlan>
+[[nodiscard]] ::fixy::Box<Host> mint_host(HostedPlan const& plan) noexcept {
     return cc::mint_pool_host<kWorkers, 1>(PoolCtx{eff::testing::bg()}, ::fixy::thread::ThreadOptions{}, plan)
         .expect("the test starts each seat of the host");
 }

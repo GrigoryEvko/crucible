@@ -591,6 +591,7 @@ add_library(fixy STATIC
   src/fixy/concurrent/SpreadOrder.cpp
   src/fixy/concurrent/StageCpus.cpp
   src/fixy/concurrent/ThreadPlaces.cpp
+  src/fixy/concurrent/WorkerPlan.cpp
   src/fixy/os/Args.cpp
   src/fixy/os/Bpf.cpp
   src/fixy/os/Btf.cpp

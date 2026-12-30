@@ -4,7 +4,7 @@
 // Members
 //   The members of a row are the caller, which is the main thread on slot 0 of
 //   the spread of the run, and one seat on each later slot.  The seats take
-//   the plan of the host (WorkerPlan::of_host), with the L3 groups and the
+//   the plan of the host (build_host_plan), with the L3 groups and the
 //   nodes in the steal order.  The plan gets a trust with no SMT level, so it
 //   gives each slot a seat, also the second CPU of a core.
 //
@@ -419,11 +419,11 @@ void print_efficiency(MemberCount members, ::fixy::TextView kind, double ideal_n
 [[nodiscard]] ::fixy::Box<Host> start_host(PoolCtx const& ctx, bench::Spread const& spread,
                                            MemberCount members) noexcept {
     ::fixy::AffinityMask const seats = cpus_of_seats(spread, members);
-    cc::WorkerPlan<kMostSeats> const plan =
-        cc::WorkerPlan<kMostSeats>::of_host(
+    cc::HostPlan<kMostSeats> const plan =
+        cc::build_host_plan<kMostSeats>(
             eff::testing::test().alloc, *bench::detail::harness_topology(),
-            ::fixy::topology::HostTrust::of_declaration(::fixy::topology::SmtDeclaration::unconfirmed), seats,
-            cc::WorkerCount{members.raw() - 1}, cc::CallerPlace::none)
+            ::fixy::topology::HostTrust::of_declaration(::fixy::topology::SmtDeclaration::unconfirmed),
+            cc::PoolCpus::in_mask(seats), cc::WorkerCount{members.raw() - 1}, cc::CallerPlace::none)
             .expect("the slots of the run give a plan");
     CRUCIBLE_FATAL_INVARIANT(plan.count() + 1 == members.raw());
     return cc::mint_pool_host<kMostSeats, 1>(ctx, ::fixy::thread::ThreadOptions{}, plan)

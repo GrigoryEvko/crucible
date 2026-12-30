@@ -4,23 +4,40 @@
 // worker on each core, the workers of one L3 group next to each other, and
 // the order in which each worker steals, near first.
 //
-//   auto plan = WorkerPlan<Max>::of_host(alloc, topology, trust, allowed, WorkerCount{n}, CallerPlace::none);
-//   plan.places()                    // the places that SleepRoster reads
-//   plan.cpu_of(worker)              // the CPU of the pin of a worker
-//   plan.visit_victims(thief, visit) // the steal order of a thief
+//   auto plan = build_host_plan<Max>(alloc, topology, trust, pool_cpus, WorkerCount{n}, CallerPlace::none);
+//   plan.cpu_of(worker)              // the CPU of the core of a worker
+//   plan.mask_of(worker)             // the CPUs of the thread of a worker
+//   plan.workers                     // the WorkerPlan<Max>, the part that a pool keeps
+//   plan.workers.places()            // the places that SleepRoster reads
+//   plan.workers.visit_victims(thief, visit)   // the steal order of a thief
 //
-// Choice of the CPUs
-//   The plan takes the CPUs of the allowed mask that the probe saw online, one
+// Choice of the cores
+//   The plan takes the CPUs of PoolCpus::cores that the probe saw online, one
 //   CPU of each core whose trust holds the SMT level of the host
-//   (one_cpu_of_each_trusted_core of fixy/os/MachineModel.h).  So two workers
-//   that spin never share the two SMT siblings of one core.  A core whose
+//   (one_cpu_of_each_trusted_core of fixy/os/MachineModel.h).  So the plan
+//   counts the two SMT siblings of one core as one worker.  A core whose
 //   trust holds no SMT level, such as a core of a guest whose measured pairs
 //   share no core, gives each of its CPUs.  ParallelismRule::host_trust gives
-//   the trust of the host.  The cores take the order of the steal order of fixy/os/Topology.h: package,
-//   then the coarse and the fine middle level, then the core.  The plan takes
-//   the first count cores of that order, so a pool of few workers fills one
-//   L3 group before the next.  A host with fewer such cores than count gives a
-//   plan of fewer workers.
+//   the trust of the host.
+//
+//   A plan of fewer workers than cores takes the cores nearest to the thread that
+//   starts the pool (PoolCpus::starter): its L3 group, then its node, its package
+//   and the rest of the host.  Linux spreads the programs of a host at their start,
+//   so the pools of two programs often begin in two L3 groups, and it does not promise
+//   that (the other programs of fixy/concurrent/ThreadPlaces.h).  The cores of one
+//   distance, and the cores of a plan with no starter, take the steal order of
+//   fixy/os/Topology.h: package, then the coarse and the fine middle level, then the
+//   core.  So a pool of few workers fills one L3 group before the next.  A host with
+//   fewer such cores than count gives a plan of fewer workers.
+//
+// Masks
+//   The thread of a worker takes each CPU of PoolCpus::room near its core: the L3
+//   group, else the node, else the whole room (nearby_cpus_of of
+//   fixy/os/MachineModel.h).  No more workers begin in a group than it has cores, so
+//   Linux finds an idle CPU of the group at each wake.  A pin on one CPU is
+//   correct only on an isolated CPU, where Linux moves no thread.  On each other CPU,
+//   a thread of another program can take the core of a pinned worker for a time slice,
+//   and two programs that pin to the same cores wait for each other all the time.
 //
 // Places
 //   Worker i takes position i of the order.  Its place names its L3 group and
@@ -63,20 +80,23 @@
 //   and one ring of all: the plan of a test, or of a host with no topology.
 //
 // Storage
-//   A plan holds its arrays in place, with no allocation.  So a pool holds it
-//   by value as a const part, and a copy shares nothing.  of_host allocates
-//   only the two steal orders and the seats of its work, and frees them before
-//   it returns.
+//   A WorkerPlan holds its arrays in place, with no allocation.  So a pool holds it
+//   by value as a const part, and a copy shares nothing.  A HostPlan holds one of them,
+//   the CPU of each worker, and one mask of 128 bytes for each L3 group of the plan.  It
+//   holds the CPUs and the masks on the heap, because only the start of the seats reads
+//   them.  The owner of the plan can end it after the start.
 //
 // Claims
-//   A pool that pins its workers first claims its cores in the table of
-//   claimed CPUs of the process (claim_pool_cores below, and CpuClaims of
-//   fixy/concurrent/StageCpus.h), and builds its plan from the CPUs of that
-//   claim.  So the pool keeps off each core of a stage, of a thread that
-//   spins, and of the isolated CPUs, and two pools share no core.
+//   A pool first claims its cores in the table of claimed CPUs of the process
+//   (claim_pool_cores below, and CpuClaims of fixy/concurrent/StageCpus.h), and
+//   builds its plan from the CPUs of that claim.  So the pool keeps off each core
+//   of a stage, of a thread that spins, and of the isolated CPUs, and two pools
+//   of a process share no core.
 //
-//     auto cores = claim_pool_cores(alloc, *process_cpu_claims(), topology, trust, allowed, WorkerCount{n});
-//     auto plan = WorkerPlan<Max>::of_host(alloc, topology, trust, cores.cpus(), WorkerCount{n}, CallerPlace::none);
+//     PoolCpus cpus{.cores = allowed, .room = allowed, .starter = some(here)};
+//     auto claim = claim_pool_cores(alloc, *process_cpu_claims(), topology, trust, cpus, WorkerCount{n});
+//     cpus.cores = claim.cpus();
+//     auto plan = build_host_plan<Max>(alloc, topology, trust, cpus, WorkerCount{n}, CallerPlace::none);
 
 #include <fixy/Core.h>
 #include <fixy/concurrent/SleepRoster.h>
@@ -117,6 +137,23 @@ using CallerSlotId = ::foundation::core::Id<struct CallerSlotIdTag, std::uint32_
     return RosterWorker{reversed * workers.raw() >> kIndexBits};
 }
 
+// The CPUs of a pool (the choice of the cores, the masks).
+struct PoolCpus {
+    // The CPUs whose cores the workers begin on, one worker on each core.
+    ::fixy::topology::AffinityMask cores{};
+    // The CPUs that the threads of the pool can use, such as the mask of the thread
+    // that starts the pool.
+    ::fixy::topology::AffinityMask room{};
+    // The CPU of the thread that starts the pool, or none for a plan that takes the
+    // first cores of the host.
+    Option<::fixy::topology::CpuIndex> starter{};
+
+    // The CPUs of a pool that begins on any core of the mask and stays in the mask.
+    [[nodiscard]] static constexpr PoolCpus in_mask(::fixy::topology::AffinityMask const& mask) noexcept {
+        return PoolCpus{.cores = mask, .room = mask};
+    }
+};
+
 // Whether worker 0 of a plan is the thread of the caller (the caller).
 enum class CallerPlace : std::uint8_t {
     first_worker,
@@ -140,45 +177,13 @@ enum class PlanRefusal : std::uint8_t {
 
 template <std::size_t MaxWorkers>
     requires(MaxWorkers >= 1 && MaxWorkers <= 1023)
+struct HostPlan;
+
+// The places of the workers and their steal order: the part of a plan that a pool keeps.
+template <std::size_t MaxWorkers>
+    requires(MaxWorkers >= 1 && MaxWorkers <= 1023)
 class WorkerPlan {
 public:
-    // The plan of at most count workers of the host (the choice of the CPUs
-    // and the places), or its refusal.  count is at least 1 and at most
-    // MaxWorkers.  The result is Result<WorkerPlan, PlanRefusal>, which the
-    // body names, because the class is complete only there.  Complexity:
-    // n log n in the CPUs of the mask, one time.
-    [[nodiscard]] static auto of_host(::foundation::effects::cap::Alloc alloc,
-                                      ::fixy::topology::Topology const& topology,
-                                      ::fixy::topology::HostTrust const& trust,
-                                      ::fixy::topology::AffinityMask const& allowed, WorkerCount count,
-                                      CallerPlace caller) noexcept {
-        using ::fixy::topology::Topology;
-        using Answer = ::foundation::core::Result<WorkerPlan, PlanRefusal>;
-        CRUCIBLE_PRE(count.raw() >= 1 && count.raw() <= MaxWorkers);
-        if (topology.source() == Topology::Source::CpuPastCapacity) return Answer{err(PlanRefusal::CpuPastCapacity)};
-        if (topology.source() == Topology::Source::NodePastCapacity) return Answer{err(PlanRefusal::NodePastCapacity)};
-        ::fixy::topology::AffinityMask const cores =
-            ::fixy::topology::one_cpu_of_each_trusted_core(topology, trust, allowed, ::fixy::topology::AffinityMask{});
-        if (cores.is_empty()) return Answer{err(PlanRefusal::NoCpu)};
-        ::fixy::topology::AffinityMask const chosen = first_cores_(alloc, topology, cores, count);
-        ::fixy::topology::StealOrder const order{alloc, topology, chosen};
-        WorkerPlan plan{};
-        plan.caller_ = caller;
-        plan.names_ = order.ring_names();
-        for (::fixy::topology::CpuIndex const cpu : order.workers()) {
-            static_cast<void>(plan.cpus_.append(cpu).expect("the plan takes at most MaxWorkers cores"));
-        }
-        for (::fixy::topology::StealRings const& rings : order.rings()) {
-            static_cast<void>(plan.rings_.append(rings).expect("the plan takes at most MaxWorkers cores"));
-        }
-        plan.fill_places_();
-        HeapArray<SpreadSeat> const seats =
-            build_spread_seats(alloc, topology, trust, plan.cpus_.view(), plan.places_.view());
-        for (SpreadSeat const seat : seats.view())
-            static_cast<void>(plan.spread_.append(seat).expect("a seat for each worker of the plan"));
-        return Answer{plan};
-    }
-
     // The plan of count workers in one group and one node, with no CPU (the
     // flat plan).  count is at least 1 and at most MaxWorkers.  Complexity:
     // linear in the workers.
@@ -217,17 +222,6 @@ public:
     [[nodiscard]] View<SpreadSeat const> spread() const& noexcept { return spread_.view(); }
     void spread() const&& = delete("the View names the storage of a temporary plan");
 
-    // The CPU of the pin of the worker, or no value for a worker of a flat
-    // plan, for worker 0 of a plan of CallerPlace::first_worker, and for an
-    // index past the workers.
-    [[nodiscard]] Option<::fixy::topology::CpuIndex> cpu_of(RosterWorker worker) const noexcept {
-        if (caller_ == CallerPlace::first_worker && worker.raw() == 0) return none;
-        for (auto const& held : cpus_.view().get(worker.raw())) {
-            return Option<::fixy::topology::CpuIndex>::some(*held);
-        }
-        return none;
-    }
-
     // Calls visit(VictimWorker) for each victim of the thief, near first,
     // until visit gives StealStep::stop (the steal order).  A thief with no
     // value, or with an index past the workers, walks each worker one time.
@@ -252,25 +246,27 @@ public:
     }
 
 private:
-    // A plan of no worker, which only the two doors above fill.
+    template <std::size_t Workers>
+        requires(Workers >= 1 && Workers <= 1023)
+    friend ::foundation::core::Result<HostPlan<Workers>, PlanRefusal>
+    build_host_plan(::foundation::effects::cap::Alloc alloc, ::fixy::topology::Topology const& topology,
+                    ::fixy::topology::HostTrust const& trust, PoolCpus const& cpus, WorkerCount count,
+                    CallerPlace caller) noexcept;
+
+    // A plan of no worker, which only the door above fills.
     constexpr WorkerPlan() noexcept = default;
 
-    // The first count CPUs of the steal order of the cores (the choice of the
-    // CPUs).  Complexity: n log n in the cores.
-    [[nodiscard]] static ::fixy::topology::AffinityMask first_cores_(::foundation::effects::cap::Alloc alloc,
-                                                                     ::fixy::topology::Topology const& topology,
-                                                                     ::fixy::topology::AffinityMask const& cores,
-                                                                     WorkerCount count) noexcept {
-        ::fixy::topology::StealOrder const order{alloc, topology, cores};
-        ::fixy::topology::AffinityMask chosen{};
-        std::uint32_t taken = 0;
-        for (::fixy::topology::CpuIndex const cpu : order.workers()) {
-            if (taken == count.raw()) break;
-            chosen = ::foundation::algebra::lattices::AffinityLattice::join(
-                chosen, ::foundation::algebra::lattices::mask_of_cpu(cpu).value_or(::fixy::topology::AffinityMask{}));
-            ++taken;
+    // The places of the workers of the steal order of a host, and their seats.
+    WorkerPlan(::foundation::effects::cap::Alloc alloc, ::fixy::topology::Topology const& topology,
+               ::fixy::topology::HostTrust const& trust, ::fixy::topology::StealOrder const& order) noexcept
+        : names_{order.ring_names()} {
+        for (::fixy::topology::StealRings const& rings : order.rings()) {
+            static_cast<void>(rings_.append(rings).expect("the order holds at most MaxWorkers cores"));
         }
-        return chosen;
+        fill_places_();
+        HeapArray<SpreadSeat> const seats = build_spread_seats(alloc, topology, trust, order.workers(), places_.view());
+        for (SpreadSeat const seat : seats.view())
+            static_cast<void>(spread_.append(seat).expect("a seat for each worker of the plan"));
     }
 
     // The position of the first ring of the names that names the distance,
@@ -307,39 +303,107 @@ private:
     }
 
     FixedList<WorkerPlace, MaxWorkers> places_{};
-    FixedList<::fixy::topology::CpuIndex, MaxWorkers> cpus_{};
     FixedList<SpreadSeat, MaxWorkers> spread_{};
     FixedList<::fixy::topology::StealRings, MaxWorkers> rings_{};
     ::fixy::topology::StealRingNames names_{};
-    CallerPlace caller_ = CallerPlace::none;
-    // A plan is a value, so the claim of its cores is a CpuSetClaim beside it
-    // (claim_pool_cores below).
     // No byte route builds a plan, so each plan comes from one of its doors.
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 };
+
+// The plan of a pool on the cores of a host: the WorkerPlan that the pool keeps, and the
+// CPUs of the thread of each worker, which only the start of the threads reads (the
+// storage).  It moves and does not copy.
+template <std::size_t MaxWorkers>
+    requires(MaxWorkers >= 1 && MaxWorkers <= 1023)
+struct HostPlan {
+    // The workers of the plan, which a pool keeps.
+    WorkerPlan<MaxWorkers> workers;
+    // The CPU of each worker, the isolated CPUs of the room, and the mask of each group of
+    // the places, in the order of the groups.
+    HeapArray<::fixy::topology::CpuIndex> cpus;
+    ::fixy::topology::AffinityMask isolated{};
+    HeapArray<::fixy::topology::AffinityMask> masks;
+    // The claim of the cores of a plan is a CpuSetClaim beside it (claim_pool_cores below).
+    CallerPlace caller = CallerPlace::none;
+
+    // The count of the workers.
+    [[nodiscard]] std::size_t count() const noexcept { return workers.count(); }
+
+    // The CPU of the core of the worker, or no value for worker 0 of a plan of
+    // CallerPlace::first_worker, and for an index past the workers.
+    [[nodiscard]] Option<::fixy::topology::CpuIndex> cpu_of(RosterWorker worker) const noexcept {
+        if (caller == CallerPlace::first_worker && worker.raw() == 0) return none;
+        for (auto const& held : cpus.view().get(worker.raw())) {
+            return Option<::fixy::topology::CpuIndex>::some(*held);
+        }
+        return none;
+    }
+
+    // The CPUs of the thread of the worker (the masks), or no value for a worker
+    // with no CPU.
+    [[nodiscard]] Option<::fixy::topology::AffinityMask> mask_of(RosterWorker worker) const noexcept {
+        for (::fixy::topology::CpuIndex const cpu : cpu_of(worker)) {
+            if (isolated.holds(cpu)) return ::foundation::algebra::lattices::mask_of_cpu(cpu);
+            WorkerPlace const place = *workers.places().get(worker.raw()).expect("a worker with a CPU has a place");
+            return some(*masks.view().get(place.group.raw()).expect("each group of the plan has a mask"));
+        }
+        return none;
+    }
+};
+
+namespace detail {
+
+// The CPUs of the cores of a plan of at most count workers (the choice of the cores), or
+// the refusal.  Complexity: n log n in the cores.
+[[nodiscard]] ::foundation::core::Result<::fixy::topology::AffinityMask, PlanRefusal>
+choose_plan_cores(::foundation::effects::cap::Alloc alloc, ::fixy::topology::Topology const& topology,
+                  ::fixy::topology::HostTrust const& trust, PoolCpus const& cpus, WorkerCount count) noexcept;
+
+// The mask of each group near the CPU of its first worker (the masks).  cpus holds the
+// CPU of each worker.  The masks leave the isolated and the nohz_full CPUs out while the
+// room has others, because the deployment keeps those for the threads that spin.
+// Complexity: one walk of the workers and one of the L3 groups for each group.
+[[nodiscard]] HeapArray<::fixy::topology::AffinityMask>
+masks_of_groups(::foundation::effects::cap::Alloc alloc, ::fixy::topology::Topology const& topology,
+                ::fixy::topology::HostTrust const& trust, ::fixy::topology::AffinityMask const& room,
+                View<WorkerPlace const> places, View<::fixy::topology::CpuIndex const> cpus) noexcept;
+
+}  // namespace detail
+
+// The plan of at most count workers of the host (the choice of the cores, the masks and
+// the places), or its refusal.  count is at least 1 and at most MaxWorkers.  Complexity:
+// n log n in the CPUs of the mask, one time.
+template <std::size_t MaxWorkers>
+    requires(MaxWorkers >= 1 && MaxWorkers <= 1023)
+[[nodiscard]] ::foundation::core::Result<HostPlan<MaxWorkers>, PlanRefusal>
+build_host_plan(::foundation::effects::cap::Alloc alloc, ::fixy::topology::Topology const& topology,
+                ::fixy::topology::HostTrust const& trust, PoolCpus const& cpus, WorkerCount count,
+                CallerPlace caller) noexcept {
+    CRUCIBLE_PRE(count.raw() >= 1 && count.raw() <= MaxWorkers);
+    CRUCIBLE_TRY(chosen, detail::choose_plan_cores(alloc, topology, trust, cpus, count));
+    ::fixy::topology::StealOrder const order{alloc, topology, chosen};
+    WorkerPlan<MaxWorkers> const workers{alloc, topology, trust, order};
+    return HostPlan<MaxWorkers>{
+        .workers = workers,
+        .cpus = ::foundation::core::mint_heap_array_copy<::fixy::topology::CpuIndex>(alloc, order.workers()),
+        .isolated = ::fixy::topology::reserved_cpus_of(topology, cpus.room),
+        .masks = detail::masks_of_groups(alloc, topology, trust, cpus.room, workers.places(), order.workers()),
+        .caller = caller};
+}
 
 // Claims the cores of a pool of at most count workers in the table of claimed
 // CPUs (the claims), and gives the owner of those CPUs.  The pool takes no
 // core that holds a claimed CPU, such as the CPU of a stage or of a thread
 // that spins, and no core that holds an isolated or a nohz_full CPU of the
 // topology, which the deployment keeps for the threads that spin.  A core
-// whose trust holds no SMT level counts each CPU as a core, as of_host does.  The
-// cores take the order of WorkerPlan::of_host, so the plan of the CPUs of the claim
+// whose trust holds no SMT level counts each CPU as a core, as build_host_plan does.  The
+// cores take the order of build_host_plan, so the plan of the CPUs of the claim
 // has the same workers in the same order.  A host with fewer free cores than
 // count gives a claim of fewer CPUs.  Complexity: n log n in the CPUs of the
 // mask, one time.
-[[nodiscard]] inline CpuSetClaim claim_pool_cores(::foundation::effects::cap::Alloc alloc, CpuClaims& claims,
-                                                  ::fixy::topology::Topology const& topology,
-                                                  ::fixy::topology::HostTrust const& trust,
-                                                  ::fixy::topology::AffinityMask const& allowed,
-                                                  WorkerCount count) noexcept {
-    using ::foundation::algebra::lattices::AffinityLattice;
-    ::fixy::topology::AffinityMask const busy = AffinityLattice::join(
-        claims.claimed(), AffinityLattice::join(topology.isolated_cpus(), topology.nohz_full_cpus()));
-    ::fixy::topology::AffinityMask const cores =
-        ::fixy::topology::one_cpu_of_each_trusted_core(topology, trust, allowed, busy);
-    ::fixy::topology::StealOrder const order{alloc, topology, cores};
-    return claims.claim_each(order.workers(), count.raw());
-}
+[[nodiscard]] CpuSetClaim claim_pool_cores(::foundation::effects::cap::Alloc alloc, CpuClaims& claims,
+                                           ::fixy::topology::Topology const& topology,
+                                           ::fixy::topology::HostTrust const& trust, PoolCpus const& cpus,
+                                           WorkerCount count) noexcept;
 
 }  // namespace fixy::concurrent

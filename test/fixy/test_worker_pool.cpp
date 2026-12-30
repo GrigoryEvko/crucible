@@ -148,13 +148,13 @@ void test_a_reduce_gives_the_same_bits_for_each_worker_count() {
 
 // The plan of the planted host of two packages, with the caller as worker 0:
 // one worker on each of the four cores, in more than one group.
-[[nodiscard]] cc::WorkerPlan<kMostWorkers> plan_of_two_packages() noexcept {
+[[nodiscard]] cc::HostPlan<kMostWorkers> plan_of_two_packages() noexcept {
     TreeCtx const ctx{eff::testing::test()};
     ::fixy::topology::Topology const topology = ::fixy::topology::Topology::probe_tree(ctx, TWO_PACKAGE_SYSFS_ROOT);
-    return cc::WorkerPlan<kMostWorkers>::of_host(
+    return cc::build_host_plan<kMostWorkers>(
                eff::testing::test().alloc, topology,
                ::fixy::topology::HostTrust::of_declaration(::fixy::topology::SmtDeclaration::trusted),
-               ::fixy::topology::AffinityMask::range(0, 7), cc::WorkerCount{kMostWorkers},
+               cc::PoolCpus::in_mask(::fixy::topology::AffinityMask::range(0, 7)), cc::WorkerCount{kMostWorkers},
                cc::CallerPlace::first_worker)
         .expect("the planted host has four cores");
 }
@@ -165,8 +165,8 @@ void test_a_reduce_gives_the_same_bits_for_each_worker_count() {
 // of the planted host need not exist.
 void test_a_pool_on_a_plan_of_two_packages() {
     constexpr std::uint64_t kLeaves = 10946;  // fib(21): the leaves of the tree of 20
-    cc::WorkerPlan<kMostWorkers> const plan = plan_of_two_packages();
-    ::fixy::View<cc::WorkerPlace const> const places = plan.places();
+    cc::HostPlan<kMostWorkers> const plan = plan_of_two_packages();
+    ::fixy::View<cc::WorkerPlace const> const places = plan.workers.places();
     bool const has_groups =
         places.size() == 4 && (*places.get(3).expect("the last worker of the plan")).group != cc::PlaceGroup{0};
     CRUCIBLE_FATAL_INVARIANT(has_groups);
@@ -174,13 +174,13 @@ void test_a_pool_on_a_plan_of_two_packages() {
     std::uint64_t mismatches = 0;
     for (std::uint32_t run = 0; run < 3; ++run) {
         Atomic<std::uint64_t> leaves{0};
-        double const sum =
-            cc::run_worker_pool<kMostWorkers>(PoolCtx{eff::testing::bg()}, ::fixy::thread::ThreadOptions{}, plan,
-                                              [&leaves](Worker& caller) noexcept {
-                                                  count_fib_leaves(caller, 20, leaves);
-                                                  return reduce_grain_sums(caller);
-                                              })
-                .expect("the test starts the workers of the pool");
+        double const sum = cc::run_worker_pool<kMostWorkers>(PoolCtx{eff::testing::bg()},
+                                                             ::fixy::thread::ThreadOptions{}, plan.workers,
+                                                             [&leaves](Worker& caller) noexcept {
+                                                                 count_fib_leaves(caller, 20, leaves);
+                                                                 return reduce_grain_sums(caller);
+                                                             })
+                               .expect("the test starts the workers of the pool");
         if (leaves.load_acquire() != kLeaves || ::fixy::bit_cast<std::uint64_t>(sum) != reference) ++mismatches;
     }
     CRUCIBLE_FATAL_INVARIANT(mismatches == 0);

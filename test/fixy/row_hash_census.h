@@ -2995,9 +2995,15 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::concurrent::ItemTaken, "the answer of a send that the lane took: an empty class with no claim"},
     {^^::fixy::concurrent::LaneFull, "the answer of a send into a full lane: an empty class with no claim"},
     {^^::fixy::concurrent::ConsumerGone, "the answer of a send with no consumer left: an empty class with no claim"},
+    {^^::fixy::concurrent::PoolCpus,
+     "the CPUs of a pool and the CPU of its starter: a plain value that the plan of the workers reads, and it makes no "
+     "claim"},
     {^^::fixy::concurrent::WorkerPlan,
-     "the places, the CPUs and the steal order of the workers of a pool, which the pool reads, never a value in "
-     "a kernel signature"},
+     "the places and the steal order of the workers of a pool, which the pool reads, never a value in a kernel "
+     "signature"},
+    {^^::fixy::concurrent::HostPlan,
+     "the plan of the workers of a pool with the CPUs of their threads, which the start of the pool reads, never a "
+     "value in a kernel signature"},
     {^^::fixy::concurrent::SpreadSeat,
      "the seat of a worker in the order over the dies: a plain value that makes no claim"},
     {^^::fixy::concurrent::VictimWorker, "a victim of a walk of a worker plan: a plain value that makes no claim"},
