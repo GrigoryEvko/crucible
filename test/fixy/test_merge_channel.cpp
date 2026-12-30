@@ -3,6 +3,8 @@
 //   walk_the_end      The order of the steps is fixed.  The first producer ends before
 //                     the second one pushes, and the consumer still gets the item of
 //                     the second.  The second producer goes to a next holder.
+//   hand_the_consumer_on  The consumer moves to a second thread after each count of
+//                     receives.  The next holder goes on at the next item.
 //   walk_the_batches  The batch push and the batch receive, with a full lane.
 //   walk_each_lane    One item in either of two lanes, with the cursor at either lane.
 //   walk_the_sends    A send into a lane with room, into a full lane, and after the close of
@@ -101,6 +103,42 @@ void walk_the_end() noexcept {
             return true;
         });
     CRUCIBLE_TEST_ASSERT(kTest, is_walked);
+}
+
+// The consumer moves to a second thread in the middle of a walk, while its lane can hold pops that
+// it did not publish.  The next holder goes on after them.  Its walk that finds no item publishes
+// them with its own pops, so the producer then finds each cell free.
+void hand_the_consumer_on() noexcept {
+    constexpr std::uint32_t cells = 16;
+    // A pop publishes the tail one time for four pops, so the last two of these leave it behind.
+    constexpr Item pushed = 14;
+    using Shape = c::MergeOf<Item, c::LaneCells{cells}, c::LaneCount{2}>;
+    for (Item taken = 0; taken <= pushed; ++taken) {
+        static_cast<void>(c::mint_merge<Shape>(
+            eff::testing::test().alloc, Shape::producer_count::constant<2>(),
+            [taken](auto&, auto consumer, auto producers) noexcept {
+                auto second = producers.take_last().expect("the list holds two producers");
+                auto first = producers.take_last().expect("the list holds two producers");
+                for (Item item = 0; item < pushed; ++item)
+                    CRUCIBLE_TEST_ASSERT(kTest, first.try_push(item));
+                for (Item item = 0; item < taken; ++item)
+                    CRUCIBLE_TEST_ASSERT(kTest, code_of(consumer.try_receive(kNondet)) == item);
+                ::slot_rig::run_two_sides(
+                    WorkerCtx{eff::testing::bg()},
+                    [taken, holder = std::move(consumer)](auto const&) mutable noexcept {
+                        for (Item item = taken; item < pushed; ++item)
+                            CRUCIBLE_TEST_ASSERT(kTest, code_of(holder.try_receive(kNondet)) == item);
+                        CRUCIBLE_TEST_ASSERT(kTest, code_of(holder.try_receive(kNondet)) == kEmpty);
+                        static_cast<void>(std::move(holder).close());
+                    },
+                    []() noexcept {});
+                for (Item item = 0; item < cells; ++item)
+                    CRUCIBLE_TEST_ASSERT(kTest, first.try_push(item));
+                static_cast<void>(std::move(first).close());
+                static_cast<void>(std::move(second).close());
+                std::move(producers).expect_empty("the list held two producers");
+            }));
+    }
 }
 
 void walk_the_batches() noexcept {
@@ -462,6 +500,7 @@ int main() {
     ::fixy::check::expect_dies(kTest, lose_an_end<false>, kLost);
     ::fixy::check::expect_dies(kTest, lose_an_end<true>, kLost);
     walk_the_end();
+    hand_the_consumer_on();
     walk_the_batches();
     walk_each_lane();
     walk_the_sends();
