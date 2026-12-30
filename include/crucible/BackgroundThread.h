@@ -3248,15 +3248,14 @@ private:
     // ops, writes the edges of the build into local_edges, and gives the seal
     // of the seven runs.  The fill reads the log through the consumer view of
     // the build, so the seal borrows no parameter.
-    template <class Fresh, class TraceColumn, class MetaColumn, class ScopeColumn, class CallsiteColumn,
-              class DepthColumn, class TailColumn, class Plan>
+    template <class Fresh, class TraceColumn, class ScopeColumn, class CallsiteColumn, class DepthColumn,
+              class TailColumn, class Plan>
     CRUCIBLE_UNSAFE_BUFFER_USAGE [[nodiscard]] static BuiltRegion::Seal<Fresh>
     fill_region_runs_(DagFrame<Fresh>& frame, TraceBuildState& state, MetaLogConsumerView meta_log,
                       ::foundation::effects::Alloc a, TraceScratch::Epoch& scratch, TraceColumn trace_data,
-                      MetaColumn meta_data, ScopeColumn scope_data, CallsiteColumn callsite_data,
-                      DepthColumn depth_data, TailColumn tail_data, ::fixy::View<const ScalarTail> tails,
-                      RegionTotals totals, Plan const& plan, ::fixy::View<Edge> local_edges, RegionFill& fill) noexcept
-        CRUCIBLE_NO_THREAD_SAFETY;
+                      ScopeColumn scope_data, CallsiteColumn callsite_data, DepthColumn depth_data,
+                      TailColumn tail_data, ::fixy::View<const ScalarTail> tails, RegionTotals totals, Plan const& plan,
+                      ::fixy::View<Edge> local_edges, RegionFill& fill) noexcept CRUCIBLE_NO_THREAD_SAFETY;
 
 public:
     // Why a memory plan refuses the slots of a region.  The region then has

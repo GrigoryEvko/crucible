@@ -198,6 +198,25 @@ void test_store_fills_a_run_of_arms() {
     CRUCIBLE_FATAL_INVARIANT(total == 12);
 }
 
+// A path with no elements for a run names the run with keep_runs.  The call writes
+// nothing, so the run keeps what it had: no element in a new object, and its elements in
+// an object with a store before the call.
+void test_keep_runs_leaves_a_run_as_it_is() {
+    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    fc::BumpArena<TestFamily> arena = fc::mint_bump_arena<TestFamily>(block);
+    fc::with_arena_frame(arena, [alloc](auto& frame) noexcept -> void {
+        auto const op = frame.template make<Op>(alloc);
+        auto metas = frame.array(alloc, std::size_t{3}, std::uint32_t{4});
+        auto slots = frame.array(alloc, std::size_t{3}, std::uint64_t{9});
+        auto const stored_tensors = frame.template store_runs<0, 0, 1>(op, &Op::arrays, metas, slots);
+        auto const kept_scalars = frame.template keep_runs<2>(op, &Op::arrays);
+        decltype(Op::arrays)::require_each_run(stored_tensors, kept_scalars);
+        CRUCIBLE_FATAL_INVARIANT(op->arrays.template count<1>() == 0 && op->arrays.template view<2>().size() == 0);
+        static_cast<void>(frame.template keep_runs<0, 1>(op, &Op::arrays));
+        CRUCIBLE_FATAL_INVARIANT(op->arrays.template count<0>() == 3 && op->arrays.template has_run<0>());
+    });
+}
+
 // A store of runs fills one slot of counts of a set of runs and each run of
 // that slot, and leaves the other slot as it was.
 void test_store_runs_fills_a_set_of_runs() {
@@ -545,6 +564,7 @@ int main() {
     test_store_fills_the_slots_of_an_element();
     test_store_fills_a_run_of_arms();
     test_store_runs_fills_a_set_of_runs();
+    test_keep_runs_leaves_a_run_as_it_is();
     test_window_gives_a_part_of_a_run();
     test_follow_gives_the_object_of_a_slot();
     test_store_links_a_derived_object_to_a_base_slot();

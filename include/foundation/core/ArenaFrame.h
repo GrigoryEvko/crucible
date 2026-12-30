@@ -45,9 +45,12 @@
 //                                   fills one slot of counts of a
 //                                   FrameRunSetSlot and its runs Is, and gives
 //                                   StoredRuns<Is...>, an empty object
+//   frame.keep_runs<Is...>(holder, &H::slot)
+//                                   writes nothing, and gives StoredRuns<Is...>
+//                                   for runs that stay as they are on a path
 //   SetSlot::require_each_run(stored...)
-//                                   stops the build unless the stores that gave
-//                                   stored filled each run of the set SetSlot
+//                                   stops the build unless the calls that gave
+//                                   stored named each run of the set SetSlot
 //   frame.seal(runs...)             the runs, sealed for a parcel
 //   mint_arena_parcel(std::move(box), body)
 //                                   an ArenaParcel: the Box of an arena and the
@@ -259,9 +262,9 @@ private:
 };
 
 // The indexes of the runs of a set that one store of a frame filled, as a fact of the
-// type.  Only store_runs makes the object, and the object is empty.  It names no holder,
-// so a code that fills many holders gives the objects of one holder to one call of
-// require_each_run.
+// type, or of the runs that keep_runs named.  Only the two make the object, and the
+// object is empty.  It names no holder, so a code that fills many holders gives the
+// objects of one holder to one call of require_each_run.
 template <std::size_t... Is>
 class StoredRuns final {
     template <class FrameFamily, class Fresh>
@@ -341,10 +344,10 @@ public:
     // The index of each run, in the order of the set.
     [[nodiscard]] static consteval auto indexes() noexcept { return ArenaRunSet<Count, Family, Runs...>::indexes(); }
 
-    // Stops the build unless the stores that gave the objects filled each run of the
-    // set.  So a run that a person adds to the set stops the build at each call, until
-    // a store fills it.  The error compares the index of the run with the count of the
-    // runs.
+    // Stops the build unless the calls that gave the objects named each run of the set.
+    // So a run that a person adds to the set stops the build at each call, until a store
+    // fills it or keep_runs names it.  The error compares the index of the run with the
+    // count of the runs.
     template <class... Stored>
         requires(detail::is_stored_runs_<Stored> && ...)
     [[gnu::always_inline]] static constexpr void require_each_run(Stored const&... /*stored*/) noexcept {
@@ -1125,6 +1128,18 @@ public:
         [&put, &all]<std::size_t... Positions>(std::index_sequence<Positions...> /*order*/) noexcept {
             (put.template operator()<Is>(all.at(index<Positions>())), ...);
         }(std::index_sequence_for<Mades...>{});
+        return StoredRuns<Is...>{};
+    }
+
+    // Names the runs Is of a set of the holder that stay as they are, such as the empty
+    // runs of a new object on a path with no elements for them.  The function writes
+    // nothing and reads nothing.  The result is for require_each_run, as the result of
+    // store_runs is, so each path of a fill answers for each run.
+    template <std::size_t... Is, class Holder, class Base, class Count, class... Runs>
+        requires FrameHolder<Holder, Family, Fresh> && std::is_base_of_v<Base, detail::held_t_<Holder>>
+              && (sizeof...(Is) > 0) && ((Is < sizeof...(Runs)) && ...)
+    [[nodiscard, gnu::always_inline]] static constexpr StoredRuns<Is...>
+    keep_runs(Holder const& /*holder*/, FrameRunSetSlot<Count, Family, Runs...> Base::* /*slot*/) noexcept {
         return StoredRuns<Is...>{};
     }
 

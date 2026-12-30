@@ -364,9 +364,18 @@ public:
         return frame.template store_runs<kTailCount, kScalarTail>(op, &TraceEntry::arrays_, tail);
     }
 
+    // The op keeps its tail, which is empty in a new op.  The build of a region says it
+    // for an op with no tail.  It has no work at run time.
+    template <class Fresh, class Holder>
+        requires ::foundation::core::FrameHolder<Holder, DagArena, Fresh>
+    [[nodiscard, gnu::always_inline]] static auto keep_scalar_tail(DagFrame<Fresh>& frame, Holder const& op) noexcept {
+        return frame.template keep_runs<kScalarTail>(op, &TraceEntry::arrays_);
+    }
+
     // Stops the build unless the doors above that gave the objects filled each array of
-    // the entry.  A code that must fill each array of an op calls it after the last
-    // door, such as the load of a region.  It has no work at run time.
+    // the entry, or kept it by name.  A code that must fill each array of an op calls it
+    // after the last door, such as the build and the load of a region.  It has no work at
+    // run time.
     template <class... Stored>
     [[gnu::always_inline]] static constexpr void require_each_run(Stored const&... stored) noexcept {
         decltype(arrays_)::require_each_run(stored...);

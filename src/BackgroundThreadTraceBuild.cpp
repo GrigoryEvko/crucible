@@ -341,11 +341,10 @@ BackgroundThread::TraceBuild BackgroundThread::build_trace_columns_(
                               .numerics = numerics};
     RegionFill fill{};
     BuiltRegion::Parcel parcel = ::foundation::core::mint_arena_parcel(
-        std::move(region_arena),
-        [&state, meta_log, a, &scratch, trace_data, meta_data, scope_data, callsite_data, depth_data, tail_data, tails,
-         totals, &plan, local_edges, &fill](auto& frame) noexcept {
-            return fill_region_runs_(frame, state, meta_log, a, scratch, trace_data, meta_data, scope_data,
-                                     callsite_data, depth_data, tail_data, tails, totals, plan, local_edges, fill);
+        std::move(region_arena), [&state, meta_log, a, &scratch, trace_data, scope_data, callsite_data, depth_data,
+                                  tail_data, tails, totals, &plan, local_edges, &fill](auto& frame) noexcept {
+            return fill_region_runs_(frame, state, meta_log, a, scratch, trace_data, scope_data, callsite_data,
+                                     depth_data, tail_data, tails, totals, plan, local_edges, fill);
         });
 
     // A refused fill sealed the runs that it made, and the parcel ends here
@@ -370,13 +369,13 @@ BackgroundThread::TraceBuild BackgroundThread::build_trace_columns_(
         });
 }
 
-template <class Fresh, class TraceColumn, class MetaColumn, class ScopeColumn, class CallsiteColumn, class DepthColumn,
-          class TailColumn, class Plan>
+template <class Fresh, class TraceColumn, class ScopeColumn, class CallsiteColumn, class DepthColumn, class TailColumn,
+          class Plan>
 BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
     DagFrame<Fresh>& frame, TraceBuildState& state, MetaLogConsumerView meta_log, ::foundation::effects::Alloc a,
-    TraceScratch::Epoch& scratch, TraceColumn trace_data, MetaColumn meta_data, ScopeColumn scope_data,
-    CallsiteColumn callsite_data, DepthColumn depth_data, TailColumn tail_data, ::fixy::View<const ScalarTail> tails,
-    RegionTotals totals, Plan const& plan, ::fixy::View<Edge> local_edges, RegionFill& fill) noexcept {
+    TraceScratch::Epoch& scratch, TraceColumn trace_data, ScopeColumn scope_data, CallsiteColumn callsite_data,
+    DepthColumn depth_data, TailColumn tail_data, ::fixy::View<const ScalarTail> tails, RegionTotals totals,
+    Plan const& plan, ::fixy::View<Edge> local_edges, RegionFill& fill) noexcept {
     const uint32_t count = totals.count;
     const uint32_t total_metas = totals.meta_records.count();
     const uint32_t total_scalars = totals.total_scalars;
@@ -484,7 +483,6 @@ BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
     for (const auto index : trace_data.indices()) {
         const uint32_t i = ::fixy::narrow<uint32_t>(index.raw()).expect("a branded index fits in 32 bits");
         const TraceRing::Entry& re = trace_data.at(index);
-        MetaIndex ms = meta_data.at(index);
         const auto op = op_data.element(index);
         TraceEntry& te = *op;
         if (re.schema_hash == kOpaqueOpSchema) last_hidden_read = OpIndex{i};
@@ -512,30 +510,32 @@ BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
         auto scalars = op_parts.at(::fixy::index<0>()).at(::fixy::index<0>());
         ::fixy::copy(scalars.view(), re.scalar_values.view().prefix_up_to(scalars.size()))
             .expect("the two runs hold the scalars of the op");
-        TraceEntry::set_scalar_args(frame, op, scalars);
+        const auto stored_scalars = TraceEntry::set_scalar_args(frame, op, scalars);
         // The tags and the data slots of the copied slots.
         te.scalar_kinds = re.scalar_kinds();
         // The tail of the op, in its window of the run of the tails.  The
         // scan counted each slot of each tail, so each window fits.
-        for (const uint32_t tail_index : tail_data.at(index).index()) {
-            const ScalarTail& tail = *tails.get(tail_index).expect("the column names a tail of the ops");
-            if (tail.has_left_out_tensor()) last_hidden_read = OpIndex{i};
-            auto tail_run =
-                tail_frame_run
-                    .window(::fixy::RunStart{::fixy::ElementCount{tail_cursor}}, ::fixy::ElementCount{tail.size()})
-                    .expect("the scan counted each slot of each tail");
-            uint32_t position = 0;
-            for (ScalarTailSlot& slot : tail_run.view()) {
-                slot = tail.slot(TailIndex::check(position).expect("the window holds the slots of the tail"));
-                ++position;
-            }
-            tail_cursor += tail.size();
-            TraceEntry::set_scalar_tail(frame, op, tail_run);
-        }
+        const auto stored_tail = tail_data.at(index).index().match(
+            [&](const uint32_t tail_index) noexcept {
+                const ScalarTail& tail = *tails.get(tail_index).expect("the column names a tail of the ops");
+                if (tail.has_left_out_tensor()) last_hidden_read = OpIndex{i};
+                auto tail_run =
+                    tail_frame_run
+                        .window(::fixy::RunStart{::fixy::ElementCount{tail_cursor}}, ::fixy::ElementCount{tail.size()})
+                        .expect("the scan counted each slot of each tail");
+                uint32_t position = 0;
+                for (ScalarTailSlot& slot : tail_run.view()) {
+                    slot = tail.slot(TailIndex::check(position).expect("the window holds the slots of the tail"));
+                    ++position;
+                }
+                tail_cursor += tail.size();
+                return TraceEntry::set_scalar_tail(frame, op, tail_run);
+            },
+            [&frame, &op]() noexcept { return TraceEntry::keep_scalar_tail(frame, op); });
 
         // An op with no metadata has no tensors, because the scan refused an
-        // op with tensors and no metadata index.  Its windows are empty, it
-        // keeps the empty runs and the counts of zero, and its loops below run
+        // op with tensors and no metadata index.  Its windows are empty, so it
+        // takes empty runs and the counts of zero, and its loops below run
         // no step.
         auto& metas = op_parts.at(::fixy::index<1>());
         auto& sources = op_parts.at(::fixy::index<2>());
@@ -546,10 +546,12 @@ BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
         auto output_source_run = sources.at(::fixy::index<1>());
         auto input_slot_run = slots.at(::fixy::index<0>());
         auto output_slot_run = slots.at(::fixy::index<1>());
-        if (ms.is_valid()) {
-            TraceEntry::set_inputs(frame, op, input_meta_run, input_source_run, input_slot_run);
+        const auto stored_inputs = TraceEntry::set_inputs(frame, op, input_meta_run, input_source_run, input_slot_run);
+        const auto stored_outputs =
             TraceEntry::set_outputs(frame, op, output_meta_run, output_source_run, output_slot_run);
-        }
+        // An array that a person adds to an op stops the build here, until the loop fills
+        // it or keeps it by name.
+        TraceEntry::require_each_run(stored_scalars, stored_tail, stored_inputs, stored_outputs);
         const ::fixy::View<TensorMeta> input_metas = input_meta_run.view();
         const ::fixy::View<TensorMeta> output_metas = output_meta_run.view();
         const ::fixy::View<StorageSource> input_sources = input_source_run.view();
