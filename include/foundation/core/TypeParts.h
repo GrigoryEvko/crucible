@@ -1660,8 +1660,10 @@ consteval bool refuse_scope_member_() {
     static_assert(Member == std::meta::info{},
                   "brand: a member of this named class holds a scope brand (CRUCIBLE_SCOPE_BRAND of "
                   "foundation/Brand.h), such as a borrow of a frame.  A scope brand names one call of its mint, and an "
-                  "object of a named class can outlive that call: keep the value a local of the body of the mint.  The "
-                  "next message names the member");
+                  "object of a named class can outlive that call: keep the value a local of the body of the mint.  A "
+                  "class that nests in a class template with the brand names no brand itself: write it beside that "
+                  "template, as a class template that takes the outer class as its argument.  The next message names "
+                  "the member");
     static_assert(Member == std::meta::info{}, std::meta::display_string_of(Member));
     return false;
 }

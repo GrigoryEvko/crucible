@@ -6937,6 +6937,9 @@ foundation_neg_compile_test(neg_core_member_holds_a_scope_brand
 foundation_neg_compile_test(neg_core_member_holds_a_nested_scope_brand
   "static assertion failed: brand: a member of this named class holds a scope brand"
   "static assertion failed: Holder::stamp")
+foundation_neg_compile_test(neg_core_nested_class_holds_a_scope_brand
+  "write it beside that template, as a class template that takes the outer class as its argument"
+  "static assertion failed: Latch<.*>::Seat::stamp")
 foundation_neg_compile_test(neg_core_member_holds_a_fresh_brand
   "static assertion failed: brand: a member of this named class holds the fresh brand of one mint site"
   "static assertion failed: Holder::stamp")
