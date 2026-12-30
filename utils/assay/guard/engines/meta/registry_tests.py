@@ -52,13 +52,16 @@ Parts of a rule
     files of the rule (the parts of assay.guard.engines.meta.runner).  The
     parts of one count N are disjoint, and together they hold each file.  A
     lost part thus leaves files with no check, and the run of each other
-    part gives no sign of it.  The part reads the tests with the label
-    ci_guard, and it refuses:
+    part gives no sign of it.  A test of `guard witness --rule ID --part
+    K/N` runs part K of N of the plants of the rule in the same way.  The
+    part reads the tests with the label ci_guard, and it refuses for each of
+    the two subcommands:
       bad-part      a test whose word after --part is not K/N with 1 <= K <= N
       missing-part  a part K of a count N of a rule that no such test runs
       part-count    a rule that such tests run with two counts N.  Part K of
                     each count writes the warnings file RULE.partK.txt, so
-                    the two counts write over each other
+                    the two counts write over each other.  Two counts of a
+                    witness run a plant more than one time
     No ledger row admits a finding of these kinds (PART_KINDS).
 
 Complexity: O(t * a) for t tests of a arguments, and linear in the size of the modules of the package.
@@ -97,7 +100,12 @@ TREE_READER = "assay.readers.tsast"
 CMAKE_TIMEOUT_S = 300.0
 # The operations of ENVIRONMENT_MODIFICATION that give the test no value of a variable.
 CLEARING_OPERATIONS = ("unset", "reset")
-# The option of a part of the files of a rule, and the kinds of the parts of a rule, which no ledger row admits.
+# The two subcommands of guard that run a rule: on the tree, and on its plants.
+CHECK = "check"
+WITNESS = "witness"
+
+# The option of a part of the files or of the plants of a rule, and the kinds of the parts of a rule, which no ledger
+# row admits.
 PART_OPTION = "--part"
 BAD_PART = "bad-part"
 MISSING_PART = "missing-part"
@@ -270,13 +278,17 @@ def part_words(words: Sequence[str]) -> list[str]:
     return [words[index + 1] for index, word in enumerate(words[:-1]) if word == PART_OPTION]
 
 
-def part_findings(parts: dict[str, list[PartRun]]) -> list[check_report.Finding]:
+def part_findings(parts: dict[str, list[PartRun]], subcommand: str = CHECK) -> list[check_report.Finding]:
     """Return an error for each rule with a part K of N that no test runs, or with two counts (the parts of a rule).
 
-    `parts` gives the part runs of the tests with the label ci_guard for each rule.  Complexity: linear in the part
-    runs and in the counts N.
+    Args:
+        parts: The part runs of the tests with the label ci_guard, for each rule
+        subcommand: The subcommand of guard that the tests run: CHECK or WITNESS
+
+    Complexity: linear in the part runs and in the counts N.
     """
     found: list[check_report.Finding] = []
+    lost = "files of that part get no check" if subcommand == CHECK else "plants of that part get no run"
     for rule_id, runs in sorted(parts.items()):
         if not runs:
             continue
@@ -286,19 +298,23 @@ def part_findings(parts: dict[str, list[PartRun]]) -> list[check_report.Finding]
             shown = ", ".join(
                 f"{count} ({', '.join(sorted(run.test for run in runs if run.count == count))})" for count in counts
             )
+            harm = (
+                f"Part K of each count writes the warnings file {rule_id}.partK.txt, so the counts write over each other"
+                if subcommand == CHECK
+                else "The parts of two counts run a plant more than one time"
+            )
             message = (
-                f"the tests of the rule {rule_id} run it in parts of {len(counts)} counts: {shown}.  Part K of each "
-                f"count writes the warnings file {rule_id}.partK.txt, so the counts write over each other.  Register "
-                f"the parts of one count"
+                f"the tests of `guard {subcommand} --rule {rule_id}` run it in parts of {len(counts)} counts: {shown}.  "
+                f"{harm}.  Register the parts of one count"
             )
             found.append(check_report.Finding("error", first.path, first.line, PART, message, PART_COUNT, rule_id))
         for count in counts:
             held = {run.index for run in runs if run.count == count}
             for index in sorted(set(range(1, count + 1)) - held):
                 message = (
-                    f"the rule {rule_id} runs in {count} parts, and no test with the label {LABEL} runs `guard check "
-                    f"--rule {rule_id} --part {index}/{count}`.  The files of that part get no check.  Register a test "
-                    f"for each part K from 1 to {count}"
+                    f"the rule {rule_id} runs in {count} parts, and no test with the label {LABEL} runs `guard "
+                    f"{subcommand} --rule {rule_id} --part {index}/{count}`.  The {lost}.  Register a test for each "
+                    f"part K from 1 to {count}"
                 )
                 found.append(
                     check_report.Finding(
@@ -354,6 +370,7 @@ def tests_findings(context: MetaContext) -> list[check_report.Finding]:
     found: list[check_report.Finding] = []
     covered: set[str] = set()
     parts: defaultdict[str, list[PartRun]] = defaultdict(list)
+    witness_parts: defaultdict[str, list[PartRun]] = defaultdict(list)
     tree_cache: dict[str, bool] = {}
     module_imports: dict[str, frozenset[str]] = {}
     for test in tests:
@@ -381,7 +398,7 @@ def tests_findings(context: MetaContext) -> list[check_report.Finding]:
                 f"{LABEL}` does not run it.  Add the label beside its registration"
             )
             found.append(check_report.Finding("error", path, line, PART, message, "label", name))
-        if master != "guard" or not words or words[0] not in ("check", "witness"):
+        if master != "guard" or not words or words[0] not in (CHECK, WITNESS):
             continue
         run_rules: list[rule_registry.Rule] = []
         for rule_id in rule_words(words):
@@ -392,20 +409,25 @@ def tests_findings(context: MetaContext) -> list[check_report.Finding]:
                 continue
             run_rules.append(rule)
         requires_trees = TREE_FIXTURE in test.words_of("FIXTURES_REQUIRED")
-        if words[0] == "witness" and requires_trees:
+        if words[0] == WITNESS and requires_trees:
             found.append(unread_fixture(test, path, line, "it runs `guard witness`, which reads only the plants"))
-        if words[0] != "check" or "--self-test" in words:
+        if "--self-test" in words:
             continue
-        reads_any = False
         part = None
         for word in part_words(words):
             part = parsed_part(word)
             if part is None:
                 message = (
-                    f"the test {name} runs the part {word}, which is not K/N with 1 <= K <= N, so `guard check` "
+                    f"the test {name} runs the part {word}, which is not K/N with 1 <= K <= N, so `guard {words[0]}` "
                     f"refuses it.  Give --part K/N"
                 )
                 found.append(check_report.Finding("error", path, line, PART, message, BAD_PART, name))
+        if words[0] == WITNESS:
+            if part is not None and LABEL in labels:
+                for rule in run_rules:
+                    witness_parts[rule.id].append(PartRun(part[0], part[1], name, path, line))
+            continue
+        reads_any = False
         for rule in [*run_rules, *engine_rules(words, registry)]:
             rule_id = rule.id
             if LABEL in labels:
@@ -429,7 +451,7 @@ def tests_findings(context: MetaContext) -> list[check_report.Finding]:
             found.append(
                 check_report.Finding("error", rule_registry.REGISTRY_PATH, rule.line, PART, message, "no-test", rule.id)
             )
-    return [*found, *part_findings(parts)]
+    return [*found, *part_findings(parts), *part_findings(witness_parts, WITNESS)]
 
 
 def plant_context(plant: Path, scratch: Path) -> MetaContext:

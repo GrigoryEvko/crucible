@@ -6250,7 +6250,7 @@ crucible_script_test(NAME plugin_moved_use_growth
 set_tests_properties(guard_plugin plugin_runner_self_test plugin_witness_self_test
     plugin_declarations_self_test plugin_home_self_test plugin_owners_self_test plugin_moved_use_growth
     PROPERTIES LABELS "ci_guard" SKIP_RETURN_CODE 77)
-crucible_plugin_rule_tests()
+crucible_plugin_rule_tests(view-escape 2)
 
 # affected_tests_self_test — `loop test` (utils/assay/loop/affected.py) builds a tree
 # and runs only the tests whose inputs changed since their last pass.  It is

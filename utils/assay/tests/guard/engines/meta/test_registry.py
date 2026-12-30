@@ -135,6 +135,13 @@ def rule_parts_cases(expect: testing.Expect) -> None:
         kinds({"alpha": runs((1, 2), (2, 2), (1, 3))})
         == [("missing-part", "alpha: 2/3"), ("missing-part", "alpha: 3/3"), ("part-count", "alpha")],
     )
+    lost = registry_tests.part_findings({"alpha": runs((1, 2))}, registry_tests.WITNESS)
+    expect(
+        "a lost part of a witness gives one missing-part, and its message names guard witness and the plants",
+        [(item.kind, item.entity) for item in lost] == [("missing-part", "alpha: 2/2")]
+        and "guard witness --rule alpha --part 2/2" in lost[0].message
+        and "plants of that part" in lost[0].message,
+    )
     expect(
         "a part is K/N with 1 <= K <= N, and each other word is no part",
         parsed_part("2/8") == (2, 8)

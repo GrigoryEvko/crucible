@@ -1914,6 +1914,27 @@ def run_plant(compiler: Compiler, plant: Path, rule_id: str = QUARANTINE_RULE) -
     return failures, cases, skipped
 
 
+def plants_of_part(plants: Sequence[Path], part: tuple[int, int] | None) -> list[Path]:
+    """Return the plants of part K of N, sorted, or each plant with no part.
+
+    The parts of one count N are disjoint, and together they hold each plant.  The deal starts with the plant that
+    has the most files, because most files of a plant are the units of its compiles.  So the parts have about the
+    same cost.
+
+    Args:
+        plants: The directories of the plants and the controls of a rule
+        part: (K, N) with 1 <= K <= N, or None
+
+    Complexity: O(f + p log p) for f files in p plants.
+    """
+    if part is None:
+        return list(plants)
+    index, count = part
+    files = {plant: sum(path.is_file() for path in sorted(plant.rglob("*"))) for plant in plants}
+    ordered = sorted(plants, key=lambda plant: (-files[plant], plant.name))
+    return sorted(ordered[index - 1 :: count])
+
+
 def find_program(program: str) -> str | None:
     """Return the path of a program: the word itself when it names a file, else the program of PATH."""
     return program if Path(program).is_file() else shutil.which(program)
@@ -1926,6 +1947,7 @@ def witness(
     plugin: Path | None = None,
     build_dir: Path | None = None,
     jobs: int = proc.DEFAULT_JOBS,
+    part: tuple[int, int] | None = None,
 ) -> int:
     """Run each plant and each control of a rule of the engine plugin, and print each verdict (the status).
 
@@ -1936,6 +1958,7 @@ def witness(
         plugin: The quarantine plugin, or None
         build_dir: A build directory with a compile database, for the procedures of the flags of the build
         jobs: The most compiler processes at one time
+        part: (K, N) for part K of N of the plants (plants_of_part()), or None for each plant
     """
     from concurrent.futures import ThreadPoolExecutor
 
@@ -1946,9 +1969,10 @@ def witness(
             f"quarantine plugin that the configure built (compiler {cxx}, plugin {plugin})"
         )
         return ExitCode.SKIPPED
-    plants = meta_runner.plants_of(rule_id, root)
+    plants = plants_of_part(meta_runner.plants_of(rule_id, root), part)
+    of_part = "" if part is None else f" for part {part[0]}/{part[1]}"
     if not plants:
-        check_report.write_line(f"{rule_id}: no plant in {meta_runner.PLANTS}/{rule_id}/", is_error=True)
+        check_report.write_line(f"{rule_id}: no plant in {meta_runner.PLANTS}/{rule_id}/{of_part}", is_error=True)
         return ExitCode.FINDINGS
     compiler = Compiler(program, plugin.resolve(), root.resolve(), build_dir, max(1, jobs))
     with (
@@ -1967,5 +1991,5 @@ def witness(
         for failure in failures:
             check_report.write_line(f"  {failure}", is_error=True)
         return ExitCode.FINDINGS
-    check_report.write_line(f"{rule_id}: the witness holds for {len(plants)} plants and controls")
+    check_report.write_line(f"{rule_id}: the witness holds for {len(plants)} plants and controls{of_part}")
     return ExitCode.OK

@@ -1,6 +1,7 @@
 """guard witness — run each rule on its plants and its controls.
 
 usage: guard witness [--rule ID]... [--engine E]... [--cxx PATH] [--plugin PATH] [--build-dir DIR] [--jobs N]
+                     [--part K/N]
 
 A plant is a tree in utils/plants/RULE/ that the rule must refuse, and a
 control is a tree that it must accept (assay.guard.engines.meta.runner, the
@@ -9,12 +10,15 @@ that has a module of its own.  The rule registry holds that each rule has a
 minimum of one plant and one control.
 
 The witness of the engine plugin compiles each plant and each control with the
-quarantine plugin (assay.guard.engines.plugin.witness).  It reads four options:
+quarantine plugin (assay.guard.engines.plugin.witness).  It reads five options:
   --cxx         the compiler
   --plugin      the plugin that the configure built
   --build-dir   a build directory with a compile database
   --jobs        the most compiler processes at one time, DEFAULT_JOBS of
-                assay.core.proc when not given.
+                assay.core.proc when not given
+  --part        part K of N of the plants of one rule.  A rule with costly
+                plants then has N tests, and each one stays below the
+                limit of the cost of a test.
 That witness does not use the runner of the engine, and the command selects
 its rules itself.  It selects each rule of the engine plugin that the call
 names.  With --engine plugin, it also selects each rule of the engine with a
@@ -126,13 +130,21 @@ def main(argv: list[str]) -> int:
         metavar="N",
         help="the most compiler processes at one time, for the engine plugin",
     )
+    parser.add_argument(
+        "--part", default=None, metavar="K/N", help="part K of N of the plants of one rule of the engine plugin"
+    )
     options = parser.parse_args(argv)
     if options.jobs < 1:
         parser.error(f"--jobs is {options.jobs}, and it must be 1 or more")
+    part = runner.parsed_part(options.part) if options.part is not None else None
+    if options.part is not None and part is None:
+        parser.error(f"--part is {options.part}, and it must be K/N with 1 <= K <= N")
     registry = check.load_registry()
     if registry is None:
         return ExitCode.USAGE
     compiled = plugin_rules(registry, options.rules, options.engines)
+    if part is not None and (len(options.rules) != 1 or options.engines or not compiled):
+        parser.error("--part takes one --rule of the engine plugin and no --engine")
     held = held_rules(registry, options.rules, options.engines)
     taken = {rule.id for rule in (*compiled, *held)}
     other_ids = [rule_id for rule_id in options.rules if rule_id not in taken]
@@ -171,7 +183,7 @@ def main(argv: list[str]) -> int:
 
         build_dir = options.build_dir.resolve() if options.build_dir is not None else None
         statuses += [
-            plugin_witness.witness(rule.id, REPO_ROOT, options.cxx, options.plugin, build_dir, options.jobs)
+            plugin_witness.witness(rule.id, REPO_ROOT, options.cxx, options.plugin, build_dir, options.jobs, part)
             for rule in compiled
         ]
     return combined(statuses)

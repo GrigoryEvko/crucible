@@ -130,7 +130,7 @@ function(crucible_elf_rule_tests warnings_dir)
   endforeach()
 endfunction()
 
-# crucible_plugin_rule_tests()
+# crucible_plugin_rule_tests([<rule> <parts>]...)
 #
 # Register the witness of each rule of the engine plugin.  guard_ID_witness compiles each plant and each control of
 # utils/plants/ID/ with the quarantine plugin that this configure builds (assay.guard.engines.plugin.witness).  The
@@ -139,8 +139,12 @@ endfunction()
 # --engine plugin` selects it.  The cost of one test is thus the cost of the plants of one rule, and ctest runs the
 # witnesses of different rules at the same time.  At most 32 compilers of one test run at one time, and the test asks
 # ctest for 32 processors, so ctest -j counts each compiler of the test.
+#
+# Each pair <rule> <parts> gives a rule whose plants cost too much for one test.  Its witness runs in <parts> parts,
+# guard_ID_witness_K for K from 1.  The rule registry refuses a part with no test.
 function(crucible_plugin_rule_tests)
   set(jobs 32)
+  set(split_rules ${ARGN})
   crucible_rule_rows("^rule[ \t]+[a-z0-9-]+[ \t]+(.*[ \t])?engine=plugin[ \t]" rows)
   foreach(row IN LISTS rows)
     string(REGEX MATCH "^rule[ \t]+([a-z0-9-]+)" match "${row}")
@@ -150,10 +154,22 @@ function(crucible_plugin_rule_tests)
       continue()
     endif()
     string(REPLACE "-" "_" test_name "guard_${rule}_witness")
-    crucible_script_test(NAME ${test_name}
-      COMMAND python3 ${CMAKE_SOURCE_DIR}/utils/bin/guard witness --rule ${rule} --cxx ${CRUCIBLE_PLUGIN_CXX}
-              --plugin ${CRUCIBLE_QUARANTINE_PLUGIN} --build-dir ${CMAKE_BINARY_DIR} --jobs ${jobs})
-    set_tests_properties(${test_name} PROPERTIES LABELS "ci_guard;plugin" PROCESSORS ${jobs})
+    set(witness python3 ${CMAKE_SOURCE_DIR}/utils/bin/guard witness --rule ${rule} --cxx ${CRUCIBLE_PLUGIN_CXX}
+                --plugin ${CRUCIBLE_QUARANTINE_PLUGIN} --build-dir ${CMAKE_BINARY_DIR} --jobs ${jobs})
+    list(FIND split_rules "${rule}" place)
+    if(place EQUAL -1)
+      crucible_script_test(NAME ${test_name} COMMAND ${witness})
+      set(names ${test_name})
+    else()
+      math(EXPR place "${place} + 1")
+      list(GET split_rules ${place} parts)
+      set(names)
+      foreach(part RANGE 1 ${parts})
+        crucible_script_test(NAME ${test_name}_${part} COMMAND ${witness} --part ${part}/${parts})
+        list(APPEND names ${test_name}_${part})
+      endforeach()
+    endif()
+    set_tests_properties(${names} PROPERTIES LABELS "ci_guard;plugin" PROCESSORS ${jobs})
   endforeach()
 endfunction()
 

@@ -6,6 +6,7 @@ functions that compare the rows with the findings and the diagnostics.  They
 also do a test of the judgement of one compile and of the tables of the white
 space.  The last cases do a test of the copy of a plant, of its links and of
 the status with no compiler.  A case does a test of the environment of the run of the plants.
+A case does a test of the parts of the plants of a rule.
 
 `guard selftest tests.guard.engines.plugin.test_witness` runs the test.  Each
 case writes one line.  Exit 0 when each case holds, else 1.
@@ -22,6 +23,8 @@ from assay.core import registry as rule_registry
 from assay.core import rows as rows_grammar
 from assay.core import ruletable, testing
 from assay.core.exit import ExitCode
+from assay.core.paths import REPO_ROOT
+from assay.guard import witness as guard_witness
 from assay.guard.engines.meta import runner as meta_runner
 from assay.guard.engines.plugin import witness
 from assay.readers import sections
@@ -501,6 +504,53 @@ def plant_cases(expect: testing.Expect) -> None:
         )
 
 
+def part_cases(expect: testing.Expect) -> None:
+    """Do a test of the parts of the plants of a rule, and of the refusals of the option --part."""
+    plants = meta_runner.plants_of("view-escape", REPO_ROOT)
+    counts = (1, 2, 3, len(plants))
+    is_whole = True
+    for count in counts:
+        parts = [witness.plants_of_part(plants, (index, count)) for index in range(1, count + 1)]
+        flat = [plant for part in parts for plant in part]
+        is_whole = is_whole and sorted(flat) == sorted(plants) and all(part == sorted(part) for part in parts)
+    expect(
+        f"the parts of each count of {counts} are disjoint, and together they hold each plant of view-escape",
+        is_whole and witness.plants_of_part(plants, None) == plants,
+    )
+    halves = [witness.plants_of_part(plants, (index, 2)) for index in (1, 2)]
+    expect(
+        "the two plants of view-escape with the most files are in different halves",
+        [sum(plant.name in {"plant-stale-borrows", "control-live-borrows"} for plant in half) for half in halves]
+        == [1, 1],
+    )
+    with tempfile.TemporaryDirectory(prefix="test-witness-") as scratch:
+        root = Path(scratch)
+        (root / meta_runner.PLANTS / "view-escape" / "plant-alone").mkdir(parents=True)
+        plugin = root / "plugin.so"
+        plugin.touch()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            status = witness.witness("view-escape", root, "sh", plugin, part=(2, 2))
+    expect("a part with no plant gives the status 1", status == ExitCode.FINDINGS)
+
+    def refused(words: list[str]) -> bool:
+        """Return True when guard witness refuses the words with the status 2."""
+        with contextlib.redirect_stderr(io.StringIO()):
+            try:
+                return guard_witness.main(words) == ExitCode.USAGE
+            except SystemExit as end:
+                return end.code == ExitCode.USAGE
+
+    expect(
+        "guard witness refuses a bad part, a part with no rule, of two rules, of an engine and of another engine",
+        refused(["--rule", "view-escape", "--part", "3/2"])
+        and refused(["--rule", "view-escape", "--part", "half"])
+        and refused(["--part", "1/2"])
+        and refused(["--rule", "view-escape", "--rule", "quarantine", "--part", "1/2"])
+        and refused(["--engine", "plugin", "--part", "1/2"])
+        and refused(["--rule", "prose-bans", "--part", "1/2"]),
+    )
+
+
 def _planted_log(tree: Path, path: str) -> dict[str, object]:
     """Return a SARIF log of a compile in TREE: a note of the plugin and an error of GCC, each at the relative PATH."""
 
@@ -610,5 +660,13 @@ def main(argv: list[str]) -> int:
     return testing.run(
         __name__.removeprefix("assay."),
         argv,
-        (manifest_cases, comparison_cases, judgement_cases, table_cases, plant_cases, environment_cases),
+        (
+            manifest_cases,
+            comparison_cases,
+            judgement_cases,
+            table_cases,
+            plant_cases,
+            part_cases,
+            environment_cases,
+        ),
     )
