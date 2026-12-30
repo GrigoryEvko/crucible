@@ -33,7 +33,7 @@ struct Sleeper final {
 
 // Waits while the word holds state.  A signal and a changed word end one wait,
 // and the caller then reads the word again.
-void wait_while(::fixy::futex::FutexKey key, ::fixy::futex::StateWord<SleeperState> const& word,
+void wait_while(::fixy::futex::FutexKey key, ::fixy::futex::StateWord<SleeperState>& word,
                 SleeperState state) noexcept {
     ::fixy::futex::detail::wait_on(key, word, state, core::none)
         .match([](::fixy::futex::WaitEnd) noexcept {},
@@ -55,7 +55,7 @@ void* run_sleeper(void* argument) noexcept {
     static_cast<void>(
         ::fixy::futex::detail::wake_at(key, address, 1).expect("the kernel wakes the thread that starts a sleeper"));
     // Nobody writes this word and nobody wakes it.
-    ::fixy::futex::StateWord<SleeperState> const own_state{SleeperState::asleep};
+    ::fixy::futex::StateWord<SleeperState> own_state{SleeperState::asleep};
     for (;;)
         wait_while(key, own_state, SleeperState::asleep);
 }

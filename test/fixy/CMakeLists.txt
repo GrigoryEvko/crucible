@@ -12185,6 +12185,11 @@ fixy_neg_compile_test(neg_fn_bounded_spin_row_under_foreground_ctx
 fixy_neg_compile_test(neg_fn_spin_pause_row_under_nondet_ctx
   "required for the satisfaction of .CtxAdmits<Ctx, fixy::binding_row_t<F> >."
   "R1 = foundation::effects::Row<foundation::effects::Effect::Div>. R2 = foundation::effects::Row<foundation::effects::Effect::Test, foundation::effects::Effect::Nondet>")
+# A holder of a const word sees only what a write shows, so no wait that a wake can end
+# takes one.
+fixy_neg_compile_test(neg_futex_wait_on_a_const_word
+  "no matching function for call to .wait.const fixy::TestRunnerCtx&, const fixy::futex::FutexWord&, int"
+  "cannot convert .word. .type .const fixy::futex::FutexWord. .*to type .fixy::futex::FutexWord&.")
 fixy_neg_compile_test(neg_futex_wake_from_the_foreground
   "no matching function for call to .wake_all"
   "required for the satisfaction of .CtxMayUseFutex<Ctx>.")

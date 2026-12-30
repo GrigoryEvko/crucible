@@ -38,7 +38,7 @@ void WakeWord::issue_wake_() const noexcept {
     static_cast<void>(wakes_.fetch_add_acq_rel(1U));
 }
 
-void wait_word_while(core::Atomic<std::uint32_t> const& word, std::uint32_t value) noexcept {
+void wait_word_while(core::Atomic<std::uint32_t>& word, std::uint32_t value) noexcept {
     // A wait with no deadline has the address zero in the fourth word, and
     // the bitset in the sixth word matches each wake.
     long const answer =
@@ -54,7 +54,7 @@ void wait_word_while(core::Atomic<std::uint32_t> const& word, std::uint32_t valu
     }
 }
 
-NapEnd wait_word_briefly(core::Atomic<std::uint32_t> const& word, std::uint32_t value, Nap nap) noexcept {
+NapEnd wait_word_briefly(core::Atomic<std::uint32_t>& word, std::uint32_t value, Nap nap) noexcept {
     KernelTimespec const time{.seconds = 0, .nanoseconds = std::int64_t{nap.microseconds()} * 1000};
     long const answer = raw_syscall(detail::WakeWordKey::make_(), Word{static_cast<void const*>(&word)},
                                     Word{kFutexWaitPrivate}, Word{value}, Word{static_cast<void const*>(&time)});

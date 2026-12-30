@@ -333,22 +333,24 @@ core::Result<core::Unit, os::Errno> ChunkSource::commit_claimed_extent_(ExtentIn
     return core::Unit{};
 }
 
-void ChunkSource::wait_for_extent_(ExtentIndex extent, std::uint32_t mark) const noexcept {
-    core::Atomic<std::uint32_t> const& word = extent_states_.at(extent);
-    // The wait holds once the word leaves the mark: the winner stored
-    // committed, or gave the claim back.
-    auto has_left_mark = [&word, mark]() noexcept { return word.load_acquire() != mark; };
-    // One futex wait on the word while it holds the mark.  A wake can be
-    // spurious, and the engine reads the predicate after each park.
-    auto park_on_word = [&word, mark]() noexcept {
-        os::wait_word_while(word, mark);
-        return os::ParkOutcome::woke;
-    };
-    // The base holds no measured budget of the process yet, so the loser
-    // knows no fact and parks at once (WaitBudget::zero() of
-    // foundation/os/WaitBudget.h).  The park never gives up.
-    os::WaitOutcome const outcome = os::WaitEngine::spin_then_park(os::WaitBudget::zero(), has_left_mark, park_on_word);
-    CRUCIBLE_FATAL_INVARIANT(outcome == os::WaitOutcome::held);
+void ChunkSource::wait_for_extent_(ExtentIndex extent, std::uint32_t mark) noexcept {
+    extent_states_.with_element(extent, [mark](core::Atomic<std::uint32_t>& word) noexcept {
+        // The wait holds once the word leaves the mark: the winner stored
+        // committed, or gave the claim back.
+        auto has_left_mark = [&word, mark]() noexcept { return word.load_acquire() != mark; };
+        // One futex wait on the word while it holds the mark.  A wake can be
+        // spurious, and the engine reads the predicate after each park.
+        auto park_on_word = [&word, mark]() noexcept {
+            os::wait_word_while(word, mark);
+            return os::ParkOutcome::woke;
+        };
+        // The base holds no measured budget of the process yet, so the loser
+        // knows no fact and parks at once (WaitBudget::zero() of
+        // foundation/os/WaitBudget.h).  The park never gives up.
+        os::WaitOutcome const outcome =
+            os::WaitEngine::spin_then_park(os::WaitBudget::zero(), has_left_mark, park_on_word);
+        CRUCIBLE_FATAL_INVARIANT(outcome == os::WaitOutcome::held);
+    });
 }
 
 void ChunkSource::end_extent_claim_(ExtentIndex extent, std::uint32_t state) noexcept {

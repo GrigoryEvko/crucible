@@ -23,6 +23,11 @@
 //     deadline_passed  The monotonic clock passed the deadline.
 //   Each other answer of the kernel is an Errno.
 //
+//   wait() takes a word that is not const, although it writes no word.  Its thread enters
+//   the queue of the word, and a wake that changes no value ends the wait.  So a holder of
+//   a const word sees only what a write shows, and the gate of independent bodies passes
+//   it (rule 13 of foundation/Closure.h).
+//
 // Wake
 //   wake_one() wakes at most one waiter of the word, and wake_all() each
 //   waiter.  Each gives the number of the waiters that it woke.
@@ -196,7 +201,7 @@ inline constexpr std::uint32_t kAllWaiters = 0x7FFFFFFFU;
 // The operations of the door with no gate.  The key of the call is the proof
 // of the gate of the caller, as the gate of the blocking lock of
 // fixy/os/SpinLock.h gives it.
-[[nodiscard]] core::Result<WaitEnd, os::Errno> wait_on(FutexKey key, FutexWord const& word, std::uint32_t expected,
+[[nodiscard]] core::Result<WaitEnd, os::Errno> wait_on(FutexKey key, FutexWord& word, std::uint32_t expected,
                                                        core::Option<Deadline> deadline) noexcept;
 
 [[nodiscard]] core::Result<std::uint32_t, os::Errno> wake_waiters(FutexKey key, FutexWord const& word,
@@ -237,7 +242,7 @@ namespace detail {
 // The wait and the wake of a state word, as wait_on and wake_waiters of its
 // futex word.
 template <FutexState State>
-[[nodiscard]] core::Result<WaitEnd, os::Errno> wait_on(FutexKey key, StateWord<State> const& word, State expected,
+[[nodiscard]] core::Result<WaitEnd, os::Errno> wait_on(FutexKey key, StateWord<State>& word, State expected,
                                                        core::Option<Deadline> deadline) noexcept;
 
 template <FutexState State>
@@ -284,7 +289,7 @@ private:
     [[nodiscard]] static constexpr State state_(std::uint32_t raw) noexcept { return static_cast<State>(raw); }
 
     template <FutexState Of>
-    friend auto detail::wait_on(FutexKey key, StateWord<Of> const& word, Of expected,
+    friend auto detail::wait_on(FutexKey key, StateWord<Of>& word, Of expected,
                                 core::Option<Deadline> deadline) noexcept -> core::Result<WaitEnd, os::Errno>;
     template <FutexState Of>
     friend auto detail::wake_waiters(FutexKey key, StateWord<Of> const& word, std::uint32_t count) noexcept
@@ -298,7 +303,7 @@ private:
 namespace detail {
 
 template <FutexState State>
-[[nodiscard]] core::Result<WaitEnd, os::Errno> wait_on(FutexKey key, StateWord<State> const& word, State expected,
+[[nodiscard]] core::Result<WaitEnd, os::Errno> wait_on(FutexKey key, StateWord<State>& word, State expected,
                                                        core::Option<Deadline> deadline) noexcept {
     return wait_on(key, word.word_, StateWord<State>::raw_(expected), std::move(deadline));
 }
@@ -320,7 +325,7 @@ template <FutexState State>
 // deadline (the wait).
 template <typename Ctx>
     requires CtxMayUseFutex<Ctx>
-[[nodiscard]] core::Result<WaitEnd, os::Errno> wait(Ctx const& ctx, FutexWord const& word, std::uint32_t expected,
+[[nodiscard]] core::Result<WaitEnd, os::Errno> wait(Ctx const& ctx, FutexWord& word, std::uint32_t expected,
                                                     core::Option<Deadline> deadline = core::none) noexcept {
     return detail::wait_on(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex>(ctx), word, expected,
                            std::move(deadline));

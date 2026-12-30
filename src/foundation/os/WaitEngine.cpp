@@ -140,7 +140,7 @@ SpinPauses Doze::sleep(Nap longest) noexcept {
     std::uint32_t const asked = kFirstMicroseconds << doublings_;
     Nap const nap = asked < longest.microseconds() ? Nap::of_microseconds(asked) : longest;
     // No thread knows the word, so only the time or a signal ends the sleep.
-    ::foundation::core::Atomic<std::uint32_t> const own_word{0};
+    ::foundation::core::Atomic<std::uint32_t> own_word{0};
     return note_end_(nap, wait_word_briefly(own_word, 0, nap), 0, kMostDoublings);
 }
 

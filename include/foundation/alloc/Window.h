@@ -744,7 +744,7 @@ private:
 
     // The wait of a loser while the word of the extent holds the mark,
     // through the wait engine with a park on the word.
-    void wait_for_extent_(ExtentIndex extent, std::uint32_t mark) const noexcept;
+    void wait_for_extent_(ExtentIndex extent, std::uint32_t mark) noexcept;
 
     // Stores the state into the word of the extent with release, and wakes
     // each thread that waits on the word.

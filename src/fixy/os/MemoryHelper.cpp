@@ -66,7 +66,7 @@ constexpr std::uint32_t kIdleFlips = 2;
 }
 
 // Sleeps while the word of the turn holds expected, until a wake.
-void sleep_on_turn(StateWord<HelperTurn> const& word, HelperTurn expected) noexcept {
+void sleep_on_turn(StateWord<HelperTurn>& word, HelperTurn expected) noexcept {
     static_cast<void>(::fixy::futex::detail::wait_on(futex_key(), word, expected, core::Option<Deadline>{})
                           .expect("the kernel lets a thread sleep on the turn of the memory helper"));
 }
@@ -86,7 +86,7 @@ namespace fixy::pages {
 
 ::fixy::futex::WaitEnd
 MemoryHelperThread::sleep_while(::fixy::futex::FutexKey key, MemoryHelperRun expected,
-                                ::foundation::core::Option<::fixy::futex::Deadline> deadline) const noexcept {
+                                ::foundation::core::Option<::fixy::futex::Deadline> deadline) noexcept {
     return ::fixy::futex::detail::wait_on(key, run_, expected, std::move(deadline))
         .expect("the kernel lets a thread sleep on the state of the memory helper");
 }
@@ -167,7 +167,7 @@ constexpr std::uint64_t kJoinSleep = 50000;
 
 // Sleeps for kJoinSleep, or until the state changes.
 void sleep_before_next_join(eff::cap::Nondet nondet) noexcept {
-    MemoryHelperThread const& thread = memory_helper_cell.thread;
+    MemoryHelperThread& thread = memory_helper_cell.thread;
     MemoryHelperRun const seen = thread.run();
     Deadline::from_now(nondet, kJoinSleep)
         .match(
@@ -298,7 +298,7 @@ void join_last_helper(eff::cap::Nondet nondet) noexcept {
 
 // Sleeps until the deadline.  False when the thread is to end.
 [[nodiscard]] bool sleep_until(Deadline deadline) noexcept {
-    MemoryHelperThread const& thread = memory_helper_cell.thread;
+    MemoryHelperThread& thread = memory_helper_cell.thread;
     while (thread.run() == MemoryHelperRun::runs) {
         core::Option<Deadline> end = core::Option<Deadline>::some(deadline);
         if (thread.sleep_while(futex_key(), MemoryHelperRun::runs, std::move(end)) == WaitEnd::deadline_passed)

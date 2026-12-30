@@ -763,15 +763,14 @@ private:
     // argument list, so no free runs between the flush and the park.
     void park_(::fixy::futex::FutexKey key, RosterWorker worker,
                ::foundation::alloc::OutboxFlushed /*flushed*/) noexcept {
-        std::uint32_t const index = worker.raw();
-        ParkSlot const& slot = slots_.at(slot_of_(index));
-        while (slot.word.load_acquire() == SlotState::sleeping) {
-            static_cast<void>(
-                ::fixy::futex::detail::wait_on(key, slot.word, SlotState::sleeping, ::foundation::core::none)
-                    .expect("the kernel refused the futex wait of a worker on its own slot"));
-        }
-        slots_.with_element(slot_of_(index),
-                            [](ParkSlot& owned) noexcept { owned.word.store_release(SlotState::awake); });
+        slots_.with_element(slot_of_(worker.raw()), [&key](ParkSlot& slot) noexcept {
+            while (slot.word.load_acquire() == SlotState::sleeping) {
+                static_cast<void>(
+                    ::fixy::futex::detail::wait_on(key, slot.word, SlotState::sleeping, ::foundation::core::none)
+                        .expect("the kernel refused the futex wait of a worker on its own slot"));
+            }
+            slot.word.store_release(SlotState::awake);
+        });
         sleepers_.reset(worker);
         static_cast<void>(state_.fetch_sub_acq_rel(kSleepingOne - kSearchingOne));
     }

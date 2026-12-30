@@ -134,7 +134,7 @@ public:
 
     // Sleeps while the state is expected, until a wake or the deadline.
     ::fixy::futex::WaitEnd sleep_while(::fixy::futex::FutexKey key, MemoryHelperRun expected,
-                                       ::foundation::core::Option<::fixy::futex::Deadline> deadline) const noexcept;
+                                       ::foundation::core::Option<::fixy::futex::Deadline> deadline) noexcept;
     void wake_sleepers(::fixy::futex::FutexKey key) const noexcept;
 
     // The thread of each state but none.

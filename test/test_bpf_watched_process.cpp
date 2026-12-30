@@ -222,7 +222,7 @@ void make_event(Events events) noexcept {
             return;
         case Events::futex_waits: {
             // The word holds no 1, so the kernel ends the wait at once.
-            ::fixy::futex::FutexWord const word{0};
+            ::fixy::futex::FutexWord word{0};
             CRUCIBLE_TEST_ASSERT(kTest, ::fixy::futex::wait(kTest, word, 1).is_ok());
             return;
         }

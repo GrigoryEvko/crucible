@@ -76,7 +76,7 @@ public:
     explicit Turns(std::uint32_t threads) noexcept : threads_{threads} {}
 
     // Waits until the turn of the thread with the number mine starts.
-    void wait_for(std::uint32_t mine) const noexcept {
+    void wait_for(std::uint32_t mine) noexcept {
         for (std::uint32_t now = turn_.load_acquire(); now != mine; now = turn_.load_acquire())
             static_cast<void>(::fixy::futex::wait(kCtx, turn_, now).expect("a thread can sleep until its turn"));
     }
@@ -190,7 +190,8 @@ public:
 
 private:
     Cell const cell_;
-    Turns turns_;
+    // Two threads can wait on the word of the turns at the same time, also through const.
+    mutable Turns turns_;
     TurnState state_{};
 };
 

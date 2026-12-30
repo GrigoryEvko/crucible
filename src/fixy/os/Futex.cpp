@@ -41,7 +41,7 @@ core::Option<std::uint64_t> nanoseconds_after_now_(std::uint64_t bound_nanos) no
     return core::some(core::saturating_add(now.word(), bound_nanos));
 }
 
-core::Result<WaitEnd, os::Errno> wait_on(FutexKey key, FutexWord const& word, std::uint32_t expected,
+core::Result<WaitEnd, os::Errno> wait_on(FutexKey key, FutexWord& word, std::uint32_t expected,
                                          core::Option<Deadline> deadline) noexcept {
     // A wait with no deadline gives the kernel the address zero.
     os::KernelTimespec time{};

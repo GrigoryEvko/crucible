@@ -167,7 +167,7 @@ namespace {
     model::Site { model::address_of(__builtin_return_address(0)).raw() }
 
 CRUCIBLE_MODEL_WRAP(WaitResult, CRUCIBLE_MODEL_WAIT_ON,
-                    (FutexKey key, FutexWord const& word, std::uint32_t expected, core::Option<Deadline> deadline)) {
+                    (FutexKey key, FutexWord& word, std::uint32_t expected, core::Option<Deadline> deadline)) {
     return model::detail::is_running_()
              ? wait_in_execution(word, expected, deadline.is_some(), CRUCIBLE_MODEL_SITE)
              : CRUCIBLE_MODEL_REAL(CRUCIBLE_MODEL_WAIT_ON)(key, word, expected, std::move(deadline));

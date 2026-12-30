@@ -245,7 +245,7 @@ struct EventCountWait final {
 struct FutexWait final {
     ::fixy::BgLoadCtx const& ctx;
 
-    [[gnu::noinline, gnu::aligned(64)]] void wait(Line const& line, Round round) const noexcept {
+    [[gnu::noinline, gnu::aligned(64)]] void wait(Line& line, Round round) const noexcept {
         std::uint32_t const before = round.raw() - 1U;
         while (line.word.load_acquire() == before) {
             static_cast<void>(
@@ -282,7 +282,7 @@ struct FutexWake final {
 // reads after the join.
 template <class Form>
 struct MeasureWake {
-    Line const& line;
+    Line& line;
     Handshake& handshake;
     RowCores const& cores;
     Form const& form;

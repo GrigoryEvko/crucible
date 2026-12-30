@@ -303,9 +303,8 @@ class foundation::os::WakeWordDoor final : ::foundation::NoObject<WakeWordDoor> 
     // waits next (the parked and asleep of foundation/os/WakeWord.h).
     static void count_sleep_(WakeWord const& word) noexcept { static_cast<void>(word.sleeps_.fetch_add_acq_rel(1U)); }
 
-    // The word for the futex wait of the consumer.
-    [[nodiscard]] static ::fixy::futex::FutexWord const& futex_word_(WakeWord const& word
-                                                                     CRUCIBLE_LIFETIMEBOUND) noexcept {
+    // The word for the futex wait of the consumer, which takes no const word.
+    [[nodiscard]] static ::fixy::futex::FutexWord& futex_word_(WakeWord const& word CRUCIBLE_LIFETIMEBOUND) noexcept {
         return word.word_;
     }
     static void futex_word_(WakeWord const&& word) =

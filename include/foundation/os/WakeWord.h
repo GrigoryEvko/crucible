@@ -267,8 +267,10 @@ private:
 // signal, and returns at once when the word holds another value (the word
 // waits).  The caller reads the word again after each return.  The word
 // belongs to the process, so the kernel gives no other error, and another
-// answer ends the process.  Complexity: one futex call.
-void wait_word_while(::foundation::core::Atomic<std::uint32_t> const& word, std::uint32_t value) noexcept;
+// answer ends the process.  The word is not const, because its thread enters the queue of
+// the word and a wake that changes no value ends the sleep.  So the holder of a const word
+// sees only what a write shows.  Complexity: one futex call.
+void wait_word_while(::foundation::core::Atomic<std::uint32_t>& word, std::uint32_t value) noexcept;
 
 // The time of a nap on a word: at least one microsecond, and at most 16
 // milliseconds (nap on a word).
@@ -310,7 +312,7 @@ enum class NapEnd : std::uint8_t {
 // for the time of the nap (nap on a word).  The caller reads its condition
 // again after each return, and only a caller that counts the time of its sleeps
 // needs the end.  Complexity: one futex call.
-[[nodiscard]] NapEnd wait_word_briefly(::foundation::core::Atomic<std::uint32_t> const& word, std::uint32_t value,
+[[nodiscard]] NapEnd wait_word_briefly(::foundation::core::Atomic<std::uint32_t>& word, std::uint32_t value,
                                        Nap nap) noexcept;
 
 // Wakes each thread that waits on the word, after the store of the caller
