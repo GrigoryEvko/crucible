@@ -273,20 +273,21 @@ core::Result<int, os::Errno> open_beneath_(BeneathOpenKey key, int directory, ch
 // The release comes from the start-up check, which runs before each
 // constructor with no priority.  So each open of a file after the start of
 // the program reads the release of the running kernel.
-CheckedRegularOpen open_regular_beneath_(RegularOpenKeys keys, int directory, char const* path, int flags,
-                                         std::uint32_t mode) noexcept {
+core::Result<OpenedDescriptor<OpenedType::regular_file>, os::Errno>
+open_regular_beneath_(RegularOpenKeys keys, int directory, char const* path, int flags, std::uint32_t mode) noexcept {
     os::OpenHowFlags const word{flags};
     BeneathOpenKey const open_key = keys.key<sc::SyscallId::openat2>();
+    auto const give = [](OpenedDescriptor<OpenedType::regular_file> opened) noexcept { return opened; };
     return os::mint_flag_admitted<os::KernelFlag::open_regular_only>(os::running_kernel())
         .match(
-            [open_key, directory, path, word,
-             mode](os::FlagAdmitted<os::KernelFlag::open_regular_only> regular) noexcept {
-                return CheckedRegularOpen{admit_regular_by_open_(
-                    open_beneath_(open_key, directory, path, os::regular_only_word(word, regular), mode))};
+            [open_key, directory, path, word, mode,
+             give](os::FlagAdmitted<os::KernelFlag::open_regular_only> regular) noexcept {
+                return OpenedDescriptorDoor::admit_regular_by_open(
+                    open_beneath_(open_key, directory, path, os::regular_only_word(word, regular), mode), give);
             },
-            [&keys, open_key, directory, path, word, mode]() noexcept {
-                return CheckedRegularOpen{admit_regular_file_(keys.key<sc::SyscallId::statx>(),
-                                                              open_beneath_(open_key, directory, path, word, mode))};
+            [&keys, open_key, directory, path, word, mode, give]() noexcept {
+                return OpenedDescriptorDoor::admit<OpenedType::regular_file>(
+                    keys.key<sc::SyscallId::statx>(), open_beneath_(open_key, directory, path, word, mode), give);
             });
 }
 

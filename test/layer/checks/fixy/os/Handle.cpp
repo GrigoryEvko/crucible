@@ -135,7 +135,10 @@ static_assert(!std::is_default_constructible_v<TransitKey> && !std::is_copy_cons
                   && !std::is_move_constructible_v<TransitKey>,
               "only a transit makes a key, and the key stays in the call that it opens");
 
-// The opened number: one owner, and no number of a caller.
+// The opened number: one owner that must give it to a Handle, and no number of a caller.
+static_assert(::foundation::linear::is_linear_v<OpenedDescriptor<OpenedType::regular_file>>
+                  && ::foundation::linear::owes_consume_at_end(^^OpenedDescriptor<OpenedType::regular_file>),
+              "a path that drops an opened number leaks its descriptor");
 static_assert(!std::is_copy_constructible_v<OpenedDescriptor<OpenedType::regular_file>>
                   && !std::is_constructible_v<OpenedDescriptor<OpenedType::regular_file>, int>,
               "an opened number comes only from the door of an open, and no copy gives it to two handles");

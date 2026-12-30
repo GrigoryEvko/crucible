@@ -10287,6 +10287,24 @@ fixy_test(test_os_file_type)
 fixy_neg_compile_test(neg_os_handle_file_of_unread_number
   "no matching function for call to .fixy::os::Handle<fixy::os::kind::File, fixy::os::RightSet::read>::Handle\\("
   "no known conversion for argument 1 from .*OpenedDescriptor<fixy::fs::OpenedType::of_call>.* to .fixy::fs::OpenedDescriptor<fixy::fs::OpenedType::regular_file>&&.")
+# The number of an opened descriptor goes to one Handle.  No path drops it, and
+# no read of it leaves it in the opened descriptor.
+fixy_neg_compile_test(neg_os_opened_descriptor_dropped
+  "a linear sum can end with a payload that no consumer took: .*has_opened: opened "
+  "neg_os_opened_descriptor_dropped\\.cpp:[0-9]+:[0-9]+: error")
+fixy_neg_compile_test(neg_os_opened_descriptor_number_read
+  "class fixy::fs::OpenedDescriptor<fixy::fs::OpenedType::regular_file>.* has no member named .number."
+  "neg_os_opened_descriptor_number_read\\.cpp:[0-9]+:[0-9]+: error")
+# Each door that states a type with no read of the file has one caller, a friend.
+fixy_neg_compile_test(neg_os_unread_number_as_regular_open
+  "OpenedDescriptorDoor::admit_regular_by_open.* is private within this context"
+  "neg_os_unread_number_as_regular_open\\.cpp:18:[0-9]+: error")
+fixy_neg_compile_test(neg_os_unread_number_as_new_file
+  "OpenedDescriptorDoor::admit_new_file.* is private within this context"
+  "neg_os_unread_number_as_new_file\\.cpp:19:[0-9]+: error")
+fixy_neg_compile_test(neg_os_unread_number_as_duplicate
+  "OpenedDescriptorDoor::admit_duplicate.* is private within this context"
+  "neg_os_unread_number_as_duplicate\\.cpp:18:[0-9]+: error")
 fixy_neg_compile_test(neg_os_handle_number_end_outside_its_owner
   "struct fixy::os::Handle<fixy::os::kind::File, fixy::os::RightSet::read>::Close. is private within this context"
   "neg_os_handle_number_end_outside_its_owner.cpp:13:")

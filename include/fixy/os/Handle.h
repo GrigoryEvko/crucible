@@ -399,6 +399,12 @@ inline constexpr std::size_t kind_count = sizeof kind_table / sizeof kind_table[
     return kind_table[kind_row_of_(kind)].pipe_signal;
 }
 
+// The type of the opened number of a handle of kind, from its row.  A function of
+// a reflection for the same reason, so a gate can read it.
+[[nodiscard]] consteval ::fixy::fs::OpenedType opened_type_at_(std::meta::info kind) noexcept {
+    return kind_table[kind_row_of_(kind)].type;
+}
+
 }  // namespace detail
 
 // A kind of namespace kind: a class with a row in the table of the kinds, so a
@@ -410,7 +416,7 @@ concept HandleKind = detail::kind_row_of_(^^Kind) < detail::kind_count;
 template <class Kind>
     requires HandleKind<Kind>
 [[nodiscard]] consteval ::fixy::fs::OpenedType opened_type_of() noexcept {
-    return detail::kind_table[detail::kind_row_of_(^^Kind)].type;
+    return detail::opened_type_at_(^^Kind);
 }
 
 namespace detail {
@@ -746,7 +752,7 @@ class [[nodiscard]][[= ::foundation::transfer::thread_bound{}]][[= ::foundation:
     // number is below the slots of the generations, and its file has the type
     // of the kind (the opened descriptor of fixy/os/Fd.h).
     explicit Handle(::fixy::fs::OpenedDescriptor<opened_type_of<Kind>()>&& opened) noexcept
-        : descriptor_{Close{}, opened.number()} {
+        : descriptor_{Close{}, std::move(opened).take()} {
         ::fixy::fs::detail::advance_descriptor_generation_(descriptor_.number());
     }
 

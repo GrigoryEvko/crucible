@@ -23,6 +23,7 @@
 #include <foundation/Platform.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Quantity.h>
+#include <foundation/core/Values.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/os/Errno.h>
 #include <foundation/os/OpenFlags.h>
@@ -31,7 +32,13 @@
 #include <cstdint>
 #include <utility>
 
+namespace fixy::os {
+class DuplicateDoor;
+}  // namespace fixy::os
+
 namespace fixy::fs {
+
+class FileDoor;
 
 namespace eff = ::foundation::effects;
 
@@ -245,7 +252,10 @@ concept MakesItsFile = (Flags & (::foundation::os::kOpenCreate | ::foundation::o
 //   type of its file, Type.  The private constructor of a Handle takes one
 //   with the type of its kind (opened_type_of of fixy/os/Handle.h), so the
 //   kind of a Handle states the type of its file.  The value moves and does
-//   not copy, so no two Handles take one number.
+//   not copy, so no two Handles take one number.  It is linear and owes its
+//   consume (foundation/Linear.h): take gives its number to one Handle, and the
+//   rule must-consume refuses a path that ends it with no take, which would
+//   leak the descriptor.
 //   detail::OpenedDescriptorDoor is the one friend that makes one.
 //
 //   The number is below the slots of the generations, so each number that a
@@ -257,7 +267,7 @@ concept MakesItsFile = (Flags & (::foundation::os::kOpenCreate | ::foundation::o
 //   A path can name each type of file: a regular file, a directory, a device,
 //   a FIFO or a socket.  On a kernel with OPENAT2_REGULAR (7.2), the open of a
 //   regular file asks the kernel for a regular file, and the kernel refuses
-//   each other type with eftype in the open (admit_regular_by_open_).  So the
+//   each other type with eftype in the open (admit_regular_by_open).  So the
 //   open of a FIFO with no peer does not wait, and the open of a device runs
 //   no driver.  On an older kernel, the door reads the type of the opened file
 //   after the open (admit_regular_file_), and it closes a file of another
@@ -267,7 +277,8 @@ concept MakesItsFile = (Flags & (::foundation::os::kOpenCreate | ::foundation::o
 //   of a network file system.  The type of a file never changes, so the
 //   answer stays true for the life of the Handle.
 template <OpenedType Type>
-class OpenedDescriptor final {
+class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::owes_consume{}]]
+    OpenedDescriptor final {
     int number_ = -1;
 
     explicit constexpr OpenedDescriptor(int number) noexcept : number_{number} {}
@@ -281,12 +292,14 @@ public:
     operator=(OpenedDescriptor const&) = delete("an opened number has one owner: a copy gives it to two Handles");
 
     // A move takes the number, and the source holds -1.
-    constexpr OpenedDescriptor(OpenedDescriptor&& other) noexcept : number_{other.number_} { other.number_ = -1; }
+    constexpr OpenedDescriptor(OpenedDescriptor&& other) noexcept
+        : number_{::foundation::core::exchange(other.number_, -1)} {}
     OpenedDescriptor& operator=(OpenedDescriptor&&) = delete("a Handle takes an opened number one time");
     ~OpenedDescriptor() = default;
 
-    // The number, for the constructor of a Handle.
-    [[nodiscard]] constexpr int number() const noexcept { return number_; }
+    // The number, for the constructor of a Handle, which owns the descriptor
+    // from then on.
+    [[nodiscard]] constexpr int take() && noexcept { return ::foundation::core::exchange(number_, -1); }
 };
 
 namespace detail {
@@ -303,12 +316,6 @@ admit_opened_number_(::foundation::core::Result<int, ::foundation::os::Errno> op
 [[nodiscard]] ::foundation::core::Result<int, ::foundation::os::Errno>
 admit_regular_file_(TypeReadKey key, ::foundation::core::Result<int, ::foundation::os::Errno> opened) noexcept;
 
-// The number of admit_opened_number_ of an open whose call held
-// OPENAT2_REGULAR.  The kernel opened a regular file or refused, so the door
-// reads no type (the opened descriptor).
-[[nodiscard]] ::foundation::core::Result<int, ::foundation::os::Errno>
-admit_regular_by_open_(::foundation::core::Result<int, ::foundation::os::Errno> opened) noexcept;
-
 // The number of admit_opened_number_ when its file is a character device, with
 // the refusals of admit_regular_file_.
 [[nodiscard]] ::foundation::core::Result<int, ::foundation::os::Errno>
@@ -322,52 +329,14 @@ admit_character_device_(TypeReadKey key, ::foundation::core::Result<int, ::found
 [[nodiscard]] ::foundation::core::Result<int, ::foundation::os::Errno>
 admit_verity_file_(TypeReadKey key, ::foundation::core::Result<int, ::foundation::os::Errno> opened) noexcept;
 
-}  // namespace detail
-
-class CheckedRegularOpen;
-
-namespace detail {
-
-struct OpenedDescriptorDoor;
-
 // Opens path beneath the directory of the descriptor directory with the open
 // flags flags, which make no file, and checks that the file is a regular
 // file (the opened descriptor).  A kernel with OPENAT2_REGULAR checks in the
 // open, and an older kernel gets the read of the type after the open.  The
 // release comes from the start-up check of foundation/os/KernelFloor.h.  The
 // door is in fixy/os/Fs.cpp, beside the other opens beneath a directory.
-[[nodiscard]] CheckedRegularOpen open_regular_beneath_(RegularOpenKeys keys, int directory, char const* path, int flags,
-                                                       std::uint32_t mode) noexcept;
-
-}  // namespace detail
-
-// The result of open_regular_beneath_: the number of a regular file, or the
-// error of the open or of the check.  Only open_regular_beneath_ makes one, so
-// a number in it is a regular file, and the door admits it with no read.
-class CheckedRegularOpen final {
-public:
-    CheckedRegularOpen(CheckedRegularOpen const&) = delete("a checked open holds one number: a copy gives it to two "
-                                                           "Handles");
-    CheckedRegularOpen& operator=(CheckedRegularOpen const&) = delete("a checked open holds one number");
-    // The move and the end are user-provided, so no copy of bytes builds a
-    // checked open with no call of open_regular_beneath_.
-    CheckedRegularOpen(CheckedRegularOpen&& other) noexcept : opened_{other.opened_} {}
-    CheckedRegularOpen& operator=(CheckedRegularOpen&&) = delete("a door takes a checked open one time");
-    ~CheckedRegularOpen() {}
-
-private:
-    friend CheckedRegularOpen detail::open_regular_beneath_(RegularOpenKeys, int, char const*, int,
-                                                            std::uint32_t) noexcept;
-    friend struct detail::OpenedDescriptorDoor;
-
-    explicit CheckedRegularOpen(::foundation::core::Result<int, ::foundation::os::Errno> opened) noexcept
-        : opened_{opened} {}
-
-    ::foundation::core::Result<int, ::foundation::os::Errno> opened_{
-        ::foundation::core::err(::foundation::os::Errno::ebadf)};
-};
-
-namespace detail {
+[[nodiscard]] ::foundation::core::Result<OpenedDescriptor<OpenedType::regular_file>, ::foundation::os::Errno>
+open_regular_beneath_(RegularOpenKeys keys, int directory, char const* path, int flags, std::uint32_t mode) noexcept;
 
 // The door that makes an opened descriptor.  No object of it exists.
 struct OpenedDescriptorDoor final : ::foundation::NoObject<OpenedDescriptorDoor> {
@@ -411,8 +380,21 @@ struct OpenedDescriptorDoor final : ::foundation::NoObject<OpenedDescriptorDoor>
         });
     }
 
+private:
+    // Routes with no read of the type
+    //   Each of the three doors below states the type of a file that it does not
+    //   read, because its caller knows the type from the call that gave the
+    //   number.  So each one is private, and its caller is a friend.  A public
+    //   door would make a regular file of each number that a caller names.
+    friend class ::fixy::fs::FileDoor;
+    friend class ::fixy::os::DuplicateDoor;
+    friend ::foundation::core::Result<OpenedDescriptor<OpenedType::regular_file>, ::foundation::os::Errno>
+    open_regular_beneath_(RegularOpenKeys keys, int directory, char const* path, int flags,
+                          std::uint32_t mode) noexcept;
+
     // Gives make(opened descriptor) for the result of an open with Flags,
-    // which makes its regular file, so the door reads no type.
+    // which makes its regular file, so the door reads no type.  FileDoor of
+    // fixy/os/Fs.h calls it with the flags of its open.
     template <int Flags, class Make>
         requires MakesItsFile<Flags>
     [[nodiscard]] static auto admit_new_file(::foundation::core::Result<int, ::foundation::os::Errno> opened,
@@ -422,18 +404,21 @@ struct OpenedDescriptorDoor final : ::foundation::NoObject<OpenedDescriptorDoor>
         });
     }
 
-    // Gives make(opened descriptor) for an open whose type the open checked
-    // (CheckedRegularOpen), so the door reads no type again.
+    // Gives make(opened descriptor) for the result of an open whose call held
+    // OPENAT2_REGULAR.  The kernel opened a regular file or refused, so the door
+    // reads no type (the opened descriptor).  open_regular_beneath_ calls it,
+    // after the kernel release that knows the flag.
     template <class Make>
-    [[nodiscard]] static auto admit_checked_regular(CheckedRegularOpen&& opened, Make make) noexcept {
-        CheckedRegularOpen held{std::move(opened)};
-        return std::move(held.opened_).map([&make](int descriptor) noexcept {
+    [[nodiscard]] static auto admit_regular_by_open(::foundation::core::Result<int, ::foundation::os::Errno> opened,
+                                                    Make make) noexcept {
+        return admit_opened_number_(opened).map([&make](int descriptor) noexcept {
             return ::foundation::linear::call_lent(make, OpenedDescriptor<OpenedType::regular_file>{descriptor});
         });
     }
 
     // Gives make(opened descriptor) for the second number of an open file whose
-    // type Type a Handle states, so the door reads no type.
+    // type Type a Handle states, so the door reads no type.  DuplicateDoor of
+    // fixy/os/Handle.h calls it.
     template <OpenedType Type, class Make>
     [[nodiscard]] static auto admit_duplicate(::foundation::core::Result<int, ::foundation::os::Errno> duplicated,
                                               Make make) noexcept {
@@ -442,7 +427,6 @@ struct OpenedDescriptorDoor final : ::foundation::NoObject<OpenedDescriptorDoor>
         });
     }
 
-private:
     // The number of an open whose file has the type Type, or the refusal.  A
     // type with no arm does not compile.
     template <OpenedType Type>

@@ -534,6 +534,8 @@ home owner foundation::os::VdsoClockPlantDoor include/fixy/os/ClockPlant.h | the
 home owner foundation::os::SignalTestDoor include/fixy/os/SignalTesting.h | the door of a test to the key of the signal door: SignalKey befriends it, and its one definition makes the key only for mint_test_signal_key, which takes a context that owns Test
 home owner fixy::thread::ThreadBlockDoor include/fixy/os/ThreadBlock.h | the door of a test to the key of the raw start of a thread: RawThreadKey befriends it, and its one definition makes the key only for mint_thread_block, which takes a context that owns Test
 home owner fixy::thread::detail::ThreadDoorKey src/fixy/os/ThreadTasks.cpp | the door of the thread door to the key of the raw start and the raw join of a thread: RawThreadKey befriends it, and its one definition in that file makes the key only for the starts and the joins of the thread door
+home owner fixy::fs::FileDoor include/fixy/os/Fs.h | the door of the opens of a path: OpenedDescriptorDoor and Handle befriend it, and its one definition gives the type of a regular file with no read only to the number of an open that made the file
+home owner fixy::os::DuplicateDoor include/fixy/os/Handle.h | the door of the duplicate of a number: OpenedDescriptorDoor and Handle befriend it, and its one definition gives the type of a file with no read only to the second number of an open file whose type the borrowed Handle states
 home owner foundation::os::AbortSignalDoor src/foundation/os/Abort.cpp | the door of the abort door to the key of the signal door: SignalKey befriends it, and its one definition in that file makes the key only for abort_process, the one door that may reset the disposition of SIGABRT (rule R20)
 home owner foundation::os::FatalSignalDoor src/fixy/os/Signal.cpp | the door of the signal door of fixy to the key of the signal door: SignalKey befriends it, and its one definition in that file makes the key only for the handlers of the fatal signals, the alternate stack of a thread, the held signals of a start, the two signals of the child door and the child reset
 home owner foundation::os::StatedCensusDoor include/fixy/os/SpanCensus.h | the door of a test to a stated census: StatedCensusKey befriends it, and its one definition makes the key only for mint_test_census, which takes a context that owns Test
@@ -2063,9 +2065,6 @@ witness <fixy/os/Io.h> deleted | fixy::io::IoRingDoor | fixy::io::IoRingDoor{}
 # read of the generation now makes one.
 witness <fixy/os/Fd.h> private | fixy::fs::OpenedDescriptor<fixy::fs::OpenedType::regular_file> | fixy::fs::OpenedDescriptor<fixy::fs::OpenedType::regular_file>{3}
 witness <fixy/os/Fd.h> private | fixy::fs::DescriptorStamp | fixy::fs::DescriptorStamp{forge::rvalue<int>(), forge::rvalue<std::uint32_t>()}
-# A checked open holds the number of a regular file, and only the open that
-# checked the type makes one, so a forger with a number gets no regular file.
-witness <fixy/os/Fd.h> private | fixy::fs::CheckedRegularOpen | fixy::fs::CheckedRegularOpen{forge::rvalue<foundation::core::Result<int, foundation::os::Errno>>()}
 # A Handle claims one descriptor with the rights of its type, and a borrow
 # holds the stamp of the descriptor of a Handle.  The constructor of each is
 # private, and the friends of a Handle are the door classes that open a

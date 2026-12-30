@@ -236,7 +236,7 @@ template <typename T>
     fixy::Result<int, Errno> const refused{fixy::err(Errno::eacces)};
     auto const passed = detail::OpenedDescriptorDoor::admit<fs::OpenedType::regular_file>(
         keys.key<sc::SyscallId::statx>(), refused,
-        [](fs::OpenedDescriptor<fs::OpenedType::regular_file> opened) noexcept { return opened.number(); });
+        [](fs::OpenedDescriptor<fs::OpenedType::regular_file> opened) noexcept { return std::move(opened).take(); });
     if (!refuses_with(passed, Errno::eacces)) {
         fixy::report(fixy::Sink::Err, "the door of an open changed the error of the open\n");
         return 1;

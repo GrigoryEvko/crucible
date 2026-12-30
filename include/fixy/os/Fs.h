@@ -1637,6 +1637,13 @@ class foundation::os::RootOpenDoor final : ::foundation::NoObject<RootOpenDoor> 
 
 namespace fixy::fs {
 
+// A handle whose kind states only the call of its open (the table of the kinds of
+// fixy/os/Handle.h), so the door of its number reads no type.  The gate reads a
+// function of a reflection, and no template that a unit can specialize.
+template <class Owned>
+concept OwnsNumberOfItsCall = ::fixy::os::HandleKind<typename Owned::kind_type>
+                           && ::fixy::os::detail::opened_type_at_(^^typename Owned::kind_type) == OpenedType::of_call;
+
 // The door to the open of a path and to a new memory file.  No object of it
 // exists.  Its members are private, and its friends are the gated mints that
 // open a path, mint_file_at, open_directory_at,
@@ -1716,8 +1723,7 @@ class FileDoor final : ::foundation::NoObject<FileDoor> {
     // the open, or the refusal of its number (the opened descriptor of
     // fixy/os/Fd.h).  The call of the open gives no file of another kind, so
     // the door reads no type.
-    template <class Owned>
-        requires(type_of_<Owned> == OpenedType::of_call)
+    template <OwnsNumberOfItsCall Owned>
     [[nodiscard]] static ::foundation::core::Result<Owned, ::foundation::os::Errno>
     own_(::foundation::core::Result<int, ::foundation::os::Errno> opened) noexcept {
         return detail::OpenedDescriptorDoor::admit<type_of_<Owned>>(
@@ -1725,8 +1731,7 @@ class FileDoor final : ::foundation::NoObject<FileDoor> {
     }
 
     // The handle Owned of the open, in a Linear, or an error of own_.
-    template <class Owned>
-        requires(type_of_<Owned> == OpenedType::of_call)
+    template <OwnsNumberOfItsCall Owned>
     [[nodiscard]] static ::foundation::core::Result<Linear<Owned>, ::foundation::os::Errno>
     own_linear_(::foundation::core::Result<int, ::foundation::os::Errno> opened) noexcept {
         return detail::OpenedDescriptorDoor::admit<type_of_<Owned>>(
@@ -1781,9 +1786,8 @@ class FileDoor final : ::foundation::NoObject<FileDoor> {
         requires(!MakesItsFile<Flags>)
     [[nodiscard]] static ::foundation::core::Result<Linear<Owned>, ::foundation::os::Errno>
     open_file_at_(RegularOpenKeys keys, int directory, const char* path, FileMode perms) noexcept {
-        return detail::OpenedDescriptorDoor::admit_checked_regular(
-            detail::open_regular_beneath_(keys, directory, path, Flags, std::to_underlying(perms)),
-            [](OpenedDescriptor<OpenedType::regular_file> descriptor) noexcept {
+        return detail::open_regular_beneath_(keys, directory, path, Flags, std::to_underlying(perms))
+            .map([](OpenedDescriptor<OpenedType::regular_file> descriptor) noexcept {
                 return mint_linear<Owned>(Owned{std::move(descriptor)});
             });
     }

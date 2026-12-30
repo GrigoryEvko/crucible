@@ -2647,7 +2647,6 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::fs::LogAsideFault, kPayload},
     {^^::fixy::fs::FileIdentity, kPayload},
     {^^::fixy::fs::FileStatus, kPayload},
-    {^^::fixy::fs::CheckedRegularOpen, kDescriptor},
     {^^::fixy::fs::LinkKeys,
      "the key of the link of a file with no name, the tags of its fallback from a context, and the borrow of the "
      "proc root that the fallback links beneath: the commit of a durable file reads it once, and it is never a "
