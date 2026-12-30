@@ -12,6 +12,9 @@
 //   cells.lend_run(first, most, body)
 //                                  lends the cells from first on to body, in
 //                                  place, up to the end of the cells
+//   cells.prefetch_run<Count>(first)
+//                                  asks the cache for the lines of Count cells
+//                                  from first on
 //   cells.store_all(items), cells.load_all(out), cells.lend_all(body)
 //                                  the same for each cell, with a count that the
 //                                  type holds
@@ -63,12 +66,14 @@
 #include <foundation/core/Index.h>
 #include <foundation/core/MemoryRuns.h>
 #include <foundation/core/OwnLines.h>
+#include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Scalar.h>
 
 #include <cstddef>
 #include <cstdint>
 #include <type_traits>
+#include <utility>
 
 namespace foundation::core {
 
@@ -198,7 +203,24 @@ class[[= ::foundation::transfer::handoff_cell{}]] RingCells : ::foundation::Pinn
         return Capacity - first.raw();
     }
 
+    static constexpr std::size_t line_bytes_ = 64;
+
+    // Asks for the lines of one cell, from its first byte on.
+    template <std::size_t... Line>
+    [[gnu::always_inline]] static void prefetch_lines_(T const& cell, std::index_sequence<Line...> /*lines*/) noexcept {
+        (prefetch_byte<PrefetchAccess::read, 3, Line * line_bytes_>(cell), ...);
+    }
+
 public:
+    // The whole cells of one cache line, and one for a cell that is as long as a line or longer.
+    static constexpr std::size_t cells_of_a_line = sizeof(T) < line_bytes_ ? line_bytes_ / sizeof(T) : 1;
+    // The most cells that one cache line can touch.  A cell whose size does not divide the line
+    // can lie across two lines, so a line can also hold the end of one cell and the start of
+    // another one.
+    static constexpr std::size_t most_cells_of_a_line = sizeof(T) % line_bytes_ == 0 ? 1
+                                                      : line_bytes_ % sizeof(T) == 0 ? cells_of_a_line
+                                                                                     : line_bytes_ / sizeof(T) + 2;
+
     RingCells() noexcept = default;
 
     // Writes the cell of index.
@@ -333,6 +355,25 @@ public:
     // give them back.
     [[gnu::always_inline]] void own_from(Index<Capacity> first) noexcept {
         detail::own_elements_(&cells_[first.raw()], room_to_end_(first));
+    }
+
+    // Asks the cache for the lines of Count cells from first on, and wraps at the end of the
+    // cells.  It asks for each line in which a cell of the run starts, and for each later line of
+    // a cell that is longer than a line.  The end of the last cell can lie in one line more, and
+    // the run after this one starts in that line.
+    //
+    // It is a hint: it reads no cell and changes no value, so it needs no order of the protocol.
+    // But a line that a writer still fills goes to the reader too early.  A line of the run can
+    // also touch cells before first and after the run, at most most_cells_of_a_line - 1 on each
+    // side.  Complexity: one instruction for each line.
+    template <std::size_t Count>
+        requires(Count <= Capacity)
+    [[gnu::always_inline]] void prefetch_run(Index<Capacity> first) const noexcept {
+        if constexpr (!detail::SignalElement<T>) {
+            constexpr std::size_t lines_of_a_cell = (sizeof(T) + line_bytes_ - 1) / line_bytes_;
+            for (std::size_t cell = 0; cell < Count; cell += cells_of_a_line)
+                prefetch_lines_(cells_[(first.raw() + cell) % Capacity], std::make_index_sequence<lines_of_a_cell>{});
+        }
     }
 
     // The same reads into the run of a frame, which a frame door lends.

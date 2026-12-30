@@ -3,11 +3,13 @@
 usage: check_spsc_pop.py BUILD_DIR SOURCE_ROOT
 
 Probe
-    test/shape/spsc_pop.cpp holds three functions.  wait_for_item spins on
+    test/shape/spsc_pop.cpp holds five functions.  wait_for_item spins on
     try_pop_proven of fixy/concurrent/SpscRing.h until the ring gives an
     item, as a consumer that waits does.  wait_for_streamed_item does the same
     on fixy/concurrent/StreamRing.h.  wait_for_room spins on try_push_proven
-    of the first ring until the ring has room.
+    of the first ring until the ring has room.  take_item_with_lines_ahead and
+    take_item_past_the_limit are one deferred pop each, with an interval of
+    eight lines of cells and with one of 32 lines.
 
 Compile
     The probe compiles with its own command of the compile database of the
@@ -27,7 +29,9 @@ Verdict
     loop of it may hold a call or a jump to another function.  wait_for_room must
     call the cold reload of the tail (TAIL_RELOAD), in its hot part or in its cold
     part.  That control shows that the check reads the calls of the object,
-    and that a full push keeps its cold reload.  Exit 0 when each holds.  Exit 1
+    and that a full push keeps its cold reload.  Each function of REQUEST_FORMS
+    holds a prefetch or none, as the table says (the lines ahead of
+    fixy/concurrent/SpscRing.h).  Exit 0 when each holds.  Exit 1
     when one does not hold, the probe does not compile or the build is below
     -O2, and 2 on a usage error.  Complexity: one compile, one disassembly, and
     a walk linear in the edges of each loop and in the calls of the control.
@@ -43,6 +47,11 @@ PROBE_UNIT = "test/shape/spsc_pop.cpp"
 POP_FORMS = ("crucible::shape::wait_for_item", "crucible::shape::wait_for_streamed_item")
 PUSH_CONTROL = "crucible::shape::wait_for_room"
 TAIL_RELOAD = "load_tail_"
+# The deferred pops, and whether each one asks for the lines ahead.
+REQUEST_FORMS = {
+    "crucible::shape::take_item_with_lines_ahead": True,
+    "crucible::shape::take_item_past_the_limit": False,
+}
 
 
 def code_of(codes: dict, part: str) -> tuple[str, object] | None:
@@ -75,6 +84,13 @@ def callees_of(code) -> list[str]:
     return sorted(set(shapes.flow_of(code).callees.values()))
 
 
+def count_requests(code) -> int:
+    """Return the count of the prefetch instructions of a function, in each of its parts."""
+    from assay.guard.engines.elf import codegen_shapes as shapes
+
+    return sum(instruction.mnemonic.startswith("prefetch") for part in shapes.flow_of(code).parts for instruction in part)
+
+
 def verdict(codes: dict) -> list[str]:
     """Return the problems of the probes (the verdict)."""
     problems: list[str] = []
@@ -97,6 +113,14 @@ def verdict(codes: dict) -> list[str]:
         problems.append(
             f"{PUSH_CONTROL} holds no call of {TAIL_RELOAD}, so the control does not show that the check sees a call"
         )
+    for name, should_ask in REQUEST_FORMS.items():
+        pop = code_of(codes, name)
+        if pop is None:
+            problems.append(f"the object of {PROBE_UNIT} holds no single function named {name}")
+        elif (requests := count_requests(pop[1])) == 0 and should_ask:
+            problems.append(f"{name} holds no prefetch, so a full ring waits for each line of its cells")
+        elif requests != 0 and not should_ask:
+            problems.append(f"{name} holds {requests} prefetch(es), and its interval has more lines than the limit")
     return problems
 
 

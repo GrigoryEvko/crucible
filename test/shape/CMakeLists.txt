@@ -90,7 +90,9 @@ if(CMAKE_BUILD_TYPE MATCHES "Release")
   # its own command, and it refuses a call in the steady loop of the empty pop:
   # the reload of the head stays in line (the reloads of
   # fixy/concurrent/SpscRing.h).  The push keeps its cold reload of the tail,
-  # so the control must call it (test/shape/check_spsc_pop.py).
+  # so the control must call it.  The deferred pop asks for the lines ahead of
+  # an interval of eight lines, and not for those of an interval past the
+  # limit (test/shape/check_spsc_pop.py).
   crucible_script_test(NAME spsc_empty_pop_loop
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/check_spsc_pop.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
 

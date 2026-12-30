@@ -128,6 +128,27 @@
 //   two then have the same low bits, wherever the two objects lie.  In that form, 44 of 200 runs
 //   had the two objects at such places, and they lost nothing.
 //
+// Lines ahead
+//   In a full ring, the cells of the next pops lie in the cache of the producer, which wrote
+//   them one turn of the ring before.  The prefetcher of the core brings only some of these
+//   lines in time.  So a pop of the first item of a line often waited for its line, for 40 to
+//   50 ns on an EPYC 9754.
+//
+//   try_pop_deferred_proven of LinesAhead::by_request asks for the lines itself, in the pop
+//   that publishes the tail.  It asks for the cells of one Interval, and these cells start one
+//   Interval after the next item.  So each line has the time of Interval pops to arrive, and
+//   the next publish asks for the lines after them.  A pop with no publish has no new
+//   instruction.
+//     - The pop asks only when the cached head shows visit_bound items or more, and each cell
+//       that the last of these lines can touch.  The Interval holds as many cells as a line can
+//       touch, so the first line touches no cell that the consumer gave back.  So the producer
+//       writes no cell of a line that the pop asks for.
+//     - So a message, a burst and a stream ask for nothing, because the ring holds fewer items
+//       there.  With a lower bound, only some publishes of a stream asked, and the pop of a
+//       stream was 1.6 % slower.
+//     - An Interval of more than ahead_bytes asks for nothing, so no pop runs a long row of
+//       requests.
+//
 // Rest of a stream
 //   A consumer that is faster than its producer uses up its cached head again and again.
 //   Each reload takes the line of the head from the producer, so the next push waits until
@@ -279,6 +300,7 @@
 #include <foundation/Platform.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Compare.h>
 #include <foundation/core/Convert.h>
 #include <foundation/core/Frame.h>
 #include <foundation/core/Index.h>
@@ -319,6 +341,13 @@ enum class ConsumerReads : std::uint64_t {
 enum class StreamRest : std::uint8_t {
     never,
     of_one_ring,
+};
+
+// Who brings the lines of the next cells of a deep ring to the consumer (the lines ahead): the
+// prefetcher of the core alone, or also a request of the pop that publishes the tail.
+enum class LinesAhead : std::uint8_t {
+    by_the_core,
+    by_request,
 };
 
 namespace detail {
@@ -405,6 +434,8 @@ public:
     static constexpr std::uint64_t runs_before_a_rest = 16;
     // One long reload in the word of a stream.
     static constexpr std::uint64_t one_long_run = std::uint64_t{1} << 32;
+    // The most bytes of cells that one publish asks for: 16 lines (the lines ahead).
+    static constexpr std::size_t ahead_bytes = 1024;
 
     static_assert(std::has_single_bit(Capacity), "fixy::concurrent::SpscRing<T, Capacity>: Capacity must be a power "
                                                  "of two.  The position-to-slot map is a bitwise AND with "
@@ -413,6 +444,7 @@ public:
 
 private:
     using cell_index = ::foundation::core::Index<Capacity>;
+    using cells_type = ::foundation::core::RingCells<T, Capacity>;
 
     // The cell of a position: its low bits, with one and and no compare.
     [[nodiscard]] static constexpr cell_index cell_of_(std::uint64_t position) noexcept {
@@ -627,7 +659,9 @@ public:
     // published tail.  The reload of the head is in line, with no branch hint,
     // as in try_pop_proven (the reloads).  With a Rest of one ring, the consumer
     // of this ring alone rests before it in a stream (the rest of a stream).
-    template <std::size_t Interval, StreamRest Rest = StreamRest::never>
+    // With an Ahead by request, the publish asks for the cells of later pops
+    // (the lines ahead).
+    template <std::size_t Interval, StreamRest Rest = StreamRest::never, LinesAhead Ahead = LinesAhead::by_the_core>
     [[nodiscard]] CRUCIBLE_HOT ::foundation::core::Option<T> try_pop_deferred_proven(consumer_proof const& /*proof*/,
                                                                                      DeferredPosition& own) noexcept {
         static_assert(Interval > 0 && Interval <= Capacity,
@@ -648,8 +682,10 @@ public:
         }
         const T result = cells_.load(cell_of_(t));
         own.own_tail_.bump();
-        if (t + 1 - own.published_tail_.get() >= Interval) [[unlikely]]
+        if (t + 1 - own.published_tail_.get() >= Interval) [[unlikely]] {
             publish_tail_from_(own, t + 1);
+            if constexpr (Ahead == LinesAhead::by_request) prefetch_ahead_<Interval>(own, t + 1);
+        }
         return ::foundation::core::Option<T>::some(result);
     }
 
@@ -893,6 +929,29 @@ private:
         return own.cached_head_.get() - own.own_tail_.get();
     }
 
+    // True for a publish that asks for the cells ahead: its Interval holds as many cells as one
+    // line can touch, and at most ahead_bytes.  So the first line touches no cell before the next
+    // item (the lines ahead).
+    template <std::size_t Interval>
+    static constexpr bool has_lines_ahead =
+        Interval >= cells_type::most_cells_of_a_line && Interval * sizeof(T) <= ahead_bytes;
+
+    // The least items that the cached head shows before a publish asks: the producer wrote each
+    // cell that the last line touches, and it is far ahead (the lines ahead).
+    template <std::size_t Interval>
+    static constexpr std::uint64_t least_items_ahead = ::foundation::core::max(
+        std::uint64_t{2 * Interval + cells_type::most_cells_of_a_line}, std::uint64_t{visit_bound});
+
+    // Asks for the cells of Interval items, one Interval after the item next (the lines ahead).
+    template <std::size_t Interval>
+    [[gnu::always_inline]] void prefetch_ahead_(DeferredPosition const& own, std::uint64_t next) const noexcept {
+        if constexpr (has_lines_ahead<Interval>) {
+            if (own.cached_head_.get() - next >= least_items_ahead<Interval>) {
+                cells_.template prefetch_run<Interval>(cell_of_(next + Interval));
+            }
+        }
+    }
+
     // Publishes next as the tail, from the tail of the last publish (the deferred tail).
     [[gnu::always_inline]] void publish_tail_from_(DeferredPosition& own, std::uint64_t next) noexcept {
         tail_.advance_sole_writer_by_proof_from(prove_tail_writer_(), own.published_tail_.get(), next);
@@ -938,7 +997,7 @@ private:
 
     // The plain cells, whose each access is a door of RingCells, so a model
     // check of the Atomic family records each access.
-    alignas(64)::foundation::core::RingCells<T, Capacity> cells_{};
+    alignas(64) cells_type cells_{};
     // The bytes after the cells to the end of their last line, which exist
     // only when the cells do not end at the end of a line.
     [[no_unique_address]] detail::SpscCellsTail<(64 - sizeof(::foundation::core::RingCells<T, Capacity>) % 64)

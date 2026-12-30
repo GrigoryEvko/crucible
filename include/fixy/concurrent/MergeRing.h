@@ -82,6 +82,13 @@
 //   fixed count of lanes does not hold it: its producer pushes through a lease and is the
 //   slower side, so a rest gains little there.
 //
+// Lines of a full lane
+//   A single pop from a lane block asks for the lines of later pops when its lane is deep (the
+//   lines ahead of fixy/concurrent/SpscRing.h).  The producers of a lane block push with no
+//   lease and share one consumer, so they often fill their lanes, and the cells of the next pops
+//   then lie in their caches.  A ring with a fixed count of lanes leaves these lines to the
+//   prefetcher of the core.
+//
 // Room
 //   The consumer keeps a DeferredPosition beside each lane (the positions of
 //   fixy/concurrent/SpscRing.h).  It stays there when a consumer ends in the
@@ -904,6 +911,9 @@ private:
     // Whether a pop of a lane holds the code of a rest: only in a ring with a lane block (the
     // rest).
     static constexpr StreamRest lane_rest = has_lane_block ? StreamRest::of_one_ring : StreamRest::never;
+    // Whether a pop of a lane asks for the lines of later pops: also only in a ring with a lane
+    // block (the lines of a full lane).
+    static constexpr LinesAhead lane_lines = has_lane_block ? LinesAhead::by_request : LinesAhead::by_the_core;
 
     // The four steps of a visit take the lane of the cursor from their caller, so a visit
     // computes the address of the lane one time.  An empty pop of a consumer that waits is
@@ -911,8 +921,8 @@ private:
 
     // The deferred pop of the lane of the cursor (the room).
     [[nodiscard, gnu::always_inline]] ::foundation::core::Option<T> pop_cursor_lane_(lane_type& lane) noexcept {
-        return lane.ring.template try_pop_deferred_proven<tail_interval, lane_rest>(prove_lane_consumer_(),
-                                                                                    lane.consumer);
+        return lane.ring.template try_pop_deferred_proven<tail_interval, lane_rest, lane_lines>(prove_lane_consumer_(),
+                                                                                                lane.consumer);
     }
 
     // Calls freed with the lane of the cursor when the deferred pop before the

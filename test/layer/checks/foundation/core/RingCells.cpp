@@ -2,8 +2,10 @@
 
 #include <foundation/core/RingCells.h>
 
+#include <foundation/core/Array.h>
 #include <foundation/core/Ref.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <type_traits>
 
@@ -16,6 +18,23 @@ static_assert(sizeof(RingCell<std::uint32_t>) == sizeof(std::uint32_t));
 static_assert(!std::is_copy_constructible_v<RingCells<std::uint64_t, 16>>
               && !std::is_move_constructible_v<RingCells<std::uint64_t, 16>>);
 static_assert(!std::is_copy_constructible_v<RingCell<std::uint64_t>> && !std::is_move_constructible_v<RingCell<int>>);
+
+// A step of cells_of_a_line cells reaches each line of a run: it has at most the bytes of a
+// line, or it is one cell.
+template <std::size_t Words>
+using RunOfWords = FixedArray<std::uint64_t, Words>;
+static_assert(RingCells<std::uint64_t, 16>::cells_of_a_line == 8 && RingCells<RunOfWords<3>, 16>::cells_of_a_line == 2);
+static_assert(RingCells<RunOfWords<8>, 16>::cells_of_a_line == 1
+              && RingCells<RunOfWords<16>, 16>::cells_of_a_line == 1);
+
+// A line touches the end of one cell, some whole cells and the start of another one, when the
+// size of a cell does not divide the line.  A cell of whole lines shares no line.
+static_assert(RingCells<std::uint64_t, 16>::most_cells_of_a_line == 8
+              && RingCells<RunOfWords<3>, 16>::most_cells_of_a_line == 4
+              && RingCells<RunOfWords<5>, 16>::most_cells_of_a_line == 3);
+static_assert(RingCells<RunOfWords<8>, 16>::most_cells_of_a_line == 1
+              && RingCells<RunOfWords<12>, 16>::most_cells_of_a_line == 2
+              && RingCells<RunOfWords<16>, 16>::most_cells_of_a_line == 1);
 
 // A value of a cell is a copy of bytes, not const and not volatile, because the
 // run doors copy it with memcpy.  An address passes, such as the word of a Box:
