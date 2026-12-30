@@ -1904,9 +1904,9 @@ class CrucibleNoMemoryError(MemoryError):
     then gives none, the session replays on, and a later read asks the host again.
 
     The error covers the ring, the Vigil with its tables, the scratch of its build stage, the probe of the host in the
-    first open, and the pool of a region.  Other refused memory still ends the process: the address space of the
-    metadata log, the store of a configured root, and each take of a stage thread after its start.  So a process near
-    its limit can end in an open.
+    first open, the store of a configured root, and the pool of a region.  Other refused memory still ends the process:
+    the address space of the metadata log, and each take of a stage thread after its start.  So a process near its limit
+    can end in an open.
     """
 
 

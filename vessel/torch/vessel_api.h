@@ -150,13 +150,13 @@ enum {
     // Vigil.  No thread of the refused Vigil runs, and a later create can work.
     CRUCIBLE_HANDLE_NO_THREAD = 8,
     // The host refused the memory of the ring, of the Vigil, of one of its tables, of
-    // the scratch of its build stage or of the probe of the host in the first create,
-    // such as at a limit of the address space or with no mapping left, so
-    // crucible_create makes no Vigil.  A later create can work.  The pages of the
-    // refused ring, 5 MiB, stay in a cache of the process for the next create.  Other
-    // refused memory ends the process: the address space of the metadata log, the store
-    // of a configured root, and each take of a stage thread after its start
-    // (mint_boxed_vigil of crucible/Vigil.h).
+    // the scratch of its build stage, of the store of a configured root or of the probe
+    // of the host in the first create, such as at a limit of the address space or with
+    // no mapping left, so crucible_create makes no Vigil.  A later create can work.
+    // The pages of the refused ring, 5 MiB, stay in a cache of the process for the next
+    // create.  Other refused memory ends the process: the address space of the metadata
+    // log, and each take of a stage thread after its start (mint_boxed_vigil of
+    // crucible/Vigil.h).
     // For crucible_op_addresses, the host refused the pool of the active region.  The
     // Vigil then goes on with its replay, and a later call asks the host again.
     CRUCIBLE_HANDLE_NO_MEMORY = 9

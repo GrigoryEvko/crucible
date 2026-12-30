@@ -10,15 +10,21 @@
 //     works.
 //   - The first create of a process loads the host facts, which takes more than one request for each CPU.  Requests across
 //     that load get a refusal, and each one gives an error.
+//   - A create that opens a store gives an error for each refused request of the open, and never a Vigil with no store.
+//   - A store that opens past a damage gives the same error for each refused request, and it keeps each whole record.
 //   - The refused creates leave no mapped bytes and no thread behind.
-//   - A Vigil that a mint gives in place cannot give a refusal, so that mint ends the process with its text.
+//   - A Vigil that a mint gives in place cannot give a refusal, so that mint ends the process with its text.  So does the
+//     mint with a watchdog for the box of the watchdog.
 //
 // The wrappers do not see a take with a door that cannot refuse, such as the takes of a stage thread.  Such a refusal ends
 // the process in the heap.  Only the thread of a create counts its requests, because the stage threads of a Vigil take
 // memory at any time.
 
 #include "bounded_wait.h"
+#include "cipher_store_files.h"
+#include "scratch_dir.h"
 
+#include <crucible/Cipher.h>
 #include <crucible/Vigil.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -75,6 +81,15 @@ constexpr ::fixy::FixedArray<Request, 11> kRequests{
     Request{.part = "the frame of the pipeline thread", .outcome = Created::no_thread},
 };
 
+// The requests that the host refuses in a create.
+enum class Refuses : std::uint8_t {
+    // The request of the case and each later one, as a host at its limit does.
+    the_rest,
+    // The request of the case only, as when another program gives memory back at that time.  So a step that drops its
+    // refusal shows as a create that works.
+    one,
+};
+
 // The pages of the slots of a ring take more than this.
 constexpr std::size_t kBytesOfARing = std::size_t{4} << 20;
 
@@ -83,13 +98,15 @@ constinit thread_local bool counts_requests = false;
 // The requests that the create made, and the first one that the host refuses, or zero for none.
 constinit std::uint32_t requests_of_the_create = 0;
 constinit std::uint32_t refused_request = 0;
-// True from the refused request to the end of the create.
+constinit Refuses refused_requests = Refuses::the_rest;
+// True from the refused request to the end of the create, or to the next request with Refuses::one.
 constinit bool is_at_the_limit = false;
 // True in the case of the pages of the ring, which then count as a request.
 constinit bool counts_pages_of_the_ring = false;
 
-void start_counting(std::uint32_t refused) noexcept {
+void start_counting(std::uint32_t refused, Refuses requests) noexcept {
     refused_request = refused;
+    refused_requests = requests;
     requests_of_the_create = 0;
     is_at_the_limit = false;
     counts_requests = true;
@@ -98,7 +115,8 @@ void start_counting(std::uint32_t refused) noexcept {
 [[nodiscard]] bool refuses_this_request() noexcept {
     if (!counts_requests) return false;
     ++requests_of_the_create;
-    is_at_the_limit = is_at_the_limit || requests_of_the_create == refused_request;
+    bool const stays_at_the_limit = is_at_the_limit && refused_requests == Refuses::the_rest;
+    is_at_the_limit = stays_at_the_limit || requests_of_the_create == refused_request;
     return is_at_the_limit;
 }
 
@@ -201,17 +219,23 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 namespace {
 
-// One create, which ends its Vigil.  The host refuses the request of that number and each later one, or none for zero.
-[[nodiscard]] Created create_one(std::uint32_t refused) noexcept {
+// One create, which ends its Vigil.  The host refuses the request of that number, and each later one with
+// Refuses::the_rest, or none for zero.  A created Vigil has a store when its configuration names a root.
+[[nodiscard]] Created create_one(std::uint32_t refused, crucible::Vigil::Config config = crucible::Vigil::Config{},
+                                 Refuses requests = Refuses::the_rest) noexcept {
     ::fixy::InitLoadCtx const startup{::foundation::effects::testing::init()};
-    start_counting(refused);
-    auto made = crucible::mint_boxed_vigil(startup, crucible::Vigil::Config{});
+    bool const names_a_root = config.cipher_root.is_some();
+    start_counting(refused, requests);
+    auto made = crucible::mint_boxed_vigil(startup, std::move(config));
     counts_requests = false;
-    return std::move(made).match([](::fixy::Box<crucible::Vigil> /*vigil*/) noexcept { return Created::a_vigil; },
-                                 [](crucible::VigilRefusal refusal) noexcept {
-                                     return refusal == crucible::VigilRefusal::no_memory ? Created::no_memory
-                                                                                         : Created::no_thread;
-                                 });
+    return std::move(made).match(
+        [names_a_root](::fixy::Box<crucible::Vigil> vigil) noexcept {
+            CRUCIBLE_TEST_ASSERT(kTest, vigil->has_store() == names_a_root);
+            return Created::a_vigil;
+        },
+        [](crucible::VigilRefusal refusal) noexcept {
+            return refusal == crucible::VigilRefusal::no_memory ? Created::no_memory : Created::no_thread;
+        });
 }
 
 // The first create of the process, so no span of an ended ring serves its pages, and they are its first request.
@@ -263,6 +287,8 @@ void refuse_each_request() {
             ::foundation::core::fatal("the refusal of {} gives {}, and the table says {}", request.part,
                                       ::fixy::enum_name_text(created), ::fixy::enum_name_text(request.outcome));
         }
+        CRUCIBLE_TEST_ASSERT(kTest,
+                             create_one(number_of(position), crucible::Vigil::Config{}, Refuses::one) == created);
         CRUCIBLE_TEST_ASSERT(kTest, create_one(0) == Created::a_vigil);
     }
 }
@@ -281,6 +307,100 @@ void each_refused_request_has_its_outcome() {
             kTest, [refused = number_of(position)] noexcept { static_cast<void>(create_one(refused)); }, request.text);
     }
     ::fixy::check::pass(kTest, "  each_refused_request_has_its_outcome: PASSED for {} requests\n", kRequests.size());
+}
+
+// The key of the root of the store at path in plan.  The store exists.
+[[nodiscard]] crucible::Cipher::RootKey plan_root_of(::fixy::fs::RootPlan& plan, ::fixy::TextView path) noexcept {
+    return plan
+        .add<::fixy::fs::directory_rights>(
+            ::fixy::sanitize_absolute_path(::fixy::mint_tagged<::fixy::tags::source::External>(path))
+                .expect("the path of the store is absolute"))
+        .expect("the plan holds the root of the store");
+}
+
+// A Vigil whose configuration names the root of a store.  The store has a log with commits, a HEAD and a damaged log that a
+// call set aside, so its open does each of its reads.  Each refused request of the create gives an error, and never a Vigil
+// with no store.  The two requests of the address space of the metadata log end the process, so the case leaves them out.
+void a_refused_store_gives_no_memory() {
+    constexpr std::uint32_t kFirstOfTheLog = 3;
+    constexpr std::uint32_t kLastOfTheLog = 4;
+    ::fixy::fs::TemporaryDirectory const scratch =
+        crucible::test::make_scratch_directory(kTest).expect("the test makes a scratch directory");
+    static_cast<void>(crucible::test::make_damaged_store(scratch, "store", "store", crucible::test::record_at(2) + 4,
+                                                         std::byte{'7'}));
+    {
+        crucible::Cipher cipher =
+            crucible::test::open_past(scratch, "store", crucible::test::damage_of(scratch, "store"))
+                .expect("the store opens past the damage of its log");
+        crucible::test::commit(cipher, 6, 6);
+    }
+    auto const path = crucible::test::store_path(scratch, "store");
+    ::fixy::fs::RootPlan plan{};
+    crucible::Cipher::RootKey const key = plan_root_of(plan, path.c_text().view());
+    ::foundation::os::RootSet const roots = ::fixy::fs::mint_test_root_set(kTest, plan);
+    auto const create = [&roots, &key](std::uint32_t refused, Refuses requests) noexcept {
+        return create_one(refused,
+                          crucible::Vigil::Config{.cipher_root = ::fixy::some(
+                                                      crucible::Vigil::CipherRoot{.roots = roots.ref(), .key = key})},
+                          requests);
+    };
+    CRUCIBLE_TEST_ASSERT(kTest, create(0, Refuses::the_rest) == Created::a_vigil);
+    // The frame of the pipeline thread is the last request.  A create with no store makes only the requests of the table.
+    std::uint32_t const requests_with_a_store = requests_of_the_create;
+    CRUCIBLE_TEST_ASSERT(kTest, requests_with_a_store > kRequests.size());
+    for (std::uint32_t refused = 1; refused <= requests_with_a_store; ++refused) {
+        if (refused >= kFirstOfTheLog && refused <= kLastOfTheLog) continue;
+        Created const outcome = refused == requests_with_a_store ? Created::no_thread : Created::no_memory;
+        CRUCIBLE_TEST_ASSERT(kTest, create(refused, Refuses::the_rest) == outcome);
+        CRUCIBLE_TEST_ASSERT(kTest, create(refused, Refuses::one) == outcome);
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, create(0, Refuses::the_rest) == Created::a_vigil);
+    ::fixy::check::pass(kTest, "  a_refused_store_gives_no_memory: PASSED for {} requests, {} of them of the store\n",
+                        requests_with_a_store, requests_with_a_store - kRequests.size());
+}
+
+// The open that sets a damaged log aside.  Each refused request gives the reason no_memory, before the exchange of the two
+// logs or after it.  Then the store holds each whole record: the damaged log still refuses an open, or the new log opens.
+void a_refused_open_past_a_damage_keeps_each_record() {
+    std::uint32_t refusals = 0;
+    std::uint32_t refusals_before_the_exchange = 0;
+    for (;;) {
+        ::fixy::fs::TemporaryDirectory const scratch =
+            crucible::test::make_scratch_directory(kTest).expect("the test makes a scratch directory");
+        static_cast<void>(crucible::test::make_damaged_store(scratch, "past", "past", crucible::test::record_at(2) + 4,
+                                                             std::byte{'7'}));
+        crucible::cipher::DamagedLog const damage = crucible::test::damage_of(scratch, "past");
+        auto const path = crucible::test::store_path(scratch, "past");
+        ::fixy::fs::RootPlan plan{};
+        crucible::Cipher::RootKey const key = plan_root_of(plan, path.c_text().view());
+        ::foundation::os::RootSet const roots = ::fixy::fs::mint_test_root_set(kTest, plan);
+        start_counting(refusals + 1, Refuses::one);
+        crucible::CipherOpenResult const opened =
+            crucible::Cipher::open_past_damage(kTest, kTest.cap().alloc, roots.ref(), key, damage);
+        counts_requests = false;
+        // The open of the last round makes fewer requests than the refused one.
+        CRUCIBLE_TEST_ASSERT(kTest, opened.is_ok() == (requests_of_the_create <= refusals));
+        if (opened.is_ok()) break;
+        ++refusals;
+        CRUCIBLE_TEST_ASSERT(kTest, opened.is_err_and([](crucible::Cipher::OpenRefusal const& refusal) noexcept {
+            return refusal.reason() == crucible::StoreOpenError::no_memory;
+        }));
+        crucible::test::open_result(scratch, "past")
+            .match(
+                [](crucible::Cipher store) noexcept {
+                    CRUCIBLE_TEST_ASSERT(kTest, store.head() == crucible::test::hash_of(5));
+                },
+                [&scratch, &damage, &refusals_before_the_exchange](crucible::Cipher::OpenRefusal refusal) noexcept {
+                    CRUCIBLE_TEST_ASSERT(kTest, refusal.reason() == crucible::StoreOpenError::log_damaged);
+                    crucible::Cipher const store =
+                        crucible::test::open_past(scratch, "past", damage).expect("a later open goes past the damage");
+                    CRUCIBLE_TEST_ASSERT(kTest, store.head() == crucible::test::hash_of(5));
+                    ++refusals_before_the_exchange;
+                });
+    }
+    // The image of the new log is a request before the exchange, and the lines of the new log are requests after it.
+    CRUCIBLE_TEST_ASSERT(kTest, refusals_before_the_exchange > 0 && refusals_before_the_exchange < refusals);
+    ::fixy::check::pass(kTest, "  a_refused_open_past_a_damage_keeps_each_record: PASSED for {} requests\n", refusals);
 }
 
 // The entries of a directory of /proc/self.  Complexity: O(n) in the entries.
@@ -335,11 +455,16 @@ void refuse_a_mint_in_place(std::uint32_t refused, ::fixy::TextView text) {
         kTest,
         [refused] noexcept {
             ::fixy::InitLoadCtx const startup{::foundation::effects::testing::init()};
-            start_counting(refused);
+            start_counting(refused, Refuses::the_rest);
             [[maybe_unused]] crucible::Vigil const vigil = crucible::mint_vigil(startup, crucible::Vigil::Config{});
         },
         text);
 }
+
+// The number of the table of the held regions in a mint in place, and the text of a refused table, store or watchdog.
+constexpr std::uint32_t kFirstTableInPlace = 6;
+constexpr ::fixy::TextView kTablesText =
+    "the host refused the memory of a table, of the store or of the watchdog of a Vigil with the error out_of_memory";
 
 // The requests of this mint are the ones of the table with no box of the Vigil: the box of the ring is the first one, the
 // scratch the fifth one, and the table of the held regions the sixth one.
@@ -348,8 +473,33 @@ void a_mint_in_place_ends_the_process() {
         "the host gives the memory of the trace ring, of the metadata log and of the scratch of a Vigil";
     refuse_a_mint_in_place(1, kPartsText);
     refuse_a_mint_in_place(5, kPartsText);
-    refuse_a_mint_in_place(6, "the host refused the memory of a table of a Vigil with the error out_of_memory");
+    refuse_a_mint_in_place(kFirstTableInPlace, kTablesText);
     ::fixy::check::pass(kTest, "  a_mint_in_place_ends_the_process: PASSED\n");
+}
+
+// One Vigil in place with a watchdog, whose host refuses the request of that number, or none for zero.
+void mint_with_a_watchdog(::foundation::os::RootSetRef roots, std::uint32_t refused) noexcept {
+    ::fixy::InitLoadCtx const startup{::foundation::effects::testing::init()};
+    start_counting(refused, Refuses::one);
+    crucible::Vigil const vigil = crucible::mint_vigil_with_deadline_watchdog(startup, crucible::Vigil::Config{}, roots,
+                                                                              ::crucible::warden::Policy::production());
+    counts_requests = false;
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.watchdog_enabled());
+}
+
+// The box of the watchdog is one of the requests from the first table to the frame of the pipeline thread, which is the last
+// request.  Each of them ends the process with the text of the Vigil, and not with the text of the heap.
+void a_refused_watchdog_ends_the_process_with_its_text() {
+    ::foundation::os::RootSet const roots = ::fixy::fs::mint_test_root_set(kTest, ::fixy::fs::RootPlan{});
+    mint_with_a_watchdog(roots.ref(), 0);
+    std::uint32_t const last_request = requests_of_the_create;
+    // The table of the requests has the box of the Vigil, which a Vigil in place does not have, and no watchdog.
+    CRUCIBLE_TEST_ASSERT(kTest, last_request >= kRequests.size());
+    for (std::uint32_t refused = kFirstTableInPlace; refused < last_request; ++refused) {
+        ::fixy::check::expect_dies(
+            kTest, [&roots, refused] noexcept { mint_with_a_watchdog(roots.ref(), refused); }, kTablesText);
+    }
+    ::fixy::check::pass(kTest, "  a_refused_watchdog_ends_the_process_with_its_text: PASSED\n");
 }
 
 }  // namespace
@@ -358,8 +508,11 @@ int main() {
     refused_pages_of_the_ring_give_no_memory();
     refused_host_facts_give_no_memory();
     each_refused_request_has_its_outcome();
+    a_refused_store_gives_no_memory();
+    a_refused_open_past_a_damage_keeps_each_record();
     refused_creates_leave_nothing_behind();
     a_mint_in_place_ends_the_process();
+    a_refused_watchdog_ends_the_process_with_its_text();
     ::fixy::check::pass(kTest, "test_vigil_refused_memory: PASSED\n");
     return 0;
 }

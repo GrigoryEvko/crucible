@@ -318,7 +318,7 @@ private:
                                                                               ::fixy::ByteCount log_budget) noexcept;
     [[nodiscard]] static Parts build_parts_(::fixy::InitLoadCtx const& startup, ::fixy::ByteCount log_budget) noexcept;
 
-    // The body of mint_boxed_vigil, in src/Vigil.cpp, so a front end compiles no part of
+    // The body of mint_boxed_vigil, in src/VigilMint.cpp, so a front end compiles no part of
     // the ring.
     [[nodiscard]] static ::fixy::Result<::fixy::Box<Vigil>, VigilRefusal>
     build_boxed_(::fixy::InitLoadCtx const& startup, Config&& config) noexcept;
@@ -818,7 +818,8 @@ public:
 
     // True when the Vigil has a store.  A Vigil has no store when the
     // configuration names no path, or when the store at the path does not
-    // open.  Then persist gives no_store, and load gives false.
+    // open.  Then persist gives no_store, and load gives false.  A host with no
+    // memory for the open refuses the whole Vigil (VigilRefusal::no_memory).
     [[nodiscard]] bool has_store() const noexcept { return cipher_.is_some(); }
 
     // The reason that the store at the path of the configuration did not open, or
@@ -3044,10 +3045,10 @@ template <::foundation::effects::IsCtx Ctx>
 //   - the address space and the first pages of the scratch of the build stage
 //   - the takes of the load of the host facts, in the first create of a process
 //   - the box of the Vigil and each table of it
+//   - the open of the store and its box, when the configuration names a root
 //   - each thread of the background pipeline, with its frame and its stack
 // A refusal of one of these takes ends the process:
 //   - the address space of the metadata log
-//   - the box of the store, when the configuration names a root
 //   - the takes of the stage threads after their start, with the growth of the scratch
 //
 // The box of the ring is the first take of the mint.  The first take of a process

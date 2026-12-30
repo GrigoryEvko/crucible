@@ -219,10 +219,11 @@ public:
     // The largest log of the commits that the open reads: 256 MiB of frames.
     // The header of the log and the zeros at its end do not count.  A frame of
     // the log is at most 74 bytes, so the log holds more than three million
-    // commits.  A longer log, a read error, and a host with no memory
-    // for the log each refuse the open with OpenError::log_unreadable, so the
-    // store never opens on a part of its log.  A commit that would make the log
-    // longer gives CommitError::log_full, so no commit closes the store.
+    // commits.  A longer log and a read error each refuse the open with
+    // OpenError::log_unreadable, and a host with no memory for the log refuses it
+    // with OpenError::no_memory, so the store never opens on a part of its log.  A
+    // commit that would make the log longer gives CommitError::log_full, so no
+    // commit closes the store.
     static constexpr std::size_t MAX_LOG_BYTES = std::size_t{256} << 20;
 
     // The largest index of the batches of one session that a load of its
@@ -915,9 +916,11 @@ private:
                                         ::fixy::session::CipherEventOrder order) const noexcept;
 
     // Names each commit of the files log.damaged-* that the log does not have, and
-    // puts the two counts of these files into log_loss_.  Complexity: one listing of
+    // puts the two counts of these files into log_loss_.  A host with no memory for the
+    // listing or for a file gives OpenError::no_memory.  Complexity: one listing of
     // the root, and one read of each such file.
-    void find_set_aside_commits_(FileCtx const& file_ctx, ::foundation::effects::Alloc allocation);
+    [[nodiscard]] ::fixy::Result<::fixy::Unit, OpenRefusal>
+    find_set_aside_commits_(FileCtx const& file_ctx, ::foundation::effects::Alloc allocation);
 
     // Reports each part of log_loss_ one time on the standard error.
     void report_log_loss_() const noexcept;
@@ -1063,9 +1066,10 @@ private:
     // whose step goes back, or whose place does not grow, is a corrupt line
     // too.  The load reports each line that it skips on the standard error,
     // with the number of the line and the reason.  A missing log is the empty
-    // log of a new store.  A read that does not give each frame of the log (a
-    // read error, no memory of the host, or more than MAX_LOG_BYTES) gives
-    // OpenError::log_unreadable, so the open never takes a part of the log.
+    // log of a new store.  A read that does not give each frame of the log gives
+    // OpenError::no_memory when the host refused memory, and else (a read error, or
+    // more than MAX_LOG_BYTES) OpenError::log_unreadable, so the open never takes a
+    // part of the log.
     // A log with no header of a framed log and no whole record gives
     // OpenError::log_not_framed, and a damage of a framed log gives
     // OpenError::log_damaged with its offset.

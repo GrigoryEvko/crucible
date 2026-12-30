@@ -63,8 +63,8 @@ Vigil::Vigil(Config cfg, ::fixy::InitLoadCtx const& startup, Parts parts, ::fixy
     if (on_refusal == OnRefusal::keep_for_the_mint) return;
     for (::fixy::AllocError const refusal : refused_takes_.refusal()) {
         ::fixy::fatal(
-            "the host refused the memory of a table of a Vigil with the error {}, and a Vigil in place cannot "
-            "give an error (mint_boxed_vigil gives it)",
+            "the host refused the memory of a table, of the store or of the watchdog of a Vigil with the error {}, and a "
+            "Vigil in place cannot give an error (mint_boxed_vigil gives it)",
             ::fixy::enum_name_text(refusal));
     }
     for (::foundation::os::Errno const refusal : bg_.start_refusal_) {
@@ -77,7 +77,7 @@ Vigil::Vigil(Config cfg, ::fixy::InitLoadCtx const& startup, Parts parts, ::fixy
 FoldableNumericsHash Vigil::prepare_start_(::fixy::InitLoadCtx const& startup,
                                            ::fixy::Option<WatchdogStart>&& watchdog) {
     // A Vigil with a refused table ends in its mint, so it opens no store and starts no
-    // watchdog.
+    // watchdog.  A refusal of the store or of the watchdog goes into the same note.
     if (refused_takes_.refusal().is_some()) return compute_numerics_hash(cfg_.numerics, cfg_.eager);
 
     // No root gives no store.  The owner of the Vigil planned the root in its
@@ -86,11 +86,12 @@ FoldableNumericsHash Vigil::prepare_start_(::fixy::InitLoadCtx const& startup,
     // The body of the match captures only the parts that it writes, the step
     // and the store, and the startup context by a const reference.
     cfg_.cipher_root.match(
-        [&startup, &step = step_, &cipher = cipher_, &store_refusal = store_refusal_](CipherRoot const& root) {
+        [&startup, &step = step_, &cipher = cipher_, &store_refusal = store_refusal_,
+         &refused_takes = refused_takes_](CipherRoot const& root) {
             ::fixy::TextView const path = root.roots.path_of(root.key.slot()).view();
             Cipher::open(startup, startup.cap().alloc, root.roots, root.key, root.reach)
                 .match(
-                    [&startup, &step, &cipher](Cipher opened) {
+                    [&startup, &step, &cipher, &refused_takes](Cipher opened) {
                         // A store of an earlier run holds its steps, and each
                         // commit of this run must come at or after them.  So
                         // the step starts after the last commit.  The
@@ -100,9 +101,19 @@ FoldableNumericsHash Vigil::prepare_start_(::fixy::InitLoadCtx const& startup,
                         for (const ::fixy::session::StepId last : opened.last_committed_step()) {
                             step.advance(last.raw() + 1);
                         }
-                        cipher = ::fixy::some(::fixy::mint_box<Cipher>(startup.cap().alloc, std::move(opened)));
+                        auto keep = [store = std::move(opened)]() mutable noexcept { return std::move(store); };
+                        ::fixy::try_mint_box_built<Cipher>(startup.cap().alloc, std::move(keep))
+                            .match(
+                                [&cipher](::fixy::Box<Cipher> box) noexcept { cipher = ::fixy::some(std::move(box)); },
+                                [&refused_takes](::fixy::AllocError refused) noexcept { refused_takes.keep(refused); });
                     },
-                    [path, &store_refusal](Cipher::OpenRefusal refusal) {
+                    [path, &store_refusal, &refused_takes](Cipher::OpenRefusal refusal) {
+                        // A host with no memory for the store refuses the Vigil, and a Vigil with no
+                        // store would hide that.
+                        if (refusal.reason() == StoreOpenError::no_memory) {
+                            refused_takes.keep(::fixy::AllocError::out_of_memory);
+                            return;
+                        }
                         store_refusal = ::fixy::some(refusal.reason());
                         ::fixy::report(::fixy::Sink::Err, "[crucible] the Cipher store at {} does not open: {}\n", path,
                                        Cipher::open_error_text(refusal.reason()));
@@ -121,12 +132,19 @@ FoldableNumericsHash Vigil::prepare_start_(::fixy::InitLoadCtx const& startup,
     // observation then returns NoData.  The match consumes the start, so its
     // body names no payload that the write of the watchdog can end.
     std::move(watchdog).match(
-        [&startup, &watchdog_slot = wd_](WatchdogStart start) {
-            watchdog_slot = ::fixy::some(::fixy::mint_box<::crucible::warden::DeadlineWatchdog>(
-                startup.cap().alloc,
-                ::crucible::warden::mint_deadline_watchdog(
+        [&startup, &watchdog_slot = wd_, &refused_takes = refused_takes_](WatchdogStart start) {
+            using ::crucible::warden::DeadlineWatchdog;
+            auto build = [&startup, &start]() noexcept {
+                return ::crucible::warden::mint_deadline_watchdog(
                     startup, ::crucible::warden::PreemptionCounter::open(startup, start.roots, start.threads),
-                    start.policy)));
+                    start.policy);
+            };
+            ::fixy::try_mint_box_built<DeadlineWatchdog>(startup.cap().alloc, build)
+                .match(
+                    [&watchdog_slot](::fixy::Box<DeadlineWatchdog> box) noexcept {
+                        watchdog_slot = ::fixy::some(std::move(box));
+                    },
+                    [&refused_takes](::fixy::AllocError refused) noexcept { refused_takes.keep(refused); });
         },
         [] noexcept {});
 

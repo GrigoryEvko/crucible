@@ -178,6 +178,11 @@ append_entry_at_(Ctx const& ctx, ::fixy::fs::DirectoryHandle const& dir, EntryNa
     return fault.step == ::fixy::fs::DurableStep::open && fault.error == ::foundation::os::Errno::enoent;
 }
 
+// True when fault is the refusal of the host of the memory of a read.
+[[nodiscard]] bool is_out_of_memory_(::fixy::fs::DurableFault const& fault) noexcept {
+    return fault.error == ::foundation::os::Errno::enomem;
+}
+
 // True when fault is the refusal of a framed log for its bytes: a damaged
 // frame, or a header that is no header of a framed log.
 [[nodiscard]] bool is_damaged_(::fixy::fs::DurableFault const& fault) noexcept {
@@ -1421,8 +1426,8 @@ Cipher::CommitResult Cipher::advance_head(FileCtx const& file_ctx, OpenView cons
         case OpenError::open_failed:
             return ::fixy::TextView{"the make or the open of a part of the root fails"};
         case OpenError::log_unreadable:
-            return ::fixy::TextView{"the log of the commits does not read whole: a read error, no memory for it, or "
-                                    "more than MAX_LOG_BYTES"};
+            return ::fixy::TextView{
+                "the log of the commits does not read whole: a read error, or more than MAX_LOG_BYTES"};
         case OpenError::log_not_framed:
             return ::fixy::TextView{"the log of the commits is no framed log that this version reads: a store that "
                                     "predates the framed form of the log, a log of a later version, or a file of "
@@ -1470,6 +1475,8 @@ Cipher::CommitResult Cipher::advance_head(FileCtx const& file_ctx, OpenView cons
             return ::fixy::TextView{"the new log of the commits is at the name of the log and the damaged log is at "
                                     "its second name, but the sync of the root failed, so a stop of the host can "
                                     "still change the two names back"};
+        case OpenError::no_memory:
+            return ::fixy::TextView{"the host refused the memory of the open, and a later open can work"};
         default:
             ::fixy::unreachable();
     }
@@ -1572,7 +1579,8 @@ Cipher::open_proc_root_(FileCtx const& file_ctx, ::foundation::os::RootSetRef co
         };
         switch (fault.reason) {
             case LogAsideRefusal::unreadable:
-                return OpenError::log_unreadable;
+                return fault.error == ::foundation::os::Errno::enomem ? OpenError::no_memory
+                                                                      : OpenError::log_unreadable;
             case LogAsideRefusal::poisoned:
                 return OpenError::log_poisoned;
             case LogAsideRefusal::other_owner:
@@ -1643,16 +1651,21 @@ Cipher::open_proc_root_(FileCtx const& file_ctx, ::foundation::os::RootSetRef co
         file_ctx, [&](auto ctx) { return make_durable_directory_at_(ctx, root_directory_, "objects"); }));
 
     CRUCIBLE_TRY(_, load_log(file_ctx, allocation));
-    find_set_aside_commits_(file_ctx, allocation);
+    CRUCIBLE_TRY(_, find_set_aside_commits_(file_ctx, allocation));
 
     // The log is the record of the commits, so its last commit is the
     // head.  HEAD can lag the log after a failed HEAD write, so it gives the
     // head only when the log holds no commit.  A missing, long or corrupt HEAD
     // gives no hash.
     ::fixy::GrowText head_text = ::fixy::mint_grow_text(MAX_HEAD_BYTES);
-    const bool is_head_read = with_file_ctx_(file_ctx, [&](auto ctx) {
-        return ::fixy::fs::read_whole_at(ctx, allocation, root_directory_.ref(), "HEAD", head_text).is_ok();
+    const ::fixy::Result<std::size_t, ::foundation::os::Errno> head_read = with_file_ctx_(file_ctx, [&](auto ctx) {
+        return ::fixy::fs::read_whole_at(ctx, allocation, root_directory_.ref(), "HEAD", head_text);
     });
+    // A HEAD with no memory for it is no missing HEAD, so the store does not open on it.
+    const bool is_refused = head_read.is_err_and(
+        [](::foundation::os::Errno error) noexcept { return error == ::foundation::os::Errno::enomem; });
+    if (is_refused) return ::fixy::err(OpenRefusal{OpenError::no_memory});
+    const bool is_head_read = head_read.is_ok();
     const ::fixy::HeapText head = ::fixy::freeze(std::move(head_text));
     const ContentHash written_head = is_head_read ? parse_head_(head.view()).value_or(ContentHash{}) : ContentHash{};
     // A lagging HEAD names an earlier commit of the log.  So a hash that no
@@ -1691,8 +1704,10 @@ bool Cipher::holds_commit_at_(::fixy::session::StepId step, ContentHash content_
     return entry.cipher_event_order() == order && entry.step_id() == step && committed_hash_(entry) == content_hash;
 }
 
-void Cipher::find_set_aside_commits_(FileCtx const& file_ctx, ::foundation::effects::Alloc allocation) {
-    const auto read_file = [this, &file_ctx](const ::foundation::os::EntryName name) noexcept {
+::fixy::Result<::fixy::Unit, Cipher::OpenRefusal>
+Cipher::find_set_aside_commits_(FileCtx const& file_ctx, ::foundation::effects::Alloc allocation) {
+    bool is_refused = false;
+    const auto read_file = [this, &file_ctx, &is_refused](const ::foundation::os::EntryName name) noexcept {
         std::size_t lost = 0;
         // A record that no load of a log takes (load_log) is no commit.
         const auto take_record = [this, name, &lost](::fixy::View<std::byte const> payload) noexcept {
@@ -1711,13 +1726,15 @@ void Cipher::find_set_aside_commits_(FileCtx const& file_ctx, ::foundation::effe
             }
             return ::foundation::os::Visit::proceed;
         };
-        const bool is_read = with_file_ctx_(file_ctx, [&](auto const& ctx) {
-            return ::fixy::fs::read_frames_past_damage_at(ctx, root_directory_.ref(), name.c_text(),
-                                                          ::fixy::ByteCount{MAX_LOG_BYTES}, take_record)
-                .is_ok();
-        });
+        const ::fixy::Result<::fixy::fs::FramesPastDamage, ::fixy::fs::DurableFault> read =
+            with_file_ctx_(file_ctx, [&](auto const& ctx) {
+                return ::fixy::fs::read_frames_past_damage_at(ctx, root_directory_.ref(), name.c_text(),
+                                                              ::fixy::ByteCount{MAX_LOG_BYTES}, take_record);
+            });
         log_loss_.set_aside_commits += lost;
-        if (is_read) return;
+        if (read.is_ok()) return;
+        is_refused = read.is_err_and(is_out_of_memory_);
+        if (is_refused) return;
         ++log_loss_.unread_set_aside_logs;
         ::fixy::report(::fixy::Sink::Err,
                        "[crucible] the file {} of the Cipher store does not read as a log, so no open can tell if it "
@@ -1729,13 +1746,15 @@ void Cipher::find_set_aside_commits_(FileCtx const& file_ctx, ::foundation::effe
                        return ::fixy::fs::list_entries(ctx, allocation, root_directory_.ref(), kRootEntryBound);
                    })
         .match(
-            [&read_file](::foundation::os::EntryList entries) noexcept {
-                entries.for_each([&read_file](::foundation::os::DirectoryEntry const& entry) noexcept {
+            [&read_file, &is_refused](::foundation::os::EntryList entries) noexcept {
+                entries.for_each([&read_file, &is_refused](::foundation::os::DirectoryEntry const& entry) noexcept {
                     if (::fixy::starts_with(entry.name().view(), kSetAsidePrefix)) read_file(entry.name());
-                    return ::foundation::os::Visit::proceed;
+                    return is_refused ? ::foundation::os::Visit::stop : ::foundation::os::Visit::proceed;
                 });
             },
-            [this](::foundation::os::ListingError fault) noexcept {
+            [this, &is_refused](::foundation::os::ListingError fault) noexcept {
+                is_refused = fault.error == ::foundation::os::Errno::enomem;
+                if (is_refused) return;
                 ++log_loss_.unread_set_aside_logs;
                 ::fixy::report(
                     ::fixy::Sink::Err,
@@ -1743,12 +1762,14 @@ void Cipher::find_set_aside_commits_(FileCtx const& file_ctx, ::foundation::effe
                     "tell if a file log.damaged-* holds a commit that the store does not have\n",
                     ::foundation::os::error_number(fault.error));
             });
+    if (is_refused) return ::fixy::err(OpenRefusal{OpenError::no_memory});
     if (log_loss_.set_aside_commits != 0) {
         ::fixy::report(::fixy::Sink::Err,
                        "[crucible] each open of the Cipher store names these {} commits until you move the files "
                        "log.damaged-* out of its root\n",
                        log_loss_.set_aside_commits);
     }
+    return ::fixy::Unit{};
 }
 
 // The load of the log reports each record that it skips, with its number and
@@ -1806,9 +1827,11 @@ void Cipher::report_log_loss_() const noexcept {
     // The parse of each frame of the log, in the order of the file: the line,
     // or no value for a line that does not parse.
     ::fixy::SegmentList<::fixy::Option<LogLine>> parsed_lines{};
-    const auto take_record = [&parsed_lines, allocation](::fixy::View<std::byte const> payload) noexcept {
-        parsed_lines.append(allocation, parse_log_line_(record_text_(payload)));
-        return ::foundation::os::Visit::proceed;
+    bool has_each_line = true;
+    const auto take_record = [&parsed_lines, &has_each_line,
+                              allocation](::fixy::View<std::byte const> payload) noexcept {
+        has_each_line = parsed_lines.try_append(allocation, parse_log_line_(record_text_(payload))).is_ok();
+        return has_each_line ? ::foundation::os::Visit::proceed : ::foundation::os::Visit::stop;
     };
     const ::fixy::Result<::fixy::fs::FramesPastDamage, ::fixy::fs::DurableFault> read =
         with_file_ctx_(file_ctx, [&](auto const& ctx) {
@@ -1817,6 +1840,9 @@ void Cipher::report_log_loss_() const noexcept {
         });
     if (read.is_err_and(is_missing_file_)) {
         return ::fixy::Unit{};
+    }
+    if (!has_each_line || read.is_err_and(is_out_of_memory_)) {
+        return ::fixy::err(OpenRefusal{OpenError::no_memory});
     }
     if (read.is_err_and(is_damaged_)) {
         return ::fixy::err(OpenRefusal{OpenError::log_not_framed});
@@ -1830,8 +1856,10 @@ void Cipher::report_log_loss_() const noexcept {
     }
     log_loss_.cut_bytes = found.torn_bytes;
     // Appends the commit of one line that parsed, or gives the reason that
-    // the load skips the line.
-    const auto replay_line = [this, allocation](LogLine const& line) noexcept -> ::fixy::Option<LogLineSkip> {
+    // the load skips the line.  An append that the host refuses ends the load.
+    bool has_each_commit = true;
+    const auto replay_line = [this, allocation,
+                              &has_each_commit](LogLine const& line) noexcept -> ::fixy::Option<LogLineSkip> {
         // A step above the ceiling is corrupt: advance_head refuses such a
         // step, and a run that opens the store starts after the last step.
         if (line.step > MAX_COMMIT_STEP) return ::fixy::some(LogLineSkip::step_above_limit);
@@ -1856,10 +1884,12 @@ void Cipher::report_log_loss_() const noexcept {
 
         log_loss_.missing_places += line.order - commits_.get() - 1;
         commits_.advance(line.order);
-        log_.append(allocation, SessionEvent::cipher_event(::fixy::session::SessionOp::StoreCommitted,
-                                                           ::fixy::session::StepId{line.step},
-                                                           ::fixy::session::StateHash{line.hash},
-                                                           ::fixy::session::CipherEventOrder{line.order}));
+        has_each_commit =
+            log_.try_append(allocation, SessionEvent::cipher_event(::fixy::session::SessionOp::StoreCommitted,
+                                                                   ::fixy::session::StepId{line.step},
+                                                                   ::fixy::session::StateHash{line.hash},
+                                                                   ::fixy::session::CipherEventOrder{line.order}))
+                .is_ok();
         return ::fixy::none;
     };
     // The number of the line of the loop below, from one.  A report gives
@@ -1886,6 +1916,7 @@ void Cipher::report_log_loss_() const noexcept {
                                         [] noexcept {});
             },
             [&] noexcept { report_line(LogLineSkip::malformed); });
+        if (!has_each_commit) return ::fixy::err(OpenRefusal{OpenError::no_memory});
     }
     return ::fixy::Unit{};
 }

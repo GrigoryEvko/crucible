@@ -22,8 +22,8 @@ enum class StoreOpenError : std::uint8_t {
     no_permission,
     // The make or the open of a part fails for another reason.
     open_failed,
-    // The log of the commits does not read whole: a read error, no
-    // memory of the host for it, or more than MAX_LOG_BYTES.
+    // The log of the commits does not read whole: a read error, or more than
+    // MAX_LOG_BYTES.
     log_unreadable,
     // The log of the commits has no header of the framed log of
     // fixy/os/Fs.h and holds no whole record: a store that predates the
@@ -89,6 +89,11 @@ enum class StoreOpenError : std::uint8_t {
     // error, but the sync of the root failed.  The next open reads the new
     // log, and after a stop of the host it can read the damaged log again.
     log_exchange_not_synced,
+    // The host refused memory of the open: for the bytes or the lines of the log, for
+    // the names of the root, for a log that is set aside, or for HEAD.  The store loses
+    // no commit, and a later open can work.  After Cipher::open_past_damage, the new
+    // log can already be at the name of the log.  The next Cipher::open tells.
+    no_memory,
 };
 
 }  // namespace crucible
