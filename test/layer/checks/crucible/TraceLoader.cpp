@@ -15,20 +15,16 @@ static_assert(offsetof(TraceOpRecord, data_slots) == 84, "the data slots follow 
 static_assert(std::is_trivially_copyable_v<TraceOpRecord>);
 static_assert(std::is_standard_layout_v<TraceOpRecord>);
 
-// The reader of TraceLoader.h reads a metadata record at the offsets of
-// TensorMeta, which offsetof gives.
-static_assert(std::is_standard_layout_v<TensorMeta>, "the record offsets below come from offsetof");
-static_assert(offsetof(TensorMeta, output_nr) < 144, "the shortest record must carry every byte-sized field");
-
 // An op record of the first format is the start of an op record of today, up
-// to the depth, so the fields that the two formats share have one offset.  A
-// metadata record of the first format holds eight lanes of sizes and eight of
-// strides, as TensorMeta does.
+// to the depth, so the fields that the two formats share have one offset.
 static_assert(TRACE_FIRST_OP_BYTES == offsetof(TraceOpRecord, depth), "the first op record ends before the depth");
-static_assert(kMaxTensorNDim * sizeof(int64_t) == detail::kFirstMetaStridesAt - detail::kFirstMetaSizesAt,
-              "a first metadata record holds the lanes of the sizes of today");
-static_assert(detail::kFirstMetaGradFnHashAt + sizeof(uint64_t) == TRACE_FIRST_META_BYTES,
-              "the hash of the gradient function ends the first metadata record");
+
+// The image of a metadata record is the format of the file, so a change of its size is a
+// change of the format.  Each byte string of the size is a record: each field is an
+// integer, and decode_tensor_meta judges the values.
+static_assert(TRACE_META_BYTES == 176, "a metadata record of the version of today has 176 bytes");
+static_assert(TRACE_FIRST_META_BYTES == 168, "a metadata record of the first version has 168 bytes");
+static_assert(::fixy::Decodable<TraceMetaRecord> && ::fixy::Decodable<FirstTraceMetaRecord>);
 
 // The loader takes each name that the schema table holds, so the writer writes
 // no name that a load refuses.  The writer writes the union of the global and

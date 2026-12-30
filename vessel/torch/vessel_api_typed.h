@@ -32,7 +32,7 @@
 //
 // The C caller writes CrucibleMeta records, and the vessel reads each
 // record through CrucibleMeta.  decode_ffi_meta reads each field of a record
-// and gives the fields to decode_tensor_meta of crucible/TensorMeta.h, the
+// and gives the fields to decode_tensor_meta of crucible/TensorFields.h, the
 // one checked door to a TensorMeta.  A read of a CrucibleMeta record
 // through a glvalue of TensorMeta breaks the rule of strict aliasing.
 // GCC at -O3 then removes the stores of the record and reads bytes that
@@ -64,6 +64,7 @@
 
 #include <crucible/MerkleDag.h>
 #include <crucible/SchemaTable.h>
+#include <crucible/TensorFields.h>
 #include <crucible/TensorMeta.h>
 #include <crucible/TraceRing.h>
 #include <crucible/Types.h>
@@ -208,7 +209,7 @@ template <class Element>
 
 // The TensorMeta of one record of a C caller, or no value.  The function reads
 // each field through CrucibleMeta, the type that the caller wrote, and gives
-// the fields to decode_tensor_meta of crucible/TensorMeta.h.  That door does
+// the fields to decode_tensor_meta of crucible/TensorFields.h.  That door does
 // the checks of each claim of TensorMeta, the same checks as for a record of
 // a trace file.  The data pointer is an address of this process, and the
 // TensorMeta keeps it.  Linear in kMaxTensorNDim.
@@ -295,38 +296,33 @@ decode_ffi_records(TypedMeta typed, ::fixy::ViewMut<TensorMeta, Brand, Extent>&&
 
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
+// The pairs of a record of a C caller and the fields of a descriptor, by name
+// (foundation/core/FieldPairs.h).  So a field that a person adds to CrucibleMeta or to
+// a descriptor stops the build until the other one has it.  No pair takes a C array or
+// a pointer, so each rule names the lanes and the data pointer, which the functions
+// around the door carry.
+struct RecordToFields {
+    using left_out =
+        ::foundation::core::LeftOut<^^CrucibleMeta::sizes, ^^CrucibleMeta::strides, ^^CrucibleMeta::data_ptr,
+                                    ^^CrucibleMeta::pad0, ^^UncheckedTensorMeta::sizes, ^^UncheckedTensorMeta::strides,
+                                    ^^UncheckedTensorMeta::pad0>;
+};
+using MetaToRecord = TensorMetaWords<::foundation::core::LeftOut<
+    ^^TensorMeta::sizes, ^^TensorMeta::strides, ^^TensorMeta::data_ptr, ^^TensorMeta::storage_generation,
+    ^^CrucibleMeta::sizes, ^^CrucibleMeta::strides, ^^CrucibleMeta::data_ptr, ^^CrucibleMeta::pad0>>;
+
 [[nodiscard]] inline ::fixy::Option<TensorMeta> decode_ffi_meta(const CrucibleMeta& record) noexcept {
     UncheckedTensorMeta fields{};
     read_record_lanes(record, fields);
-    fields.ndim = record.ndim;
-    fields.dtype = record.dtype;
-    fields.device_type = record.device_type;
-    fields.device_idx = record.device_idx;
-    fields.layout = record.layout;
-    fields.requires_grad = record.requires_grad;
-    fields.flags = record.flags;
-    fields.output_nr = record.output_nr;
-    fields.storage_offset = record.storage_offset;
-    fields.version = record.version;
-    fields.storage_nbytes = record.storage_nbytes;
-    fields.grad_fn_hash = record.grad_fn_hash;
+    // The two sides have one type for each field, so the rule refuses nothing.
+    static_cast<void>(::foundation::core::scatter_fields<RecordToFields>(record, fields));
     return decode_tensor_meta(fields, data_key_of(record));
 }
 
 inline void encode_ffi_fields(const TensorMeta& meta, CrucibleMeta& record) noexcept {
-    record.ndim = meta.ndim.count();
-    record.dtype = ::fixy::bit_cast<int8_t>(meta.dtype);
-    record.device_type = ::fixy::bit_cast<int8_t>(meta.device_type);
-    record.device_idx = meta.device_idx;
-    record.layout = ::fixy::bit_cast<int8_t>(meta.layout);
-    record.requires_grad = meta.requires_grad ? 1 : 0;
-    record.flags = meta.flags.bits();
-    record.output_nr = meta.output_nr;
-    record.storage_offset = meta.storage_offset;
-    record.version = meta.version;
     record.pad0 = 0;
-    record.storage_nbytes = meta.storage_nbytes;
-    record.grad_fn_hash = raw_grad_fn_hash(meta);
+    // Each word of a descriptor has a value in the record, so the rule refuses nothing.
+    static_cast<void>(::foundation::core::scatter_fields<MetaToRecord>(meta, record));
 }
 
 // ── Schema-name typed lookup ───────────────────────────────────────

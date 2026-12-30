@@ -15,6 +15,7 @@
 #include <crucible/MerkleDag.h>
 #include <crucible/PlanLoad.h>
 #include <crucible/PoolAllocator.h>
+#include <crucible/TensorFields.h>
 #include <crucible/TraceRing.h>
 #include <crucible/ValidatedOp.h>
 #include <foundation/core/FieldPairs.h>

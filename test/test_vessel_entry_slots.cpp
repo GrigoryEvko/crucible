@@ -23,6 +23,7 @@
 
 #include <crucible/MerkleDag.h>
 #include <crucible/SchemaTable.h>
+#include <crucible/TensorFields.h>
 #include <crucible/TensorMeta.h>
 #include <crucible/TraceRing.h>
 #include <fixy/Core.h>

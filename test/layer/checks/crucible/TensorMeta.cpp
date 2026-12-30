@@ -46,6 +46,9 @@ template <class Change>
 static_assert(flags_after([](TensorMeta& meta) { meta.set_flags(0xFF); }) == meta_flags::KNOWN_BITS);
 static_assert(flags_after([](TensorMeta& meta) { meta.set_flags(0xC0); }) == 0);
 static_assert(flags_after([](TensorMeta& meta) { meta.set_flags(meta_flags::IS_VIEW); }) == meta_flags::IS_VIEW);
+// A byte of outside gives flags when it sets no reserved bit.
+static_assert(TensorFlags::from_byte(meta_flags::KNOWN_BITS).is_some() && TensorFlags::from_byte(0).is_some());
+static_assert(TensorFlags::from_byte(0x40).is_none() && TensorFlags::from_byte(0x80 | meta_flags::IS_LEAF).is_none());
 static_assert([] {
     TensorMeta meta{};
     meta.set_flags(meta_flags::IS_LEAF | meta_flags::IS_CONJ);

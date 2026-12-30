@@ -8,6 +8,7 @@
 // The sweep draws its fields from Philox4x32-10, so each run and each host
 // draws the same fields.
 
+#include <crucible/TensorFields.h>
 #include <crucible/TensorMeta.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>

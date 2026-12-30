@@ -1,6 +1,9 @@
 // The compile-time checks of foundation/core/FieldPairs.h.
 
 #include <foundation/core/FieldPairs.h>
+
+#include <foundation/core/Array.h>
+#include <foundation/core/Index.h>
 #include <foundation/core/Scalar.h>
 
 #include <cstdint>
@@ -182,12 +185,12 @@ struct LeafFromRecord {
 // The pairs of the fields of the bases come first, the deepest base before the others,
 // and a field with a mark is in no pair.
 static_assert(public_field_count_(^^Leaf) == 6);
-static_assert(field_pairs_v_<Leaf, LeafRecord>.count == 4);
-static_assert(field_pairs_v_<Leaf, LeafRecord>.fields[0] == ^^Root::kind);
-static_assert(field_pairs_v_<Leaf, LeafRecord>.fields[1] == ^^Root::depth);
-static_assert(field_pairs_v_<Leaf, LeafRecord>.fields[2] == ^^Middle::hash);
-static_assert(field_pairs_v_<Leaf, LeafRecord>.fields[3] == ^^Leaf::variant);
-static_assert(field_pairs_v_<Leaf, LeafRecord>.partners[3] == ^^LeafRecord::variant);
+static_assert(field_pairs_v_<void, Leaf, LeafRecord>.count == 4);
+static_assert(field_pairs_v_<void, Leaf, LeafRecord>.fields[0] == ^^Root::kind);
+static_assert(field_pairs_v_<void, Leaf, LeafRecord>.fields[1] == ^^Root::depth);
+static_assert(field_pairs_v_<void, Leaf, LeafRecord>.fields[2] == ^^Middle::hash);
+static_assert(field_pairs_v_<void, Leaf, LeafRecord>.fields[3] == ^^Leaf::variant);
+static_assert(field_pairs_v_<void, Leaf, LeafRecord>.partners[3] == ^^LeafRecord::variant);
 
 [[nodiscard]] consteval bool pairs_the_fields_of_each_base() {
     Leaf leaf{};
@@ -208,5 +211,96 @@ static_assert(pairs_the_fields_of_each_base());
     return !scatter_fields<LeafFromRecord>(LeafRecord{.kind = 8}, read);
 }
 static_assert(refuses_another_kind());
+
+// A block whose copy is private, as the lanes of a descriptor are.  Its own door writes it.
+class SealedBlock {
+    std::uint32_t word_ = 0;
+
+    constexpr SealedBlock(SealedBlock const&) noexcept = default;
+    constexpr SealedBlock& operator=(SealedBlock const&) noexcept = default;
+
+public:
+    constexpr SealedBlock() noexcept = default;
+    constexpr void set(std::uint32_t word) noexcept { word_ = word; }
+    [[nodiscard]] constexpr std::uint32_t word() const noexcept { return word_; }
+};
+struct HoldsBlock {
+    SealedBlock block{};
+};
+struct BlockWord {
+    std::uint32_t block = 0;
+};
+struct BlockRule {
+    [[nodiscard]] constexpr std::uint32_t operator()(SealedBlock const& block,
+                                                     std::type_identity<std::uint32_t>) const noexcept {
+        return block.word();
+    }
+    [[nodiscard]] constexpr bool operator()(std::uint32_t word, SealedBlock& block) const noexcept {
+        block.set(word);
+        return true;
+    }
+};
+[[nodiscard]] consteval bool pairs_a_field_with_no_public_copy() {
+    HoldsBlock holder{};
+    bool const is_taken = scatter_fields<BlockRule>(BlockWord{.block = 6}, holder);
+    return is_taken && gather_fields<BlockWord, BlockRule>(holder).block == 6;
+}
+static_assert(pairs_a_field_with_no_public_copy());
+
+// Two classes that carry an owner number in one process, and an address that only the
+// first one has.
+struct Handle {
+    std::uint32_t version = 0;
+    [[= local_part{}]] std::uint64_t owner = 0;
+    [[= local_part{}]] std::uint64_t address = 5;
+    [[= pad_part{}]] std::uint32_t pad = 0;
+};
+struct HandleCopy {
+    std::uint32_t version = 0;
+    [[= pad_part{}]] std::uint32_t pad = 0;
+    [[= local_part{}]] std::uint64_t owner = 0;
+};
+struct KeepsLocalParts {};
+struct TakesTheOwner {
+    using left_out = LeftOut<^^Handle::address>;
+};
+
+// A rule with no statement leaves each local part out.  The statement takes each field
+// that it does not name, and a pad part stays out for each rule.
+[[nodiscard]] consteval bool pairs_each_field_past_the_named_ones() {
+    Handle const handle{.version = 2, .owner = 9, .address = 8, .pad = 3};
+    HandleCopy const without = gather_fields<HandleCopy, KeepsLocalParts>(handle);
+    HandleCopy const with = gather_fields<HandleCopy, TakesTheOwner>(handle);
+    Handle read{};
+    bool const is_taken = scatter_fields<TakesTheOwner>(with, read);
+    return without.version == 2 && without.owner == 0 && with.version == 2 && with.owner == 9 && with.pad == 0
+        && is_taken && read.owner == 9 && read.address == 5;
+}
+static_assert(pairs_each_field_past_the_named_ones());
+
+// A field with no mark that no pair takes, such as an array of another element type here.
+// The rule names it on both sides, and the caller of the door fills it.
+struct NarrowLanes {
+    FixedArray<std::int32_t, 2> lanes{1, 2};
+    std::uint32_t version = 7;
+};
+struct WideLanes {
+    FixedArray<std::int64_t, 2> lanes{};
+    std::uint32_t version = 0;
+};
+struct LeavesTheLanes {
+    using left_out = LeftOut<^^NarrowLanes::lanes, ^^WideLanes::lanes>;
+};
+[[nodiscard]] consteval bool leaves_a_named_field_to_the_caller() {
+    WideLanes wide{};
+    bool const is_taken = scatter_fields<LeavesTheLanes>(NarrowLanes{}, wide);
+    return is_taken && wide.version == 7 && wide.lanes.at(index<0>()) == 0;
+}
+static_assert(leaves_a_named_field_to_the_caller());
+
+// The statement names data members only.
+template <std::meta::info Field>
+concept CanLeaveOut = requires { typename LeftOut<Field>; };
+static_assert(CanLeaveOut<^^Handle::address> && CanLeaveOut<^^NarrowLanes::lanes> && !CanLeaveOut<^^Handle>);
 
 }  // namespace foundation::core::detail::field_pairs_self_test

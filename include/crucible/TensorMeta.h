@@ -7,7 +7,6 @@
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 #include <foundation/Quarantine.h>
-#include <foundation/Simd.h>
 #include <foundation/Transfer.h>
 #include <foundation/contracts/Pre.h>
 
@@ -226,8 +225,9 @@ inline constexpr uint8_t KNOWN_BITS = IS_LEAF | IS_CONTIGUOUS | HAS_GRAD_FN | IS
 // writer, and it writes zero in each reserved bit, so each value of the type
 // holds zero there.  A copy of the flags of another descriptor keeps that
 // rule, so the copy is public.  A byte of outside can hold a reserved bit, so
-// no byte door makes the flags: no_start_over_bytes refuses decode of the
-// Protocol family and a lifetime start over bytes.
+// only from_byte makes the flags of one, and it refuses such a byte:
+// no_start_over_bytes refuses decode of the Protocol family and a lifetime start
+// over bytes.
 //
 // The conversion to uint8_t gives the byte to a reader that takes a byte.
 // The named readers give each bit.
@@ -241,6 +241,14 @@ public:
     [[nodiscard]] constexpr bool is_view() const noexcept { return has_bit_(meta_flags::IS_VIEW); }
     [[nodiscard]] constexpr bool is_neg() const noexcept { return has_bit_(meta_flags::IS_NEG); }
     [[nodiscard]] constexpr bool is_conj() const noexcept { return has_bit_(meta_flags::IS_CONJ); }
+
+    // The flags of a byte of outside, as an Option of them: no value for a byte that sets
+    // a reserved bit.  The type is deduced, because the class is complete only in the body.
+    [[nodiscard]] static constexpr auto from_byte(uint8_t byte) noexcept {
+        using Answer = ::fixy::Option<TensorFlags>;
+        const bool has_reserved_bit = (byte & ~meta_flags::KNOWN_BITS) != 0;
+        return has_reserved_bit ? Answer{::fixy::none} : Answer::some(TensorFlags{byte});
+    }
 
     // The byte of the flags.  Each reserved bit holds zero.
     [[nodiscard]] constexpr uint8_t bits() const noexcept { return bits_; }
@@ -356,7 +364,7 @@ private:
     // The shape of fields that decode_tensor_shape checked: the rank is at
     // most kMaxTensorNDim, each lane below the rank is at most
     // kMaxTensorDimExtent, and each lane past the rank is zero.  The
-    // definition follows UncheckedTensorMeta.  O(1), one copy of each block.
+    // definition is in crucible/TensorFields.h.  O(1), one copy of each block.
     explicit TensorShape(UncheckedTensorMeta const& checked_fields) noexcept;
 
     // The shape of the lanes, which the mint checked: the two counts are equal
@@ -445,7 +453,7 @@ template <class Sizes, class Strides>
 // holds: the rank is at most kMaxTensorNDim, and each lane past the rank is
 // zero.  So no byte door makes one: no_start_over_bytes refuses decode of the
 // family, decode of the Scalar family and a lifetime start over bytes, and
-// decode_tensor_meta is the one door from bytes of outside.
+// decode_tensor_meta of crucible/TensorFields.h is the one door from bytes of outside.
 //
 // The descriptor moves between threads, and two threads read it at once
 // (foundation/Transfer.h).  Its data_ptr is the key of an address, which the
@@ -570,6 +578,11 @@ struct[[= ::fixy::derive_protocol{}]][[= ::foundation::lifetime::no_start_over_b
     friend constexpr auto mint_synthetic_data_ptr(Address address) noexcept -> ::fixy::Option<TensorDataKey>;
 
 private:
+    // The rule of the pairs of decode_tensor_meta (crucible/TensorFields.h), which writes
+    // the lanes and the rank that the function checked.
+    struct FromCheckedFields;
+    friend auto decode_tensor_meta(UncheckedTensorMeta const& fields, ::fixy::Option<TensorDataKey> data_ptr) noexcept;
+
     // The key of a synthetic address, which mint_synthetic_data_ptr checks to
     // be not zero.  TensorMeta owns the key, so this member and address_below_
     // are the two places that read or write the word of a key.  O(1).
@@ -707,121 +720,6 @@ using ExternalTensorMeta = ::fixy::Tagged<const TensorMeta&, ::fixy::tags::sourc
 // end of the full expression.
 void external_tensor_meta(const TensorMeta&& meta) = delete(
     "the tag names its descriptor by reference, and a temporary descriptor ends at the end of the full expression");
-
-// The fields of one tensor descriptor as a writer outside the process gave
-// them: a C caller of the vessel, a metadata record of a trace file, or the
-// image of a descriptor in a region of the store.  No field holds a checked
-// claim, so this type is not a TensorMeta, and decode_tensor_meta is the one
-// door from it to a TensorMeta.  The data pointer is not a field, because
-// only the caller of the door knows if the address has a meaning in this
-// process.
-//
-// The image of the Protocol family of this type has the bytes of the image of
-// a TensorMeta, part for part: the pad of the C layout and the hash of the
-// grad_fn are local parts, as the local parts of a TensorMeta are.  So the
-// reader of the store decodes the image of a TensorMeta as this type.
-struct[[= ::fixy::derive_protocol{}]] UncheckedTensorMeta {
-    ::fixy::FixedArray<int64_t, kMaxTensorNDim> sizes{};
-    ::fixy::FixedArray<int64_t, kMaxTensorNDim> strides{};
-    uint8_t ndim = 0;
-    int8_t dtype = 0;
-    int8_t device_type = 0;
-    int8_t device_idx = 0;
-    int8_t layout = 0;
-    uint8_t requires_grad = 0;
-    uint8_t flags = 0;
-    uint8_t output_nr = 0;
-    int64_t storage_offset = 0;
-    uint32_t version = 0;
-    // The padding before the storage size.  The door does not read it, and
-    // the image does not hold it.
-    [[= ::fixy::local_part{}]] uint32_t pad0 = 0;
-    uint64_t storage_nbytes = 0;
-    // The identity of an autograd object of the process of the writer.  The
-    // image does not hold it, so a descriptor of the store has no grad_fn.
-    [[= ::fixy::local_part{}]] uint64_t grad_fn_hash = 0;
-};
-
-inline TensorShape::TensorShape(UncheckedTensorMeta const& checked_fields) noexcept
-    : rank_{::fixy::mint_refined<::fixy::bounded_above<kMaxTensorNDim>>(checked_fields.ndim)} {
-    sizes_.set_lanes_(checked_fields.sizes);
-    strides_.set_lanes_(checked_fields.strides);
-}
-
-// The shape of the fields of a writer outside the process, or no shape when
-// the rank passes kMaxTensorNDim, a size or a stride below the rank passes
-// kMaxTensorDimExtent, or a lane past the rank is not zero.  The door tests
-// the rank first, and then each lane of the two blocks in one vector
-// compare: one load of each block, one mask of the lanes below the rank, and
-// one test of the lanes that break their claim.  So the check of outside
-// data costs a few cycles at its boundary.  O(1).
-[[nodiscard]] inline auto decode_tensor_shape(UncheckedTensorMeta const& fields) noexcept {
-    using Answer = ::fixy::Option<TensorShape>;
-    using Lanes = ::foundation::simd::vec<int64_t, kMaxTensorNDim>;
-    const uint8_t ndim = fields.ndim;
-    if (ndim > kMaxTensorNDim) return Answer{::fixy::none};
-    const Lanes sizes = ::foundation::simd::load<Lanes>(fields.sizes.view());
-    const Lanes strides = ::foundation::simd::load<Lanes>(fields.strides.view());
-    const auto below_rank = ::foundation::simd::prefix_mask<Lanes>(static_cast<int>(ndim));
-    const Lanes bound{kMaxTensorDimExtent};
-    const auto past_bound = (sizes > bound) | (strides > bound);
-    const auto not_zero = (sizes | strides) != Lanes{int64_t{0}};
-    const bool has_broken_lane = ::foundation::simd::any_of((past_bound & below_rank) | (not_zero & ~below_rank));
-    if (has_broken_lane) return Answer{::fixy::none};
-    return Answer::some(TensorShape{fields});
-}
-
-// The TensorMeta of the fields, with data_ptr as its data pointer, or no value
-// when a field breaks a claim of the type.  The claims are:
-//
-//   - the rank is at most kMaxTensorNDim
-//   - each size and each stride below the rank is at most kMaxTensorDimExtent
-//   - each lane past the rank holds zero, so equal descriptors write equal bytes
-//   - the element type, the device and the layout each name an enumerator
-//   - the device index is -1 for the host, or zero or more.  The door
-//     stores -1 for each index of the host (normalize_device_index)
-//   - the gradient byte is 0 or 1, because a bool with another byte is
-//     undefined behaviour to read
-//   - no reserved bit of the flags is set.
-//
-// The storage generation of the TensorMeta stays zero, because a writer
-// outside the process gives no generation.  Linear in kMaxTensorNDim.
-[[nodiscard]] inline ::fixy::Option<TensorMeta> decode_tensor_meta(UncheckedTensorMeta const& fields,
-                                                                   ::fixy::Option<TensorDataKey> data_ptr) noexcept {
-    CRUCIBLE_LET_ELSE(shape, decode_tensor_shape(fields), ::fixy::none);
-    TensorMeta meta{};
-    meta.set_shape(std::move(shape));
-
-    // ScalarType and DeviceType are sparse, and a switch over the element
-    // type ends the process for a value of no enumerator.  A device and a
-    // layout fold into the content hash of a node, so a value of no
-    // enumerator would change the identity of the node with no other sign.
-    // enum_from reads the enumerators by reflection, so a new enumerator
-    // needs no edit here.
-    ::fixy::Option<ScalarType> dtype = ::fixy::enum_from<ScalarType>(fields.dtype);
-    ::fixy::Option<DeviceType> device_type = ::fixy::enum_from<DeviceType>(fields.device_type);
-    ::fixy::Option<Layout> layout = ::fixy::enum_from<Layout>(fields.layout);
-    if (dtype.is_none() || device_type.is_none() || layout.is_none()) return ::fixy::none;
-    meta.dtype = std::move(dtype).value_or(ScalarType::Undefined);
-    meta.device_type = std::move(device_type).value_or(DeviceType::CPU);
-    meta.layout = std::move(layout).value_or(Layout::Strided);
-
-    const bool has_reserved_flag = (fields.flags & ~meta_flags::KNOWN_BITS) != 0;
-    if (fields.device_idx < -1 || fields.requires_grad > 1 || has_reserved_flag) return ::fixy::none;
-    // The record keeps one index for the host, so each stored device is the
-    // device that device_of gives.
-    meta.device_idx = normalize_device_index(meta.device_type, fields.device_idx);
-    meta.requires_grad = fields.requires_grad == 1;
-    meta.set_flags(fields.flags);
-
-    meta.data_ptr = data_ptr;
-    meta.output_nr = fields.output_nr;
-    meta.storage_offset = fields.storage_offset;
-    meta.version = fields.version;
-    meta.storage_nbytes = fields.storage_nbytes;
-    meta.grad_fn_hash = grad_fn_hash(fields.grad_fn_hash);
-    return ::fixy::Option<TensorMeta>::some(meta);
-}
 
 // The element type of a dtype, for each dtype that has a C++ type of the same
 // bits: the dtype of T, or Undefined.  A storage format of the base has the

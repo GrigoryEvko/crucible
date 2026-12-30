@@ -6,7 +6,7 @@
 // which refuses a rank past kMaxTensorNDim, a lane past kMaxTensorDimExtent
 // and a lane past the rank that is not zero.
 
-#include <crucible/TensorMeta.h>
+#include <crucible/TensorFields.h>
 
 int main() {
     crucible::UncheckedTensorMeta fields{};

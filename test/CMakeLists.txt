@@ -3214,12 +3214,22 @@ crucible_neg_compile_test(neg_tensor_shape_raw_views
 crucible_neg_compile_test(neg_tensor_shape_construct
   "error: .constexpr crucible::TensorShape::TensorShape\\(crucible::TensorSizes, crucible::TensorStrides\\). is private within this context"
   "crucible/TensorMeta\\.h:[0-9]+:[0-9]+: note: declared private here")
+# The conversions of a descriptor at the border of the process pair their fields by
+# name, so a field that one side forgets stops the build.
+crucible_neg_compile_test(neg_tensor_fields_new_field_of_a_descriptor
+  "non-constant condition for static assertion"
+  "error: .__builtin_unreachable\\(\\). is not a constant expression"
+  "the field WiderMeta::is_sparse has no partner")
+crucible_neg_compile_test(neg_trace_record_new_field_of_a_descriptor
+  "non-constant condition for static assertion"
+  "error: .__builtin_unreachable\\(\\). is not a constant expression"
+  "the field WiderFields::is_sparse has no partner")
 # decode_tensor_shape is the door of the fields of a writer outside the
 # process.  The constructor of a shape from such fields and the write of a
 # whole block take what the door checked, so each is private.
 crucible_neg_compile_test(neg_tensor_shape_from_unchecked_fields
   "error: .crucible::TensorShape::TensorShape\\(const crucible::UncheckedTensorMeta&\\). is private within this context"
-  "crucible/TensorMeta\\.h:[0-9]+:[0-9]+: note: declared private here")
+  "crucible/TensorFields\\.h:[0-9]+:[0-9]+: note: declared private here")
 crucible_neg_compile_test(neg_tensor_dim_array_set_lanes
   "error: .constexpr void crucible::TensorDimArray::set_lanes_\\(const foundation::core::FixedArray<long int, 8>&\\). is private within this context"
   "crucible/TensorMeta\\.h:[0-9]+:[0-9]+: note: declared private here")
@@ -6042,6 +6052,13 @@ crucible_neg_compile_test(neg_vessel_typed_meta_wrong_tag
 crucible_neg_compile_test(neg_vessel_meta_records_are_not_tensor_meta
     "no matching function for call to .raw_grad_fn_hash\\(const CrucibleMeta&\\)."
     "neg_vessel_meta_records_are_not_tensor_meta.cpp:22")
+
+# The records of a C caller pair with the fields of a descriptor by name, so a field
+# that one side forgets stops the build.
+crucible_neg_compile_test(neg_vessel_record_forgets_a_field
+    "non-constant condition for static assertion"
+    "error: .__builtin_unreachable\\(\\). is not a constant expression"
+    "the field WiderRecord::is_sparse has no partner")
 
 # A field of a class of the C header has no initializer, so each object of it
 # must have one.

@@ -19,9 +19,8 @@
 //     uint16 tags of the scalar values (ScalarType2), two bits for each,
 //     four zero bytes
 //
-//   Metadata records, 176 bytes each, at the offsets of the tensor metadata
-//   struct.  Each record goes through decode_tensor_meta, the checked door of
-//   that struct.
+//   Metadata records, 176 bytes each, the image of a TraceMetaRecord.  Each
+//   record goes through decode_tensor_meta, the checked door of TensorMeta.
 //
 //   The tails of the ops (crucible/ScalarTail.h), after the metadata records:
 //     uint32   tail count, at most the op count
@@ -70,6 +69,7 @@
 
 #include <crucible/MerkleDag.h>
 #include <crucible/SchemaTable.h>
+#include <crucible/TensorFields.h>
 #include <crucible/TensorMeta.h>
 #include <crucible/TraceRing.h>
 #include <crucible/ValidatedOp.h>
@@ -252,15 +252,81 @@ inline constexpr uint32_t TRACE_FORMAT_VERSION = 11;
 inline constexpr uint64_t TRACE_TAIL_BYTES = sizeof(ScalarTail);
 inline constexpr uint64_t TRACE_TAIL_COUNT_BYTES = sizeof(uint32_t);
 
+// One metadata record, as its image of the Protocol family: each field in the order of
+// the declarations, the low byte first.  The fields pair by name with the fields of an
+// UncheckedTensorMeta (foundation/core/FieldPairs.h).  So a field that a person adds to
+// a descriptor stops the build until the record has it, and a field that the record
+// gets changes the format, which needs a new TRACE_FORMAT_VERSION.
+struct[[= ::fixy::derive_protocol{}]] TraceMetaRecord {
+    ::fixy::FixedArray<int64_t, kMaxTensorNDim> sizes{};
+    ::fixy::FixedArray<int64_t, kMaxTensorNDim> strides{};
+    uint64_t address = 0;  // a word of TraceMetaProcessWords
+    uint8_t ndim = 0;
+    int8_t dtype = 0;
+    int8_t device_type = 0;
+    int8_t device_idx = 0;
+    int8_t layout = 0;
+    uint8_t requires_grad = 0;
+    uint8_t flags = 0;
+    uint8_t output_nr = 0;
+    int64_t storage_offset = 0;
+    uint32_t version = 0;
+    uint32_t generation = 0;  // a word of TraceMetaProcessWords
+    uint64_t storage_nbytes = 0;
+    uint64_t grad_fn_hash = 0;
+};
+
+// The words of a record for the address of the data and for the generation of the
+// storage.  Each of the two has a meaning only in the process of the writer, so the
+// writer writes zero, and the loader takes them and reads neither.  Two exports of one
+// computation in two runs then give the same bytes.
+struct TraceMetaProcessWords {
+    uint64_t address = 0;
+    uint32_t generation = 0;
+};
+
+// One metadata record of the first version (the first format).  It has 32 bits for the
+// size of the storage and no word for a generation.
+struct[[= ::fixy::derive_protocol{}]] FirstTraceMetaRecord {
+    ::fixy::FixedArray<int64_t, kMaxTensorNDim> sizes{};
+    ::fixy::FixedArray<int64_t, kMaxTensorNDim> strides{};
+    uint64_t address = 0;  // a word of FirstTraceMetaProcessWords
+    uint8_t ndim = 0;
+    int8_t dtype = 0;
+    int8_t device_type = 0;
+    int8_t device_idx = 0;
+    int8_t layout = 0;
+    uint8_t requires_grad = 0;
+    uint8_t flags = 0;
+    uint8_t output_nr = 0;
+    int64_t storage_offset = 0;
+    uint32_t version = 0;
+    uint32_t storage_nbytes = 0;
+    uint64_t grad_fn_hash = 0;
+};
+struct FirstTraceMetaProcessWords {
+    uint64_t address = 0;
+};
+
+// The rule of the pairs of a record.  The hash of the grad_fn is a local part of the
+// fields, and a record holds it.  The storage size of the first version grows to 64 bits.
+struct TraceMetaRule {
+    using left_out = ::foundation::core::LeftOut<^^UncheckedTensorMeta::pad0>;
+
+    [[nodiscard]] constexpr uint64_t operator()(uint32_t bytes, std::type_identity<uint64_t> /*to*/) const noexcept {
+        return bytes;
+    }
+};
+
 // The length of each metadata record.  A count whose records would not fit
 // in the bytes that remain is refused before any array is sized from it.
-inline constexpr uint64_t TRACE_META_BYTES = sizeof(TensorMeta);
+inline constexpr uint64_t TRACE_META_BYTES = ::fixy::encoded_size_v<TraceMetaRecord>;
 
 // The first version of the format, and the lengths of its op records and its
 // metadata records (the first format).
 inline constexpr uint32_t TRACE_FORMAT_FIRST_VERSION = 1;
 inline constexpr std::size_t TRACE_FIRST_OP_BYTES = 80;
-inline constexpr std::size_t TRACE_FIRST_META_BYTES = 168;
+inline constexpr std::size_t TRACE_FIRST_META_BYTES = ::fixy::encoded_size_v<FirstTraceMetaRecord>;
 
 // The magic at the start of each trace file.
 inline constexpr ::fixy::FixedArray<std::byte, 4> TRACE_MAGIC{std::byte{'C'}, std::byte{'R'}, std::byte{'T'},
@@ -461,76 +527,42 @@ decode_trace_op_(::fixy::View<std::byte const, RecordBytes> op_record, std::size
 
 }  // namespace detail
 
-// Builds one metadata record from its bytes through decode_tensor_meta, the
-// checked door of TensorMeta.  A record whose bytes break a claim of its type
-// is refused.  Each field is read as the integer of its width, so the bool
-// is read as a byte.  The stored address is not read: it has no meaning in
-// this process, so the data pointer keeps its null value and a later use of
-// it fails loudly.
+namespace detail {
+
+// The descriptor of one metadata record of the type Record, whose process words have the
+// type ProcessWords.  The record goes through decode_tensor_meta, the checked door of
+// TensorMeta, and a record whose bytes break a claim of a descriptor is refused.  Each
+// field of a record is an integer, so each byte string is a record.  The process words
+// go nowhere: the data pointer keeps its null value, and a later use of it fails loudly.
+template <class Record, class ProcessWords>
 [[nodiscard]] inline ::fixy::Option<TensorMeta>
-decode_trace_meta(::fixy::View<std::byte const, sizeof(TensorMeta)> raw) noexcept {
-    using detail::read_record_field_;
-    using Lanes = ::fixy::FixedArray<int64_t, kMaxTensorNDim>;
-    UncheckedTensorMeta fields{};
-    fields.sizes = read_record_field_<Lanes, offsetof(TensorMeta, sizes)>(raw);
-    fields.strides = read_record_field_<Lanes, offsetof(TensorMeta, strides)>(raw);
-    fields.ndim = read_record_field_<uint8_t, offsetof(TensorMeta, ndim)>(raw);
-    fields.dtype = read_record_field_<int8_t, offsetof(TensorMeta, dtype)>(raw);
-    fields.device_type = read_record_field_<int8_t, offsetof(TensorMeta, device_type)>(raw);
-    fields.device_idx = read_record_field_<int8_t, offsetof(TensorMeta, device_idx)>(raw);
-    fields.layout = read_record_field_<int8_t, offsetof(TensorMeta, layout)>(raw);
-    fields.requires_grad = read_record_field_<uint8_t, offsetof(TensorMeta, requires_grad)>(raw);
-    fields.flags = read_record_field_<uint8_t, offsetof(TensorMeta, flags)>(raw);
-    fields.output_nr = read_record_field_<uint8_t, offsetof(TensorMeta, output_nr)>(raw);
-    fields.storage_offset = read_record_field_<int64_t, offsetof(TensorMeta, storage_offset)>(raw);
-    fields.version = read_record_field_<uint32_t, offsetof(TensorMeta, version)>(raw);
-    fields.storage_nbytes = read_record_field_<uint64_t, offsetof(TensorMeta, storage_nbytes)>(raw);
-    fields.grad_fn_hash = read_record_field_<uint64_t, offsetof(TensorMeta, grad_fn_hash)>(raw);
-    return decode_tensor_meta(fields, ::fixy::Option<TensorDataKey>{::fixy::none});
+decode_meta_image_(::fixy::View<std::byte const, ::fixy::encoded_size_v<Record>> raw) noexcept {
+    return ::fixy::decode<Record>(raw).match(
+        [](Record record) noexcept {
+            UncheckedTensorMeta fields{};
+            ProcessWords words{};
+            if (!::foundation::core::scatter_fields<TraceMetaRule>(record, fields, words))
+                return ::fixy::Option<TensorMeta>{::fixy::none};
+            return decode_tensor_meta(fields, ::fixy::Option<TensorDataKey>{::fixy::none});
+        },
+        [](::fixy::DecodeFault) noexcept { return ::fixy::Option<TensorMeta>{::fixy::none}; });
+}
+
+}  // namespace detail
+
+// The descriptor of one metadata record, or no value for a record whose bytes break a
+// claim of a descriptor.
+[[nodiscard]] inline ::fixy::Option<TensorMeta>
+decode_trace_meta(::fixy::View<std::byte const, TRACE_META_BYTES> raw) noexcept {
+    return detail::decode_meta_image_<TraceMetaRecord, TraceMetaProcessWords>(raw);
 }
 
 namespace detail {
 
-// The offsets of the fields of a metadata record of the first version (the
-// first format).  They are fixed numbers, so a change of the layout of
-// TensorMeta does not move them.
-inline constexpr std::size_t kFirstMetaSizesAt = 0;
-inline constexpr std::size_t kFirstMetaStridesAt = 64;
-inline constexpr std::size_t kFirstMetaNdimAt = 136;
-inline constexpr std::size_t kFirstMetaDtypeAt = 137;
-inline constexpr std::size_t kFirstMetaDeviceTypeAt = 138;
-inline constexpr std::size_t kFirstMetaDeviceIdxAt = 139;
-inline constexpr std::size_t kFirstMetaLayoutAt = 140;
-inline constexpr std::size_t kFirstMetaRequiresGradAt = 141;
-inline constexpr std::size_t kFirstMetaFlagsAt = 142;
-inline constexpr std::size_t kFirstMetaOutputNrAt = 143;
-inline constexpr std::size_t kFirstMetaStorageOffsetAt = 144;
-inline constexpr std::size_t kFirstMetaVersionAt = 152;
-inline constexpr std::size_t kFirstMetaStorageBytesAt = 156;
-inline constexpr std::size_t kFirstMetaGradFnHashAt = 160;
-
-// Builds one metadata record of the first version through decode_tensor_meta,
-// as decode_trace_meta builds a record of today.  The storage size has 32
-// bits there.
+// The descriptor of one metadata record of the first version, as decode_trace_meta.
 [[nodiscard]] inline ::fixy::Option<TensorMeta>
 decode_first_trace_meta_(::fixy::View<std::byte const, TRACE_FIRST_META_BYTES> raw) noexcept {
-    using Lanes = ::fixy::FixedArray<int64_t, kMaxTensorNDim>;
-    UncheckedTensorMeta fields{};
-    fields.sizes = read_record_field_<Lanes, kFirstMetaSizesAt>(raw);
-    fields.strides = read_record_field_<Lanes, kFirstMetaStridesAt>(raw);
-    fields.ndim = read_record_field_<uint8_t, kFirstMetaNdimAt>(raw);
-    fields.dtype = read_record_field_<int8_t, kFirstMetaDtypeAt>(raw);
-    fields.device_type = read_record_field_<int8_t, kFirstMetaDeviceTypeAt>(raw);
-    fields.device_idx = read_record_field_<int8_t, kFirstMetaDeviceIdxAt>(raw);
-    fields.layout = read_record_field_<int8_t, kFirstMetaLayoutAt>(raw);
-    fields.requires_grad = read_record_field_<uint8_t, kFirstMetaRequiresGradAt>(raw);
-    fields.flags = read_record_field_<uint8_t, kFirstMetaFlagsAt>(raw);
-    fields.output_nr = read_record_field_<uint8_t, kFirstMetaOutputNrAt>(raw);
-    fields.storage_offset = read_record_field_<int64_t, kFirstMetaStorageOffsetAt>(raw);
-    fields.version = read_record_field_<uint32_t, kFirstMetaVersionAt>(raw);
-    fields.storage_nbytes = read_record_field_<uint32_t, kFirstMetaStorageBytesAt>(raw);
-    fields.grad_fn_hash = read_record_field_<uint64_t, kFirstMetaGradFnHashAt>(raw);
-    return decode_tensor_meta(fields, ::fixy::Option<TensorDataKey>{::fixy::none});
+    return decode_meta_image_<FirstTraceMetaRecord, FirstTraceMetaProcessWords>(raw);
 }
 
 // One metadata record of the format of MetaBytes: of today, or of the first
@@ -1159,13 +1191,6 @@ inline void write_record_field_(::fixy::ViewMut<std::byte, Brand, RecordBytes>& 
     });
 }
 
-// The lanes of a block of sizes or strides, as the array that a record holds.
-[[nodiscard]] inline ::fixy::FixedArray<int64_t, kMaxTensorNDim> record_lanes_(TensorDimArray const& block) noexcept {
-    ::fixy::FixedArray<int64_t, kMaxTensorNDim> lanes{};
-    lanes.copy_from(block.lanes());
-    return lanes;
-}
-
 }  // namespace detail
 
 // The header of a trace of num_ops ops and num_metas metadata records.
@@ -1201,31 +1226,13 @@ encode_trace_op(TraceOpRecord const& record) noexcept {
     });
 }
 
-// The bytes of one metadata record, at the offsets of TensorMeta.  The data
-// pointer is an address of this process, so the record holds zero there, as
-// the image of Serialize.h does, and decode_trace_meta does not read it.  The
-// bytes of the pad hold zero too.  So two exports of one computation in two
-// runs give the same bytes.
+// The bytes of one metadata record: the image of its TraceMetaRecord.
 [[nodiscard]] inline ::fixy::FixedArray<std::byte, TRACE_META_BYTES>
 encode_trace_meta(TensorMeta const& meta) noexcept {
-    using detail::record_lanes_;
-    using detail::write_record_field_;
-    return ::fixy::build_fixed_array<std::byte, TRACE_META_BYTES>([&meta](auto run) noexcept {
-        write_record_field_<offsetof(TensorMeta, sizes)>(run, record_lanes_(meta.sizes));
-        write_record_field_<offsetof(TensorMeta, strides)>(run, record_lanes_(meta.strides));
-        write_record_field_<offsetof(TensorMeta, ndim)>(run, meta.ndim.count());
-        write_record_field_<offsetof(TensorMeta, dtype)>(run, std::to_underlying(meta.dtype));
-        write_record_field_<offsetof(TensorMeta, device_type)>(run, std::to_underlying(meta.device_type));
-        write_record_field_<offsetof(TensorMeta, device_idx)>(run, meta.device_idx);
-        write_record_field_<offsetof(TensorMeta, layout)>(run, std::to_underlying(meta.layout));
-        write_record_field_<offsetof(TensorMeta, requires_grad)>(run, static_cast<uint8_t>(meta.requires_grad ? 1 : 0));
-        write_record_field_<offsetof(TensorMeta, flags)>(run, meta.flags.bits());
-        write_record_field_<offsetof(TensorMeta, output_nr)>(run, meta.output_nr);
-        write_record_field_<offsetof(TensorMeta, storage_offset)>(run, meta.storage_offset);
-        write_record_field_<offsetof(TensorMeta, version)>(run, meta.version);
-        write_record_field_<offsetof(TensorMeta, storage_nbytes)>(run, meta.storage_nbytes);
-        write_record_field_<offsetof(TensorMeta, grad_fn_hash)>(run, meta.grad_fn_hash.value());
-    });
+    const TraceMetaRecord record =
+        ::foundation::core::gather_fields<TraceMetaRecord, TraceMetaRule>(fields_of(meta), TraceMetaProcessWords{});
+    return ::fixy::build_fixed_array<std::byte, TRACE_META_BYTES>(
+        [&record](auto run) noexcept { ::fixy::encode(record, std::move(run)); });
 }
 
 // The bytes of the tail record of the op at op_index: the bytes of the tail,

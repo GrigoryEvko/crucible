@@ -7283,8 +7283,12 @@ foundation_neg_compile_test(neg_core_field_pairs_name_in_two_sources
 foundation_neg_compile_test(neg_core_field_pairs_mark_on_a_paired_field
   "non-constant condition for static assertion"
   "error: .__builtin_unreachable\\(\\). is not a constant expression"
-  "the field OpImage::is_view has the mark local_part or pad_part, and it has a partner"
-  "the field Op::is_view has a partner with the mark local_part or pad_part, so its value would be lost")
+  "the field OpImage::is_view has the mark local_part or pad_part or is in left_out, and it has a partner"
+  "the field Op::is_view has a partner with the mark local_part or pad_part or in left_out, so its value would be lost")
+foundation_neg_compile_test(neg_core_field_pairs_local_part_past_left_out
+  "non-constant condition for static assertion"
+  "error: .__builtin_unreachable\\(\\). is not a constant expression"
+  "the field Handle::owner has no partner")
 foundation_neg_compile_test(neg_core_field_pairs_private_field
   "non-constant condition for static assertion"
   "error: .__builtin_unreachable\\(\\). is not a constant expression"

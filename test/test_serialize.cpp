@@ -487,6 +487,8 @@ static void check_descriptor_images_agree() {
     fields.storage_offset = meta.storage_offset;
     fields.version = meta.version;
     fields.storage_nbytes = meta.storage_nbytes;
+    fields.grad_fn_hash = crucible::raw_grad_fn_hash(meta);
+    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::equal(crucible::fields_of(meta), fields) && "each field has its word");
     // The local parts of the fields have no place in the image.
     fields.pad0 = 0xFFFFFFFFu;
     fields.grad_fn_hash = 0x5EED;

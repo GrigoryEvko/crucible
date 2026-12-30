@@ -15,6 +15,7 @@
 // (test_vessel_api_typed).
 
 #include <crucible/Serialize.h>
+#include <crucible/TensorFields.h>
 #include <crucible/TensorMeta.h>
 #include <crucible/TraceLoader.h>
 #include <fixy/Core.h>
@@ -120,16 +121,15 @@ using TraceRecord = ::fixy::FixedArray<std::byte, ::crucible::TRACE_META_BYTES>;
 using FirstTraceRecord = ::fixy::FixedArray<std::byte, ::crucible::TRACE_FIRST_META_BYTES>;
 
 [[nodiscard]] FirstTraceRecord first_trace_record_of(UncheckedTensorMeta const& fields) noexcept {
-    namespace detail = ::crucible::detail;
-    using detail::write_record_field_;
+    using ::crucible::detail::write_record_field_;
     return ::fixy::build_fixed_array<std::byte, ::crucible::TRACE_FIRST_META_BYTES>([&fields](auto run) noexcept {
-        write_record_field_<detail::kFirstMetaSizesAt>(run, fields.sizes);
-        write_record_field_<detail::kFirstMetaStridesAt>(run, fields.strides);
-        write_record_field_<detail::kFirstMetaNdimAt>(run, fields.ndim);
-        write_record_field_<detail::kFirstMetaDtypeAt>(run, fields.dtype);
-        write_record_field_<detail::kFirstMetaDeviceTypeAt>(run, fields.device_type);
-        write_record_field_<detail::kFirstMetaDeviceIdxAt>(run, fields.device_idx);
-        write_record_field_<detail::kFirstMetaLayoutAt>(run, fields.layout);
+        write_record_field_<0>(run, fields.sizes);
+        write_record_field_<64>(run, fields.strides);
+        write_record_field_<136>(run, fields.ndim);
+        write_record_field_<137>(run, fields.dtype);
+        write_record_field_<138>(run, fields.device_type);
+        write_record_field_<139>(run, fields.device_idx);
+        write_record_field_<140>(run, fields.layout);
     });
 }
 
