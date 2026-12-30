@@ -8,13 +8,14 @@
 // either end of the window.  An empty window writes nothing.  A View of
 // std::byte over the block, and the run of a build of a FixedArray, take the
 // same clear.  The end of a Box of a record that holds a secret clears its
-// block before the block goes back.
+// block before the block goes back, also when the record holds a sum.
 
 #include <foundation/core/Region.h>
 
 #include <foundation/AlignedBytes.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/core/Array.h>
+#include <foundation/core/Choice.h>
 #include <foundation/core/Convert.h>
 #include <foundation/core/Ref.h>
 #include <foundation/effects/Effect.h>
@@ -134,10 +135,40 @@ private:
     return core::HoldsSecret<SecretWords> && sum == 64 * 65 / 2 ? 0 : 50;
 }
 
+// A record that holds a secret and a sum.  The clear of its ended block writes over the tag
+// of the sum, where no sum lives any more.
+struct SecretWithChoice final {
+    SecretWords words;
+    core::Option<std::uint64_t> choice{};
+};
+
+[[nodiscard]] int check_secret_choices() noexcept {
+    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    auto const record_at = [](std::size_t position) noexcept {
+        std::uint64_t const word = position + 1;
+        return SecretWithChoice{.words = SecretWords{word, ~word}, .choice = core::some(word)};
+    };
+    std::uint64_t sum = 0;
+    auto const add_choice = [&sum](SecretWithChoice const& record) noexcept {
+        sum += record.choice.match([](std::uint64_t word) noexcept { return word; },
+                                   []() noexcept { return std::uint64_t{0}; });
+    };
+    for (std::size_t round = 0; round < 64; ++round) {
+        core::Box<SecretWithChoice> const box = core::mint_box<SecretWithChoice>(alloc, record_at(round));
+        add_choice(*box);
+    }
+    core::HeapArray<SecretWithChoice> const run = core::mint_heap_array_with<SecretWithChoice>(
+        alloc, core::HeapCount<SecretWithChoice>::constant<9>(), record_at);
+    for (SecretWithChoice const& record : run.view())
+        add_choice(record);
+    return core::HoldsSecret<SecretWithChoice> && sum == 64 * 65 / 2 + 9 * 10 / 2 ? 0 : 60;
+}
+
 }  // namespace
 
 int main() {
     if (int const rc = check_each_window(); rc != 0) return rc;
     if (int const rc = check_secret_boxes(); rc != 0) return rc;
+    if (int const rc = check_secret_choices(); rc != 0) return rc;
     return check_build_run();
 }

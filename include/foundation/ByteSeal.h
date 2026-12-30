@@ -45,13 +45,14 @@ struct closed_tag final {};
 // header that declares the enumeration.
 struct open_values final {};
 
-// The mark of a function of the base that frees the storage of an object
-// that ended, such as heap_release_ of foundation/core/Heap.h.  A pointer to
-// void that can write is a view of the bytes of the object that it points
-// into, and the quarantine plugin refuses such a view of a type that holds a
-// closed tag (utils/tools/quarantine/library.cpp, the byte views).  The
+// The mark of a function of the base that frees or clears the storage of an
+// object that ended, such as heap_release_ of foundation/core/Heap.h.  A
+// pointer to void that can write is a view of the bytes of the object that it
+// points into, and the quarantine plugin refuses such a view of a type that
+// holds a closed tag (utils/tools/quarantine/library.cpp, the byte views).  The
 // plugin reads each argument of a call of a marked function as an argument
-// of an operator delete, which writes no byte of the object.  The plugin
+// of an operator delete: the object ended before the call, so no code reads a
+// tag that the function writes.  The plugin
 // reads the mark only on a declaration in a base file.
 struct free_door final {};
 

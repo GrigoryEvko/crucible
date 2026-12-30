@@ -716,6 +716,14 @@ try_take_zeroed_storage_(PlaceRight<typename Facts::place> const& /*right*/, typ
     return StorageTake<Facts>{as_storage_of_<Facts>(storage)};
 }
 
+// Writes zero to the bytes of a block whose objects ended, with the kept clear of
+// foundation/core/Zeroize.h.  No object lives there, so a zero over the tag of a sum is
+// no value of that sum.  So the door carries the mark free_door, as each give does, and
+// an owner can hold a type with a secret and a sum.
+[[= ::foundation::core::free_door{}]] CRUCIBLE_INLINE void clear_free_bytes_(void* storage, ByteCount bytes) noexcept {
+    zeroize_storage_(storage, bytes.raw());
+}
+
 // Clears each byte of the storage of an ended object whose type holds a secret
 // (HoldsSecret of foundation/core/Zeroize.h), and compiles to nothing for each
 // other type.  An owner that ends its object and keeps the storage calls it, so no
@@ -723,7 +731,7 @@ try_take_zeroed_storage_(PlaceRight<typename Facts::place> const& /*right*/, typ
 template <ConstantStorage Facts>
 CRUCIBLE_INLINE void clear_ended_(typename Facts::element* first) noexcept {
     if constexpr (Facts::holds_secret) {
-        zeroize_storage_(static_cast<void*>(first), Facts::layout.bytes().raw());
+        clear_free_bytes_(static_cast<void*>(first), Facts::layout.bytes());
     }
 }
 
@@ -842,7 +850,7 @@ class OwnerBlocks final : ::foundation::NoObject<OwnerBlocks> {
         unpoison_slots_(block.first, block.count.raw());
         ByteCount const bytes = Facts::bytes_of(block.count);
         if constexpr (Facts::holds_secret) {
-            zeroize_storage_(static_cast<void*>(block.first), bytes.raw());
+            clear_free_bytes_(static_cast<void*>(block.first), bytes);
         }
         StorageDoor::give_bytes_(static_cast<void*>(block.first), bytes);
     }
