@@ -147,6 +147,16 @@ static_assert(detail::ByteFillElement<std::uint8_t> && detail::ByteFillElement<c
 static_assert(detail::ByteFillElement<Shade> && detail::ByteFillElement<std::byte> && detail::ByteFillElement<Tint>);
 static_assert(!detail::ByteFillElement<std::uint16_t> && !detail::ByteFillElement<Record>);
 static_assert(!detail::ByteFillElement<Halves> && !detail::ByteFillElement<Empty>);
+// fill writes the units of a class whose parts have different sizes.  A class of words,
+// a class of at most eight bytes and a scalar keep the loop of the value.
+struct ThreeWords {
+    std::uint64_t first = 0;
+    std::uint64_t second = 0;
+    std::uint64_t third = 0;
+};
+static_assert(detail::UnitFilledElement<Record> && !detail::UnitFilledElement<ThreeWords>);
+static_assert(!detail::UnitFilledElement<Tint> && !detail::UnitFilledElement<Empty>);
+static_assert(!detail::UnitFilledElement<std::uint64_t> && !detail::UnitFilledElement<View<int>>);
 template <class Dst, class Value, class Fact>
 constexpr bool fill_takes_fact =
     requires(Dst dst, Value const& value, Fact fact) { fill(std::move(dst), value, fact); };

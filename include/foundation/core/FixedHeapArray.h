@@ -197,15 +197,11 @@ public:
     using element_type = T;
 
     // N copies of fill in new storage at the alignment Align, with the key
-    // that only HeapArrayDoor builds.  Only the mint holds the key.  The loop
-    // runs a cursor to the end of the storage, as the loops of a HeapArray do.
+    // that only HeapArrayDoor builds.  Only the mint holds the key.
     // Complexity: one allocation and N copies.
     FixedHeapArray(detail::HeapArrayKey const& /*key*/, Right const& right, T const& fill) noexcept {
         T* const first = detail::take_storage_<typename State::facts>(right);
-        T* const end = first + N;
-        for (T* slot = first; slot != end; ++slot) {
-            ::new(static_cast<void*>(slot)) T(fill);
-        }
+        detail::build_copies_(first, N, fill);
         this->state_ = State{first};
     }
 

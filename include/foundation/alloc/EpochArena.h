@@ -498,9 +498,7 @@ private:
         if (first == nullptr) [[unlikely]] {
             return core::err(full_(count, sizeof(T)));
         }
-        for (std::size_t position = 0; position != count; ++position) {
-            ::new(static_cast<void*>(first + position)) T(fill);
-        }
+        core::detail::build_copies_(first, count, fill);
         return EpochCoreDoor::built_run_<T, Brand>(first, count);
     }
 

@@ -2754,9 +2754,7 @@ public:
 
     // A copy of fill in each element of fresh storage at the alignment Align,
     // with the key that only HeapArrayDoor builds.  Fresh storage of no
-    // element gives the empty array.  The loop runs a cursor to the end of
-    // the storage, as the loop of the BuildEach constructor does.
-    // Complexity: O(count) copies.
+    // element gives the empty array.  Complexity: O(count) copies.
     [[nodiscard]] explicit HeapArray(detail::HeapArrayKey const& /*key*/, FreshHeapElements<T, Align, Place> fresh,
                                      T const& fill) noexcept
         requires std::is_nothrow_copy_constructible_v<T>
@@ -2766,10 +2764,7 @@ public:
             return;
         }
         T* const first = std::move(fresh).take_storage();
-        T* const end = first + count;
-        for (T* slot = first; slot != end; ++slot) {
-            ::new(static_cast<void*>(slot)) T(fill);
-        }
+        detail::build_copies_(first, count, fill);
         this->state_ = State{first, count};
     }
 

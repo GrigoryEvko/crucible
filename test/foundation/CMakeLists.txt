@@ -5134,6 +5134,7 @@ crucible_counted_heap_test(test_core_hole)
 # report of AddressSanitizer, and only a build with AddressSanitizer
 # registers them.
 foundation_test(test_core_bump_arena)
+foundation_test(test_core_class_fill)
 crucible_property_test(test_core_bump_arena)
 if(CMAKE_BUILD_TYPE STREQUAL "Debug" AND CRUCIBLE_SANITIZE)
   foundation_test(test_core_bump_arena_poison)

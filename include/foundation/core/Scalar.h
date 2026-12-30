@@ -389,6 +389,36 @@ constexpr void visit_bases_([[maybe_unused]] T const& object, [[maybe_unused]] V
     return facts.stops.is_empty() && !facts.holds(ByteKind::unnamed_padding);
 }
 
+// The bytes of each scalar part of the type, or 0 when two parts have different sizes.
+// size is the answer for the parts before the type, and kNoPart stands before the first
+// one.  A class with no part changes nothing.  Complexity: linear in the number of
+// subobject declarations that the walk reaches.
+inline constexpr std::size_t kNoPart = ~std::size_t{0};
+[[nodiscard]] consteval std::size_t size_of_parts_at(std::meta::info spelled, std::size_t size) {
+    std::meta::info const type = element_or_self_(spelled);
+    if (!std::meta::is_class_type(type)) {
+        std::size_t const own = std::meta::size_of(type);
+        return size == kNoPart || size == own ? own : 0;
+    }
+    std::meta::access_context const unchecked = std::meta::access_context::unchecked();
+    auto const bases = std::meta::bases_of(type, unchecked);
+    for (std::size_t index = 0; index < bases.size(); ++index) {
+        size = size_of_parts_at(std::meta::type_of(bases.data()[index]), size);
+    }
+    auto const members = std::meta::nonstatic_data_members_of(type, unchecked);
+    for (std::size_t index = 0; index < members.size(); ++index) {
+        size = size_of_parts_at(std::meta::type_of(members.data()[index]), size);
+    }
+    return size;
+}
+
+// True when the scalar parts of the type have one size, such as the parts of a class of
+// words.  A fill asks it, because GCC copies such a class with no wait (fill_units_ of
+// foundation/core/Region.h).
+[[nodiscard]] consteval bool has_parts_of_one_size_at(std::meta::info spelled) {
+    return size_of_parts_at(spelled, kNoPart) != 0;
+}
+
 // True when the clear of padding of GCC writes no bit of a value of the type
 // (__builtin_clear_padding, -ftrivial-auto-var-init=zero).  The walk follows the
 // rule of the compiler, which is no fact of the record:

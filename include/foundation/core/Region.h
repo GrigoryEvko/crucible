@@ -197,6 +197,7 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <new>
 #include <type_traits>
 #include <utility>
 
@@ -3629,12 +3630,112 @@ concept ByteFillElement = sizeof(T) == 1 && !std::is_empty_v<T> && DecodableFrom
 template <class T, ::foundation::os::StoreClass Store>
 concept FillStores = ByteFillElement<T> || Store == ::foundation::os::StoreClass::by_start_fact;
 
+// The unit in which a fill writes a class of Size bytes: a word of 8 bytes, or of 4
+// bytes when 8 does not divide the size.
+template <std::size_t Size>
+using FillUnit = std::conditional_t<Size % 8 == 0, std::uint64_t, std::uint32_t>;
+
+// The units of one element of Size bytes.
+template <std::size_t Size>
+struct FillImage final {
+    FillUnit<Size> units[Size / sizeof(FillUnit<Size>)]{};
+};
+
+// A class that a fill writes by its units (fill_units_): its scalar parts have different
+// sizes.  Its bytes are its value or a borrow, and it has no unnamed padding, so each
+// bit of a unit is a bit of the value.  A class of at most 8 bytes is one word, which a
+// loop of the value holds in a register.  The limit bounds the stores of one element.
+template <class T>
+concept UnitFilledElement = std::is_class_v<T> && ByteCopyElement<T> && sizeof(T) > 8 && sizeof(T) <= 256
+                         && sizeof(T) % 4 == 0 && !has_parts_of_one_size_at(^^T);
+
 inline namespace CRUCIBLE_SIMD_TARGET {
+
+// The fill of a run by the units of an element, as one body for each size.  The loop
+// runs a cursor to the end of the storage, so GCC bounds each write by the storage of
+// an allocation door.  With an index loop, -Wstringop-overflow at -O3 sees a write past
+// the storage on a path that does not run.  Complexity: O(count).
+template <std::size_t Size>
+[[gnu::noinline]] void fill_units_out_(unsigned char* first, std::size_t count, FillImage<Size> image) noexcept {
+    constexpr std::size_t kWidth = sizeof(FillUnit<Size>);
+    [first, count, &image]<std::size_t... At>(std::index_sequence<At...> /*places*/) noexcept {
+        unsigned char* const end = first + count * Size;
+        for (unsigned char* element = first; element != end; element += Size) {
+            (::foundation::os::detail::store_unit_<kWidth>(element + At * kWidth, image.units[At]), ...);
+        }
+    }(std::make_index_sequence<Size / kWidth>{});
+}
+
+// Writes count copies of value from first, by the units of value.
+//
+// A loop that copies the class itself is slow for a class with members of different
+// widths.  GCC then builds the value again in the frame for each element, in the stores
+// of its members, and it reads the value back in wider loads.  A load takes its bytes
+// from one store only, so each such load waits until the stores are in the cache.  On an
+// EPYC 9754, a fill of a class of 24 bytes takes 39 ticks for each element that way, and
+// less than one tick with its units.
+//
+// The stores give each place a copy of value.  Such a class is an implicit-lifetime
+// type, so the storage of an allocation door holds its objects before the stores.
+//
+// A long run is one call, whose loop takes vectors.  The setup of such a loop takes
+// longer than a short run, so a short run stands in the caller with a plain loop.  There
+// the units of a value that GCC knows are constants.  A value that GCC does not know
+// stands in memory, and a copy of the class takes fewer stores than its units.
+// Complexity: O(count).
+template <class T, std::size_t... At>
+CRUCIBLE_INLINE void fill_units_(T* first, std::size_t count, T const& value,
+                                 std::index_sequence<At...> /*places*/) noexcept {
+    constexpr std::size_t kLongRun = 12;
+    constexpr std::size_t kWidth = sizeof(FillUnit<sizeof(T)>);
+    FillImage<sizeof(T)> const image = __builtin_bit_cast(FillImage<sizeof(T)>, value);
+    unsigned char* const bytes = ::foundation::os::detail::bytes_of_run_(first);
+    if (count >= kLongRun) {
+        detail::fill_units_out_<sizeof(T)>(bytes, count, image);
+    } else if ((::foundation::os::detail::is_known_bits_(image.units[At]) && ...)) {
+        unsigned char* const end = bytes + count * sizeof(T);
+#pragma GCC novector
+        for (unsigned char* element = bytes; element != end; element += sizeof(T)) {
+            (::foundation::os::detail::store_unit_<kWidth>(element + At * kWidth, image.units[At]), ...);
+        }
+    } else {
+        T* const end = first + count;
+#pragma GCC novector
+        for (T* slot = first; slot != end; ++slot) {
+            ::new(static_cast<void*>(slot)) T(value);
+        }
+    }
+}
+template <class T>
+CRUCIBLE_INLINE void fill_units_(T* first, std::size_t count, T const& value) noexcept {
+    detail::fill_units_(first, count, value, std::make_index_sequence<sizeof(T) / sizeof(FillUnit<sizeof(T)>)>{});
+}
+
+// Builds count copies of value in storage of an allocation door that holds no object
+// yet: the fill of HeapArray, FixedHeapArray, BumpArena and EpochArena.  The loop runs a
+// cursor for the reason of fill_units_out_.  Complexity: O(count) copies.
+template <class T>
+CRUCIBLE_INLINE void build_copies_(T* first, std::size_t count, T const& value) noexcept {
+    if constexpr (UnitFilledElement<T>) {
+        detail::fill_units_(first, count, value);
+    } else {
+        T* const end = first + count;
+        for (T* slot = first; slot != end; ++slot) {
+            ::new(static_cast<void*>(slot)) T(value);
+        }
+    }
+}
 
 // The loop of a fill of a wider element, in the caller and as one body for each
 // type that is no WordRunElement.  Complexity: O(count).
 template <class T>
 CRUCIBLE_INLINE constexpr void fill_elements_(T* first, std::size_t count, T const& value) noexcept {
+    if constexpr (UnitFilledElement<T>) {
+        if !consteval {
+            detail::fill_units_(first, count, value);
+            return;
+        }
+    }
     for (std::size_t position = 0; position != count; ++position)
         first[position] = value;
 }

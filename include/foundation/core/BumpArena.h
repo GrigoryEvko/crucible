@@ -755,9 +755,7 @@ private:
             return ArenaRun<T, Brand>{};
         }
         T* const first = run_storage_<T>(right, count);
-        for (std::size_t position = 0; position != count; ++position) {
-            ::new(static_cast<void*>(first + position)) T(fill);
-        }
+        build_copies_(first, count, fill);
         return ArenaArrayDoor::built_run_<T, Brand>(first, count);
     }
 

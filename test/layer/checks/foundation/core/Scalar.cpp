@@ -330,6 +330,14 @@ static_assert(sizeof(WordsWithDoors) == 16);
 static_assert(DecodableFrom<WordsWithDoors, Words> && DecodableFrom<Words, WordsWithDoors>);
 static_assert(BitValid<WordsWithDoors> && FieldWalkable<WordsWithDoors> && EqualsByBytes<WordsWithDoors>);
 static_assert(decode<WordsWithDoors>(Words{3, 4}).value_or(WordsWithDoors{}).high == 4);
+// The walk of the sizes reads the elements of an array and the members of a base, and a
+// class with no part changes nothing.
+struct HalvesBesideWord : HalfWords {
+    std::uint64_t word = 0;
+};
+static_assert(has_parts_of_one_size_at(^^HalfWords) && has_parts_of_one_size_at(^^HalfWords[3]));
+static_assert(has_parts_of_one_size_at(^^double) && has_parts_of_one_size_at(^^WordsWithDoors));
+static_assert(!has_parts_of_one_size_at(^^HalvesBesideWord) && !has_parts_of_one_size_at(^^Padded));
 // A member whose own base is the same empty class cannot share the place of
 // the base of its class, so it starts at the offset 4, and the class holds
 // four bytes of padding.  The class is plain, and it is no source of a decode.
