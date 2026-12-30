@@ -12,9 +12,11 @@ namespace {
 
 // The sides are parameters, so the fixture builds no ring and no log.
 [[maybe_unused]] void make_a_thread(crucible::BackgroundThread::TraceRingSide& ring_side,
-                                    crucible::BackgroundThread::MetaLogSide& log_side) {
-    const crucible::BackgroundThread background{::foundation::effects::testing::test().alloc, ring_side, log_side,
-                                                crucible::BackgroundThread::Setup{}};
+                                    crucible::BackgroundThread::MetaLogSide& log_side,
+                                    crucible::TraceScratch::Backing scratch, ::fixy::TakeNote& note) {
+    const crucible::BackgroundThread background{
+        ::foundation::effects::testing::test().alloc, ring_side,          log_side,
+        crucible::BackgroundThread::Setup{},          std::move(scratch), note};
     static_cast<void>(background.works_built());
 }
 

@@ -98,14 +98,23 @@ static_assert(!__is_assignable(BackgroundThread&, BackgroundThread const&)
 // metadata log from its construction, so no constructor builds one with no
 // side, and the stages read the two with no test.  Its constructor takes the
 // key of the frame door and of the holder, so no code makes a thread with no
-// handle, and no code outside them builds a key.
+// handle, and no code outside them builds a key.  It also takes the memory of its
+// scratch and the note of its owner, so no code makes a thread whose refused memory
+// nobody hears of.
 static_assert(__is_constructible(BackgroundThread, BackgroundThreadKey const&, ::foundation::effects::Alloc,
                                  BackgroundThread::TraceRingSide&, BackgroundThread::MetaLogSide&,
-                                 BackgroundThread::Setup const&));
+                                 BackgroundThread::Setup const&, TraceScratch::Backing, ::fixy::TakeNote&));
 static_assert(!__is_constructible(BackgroundThread, BackgroundThreadKey const&, ::foundation::effects::Alloc,
-                                  BackgroundThread::Setup const&));
+                                  BackgroundThread::Setup const&, TraceScratch::Backing, ::fixy::TakeNote&));
 static_assert(!__is_constructible(BackgroundThread, ::foundation::effects::Alloc, BackgroundThread::TraceRingSide&,
-                                  BackgroundThread::MetaLogSide&, BackgroundThread::Setup const&));
+                                  BackgroundThread::MetaLogSide&, BackgroundThread::Setup const&, TraceScratch::Backing,
+                                  ::fixy::TakeNote&));
+static_assert(!__is_constructible(BackgroundThread, BackgroundThreadKey const&, ::foundation::effects::Alloc,
+                                  BackgroundThread::TraceRingSide&, BackgroundThread::MetaLogSide&,
+                                  BackgroundThread::Setup const&, ::fixy::TakeNote&));
+static_assert(!__is_constructible(BackgroundThread, BackgroundThreadKey const&, ::foundation::effects::Alloc,
+                                  BackgroundThread::TraceRingSide&, BackgroundThread::MetaLogSide&,
+                                  BackgroundThread::Setup const&, TraceScratch::Backing));
 static_assert(!__is_constructible(BackgroundThreadKey)
               && !__is_constructible(BackgroundThreadKey, BackgroundThreadKey const&)
               && !__is_trivially_copyable(BackgroundThreadKey));

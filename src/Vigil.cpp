@@ -32,18 +32,58 @@ template <class Start>
     return ::fixy::some(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::gettid>(startup));
 }
 
+// The refusal of a Vigil after a refused take of the heap.
+constexpr auto refuse_memory = [](::fixy::AllocError /*refused*/) noexcept { return VigilRefusal::no_memory; };
+constexpr auto refuse_pages = [](::foundation::os::Errno /*refused*/) noexcept { return VigilRefusal::no_memory; };
+
 }  // namespace
 
-Vigil::Vigil(Config cfg, ::fixy::InitLoadCtx const& startup, ::fixy::Option<WatchdogStart> watchdog,
-             OnRefusedStart on_refused_start) noexcept
+// Each build owns the part that it puts into its object, so no Box borrows a local of its
+// function.
+::fixy::Result<Vigil::Parts, VigilRefusal> Vigil::try_build_parts_(::fixy::InitLoadCtx const& startup,
+                                                                   ::fixy::ByteCount log_budget) noexcept {
+    ::foundation::effects::Alloc const alloc = startup.cap().alloc;
+    CRUCIBLE_TRY(slots, TraceRing::try_map_slots(alloc).map_err(refuse_pages));
+    auto build_ring = [&startup, mapped = std::move(slots)]() mutable noexcept {
+        return TraceRing{std::move(mapped), TraceRing::make_park_seed(startup)};
+    };
+    CRUCIBLE_TRY(ring, ::fixy::try_mint_box_built<TraceRing>(alloc, std::move(build_ring)).map_err(refuse_memory));
+    auto build_log = [alloc, log_budget]() noexcept { return MetaLog{alloc, ::fixy::WideStart::zero(), log_budget}; };
+    CRUCIBLE_TRY(log, ::fixy::try_mint_box_built<MetaLog>(alloc, std::move(build_log)).map_err(refuse_memory));
+    CRUCIBLE_TRY(scratch, BackgroundThread::try_back_scratch().map_err(refuse_pages));
+    return Parts{.ring = std::move(ring), .log = std::move(log), .scratch = std::move(scratch)};
+}
+
+Vigil::Parts Vigil::build_parts_(::fixy::InitLoadCtx const& startup, ::fixy::ByteCount log_budget) noexcept {
+    return try_build_parts_(startup, log_budget)
+        .expect("the host gives the memory of the trace ring, of the metadata log and of the scratch of a Vigil");
+}
+
+::fixy::Result<::fixy::Box<Vigil>, VigilRefusal> Vigil::build_boxed_(::fixy::InitLoadCtx const& startup,
+                                                                     Config&& config) noexcept {
+    CRUCIBLE_TRY(parts, try_build_parts_(startup, config.meta_log_budget));
+    // The start loads the host facts, as mint_vigil does.
+    static_cast<void>(::fixy::concurrent::ParallelismRule::load_host_facts(startup, config.host_profiles));
+    auto build_vigil = [&startup, &config, built = std::move(parts)]() mutable noexcept {
+        return Vigil{std::move(config), startup, std::move(built), ::fixy::Option<WatchdogStart>{::fixy::none},
+                     OnRefusal::keep_for_the_mint};
+    };
+    CRUCIBLE_TRY(vigil,
+                 ::fixy::try_mint_box_built<Vigil>(startup.cap().alloc, std::move(build_vigil)).map_err(refuse_memory));
+    ::fixy::Option<VigilRefusal> const refusal = vigil->refusal_();
+    for (VigilRefusal const refused : refusal)
+        return ::fixy::err(refused);
+    return vigil;
+}
+
+Vigil::Vigil(Config cfg, ::fixy::InitLoadCtx const& startup, Parts parts, ::fixy::Option<WatchdogStart> watchdog,
+             OnRefusal on_refusal) noexcept
     : VigilRecorder{*this, key_of_recorder(startup, watchdog)},
       cfg_(std::move(cfg)),
-      ring_{::fixy::concurrent::mint_held_spsc_split<TraceRing, VigilRingSides>(
-          startup.cap().alloc, startup.cap().alloc, TraceRing::make_park_seed(startup))},
-      meta_log_{::fixy::concurrent::mint_held_spsc_split<MetaLog, VigilLogSides>(
-          startup.cap().alloc, startup.cap().alloc, ::fixy::WideStart::zero(), cfg_.meta_log_budget)},
+      ring_{::fixy::concurrent::mint_held_spsc_split<TraceRing, VigilRingSides>(std::move(parts.ring))},
+      meta_log_{::fixy::concurrent::mint_held_spsc_split<MetaLog, VigilLogSides>(std::move(parts.log))},
       tx_log_{},
-      held_regions_{startup.cap().alloc},
+      held_regions_{startup.cap().alloc, refused_takes_},
       replay_{startup.cap().alloc, held_regions_, compute_numerics_hash(cfg_.numerics, cfg_.eager)},
       allocation_{startup.cap().alloc},
       region_ready_{BackgroundThread::RegionReadyCall::bind<&Vigil::on_region_ready>(*this)},
@@ -56,11 +96,19 @@ Vigil::Vigil(Config cfg, ::fixy::InitLoadCtx const& startup, ::fixy::Option<Watc
                                   .region_marks = ::fixy::some(::fixy::erase_brand(::fixy::to(region_marks_))),
                                   .limits = cfg_.limits},
           prepare_start_(startup, std::move(watchdog)),
-          BackgroundThread::PlanTarget{
-              .rank = cfg_.rank,
-              .world_size = cfg_.world_size,
-              .device_capability = ::fixy::mint_tagged<::fixy::tags::source::Meridian>(cfg_.device_capability)}} {
-    if (on_refused_start == OnRefusedStart::keep_for_the_mint) return;
+          BackgroundThread::PlanTarget{.rank = cfg_.rank,
+                                       .world_size = cfg_.world_size,
+                                       .device_capability =
+                                           ::fixy::mint_tagged<::fixy::tags::source::Meridian>(cfg_.device_capability)},
+          std::move(parts.scratch),
+          refused_takes_} {
+    if (on_refusal == OnRefusal::keep_for_the_mint) return;
+    for (::fixy::AllocError const refusal : refused_takes_.refusal()) {
+        ::fixy::fatal(
+            "the host refused the memory of a table of a Vigil with the error {}, and a Vigil in place cannot "
+            "give an error (mint_boxed_vigil gives it)",
+            ::fixy::enum_name_text(refusal));
+    }
     for (::foundation::os::Errno const refusal : bg_.start_refusal_) {
         ::fixy::fatal("the host refused a thread of the background pipeline with the error {}, and a Vigil in place "
                       "cannot give an error (mint_boxed_vigil gives it)",
@@ -70,6 +118,10 @@ Vigil::Vigil(Config cfg, ::fixy::InitLoadCtx const& startup, ::fixy::Option<Watc
 
 FoldableNumericsHash Vigil::prepare_start_(::fixy::InitLoadCtx const& startup,
                                            ::fixy::Option<WatchdogStart>&& watchdog) {
+    // A Vigil with a refused table ends in its mint, so it opens no store and starts no
+    // watchdog.
+    if (refused_takes_.refusal().is_some()) return compute_numerics_hash(cfg_.numerics, cfg_.eager);
+
     // No root gives no store.  The owner of the Vigil planned the root in its
     // root set, so the store opens the number of that root.  A root that does
     // not open gives no store, and the report tells the operator the reason.

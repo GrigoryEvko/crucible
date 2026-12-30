@@ -340,8 +340,10 @@ create_vigil(::fixy::InitLoadCtx const& init, crucible::EagerNumerics eager, Con
                                return ::fixy::err(CreateRefusal{.status = crucible::vessel::handle_code_of(refused)});
                            });
             },
-            [](::foundation::os::Errno /*refused*/) noexcept -> Created {
-                return ::fixy::err(CreateRefusal{.status = CRUCIBLE_HANDLE_NO_THREAD});
+            [](crucible::VigilRefusal refused) noexcept -> Created {
+                bool const is_thread = refused == crucible::VigilRefusal::no_thread;
+                return ::fixy::err(
+                    CreateRefusal{.status = is_thread ? CRUCIBLE_HANDLE_NO_THREAD : CRUCIBLE_HANDLE_NO_MEMORY});
             });
 }
 

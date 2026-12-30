@@ -255,6 +255,11 @@ private:
 template <class Proof, class Fields>
 class StageState {
 public:
+    // The fields of a stage have a default value, or they take the memory that the owner
+    // of the stage took from the host first.
+    StageState() noexcept : fields_{} {}
+    explicit StageState(TraceScratch::Backing&& backing) noexcept : fields_{std::move(backing)} {}
+
     [[nodiscard]] Fields& open(Proof const& /*stage*/) noexcept { return fields_; }
     [[nodiscard]] Fields const& read(Proof const& /*stage*/) const noexcept { return fields_; }
 
@@ -750,10 +755,12 @@ class UncompiledRegionQueue {
 public:
     // A queue that keeps the capacity newest regions, in entries that the
     // allocation capability allocates.  A capacity of zero keeps no region, and
-    // push then only counts.
+    // push then only counts.  The note keeps a refusal of the host, and the queue
+    // then has no entry.
     UncompiledRegionQueue(::foundation::effects::Alloc allocation,
-                          ::fixy::Quantity<::fixy::unit::Element, uint32_t> capacity) noexcept
-        : entries_{::fixy::mint_heap_array(allocation, ::fixy::HeapCount<Entry>::of_width(capacity.raw()), Entry{})} {}
+                          ::fixy::Quantity<::fixy::unit::Element, uint32_t> capacity, ::fixy::TakeNote& note) noexcept
+        : entries_{
+              ::fixy::mint_heap_array(allocation, ::fixy::HeapCount<Entry>::of_width(capacity.raw()), Entry{}, note)} {}
 
     // Adds the region, which the region store holds under key.  It gives the
     // push of the region, and the key of the region that the entry held
@@ -2526,8 +2533,20 @@ public:
     // joins the pipeline thread, so no stage reads a side after the end of its
     // split.  The Vigil holds ring_, meta_log_, region_ready_ and region_marks_
     // before bg_.
+    //
+    // The scratch is the memory of the arena of the build stage, which the caller
+    // took first (try_back_scratch).  The note keeps a refusal of the host to give
+    // the memory of a table.  After a refusal, each later table asks the host for
+    // nothing.  No pipeline can run on a thread with such a note.
     BackgroundThread(BackgroundThreadKey const& key, ::foundation::effects::Alloc allocation, TraceRingSide& ring_side,
-                     MetaLogSide& meta_log_side, Setup const& setup);
+                     MetaLogSide& meta_log_side, Setup const& setup, TraceScratch::Backing&& scratch,
+                     ::fixy::TakeNote& note);
+
+    // The memory of the scratch of one background thread, or the refusal of the host:
+    // about 1 GiB of address space, with 1 MiB of it committed.
+    [[nodiscard]] static ::fixy::Result<TraceScratch::Backing, ::foundation::os::Errno> try_back_scratch() noexcept {
+        return TraceScratch::try_back(::fixy::Quantity<::fixy::unit::Byte, size_t>{size_t{1} << 20});
+    }
     BackgroundThread(const BackgroundThread&) =
         delete("BackgroundThread owns the pipeline thread, and its Refs name the one consumer of each side");
     BackgroundThread& operator=(const BackgroundThread&) =
@@ -2795,19 +2814,21 @@ private:
     // The state of the build stage.  The build stage owns it: only a holder of
     // the proof of the build stage reaches it (build_state_).
     struct BuildState {
+        explicit BuildState(TraceScratch::Backing&& backing) noexcept : scratch{std::move(backing)} {}
+
         // The arena of the trace graph and its CSR arrays.  An epoch covers
         // one work item: the build stage ends it after it moves the parts of
-        // the region into the message.  The mint commits its first 1 MiB.  The
-        // constructor of BackgroundThread sets its retained limit
-        // (PipelineLimits::scratch_retained).
-        TraceScratch scratch{::fixy::Quantity<::fixy::unit::Byte, size_t>{size_t{1} << 20}};
+        // the region into the message.  The owner of the thread takes its memory
+        // first (try_back_scratch).  The constructor of BackgroundThread sets its
+        // retained limit (PipelineLimits::scratch_retained).
+        TraceScratch scratch;
 
         // The state of the trace build.
         TraceBuildState trace{};
     };
 
     // The state of the build stage (BuildState).
-    StageState<BuildStage, BuildState> build_{};
+    StageState<BuildStage, BuildState> build_;
 
     // The state of the build stage, for the holder of its proof.
     [[nodiscard]] BuildState& build_state_(BuildStage const& stage) noexcept { return build_.open(stage); }
@@ -3688,7 +3709,18 @@ auto with_background_thread(::foundation::effects::Alloc allocation, BackgroundT
     -> ::foundation::core::scope_result_t<
         Scope, std::invoke_result_t<Body&&, BackgroundThread const&, BackgroundThread::Stopped<Scope>>> {
     BackgroundThreadKey const key{};
-    BackgroundThread thread{key, allocation, ring_side, meta_log_side, setup};
+    ::fixy::TakeNote note{};
+    BackgroundThread thread{key,
+                            allocation,
+                            ring_side,
+                            meta_log_side,
+                            setup,
+                            BackgroundThread::try_back_scratch().expect(
+                                "the host gives the address space of the scratch of a background thread"),
+                            note};
+    for (::fixy::AllocError const refusal : note.refusal())
+        ::fixy::fatal("the host has no memory for the tables of a background thread: {}",
+                      ::fixy::enum_name_text(refusal));
     return ::foundation::linear::call_once(static_cast<Body&&>(body), static_cast<BackgroundThread const&>(thread),
                                            BackgroundThread::Stopped<Scope>{key, thread});
 }
@@ -3715,11 +3747,15 @@ class[[= ::foundation::transfer::not_shareable{}]] StartedBackgroundThread final
 
     // Makes the thread and starts its pipeline with the numerics and the device
     // of the target.  Each other member of the owner is complete, because the
-    // holder is the last one.
+    // holder is the last one.  The scratch is the memory of the build stage
+    // (try_back_scratch).  The note is the one of the owner.  When it holds a
+    // refusal, of a member of the owner or of a table of the thread, no pipeline
+    // starts.
     StartedBackgroundThread(::fixy::InitLoadCtx const& startup, ::foundation::effects::Alloc allocation,
                             BackgroundThread::TraceRingSide& ring_side, BackgroundThread::MetaLogSide& meta_log_side,
                             BackgroundThread::Setup const& setup, FoldableNumericsHash numerics,
-                            BackgroundThread::PlanTarget const& target);
+                            BackgroundThread::PlanTarget const& target, TraceScratch::Backing&& scratch,
+                            ::fixy::TakeNote& note);
 
 public:
     StartedBackgroundThread(StartedBackgroundThread const&) =

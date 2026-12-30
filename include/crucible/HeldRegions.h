@@ -177,6 +177,12 @@ public:
         : leases_{::foundation::core::mint_member_slot_map<Lease, LeaseSlots, LeaseMember>(
               allocation, ::fixy::Quantity<::fixy::unit::Element, uint32_t>{CAP})} {}
 
+    // The same table.  The note keeps a refusal of the host, and the table then
+    // holds no slot, so its owner must end.
+    HeldRegions(::foundation::effects::Alloc allocation, ::fixy::TakeNote& note) noexcept
+        : leases_{::foundation::core::mint_member_slot_map<Lease, LeaseSlots, LeaseMember>(
+              allocation, ::fixy::Quantity<::fixy::unit::Element, uint32_t>{CAP}, note)} {}
+
     HeldRegions(HeldRegions const&) = delete("the publish stage reads the cells at one address");
     HeldRegions& operator=(HeldRegions const&) = delete("the publish stage reads the cells at one address");
     HeldRegions(HeldRegions&&) = delete("the publish stage reads the cells at one address");

@@ -148,7 +148,15 @@ enum {
     // The host refused a thread of the background pipeline, such as with no
     // thread or no mapping left for the process, so crucible_create makes no
     // Vigil.  No thread of the refused Vigil runs, and a later create can work.
-    CRUCIBLE_HANDLE_NO_THREAD = 8
+    CRUCIBLE_HANDLE_NO_THREAD = 8,
+    // The host refused the memory of the ring, of the Vigil, of one of its tables or
+    // of the scratch of its build stage, such as at a limit of the address space or
+    // with no mapping left, so crucible_create makes no Vigil.  A later create can
+    // work.  The pages of the refused ring, 5 MiB, stay in a cache of the process for
+    // the next create.  Other refused memory ends the process: the address space of
+    // the metadata log, the store of a configured root, the probe of the host in the first create, and each
+    // take of a stage thread after its start (mint_boxed_vigil of crucible/Vigil.h).
+    CRUCIBLE_HANDLE_NO_MEMORY = 9
 };
 
 // Binary-compatible with crucible::TensorMeta (176 bytes).
@@ -303,8 +311,9 @@ typedef struct {
 // create on a second thread, while a Vigil of another thread lives, gives
 // WRONG_THREAD.  With CRUCIBLE_VIGIL_SLOTS live Vigils, the call gives FULL,
 // and so does a process whose free slots all retired.  A thread of the
-// background pipeline that the host refuses gives NO_THREAD.  The call returns
-// when each thread of the pipeline runs.
+// background pipeline that the host refuses gives NO_THREAD.  Refused memory gives
+// NO_MEMORY for the parts that the status names, and it ends the process for the
+// others.  The call returns when each thread of the pipeline runs.
 CRUCIBLE_VESSEL_API uint32_t crucible_create(uint32_t eager_numerics, const CrucibleConfiguration* configuration,
                                              CrucibleHandle* out) CRUCIBLE_VESSEL_NOEXCEPT;
 

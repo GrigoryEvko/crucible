@@ -451,6 +451,17 @@ crucible_test(test_vigil_record_count)
 crucible_test(test_vigil_entry_marks)
 # The start of a Vigil loads the host facts that its pipeline reads.
 crucible_test(test_vigil_loads_host_facts)
+# A host that refuses the memory of a Vigil.  The wrappers of the test stand before
+# the take of the heap that can refuse, its second request, and the two reserves of
+# pages.
+crucible_test(test_vigil_refused_memory)
+foreach(_door
+    _ZN10foundation4core6detail20heap_try_take_words_ENS1_12RawDoorWords5BytesENS2_9AlignmentE
+    _ZN10foundation4core6detail15heap_ask_again_ENS1_12RawDoorWords5BytesENS2_9AlignmentE
+    _ZN10foundation2os18reserve_read_writeENS_4core8QuantityINS1_4unit4ByteEmEENS0_16ReserveAlignmentE
+    _ZN10foundation2os7reserveENS_4core8QuantityINS1_4unit4ByteEmEENS0_16ReserveAlignmentE)
+  target_link_options(test_vigil_refused_memory PRIVATE "-Wl,--wrap=${_door}")
+endforeach()
 crucible_test(test_region_hash_wiring)
 crucible_test(test_build_address_reuse)
 crucible_test(test_op_record_stack)
@@ -2682,7 +2693,7 @@ crucible_neg_compile_test(neg_background_thread_stage_proof_of_another_stage
 # the result, and no object of static storage holds it.  The door owns its body.
 crucible_neg_compile_test(neg_background_thread_without_a_frame
   "no matching function for call to .crucible::BackgroundThread::BackgroundThread\\("
-  "candidate expects 5 arguments, 4 provided")
+  "candidate expects 7 arguments, 6 provided")
 crucible_neg_compile_test(neg_background_thread_key_built_outside_the_door
   "crucible::BackgroundThreadKey::BackgroundThreadKey\\(\\). is private within this context"
   "neg_background_thread_key_built_outside_the_door\\.cpp:10:[0-9]+: error:")
@@ -2741,7 +2752,7 @@ crucible_neg_compile_test(neg_started_background_thread_read_in_a_second_body
   "Two threads read it at the same time, and its type is not Shareable")
 crucible_neg_compile_test(neg_started_background_thread_outside_the_vigil
   "crucible::StartedBackgroundThread::StartedBackgroundThread\\(.* is private within this context"
-  "neg_started_background_thread_outside_the_vigil\\.cpp:22:[0-9]+: error:")
+  "neg_started_background_thread_outside_the_vigil\\.cpp:25:[0-9]+: error:")
 # A link of a region leaves a job of the publish stage only through keep_region,
 # which keeps the region in the store.  A read in the job takes with_region,
 # whose body gives no link out.
@@ -5752,7 +5763,7 @@ crucible_neg_compile_test(neg_vigil_copy_attempt
 # load context: the start seals two tables and can open a store.
 crucible_neg_compile_test(neg_vigil_direct_construction
     "is private within this context"
-    "crucible::Vigil::Vigil\\(Config, const fixy::InitLoadCtx&, foundation::core::Option<WatchdogStart>, OnRefusedStart\\).")
+    "crucible::Vigil::Vigil\\(Config, const fixy::InitLoadCtx&, Parts, foundation::core::Option<WatchdogStart>, OnRefusal\\).")
 crucible_neg_compile_test(neg_vigil_boxed_mint_hot_fg_ctx
     "no matching function for call to .mint_boxed_vigil\\(const fixy::HotFgCtx&, <brace-enclosed initializer list>\\)."
     "required for the satisfaction of .CtxFitsVigil<Ctx>. \\[with Ctx = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >\\]")

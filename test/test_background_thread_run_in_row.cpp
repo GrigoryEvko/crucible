@@ -186,9 +186,10 @@ void test_uncompiled_queue_is_bounded() {
         auto numbers = ::fixy::mint_slot_map<uint32_t, QueueKeys>(
             alloc, ::fixy::Quantity<::fixy::unit::Element, uint32_t>{OVERRUN});
         using Key = decltype(numbers)::key_type;
-        KeyQueue<Key> queue{alloc, ::fixy::Quantity<::fixy::unit::Element, uint32_t>{CAP}};
+        ::fixy::TakeNote note{};
+        KeyQueue<Key> queue{alloc, ::fixy::Quantity<::fixy::unit::Element, uint32_t>{CAP}, note};
 
-        CRUCIBLE_TEST_ASSERT(kTest, queue.size() == 0u);
+        CRUCIBLE_TEST_ASSERT(kTest, note.refusal().is_none() && queue.size() == 0u);
         CRUCIBLE_TEST_ASSERT(kTest, queue.total() == 0u);
 
         // The queue never reads a region, so default nodes stand in for the
@@ -242,9 +243,10 @@ void test_uncompiled_queue_refuses_past_its_capacity() {
         auto numbers = ::fixy::mint_slot_map<uint32_t, QueueKeys>(alloc, Count{8});
         using Key = decltype(numbers)::key_type;
         ::fixy::FixedArray<::fixy::Option<Key>, 8> keys{};
-        KeyQueue<Key> three{alloc, Count{3}};
-        KeyQueue<Key> none{alloc, Count{0}};
-        CRUCIBLE_TEST_ASSERT(kTest, three.capacity() == 3 && none.capacity() == 0);
+        ::fixy::TakeNote note{};
+        KeyQueue<Key> three{alloc, Count{3}, note};
+        KeyQueue<Key> none{alloc, Count{0}, note};
+        CRUCIBLE_TEST_ASSERT(kTest, note.refusal().is_none() && three.capacity() == 3 && none.capacity() == 0);
         for (const ::fixy::Index<8> position : keys.indices()) {
             const crucible::DagRef<crucible::RegionNode> node = mint_region_node(alloc, arena);
             const Key key = numbers.insert(static_cast<uint32_t>(position.raw())).expect("the map has eight slots");
@@ -285,7 +287,9 @@ void check_queue_against_its_walk(BackgroundThread::PublishStage const& stage,
     auto numbers =
         ::fixy::mint_slot_map<uint32_t, QueueKeys>(alloc, ::fixy::Quantity<::fixy::unit::Element, uint32_t>{PUSHES});
     using Key = decltype(numbers)::key_type;
-    KeyQueue<Key> queue{alloc, capacity};
+    ::fixy::TakeNote note{};
+    KeyQueue<Key> queue{alloc, capacity, note};
+    CRUCIBLE_TEST_ASSERT(kTest, note.refusal().is_none());
     ::fixy::FixedArray<crucible::QueuedRegion, PUSHES> pushes{};
     ::fixy::FixedArray<::fixy::Option<Key>, PUSHES> keys{};
     for (const ::fixy::Index<PUSHES> position : pushes.indices()) {
@@ -348,7 +352,9 @@ void test_moved_push_leaves_no_push_in_its_source() {
             ::fixy::Quantity<::fixy::unit::Byte, std::size_t>{std::size_t{1} << 12});
         auto numbers = ::fixy::mint_slot_map<uint32_t, QueueKeys>(alloc, Count{4});
         using Key = decltype(numbers)::key_type;
-        KeyQueue<Key> queue{alloc, Count{4}};
+        ::fixy::TakeNote note{};
+        KeyQueue<Key> queue{alloc, Count{4}, note};
+        CRUCIBLE_TEST_ASSERT(kTest, note.refusal().is_none());
         auto push_new = [&queue, &stage, &arena, &numbers, alloc](uint32_t number) {
             return queue
                 .push(stage, mint_region_node(alloc, arena),

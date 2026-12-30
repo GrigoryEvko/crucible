@@ -586,10 +586,33 @@ public:
     // the metadata log registers its records, and keeps the key that
     // withdraws it.  A full registry refuses the region, and the ring then
     // goes on with no region, so no policy locks or faults in its slots.
+    //
+    // A host that maps no pages ends the process.  A caller that goes on without
+    // the ring maps the slots first (try_map_slots), and it gives them to the
+    // second constructor.
     explicit TraceRing(::foundation::effects::Alloc allocation, ::fixy::concurrent::ParkSeed seed) noexcept
-        : slots_{::foundation::alloc::mint_page_box<Slots>(allocation, ::foundation::os::ReserveAlignment::page,
-                                                           ::foundation::alloc::value_init_build<Slots>)
-                     .expect("the host maps the pages of the slots of a trace ring")},
+        : TraceRing{try_map_slots(allocation).expect("the host maps the pages of the slots of a trace ring"), seed} {}
+
+    // The pages of the slots of one ring, which no ring holds yet.
+    class MappedSlots final {
+    private:
+        friend struct TraceRing;
+
+        explicit MappedSlots(::foundation::alloc::PageBox<Slots> pages) noexcept : pages_{std::move(pages)} {}
+
+        ::foundation::alloc::PageBox<Slots> pages_;
+    };
+
+    // Maps the slots of one ring, or gives the error number of the host.
+    [[nodiscard]] static ::fixy::Result<MappedSlots, ::foundation::os::Errno>
+    try_map_slots(::foundation::effects::Alloc allocation) noexcept {
+        return ::foundation::alloc::mint_page_box<Slots>(allocation, ::foundation::os::ReserveAlignment::page,
+                                                         ::foundation::alloc::value_init_build<Slots>)
+            .map([](::foundation::alloc::PageBox<Slots> pages) noexcept { return MappedSlots{std::move(pages)}; });
+    }
+
+    explicit TraceRing(MappedSlots mapped, ::fixy::concurrent::ParkSeed seed) noexcept
+        : slots_{std::move(mapped.pages_)},
           park_{seed},
           hot_region_{crucible::warden::register_hot_region(::fixy::pages::storage_of(slots_.storage()),
                                                             crucible::warden::RegionShape::stable)

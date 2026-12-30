@@ -74,10 +74,17 @@ public:
         }
     };
     using Epoch = ::foundation::alloc::Epoch<::fixy::EpochOf<Arena>>;
+    using Backing = ::fixy::EpochBacking<Arena>;
 
     // The scratch of the budget of the tag, with first_step bytes committed
     // (mint_epoch_arena of foundation/alloc/EpochArena.h).
     explicit TraceScratch(::fixy::ArenaBlockSize first_step) noexcept;
+
+    // The memory of such a scratch, or the refusal of the host, and the scratch of that
+    // memory.  An owner that goes on after a refusal takes the memory first.
+    [[nodiscard]] static ::fixy::Result<Backing, ::foundation::os::Errno>
+    try_back(::fixy::ArenaBlockSize first_step) noexcept;
+    explicit TraceScratch(Backing&& backing) noexcept;
 
     ::fixy::EpochArena<Arena> arena;
 };

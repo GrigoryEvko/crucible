@@ -12,14 +12,17 @@ namespace {
 // The context and the sides are parameters, so the fixture starts no thread.
 [[maybe_unused]] void hold_a_thread(::fixy::InitLoadCtx const& startup,
                                     crucible::BackgroundThread::TraceRingSide& ring_side,
-                                    crucible::BackgroundThread::MetaLogSide& log_side) {
+                                    crucible::BackgroundThread::MetaLogSide& log_side,
+                                    crucible::TraceScratch::Backing scratch, ::fixy::TakeNote& note) {
     const crucible::StartedBackgroundThread started{startup,
                                                     startup.cap().alloc,
                                                     ring_side,
                                                     log_side,
                                                     crucible::BackgroundThread::Setup{},
                                                     crucible::kDefaultNumerics,
-                                                    crucible::BackgroundThread::PlanTarget{}};
+                                                    crucible::BackgroundThread::PlanTarget{},
+                                                    std::move(scratch),
+                                                    note};
     static_cast<void>(started.shared().works_built());
 }
 

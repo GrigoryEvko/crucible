@@ -134,6 +134,14 @@ enum class VigilPersistRefusal : std::uint8_t {
 // the store of the region, or the error of its commit.
 using VigilPersistError = ::fixy::OneOf<VigilPersistRefusal, StoreError, StoreCommitError>;
 
+// What the host refused to a Vigil (mint_boxed_vigil).
+enum class VigilRefusal : uint8_t {
+    // A thread of the background pipeline.
+    no_thread,
+    // The memory of the ring, of the Vigil or of one of its tables.
+    no_memory,
+};
+
 // The producer claim, the stack of the record slots and the nest of an op stand in the
 // base class VigilRecorder, which a recording kernel reads with no other part of a Vigil.
 class Vigil : public VigilRecorder {
@@ -272,12 +280,14 @@ private:
     // caller, which the start of the background thread, the seals and the
     // store need.  The transaction log reads no clock and takes no context.
     //
-    // The host can refuse a thread of the background pipeline.  A mint that gives
-    // the Vigil in place cannot give an error, so the constructor then ends the
-    // process.  mint_boxed_vigil reads the refusal and ends the Vigil.  So a
-    // caller holds only a Vigil whose pipeline runs, and no member of the class
-    // tells a caller about a refusal.
-    enum class OnRefusedStart : uint8_t {
+    // The host can refuse the memory of a table or a thread of the background
+    // pipeline.  A mint that gives the Vigil in place cannot give an error, so the
+    // constructor then ends the process.  mint_boxed_vigil reads the refusal and
+    // ends the Vigil.  So a caller holds only a whole Vigil whose pipeline runs,
+    // and no member of the class tells a caller about a refusal.  The mint takes the
+    // Parts before the Vigil, and refused_takes_ keeps the refusals of the tables
+    // that the constructor builds.
+    enum class OnRefusal : uint8_t {
         end_the_process,
         keep_for_the_mint,
     };
@@ -290,11 +300,36 @@ private:
         warden::Policy policy;
         warden::ThreadFolder threads;
     };
-    Vigil(Config cfg, ::fixy::InitLoadCtx const& startup, ::fixy::Option<WatchdogStart> watchdog,
-          OnRefusedStart on_refused_start) noexcept;
+    // The parts that a mint takes from the host before the Vigil, in the order of the
+    // members: the ring, the metadata log, and the memory of the scratch of the build
+    // stage.  The scratch takes the most address space, about 1 GiB.
+    struct Parts {
+        ::fixy::Box<TraceRing> ring;
+        ::fixy::Box<MetaLog> log;
+        TraceScratch::Backing scratch;
+    };
+    Vigil(Config cfg, ::fixy::InitLoadCtx const& startup, Parts parts, ::fixy::Option<WatchdogStart> watchdog,
+          OnRefusal on_refusal) noexcept;
 
-    // The error number of the refused start, for mint_boxed_vigil alone.
-    [[nodiscard]] ::fixy::Option<::foundation::os::Errno> start_refusal_() const noexcept { return bg_.start_refusal_; }
+    // The parts of a Vigil whose metadata log has the budget, or no_memory when the host
+    // refuses one of them.  build_parts_ gives the same parts to a mint that ends the
+    // process on a refusal.
+    [[nodiscard]] static ::fixy::Result<Parts, VigilRefusal> try_build_parts_(::fixy::InitLoadCtx const& startup,
+                                                                              ::fixy::ByteCount log_budget) noexcept;
+    [[nodiscard]] static Parts build_parts_(::fixy::InitLoadCtx const& startup, ::fixy::ByteCount log_budget) noexcept;
+
+    // The body of mint_boxed_vigil, in src/Vigil.cpp, so a front end compiles no part of
+    // the ring.
+    [[nodiscard]] static ::fixy::Result<::fixy::Box<Vigil>, VigilRefusal>
+    build_boxed_(::fixy::InitLoadCtx const& startup, Config&& config) noexcept;
+
+    // What the host refused to this Vigil, for mint_boxed_vigil alone.  A refused table
+    // comes first, because no thread starts after it.
+    [[nodiscard]] ::fixy::Option<VigilRefusal> refusal_() const noexcept {
+        if (refused_takes_.refusal().is_some()) return ::fixy::some(VigilRefusal::no_memory);
+        if (bg_.start_refusal_.is_some()) return ::fixy::some(VigilRefusal::no_thread);
+        return ::fixy::none;
+    }
 
     template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsVigil<Ctx>
@@ -303,7 +338,7 @@ private:
     template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsVigil<Ctx>
     friend auto mint_boxed_vigil(Ctx const& startup, Config&& config) noexcept
-        -> ::fixy::Result<::fixy::Box<Vigil>, ::foundation::os::Errno>;
+        -> ::fixy::Result<::fixy::Box<Vigil>, VigilRefusal>;
 
     template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsVigil<Ctx>
@@ -2612,6 +2647,9 @@ private:
     // thread uses ends (check_end_order in the check file of this header).
 
     Config cfg_;
+    // The refused takes of the tables and of the scratch that the constructor builds.  It
+    // stands before each of them, and only the constructor and the mints read it.
+    ::fixy::TakeNote refused_takes_{};
     // The ring and the metadata log, each in a held split with its two ends
     // (fixy/concurrent/SpscEnds.h).  The record path opens the two producer
     // sides with the proof of the producer claim.  The background thread
@@ -2985,28 +3023,40 @@ template <::foundation::effects::IsCtx Ctx>
     // for the dispatch of its pipeline, so the start loads them with the host
     // profiles of the configuration.  A second Vigil probes nothing.
     static_cast<void>(::fixy::concurrent::ParallelismRule::load_host_facts(startup, config.host_profiles));
-    return Vigil{std::move(config), startup, ::fixy::Option<Vigil::WatchdogStart>{::fixy::none},
-                 Vigil::OnRefusedStart::end_the_process};
+    Vigil::Parts parts = Vigil::build_parts_(startup, config.meta_log_budget);
+    return Vigil{std::move(config), startup, std::move(parts), ::fixy::Option<Vigil::WatchdogStart>{::fixy::none},
+                 Vigil::OnRefusal::end_the_process};
 }
 
-// A Vigil of the configuration in a Box, as mint_vigil makes it, or the error
-// number of the thread of its pipeline that the host refused, such as eagain
-// with no thread left.  A refusal ends the Vigil, and no thread of it runs then.
-// A front end uses this mint, so its program goes on with no Vigil.
+// A Vigil of the configuration in a Box, as mint_vigil makes it, or what the host
+// refused.  A front end uses this mint, so its program goes on with no Vigil.  A
+// refusal ends each part that came before it, and no thread of the Vigil runs then.  The
+// pages of the ring go to the cache of released spans (foundation/alloc/SpanCache.h).  The
+// cache keeps them, 5 MiB, for the next create, until a take or a release of a span finds
+// them older than its age limit.
+//
+// The mint gives a refusal of these takes:
+//   - the pages and the box of the ring
+//   - the box of the metadata log
+//   - the address space and the first pages of the scratch of the build stage
+//   - the box of the Vigil and each table of it
+//   - each thread of the background pipeline, with its frame and its stack
+// A refusal of one of these takes ends the process:
+//   - the address space of the metadata log
+//   - the box of the store, when the configuration names a root
+//   - the small takes of the load of the host facts, in the first create of a process
+//   - the takes of the stage threads after their start, with the growth of the scratch
+//
+// The box of the ring is the first take of the mint.  The first take of a process
+// starts the allocator of the base, which reserves its window (foundation/alloc/Root.h).
+// So a limit of the address space refuses that take, with an error, and the small takes
+// after it get their blocks from the window.  The load of the host facts makes such
+// small takes with a door that cannot refuse, so it comes after the ring.
 template <::foundation::effects::IsCtx Ctx>
     requires CtxFitsVigil<Ctx>
 [[nodiscard]] auto mint_boxed_vigil(Ctx const& startup, Vigil::Config&& config) noexcept
-    -> ::fixy::Result<::fixy::Box<Vigil>, ::foundation::os::Errno> {
-    // The start loads the host facts, as mint_vigil does.
-    static_cast<void>(::fixy::concurrent::ParallelismRule::load_host_facts(startup, config.host_profiles));
-    ::fixy::Box<Vigil> vigil = ::fixy::mint_box_built<Vigil>(startup.cap().alloc, [&startup, &config]() noexcept {
-        return Vigil{std::move(config), startup, ::fixy::Option<Vigil::WatchdogStart>{::fixy::none},
-                     Vigil::OnRefusedStart::keep_for_the_mint};
-    });
-    ::fixy::Option<::foundation::os::Errno> const refusal = vigil->start_refusal_();
-    for (::foundation::os::Errno const error : refusal)
-        return ::fixy::err(error);
-    return vigil;
+    -> ::fixy::Result<::fixy::Box<Vigil>, VigilRefusal> {
+    return Vigil::build_boxed_(startup, std::move(config));
 }
 
 // A Vigil of the configuration with the deadline watchdog of the policy.  The
@@ -3024,10 +3074,11 @@ template <::foundation::effects::IsCtx Ctx>
                                                      warden::ThreadFolder const& threads) noexcept -> Vigil {
     // The start loads the host facts, as mint_vigil does.
     static_cast<void>(::fixy::concurrent::ParallelismRule::load_host_facts(startup, config.host_profiles));
-    return Vigil{std::move(config), startup,
+    Vigil::Parts parts = Vigil::build_parts_(startup, config.meta_log_budget);
+    return Vigil{std::move(config), startup, std::move(parts),
                  ::fixy::Option<Vigil::WatchdogStart>::some(
                      Vigil::WatchdogStart{.roots = roots, .policy = policy, .threads = threads}),
-                 Vigil::OnRefusedStart::end_the_process};
+                 Vigil::OnRefusal::end_the_process};
 }
 
 // The same Vigil with the folder of the threads of this process, which is the one folder

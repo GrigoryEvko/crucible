@@ -101,6 +101,13 @@ consteval ::fixy::ByteCount TraceScratch::Arena::epoch_budget() noexcept {
 TraceScratch::TraceScratch(::fixy::ArenaBlockSize first_step) noexcept
     : arena{::fixy::mint_epoch_arena<Arena>(first_step)} {}
 
+::fixy::Result<TraceScratch::Backing, ::foundation::os::Errno>
+TraceScratch::try_back(::fixy::ArenaBlockSize first_step) noexcept {
+    return ::fixy::try_back_epoch_arena<Arena>(first_step);
+}
+
+TraceScratch::TraceScratch(Backing&& backing) noexcept : arena{::fixy::mint_epoch_arena(std::move(backing))} {}
+
 void BackgroundThread::TraceBuildState::start_map(::foundation::effects::Alloc a) noexcept {
     if (scratch_map_.size() == 0) [[unlikely]]
         grow_map(a);

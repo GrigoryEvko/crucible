@@ -620,7 +620,8 @@ constexpr BackgroundThread::RegionMarksCall kNoRegionMarks = BackgroundThread::R
 // ring runs at the construction, so the tail of the ring holds still for the
 // read of ring_base_.
 BackgroundThread::BackgroundThread(BackgroundThreadKey const& /*key*/, ::foundation::effects::Alloc allocation,
-                                   TraceRingSide& ring_side, MetaLogSide& meta_log_side, Setup const& setup)
+                                   TraceRingSide& ring_side, MetaLogSide& meta_log_side, Setup const& setup,
+                                   TraceScratch::Backing&& scratch, ::fixy::TakeNote& note)
     : ring_{::fixy::erase_brand(::fixy::to(ring_side))},
       meta_log_{::fixy::erase_brand(::fixy::to(meta_log_side))},
       ring_base_{ring_side.with_owner([](TraceRing const& ring) noexcept { return ring.total_consumed(); })},
@@ -630,13 +631,14 @@ BackgroundThread::BackgroundThread(BackgroundThreadKey const& /*key*/, ::foundat
           ::fixy::erase_brand(::fixy::to(kNoRegionMarks)))},
       scratch_retained_limit_{setup.limits.scratch_retained},
       region_store_{::foundation::core::mint_member_slot_map<RegionMemory, RegionStoreSlots, RegionStoreMember>(
-          allocation, setup.limits.region_store)},
+          allocation, setup.limits.region_store, note)},
       swept_keys_{::fixy::mint_heap_array(
           allocation, ::fixy::HeapCount<::fixy::Option<RegionKey>>::of_width(setup.limits.region_store.raw()),
-          ::fixy::Option<RegionKey>{})},
-      uncompiled_regions_{allocation, setup.limits.uncompiled_queue},
+          ::fixy::Option<RegionKey>{}, note)},
+      uncompiled_regions_{allocation, setup.limits.uncompiled_queue, note},
       publish_park_{
-          ring_side.with_owner([](TraceRing const& ring) noexcept { return ring.park_seed().with_fenced_sides(); })} {
+          ring_side.with_owner([](TraceRing const& ring) noexcept { return ring.park_seed().with_fenced_sides(); })},
+      build_{std::move(scratch)} {
     // No pipeline runs at the construction, so the constructor owns the state
     // of the build stage.
     build_state_(BuildStage{}).scratch.arena.set_retained_limit(scratch_retained_limit_);
@@ -1645,8 +1647,10 @@ StartedBackgroundThread::StartedBackgroundThread(::fixy::InitLoadCtx const& star
                                                  BackgroundThread::TraceRingSide& ring_side,
                                                  BackgroundThread::MetaLogSide& meta_log_side,
                                                  BackgroundThread::Setup const& setup, FoldableNumericsHash numerics,
-                                                 BackgroundThread::PlanTarget const& target)
-    : thread_{BackgroundThreadKey{}, allocation, ring_side, meta_log_side, setup} {
+                                                 BackgroundThread::PlanTarget const& target,
+                                                 TraceScratch::Backing&& scratch, ::fixy::TakeNote& note)
+    : thread_{BackgroundThreadKey{}, allocation, ring_side, meta_log_side, setup, std::move(scratch), note} {
+    if (note.refusal().is_some()) return;
     // The brand of the two handles of the start, which end with this body.
     struct StartScope final {};
     BackgroundThread::Stopped<StartScope> stopped{BackgroundThreadKey{}, thread_};

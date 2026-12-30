@@ -1819,6 +1819,8 @@ class HandleStatus(enum.IntEnum):
     FOREIGN_ERROR = 7
     # The host refused a thread of the background pipeline, so the create makes no Vigil.
     NO_THREAD = 8
+    # The host refused the memory of the ring, of the Vigil or of one of its tables, so the create makes no Vigil.
+    NO_MEMORY = 9
 
 
 # The status LIVE as a plain int, which a hot caller compares with no enum lookup.
@@ -1893,6 +1895,18 @@ class CrucibleNoThreadError(RuntimeError):
     """
 
 
+class CrucibleNoMemoryError(MemoryError):
+    """The host refused memory of a session, so no session starts.
+
+    The process is at a limit of its address space, of its mappings or of the committed memory of the host.  The
+    program goes on with no session, and a later session can start.
+
+    The error covers the ring, the Vigil with its tables, and the scratch of its build stage.  Other refused memory still
+    ends the process: the address space of the metadata log, the store of a configured root, the probe of the host in the
+    first open, and each take of a stage thread after its start.  So a process near its limit can end in an open.
+    """
+
+
 # The error of each status of a handle other than LIVE and REFUSED.  REFUSED
 # names an argument other than the handle, so each caller gives its own error.
 _HANDLE_ERRORS: dict[HandleStatus, type[CrucibleHandleError]] = {
@@ -1910,6 +1924,7 @@ def check_handle_status(status: int, entry: str) -> None:
         CrucibleHandleError: A subclass for STALE, WRONG_THREAD, BUSY and FULL
         CrucibleNotReplayingError: For NOT_REPLAYING, from a read of an address of the replay while the Vigil records
         CrucibleNoThreadError: For NO_THREAD, from a create for which the host refused a thread
+        CrucibleNoMemoryError: For NO_MEMORY, from a create for which the host refused memory
         ValueError: For REFUSED, which names an argument other than the handle, and for a status that HandleStatus
             does not name
     """
@@ -1933,6 +1948,10 @@ def check_handle_status(status: int, entry: str) -> None:
         raise CrucibleNoThreadError(f"{entry} started no session, because the host refused a thread of the background "
                                     f"pipeline.  Raise the limit of the threads of the user (ulimit -u), the limit of "
                                     f"the control group (pids.max) or vm.max_map_count, or end other threads")
+    if named == HandleStatus.NO_MEMORY:
+        raise CrucibleNoMemoryError(f"{entry} started no session, because the host refused its memory.  Raise the "
+                                    f"limit of the address space (ulimit -v), vm.max_map_count or the limit of the "
+                                    f"committed memory (vm.overcommit_memory), or give memory of the process back")
     raise _HANDLE_ERRORS[named](f"{entry} refused the handle of the Vigil: {named.name}")
 
 
@@ -3068,6 +3087,8 @@ class _VesselLib:
             CrucibleWrongThreadError: If another thread holds a live Vigil of the process
             CrucibleFullError: If the process holds the most live Vigils
             CrucibleNoThreadError: If the host refuses a thread of the background pipeline
+            CrucibleNoMemoryError: If the host refuses memory of a part that the error names.  Other refused memory ends
+                the process
         """
         handle = ctypes.c_uint64(0)
         configuration = configuration_of(os.environ)
@@ -3379,6 +3400,9 @@ class _DispatchLib:
             CrucibleHandleError: If the create of the Vigil or a step after it
                 refuses, such as CrucibleWrongThreadError while another thread
                 holds the live Vigils of the process
+            CrucibleNoThreadError: If the host refuses a thread of the background pipeline
+            CrucibleNoMemoryError: If the host refuses memory of a part that the error names.  Other refused memory ends
+                the process
         """
         # The block keeps a reference to the record, so the record lives as long as the block.
         session = CrucibleSession(options=options, configuration=ctypes.pointer(configuration_of(os.environ)))

@@ -9,6 +9,14 @@
 
 int main() {
     ::fixy::InitLoadCtx const startup{::foundation::effects::testing::init()};
-    crucible::Vigil vigil{crucible::Vigil::Config{}, startup, ::fixy::none, {}};
+    ::foundation::effects::Alloc const alloc = startup.cap().alloc;
+    crucible::Vigil vigil{
+        crucible::Vigil::Config{},
+        startup,
+        {::fixy::mint_box<crucible::TraceRing>(alloc, alloc, crucible::TraceRing::make_park_seed(startup)),
+         ::fixy::mint_box<crucible::MetaLog>(alloc, alloc),
+         crucible::BackgroundThread::try_back_scratch().expect("the host has the room")},
+        ::fixy::none,
+        {}};
     return vigil.is_compiled() ? 0 : 1;
 }
