@@ -34,7 +34,8 @@ template <class Start>
 
 }  // namespace
 
-Vigil::Vigil(Config cfg, ::fixy::InitLoadCtx const& startup, ::fixy::Option<WatchdogStart> watchdog) noexcept
+Vigil::Vigil(Config cfg, ::fixy::InitLoadCtx const& startup, ::fixy::Option<WatchdogStart> watchdog,
+             OnRefusedStart on_refused_start) noexcept
     : VigilRecorder{*this, key_of_recorder(startup, watchdog)},
       cfg_(std::move(cfg)),
       ring_{::fixy::concurrent::mint_held_spsc_split<TraceRing, VigilRingSides>(
@@ -58,7 +59,14 @@ Vigil::Vigil(Config cfg, ::fixy::InitLoadCtx const& startup, ::fixy::Option<Watc
           BackgroundThread::PlanTarget{
               .rank = cfg_.rank,
               .world_size = cfg_.world_size,
-              .device_capability = ::fixy::mint_tagged<::fixy::tags::source::Meridian>(cfg_.device_capability)}} {}
+              .device_capability = ::fixy::mint_tagged<::fixy::tags::source::Meridian>(cfg_.device_capability)}} {
+    if (on_refused_start == OnRefusedStart::keep_for_the_mint) return;
+    for (::foundation::os::Errno const refusal : bg_.start_refusal_) {
+        ::fixy::fatal("the host refused a thread of the background pipeline with the error {}, and a Vigil in place "
+                      "cannot give an error (mint_boxed_vigil gives it)",
+                      ::fixy::enum_name_text(refusal));
+    }
+}
 
 FoldableNumericsHash Vigil::prepare_start_(::fixy::InitLoadCtx const& startup,
                                            ::fixy::Option<WatchdogStart>&& watchdog) {

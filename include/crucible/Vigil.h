@@ -241,10 +241,20 @@ private:
     // tells the caller.  The body is in src/Vigil.cpp, so a translation unit
     // that makes a Vigil compiles no part of the background pipeline.
     //
-    // The constructor is private, and the two mints below the class are its
+    // The constructor is private, and only the mints below the class are its
     // friends.  So each Vigil comes from the startup load context of a
     // caller, which the start of the background thread, the seals and the
     // store need.  The transaction log reads no clock and takes no context.
+    //
+    // The host can refuse a thread of the background pipeline.  A mint that gives
+    // the Vigil in place cannot give an error, so the constructor then ends the
+    // process.  mint_boxed_vigil reads the refusal and ends the Vigil.  So a
+    // caller holds only a Vigil whose pipeline runs, and no member of the class
+    // tells a caller about a refusal.
+    enum class OnRefusedStart : uint8_t {
+        end_the_process,
+        keep_for_the_mint,
+    };
     //
     // The start of the watchdog holds the borrow of the root set beneath which
     // its counter opens the folder of the threads, the policy, and that folder.
@@ -254,11 +264,20 @@ private:
         warden::Policy policy;
         warden::ThreadFolder threads;
     };
-    Vigil(Config cfg, ::fixy::InitLoadCtx const& startup, ::fixy::Option<WatchdogStart> watchdog) noexcept;
+    Vigil(Config cfg, ::fixy::InitLoadCtx const& startup, ::fixy::Option<WatchdogStart> watchdog,
+          OnRefusedStart on_refused_start) noexcept;
+
+    // The error number of the refused start, for mint_boxed_vigil alone.
+    [[nodiscard]] ::fixy::Option<::foundation::os::Errno> start_refusal_() const noexcept { return bg_.start_refusal_; }
 
     template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsVigil<Ctx>
     friend auto mint_vigil(Ctx const& startup, Config&& config) noexcept -> Vigil;
+
+    template <::foundation::effects::IsCtx Ctx>
+        requires CtxFitsVigil<Ctx>
+    friend auto mint_boxed_vigil(Ctx const& startup, Config&& config) noexcept
+        -> ::fixy::Result<::fixy::Box<Vigil>, ::foundation::os::Errno>;
 
     template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsVigil<Ctx>
@@ -2928,7 +2947,28 @@ template <::foundation::effects::IsCtx Ctx>
     // for the dispatch of its pipeline, so the start loads them with the host
     // profiles of the configuration.  A second Vigil probes nothing.
     static_cast<void>(::fixy::concurrent::ParallelismRule::load_host_facts(startup, config.host_profiles));
-    return Vigil{std::move(config), startup, ::fixy::Option<Vigil::WatchdogStart>{::fixy::none}};
+    return Vigil{std::move(config), startup, ::fixy::Option<Vigil::WatchdogStart>{::fixy::none},
+                 Vigil::OnRefusedStart::end_the_process};
+}
+
+// A Vigil of the configuration in a Box, as mint_vigil makes it, or the error
+// number of the thread of its pipeline that the host refused, such as eagain
+// with no thread left.  A refusal ends the Vigil, and no thread of it runs then.
+// A front end uses this mint, so its program goes on with no Vigil.
+template <::foundation::effects::IsCtx Ctx>
+    requires CtxFitsVigil<Ctx>
+[[nodiscard]] auto mint_boxed_vigil(Ctx const& startup, Vigil::Config&& config) noexcept
+    -> ::fixy::Result<::fixy::Box<Vigil>, ::foundation::os::Errno> {
+    // The start loads the host facts, as mint_vigil does.
+    static_cast<void>(::fixy::concurrent::ParallelismRule::load_host_facts(startup, config.host_profiles));
+    ::fixy::Box<Vigil> vigil = ::fixy::mint_box_built<Vigil>(startup.cap().alloc, [&startup, &config]() noexcept {
+        return Vigil{std::move(config), startup, ::fixy::Option<Vigil::WatchdogStart>{::fixy::none},
+                     Vigil::OnRefusedStart::keep_for_the_mint};
+    });
+    ::fixy::Option<::foundation::os::Errno> const refusal = vigil->start_refusal_();
+    for (::foundation::os::Errno const error : refusal)
+        return ::fixy::err(error);
+    return vigil;
 }
 
 // A Vigil of the configuration with the deadline watchdog of the policy.  The
@@ -2948,7 +2988,8 @@ template <::foundation::effects::IsCtx Ctx>
     static_cast<void>(::fixy::concurrent::ParallelismRule::load_host_facts(startup, config.host_profiles));
     return Vigil{std::move(config), startup,
                  ::fixy::Option<Vigil::WatchdogStart>::some(
-                     Vigil::WatchdogStart{.roots = roots, .policy = policy, .threads = threads})};
+                     Vigil::WatchdogStart{.roots = roots, .policy = policy, .threads = threads}),
+                 Vigil::OnRefusedStart::end_the_process};
 }
 
 // The same Vigil with the folder of the threads of this process, which is the one folder

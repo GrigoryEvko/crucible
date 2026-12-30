@@ -285,6 +285,7 @@ test/ | opted-out | 3 | ABI[dlsym-finds-slot] | test_process_wide_across_librari
 test/ | opted-out | 1 | ABI[ffi-records-read] | -
 test/ | opted-out | 1 | ABI[meta-encode-inverts-decode] | -
 test/ | opted-out | 1 | ABI[reads-address-weak] | the test of the proof of the GIL reads the address of the weak symbol of the interpreter, so it knows that the mint gives none through its null arm
+test/ | opted-out | 3 | ABI[refused-create] | -
 test/ | opted-out | 84 | ABI[thp-variable-check] | the check module of test_thp_variable.py includes the header of PyTorch beside the copies of thp_variable.h, and gives CPython the answers of both for the comparison.  One entry changes a dict while an error is set, which Python code cannot do, for the test that the watch keeps the error of the program.  One entry gives the storage of a tensor a block through TensorImpl::ShareExternalPointer, which no Python code reaches
 test/ | opted-out | 3 | ABI[unwind-raises-pytorch] | the C++ test of the unwind of the record of one op raises a c10::Error of PyTorch through run_recorded_op with at::mm of two shapes that do not fit, and catches it, so it names the ATen calls and the error type of PyTorch
 test/ | opted-out | 13 | ORACLE[block-std-philox4x32] | -
@@ -303,6 +304,7 @@ test/ | opted-out | 1 | PROBE[move-object-itself](moved-use) | the kind moved-us
 test/ | opted-out | 1 | PROBE[parameters-get-unique](two-names) | the kind two-names of the rule view-escape makes each call that gives one linear object or one unique view to two parameters a compile error, so a test of such a call stands in a PROBE region
 test/ | opted-out | 8 | PROBE[private-key-mtls] | the test of the mTLS private key builds the key in a buffer of bytes, ends it, and reads the buffer with volatile reads, the probe of the secret carriers of the base, because no door of the base reads the storage of an object after its end
 test/ | opted-out | 3 | PROBE[reads-addresses-stack] | -
+test/ | opted-out | 12 | PROBE[refused-thread-start] | -
 test/ | opted-out | 1 | PROBE[register-moved-section](moved-use) | the kind moved-use of the rule view-escape makes each use of an object after a move or a call that can move it a compile error, so a test of a moved-from object stands in a PROBE region
 test/ | opted-out | 2 | PROBE[run-time-check] | -
 test/ | opted-out | 6 | PROBE[sets-current-directory] | the test of the root of the Cipher sets its current directory, the mode of a directory and symbolic links through the C library, because the base has no door that changes the current directory or the mode of a directory or makes a link, and the root must open in an unreadable current directory, under a search-only parent and under a linked parent
@@ -323,6 +325,7 @@ test/ | region | 1 | ABI[dlsym-finds-slot] | test_process_wide_across_libraries 
 test/ | region | 1 | ABI[ffi-records-read] | -
 test/ | region | 1 | ABI[meta-encode-inverts-decode] | -
 test/ | region | 1 | ABI[reads-address-weak] | the test of the proof of the GIL reads the address of the weak symbol of the interpreter, so it knows that the mint gives none through its null arm
+test/ | region | 1 | ABI[refused-create] | -
 test/ | region | 1 | ABI[thp-variable-check] | the check module of test_thp_variable.py includes the header of PyTorch beside the copies of thp_variable.h, and gives CPython the answers of both for the comparison
 test/ | region | 1 | ABI[unwind-raises-pytorch] | the C++ test of the unwind of the record of one op raises a c10::Error of PyTorch through run_recorded_op with at::mm of two shapes that do not fit, and catches it, so it names the ATen calls and the error type of PyTorch
 test/ | region | 1 | ORACLE[block-std-philox4x32] | -
@@ -348,6 +351,7 @@ test/ | region | 1 | PROBE[parameters-get-unique](two-names) | the kind two-name
 test/ | region | 1 | PROBE[private-key-mtls] | the test of the mTLS private key builds the key in a buffer of bytes, ends it, and reads the buffer with volatile reads, the probe of the secret carriers of the base, because no door of the base reads the storage of an object after its end
 test/ | region | 1 | PROBE[reads-addresses-stack] | -
 test/ | region | 1 | PROBE[reads-name-lookup] | the kind stale-borrow of the rule view-escape makes each use of a stale borrow a compile error, so a test of such a use stands in a PROBE region
+test/ | region | 1 | PROBE[refused-thread-start] | -
 test/ | region | 1 | PROBE[register-moved-section](moved-use) | the kind moved-use of the rule view-escape makes each use of an object after a move or a call that can move it a compile error, so a test of a moved-from object stands in a PROBE region
 test/ | region | 1 | PROBE[run-time-check] | -
 test/ | region | 1 | PROBE[sets-current-directory] | the test of the root of the Cipher sets its current directory, the mode of a directory and symbolic links through the C library, because the base has no door that changes the current directory or the mode of a directory or makes a link, and the root must open in an unreadable current directory, under a search-only parent and under a linked parent

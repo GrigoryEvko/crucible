@@ -1657,6 +1657,8 @@ class HandleStatus(enum.IntEnum):
     NOT_REPLAYING = 6
     # PyTorch raised an error in an entry of the dispatch library, and crucible_dispatch_last_error gives its text.
     FOREIGN_ERROR = 7
+    # The host refused a thread of the background pipeline, so the create makes no Vigil.
+    NO_THREAD = 8
 
 
 # The status LIVE as a plain int, which a hot caller compares with no enum lookup.
@@ -1723,6 +1725,14 @@ class CrucibleNotReplayingError(RuntimeError):
     """
 
 
+class CrucibleNoThreadError(RuntimeError):
+    """The host refused a thread of the background pipeline, so no session starts.
+
+    The process or its user has no thread left, or the process has no mapping left.  The program goes on with no
+    session, and a later session can start.
+    """
+
+
 # The error of each status of a handle other than LIVE and REFUSED.  REFUSED
 # names an argument other than the handle, so each caller gives its own error.
 _HANDLE_ERRORS: dict[HandleStatus, type[CrucibleHandleError]] = {
@@ -1739,6 +1749,7 @@ def check_handle_status(status: int, entry: str) -> None:
     Raises:
         CrucibleHandleError: A subclass for STALE, WRONG_THREAD, BUSY and FULL
         CrucibleNotReplayingError: For NOT_REPLAYING, from a read of an address of the replay while the Vigil records
+        CrucibleNoThreadError: For NO_THREAD, from a create for which the host refused a thread
         ValueError: For REFUSED, which names an argument other than the handle, and for a status that HandleStatus
             does not name
     """
@@ -1758,6 +1769,10 @@ def check_handle_status(status: int, entry: str) -> None:
                                         f"COMPILED")
     if named == HandleStatus.FOREIGN_ERROR:
         raise RuntimeError(f"{entry}: PyTorch raised an error.  _DispatchLib.last_error_text gives its text")
+    if named == HandleStatus.NO_THREAD:
+        raise CrucibleNoThreadError(f"{entry} started no session, because the host refused a thread of the background "
+                                    f"pipeline.  Raise the limit of the threads of the user (ulimit -u), the limit of "
+                                    f"the control group (pids.max) or vm.max_map_count, or end other threads")
     raise _HANDLE_ERRORS[named](f"{entry} refused the handle of the Vigil: {named.name}")
 
 
@@ -2892,6 +2907,7 @@ class _VesselLib:
                 record of the configuration
             CrucibleWrongThreadError: If another thread holds a live Vigil of the process
             CrucibleFullError: If the process holds the most live Vigils
+            CrucibleNoThreadError: If the host refuses a thread of the background pipeline
         """
         handle = ctypes.c_uint64(0)
         configuration = configuration_of(os.environ)

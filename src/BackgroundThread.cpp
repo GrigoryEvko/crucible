@@ -39,6 +39,7 @@
 #include <foundation/alloc/Outbox.h>
 #include <foundation/contracts/Post.h>
 #include <foundation/contracts/Pre.h>
+#include <foundation/os/Errno.h>
 #include <foundation/os/WaitBudget.h>
 #include <foundation/os/WaitEngine.h>
 #include <foundation/permissions/Permission.h>
@@ -1564,7 +1565,8 @@ void BackgroundThread::set_numerics_(FoldableNumericsHash numerics) noexcept {
 // comes before start_(), so the door of the thread reads it as defaulted.
 BackgroundThread::~BackgroundThread() = default;
 
-void BackgroundThread::start_(::fixy::InitLoadCtx const& startup, PlanTarget const& target) {
+::fixy::Result<::fixy::Unit, ::foundation::os::Errno> BackgroundThread::start_(::fixy::InitLoadCtx const& startup,
+                                                                               PlanTarget const& target) {
     // The first start of a pipeline in the process probes the wake cost, when
     // no host profile gave it, so a pool that starts later finds it
     // (fixy/os/WakeProbe.h).  No stage reads it: each one states its time.  The
@@ -1611,17 +1613,24 @@ void BackgroundThread::start_(::fixy::InitLoadCtx const& startup, PlanTarget con
     // The lambda is the entry of the pipeline thread, so it takes the
     // background context of that thread from the door.  It borrows this
     // object through the door, which keeps the thread in thread_.  The
-    // process ends when the host has no resource for one more thread.  The
     // thread takes its name at its start.
-    ::fixy::thread::mint_owner_thread<&BackgroundThread::thread_, &BackgroundThread::request_stop_>(
-        startup, ::fixy::thread::ThreadOptions{.name = pipeline_thread_name}, *this,
-        [](BackgroundThread& owner) noexcept {
-            const PipelineCtx ctx{
-                ::foundation::effects::host::BackgroundOwner::mint_background_context<PipelineThread>()};
-            owner.run_pipeline_(ctx);
-            owner.end_pipeline_run_(ctx);
-        })
-        .expect("the thread door starts the pipeline thread");
+    start_report_.rearm();
+    ::fixy::Result<::fixy::Unit, ::foundation::os::Errno> started =
+        ::fixy::thread::mint_owner_thread<&BackgroundThread::thread_, &BackgroundThread::request_stop_>(
+            startup, ::fixy::thread::ThreadOptions{.name = pipeline_thread_name}, *this,
+            [](BackgroundThread& owner) noexcept {
+                const PipelineCtx ctx{
+                    ::foundation::effects::host::BackgroundOwner::mint_background_context<PipelineThread>()};
+                if (owner.start_report_.keep_to_the_end(ctx)) owner.run_pipeline_(ctx);
+                owner.end_pipeline_run_(ctx);
+            });
+    if (started.is_ok()) started = start_report_.wait(startup);
+    if (started.is_err()) {
+        // The join ends a pipeline thread that told its refusal.
+        stop_();
+        pipeline_run_.store_release(PipelineRun::stopped);
+    }
+    return started;
 }
 
 void BackgroundThread::stop_() {
@@ -1642,7 +1651,7 @@ StartedBackgroundThread::StartedBackgroundThread(::fixy::InitLoadCtx const& star
     struct StartScope final {};
     BackgroundThread::Stopped<StartScope> stopped{BackgroundThreadKey{}, thread_};
     stopped.set_numerics(numerics);
-    [[maybe_unused]] BackgroundThread::Running<StartScope> const running = std::move(stopped).start(startup, target);
+    start_refusal_ = std::move(stopped).try_start(startup, target).err();
 }
 
 void BackgroundThread::run_pipeline_(PipelineCtx const& ctx) noexcept {
@@ -1744,16 +1753,17 @@ void BackgroundThread::run_pipeline_(PipelineCtx const& ctx) noexcept {
         // stage reads it.
         can_stages_spin_.store_release(decltype(pipeline)::has_reserved_core_for_each_stage(ctx, producer_cpus_));
 
-        // The pipeline is the background of the process, and it has no other
-        // arm, so a stage thread that did not start ends the process here.
-        // Each stage thread takes its name at its start.
+        // The run tells the start when each stage thread runs, or the error
+        // number of the first one that did not start (start_report_).  Each
+        // stage thread takes its name at its start.
         typename decltype(pipeline)::thread_names_type const stage_names{drain_thread_name, detect_thread_name,
                                                                          build_thread_name, publish_thread_name};
         std::move(pipeline)
-            .run_avoiding(ctx, producer_cpus_, stage_names)
+            .run_avoiding(ctx, producer_cpus_, stage_names,
+                          [&report = start_report_, &ctx]() noexcept { report.tell_started(ctx); })
             .match([](::fixy::Unit /*ran*/) noexcept {},
-                   [](::foundation::os::Errno /*refused*/) noexcept {
-                       ::fixy::fatal("the background pipeline could not start its stage threads");
+                   [&report = start_report_, &ctx](::foundation::os::Errno error) noexcept {
+                       report.tell_refused(ctx, error);
                    });
     };
 

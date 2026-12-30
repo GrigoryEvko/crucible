@@ -318,8 +318,9 @@ configured_parts_of(::fixy::Option<ConfigurationWords> given) noexcept {
 
 // A new Vigil of the eager word and of the parts of the configuration in the
 // table of the handles, built through the init context of the session, and
-// its handle, or the refusal of the admit of the table, which ends the new
-// Vigil.  CreateRefusal holds the CRUCIBLE_HANDLE_* status of a refusal.
+// its handle.  Else the refusal of a thread of its pipeline, or the refusal of
+// the admit of the table, and each one ends the new Vigil.  CreateRefusal holds
+// the CRUCIBLE_HANDLE_* status of a refusal.
 struct CreateRefusal {
     uint32_t status = CRUCIBLE_HANDLE_REFUSED;
 };
@@ -330,14 +331,18 @@ create_vigil(::fixy::InitLoadCtx const& init, crucible::EagerNumerics eager, Con
     config.eager = eager;
     config.host_profiles = std::move(parts.host_profiles);
     config.perf = parts.perf;
-    // The mint builds the Vigil in the storage of its Box.
-    ::fixy::Box<crucible::Vigil> vigil = ::fixy::mint_box_built<crucible::Vigil>(
-        init.cap().alloc, [&init, &config]() noexcept { return crucible::mint_vigil(init, std::move(config)); });
-    return crucible::vessel::vigil_handles.admit(std::move(vigil))
-        .match([](crucible::vessel::VigilHandle handle) noexcept -> Created { return handle.raw(); },
-               [](crucible::vessel::HandleRefusal refused) noexcept -> Created {
-                   return ::fixy::err(CreateRefusal{.status = crucible::vessel::handle_code_of(refused)});
-               });
+    return crucible::mint_boxed_vigil(init, std::move(config))
+        .match(
+            [](::fixy::Box<crucible::Vigil> vigil) noexcept -> Created {
+                return crucible::vessel::vigil_handles.admit(std::move(vigil))
+                    .match([](crucible::vessel::VigilHandle handle) noexcept -> Created { return handle.raw(); },
+                           [](crucible::vessel::HandleRefusal refused) noexcept -> Created {
+                               return ::fixy::err(CreateRefusal{.status = crucible::vessel::handle_code_of(refused)});
+                           });
+            },
+            [](::foundation::os::Errno /*refused*/) noexcept -> Created {
+                return ::fixy::err(CreateRefusal{.status = CRUCIBLE_HANDLE_NO_THREAD});
+            });
 }
 
 // The end of the Vigil of the handle, and a CRUCIBLE_HANDLE_* status.  The

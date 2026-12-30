@@ -35,6 +35,7 @@
 #include <fixy/handle/ProofCell.h>
 #include <fixy/handle/PublishCommit.h>
 #include <fixy/os/OwnedThread.h>
+#include <fixy/os/StartReport.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/Brand.h>
 #include <foundation/ByteSeal.h>
@@ -52,6 +53,7 @@
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/effects/Row.h>
+#include <foundation/os/Errno.h>
 #include <foundation/os/WaitBudget.h>
 #include <foundation/reflect/Mix.h>
 
@@ -2481,7 +2483,16 @@ private:
     // end that a reset of the ring or of the log takes.  Such a reset would
     // also break this object, because ring_base_, total_processed, the cursor
     // of the log and the held ops count from the first op of the stream.
-    void start_(::fixy::InitLoadCtx const& startup, PlanTarget const& target) CRUCIBLE_NO_THREAD_SAFETY;
+    //
+    // The start makes five threads: this call starts the pipeline thread, and
+    // the pipeline thread starts one for each stage.  The host can refuse each
+    // of them, such as with no thread left.  So the call waits for the report of
+    // the pipeline thread (start_report_).  After a refusal it
+    // gives the error number, no thread of the pipeline runs, and the claim of
+    // the CPU of the producer is back.  A later start then works.
+    [[nodiscard]] ::fixy::Result<::fixy::Unit, ::foundation::os::Errno> start_(::fixy::InitLoadCtx const& startup,
+                                                                               PlanTarget const& target)
+        CRUCIBLE_NO_THREAD_SAFETY;
 
     // Sets the numerics hash of the start of the run, which the build folds
     // into each region until a request_numerics (Stopped).  The start of the
@@ -2922,15 +2933,19 @@ private:
     // It returns when the publish stage gets the stop sentinel.  The drain stage
     // sends that sentinel after a signal on stop_requested.  The handle shows
     // that no other run is active.
+    // A stage thread that the host refuses ends the process here.
     void run_in_row_(PipelineCtx const& ctx) noexcept CRUCIBLE_NO_THREAD_SAFETY {
         pipeline_run_.store_release(PipelineRun::running);
+        start_report_.rearm();
         run_pipeline_(ctx);
         end_pipeline_run_(ctx);
+        start_report_.outcome().expect("the background pipeline could not start its stage threads");
     }
 
     // The body of a run of the pipeline, in src/BackgroundThread.cpp.  Only
     // that translation unit instantiates the stages, the channels and the
-    // pipeline.
+    // pipeline.  It tells start_report_ the outcome of the start of the stage
+    // threads, and after a refusal it returns with no stage run.
     void run_pipeline_(PipelineCtx const& ctx) noexcept CRUCIBLE_NO_THREAD_SAFETY;
 
     // True when an object of the type reaches the state of the trace build or
@@ -3284,8 +3299,13 @@ private:
     }
 
     // A start, a run of run_in_row and the end of a run write the run state, and
-    // each flush reads it.  It has a line of its own.
+    // each flush reads it.  It has a line of its own, with the report of the last
+    // start.
     alignas(64)::fixy::Atomic<PipelineRun> pipeline_run_{PipelineRun::stopped};
+
+    // What the pipeline thread tells the start: the thread of each stage runs, or
+    // the error number of the one that the host refused (fixy/os/StartReport.h).
+    ::fixy::thread::StartReport start_report_{};
 
     // The event count of each flush that waits.  The publish stage notifies
     // it after a count that reaches the target of the flushes, and the
@@ -3381,10 +3401,19 @@ public:
     ~Stopped() = default;
 
     // Starts the pipeline thread for the device of the target (start_), and
-    // gives the handle of the run.
+    // gives the handle of the run.  A thread that the host refuses ends the
+    // process.
     [[nodiscard]] Running<Scope> start(::fixy::InitLoadCtx const& startup, PlanTarget const& target = PlanTarget{}) && {
+        return std::move(*this).try_start(startup, target).expect("the host starts the threads of the pipeline");
+    }
+
+    // As start, but a thread that the host refuses gives its error number, and
+    // then no thread of the pipeline runs.
+    [[nodiscard]] ::fixy::Result<Running<Scope>, ::foundation::os::Errno> try_start(::fixy::InitLoadCtx const& startup,
+                                                                                    PlanTarget const& target) && {
         BackgroundThread& thread = *thread_.take().expect("a Stopped handle that a move took starts no pipeline");
-        thread.start_(startup, target);
+        CRUCIBLE_TRY(started, thread.start_(startup, target));
+        static_cast<void>(started);
         return Running<Scope>{thread};
     }
 
@@ -3673,7 +3702,13 @@ auto with_background_thread(::foundation::effects::Alloc allocation, BackgroundT
 // gets one.  The holder does not move, and no two threads share it
 // (not_shareable).  Its end joins the pipeline, so it is the last member of its
 // owner.
+//
+// The host can refuse a thread of the pipeline.  The holder cannot move, so its
+// constructor keeps the error number, and no pipeline runs then.  Only the mint of
+// the Vigil reads the number, and it gives out no Vigil with a refused start.
 class[[= ::foundation::transfer::not_shareable{}]] StartedBackgroundThread final {
+    // The error number of a refused start.
+    ::fixy::Option<::foundation::os::Errno> start_refusal_{};
     BackgroundThread thread_;
 
     friend class Vigil;

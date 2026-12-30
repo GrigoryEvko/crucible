@@ -935,6 +935,10 @@ target_link_libraries(test_vessel_c_entries PRIVATE crucible_vessel)
 target_compile_definitions(test_vessel_c_entries PRIVATE
   CRUCIBLE_EXPORT_DIRECTORY="${CMAKE_CURRENT_BINARY_DIR}"
   CRUCIBLE_EXPORT_FILE="${CMAKE_CURRENT_BINARY_DIR}/crtrace-c-entries.bin")
+# A host that refuses one of the five threads of a create.  The program defines
+# pthread_create, so each start of libcrucible_vessel.so goes through it.
+crucible_test(test_vessel_start_refusals)
+target_link_libraries(test_vessel_start_refusals PRIVATE crucible_vessel)
 crucible_test(test_vessel_entry_slots)
 # The order of the steps of the open and the close of a session of a Vigil,
 # on steps that fail at each step in turn: a failed open leaves no live Vigil,
@@ -5726,11 +5730,17 @@ crucible_neg_compile_test(neg_vigil_copy_attempt
     "use of deleted function .crucible::Vigil::Vigil\\(const crucible::Vigil&\\)."
     "the Refs of bg_ name the sides of ring_ and meta_log_ of this Vigil, so a Vigil has no copy")
 
-# A Vigil comes only from its two mints, and each mint takes only the startup
+# A Vigil comes only from its three mints, and each mint takes only the startup
 # load context: the start seals two tables and can open a store.
 crucible_neg_compile_test(neg_vigil_direct_construction
     "is private within this context"
-    "crucible::Vigil::Vigil\\(Config, const fixy::InitLoadCtx&, foundation::core::Option<WatchdogStart>\\).")
+    "crucible::Vigil::Vigil\\(Config, const fixy::InitLoadCtx&, foundation::core::Option<WatchdogStart>, OnRefusedStart\\).")
+crucible_neg_compile_test(neg_vigil_boxed_mint_hot_fg_ctx
+    "no matching function for call to .mint_boxed_vigil\\(const fixy::HotFgCtx&, <brace-enclosed initializer list>\\)."
+    "required for the satisfaction of .CtxFitsVigil<Ctx>. \\[with Ctx = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >\\]")
+crucible_neg_compile_test(neg_vigil_boxed_mint_bg_ctx
+    "no matching function for call to .mint_boxed_vigil\\(const fixy::BgLoadCtx&, <brace-enclosed initializer list>\\)."
+    "required for the satisfaction of .CtxFitsVigil<Ctx>. \\[with Ctx = foundation::effects::Ctx<foundation::effects::Bg,")
 crucible_neg_compile_test(neg_vigil_mint_hot_fg_ctx
     "no matching function for call to .mint_vigil\\(const fixy::HotFgCtx&, <brace-enclosed initializer list>\\)."
     "required for the satisfaction of .CtxFitsVigil<Ctx>. \\[with Ctx = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >\\]")

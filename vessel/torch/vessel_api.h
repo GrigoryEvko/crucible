@@ -144,7 +144,11 @@ enum {
     CRUCIBLE_HANDLE_NOT_REPLAYING = 6,
     // PyTorch raised an error in an entry of the dispatch library, and
     // crucible_dispatch_last_error gives its text.  The entry wrote no value.
-    CRUCIBLE_HANDLE_FOREIGN_ERROR = 7
+    CRUCIBLE_HANDLE_FOREIGN_ERROR = 7,
+    // The host refused a thread of the background pipeline, such as with no
+    // thread or no mapping left for the process, so crucible_create makes no
+    // Vigil.  No thread of the refused Vigil runs, and a later create can work.
+    CRUCIBLE_HANDLE_NO_THREAD = 8
 };
 
 // Binary-compatible with crucible::TensorMeta (176 bytes).
@@ -298,7 +302,9 @@ typedef struct {
 // the Vigil.  Each live Vigil of the process has one producer thread, so a
 // create on a second thread, while a Vigil of another thread lives, gives
 // WRONG_THREAD.  With CRUCIBLE_VIGIL_SLOTS live Vigils, the call gives FULL,
-// and so does a process whose free slots all retired.
+// and so does a process whose free slots all retired.  A thread of the
+// background pipeline that the host refuses gives NO_THREAD.  The call returns
+// when each thread of the pipeline runs.
 CRUCIBLE_VESSEL_API uint32_t crucible_create(uint32_t eager_numerics, const CrucibleConfiguration* configuration,
                                              CrucibleHandle* out) CRUCIBLE_VESSEL_NOEXCEPT;
 
