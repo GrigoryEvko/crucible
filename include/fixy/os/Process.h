@@ -154,6 +154,10 @@
 //   descriptor, and the exec.  The first argument of the program is its
 //   path, and ProgramArguments follow it.
 //
+//   The program gets the CPUs of the thread that starts it.  A thread that the
+//   thread door put into one L3 group gives it the CPUs of its own starter, because
+//   the program can live longer than that place (fixy/os/StarterCpus.h).
+//
 //   The environment of the program holds only the entries of its
 //   ProgramEnvironment, and no entry of the environment of the parent: the
 //   C library owns that environment, and the base reads none of it.  A
@@ -184,6 +188,7 @@
 #include <fixy/os/GrantKey.h>
 #include <fixy/os/MonotonicClock.h>
 #include <fixy/os/Path.h>
+#include <fixy/os/StarterCpus.h>
 #include <foundation/ByteSeal.h>
 #include <foundation/Linear.h>
 #include <foundation/NoObject.h>
@@ -1380,6 +1385,8 @@ start_program(Ctx const& ctx, ::foundation::os::RootSetRef const& roots, Program
     };
     ::fixy::time::ClockWaitKeys const clocks{.read = ::fixy::mint_grant_key<sc::SyscallId::clock_gettime>(ctx),
                                              .sleep = ::fixy::mint_grant_key<sc::SyscallId::clock_nanosleep>(ctx)};
+    // The child takes the mask of this thread at the fork, and the start returns after it.
+    [[maybe_unused]] ::fixy::thread::WideMaskScope const cpus_of_the_program{};
     return detail::ChildDoor::start_program(keys, roots, path.value().c_text().c_text(), arguments, environment, close)
         .map([clocks](::foundation::os::detail::ProgramStart start) noexcept {
             return detail::ChildDoor::make_program(start.child, start.output, clocks);

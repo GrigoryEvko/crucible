@@ -22,12 +22,14 @@
 #include <crucible/warden/Registry.h>
 #include <crucible/warden/CpuTopology.h>
 #include <fixy/Ctx.h>
+#include <fixy/concurrent/ParallelismRule.h>
 #include <fixy/concurrent/PermissionFork.h>
 #include <fixy/concurrent/PermissionedChannel.h>
 #include <fixy/os/Mmap.h>
 #include <fixy/os/NumaPlacement.h>
 #include <fixy/os/Pages.h>
 #include <fixy/os/Sched.h>
+#include <fixy/os/ThreadTasks.h>
 #include <foundation/Linear.h>
 #include <foundation/core/Algorithms.h>
 #include <foundation/core/Region.h>
@@ -229,6 +231,32 @@ void test_allowed_cpus_reads_the_calling_thread() {
               [&allowed](::fixy::AffinityMask const& again) noexcept { return again == allowed; }),
           "the worker leaves the affinity of the main thread as it was");
 #endif
+}
+
+// The two ends of a link between two threads.
+struct TalkLink {};
+struct TalkWriter {
+    using channel_type = TalkLink;
+};
+struct TalkReader {
+    using channel_type = TalkLink;
+};
+
+// A thread that the thread door put into one L3 group gives the CPUs of its starter, so a
+// pin that it chooses can take each of them.
+void test_allowed_cpus_of_a_thread_with_a_place() {
+    using crucible::warden::allowed_cpus;
+    static_cast<void>(::fixy::concurrent::ParallelismRule::load_host_facts(kStartup));
+    const ::fixy::AffinityMask allowed = allowed_cpus(kStartup).expect("the test host has no CPU past the capacity");
+    const auto seen = ::fixy::thread::run_joined(
+                          ::fixy::BgLoadCtx{::foundation::effects::testing::bg()}, ::fixy::thread::ThreadOptions{},
+                          [end = TalkWriter{}]() noexcept {
+                              static_cast<void>(end);
+                              return allowed_cpus(kStartup).expect("the test host has no CPU past the capacity");
+                          },
+                          [end = TalkReader{}]() noexcept { static_cast<void>(end); })
+                          .expect("the test starts two threads that talk");
+    CHECK(seen.at(::fixy::index<0>()) == allowed, "a thread with a place gives the CPUs of its starter");
 }
 
 // The set of the given CPU ids.
@@ -950,6 +978,7 @@ int main() {
 
     test_topology_basic(topology);
     test_allowed_cpus_reads_the_calling_thread();
+    test_allowed_cpus_of_a_thread_with_a_place();
     test_cpulist_parser();
     test_cpulist_parser_refuses_malformed_text();
     test_cpulist_refuses_a_cpu_past_the_capacity();

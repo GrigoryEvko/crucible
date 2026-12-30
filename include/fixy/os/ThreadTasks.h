@@ -48,15 +48,22 @@
 //     rule.
 //
 //     The starter takes the mask of its threads for the time of the starts, because
-//     a new thread takes the mask of the thread that starts it.  Then the starter has
-//     its own mask again.  Each change of the mask ends the pin proofs of the starter
-//     (fixy/os/CpuPinned.h).  A starter with one CPU keeps them, because it has no
-//     core for a second thread.
+//     a new thread takes the mask of the thread that starts it (fixy/os/StarterMask.h).
+//     Then the starter has its own mask again.  Each change of the mask ends the pin
+//     proofs of the starter (fixy/os/CpuPinned.h).  A starter with one CPU keeps them,
+//     because it has no core for a second thread.
 //
 //     A thread with a place can start threads of its own.  They start from the CPUs
 //     that the first starter could use (ThreadPlace::allowed), so the masks do not
 //     become narrower from start to start.  When code changes the mask of the thread
-//     after its start, that mask counts.
+//     after its start, that mask counts.  The stages of a pipeline and a program that
+//     the thread starts begin from the same CPUs (fixy/os/StarterCpus.h).
+//
+//     The place reaches each thread that other code starts from such a thread, such as
+//     the threads of a library with a pool of its own.  They keep the CPUs of the one L3
+//     group for their life, also after the call.  The door cannot see them.  So a caller
+//     whose body starts them gives the call ThreadOptions with the mask of its own CPUs.
+//     Then no thread of the call gets a place.
 //
 // Scheduling policy
 //     A new thread takes the scheduling policy of the thread that starts it,

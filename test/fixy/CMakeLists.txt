@@ -8095,6 +8095,8 @@ set_property(TEST test_stage_threads PROPERTY SKIP_RETURN_CODE 77)
 # The places of the threads that talk, on planted trees of two nodes with two L3 groups
 # each.
 fixy_test(test_thread_places)
+# The mask of a starter during its starts, on a kernel of the test whose cpuset changes.
+fixy_test(test_starter_mask)
 # The real threads of run_joined whose bodies talk, on the planted host of sixteen CPUs.
 fixy_test(test_talking_threads)
 set_property(TEST test_talking_threads PROPERTY SKIP_RETURN_CODE 77)

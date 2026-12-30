@@ -220,7 +220,10 @@ template <class Ctx>
 }  // namespace detail
 
 // The CPUs the calling thread may run on, as granted by whatever placed
-// it. Procfs is the authoritative source and is consulted first. The file
+// it. A thread that the thread door put into one L3 group gives the CPUs of
+// its starter, because that place holds only while its call runs, and a pin
+// of the caller can choose each of them (fixy/os/StarterCpus.h).
+// Procfs is the authoritative source and is consulted first. The file
 // is the status of the calling thread. /proc/self/status gives the
 // affinity of the main thread of the process, and the fallback below
 // gives the affinity of the calling thread, so the two would not agree.

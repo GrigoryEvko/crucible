@@ -23,10 +23,25 @@
 //
 // Where
 //     The threads of a group go to the L3 group nearest to their starter that has a
-//     free core for each of them.  Linux spreads the programs of a host at their
-//     start, so the starters of two programs are in general in two L3 groups.  A core
-//     is free when no claim of the process holds a CPU of it (fixy/concurrent/StageCpus.h),
-//     so two calls of one program do not fill one L3 group while another has room.
+//     free core for each of them.  A core is free when no claim of the process holds a
+//     CPU of it (fixy/concurrent/StageCpus.h), so two calls of one program do not fill
+//     one L3 group while another has room.
+//
+// Other programs
+//     The claims are for one process, so no program sees the threads of another one.  When
+//     the starters of two programs run in one L3 group, both programs put their threads
+//     there, and the masks hold them there.  Linux spreads the programs at their start,
+//     but it does not keep their starters apart.  In a trial on a busy host with 14 L3
+//     groups, four programs of eight threads started together, and 51 of 120 programs
+//     shared their L3 group with another one.
+//       Threads that wait for each other gain from the place while the groups differ.  In a
+//     second trial, two servers used 80 percent of their cores.  The p99 of a request was
+//     2.3 to 3.1 ms on different L3 groups, 5 to 58 ms with both servers on the same ones,
+//     and 2.9 to 17 ms with no place.
+//       Threads that compute and never wait lose in a shared group.  In the first trial, the
+//     p50 of a program was 582 and 446 ms with the place, and 459 and 400 ms with no place.
+//     A caller with such bodies gives the call ThreadOptions with a mask, and then Linux
+//     chooses in that mask.
 //
 // Mask and not a pin
 //     Each thread takes each CPU of its L3 group that its starter could use.  Linux
@@ -39,7 +54,9 @@
 //     The threads go to the L3 groups in the order of the bodies: as many as the one
 //     with the most free cores can hold, then the rest in the same way.  So bodies
 //     that stand beside each other in the call, such as the steps of a chain, stay
-//     together.
+//     together.  The pairs of one channel type are one group, so a call with many pairs
+//     names each writer beside its reader.  With all writers first, one L3 group gets the
+//     writers and another one the readers.
 //
 // Fewer cores than threads
 //     A group with more threads than free cores gets no place, and Linux chooses.  A

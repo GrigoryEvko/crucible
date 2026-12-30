@@ -14,6 +14,8 @@
 #include <fixy/os/Sched.h>
 #include <fixy/os/Signal.h>
 #include <fixy/os/StartReport.h>
+#include <fixy/os/StarterCpus.h>
+#include <fixy/os/StarterMask.h>
 #include <foundation/NoObject.h>
 #include <foundation/alloc/Outbox.h>
 #include <foundation/alloc/Root.h>
@@ -66,7 +68,6 @@ CRUCIBLE_PROCESS_WIDE CRUCIBLE_THREAD_CELL inline constinit thread_local ThreadP
 
 namespace {
 
-using ::foundation::algebra::lattices::AffinityLattice;
 using ::foundation::algebra::lattices::AffinityMask;
 
 // The error of a call of <pthread.h> that did not give 0.
@@ -150,60 +151,20 @@ void take_least_timer_slack() noexcept {
     return task.place != nullptr && !task.place->cpus.is_empty();
 }
 
-// The mask of the calling thread, or the empty mask when the kernel does not give it.
-[[nodiscard]] AffinityMask read_own_mask() noexcept {
-    return ::fixy::detail::sched_getaffinity_sys(
-               ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::sched_getaffinity, start_syscall_atoms>())
-        .value_or(AffinityMask{});
-}
-
-// Sets the mask of the calling thread.  False when the kernel refuses it, and the thread
-// then keeps its mask.
-bool try_set_own_mask(AffinityMask const& cpus) noexcept {
-    return ::fixy::detail::sched_setaffinity_sys(
-               ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::sched_setaffinity, start_syscall_atoms>(), cpus)
-        .is_ok();
-}
-
-// The mask of the starter during the starts of one call (the threads that talk of
-// fixy/os/ThreadTasks.h).  A new thread takes the mask of its starter, so the starter
-// takes the CPUs of the next thread before the start.  The kernel then starts the thread
-// on one of them.  A mask in the attributes of the thread costs more, because the C
-// library sets it when the thread already began on another CPU.  The end of the object
-// gives the starter its own mask back.
-class StarterMask final {
-public:
-    // Options with a mask give each thread its CPUs, and the starter then keeps its mask.
-    explicit StarterMask(ThreadOptions const& options) noexcept : is_unused_{!options.affinity.is_empty()} {}
-    StarterMask(StarterMask const&) = delete("the starter gets its mask back one time");
-    StarterMask& operator=(StarterMask const&) = delete("the starter gets its mask back one time");
-
-    // A mask of each CPU follows the cpuset of the process, as the mask of a thread that
-    // never set one does.  A starter with fewer CPUs than the cpuset gets the exact mask.
-    ~StarterMask() {
-        if (now_ == before_) return;
-        static_cast<void>(try_set_own_mask(AffinityLattice::top()));
-        if (!(read_own_mask() == before_)) static_cast<void>(try_set_own_mask(before_));
+// The door of the calling thread to its mask (the door of fixy/os/StarterMask.h).
+struct OwnMaskDoor final {
+    [[nodiscard]] AffinityMask read() const noexcept {
+        return ::fixy::detail::sched_getaffinity_sys(
+                   ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::sched_getaffinity, start_syscall_atoms>())
+            .value_or(AffinityMask{});
     }
 
-    // Takes the CPUs of the next thread: the ones of its place, else the ones from which
-    // the starter starts its threads.  A refused mask leaves the thread on the CPUs that
-    // the starter has.
-    void take_cpus_of(thread_task const& task) noexcept {
-        if (is_unused_ || (own_place == nullptr && !has_place(task) && now_ == before_)) return;
-        if (before_.is_empty()) {
-            before_ = read_own_mask();
-            now_ = before_;
-        }
-        AffinityMask const without_place = own_place == nullptr ? before_ : widen_to_starter(before_, *own_place);
-        AffinityMask const& next = has_place(task) ? task.place->cpus : without_place;
-        if (!(next == now_) && try_set_own_mask(next)) now_ = next;
+    [[nodiscard]] bool try_set(AffinityMask const& cpus) const noexcept {
+        return ::fixy::detail::sched_setaffinity_sys(
+                   ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::sched_setaffinity, start_syscall_atoms>(),
+                   cpus)
+            .is_ok();
     }
-
-private:
-    AffinityMask before_{};
-    AffinityMask now_{};
-    bool is_unused_ = false;
 };
 
 // The task of a new thread.  The thread sets its alternate signal stack in the
@@ -311,10 +272,7 @@ void name_calling_thread(ThreadName const& name) noexcept {
                                                     static_cast<void const*>(name.c_str())));
 }
 
-AffinityMask read_starter_cpus() noexcept {
-    AffinityMask const now = read_own_mask();
-    return own_place == nullptr ? now : widen_to_starter(now, *own_place);
-}
+AffinityMask read_starter_cpus() noexcept { return widen_own_mask(OwnMaskDoor{}.read()); }
 
 ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 start_thread_tasks(::foundation::core::View<thread_task> tasks, ThreadOptions const& options,
@@ -322,14 +280,17 @@ start_thread_tasks(::foundation::core::View<thread_task> tasks, ThreadOptions co
     if (options.guard_bytes == 0) return ::foundation::core::err(::foundation::os::Errno::einval);
     CRUCIBLE_TRY(policy, read_start_policy());
     auto start_each = [tasks, &options, alloc](StartAttributes& attributes) noexcept -> int {
-        StarterMask starter_mask{options};
+        OwnMaskDoor own_mask{};
+        StarterMask starter_mask{own_mask, own_place};
         std::size_t started = 0;
         for (thread_task& task : tasks) {
             // A task with a name of its own keeps it, such as a stage of a
             // pipeline, and each other task takes the name of the options.
             if (task.name == nullptr) task.name = &options.name;
             task.start_gate.store_release(StartGate::wait);
-            starter_mask.take_cpus_of(task);
+            // Options with a mask give each thread its CPUs, and the starter then keeps its
+            // mask.
+            if (options.affinity.is_empty()) starter_mask.take_cpus_of(task.place);
             int const code = start_thread_of(attributes, options, task, TaskPosition{started});
             if (code != 0) [[unlikely]] {
                 cancel_started_tasks(
@@ -372,8 +333,9 @@ start_thread_task(thread_task& task, ThreadOptions const& options) noexcept {
     auto start_one = [&task, &options](StartAttributes& attributes) noexcept -> int {
         // One thread has no peer that can fail to start, so its gate is open.
         task.start_gate.store_release(StartGate::run);
-        StarterMask starter_mask{options};
-        starter_mask.take_cpus_of(task);
+        OwnMaskDoor own_mask{};
+        StarterMask starter_mask{own_mask, own_place};
+        if (options.affinity.is_empty()) starter_mask.take_cpus_of(task.place);
         return start_thread_of(attributes, options, task, TaskPosition{0});
     };
     int const code = with_start_attributes(ThreadDoorKey::make(), options, policy, AttributesCall{start_one});
@@ -465,6 +427,29 @@ void StartReport::wait_(::fixy::futex::FutexKey key) const noexcept {
 
 void StartReport::tell_the_end_(StartReport& report) noexcept {
     report.tell_(detail::gate_futex_key(), Word::refused, ::foundation::os::Errno::ecanceled);
+}
+
+}  // namespace fixy::thread
+
+// The bodies of the CPUs of a starter (fixy/os/StarterCpus.h).
+namespace fixy::thread {
+
+::foundation::algebra::lattices::AffinityMask
+widen_own_mask(::foundation::algebra::lattices::AffinityMask const& now) noexcept {
+    return detail::own_place == nullptr ? now : widen_to_starter(now, *detail::own_place);
+}
+
+WideMaskScope::WideMaskScope() noexcept {
+    if (detail::own_place == nullptr) return;
+    detail::OwnMaskDoor own_mask{};
+    // Other code changed the mask of the thread, so that mask counts.
+    if (!(own_mask.read() == detail::own_place->cpus)) return;
+    take_mask_back(own_mask, detail::own_place->allowed);
+    is_wide_ = true;
+}
+
+WideMaskScope::~WideMaskScope() {
+    if (is_wide_) static_cast<void>(detail::OwnMaskDoor{}.try_set(detail::own_place->cpus));
 }
 
 }  // namespace fixy::thread

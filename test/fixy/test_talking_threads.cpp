@@ -9,6 +9,9 @@
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <fixy/concurrent/StageCpus.h>
+#include <fixy/os/Fs.h>
+#include <fixy/os/Path.h>
+#include <fixy/os/Process.h>
 #include <fixy/os/Sched.h>
 #include <fixy/os/ThreadTasks.h>
 
@@ -18,6 +21,7 @@
 
 #include "../skipped_test.h"
 #include "own_planted_host.h"
+#include "shape_tree.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -172,6 +176,57 @@ void test_places_do_not_narrow(Cpus const& cpus, AffinityMask const& room) {
     ::fixy::check::pass(kTest, "  the threads of a thread with a place start from the CPUs of the first starter\n");
 }
 
+// The line of the CPUs that a program sees for itself, as the kernel writes it.  The empty
+// text for a program that did not run.
+[[nodiscard]] shape_tree::PlantText cpus_of_a_program() noexcept {
+    namespace fp = ::fixy::process;
+    shape_tree::PlantText cpus{};
+    fp::ProgramArguments arguments{};
+    arguments.append("^Cpus_allowed_list:").expect("the arguments of the program fit their list");
+    arguments.append("/proc/self/status").expect("the arguments of the program fit their list");
+    ::foundation::os::RootSet const roots = ::fixy::fs::mint_test_root_set(kTest, ::fixy::fs::RootPlan{});
+    fp::ProgramPath const path = ::fixy::sanitize_absolute_path(::fixy::mint_tagged<::fixy::tags::source::External>(
+                                                                    ::fixy::TextView{"/usr/bin/grep"}))
+                                     .expect("the path of the program is a sanitized path");
+    fp::start_program(kTest, roots.ref(), path, arguments, fp::ProgramEnvironment{})
+        .match(
+            [&cpus](fp::ProgramChild child) noexcept {
+                fp::wait_program_within(std::move(child), fp::WaitLimit{20000})
+                    .match(
+                        [&cpus](fp::ChildReport report) noexcept {
+                            static_cast<void>(::fixy::format(cpus, "{}", report.output()).is_ok());
+                        },
+                        [](::foundation::os::Errno) noexcept {});
+            },
+            [](fp::ProgramStartError) noexcept {});
+    return cpus;
+}
+
+// A program that a thread with a place starts gets the CPUs of the starter of that thread,
+// because it can live longer than the call.  The thread has its place again after the start.
+void test_program_gets_the_cpus_of_the_starter(AffinityMask const& room) {
+    ::fixy::BgLoadCtx const ctx{eff::testing::bg()};
+    shape_tree::PlantText const list = own_host::list_of(room);
+    shape_tree::PlantText wanted{};
+    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::format(wanted, "Cpus_allowed_list:\t{}\n", list.view()).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, cpus_of_a_program() == wanted);
+    auto const seen = run_joined(
+                          ctx, ThreadOptions{},
+                          [end = Writer<OuterLink>{}](auto const& own) noexcept {
+                              static_cast<void>(end);
+                              AffinityMask const before = own_mask(own);
+                              shape_tree::PlantText const cpus = cpus_of_a_program();
+                              return ::fixy::Record{cpus, before, own_mask(own)};
+                          },
+                          [end = Reader<OuterLink>{}]() noexcept { static_cast<void>(end); })
+                          .expect("the test starts two threads");
+    auto const [cpus, before, after] = seen.at(::fixy::index<0>());
+    CRUCIBLE_TEST_ASSERT(kTest, before.popcount() == own_host::kCpusOfGroup);
+    CRUCIBLE_TEST_ASSERT(kTest, cpus == wanted);
+    CRUCIBLE_TEST_ASSERT(kTest, after == before);
+    ::fixy::check::pass(kTest, "  a program of a thread with a place gets the CPUs of the starter\n");
+}
+
 }  // namespace
 
 int main() {
@@ -181,6 +236,7 @@ int main() {
             test_talkers_share_a_group(cpus, room);
             test_other_calls_keep_their_cpus(cpus, room);
             test_places_do_not_narrow(cpus, room);
+            test_program_gets_the_cpus_of_the_starter(room);
             ::fixy::check::pass(kTest, "test_talking_threads passed\n");
             return 0;
         },

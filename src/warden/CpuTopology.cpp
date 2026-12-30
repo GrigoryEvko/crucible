@@ -6,6 +6,7 @@
 
 #include <crucible/warden/CpuTopology.h>
 
+#include <fixy/os/StarterCpus.h>
 #include <foundation/os/File.h>
 #include <foundation/os/PathText.h>
 
@@ -105,12 +106,16 @@ std::size_t read_online_cpu_count(IO io, Block block) noexcept {
     return is_list && count > 0 ? count : 1;
 }
 
+// Both reads of the mask of the calling thread widen it here, for a thread that the
+// thread door put into one L3 group (allowed_cpus of the header).
 CpuListRead read_allowed_cpus_of_thread(IO io, Block block) noexcept {
     SmallFileText status{};
     if (!read_small_file(io, block, "/proc/thread-self/status", status)) {
         return AffinityMask{};
     }
-    return ::fixy::topology::parse_cpus_allowed_list(status.view());
+    return ::fixy::topology::parse_cpus_allowed_list(status.view()).map([](AffinityMask cpus) noexcept {
+        return ::fixy::thread::widen_own_mask(cpus);
+    });
 }
 
 // A host with more online CPUs than a mask holds gives the refusal, with the
@@ -118,7 +123,7 @@ CpuListRead read_allowed_cpus_of_thread(IO io, Block block) noexcept {
 CpuListRead cpus_of_affinity(IO io, Block block, ::fixy::Option<AffinityMask> mask) noexcept {
     for (AffinityMask const& each : mask) {
         if (!each.is_empty()) {
-            return each;
+            return ::fixy::thread::widen_own_mask(each);
         }
     }
     std::size_t const online = read_online_cpu_count(io, block);

@@ -40,6 +40,7 @@
 #include <fixy/os/Topology.h>
 #include <fixy/concurrent/WorkingSet.h>
 #include <fixy/os/Sched.h>
+#include <fixy/os/StarterCpus.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/ChannelBinding.h>
 #include <foundation/Platform.h>
@@ -896,14 +897,16 @@ namespace detail {
 // no stage goes there.  An unreadable mask is the empty mask, and each stage
 // then runs unpinned.  The context proves that the caller can start threads,
 // which is the authority that a pin asks for.  The mask comes from
-// read_affinity, the affinity door of fixy/os/Sched.h.
+// read_affinity, the affinity door of fixy/os/Sched.h.  A caller with a place of
+// the thread door gives the CPUs of its starter, because its place is for the
+// caller alone (fixy/os/StarterCpus.h).
 template <class Ctx>
     requires CtxStartsStageThreads<Ctx>
 [[nodiscard]] ::foundation::algebra::lattices::AffinityMask caller_affinity_(Ctx const& ctx) noexcept {
-    return ::fixy::sched::read_affinity(
-               ctx,
-               ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::sched_getaffinity, pipeline_syscall_atoms>())
-        .value_or(::foundation::algebra::lattices::AffinityMask{});
+    return ::fixy::thread::widen_own_mask(
+        ::fixy::sched::read_affinity(
+            ctx, ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::sched_getaffinity, pipeline_syscall_atoms>())
+            .value_or(::foundation::algebra::lattices::AffinityMask{}));
 }
 
 // The pins of a run whose stages all keep the CPUs of their starter.
