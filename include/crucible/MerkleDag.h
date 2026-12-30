@@ -1456,7 +1456,9 @@ make_loop(::foundation::effects::Alloc a, DagFrame<Fresh>& frame,
     frame.store(node, &LoopNode::feedback_edges, feedback);
     node->term_kind = term_kind;
     node->repeat_count = repeat_count;
-    node->epsilon = epsilon;
+    // Minus zero passes the test above and is the same threshold as zero, but
+    // its bits differ, so the node holds plus zero for both.
+    node->epsilon = epsilon > 0.0f ? epsilon : 0.0f;
     // The two stores and the writes above state the body, the edges, the
     // kind and the count, so the check is an oracle of the test builds.
     CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write,

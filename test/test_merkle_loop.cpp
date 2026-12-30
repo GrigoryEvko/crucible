@@ -215,6 +215,13 @@ void check_loops(::foundation::effects::Alloc alloc, crucible::DagFrame<Fresh>& 
                                            "convergence thresholds now share a merkle hash, so one's "
                                            "compiled kernel can serve the other");
 
+        // Zero and minus zero are one threshold with two bit patterns.
+        auto const at_zero = build_until_loop(0.0f);
+        auto const at_minus_zero = build_until_loop(-0.0f);
+        CRUCIBLE_TEST_ASSERT(kTest, at_zero->merkle_hash == at_minus_zero->merkle_hash
+                                        && "two loops with the same threshold share one cache slot");
+        CRUCIBLE_TEST_ASSERT(kTest, at_zero->merkle_hash != tight->merkle_hash);
+
         ::fixy::report(::fixy::Sink::Out,
                        "  loop replay walks repeat_count and ignores epsilon; epsilon stays in the hash\n");
     }
