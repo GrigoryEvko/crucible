@@ -2207,6 +2207,9 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::session::VersionRefusal,
      "the refusal of the agreement on a version: a kind, a version and a digest of the peer, the error of the open "
      "door, never a template argument of a kernel signature"},
+    {^^::fixy::session::RefusedCarrier,
+     "the refusal of the versioned open door: the reason and the carrier that no session took, the error of the "
+     "result of a call and never a kernel signature argument"},
     {^^::fixy::session::HelloFrame,
      "what a hello frame says: two versions and a digest, which the hello exchange reads before a session, never a "
      "template argument of a kernel signature"},

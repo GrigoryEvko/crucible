@@ -764,7 +764,7 @@ concept PoleOfTheBase = ChannelPole<Resource> && ::foundation::reflect::is_class
 // A socket, a fixy::Linear and an end of a merge channel owe a consume.  detach, cancel and the
 // policy check::Cancel ask this concept, so a running session gives such a Resource back.
 // mint_versioned_session of fixy/session/VersionedSession.h does not ask it: each of its
-// refusals ends the carrier.
+// refusals gives a linear carrier back.
 //
 // A pole of the base answers by that annotation alone, which costs the build less than the walk of its
 // members.  A pole that a different layer declares, or whose channel a different layer

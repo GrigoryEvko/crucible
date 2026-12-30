@@ -5,12 +5,16 @@
 // offers, agrees, accepts and opens, and both run version 2.  The test also
 // shows each refusal: a frame that is not valid, a version below the oldest
 // version of one end, an accept of another version, and an accept with
-// another digest, which names the digests of the two ends.
+// another digest, which names the digests of the two ends.  Each refusal of
+// the open door gives the carrier back, and that carrier opens again.
 
 #include <fixy/check/Check.h>
 #include <fixy/Ctx.h>
 #include <fixy/session/Projection.h>
 #include <fixy/session/VersionedSession.h>
+
+#include <foundation/ByteSeal.h>
+#include <foundation/Linear.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -138,17 +142,36 @@ inline constexpr auto write_word = [](Socket& own, s::LabelWord word) noexcept {
     return true;
 };
 
-// The refusal of an open door that must refuse.  The handles of the door
-// are linear, so the rvalue match takes the result, and the arm of the
-// handles ends the process.
-template <class Opened>
-[[nodiscard]] s::VersionRefusal refusal_of(Opened&& opened) noexcept {
-    return static_cast<Opened&&>(opened).match(
-        [](auto handles) noexcept -> s::VersionRefusal {
-            static_cast<void>(handles);
-            ::fixy::unreachable();
-        },
-        [](s::VersionRefusal refusal) noexcept { return refusal; });
+// A carrier that owes its close, as a socket of the system does.  Its number
+// tells which carrier a door gives back.
+class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::owes_consume{}]] OwedSocket final {
+    std::uint32_t number_ = 0;
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+
+public:
+    static constexpr s::SessionReach session_reach = s::SessionReach::Host;
+
+    constexpr explicit OwedSocket(std::uint32_t number) noexcept : number_{number} {}
+    OwedSocket(OwedSocket const&) = delete("a socket has one owner");
+    OwedSocket& operator=(OwedSocket const&) = delete("a socket has one owner");
+    constexpr OwedSocket(OwedSocket&&) noexcept = default;
+    OwedSocket& operator=(OwedSocket&&) = delete("a socket keeps its number for its life");
+    ~OwedSocket() = default;
+
+    [[nodiscard]] constexpr std::uint32_t close() && noexcept { return number_; }
+};
+
+// What a door that must refuse gives back for the socket `number` and an accept
+// at version 2.  The handles of the door are linear, so the rvalue match takes
+// the result, and the arm of the handles ends the process.
+[[nodiscard]] s::RefusedCarrier<OwedSocket> refused_open(std::uint32_t number, s::HelloBytes const& accept) noexcept {
+    return s::mint_versioned_session<NewBuild>(kTest, OwedSocket{number}, 2, accept.view())
+        .match(
+            [](auto handles) noexcept -> s::RefusedCarrier<OwedSocket> {
+                static_cast<void>(handles);
+                ::fixy::unreachable();
+            },
+            [](s::RefusedCarrier<OwedSocket> refused) noexcept { return refused; });
 }
 
 // The two ends of the exchange, on one thread.
@@ -226,18 +249,34 @@ void run_refusals_of_an_accept() {
     CRUCIBLE_TEST_ASSERT(kTest, frame_refusal.kind == s::VersionRefusalKind::frame_not_valid
                                     && frame_refusal.frame == s::HelloRefusal::wrong_magic);
 
-    s::HelloBytes const accept_of_3 = s::hello_accept<NewBuild>(3);
-    s::VersionRefusal const version_refusal =
-        refusal_of(s::mint_versioned_session<NewBuild>(kTest, Socket{}, 2, accept_of_3.view()));
-    CRUCIBLE_TEST_ASSERT(kTest, version_refusal.kind == s::VersionRefusalKind::version_not_agreed
-                                    && version_refusal.version == 3);
+    s::RefusedCarrier<OwedSocket> no_frame = refused_open(1, garbage);
+    CRUCIBLE_TEST_ASSERT(kTest, no_frame.reason.kind == s::VersionRefusalKind::frame_not_valid
+                                    && no_frame.reason.frame == s::HelloRefusal::wrong_magic);
+    CRUCIBLE_TEST_ASSERT(kTest, std::move(no_frame.carrier).close() == 1);
 
-    s::HelloBytes const other_accept = s::hello_accept<OtherBuild>(2);
-    s::VersionRefusal const digest_refusal =
-        refusal_of(s::mint_versioned_session<NewBuild>(kTest, Socket{}, 2, other_accept.view()));
-    CRUCIBLE_TEST_ASSERT(kTest, digest_refusal.kind == s::VersionRefusalKind::digest_mismatch);
-    CRUCIBLE_TEST_ASSERT(kTest, digest_refusal.theirs == s::version_digest_v<OtherBuild, 2>);
-    CRUCIBLE_TEST_ASSERT(kTest, s::own_digest_of<NewBuild>(digest_refusal) == s::version_digest_v<NewBuild, 2>);
+    s::RefusedCarrier<OwedSocket> other_version = refused_open(2, s::hello_accept<NewBuild>(3));
+    CRUCIBLE_TEST_ASSERT(kTest, other_version.reason.kind == s::VersionRefusalKind::version_not_agreed
+                                    && other_version.reason.version == 3);
+    CRUCIBLE_TEST_ASSERT(kTest, std::move(other_version.carrier).close() == 2);
+
+    s::RefusedCarrier<OwedSocket> other_digest = refused_open(3, s::hello_accept<OtherBuild>(2));
+    CRUCIBLE_TEST_ASSERT(kTest, other_digest.reason.kind == s::VersionRefusalKind::digest_mismatch);
+    CRUCIBLE_TEST_ASSERT(kTest, other_digest.reason.theirs == s::version_digest_v<OtherBuild, 2>);
+    CRUCIBLE_TEST_ASSERT(kTest, s::own_digest_of<NewBuild>(other_digest.reason) == s::version_digest_v<NewBuild, 2>);
+    CRUCIBLE_TEST_ASSERT(kTest, std::move(other_digest.carrier).close() == 3);
+}
+
+// The carrier of a refusal opens again when the peer sends an accept that fits.
+void run_refused_carrier_opens_again() {
+    s::RefusedCarrier<OwedSocket> refused = refused_open(4, s::hello_accept<NewBuild>(3));
+    s::HelloBytes const old_accept = s::hello_accept<OldBuild>(2);
+    using AtTwo = decltype(s::mint_session<s::one_version_t<NewBuild, 2>>(kTest, OwedSocket{4}));
+    OwedSocket opened_end = s::mint_versioned_session<NewBuild>(kTest, std::move(refused.carrier), 2, old_accept.view())
+                                .expect("the accept fits")
+                                .template expect<AtTwo>("the handle of version 2")
+                                .template select<2>([](OwedSocket&, s::LabelWord) noexcept { return true; })
+                                .close();
+    CRUCIBLE_TEST_ASSERT(kTest, std::move(opened_end).close() == 4);
 }
 
 }  // namespace
@@ -249,6 +288,7 @@ int main() {
     test_session_versioned_open_types::run_one_version_gives_its_handle();
     test_session_versioned_open_types::run_downgrade_below_the_oldest_version();
     test_session_versioned_open_types::run_refusals_of_an_accept();
+    test_session_versioned_open_types::run_refused_carrier_opens_again();
     ::fixy::check::pass(::fixy::TestRunnerCtx{::foundation::effects::testing::test()},
                         "test_session_versioned_open: OK\n");
     return 0;

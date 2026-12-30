@@ -15,7 +15,9 @@
 //   3. hello_accept<P>(V)       the accept frame: V, and the digest of P at V
 //   4. mint_versioned_session<P>(ctx, carrier, V, peer accept)
 //                               the handle of version V, after the accept
-//                               of the peer names V with the same digest
+//                               of the peer names V with the same digest, or
+//                               the reason of a refusal, with the carrier
+//                               when it is linear
 //
 // The downgrade of a hostile peer is bounded: agree_version refuses a
 // version below the oldest version of either end, so a peer that offers a
@@ -48,12 +50,14 @@
 #include <fixy/session/Protocol.h>
 #include <fixy/session/ShapeNumbers.h>
 
+#include <foundation/Linear.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/OneOf.h>
 #include <foundation/reflect/Mix.h>
 
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 #include <utility>
 
 namespace fixy::session {
@@ -248,31 +252,66 @@ template <typename P, std::uint32_t V, typename Ctx, typename Resource>
     return versioned_handles_t<P, Ctx, Resource>{mint_session<one_version_t<P, V>>(ctx, std::move(carrier))};
 }
 
+// Why the accept frame of the peer does not fit the agreed version, or no value when it fits.
+template <typename P>
+[[nodiscard]] constexpr ::foundation::core::Option<VersionRefusal>
+refusal_of_accept(std::uint32_t version, ::foundation::core::View<std::byte const> peer_accept) noexcept {
+    using ::foundation::core::some;
+    auto const decoded = decode_hello(peer_accept);
+    if (decoded.is_err()) {
+        return some(VersionRefusal{.kind = VersionRefusalKind::frame_not_valid,
+                                   .frame = decoded.err().expect("the reason of the refusal")});
+    }
+    HelloFrame const peer = decode_hello(peer_accept).expect("the accept is valid");
+    if (peer.versions.oldest != version || peer.versions.current != version) {
+        return some(VersionRefusal{.kind = VersionRefusalKind::version_not_agreed, .version = peer.versions.current});
+    }
+    if (peer.digest != own_digest_at<P>(version)) {
+        return some(
+            VersionRefusal{.kind = VersionRefusalKind::digest_mismatch, .version = version, .theirs = peer.digest});
+    }
+    return ::foundation::core::none;
+}
+
 }  // namespace detail::versioned
+
+// The refusal of step 4: the reason, and the carrier, which no session took.  A carrier such as a
+// socket owes its close, so the door does not end it.  The caller closes it, or reads another accept
+// from it and opens it again.  A carrier need not have a default state, so the door gives the member
+// its value.
+template <typename Resource>
+struct RefusedCarrier {
+    VersionRefusal reason{};
+    Resource carrier;
+};
+
+// The error of step 4: a RefusedCarrier for a carrier that holds a linear value, and the reason for
+// each other carrier.  A carrier that is not linear owes nothing at its end, and a carrier that is a
+// reference stays with the caller.
+template <typename Resource>
+using open_error_t =
+    std::conditional_t<::foundation::linear::is_linear_v<Resource>, RefusedCarrier<Resource>, VersionRefusal>;
 
 // Step 4: the handle of the agreed version over the carrier, after the
 // accept frame of the peer names the same version with the same digest.
+// Each refusal gives a linear carrier back (open_error_t).
 // The result type is deduced, so a protocol with no versions, or a local
 // type that names its peers, fails at the constraint alone.
 template <typename P, typename Ctx, typename Resource>
     requires is_versioned_v<P> && is_binary_protocol_v<P> && CtxFitsSession<Ctx, P, Resource>
 [[nodiscard]] constexpr auto mint_versioned_session(Ctx const& ctx, Resource carrier, std::uint32_t version,
                                                     ::foundation::core::View<std::byte const> peer_accept) noexcept {
-    using Opened = ::foundation::core::Result<versioned_handles_t<P, Ctx, Resource>, VersionRefusal>;
+    using Opened = ::foundation::core::Result<versioned_handles_t<P, Ctx, Resource>, open_error_t<Resource>>;
     CRUCIBLE_PRE(versions_of_v<P>.oldest <= version && version <= versions_of_v<P>.current);
-    auto const decoded = decode_hello(peer_accept);
-    if (decoded.is_err()) {
-        return Opened{::foundation::core::err(VersionRefusal{
-            .kind = VersionRefusalKind::frame_not_valid, .frame = decoded.err().expect("the reason of the refusal")})};
-    }
-    HelloFrame const peer = decode_hello(peer_accept).expect("the accept is valid");
-    if (peer.versions.oldest != version || peer.versions.current != version) {
-        return Opened{::foundation::core::err(
-            VersionRefusal{.kind = VersionRefusalKind::version_not_agreed, .version = peer.versions.current})};
-    }
-    if (peer.digest != own_digest_at<P>(version)) {
-        return Opened{::foundation::core::err(
-            VersionRefusal{.kind = VersionRefusalKind::digest_mismatch, .version = version, .theirs = peer.digest})};
+    ::foundation::core::Option<VersionRefusal> refusal = detail::versioned::refusal_of_accept<P>(version, peer_accept);
+    if (refusal.is_some()) {
+        VersionRefusal const reason = std::move(refusal).expect("the test before this line found a refusal");
+        if constexpr (::foundation::linear::is_linear_v<Resource>) {
+            return Opened{
+                ::foundation::core::err(RefusedCarrier<Resource>{.reason = reason, .carrier = std::move(carrier)})};
+        } else {
+            return Opened{::foundation::core::err(reason)};
+        }
     }
     return Opened{
         detail::versioned::open_from<P, versions_of_v<P>.oldest, Ctx, Resource>(ctx, std::move(carrier), version)};
