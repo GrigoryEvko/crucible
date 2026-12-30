@@ -140,14 +140,15 @@ Environment
     refuses such a variable when the launcher drops it.
 
 The scratch of a test
-    Each test runs with TMPDIR set to a new directory crucible-test-PID-RANDOM
-    in the temporary directory of the launcher, and the launcher removes its
-    tree after the test, on each end of the test.  A test that the timeout
-    or a signal ended then leaves no file in the temporary directory.  The
-    key of the test holds the TMPDIR of the launcher, not this directory, so
-    the key does not change from run to run.  A launcher that a signal ended
-    leaves its directory, and the next launcher removes it, when no process
-    has the PID of its name (the sweep of assay.core.scratch).
+    Each test runs with TMPDIR set to a new directory
+    crucible-test-PID-NAMESPACE-RANDOM in the temporary directory of the
+    launcher, and the launcher removes its tree after the test, on each end of
+    the test.  A test that the timeout or a signal ended then leaves no file
+    in the temporary directory.  The key of the test holds the TMPDIR of the
+    launcher, not this directory, so the key does not change from run to run.
+    A launcher that a signal ended leaves its directory, and the next launcher
+    of its PID namespace removes it, when no process has the PID of its name
+    (the sweep of assay.core.scratch).
     With the option --tmpdir keep, the test keeps the TMPDIR of the
     launcher, and the launcher makes no directory for it.  The configure
     gives the option to each test whose property ENVIRONMENT or
@@ -168,6 +169,11 @@ The heap of a test
     nothing from the heap of glibc, so the option does not help it.  Each
     other test runs with no settings of glibc, because the clean environment
     holds none.
+    The option names the tests that load PyTorch, and PyTorch loads an OpenMP
+    runtime.  So the launcher also removes the registrations that ended
+    processes left in /dev/shm, directly before the start of such a test.  An
+    empty one would end a process of the test that gets the same PID (the
+    registrations of OpenMP of assay.core.scratch).
 
 The reserved arguments
     The launcher puts the reserved arguments of include/fixy/os/Args.h at the
@@ -193,7 +199,7 @@ The host profiles of a test
     threads of a pool, so it changes the instructions and the timing of a
     test, but no result bit.  So the launcher sets CRUCIBLE_HOST_PROFILE_DIR,
     which comes before the cache of the user, to a new empty directory of
-    the launch: BUILD/test-host-profiles/crucible-test-PID-RANDOM/NAME
+    the launch: BUILD/test-host-profiles/crucible-test-PID-NAMESPACE-RANDOM/NAME
     (host_profiles_of()).  The launcher removes that directory after the
     test, and the next launch sweeps the directory of a launcher that a
     signal ended (assay.core.scratch).  Two launches of one test at the same
@@ -1224,8 +1230,8 @@ def host_profiles_of(build_dir: str | None, name: str, stack: contextlib.ExitSta
         stack: The stack of the launch, which removes its directory at its end
 
     Returns:
-        BUILD/test-host-profiles/crucible-test-PID-RANDOM/NAME, or the same directory NAME in an owned directory of
-        the temporary directory of the launcher for a test with no build directory
+        BUILD/test-host-profiles/crucible-test-PID-NAMESPACE-RANDOM/NAME, or the same directory NAME in an owned
+        directory of the temporary directory of the launcher for a test with no build directory
     """
     root = None
     if build_dir is not None:
@@ -1384,6 +1390,8 @@ def main(argv: list[str]) -> int:
             # Only this launch has the folder, so a file in it is a fact of the run, as a file of the TMPDIR is.
             plan.tracer.roots += (os.path.realpath(profiles),)
         reserved = reserved_arguments(program, build_dir, os.environ.get(TMPDIR_ENV), heap_pad)
+        if options.heap == HEAP_KEPT:
+            scratch.sweep_registrations()
         try:
             run = cost_meter.measure(
                 [*command, *reserved],

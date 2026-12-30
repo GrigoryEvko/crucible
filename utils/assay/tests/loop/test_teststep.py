@@ -575,6 +575,21 @@ class Planted:
             "--heap with a value other than kept is a usage error that names the value",
             status == 2 and "--heap takes the value kept, and it got 'other'" in err,
         )
+        # The registrations of OpenMP of an ended process, and of this process, which runs and loads no OpenMP.
+        ended, live = (
+            Path(scratch.SHARED_MEMORY, f"{scratch.REGISTRATION_LABEL}{pid}_{os.getuid()}")
+            for pid in (ended_pid(), os.getpid())
+        )
+        try:
+            ended.touch()
+            live.touch()
+            status, _ = self.launch_script("planted_swept", *kept, "sh", "-c", f"test ! -e {ended} && test -e {live}")
+            expect(
+                "a test of PyTorch starts with no registration of an ended process, and a live one stays", status == 0
+            )
+        finally:
+            ended.unlink(missing_ok=True)
+            live.unlink(missing_ok=True)
 
     def reserved_cases(self, expect: testing.Expect) -> None:
         """Check the reserved arguments at the end of the command of a test that the build made, and of no other."""
@@ -620,7 +635,7 @@ class Planted:
         host_tmp = self.root / "host-tmp"
         host_tmp.mkdir()
         label = scratch.TEST_LABEL
-        left = host_tmp / f"{label}-{ended_pid()}-left"
+        left = host_tmp / f"{scratch.owned_prefix(label, ended_pid())}left"
         left.mkdir()
         (left / "file").write_text("x", encoding="utf-8")
         check = (
@@ -662,10 +677,10 @@ class Planted:
         # A launch of the same test that runs at the same time, and a launch that a signal ended.
         profiles = self.build / test_launcher.HOST_PROFILES_DIR
         label = scratch.TEST_LABEL
-        live = profiles / f"{label}-{os.getpid()}-live" / "planted_profiles"
+        live = profiles / f"{scratch.owned_prefix(label)}live" / "planted_profiles"
         live.mkdir(parents=True)
         (live / "host-live.profile").write_text("x", encoding="utf-8")
-        left = profiles / f"{label}-{ended_pid()}-left" / "planted_profiles"
+        left = profiles / f"{scratch.owned_prefix(label, ended_pid())}left" / "planted_profiles"
         left.mkdir(parents=True)
         variable = test_launcher.HOST_PROFILES_ENV
         seen = [self.root / "seen-first", self.root / "seen-second"]
