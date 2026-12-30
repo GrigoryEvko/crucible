@@ -304,6 +304,7 @@ test/ | opted-out | 3 | PROBE[case-door-pointer] | the tests of the C entries of
 test/ | opted-out | 2 | PROBE[crucible-target-unit] | PROBE: test_crucible_target_units reads the address of a kernel in each of two units of two targets, a probe of the raw behavior of the link.  The test test_target_units of foundation holds the same regions.  The count is the bound of the row before the split of its key, and the first write that reads each unit of the row lowers it
 test/ | opted-out | 1 | PROBE[data-ptr-typed-case-compares] | -
 test/ | opted-out | 4 | PROBE[entry-hook-finstrument] | -
+test/ | opted-out | 23 | PROBE[faults-of-two-threads] | the tests of the page faults of the process need major faults of a stated number, and no door of the base has userfaultfd.  The calls and their headers stand in one header, test/counted_faults.h
 test/ | opted-out | 28 | PROBE[fold-search-builtins] | The kind pointer-pair of the plugin counts each order compare and each subtraction of two pointer operands, and these regions hold such pairs of their probe or oracle
 test/ | opted-out | 1 | PROBE[meta-encode-inverts-decode-case] | -
 test/ | opted-out | 1 | PROBE[move-object-itself](moved-use) | the kind moved-use of the rule view-escape makes each use of an object after a move or a call that can move it a compile error, so a test of a moved-from object stands in a PROBE region
@@ -351,6 +352,7 @@ test/ | region | 1 | PROBE[case-door-pointer] | the tests of the C entries of th
 test/ | region | 1 | PROBE[crucible-target-unit] | PROBE: test_crucible_target_units reads the address of a kernel in each of two units of two targets, a probe of the raw behavior of the link.  The test test_target_units of foundation holds the same regions
 test/ | region | 1 | PROBE[data-ptr-typed-case-compares] | -
 test/ | region | 1 | PROBE[entry-hook-finstrument] | -
+test/ | region | 1 | PROBE[faults-of-two-threads] | the tests of the page faults of the process need major faults of a stated number, and no door of the base has userfaultfd.  The calls and their headers stand in one header, test/counted_faults.h
 test/ | region | 1 | PROBE[fold-search-builtins] | The test of the fold of GCC calls the search builtins and the std search routes on raw text and through a volatile pointer, the subject of the probe.  Its verdict and its report use the base
 test/ | region | 1 | PROBE[kernels-agree] | PROBE: test_crucible_target_units reads the address of a kernel in each of two units of two targets, a probe of the raw behavior of the link.  The test test_target_units of foundation holds the same regions
 test/ | region | 1 | PROBE[late-table-holds-many-names] | the kind stale-borrow of the rule view-escape makes each use of a stale borrow a compile error, so a test of such a use stands in a PROBE region

@@ -74,7 +74,7 @@ static_assert(std::extent_v<decltype(syscall_family_table)> == ::foundation::ref
               "fixy/atoms/Syscall.h: the table and the catalog must have the same size.");
 
 // The catalog is append-only.  A new call raises this count.
-static_assert(::foundation::reflect::enum_count<SI> == 92,
+static_assert(::foundation::reflect::enum_count<SI> == 93,
               "fixy/atoms/Syscall.h: SyscallId has a different number of calls than this pin records.  A new "
               "call appends at the next free ordinal and raises the count.  A call that disappeared moves "
               "stored federation keys, and somebody has to justify it.");
@@ -124,13 +124,13 @@ static_assert(every_roster_member_on_axis_<syscall_atom_roster, Axis::SyscallSur
               "fixy/atoms/Syscall.h: every system-call atom engages Axis::SyscallSurface.");
 static_assert(every_roster_member_lifts_<syscall_atom_roster>(),
               "fixy/atoms/Syscall.h: every system-call atom lifts to an effect row.");
-static_assert(::foundation::reflect::pack_size_v<syscall_atom_roster> == 92 + 10,
+static_assert(::foundation::reflect::pack_size_v<syscall_atom_roster> == 93 + 10,
               "fixy/atoms/Syscall.h: the roster holds one atom per call and one per family.");
 static_assert(std::is_same_v<::foundation::reflect::pack_at_t<41, syscall_atom_roster>, syscall::per<SI::bpf>>);
 static_assert(
     std::is_same_v<::foundation::reflect::pack_at_t<49, syscall_atom_roster>, syscall::per<SI::clock_nanosleep>>);
 static_assert(
-    std::is_same_v<::foundation::reflect::pack_at_t<92 + 9, syscall_atom_roster>, syscall::family<SF::Privilege>>);
+    std::is_same_v<::foundation::reflect::pack_at_t<93 + 9, syscall_atom_roster>, syscall::family<SF::Privilege>>);
 
 // The family of a call, read off the atom, at one call per family.
 static_assert(syscall::per<SI::clock_gettime>::family == SF::VdsoOnly);
@@ -166,6 +166,7 @@ static_assert(std::is_same_v<fe::lift_row_t<syscall::per<SI::clock_getres>>, fe:
 static_assert(std::is_same_v<fe::lift_row_t<syscall::per<SI::getpid>>, fe::Row<fe::Effect::IO, fe::Effect::Nondet>>);
 static_assert(std::is_same_v<fe::lift_row_t<syscall::per<SI::gettid>>, fe::Row<fe::Effect::IO, fe::Effect::Nondet>>);
 static_assert(std::is_same_v<fe::lift_row_t<syscall::per<SI::sysinfo>>, fe::Row<fe::Effect::IO, fe::Effect::Nondet>>);
+static_assert(std::is_same_v<fe::lift_row_t<syscall::per<SI::getrusage>>, fe::Row<fe::Effect::IO, fe::Effect::Nondet>>);
 static_assert(std::is_same_v<fe::lift_row_t<syscall::per<SI::uname>>, fe::Row<fe::Effect::IO>>);
 static_assert(std::is_same_v<fe::lift_row_t<syscall::per<SI::mmap>>, fe::Row<fe::Effect::IO, fe::Effect::Block>>);
 // A status read of a file lifts no Nondet: the door that returns such a value
@@ -267,7 +268,7 @@ concept per_is_admitted_ = requires { typename syscall::per<Id>; };
 template <SF F>
 concept family_is_admitted_ = requires { typename syscall::family<F>; };
 static_assert(per_is_admitted_<SI::bpf>);
-static_assert(!per_is_admitted_<static_cast<SI>(92)>);
+static_assert(!per_is_admitted_<static_cast<SI>(93)>);
 static_assert(family_is_admitted_<SF::Privilege>);
 static_assert(family_is_admitted_<SF::FileMetadataRead>);
 static_assert(!family_is_admitted_<static_cast<SF>(10)>);
@@ -317,6 +318,7 @@ static_assert(std::to_underlying(SI::process_madvise) == 88);
 static_assert(std::to_underlying(SI::fchown) == 89);
 static_assert(std::to_underlying(SI::fchmod) == 90);
 static_assert(std::to_underlying(SI::flock) == 91);
+static_assert(std::to_underlying(SI::getrusage) == 92);
 // The ordinal of a family is frozen too: a new family appends at the next
 // free ordinal, and the chain gives its place.
 static_assert(std::to_underlying(SF::FileMutation) == 3);

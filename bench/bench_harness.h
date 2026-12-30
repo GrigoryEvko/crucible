@@ -52,6 +52,7 @@
 
 #if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
 // Bench BPF sensing uses the production observability substrate directly.
+#include <crucible/perf/CounterDelta.h>
 #include <crucible/perf/SenseHub.h>
 #include <crucible/perf/SchedSwitch.h>
 // Senses aggregator — single entry point for senses_instance() below.
@@ -3561,7 +3562,7 @@ struct BpfField {
 // Every counter whose (post - pre) is meaningful. Order = the story
 // the reader walks: first what interrupted us, then what the bench
 // touched (memory → sync → I/O → thread mgmt), finally reliability.
-inline constexpr ::fixy::FixedArray<BpfField, 54> kBpfFields{
+inline constexpr ::fixy::FixedArray<BpfField, 52> kBpfFields{
     // Scheduling interference.
     // preempt and voluntary count the switches of one thread, the thread that loaded the sense hub.
     BpfField{"preempt", ::crucible::perf::SCHED_CTX_INVOL, BpfUnit::Count},
@@ -3580,8 +3581,6 @@ inline constexpr ::fixy::FixedArray<BpfField, 54> kBpfFields{
     BpfField{"tid_end", ::crucible::perf::THREADS_EXITED, BpfUnit::Count},
 
     // Memory.
-    BpfField{"pgfault", ::crucible::perf::MEM_PAGE_FAULTS_MIN, BpfUnit::Count},
-    BpfField{"majfault", ::crucible::perf::MEM_PAGE_FAULTS_MAJ, BpfUnit::Count},
     BpfField{"mmap", ::crucible::perf::MEM_MMAP_COUNT, BpfUnit::Count},
     BpfField{"munmap", ::crucible::perf::MEM_MUNMAP_COUNT, BpfUnit::Count},
     BpfField{"brk", ::crucible::perf::MEM_BRK_CALLS, BpfUnit::Count},
@@ -3631,6 +3630,13 @@ inline constexpr ::fixy::FixedArray<BpfField, 54> kBpfFields{
     BpfField{"oom_kills", ::crucible::perf::OOM_KILLS_SYSTEM, BpfUnit::Count},
     BpfField{"mce", ::crucible::perf::MCE_COUNT, BpfUnit::Count},
 };
+
+// The page faults of the process until now, or zeros when a filter of system calls refuses the
+// read.  The kernel counts them itself, so they are no counters of the sense hub.
+[[nodiscard]] inline ::fixy::process::PageFaults read_process_faults() noexcept {
+    const ::fixy::TestRunnerCtx runner{::foundation::effects::testing::test()};
+    return ::fixy::process::read_page_faults(runner).ok().value_or(::fixy::process::PageFaults{});
+}
 #endif
 
 }  // namespace detail
@@ -3844,6 +3850,8 @@ struct[[= ::foundation::transfer::sendable{}]] Report {
 #if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
     ::crucible::perf::Snapshot bpf_delta{};
     size_t bpf_attached = 0;  // # programs the kernel accepted
+    // The page faults of the process over the measured run, which the kernel counts.
+    ::fixy::process::PageFaults faults{};
 
     // SchedSwitch off-CPU drill-down for the bench window.  Pre/post
     // are timeline_write_index() captures (~1 ns each, no syscall);
@@ -4302,14 +4310,17 @@ private:
 
         ::fixy::report(Sink::Out, "     └─ ");
         bool first = true;
-        for (const detail::BpfField& f : detail::kBpfFields) {
-            const uint64_t v = d[f.idx];
-            if (v == 0) continue;
+        auto const print_field = [&first](::fixy::TextView label, uint64_t v, detail::BpfUnit unit) noexcept {
+            if (v == 0) return;
             if (!first) ::fixy::report(Sink::Out, " · ");
             first = false;
-            ::fixy::report(Sink::Out, "{}=", f.label);
-            print_scaled_(v, f.unit);
-        }
+            ::fixy::report(Sink::Out, "{}=", label);
+            print_scaled_(v, unit);
+        };
+        for (const detail::BpfField& f : detail::kBpfFields)
+            print_field(f.label, d[f.idx], f.unit);
+        print_field("pgfault", faults.minor, detail::BpfUnit::Count);
+        print_field("majfault", faults.major, detail::BpfUnit::Count);
         // SchedSwitch off-CPU top-K — appended inline (same line) as
         // the SenseHub deltas.  Dense
         // answer to "WHICH preempts cost the most during this bench
@@ -4343,7 +4354,7 @@ private:
         ::fixy::report(Sink::Out, "\n");
     }
 
-    // JSON: emit every counter in the kBpfFields table as a stable schema
+    // JSON: emit every counter in the kBpfFields table and the page faults as a stable schema
     // (all present whether zero or not) so downstream consumers can
     // rely on field presence.
     void print_bpf_json_() const noexcept {
@@ -4354,6 +4365,7 @@ private:
         for (const detail::BpfField& f : detail::kBpfFields) {
             ::fixy::report(Sink::Out, ",\"{}\":{}", f.label, d[f.idx]);
         }
+        ::fixy::report(Sink::Out, ",\"pgfault\":{},\"majfault\":{}", faults.minor, faults.major);
         ::fixy::report(Sink::Out, "}}");
     }
 #endif
@@ -5024,6 +5036,7 @@ private:
         // happens at print time on bg thread, never per-iteration.
         ::fixy::Option<::fixy::Ref<::crucible::perf::SchedSwitch const>> sw{};
         ::crucible::perf::Snapshot bpf_pre{};
+        ::fixy::process::PageFaults faults_pre{};
         uint64_t sched_pre_idx = 0;
 #endif
         // The counters of the measuring thread and their first read (the indirect
@@ -5066,8 +5079,10 @@ private:
         const ::fixy::Ref<::crucible::perf::Senses const> senses = detail::senses_instance();
         window.hub = senses->sense_hub();
         window.sw = senses->sched_switch();
-        for (auto const hub : window.hub)
+        for (auto const hub : window.hub) {
             window.bpf_pre = hub->read(::foundation::effects::testing::test().nondet);
+            window.faults_pre = detail::read_process_faults();
+        }
         for (auto const sw : window.sw)
             window.sched_pre_idx = sw->timeline_write_index();
 #endif
@@ -5283,9 +5298,12 @@ private:
         ::crucible::perf::Snapshot const& bpf_pre = window.bpf_pre;
         const uint64_t sched_pre_idx = window.sched_pre_idx;
         ::crucible::perf::Snapshot bpf_post{};
+        ::fixy::process::PageFaults faults_post{};
         uint64_t sched_post_idx = 0;
-        for (auto const hub : window.hub)
+        for (auto const hub : window.hub) {
+            faults_post = detail::read_process_faults();
             bpf_post = hub->read(::foundation::effects::testing::test().nondet);
+        }
         for (auto const sw : window.sw)
             sched_post_idx = sw->timeline_write_index();
 #endif
@@ -5398,6 +5416,7 @@ private:
 #if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
         for (auto const hub : window.hub) {
             r.bpf_delta = bpf_post - bpf_pre;
+            r.faults = ::crucible::perf::growth_between(window.faults_pre, faults_post);
             // attached_programs() returns Refined<bounded_above<64>, size_t>
             // — the type carries a structural ≤64 bound that
             // matches inplace_vector<bpf_link*, 64>'s capacity.  Unwrap with

@@ -277,6 +277,12 @@ static_assert(offsetof(KernelLimit, soft) == offsetof(::rlimit, rlim_cur),
               "KernelLimit::soft is not at the place of rlim_cur of struct rlimit");
 static_assert(offsetof(KernelLimit, hard) == offsetof(::rlimit, rlim_max),
               "KernelLimit::hard is not at the place of rlim_max of struct rlimit");
+static_assert(kUsageOfProcess == RUSAGE_SELF, "kUsageOfProcess is not RUSAGE_SELF of <linux/resource.h>");
+static_assert(sizeof(KernelUsage) == sizeof(::rusage), "KernelUsage is not the size of struct rusage");
+static_assert(offsetof(KernelUsage, minor_faults) == offsetof(::rusage, ru_minflt),
+              "KernelUsage::minor_faults is not at the place of ru_minflt of struct rusage");
+static_assert(offsetof(KernelUsage, major_faults) == offsetof(::rusage, ru_majflt),
+              "KernelUsage::major_faults is not at the place of ru_majflt of struct rusage");
 static_assert(kSchedAttrSize == SCHED_ATTR_SIZE_VER0,
               "kSchedAttrSize is not SCHED_ATTR_SIZE_VER0 of <linux/sched/types.h>");
 static_assert(sizeof(KernelSchedAttr) == SCHED_ATTR_SIZE_VER0,
@@ -540,6 +546,8 @@ constexpr long kNoCall = -1;
             return __NR_fchmod;
         case Syscall::flock:
             return __NR_flock;
+        case Syscall::getrusage:
+            return __NR_getrusage;
         default:
             return kNoCall;
     }
@@ -773,8 +781,8 @@ constexpr KernelVersion kFirstRelease{3, 7, 0};
 // AT_EMPTY_PATH, which came in 2.6.39.  execve came before 2.6.0, and
 // close_range came in 5.9.  membarrier came in 4.3, and the membarrier door
 // uses MEMBARRIER_CMD_PRIVATE_EXPEDITED and its registration, which came in
-// 4.14.  sched_yield, sysinfo, wait4, fchown, fchmod and flock came before
-// 2.6.0.
+// 4.14.  sched_yield, sysinfo, wait4, fchown, fchmod, flock and getrusage came
+// before 2.6.0.
 // process_madvise came in 5.10, and the row advise_ranges of flag_floor gives
 // the release that takes the words of the page source door.  bpf came in 3.18,
 // and the release of each command and flag of the bpf door is a row of
@@ -910,6 +918,7 @@ constexpr KernelVersion kFirstRelease{3, 7, 0};
         case Syscall::fchown:
         case Syscall::fchmod:
         case Syscall::flock:
+        case Syscall::getrusage:
         default:
             break;
     }

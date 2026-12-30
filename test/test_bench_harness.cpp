@@ -436,9 +436,9 @@ void test_snapshot_subtract() {
     {
         Snapshot s{};
         s.counters.set(::fixy::index<::crucible::perf::SCHED_CTX_VOL>(), 12345u);
-        s.counters.set(::fixy::index<::crucible::perf::MEM_PAGE_FAULTS_MIN>(), 67u);
+        s.counters.set(::fixy::index<::crucible::perf::MEM_MMAP_COUNT>(), 67u);
         CHECK(s[::crucible::perf::SCHED_CTX_VOL] == 12345u);
-        CHECK(s[::crucible::perf::MEM_PAGE_FAULTS_MIN] == 67u);
+        CHECK(s[::crucible::perf::MEM_MMAP_COUNT] == 67u);
     }
 }
 

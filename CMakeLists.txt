@@ -620,6 +620,7 @@ add_library(fixy STATIC
   src/fixy/os/PerfEvent.cpp
   src/fixy/os/Process.cpp
   src/fixy/os/ProcessIdentity.cpp
+  src/fixy/os/ProcessUsage.cpp
   src/fixy/os/RangeSnapshot.cpp
   src/fixy/os/RawThread.cpp
   src/fixy/os/Sched.cpp

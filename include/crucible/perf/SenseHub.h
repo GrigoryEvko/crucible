@@ -8,6 +8,7 @@
 #include <fixy/atoms/Syscall.h>
 #include <fixy/os/GrantKey.h>
 #include <fixy/os/OwnedMmap.h>
+#include <fixy/os/ProcessUsage.h>
 #include <foundation/algebra/lattices/AffinityLattice.h>
 #include <foundation/core/Array.h>
 #include <foundation/effects/Ctx.h>
@@ -42,7 +43,6 @@ enum class HubGroup : std::uint8_t {
     // The other events of the process.
     tcp_states,
     tcp_events,
-    page_faults,
     resident_memory,
     scheduler,
     kernel_locks,
@@ -57,7 +57,7 @@ enum class HubGroup : std::uint8_t {
     cpu_clock,
     host_alarms,
 };
-inline constexpr std::size_t kHubGroups = 21;
+inline constexpr std::size_t kHubGroups = 20;
 
 // What a counter still says after a loss.  A loss is a run of a program that the kernel
 // skipped, or a drop of a program.
@@ -137,10 +137,8 @@ enum Idx : uint32_t {
     MEM_MMAP_COUNT[[= counter::events(HubGroup::address_space)]] = 15,
 
     MEM_MUNMAP_COUNT[[= counter::events(HubGroup::address_space)]] = 16,
-    // Each page fault of the code of the process, minor or major.
-    MEM_PAGE_FAULTS_MIN[[= counter::events(HubGroup::page_faults)]] = 17,
-    // Stays at zero, because the event does not tell a major fault from a minor one.
-    MEM_PAGE_FAULTS_MAJ[[= counter::estimate(HubGroup::page_faults)]] = 18,
+    // The page faults have no slot, because the kernel counts them for each process.  A window
+    // reads its count (HubWindow::faults), and no program runs at a fault.
     MEM_BRK_CALLS[[= counter::events(HubGroup::address_space)]] = 19,
     // The switches, the migrations, the waits, the wakeups and the end of the thread that
     // loaded the hub.  The run time is the one of the whole process, and the kernel adds
@@ -338,11 +336,12 @@ struct CountRange final {
 // calls in progress of a load, at SystemCallForm).
 using SkippedRuns = ::fixy::FixedArray<uint64_t, kHubGroups>;
 
-// The start of a window of the hub: the counters, and the skipped runs from the load until
-// a moment before the read of the counters.
+// The start of a window of the hub: the counters, the skipped runs from the load until a
+// moment before the read of the counters, and the page faults since the start of the process.
 struct HubWindowStart final {
     Snapshot counters{};
     SkippedRuns skipped{};
+    ::fixy::process::PageFaults faults{};
 };
 
 // A window of the hub: the growth of each counter, the counters at its end, and the skipped
@@ -353,6 +352,9 @@ struct HubWindow final {
     Snapshot end{};
     SkippedRuns skipped{};
     SkippedRuns skipped_since_load{};
+    // The page faults of the process in the window.  The kernel counts each one, so no loss
+    // hides one, and a snapshot has none of them.
+    ::fixy::process::PageFaults faults{};
 
     // The range of the growth of counter in the window, or of its value at the end for a
     // gauge.  The kind of the counter decides what a loss of its group leaves
@@ -363,14 +365,15 @@ struct HubWindow final {
 // The key of the bpf system calls of a window.
 using HubWindowKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::bpf>;
 
-// Each end of a window is one bpf system call for each program.  A form other than the
-// tracepoints also reads one file of the kernel.  The host changes the counts from read to
-// read.
+// Each end of a window is one bpf system call for each program, and one getrusage for the page
+// faults.  A form other than the tracepoints also reads one file of the kernel.  The host
+// changes the counts from read to read.
 template <class Ctx>
-concept CtxFitsHubWindow = ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::bpf, Ctx>
-                        && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::IO>
-                        && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Block>
-                        && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Nondet>;
+concept CtxFitsHubWindow =
+    ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::bpf, Ctx> && ::fixy::process::CtxMayReadPageFaults<Ctx>
+    && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::IO>
+    && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Block>
+    && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Nondet>;
 
 class SenseHub {
 public:
@@ -388,14 +391,16 @@ public:
 
     // The start of a window, and the window from start until now.  A kernel before Linux
     // 6.7 does not count each run that it skips, so it gives eopnotsupp and no window.
-    // A moved-from hub gives ebadf.  With a form other than the tracepoints, a window whose
-    // start or end finds kernel.ftrace_enabled at 0 gives the system calls no upper end.  A
-    // switch that goes off and on again inside of the window stays unseen.
+    // A moved-from hub gives ebadf, and a refused call gives its own error.  With a form
+    // other than the tracepoints, a window whose start or end finds kernel.ftrace_enabled at 0
+    // gives the system calls no upper end.  A switch that goes off and on again inside of the
+    // window stays unseen.
     template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsHubWindow<Ctx>
     [[nodiscard]] ::fixy::Result<HubWindowStart, ::foundation::os::Errno> begin_window(Ctx const& ctx) const noexcept {
         namespace eff = ::foundation::effects;
         return begin_window_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::bpf>(ctx),
+                             ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::getrusage>(ctx),
                              eff::extract_bare_from_ctx<eff::Effect::IO>(ctx),
                              eff::extract_bare_from_ctx<eff::Effect::Block>(ctx));
     }
@@ -405,6 +410,7 @@ public:
     end_window(Ctx const& ctx, HubWindowStart const& start) const noexcept {
         namespace eff = ::foundation::effects;
         return end_window_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::bpf>(ctx),
+                           ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::getrusage>(ctx),
                            eff::extract_bare_from_ctx<eff::Effect::IO>(ctx),
                            eff::extract_bare_from_ctx<eff::Effect::Block>(ctx), start);
     }
@@ -457,13 +463,13 @@ private:
     struct State;
     explicit SenseHub(::fixy::Box<State> state) noexcept;
 
-    // The two ends of a window with the key of their calls.
+    // The two ends of a window with the keys of their calls.
     [[nodiscard]] ::fixy::Result<HubWindowStart, ::foundation::os::Errno>
-    begin_window_(HubWindowKey key, ::foundation::effects::cap::IO io,
+    begin_window_(HubWindowKey key, ::fixy::process::PageFaultsKey faults_key, ::foundation::effects::cap::IO io,
                   ::foundation::effects::cap::Block block) const noexcept;
     [[nodiscard]] ::fixy::Result<HubWindow, ::foundation::os::Errno>
-    end_window_(HubWindowKey key, ::foundation::effects::cap::IO io, ::foundation::effects::cap::Block block,
-                HubWindowStart const& start) const noexcept;
+    end_window_(HubWindowKey key, ::fixy::process::PageFaultsKey faults_key, ::foundation::effects::cap::IO io,
+                ::foundation::effects::cap::Block block, HubWindowStart const& start) const noexcept;
 
     // A moved-from facade holds no state.  Each constructor sets the two members,
     // so they have no default initializer: one here would end a Box in each unit

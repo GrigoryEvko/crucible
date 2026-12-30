@@ -236,6 +236,10 @@ enum class SyscallId : std::uint16_t {
     // The lock of the open file of a directory, which mint_directory_lock of
     // fixy/os/DirectoryLock.h takes.
     flock = 91,
+
+    // The page faults of the process, which read_page_faults of
+    // fixy/os/ProcessUsage.h reads.
+    getrusage = 92,
 };
 
 }  // namespace fixy::atom::syscall
@@ -273,6 +277,8 @@ inline constexpr SyscallFamilyRow syscall_family_table[] = {
     {sc::SyscallId::pidfd_open, sc::SyscallFamily::ReadOnlyState},
     // The limit of open files is a read of the state of the process.
     {sc::SyscallId::getrlimit, sc::SyscallFamily::ReadOnlyState},
+    // So are the counts of what the process used.
+    {sc::SyscallId::getrusage, sc::SyscallFamily::ReadOnlyState},
 
     // A status read of a file changes nothing, but a walk of a path can wait
     // on the disk.
@@ -478,12 +484,12 @@ inline constexpr SyscallEffectsRow syscall_family_effects_table[] = {
 // The calls whose result can change from run to run with the same inputs:
 // a read of a clock or of the core, a wait whose end depends on the
 // schedule, a receive from a peer, the id of the process or of the thread,
-// and the state of the host that sysinfo reads (the uptime, the load and the
-// free memory).  The node of a page and the memory policy that a thread
-// takes from its parent process also change from host to host, and so do the
-// options that the kernel reads off the state of a connection.  Each one
-// lifts Nondet.  The other calls of a family give the same result for the
-// same inputs.
+// what the process used, and the state of the host that sysinfo reads (the
+// uptime, the load and the free memory).  The node of a page and the memory
+// policy that a thread takes from its parent process also change from host to
+// host, and so do the options that the kernel reads off the state of a
+// connection.  Each one lifts Nondet.  The other calls of a family give the
+// same result for the same inputs.
 inline constexpr sc::SyscallId syscall_nondet_calls[] = {
     sc::SyscallId::clock_gettime, sc::SyscallId::gettimeofday,
     sc::SyscallId::getcpu_vdso,   sc::SyscallId::futex,
@@ -493,7 +499,7 @@ inline constexpr sc::SyscallId syscall_nondet_calls[] = {
     sc::SyscallId::gettid,        sc::SyscallId::sysinfo,
     sc::SyscallId::pidfd_open,    sc::SyscallId::move_pages,
     sc::SyscallId::get_mempolicy, sc::SyscallId::getsockopt,
-    sc::SyscallId::recvfrom,
+    sc::SyscallId::recvfrom,      sc::SyscallId::getrusage,
 };
 
 // True when the call lifts Nondet.  Complexity: linear in the list.
@@ -668,7 +674,7 @@ using syscall_call_atom_roster = Pack<
     syscall::per<sc::SyscallId::dup3>, syscall::per<sc::SyscallId::close_range>, syscall::per<sc::SyscallId::getrlimit>,
     syscall::per<sc::SyscallId::fstatfs>, syscall::per<sc::SyscallId::membarrier>,
     syscall::per<sc::SyscallId::process_madvise>, syscall::per<sc::SyscallId::fchown>,
-    syscall::per<sc::SyscallId::fchmod>, syscall::per<sc::SyscallId::flock>>;
+    syscall::per<sc::SyscallId::fchmod>, syscall::per<sc::SyscallId::flock>, syscall::per<sc::SyscallId::getrusage>>;
 
 // Every family, in the order of the chain.  The check file holds this
 // list to the enumerators of SyscallFamily in the same way.

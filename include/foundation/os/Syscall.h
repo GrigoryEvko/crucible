@@ -251,6 +251,9 @@ enum class Syscall : std::uint8_t {
     // fixy/os/DirectoryLock.h takes and the end of its owner gives back.  The door
     // passes LOCK_NB with each lock, so no call waits for another owner.
     flock,
+    // The counts of the page faults of the process, which read_page_faults of
+    // fixy/os/ProcessUsage.h reads.
+    getrusage,
 };
 
 // True when the call can wait for a long time: for another thread or process

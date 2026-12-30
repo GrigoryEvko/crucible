@@ -75,4 +75,33 @@ struct KernelLimit {
     std::uint64_t hard = 0;
 };
 
+// The word of getrusage for the calling process, with each thread of it that
+// ended (RUSAGE_SELF).
+inline constexpr int kUsageOfProcess = 0;
+
+// The record of getrusage, in the layout of struct rusage: the CPU time, the
+// largest resident memory in KB, and the counts since the start of the process.
+// Linux leaves the words of the shared, the unshared and the swapped memory, of
+// the messages and of the signals at zero.
+struct KernelUsage {
+    std::int64_t user_seconds = 0;
+    std::int64_t user_microseconds = 0;
+    std::int64_t system_seconds = 0;
+    std::int64_t system_microseconds = 0;
+    std::uint64_t largest_resident_kb = 0;
+    std::uint64_t shared_text = 0;
+    std::uint64_t unshared_data = 0;
+    std::uint64_t unshared_stack = 0;
+    std::uint64_t minor_faults = 0;
+    std::uint64_t major_faults = 0;
+    std::uint64_t swaps = 0;
+    std::uint64_t block_reads = 0;
+    std::uint64_t block_writes = 0;
+    std::uint64_t messages_sent = 0;
+    std::uint64_t messages_received = 0;
+    std::uint64_t signals = 0;
+    std::uint64_t voluntary_switches = 0;
+    std::uint64_t involuntary_switches = 0;
+};
+
 }  // namespace foundation::os

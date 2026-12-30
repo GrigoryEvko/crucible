@@ -1,5 +1,6 @@
 #include <crucible/perf/SenseHub.h>
 
+#include <crucible/perf/CounterDelta.h>
 #include <crucible/perf/ProcText.h>
 #include <crucible/perf/detail/BpfHub.h>
 #include <crucible/perf/detail/HubCalls.h>
@@ -9,6 +10,7 @@
 
 #include <fixy/os/CpuList.h>
 #include <fixy/os/Process.h>
+#include <fixy/os/ProcessUsage.h>
 #include <foundation/core/EnumFacts.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/Directory.h>
@@ -399,26 +401,32 @@ uint64_t SenseHub::read_counter(Idx counter, ::foundation::effects::cap::Nondet 
 }
 
 // The skipped runs come before the counters here and after them in end_window_.  So each
-// run that the kernel skips between the two reads of the counters is one of the window.
+// run that the kernel skips between the two reads of the counters is one of the window.  The
+// read of the page faults is the last one here and the first one there, so the window holds
+// no fault of the calls of its own ends.
 ::fixy::Result<HubWindowStart, ::foundation::os::Errno>
-SenseHub::begin_window_(HubWindowKey key, ::foundation::effects::cap::IO io,
+SenseHub::begin_window_(HubWindowKey key, ::fixy::process::PageFaultsKey faults_key, ::foundation::effects::cap::IO io,
                         ::foundation::effects::cap::Block block) const noexcept {
     using Start = ::fixy::Result<HubWindowStart, ::foundation::os::Errno>;
     return detail::read_held(state_, Start{::fixy::err(::foundation::os::Errno::ebadf)},
-                             [key, io, block](State const& state) noexcept -> Start {
+                             [key, faults_key, io, block](State const& state) noexcept -> Start {
                                  CRUCIBLE_TRY(skipped, read_skipped(state, key, io, block));
-                                 return HubWindowStart{.counters = read_counters(state), .skipped = skipped};
+                                 HubWindowStart start{.counters = read_counters(state), .skipped = skipped};
+                                 CRUCIBLE_TRY(faults, ::fixy::process::read_page_faults(faults_key));
+                                 start.faults = faults;
+                                 return start;
                              });
 }
 
-::fixy::Result<HubWindow, ::foundation::os::Errno> SenseHub::end_window_(HubWindowKey key,
-                                                                         ::foundation::effects::cap::IO io,
-                                                                         ::foundation::effects::cap::Block block,
-                                                                         HubWindowStart const& start) const noexcept {
+::fixy::Result<HubWindow, ::foundation::os::Errno>
+SenseHub::end_window_(HubWindowKey key, ::fixy::process::PageFaultsKey faults_key, ::foundation::effects::cap::IO io,
+                      ::foundation::effects::cap::Block block, HubWindowStart const& start) const noexcept {
     using Window = ::fixy::Result<HubWindow, ::foundation::os::Errno>;
     return detail::read_held(state_, Window{::fixy::err(::foundation::os::Errno::ebadf)},
-                             [key, io, block, &start](State const& state) noexcept -> Window {
+                             [key, faults_key, io, block, &start](State const& state) noexcept -> Window {
+                                 CRUCIBLE_TRY(faults, ::fixy::process::read_page_faults(faults_key));
                                  HubWindow window{.end = read_counters(state)};
+                                 window.faults = growth_between(start.faults, faults);
                                  window.growth = window.end - start.counters;
                                  CRUCIBLE_TRY(skipped, read_skipped(state, key, io, block));
                                  for (::fixy::Index<kHubGroups> const group : skipped.indices()) {

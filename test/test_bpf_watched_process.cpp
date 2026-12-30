@@ -51,6 +51,7 @@
 
 #include "bpf_embedded_objects.h"
 #include "bpf_object_model.h"
+#include "counted_faults.h"
 #include "perf_capabilities.h"
 #include "sense_hub_rig.h"
 #include "tcp_socket.h"
@@ -670,6 +671,33 @@ void test_hub_counts_agree_with_the_kernel(SenseHub const& hub) noexcept {
                      []() noexcept { run_in_a_child([]() noexcept { burn_cpu_time(kBurn); }); });
 }
 
+// A window holds each page fault of the process, a minor one for a fresh page and a major one
+// for a page that another thread gives.  An empty window has none of them.
+void test_a_window_holds_the_page_faults(SenseHub const& hub) noexcept {
+    using crucible::test::HandledPages;
+    constexpr std::size_t kPages = 64;
+    HandledPages const pages = HandledPages::make(kPages);
+    CRUCIBLE_TEST_ASSERT(kTest, pages.is_ready());
+    HubWindow const window = count_over(hub, [&pages]() noexcept {
+        ::fixy::BgLoadCtx const background{::foundation::effects::testing::bg()};
+        auto const give_each = [descriptor = pages.descriptor()]() noexcept {
+            for (std::size_t given = 0; given < kPages; ++given)
+                CRUCIBLE_TEST_ASSERT(kTest, HandledPages::give_a_page(descriptor));
+        };
+        ::fixy::thread::OwnedThread const giver =
+            ::fixy::thread::mint_owned_thread(background, ::fixy::thread::ThreadOptions{}, give_each)
+                .expect("the thread starts");
+        pages.touch_each();
+        CRUCIBLE_TEST_ASSERT(kTest, crucible::test::touch_fresh_pages(kPages));
+    });
+    HubWindow const empty = count_over(hub, []() noexcept {});
+    pages.close();
+    ::fixy::report(::fixy::Sink::Out, "  page faults: {} major and {} minor, and {} and {} in an empty window\n",
+                   window.faults.major, window.faults.minor, empty.faults.major, empty.faults.minor);
+    CRUCIBLE_TEST_ASSERT(kTest, window.faults.major >= kPages && window.faults.minor >= kPages);
+    CRUCIBLE_TEST_ASSERT(kTest, empty.faults.major < kPages && empty.faults.minor < kPages);
+}
+
 // Writes new_name and a zero in place of each old_name in bytes, and gives the count of
 // them.  new_name is shorter, and a name in an object ends at its zero, so each other name
 // stays in its place.  Complexity: linear in the bytes.
@@ -744,6 +772,7 @@ void test_the_hub_of(perf::LoadFacts const& facts, SystemCallForm form) noexcept
     // The programs of the other events are the same ones in each form.
     if (form != SystemCallForm::tracepoints) return;
     test_hub_counts_agree_with_the_kernel(hub);
+    test_a_window_holds_the_page_faults(hub);
     test_the_gauges_hold_the_own_sockets(hub);
     test_a_neighbor_moves_no_gauge(hub);
     test_threads_share_a_port(hub);

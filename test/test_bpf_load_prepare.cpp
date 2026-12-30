@@ -207,7 +207,7 @@ void prepare_object(::fixy::TextView name, perf::ObjectBytes bytes, btf::TargetR
 // The programs of raw tracepoints of the embedded objects: the ones of the sense hub,
 // one of sched_tp_btf and two of syscall_tp_btf.  The fixed records hold no raw
 // tracepoint, so each of them is refused.
-constexpr std::size_t kTracingProgramsOfTheHub = 35;
+constexpr std::size_t kTracingProgramsOfTheHub = 34;
 constexpr std::size_t kTracingPrograms = kTracingProgramsOfTheHub + 1 + 2;
 
 // Each program has a prepared form, or the refusal of the part that the fixed

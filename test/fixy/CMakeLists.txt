@@ -9300,6 +9300,8 @@ fixy_neg_compile_test(neg_os_empty_ptp_clock_reader_bg_ctx
   "no matching function for call to .mint_empty_ptp_clock_reader\\(const \\{anonymous\\}::BackgroundFsCtx&\\)"
   "required for the satisfaction of .CtxFitsEmptyPtpClockReaderMint<Ctx>.")
 fixy_test(test_os_sched)
+# The page faults of the process: the count of the kernel, and a read that a filter refuses.
+fixy_test(test_os_process_usage)
 fixy_test(test_os_grant_key_set)
 # The memory headroom of the cgroup of the process: the parse of each file,
 # and the read of the host.

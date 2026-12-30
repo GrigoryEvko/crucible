@@ -63,8 +63,6 @@ enum sense_idx {
     MEM_MMAP_COUNT = 15,
 
     MEM_MUNMAP_COUNT = 16,
-    MEM_PAGE_FAULTS_MIN = 17,
-    MEM_PAGE_FAULTS_MAJ = 18,
     MEM_BRK_CALLS = 19,
     SCHED_CTX_VOL = 20,
     SCHED_CTX_INVOL = 21,
@@ -952,20 +950,6 @@ int sense_call_exits(enum call_exits* ctx) {
 HUB_CALL_ENTERS(SENSE_CALL_ENTER, )
 HUB_UNMAPS(SENSE_CALL_ENTER, )
 HUB_CALL_EXITS(SENSE_CALL_EXIT, )
-
-/*
- * Every user fault counts as minor. Bit 0 of the x86 error code says whether
- * the page table entry was present, which separates a copy-on-write or
- * protection fault from an absent one, and neither of those is the same
- * question as whether the fault needed backing store. MEM_PAGE_FAULTS_MAJ
- * stays at zero.
- */
-SEC("tp_btf/page_fault_user")
-int sense_page_fault(__u64* ctx) {
-    if (!is_target()) return 0;
-    counter_add(MEM_PAGE_FAULTS_MIN, 1);
-    return 0;
-}
 
 /*
  * The field layout of this tracepoint changed twice between kernel 5.18 and
