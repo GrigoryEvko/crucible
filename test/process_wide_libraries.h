@@ -89,6 +89,9 @@ void mint_blocks(CrossingBlocks& blocks, std::uint64_t value) noexcept;
 // handle that holds none.  Its definition makes each party hold the door of the locks,
 // whose start step adds a fork hook.
 [[nodiscard]] bool refuses_the_lock_of_no_directory() noexcept;
+// True when a seal of its own closes (crucible/RegistrationSeal.h).  Its definition makes
+// each party hold the door of the registration tables, whose start step adds a fork hook.
+[[nodiscard]] bool closes_a_seal_of_its_own() noexcept;
 
 }  // namespace process_wide_libraries
 

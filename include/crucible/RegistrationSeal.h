@@ -11,9 +11,11 @@
 // One atomic word holds the phase, and each write runs inside a section that
 // the phase admits:
 //
-//   Open    --writer enters (CAS, acq_rel)-->   Writing
-//   Writing --writer leaves (store, release)--> Open
-//   Open    --seal (CAS, acq_rel)-->            Sealed
+//   Open       --writer enters (CAS, acq_rel)-->   Writing
+//   Writing    --writer leaves (store, release)--> Open
+//   Open       --seal (CAS, acq_rel)-->            Sealed
+//   Open       --a fork begins (CAS, acq_rel)-->   HeldByFork
+//   HeldByFork --the fork ends (store, release)--> Open
 //
 // The ordering argument, with acquire and release only:
 //
@@ -55,8 +57,31 @@
 //   - the context of a Vigil's producer claim (VigilFgCtx), which owns no
 //     atom.  Each production registration comes from that thread, and the
 //     claim lets one thread hold it at a time, so that writer meets no other
-//     writer.  It takes the section with one compare-exchange and no spin.
-//     A second writer in the section ends the process.
+//     writer.  It takes the section with one compare-exchange.  A second writer
+//     in the section ends the process.  Only a fork makes this writer wait, and
+//     the fork gives the table back in its own process at its end.
+//
+// Fork
+//   A child of a fork has only the thread that called fork.  A copy of a table
+//   in the middle of a write would hold a half of the entry, and its section
+//   would never end.  So the prepare hook of a fork takes each table of the
+//   process from Open to HeldByFork, and it waits for a writer in the section.
+//   The parent hook and the child hook give the table back.  A sealed table takes
+//   no write, so the fork holds nothing there.  The hooks take the tables in one
+//   order, and no writer holds the sections of two tables, so no wait closes a
+//   circle.  The start step registration_tables of foundation/StartOrder.h
+//   registers the hooks (src/RegistrationTables.cpp).  So they stand before each
+//   write, and a first write beside a fork is as safe as a later one.
+//
+//   The hooks have three limits:
+//   - No code in a section forks, and no handler of a signal forks on a thread
+//     that is in a section.  The prepare hook then waits for the section of its
+//     own thread, and that wait has no end.
+//   - A child of _Fork or of a raw clone runs no hook, so its tables can hold a
+//     half of a write.  Such a child must start a program or exit with _exit, and
+//     it must read and write no table.
+//   - A thread can load the first library with these hooks while another thread is
+//     in a fork.  That one fork does not know the hooks.
 //
 // After a failed compare-exchange, a wait only reads the phase, and it makes the
 // next compare-exchange when no writer holds the section.  A compare-exchange that
@@ -69,9 +94,9 @@
 #include <fixy/Core.h>
 #include <foundation/ChannelBinding.h>
 #include <foundation/Linear.h>
+#include <foundation/StartOrder.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
-#include <foundation/os/WaitEngine.h>
 
 #include <concepts>
 #include <cstdint>
@@ -144,6 +169,35 @@ public:
     ~TableReopen() = default;
 };
 
+// The hooks of a fork for the tables of the process (the fork).  The bodies are in
+// src/RegistrationTables.cpp, which names each table.
+class TableForkHooks final {
+public:
+    TableForkHooks() = delete("the class holds the hooks of the process and has no object");
+
+private:
+    // The start step registration_tables: registers the hooks with the fork door.  The
+    // attribute stands on this first declaration, because GCC drops the priority of an
+    // attribute on a later one.
+    [[gnu::constructor(::foundation::start_priority_of(::foundation::StartStep::registration_tables))]] static void
+    register_at_start_() noexcept;
+
+    static void hold_tables_() noexcept;
+    static void give_tables_() noexcept;
+};
+
+// The key of the two doors of a table for a fork.  Only the hooks build it.
+class [[nodiscard]] TableForkKey final {
+    friend class TableForkHooks;
+
+    constexpr TableForkKey() noexcept {}
+
+public:
+    TableForkKey(TableForkKey const&) = delete("only the hooks of a fork hold a table over it");
+    TableForkKey& operator=(TableForkKey const&) = delete("only the hooks of a fork hold a table over it");
+    ~TableForkKey() = default;
+};
+
 class RegistrationSeal {
 public:
     RegistrationSeal() = default;
@@ -177,7 +231,20 @@ public:
     template <typename Ctx>
         requires CtxMaySpinForSeal<Ctx>
     void seal(Ctx const& /*ctx*/) noexcept {
-        static_cast<void>(swap_after_the_writer_(Phase::Sealed));
+        static_cast<void>(swap_after_the_holder_(Phase::Sealed));
+    }
+
+    // Takes the table for the time of a fork, on the thread that forks (the fork).  Waits
+    // for a writer that holds the section, and for a second fork of a different thread.
+    // Holds nothing when the table is sealed.
+    void hold_for_fork(TableForkKey const& /*key*/) noexcept {
+        static_cast<void>(swap_after_the_holder_(Phase::HeldByFork));
+    }
+
+    // Ends the hold of the fork, in the parent and in the child.  Only the thread of the
+    // fork calls it, so a phase other than HeldByFork is the one of a sealed table.
+    void give_after_fork(TableForkKey const& /*key*/) noexcept {
+        if (phase_.load_acquire() == Phase::HeldByFork) phase_.store_release(Phase::Open);
     }
 
     // Not constexpr: Atomic::load_acquire is not constexpr, so no constant
@@ -197,7 +264,8 @@ private:
     enum class Phase : std::uint8_t {
         Open,
         Writing,
-        Sealed
+        Sealed,
+        HeldByFork,
     };
 
     template <class Table>
@@ -212,39 +280,46 @@ private:
                    [](::fixy::CasRefusal<Phase> refusal) noexcept { return refusal.observed; });
     }
 
-    // Makes the exchange from Open to next, and waits while a writer holds the
-    // section.  Gives Open when the exchange took place, and Sealed for a sealed
-    // table.  Each of its callers has a context that owns Div, which admits the sleeps
-    // of a long wait.  Complexity: the wait for each writer that enters before.
-    [[nodiscard]] Phase swap_after_the_writer_(Phase next) noexcept {
-        ::foundation::os::Doze doze{};
-        for (;;) {
-            Phase const observed = swap_from_open_(next);
-            if (observed != Phase::Writing) return observed;
-            do {
-                static_cast<void>(doze.step());
-            } while (phase_.load_acquire() == Phase::Writing);
-        }
+    // True for a phase that its holder ends: a writer in the section, or a fork.
+    [[nodiscard]] static constexpr bool is_held_(Phase phase) noexcept {
+        return phase == Phase::Writing || phase == Phase::HeldByFork;
     }
+
+    // Makes the exchange from Open to next, and waits while a writer or a fork holds
+    // the table.  Gives Open when the exchange took place, and Sealed for a sealed
+    // table.  Each of its callers can sleep in a long wait: it has a context that owns
+    // Div, or it is the prepare hook of a fork.  Complexity: the wait for each holder
+    // that comes before.  The body and the one of the next wait are in
+    // src/RegistrationTables.cpp.
+    [[nodiscard]] Phase swap_after_the_holder_(Phase next) noexcept;
+
+    // Waits until no fork holds the table.  The wait can sleep, because the kernel stops
+    // the page faults of the process during a fork, so the writer has no fast path then.
+    CRUCIBLE_COLD void wait_for_the_fork_() const noexcept;
 
     // Takes the section for the one writer of the process, with one
     // compare-exchange.  Returns false when the table is sealed.  A seal can
     // land between the mint of the view and this call, and the exchange then
     // reads Sealed.  Another writer in the section breaks the claim of one
-    // writer, so it ends the process.
+    // writer, so it ends the process.  A fork of another thread holds the table for
+    // its own time, and the writer waits for its end.
     [[nodiscard]] bool enter_sole_writer_() noexcept {
-        Phase const observed = swap_from_open_(Phase::Writing);
+        Phase observed = swap_from_open_(Phase::Writing);
+        while (observed == Phase::HeldByFork) [[unlikely]] {
+            wait_for_the_fork_();
+            observed = swap_from_open_(Phase::Writing);
+        }
         if (observed == Phase::Writing) [[unlikely]] {
-            ::fixy::fatal("two writers entered the write section of a table, but the writer of a Vigil's producer "
-                          "claim is the one writer of the process.  A writer on another thread takes a context that "
-                          "owns Div.");
+            ::fixy::fatal("two writers entered the write section of a table, but the writer of a Vigil's "
+                          "producer claim is the one writer of the process.  A writer on another thread takes a "
+                          "context that owns Div.");
         }
         return observed == Phase::Open;
     }
 
-    // Takes the section, and waits while another writer holds it.  Returns
-    // false when the table is sealed.
-    [[nodiscard]] bool enter_writer_() noexcept { return swap_after_the_writer_(Phase::Writing) == Phase::Open; }
+    // Takes the section, and waits while another writer or a fork holds the table.
+    // Returns false when the table is sealed.
+    [[nodiscard]] bool enter_writer_() noexcept { return swap_after_the_holder_(Phase::Writing) == Phase::Open; }
 
     // Gives the section back: the release store of the last write.
     void leave_section_() noexcept { phase_.store_release(Phase::Open); }

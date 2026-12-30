@@ -405,6 +405,7 @@ add_library(crucible STATIC
   src/topology/Ptp.cpp
   src/topology/Telemetry.cpp
   src/warden/CpuTopology.cpp
+  src/RegistrationTables.cpp
 )
 target_include_directories(crucible PUBLIC include/)
 target_link_libraries(crucible PUBLIC crucible_dialect)

@@ -209,10 +209,10 @@ if(NOT CMAKE_CROSSCOMPILING)
   set_tests_properties(lowering_probe lowering_probe_self_test PROPERTIES PROCESSORS 8)
 endif()
 
-# ── The start steps of the base ──────────────────────────────────────
+# ── The start steps of the process ───────────────────────────────────
 #
 # test/start_order/check_start_order.py reads the start functions of
-# libfoundation.a, libfoundation_memory.a and libfixy.a.  Each one sits in the section of the
+# libfoundation.a, libfoundation_memory.a, libfixy.a and libcrucible.a.  Each one sits in the section of the
 # priority that its step of include/foundation/StartOrder.h states, and no
 # start function sits in the section of no priority, where GCC puts a start
 # function whose attribute stands on a later declaration.  The self-test
@@ -407,6 +407,8 @@ target_compile_definitions(test_trace_loader PRIVATE
   CRUCIBLE_TEST_FIRST_FORMAT_TRACE="${CMAKE_SOURCE_DIR}/test/data/minigpt_cpu.crtrace"
   CRUCIBLE_TEST_WORK_DIRECTORY="${CMAKE_CURRENT_BINARY_DIR}")
 crucible_test(test_schema_table)
+# A fork beside a write of a registration table: the fork waits for the writer.
+crucible_test(test_registration_table_fork)
 crucible_test(test_iteration_detector)
 crucible_test(test_iteration_detector_window)
 crucible_test(test_iteration_history)

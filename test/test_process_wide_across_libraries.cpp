@@ -637,12 +637,13 @@ constexpr ::fixy::TextView kOneRow{"one free row of the fork table\n"};
     return count;
 }
 
-// A start step of the base that adds a fork hook adds it one time for the process,
-// however many libraries hold the base.  So a process with the two libraries has as many
+// A start step that adds a fork hook adds it one time for the process, however many
+// libraries hold its archive.  So a process with the two libraries has as many
 // free rows in its table as the program alone.  A step with no such guard ends the
 // process at the load of a later library.
 void test_the_libraries_take_no_fork_row(::fixy::TestRunnerCtx const& test) {
     if (!pwl::refuses_the_lock_of_no_directory()) fail_claim("a handle with no directory gives no lock");
+    if (!pwl::closes_a_seal_of_its_own()) fail_claim("a seal closes with no writer");
     ::fixy::process::ChildReport const alone =
         ::fixy::process::wait(::fixy::process::spawn_child(test, &take_each_free_fork_row).expect("a child starts"))
             .expect("the test waits for its child");

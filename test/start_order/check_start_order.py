@@ -1,4 +1,4 @@
-"""Read the start functions of the archives of the base, and refuse each one that leaves its stated section.
+"""Read the start functions of the archives of the base and the product core, and refuse each one out of its section.
 
 usage: check_start_order.py BUILD_DIR SOURCE_ROOT [--self-test]
 
@@ -34,7 +34,7 @@ import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
-ARCHIVES = ("libfoundation.a", "libfoundation_memory.a", "libfixy.a")
+ARCHIVES = ("libfoundation.a", "libfoundation_memory.a", "libfixy.a", "libcrucible.a")
 DEFAULT_SECTION = ".init_array"
 PRIORITY_PATTERN = re.compile(r"^\.init_array\.(\d{5})$")
 STEP_PATTERN = re.compile(r"^\s+([a-z_]+) = (\d+),$", re.MULTILINE)

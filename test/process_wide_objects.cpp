@@ -8,6 +8,7 @@
 #include "process_wide_libraries.h"
 
 #include <crucible/CKernel.h>
+#include <crucible/RegistrationSeal.h>
 #include <crucible/SchemaTable.h>
 #include <crucible/warden/Registry.h>
 #include <fixy/Ctx.h>
@@ -113,6 +114,13 @@ bool refuses_the_lock_of_no_directory() noexcept {
     constexpr ::fixy::TestRunnerCtx ctx{::foundation::effects::testing::test()};
     ::fixy::fs::DirectoryHandle const none{};
     return ::fixy::fs::mint_directory_lock(ctx, none.ref(), ::fixy::fs::LockReach::local_file_system).is_err();
+}
+
+bool closes_a_seal_of_its_own() noexcept {
+    constexpr ::fixy::TestRunnerCtx ctx{::foundation::effects::testing::test()};
+    crucible::RegistrationSeal seal{};
+    seal.seal(ctx);
+    return seal.is_sealed();
 }
 
 }  // namespace process_wide_libraries

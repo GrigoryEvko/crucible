@@ -17,8 +17,8 @@
 // the attribute on a later declaration of a function, so each start function
 // takes the attribute on its first declaration.  The test
 // start_order_sections (test/start_order/check_start_order.py) reads the
-// archives of the base, and it refuses a start function that sits in no
-// section of its step.
+// archives of the base and the archive of the product core, and it refuses a
+// start function that sits in no section of its step.
 //
 // The steps, in their order:
 //   kernel_floor           foundation/os: the start-up check of the kernel
@@ -58,6 +58,9 @@
 //   unshared_handles       fixy/os: the fork hook that closes the numbers of the
 //                          unshared handles in each child (UnsharedHandle.h),
 //                          after the handlers of a fork
+//   registration_tables    crucible: the fork hooks that hold the registration
+//                          tables of the process over a fork
+//                          (RegistrationSeal.h), after the handlers of a fork
 //   heap_pad               fixy/check: the pad of the heap of a test
 //                          (Digest.h), after each step of the base, so the
 //                          reserved argument of the pad is read
@@ -79,7 +82,8 @@ enum class StartStep : int {
     wait_facts = 111,
     memory_facts = 112,
     unshared_handles = 113,
-    heap_pad = 114,
+    registration_tables = 114,
+    heap_pad = 115,
 };
 
 // The priority of step in the constructor attribute of GCC.

@@ -526,6 +526,10 @@ public:
         CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write, seal_.is_sealed());
     }
 
+    // The two doors of the fork hooks (the fork of crucible/RegistrationSeal.h).
+    void hold_for_fork(TableForkKey const& key) const noexcept { seal_.hold_for_fork(key); }
+    void give_after_fork(TableForkKey const& key) const noexcept { seal_.give_after_fork(key); }
+
     // Not constexpr: the phase is an atomic, and no constant evaluation can
     // read it.  The same holds for every function below that calls it.
     [[nodiscard]] bool is_sealed() const noexcept { return seal_.is_sealed(); }
