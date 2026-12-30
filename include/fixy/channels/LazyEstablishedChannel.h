@@ -90,12 +90,18 @@ public:
     constexpr LazyEstablishedChannel() noexcept = default;
     ~LazyEstablishedChannel() = default;
 
-    // The caller has two obligations that the compiler cannot examine.
-    // The resource must be fully initialized before this call.  The
-    // resource must also stay alive until the session over it is closed
-    // or detached.  A second establish ends the process, as
+    // The caller has two obligations.  The resource must be fully
+    // initialized before this call.  The resource must also stay alive
+    // until the session over it is closed or detached.  The mark lets
+    // the compiler refuse a resource of a frame that ends before the
+    // channel of its caller.  A second establish ends the process, as
     // PublishOnce::publish does.
-    void establish(Resource& resource) noexcept { resource_.publish(::foundation::core::to(resource)); }
+    void establish(Resource& resource CRUCIBLE_LIFETIMEBOUND) noexcept {
+        resource_.publish(::foundation::core::to(resource));
+    }
+    void establish(Resource&& resource) = delete("the channel keeps the address of its resource, and a temporary "
+                                                 "resource ends with the full expression.  Give establish a resource "
+                                                 "that a name holds");
 
     // Gives the one session of the channel to the first caller after
     // establish.  A call before establish claims nothing, so the

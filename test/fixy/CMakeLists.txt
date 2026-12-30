@@ -8764,6 +8764,18 @@ fixy_neg_compile_test(neg_handle_publish_slot_null
   "no matching function for call to"
   "PublishSlot<\\{anonymous\\}::Payload>::publish\\(std::nullptr_t\\)")
 
+# A slot keeps the borrow of a publish, so an object of the frame of a function
+# does not go into a slot of its caller.  A lazy channel keeps its resource so too.
+fixy_neg_compile_test(neg_handle_publish_once_of_a_local
+  "neg_handle_publish_once_of_a_local\\.cpp:[0-9]+:[0-9]+: error: this function stores a borrow of the local payload into the parameter slot"
+  "the borrowed object can end before the object that keeps the borrow")
+fixy_neg_compile_test(neg_handle_publish_slot_of_a_local
+  "neg_handle_publish_slot_of_a_local\\.cpp:[0-9]+:[0-9]+: error: this function stores a borrow of the local payload into the parameter slot"
+  "the borrowed object can end before the object that keeps the borrow")
+fixy_neg_compile_test(neg_handle_lazy_channel_establishes_a_local
+  "neg_handle_lazy_channel_establishes_a_local\\.cpp:[0-9]+:[0-9]+: error: this function stores a borrow of the local wire into the parameter channel"
+  "the borrowed object can end before the object that keeps the borrow")
+
 # A branded slot keeps its object for its whole life, so it takes only a Ref of
 # its brand: a Ref of another brand and an erased Ref name another owner or none.
 fixy_neg_compile_test(neg_handle_branded_publish_once_other_brand

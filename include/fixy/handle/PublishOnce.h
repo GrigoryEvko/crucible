@@ -131,10 +131,11 @@ public:
 
     // A null pointer is the never-published state.  The slot takes the
     // address of the object of a Ref, and a Ref is never null, so no
-    // publish stores that state, and the publish needs no test.
+    // publish stores that state, and the publish needs no test.  The mark tells
+    // that the slot keeps the borrow, so the object must outlive the slot.
     template <::foundation::core::RefTarget Target, ::foundation::brand::IsBrand Brand>
         requires PublishesInto<Target, T>
-    CRUCIBLE_INLINE void publish(::foundation::core::Ref<Target, Brand> object) noexcept {
+    CRUCIBLE_INLINE void publish(::foundation::core::Ref<Target, Brand> object CRUCIBLE_LIFETIMEBOUND) noexcept {
         T* const ptr = __builtin_addressof(*object);
         // The swap of the cell takes acq_rel order: its release half
         // publishes the object, and a failure reads with acquire order.  A
@@ -245,10 +246,10 @@ public:
     // does, so no publish stores the null pointer of the empty slot.  This
     // one carries no postcondition.  Another publisher, or a consume, can
     // replace the pointer before the witness reads it, so the witness would
-    // be racy.
+    // be racy.  The mark tells that the slot keeps the borrow, as in PublishOnce.
     template <::foundation::core::RefTarget Target, ::foundation::brand::IsBrand Brand>
         requires PublishesInto<Target, T>
-    CRUCIBLE_INLINE void publish(::foundation::core::Ref<Target, Brand> object) noexcept {
+    CRUCIBLE_INLINE void publish(::foundation::core::Ref<Target, Brand> object CRUCIBLE_LIFETIMEBOUND) noexcept {
         T* const ptr = __builtin_addressof(*object);
         slot_.store_release(ptr);
     }
