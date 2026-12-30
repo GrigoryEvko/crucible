@@ -2,6 +2,7 @@
 // new owner, and the borrow lives while the new owner lives.  A borrow of a
 // different pair stays where it is.
 #include <foundation/core/Array.h>
+#include <foundation/core/Ref.h>
 
 #include <tuple>
 #include <utility>
@@ -26,6 +27,58 @@ unsigned long part_of_a_different_pair() noexcept {
         Items const moved = std::move(pair.first);
     }
     return view.size();
+}
+
+// The object of a Box is good again after a store, and a move of the Box keeps it in its
+// block.  A move of one member behind a Box leaves the other member alone, and so does an
+// assignment for a View of the other member.
+using ItemsBox = ::foundation::core::Box<Items>;
+using PairBox = ::foundation::core::Box<Pair>;
+
+static void take_out(Items& items) noexcept { Items const taken = std::move(items); }
+static void take_and_renew(ItemsBox& box) noexcept {
+    take_out(*box);
+    *box = Items{};
+}
+
+unsigned long store_of_the_object_after_a_move(ItemsBox box) noexcept {
+    Items const taken = std::move(*box);
+    *box = Items{};
+    return taken.size() + box->size();
+}
+
+unsigned long store_of_the_box_after_a_move(ItemsBox box, ItemsBox next) noexcept {
+    take_out(*box);
+    box = std::move(next);
+    return box->size();
+}
+
+unsigned long call_that_stores_the_object_again(ItemsBox box) noexcept {
+    take_and_renew(box);
+    return box->size();
+}
+
+unsigned long object_of_a_different_box(ItemsBox box, ItemsBox other) noexcept {
+    take_out(*box);
+    return other->size();
+}
+
+unsigned long name_past_a_move_of_the_box(ItemsBox box) noexcept {
+    Items& name = *box;
+    ItemsBox const moved = std::move(box);
+    return name.size() + moved->size();
+}
+
+unsigned long two_members_behind_a_box(PairBox box) noexcept {
+    auto const view = box->second.view();
+    Items const taken = std::move(box->first);
+    box->first = Items{};
+    return taken.size() + view.size() + box->second.size();
+}
+
+unsigned long two_parts_of_one_pair(Pair pair) noexcept {
+    take_out(std::get<0>(pair));
+    return std::get<1>(pair).size();
 }
 
 }  // namespace planted

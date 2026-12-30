@@ -13121,13 +13121,13 @@ fixy_neg_compile_test(neg_arm_keeps_a_view_of_a_local_in_an_object_of_the_caller
 # into its door by an rvalue reference, and the closure of the door clears the list of
 # the walk.
 fixy_neg_compile_test(neg_call_ends_the_box_beside_a_view_of_its_array
-  "neg_call_ends_the_box_beside_a_view_of_its_array\\.cpp:28:[0-9]+: error: this use reads a borrow of owner in an argument of the call after a call of [^ ]*( namespace[^ ]*)?replace_then_read with owner"
+  "neg_call_ends_the_box_beside_a_view_of_its_array\\.cpp:28:[0-9]+: error: this use reads a borrow of owner\\.numbers in an argument of the call after a call of [^ ]*( namespace[^ ]*)?replace_then_read with owner"
   "the borrowed object can end here, so the use reads dead storage")
 fixy_neg_compile_test(neg_call_ends_the_box_beside_a_view_of_its_columns
-  "neg_call_ends_the_box_beside_a_view_of_its_columns\\.cpp:28:[0-9]+: error: this use reads a borrow of owner in an argument of the call after a call of [^ ]*( namespace[^ ]*)?replace_then_read with owner"
+  "neg_call_ends_the_box_beside_a_view_of_its_columns\\.cpp:28:[0-9]+: error: this use reads a borrow of owner\\.columns in an argument of the call after a call of [^ ]*( namespace[^ ]*)?replace_then_read with owner"
   "the borrowed object can end here, so the use reads dead storage")
 fixy_neg_compile_test(neg_call_ends_the_box_through_a_ref_beside_a_view
-  "neg_call_ends_the_box_through_a_ref_beside_a_view\\.cpp:30:[0-9]+: error: this use reads a borrow of owner in an argument of the call after a call of [^ ]*( namespace[^ ]*)?replace_then_read with owner"
+  "neg_call_ends_the_box_through_a_ref_beside_a_view\\.cpp:30:[0-9]+: error: this use reads a borrow of owner\\.numbers in an argument of the call after a call of [^ ]*( namespace[^ ]*)?replace_then_read with owner"
   "the borrowed object can end here, so the use reads dead storage")
 # The frame door with_mut lends the run of its owner to its body, so a body that renews an
 # element ends each older View of the element.

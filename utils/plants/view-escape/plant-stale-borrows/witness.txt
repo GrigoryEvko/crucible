@@ -151,7 +151,11 @@
 # In the unit part_moves a part that std::get lends and a member of the same
 # std::pair can name one object.  A move of the member takes the borrow of the part
 # along to the new owner (23), and a move of the part takes the borrow of the member
-# along (33).  An assignment of the pair ends a borrow of its part (47).
+# along (33).  An assignment of the pair ends a borrow of its part (47).  The object of a
+# Box is a part of the Box.  So a use through a door of the Box is moved-use after a move
+# out of *box (60), after a callee that moves *box (65) or gets the Box and moves its
+# object (70), after a move through a name of the object (76), and after a move of the
+# same member behind the Box (81).  Two moves through std::get name one part too (86).
 #
 # In the unit passes a loop takes a new borrow in each pass, and a local keeps the
 # borrow of the pass before, which the assignment at the end of the pass ends.  The
@@ -734,9 +738,21 @@ exit part_moves fail
 finding part_moves view-escape stale-borrow src/part_moves.cpp:23:12 | borrow of pair in view after the end of the scope of moved
 finding part_moves view-escape stale-borrow src/part_moves.cpp:33:12 | borrow of pair.first in view after the end of the scope of moved
 finding part_moves view-escape stale-borrow src/part_moves.cpp:47:12 | borrow of pair in view after an assignment of pair
+finding part_moves view-escape moved-use src/part_moves.cpp:60:30 | box after a move of box
+finding part_moves view-escape moved-use src/part_moves.cpp:65:14 | box after a call of planted::take_out with box, which can move it
+finding part_moves view-escape moved-use src/part_moves.cpp:70:15 | box after a call of planted::take_out_of with box, which can move it
+finding part_moves view-escape moved-use src/part_moves.cpp:76:15 | box after a call of planted::take_out with box, which can move it
+finding part_moves view-escape moved-use src/part_moves.cpp:81:32 | box.first after a move of box.first
+finding part_moves view-escape moved-use src/part_moves.cpp:86:23 | pair after a call of planted::take_out with pair, which can move it
 error part_moves src/part_moves.cpp:23 | this use reads a borrow of pair in view after the end of the scope of moved
 error part_moves src/part_moves.cpp:33 | this use reads a borrow of pair.first in view after the end of the scope of moved
 error part_moves src/part_moves.cpp:47 | this use reads a borrow of pair in view after an assignment of pair
+error part_moves src/part_moves.cpp:60 | this use reads box after a move of box
+error part_moves src/part_moves.cpp:65 | this use reads box after a call of planted::take_out with box, which can move it
+error part_moves src/part_moves.cpp:70 | this use reads box after a call of planted::take_out_of with box, which can move it
+error part_moves src/part_moves.cpp:76 | this use reads box after a call of planted::take_out with box, which can move it
+error part_moves src/part_moves.cpp:81 | this use reads box.first after a move of box.first
+error part_moves src/part_moves.cpp:86 | this use reads pair after a call of planted::take_out with pair, which can move it
 
 compile passes src/passes.cpp
 flag passes -freflection

@@ -54,7 +54,10 @@
 # holder Keyed lends its View only in a body, so the unit holds no holder.  In the
 # unit part_moves a move of a member of a std::pair takes its borrow along to the new
 # owner, which lives on, and a move of a member of a different pair leaves a borrow
-# of a part alone.  In the unit passes a loop takes a new borrow in each pass, and
+# of a part alone.  The object of a Box is good again after a store of the object or of the
+# Box, also in a callee.  A name of it lives past a move of the Box, and a move of one
+# member behind a Box leaves the other member alone.  In the unit passes a loop
+# takes a new borrow in each pass, and
 # each use reads the borrow of its own pass before the assignment ends it.  In the
 # unit closure_pairs one closure captures an owner by reference and a View: a body
 # that only reads the two, and a body that ends the owner beside a View of a

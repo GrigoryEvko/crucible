@@ -6391,7 +6391,7 @@ endforeach()
 foundation_neg_compile_test(neg_core_arm_heap_array_element_ends_its_box
   "use of deleted function .constexpr void foundation::core::call_arm\\(const Receiver&"
   "an arm of a borrow match reaches a writer of an object of the type of the sum"
-  "this use reads a borrow of box in held after a call of a closure that captures box")
+  "this use reads a borrow of box\\.array in a closure of foundation::core::HeapArray::with_element after a call of a closure that captures box")
 
 # A Hole holds the storage of one object with no object in it.  Its mint
 # from the allocation door takes the allocation tag and a shape of a power

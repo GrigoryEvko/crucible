@@ -87,6 +87,12 @@
 //     constant indices name two objects, and an index that the unit does not know
 //     matches each of them (fail closed).  A name of a structured binding over a
 //     reference names the part that its door gives (name_bound_part).
+//     The operator* and the operator-> of an owner class, as a Box, give the one object
+//     of the owner, and that object is the part at the index 0 (is_owned_object_door).
+//     So a move out of *box and a use of box->member meet, also through a callee, and two
+//     members behind one Box are two objects.  When the owner has the object behind a
+//     pointer (owner_route), a move of the owner keeps the object.  A borrow of the object
+//     then goes to the new owner, and a name of the object stays good.
 //
 // Loans of a parameter
 //     A parameter of a borrow class, as a Ref or a ViewMut, names an object of the
@@ -827,6 +833,23 @@ constexpr int kNoPlace = -1;
 // as a pointer member does (the members).  No DECL_UID has this value.
 constexpr unsigned kPointeeStep = ~0U;
 
+// The step of a path that goes to the object behind an owner, such as the object of a Box.
+// The owner ends that object, so a parameter by value holds an object of the body there.
+constexpr unsigned kOwnerStep = kPointeeStep - 1U;
+
+// The step that a path does not take, such as an element of an array.
+constexpr unsigned kNoStep = kOwnerStep - 1U;
+
+// The step of a path that goes to the part of the index 0.  The part of the index I has
+// the step that is I less, and an index of kPartSteps or more has none.  No DECL_UID has
+// one of these values.
+constexpr unsigned kFirstPartStep = kNoStep - 1U;
+constexpr long kPartSteps = 1L << 16;
+
+// True when STEP goes behind a pointer, so a move of the object that has the pointer does
+// not move the object at the step.
+bool is_step_behind(unsigned step) { return step == kPointeeStep || step == kOwnerStep; }
+
 enum class StepKind : std::uint8_t {
     root,
     field,
@@ -855,6 +878,42 @@ public:
             part_types_[made] = type;
         }
         return made;
+    }
+
+    // True when PLACE is a part that a door gives, such as at() of a Record or operator* of
+    // a Box, and no element of an array (the parts).
+    bool is_door_part(int place) const {
+        if (nodes_[place].kind != StepKind::element || nodes_[place].index < 0) {
+            return false;
+        }
+        tree held = type(nodes_[place].parent);
+        held = held != NULL_TREE && TREE_CODE(held) == REFERENCE_TYPE ? TREE_TYPE(held) : held;
+        return held != NULL_TREE && CLASS_TYPE_P(held);
+    }
+
+    // The route from the owner that holds PLACE behind a pointer of its own, as a Box holds
+    // its object, or null.  A part in the bytes of its object, as a value of a Record, has
+    // none.
+    const BorrowRoute* owner_route(int place) const {
+        if (!is_door_part(place) || type(place) == NULL_TREE) {
+            return nullptr;
+        }
+        tree const held = type(nodes_[place].parent);
+        const BorrowRoute& route = borrow_route(build_pointer_type(type(place)), held);
+        return route.route.empty() ? nullptr : &route;
+    }
+
+    // The step that a path takes to PLACE: the DECL_UID of a field, the step of a part that
+    // a door gives, kOwnerStep for the object behind an owner, or kNoStep.
+    unsigned path_step(int place) const {
+        const Node& node = nodes_[place];
+        if (node.kind == StepKind::field) {
+            return DECL_UID(node.decl);
+        }
+        if (!is_door_part(place) || node.index >= kPartSteps) {
+            return kNoStep;
+        }
+        return owner_route(place) != nullptr ? kOwnerStep : kFirstPartStep - static_cast<unsigned>(node.index);
     }
 
     // The root of PLACE, as a declaration.
@@ -1866,6 +1925,31 @@ long part_index_of(tree callee) {
     return -1;
 }
 
+// True for the operator* or the operator-> of an owner class, such as a Box, whose result
+// is a reference or a pointer to a class.  An owner with such a door holds one object, and
+// each call of the door on one owner names that object (the parts).  A borrow class is no
+// owner: its door names the object behind the borrow (is_target_door).
+bool is_owned_object_door(tree callee) {
+    if (callee == NULL_TREE || TREE_CODE(callee) != FUNCTION_DECL || DECL_LANG_SPECIFIC(callee) == nullptr
+        || !DECL_OBJECT_MEMBER_FUNCTION_P(callee) || !DECL_OVERLOADED_OPERATOR_P(callee)
+        || (!DECL_OVERLOADED_OPERATOR_IS(callee, INDIRECT_REF)
+            && !DECL_OVERLOADED_OPERATOR_IS(callee, COMPONENT_REF))) {
+        return false;
+    }
+    tree const owner = TYPE_MAIN_VARIANT(DECL_CONTEXT(callee));
+    tree const result = TREE_TYPE(TREE_TYPE(callee));
+    if (!is_indirect_type(result) || !CLASS_TYPE_P(TREE_TYPE(result)) || borrow_target(owner) != NULL_TREE) {
+        return false;
+    }
+    const std::vector<OwnerClass>& owners = owner_classes(owner);
+    return std::any_of(owners.begin(), owners.end(),
+                       [&](const OwnerClass& known) { return known.id == TYPE_UID(owner); });
+}
+
+// The constant index of the part that CALLEE gives, or -1: a door of a part, or 0 for the
+// door of the one object of an owner.
+long named_part_index_of(tree callee) { return is_owned_object_door(callee) ? 0 : part_index_of(callee); }
+
 // The constant index of the part that CALLEE gives to a name of a structured binding,
 // or -1: a door of a part, or the hook get<I> of a class of the base, such as a Record
 // (is_binding_hook).
@@ -2164,7 +2248,7 @@ private:
                 return place_of_pointee(identity_argument(node));
             }
             if (!is_target_door(node)) {
-                return kNoPlace;
+                return door_part(node);
             }
             // The object behind a borrow member of a local names the one object of
             // the loans of the member (the members).
@@ -2272,6 +2356,13 @@ private:
     // argument loans-limit of plugin.cpp is an error of the body, so a plant can hold the
     // cost of the walk.
     int add_loan(Loan loan) {
+        // An owner on the way to the object is on the route of each borrow of it.
+        for (int step = loan.place; step != kNoPlace && places_.depth(step) > 0; step = places_.parent(step)) {
+            if (const BorrowRoute* const route = places_.owner_route(step)) {
+                add_types(loan.route, route->route);
+                add_types(loan.direct, route->direct);
+            }
+        }
         auto [found, is_new] = loan_index_.emplace(loan.key(location_), static_cast<int>(loans_.size()));
         auto const ended = is_new ? state_.ended.end() : state_.ended.find(found->second);
         if (!is_new && (ended == state_.ended.end() || ended->second.empty())) {
@@ -4632,9 +4723,12 @@ private:
     // such type.  A place of no known type, and bytes with a run of one-byte elements,
     // which can hold an object of each type, name them (fail closed).  A borrow of an
     // erased type, as a void pointer, meets other bytes only through such a run.
-    bool names_own_bytes(int from, const Loan& loan) const {
+    // The object behind an owner is in no bytes of the owner, but with ENTERS_OWNERS the
+    // walk goes on to it.
+    bool names_own_bytes(int from, const Loan& loan, bool enters_owners = false) const {
         for (int place = loan.place; place != from; place = places_.parent(place)) {
-            if (place == kNoPlace || places_.kind(place) == StepKind::dereference) {
+            if (place == kNoPlace || places_.kind(place) == StepKind::dereference
+                || (!enters_owners && places_.owner_route(place) != nullptr)) {
                 return false;
             }
         }
@@ -4669,9 +4763,10 @@ private:
     // leave a usable object in place, so a borrow of the whole object reads its new
     // state, and only a borrow of a part, as a View with the count of the old
     // elements, ends.
-    bool ends_own_borrow(int from, const Loan& loan, MoveKind move) const {
+    // With ENTERS_OWNERS, a borrow of the object behind an owner in FROM counts too.
+    bool ends_own_borrow(int from, const Loan& loan, MoveKind move, bool enters_owners = false) const {
         if (move == MoveKind::none || loan.source != LoanSource::call || !loan.is_class_borrow
-            || !names_own_bytes(from, loan)) {
+            || !names_own_bytes(from, loan, enters_owners)) {
             return false;
         }
         return move == MoveKind::whole || !names_whole_object(from, loan);
@@ -4978,7 +5073,8 @@ private:
     // The object of a parameter that PLACE is behind, and the path to it: the
     // DECL_UID of each field and kPointeeStep for each dereference behind a member
     // that names one object.  False when the path has no such dereference, or
-    // when it has a step of a different kind (the members).
+    // when it has a step of a different kind (the members).  The object behind an
+    // owner counts too when the owner is an object of the caller.
     bool member_path_of_parameter(int place, int& whole, std::vector<unsigned>& path) const {
         path.clear();
         int step = place;
@@ -4986,8 +5082,8 @@ private:
             if (places_.depth(step) == 0) {
                 return false;
             }
-            if (places_.kind(step) == StepKind::field) {
-                path.push_back(DECL_UID(places_.decl(step)));
+            if (places_.path_step(step) != kNoStep) {
+                path.push_back(places_.path_step(step));
             } else if (is_member_object(step)) {
                 path.push_back(kPointeeStep);
             } else {
@@ -4997,7 +5093,9 @@ private:
         }
         std::reverse(path.begin(), path.end());
         whole = step;
-        return step != kNoPlace && std::find(path.begin(), path.end(), kPointeeStep) != path.end();
+        return step != kNoPlace
+            && (std::find(path.begin(), path.end(), kPointeeStep) != path.end()
+                || (is_whole_of_caller(step) && std::find(path.begin(), path.end(), kOwnerStep) != path.end()));
     }
 
     // True when the object at PLACE is of the class of HELD, and not of a class
@@ -5076,6 +5174,17 @@ private:
                 node.previous = head;
                 node.event.taking = taking;
                 head = add_history_node(std::move(node));
+                // The body can store the object behind an owner and keep the owner.
+                std::vector<unsigned> path;
+                if (moved != place && fields_between(place, moved, path)
+                    && std::find(path.begin(), path.end(), kOwnerStep) != path.end()) {
+                    HistoryNode behind;
+                    behind.kind = HistoryKind::rebuild;
+                    behind.previous = head;
+                    behind.event.taking = taking;
+                    behind.event.pointee = std::move(path);
+                    head = add_history_node(std::move(behind));
+                }
             }
         }
     }
@@ -5329,7 +5438,7 @@ private:
             && DECL_NAME(borrower) != NULL_TREE) {
             // The door of a borrow member of a local can name the object of its
             // loans itself, with no dereference (the members).
-            int const least = places_.has_dereference(place) ? door_depth(place) : 0;
+            int const least = door_depth(place) == kNoDoor ? 0 : door_depth(place);
             read_moved(borrower, place, least, false);
         }
     }
@@ -5404,6 +5513,9 @@ private:
             if (places_.kind(place) == StepKind::dereference) {
                 return places_.depth(place);
             }
+            if (places_.is_door_part(place)) {
+                return 0;
+            }
         }
         return kNoDoor;
     }
@@ -5443,10 +5555,19 @@ private:
                 if (moved != read) {
                     history.part = field_path(moved, read);
                 }
+                // A use through the door of an owner reads the owner too, and a name of
+                // the object behind the owner does not.
+                for (std::size_t step = 0; part != kNoPlace && step < history.part.size(); ++step) {
+                    if (history.part[step] == kOwnerStep) {
+                        HistoryRead owner = history;
+                        owner.part.resize(step);
+                        reads.insert(std::move(owner));
+                    }
+                }
                 reads.insert(std::move(history));
             }
             for (int loan : loans) {
-                if (!ends_own_borrow(moved, loans_[loan], MoveKind::whole)) {
+                if (!ends_own_borrow(moved, loans_[loan], MoveKind::whole, true)) {
                     continue;
                 }
                 HistoryRead history{head, 0, true, false};
@@ -5547,7 +5668,10 @@ private:
                 effect.inner.moving.insert(head);
                 continue;
             }
-            int const whole = whole_of_parts(place);
+            int whole = place;
+            while (places_.depth(whole) > 0 && places_.path_step(whole) != kNoStep) {
+                whole = places_.parent(whole);
+            }
             if (whole != place && is_whole_of_caller(whole)) {
                 std::vector<unsigned> const path = field_path(whole, place);
                 Effect& effect = effect_of_whole(whole);
@@ -5573,8 +5697,9 @@ private:
     std::vector<unsigned> field_path(int from, int to) const {
         std::vector<unsigned> path;
         for (int step = to; step != from && step != kNoPlace && places_.depth(step) > 0; step = places_.parent(step)) {
-            if (places_.kind(step) == StepKind::field) {
-                path.push_back(DECL_UID(places_.decl(step)));
+            unsigned const taken = places_.path_step(step);
+            if (taken != kNoStep) {
+                path.push_back(taken);
             } else {
                 path.clear();
             }
@@ -5588,11 +5713,11 @@ private:
     bool fields_between(int from, int to, std::vector<unsigned>& path) const {
         path.clear();
         for (int step = to; step != from; step = places_.parent(step)) {
-            if (step == kNoPlace || places_.depth(step) == 0 || places_.kind(step) != StepKind::field) {
+            if (step == kNoPlace || places_.depth(step) == 0 || places_.path_step(step) == kNoStep) {
                 path.clear();
                 return false;
             }
-            path.push_back(DECL_UID(places_.decl(step)));
+            path.push_back(places_.path_step(step));
         }
         std::reverse(path.begin(), path.end());
         return true;
@@ -5607,8 +5732,9 @@ private:
         int step = read;
         for (; step != kNoPlace && places_.depth(step) > 0 && places_.kind(step) != StepKind::dereference;
              step = places_.parent(step)) {
-            if (places_.kind(step) == StepKind::field) {
-                path.push_back(DECL_UID(places_.decl(step)));
+            unsigned const taken = places_.path_step(step);
+            if (taken != kNoStep) {
+                path.push_back(taken);
             } else {
                 path.clear();
             }
@@ -6029,7 +6155,8 @@ private:
             case AGGR_INIT_EXPR:
                 // The object behind the door of a borrow, as *ref, is a use of
                 // that object when no access reads a part of it.
-                if (TREE_CODE(node) == CALL_EXPR && !mark.outer_base && is_target_door(node)) {
+                if (TREE_CODE(node) == CALL_EXPR && !mark.outer_base
+                    && (is_target_door(node) || named_part_index_of(cp_get_callee_fndecl_nofold(node)) >= 0)) {
                     read_door_object(node);
                 }
                 result_slot_ = slot;
@@ -6793,6 +6920,18 @@ private:
         }
     }
 
+    // The owners on the way to the object at PLACE that keep the object behind a pointer
+    // (owner_route).  Complexity: linear in the depth of PLACE.
+    TypeSet owner_types_of(int place) const {
+        TypeSet found;
+        for (int step = place; step != kNoPlace && places_.depth(step) > 0; step = places_.parent(step)) {
+            if (const BorrowRoute* const route = places_.owner_route(step)) {
+                add_types(found, route->route);
+            }
+        }
+        return found;
+    }
+
     // The closure CLOSURE captures by a unique reference an owner whose storage holds
     // the object of the argument OTHER at OTHER_INDEX, as a Box holds its payload (the
     // holders).  The callee can lend that object to the closure, and the closure can
@@ -6806,6 +6945,25 @@ private:
         if (!closure.is_closure || other.is_closure) {
             return;
         }
+        // Each object of the argument with the owners that keep its storage: the object of a
+        // loan with the route of the loan, or an object that the argument names behind an
+        // owner, as a reference to *box does.
+        struct HeldObject {
+            int place = kNoPlace;
+            int named = kNoPlace;
+            TypeSet route;
+            StoreCall store;
+        };
+        std::vector<HeldObject> objects;
+        for (int lent : other.loans) {
+            const Loan& loan = loans_[lent];
+            objects.push_back(
+                HeldObject{loan.place, loan.named != kNoPlace ? loan.named : loan.place, loan.route, loan.store});
+        }
+        for (std::size_t index = 0; other.is_named && index < other.places.size(); ++index) {
+            int const place = other.places[index];
+            objects.push_back(HeldObject{place, place, owner_types_of(place), StoreCall{}});
+        }
         unsigned const own = closure_id_of(closure);
         for (int held : closure.loans) {
             const Loan& capture = loans_[held];
@@ -6813,27 +6971,25 @@ private:
                 || !capture.is_unique) {
                 continue;
             }
-            for (int lent : other.loans) {
-                // The route of the loan of the argument holds an owner, and the closure
-                // captures the place of that owner, so the owner keeps the storage of
-                // the object of the argument.
-                const Loan& loan = loans_[lent];
-                if (loan.place == kNoPlace || loan.route.empty() || !places_.overlaps(capture.place, loan.place)) {
+            for (const HeldObject& object : objects) {
+                // The closure captures the place of an owner that keeps the storage of the
+                // object of the argument.
+                if (object.place == kNoPlace || object.route.empty()
+                    || !places_.overlaps(capture.place, object.place)) {
                     continue;
                 }
-                int const place = loan.named != kNoPlace ? loan.named : loan.place;
                 End end = make_end(EndKind::call, capture.place);
                 end.callee = callee;
                 end.is_closure = true;
                 end.taking = taking_of_capture(capture.closure, capture.field);
-                end.types = loan.route;
+                end.types = object.route;
                 StaleUse use;
                 use.location = location_;
-                use.borrow = "borrow of " + places_.text(place) + " in a closure of "
+                use.borrow = "borrow of " + places_.text(object.named) + " in a closure of "
                            + (callee != NULL_TREE ? qualified_name(callee) : std::string("a call"));
                 use.ends.push_back(judged_end(end));
                 use.is_holder = true;
-                use.store = loan.store;
+                use.store = object.store;
                 use.lender = taking_of_parameter(callee, other_index, other.held);
                 use.is_receiver = other_index == 0 && callee != NULL_TREE && DECL_LANG_SPECIFIC(callee) != nullptr
                                && DECL_OBJECT_MEMBER_FUNCTION_P(callee);
@@ -6969,7 +7125,7 @@ private:
 
     // The part that a call of a door of a part at NODE gives, with the type of the
     // part, or kNoPlace (the parts).
-    int door_part(tree node) { return part_given_by(node, part_index_of); }
+    int door_part(tree node) { return part_given_by(node, named_part_index_of); }
 
     // The part that the call at NODE gives, when INDEX_OF gives the index of the part
     // for the callee, or kNoPlace.
@@ -8898,6 +9054,13 @@ bool event_holds(const MoveEvent& event, const HistoryRead& read) {
         return moves_part(event.taking, path, read.is_unbinds_only);
     }
     bool const is_part_call = event.is_call && !read.part.empty();
+    // A move of an owner moves no object behind it, so only a call whose body moves that
+    // object itself holds for it.
+    if (std::any_of(read.part.begin(), read.part.end(), is_step_behind)) {
+        return is_part_call
+            && (moves_part(event.taking, read.part, read.is_unbinds_only)
+                || (event.is_consuming_call && moves_part(event.taking, read.part, true)));
+    }
     if (read.is_unbinds_only) {
         return event.is_unbind || (event.is_call && unbinds_whole(event.taking))
             || (is_part_call && moves_part(event.taking, read.part, true));
@@ -9097,7 +9260,7 @@ bool moves_part(const Taking& taking, const std::vector<unsigned>& path, bool is
         // A move of a holder moves no object behind its member, so only a history
         // at or below the last step behind a member holds for such a part (the
         // members).
-        auto const last_pointee = std::find(path.rbegin(), path.rend(), kPointeeStep);
+        auto const last_pointee = std::find_if(path.rbegin(), path.rend(), is_step_behind);
         std::size_t const least = last_pointee == path.rend() ? 0 : path.rend() - last_pointee;
         for (const auto& [part, heads] : effect->second.all.moving_parts) {
             bool const is_prefix = part.size() <= path.size() && part.size() >= least
