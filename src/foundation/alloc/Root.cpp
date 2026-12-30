@@ -14,6 +14,7 @@
 #include <foundation/alloc/Purge.h>
 #include <foundation/alloc/RecordTable.h>
 #include <foundation/alloc/Records.h>
+#include <foundation/alloc/RunBox.h>
 #include <foundation/alloc/SlabHeap.h>
 #include <foundation/alloc/Spans.h>
 #include <foundation/alloc/TakeRefusal.h>
@@ -98,8 +99,9 @@ struct HeapStateDoor {
         heap.flush_outbox();
         heap.flush_bins();
         give_empty_chunks(heap, source);
-        // No take waits for the slice at the end of a thread.
-        heap.run_page_slice_(HeapPace::slow);
+        // No take waits at the end of a thread, so it leaves no box, and its slice is a large one.
+        heap.empty_boxes_();
+        heap.run_page_slice_(HeapPace::alone);
     }
 
     // Frees the holder of a heap that the calling thread emptied (the life of a
@@ -119,8 +121,7 @@ struct HeapStateDoor {
     static void start_ticks(HeapState& heap) noexcept {
         heap.front_.paths_left_ = std::uint32_t{kIdleBinPeriod};
         heap.front_.event_tick_ = HeapTick{kIdleBinPeriod};
-        heap.look_tick_ = core::none;
-        heap.pace_ = HeapPace::busy;
+        heap.pace_ = HeapPace::unknown;
         heap.active_classes_.clear();
         heap.last_used_.clear();
     }
@@ -138,8 +139,13 @@ struct HeapStateDoor {
 
     [[nodiscard]] static ChunkOwner owner_entry(HeapState const& heap) noexcept { return heap.self(); }
 
-    // The inbox of a heap, the one part that another thread reaches.
+    // The inbox of a heap, which each other thread reaches.
     [[nodiscard]] static HeapInbox& inbox_of(HeapState& heap) noexcept { return heap.inbox_; }
+
+    // One box of a heap, which the purger reaches while the box is in the chain or in a call.
+    [[nodiscard]] static RunBox& box_of(HeapState& heap, BoxPlace place) noexcept {
+        return heap.run_boxes_().at(place);
+    }
 
     // The inbox of the kept heap after a fork (the repair after a fork of
     // foundation/alloc/Root.h), on its owner thread.
@@ -373,6 +379,11 @@ struct RootDoor {
         root.kept_heap_.store_release(kept);
         root.sealed_below_.store_release(root.claimed_heaps_.load_acquire());
         root.orphans_.clear_after_fork();
+        // The purger of the parent ends no call here, and a purger of the child waits for the live
+        // word.  So no thread serves a box of the parent.
+        root.box_chain_.clear_after_fork();
+        root.box_rest_ = BoxName{};
+        root.box_goes_on_ = false;
         root.live_heaps_.store_release(kept == ChunkOwner::none ? std::uint32_t{0} : std::uint32_t{1});
         // The seal holds before the inbox gives its envelopes back, so a
         // return to a sealed origin stays a spare of the kept heap.  The give
@@ -429,10 +440,10 @@ struct RootDoor {
 
     // Pushes the envelope to the inbox of the heap of an owner entry (the
     // envelope table): the record of its slot, through the heap slot
-    // voucher.  Only this door reaches the HeapState of another thread, and
-    // it reaches the inbox alone.  It pushes, and gives no Ref of the inbox,
-    // because the borrow check reads the Ref of a record as a borrow of a
-    // temporary here.
+    // voucher.  This door and the doors of the boxes reach the HeapState of
+    // another thread, and they reach the inbox and the box alone.  It pushes,
+    // and gives no Ref of the inbox, because the borrow check reads the Ref of
+    // a record as a borrow of a temporary here.
     static void push_to_inbox(AllocRoot& root, ChunkOwner owner, EnvelopeLease envelope) noexcept {
         HeapStateDoor::inbox_of(*root.heap_slots_.get()->view().at(HeapSlotVoucher::built_of(owner)))
             .push(static_cast<EnvelopeLease&&>(envelope));
@@ -571,6 +582,84 @@ struct RootDoor {
         return root.host_source_.get(heap)->return_pages(pages);
     }
 
+    static void tell_due_pages(AllocRoot& root, ClaimedHeap const& heap) noexcept {
+        root.due_epoch_.tell(root.purge_epoch(heap));
+    }
+
+    [[nodiscard]] static bool has_box_purger(AllocRoot const& root, ClaimedHeap const& /*heap*/) noexcept {
+        return root.box_chain_.is_open();
+    }
+
+    // The push of a full box of the heap onto the chain, or false when no purger serves it (the
+    // chain of foundation/alloc/RunBox.h).
+    [[nodiscard]] static bool push_box(AllocRoot& root, ClaimedHeap const& heap, BoxTurns& turns,
+                                       BoxPlace place) noexcept {
+        return root.box_chain_.try_push(turns, BoxName{heap.owner(), place});
+    }
+
+    // The call of the owner of a box that no purger served.
+    [[nodiscard]] static RefusedRuns return_box(AllocRoot& root, ClaimedHeap const& heap, RunBox const& box) noexcept {
+        BoxBatch batch{};
+        static_cast<void>(batch.try_add_(box));
+        return root.host_source_.get(heap)->return_pages(batch);
+    }
+
+    // One call for the boxes at the front of the chain, as many as fit into it (the boxes of
+    // foundation/alloc/RunBox.h).  The boxes with no room stay in the rest, for the next call.  The
+    // last call of a look tells if a box of the look came from a step that goes on.
+    [[nodiscard]] static BoxService serve_boxes(AllocRoot& root,
+                                                ChunkPurgeWriter<HostChunkPurge> const& /*writer*/) noexcept {
+        if (!is_live(root)) return BoxService::found_none;
+        BoxName next = root.box_rest_;
+        if (next.is_none()) next = root.box_chain_.take_and_open();
+        BoxBatch batch{};
+        core::FixedList<BoxName, kMaxFreeRuns> served{};
+        while (!next.is_none()) {
+            RunBox& box = box_at(root, next);
+            // The owner can push a cancelled box again after the start, so the link comes first.
+            BoxName const after = box.state().next_in_chain();
+            if (box.state().start_read() == BoxStart::started) {
+                if (!batch.try_add_(box)) {
+                    box.state().put_back();
+                    break;
+                }
+                box.state().start_call();
+                static_cast<void>(served.append(next).expect("each box of a batch has a run"));
+            }
+            next = after;
+        }
+        root.box_rest_ = next;
+        os::DecommitRangeSet const refused =
+            served.size() == 0 ? os::DecommitRangeSet{} : root.host_source_.get()->return_pages(batch);
+        std::size_t rank = 0;
+        for (BoxName const name : served) {
+            RunBox& box = box_at(root, name);
+            root.box_goes_on_ = root.box_goes_on_ || box.step_rest() == StepRest::more_chunks;
+            RefusedRuns of_box{};
+            for (std::size_t run = 0; run < box.runs().size(); ++run) {
+                if (refused.test(core::Index<kMaxFreeRuns>::mask(rank)))
+                    of_box.set(core::Index<kMaxFreeRuns>::mask(run));
+                ++rank;
+            }
+            box.set_refused(of_box);
+            box.state().end_call();
+        }
+        if (!next.is_none()) return BoxService::has_rest;
+        bool const goes_on = root.box_goes_on_;
+        root.box_goes_on_ = false;
+        if (goes_on) return BoxService::step_goes_on;
+        return served.size() == 0 ? BoxService::found_none : BoxService::served_each;
+    }
+
+    // Leaves each box of the rest and of the chain to its owner, and closes the chain.
+    static void close_boxes(AllocRoot& root, ChunkPurgeWriter<HostChunkPurge> const& /*writer*/) noexcept {
+        if (!is_live(root)) return;
+        leave_boxes(root, root.box_rest_);
+        root.box_rest_ = BoxName{};
+        root.box_goes_on_ = false;
+        leave_boxes(root, root.box_chain_.take_and_close());
+    }
+
     // The give-back of chunks of a live heap with no live block (the doors of the
     // window of foundation/alloc/Root.h).
     static void give_chunks(AllocRoot& root, ClaimedHeap const& heap, core::View<OwnedChunk const> chunks) noexcept {
@@ -601,16 +690,34 @@ struct RootDoor {
         PurgeStep const spans = root.spans_.get()->purge_older(span_writer);
         if (spans.progress == PurgeProgress::carried) return spans;
         PurgeStep const chunks = root.host_source_.get()->purge_step(chunk_writer);
+        bool is_due = false;
         if (chunks.progress == PurgeProgress::flipped) {
             root.spans_.get()->flip(span_writer);
             // One thread with a filter can have refused the call for many ranges for each thread.
             os::ask_again_for_ranges();
+            is_due = root.due_epoch_.is_due(root.host_source_.get()->purge_epoch());
             tell_flip(root, chunk_writer);
         }
-        return PurgeStep{.census = add_census(spans.census, chunks.census), .progress = chunks.progress};
+        return PurgeStep{
+            .census = add_census(spans.census, chunks.census), .progress = chunks.progress, .has_due_pages = is_due};
     }
 
 private:
+    // The box with a name of the chain.  The slot of a heap stays mapped for the life of the process,
+    // also when its thread ended.
+    [[nodiscard]] static RunBox& box_at(AllocRoot& root, BoxName name) noexcept {
+        return HeapStateDoor::box_of(*root.heap_slots_.get()->view().at(HeapSlotVoucher::built_of(name.heap())),
+                                     name.place());
+    }
+
+    static void leave_boxes(AllocRoot& root, BoxName next) noexcept {
+        while (!next.is_none()) {
+            BoxTurns& turns = box_at(root, next).state();
+            next = turns.next_in_chain();
+            turns.leave_to_owner();
+        }
+    }
+
     // The fresh slots of the heap table for a claim on the node (the
     // FreshRecords of foundation/alloc/Orphans.h).  refusal holds why the
     // last take gave none.
@@ -645,6 +752,18 @@ os::DecommitRangeSet return_window_pages_(ClaimedHeap const& claimed, FreePages 
 
 void give_window_chunks_(ClaimedHeap const& claimed, core::View<OwnedChunk const> chunks) noexcept {
     RootDoor::give_chunks(alloc_root_, claimed, chunks);
+}
+
+void tell_due_pages_(ClaimedHeap const& claimed) noexcept { RootDoor::tell_due_pages(alloc_root_, claimed); }
+
+bool has_box_purger_(ClaimedHeap const& claimed) noexcept { return RootDoor::has_box_purger(alloc_root_, claimed); }
+
+bool push_run_box_(ClaimedHeap const& claimed, BoxTurns& turns, BoxPlace place) noexcept {
+    return RootDoor::push_box(alloc_root_, claimed, turns, place);
+}
+
+RefusedRuns return_boxed_pages_(ClaimedHeap const& claimed, RunBox const& box) noexcept {
+    return RootDoor::return_box(alloc_root_, claimed, box);
 }
 
 core::ElementCount claimed_window_chunks_(ClaimedHeap const& claimed) noexcept {
@@ -927,6 +1046,18 @@ PurgeStep HostChunkPurge::step_() noexcept {
     ChunkPurgeWriter<HostChunkPurge> const chunk_writer{};
     SpanPurgeWriter<HostChunkPurge> const span_writer{};
     return detail::RootDoor::purge_host(alloc_root_, chunk_writer, span_writer);
+}
+
+BoxService HostChunkPurge::serve_boxes_() noexcept {
+    if (!alloc_root_.is_ready()) return BoxService::found_none;
+    ChunkPurgeWriter<HostChunkPurge> const writer{};
+    return detail::RootDoor::serve_boxes(alloc_root_, writer);
+}
+
+void HostChunkPurge::close_boxes_() noexcept {
+    if (!alloc_root_.is_ready()) return;
+    ChunkPurgeWriter<HostChunkPurge> const writer{};
+    detail::RootDoor::close_boxes(alloc_root_, writer);
 }
 
 }  // namespace foundation::alloc

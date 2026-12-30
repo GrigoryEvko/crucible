@@ -172,6 +172,22 @@ enum class PurgeProgress : std::uint8_t {
 struct PurgeStep final {
     PurgeCensus census{};
     PurgeProgress progress{PurgeProgress::carried};
+    // True for a step of the host that flipped, when a heap found a page that is due after this flip.  So
+    // the purger can expect a full box soon (foundation/alloc/RunBox.h).
+    bool has_due_pages = false;
+};
+
+// What the purger found in the boxes of the heaps (foundation/alloc/RunBox.h).
+enum class BoxService : std::uint8_t {
+    // No box had a run, and the purger made no call.
+    found_none,
+    // One call gave the pages of each box back.
+    served_each,
+    // No box waits any more, and a box of this look came from a page step that goes on.  So the next box of
+    // that heap comes soon.
+    step_goes_on,
+    // One call gave the pages of some boxes back, and the others wait for the next one.
+    has_rest,
 };
 
 // The two words of a chunk source that its chunks at rest share (the chunks at
@@ -444,6 +460,16 @@ class HostChunkPurge final : ::foundation::NoObject<HostChunkPurge> {
     // Complexity: one step of each purge, so at most kSpanPurgeBytesPerStep bytes
     // of spans and kChunkPurgeBytesPerStep bytes of chunks.
     [[nodiscard]] static PurgeStep step_() noexcept;
+
+    // Gives the pages of the boxes of some heaps back with one call, and opens the chain of the
+    // boxes for the heaps (foundation/alloc/RunBox.h).  A heap waits for a page of its box while the
+    // call runs, so the purger does no other work between the start and the end of it.  In a child
+    // of a fork that nobody repaired yet, it touches no box.  Complexity: at most kBoxCallPages
+    // pages.
+    [[nodiscard]] static BoxService serve_boxes_() noexcept;
+    // Closes the chain, and leaves each box of it to its heap.  A purger that opened the chain calls
+    // it at its end.  Complexity: O(n) for n boxes, and no call of the kernel.
+    static void close_boxes_() noexcept;
 };
 
 }  // namespace foundation::alloc

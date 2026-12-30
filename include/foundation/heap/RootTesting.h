@@ -142,6 +142,14 @@ class RootTestingDoor final : ::foundation::NoObject<RootTestingDoor> {
             CRUCIBLE_SPIN_PAUSE;
     }
 
+    // The two doors of the purger to the boxes of the heaps.  The process of the test has no
+    // purger, so the calling thread is the one that serves them.
+    [[nodiscard]] static BoxService serve_boxes_() noexcept {
+        CRUCIBLE_PRE(alloc_root_.is_ready());
+        return HostChunkPurge::serve_boxes_();
+    }
+    static void close_boxes_() noexcept { HostChunkPurge::close_boxes_(); }
+
     // A flip of one stack of the span source of the process that stands still between
     // its two exchanges while body runs.  The process of the test has no purger, so the
     // calling thread is the one that flips.
@@ -238,6 +246,20 @@ public:
     static void tell_flip(::foundation::effects::Test const& test) noexcept {
         static_cast<void>(test);
         ::foundation::alloc::detail::RootTestingDoor::tell_flip_();
+    }
+
+    // Gives the pages of the boxes of some heaps back with one call, as a purger does between
+    // two flips, and opens the chain of the boxes (foundation/alloc/RunBox.h).  Complexity: one call.
+    [[nodiscard]] static ::foundation::alloc::BoxService serve_boxes(::foundation::effects::Test const& test) noexcept {
+        static_cast<void>(test);
+        return ::foundation::alloc::detail::RootTestingDoor::serve_boxes_();
+    }
+
+    // Closes the chain and leaves each box to its heap, as a purger does at its end.  Complexity:
+    // linear in the boxes.
+    static void close_boxes(::foundation::effects::Test const& test) noexcept {
+        static_cast<void>(test);
+        ::foundation::alloc::detail::RootTestingDoor::close_boxes_();
     }
 
     // Calls body in the middle of a flip of one node stack of the span source of the

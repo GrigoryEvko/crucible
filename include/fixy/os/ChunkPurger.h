@@ -43,6 +43,29 @@
 //   monotonic clock stops while the host sleeps, so a sleep does not count
 //   toward the decay.
 //
+// Boxes
+//   A slow heap puts the runs of its free pages into its boxes, and purge gives them back
+//   (foundation/alloc/RunBox.h).  So the thread of the heap waits for no such call.  A heap
+//   that finds a page which is due after the next flip tells the root, and it fills its boxes at
+//   its first slow paths after that flip.  So purge looks at the boxes kBoxWait after such a
+//   flip, and again kBoxWait after each look that found one.  Each look that finds no box
+//   doubles the time to the next one.  So a period with a due page and no box has ten looks
+//   more than one with no due page.
+//   One look makes at most one call, for at most kBoxCallPages pages in kMaxFreeRuns runs.
+//   Small boxes of several heaps share it, and two full boxes need two calls.
+//   time_to_next_step is zero while a box waits for the next call.
+//   Each step of a period looks too.  A box tells if the page step of its heap goes on.  When a
+//   box of the period came from such a step, the next period looks at the boxes as after a due
+//   page, because the heap tells of no page of its earlier step.  The rule reads that fact and no
+//   wait, because a heap with few slow paths fills its next box late, and the wait can be long
+//   then.  With no such box and no due page, the period has only the look of its step.  So an
+//   idle process wakes for its steps alone, and a box that comes then waits for one decay time
+//   at most.
+//   The first look opens the chain of the boxes, and the end of the purger closes it.  A purger
+//   that takes only steps with no period, or a trim, opens no chain, and each heap then makes its
+//   own calls.
+//
+// Trim
 //   trim takes steps until two flips, so each dirty chunk of the host goes
 //   back, also a chunk that went dirty just before the call.  It has no
 //   bound, for a caller that asks for each page, such as under the pressure
@@ -110,6 +133,12 @@ namespace fixy::pages {
 // never goes back.
 inline constexpr ::foundation::os::Nanoseconds kHostChunkDecay{std::uint64_t{2000000000}};
 
+// The time from a flip to the first look at the boxes of the heaps, and from a box to the next look: 1 ms
+// (the boxes).  A slow heap has less than kBusyHeapPaths slow paths in a period, so it has at most one slice
+// in 1.9 ms, and the purger looks between two slices of it.  With a longer time, a slice of a heap with many
+// slow paths finds its boxes full, and the pages go back later than with own calls of the heap.
+inline constexpr ::foundation::os::Nanoseconds kBoxWait{std::uint64_t{1000000}};
+
 // A reading of CLOCK_MONOTONIC in nanoseconds.
 using MonotonicReading = ::fixy::MonotonicClockBytes<std::uint64_t>;
 
@@ -145,6 +174,10 @@ class foundation::alloc::HostChunkPurgeDoor final : ::foundation::NoObject<HostC
 
     // One step of the purge of the host source.
     [[nodiscard]] static PurgeStep purge_() noexcept { return HostChunkPurge::step_(); }
+
+    // One call for the boxes of the heaps, and the end of the service of them.
+    [[nodiscard]] static BoxService serve_boxes_() noexcept { return HostChunkPurge::serve_boxes_(); }
+    static void close_boxes_() noexcept { HostChunkPurge::close_boxes_(); }
 };
 
 namespace fixy::pages {
@@ -165,7 +198,8 @@ public:
     HostChunkPurger&
     operator=(HostChunkPurger const&) = delete("a purger holds the one claim of the purger of the host");
     HostChunkPurger& operator=(HostChunkPurger&&) = delete("a purger holds the one claim of the purger of the host");
-    ~HostChunkPurger() = default;
+    // Leaves each waiting box to its heap, with no call of the kernel, and then frees the claim.
+    ~HostChunkPurger();
 
     // The decay time of the purger.
     [[nodiscard]] ::foundation::os::Nanoseconds decay() const noexcept { return decay_; }
@@ -174,8 +208,10 @@ public:
     // generation is carried, or when the decay time passed since the start of
     // the period.  The step that flips starts the next period at now.  Else
     // it gives no value: at the first call, which starts the first period,
-    // and for a reading before the start of the period.  Complexity: one
-    // compare, or one bounded step of the purge of the host source.
+    // and for a reading before the start of the period.  Between two steps it
+    // looks at the boxes of the heaps at their time, and that gives no value
+    // too.  Complexity: two compares, or one call for the boxes and one bounded
+    // step of the purge of the host source.
     template <class Ctx>
         requires CtxPurgesChunks<Ctx>
     [[nodiscard]] ::foundation::core::Option<::foundation::alloc::PurgeStep>
@@ -192,12 +228,13 @@ public:
         return ::foundation::alloc::HostChunkPurgeDoor::purge_();
     }
 
-    // The time from now to the next step that purge takes (decay): zero
-    // before the first call, which starts the period, while a generation is
-    // carried, and when the decay time passed.  Else the rest of the decay
-    // time.  A reading before the start of the period gives the whole decay
-    // time.  A caller parks until then, such as the publish stage of the
-    // background thread.  Complexity: one compare.
+    // The time from now to the next work of purge, a step or a look at the
+    // boxes, whichever comes first: zero before the first call, which starts
+    // the period, while a generation is carried, while a box waits for the next
+    // call, and when the time of one of the two passed.  A reading before
+    // the start of the period gives the whole time.  A caller parks until then,
+    // such as the publish stage of the background thread.  Complexity: two
+    // compares.
     [[nodiscard]] ::foundation::os::Nanoseconds time_to_next_step(MonotonicReading const& now) const noexcept;
 
     // Takes steps of the purge of the host source until two flips, and gives
@@ -230,8 +267,8 @@ private:
     purge_at_(MonotonicReading const& now) noexcept;
     [[nodiscard]] ::foundation::alloc::PurgeCensus trim_() noexcept;
 
-    // True when the decay time passed from the start of the period to now.
-    [[nodiscard]] bool is_due_(MonotonicReading const& now) const noexcept;
+    // One look at the boxes, and the time to the next one (the boxes).
+    void serve_boxes_(MonotonicReading const& now) noexcept;
 
     // The claim of the one purger of the host, which the end of the purger
     // frees.
@@ -242,6 +279,12 @@ private:
     // The progress of the last step: carried while a generation waits for
     // its next step.
     ::foundation::alloc::PurgeProgress last_progress_{::foundation::alloc::PurgeProgress::flipped};
+    // The reading of the last look at the boxes or of the last flip, after the first look, which
+    // opened the chain, and the time from it to the next look.
+    ::foundation::core::Option<MonotonicReading> box_start_{};
+    ::foundation::os::Nanoseconds box_wait_{kBoxWait};
+    // True when a box of this period came from a page step that goes on.
+    bool has_step_rest_ = false;
 };
 
 // The purger of the host with the decay time, in a Box (one purger).  No

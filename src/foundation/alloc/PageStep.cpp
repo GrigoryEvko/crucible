@@ -9,7 +9,8 @@
 // the heap runs beside it.  Another thread that frees a block of the heap posts it
 // to the inbox, and the block stays a taken slot until the owner drains the inbox.
 // The purger writes no bitmap and no page set.  So a step can read the bitmap and
-// the sets of a slab one time, and write a set one time at its end.
+// the sets of a slab one time, and write a set one time at its end.  The file also
+// holds the side of the owner of a box (foundation/alloc/RunBox.h).
 
 #include <foundation/alloc/HeapState.h>
 
@@ -20,6 +21,7 @@
 #include <foundation/alloc/Metadata.h>
 #include <foundation/alloc/Records.h>
 #include <foundation/alloc/Root.h>
+#include <foundation/alloc/RunBox.h>
 #include <foundation/core/Bits.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Compare.h>
@@ -37,38 +39,360 @@ namespace {
 
 constexpr UnitIndex kFirstUnit{core::StaticIndex<0>{}};
 
+// The spin of a wait for the end of a call of the purger, before the first sleep.
+constexpr os::Nanoseconds kBoxWaitSpin{std::uint64_t{50} * 1000};
+
+// The count of the repairs of this process, after its own repair.  So the count of a child of a
+// fork differs from the one of each box that its parent offered, and it changes no more.
+[[nodiscard]] RepairCount present_repairs() noexcept {
+    detail::repair_after_fork_();
+    return RepairCount{alloc_root_.repairs()};
+}
+
 }  // namespace
 
 namespace detail {
 
+// The wait of the owner of a box for the end of the call that runs (foundation/alloc/RunBox.h).
+// Each call of it is one step: a pause of the spin, and later a sleep of a quarter of the time that
+// passed.  So the owner wakes at most a quarter of that time too late, and it makes few calls of the
+// kernel.  A sleep also lets a purger on the same CPU end its call, whatever the policy of the two
+// threads is.
+class RunBoxWait final {
+public:
+    [[nodiscard]] RepairCount operator()() noexcept {
+        os::MonotonicStamp const now = os::monotonic_nanoseconds();
+        if (!has_started_) start_ = now;
+        has_started_ = true;
+        os::Nanoseconds const waited = os::nanoseconds_since(now, start_).value_or(kBoxWaitSpin);
+        // A process with no clock reads the stamp zero each time, and it sleeps from the first step on.
+        if (now != os::MonotonicStamp{} && waited < kBoxWaitSpin) {
+            CRUCIBLE_SPIN_PAUSE;
+        } else {
+            std::uint64_t const longest = core::max(waited.raw(), kBoxWaitSpin.raw()) / 4;
+            static_cast<void>(os::sleep_for(os::RefusalSleepKey{}, os::Nanoseconds{longest}));
+        }
+        return present_repairs();
+    }
+
+private:
+    os::MonotonicStamp start_{};
+    bool has_started_ = false;
+};
+
 struct PageStepDoor {
+    // The places of the boxes of a heap, and a list of some of them.
+    using BoxPlaces = core::IndexRange<kBoxesOfHeap>;
+    using PlaceList = core::FixedList<BoxPlace, kBoxesOfHeap>;
+
+    // True when a slice of a slow heap with boxed runs can walk: a box of the heap has no runs or an answer
+    // after the call, and the thread made no call of the kernel.  It takes each served box back and leaves
+    // its answer in it (the late answer of foundation/alloc/RunBox.h).  A box that came back to the heap with
+    // no answer goes to the purger again, and when no purger serves it, it takes the one call of this slice.
+    // When the purger gives no answer for too long, the heap makes its own calls up to its next look.
+    // Complexity: O(1) for each box, and at most one call with the runs of its box.
+    [[nodiscard]] static bool can_walk_beside_boxes(HeapState& heap) noexcept {
+        HeapBoxes& boxes = heap.run_boxes_();
+        RepairCount const now = present_repairs();
+        bool has_free_box = false;
+        for (BoxPlace const place : BoxPlaces{}) {
+            if (boxes.is_open_at(place) && !boxes.at(place).state().waits_for_purger(now)
+                && take_box_back(heap, place, now) == BoxReturn::unserved && !try_offer_box(heap, place, now)) {
+                return_box(heap, place);
+                return false;
+            }
+            has_free_box = has_free_box || !boxes.is_open_at(place);
+        }
+        if (!heap.has_open_box_() || !boxes.waits_too_long(path_of(heap))) return has_free_box;
+        heap.pace_ = HeapPace::alone;
+        return false;
+    }
+
+    // The same for a heap that makes its own calls.  So its open boxes come back, and the slice makes the
+    // call for one box that no purger served.  While a call of the purger holds a box, the slice makes
+    // none, because a take of this slow path could wait for that call too.  Complexity: the runs of the
+    // boxes, and at most one call.
+    [[nodiscard]] static bool can_walk_with_own_calls(HeapState& heap) noexcept {
+        RepairCount const now = present_repairs();
+        PlaceList const places = open_places(heap.run_boxes_());
+        if (cancel_boxes(heap, places, now)) return false;
+        for (BoxPlace const place : places) {
+            if (take_box_back(heap, place, now) == BoxReturn::unserved) {
+                return_box(heap, place);
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Reads each answer that waits.  A walk adds pages to the aged sets, and an answer goes by these sets
+    // (the late answer of foundation/alloc/RunBox.h), so each walk starts behind this read.  Complexity: the
+    // runs of the boxes.
+    static void read_late_answers(HeapState& heap) noexcept {
+        if (!heap.has_filled_box_()) return;
+        HeapBoxes const& boxes = heap.run_boxes_();
+        for (BoxPlace const place : BoxPlaces{})
+            if (boxes.has_answer_at(place)) read_answer(heap, place, boxes.at(place).refused());
+    }
+
+    // Leaves each box with no runs.  The thread makes a call for each one that no purger served.
+    // Complexity: the runs of the boxes, the rest of a call that runs, and one call for each box.
+    static void empty_boxes(HeapState& heap) noexcept {
+        if (!heap.has_filled_box_()) return;
+        HeapBoxes const& boxes = heap.run_boxes_();
+        take_boxes_back(heap, open_places(boxes));
+        for (BoxPlace const place : open_places(boxes))
+            return_box(heap, place);
+        read_late_answers(heap);
+    }
+
+    // Leaves no page of the span in an open box.  The other pages of such a box stay in it.  A box with an
+    // answer keeps its runs, because no later call gets them.  The kernel takes only whole pages of the
+    // host, so the span grows to them.  A removed page that stays free is due at the next step.  A slow path
+    // that made its call or waited for one offers no box again, because a later take of it can need one more
+    // page of that box, and the purger can have the box in a call then.  The next slice offers it.  It gives
+    // the marks of the open boxes that still hold a page of around, for the record of that slab or of that
+    // chunk (the box marks of foundation/alloc/Metadata.h).  Complexity: O(n) for the n runs of the boxes,
+    // which it reads two times, and the rest of a call that runs.
+    [[nodiscard]] static BoxMarks settle_boxes(HeapState& heap, PageSpan const& pages,
+                                               PageSpan const& around) noexcept {
+        take_out(heap, pages.widened(HostPage{os::host_page_bytes()}));
+        HeapBoxes& boxes = heap.run_boxes_();
+        BoxMarks marks{};
+        for (BoxPlace const place : places_with(boxes, around))
+            marks = with_marks(marks, mark_of(place));
+        return marks;
+    }
+
+    // Leaves no page of the span in a box (settle_boxes).
+    static void take_out(HeapState& heap, PageSpan const& span) noexcept {
+        HeapBoxes& boxes = heap.run_boxes_();
+        PlaceList const places = places_with(boxes, span);
+        if (places.size() == 0) return;
+        take_boxes_back(heap, places);
+        bool const is_call_spent = boxes.is_call_spent(path_of(heap));
+        for (BoxPlace const place : places) {
+            // The purger served the box, so no later call has its pages.
+            if (!boxes.is_open_at(place)) continue;
+            remove_pages(heap, place, span);
+            // With no purger, the next slice finds a box that nobody serves.
+            if (!is_call_spent && boxes.is_open_at(place))
+                static_cast<void>(try_offer_box(heap, place, present_repairs()));
+        }
+    }
+
+    // Leaves no page of the chunk in a box, and no answer that waits.  A late read of an answer writes into
+    // the records of its chunks, and another heap can own this chunk soon.  One event can let some chunks go,
+    // so each box comes back at the first one of them, and the thread then waits for no second call.  The
+    // pages that no call gave back leave the heap with their chunk.  Complexity: as settle_boxes, the runs of
+    // the boxes, and at most one call.
+    static void clear_boxes_of_chunk(HeapState& heap, ChunkIndex chunk) noexcept {
+        HeapBoxes& boxes = heap.run_boxes_();
+        PageSpan const span = whole_chunk(chunk);
+        PlaceList const places = places_with(boxes, span);
+        if (places.size() != 0) take_boxes_back(heap, open_places(boxes));
+        read_late_answers(heap);
+        for (BoxPlace const place : places) {
+            if (!boxes.is_open_at(place)) continue;
+            if (boxes.is_call_spent(path_of(heap))) {
+                remove_pages(heap, place, span);
+            } else {
+                return_box(heap, place);
+            }
+        }
+    }
+
     // One slice of a step from the cursor, and the cursor of the rest, or a cursor
     // with no rest when the step went over each chunk of the heap.  base is the first
     // byte of the window of the heap.  The runs of the walk go back in one call at its
-    // end.  Complexity: the bound of the slice.
+    // end, or they go into the boxes while a purger serves them.  Complexity: the bound of the slice.
     [[nodiscard]] static PageCursor run_slice(HeapState& heap, AddressWord base, PageCursor from, PageSliceBound bound,
-                                              HostPage host) noexcept {
+                                              HostPage host, PageReturn way) noexcept {
         // A run of a whole chunk that fits no slice would stop each slice of the step.
         CRUCIBLE_FATAL_INVARIANT(bound.pages >= kPagesPerChunk);
+        read_late_answers(heap);
         ClaimedHeap const claimed = heap.claimed_();
+        if (way == PageReturn::by_purger && has_box_purger_(claimed)) return fill_boxes(heap, base, from, bound, host);
         FreePages found{};
         PageCursor const rest = walk_chunks(heap, claimed, base, from, bound, host, found);
+        if (found.has_next_) tell_due_pages_(claimed);
         give_back(heap, claimed, found);
         return rest;
     }
 
 private:
-    // The walk of a slice, which puts the runs that are due into found.
+    // A slice for the purger: it walks until each box is full, and each one has the runs and the pages of
+    // the bound.  The chunks and the entries of the bound are for the whole slice.  The boxes go to the
+    // purger after the walk, so each one tells if the step goes on after the slice.  When the purger ends
+    // during the walk, the boxes stay with the heap, and each later slice makes the call for one of them.
+    [[nodiscard]] static PageCursor fill_boxes(HeapState& heap, AddressWord base, PageCursor from,
+                                               PageSliceBound const& bound, HostPage host) noexcept {
+        ClaimedHeap const claimed = heap.claimed_();
+        HeapBoxes& boxes = heap.run_boxes_();
+        if (!heap.has_open_box_()) {
+            boxes.forget_call();
+            boxes.start_wait(path_of(heap));
+        }
+        PageSliceBound left = bound;
+        PageCursor rest = from;
+        bool has_next = false;
+        PlaceList filled{};
+        for (BoxPlace const place : BoxPlaces{}) {
+            if (boxes.is_open_at(place)) continue;
+            left.runs = core::min(bound.runs, kRunsOfBox);
+            left.pages = bound.pages;
+            FreePages found{};
+            rest = walk_chunks(heap, claimed, base, rest, left, host, found);
+            has_next = has_next || found.has_next_;
+            if (found.runs().is_empty()) break;
+            boxes.at(place).fill(found);
+            mark_runs(heap, place);
+            note_open_runs(heap, place);
+            found.clear_();
+            add_place(filled, place);
+            if (!rest.has_rest()) break;
+        }
+        if (has_next) tell_due_pages_(claimed);
+        RepairCount const now = present_repairs();
+        for (BoxPlace const place : filled) {
+            boxes.at(place).note_step_rest(rest.has_rest() ? StepRest::more_chunks : StepRest::none);
+            static_cast<void>(try_offer_box(heap, place, now));
+        }
+        return rest;
+    }
+
+    // The places of the open boxes with a page of the span, and of each open one.
+    [[nodiscard]] static PlaceList places_with(HeapBoxes& boxes, PageSpan const& span) noexcept {
+        PlaceList places{};
+        for (BoxPlace const place : BoxPlaces{})
+            if (boxes.is_open_at(place) && boxes.at(place).holds(span)) add_place(places, place);
+        return places;
+    }
+    [[nodiscard]] static PlaceList open_places(HeapBoxes const& boxes) noexcept {
+        PlaceList places{};
+        for (BoxPlace const place : BoxPlaces{})
+            if (boxes.is_open_at(place)) add_place(places, place);
+        return places;
+    }
+    static void add_place(PlaceList& places, BoxPlace place) noexcept {
+        static_cast<void>(places.append(place).expect("the list has room for each box of a heap"));
+    }
+
+    // The slow path that runs, or the last one before a task boundary (the call of a slow path of
+    // foundation/alloc/RunBox.h).
+    [[nodiscard]] static SlowPath path_of(HeapState const& heap) noexcept {
+        return SlowPath{core::wrapping_narrow<std::uint32_t>(heap.ticks().word())};
+    }
+
+    // Takes the boxes at the places back to the heap.  When a call holds one of them, the thread waits for
+    // the end of that call alone, and the slow path has spent its call: each box that no call holds comes
+    // back first, so no later call gets one.  Complexity: O(1) for each box, and the rest of a call that
+    // runs.
+    static void take_boxes_back(HeapState& heap, PlaceList const& places) noexcept {
+        HeapBoxes& boxes = heap.run_boxes_();
+        RepairCount const now = present_repairs();
+        bool const is_in_a_call = cancel_boxes(heap, places, now);
+        if (is_in_a_call) static_cast<void>(cancel_boxes(heap, open_places(boxes), now));
+        for (BoxPlace const place : places)
+            static_cast<void>(take_box_back(heap, place, now));
+        if (is_in_a_call) boxes.spend_call(path_of(heap));
+    }
+
+    // Takes each open box at the places back that no call holds.  It is true when a call holds one of them.
+    [[nodiscard]] static bool cancel_boxes(HeapState& heap, PlaceList const& places, RepairCount now) noexcept {
+        HeapBoxes& boxes = heap.run_boxes_();
+        bool is_in_a_call = false;
+        for (BoxPlace const place : places) {
+            RunBoxWait wait{};
+            if (boxes.at(place).state().cancel_or_find_busy(now, wait)) is_in_a_call = true;
+        }
+        return is_in_a_call;
+    }
+
+    // Waits for the end of the call of an open box, when one runs, and notes an answer of the purger, which
+    // stays in the box (the late answer of foundation/alloc/RunBox.h).
+    [[nodiscard]] static BoxReturn take_box_back(HeapState& heap, BoxPlace place, RepairCount now) noexcept {
+        HeapBoxes& boxes = heap.run_boxes_();
+        RunBoxWait wait{};
+        BoxReturn const found = boxes.at(place).state().take_back(now, wait);
+        if (found == BoxReturn::served) {
+            boxes.start_wait(path_of(heap));
+            boxes.note_answer_of(place);
+            note_boxes(heap);
+        }
+        return found;
+    }
+
+    // The call of the thread for a box that belongs to the heap.
+    static void return_box(HeapState& heap, BoxPlace place) noexcept {
+        HeapBoxes& boxes = heap.run_boxes_();
+        read_answer(heap, place, return_boxed_pages_(heap.claimed_(), boxes.at(place)));
+        boxes.spend_call(path_of(heap));
+    }
+
+    // Takes the pages of the span out of an open box that no purger holds.  They keep their frames.
+    static void remove_pages(HeapState& heap, BoxPlace place, PageSpan const& span) noexcept {
+        heap.run_boxes_().at(place).remove_pages(span);
+        note_open_runs(heap, place);
+        ChunkPages{heap, heap.owned_chunk_(span.chunk)}.note_free_frames();
+    }
+
+    // Tells the slow paths of the heap about its boxes, after each change of the runs of an open box and
+    // after each other change of the state of a box.
+    static void note_open_runs(HeapState& heap, BoxPlace place) noexcept {
+        heap.run_boxes_().note_open_runs_of(place);
+        note_boxes(heap);
+    }
+    static void note_boxes(HeapState& heap) noexcept {
+        HeapBoxes const& boxes = heap.run_boxes_();
+        heap.filled_boxes_ = boxes.filled_boxes();
+        heap.open_boxes_ = boxes.open_boxes();
+    }
+
+    // Sets the bit of the box in each slab of its runs, before a take can see one of these pages (the box
+    // marks of foundation/alloc/Metadata.h).  Complexity: the units of the runs.
+    static void mark_runs(HeapState& heap, BoxPlace place) noexcept {
+        for (BoxedRun const& run : heap.run_boxes_().at(place).runs())
+            ChunkPages{heap, heap.owned_chunk_(run.chunk())}.add_box_mark(place, run);
+    }
+
+    // Shows the runs of the box to the purger, or is false when no purger serves the boxes.
+    [[nodiscard]] static bool try_offer_box(HeapState& heap, BoxPlace place, RepairCount now) noexcept {
+        BoxTurns& turns = heap.run_boxes_().at(place).state();
+        if (turns.offer(now) == BoxOffer::is_in_a_chain) return true;
+        if (push_run_box_(heap.claimed_(), turns, place)) return true;
+        turns.withdraw();
+        return false;
+    }
+
+    // Writes the answer of the kernel for each run of the box, and ends the runs.  A take can hold a page of
+    // them, and that page is in no aged set (the late answer of foundation/alloc/RunBox.h).  No take runs
+    // before the end of the runs, so the slabs of them can lose the bit of the box one after the other.
+    static void read_answer(HeapState& heap, BoxPlace place, RefusedRuns refused) noexcept {
+        std::size_t rank = 0;
+        RunBox& box = heap.run_boxes_().at(place);
+        for (BoxedRun const& run : box.runs()) {
+            OwnedChunk const chunk = heap.owned_chunk_(run.chunk());
+            write_answer(heap, chunk, run.first(), run.count(), refused.test(core::Index<kMaxFreeRuns>::mask(rank)));
+            ChunkPages{heap, chunk}.remove_box_mark(place, run);
+            ++rank;
+        }
+        box.remove_each_run();
+        heap.run_boxes_().note_read_of(place);
+        note_boxes(heap);
+    }
+
+    // The walk of a slice, which puts the runs that are due into found.  bound loses what the walk used.
     [[nodiscard]] static PageCursor walk_chunks(HeapState& heap, ClaimedHeap const& claimed, AddressWord base,
-                                                PageCursor from, PageSliceBound bound, HostPage host,
+                                                PageCursor from, PageSliceBound& bound, HostPage host,
                                                 FreePages& found) noexcept {
         std::uint32_t const end = core::narrow<std::uint32_t>(claimed_window_chunks_(claimed).raw())
                                       .expect("a window has at most 2^19 chunks");
         HeapId const self_id = heap_of(heap.self()).expect("a claimed heap has the entry of a heap");
-        std::uint32_t unit = from.unit();
+        std::uint32_t page = from.page();
         for (std::uint32_t raw = from.chunk().raw(); raw < end; ++raw) {
             ChunkIndex const index{raw};
-            if (bound.map_entries == 0 || bound.chunks == 0) return PageCursor{index, unit};
+            if (bound.map_entries == 0 || bound.chunks == 0) return PageCursor{index, page};
             --bound.map_entries;
             if (!is_guard_chunk(index)) {
                 AddressWord const first_byte{static_cast<std::uint64_t>(base) + (std::uint64_t{raw} << kChunkShift)};
@@ -78,16 +402,16 @@ private:
                     auto const record = heap.chunk_records_.at(ChunkVoucher::chunk_of(chunk));
                     if (record->can_hold_free_frames()) {
                         --bound.chunks;
-                        if (unit == 0) record->forget_free_frames();
-                        unit = step_chunk(heap, claimed, chunk, unit, bound, host, found);
-                        if (unit < kUnitsPerChunk) {
+                        if (page == 0) record->forget_free_frames();
+                        page = step_chunk(heap, claimed, chunk, page, bound, host, found);
+                        if (page < kPagesPerChunk) {
                             record->note_free_frames();
-                            return PageCursor{index, unit};
+                            return PageCursor{index, page};
                         }
                     }
                 }
             }
-            unit = 0;
+            page = 0;
         }
         return PageCursor{};
     }
@@ -206,9 +530,46 @@ private:
             }
         }
 
+        // Adds the aged pages of a call to the clean set, for the units from first up to end.  pages_in(unit)
+        // gives the pages of the call in the unit, which are all of them in a unit with no slab.  Complexity:
+        // as write.
+        template <class PagesIn>
+        void add_clean(std::uint32_t first, std::uint32_t end, PagesIn const& pages_in) noexcept {
+            if (is_medium_) {
+                PageWords aged{};
+                with_slab_(kFirstUnit,
+                           [&aged](SlabMeta& slab, SizeClass) noexcept { aged = slab.medium_pages(PageSet::aged); });
+                write(PageSet::clean, first, end,
+                      [&aged, &pages_in](std::uint32_t unit, std::uint32_t before) noexcept {
+                          return before | (pages_in(unit) & aged.of_unit(unit_at(unit)));
+                      });
+                return;
+            }
+            write(PageSet::clean, first, end, [this, &pages_in](std::uint32_t unit, std::uint32_t before) noexcept {
+                return before | (pages_in(unit) & aged_of_(unit_at(unit)));
+            });
+        }
+
         // The step leaves a page of the chunk that is free and not clean (the page sets of
         // foundation/alloc/Metadata.h).
         void note_free_frames() noexcept { heap_.chunk_records_.at(built_)->note_free_frames(); }
+
+        // Sets the bit of the box in each record with a page of the run (the box marks of
+        // foundation/alloc/Metadata.h).  Complexity: the units of the run.
+        void add_box_mark(BoxPlace place, BoxedRun const& run) noexcept {
+            for_each_owner_(run, [place](auto& record) noexcept {
+                record.set_box_marks(with_marks(record.box_marks(), mark_of(place)));
+            });
+        }
+        // Clears the bit of a box whose runs end.  A slab can have started in a unit since the box got the
+        // run, so the record of the chunk loses the bit too.  Complexity: the units of the run.
+        void remove_box_mark(BoxPlace place, BoxedRun const& run) noexcept {
+            auto const remove = [place](auto& record) noexcept {
+                record.set_box_marks(without_marks(record.box_marks(), mark_of(place)));
+            };
+            for_each_owner_(run, remove);
+            remove(*heap_.chunk_records_.at(built_));
+        }
 
     private:
         [[nodiscard]] static bool has_role_(HeapState const& heap, ChunkBuilt built) noexcept {
@@ -219,6 +580,20 @@ private:
             return is_large_ || ChunkVoucher::slab_of(heap_.chunk_records_, built_, unit).is_none();
         }
 
+        // The aged pages of a unit in a chunk with no medium slab, with no census.  Complexity: O(1).
+        [[nodiscard]] std::uint32_t aged_of_(UnitIndex unit) const noexcept {
+            if (has_no_slab_(unit)) {
+                auto const units = static_cast<std::uint32_t>(heap_.chunk_records_.at(built_)->unit_set(PageSet::aged));
+                return (units >> unit.raw() & 1U) != 0 ? kUnitPages : 0;
+            }
+            std::uint32_t aged = 0;
+            with_slab_(unit, [&aged](SlabMeta& slab, SizeClass) noexcept {
+                aged = core::wrapping_narrow<std::uint32_t>(
+                    static_cast<std::uint64_t>(slab.page_word(PageSet::aged, SlabKind::small, PageWordIndex::mask(0))));
+            });
+            return aged;
+        }
+
         // Runs body with the record of the slab of the unit and its class.  A record with no class
         // has no page to give, and body does not run.
         template <class Body>
@@ -227,6 +602,23 @@ private:
                 auto const record = heap_.slab_records_.at(slab);
                 for (SizeClass const size_class : record->size_class())
                     body(*record, size_class);
+            }
+        }
+
+        // Runs body with the record that holds the marks of each unit of the run: the one of the slab of the
+        // unit, or the one of the chunk for a unit that no slab holds.  A medium slab holds each unit.
+        template <class Body>
+        void for_each_owner_(BoxedRun const& run, Body const& body) const noexcept {
+            std::size_t const last_unit = (run.first().raw() + run.count() - 1) / kPagesPerUnit;
+            for (std::size_t raw = is_medium_ ? 0 : run.first().raw() / kPagesPerUnit;
+                 raw <= (is_medium_ ? 0 : last_unit); ++raw) {
+                UnitIndex const unit = UnitIndex::mask(raw);
+                if (has_no_slab_(unit)) {
+                    body(*heap_.chunk_records_.at(built_));
+                } else {
+                    body(*heap_.slab_records_.at(ChunkVoucher::slab_of(heap_.chunk_records_, built_, unit)
+                                                     .expect("the test above found the slab of the unit")));
+                }
             }
         }
 
@@ -281,36 +673,49 @@ private:
         os::DecommitRangeSet const refused = return_window_pages_(claimed, found);
         std::size_t rank = 0;
         for (FreeRun const& returned : found.runs()) {
-            bool const is_refused = refused.test(core::Index<kMaxFreeRuns>::mask(rank));
+            write_answer(heap, returned.chunk, returned.first, returned.count,
+                         refused.test(core::Index<kMaxFreeRuns>::mask(rank)));
             ++rank;
-            ChunkPages pages{heap, returned.chunk};
-            if (is_refused) pages.note_free_frames();
-            auto const first = core::wrapping_narrow<std::uint32_t>(returned.first.raw());
-            PageRun const run{.first = first, .end = first + returned.count};
-            std::uint32_t const end_unit = (run.end + kPagesPerUnit - 1) / kPagesPerUnit;
-            pages.write(is_refused ? PageSet::aged : PageSet::clean, run.first / kPagesPerUnit, end_unit,
-                        [&run, is_refused](std::uint32_t unit, std::uint32_t before) noexcept {
-                            std::uint32_t const of_unit = run.pages_in(unit);
-                            return is_refused ? before & ~of_unit : before | of_unit;
-                        });
         }
         found.clear_();
     }
 
-    // The units of a chunk from the cursor on, in the order of the addresses.  A run begins and ends
+    // The pages of one run after its call: the aged ones are clean, or they leave the aged set.  A page that
+    // is not aged keeps its state, because a take can have used it after the call.
+    static void write_answer(HeapState& heap, OwnedChunk chunk, ChunkPageIndex first_page, std::uint32_t count,
+                             bool is_refused) noexcept {
+        ChunkPages pages{heap, chunk};
+        auto const first = core::wrapping_narrow<std::uint32_t>(first_page.raw());
+        PageRun const run{.first = first, .end = first + count};
+        std::uint32_t const first_unit = run.first / kPagesPerUnit;
+        std::uint32_t const end_unit = (run.end + kPagesPerUnit - 1) / kPagesPerUnit;
+        if (is_refused) {
+            pages.note_free_frames();
+            pages.write(PageSet::aged, first_unit, end_unit, [&run](std::uint32_t unit, std::uint32_t before) noexcept {
+                return before & ~run.pages_in(unit);
+            });
+            return;
+        }
+        pages.add_clean(first_unit, end_unit, [&run](std::uint32_t unit) noexcept { return run.pages_in(unit); });
+    }
+
+    // The pages of a chunk from the cursor on, in the order of the addresses.  A run begins and ends
     // with a page that is due, and it goes on over each slab and over the pages that are clean
-    // already.  The result is the unit where the next slice goes on, or kUnitsPerChunk.  When the
-    // slice has no room for a run, the aged pages of that unit and of each later one stay as they
-    // were.  left is the rest of the bound of the slice.  Complexity: the census of the units.
+    // already.  The result is the page where the next walk goes on, or kPagesPerChunk.  When the
+    // slice has no room for a run, the aged pages of the unit of that page and of each later one stay as
+    // they were.  A due page before the cursor lies in a box, so it is in no run of this walk.  left is
+    // the rest of the bound of the slice.  Complexity: the census of the units.
     [[nodiscard]] static std::uint32_t step_chunk(HeapState& heap, ClaimedHeap const& claimed, OwnedChunk chunk,
                                                   std::uint32_t from, PageSliceBound& left, HostPage host,
                                                   FreePages& found) noexcept {
+        std::uint32_t const from_unit = from / kPagesPerUnit;
+        std::uint32_t const before_cursor = (std::uint32_t{1} << (from % kPagesPerUnit)) - 1;
         ChunkPages pages{heap, chunk};
-        ChunkCensus census{pages, from};
+        ChunkCensus census{pages, from_unit};
         std::uint32_t free[kUnitsPerChunk]{};
         // The units before settled have no run that waits, and the units before stored have their aged set.
-        std::uint32_t settled = from;
-        std::uint32_t stored = from;
+        std::uint32_t settled = from_unit;
+        std::uint32_t stored = from_unit;
         PageRun run{};
         // The free pages of a unit are the aged ones of the next step.  The step writes them when it leaves
         // the chunk, and before it reads an answer of the kernel in the middle of a chunk.  The heap runs no
@@ -342,16 +747,20 @@ private:
             run = PageRun{};
             return true;
         };
-        for (std::uint32_t unit = from; unit < kUnitsPerChunk; ++unit) {
+        for (std::uint32_t unit = from_unit; unit < kUnitsPerChunk; ++unit) {
             UnitPages const of_unit = census.read(unit_at(unit));
             // The kernel takes only whole pages of the host.
             UnitPages const sets{
                 .free = host.whole(of_unit.free), .aged = host.whole(of_unit.aged), .clean = host.whole(of_unit.clean)};
             free[unit] = sets.free;
             // A page that is free for its first step is due at the next one.
-            if ((sets.free & ~sets.aged & ~sets.clean) != 0) pages.note_free_frames();
-            std::uint32_t const due = sets.free & sets.aged & ~sets.clean;
-            std::uint32_t const bridge = sets.free & sets.clean;
+            if ((sets.free & ~sets.aged & ~sets.clean) != 0) {
+                pages.note_free_frames();
+                found.has_next_ = true;
+            }
+            std::uint32_t const free_ahead = unit == from_unit ? sets.free & ~before_cursor : sets.free;
+            std::uint32_t const due = free_ahead & sets.aged & ~sets.clean;
+            std::uint32_t const bridge = free_ahead & sets.clean;
             // Each turn takes the pages from page on that are alike.
             for (std::uint32_t page = 0; page < kPagesPerUnit;) {
                 std::uint32_t const at = unit * kPagesPerUnit + page;
@@ -361,43 +770,73 @@ private:
                 } else if (((bridge >> page) & 1U) != 0) {
                     page += core::wrapping_narrow<std::uint32_t>(core::countr_one(bridge >> page));
                 } else {
-                    if (!end_run()) return run.first / kPagesPerUnit;
+                    if (!end_run()) return run.first;
                     std::uint32_t const others = (due | bridge) >> page | std::uint32_t{1} << (kPagesPerUnit - page);
                     page += core::wrapping_narrow<std::uint32_t>(core::countr_zero(others));
                 }
             }
             settled = core::max(settled, run.is_empty() ? unit + 1 : run.first / kPagesPerUnit);
         }
-        if (!end_run()) return run.first / kPagesPerUnit;
+        if (!end_run()) return run.first;
         settled = kUnitsPerChunk;
         store_settled();
-        return kUnitsPerChunk;
+        return kPagesPerChunk;
     }
 };
 
 }  // namespace detail
 
 PageCursor HeapState::step_pages_(PageCursor from, PageSliceBound bound, HostPage host) noexcept {
-    return detail::PageStepDoor::run_slice(*this, front_.window_base_, from, bound, host);
+    detail::PageStepDoor::empty_boxes(*this);
+    return detail::PageStepDoor::run_slice(*this, front_.window_base_, from, bound, host, PageReturn::by_owner);
 }
+
+BoxMarks HeapState::settle_boxes_(PageSpan const& pages, PageSpan const& around) noexcept {
+    return detail::PageStepDoor::settle_boxes(*this, pages, around);
+}
+
+void HeapState::clear_boxes_of_chunk_(ChunkIndex chunk) noexcept {
+    detail::PageStepDoor::clear_boxes_of_chunk(*this, chunk);
+}
+
+OwnedChunk HeapState::owned_chunk_(ChunkIndex chunk) const noexcept {
+    AddressWord const base = front_.window_base_;
+    AddressWord const first_byte{static_cast<std::uint64_t>(base) + (std::uint64_t{chunk.raw()} << kChunkShift)};
+    return OwnedChunk::check(chunk_map(), first_byte, base,
+                             heap_of(self()).expect("a claimed heap has the entry of a heap"))
+        .expect("the heap owns each chunk of its boxes");
+}
+
+void HeapState::empty_boxes_() noexcept { detail::PageStepDoor::empty_boxes(*this); }
 
 void HeapState::run_page_slice_(HeapPace pace) noexcept {
     std::uint32_t const epoch = alloc_root_.purge_epoch(claimed_());
-    bool const is_start = !page_cursor_.has_rest() && epoch != page_epoch_;
+    PageReturn const way = pace == HeapPace::slow ? PageReturn::by_purger : PageReturn::by_owner;
+    bool can_walk = true;
+    bool can_start = true;
+    if (has_open_box_()) [[unlikely]] {
+        // A step starts when each answer of the step before it is there.  Its first walk reads them.
+        can_walk = way == PageReturn::by_purger ? detail::PageStepDoor::can_walk_beside_boxes(*this)
+                                                : detail::PageStepDoor::can_walk_with_own_calls(*this);
+        can_start = can_walk && !has_open_box_();
+    }
+    bool const is_start = can_start && !page_cursor_.has_rest() && epoch != page_epoch_;
     if (is_start) page_epoch_ = epoch;
-    if (is_start || page_cursor_.has_rest()) {
+    if (is_start || (can_walk && page_cursor_.has_rest())) {
         bool const has_call = os::has_call_for_ranges();
         PageSliceBound const& of_slow = has_call ? kPageSlice : kSplitPageSlice;
         PageSliceBound const& of_busy = has_call ? kBusyPageSlice : kSingleRunSlice;
-        PageSliceBound const& bound = pace == HeapPace::busy ? of_busy : of_slow;
-        page_cursor_ = step_pages_(page_cursor_, bound, HostPage{os::host_page_bytes()});
+        PageSliceBound const& bound = pace >= HeapPace::alone ? of_slow : of_busy;
+        page_cursor_ = detail::PageStepDoor::run_slice(*this, front_.window_base_, page_cursor_, bound,
+                                                       HostPage{os::host_page_bytes()}, way);
     }
     // Each gap divides the next larger one, so an event of a small gap passes no turn of
     // a larger one.  The turns of a drain depend on the count of the slow paths alone,
     // also when a flip starts a step in the middle of a drain (the ticks).
     std::uint64_t const larger_gap = drain_class_ != kNoDrain ? kDrainSliceGap : kIdleBinPeriod;
-    // The heap saw the flip of a different epoch already, so no look starts its step.
-    bool const has_more = page_cursor_.has_rest() || page_epoch_ != epoch;
+    // The heap saw the flip of a different epoch already, so no look starts its step.  While a box has runs
+    // with no answer, each slice looks for it, and it offers a box again that came back.
+    bool const has_more = page_cursor_.has_rest() || page_epoch_ != epoch || has_open_box_();
     std::uint64_t const gap = has_more ? kPageSliceGap : larger_gap;
     set_next_event_(HeapTick{(front_.ticks().word() / gap + 1) * gap});
 }

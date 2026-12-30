@@ -282,6 +282,7 @@
 #include <foundation/alloc/Purge.h>
 #include <foundation/alloc/RecordTable.h>
 #include <foundation/alloc/Records.h>
+#include <foundation/alloc/RunBox.h>
 #include <foundation/alloc/TakeRefusal.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
@@ -549,6 +550,9 @@ public:
     // the call writes no word of the source.  Complexity: one call of the kernel, or
     // at most two for each run.
     [[nodiscard]] ::foundation::os::DecommitRangeSet return_pages(FreePages const& pages) noexcept;
+    // The same for the runs of some boxes.  The heap of each box owns its chunks until the call ends
+    // (foundation/alloc/RunBox.h).
+    [[nodiscard]] ::foundation::os::DecommitRangeSet return_pages(BoxBatch const& batch) noexcept;
 
     // Gives an owned chunk to another heap: writes the owner into the record
     // of the chunk and into its entry in the map (the writers of an entry).

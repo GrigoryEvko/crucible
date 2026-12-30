@@ -229,8 +229,8 @@ enum class Kernel : std::uint8_t {
 
 // One slice of a page step, page by page.  It reads the facts from before the slice.  A run goes from a
 // page that is due over clean pages to the last page that is due.  A slice with no room for a run ends at
-// the unit of that run.  The free pages of each unit before the end are aged, and an answer changes the
-// pages of its runs.  A full list gets its answer at once, when the units before the waiting run are aged.
+// the first page of that run.  The free pages of each unit before that page are aged, and an answer changes
+// the pages of its runs.  A full list gets its answer at once, when the units before the waiting run are aged.
 class SliceByPage final {
 public:
     SliceByPage(ChunkFacts& facts, std::uint32_t host_pages, Kernel kernel) noexcept
@@ -239,11 +239,11 @@ public:
             before_.set(page_at(page), whole_of(facts, page, host_pages));
     }
 
-    // The unit where the next slice goes on, or kUnitsPerChunk.
+    // The page where the next slice goes on, or kPagesPerChunk.
     [[nodiscard]] std::uint32_t run(std::uint32_t from, alloc::PageSliceBound left) noexcept {
-        aged_up_to_ = from * alloc::kPagesPerUnit;
+        aged_up_to_ = from - from % alloc::kPagesPerUnit;
         PageRun open{};
-        for (std::uint32_t page = aged_up_to_; page <= alloc::kPagesPerChunk; ++page) {
+        for (std::uint32_t page = from; page <= alloc::kPagesPerChunk; ++page) {
             PageFacts const fact = page < alloc::kPagesPerChunk ? before_.at(page_at(page)) : PageFacts{};
             if (fact.is_free && fact.is_clean) continue;
             if (fact.is_free && fact.is_aged) {
@@ -251,15 +251,14 @@ public:
                 continue;
             }
             if (open.end == 0) continue;
-            std::uint32_t const unit = open.first / alloc::kPagesPerUnit;
-            if (left.runs == 0 || left.pages < open.end - open.first) return end_at(unit);
+            if (left.runs == 0 || left.pages < open.end - open.first) return end_at(open.first);
             --left.runs;
             left.pages -= open.end - open.first;
-            if (list_.size() == alloc::kMaxFreeRuns) static_cast<void>(end_at(unit));
+            if (list_.size() == alloc::kMaxFreeRuns) static_cast<void>(end_at(open.first));
             static_cast<void>(list_.append(open).expect("the list has room behind an answer"));
             open = PageRun{};
         }
-        return end_at(alloc::kUnitsPerChunk);
+        return end_at(alloc::kPagesPerChunk);
     }
 
 private:
@@ -282,9 +281,9 @@ private:
         return whole;
     }
 
-    // Ages the free pages up to the unit, reads the answer for the list, and gives the unit.
-    std::uint32_t end_at(std::uint32_t unit) noexcept {
-        for (; aged_up_to_ < unit * alloc::kPagesPerUnit; ++aged_up_to_) {
+    // Ages the free pages of each unit before the page, reads the answer for the list, and gives the page.
+    std::uint32_t end_at(std::uint32_t end) noexcept {
+        for (; aged_up_to_ < end - end % alloc::kPagesPerUnit; ++aged_up_to_) {
             PageFacts fact = facts_.at(page_at(aged_up_to_));
             fact.is_aged = before_.at(page_at(aged_up_to_)).is_free;
             facts_.set(page_at(aged_up_to_), fact);
@@ -301,7 +300,7 @@ private:
                 facts_.set(page_at(page), fact);
             }
         }
-        return unit;
+        return end;
     }
 
     ChunkFacts& facts_;
@@ -396,10 +395,10 @@ public:
         return facts;
     }
 
-    // True when the cursor stands in the chunk at the unit, or when it has no rest for the end of the chunk.
-    [[nodiscard]] bool is_at(alloc::PageCursor cursor, std::uint32_t unit) const noexcept {
-        if (unit == alloc::kUnitsPerChunk) return !cursor.has_rest();
-        return cursor.has_rest() && cursor.chunk().raw() == chunk_ && cursor.unit() == unit;
+    // True when the cursor stands in the chunk at the page, or when it has no rest for the end of the chunk.
+    [[nodiscard]] bool is_at(alloc::PageCursor cursor, std::uint32_t page) const noexcept {
+        if (page == alloc::kPagesPerChunk) return !cursor.has_rest();
+        return cursor.has_rest() && cursor.chunk().raw() == chunk_ && cursor.page() == page;
     }
 
 private:
@@ -429,11 +428,11 @@ private:
 void compare_step(SlabOfStep& slab, ChunkFacts& facts, alloc::PageSliceBound bound, std::uint32_t host_pages,
                   Kernel kernel) noexcept {
     alloc::PageCursor cursor{};
-    std::uint32_t unit = 0;
-    while (unit != alloc::kUnitsPerChunk) {
+    std::uint32_t page = 0;
+    while (page != alloc::kPagesPerChunk) {
         cursor = slab.run_slice(cursor, bound, host_pages);
-        unit = SliceByPage{facts, host_pages, kernel}.run(unit, bound);
-        CRUCIBLE_TEST_ASSERT(kTest, slab.is_at(cursor, unit));
+        page = SliceByPage{facts, host_pages, kernel}.run(page, bound);
+        CRUCIBLE_TEST_ASSERT(kTest, slab.is_at(cursor, page));
         CRUCIBLE_TEST_ASSERT(kTest, slab.with_sets(facts) == facts);
     }
 }

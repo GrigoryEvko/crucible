@@ -243,11 +243,13 @@ class Reservation;
 
 }  // namespace foundation::os
 
-// The turn of a refused take of the allocator, the one maker of the key of a
-// sleep (sleep_for).  src/foundation/alloc/Spans.cpp defines it.
+// The two makers of the key of a sleep of the allocator (sleep_for): the turn of a
+// refused take, which src/foundation/alloc/Spans.cpp defines, and the wait of a heap for
+// the end of a call of the purger, which src/foundation/alloc/PageStep.cpp defines.
 namespace foundation::alloc::detail {
 
 class RefusalTurn;
+class RunBoxWait;
 
 }  // namespace foundation::alloc::detail
 
@@ -1233,11 +1235,13 @@ using Nanoseconds = ::foundation::core::Quantity<::foundation::core::unit::Nanos
 [[nodiscard]] MonotonicStamp monotonic_nanoseconds() noexcept;
 
 // The key of a sleep in the allocator, which runs below each context, so no
-// context can give the keys of the sleep of fixy/os/Time.h.  Only the turn of a
-// refused take makes one, after a system call that the kernel refused.  So no
-// other code can block its thread with no effect in its type.
+// context can give the keys of the sleep of fixy/os/Time.h.  The turn of a refused
+// take makes one, after a system call that the kernel refused.  The wait for a page
+// that the purger gives back makes one, while that call runs.  So no other code can
+// block its thread with no effect in its type.
 class RefusalSleepKey final {
     friend class ::foundation::alloc::detail::RefusalTurn;
+    friend class ::foundation::alloc::detail::RunBoxWait;
 
     constexpr RefusalSleepKey() noexcept = default;
 

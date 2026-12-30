@@ -223,9 +223,26 @@
 //   paths later.  Each slice gives its runs back in one call of the kernel.  A thread that
 //   gives a block back and takes one 100 times in a second has about 20 slow paths between
 //   two flips, so a slice holds many runs, and few slices end the step.  A slow path that
-//   sees a flip is an event, and an event runs one slice.  So a refill waits for at most one
-//   call of the kernel, when the kernel takes each run.  When it refuses a run, that run and
-//   each later one of the slice take a call of their own.
+//   sees a flip is an event, and an event runs one slice.  So a refill makes one call of the
+//   kernel for its pages or waits for one, and never two, when the kernel takes each run.  When it
+//   refuses a run, that run and each later one of the slice take a call of their own.  An event
+//   whose tick made a call for a box or waited for one had its call, so it runs no slice, and the
+//   take after it offers no box to the purger again.
+//   A slow heap makes no such call while a purger serves its boxes (foundation/alloc/RunBox.h).
+//   Its slice walks until each of its boxes is full, and the purger makes the calls.  A later
+//   slice reads the answer for a box first, and then it fills that box again.  A take of a page
+//   of a box with no answer takes that page out of it first, and it waits only for a call that
+//   runs already.  A chunk with such a page leaves the heap after the call, which the heap makes itself when the
+//   purger did not start it.  The end of a thread makes its own calls.  A busy heap does so too,
+//   because it has many slices between two looks of the purger, and its boxes would keep their
+//   pages.  A heap that turns busy takes its boxes back, and it makes the call for one of them at each
+//   slice.  When the purger gives no answer for too long, a slow heap does the same up to its next
+//   look, and its slices stay large (HeapPace::alone).
+//   A thread can sleep after a task boundary, so the look there runs a slice also when a box has
+//   no answer.  A box that came back goes to the purger again then, and no page waits in it for the next
+//   slow path of the thread.
+//   A page that is free for its first step is due at the next one.  A slice that finds one tells
+//   the root, and the purger then looks for a full box soon after the next flip.
 //   A busy heap has the turn of a slice many times in that period, so its slices are
 //   smaller, kBusyPageSlice, and each wait is shorter.  A heap is busy when it had
 //   kBusyHeapPaths or more slow paths between the last two looks that found a flip.  Before
@@ -311,6 +328,7 @@
 #include <foundation/alloc/Purge.h>
 #include <foundation/alloc/Records.h>
 #include <foundation/alloc/ReturnedBlocks.h>
+#include <foundation/alloc/RunBox.h>
 #include <foundation/alloc/SlabHeap.h>
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/AllocTag.h>
@@ -339,9 +357,9 @@ struct HeapOrphanLink;
 
 }  // namespace detail
 
-// The bytes of one slot of the heap table: the HeapState of a heap and its
-// bin stacks (the heap table of foundation/alloc/Root.h).  The slot is 20 KiB
-// (the decision of 2026-11-21), and this constant is its one place.
+// The bytes of one slot of the heap table: the HeapState of a heap, its bin
+// stacks and its boxes (the heap table of foundation/alloc/Root.h).  The slot
+// is 20 KiB (the decision of 2026-11-21), and this constant is its one place.
 inline constexpr std::size_t kHeapSlotBytes = std::size_t{20} << 10;
 
 // The tag of the record table of the heap table.  Its stride is the slot, so
@@ -376,7 +394,8 @@ inline constexpr bool kWordsPassTheBitmap = false;
 // page, one slice gives back 256 KiB.  The slice reads the bitmaps of at most 128 chunks.  With
 // cold caches that takes up to 340 us on the development host, also when no page is due.  A
 // chunk that got no block back since the last step costs one read of its entry in the chunk
-// map and one of its record, so an idle look costs about 2 ns for each chunk.
+// map and one of its record, so an idle look costs about 2 ns for each chunk.  A slice for the
+// boxes has kRunsOfBox runs and these pages for each box, and the chunks one time for both.
 inline constexpr PageSliceBound kPageSlice{
     .map_entries = 8192, .chunks = 128, .runs = kMaxFreeRuns, .pages = std::uint32_t{16} << (20 - kPageShift)};
 inline constexpr std::uint64_t kPageSliceGap = 4;
@@ -397,8 +416,21 @@ inline constexpr PageSliceBound kSingleRunSlice{.map_entries = 512, .chunks = 1,
 
 // The pace of a heap, which chooses its slices (the page steps).
 enum class HeapPace : std::uint8_t {
-    slow,
-    busy
+    // No look of the thread found a flip yet, so no count tells the pace.  The heap counts as busy.
+    unknown,
+    busy,
+    // A slow heap whose purger gave no answer for too long, up to its next look.  It has the slices of a slow
+    // heap, and it makes each call itself.
+    alone,
+    slow
+};
+
+// Who makes the call of a slice (the page steps).
+enum class PageReturn : std::uint8_t {
+    // The thread of the heap.  No box has runs then.
+    by_owner,
+    // The purger for a slow heap whose boxes it serves, else the thread of the heap.
+    by_purger,
 };
 
 // The waiting envelopes that one slice of the drain of a tick gives home, the slow
@@ -683,6 +715,11 @@ public:
     [[nodiscard]] constexpr ::foundation::core::ElementCount large_chunks_with_wrong_map() const noexcept {
         return large_chunks_with_wrong_map_;
     }
+    // The units with a page in a box of the heap whose record has no bit of that box: none in a sound
+    // heap (the box marks of foundation/alloc/Metadata.h).
+    [[nodiscard]] constexpr ::foundation::core::ElementCount boxed_units_with_no_mark() const noexcept {
+        return boxed_units_with_no_mark_;
+    }
     // The refills that an envelope of the inbox served with no bitmap work,
     // since the claim of the heap (the remote free).
     [[nodiscard]] constexpr ::foundation::core::ElementCount envelope_refills() const noexcept {
@@ -718,6 +755,7 @@ private:
     ::foundation::core::ElementCount large_chunks_with_free_units_{std::size_t{0}};
     ::foundation::core::ElementCount large_heap_chunks_{std::size_t{0}};
     ::foundation::core::ElementCount large_chunks_with_wrong_map_{std::size_t{0}};
+    ::foundation::core::ElementCount boxed_units_with_no_mark_{std::size_t{0}};
     ::foundation::core::ElementCount envelope_refills_{std::size_t{0}};
     ::foundation::core::ElementCount waiting_blocks_{std::size_t{0}};
     ::foundation::core::ElementCount open_envelopes_{std::size_t{0}};
@@ -1173,6 +1211,46 @@ private:
         free_lengths_ = large_chunks_.heaps[units - 1].is_empty() ? free_lengths_ & ~bit : free_lengths_ | bit;
     }
 
+    // The boxes of the heap, in the tail of its slot behind the bin stacks (foundation/alloc/RunBox.h).
+    // The zero bytes of a fresh slot are idle boxes with no run, so a heap that never fills a box uses no
+    // page for them.  The sentinel heap has no tail, and it runs no page step.
+    [[nodiscard]] HeapBoxes& run_boxes_() noexcept;
+    [[nodiscard]] HeapBoxes const& run_boxes_() const noexcept;
+    // The count of boxed_units_with_no_mark of the census.  Complexity: the units of the runs of the boxes.
+    [[nodiscard]] ::foundation::core::ElementCount count_boxed_units_with_no_mark_() const noexcept;
+
+    // The two questions about the boxes of the heap (the late answer of foundation/alloc/RunBox.h).  A box is
+    // open while its runs have no answer, so a slice has to look at it.  A filled box is open or holds an
+    // answer, so it names pages of chunks of the heap.  Complexity of each: one load.
+    [[nodiscard]] bool has_open_box_() const noexcept { return open_boxes_ != BoxMarks{}; }
+    [[nodiscard]] bool has_filled_box_() const noexcept { return filled_boxes_ != BoxMarks{}; }
+    // True when an open box can hold a page of a record with these marks.  A mark of a box with an answer is
+    // old, and it asks for nothing (the box marks of foundation/alloc/Metadata.h).  Complexity: one load.
+    [[nodiscard]] bool needs_settled_boxes_(BoxMarks marks) const noexcept {
+        return common_marks(marks, open_boxes_) != BoxMarks{};
+    }
+
+    // Takes the pages out of the boxes of the heap, before a block on one of them goes out (the page
+    // steps).  It gives the marks of the boxes that still hold a page of around, which is the slab or the
+    // chunk of these pages.  Complexity: O(n) for the n runs of the boxes, and the rest of one call that
+    // runs at most.
+    [[nodiscard, gnu::cold, gnu::noinline]] BoxMarks settle_boxes_(PageSpan const& pages,
+                                                                   PageSpan const& around) noexcept;
+
+    // Takes each page of the chunk out of the boxes before the chunk leaves the heap.  When the slow path
+    // made no call and waited for none, it gives the pages of one box back itself.  So these pages do not
+    // wait for the two flips of a dirty chunk.  Complexity: as settle_boxes_, and at most one call of the
+    // kernel.
+    [[gnu::cold, gnu::noinline]] void clear_boxes_of_chunk_(ChunkIndex chunk) noexcept;
+
+    // Leaves each box with no runs at the end of the thread.  Complexity: the runs of the boxes, the rest
+    // of a call that runs, and one call for each box.
+    [[gnu::cold, gnu::noinline]] void empty_boxes_() noexcept;
+
+    // The proof of the chunk of a run of a box.  Each page of a chunk leaves the boxes before the chunk
+    // leaves the heap, so the heap owns the chunk.  Complexity: one read of the chunk map.
+    [[nodiscard]] OwnedChunk owned_chunk_(ChunkIndex chunk) const noexcept;
+
     // Moves the chunk of the record of its unit 0 from the slab heap of the
     // longest free run of the map before to the one of the map after.  A
     // map with no free unit is in no slab heap (Refill.cpp).
@@ -1260,13 +1338,28 @@ private:
     // (the ticks).  Past kLastWaitingClass, only the list at the index 0 is left.
     std::uint8_t drain_class_ = kNoDrain;
     // The pace of the heap, and the low 32 bits of the count of the slow paths at the last look
-    // of the thread that found a flip, or none before the first one (the page steps).
-    HeapPace pace_ = HeapPace::busy;
-    ::foundation::core::Option<std::uint32_t> look_tick_{};
+    // of the thread that found a flip, for a pace that is known (the page steps).
+    HeapPace pace_ = HeapPace::unknown;
+    std::uint32_t look_tick_ = 0;
+    // The filled boxes and the open ones, as the boxes keep them.  A take from a slab with an old mark reads
+    // the open ones here, and not the boxes themselves.  The bytes behind them go to the next field.
+    BoxMarks filled_boxes_{};
+    BoxMarks open_boxes_{};
+    std::uint8_t boxes_padding_[2]{};
     // The lengths of large_chunks_ with a chunk: bit k is set when its slab heap k holds one (the
     // large runs).  The word ends the last cache line.
     std::uint32_t free_lengths_ = 0;
 };
+
+// The place of the boxes from the first byte of a heap slot: behind the bin stacks (the boxes of a heap).
+inline constexpr std::size_t kHeapBoxesPlace = sizeof(HeapState) + kBinStackBytes;
+
+inline HeapBoxes& HeapState::run_boxes_() noexcept {
+    return *__builtin_bit_cast(HeapBoxes*, __builtin_bit_cast(std::uint64_t, this) + kHeapBoxesPlace);
+}
+inline HeapBoxes const& HeapState::run_boxes_() const noexcept {
+    return *__builtin_bit_cast(HeapBoxes const*, __builtin_bit_cast(std::uint64_t, this) + kHeapBoxesPlace);
+}
 
 namespace detail {
 

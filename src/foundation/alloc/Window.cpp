@@ -13,6 +13,7 @@
 #include <foundation/alloc/RecordLease.h>
 #include <foundation/alloc/RecordTable.h>
 #include <foundation/alloc/Records.h>
+#include <foundation/alloc/RunBox.h>
 #include <foundation/alloc/TakeRefusal.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
@@ -510,6 +511,8 @@ OwnedChunk ChunkSource::restart_chunk_(ChunkBuilt chunk, RestKind kind, ChunkOwn
     meta->set_unit_set(PageSet::clean, kind == RestKind::purged ? kEachUnit : UnitBits{});
     meta->forget_free_frames();
     if (kind == RestKind::dirty) meta->note_free_frames();
+    // The last owner took each page of the chunk out of its boxes.
+    meta->set_box_marks(BoxMarks{});
     meta->set_owner(owner);
     mint_record_lease<ChunkOwned>(detail::RecordLeaseKey{}, view, chunk).park(detail::RecordLeaseKey{});
     ChunkIndex const index{chunk.index().raw()};
@@ -605,6 +608,18 @@ os::DecommitRangeSet ChunkSource::return_pages(FreePages const& pages) noexcept 
                                core::ByteCount{std::size_t{run.count} << kPageShift})
                 .expect("an owned chunk lies in a committed extent");
         static_cast<void>(ranges.append(range).expect("a FreePages holds at most the ranges of one call"));
+    }
+    return window_.window_.decommit_all(ranges);
+}
+
+os::DecommitRangeSet ChunkSource::return_pages(BoxBatch const& batch) noexcept {
+    os::DecommitRanges ranges{};
+    for (BoxedRun const& run : batch.runs()) {
+        os::CommittedRange const range =
+            committed_part_of_(run.chunk(), core::ByteCount{run.first().raw() << kPageShift},
+                               core::ByteCount{std::size_t{run.count()} << kPageShift})
+                .expect("a chunk of a heap lies in a committed extent");
+        static_cast<void>(ranges.append(range).expect("a batch holds at most the ranges of one call"));
     }
     return window_.window_.decommit_all(ranges);
 }

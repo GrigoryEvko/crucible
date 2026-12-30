@@ -145,14 +145,17 @@ struct RemoteDoor {
 
     // The look of a heap at a task boundary (the page steps of
     // foundation/alloc/HeapState.h).  A boundary counts no slow path, so it runs the
-    // slice of the look itself.  The sentinel heap has no source and no page.
-    // Complexity: one load and one compare, and after a flip one slice.
+    // slice of the look itself.  The thread can sleep after the boundary, so it also runs a
+    // slice while a box has no answer: a box that came back goes to the purger again.  The
+    // sentinel heap has no source and no page.  Complexity: one load and two compares, and
+    // after a flip or beside an open box one slice.
     static void look_at_boundary(HeapState& heap) noexcept {
         if (is_sentinel(heap)) return;
-        if (has_seen(alloc_root_.look_word(heap.claimed_()), heap.seen_look_)) [[likely]] {
+        bool const has_flip = !has_seen(alloc_root_.look_word(heap.claimed_()), heap.seen_look_);
+        if (!has_flip && !heap.has_open_box_()) [[likely]] {
             return;
         }
-        heap.run_look_();
+        if (has_flip) heap.run_look_();
         heap.run_page_slice_(heap.pace_);
     }
 
@@ -428,22 +431,32 @@ void HeapState::run_look_() noexcept {
     seen_look_ = alloc_root_.live_look(claimed_());
     HeapTick const count = front_.ticks();
     std::uint32_t const now = core::wrapping_narrow<std::uint32_t>(count.word());
-    pace_ = look_tick_.match(
-        [now](std::uint32_t before) noexcept {
-            return core::wrapping_sub(now, before) >= kBusyHeapPaths ? HeapPace::busy : HeapPace::slow;
-        },
-        []() noexcept { return HeapPace::busy; });
-    look_tick_ = core::some(now);
+    bool const is_busy = pace_ == HeapPace::unknown || core::wrapping_sub(now, look_tick_) >= kBusyHeapPaths;
+    pace_ = is_busy ? HeapPace::busy : HeapPace::slow;
+    look_tick_ = now;
     set_next_event_(count.advanced(std::uint64_t{1}));
 }
 
 void HeapState::run_event_(core::Option<SizeClass> active) noexcept {
     std::uint64_t const count = front_.ticks().word();
     if (count % kIdleBinPeriod == 0) run_idle_turn_(active);
-    if (count % kHeapTickPeriod == 0) tick_(active);
     // The drain gives its blocks home first, so the slice of the page step sees their
     // pages free.
-    if (count % kDrainSliceGap == 0) run_drain_slice_();
+    if (count % kHeapTickPeriod == 0) {
+        // The period is a whole count of the gaps of a drain.  A tick can make the call of this slow path for a
+        // chunk of a box, or wait for one, and then the slice comes at the next event.  Only a heap that had
+        // an open box can do that, so another heap does not read its boxes.
+        bool const had_open_box = has_open_box_();
+        tick_(active);
+        run_drain_slice_();
+        SlowPath const path{core::wrapping_narrow<std::uint32_t>(count)};
+        if (had_open_box && run_boxes_().is_call_spent(path)) {
+            set_next_event_(HeapTick{count + kPageSliceGap});
+            return;
+        }
+    } else if (count % kDrainSliceGap == 0) {
+        run_drain_slice_();
+    }
     run_page_slice_(pace_);
 }
 

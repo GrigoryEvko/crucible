@@ -14,9 +14,9 @@
 //     goes full between the two steps, also when another thread gives each block of
 //     it back in one envelope.
 //   - A refused decommit keeps its page, and the step after the refusal gives it
-//     back.  When the kernel refuses some runs of a list, two later steps give these runs
-//     back and ask for no other one.  The same holds for a list that is full in the middle of
-//     a chunk.
+//     back.  When the kernel refuses some runs of a list or of a box, two later steps give
+//     these runs back and ask for no other one.  The same holds for a list that is full in
+//     the middle of a chunk.
 //   - A slice gives back at most the runs of its bound, and the slices of one step
 //     end where one step with no bound ends, also while the kernel refuses.
 //   - A step that stops at the first unit of the first chunk goes on from there.
@@ -54,6 +54,19 @@
 //     it back, also the pages of a chunk that the heap gives up between two flips.
 //   - Four heaps with their chunks in one extent give pages back at the same time.  The tsan
 //     preset runs it with no suppression.
+//   - Beside a purger that serves the boxes, a slow heap makes no call, and each look of the
+//     purger gives the runs of each box back, with one call for a full box.  The addresses stay the
+//     same with a purger that looks soon, late, or only up to the middle of the order.
+//   - With 100, 60, 40 and 10 slow paths a second, the free pages of a heap go back beside the
+//     purger of the process as soon as with own calls of the heap, in planted time.
+//   - A take of a page of a box keeps its bytes, for each kind of slab.  A chunk leaves the boxes
+//     before it leaves the heap, and the end of a thread empties the boxes.
+//   - No page lies in two boxes, and a box that came back takes the next runs beside the full ones.
+//   - A take of a page in a call that runs waits for its end, and each other box comes back to the heap
+//     first.  A box of a purger that ended and a box of the parent of a fork wait for nobody, and the
+//     heap makes the call.
+//   - After a flip, the purger looks at the boxes early only when a page is due or a step goes on.
+//   - Two heaps keep their bytes beside a purger that looks at the boxes with no pause.
 //
 // The test reads the frames of a page in /proc/self/pagemap: a page has a frame
 // when it is present or in the swap.  It looks only at pages that its blocks used,
@@ -65,7 +78,9 @@
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/Metadata.h>
 #include <foundation/alloc/Outbox.h>
+#include <foundation/alloc/Purge.h>
 #include <foundation/alloc/Root.h>
+#include <foundation/alloc/RunBox.h>
 #include <foundation/alloc/Window.h>
 #include <foundation/heap/HeapScope.h>
 #include <foundation/heap/RawHeap.h>
@@ -74,23 +89,28 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/os/ChunkPurger.h>
 #include <fixy/os/ChunkSourceTesting.h>
-#include <fixy/os/Fs.h>
+#include <fixy/os/ClockPlant.h>
 #include <fixy/os/Pages.h>
-#include <fixy/os/Path.h>
+#include <fixy/os/Process.h>
 #include <fixy/os/Sched.h>
 #include <fixy/os/ThreadTasks.h>
+#include <fixy/os/Time.h>
 #include <foundation/algebra/lattices/AffinityLattice.h>
+#include <foundation/core/CallRef.h>
 #include <foundation/core/Compare.h>
 #include <foundation/core/Philox.h>
 #include <foundation/core/Report.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/os/ChildProcess.h>
 #include <foundation/os/Errno.h>
 #include <foundation/os/PageSource.h>
+#include <foundation/os/Vdso.h>
 
 #include "../door_keys.h"
 #include "../filtered_call.h"
-#include "../scratch_dir.h"
+#include "chunk_frames.h"
 #include "test_purger.h"
 #include "this_cpu.h"
 
@@ -102,11 +122,11 @@ namespace {
 
 namespace alloc = ::foundation::alloc;
 namespace core = ::foundation::core;
-namespace fs = ::fixy::fs;
 namespace os = ::foundation::os;
 
 using ::fixy::TestRunnerCtx;
 using ::fixy::check::pass;
+using alloc::PageReturn;
 using ::foundation::heap::RawHeap;
 using ::foundation::heap::RootTesting;
 
@@ -124,6 +144,10 @@ constexpr std::size_t kMostChunks = 32;
 
 using BlockIndex = core::Index<kMostBlocks>;
 using ChunkOrdinal = core::Index<kMostChunks>;
+
+// The box that a slice fills first.
+constexpr alloc::BoxPlace kFirstBox{core::StaticIndex<0>{}};
+constexpr alloc::BoxPlace kLastBox{core::StaticIndex<alloc::kBoxesOfHeap - 1>{}};
 
 // The class of a value of 1 to 64.
 [[nodiscard]] alloc::SizeClass class_of(std::uint32_t value) noexcept {
@@ -193,45 +217,6 @@ struct Notes final {
 [[nodiscard]] BlockIndex block_at(std::size_t raw) noexcept {
     return BlockIndex::check(raw).expect("a block of the test lies below kMostBlocks");
 }
-
-// The frames of the pages of one chunk: the entries of /proc/self/pagemap.  An
-// entry has 8 bytes, and its bits 63 and 62 say present and in the swap, so both
-// lie in its last byte.
-class ChunkFrames final {
-public:
-    explicit ChunkFrames(std::uint64_t chunk) noexcept {
-        TestRunnerCtx const test = test_ctx();
-        fs::RootHandle<fs::read_root_rights> const proc =
-            ::crucible::test::open_planned_root<fs::read_root_rights>(
-                test, ::fixy::sanitize_absolute_path(
-                          ::fixy::mint_tagged<::fixy::tags::source::External>(::fixy::TextView{"/proc"}))
-                          .expect("the path /proc is an absolute path"))
-                .expect("the host mounts the proc file system");
-        fs::FileOf<fs::read_only> const pagemap = fs::mint_file_at<fs::read_only>(test, proc.ref(), "self/pagemap")
-                                                      .expect("a process opens its own page map")
-                                                      .consume();
-        std::uint64_t const first_page = (window_base() + (chunk << alloc::kChunkShift)) >> alloc::kPageShift;
-        auto [read, entries] = ::fixy::build_fixed_array<std::byte, kEntryBytes * alloc::kPagesPerChunk>(
-            [&test, &pagemap, first_page](auto run) noexcept {
-                return fs::read_full_at(test, pagemap.ref(), std::move(run),
-                                        fs::FileOffset{core::narrow<std::int64_t>(first_page * kEntryBytes)
-                                                           .expect("the page map has fewer than 2^63 bytes")});
-            });
-        CRUCIBLE_TEST_ASSERT(test, std::move(read).value_or(0) == kEntryBytes * alloc::kPagesPerChunk);
-        entries_ = entries;
-    }
-
-    [[nodiscard]] bool has_frame(alloc::ChunkPageIndex page) const noexcept {
-        auto const last = EntryByte::check(page.raw() * kEntryBytes + kEntryBytes - 1).expect("a page of the chunk");
-        return (static_cast<std::uint8_t>(entries_.at(last)) & 0xC0U) != 0;
-    }
-
-private:
-    static constexpr std::size_t kEntryBytes = 8;
-    using EntryByte = core::Index<kEntryBytes * alloc::kPagesPerChunk>;
-
-    core::FixedArray<std::byte, kEntryBytes * alloc::kPagesPerChunk> entries_{};
-};
 
 // The slow paths of a whole step of a heap of a test: a tick, and a slice for each
 // of at most 64 runs.
@@ -306,6 +291,21 @@ public:
         while (heap_.ticks().word() == before)
             static_cast<void>(kept_.append(take(class_of(1))).expect("few slow paths empty few bins"));
     }
+    // Keeps a block on each page that run_slow_paths uses, so its work leaves no page free.
+    void keep_the_small_pages() noexcept {
+        constexpr std::size_t kBlocksBetween = 64;
+        core::FixedArray<alloc::AddressWord, 2 * kSlowPathBlocks> taken{};
+        for (core::Index<2 * kSlowPathBlocks> const index : core::IndexRange<2 * kSlowPathBlocks>{})
+            taken.set(index, take(class_of(1)));
+        for (core::Index<2 * kSlowPathBlocks> const index : core::IndexRange<2 * kSlowPathBlocks>{}) {
+            if (index.raw() % kBlocksBetween == 0) {
+                static_cast<void>(kept_.append(taken.at(index)).expect("the list has a place for each block"));
+            } else {
+                release(class_of(1), taken.at(index));
+            }
+        }
+        flush();
+    }
     void release_kept() noexcept {
         while (kept_.size() != 0)
             release(class_of(1), kept_.take_last().expect("the list holds a block"));
@@ -323,6 +323,12 @@ public:
         run_slow_paths(count - kMostRoundPaths - heap_.ticks().word());
         while (heap_.ticks().word() < count)
             run_flushed_slow_path();
+    }
+    // Runs slow paths until a later tick is count of them away, and no one more.
+    void run_up_to_a_tick(std::uint64_t count) noexcept {
+        std::uint64_t const next = (count_ticks() + 1) * alloc::kHeapTickPeriod - count;
+        bool const has_room = heap_.ticks().word() + kMostRoundPaths < next;
+        run_to_slow_path(has_room ? next : next + alloc::kHeapTickPeriod);
     }
     // Runs one slow path, and leaves one block in the bins of the heap.  A take from an empty bin is
     // one slow path, and the release after it finds room in the bin.
@@ -356,11 +362,91 @@ public:
     [[nodiscard]] alloc::HeapCensus census() const noexcept {
         alloc::HeapCensus const counts = heap_.census();
         CRUCIBLE_TEST_ASSERT(test_ctx(), counts.wrong_chunk_counts().raw() == 0);
+        CRUCIBLE_TEST_ASSERT(test_ctx(), counts.boxed_units_with_no_mark().raw() == 0);
         return counts;
     }
     [[nodiscard]] std::size_t count_empty_chunks() const noexcept {
         alloc::HeapCensus const counts = census();
         return counts.chunks().raw() - counts.chunks_with_taken_slots().raw();
+    }
+
+    // Lends one box of the heap to visit, and gives the value of visit.  Most cases have few runs, so their
+    // runs are in the first box.
+    template <class Visit>
+    auto with_run_box(Visit const& visit, alloc::BoxPlace place = kFirstBox) noexcept {
+        return RawHeap::with_run_boxes(::foundation::effects::testing::test(), heap_,
+                                       [&visit, place](alloc::HeapBoxes& boxes) noexcept {
+                                           return ::foundation::linear::call_lent(visit, boxes.at(place));
+                                       });
+    }
+    // True while runs of the heap have no answer, and true while a box has runs (the late answer of
+    // foundation/alloc/RunBox.h).
+    [[nodiscard]] bool has_open_box() const noexcept {
+        return RawHeap::has_open_box(::foundation::effects::testing::test(), heap_);
+    }
+    [[nodiscard]] bool has_filled_box() const noexcept {
+        return RawHeap::has_filled_box(::foundation::effects::testing::test(), heap_);
+    }
+    // Leaves the count of a slow path in the empty boxes, as an ended heap that had this slot before leaves one.
+    void plant_a_spent_call(std::uint64_t path) noexcept {
+        CRUCIBLE_TEST_ASSERT(test_ctx(), !has_open_box());
+        RawHeap::with_run_boxes(::foundation::effects::testing::test(), heap_,
+                                [path](alloc::HeapBoxes& boxes) noexcept {
+                                    boxes.spend_call(alloc::SlowPath{core::wrapping_narrow<std::uint32_t>(path)});
+                                });
+    }
+    // The boxes with runs that wait for the purger.
+    [[nodiscard]] std::size_t count_waiting_boxes() noexcept {
+        std::size_t count = 0;
+        for (alloc::BoxPlace const place : core::IndexRange<alloc::kBoxesOfHeap>{}) {
+            bool const is_waiting = with_run_box(
+                [](alloc::RunBox& box) noexcept {
+                    alloc::RepairCount const now{alloc::alloc_root_.repairs()};
+                    return box.has_runs() && box.state().waits_for_purger(now);
+                },
+                place);
+            count += is_waiting ? 1U : 0U;
+        }
+        return count;
+    }
+    // True when a page lies in two runs of the boxes.  Complexity: O(n^2) for the n runs.
+    [[nodiscard]] bool has_page_in_two_runs() noexcept {
+        core::FixedList<alloc::BoxedRun, alloc::kBoxesOfHeap * alloc::kRunsOfBox> runs{};
+        for (alloc::BoxPlace const place : core::IndexRange<alloc::kBoxesOfHeap>{}) {
+            with_run_box(
+                [&runs](alloc::RunBox const& box) noexcept {
+                    for (alloc::BoxedRun const& run : box.runs())
+                        static_cast<void>(runs.append(run).expect("the list has a place for each run"));
+                },
+                place);
+        }
+        std::size_t meetings = 0;
+        for (alloc::BoxedRun const& run : runs) {
+            alloc::PageSpan const span = span_of(run);
+            for (alloc::BoxedRun const& other : runs)
+                meetings += other.meets(span) ? 1U : 0U;
+        }
+        // Each run meets itself.
+        return meetings != runs.size();
+    }
+    // The pages of a run.
+    [[nodiscard]] static alloc::PageSpan span_of(alloc::BoxedRun const& run) noexcept {
+        return alloc::PageSpan{.chunk = run.chunk(),
+                               .first = run.first(),
+                               .last = alloc::ChunkPageIndex::mask(run.first().raw() + run.count() - 1)};
+    }
+    // Takes the pages of the span out of the boxes, as a take of a block on them does.
+    void settle_boxes(alloc::PageSpan const& span) noexcept {
+        RawHeap::settle_boxes(::foundation::effects::testing::test(), heap_, span);
+    }
+    [[nodiscard]] alloc::AddressWord address_of_box(alloc::BoxPlace place) noexcept {
+        return RawHeap::address_of_box(::foundation::effects::testing::test(), heap_, place);
+    }
+    // Plays the purger that starts the call of the first box of the heap, and gives the address of the box.
+    [[nodiscard]] alloc::AddressWord start_box_call() noexcept {
+        alloc::AddressWord const box = address_of_box(kFirstBox);
+        RawHeap::start_box_call(::foundation::effects::testing::test(), box);
+        return box;
     }
 
     // The flush of the outbox at a task boundary.
@@ -440,20 +526,47 @@ private:
     core::FixedList<alloc::AddressWord, 2 * kSlowPathBlocks> kept_{};
 };
 
+// Runs the body of a case on a second thread, and joins the thread.  Each case has the same type here, so the
+// object of this file holds the start of a thread one time and not one time for each case.
+void run_on_a_thread(core::CallRef<void() noexcept> const& body, ::fixy::thread::ThreadOptions const& options) {
+    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+    auto const ended = ::fixy::thread::run_joined_raw_probe(
+        bg, test_ctx(), "only the one thread calls the body, and the caller waits for its end", options,
+        [&body]() noexcept {
+            body();
+            return true;
+        });
+    CRUCIBLE_TEST_ASSERT(test_ctx(), ended.is_ok());
+}
+
 // Runs body on a second thread, which has a heap of its own, with notes, and joins
 // the thread.  The body holds the asserts.
 template <class Body>
-void run_with_notes(Body body, ::fixy::thread::ThreadOptions options = {}) {
-    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
-    auto const ended = ::fixy::thread::run_joined(bg, options, [body]() noexcept {
+void run_with_notes_of(Body const& body, ::fixy::thread::ThreadOptions const& options) {
+    auto run = [&body]() noexcept {
         core::Box<Notes> notes = core::mint_box<Notes>(::foundation::effects::testing::test().alloc);
         notes = core::with_mut(std::move(notes), [&body](Notes& held) noexcept {
             TestHeap heap{};
             body(heap, held);
         });
-        return true;
-    });
-    CRUCIBLE_TEST_ASSERT(test_ctx(), ended.is_ok());
+    };
+    core::CallRef<void() noexcept> const erased{run};
+    run_on_a_thread(erased, options);
+}
+
+// The same for a body with no capture, which is a plain function.  So the object of this file holds the notes and
+// the heap of all these cases one time.
+void run_case_with_notes(void (&body)(TestHeap&, Notes&) noexcept, ::fixy::thread::ThreadOptions const& options) {
+    run_with_notes_of(body, options);
+}
+
+template <class Body>
+[[gnu::always_inline]] inline void run_with_notes(Body const& body, ::fixy::thread::ThreadOptions const& options = {}) {
+    if constexpr (requires { *body; }) {
+        run_case_with_notes(*body, options);
+    } else {
+        run_with_notes_of(body, options);
+    }
 }
 
 // Runs the two bodies one after the other, each on a thread of its own on one CPU.  They share the
@@ -602,9 +715,7 @@ void live_page_between_free_ones_stays(TestRunnerCtx const& test) {
     pass(test, "  live_page_between_free_ones_stays: PASSED\n");
 }
 
-// No block stays live: the live step is more than the count, and the caller
-// releases the block 0 with the others.
-void take_write_and_release(TestHeap& heap, Notes& notes, alloc::SizeClass size_class, std::size_t count) noexcept {
+void take_and_write(TestHeap& heap, Notes& notes, alloc::SizeClass size_class, std::size_t count) noexcept {
     notes.uses.count = 0;
     for (std::size_t index = 0; index < count; ++index) {
         alloc::AddressWord const block = heap.take(size_class);
@@ -612,9 +723,17 @@ void take_write_and_release(TestHeap& heap, Notes& notes, alloc::SizeClass size_
         notes.blocks.set(block_at(index), block);
         notes.uses.mark(TestHeap::offset_of(block), alloc::slot_bytes(size_class).raw(), false);
     }
+}
+void release_each(TestHeap& heap, Notes const& notes, alloc::SizeClass size_class, std::size_t count) noexcept {
     for (std::size_t index = 0; index < count; ++index)
         heap.release(size_class, notes.blocks.at(block_at(index)));
     heap.flush();
+}
+// No block stays live: the live step is more than the count, and the caller
+// releases the block 0 with the others.
+void take_write_and_release(TestHeap& heap, Notes& notes, alloc::SizeClass size_class, std::size_t count) noexcept {
+    take_and_write(heap, notes, size_class, count);
+    release_each(heap, notes, size_class, count);
 }
 
 void used_page_waits_one_more_step(TestRunnerCtx const& test) {
@@ -811,6 +930,15 @@ void first_slow_path_after_a_flip_starts_a_step(TestRunnerCtx const& test) {
     return false;
 }
 
+// Leaves a slow heap with no due page of an earlier case, beside a purger that serves the boxes.
+void settle_beside_a_purger(TestHeap& heap) noexcept {
+    heap.settle_slow();
+    heap.flush();
+    heap.step();
+    heap.step();
+    TestPurger::serve_boxes();
+}
+
 // The most pages that one slice gives back, stated here apart from the constant of the heap.  The
 // thread waits for the call of a slice, so a larger one stops it for longer.
 constexpr std::size_t kMostPagesOfSlice = (std::size_t{16} << 20) / kPageBytes;
@@ -884,24 +1012,49 @@ void slow_path_runs_one_slice(TestRunnerCtx const& test) {
 
 // The places of the free pages of a case, each one a run of its own.
 enum class RunPlaces : std::uint8_t {
+    // Three slices of a heap that makes its own calls.
     each_second_page,
-    one_page_of_each_chunk
+    one_page_of_each_chunk,
+    // The same as each_second_page, with as many runs as one box takes, as the boxes of a heap take, and more.
+    runs_of_one_box,
+    runs_of_the_boxes,
+    more_than_the_boxes,
+    // The same, with 64 slices of a heap that makes its own calls.
+    each_second_page_of_32_mib,
 };
+
+// The blocks of a case with free pages at these places.
+[[nodiscard]] constexpr std::size_t count_blocks_of(RunPlaces places) noexcept {
+    switch (places) {
+        case RunPlaces::one_page_of_each_chunk:
+            return 5 * alloc::kPagesPerChunk;
+        case RunPlaces::runs_of_one_box:
+            return 2 * alloc::kRunsOfBox;
+        case RunPlaces::runs_of_the_boxes:
+            return 2 * alloc::kBoxesOfHeap * alloc::kRunsOfBox;
+        case RunPlaces::more_than_the_boxes:
+            return 2 * (alloc::kBoxesOfHeap + 3) * alloc::kRunsOfBox;
+        case RunPlaces::each_second_page_of_32_mib:
+            return kMostBlocks;
+        case RunPlaces::each_second_page:
+        default:
+            return 6 * alloc::kPageSlice.runs;
+    }
+}
 
 // Blocks of one page each, of which some went back and are free runs.  The stamp of a free block is zero.
 class PageRuns final {
 public:
     PageRuns(TestHeap& heap, Notes& notes, RunPlaces places) noexcept
-        : heap_{heap},
-          notes_{notes},
-          count_{places == RunPlaces::each_second_page ? 6 * alloc::kPageSlice.runs : 5 * alloc::kPagesPerChunk} {
+        : heap_{heap}, notes_{notes}, count_{count_blocks_of(places)} {
         notes.uses.count = 0;
         for (std::size_t index = 0; index < count_; ++index) {
             alloc::AddressWord const block = heap.take(page_class_of_test());
             std::uint64_t const offset = TestHeap::offset_of(block);
             std::size_t const chunks = notes.uses.count;
             static_cast<void>(notes.uses.ordinal_of(offset >> alloc::kChunkShift));
-            bool const is_free = places == RunPlaces::each_second_page ? index % 2 != 0 : notes.uses.count != chunks;
+            bool const is_free =
+                places == RunPlaces::one_page_of_each_chunk ? notes.uses.count != chunks : index % 2 != 0;
             std::uint8_t const stamp = is_free ? std::uint8_t{0} : stamp_of(index);
             heap.write(page_class_of_test(), block, stamp);
             notes.blocks.set(block_at(index), block);
@@ -1279,14 +1432,20 @@ struct RunsOfTwoSizes final {
 
 // The kernel refuses each free run of one page in a list, and it takes the other runs.  The thread with
 // the filter ends then, and the next one adopts its heap.  Two later steps give the refused pages back.
-// They ask for no page that went back, so a new frame of such a page stays.
-void refused_run_of_a_list_goes_back_later(TestRunnerCtx const& test) {
+// They ask for no page that went back, so a new frame of such a page stays.  The first owner makes the
+// call, or it plays the purger that serves its box.
+void refused_run_of_a_list_goes_back_later(TestRunnerCtx const& test, PageReturn way) {
     using Runs = RunsOfTwoSizes;
+    if (way == PageReturn::by_purger && !has_large_slices()) return;
     core::Atomic<std::uint32_t> has_filter{0};
     run_two_owners(
-        [&has_filter](TestHeap& heap, Notes& own) noexcept {
+        [&has_filter, way](TestHeap& heap, Notes& own) noexcept {
             alloc::SizeClass const page_class = page_class_of_test();
-            heap.settle();
+            if (way == PageReturn::by_purger) {
+                settle_beside_a_purger(heap);
+            } else {
+                heap.settle();
+            }
             for (std::size_t index = 0; index < Runs::kBlocks; ++index) {
                 own.blocks.set(block_at(index), heap.take(page_class));
                 heap.write(page_class, own.blocks.at(block_at(index)), stamp_of(index));
@@ -1298,7 +1457,14 @@ void refused_run_of_a_list_goes_back_later(TestRunnerCtx const& test) {
             heap.step();
             if (!::crucible::test::refuse_ranges_of(kPageBytes)) return;
             has_filter.store_release(1);
-            heap.step();
+            if (way == PageReturn::by_purger) {
+                TestPurger::flip();
+                TestHeap::end_task();
+                CRUCIBLE_TEST_ASSERT(test_ctx(), heap.has_open_box());
+                TestPurger::serve_boxes();
+            } else {
+                heap.step();
+            }
             Runs::visit_blocks(own, [](std::size_t, alloc::AddressWord block) noexcept {
                 bool const stays = Runs::is_live(block) || Runs::is_alone(block);
                 CRUCIBLE_TEST_ASSERT(test_ctx(), Runs::has_frame(block) == stays);
@@ -1320,12 +1486,14 @@ void refused_run_of_a_list_goes_back_later(TestRunnerCtx const& test) {
                 heap.release(page_class, block);
             };
             Runs::visit_blocks(own, look);
+            TestPurger::close_boxes();
         });
     if (has_filter.load_acquire() == 0) {
         core::report(core::Sink::Err, "[skipped] the host refuses a filter of the system calls of a thread\n");
         return;
     }
-    pass(test, "  refused_run_of_a_list_goes_back_later: PASSED\n");
+    pass(test, "  refused_run_of_a_{}_goes_back_later: PASSED\n",
+         way == PageReturn::by_purger ? core::TextView{"box"} : core::TextView{"list"});
 }
 
 // Each second page of the class of one page is a free run of its own.
@@ -1861,6 +2029,9 @@ void release_held(TestHeap& heap, Notes& notes, std::size_t position, std::size_
 struct SequenceSteps final {
     std::size_t turns_per_slice = 0;
     std::size_t turns_per_flip = 0;
+    // The turns from one look at the boxes to the next, up to the end of the purger.
+    std::size_t turns_per_look = 0;
+    std::size_t end_of_purger = 0;
 };
 
 // The hash of the class, the ordinal of the chunk and the offset in the chunk of
@@ -1893,6 +2064,10 @@ struct SequenceSteps final {
         }
         if (steps.turns_per_slice != 0 && turn % steps.turns_per_slice == 0) cursor = heap.step_slice(cursor, kSlice);
         if (steps.turns_per_flip != 0 && turn % steps.turns_per_flip == 0) TestPurger::flip();
+        if (steps.turns_per_look != 0) {
+            if (turn < steps.end_of_purger && turn % steps.turns_per_look == 0) TestPurger::serve_boxes();
+            if (turn == steps.end_of_purger) TestPurger::close_boxes();
+        }
         if (turn % 10 == 0) TestHeap::end_task();
         if (turn % 64 == 0) static_cast<void>(heap.census());
     }
@@ -1954,7 +2129,1383 @@ void steps_change_no_address(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, hash_with(SequenceSteps{.turns_per_slice = 1}) == with_none);
     CRUCIBLE_TEST_ASSERT(test, hash_with(SequenceSteps{.turns_per_flip = 50}) == with_none);
     CRUCIBLE_TEST_ASSERT(test, hash_with(SequenceSteps{.turns_per_slice = 7, .turns_per_flip = 11}) == with_none);
+    // The purger serves the boxes soon, late, or only up to the middle of the order.
+    core::FixedArray<SequenceSteps, 4> const purgers{
+        SequenceSteps{.turns_per_flip = 50, .turns_per_look = 1, .end_of_purger = kSequenceSteps - 1},
+        SequenceSteps{.turns_per_flip = 50, .turns_per_look = 37, .end_of_purger = kSequenceSteps - 1},
+        SequenceSteps{.turns_per_flip = 11, .turns_per_look = 400, .end_of_purger = kSequenceSteps - 1},
+        SequenceSteps{.turns_per_flip = 50, .turns_per_look = 23, .end_of_purger = kSequenceSteps / 2}};
+    for (SequenceSteps const& purger : purgers)
+        CRUCIBLE_TEST_ASSERT(test, hash_with(purger) == with_none);
     pass(test, "  steps_change_no_address: PASSED\n");
+}
+
+// Brings the free runs of a case into the boxes, which then wait for the purger.
+void fill_the_boxes(TestHeap& heap) noexcept {
+    heap.step();
+    TestPurger::flip();
+    TestHeap::end_task();
+}
+
+// Takes, writes and releases count blocks of the class, and brings their pages into the boxes of the heap.
+void bring_into_the_box(TestHeap& heap, Notes& notes, alloc::SizeClass size_class, std::size_t count) noexcept {
+    take_write_and_release(heap, notes, size_class, count);
+    fill_the_boxes(heap);
+    CRUCIBLE_TEST_ASSERT(test_ctx(), heap.has_open_box() && frames_agree(notes.uses, true));
+}
+
+// Leaves a slow heap with no due page some slow paths before a tick.  A box that the heap fills then waits for less
+// than kPathsToAnAnswer at that tick.  The heap can be busy at the first look here, because many slow paths came
+// before it.  Its small slices end their step then, and the heap is slow at the second look.  So its next step
+// starts with the first chunk.
+void settle_before_a_tick(TestHeap& heap) noexcept {
+    core::FixedArray<std::uint64_t, 2> const paths_after_a_look{240, 16};
+    heap.run_up_to_a_tick(60 + 240 + 16);
+    for (std::uint64_t const paths : paths_after_a_look) {
+        TestPurger::flip();
+        TestHeap::end_task();
+        for (std::uint64_t path = 0; path < paths; ++path)
+            heap.run_flushed_slow_path();
+    }
+    heap.flush();
+    heap.step();
+    heap.step();
+}
+
+// The same for whole chunks, so that the next tick lets them go out of the boxes.  An ended heap of the same slot
+// left the count of that tick in the boxes, and the tick has a call of its own all the same.
+void bring_chunks_into_the_boxes(TestHeap& heap, Notes& notes, std::size_t count) noexcept {
+    alloc::SizeClass const whole_chunk = class_of(alloc::kSizeClassCount);
+    take_and_write(heap, notes, whole_chunk, count);
+    settle_before_a_tick(heap);
+    heap.plant_a_spent_call((heap.count_ticks() + 1) * alloc::kHeapTickPeriod);
+    release_each(heap, notes, whole_chunk, count);
+    fill_the_boxes(heap);
+    CRUCIBLE_TEST_ASSERT(test_ctx(), heap.has_open_box() && frames_agree(notes.uses, true));
+}
+
+// True when a page of the block of the notes has a frame.
+[[nodiscard]] bool has_frame_at(alloc::AddressWord block) noexcept {
+    std::uint64_t const offset = TestHeap::offset_of(block);
+    return ChunkFrames{offset >> alloc::kChunkShift}.has_frame(
+        alloc::ChunkPageIndex::mask(offset >> alloc::kPageShift));
+}
+
+// A slow heap makes no call while a purger serves the boxes.  One slice fills each box, one call of the purger
+// gives the runs of one box back, and one look gives those of each box.  So the five boxes of the runs need
+// three looks.  The heap fills its boxes again only after a look.
+void purger_gives_the_runs_of_the_boxes_back(TestRunnerCtx const& test) {
+    if (!has_large_slices()) return;
+    run_with_notes([](TestHeap& heap, Notes& notes) noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        settle_beside_a_purger(heap);
+        PageRuns runs{heap, notes, RunPlaces::more_than_the_boxes};
+        heap.step();
+        TestPurger::flip();
+        TestHeap::end_task();
+        std::size_t left = runs.count_left();
+        constexpr std::size_t kRunsOfALook = alloc::kBoxesOfHeap * alloc::kRunsOfBox;
+        for (std::size_t look = 0; look < 3; ++look) {
+            CRUCIBLE_TEST_ASSERT(inner, heap.count_waiting_boxes() == (look == 2 ? 1 : alloc::kBoxesOfHeap));
+            for (std::uint32_t path = 0; path < alloc::kPathsToAnAnswer / 2; ++path)
+                heap.run_flushed_slow_path();
+            CRUCIBLE_TEST_ASSERT(inner, runs.count_left() == left);
+            alloc::BoxService service = alloc::BoxService::has_rest;
+            while (service == alloc::BoxService::has_rest) {
+                service = TestPurger::serve_boxes();
+                std::size_t const after = runs.count_left();
+                CRUCIBLE_TEST_ASSERT(inner, after <= left && left - after <= alloc::kRunsOfBox);
+                left = after;
+            }
+            constexpr std::size_t kRuns = count_blocks_of(RunPlaces::more_than_the_boxes) / 2;
+            CRUCIBLE_TEST_ASSERT(inner, left == kRuns - core::min(kRuns, (look + 1) * kRunsOfALook));
+            // The boxes tell the purger that the step goes on, while runs are left behind them.
+            CRUCIBLE_TEST_ASSERT(inner, (service == alloc::BoxService::step_goes_on) == (left != 0));
+            CRUCIBLE_TEST_ASSERT(inner, TestPurger::serve_boxes() == alloc::BoxService::found_none);
+            heap.run_slow_paths(2 * alloc::kPageSliceGap);
+        }
+        TestPurger::close_boxes();
+        runs.end();
+    });
+    pass(test, "  purger_gives_the_runs_of_the_boxes_back: PASSED\n");
+}
+
+// A box that came back takes the next runs, while the purger still has the others.
+void one_free_box_takes_the_next_runs(TestRunnerCtx const& test) {
+    if (!has_large_slices()) return;
+    run_with_notes([](TestHeap& heap, Notes& notes) noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        settle_beside_a_purger(heap);
+        PageRuns runs{heap, notes, RunPlaces::more_than_the_boxes};
+        fill_the_boxes(heap);
+        CRUCIBLE_TEST_ASSERT(inner, heap.count_waiting_boxes() == alloc::kBoxesOfHeap);
+        CRUCIBLE_TEST_ASSERT(inner, TestPurger::serve_boxes() == alloc::BoxService::has_rest);
+        CRUCIBLE_TEST_ASSERT(inner, heap.count_waiting_boxes() == alloc::kBoxesOfHeap - 1);
+        heap.run_slow_paths(2 * alloc::kPageSliceGap);
+        CRUCIBLE_TEST_ASSERT(inner, heap.count_waiting_boxes() == alloc::kBoxesOfHeap);
+        TestPurger::close_boxes();
+        runs.end();
+    });
+    pass(test, "  one_free_box_takes_the_next_runs: PASSED\n");
+}
+
+// No page lies in two boxes.  The live blocks before the runs bring the end of each box into the middle of a
+// unit.  A flip finds boxes that wait, and the next step starts only after the answer for each of them.
+void no_page_lies_in_two_boxes(TestRunnerCtx const& test) {
+    if (!has_large_slices()) return;
+    run_with_notes([](TestHeap& heap, Notes& notes) noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        core::FixedArray<RunPlaces, 2> const cases{RunPlaces::runs_of_the_boxes, RunPlaces::more_than_the_boxes};
+        for (RunPlaces const places : cases) {
+            settle_beside_a_purger(heap);
+            core::FixedArray<alloc::AddressWord, 3> before{};
+            for (core::Index<3> const index : core::IndexRange<3>{})
+                before.set(index, heap.take(page_class_of_test()));
+            PageRuns runs{heap, notes, places};
+            fill_the_boxes(heap);
+            for (std::size_t look = 0; look < 8; ++look) {
+                CRUCIBLE_TEST_ASSERT(inner, !heap.has_page_in_two_runs());
+                if (look != 0) TestPurger::serve_boxes();
+                TestPurger::flip();
+                heap.run_slow_paths(2 * alloc::kPageSliceGap);
+            }
+            runs.end();
+            for (alloc::AddressWord const block : before)
+                heap.release(page_class_of_test(), block);
+        }
+        TestPurger::close_boxes();
+    });
+    pass(test, "  no_page_lies_in_two_boxes: PASSED\n");
+}
+
+// A look tells of a step that goes on when one of its boxes came from such a step, also when a later call of
+// the look serves a box of a different step.
+void look_tells_of_each_of_its_boxes(TestRunnerCtx const& test) {
+    if (!has_large_slices()) return;
+    run_with_notes([](TestHeap& heap, Notes& notes) noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        settle_beside_a_purger(heap);
+        PageRuns runs{heap, notes, RunPlaces::runs_of_the_boxes};
+        fill_the_boxes(heap);
+        CRUCIBLE_TEST_ASSERT(inner, heap.count_waiting_boxes() == alloc::kBoxesOfHeap);
+        // The last box of the slice is the first one of the chain.
+        heap.with_run_box([](alloc::RunBox& box) noexcept { box.note_step_rest(alloc::StepRest::more_chunks); },
+                          kLastBox);
+        CRUCIBLE_TEST_ASSERT(inner, TestPurger::serve_boxes() == alloc::BoxService::has_rest);
+        CRUCIBLE_TEST_ASSERT(inner, TestPurger::serve_boxes() == alloc::BoxService::step_goes_on);
+        CRUCIBLE_TEST_ASSERT(inner, TestPurger::serve_boxes() == alloc::BoxService::found_none);
+        TestPurger::close_boxes();
+        runs.end();
+    });
+    pass(test, "  look_tells_of_each_of_its_boxes: PASSED\n");
+}
+
+// A busy heap makes the calls of its slices itself, also beside a purger that serves the boxes.
+void busy_heap_beside_a_purger_makes_its_own_calls(TestRunnerCtx const& test) {
+    if (!has_large_slices()) return;
+    run_with_notes([](TestHeap& heap, Notes& notes) noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        settle_beside_a_purger(heap);
+        PageRuns runs{heap, notes, RunPlaces::each_second_page};
+        TestPurger::flip();
+        heap.run_to_slow_path(heap.count_slow_paths() + alloc::kBusyHeapPaths);
+        TestPurger::flip();
+        CRUCIBLE_TEST_ASSERT(inner, runs.most_of_a_slice() == alloc::kBusyPageSlice.runs && !heap.has_open_box());
+        TestPurger::close_boxes();
+        runs.end();
+    });
+    pass(test, "  busy_heap_beside_a_purger_makes_its_own_calls: PASSED\n");
+}
+
+// A thread can have many slow paths before the purger looks, and then it sleeps.  So its heap waits for an answer
+// in kPathsToAnAnswer slow paths.  Then it takes its boxes back, and it makes one call for a box or for a slice
+// at a time, as fast as with no purger.  Each answer starts the wait again.
+void heap_with_no_answer_makes_its_own_calls(TestRunnerCtx const& test) {
+    if (!has_large_slices()) return;
+    run_with_notes([](TestHeap& heap, Notes& notes) noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        settle_beside_a_purger(heap);
+        PageRuns runs{heap, notes, RunPlaces::each_second_page_of_32_mib};
+        // A look here, so the heap has few slow paths at the next one, and it is slow.
+        TestPurger::flip();
+        TestHeap::end_task();
+        fill_the_boxes(heap);
+        auto const run_quiet_paths = [&inner, &heap](std::uint32_t count) noexcept {
+            for (std::uint32_t path = 0; path < count; ++path)
+                heap.run_flushed_slow_path();
+            CRUCIBLE_TEST_ASSERT(inner, heap.count_waiting_boxes() == alloc::kBoxesOfHeap);
+        };
+        // One box comes back at a time, so the boxes are never empty.
+        for (std::size_t look = 0; look < 6; ++look) {
+            run_quiet_paths(alloc::kPathsToAnAnswer / 2);
+            TestPurger::serve_boxes();
+            CRUCIBLE_TEST_ASSERT(inner, heap.count_waiting_boxes() == alloc::kBoxesOfHeap - 1);
+        }
+        run_quiet_paths(alloc::kPathsToAnAnswer);
+        std::size_t left = runs.count_left();
+        std::size_t most = 0;
+        std::size_t paths = 0;
+        // Each slice gives the runs of one box or of one slice with own calls, and six slices more find that out.
+        std::size_t const enough = (left / alloc::kPageSlice.runs + 6) * alloc::kPageSliceGap;
+        while (left != 0 && paths < enough) {
+            heap.run_flushed_slow_path();
+            std::size_t const after = runs.count_left();
+            most = core::max(most, left - after);
+            left = after;
+            ++paths;
+            // One slice reads the last answer, a later one finds that the wait is too long, and the next one takes
+            // the boxes back.  The heap fills none of them again.
+            CRUCIBLE_TEST_ASSERT(inner, paths <= 2 * alloc::kPageSliceGap || heap.count_waiting_boxes() == 0);
+        }
+        CRUCIBLE_TEST_ASSERT(inner, left == 0 && most == alloc::kPageSlice.runs && !heap.has_open_box());
+        CRUCIBLE_TEST_ASSERT(inner, TestPurger::serve_boxes() == alloc::BoxService::found_none);
+        TestPurger::close_boxes();
+        runs.end();
+    });
+    pass(test, "  heap_with_no_answer_makes_its_own_calls: PASSED\n");
+}
+
+// The takes of each page of a box end its runs, so the purger finds nothing in it.
+void takes_of_each_page_empty_the_box(TestRunnerCtx const& test) {
+    if (!has_large_slices()) return;
+    run_with_notes([](TestHeap& heap, Notes& notes) noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        settle_beside_a_purger(heap);
+        bring_into_the_box(heap, notes, page_class_of_test(), alloc::kPagesPerUnit);
+        core::FixedArray<alloc::AddressWord, alloc::kPagesPerUnit> blocks{};
+        for (core::Index<alloc::kPagesPerUnit> const index : core::IndexRange<alloc::kPagesPerUnit>{})
+            blocks.set(index, heap.take(page_class_of_test()));
+        CRUCIBLE_TEST_ASSERT(inner, !heap.has_open_box());
+        CRUCIBLE_TEST_ASSERT(inner, TestPurger::serve_boxes() == alloc::BoxService::found_none);
+        for (alloc::AddressWord const block : blocks)
+            heap.release(page_class_of_test(), block);
+        TestPurger::close_boxes();
+    });
+    pass(test, "  takes_of_each_page_empty_the_box: PASSED\n");
+}
+
+// The same for the runs of both boxes.  A page of the second box that stayed in it would lose its bytes at the
+// next call.
+void takes_of_each_page_empty_both_boxes(TestRunnerCtx const& test) {
+    if (!has_large_slices()) return;
+    run_with_notes([](TestHeap& heap, Notes& notes) noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        settle_beside_a_purger(heap);
+        PageRuns runs{heap, notes, RunPlaces::runs_of_the_boxes};
+        fill_the_boxes(heap);
+        CRUCIBLE_TEST_ASSERT(inner, heap.count_waiting_boxes() == alloc::kBoxesOfHeap);
+        // The heap gives its lowest free pages first, so these takes get each page of the runs.
+        constexpr std::size_t kTakes = count_blocks_of(RunPlaces::runs_of_the_boxes);
+        core::FixedArray<alloc::AddressWord, kTakes> blocks{};
+        for (core::Index<kTakes> const index : core::IndexRange<kTakes>{}) {
+            blocks.set(index, heap.take(page_class_of_test()));
+            heap.write(page_class_of_test(), blocks.at(index), stamp_of(index.raw()));
+        }
+        CRUCIBLE_TEST_ASSERT(inner, !heap.has_open_box());
+        CRUCIBLE_TEST_ASSERT(inner, TestPurger::serve_boxes() == alloc::BoxService::found_none);
+        for (core::Index<kTakes> const index : core::IndexRange<kTakes>{}) {
+            CRUCIBLE_TEST_ASSERT(inner, heap.holds(page_class_of_test(), blocks.at(index), stamp_of(index.raw())));
+            heap.release(page_class_of_test(), blocks.at(index));
+        }
+        TestPurger::close_boxes();
+        runs.end();
+    });
+    pass(test, "  takes_of_each_page_empty_both_boxes: PASSED\n");
+}
+
+// A take of a page of the box keeps its bytes over the call of the purger, and the call gives each other
+// page back.  When the call came first, the take finds the page clean.
+void take_settles_the_box(TestRunnerCtx const& test) {
+    if (!has_large_slices()) return;
+    run_with_notes([](TestHeap& heap, Notes& notes) noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        for (alloc::SizeClass const size_class : class_of_each_kind()) {
+            for (bool const is_served : core::FixedArray<bool, 2>{false, true}) {
+                settle_beside_a_purger(heap);
+                std::size_t const count = 2 * std::size_t{alloc::bin_capacity(size_class)} + kFewestBlocks;
+                bring_into_the_box(heap, notes, size_class, count);
+                alloc::AddressWord const last = notes.blocks.at(block_at(count - 1));
+                if (is_served) {
+                    TestPurger::serve_boxes();
+                    CRUCIBLE_TEST_ASSERT(inner, frames_agree(notes.uses, false));
+                }
+                alloc::AddressWord const block = heap.take(size_class);
+                CRUCIBLE_TEST_ASSERT(inner, has_frame_at(block) != is_served);
+                heap.write(size_class, block, stamp_of(count));
+                TestPurger::serve_boxes();
+                CRUCIBLE_TEST_ASSERT(inner, heap.holds(size_class, block, stamp_of(count)) && !has_frame_at(last));
+                heap.release(size_class, block);
+            }
+        }
+        TestPurger::close_boxes();
+    });
+    pass(test, "  take_settles_the_box: PASSED\n");
+}
+
+// A page that left the box for a take waits one step after its next release, and it goes back in the step
+// after that.  So the take leaves no mark on it, neither the one of its wait nor the one of the call that gave
+// it back.  The takes of a class with slabs fill a whole slab, which leaves the slab heap of its class then.
+// With a live block and a free slot, the slab goes neither empty nor full, so its record keeps the marks.
+void used_page_of_the_box_waits_one_more_step(TestRunnerCtx const& test) {
+    if (!has_large_slices()) return;
+    run_with_notes([](TestHeap& heap, Notes& notes) noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        auto const run = [&heap, &notes, &inner](alloc::SizeClass size_class, std::size_t count,
+                                                 bool is_served) noexcept {
+            bring_into_the_box(heap, notes, size_class, count);
+            alloc::AddressWord const first = notes.blocks.at(block_at(0));
+            if (is_served) TestPurger::serve_boxes();
+            take_write_and_release(heap, notes, size_class, count);
+            CRUCIBLE_TEST_ASSERT(inner, notes.blocks.at(block_at(0)) == first);
+            TestPurger::serve_boxes();
+            heap.step();
+            CRUCIBLE_TEST_ASSERT(inner, frames_agree(notes.uses, true));
+            heap.step();
+            CRUCIBLE_TEST_ASSERT(inner, frames_agree(notes.uses, false));
+        };
+        for (alloc::SizeClass const size_class : class_of_each_kind()) {
+            std::size_t const count =
+                size_class.value().raw() <= alloc::kLastMediumClass ? alloc::slab_slots(size_class) : kFewestBlocks;
+            for (bool const is_served : core::FixedArray<bool, 2>{false, true}) {
+                settle_beside_a_purger(heap);
+                run(size_class, count, is_served);
+                settle_beside_a_purger(heap);
+                alloc::AddressWord const live = heap.take(size_class);
+                run(size_class, count - 2, is_served);
+                heap.release(size_class, live);
+            }
+        }
+        TestPurger::close_boxes();
+    });
+    pass(test, "  used_page_of_the_box_waits_one_more_step: PASSED\n");
+}
+
+// One slice beside a purger fills each box with at most the pages of one call of the purger.  A take can wait
+// for that whole call, and for no more.
+void box_holds_the_pages_of_one_call(TestRunnerCtx const& test) {
+    if (!has_large_slices()) return;
+    run_with_notes([](TestHeap& heap, Notes& notes) noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        constexpr std::size_t kFullBoxes = alloc::kBoxesOfHeap;
+        settle_beside_a_purger(heap);
+        bring_into_the_box(heap, notes, class_of(alloc::kSizeClassCount),
+                           kFullBoxes * kMostPagesOfSlice / alloc::kPagesPerChunk);
+        for (alloc::BoxPlace const place : core::IndexRange<alloc::kBoxesOfHeap>{}) {
+            std::size_t const pages = heap.with_run_box(
+                [](alloc::RunBox const& box) noexcept {
+                    std::size_t sum = 0;
+                    for (alloc::BoxedRun const& run : box.runs())
+                        sum += run.count();
+                    return sum;
+                },
+                place);
+            CRUCIBLE_TEST_ASSERT(inner, pages == kMostPagesOfSlice);
+        }
+        for (std::size_t call = 1; call <= kFullBoxes; ++call) {
+            CRUCIBLE_TEST_ASSERT(
+                inner, TestPurger::serve_boxes()
+                           == (call == kFullBoxes ? alloc::BoxService::served_each : alloc::BoxService::has_rest));
+            CRUCIBLE_TEST_ASSERT(inner, count_used_frames(notes.uses) == (kFullBoxes - call) * kMostPagesOfSlice);
+        }
+        TestPurger::close_boxes();
+    });
+    pass(test, "  box_holds_the_pages_of_one_call: PASSED\n");
+}
+
+// Before a tick gives a chunk of the box to the source, the heap makes the call for the box itself.  So no
+// page of the chunk waits for the purge of a dirty chunk, and a later look of the purger drops no byte of its
+// next owner.
+void chunk_leaves_the_box_before_the_heap(TestRunnerCtx const& test) {
+    if (!has_large_slices()) return;
+    run_with_notes([](TestHeap& heap, Notes& notes) noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        alloc::SizeClass const whole_chunk = class_of(alloc::kSizeClassCount);
+        constexpr std::size_t kChunks = alloc::kPageSlice.pages / alloc::kPagesPerChunk;
+        settle_beside_a_purger(heap);
+        bring_chunks_into_the_boxes(heap, notes, kChunks);
+        CRUCIBLE_TEST_ASSERT(inner, heap.count_waiting_boxes() == 1);
+        heap.run_to_the_next_tick();
+        CRUCIBLE_TEST_ASSERT(inner, heap.count_empty_chunks() <= alloc::kLeastKeptChunks);
+        CRUCIBLE_TEST_ASSERT(inner, !heap.has_open_box() && count_used_frames(notes.uses) == 0);
+        for (std::size_t index = 0; index < kChunks; ++index) {
+            notes.blocks.set(block_at(index), heap.take(whole_chunk));
+            heap.write(whole_chunk, notes.blocks.at(block_at(index)), stamp_of(index));
+        }
+        CRUCIBLE_TEST_ASSERT(inner, TestPurger::serve_boxes() == alloc::BoxService::found_none);
+        for (std::size_t index = 0; index < kChunks; ++index) {
+            CRUCIBLE_TEST_ASSERT(inner, heap.holds(whole_chunk, notes.blocks.at(block_at(index)), stamp_of(index)));
+            heap.release(whole_chunk, notes.blocks.at(block_at(index)));
+        }
+        TestPurger::close_boxes();
+    });
+    pass(test, "  chunk_leaves_the_box_before_the_heap: PASSED\n");
+}
+
+// One tick lets the chunks of both boxes go.  The heap makes the call for one box, and the pages of the
+// other leave with their chunks.  So a later look of the purger drops no byte of the next owner of a chunk.
+void one_tick_lets_the_chunks_of_some_boxes_go(TestRunnerCtx const& test) {
+    if (!has_large_slices()) return;
+    run_with_notes([](TestHeap& heap, Notes& notes) noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        alloc::SizeClass const whole_chunk = class_of(alloc::kSizeClassCount);
+        constexpr std::size_t kBoxes = alloc::kBoxesOfHeap;
+        constexpr std::size_t kChunks = kBoxes * kMostPagesOfSlice / alloc::kPagesPerChunk;
+        settle_beside_a_purger(heap);
+        bring_chunks_into_the_boxes(heap, notes, kChunks);
+        CRUCIBLE_TEST_ASSERT(inner, heap.count_waiting_boxes() == kBoxes);
+        heap.run_to_the_next_tick();
+        CRUCIBLE_TEST_ASSERT(inner, heap.count_empty_chunks() <= alloc::kLeastKeptChunks);
+        CRUCIBLE_TEST_ASSERT(inner, count_used_frames(notes.uses) == (kBoxes - 1) * kMostPagesOfSlice);
+        for (std::size_t index = 0; index < kChunks; ++index) {
+            notes.blocks.set(block_at(index), heap.take(whole_chunk));
+            heap.write(whole_chunk, notes.blocks.at(block_at(index)), stamp_of(index));
+        }
+        TestPurger::serve_each_box();
+        for (std::size_t index = 0; index < kChunks; ++index) {
+            CRUCIBLE_TEST_ASSERT(inner, heap.holds(whole_chunk, notes.blocks.at(block_at(index)), stamp_of(index)));
+            heap.release(whole_chunk, notes.blocks.at(block_at(index)));
+        }
+        TestPurger::close_boxes();
+    });
+    pass(test, "  one_tick_lets_the_chunks_of_some_boxes_go: PASSED\n");
+}
+
+// A heap with a surplus for its next tick.  Its first box holds whole chunks that the tick lets go, and its
+// second one some pages behind them, which are in the uses of the notes.
+class SurplusInABox final {
+public:
+    SurplusInABox(TestHeap& heap, Notes& notes) noexcept : heap_{heap}, notes_{notes} {
+        alloc::SizeClass const whole_chunk = class_of(alloc::kSizeClassCount);
+        alloc::SizeClass const page_class = page_class_of_test();
+        constexpr std::size_t kChunks = kMostPagesOfSlice / alloc::kPagesPerChunk;
+        settle_beside_a_purger(heap);
+        core::FixedArray<alloc::AddressWord, kChunks> chunks{};
+        std::uint64_t highest = 0;
+        for (core::Index<kChunks> const index : core::IndexRange<kChunks>{}) {
+            chunks.set(index, heap.take(whole_chunk));
+            heap.write(whole_chunk, chunks.at(index), stamp_of(index.raw()));
+            highest = core::max(highest, TestHeap::offset_of(chunks.at(index)));
+        }
+        // The pages behind the chunks: each second one goes back.  The ones before them stay live.
+        notes.uses.count = 0;
+        for (std::size_t behind = 0; behind < 2 * alloc::kRunsOfBox; ++taken_) {
+            alloc::AddressWord const block = heap.take(page_class);
+            heap.write(page_class, block, stamp_of(taken_));
+            bool const is_free = TestHeap::offset_of(block) > highest && behind++ % 2 != 0;
+            notes.blocks.set(block_at(taken_), block);
+            notes.stamps.set(block_at(taken_), is_free ? std::uint8_t{0} : stamp_of(taken_));
+            if (is_free) notes.uses.mark(TestHeap::offset_of(block), kPageBytes, false);
+        }
+        settle_before_a_tick(heap);
+        for (alloc::AddressWord const block : chunks)
+            heap.release(whole_chunk, block);
+        release_(true);
+        fill_the_boxes(heap);
+        CRUCIBLE_TEST_ASSERT(test_ctx(), heap.count_waiting_boxes() == 2);
+        ticks_ = heap.count_ticks();
+    }
+
+    // Brings the heap of the thread to its last slow path before the tick.
+    static void run_up_to_the_tick(TestHeap& heap) noexcept {
+        while ((heap.count_slow_paths() + 1) % alloc::kHeapTickPeriod != 0)
+            heap.run_flushed_slow_path();
+        CRUCIBLE_TEST_ASSERT(test_ctx(), heap.count_waiting_boxes() == 2);
+    }
+    // The slow path of the tick is a take of a page behind the chunks, which lies in the second box.  It gives
+    // the block.
+    [[nodiscard]] static alloc::AddressWord take_at_the_tick(TestHeap& heap) noexcept {
+        std::uint64_t const before = heap.count_ticks();
+        heap.flush();
+        alloc::AddressWord const block = heap.take(page_class_of_test());
+        CRUCIBLE_TEST_ASSERT(test_ctx(), heap.count_ticks() == before + 1);
+        return block;
+    }
+    [[nodiscard]] bool had_the_tick() const noexcept { return heap_.count_ticks() == ticks_ + 1; }
+    // Gives the live blocks back.
+    void end() noexcept { release_(false); }
+
+private:
+    void release_(bool frees) noexcept {
+        for (std::size_t index = 0; index < taken_; ++index)
+            if ((notes_.stamps.at(block_at(index)) == 0) == frees)
+                heap_.release(page_class_of_test(), notes_.blocks.at(block_at(index)));
+        heap_.flush();
+    }
+
+    TestHeap& heap_;
+    Notes& notes_;
+    std::size_t taken_ = 0;
+    std::uint64_t ticks_ = 0;
+};
+
+// One slow path makes one call of the kernel, or it waits for one.  A tick that lets a chunk of a box go makes
+// the call for that box.  So its event runs no slice, and the pages of the next box keep their frames up to the
+// next slice.  The heap keeps that box, so no purger can take it in between.
+void tick_with_a_call_runs_no_slice(TestRunnerCtx const& test) {
+    if (!has_large_slices()) return;
+    for (bool const has_purger : core::FixedArray<bool, 2>{false, true}) {
+        run_with_notes([has_purger](TestHeap& heap, Notes& notes) noexcept {
+            TestRunnerCtx const inner = test_ctx();
+            SurplusInABox boxes{heap, notes};
+            SurplusInABox::run_up_to_the_tick(heap);
+            CRUCIBLE_TEST_ASSERT(inner, frames_agree(notes.uses, true));
+            if (!has_purger) TestPurger::close_boxes();
+            heap.run_flushed_slow_path();
+            CRUCIBLE_TEST_ASSERT(inner, boxes.had_the_tick() && heap.count_waiting_boxes() == 0);
+            if (has_purger) CRUCIBLE_TEST_ASSERT(inner, TestPurger::serve_boxes() == alloc::BoxService::found_none);
+            CRUCIBLE_TEST_ASSERT(inner, frames_agree(notes.uses, true));
+            heap.run_slow_paths(2 * alloc::kPageSliceGap);
+            TestPurger::serve_boxes();
+            CRUCIBLE_TEST_ASSERT(inner, frames_agree(notes.uses, false));
+            boxes.end();
+            TestPurger::close_boxes();
+        });
+    }
+    pass(test, "  tick_with_a_call_runs_no_slice: PASSED\n");
+}
+
+// After a tick with its own call, the take of the same slow path needs a page of the second box.  It offers the
+// rest of that box to nobody, because a later take of this slow path would then wait for a call of the purger.
+void take_after_a_tick_with_a_call_offers_no_box(TestRunnerCtx const& test) {
+    if (!has_large_slices()) return;
+    run_with_notes([](TestHeap& heap, Notes& notes) noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        SurplusInABox boxes{heap, notes};
+        SurplusInABox::run_up_to_the_tick(heap);
+        alloc::AddressWord const block = SurplusInABox::take_at_the_tick(heap);
+        CRUCIBLE_TEST_ASSERT(inner, heap.has_open_box() && heap.count_waiting_boxes() == 0);
+        CRUCIBLE_TEST_ASSERT(inner, has_frame_at(block));
+        // The next slice offers it.
+        heap.run_slow_paths(2 * alloc::kPageSliceGap);
+        CRUCIBLE_TEST_ASSERT(inner, heap.count_waiting_boxes() == 1);
+        heap.release(page_class_of_test(), block);
+        boxes.end();
+        TestPurger::close_boxes();
+    });
+    pass(test, "  take_after_a_tick_with_a_call_offers_no_box: PASSED\n");
+}
+
+// A thread that sleeps after a task keeps no page in a box that came back.  The tick took both boxes, and the
+// task boundary offers the second one again, so the purger gives its pages back while the thread sleeps.
+void task_boundary_offers_a_box_that_came_back(TestRunnerCtx const& test) {
+    if (!has_large_slices()) return;
+    run_with_notes([](TestHeap& heap, Notes& notes) noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        SurplusInABox boxes{heap, notes};
+        SurplusInABox::run_up_to_the_tick(heap);
+        heap.run_flushed_slow_path();
+        CRUCIBLE_TEST_ASSERT(inner, boxes.had_the_tick() && heap.count_waiting_boxes() == 0);
+        TestHeap::end_task();
+        TestPurger::serve_each_box();
+        CRUCIBLE_TEST_ASSERT(inner, frames_agree(notes.uses, false));
+        boxes.end();
+        TestPurger::close_boxes();
+    });
+    pass(test, "  task_boundary_offers_a_box_that_came_back: PASSED\n");
+}
+
+// The pages of the run that a take cut out of the middle of a box go back on both sides.  The run of the box
+// is one free chunk behind a live block of 5 units, and a block of 8 units starts at the unit 8 of it.  With
+// 47 more runs the box has no room for the part behind the cut, and that part goes back in the next step.
+void take_out_of_the_middle_leaves_both_parts(TestRunnerCtx const& test) {
+    if (!has_large_slices()) return;
+    for (std::size_t const others : core::FixedArray<std::size_t, 2>{0, alloc::kRunsOfBox - 1}) {
+        run_with_notes([others](TestHeap& heap, Notes& notes) noexcept {
+            TestRunnerCtx const inner = test_ctx();
+            alloc::SizeClass const whole_chunk = class_of(alloc::kSizeClassCount);
+            alloc::SizeClass const five_units = class_of(alloc::kLastMediumClass + 1);
+            alloc::SizeClass const eight_units = class_of(alloc::kLastMediumClass + 4);
+            alloc::SizeClass const page_class = page_class_of_test();
+            CRUCIBLE_TEST_ASSERT(inner,
+                                 alloc::large_run_units(five_units) == 5 && alloc::large_run_units(eight_units) == 8);
+            settle_beside_a_purger(heap);
+            for (std::size_t index = 0; index < 2 * others; ++index) {
+                notes.blocks.set(block_at(index), heap.take(page_class));
+                heap.write(page_class, notes.blocks.at(block_at(index)), stamp_of(index));
+            }
+            alloc::AddressWord const chunk = heap.take(whole_chunk);
+            heap.write(whole_chunk, chunk, stamp_of(0));
+            heap.release(whole_chunk, chunk);
+            heap.flush();
+            alloc::AddressWord const live = heap.take(five_units);
+            heap.write(five_units, live, stamp_of(1));
+            heap.flush();
+            for (std::size_t index = 0; index < 2 * others; index += 2)
+                heap.release(page_class, notes.blocks.at(block_at(index)));
+            heap.flush();
+            heap.step();
+            TestPurger::flip();
+            TestHeap::end_task();
+            std::size_t const runs =
+                heap.with_run_box([](alloc::RunBox const& box) noexcept { return box.runs().size(); });
+            CRUCIBLE_TEST_ASSERT(inner, live == chunk && runs == others + 1);
+            alloc::AddressWord const block = heap.take(eight_units);
+            heap.write(eight_units, block, stamp_of(2));
+            std::uint64_t const first = TestHeap::offset_of(chunk);
+            std::uint64_t const unit = alloc::kPagesPerUnit * kPageBytes;
+            CRUCIBLE_TEST_ASSERT(inner, TestHeap::offset_of(block) == first + 8 * unit);
+            auto const has_frame_of_unit = [first, unit](std::uint64_t rank) noexcept {
+                std::uint64_t const offset = first + rank * unit;
+                return ChunkFrames{offset >> alloc::kChunkShift}.has_frame(
+                    alloc::ChunkPageIndex::mask(offset >> alloc::kPageShift));
+            };
+            TestPurger::serve_boxes();
+            CRUCIBLE_TEST_ASSERT(inner, !has_frame_of_unit(5) && has_frame_of_unit(31) == (others != 0));
+            // No slow path comes in between, because a give into the chunk would send the next step there too.
+            TestPurger::flip();
+            TestHeap::end_task();
+            TestPurger::serve_boxes();
+            CRUCIBLE_TEST_ASSERT(inner, !has_frame_of_unit(31));
+            CRUCIBLE_TEST_ASSERT(inner, heap.holds(five_units, live, stamp_of(1)));
+            CRUCIBLE_TEST_ASSERT(inner, heap.holds(eight_units, block, stamp_of(2)));
+            heap.release(five_units, live);
+            heap.release(eight_units, block);
+            for (std::size_t index = 1; index < 2 * others; index += 2)
+                heap.release(page_class, notes.blocks.at(block_at(index)));
+            TestPurger::close_boxes();
+        });
+    }
+    pass(test, "  take_out_of_the_middle_leaves_both_parts: PASSED\n");
+}
+
+// A purger that ends leaves the full box to its heap.  The next slice makes the call for it, and each
+// later slice makes its own, so no slow path makes two calls.
+void heap_serves_the_box_of_an_ended_purger(TestRunnerCtx const& test) {
+    if (!has_large_slices()) return;
+    run_with_notes([](TestHeap& heap, Notes& notes) noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        // The step of the second case has more runs behind its full boxes.
+        core::FixedArray<RunPlaces, 2> const cases{RunPlaces::each_second_page, RunPlaces::more_than_the_boxes};
+        for (RunPlaces const places : cases) {
+            settle_beside_a_purger(heap);
+            PageRuns runs{heap, notes, places};
+            fill_the_boxes(heap);
+            CRUCIBLE_TEST_ASSERT(inner, heap.has_open_box() && runs.has_each_frame());
+            TestPurger::close_boxes();
+            CRUCIBLE_TEST_ASSERT(inner, runs.has_each_frame());
+            CRUCIBLE_TEST_ASSERT(inner, runs.most_of_a_slice() == alloc::kPageSlice.runs && runs.count_left() == 0);
+            runs.end();
+        }
+        // With no purger, the first slice of a step makes its call and fills no box.
+        heap.settle_slow();
+        PageRuns runs{heap, notes, RunPlaces::each_second_page};
+        std::size_t const made = runs.count_left();
+        fill_the_boxes(heap);
+        CRUCIBLE_TEST_ASSERT(inner, runs.count_left() < made && !heap.has_open_box());
+        runs.end();
+    });
+    pass(test, "  heap_serves_the_box_of_an_ended_purger: PASSED\n");
+}
+
+// The end of a thread leaves no page in a box.  The next owner of the heap fills the box again, also
+// when the purger did not look at it in between.
+void end_of_a_thread_empties_the_box(TestRunnerCtx const& test) {
+    if (!has_large_slices()) return;
+    for (bool const has_look : core::FixedArray<bool, 2>{false, true}) {
+        core::Atomic<std::size_t> made{0};
+        run_two_owners(
+            [&made](TestHeap& heap, Notes& notes) noexcept {
+                settle_beside_a_purger(heap);
+                PageRuns const runs{heap, notes, RunPlaces::each_second_page};
+                heap.step();
+                made.store_release(runs.count_left());
+                TestPurger::flip();
+                TestHeap::end_task();
+                CRUCIBLE_TEST_ASSERT(test_ctx(), heap.has_open_box() && runs.has_each_frame());
+            },
+            [&made, has_look](TestHeap& heap, Notes& notes) noexcept {
+                TestRunnerCtx const inner = test_ctx();
+                PageRuns runs{heap, notes};
+                CRUCIBLE_TEST_ASSERT(inner, !heap.has_open_box());
+                // The runs of both boxes went back, and then the ones of one slice.
+                constexpr std::size_t kLeast = alloc::kBoxesOfHeap * alloc::kRunsOfBox + alloc::kPageSlice.runs / 2;
+                CRUCIBLE_TEST_ASSERT(inner, made.load_acquire() - runs.count_left() > kLeast);
+                runs.end();
+                if (has_look) CRUCIBLE_TEST_ASSERT(inner, TestPurger::serve_boxes() == alloc::BoxService::found_none);
+                TestPurger::flip();
+                heap.settle();
+                heap.flush();
+                heap.step();
+                heap.step();
+                bring_into_the_box(heap, notes, page_class_of_test(), alloc::kPagesPerUnit);
+                CRUCIBLE_TEST_ASSERT(inner, TestPurger::serve_boxes() == alloc::BoxService::served_each);
+                CRUCIBLE_TEST_ASSERT(inner, frames_agree(notes.uses, false));
+                TestPurger::close_boxes();
+            });
+    }
+    pass(test, "  end_of_a_thread_empties_the_box: PASSED\n");
+}
+
+// Runs the body of a thread with a heap and the notes in a child process, which reads its page map.
+template <class Body>
+void run_in_child(TestRunnerCtx const& test, Body const& body) noexcept {
+    auto const run = [&test, &body](::fixy::process::ForkedChild const& forked) noexcept {
+        ::fixy::process::permit_own_page_map(test, forked);
+        run_with_notes(body);
+    };
+    ::fixy::process::Child child = ::fixy::process::spawn_child(test, run).expect("the test starts a child");
+    ::fixy::process::ChildReport const report =
+        ::fixy::process::wait(std::move(child)).expect("the test waits for its child");
+    if (!report.is_exit_with(0)) core::report(core::Sink::Err, "{}\n", report.output());
+    CRUCIBLE_TEST_ASSERT(test, report.is_exit_with(0));
+}
+
+// A take of a page in a call that runs waits for its end.  The test plays the purger, which holds the call
+// open for longer than the spin of the wait.  The chain still names the box, so the case is a child.
+void take_waits_for_the_end_of_a_call(TestRunnerCtx const& test) {
+    if (!has_large_slices()) return;
+    run_in_child(test, [](TestHeap& heap, Notes& notes) noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        settle_beside_a_purger(heap);
+        bring_into_the_box(heap, notes, page_class_of_test(), alloc::kPagesPerUnit);
+        alloc::AddressWord const box = heap.start_box_call();
+        core::Atomic<bool> has_ended{false};
+        ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+        auto const joined = ::fixy::thread::run_beside(
+            bg, ::fixy::thread::ThreadOptions{},
+            [box, &has_ended]() noexcept {
+                for (std::uint32_t turn = 0; turn < 200000; ++turn)
+                    CRUCIBLE_SPIN_PAUSE;
+                has_ended.store_release(true);
+                RawHeap::end_box_call(::foundation::effects::testing::test(), box);
+            },
+            [&has_ended]() noexcept {
+                // The heap of this thread, which the case holds already.
+                TestHeap own{};
+                static_cast<void>(own.take(page_class_of_test()));
+                CRUCIBLE_TEST_ASSERT(test_ctx(), has_ended.load_acquire());
+            });
+        CRUCIBLE_TEST_ASSERT(inner, joined.is_ok() && !heap.has_open_box());
+    });
+    pass(test, "  take_waits_for_the_end_of_a_call: PASSED\n");
+}
+
+// A heap that makes its own calls makes none while a call of the purger holds one of its boxes, because a take
+// of the same slow path could wait for that call too.  After the end of the call, it goes on.  The case is a
+// child, as the one before it.
+void heap_makes_no_call_beside_the_call_of_its_box(TestRunnerCtx const& test) {
+    if (!has_large_slices()) return;
+    run_in_child(test, [](TestHeap& heap, Notes& notes) noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        settle_beside_a_purger(heap);
+        PageRuns const runs{heap, notes, RunPlaces::more_than_the_boxes};
+        fill_the_boxes(heap);
+        alloc::AddressWord const box = heap.start_box_call();
+        std::size_t const left = runs.count_left();
+        for (std::uint32_t path = 0; path < 2 * alloc::kPathsToAnAnswer; ++path)
+            heap.run_flushed_slow_path();
+        // The other box came back, and the heap offers it to nobody.
+        CRUCIBLE_TEST_ASSERT(inner, heap.count_waiting_boxes() == 1 && runs.count_left() == left);
+        RawHeap::end_box_call(::foundation::effects::testing::test(), box);
+        for (std::uint32_t path = 0; path < alloc::kPageSliceGap; ++path)
+            heap.run_flushed_slow_path();
+        CRUCIBLE_TEST_ASSERT(inner, !heap.has_open_box() && runs.count_left() == left - alloc::kRunsOfBox);
+    });
+    pass(test, "  heap_makes_no_call_beside_the_call_of_its_box: PASSED\n");
+}
+
+// The same as take_after_a_tick_with_a_call_offers_no_box, but the purger has the chunks of the tick in a call,
+// so the tick waits for the end of that call.  The case is a child, as the one before it.
+void take_after_a_tick_that_waits_offers_no_box(TestRunnerCtx const& test) {
+    if (!has_large_slices()) return;
+    run_in_child(test, [](TestHeap& heap, Notes& notes) noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        SurplusInABox const boxes{heap, notes};
+        alloc::AddressWord const box = heap.address_of_box(kFirstBox);
+        core::Atomic<bool> has_started{false};
+        ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+        auto const joined = ::fixy::thread::run_beside(
+            bg, ::fixy::thread::ThreadOptions{},
+            [box, &has_started]() noexcept {
+                while (!has_started.load_acquire())
+                    CRUCIBLE_SPIN_PAUSE;
+                for (std::uint32_t turn = 0; turn < 200000; ++turn)
+                    CRUCIBLE_SPIN_PAUSE;
+                RawHeap::end_box_call(::foundation::effects::testing::test(), box);
+            },
+            [box, &has_started]() noexcept {
+                TestHeap own{};
+                SurplusInABox::run_up_to_the_tick(own);
+                RawHeap::start_box_call(::foundation::effects::testing::test(), box);
+                has_started.store_release(true);
+                static_cast<void>(SurplusInABox::take_at_the_tick(own));
+                CRUCIBLE_TEST_ASSERT(test_ctx(), own.has_open_box() && own.count_waiting_boxes() == 0);
+            });
+        CRUCIBLE_TEST_ASSERT(inner, joined.is_ok() && boxes.had_the_tick());
+    });
+    pass(test, "  take_after_a_tick_that_waits_offers_no_box: PASSED\n");
+}
+
+// A thread that waits for a call takes the other box back before it waits, and it offers none of them up to its
+// next slice.  So the same slow path cannot wait for a second call.  The take needs the last run of the first
+// box, which is in the call, and in one form also the first run of the second box.  A later take of the slow
+// path needs one more page of the second box.  The case is a child, as the one before it.
+void one_wait_brings_each_box_back(TestRunnerCtx const& test, bool needs_both) {
+    if (!has_large_slices()) return;
+    run_in_child(test, [needs_both](TestHeap& heap, Notes& notes) noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        settle_beside_a_purger(heap);
+        PageRuns const runs{heap, notes, RunPlaces::more_than_the_boxes};
+        fill_the_boxes(heap);
+        CRUCIBLE_TEST_ASSERT(inner, heap.count_waiting_boxes() == alloc::kBoxesOfHeap && runs.has_each_frame());
+        auto const last_run = [](alloc::RunBox const& box) noexcept {
+            alloc::BoxedRun last{};
+            for (alloc::BoxedRun const& run : box.runs())
+                last = run;
+            return last;
+        };
+        auto const first_run = [](alloc::RunBox const& box) noexcept {
+            for (alloc::BoxedRun const& run : box.runs())
+                return run;
+            return alloc::BoxedRun{};
+        };
+        alloc::PageSpan const front = TestHeap::span_of(heap.with_run_box(last_run));
+        alloc::PageSpan const back = TestHeap::span_of(heap.with_run_box(first_run, kLastBox));
+        CRUCIBLE_TEST_ASSERT(inner, front.chunk == back.chunk);
+        alloc::PageSpan const take{
+            .chunk = front.chunk, .first = front.first, .last = needs_both ? back.last : front.last};
+        alloc::AddressWord const other = heap.address_of_box(kLastBox);
+        alloc::AddressWord const box = heap.start_box_call();
+        ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+        auto const joined = ::fixy::thread::run_beside(
+            bg, ::fixy::thread::ThreadOptions{},
+            [box, other]() noexcept {
+                // The call ends only after the thread took the second box back.
+                bool is_back = false;
+                for (std::uint32_t turn = 0; turn < 100000000 && !is_back; ++turn) {
+                    is_back = RawHeap::is_box_cancelled(::foundation::effects::testing::test(), other);
+                    CRUCIBLE_SPIN_PAUSE;
+                }
+                CRUCIBLE_TEST_ASSERT(test_ctx(), is_back);
+                RawHeap::end_box_call(::foundation::effects::testing::test(), box);
+            },
+            [take, first_run]() noexcept {
+                TestHeap own{};
+                own.settle_boxes(take);
+                CRUCIBLE_TEST_ASSERT(test_ctx(), own.count_waiting_boxes() == 0 && own.has_open_box());
+                own.settle_boxes(TestHeap::span_of(own.with_run_box(first_run, kLastBox)));
+                CRUCIBLE_TEST_ASSERT(test_ctx(), own.count_waiting_boxes() == 0 && own.has_open_box());
+            });
+        CRUCIBLE_TEST_ASSERT(inner, joined.is_ok());
+    });
+    pass(test, "  one_wait_brings_each_box_back: PASSED\n");
+}
+
+// A child of a fork has no purger of its parent.  Whatever turn the box had, the child waits for no call,
+// it gives the pages back itself, and a purger of the child then serves its box.  A child with no hook
+// repairs at its next slow path.
+void child_of_a_fork_serves_its_box(TestRunnerCtx const& test) {
+    if (!has_large_slices()) return;
+    core::FixedArray<alloc::BoxTurn, 4> const turns{alloc::BoxTurn::full, alloc::BoxTurn::read, alloc::BoxTurn::busy,
+                                                    alloc::BoxTurn::done};
+    for (alloc::BoxTurn const turn : turns) {
+        run_in_child(test, [turn](TestHeap& heap, Notes& notes) noexcept {
+            TestRunnerCtx const inner = test_ctx();
+            settle_beside_a_purger(heap);
+            constexpr std::size_t kCount = 4 * std::size_t{alloc::kPagesPerUnit};
+            bring_into_the_box(heap, notes, page_class_of_test(), kCount);
+            heap.with_run_box([turn](alloc::RunBox& box) noexcept {
+                if (turn != alloc::BoxTurn::full) static_cast<void>(box.state().start_read());
+                if (turn == alloc::BoxTurn::busy || turn == alloc::BoxTurn::done) box.state().start_call();
+                if (turn == alloc::BoxTurn::done) box.state().end_call();
+            });
+            RootTesting::wipe_canary(::foundation::effects::testing::test());
+            // A purger of the child touches no box of the parent before the repair.
+            CRUCIBLE_TEST_ASSERT(inner, TestPurger::serve_boxes() == alloc::BoxService::found_none);
+            alloc::AddressWord const block = heap.take(page_class_of_test());
+            heap.write(page_class_of_test(), block, stamp_of(kCount));
+            heap.run_slow_paths(2 * alloc::kPageSliceGap);
+            CRUCIBLE_TEST_ASSERT(inner, !heap.has_open_box());
+            CRUCIBLE_TEST_ASSERT(inner, heap.holds(page_class_of_test(), block, stamp_of(kCount)));
+            CRUCIBLE_TEST_ASSERT(inner, !has_frame_at(notes.blocks.at(block_at(kCount - 1))));
+            heap.release(page_class_of_test(), block);
+            settle_beside_a_purger(heap);
+            bring_into_the_box(heap, notes, page_class_of_test(), kCount);
+            CRUCIBLE_TEST_ASSERT(inner, TestPurger::serve_boxes() == alloc::BoxService::served_each);
+            CRUCIBLE_TEST_ASSERT(inner, frames_agree(notes.uses, false));
+        });
+    }
+    pass(test, "  child_of_a_fork_serves_its_box: PASSED\n");
+}
+
+// A phase that some threads reach together.  The last one runs body before the others go on.
+class Meeting final {
+public:
+    explicit Meeting(std::uint32_t threads) noexcept : threads_{threads} {}
+    Meeting(Meeting const&) = delete("the threads of a case meet at one object");
+    Meeting& operator=(Meeting const&) = delete("the threads of a case meet at one object");
+
+    template <class Body>
+    void arrive(Body const& body) noexcept {
+        std::uint32_t const phase = phase_.load_acquire();
+        if (arrived_.fetch_add_acq_rel(1) + 1 != threads_) {
+            while (phase_.load_acquire() == phase)
+                CRUCIBLE_SPIN_PAUSE;
+            return;
+        }
+        body();
+        arrived_.store_release(0);
+        phase_.store_release(phase + 1);
+    }
+
+private:
+    std::uint32_t const threads_;
+    core::Atomic<std::uint32_t> arrived_{0};
+    core::Atomic<std::uint32_t> phase_{0};
+};
+
+// What comes after a call that had no room for the box of one heap.
+enum class AfterTheCall : std::uint8_t {
+    // The next look of the purger.
+    next_look,
+    // The end of the purger, so the heap of that box makes the call.
+    end_of_purger,
+    // A fork of the thread of that heap.  No purger of the child touches the box of the parent.
+    fork,
+};
+
+// The heap whose box waits for the purger forks, and the child takes and writes a chunk that lies in the box.
+void take_in_a_child(TestHeap& heap) noexcept {
+    bool const is_waiting = heap.with_run_box([](alloc::RunBox& box) noexcept {
+        return box.has_runs() && box.state().waits_for_purger(alloc::RepairCount{alloc::alloc_root_.repairs()});
+    });
+    if (!is_waiting) return;
+    TestRunnerCtx const outer = test_ctx();
+    auto const run = [&heap]() noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        CRUCIBLE_TEST_ASSERT(inner, TestPurger::serve_boxes() == alloc::BoxService::found_none);
+        alloc::AddressWord const block = heap.take(class_of(alloc::kSizeClassCount));
+        heap.write(class_of(alloc::kSizeClassCount), block, stamp_of(0));
+        heap.run_slow_paths(2 * alloc::kPageSliceGap);
+        TestPurger::serve_boxes();
+        CRUCIBLE_TEST_ASSERT(inner, heap.holds(class_of(alloc::kSizeClassCount), block, stamp_of(0)));
+    };
+    ::fixy::process::ChildReport const report =
+        ::fixy::process::wait(::fixy::process::spawn_child(outer, run).expect("the case starts a child"))
+            .expect("the case waits for its child");
+    CRUCIBLE_TEST_ASSERT(outer, report.is_exit_with(0));
+}
+
+// One call has room for the boxes of two heaps with 8 MiB each.  The box of the third heap waits for the
+// next look, with no other push and no page less.  It is lost neither at the end of the purger nor in a child
+// of a fork.
+void one_call_takes_two_full_boxes(TestRunnerCtx const& test, AfterTheCall after) {
+    if (!has_large_slices()) return;
+    static constexpr std::uint32_t kOwners = 3;
+    static constexpr std::size_t kPagesOfBox = alloc::kBoxCallPages / 2;
+    Meeting meeting{kOwners};
+    core::Atomic<std::size_t> chunks_left{0};
+    auto const make_owner = [&meeting, &chunks_left, after]() noexcept {
+        return [&meeting, &chunks_left, after]() noexcept {
+            core::Box<Notes> notes = core::mint_box<Notes>(::foundation::effects::testing::test().alloc);
+            notes = core::with_mut(std::move(notes), [&meeting, &chunks_left, after](Notes& held) noexcept {
+                TestRunnerCtx const inner = test_ctx();
+                constexpr std::size_t kChunks = kPagesOfBox / alloc::kPagesPerChunk;
+                TestHeap heap{};
+                auto const flip = []() noexcept { TestPurger::flip(); };
+                // The second look that finds a flip makes the heap slow.
+                for (std::size_t look = 0; look < 2; ++look) {
+                    meeting.arrive(flip);
+                    TestHeap::end_task();
+                }
+                heap.flush();
+                heap.step();
+                heap.step();
+                take_write_and_release(heap, held, class_of(alloc::kSizeClassCount), kChunks);
+                heap.step();
+                meeting.arrive([]() noexcept {
+                    TestPurger::serve_boxes();
+                    TestPurger::flip();
+                });
+                TestHeap::end_task();
+                CRUCIBLE_TEST_ASSERT(inner, heap.has_open_box() && frames_agree(held.uses, true));
+                auto const count_chunks = [&meeting, &chunks_left, &held]() noexcept {
+                    static_cast<void>(chunks_left.fetch_add_acq_rel(count_used_frames(held.uses)));
+                    meeting.arrive([]() noexcept {});
+                };
+                meeting.arrive([&inner]() noexcept {
+                    CRUCIBLE_TEST_ASSERT(inner, TestPurger::serve_boxes() == alloc::BoxService::has_rest);
+                });
+                count_chunks();
+                CRUCIBLE_TEST_ASSERT(inner, chunks_left.load_acquire() == kPagesOfBox);
+                if (after == AfterTheCall::fork) take_in_a_child(heap);
+                meeting.arrive([&inner, &chunks_left, after]() noexcept {
+                    chunks_left.store_release(0);
+                    if (after == AfterTheCall::end_of_purger) return TestPurger::close_boxes();
+                    CRUCIBLE_TEST_ASSERT(inner, TestPurger::serve_boxes() == alloc::BoxService::served_each);
+                });
+                if (after == AfterTheCall::end_of_purger) heap.run_slow_paths(2 * alloc::kPageSliceGap);
+                count_chunks();
+                CRUCIBLE_TEST_ASSERT(inner, chunks_left.load_acquire() == 0);
+                meeting.arrive([]() noexcept { TestPurger::close_boxes(); });
+            });
+        };
+    };
+    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+    auto const joined =
+        ::fixy::thread::run_joined(bg, ::fixy::thread::ThreadOptions{}, make_owner(), make_owner(), make_owner());
+    CRUCIBLE_TEST_ASSERT(test, joined.is_ok());
+    pass(test, "  one_call_takes_two_full_boxes: PASSED\n");
+}
+
+// The heap reads the answer of each box for the runs of that box.  Here the kernel refused the first run of the
+// second box alone, so its page keeps its frame and goes back in a later step.
+void heap_reads_the_answer_of_each_box(TestRunnerCtx const& test) {
+    if (!has_large_slices()) return;
+    run_with_notes([](TestHeap& heap, Notes& notes) noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        settle_beside_a_purger(heap);
+        PageRuns runs{heap, notes, RunPlaces::runs_of_the_boxes};
+        fill_the_boxes(heap);
+        CRUCIBLE_TEST_ASSERT(inner, heap.count_waiting_boxes() == alloc::kBoxesOfHeap);
+        // The answer of the call before.  The next call writes its own answer over it.
+        alloc::RefusedRuns first_run{};
+        first_run.set(core::Index<alloc::kMaxFreeRuns>::mask(0));
+        auto const refuse_the_first = [first_run](alloc::RunBox& box) noexcept { box.set_refused(first_run); };
+        heap.with_run_box(refuse_the_first, kLastBox);
+        TestPurger::serve_each_box();
+        auto const has_refused = [](alloc::RunBox const& box) noexcept {
+            return box.refused().test(core::Index<alloc::kMaxFreeRuns>::mask(0));
+        };
+        CRUCIBLE_TEST_ASSERT(inner, runs.count_left() == 0 && !heap.with_run_box(has_refused, kLastBox));
+        heap.with_run_box(refuse_the_first, kLastBox);
+        std::uint64_t const page = heap.with_run_box(
+            [](alloc::RunBox const& box) noexcept {
+                for (alloc::BoxedRun const& run : box.runs())
+                    return (std::uint64_t{run.chunk().raw()} << alloc::kChunkShift)
+                         + (std::uint64_t{run.first().raw()} << alloc::kPageShift);
+                return std::uint64_t{0};
+            },
+            kLastBox);
+        alloc::AddressWord const refused{window_base() + page};
+        heap.give_frame(refused);
+        CRUCIBLE_TEST_ASSERT(inner, has_frame_at(refused));
+        heap.run_slow_paths(2 * alloc::kPageSliceGap);
+        CRUCIBLE_TEST_ASSERT(inner, !heap.has_open_box());
+        heap.step();
+        heap.step();
+        CRUCIBLE_TEST_ASSERT(inner, !has_frame_at(refused));
+        TestPurger::close_boxes();
+        runs.end();
+    });
+    pass(test, "  heap_reads_the_answer_of_each_box: PASSED\n");
+}
+
+// One call takes the boxes of two heaps, and the kernel refuses each run of one page.  The runs of the one
+// heap have one page each and those of the other have two, so each box gets the answer for its own runs.
+void each_box_of_a_call_gets_its_answer(TestRunnerCtx const& test) {
+    if (!has_large_slices()) return;
+    using Runs = RunsOfTwoSizes;
+    Meeting meeting{2};
+    core::Atomic<std::uint32_t> filters{0};
+    auto const make_owner = [&meeting, &filters](bool frees_lone_pages) noexcept {
+        return [&meeting, &filters, frees_lone_pages]() noexcept {
+            core::Box<Notes> notes = core::mint_box<Notes>(::foundation::effects::testing::test().alloc);
+            notes = core::with_mut(std::move(notes), [&meeting, &filters, frees_lone_pages](Notes& own) noexcept {
+                TestRunnerCtx const inner = test_ctx();
+                alloc::SizeClass const page_class = page_class_of_test();
+                TestHeap heap{};
+                auto const flip = []() noexcept { TestPurger::flip(); };
+                // The second look that finds a flip makes the heap slow.
+                for (std::size_t look = 0; look < 2; ++look) {
+                    meeting.arrive(flip);
+                    TestHeap::end_task();
+                }
+                heap.flush();
+                heap.step();
+                heap.step();
+                for (std::size_t index = 0; index < Runs::kBlocks; ++index) {
+                    own.blocks.set(block_at(index), heap.take(page_class));
+                    heap.write(page_class, own.blocks.at(block_at(index)), stamp_of(index));
+                }
+                auto const is_freed = [frees_lone_pages](alloc::AddressWord block) noexcept {
+                    return !Runs::is_live(block) && Runs::is_alone(block) == frees_lone_pages;
+                };
+                Runs::visit_blocks(own, [&heap, &is_freed, page_class](std::size_t, alloc::AddressWord block) noexcept {
+                    if (is_freed(block)) heap.release(page_class, block);
+                });
+                heap.flush();
+                heap.step();
+                meeting.arrive([]() noexcept {
+                    TestPurger::serve_boxes();
+                    TestPurger::flip();
+                });
+                TestHeap::end_task();
+                CRUCIBLE_TEST_ASSERT(inner, heap.has_open_box());
+                if (::crucible::test::refuse_ranges_of(kPageBytes)) static_cast<void>(filters.fetch_add_acq_rel(1));
+                meeting.arrive([&inner]() noexcept {
+                    CRUCIBLE_TEST_ASSERT(inner, TestPurger::serve_boxes() == alloc::BoxService::served_each);
+                });
+                if (filters.load_acquire() == 2) {
+                    heap.with_run_box([&inner](alloc::RunBox const& box) noexcept {
+                        std::size_t rank = 0;
+                        for (alloc::BoxedRun const& run : box.runs()) {
+                            bool const is_refused = box.refused().test(core::Index<alloc::kMaxFreeRuns>::mask(rank));
+                            CRUCIBLE_TEST_ASSERT(inner, is_refused == (run.count() == 1));
+                            ++rank;
+                        }
+                    });
+                }
+                meeting.arrive([]() noexcept { TestPurger::close_boxes(); });
+                Runs::visit_blocks(
+                    own, [&heap, &is_freed, page_class](std::size_t index, alloc::AddressWord block) noexcept {
+                        if (is_freed(block)) return;
+                        CRUCIBLE_TEST_ASSERT(test_ctx(), heap.holds(page_class, block, stamp_of(index)));
+                        heap.release(page_class, block);
+                    });
+            });
+        };
+    };
+    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+    auto const joined =
+        ::fixy::thread::run_joined(bg, ::fixy::thread::ThreadOptions{}, make_owner(false), make_owner(true));
+    CRUCIBLE_TEST_ASSERT(test, joined.is_ok());
+    if (filters.load_acquire() != 2) {
+        core::report(core::Sink::Err, "[skipped] the host refuses a filter of the system calls of a thread\n");
+        return;
+    }
+    pass(test, "  each_box_of_a_call_gets_its_answer: PASSED\n");
+}
+
+// Two heaps run the order beside a purger that flips and looks at the boxes with no pause.  Each block keeps
+// its bytes, and the tsan preset sees each access of the box.
+void heaps_beside_a_purger_keep_their_bytes(TestRunnerCtx const& test) {
+    static constexpr std::uint32_t kOwners = 2;
+    core::Atomic<std::uint32_t> ended{0};
+    auto const make_owner = [&ended]() noexcept {
+        return [&ended]() noexcept {
+            core::Box<Notes> notes = core::mint_box<Notes>(::foundation::effects::testing::test().alloc);
+            notes = core::with_mut(std::move(notes), [](Notes& held) noexcept {
+                TestHeap heap{};
+                for (std::size_t round = 0; round < 4; ++round)
+                    static_cast<void>(run_sequence(heap, held, SequenceSteps{}));
+            });
+            static_cast<void>(ended.fetch_add_acq_rel(1));
+        };
+    };
+    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+    auto const joined = ::fixy::thread::run_joined(bg, ::fixy::thread::ThreadOptions{}, make_owner(), make_owner(),
+                                                   [&ended]() noexcept {
+                                                       while (ended.load_acquire() != kOwners) {
+                                                           TestPurger::flip();
+                                                           for (std::size_t look = 0; look < 16; ++look)
+                                                               TestPurger::serve_boxes();
+                                                       }
+                                                       TestPurger::close_boxes();
+                                                   });
+    CRUCIBLE_TEST_ASSERT(test, joined.is_ok());
+    pass(test, "  heaps_beside_a_purger_keep_their_bytes: PASSED\n");
+}
+
+// The time of the cases with a rate, in nanoseconds.  Only the case moves it, so each run is the same.
+constinit core::Atomic<std::uint64_t> planted_nanoseconds{std::uint64_t{1} << 40};
+constexpr std::uint64_t kSecond = 1000000000;
+
+[[nodiscard]] os::KernelTimespec planted_time() noexcept {
+    std::uint64_t const now = planted_nanoseconds.load_acquire();
+    return os::KernelTimespec{core::narrow<std::int64_t>(now / kSecond).expect("a small time"),
+                              core::narrow<std::int64_t>(now % kSecond).expect("a small time")};
+}
+
+// The purger of the process, which flips the epoch and serves the boxes at the times that it asks for.
+class PurgerOfProcess final {
+public:
+    PurgerOfProcess() noexcept { run_step(); }
+
+    // The time from now to the next step.
+    [[nodiscard]] std::uint64_t time_to_next() noexcept { return purger_->time_to_next_step(read_now_()).raw(); }
+    // One call of the purger.  It is true when the call flipped the epoch.
+    bool run_step() noexcept {
+        bool has_flipped = false;
+        for (alloc::PurgeStep const& step : purger_->purge(test_ctx(), read_now_()))
+            has_flipped = step.progress == alloc::PurgeProgress::flipped;
+        return has_flipped;
+    }
+    // Lets so many nanoseconds pass, with each call of the purger that is due in them.
+    void pass_time(std::uint64_t nanoseconds) noexcept {
+        std::uint64_t const end = planted_nanoseconds.load_acquire() + nanoseconds;
+        for (;;) {
+            std::uint64_t const next = planted_nanoseconds.load_acquire() + time_to_next();
+            planted_nanoseconds.store_release(core::min(next, end));
+            if (next > end) return;
+            run_step();
+        }
+    }
+    // Lets the time pass up to the next flip, with each call of the purger that is due before it.  It is true
+    // when the purger then looks at the boxes before its next step.
+    [[nodiscard]] bool looks_after_the_next_flip() noexcept {
+        for (;;) {
+            static_cast<void>(planted_nanoseconds.fetch_add_acq_rel(time_to_next()));
+            if (run_step()) return time_to_next() < ::fixy::pages::kHostChunkDecay.raw();
+        }
+    }
+
+private:
+    [[nodiscard]] ::fixy::pages::MonotonicReading read_now_() const noexcept {
+        return reader_
+            .read(::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(test_ctx()))
+            .expect("the planted clock reads");
+    }
+
+    ::fixy::time::ClockReader<::fixy::ClockSource_v::Monotonic> const reader_{
+        ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(test_ctx())};
+    core::Box<::fixy::pages::HostChunkPurger> purger_{
+        ::fixy::pages::mint_host_chunk_purger(test_ctx(), ::fixy::pages::kHostChunkDecay)
+            .expect("the process of the test has no other purger")};
+};
+
+// The flips of that purger alone.  Nobody serves the boxes, so the heap makes its own calls.
+class FlipsAlone final {
+public:
+    [[nodiscard]] std::uint64_t time_to_next() const noexcept {
+        return next_flip_ - planted_nanoseconds.load_acquire();
+    }
+    void run_step() noexcept {
+        TestPurger::flip();
+        next_flip_ += ::fixy::pages::kHostChunkDecay.raw();
+    }
+
+private:
+    std::uint64_t next_flip_ = planted_nanoseconds.load_acquire() + ::fixy::pages::kHostChunkDecay.raw();
+};
+
+// After a flip, the purger looks at the boxes when a page of a heap is due, and else it sleeps up to its next
+// step.  A page that a slice meets before the first runs of its boxes counts too.
+void purger_looks_after_a_flip_only_for_a_due_page(TestRunnerCtx const& test) {
+    if (!has_large_slices()) return;
+    core::Option<os::VdsoClockFunction> const before =
+        ::fixy::time::plant_clock(test, core::some(&::fixy::time::read_planted_clock<&planted_time>));
+    run_with_notes([](TestHeap& heap, Notes& notes) noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        heap.settle_slow();
+        heap.keep_the_small_pages();
+        PurgerOfProcess purger{};
+        auto const run_period = [&heap, &purger]() noexcept {
+            bool const has_look = purger.looks_after_the_next_flip();
+            TestHeap::end_task();
+            heap.run_slow_paths(2 * alloc::kPageSliceGap);
+            return has_look;
+        };
+        // After some steps, a step finds no page for the first time.
+        auto const run_quiet_periods = [&inner, &run_period]() noexcept {
+            for (std::size_t period = 0; period < 4; ++period)
+                static_cast<void>(run_period());
+            for (std::size_t period = 0; period < 3; ++period)
+                CRUCIBLE_TEST_ASSERT(inner, !run_period());
+        };
+        run_quiet_periods();
+        PageRuns runs{heap, notes, RunPlaces::runs_of_one_box};
+        // The step of this period finds each free page for the first time.
+        static_cast<void>(run_period());
+        // The pages are due now.  The first live block goes back, so the next slice finds one more page for the
+        // first time, before the runs of its boxes.
+        heap.release(page_class_of_test(), notes.blocks.at(block_at(0)));
+        notes.stamps.set(block_at(0), 0);
+        heap.flush();
+        CRUCIBLE_TEST_ASSERT(inner, run_period());
+        CRUCIBLE_TEST_ASSERT(inner, run_period() && runs.count_left() == 1);
+        run_quiet_periods();
+        CRUCIBLE_TEST_ASSERT(inner, runs.count_left() == 0);
+        heap.release_kept();
+        runs.end();
+    });
+    static_cast<void>(::fixy::time::plant_clock(test, before));
+    pass(test, "  purger_looks_after_a_flip_only_for_a_due_page: PASSED\n");
+}
+
+// A step with more runs than the boxes take goes on after a flip.  A page that it finds then for the first time
+// goes back soon after the next flip, and it does not wait for the step of the purger after that one.
+void late_page_of_a_long_step_waits_for_one_flip(TestRunnerCtx const& test) {
+    if (!has_large_slices()) return;
+    core::Option<os::VdsoClockFunction> const before =
+        ::fixy::time::plant_clock(test, core::some(&::fixy::time::read_planted_clock<&planted_time>));
+    run_with_notes([](TestHeap& heap, Notes& notes) noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        heap.settle_slow();
+        heap.keep_the_small_pages();
+        PageRuns runs{heap, notes, RunPlaces::more_than_the_boxes};
+        PurgerOfProcess purger{};
+        auto const run_heap = [&heap]() noexcept {
+            TestHeap::end_task();
+            heap.run_slow_paths(2 * alloc::kPageSliceGap);
+        };
+        // The first period finds each page, and the runs need three fills of the boxes.
+        for (std::size_t period = 0; period < 3; ++period) {
+            static_cast<void>(purger.looks_after_the_next_flip());
+            run_heap();
+        }
+        CRUCIBLE_TEST_ASSERT(inner, heap.count_waiting_boxes() == alloc::kBoxesOfHeap);
+        static_cast<void>(purger.looks_after_the_next_flip());
+        // The last live block of the case lies behind the cursor of the step.
+        core::Index<kMostBlocks> const last = block_at(count_blocks_of(RunPlaces::more_than_the_boxes) - 2);
+        heap.release(page_class_of_test(), notes.blocks.at(last));
+        notes.stamps.set(last, 0);
+        heap.flush();
+        run_heap();
+        CRUCIBLE_TEST_ASSERT(inner, purger.looks_after_the_next_flip() && runs.count_left() == 1);
+        run_heap();
+        purger.pass_time(2 * ::fixy::pages::kBoxWait.raw());
+        CRUCIBLE_TEST_ASSERT(inner, runs.count_left() == 0);
+        heap.release_kept();
+        runs.end();
+    });
+    static_cast<void>(::fixy::time::plant_clock(test, before));
+    pass(test, "  late_page_of_a_long_step_waits_for_one_flip: PASSED\n");
+}
+
+// The time from a release of each second page of 32 MiB until none of these pages has a frame, for a heap
+// with so many slow paths in a second.  A look of the test comes each 10 ms.  A step goes over the pages in the
+// order of their addresses, so a look reads the page map of the last page first.
+template <class Purger>
+[[nodiscard]] std::uint64_t time_until_back(std::uint64_t paths_in_a_second) noexcept {
+    core::Atomic<std::uint64_t> taken{0};
+    run_with_notes([&taken, paths_in_a_second](TestHeap& heap, Notes& notes) noexcept {
+        constexpr std::uint64_t kLook = kSecond / 100;
+        heap.settle_slow();
+        PageRuns runs{heap, notes, RunPlaces::each_second_page_of_32_mib};
+        alloc::AddressWord const last = notes.blocks.at(block_at(kMostBlocks - 1));
+        Purger purger{};
+        std::uint64_t const start = planted_nanoseconds.load_acquire();
+        std::uint64_t next_path = start;
+        std::uint64_t next_look = start;
+        while (has_frame_at(last) || runs.count_left() != 0) {
+            // The purger and the heap run at their own times up to the next look of the test.
+            next_look += kLook;
+            for (;;) {
+                std::uint64_t const now = planted_nanoseconds.load_acquire();
+                std::uint64_t const next = core::min(core::min(now + purger.time_to_next(), next_path), next_look);
+                planted_nanoseconds.store_release(next);
+                if (purger.time_to_next() == 0) purger.run_step();
+                if (next == next_path) {
+                    heap.run_flushed_slow_path();
+                    next_path += kSecond / paths_in_a_second;
+                }
+                if (next == next_look) break;
+            }
+        }
+        taken.store_release(planted_nanoseconds.load_acquire() - start);
+        runs.end();
+    });
+    return taken.load_acquire();
+}
+
+// Beside the purger of the process, no page of a slow heap stays longer than with own calls of the heap.  With few
+// slow paths, the page step of the heap goes on over some flips, and the purger must look at the boxes after
+// each of them.  With 2,000 slow paths a second, the heap has almost kBusyHeapPaths in a period.  It has one slice
+// each 2 ms, and the purger must look between two slices.
+void pages_go_back_as_soon_as_with_own_calls(TestRunnerCtx const& test) {
+    if (!has_large_slices()) return;
+    core::Option<os::VdsoClockFunction> const before =
+        ::fixy::time::plant_clock(test, core::some(&::fixy::time::read_planted_clock<&planted_time>));
+    for (std::uint64_t const rate : core::FixedArray<std::uint64_t, 6>{2000, 1000, 100, 60, 40, 10}) {
+        std::uint64_t const with_own_calls = time_until_back<FlipsAlone>(rate);
+        std::uint64_t const with_boxes = time_until_back<PurgerOfProcess>(rate);
+        pass(test, "    {} slow paths a second: {} ms with own calls, {} ms with the boxes\n", rate,
+             with_own_calls / 1000000, with_boxes / 1000000);
+        CRUCIBLE_TEST_ASSERT(test, with_boxes <= with_own_calls);
+    }
+    static_cast<void>(::fixy::time::plant_clock(test, before));
+    pass(test, "  pages_go_back_as_soon_as_with_own_calls: PASSED\n");
 }
 
 }  // namespace
@@ -1973,7 +3524,8 @@ int main() {
     full_slab_forgets_its_pages(test);
     refused_page_goes_back_later(test);
     refused_list_in_a_chunk_waits_one_step_more(test);
-    refused_run_of_a_list_goes_back_later(test);
+    refused_run_of_a_list_goes_back_later(test, PageReturn::by_owner);
+    refused_run_of_a_list_goes_back_later(test, PageReturn::by_purger);
     slices_of_a_step_give_one_run_each(test);
     step_walks_only_chunks_with_a_give(test);
     stop_in_a_chunk_keeps_a_fresh_page(test);
@@ -1994,6 +3546,40 @@ int main() {
     open_scope_keeps_its_heap_over_a_step(test);
     ended_phase_goes_back_in_three_flips(test);
     heaps_give_pages_of_one_extent_back(test);
+    purger_gives_the_runs_of_the_boxes_back(test);
+    one_free_box_takes_the_next_runs(test);
+    no_page_lies_in_two_boxes(test);
+    look_tells_of_each_of_its_boxes(test);
+    busy_heap_beside_a_purger_makes_its_own_calls(test);
+    heap_with_no_answer_makes_its_own_calls(test);
+    takes_of_each_page_empty_the_box(test);
+    takes_of_each_page_empty_both_boxes(test);
+    take_settles_the_box(test);
+    used_page_of_the_box_waits_one_more_step(test);
+    box_holds_the_pages_of_one_call(test);
+    chunk_leaves_the_box_before_the_heap(test);
+    one_tick_lets_the_chunks_of_some_boxes_go(test);
+    tick_with_a_call_runs_no_slice(test);
+    take_after_a_tick_with_a_call_offers_no_box(test);
+    task_boundary_offers_a_box_that_came_back(test);
+    take_out_of_the_middle_leaves_both_parts(test);
+    heap_serves_the_box_of_an_ended_purger(test);
+    end_of_a_thread_empties_the_box(test);
+    take_waits_for_the_end_of_a_call(test);
+    heap_makes_no_call_beside_the_call_of_its_box(test);
+    take_after_a_tick_that_waits_offers_no_box(test);
+    one_wait_brings_each_box_back(test, false);
+    one_wait_brings_each_box_back(test, true);
+    child_of_a_fork_serves_its_box(test);
+    one_call_takes_two_full_boxes(test, AfterTheCall::next_look);
+    one_call_takes_two_full_boxes(test, AfterTheCall::end_of_purger);
+    one_call_takes_two_full_boxes(test, AfterTheCall::fork);
+    heap_reads_the_answer_of_each_box(test);
+    each_box_of_a_call_gets_its_answer(test);
+    heaps_beside_a_purger_keep_their_bytes(test);
+    purger_looks_after_a_flip_only_for_a_due_page(test);
+    late_page_of_a_long_step_waits_for_one_flip(test);
+    pages_go_back_as_soon_as_with_own_calls(test);
     slices_with_no_call_for_ranges_have_few_runs(test);
     pass(test, "test_alloc_page_return: PASSED\n");
     return 0;

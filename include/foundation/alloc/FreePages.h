@@ -127,6 +127,9 @@ public:
         return (starts & firsts_) * each;
     }
 
+    // The pages of 4 KiB of one page of the host.
+    [[nodiscard]] constexpr std::uint32_t count() const noexcept { return pages_; }
+
 private:
     std::uint32_t pages_ = 1;
     // One bit for the first page of each page of the host in a unit.  A step reduces each set of each unit,
@@ -296,30 +299,33 @@ private:
     constexpr void clear_() noexcept { runs_.clear(); }
 
     ::foundation::core::FixedList<FreeRun, kMaxFreeRuns> runs_{};
+    // True when the slice found a page that is free for its first step, so it is due at the next one.
+    bool has_next_ = false;
 };
 
-// The next unit that a step over the pages of a heap looks at (the slice): a
-// chunk of the window and a unit of it.  The zero value is no step in progress:
+// The next page that a step over the pages of a heap looks at (the slice): a
+// chunk of the window and a page of it.  The runs before that page have their call,
+// or they lie in a box that waits for one.  The zero value is no step in progress:
 // it starts a step, and the last slice of a step gives it.  A step that stopped at
-// the first unit of the chunk 0 has a rest, and its cursor is not the zero value.
+// the first page of the chunk 0 has a rest, and its cursor is not the zero value.
 class PageCursor final {
 public:
     constexpr PageCursor() noexcept = default;
-    constexpr PageCursor(ChunkIndex chunk, std::uint32_t unit) noexcept : place_{chunk.raw() * kUnitPlaces + unit + 1} {
-        CRUCIBLE_FATAL_INVARIANT(unit < kUnitsPerChunk);
+    constexpr PageCursor(ChunkIndex chunk, std::uint32_t page) noexcept : place_{chunk.raw() * kPagePlaces + page + 1} {
+        CRUCIBLE_FATAL_INVARIANT(page < kPagesPerChunk);
     }
 
-    [[nodiscard]] constexpr ChunkIndex chunk() const noexcept { return ChunkIndex{place_ / kUnitPlaces}; }
-    [[nodiscard]] constexpr std::uint32_t unit() const noexcept {
-        return has_rest() ? place_ % kUnitPlaces - 1 : std::uint32_t{0};
+    [[nodiscard]] constexpr ChunkIndex chunk() const noexcept { return ChunkIndex{place_ / kPagePlaces}; }
+    [[nodiscard]] constexpr std::uint32_t page() const noexcept {
+        return has_rest() ? place_ % kPagePlaces - 1 : std::uint32_t{0};
     }
-    // True when a step stopped before its last unit, so it has a next slice.
+    // True when a step stopped before its last page, so it has a next slice.
     [[nodiscard]] constexpr bool has_rest() const noexcept { return place_ != 0; }
 
 private:
-    // The places of one chunk, a power of two past its units.  The unit k has the
+    // The places of one chunk, a power of two past its pages.  The page k has the
     // place k + 1.  A window of 1 TiB has 2^19 chunks, so a place fits 32 bits.
-    static constexpr std::uint32_t kUnitPlaces = 64;
+    static constexpr std::uint32_t kPagePlaces = 1024;
 
     std::uint32_t place_ = 0;
 };

@@ -40,21 +40,21 @@ static_assert(host_page_check::whole(16, 0x1FF8) == 0x0FF0 && host_page_check::w
 static_assert(host_page_check::whole(64, 0xFFFF) == 0xFFFF && host_page_check::whole(64, 0xFFFE) == 0);
 static_assert(host_page_check::whole(64, 0x7FFF) == 0);
 
-// A cursor gives back its chunk and its unit, also for the last chunk of a window
-// of 1 TiB.  Each cursor of a place has a rest, also the one of the unit 0 of the
+// A cursor gives back its chunk and its page, also for the last chunk of a window
+// of 1 TiB.  Each cursor of a place has a rest, also the one of the page 0 of the
 // chunk 0, and only the zero value has none (the slice).
 namespace page_cursor_check {
 inline constexpr ChunkIndex kLastChunk{(std::uint32_t{1} << 19) - 1};
-[[nodiscard]] consteval bool holds(ChunkIndex chunk, std::uint32_t unit) {
-    PageCursor const cursor{chunk, unit};
-    return cursor.chunk().raw() == chunk.raw() && cursor.unit() == unit && cursor.has_rest();
+[[nodiscard]] consteval bool holds(ChunkIndex chunk, std::uint32_t page) {
+    PageCursor const cursor{chunk, page};
+    return cursor.chunk().raw() == chunk.raw() && cursor.page() == page && cursor.has_rest();
 }
 }  // namespace page_cursor_check
-static_assert(!PageCursor{}.has_rest() && PageCursor{}.chunk().raw() == 0 && PageCursor{}.unit() == 0);
+static_assert(!PageCursor{}.has_rest() && PageCursor{}.chunk().raw() == 0 && PageCursor{}.page() == 0);
 static_assert(page_cursor_check::holds(ChunkIndex{0}, 0));
-static_assert(page_cursor_check::holds(ChunkIndex{0}, kUnitsPerChunk - 1)
+static_assert(page_cursor_check::holds(ChunkIndex{0}, kPagesPerChunk - 1)
               && page_cursor_check::holds(ChunkIndex{7}, 0));
-static_assert(page_cursor_check::holds(page_cursor_check::kLastChunk, kUnitsPerChunk - 1));
+static_assert(page_cursor_check::holds(page_cursor_check::kLastChunk, kPagesPerChunk - 1));
 static_assert(sizeof(PageCursor) == 4);
 
 // The slots of the class of 256 KiB fill the chunk, and each one has the pages of four units.  Each free slot

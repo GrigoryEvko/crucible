@@ -95,11 +95,11 @@
 //   stacks of its heap (the tail of foundation/alloc/Records.h).  The slots
 //   are the records of a RecordTable whose tag names the slot as its stride,
 //   so the table holds the one placement new of a HeapState, and the claim
-//   casts no address.  A slot is 20 KiB, five
-//   pages (the decision of 2026-11-21): the stacks take 13,760 bytes, and
-//   the HeapState with the outbox and the inbox of the remote free and the
-//   ids of its slab heaps takes 5,120 bytes, more than the 16 KiB of the
-//   first plan.  So the
+//   casts no address.  A slot is 20 KiB, five pages (the decision
+//   of 2026-11-21): the stacks take 13,760 bytes, the HeapState with the
+//   outbox and the inbox of the remote free and the ids of its slab heaps
+//   takes 5,824 bytes, and the two boxes of the heap take 832 of the last 896
+//   bytes (foundation/alloc/RunBox.h).  So the
 //   slots of the table take 1.25 GiB of address space, and a step of 2 MiB
 //   holds 102 slots.  A slot is a whole count of pages, so no two heaps share
 //   a page, and the first touch of the owner thread puts each page of its
@@ -168,6 +168,9 @@
 //   state word and makes no root.  So a process that takes no block of the
 //   allocator reserves no window, also when a purger runs in it.
 //
+//   A purger that serves the boxes also gives the free pages of the slow heaps back,
+//   and the call of the kernel is then no wait of a take (foundation/alloc/RunBox.h).
+//
 //   No thread of the allocator purges.  The publish stage of the background
 //   thread holds the purger of the process.  A process with no pipeline has no
 //   purger, unless it mints the one of fixy/os/ChunkPurger.h.  With no purger the
@@ -230,6 +233,10 @@
 //   memory of a sealed heap stays mapped until the child ends or calls
 //   exec.
 //
+//   It also empties the chain of the boxes and closes it, because the purger of the
+//   parent ends no call here.  The count of the repairs tells each heap that its box
+//   is one of the parent (the fork of foundation/alloc/RunBox.h).
+//
 //   The repair then drains the inbox of the kept heap.  A producer that the
 //   fork stopped between its exchange and its link leaves a link that no
 //   thread of the child stores, so the drain ends there for good.  The
@@ -263,6 +270,7 @@
 #include <foundation/alloc/Orphans.h>
 #include <foundation/alloc/RecordTable.h>
 #include <foundation/alloc/Records.h>
+#include <foundation/alloc/RunBox.h>
 #include <foundation/alloc/Spans.h>
 #include <foundation/alloc/TakeRefusal.h>
 #include <foundation/alloc/Window.h>
@@ -410,6 +418,23 @@ claim_window_chunk_(ClaimedHeap const& claimed) noexcept;
 [[gnu::cold]] void give_window_chunks_(ClaimedHeap const& claimed,
                                        ::foundation::core::View<OwnedChunk const> chunks) noexcept;
 
+// The four doors of the boxes of a claimed heap for the page step (foundation/alloc/RunBox.h).
+//   tell_due_pages_(claimed)         a slice found a free page that is due at the next step,
+//                                    so a box can be full soon after the next flip
+//   has_box_purger_(claimed)         true while a purger serves the boxes
+//   push_run_box_(claimed, turns, place)
+//                                    the full box of the heap at the place onto the
+//                                    chain of the boxes, or false when no purger
+//                                    serves it
+//   return_boxed_pages_(claimed, box)
+//                                    the pages of a box that its owner took
+//                                    back, to the kernel, and the set of the
+//                                    runs that the kernel refused
+[[gnu::cold]] void tell_due_pages_(ClaimedHeap const& claimed) noexcept;
+[[nodiscard, gnu::cold]] bool has_box_purger_(ClaimedHeap const& claimed) noexcept;
+[[nodiscard, gnu::cold]] bool push_run_box_(ClaimedHeap const& claimed, BoxTurns& turns, BoxPlace place) noexcept;
+[[nodiscard, gnu::cold]] RefusedRuns return_boxed_pages_(ClaimedHeap const& claimed, RunBox const& box) noexcept;
+
 }  // namespace detail
 
 // The root of the allocator (the root).
@@ -514,6 +539,15 @@ private:
     ::foundation::core::Atomic<ChunkOwner> kept_heap_{ChunkOwner::none};
     ::foundation::core::Atomic<std::uint32_t> repairs_{0};
     ::foundation::core::Atomic<std::uint64_t> dropped_blocks_{0};
+    // The full boxes of the heaps, and the first one of the boxes that the purger took off the
+    // chain and did not serve yet (foundation/alloc/RunBox.h).  box_goes_on_ is true when a box of
+    // the look of the purger came from a page step that goes on.  Only the purger and the repair
+    // write the two, and the purger reads them after the live word of the repair.
+    BoxChain box_chain_{};
+    BoxName box_rest_{};
+    bool box_goes_on_ = false;
+    // Each heap raises it, and the step of the purger reads it after a flip.
+    DueEpoch due_epoch_{};
 };
 
 // The root of the process (the root).

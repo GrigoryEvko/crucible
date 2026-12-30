@@ -340,10 +340,10 @@ struct RefillDoor {
     // (the page sets of foundation/alloc/Metadata.h).  The slots of a take come in the
     // order of their addresses, and each slot between the first and the last one was
     // taken before or comes from this take.  So each page between them holds a taken
-    // block.  It is out of line, and it reads the class and the base of the slab again,
-    // so the loop of HeapState::take_slots_ keeps no value for it.
-    [[gnu::noinline]] static void touch_taken_pages(HeapState& heap, SlabBuilt slab, AddressWord const* first,
-                                                    std::size_t taken) noexcept {
+    // block.  It reads the class and the base of the slab again, and its caller is out of
+    // line, so the loop of HeapState::take_slots_ keeps no value for it.
+    [[gnu::always_inline]] static void touch_taken_pages(HeapState& heap, SlabBuilt slab, AddressWord const* first,
+                                                         std::size_t taken) noexcept {
         auto const record = heap.slab_records_.at(slab);
         SizeClass const size_class = record->size_class().expect("a slab with a taken block has a class");
         std::uint64_t const base = slab_first_byte(heap.front_.window_base_, slab);
@@ -352,6 +352,76 @@ struct RefillDoor {
             static_cast<std::uint64_t>(first[taken - 1]) - base + slot_facts_of(size_class).slot_bytes - 1;
         record->touch_pages(slab_kind_of(size_class), ChunkPageIndex::mask(first_byte >> kPageShift),
                             ChunkPageIndex::mask(last_byte >> kPageShift));
+    }
+
+    // The end of a take that leaves a free slot in a slab with a mark (HeapState::take_slots_).  The taken pages
+    // leave the open boxes and the page sets.  An answer of the purger can come later, because its read goes
+    // by the aged set (the late answer of foundation/alloc/RunBox.h).
+    [[gnu::noinline]] static void end_marked_take(HeapState& heap, SlabBuilt slab, AddressWord const* first,
+                                                  std::size_t taken) noexcept {
+        if (heap.slab_records_.at(slab)->box_marks() != BoxMarks{}) [[unlikely]]
+            leave_boxes(heap, slab, first, taken);
+        touch_taken_pages(heap, slab, first, taken);
+    }
+
+    // The pages from the first block to the last one leave the boxes, and the slab gets its exact bits.  A
+    // page of a box can be in no page set, because the start of a slab leaves the pages of its units in the
+    // boxes.  It reads the class of the slab again, as touch_taken_pages does.  Complexity: as
+    // HeapState::settle_boxes_.
+    [[gnu::cold, gnu::noinline]] static void leave_open_boxes(HeapState& heap, SlabBuilt slab, AddressWord const* first,
+                                                              std::size_t taken) noexcept {
+        auto const record = heap.slab_records_.at(slab);
+        SizeClass const size_class = record->size_class().expect("a slab with a taken block has a class");
+        auto const window = static_cast<std::uint64_t>(heap.front_.window_base_);
+        std::uint64_t const first_byte = static_cast<std::uint64_t>(first[0]) - window;
+        std::uint64_t const last_byte =
+            static_cast<std::uint64_t>(first[taken - 1]) - window + slot_facts_of(size_class).slot_bytes - 1;
+        ChunkIndex const chunk{core::wrapping_narrow<std::uint32_t>(first_byte >> kChunkShift)};
+        PageSpan const taken_pages{.chunk = chunk,
+                                   .first = ChunkPageIndex::mask(first_byte >> kPageShift),
+                                   .last = ChunkPageIndex::mask(last_byte >> kPageShift)};
+        PageSpan const pages_of_slab = slab_kind_of(size_class) == SlabKind::small
+                                         ? whole_unit(chunk, UnitIndex::mask(slab.index().raw()))
+                                         : whole_chunk(chunk);
+        record->set_box_marks(heap.settle_boxes_(taken_pages, pages_of_slab));
+    }
+
+    // The take from a slab with the mark of a box.  When no such box is open, the marks are old and they go.
+    // Complexity: O(1), or as leave_open_boxes.
+    [[gnu::noinline]] static void leave_boxes(HeapState& heap, SlabBuilt slab, AddressWord const* first,
+                                              std::size_t taken) noexcept {
+        auto const record = heap.slab_records_.at(slab);
+        if (heap.needs_settled_boxes_(record->box_marks())) [[unlikely]]
+            return leave_open_boxes(heap, slab, first, taken);
+        record->set_box_marks(BoxMarks{});
+    }
+
+    // Takes a slab with no free slot out of the partial slabs of its class.
+    [[gnu::always_inline]] static void detach_full_slab(HeapState& heap, SizeClass size_class,
+                                                        SlabBuilt slab) noexcept {
+        heap.partial_.heaps[size_class.row().raw()]
+            .remove(heap.slab_records_, slab)
+            .end("a full slab is in no slab heap until a give-back frees a slot");
+    }
+
+    // The end of the take of a large run from a chunk with the bit of a box.  The units that the take removed
+    // from the map before leave the open boxes, and the chunk gets its exact bits (the box marks of
+    // foundation/alloc/Metadata.h).  Complexity: O(1), or as HeapState::settle_boxes_.
+    [[nodiscard, gnu::cold, gnu::noinline]] static AddressWord
+    end_run_beside_box(HeapState& heap, SlabBuilt first_unit, SlabBuilt run, UnitMap before, UnitMap after) noexcept {
+        std::uint32_t const taken = static_cast<std::uint32_t>(before) & ~static_cast<std::uint32_t>(after);
+        std::size_t const first_page = UnitIndex::mask(run.index().raw()).raw() * kPagesPerUnit;
+        std::size_t const pages = core::wrapping_narrow<std::uint32_t>(core::popcount(taken)) * kPagesPerUnit;
+        ChunkIndex const chunk{run.index().raw() / kUnitsPerChunk};
+        PageSpan const taken_pages{.chunk = chunk,
+                                   .first = ChunkPageIndex::mask(first_page),
+                                   .last = ChunkPageIndex::mask(first_page + pages - 1)};
+        auto const record = heap.chunk_records_.at(ChunkVoucher::chunk_of(run));
+        record->set_box_marks(heap.needs_settled_boxes_(record->box_marks())
+                                  ? heap.settle_boxes_(taken_pages, whole_chunk(chunk))
+                                  : BoxMarks{});
+        heap.file_large_chunk_(first_unit, before, after);
+        return AddressWord{slab_first_byte(heap.front_.window_base_, run)};
     }
 
 private:
@@ -449,8 +519,12 @@ private:
         UnitMap const after{static_cast<std::uint32_t>(before) & ~bits};
         chunk->set_free_units(after);
         static_cast<void>(chunk->take_units(bits));
-        heap.file_large_chunk_(first_unit, before, after);
         heap.slab_records_.at(run)->set_size_class(size_class);
+        // The test comes before the call, so no register keeps the record of the chunk over it.  The other path
+        // ends the take itself, so no register keeps the words of the call over that path either.
+        if (chunk->box_marks() != BoxMarks{}) [[unlikely]]
+            return end_run_beside_box(heap, first_unit, run, before, after);
+        heap.file_large_chunk_(first_unit, before, after);
         return AddressWord{slab_first_byte(heap.front_.window_base_, run)};
     }
 
@@ -546,12 +620,15 @@ private:
 
     // Moves the clean fact of the units of a slab that starts from the record of
     // the chunk into the record of the slab, which starts with no aged page and
-    // no clean one (the page sets of foundation/alloc/Metadata.h).  Complexity:
-    // O(1), at most kPageSetWords stores.
+    // no clean one (the page sets of foundation/alloc/Metadata.h).  The slab also
+    // gets the bits of the boxes that can hold a page of its units (the box marks
+    // there).  Complexity: O(1), at most kPageSetWords stores.
     static void move_page_sets(HeapState const& heap, OwnedChunk chunk, SlabBuilt slab, SlabKind kind,
                                std::uint32_t units) noexcept {
-        if (!heap.chunk_records_.at(ChunkVoucher::chunk_of(chunk))->take_units(units)) return;
+        auto const of_chunk = heap.chunk_records_.at(ChunkVoucher::chunk_of(chunk));
         auto const record = heap.slab_records_.at(slab);
+        record->set_box_marks(of_chunk->box_marks());
+        if (!of_chunk->take_units(units)) return;
         for (std::size_t raw = 0; raw < page_words_of(kind); ++raw) {
             record->set_page_word(PageSet::clean, kind, PageWordIndex::mask(raw), PageBits{~std::uint64_t{0}});
         }
@@ -618,6 +695,10 @@ void HeapState::count_started_slab_(SlabBuilt slab, SlabKind kind) noexcept {
 
 void HeapState::detach_empty_chunk_(ChunkBuilt chunk) noexcept {
     constexpr core::TextView kReason{"the chunk of the slab goes to the source"};
+    // A different heap can write to the chunk soon, so no call may drop its pages after that, and no late
+    // read of an answer may write into its records.
+    if (has_filled_box_()) [[unlikely]]
+        clear_boxes_of_chunk_(ChunkIndex{chunk.index().raw()});
     SlabBuilt const first = ChunkVoucher::slab_of(chunk_records_, chunk, kFirstUnit)
                                 .expect("an empty chunk holds the record of its unit 0");
     if (chunk_records_.at(chunk)->role() == ChunkRole::large_runs) {
@@ -743,21 +824,22 @@ core::ElementCount HeapState::take_slots_(SizeClass size_class, SlabBuilt slab, 
         if (taken == count) break;
     }
     std::uint16_t const free_before = meta->free_count().raw();
+    // After this check, the difference is at most free_before, so it fits 16 bits.
     CRUCIBLE_FATAL_INVARIANT(taken <= free_before);
-    std::uint16_t const free_after =
-        core::narrow<std::uint16_t>(std::size_t{free_before} - taken).expect("a take leaves at most the free slots");
+    std::uint16_t const free_after = core::wrapping_narrow<std::uint16_t>(std::size_t{free_before} - taken);
     meta->set_summary(SummaryBits{summary});
     meta->set_free_count(SlabSlotCount{free_after});
     // The page marks of a full slab stay as they are, and the give-back that frees
     // its first slot removes them (the page sets of foundation/alloc/Metadata.h).
     // A refill leaves at most one of its slabs with a free slot, so only that slab
-    // pays the test for a mark.
+    // pays the test for a mark.  The same test tells if a box can hold a page of the
+    // slab.  A take that fills its slab asks that alone (the box marks there).
     if (free_after == 0) {
-        partial_.heaps[size_class.row().raw()]
-            .remove(slab_records_, slab)
-            .end("a full slab is in no slab heap until a give-back frees a slot");
-    } else if (meta->has_page_marks()) [[unlikely]] {
-        detail::RefillDoor::touch_taken_pages(*this, slab, first, taken);
+        if (meta->box_marks() != BoxMarks{}) [[unlikely]]
+            detail::RefillDoor::leave_boxes(*this, slab, first, taken);
+        detail::RefillDoor::detach_full_slab(*this, size_class, slab);
+    } else if (meta->has_marks()) [[unlikely]] {
+        detail::RefillDoor::end_marked_take(*this, slab, first, taken);
     }
     return core::ElementCount{taken};
 }
@@ -879,7 +961,36 @@ HeapCensus HeapState::census() const noexcept {
     counts.large_chunks_with_free_units_ = core::ElementCount{large_with_free};
     counts.large_heap_chunks_ = core::ElementCount{large_heap_chunks};
     counts.large_chunks_with_wrong_map_ = core::ElementCount{wrong_maps};
+    counts.boxed_units_with_no_mark_ = count_boxed_units_with_no_mark_();
     return counts;
+}
+
+core::ElementCount HeapState::count_boxed_units_with_no_mark_() const noexcept {
+    std::size_t with_no_mark = 0;
+    if (!has_open_box_()) return core::ElementCount{with_no_mark};
+    for (BoxPlace const place : core::IndexRange<kBoxesOfHeap>{}) {
+        if (!run_boxes_().is_open_at(place)) continue;
+        for (BoxedRun const& run : run_boxes_().at(place).runs()) {
+            ChunkBuilt const chunk = ChunkVoucher::chunk_of(owned_chunk_(run.chunk()));
+            auto const record = chunk_records_.at(chunk);
+            // A medium slab holds each unit of its chunk.  Its class tells it, and a free large run has none.
+            bool is_medium = false;
+            for (SlabBuilt const slab : ChunkVoucher::slab_of(chunk_records_, chunk, kFirstUnit))
+                for (SizeClass const size_class : slab_records_.at(slab)->size_class())
+                    is_medium = slab_kind_of(size_class) == SlabKind::medium;
+            std::size_t const last_unit = (run.first().raw() + run.count() - 1) / kPagesPerUnit;
+            for (std::size_t unit = run.first().raw() / kPagesPerUnit; unit <= last_unit; ++unit) {
+                BoxMarks marks = record->box_marks();
+                if (record->role() == ChunkRole::slabs) {
+                    UnitIndex const of_slab = is_medium ? kFirstUnit : UnitIndex::mask(unit);
+                    for (SlabBuilt const slab : ChunkVoucher::slab_of(chunk_records_, chunk, of_slab))
+                        marks = slab_records_.at(slab)->box_marks();
+                }
+                if (without_marks(mark_of(place), marks) != BoxMarks{}) ++with_no_mark;
+            }
+        }
+    }
+    return core::ElementCount{with_no_mark};
 }
 
 }  // namespace foundation::alloc

@@ -30,28 +30,41 @@
 //     period.  The call does nothing while another purger lives.
 //   - A thread with a filter refuses the call for many ranges for the process.  After a
 //     flip of the purger, a list of another thread finds the call again.
+//   - When a heap found a page that is due after a flip, the purger looks at the boxes of the
+//     heaps, and each look that finds none doubles the time to the next one.  With no due page,
+//     it wakes for its next step alone.  A look and a step give the pages of a full box back,
+//     and a purger that ends leaves a full box to its heap.  While the page step of a heap goes
+//     on, the next look comes soon after each box, also when a flip falls in between.
 //
 // The readings come from a reader of CLOCK_MONOTONIC.  Each check reads
-// only whether a purge ran, so no check waits for the clock.
+// only whether a purge ran, so no check waits for the clock.  The cases of the
+// boxes plant their time.
 
 #include <fixy/os/ChunkPurger.h>
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/os/ClockPlant.h>
 #include <fixy/os/ClockSource.h>
 #include <fixy/os/Process.h>
 #include <fixy/os/ThreadTasks.h>
 #include <fixy/os/Time.h>
+#include <foundation/alloc/HeapState.h>
+#include <foundation/alloc/Layout.h>
+#include <foundation/alloc/Outbox.h>
 #include <foundation/alloc/Purge.h>
 #include <foundation/alloc/Root.h>
+#include <foundation/alloc/RunBox.h>
 #include <foundation/alloc/Spans.h>
 #include <foundation/alloc/Window.h>
 #include <foundation/core/Convert.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/heap/RawHeap.h>
 #include <foundation/heap/RootTesting.h>
 #include <foundation/os/Errno.h>
 #include <foundation/os/PageSource.h>
+#include <foundation/os/Vdso.h>
 
 #include "../filtered_call.h"
 
@@ -61,6 +74,7 @@
 
 namespace {
 
+namespace alloc = ::foundation::alloc;
 namespace eff = ::foundation::effects;
 namespace fp = ::fixy::process;
 namespace os = ::foundation::os;
@@ -68,6 +82,7 @@ namespace pages = ::fixy::pages;
 
 using ::fixy::TestRunnerCtx;
 using ::fixy::check::pass;
+using ::foundation::heap::RawHeap;
 
 constexpr os::Nanoseconds kNoDecay{std::uint64_t{0}};
 constexpr os::Nanoseconds kHourDecay{std::uint64_t{3600000000000}};
@@ -398,6 +413,225 @@ void flip_lets_the_next_list_ask_again(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, os::has_call_for_ranges());
     pass(test, "  flip_lets_the_next_list_ask_again: PASSED\n");
 }
+
+// The planted time of the looks at the boxes in nanoseconds.
+constinit ::fixy::Atomic<std::uint64_t> planted_nanoseconds{1000000000000ULL};
+
+[[nodiscard]] os::KernelTimespec planted_time() noexcept {
+    constexpr std::uint64_t kSecond = 1000000000;
+    std::uint64_t const now = planted_nanoseconds.load_acquire();
+    return os::KernelTimespec{::foundation::core::narrow<std::int64_t>(now / kSecond).expect("a small time"),
+                              ::foundation::core::narrow<std::int64_t>(now % kSecond).expect("a small time")};
+}
+
+// Takes four whole chunks and frees them, so the heap has free pages with no block in a bin.
+void free_whole_chunks(alloc::HeapState& heap) noexcept {
+    constexpr alloc::SizeClass kWholeChunk = alloc::SizeClass::constant<alloc::kSizeClassCount>();
+    ::fixy::FixedArray<alloc::AddressWord, 4> blocks{};
+    for (::fixy::Index<4> const index : ::fixy::IndexRange<4>{})
+        blocks.set(index, RawHeap::allocate(::foundation::effects::testing::test(), heap, kWholeChunk));
+    for (alloc::AddressWord const block : blocks)
+        RawHeap::release(::foundation::effects::testing::test(), heap, kWholeChunk, block);
+    heap.flush_bins();
+}
+
+// The look of the heap of the thread at the end of a task, which starts a page step after a flip.
+void end_task() noexcept {
+    static_cast<void>(alloc::flush_thread_outbox(::foundation::effects::testing::test().alloc));
+}
+
+// When a heap found a page that is due after a flip, the purger looks at the boxes of the heaps kBoxWait
+// after that flip.  Each look that finds none doubles the time to the next one, up to the next flip, and a
+// look gives no step.  With no due page, and with no flip, the purger wakes for its next step alone.
+void looks_at_the_boxes_get_rarer(TestRunnerCtx const& test) {
+    ::fixy::Option<os::VdsoClockFunction> const before =
+        ::fixy::time::plant_clock(test, ::fixy::some(&::fixy::time::read_planted_clock<&planted_time>));
+    auto const reader = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(test);
+    auto const pass_time = [](std::uint64_t nanoseconds) noexcept {
+        static_cast<void>(planted_nanoseconds.fetch_add_acq_rel(nanoseconds));
+    };
+    {
+        ::fixy::Box<pages::HostChunkPurger> purger = mint_or_end(test, pages::kHostChunkDecay);
+        auto const next = [&test, &reader, &purger]() noexcept {
+            return purger->time_to_next_step(read_now(test, reader)).raw();
+        };
+        std::uint64_t const decay = pages::kHostChunkDecay.raw();
+        CRUCIBLE_TEST_ASSERT(test, purger->purge(test, read_now(test, reader)).is_none() && next() == decay);
+        free_whole_chunks(alloc::claim_thread_heap(::foundation::effects::testing::test().alloc));
+        // A slow path before the trim can find a due page too, and the flips of the trim end its word.
+        static_cast<void>(purger->trim(test));
+        for (std::size_t period = 0; period < 6; ++period) {
+            pass_time(next());
+            while (purger->purge(test, read_now(test, reader)).expect("the decay time passed").progress
+                   == alloc::PurgeProgress::carried) {}
+            // The heap looks in the period 1, so its pages are due after the flip that starts the period 2.
+            // Its look in the period 4 finds these pages, and no page that is due at a later flip.  The step
+            // that starts the period 5 serves that box, so its heap can have a next one.
+            if (period == 1 || period == 4) end_task();
+            bool const can_have_a_box = period == 2 || period == 5;
+            std::uint64_t rest = decay;
+            for (std::uint64_t wait = pages::kBoxWait.raw(); can_have_a_box && wait < rest; wait *= 2) {
+                CRUCIBLE_TEST_ASSERT(test, next() == wait);
+                pass_time(wait - 1);
+                CRUCIBLE_TEST_ASSERT(test, next() == 1);
+                pass_time(1);
+                CRUCIBLE_TEST_ASSERT(test, next() == 0);
+                CRUCIBLE_TEST_ASSERT(test, purger->purge(test, read_now(test, reader)).is_none());
+                rest -= wait;
+            }
+            CRUCIBLE_TEST_ASSERT(test, next() == rest);
+        }
+    }
+    static_cast<void>(::fixy::time::plant_clock(test, before));
+    pass(test, "  looks_at_the_boxes_get_rarer: PASSED\n");
+}
+
+// True when a box of the heap waits for the purger.
+[[nodiscard]] bool is_box_full(alloc::HeapState& heap) noexcept {
+    return RawHeap::with_run_boxes(::foundation::effects::testing::test(), heap, [](alloc::HeapBoxes& boxes) noexcept {
+        alloc::RepairCount const now{alloc::alloc_root_.repairs()};
+        bool is_full = false;
+        for (alloc::BoxPlace const place : ::fixy::IndexRange<alloc::kBoxesOfHeap>{})
+            is_full = is_full || (boxes.is_open_at(place) && boxes.at(place).state().waits_for_purger(now));
+        return is_full;
+    });
+}
+
+// True when the purger gave each box back, and the heap did not see the answers.
+[[nodiscard]] bool is_box_back(alloc::HeapState& heap) noexcept {
+    return !is_box_full(heap) && RawHeap::has_open_box(::foundation::effects::testing::test(), heap);
+}
+
+// While the page step of a heap goes on, the purger looks again kBoxWait after each box of it.  The heap
+// walks its earlier step over some flips, and it tells no due page of the last ones.  So after a flip, the look
+// comes kBoxWait later at most, also when the wait before the flip was longer.
+void box_of_a_long_step_brings_the_next_look_soon(TestRunnerCtx const& test) {
+    if (!os::has_call_for_ranges()) return;
+    constexpr alloc::SizeClass kPageClass = alloc::SizeClass::constant<28>();
+    // The case fills the boxes fewer than twelve times.
+    constexpr std::size_t kBlocks = 2 * 12 * alloc::kBoxesOfHeap * std::size_t{alloc::kRunsOfBox};
+    ::fixy::Option<os::VdsoClockFunction> const before =
+        ::fixy::time::plant_clock(test, ::fixy::some(&::fixy::time::read_planted_clock<&planted_time>));
+    auto const reader = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(test);
+    alloc::HeapState& heap = alloc::claim_thread_heap(::foundation::effects::testing::test().alloc);
+    {
+        ::fixy::Box<pages::HostChunkPurger> purger = mint_or_end(test, pages::kHostChunkDecay);
+        CRUCIBLE_TEST_ASSERT(test, purger->purge(test, read_now(test, reader)).is_none());
+        // Each call of the purger that is due at this moment.
+        auto const run_due_calls = [&test, &reader, &purger]() noexcept {
+            while (purger->time_to_next_step(read_now(test, reader)).raw() == 0)
+                static_cast<void>(purger->purge(test, read_now(test, reader)));
+        };
+        auto const pass_time = [&run_due_calls](os::Nanoseconds time) noexcept {
+            static_cast<void>(planted_nanoseconds.fetch_add_acq_rel(time.raw()));
+            run_due_calls();
+        };
+        auto const flip = [&pass_time]() noexcept { pass_time(pages::kHostChunkDecay); };
+        // Two slices of the page step, so one of them reads the answers and fills the boxes again.
+        auto const run_two_slices = [&heap]() noexcept {
+            std::uint64_t const end = heap.ticks().word() + 2 * alloc::kPageSliceGap;
+            while (heap.ticks().word() < end) {
+                heap.flush_bins();
+                alloc::SizeClass const smallest = alloc::SizeClass::constant<1>();
+                RawHeap::release(::foundation::effects::testing::test(), heap, smallest,
+                                 RawHeap::allocate(::foundation::effects::testing::test(), heap, smallest));
+            }
+        };
+        for (std::size_t look = 0; look < 2; ++look) {
+            flip();
+            end_task();
+        }
+        ::fixy::FixedArray<alloc::AddressWord, kBlocks> blocks{};
+        for (::fixy::Index<kBlocks> const index : ::fixy::IndexRange<kBlocks>{})
+            blocks.set(index, RawHeap::allocate(::foundation::effects::testing::test(), heap, kPageClass));
+        auto const release_each_second = [&heap, &blocks](std::size_t first) noexcept {
+            for (::fixy::Index<kBlocks> const index : ::fixy::IndexRange<kBlocks>{})
+                if (index.raw() % 2 == first)
+                    RawHeap::release(::foundation::effects::testing::test(), heap, kPageClass, blocks.at(index));
+            heap.flush_bins();
+        };
+        release_each_second(0);
+        // The takes made the heap busy, so its first step after them has one slice for each chunk.
+        flip();
+        end_task();
+        for (std::size_t chunk = 0; chunk <= kBlocks / alloc::kPagesPerChunk; ++chunk)
+            run_two_slices();
+        flip();
+        end_task();
+        auto const next = [&test, &reader, &purger]() noexcept {
+            return purger->time_to_next_step(read_now(test, reader));
+        };
+        CRUCIBLE_TEST_ASSERT(test, is_box_full(heap));
+        pass_time(pages::kBoxWait);
+        CRUCIBLE_TEST_ASSERT(test, is_box_back(heap) && next() == pages::kBoxWait);
+        for (std::size_t period = 0; period < 2; ++period) {
+            // The heap has no slow path up to the flip, so the looks find no box, and the wait grows.
+            for (std::size_t look = 0; look < 5; ++look)
+                pass_time(next());
+            CRUCIBLE_TEST_ASSERT(test, next() > pages::kBoxWait);
+            // The steps of the purger go on up to the flip, and the flip does not end the looks.
+            while (next() != pages::kBoxWait)
+                pass_time(next());
+            run_two_slices();
+            CRUCIBLE_TEST_ASSERT(test, is_box_full(heap));
+            pass_time(pages::kBoxWait);
+            CRUCIBLE_TEST_ASSERT(test, is_box_back(heap) && next() == pages::kBoxWait);
+        }
+        // A period with no box ends the looks, so an idle heap in the middle of its step wakes nobody.
+        std::size_t looks = 0;
+        for (; looks < 32 && next() != pages::kHostChunkDecay; ++looks)
+            pass_time(next());
+        CRUCIBLE_TEST_ASSERT(test, looks < 32);
+        release_each_second(1);
+    }
+    static_cast<void>(::fixy::time::plant_clock(test, before));
+    pass(test, "  box_of_a_long_step_brings_the_next_look_soon: PASSED\n");
+}
+
+// A look that finds a full box gives its pages back, and the next look comes kBoxWait later.  A purger that
+// ends leaves a full box to its heap.
+void purger_serves_the_box_of_a_heap(TestRunnerCtx const& test) {
+    ::fixy::Option<os::VdsoClockFunction> const before =
+        ::fixy::time::plant_clock(test, ::fixy::some(&::fixy::time::read_planted_clock<&planted_time>));
+    auto const reader = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(test);
+    alloc::HeapState& heap = alloc::claim_thread_heap(::foundation::effects::testing::test().alloc);
+    {
+        ::fixy::Box<pages::HostChunkPurger> purger = mint_or_end(test, pages::kHostChunkDecay);
+        CRUCIBLE_TEST_ASSERT(test, purger->purge(test, read_now(test, reader)).is_none());
+        // The next flip, and the look of the heap after it.
+        auto const flip_and_look = [&test, &reader, &purger]() noexcept {
+            static_cast<void>(planted_nanoseconds.fetch_add_acq_rel(pages::kHostChunkDecay.raw()));
+            while (purger->purge(test, read_now(test, reader)).expect("the decay time passed").progress
+                   == alloc::PurgeProgress::carried) {}
+            end_task();
+        };
+        // The heap is slow after its second look, and the pages of a phase are due at the second flip.
+        auto const fill_the_box = [&heap, &flip_and_look]() noexcept {
+            flip_and_look();
+            flip_and_look();
+            free_whole_chunks(heap);
+            flip_and_look();
+            flip_and_look();
+        };
+        fill_the_box();
+        CRUCIBLE_TEST_ASSERT(test, is_box_full(heap));
+        static_cast<void>(planted_nanoseconds.fetch_add_acq_rel(pages::kBoxWait.raw()));
+        CRUCIBLE_TEST_ASSERT(test, purger->purge(test, read_now(test, reader)).is_none());
+        CRUCIBLE_TEST_ASSERT(test, is_box_back(heap));
+        CRUCIBLE_TEST_ASSERT(test, purger->time_to_next_step(read_now(test, reader)) == pages::kBoxWait);
+        // A step serves the box too.
+        fill_the_box();
+        CRUCIBLE_TEST_ASSERT(test, is_box_full(heap));
+        static_cast<void>(planted_nanoseconds.fetch_add_acq_rel(pages::kHostChunkDecay.raw()));
+        CRUCIBLE_TEST_ASSERT(test, purger->purge(test, read_now(test, reader)).is_some());
+        CRUCIBLE_TEST_ASSERT(test, is_box_back(heap));
+        fill_the_box();
+        CRUCIBLE_TEST_ASSERT(test, is_box_full(heap));
+    }
+    CRUCIBLE_TEST_ASSERT(test, is_box_back(heap));
+    static_cast<void>(::fixy::time::plant_clock(test, before));
+    pass(test, "  purger_serves_the_box_of_a_heap: PASSED\n");
+}
 }  // namespace
 
 int main() {
@@ -421,6 +655,9 @@ int main() {
     spans_and_chunks_flip_together(test);
     purger_in_a_frame_takes_a_step(test);
     flip_lets_the_next_list_ask_again(test);
+    looks_at_the_boxes_get_rarer(test);
+    purger_serves_the_box_of_a_heap(test);
+    box_of_a_long_step_brings_the_next_look_soon(test);
     pass(test, "test_os_chunk_purger: PASSED\n");
     return 0;
 }

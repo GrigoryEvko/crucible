@@ -6,6 +6,10 @@
 //                                   flip of the epoch, and the word of the look after it
 //   TestPurger::purge_each_chunk()  gives each chunk that went to the source before the
 //                                   call back to the kernel
+//   TestPurger::serve_boxes()       one call for the boxes of the heaps, which opens
+//                                   their chain
+//   TestPurger::serve_each_box()    the calls for each box that waits
+//   TestPurger::close_boxes()       the end of the service of the boxes
 //
 // A test turns the epoch with it and reads no clock.  The test starts no purger of the
 // process, and one thread at a time calls it, so the class makes the proof of the one
@@ -31,5 +35,21 @@ public:
     static void purge_each_chunk() noexcept {
         flip();
         flip();
+    }
+
+    // One look at the boxes of the heaps, with at most one call (foundation/alloc/RunBox.h).  The
+    // first one opens their chain, and the end of the service closes it.
+    static ::foundation::alloc::BoxService serve_boxes() noexcept {
+        return ::foundation::heap::RootTesting::serve_boxes(::foundation::effects::testing::test());
+    }
+    // One whole look: the calls up to the one with no box behind it.
+    static ::foundation::alloc::BoxService serve_each_box() noexcept {
+        for (;;) {
+            ::foundation::alloc::BoxService const service = serve_boxes();
+            if (service != ::foundation::alloc::BoxService::has_rest) return service;
+        }
+    }
+    static void close_boxes() noexcept {
+        ::foundation::heap::RootTesting::close_boxes(::foundation::effects::testing::test());
     }
 };

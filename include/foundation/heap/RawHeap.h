@@ -33,11 +33,13 @@
 // This header is in the layer F1_rest of utils/rule-table.txt, above
 // foundation/effects.
 
+#include <foundation/Linear.h>
 #include <foundation/NoObject.h>
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/FreePages.h>
 #include <foundation/alloc/HeapState.h>
 #include <foundation/alloc/Layout.h>
+#include <foundation/alloc/RunBox.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/PageSource.h>
 
@@ -72,6 +74,30 @@ class RawHeapDoor final : ::foundation::NoObject<RawHeapDoor> {
     [[nodiscard]] static PageCursor step_pages_(HeapState& heap, PageCursor from, PageSliceBound bound,
                                                 HostPage host) noexcept {
         return heap.step_pages_(from, bound, host);
+    }
+
+    [[nodiscard]] static HeapBoxes& run_boxes_(HeapState& heap) noexcept { return heap.run_boxes_(); }
+    static void settle_boxes_(HeapState& heap, PageSpan const& span) noexcept {
+        static_cast<void>(heap.settle_boxes_(span, span));
+    }
+    [[nodiscard]] static ::foundation::core::ElementCount
+    count_boxed_units_with_no_mark_(HeapState const& heap) noexcept {
+        return heap.count_boxed_units_with_no_mark_();
+    }
+    [[nodiscard]] static bool has_open_box_(HeapState const& heap) noexcept { return heap.has_open_box_(); }
+    [[nodiscard]] static bool has_filled_box_(HeapState const& heap) noexcept { return heap.has_filled_box_(); }
+    [[nodiscard]] static BoxMarks box_marks_of_(HeapState const& heap, AddressWord block,
+                                                SizeClass size_class) noexcept {
+        std::uint64_t const offset =
+            static_cast<std::uint64_t>(block) - static_cast<std::uint64_t>(heap.front_.window_base_);
+        ChunkIndex const index{::foundation::core::wrapping_narrow<std::uint32_t>(offset >> kChunkShift)};
+        ChunkBuilt const chunk = ChunkVoucher::chunk_of(heap.owned_chunk_(index));
+        if (is_large_class(size_class)) return heap.chunk_records_.at(chunk)->box_marks();
+        bool const is_small = slab_kind_of(size_class) == SlabKind::small;
+        UnitIndex const unit = UnitIndex::mask(is_small ? offset >> kUnitShift : 0);
+        return heap.slab_records_
+            .at(ChunkVoucher::slab_of(heap.chunk_records_, chunk, unit).expect("a slab holds the block"))
+            ->box_marks();
     }
 };
 
@@ -140,6 +166,88 @@ public:
                    ::foundation::os::host_page_bytes()}) noexcept {
         static_cast<void>(test);
         return ::foundation::alloc::detail::RawHeapDoor::step_pages_(heap, from, bound, host);
+    }
+
+    // Lends the boxes of the heap (foundation/alloc/RunBox.h) to visit, for a test that reads their runs or
+    // plays the purger, and gives the value of visit.  Complexity: that of visit.
+    template <class Visit>
+    static auto with_run_boxes(::foundation::effects::Test const& test, ::foundation::alloc::HeapState& heap,
+                               Visit const& visit) noexcept {
+        static_cast<void>(test);
+        return ::foundation::linear::call_lent(visit, ::foundation::alloc::detail::RawHeapDoor::run_boxes_(heap));
+    }
+
+    // Takes the pages of the span out of the boxes of the heap, as a take of a block on them does.  The heap
+    // has a box with runs.  Complexity: the runs of the boxes, and the rest of a call that runs.
+    static void settle_boxes(::foundation::effects::Test const& test, ::foundation::alloc::HeapState& heap,
+                             ::foundation::alloc::PageSpan const& span) noexcept {
+        static_cast<void>(test);
+        ::foundation::alloc::detail::RawHeapDoor::settle_boxes_(heap, span);
+    }
+
+    // The two questions about the boxes of a heap: has_open_box is true while runs have no answer, and
+    // has_filled_box also while an answer waits for its read (the late answer of foundation/alloc/RunBox.h).
+    // Complexity: O(1).
+    [[nodiscard]] static bool has_open_box(::foundation::effects::Test const& test,
+                                           ::foundation::alloc::HeapState const& heap) noexcept {
+        static_cast<void>(test);
+        return ::foundation::alloc::detail::RawHeapDoor::has_open_box_(heap);
+    }
+    [[nodiscard]] static bool has_filled_box(::foundation::effects::Test const& test,
+                                             ::foundation::alloc::HeapState const& heap) noexcept {
+        static_cast<void>(test);
+        return ::foundation::alloc::detail::RawHeapDoor::has_filled_box_(heap);
+    }
+    // The units with a page of an open box and no mark for it, which is none in a sound heap, and the marks of
+    // the slab or of the chunk that a take of the block reads (the box marks of foundation/alloc/Metadata.h).
+    // Complexity: the units of the runs of the boxes, and O(1).
+    [[nodiscard]] static ::foundation::core::ElementCount
+    count_boxed_units_with_no_mark(::foundation::effects::Test const& test,
+                                   ::foundation::alloc::HeapState const& heap) noexcept {
+        static_cast<void>(test);
+        return ::foundation::alloc::detail::RawHeapDoor::count_boxed_units_with_no_mark_(heap);
+    }
+    [[nodiscard]] static ::foundation::alloc::BoxMarks box_marks_of(::foundation::effects::Test const& test,
+                                                                    ::foundation::alloc::HeapState const& heap,
+                                                                    ::foundation::alloc::SizeClass size_class,
+                                                                    ::foundation::alloc::AddressWord block) noexcept {
+        static_cast<void>(test);
+        return ::foundation::alloc::detail::RawHeapDoor::box_marks_of_(heap, block, size_class);
+    }
+
+    // The address of a box of the heap.  A thread that plays the purger names the box with it in the three
+    // functions behind it, because it has no other hold on the heap of a different thread.
+    // Complexity of each: O(1).
+    [[nodiscard]] static ::foundation::alloc::AddressWord address_of_box(::foundation::effects::Test const& test,
+                                                                         ::foundation::alloc::HeapState& heap,
+                                                                         ::foundation::alloc::BoxPlace place) noexcept {
+        static_cast<void>(test);
+        return __builtin_bit_cast(::foundation::alloc::AddressWord,
+                                  &::foundation::alloc::detail::RawHeapDoor::run_boxes_(heap).at(place));
+    }
+    // Starts the call of a full box, as the purger does.
+    static void start_box_call(::foundation::effects::Test const& test, ::foundation::alloc::AddressWord box) noexcept {
+        ::foundation::alloc::BoxTurns& state = box_at_(test, box).state();
+        CRUCIBLE_FATAL_INVARIANT(state.start_read() == ::foundation::alloc::BoxStart::started);
+        state.start_call();
+    }
+    static void end_box_call(::foundation::effects::Test const& test, ::foundation::alloc::AddressWord box) noexcept {
+        box_at_(test, box).state().end_call();
+    }
+    // True when the heap took the full box back.  A box that waits for the purger stays as it was.
+    [[nodiscard]] static bool is_box_cancelled(::foundation::effects::Test const& test,
+                                               ::foundation::alloc::AddressWord box) noexcept {
+        ::foundation::alloc::BoxTurns& state = box_at_(test, box).state();
+        if (state.start_read() == ::foundation::alloc::BoxStart::cancelled) return true;
+        state.put_back();
+        return false;
+    }
+
+private:
+    [[nodiscard]] static ::foundation::alloc::RunBox& box_at_(::foundation::effects::Test const& test,
+                                                              ::foundation::alloc::AddressWord box) noexcept {
+        static_cast<void>(test);
+        return *__builtin_bit_cast(::foundation::alloc::RunBox*, box);
     }
 };
 

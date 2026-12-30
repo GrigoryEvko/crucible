@@ -103,7 +103,17 @@ static_assert(!is_slab_class(SizeClass::constant<53>()));
 static_assert(is_large_class(SizeClass::constant<53>()) && is_large_class(SizeClass::constant<64>()));
 static_assert(!is_large_class(SizeClass::constant<52>()));
 
-// A heap state and its bin stacks fit the slot of the heap table.
-static_assert(sizeof(HeapState) + kBinStackBytes <= std::size_t{20} << 10);
+// A heap state, its bin stacks and its boxes fit the slot of the heap table.  The boxes start a cache line of
+// their own, because the purger reaches them, and no other part of the slot lies behind them.  The page of
+// the boxes also holds the last bin stacks, so the boxes use no page more (the boxes of a heap).
+static_assert(kHeapBoxesPlace % 64 == 0 && kHeapBoxesPlace == sizeof(HeapState) + kBinStackBytes);
+static_assert(kHeapBoxesPlace + sizeof(HeapBoxes) <= kHeapSlotBytes);
+static_assert(kHeapBoxesPlace % 4096 != 0 && kHeapBoxesPlace / 4096 == (kHeapSlotBytes - 1) / 4096);
+// The records of the slabs and of the chunks have one bit for each box (the box marks of
+// foundation/alloc/Metadata.h).
+static_assert(kBoxesOfHeap <= 8 && mark_of(BoxPlace::mask(0)) == BoxMarks{1}
+              && mark_of(BoxPlace::mask(1)) == BoxMarks{2});
+static_assert(with_marks(BoxMarks{1}, BoxMarks{2}) == BoxMarks{3}
+              && without_marks(BoxMarks{3}, BoxMarks{1}) == BoxMarks{2});
 
 }  // namespace foundation::alloc
