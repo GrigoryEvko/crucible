@@ -58,6 +58,7 @@
 #include <foundation/Transfer.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
+#include <foundation/core/ByteWord.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/WaitEngine.h>
@@ -270,11 +271,13 @@ private:
         return sizeof(T) - offset < kWordBytes ? sizeof(T) - offset : kWordBytes;
     }
 
-    // Copy one word of a value into a local word, and store it with a release store.
+    // Read one word of a value, and store it with a release store.  The tail of a value whose
+    // size is no multiple of a word goes through registers, because a copy into a local word
+    // makes the read of that word wait for the stores of the copy (foundation/core/ByteWord.h).
     template <std::size_t WordIndex>
     CRUCIBLE_INLINE void store_word_(const std::byte* source) noexcept {
-        std::uint64_t word = 0;
-        __builtin_memcpy(&word, source + WordIndex * kWordBytes, bytes_of_word_(WordIndex));
+        constexpr std::size_t bytes = bytes_of_word_(WordIndex);
+        std::uint64_t const word = ::foundation::core::detail::load_low_bytes_<bytes>(source + WordIndex * kWordBytes);
         // Each word is an Atomic, so the writer and the readers use it at the same time.
         words_.with_element(
             ::foundation::core::index<WordIndex>(),
@@ -282,6 +285,7 @@ private:
     }
 
     // Load one word with an acquire load, and copy its bytes of T into a thread-private buffer.
+    // The word is in a register, so the copy of a tail makes no wide load of narrow stores.
     template <std::size_t WordIndex>
     CRUCIBLE_INLINE void load_word_(std::byte* destination) const noexcept {
         std::uint64_t const word = words_.at(::foundation::core::index<WordIndex>()).load_acquire();
