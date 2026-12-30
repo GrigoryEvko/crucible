@@ -2244,9 +2244,12 @@ void report_contract(const Finding& finding);
 
 // binding.cpp: the family binding hook, the rule binding-hook.
 // report_binding_hook() gives the error of one finding of the rule that no
-// region opts out (the errors of binding.cpp).
+// region opts out (the errors of binding.cpp).  is_binding_hook() is true for the
+// hook get<I> of a structured binding over a class of the base, and live.cpp reads
+// the part of a name of a binding through it.
 void register_binding_hook(const char* plugin_name);
 void report_binding_hook(const Finding& finding);
+bool is_binding_hook(tree function);
 
 // borrow.cpp: the family borrow match, the rule borrow-match.
 // finish_borrow_matches() joins the writes of the arms and the calls with a

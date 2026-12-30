@@ -67,16 +67,18 @@ struct Names {
 
 Names names;
 
-// The answer of is_hook for each function, keyed by the declaration.  Each
+// The answer of is_binding_hook for each function, keyed by the declaration.  Each
 // collection clears it, because a collection can free a tree and reuse its
 // address.
 std::unordered_map<tree, bool> hook_answers;
+
+}  // namespace
 
 // True when FUNCTION is a hook (the hooks): it carries the annotation, or it
 // is an instance of a template whose pattern carries it.  Complexity: linear
 // in the attributes of the function and of its template, one time for each
 // function.
-bool is_hook(tree function) {
+bool is_binding_hook(tree function) {
     if (function == NULL_TREE || TREE_CODE(function) != FUNCTION_DECL) {
         return false;
     }
@@ -88,6 +90,8 @@ bool is_hook(tree function) {
     hook_answers.emplace(function, answer);
     return answer;
 }
+
+namespace {
 
 // True when DECL is the variable of a name of a binding (the permitted call).
 bool is_binding_name(tree decl) {
@@ -179,7 +183,7 @@ tree walk_hook_calls(tree* node_pointer, int* walk_subtrees, void* data) {
             break;
         case CALL_EXPR: {
             tree callee = cp_get_callee_fndecl_nofold(node);
-            if (is_hook(callee) && walk.permitted.count(node) == 0) {
+            if (is_binding_hook(callee) && walk.permitted.count(node) == 0) {
                 record_hook_call(node, callee, walk.fallback);
             }
             break;

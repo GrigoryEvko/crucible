@@ -78,4 +78,14 @@ unsigned long part_at_a_type() noexcept {
     return view.size();
 }
 
+// A name of a structured binding by reference names the part, so a change through the
+// name ends the borrow that a door of the part gave.
+unsigned long part_by_the_name_of_a_binding() noexcept {
+    std::tuple<Items, Items> parts{};
+    auto& [first, second] = parts;
+    auto const view = std::get<0>(parts).view();
+    first = Items{};
+    return view.size() + second.size();
+}
+
 }  // namespace planted

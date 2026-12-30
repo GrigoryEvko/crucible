@@ -46,4 +46,14 @@ unsigned long other_part_of_an_array() noexcept {
     return view.size();
 }
 
+// The two names of a structured binding by reference name two parts.
+unsigned long other_part_by_the_name_of_a_binding() noexcept {
+    std::tuple<Items, Items> parts{};
+    auto& [first, second] = parts;
+    auto const view = first.view();
+    second = Items{};
+    change(std::get<1>(parts));
+    return view.size();
+}
+
 }  // namespace planted

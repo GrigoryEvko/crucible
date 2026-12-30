@@ -138,7 +138,8 @@
 # states no part by the mark gives_indexed_part lends the whole object, so a change
 # of a different part ends the borrow: a door with the mark gives_part only (64), a
 # door with the mark gives_indexed_part on a class with the mark sum (71), and a
-# door whose first template argument is a type (78).
+# door whose first template argument is a type (78).  A name of a structured binding by
+# reference names the part, so an assignment to the name ends a borrow of the part (88).
 #
 # In the unit linear_moves a move of an object of a linear class leaves it empty, so
 # a Ref of the object from to() is stale after the move (28).  The move changes the
@@ -679,6 +680,7 @@ finding parts view-escape stale-borrow src/parts.cpp:57:12 | borrow of sum in vi
 finding parts view-escape stale-borrow src/parts.cpp:64:12 | borrow of parts in view after a call of planted::change with parts, which reaches a function with no body in this unit
 finding parts view-escape stale-borrow src/parts.cpp:71:12 | borrow of parts in view after a call of planted::change with parts, which reaches a function with no body in this unit
 finding parts view-escape stale-borrow src/parts.cpp:78:12 | borrow of parts in view after a call of planted::change with parts, which reaches a function with no body in this unit
+finding parts view-escape stale-borrow src/parts.cpp:88:12 | borrow of parts in view after an assignment of parts
 error parts src/parts.cpp:29 | this use reads a borrow of parts in view after an assignment of parts
 error parts src/parts.cpp:36 | this use reads a borrow of parts in view after an assignment of parts
 error parts src/parts.cpp:43 | this use reads a borrow of parts in view after a call of planted::change with parts, which reaches a function with no body in this unit
@@ -687,6 +689,7 @@ error parts src/parts.cpp:57 | this use reads a borrow of sum in view after a ca
 error parts src/parts.cpp:64 | this use reads a borrow of parts in view after a call of planted::change with parts, which reaches a function with no body in this unit
 error parts src/parts.cpp:71 | this use reads a borrow of parts in view after a call of planted::change with parts, which reaches a function with no body in this unit
 error parts src/parts.cpp:78 | this use reads a borrow of parts in view after a call of planted::change with parts, which reaches a function with no body in this unit
+error parts src/parts.cpp:88 | this use reads a borrow of parts in view after an assignment of parts
 
 compile linear_moves src/linear_moves.cpp must-consume=on
 flag linear_moves -freflection

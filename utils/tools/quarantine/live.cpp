@@ -80,7 +80,8 @@
 //     storage.  Each other door gives a loan of its whole object.  An element of an array at
 //     a constant index that is not negative is the part at that index too, so two
 //     constant indices name two objects, and an index that the unit does not know
-//     matches each of them (fail closed).
+//     matches each of them (fail closed).  A name of a structured binding over a
+//     reference names the part that its door gives (name_bound_part).
 //
 // Loans of a parameter
 //     A parameter of a borrow class, as a Ref or a ViewMut, names an object of the
@@ -1833,6 +1834,14 @@ long part_index_of(tree callee) {
     return -1;
 }
 
+// The constant index of the part that CALLEE gives to a name of a structured binding,
+// or -1: a door of a part, or the hook get<I> of a class of the base, such as a Record
+// (is_binding_hook).
+long bound_part_index_of(tree callee) {
+    long const index = part_index_of(callee);
+    return index < 0 && is_binding_hook(callee) ? template_index_of(callee) : index;
+}
+
 // The position of the argument that the call CALL gives back, or -1: the
 // position of its callee, and 0 for the internal function of
 // __builtin_launder, which gives its pointer argument back.
@@ -3113,6 +3122,21 @@ private:
         return DECL_DECOMPOSITION_P(decl) && !DECL_DECOMP_IS_BASE(decl) && !DECL_HAS_VALUE_EXPR_P(decl);
     }
 
+    // The name DECL of a structured binding over a reference names the part that its
+    // door VALUE gives, as get<0>(pair) does (the parts).  So a change through the name
+    // ends a borrow of the part.  A binding by value owns its hidden object, and only
+    // its names reach the parts of that object, so each name stays an object of its own.
+    void name_bound_part(tree decl, tree value) {
+        if (!is_tuple_binding(decl) || DECL_DECOMP_BASE(decl) == NULL_TREE
+            || TREE_CODE(TREE_TYPE(DECL_DECOMP_BASE(decl))) != REFERENCE_TYPE) {
+            return;
+        }
+        int const part = part_given_by(value, bound_part_index_of);
+        if (part != kNoPlace) {
+            state_.names.emplace(static_cast<int>(DECL_UID(decl)), part);
+        }
+    }
+
     // A store of VALUE into the local DECL.  VALUE can read the old borrow of the
     // name, as place = same_of(place) does.  So the walk reads VALUE first, and
     // then the name drops its old loans and its old place.
@@ -3122,6 +3146,7 @@ private:
         if (!holds_borrow(type) || is_tuple_binding(decl)) {
             state_.loans.erase(id);
             state_.names.erase(id);
+            name_bound_part(decl, value);
             return;
         }
         std::vector<int> loans = loans_of_value(value);
@@ -6806,13 +6831,17 @@ private:
 
     // The part that a call of a door of a part at NODE gives, with the type of the
     // part, or kNoPlace (the parts).
-    int door_part(tree node) {
+    int door_part(tree node) { return part_given_by(node, part_index_of); }
+
+    // The part that the call at NODE gives, when INDEX_OF gives the index of the part
+    // for the callee, or kNoPlace.
+    int part_given_by(tree node, long (*index_of)(tree callee)) {
         node = strip_value(node);
         if (node == NULL_TREE || TREE_CODE(node) != CALL_EXPR || call_expr_nargs(node) < 1) {
             return kNoPlace;
         }
         tree const callee = cp_get_callee_fndecl_nofold(node);
-        long const index = part_index_of(callee);
+        long const index = index_of(callee);
         return index >= 0 ? places_.part(place_of_pointee(CALL_EXPR_ARG(node, 0)), index,
                                          TREE_TYPE(TREE_TYPE(TREE_TYPE(callee))))
                           : kNoPlace;

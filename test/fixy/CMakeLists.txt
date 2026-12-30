@@ -12986,6 +12986,11 @@ fixy_neg_compile_test(neg_call_ends_the_box_beside_a_view_of_its_columns
 fixy_neg_compile_test(neg_call_ends_the_box_through_a_ref_beside_a_view
   "neg_call_ends_the_box_through_a_ref_beside_a_view\\.cpp:30:[0-9]+: error: this use reads a borrow of owner in an argument of the call after a call of [^ ]*( namespace[^ ]*)?replace_then_read with owner"
   "the borrowed object can end here, so the use reads dead storage")
+# A name of a structured binding by reference and the door at() of a Record name one part,
+# so a change through the name ends a View of the part.
+fixy_neg_compile_test(neg_binding_ends_a_part_beside_a_view_of_it
+  "neg_binding_ends_a_part_beside_a_view_of_it\\.cpp:23:[0-9]+: error: this use reads a borrow of record in view after an assignment of record"
+  "the borrowed object can end here, so the use reads dead storage")
 fixy_neg_compile_test(neg_filter_step_clears_the_list_of_its_walk
   "neg_filter_step_clears_the_list_of_its_walk\\.cpp:19:[0-9]+: error: this use reads a borrow of boxes in an argument of the call after a call of a closure that captures boxes"
   "this call can end or move an element of the borrowed object")
