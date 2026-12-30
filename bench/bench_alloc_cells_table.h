@@ -24,6 +24,9 @@
 //   Two cells are here only for their instructions.  fresh/4MiB takes a new span
 //   for each block, and the median of a phase counts a reused one.
 //   pair-zeroed/64B clears its block with the code for few bytes.
+//   The five programs of real size take no path of their own.  They show what the
+//   allocator holds for the sizes and the lives of a real program, which no made
+//   pattern has.
 
 #include <fixy/Core.h>
 
@@ -89,11 +92,28 @@ enum class Pattern : std::uint8_t {
     // measures the memory that stays (bench_alloc_cells_turns.cpp).
     phase_work,
     mix_work,
+    // The large blocks of a program of PyTorch, in its own order
+    // (bench_alloc_cells_programs.h).  The size is the largest block.  The total is
+    // the least memory that the program can have, so a peak beside its total shows
+    // how far the allocator stands from it.  A cell writes no byte: its peak is the
+    // bytes of the pages that the program would write.
+    program_resnet_same_size,
+    program_resnet_new_sizes,
+    program_gpt2_same_length,
+    program_gpt2_new_lengths,
+    program_bert_new_lengths,
 };
 
 // True for the work of threads that take turns.
 [[nodiscard]] constexpr bool runs_in_turns(Pattern pattern) noexcept {
     return pattern == Pattern::phase_work || pattern == Pattern::mix_work;
+}
+
+// True for the takes and the gives of a program of real size.
+[[nodiscard]] constexpr bool replays_program(Pattern pattern) noexcept {
+    return pattern == Pattern::program_resnet_same_size || pattern == Pattern::program_resnet_new_sizes
+        || pattern == Pattern::program_gpt2_same_length || pattern == Pattern::program_gpt2_new_lengths
+        || pattern == Pattern::program_bert_new_lengths;
 }
 
 // The most blocks that a cell holds.
@@ -226,6 +246,16 @@ consteval void add_working_threads(CellTable& table) {
     }
 }
 
+// The programs of real size.  The program ends when the table of its takes gives
+// another total.
+consteval void add_programs(CellTable& table) {
+    add_cell(table, Pattern::program_resnet_same_size, 102760448, 2862743552);
+    add_cell(table, Pattern::program_resnet_new_sizes, 134217728, 3632070656);
+    add_cell(table, Pattern::program_gpt2_same_length, 411705344, 5831137280);
+    add_cell(table, Pattern::program_gpt2_new_lengths, 696360992, 9240123008);
+    add_cell(table, Pattern::program_bert_new_lengths, 326432256, 924773376);
+}
+
 [[nodiscard]] consteval CellTable make_cells() {
     CellTable table{};
     add_cell(table, Pattern::start_root, 16, 16);
@@ -233,6 +263,7 @@ consteval void add_working_threads(CellTable& table) {
     add_pairs(table);
     add_sizes_that_change(table);
     add_working_threads(table);
+    add_programs(table);
     return table;
 }
 

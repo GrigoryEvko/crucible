@@ -232,4 +232,16 @@ struct TurnCounts final {
 // Runs a cell of threads in turns (bench_alloc_cells_turns.cpp).
 [[nodiscard]] TurnCounts run_in_turns(Cell const& cell) noexcept;
 
+// The values of the cell of a program of real size.
+struct ProgramCounts final {
+    // The bytes of the pages that some block of the program used.
+    std::uint64_t peak = 0;
+    std::uint64_t mapped_peak = 0;
+    std::uint64_t live_peak = 0;
+    std::uint64_t mappings = 0;
+};
+
+// Takes and gives the blocks of a program (bench_alloc_cells_programs.cpp).
+[[nodiscard]] ProgramCounts run_program(Cell const& cell) noexcept;
+
 }  // namespace alloc_cells

@@ -30,7 +30,8 @@
 //   program made its own table and touched it.  Only the cell of start_root has
 //   its base before the root, and it has no table.  A value that went down since
 //   the base is 0.
-//     peak             the largest resident memory of a reading
+//     peak             the largest resident memory of a reading.  For a program of real
+//                      size, the pages that its blocks use (bench_alloc_cells_programs.cpp)
 //     mapped_peak      the largest address space of a reading
 //     live_peak        the largest sum of the bytes of the live blocks, which is
 //                      the total in the name of the cell
@@ -228,7 +229,8 @@ constexpr std::size_t kMostCalls = 4 * kMostCounted;
 // takes the blocks itself, and start_root takes one.  The calls of a pattern with a
 // rest are those of the same pattern without one.
 [[nodiscard]] constexpr bool has_instructions(Pattern pattern) noexcept {
-    return pattern != Pattern::start_root && pattern != Pattern::arena && !has_rest(pattern);
+    return pattern != Pattern::start_root && pattern != Pattern::arena && !has_rest(pattern)
+        && !replays_program(pattern);
 }
 
 // The instructions of each call of one kind.  The count of each call stays, so
@@ -623,9 +625,14 @@ private:
         case Pattern::survivors:
         case Pattern::arena:
             return 4;
-        // The threads in turns have stages and no rounds.
+        // The threads in turns have stages and no rounds, and a program has its own.
         case Pattern::phase_work:
         case Pattern::mix_work:
+        case Pattern::program_resnet_same_size:
+        case Pattern::program_resnet_new_sizes:
+        case Pattern::program_gpt2_same_length:
+        case Pattern::program_gpt2_new_lengths:
+        case Pattern::program_bert_new_lengths:
         default:
             break;
     }
@@ -734,9 +741,15 @@ private:
             case Pattern::mix_rest:
                 run_mix_();
                 return rest_();
-            // The threads in turns have a runner of their own (run_in_turns).
+            // The threads in turns and the programs have runners of their own
+            // (run_in_turns, run_program).
             case Pattern::phase_work:
             case Pattern::mix_work:
+            case Pattern::program_resnet_same_size:
+            case Pattern::program_resnet_new_sizes:
+            case Pattern::program_gpt2_same_length:
+            case Pattern::program_gpt2_new_lengths:
+            case Pattern::program_bert_new_lengths:
             default:
                 break;
         }
@@ -1063,6 +1076,8 @@ struct CallsAnswer final {
 // keeps the memory of the first one while it takes the second one.  Each of the
 // three processes of a cell takes at most this memory at the same time.
 [[nodiscard]] std::uint64_t memory_of(Cell const& cell) noexcept {
+    // The cell of a program writes no byte of a block.
+    if (replays_program(cell.pattern)) return 128 * kMebibyte;
     // The threads in turns have one process.
     if (runs_in_turns(cell.pattern)) return 3 * cell.total.raw();
     std::uint64_t quarters = 5;
@@ -1083,6 +1098,7 @@ struct CallsAnswer final {
     constexpr std::uint64_t kFirstWrites = 140 * kMebibyte;
     constexpr std::uint64_t kWrites = kGibibyte;
     constexpr std::uint64_t kCountedPairs = 7000;
+    if (replays_program(cell.pattern)) return 1;
     // From a run of each cell with 8 threads in turns.
     if (runs_in_turns(cell.pattern)) return cell.pattern == Pattern::mix_work ? 12 : 5;
     std::uint64_t const written = cell.size.raw() * rounds_of(cell);
@@ -1182,6 +1198,15 @@ void print_head(Cell const& cell) noexcept {
     return 0;
 }
 
+// Prints the record of the cell of a program (bench_alloc_cells_programs.cpp).
+[[nodiscard]] int print_program(Cell const& cell, ProgramCounts const& counts) noexcept {
+    print_head(cell);
+    bench::print("\"memory\": {{\"peak\": {}, \"mapped_peak\": {}, \"live_peak\": {}}}, ", counts.peak,
+                 counts.mapped_peak, counts.live_peak);
+    bench::print("\"work\": {{\"mappings\": {}}}}}\n", counts.mappings);
+    return 0;
+}
+
 // Runs a cell and prints its record.
 [[nodiscard]] int run_cell(Cell const& cell) noexcept {
     ::fixy::Option<::fixy::TextView> refusal = refusal_of(cell);
@@ -1191,6 +1216,7 @@ void print_head(Cell const& cell) noexcept {
         return kSkipped;
     }
     if (runs_in_turns(cell.pattern)) return print_turns(cell, run_in_turns(cell));
+    if (replays_program(cell.pattern)) return print_program(cell, run_program(cell));
     if (!has_instructions(cell.pattern)) {
         // The start of a child makes the written pages of this process copy on
         // write, which start_root counts as page faults.  So the child comes last.
@@ -1238,8 +1264,8 @@ void print_head(Cell const& cell) noexcept {
     ::fixy::Option<Cell> found = cell_named(name);
     if (found.is_none()) return refuse_arguments("the table has no cell of this name");
     Cell const cell = std::move(found).expect("the test above found the cell");
-    if (part.size() != 0 && runs_in_turns(cell.pattern))
-        return refuse_arguments("a cell of threads in turns has no such part");
+    if (part.size() != 0 && (runs_in_turns(cell.pattern) || replays_program(cell.pattern)))
+        return refuse_arguments("a cell of threads in turns or of a program has no such part");
     if (part == kCallsArgument) return print_calls(cell);
     if (part == kInstructionsArgument) return print_instructions(cell);
     return run_cell(cell);

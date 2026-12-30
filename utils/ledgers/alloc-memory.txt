@@ -232,6 +232,11 @@ rule alloc-memory
 - | memory.mapped-peak | 536870912 | phase/4MiB/256MiB/1t | the measure of the landing gate
 - | memory.mapped-peak | 0 | phase/64B/16MiB/1t | the measure of the landing gate
 - | memory.mapped-peak | 536870912 | phase/64MiB/256MiB/1t | the measure of the landing gate
+- | memory.mapped-peak | 3057647616 | program-bert-new-lengths/326432256B/903099KiB/1t | the measure of the landing gate
+- | memory.mapped-peak | 26369589248 | program-gpt2-new-lengths/696360992B/9240123008B/1t | the measure of the landing gate
+- | memory.mapped-peak | 9542041600 | program-gpt2-same-length/402056KiB/5694470KiB/1t | the measure of the landing gate
+- | memory.mapped-peak | 4617928704 | program-resnet-new-sizes/128MiB/3546944KiB/1t | the measure of the landing gate
+- | memory.mapped-peak | 4496293888 | program-resnet-same-size/98MiB/2795648KiB/1t | the measure of the landing gate
 - | memory.mapped-peak | 536870912 | rolling/16MiB/256MiB/1t | the measure of the landing gate
 - | memory.mapped-peak | 0 | rolling/1MiB/256MiB/1t | the measure of the landing gate
 - | memory.mapped-peak | 0 | rolling/64KiB/256MiB/1t | the measure of the landing gate
@@ -343,6 +348,11 @@ rule alloc-memory
 - | memory.peak | 268447744 | phase/4MiB/256MiB/1t | the measure of the landing gate
 - | memory.peak | 16928768 | phase/64B/16MiB/1t | the measure of the landing gate
 - | memory.peak | 268443648 | phase/64MiB/256MiB/1t | the measure of the landing gate
+- | memory.peak | 2419433472 | program-bert-new-lengths/326432256B/903099KiB/1t | the measure of the landing gate
+- | memory.peak | 20688740352 | program-gpt2-new-lengths/696360992B/9240123008B/1t | the measure of the landing gate
+- | memory.peak | 6757519360 | program-gpt2-same-length/402056KiB/5694470KiB/1t | the measure of the landing gate
+- | memory.peak | 4569300992 | program-resnet-new-sizes/128MiB/3546944KiB/1t | the measure of the landing gate
+- | memory.peak | 3475505152 | program-resnet-same-size/98MiB/2795648KiB/1t | the measure of the landing gate
 - | memory.peak | 268443648 | rolling/16MiB/256MiB/1t | the measure of the landing gate
 - | memory.peak | 270802944 | rolling/1MiB/256MiB/1t | the measure of the landing gate
 - | memory.peak | 268967936 | rolling/64KiB/256MiB/1t | the measure of the landing gate
@@ -454,6 +464,11 @@ rule alloc-memory
 - | work.mappings | 11 | phase/4MiB/256MiB/1t | the measure of the landing gate
 - | work.mappings | 0 | phase/64B/16MiB/1t | the measure of the landing gate
 - | work.mappings | 5 | phase/64MiB/256MiB/1t | the measure of the landing gate
+- | work.mappings | 32 | program-bert-new-lengths/326432256B/903099KiB/1t | the measure of the landing gate
+- | work.mappings | 366 | program-gpt2-new-lengths/696360992B/9240123008B/1t | the measure of the landing gate
+- | work.mappings | 190 | program-gpt2-same-length/402056KiB/5694470KiB/1t | the measure of the landing gate
+- | work.mappings | 86 | program-resnet-new-sizes/128MiB/3546944KiB/1t | the measure of the landing gate
+- | work.mappings | 83 | program-resnet-same-size/98MiB/2795648KiB/1t | the measure of the landing gate
 - | work.mappings | 10 | rolling/16MiB/256MiB/1t | the measure of the landing gate
 - | work.mappings | 0 | rolling/1MiB/256MiB/1t | the measure of the landing gate
 - | work.mappings | 0 | rolling/64KiB/256MiB/1t | the measure of the landing gate
