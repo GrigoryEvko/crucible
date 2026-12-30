@@ -363,7 +363,9 @@ core::Result<IdleStates, HostReadError> read_idle_states(core::Alloc alloc, core
             switch (error.step) {
                 case os_door::ListingStep::open:
                     return States{core::err(HostReadError{.step = HostReadStep::open, .error = error.error})};
+                // The host refused a read, or the memory of the list, with enomem.
                 case os_door::ListingStep::read:
+                case os_door::ListingStep::memory:
                     return States{core::err(HostReadError{.step = HostReadStep::read, .error = error.error})};
                 case os_door::ListingStep::record:
                     return States{core::err(kParseBreak)};

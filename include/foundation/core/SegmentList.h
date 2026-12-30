@@ -13,6 +13,9 @@
 //   size()              the count of the elements
 //   append(alloc, value)
 //                       puts value after the last element
+//   try_append(alloc, value)
+//                       the same append, or the AllocError of the storage of a
+//                       new segment in place of the end of the process
 //   append_with(alloc, make)
 //                       builds the element from make(position) in place after
 //                       the last element, where position is the position of
@@ -93,7 +96,8 @@
 //   borrow, although an append writes pointers of the state.  Each member that
 //   is not const keeps each object that a borrow can name, until the end of
 //   the list:
-//     append, append_with   write slots that hold no element, the tail, the
+//     append, try_append, append_with
+//                           write slots that hold no element, the tail, the
 //                           count, and a word of the directory that names no
 //                           segment before
 //     a move assignment     ends the elements of its target, and the rule reads
@@ -911,16 +915,41 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
     // Heap.h).  Complexity: one allocation.
     CRUCIBLE_COLD void open_segment_(detail::PlaceRight<Place> right) noexcept {
         using Facts = typename State::facts;
-        State& state = this->state_;
+        std::size_t const segment = next_segment_();
+        std::size_t const slots = detail::segment_slots_<T>(segment);
+        keep_segment_(segment, detail::take_storage_<Facts>(
+                                   right, Facts::count::check(slots).expect("the slots of a segment are a layout")));
+    }
+
+    // The same open, or the refusal of the storage, which changes no word of
+    // the list.
+    [[nodiscard]] CRUCIBLE_COLD Result<Unit, ::foundation::alloc::AllocError>
+    try_open_segment_(detail::PlaceRight<Place> right) noexcept {
+        using Facts = typename State::facts;
+        std::size_t const segment = next_segment_();
+        std::size_t const slots = detail::segment_slots_<T>(segment);
+        CRUCIBLE_TRY(first, detail::try_take_storage_<Facts>(
+                                right, Facts::count::check(slots).expect("the slots of a segment are a layout")));
+        keep_segment_(segment, first);
+        return Unit{};
+    }
+
+    // The segment after the last one of a list with no free slot.
+    [[nodiscard]] std::size_t next_segment_() const noexcept {
+        State const& state = this->state_;
         State::refuse_building_(state);
         std::size_t const segment = detail::segment_place_<T>(state.count).segment;
         if (segment >= detail::segment_limit_) [[unlikely]] {
             detail::report_segment_list_full_();
         }
+        return segment;
+    }
+
+    // Makes the storage at first the segment of the list, and its tail.
+    void keep_segment_(std::size_t segment, T* first) noexcept {
         std::size_t const slots = detail::segment_slots_<T>(segment);
-        T* const first = detail::take_storage_<Facts>(
-            right, Facts::count::check(slots).expect("the slots of a segment are a layout"));
         detail::poison_slots_(first, slots);
+        State& state = this->state_;
         state.segments[segment] = first;
         state.tail = first;
         state.tail_end = first + slots;
@@ -1069,6 +1098,19 @@ public:
     void append(Marker allocation, T const& value) & =
         delete("append moves the value into its slot, and this element does not move: build it in place with "
                "append_with");
+
+    // Puts value after the last element as append does, or gives the refusal of
+    // the storage of a new segment.  A refused append changes nothing in the
+    // list, and value ends with the call, so the element is not linear.
+    template <class Marker>
+        requires StoragePlace<Marker> && std::same_as<Marker, Place> && MovedSegmentElement<T> && DroppablePayload<T>
+    [[nodiscard]] Result<Unit, ::foundation::alloc::AllocError> try_append(Marker allocation, T value) & noexcept {
+        if (this->state_.tail == this->state_.tail_end) [[unlikely]] {
+            CRUCIBLE_TRY(_, try_open_segment_(allocation));
+        }
+        append_moved_(allocation, static_cast<T&&>(value));
+        return Unit{};
+    }
 
     // Builds the element from make(position) in the slot after the last
     // element.  The result of make is a T, so the element takes it with no

@@ -292,7 +292,7 @@ static_assert(KeepsItsBlocks<StaysOnItsThread>);
 
 // The surface of the list is closed over the shared verbs and the names of
 // the family.
-inline constexpr TextView segment_list_names{"element_type append_with last segments drain expect_empty"};
+inline constexpr TextView segment_list_names{"element_type try_append append_with last segments drain expect_empty"};
 CRUCIBLE_CLOSED_SURFACE(segment_list_names, SegmentList<int>);
 CRUCIBLE_CLOSED_SURFACE(segment_list_names, SegmentList<LinearToken>);
 CRUCIBLE_CLOSED_SURFACE(segment_list_names, SegmentList<Atomic<int>>);

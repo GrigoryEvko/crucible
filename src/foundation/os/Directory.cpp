@@ -265,9 +265,12 @@ public:
 core::Result<EntryList, ListingError> EntryListDoor::list_(core::Alloc alloc, core::Result<int, ListingError> opened,
                                                            EntryBound bound) noexcept {
     using Stored = EntryList::Stored;
+    constexpr ListingError kNoMemory{.step = ListingStep::memory, .error = Errno::enomem};
+    auto const refuse_memory = [](::foundation::alloc::AllocError) noexcept { return kNoMemory; };
     core::SegmentList<Stored> entries{};
     bool is_full = false;
-    auto keep = [alloc, bound, &entries, &is_full](DirectoryEntry const& entry) noexcept -> Visit {
+    bool is_out_of_memory = false;
+    auto keep = [alloc, bound, &entries, &is_full, &is_out_of_memory](DirectoryEntry const& entry) noexcept -> Visit {
         if (entries.size() == bound.raw()) {
             is_full = true;
             return Visit::stop;
@@ -277,24 +280,24 @@ core::Result<EntryList, ListingError> EntryListDoor::list_(core::Alloc alloc, co
         // zero, so the append fits.
         bool const is_kept = stored.name.append(entry.name().c_text()).is_ok();
         CRUCIBLE_FATAL_INVARIANT(is_kept);
-        entries.append(alloc, static_cast<Stored&&>(stored));
-        return Visit::proceed;
+        is_out_of_memory = entries.try_append(alloc, static_cast<Stored&&>(stored)).is_err();
+        return is_out_of_memory ? Visit::stop : Visit::proceed;
     };
     CRUCIBLE_TRY(listed, list_from(static_cast<core::Result<int, ListingError>&&>(opened), erase_visitor_(keep)));
     static_cast<void>(listed);
     if (is_full) return core::err(ListingError{.step = ListingStep::capacity, .error = Errno::eoverflow});
+    if (is_out_of_memory) return core::err(kNoMemory);
     std::size_t const count = entries.size();
-    core::HeapArray<std::uint32_t> order = core::mint_heap_array(
-        alloc, core::HeapCount<std::uint32_t>::expect_fits(count, "at most kMaxListedEntries entries fit a layout"),
-        std::uint32_t{0});
+    CRUCIBLE_TRY(order,
+                 core::try_mint_heap_array(alloc, core::ElementCount{count}, std::uint32_t{0}).map_err(refuse_memory));
     // The bound holds at most kMaxListedEntries entries, so each position fits
     // in 32 bits.
     static_assert(kMaxListedEntries <= std::uint32_t{0xFFFFFFFF});
     for (std::uint32_t position = 0; position < count; ++position) {
         order.set(position, position);
     }
-    core::HeapArray<std::uint32_t> scratch =
-        core::mint_heap_array(alloc, core::HeapCount<std::uint32_t>::of(order), std::uint32_t{0});
+    CRUCIBLE_TRY(scratch,
+                 core::try_mint_heap_array(alloc, core::ElementCount{count}, std::uint32_t{0}).map_err(refuse_memory));
     auto const is_before = [&entries](std::uint32_t left, std::uint32_t right) noexcept {
         auto const left_entry = entries.get(left).expect("a position of the list");
         auto const right_entry = entries.get(right).expect("a position of the list");

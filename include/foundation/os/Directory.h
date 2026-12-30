@@ -48,6 +48,8 @@
 //               walk_directory_records names the check (RecordBreak)
 //     capacity  the directory holds more entries than the bound of
 //               list_entries, with eoverflow
+//     memory    the host refused the storage of the list of list_entries, with
+//               enomem
 //   The entries that a visitor got before an error stay given.  A close
 //   gives no error that the caller can act on, so the doors report none.
 //
@@ -115,6 +117,7 @@ enum class ListingStep : std::uint8_t {
     read,
     record,
     capacity,
+    memory,
 };
 
 // The error of a listing: the step that failed and its Errno.
@@ -359,7 +362,8 @@ private:
 
 // The entries of the directory path in the byte order of their names (the
 // order), with at most bound entries.  A directory with more entries gives
-// the capacity step.  An error gives no list.  Complexity: one getdents64
+// the capacity step, and a host with no memory for the list gives the memory
+// step.  An error gives no list.  Complexity: one getdents64
 // call for each buffer of records, one append for each entry, and a sort of
 // n log n compares of names.
 [[nodiscard]] auto list_entries(core::Alloc alloc, core::IO io, core::Block block, AbsoluteCText path,

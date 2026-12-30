@@ -131,6 +131,22 @@ void test_segment_sizes() {
     require_runs<unsigned char>(800, 256u, 512u, 32u);
 }
 
+// A try_append on a host with memory puts the element that an append puts, in a
+// segment with room and in a new one.
+void test_a_try_append_is_an_append() {
+    SegmentList<Event> list;
+    for (std::uint64_t value = 0; value != 100; ++value) {
+        CRUCIBLE_TEST_ASSERT(kTest, list.try_append(kAlloc, element_of<Event>(2 * value)).is_ok());
+        list.append(kAlloc, element_of<Event>(2 * value + 1));
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, list.size() == 200);
+    std::uint64_t value = 0;
+    for (Event const& element : list) {
+        CRUCIBLE_TEST_ASSERT(kTest, holds(element, value));
+        ++value;
+    }
+}
+
 // A Ref of an element and a View of a segment stay correct across 1000
 // appends and across a move of the list, because no element moves.  Under
 // AddressSanitizer a read of storage that the list gave back ends the test.
@@ -732,6 +748,7 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& /*test*/, Proper
     test_agrees_with_the_oracle<Event>(plan, "the reads of a SegmentList of events agree with the oracle");
     test_agrees_with_the_oracle<Page>(plan, "the reads of a SegmentList of pages agree with the oracle");
     test_segment_sizes();
+    test_a_try_append_is_an_append();
     test_borrows_live_across_appends_and_a_move();
     test_a_ref_of_an_owner_lives_across_appends();
     test_moves();
