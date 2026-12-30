@@ -644,6 +644,65 @@ void test_a_file_at_each_second_name(fs::TemporaryDirectory const& scratch) {
     CRUCIBLE_TEST_ASSERT(kTest, open_past(scratch, "names", damage).is_ok());
 }
 
+// On a file system with no O_TMPFILE, a kill in a write of the store leaves the file of
+// the write under an exclusive name: in the root for HEAD, in a shard for an object, and in
+// the folder of a session for a batch.  The next open removes each of them and keeps each
+// other entry and the commit.
+void test_the_next_open_removes_left_files(fs::TemporaryDirectory const& scratch) {
+    {
+        Cipher cipher = open_store(scratch, "left");
+        commit(cipher, 1, 1);
+    }
+    const fs::DirectoryHandle root = open_directory(scratch, "left");
+    const Bytes part = read_bytes(root, "HEAD");
+    for (const ::fixy::CText made :
+         ::fixy::FixedArray<::fixy::CText, 3>{"objects/c0", "session_events", "session_events/0000000000000001"}) {
+        CRUCIBLE_TEST_ASSERT(kTest, fs::make_directory_at(kTest, root.ref(), made).is_ok());
+    }
+    const fs::DirectoryHandle shard = open_directory(scratch, "left/objects/c0");
+    const fs::DirectoryHandle session = open_directory(scratch, "left/session_events/0000000000000001");
+    put_bytes(root, ".durable-root", part.view());
+    put_bytes(shard, ".durable-object", part.view());
+    put_bytes(shard, "00000000000001", part.view());
+    put_bytes(session, ".durable-batch", part.view());
+    {
+        const fs::PlainFileSystemScope plain = fs::PlainFileSystemScope::arm(kTest);
+        const Cipher cipher = open_store(scratch, "left");
+        CRUCIBLE_TEST_ASSERT(kTest, cipher.head() == hash_of(1));
+    }
+    const auto has_entry = [](fs::DirectoryHandle const& dir, ::fixy::CText name) {
+        return fs::has_entry_at(kTest, dir.ref(), name).expect("the test looks for an entry");
+    };
+    CRUCIBLE_TEST_ASSERT(kTest, !has_entry(root, ".durable-root") && !has_entry(shard, ".durable-object")
+                                    && !has_entry(session, ".durable-batch"));
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         has_entry(root, "HEAD") && has_entry(root, "log") && has_entry(shard, "00000000000001"));
+}
+
+// A file system with neither RENAME_NOREPLACE nor hard links has no call that keeps an
+// entry.  The persist of a batch fails there and writes no entry, and the report names the
+// file system.
+void test_a_file_system_with_no_keep(fs::TemporaryDirectory const& scratch) {
+    const ::fixy::process::ChildReport report = report_of([&scratch] noexcept {
+        const fs::PlainFileSystemScope plain = fs::PlainFileSystemScope::arm(kTest, fs::PlainLinks::absent);
+        ::fixy::session::PersistedSessionEventLog log{cipher_session_log::kSession};
+        cipher_session_log::record_ticks(kTest, kTest.cap().alloc, log, 5);
+        Cipher cipher = open_store(scratch, "nokeep");
+        const auto view = cipher.mint_open_view(kTest);
+        const Cipher::SessionEventWindow window{.first = StepId{1}, .last = StepId{5}};
+        CRUCIBLE_TEST_ASSERT(kTest, cipher.persist_session_events(kTest, view, kTest.cap().alloc, log, window)
+                                        .is_err_and([](Cipher::PersistError const& error) {
+                                            return error.match(
+                                                [](Cipher::PersistRefusal refusal) {
+                                                    return refusal == Cipher::PersistRefusal::batch_write_failed;
+                                                },
+                                                [](crucible::LoadError) { return false; });
+                                        }));
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, report.is_exit_with(0));
+    CRUCIBLE_TEST_ASSERT(kTest, holds_text(report, "neither RENAME_NOREPLACE nor hard links"));
+}
+
 // A log of a later version is no damaged log, also with whole records behind its
 // header, so no caller can open the door for it.
 void test_a_log_of_a_later_version(fs::TemporaryDirectory const& scratch) {
@@ -785,6 +844,8 @@ int main() {
     test_a_lost_group_is_told(scratch);
     test_records_that_turned_into_zeros(scratch);
     test_a_file_at_each_second_name(scratch);
+    test_the_next_open_removes_left_files(scratch);
+    test_a_file_system_with_no_keep(scratch);
     test_a_log_of_a_later_version(scratch);
     test_a_changed_log_refuses_the_door(scratch);
     test_a_damaged_header(scratch);

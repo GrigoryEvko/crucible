@@ -25,6 +25,7 @@
 // The identity door: the effective user id against the status of the process.
 
 #include "../scratch_dir.h"
+#include "child_probe.h"
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
@@ -44,6 +45,11 @@
 namespace {
 
 namespace fp = ::fixy::process;
+using child_probe::dumpable_flag_of_this_process;
+using child_probe::kGetpidNumber;
+using child_probe::kOpenat2Number;
+using child_probe::kOpenatNumber;
+using child_probe::kWriteNumber;
 
 // The text of each line of the large output.
 constexpr ::fixy::TextView kLongLine{
@@ -91,27 +97,6 @@ constexpr fp::ProcessId kIdAboveTheLimit{4194305};
 constexpr fp::ProcessId kNegativeId{0x80000000U};
 
 }  // namespace
-
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[reads-dumpable-flag]: the test reads the dumpable flag and the system call numbers of the child")
-#include <sys/prctl.h>
-#include <sys/syscall.h>
-
-namespace {
-
-// The dumpable flag of the calling process (PR_GET_DUMPABLE): 0 when the
-// kernel writes no core dump of it, or 1 when it does.
-[[nodiscard]] int dumpable_flag_of_this_process() noexcept { return ::prctl(PR_GET_DUMPABLE, 0, 0, 0, 0); }
-
-// The numbers of the system calls that the traced child makes.
-constexpr fp::SyscallNumber kGetpidNumber{SYS_getpid};
-constexpr fp::SyscallNumber kOpenatNumber{SYS_openat};
-// read_file opens with openat2 on a kernel with OPENAT2_REGULAR, and with
-// openat on an older kernel.  The path is the second argument of each.
-constexpr fp::SyscallNumber kOpenat2Number{SYS_openat2};
-constexpr fp::SyscallNumber kWriteNumber{SYS_write};
-
-}  // namespace
-CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[limit-of-the-host]: the test sets a limit of the address space through the C library, to find a host that ignores it, such as qemu-user")
 #include <sys/resource.h>

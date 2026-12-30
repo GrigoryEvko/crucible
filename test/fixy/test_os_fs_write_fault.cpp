@@ -75,7 +75,7 @@ commit_text(CtxT const& ctx, fs::TemporaryDirectory const& dir, ::fixy::CText na
     // context of a background thread, which mints no set of a test.
     ::foundation::os::RootSet const roots = fs::mint_test_root_set(kTest, fs::RootPlan{});
     fs::ProcRoot const proc = fs::open_proc_root(kTest, roots.ref()).expect("the set of the test holds the proc root");
-    return fs::mint_durable_file_at<Commit>(ctx, dir.ref())
+    return fs::mint_durable_file_at<Commit>(ctx, proc.ref(), dir.ref())
         .and_then([&ctx](fs::DurableFile<fs::durable_state::Open, Commit> opened) noexcept {
             return fs::write_full(ctx, std::move(opened), kText);
         })

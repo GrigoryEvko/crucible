@@ -19,8 +19,10 @@ using Rename = fs::atomicity::Rename;
 
 int main() {
     IoBlockCtx ctx{eff::testing::test()};
+    foundation::os::RootSet const roots = fs::mint_test_root_set(ctx, fs::RootPlan{});
+    fs::ProcRoot const proc = fs::open_proc_root(ctx, roots.ref()).expect("the set holds the proc root");
     fs::DirectoryHandle const dir{};
-    return fs::mint_durable_file_at<Rename>(ctx, dir.ref())
+    return fs::mint_durable_file_at<Rename>(ctx, proc.ref(), dir.ref())
         .and_then([&ctx](fs::DurableFile<state::Open, Rename> opened) noexcept {
             return fs::write_full(ctx, std::move(opened), fixy::TextView{"bytes"});
         })

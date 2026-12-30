@@ -327,6 +327,10 @@ using FileRightsKeys =
     ::fixy::GrantKeySet<::fixy::atom::syscall::SyscallId::fchown, ::fixy::atom::syscall::SyscallId::fchmod>;
 using OwnerReadKeys =
     ::fixy::GrantKeySet<::fixy::atom::syscall::SyscallId::openat2, ::fixy::atom::syscall::SyscallId::fstat>;
+// The keys of the exclusive name of a durable file (make_exclusive_name_): the open and
+// the read of the file of the kernel that gives a random name.
+using ExclusiveNameKeys =
+    ::fixy::GrantKeySet<::fixy::atom::syscall::SyscallId::openat2, ::fixy::atom::syscall::SyscallId::read>;
 
 // The keys of the calls on an open descriptor: the syncs, the read, the
 // write, the read at an offset, the status read and the change of the size,
@@ -341,8 +345,8 @@ using FileSystemKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::fstatfs
 using SizeSetKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::ftruncate>;
 using LinkKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::linkat>;
 
-// The rights of the duplicate of the proc root of a set (ProcRoot): the
-// lookup of self/fd/N beneath it, and no other right.
+// The rights of the duplicate of the proc root of a set (ProcRoot): the lookup of
+// self/fd/N and of the random name of the kernel beneath it, and no other right.
 inline constexpr ::fixy::os::RightSet proc_root_rights = ::fixy::os::RightSet::lookup;
 
 // The borrow of the directory of a proc root, with the lookup right alone.
@@ -351,8 +355,8 @@ using ProcRootDirectoryRef = ::fixy::os::HandleRef<::fixy::os::kind::Directory, 
 class RootDoor;
 class ProcRoot;
 
-// The borrow of a proc root (ProcRoot), which the commit doors of a durable
-// file take.  Only ProcRoot::ref makes one, so no other directory stands in
+// The borrow of a proc root (ProcRoot), which the mint and the commit doors of a
+// durable file take.  Only ProcRoot::ref makes one, so no other directory stands in
 // for the proc root.  The borrow fails closed when its ProcRoot ends, as each
 // HandleRef does.
 class ProcRootRef final {
@@ -371,7 +375,8 @@ private:
 // The duplicate of the proc root of a set, close on exec, with the lookup
 // right alone (open_proc_root).  The link of a file with no name falls back
 // to the magic link self/fd/N of its descriptor beneath it (link_through_proc
-// of foundation/os/ProcessPath.h).  An owner that commits durable files and
+// of foundation/os/ProcessPath.h), and the exclusive name of a durable file comes from
+// sys/kernel/random/uuid beneath it.  An owner that commits durable files and
 // holds no set, such as the Cipher, keeps one.  Only open_proc_root makes one,
 // from the proc root of a set, so the duplicate names that root and no other
 // directory.
@@ -792,6 +797,32 @@ file_identity_(StatusReadKey key, ::foundation::os::OpenNumber descriptor) noexc
 // The status of the entry path beneath directory (file_status_at).
 [[nodiscard]] ::foundation::core::Result<FileStatus, ::foundation::os::Errno>
 file_status_beneath_(OwnerReadKeys keys, int directory, ::foundation::core::CText path) noexcept;
+
+// True when the file of descriptor is the entry path beneath directory: the two have
+// one identity.  A path with no entry gives false.
+[[nodiscard]] ::foundation::core::Result<bool, ::foundation::os::Errno>
+names_file_(OwnerReadKeys keys, ::foundation::os::OpenNumber descriptor, int directory,
+            ::foundation::core::CText path) noexcept;
+
+// The start of each exclusive name of a durable file (the durable file).
+inline constexpr ::foundation::core::TextView kExclusivePrefix{".durable-"};
+
+// An exclusive name that no other writer makes: kExclusivePrefix and a random UUID of the
+// kernel, from sys/kernel/random/uuid beneath proc.  The kernel makes another UUID at each
+// read, with 122 random bits, so two writers of two hosts get two names too.  A text of
+// another form gives eio.  Complexity: one open, one read and one close.
+[[nodiscard]] ::foundation::core::Result<::foundation::os::PathText<kPathBytes>, ::foundation::os::Errno>
+make_exclusive_name_(ExclusiveNameKeys keys, ProcRootRef proc) noexcept;
+
+// The most directories below a directory that the walk of remove_left_names goes down.
+// Each level holds the buffer of its listing on the stack.
+inline constexpr std::size_t kLeftNameDepth = 8;
+
+// Removes each exclusive name of a durable file in directory and in the directories below
+// it (remove_left_names of fixy/os/DirectoryLock.h).  An error at one entry does not end
+// the walk, and the first error is the result.
+[[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
+remove_exclusive_names_below_(UnlinkKeys keys, ::foundation::os::OpenNumber directory) noexcept;
 
 // The type of the file system of the file of descriptor, from one fstatfs.
 [[nodiscard]] ::foundation::core::Result<::foundation::os::FileSystemType, ::foundation::os::Errno>
@@ -3451,6 +3482,65 @@ private:
     constexpr RightsFaultScope() noexcept = default;
 };
 
+// Plain file system of a test
+//   While a PlainFileSystemScope lives, the durable files of its thread find neither
+//   O_TMPFILE nor RENAME_NOREPLACE, as on NFS: the open of a file with no name gives
+//   eopnotsupp, and the keep rename gives einval, each with no system call.  So a test
+//   reaches the fallback of the durable file on each file system.  The scope spends
+//   nothing, and it is no commit fault, so a thread can hold one beside it.  Only a
+//   context of the test source reaches it, as for the rename fault.  A child of a fork
+//   keeps the scope of the thread that made it.
+
+// What a hard link gives on the plain file system of a test.
+enum class PlainLinks : std::uint8_t {
+    // The answer of the real file system.
+    real,
+    // EPERM: the file system has no hard links.
+    absent,
+};
+
+namespace detail {
+
+// Starts the plain file system of the calling thread with links.  A thread that holds
+// one ends the process.
+void arm_plain_file_system_(PlainLinks links) noexcept;
+
+// Ends the plain file system of the calling thread.
+void end_plain_file_system_() noexcept;
+
+// True while the calling thread holds a plain file system of a test.  Only the open and
+// the commit of a durable file, for a context of the test source, call it.
+[[nodiscard]] bool is_plain_file_system_() noexcept;
+
+// True while the plain file system of the calling thread has no hard links.  Only the
+// commit of a durable file, for a context of the test source, calls it.
+[[nodiscard]] bool has_no_plain_links_() noexcept;
+
+}  // namespace detail
+
+// The plain file system of the calling thread, from its arm to its end (the plain file
+// system of a test).
+class [[nodiscard]] PlainFileSystemScope {
+public:
+    template <eff::IsCtx Ctx>
+        requires eff::CtxOwnsCapability<Ctx, eff::Effect::Test>
+    [[nodiscard]] static PlainFileSystemScope arm(Ctx const&, PlainLinks links = PlainLinks::real) noexcept {
+        detail::arm_plain_file_system_(links);
+        return PlainFileSystemScope{};
+    }
+
+    PlainFileSystemScope(PlainFileSystemScope const&) = delete("a scope is the one plain file system of its thread");
+    PlainFileSystemScope(PlainFileSystemScope&&) = delete("a scope is the one plain file system of its thread");
+    PlainFileSystemScope&
+    operator=(PlainFileSystemScope const&) = delete("a scope is the one plain file system of its thread");
+    PlainFileSystemScope&
+    operator=(PlainFileSystemScope&&) = delete("a scope is the one plain file system of its thread");
+    ~PlainFileSystemScope() { detail::end_plain_file_system_(); }
+
+private:
+    constexpr PlainFileSystemScope() noexcept = default;
+};
+
 // The read-only open, spelled once.
 using read_only = ::fixy::atom::fs::mode<open_mode::ReadOnly>;
 
@@ -3495,11 +3585,9 @@ read_whole_at(Ctx const& ctx, Marker allocation, DirectoryRef<Rights> dir, ::fou
 //   door replaces each entry at name, and it gives Unit.  With
 //   RenameAt2NoReplace, the door keeps an entry at name and gives
 //   ReplaceOutcome::kept_entry, and it gives ReplaceOutcome::written when it
-//   made the entry.  On a file system with no O_TMPFILE, the file of the
-//   fallback renames with renameat2: a file system with no RENAME_NOREPLACE
-//   gives einval there, and the door passes it through with no plain rename in
-//   its place.  The caller chose the keep, and a rename that replaces would
-//   break it.
+//   made the entry.  A file system with neither RENAME_NOREPLACE nor hard links
+//   has no call that keeps an entry.  The door then gives eopnotsupp and makes no
+//   entry, and it never replaces one: the caller chose the keep.
 //
 //   name and seven characters must fit in one entry of the file system, for
 //   the temporary name of the replace commit, else the door gives
@@ -3515,9 +3603,13 @@ read_whole_at(Ctx const& ctx, Marker allocation, DirectoryRef<Rights> dir, ::fou
 //   commit or one link for the keep commit, and one sync of the directory.
 
 // The count of the temporary names that a replace commit of a durable file
-// tries, and of the exclusive names that the fallback of its mint tries (the
-// durable replace).
+// tries (the durable replace).
 inline constexpr std::uint64_t kReplaceTries = 64;
+
+// The count of the exclusive names that the fallback of the mint of a durable file
+// tries.  No other writer makes such a name, so only a server that lost the answer to an
+// open that passed gives eexist.
+inline constexpr std::uint64_t kExclusiveTries = 4;
 
 // What the keep commit of a durable replace did at the name (the durable
 // replace).
@@ -3548,10 +3640,10 @@ using ReplaceResult = ::foundation::core::Result<
 //   whole new file, also after a crash at each step.  Its state is in its
 //   type, so the order of the steps holds by type:
 //
-//     mint_durable_file_at<Commit>(ctx, dir)   DurableFile<Open, Commit>
-//     write_full(ctx, file, bytes)             DurableFile<Written, Commit>
-//     sync(ctx, file)                          DurableFile<Synced, Commit>
-//     commit_at(ctx, proc, file, name)         DurableCommitted<Commit>
+//     mint_durable_file_at<Commit>(ctx, proc, dir)   DurableFile<Open, Commit>
+//     write_full(ctx, file, bytes)                   DurableFile<Written, Commit>
+//     sync(ctx, file)                                DurableFile<Synced, Commit>
+//     commit_at(ctx, proc, file, name)               DurableCommitted<Commit>
 //
 //   Each door consumes the file, and DurableFile is linear, so each path
 //   gives the file to the next door or to abandon.  write_full takes a file
@@ -3560,10 +3652,22 @@ using ReplaceResult = ::foundation::core::Result<
 //
 //   The mint opens a file with no name in the directory (O_TMPFILE), so no
 //   two writers share a name, and no reader sees the file before its commit.
-//   A file system with no O_TMPFILE gives eopnotsupp, and the mint then opens
-//   a file of its own with an exclusive name ".durable-" and four hexadecimal
-//   digits.  The file holds a second handle of the directory, so the commit
-//   puts the file in the directory of the mint, and no caller gives another.
+//   A file system with no O_TMPFILE, such as NFS, gives eopnotsupp, and the mint
+//   then opens a file of its own with an exclusive name: ".durable-" and a random
+//   UUID, which the kernel gives beneath the proc root of the caller.  The file
+//   holds a second handle of the directory, so the commit puts the file in the
+//   directory of the mint, and no caller gives another.
+//
+//   No writer makes the exclusive name of another writer, also on another host and
+//   after a restart.  So a late call of a client for the name of an ended writer
+//   meets no live file, and a writer needs no lock and no look at its name.  A lock
+//   proves less: a network file system can keep it inside one host, and a client can
+//   answer a look from its cache of names.
+//
+//   A writer that stops leaves its exclusive name, which costs its bytes and hides no
+//   entry.  No writer removes the name of another one, because nothing here proves
+//   that the other writer ended.  The owner of the lock of a directory has that proof,
+//   and remove_left_names of fixy/os/DirectoryLock.h removes the names for it.
 //
 //   A step that gives an error ends the file and gives a DurableFault: the
 //   step and the errno.  The fault holds no file.  So after a failed sync, no
@@ -3581,7 +3685,13 @@ using ReplaceResult = ::foundation::core::Result<
 //   name onto the name.  A link that the kernel refuses by the descriptor
 //   goes through the magic link of the descriptor beneath the proc root that
 //   the commit takes (ProcRoot).  A file of the fallback renames its
-//   exclusive name.
+//   exclusive name.  A file system with no RENAME_NOREPLACE, such as NFS, gives
+//   einval for the keep.  The commit then links the file to the name, and
+//   removes the exclusive name.  A server can lose the answer to a link that
+//   passed, and the second try of the client then gives eexist.  So after eexist
+//   the commit compares the entry at the name with its own file, and its own file
+//   is written and not kept.  A file system with no hard links refuses the link too,
+//   and the commit then gives the step keep with eopnotsupp and makes no entry.
 //   Then the commit syncs the directory, because the link and the rename
 //   return before the entry reaches the disk.  An error of that sync comes
 //   after the entry is at the name: the new file is there, but its entry is
@@ -3618,7 +3728,8 @@ concept DurableWritable = std::is_same_v<State, durable_state::Open> || std::is_
 // frame_size and log_size are the refusals of a framed log (the framed log).
 // format gives ebadmsg for a file of another form, and eopnotsupp for a log of a
 // later version.  log_size is the refusal of a read past damage for a log above
-// the bound of its caller.
+// the bound of its caller.  keep gives eopnotsupp: the file system has neither a rename
+// that keeps an entry nor hard links, so no keep commit passes on it.
 enum class DurableStep : std::uint8_t {
     open,
     owner,
@@ -3634,6 +3745,7 @@ enum class DurableStep : std::uint8_t {
     corrupt,
     frame_size,
     log_size,
+    keep,
 };
 
 // The end of a durable file that a step refused: the step, the errno of the
@@ -3667,21 +3779,25 @@ using DurableDirectory = DirectoryHandleOf<durable_directory_rights>;
 // The gate of a durable file with the commit Commit under a directory with
 // the rights Held: the open of a file with no name under the directory, the
 // second handle of the directory, the link or the rename of the commit and
-// the remove of a name after an error, and the sync of the directory.
+// the remove of a name after an error, and the sync of the directory.  A file of
+// the fallback also needs the read of its random name.
 // The mint makes the keys of the remove of a name after an error from its
 // context, and the file holds them, so the end of the file needs no context.
 template <typename Ctx, typename Commit, ::fixy::os::RightSet Held>
-concept CtxFitsDurableFileAt = ReplaceCommit<Commit> && CtxFitsTemporaryMint<Ctx, Held>
-                            && CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::unlinkat>
-                            && ::fixy::os::HoldsRights<Held, durable_directory_rights>;
+concept CtxFitsDurableFileAt =
+    ReplaceCommit<Commit> && CtxFitsTemporaryMint<Ctx, Held>
+    && CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::unlinkat, ::fixy::atom::syscall::SyscallId::read>
+    && ::fixy::os::HoldsRights<Held, durable_directory_rights>;
 
 // The commit of a durable file with the commit Commit: the rename of the
-// commit beneath the directory of the file.
+// commit beneath the directory of the file, or the link that stands in for it, and
+// the compare of the entry at the name with the file.
 template <typename Ctx, typename Commit>
 concept CtxFitsDurableCommit =
     ReplaceCommit<Commit>
     && CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::openat2, detail::rename_call_v<Commit>,
-                       ::fixy::atom::syscall::SyscallId::linkat, ::fixy::atom::syscall::SyscallId::fsync>;
+                       ::fixy::atom::syscall::SyscallId::linkat, ::fixy::atom::syscall::SyscallId::fstat,
+                       ::fixy::atom::syscall::SyscallId::fsync>;
 
 template <DurableState State, ReplaceCommit Commit>
 class DurableFile;
@@ -3760,36 +3876,60 @@ inline constexpr ::foundation::os::Errno kStepPassed{};
 // it gives the file to the next state or ends it at end_.
 class DurableFileDoor final : ::foundation::NoObject<DurableFileDoor> {
 public:
-    // The open of the mint of a durable file under dir (the durable file).
+    // The open of the mint of a durable file under dir (the durable file).  A file of
+    // the fallback takes its random name beneath proc.
     template <ReplaceCommit Commit, class Ctx, ::fixy::os::RightSet Rights>
     [[nodiscard]] static ::foundation::core::Result<DurableFile<durable_state::Open, Commit>, DurableFault>
-    open_(Ctx const& ctx, DirectoryRef<Rights> dir, FileMode perms) noexcept {
+    open_(Ctx const& ctx, ProcRootRef proc, DirectoryRef<Rights> dir, FileMode perms) noexcept {
         namespace core = ::foundation::core;
         using ::foundation::os::Errno;
         using Opened = core::Result<DurableFile<durable_state::Open, Commit>, DurableFault>;
-        BeneathOpenKey const open_key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::openat2>(ctx);
+        ExclusiveNameKeys const name_keys =
+            ::fixy::mint_grant_keys<::fixy::atom::syscall::SyscallId::openat2, ::fixy::atom::syscall::SyscallId::read>(
+                ctx);
         UnlinkKeys const removal_keys = ::fixy::mint_grant_keys<::fixy::atom::syscall::SyscallId::openat2,
                                                                 ::fixy::atom::syscall::SyscallId::unlinkat>(ctx);
         // The second handle holds the rights of a durable directory, the part
         // of the rights of dir that each step of the file uses.
         return open_directory_at(ctx, dir.template restrict<durable_directory_rights>(), ".")
             .match(
-                [open_key, removal_keys, perms](DurableDirectory directory) noexcept -> Opened {
+                [name_keys, removal_keys, proc, perms](DurableDirectory directory) noexcept -> Opened {
                     int const at = ::fixy::os::detail::HandleDoor::descriptor_of(directory.ref());
-                    return FileDoor::open_file_at_<TemporaryFile, FileDoor::temporary_flags_>(open_key, at, ".", perms)
+                    return open_unnamed_<Ctx>(name_keys.template key<::fixy::atom::syscall::SyscallId::openat2>(), at,
+                                              perms)
                         .match(
                             [&directory, removal_keys](Linear<TemporaryFile> opened) noexcept -> Opened {
                                 return DurableFile<durable_state::Open, Commit>{
                                     std::move(opened).consume(), std::move(directory), core::none, removal_keys};
                             },
-                            [&directory, open_key, removal_keys, perms](Errno refusal) noexcept -> Opened {
+                            [&directory, name_keys, removal_keys, proc, perms](Errno refusal) noexcept -> Opened {
                                 if (refusal != Errno::eopnotsupp) {
                                     return core::err(DurableFault{DurableStep::open, refusal});
                                 }
-                                return open_fallback_<Commit>(open_key, removal_keys, std::move(directory), perms);
+                                return open_fallback_<Commit>(name_keys, removal_keys, proc, std::move(directory),
+                                                              perms);
                             });
                 },
                 [](Errno error) noexcept -> Opened { return core::err(DurableFault{DurableStep::open, error}); });
+    }
+
+    // True when the directory of number takes a file with no name, so no durable file
+    // under it has an exclusive name.  The open makes a file that ends at once.
+    template <class Ctx>
+    [[nodiscard]] static ::foundation::core::Result<bool, ::foundation::os::Errno>
+    has_unnamed_files_(BeneathOpenKey key, ::foundation::os::OpenNumber number) noexcept {
+        using ::foundation::os::Errno;
+        using Asked = ::foundation::core::Result<bool, Errno>;
+        return open_unnamed_<Ctx>(key, number.raw(), FileMode::owner_read_write)
+            .match(
+                [](Linear<TemporaryFile> opened) noexcept -> Asked {
+                    TemporaryFile const ended = std::move(opened).consume();
+                    return ended.is_open();
+                },
+                [](Errno refusal) noexcept -> Asked {
+                    if (refusal == Errno::eopnotsupp) return false;
+                    return ::foundation::core::err(refusal);
+                });
     }
 
     // Gives file the owner, the group and the permission bits of from
@@ -3893,15 +4033,22 @@ public:
                 });
             }
         }
+        OwnerReadKeys const look_keys =
+            ::fixy::mint_grant_keys<::fixy::atom::syscall::SyscallId::openat2, ::fixy::atom::syscall::SyscallId::fstat>(
+                ctx);
         for (::foundation::os::EntryName const& checked : entry) {
             if (placed.is_ok()) {
-                placed = is_named ? place_named_(rename_keys, held, checked)
+                placed = is_named ? place_named_<Ctx>(rename_keys, link_keys, look_keys, held, checked)
                                   : place_unnamed_(rename_keys, link_keys, held, checked);
             }
         }
         Errno const failure = failure_of_(placed);
         if (failure != kStepPassed) {
-            return core::err(end_(std::move(held), DurableFault{entry_step, failure}));
+            // Only link_named_ gives eopnotsupp here.
+            bool const has_no_keep =
+                std::is_same_v<Commit, atomicity::RenameAt2NoReplace> && is_named && failure == Errno::eopnotsupp;
+            DurableStep const step = has_no_keep ? DurableStep::keep : entry_step;
+            return core::err(end_(std::move(held), DurableFault{step, failure}));
         }
         ReplaceOutcome const outcome = std::move(placed).value_or(ReplaceOutcome::written);
         core::Result<core::Unit, Errno> sync_fault{core::Unit{}};
@@ -3965,26 +4112,38 @@ public:
     }
 
 private:
-    // The open of a file of the fallback: an exclusive name ".durable-" and
-    // four hexadecimal digits under directory.  A name that another writer or a
-    // crash holds gives eexist, and the door tries the next name.
+    // The open of a file with no name in the directory at.  For a context of the test
+    // source on a plain file system of a test, it gives eopnotsupp with no call.
+    template <class Ctx>
+    [[nodiscard]] static ::foundation::core::Result<Linear<TemporaryFile>, ::foundation::os::Errno>
+    open_unnamed_(BeneathOpenKey key, int at, FileMode perms) noexcept {
+        if constexpr (CtxHasTestSource<Ctx>) {
+            if (is_plain_file_system_()) return ::foundation::core::err(::foundation::os::Errno::eopnotsupp);
+        }
+        return FileDoor::open_file_at_<TemporaryFile, FileDoor::temporary_flags_>(key, at, ".", perms);
+    }
+
+    // The open of a file of the fallback: an exclusive name under directory that no
+    // other writer makes (make_exclusive_name_).  A server can lose the answer to an open
+    // that passed, and the second try of the client then gives eexist.  The door takes
+    // another name then, and the file of the first open stays as the file of a writer
+    // that stopped.  Complexity: at most kExclusiveTries names.
     template <ReplaceCommit Commit>
     [[nodiscard]] static ::foundation::core::Result<DurableFile<durable_state::Open, Commit>, DurableFault>
-    open_fallback_(BeneathOpenKey open_key, UnlinkKeys removal_keys, DurableDirectory&& directory,
+    open_fallback_(ExclusiveNameKeys name_keys, UnlinkKeys removal_keys, ProcRootRef proc, DurableDirectory&& directory,
                    FileMode perms) noexcept {
         namespace core = ::foundation::core;
         using ::foundation::os::Errno;
         constexpr int kFallbackFlags = ::foundation::os::kOpenReadWrite | ::foundation::os::kOpenCreate
                                      | ::foundation::os::kOpenExclusive | ::foundation::os::kOpenCloseOnExec;
         using Opened = core::Result<DurableFile<durable_state::Open, Commit>, DurableFault>;
+        BeneathOpenKey const open_key = name_keys.key<::fixy::atom::syscall::SyscallId::openat2>();
         int const at = ::fixy::os::detail::HandleDoor::descriptor_of(directory.ref());
-        for (std::uint64_t attempt = 0; attempt < kReplaceTries; ++attempt) {
-            ::foundation::os::PathText<kPathBytes> name{};
-            bool const is_named =
-                name.append(core::TextView{".durable-"}).is_ok() && name.append_hex<4>(attempt).is_ok();
-            if (!is_named) return core::err(DurableFault{DurableStep::open, Errno::enametoolong});
-            // No value: another writer or a crash holds the name, and the door
-            // tries the next one.
+        for (std::uint64_t attempt = 0; attempt < kExclusiveTries; ++attempt) {
+            CRUCIBLE_TRY(name, make_exclusive_name_(name_keys, proc).map_err([](Errno error) noexcept {
+                return DurableFault{DurableStep::open, error};
+            }));
+            // No value: the name is there already, and the door takes another one.
             core::Option<Opened> tried =
                 FileDoor::open_file_at_<TemporaryFile, kFallbackFlags>(
                     open_key, at, core::detail::c_text_first_(name.c_text()), perms)
@@ -4002,7 +4161,6 @@ private:
                         });
             if (tried.is_some()) return std::move(tried).expect("the try ended the open");
         }
-        // Each name of the tries was held, and the door gives eexist.
         return core::err(DurableFault{DurableStep::open, Errno::eexist});
     }
 
@@ -4013,23 +4171,66 @@ private:
     }
 
     // The entry at name of a file of the fallback: the rename of its exclusive
-    // name.  The keep commit gives kept_entry for an entry at name.
-    template <ReplaceCommit Commit>
+    // name.  The keep commit gives kept_entry for an entry at name.  A file system
+    // with no RENAME_NOREPLACE gives einval for the keep, and the link stands in for
+    // the rename (link_named_).
+    template <class Ctx, ReplaceCommit Commit>
     [[nodiscard]] static ::foundation::core::Result<ReplaceOutcome, ::foundation::os::Errno>
-    place_named_(RenameKeysOf<Commit> keys, DurableFile<durable_state::Synced, Commit> const& held,
-                 ::foundation::os::EntryName name) noexcept {
+    place_named_(RenameKeysOf<Commit> keys, LinkKeys link_keys, OwnerReadKeys look_keys,
+                 DurableFile<durable_state::Synced, Commit> const& held, ::foundation::os::EntryName name) noexcept {
         using ::foundation::os::Errno;
         int const at = ::fixy::os::detail::HandleDoor::descriptor_of(held.directory_.ref());
         ::foundation::core::Result<ReplaceOutcome, Errno> placed = ::foundation::core::err(Errno::einval);
         for (::foundation::os::PathText<kPathBytes> const& from : held.fallback_name_) {
             if constexpr (std::is_same_v<Commit, atomicity::Rename>) {
+                static_cast<void>(link_keys);
+                static_cast<void>(look_keys);
                 placed = rename_replacing_beneath_(keys, at, from.c_text(), name.c_text())
                              .map([](::foundation::core::Unit) noexcept { return ReplaceOutcome::written; });
             } else {
-                placed = kept_or_written_(rename_no_replace_beneath_(keys, at, from.c_text(), name.c_text()));
+                bool has_flag = true;
+                if constexpr (CtxHasTestSource<Ctx>) has_flag = !is_plain_file_system_();
+                if (has_flag) {
+                    placed = kept_or_written_(rename_no_replace_beneath_(keys, at, from.c_text(), name.c_text()));
+                }
+                if (placed.is_err_and([](Errno const& error) noexcept { return error == Errno::einval; })) {
+                    placed = link_named_<Ctx>(link_keys, look_keys, held, from.c_text(), name);
+                }
             }
         }
         return placed;
+    }
+
+    // The entry at name of a file of the fallback on a file system with no
+    // RENAME_NOREPLACE: a link of the file to name, and then the remove of its
+    // exclusive name from.  An entry at name that is the file itself is written: the
+    // link passed, and its answer got lost.  Each other entry gives kept_entry, and
+    // the end of the file then removes from.  The remove after the link can fail, or a
+    // stop can come before it.  The entry at name is whole then, and from stays as a
+    // second name of the same file.  A file system with no hard links gives eperm, or
+    // enosys from some file servers, and the door gives eopnotsupp for each of them.
+    template <class Ctx>
+    [[nodiscard]] static ::foundation::core::Result<ReplaceOutcome, ::foundation::os::Errno>
+    link_named_(LinkKeys link_keys, OwnerReadKeys look_keys,
+                DurableFile<durable_state::Synced, atomicity::RenameAt2NoReplace> const& held,
+                ::foundation::core::CText from, ::foundation::os::EntryName name) noexcept {
+        namespace core = ::foundation::core;
+        using ::foundation::os::Errno;
+        int const at = ::fixy::os::detail::HandleDoor::descriptor_of(held.directory_.ref());
+        CRUCIBLE_TRY(number, ::fixy::os::detail::HandleDoor::number_of(held.file_.ref()));
+        bool has_links = true;
+        if constexpr (CtxHasTestSource<Ctx>) has_links = !has_no_plain_links_();
+        core::Result<core::Unit, Errno> linked = core::err(Errno::eperm);
+        if (has_links) linked = link_beneath_(link_keys, number, at, name);
+        Errno const failure = failure_of_(linked);
+        if (failure == Errno::eperm || failure == Errno::enosys) return core::err(Errno::eopnotsupp);
+        if (failure != kStepPassed && failure != Errno::eexist) return core::err(failure);
+        if (failure == Errno::eexist) {
+            CRUCIBLE_TRY(is_own_file, names_file_(look_keys, number, at, name.c_text()));
+            if (!is_own_file) return ReplaceOutcome::kept_entry;
+        }
+        static_cast<void>(unlink_beneath_(held.removal_keys_, at, from).is_ok());
+        return ReplaceOutcome::written;
     }
 
     // The entry at name of a file with no name: a link to name for the keep
@@ -4121,13 +4322,14 @@ private:
 }  // namespace detail
 
 // Opens a durable file with the commit Commit under dir (the durable file).
-// The file has the permission bits perms.
+// The file has the permission bits perms.  A file system with no O_TMPFILE needs an
+// exclusive name, which the door reads beneath proc.
 template <ReplaceCommit Commit, ::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsDurableFileAt<Ctx, Commit, Rights>
 [[nodiscard]] inline ::foundation::core::Result<DurableFile<durable_state::Open, Commit>, DurableFault>
-mint_durable_file_at(Ctx const& ctx, DirectoryRef<Rights> dir,
+mint_durable_file_at(Ctx const& ctx, ProcRootRef proc, DirectoryRef<Rights> dir,
                      FileMode perms = FileMode::owner_read_write_others_read) noexcept {
-    return detail::DurableFileDoor::open_<Commit>(ctx, dir, perms);
+    return detail::DurableFileDoor::open_<Commit>(ctx, proc, dir, perms);
 }
 
 // Writes the bytes at the end of the bytes of file (the durable file).  An
@@ -5244,7 +5446,7 @@ private:
                    FileStatus const& read_log, ::foundation::core::View<std::byte const> image,
                    GivenRights& given) noexcept {
         using Keep = atomicity::RenameAt2NoReplace;
-        return DurableFileDoor::open_<Keep>(ctx, dir, FileMode::owner_read_write)
+        return DurableFileDoor::open_<Keep>(ctx, proc, dir, FileMode::owner_read_write)
             .and_then([&ctx, &read_log, &given](DurableFile<durable_state::Open, Keep> opened) noexcept {
                 return DurableFileDoor::take_rights_(ctx, std::move(opened), read_log, given);
             })
@@ -5723,7 +5925,7 @@ replace_file_steps_(Ctx const& ctx, ProcRootRef proc, DirectoryRef<Rights> dir, 
     // A name that is no name of one entry opens no file, and the commit checks
     // the same name again before its entry.
     if (::foundation::os::EntryName::try_from(name).is_none()) return core::err(Errno::einval);
-    return DurableFileDoor::open_<Commit>(ctx, dir, FileMode::owner_read_write_others_read)
+    return DurableFileDoor::open_<Commit>(ctx, proc, dir, FileMode::owner_read_write_others_read)
         .and_then([&write](DurableFile<durable_state::Open, Commit> opened) noexcept {
             return ::foundation::linear::call_lent(write, std::move(opened));
         })

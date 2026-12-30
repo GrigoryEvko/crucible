@@ -10,6 +10,8 @@
 // link of its descriptor.  Each case lists the directory, so a case also finds
 // a name that a step left.
 
+#include "durable_writes.h"
+
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
@@ -31,91 +33,22 @@ namespace fs = ::fixy::fs;
 namespace state = ::fixy::fs::durable_state;
 using ::foundation::os::Errno;
 
-using ReadFile = fs::FileOf<fs::read_only>;
-
-// The two commits of a durable file.
-using Rename = fs::atomicity::Rename;
-using Keep = fs::atomicity::RenameAt2NoReplace;
-
-// The context of each door of the test.
-constexpr ::fixy::TestRunnerCtx kCtx{eff::testing::test()};
-
-// The bytes of one file of the test.
-using Contents = ::fixy::FixedList<std::byte, 128>;
-
-constexpr ::fixy::TextView kOldText{"the whole old file\n"};
-constexpr ::fixy::TextView kNewText{"the whole new file, which is longer than the old one\n"};
+using durable_writes::Contents;
+using durable_writes::contents_of;
+using durable_writes::entry_count;
+using durable_writes::holds_bytes;
+using durable_writes::kCtx;
+using durable_writes::Keep;
+using durable_writes::kNewText;
+using durable_writes::kOldText;
+using durable_writes::make_owner;
+using durable_writes::open_proc;
+using durable_writes::read_entry;
+using durable_writes::Rename;
+using durable_writes::write_whole;
 
 // The text of the end of a writer that ends before its commit.
 constexpr ::fixy::TextView kEndText{"the writer ends after its sync and before its commit"};
-
-[[nodiscard]] fs::TemporaryDirectory make_owner() {
-    ::foundation::os::RootSet const roots = fs::mint_test_root_set(kCtx, fs::RootPlan{});
-    return std::move(fs::mint_temporary_directory(kCtx, roots.ref()).expect("the temporary directory opens")).consume();
-}
-
-[[nodiscard]] Contents contents_of(fixy::TextView text) {
-    Contents bytes{};
-    for (char const character : text) {
-        static_cast<void>(
-            bytes.append(fixy::bit_cast<std::byte>(character)).expect("the text of a case fits its list"));
-    }
-    return bytes;
-}
-
-// The bytes of the file name under dir, or no value when it does not open.
-template <::fixy::os::RightSet Rights>
-[[nodiscard]] fixy::Option<Contents> read_entry(fs::DirectoryRef<Rights> dir, fixy::CText name) {
-    return fs::mint_file_at<fs::read_only>(kCtx, dir, name)
-        .match(
-            [](fixy::Linear<ReadFile> opened) -> fixy::Option<Contents> {
-                ReadFile const file = std::move(opened).consume();
-                auto const [count, buffer] = fixy::build_fixed_array<std::byte, 128>(
-                    [&file](auto run) noexcept { return fs::read_full(kCtx, file.ref(), std::move(run)).value_or(0); });
-                fixy::FixedArray<std::byte, 128> const& filled = buffer;
-                Contents read{};
-                for (std::byte const byte : filled.view().window(0, count).expect("the read fills its buffer")) {
-                    static_cast<void>(read.append(byte).expect("the read fits its list"));
-                }
-                return fixy::some(read);
-            },
-            [](Errno) -> fixy::Option<Contents> { return fixy::none; });
-}
-
-// True when the file name under dir holds the bytes.
-template <::fixy::os::RightSet Rights>
-[[nodiscard]] bool holds_bytes(fs::DirectoryRef<Rights> dir, fixy::CText name, fixy::View<std::byte const> bytes) {
-    return read_entry(dir, name).is_some_and(
-        [bytes](Contents const& read) { return read.size() == bytes.size() && fixy::equal(read.view(), bytes); });
-}
-
-// The count of the entries of the directory of owner.
-[[nodiscard]] std::size_t entry_count(fs::TemporaryDirectory const& owner) {
-    std::size_t count = 0;
-    static_cast<void>(fs::for_each_entry(kCtx, owner.ref(), [&count](::foundation::os::DirectoryEntry const&) noexcept {
-                          ++count;
-                          return ::foundation::os::Visit::proceed;
-                      }).is_ok());
-    return count;
-}
-
-// Writes bytes into a durable file of the commit Commit under the directory
-// of owner, syncs it and commits it at name.
-template <class Commit>
-[[nodiscard]] fixy::Result<fs::DurableCommitted<Commit>, fs::DurableFault>
-write_whole(fs::TemporaryDirectory const& owner, fixy::CText name, fixy::View<std::byte const> bytes) {
-    ::foundation::os::RootSet const roots = fs::mint_test_root_set(kCtx, fs::RootPlan{});
-    fs::ProcRoot const proc = fs::open_proc_root(kCtx, roots.ref()).expect("the set of the test holds the proc root");
-    return fs::mint_durable_file_at<Commit>(kCtx, owner.ref())
-        .and_then([bytes](fs::DurableFile<state::Open, Commit> opened) noexcept {
-            return fs::write_full(kCtx, std::move(opened), bytes);
-        })
-        .and_then(
-            [](fs::DurableFile<state::Written, Commit> written) noexcept { return fs::sync(kCtx, std::move(written)); })
-        .and_then([&proc, name](fs::DurableFile<state::Synced, Commit> synced) noexcept {
-            return fs::commit_at(kCtx, proc.ref(), std::move(synced), name);
-        });
-}
 
 // A commit with Rename makes a missing name and replaces an entry.  Each
 // commit leaves no name but the name of the file.
@@ -226,8 +159,9 @@ write_whole(fs::TemporaryDirectory const& owner, fixy::CText name, fixy::View<st
 // An abandoned file leaves no entry.
 [[nodiscard]] int check_abandon_leaves_no_entry() {
     fs::TemporaryDirectory const dir = make_owner();
+    fs::ProcRoot const proc = open_proc();
     Contents const bytes = contents_of(kOldText);
-    bool const is_abandoned = fs::mint_durable_file_at<Rename>(kCtx, dir.ref())
+    bool const is_abandoned = fs::mint_durable_file_at<Rename>(kCtx, proc.ref(), dir.ref())
                                   .and_then([&bytes](fs::DurableFile<state::Open, Rename> opened) noexcept {
                                       return fs::write_full(kCtx, std::move(opened), bytes.view());
                                   })
@@ -288,7 +222,8 @@ write_whole(fs::TemporaryDirectory const& owner, fixy::CText name, fixy::View<st
         [&dir, &old_bytes] {
             fixy::View<std::byte const> const part =
                 old_bytes.view().window(0, old_bytes.size() / 2).expect("a half of the bytes is in the bytes");
-            fs::mint_durable_file_at<Keep>(kCtx, dir.ref())
+            fs::ProcRoot const proc = open_proc();
+            fs::mint_durable_file_at<Keep>(kCtx, proc.ref(), dir.ref())
                 .and_then([part](fs::DurableFile<state::Open, Keep> opened) noexcept {
                     return fs::write_full(kCtx, std::move(opened), part);
                 })

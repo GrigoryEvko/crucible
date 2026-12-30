@@ -14,11 +14,11 @@ namespace {
 // Admits IO and Block: the row of the call.
 using IoBlockCtx =
     eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block>>;
-}  // namespace
 
-int main() {
+[[maybe_unused]] int open_writer(fs::ProcRootRef proc) {
     IoBlockCtx ctx{eff::testing::test()};
     fs::DirectoryHandle const dir{};
-    [[maybe_unused]] auto r = durable::mint_cold_writer(ctx, dir.ref().restrict<fixy::os::RightSet::sync>());
+    [[maybe_unused]] auto r = durable::mint_cold_writer(ctx, proc, dir.ref().restrict<fixy::os::RightSet::sync>());
     return 0;
 }
+}  // namespace

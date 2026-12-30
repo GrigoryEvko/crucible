@@ -845,12 +845,11 @@ static void test_batch_after_a_torn_index_line(::fixy::TextView root) {
     return ::fixy::fs::has_entry_at(store_ctx(), root.ref(), path.c_text()).value_or(true);
 }
 
-// A store of a new object keeps an object at its name with the keep rename.
-// A file system with no RENAME_NOREPLACE gives einval, and the store then
-// replaces the entry: the object is written and loads from the disk, and no
-// temporary file stays.  The rename fault of the test gives the einval.  A
-// device error of the keep rename is no such case: the store reports it, no
-// temporary file stays, and the object of the store before it still loads.
+// A store of a new object keeps an object at its name with the keep commit.  On a
+// file system with neither O_TMPFILE nor RENAME_NOREPLACE, such as NFS, the object is
+// written and loads from the disk, and no temporary file stays.  A device error of
+// the keep commit is a failure: the store reports it, no temporary file stays, and
+// the object of the store before it still loads.
 static void test_keep_rename_faults_of_a_new_object(::fixy::TextView root) {
     ::fixy::BumpArena<DagArena> fault_dag = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 16});
     const crucible::RegionNode& written_region = *make_test_region(fault_dag, 0x71);
@@ -859,12 +858,11 @@ static void test_keep_rename_faults_of_a_new_object(::fixy::TextView root) {
         auto cipher = open_cipher_under(root, ::fixy::TextView{"rename_fault"});
         auto ov = cipher.mint_open_view(store_ctx());
         {
-            const ::fixy::fs::RenameFaultScope fault =
-                ::fixy::fs::RenameFaultScope::arm(kTest, ::fixy::fs::RenameFailure::not_supported);
+            const ::fixy::fs::PlainFileSystemScope plain = ::fixy::fs::PlainFileSystemScope::arm(kTest);
             CRUCIBLE_TEST_ASSERT(
                 kTest, cipher.store(store_ctx(), ov, crucible::Cipher::content_addressed(::fixy::to(written_region)))
                                == written_region.content_hash
-                           && "a store replaces the entry after einval of the keep rename");
+                           && "a store writes its object on a plain file system");
         }
         CRUCIBLE_TEST_ASSERT(kTest, !holds_object_temporary(cipher, written_region.content_hash));
         {

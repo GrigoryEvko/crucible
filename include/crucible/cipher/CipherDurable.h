@@ -24,6 +24,9 @@
 //  3. The durable file syncs its data with fdatasync before its commit, and
 //     syncs the directory after it.  No stance opens with O_SYNC: the sync of
 //     the file before the commit makes each byte durable once.
+//
+//  4. Each mint takes the proc root of its caller, because the durable file of a file
+//     system with no O_TMPFILE reads its exclusive name beneath it.
 
 #include <fixy/Core.h>
 #include <fixy/os/Fs.h>
@@ -72,9 +75,9 @@ concept CtxFitsDurableWriterAt =
 template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsDurableWriterAt<Ctx, Rights, warm_writer_stance>
 [[nodiscard]] inline StanceMinted<warm_writer_stance>
-mint_warm_writer(Ctx const& ctx, ::fixy::fs::DirectoryRef<Rights> dir,
+mint_warm_writer(Ctx const& ctx, ::fixy::fs::ProcRootRef proc, ::fixy::fs::DirectoryRef<Rights> dir,
                  ::fixy::fs::FileMode perms = ::fixy::fs::FileMode::owner_read_write_others_read) noexcept {
-    return ::fixy::fs::mint_durable_file_at<warm_writer_stance::commit_type>(ctx, dir, perms);
+    return ::fixy::fs::mint_durable_file_at<warm_writer_stance::commit_type>(ctx, proc, dir, perms);
 }
 
 // Opens a cold writer under dir: a durable file whose commit replaces an
@@ -82,9 +85,9 @@ mint_warm_writer(Ctx const& ctx, ::fixy::fs::DirectoryRef<Rights> dir,
 template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsDurableWriterAt<Ctx, Rights, cold_writer_stance>
 [[nodiscard]] inline StanceMinted<cold_writer_stance>
-mint_cold_writer(Ctx const& ctx, ::fixy::fs::DirectoryRef<Rights> dir,
+mint_cold_writer(Ctx const& ctx, ::fixy::fs::ProcRootRef proc, ::fixy::fs::DirectoryRef<Rights> dir,
                  ::fixy::fs::FileMode perms = ::fixy::fs::FileMode::owner_read_write_others_read) noexcept {
-    return ::fixy::fs::mint_durable_file_at<cold_writer_stance::commit_type>(ctx, dir, perms);
+    return ::fixy::fs::mint_durable_file_at<cold_writer_stance::commit_type>(ctx, proc, dir, perms);
 }
 
 // Opens the writer of a new HEAD under dir: a durable file whose commit replaces
@@ -92,9 +95,9 @@ mint_cold_writer(Ctx const& ctx, ::fixy::fs::DirectoryRef<Rights> dir,
 template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsDurableWriterAt<Ctx, Rights, head_advance_stance>
 [[nodiscard]] inline StanceMinted<head_advance_stance>
-mint_head_advancer(Ctx const& ctx, ::fixy::fs::DirectoryRef<Rights> dir,
+mint_head_advancer(Ctx const& ctx, ::fixy::fs::ProcRootRef proc, ::fixy::fs::DirectoryRef<Rights> dir,
                    ::fixy::fs::FileMode perms = ::fixy::fs::FileMode::owner_read_write_others_read) noexcept {
-    return ::fixy::fs::mint_durable_file_at<head_advance_stance::commit_type>(ctx, dir, perms);
+    return ::fixy::fs::mint_durable_file_at<head_advance_stance::commit_type>(ctx, proc, dir, perms);
 }
 
 }  // namespace crucible::cipher::durable

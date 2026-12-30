@@ -12,11 +12,12 @@ namespace {
 // Admits IO and Block: the row of the call.
 using IoBlockCtx =
     eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block>>;
-}  // namespace
 
-int main() {
+[[maybe_unused]] int open_file(fs::ProcRootRef proc) {
     IoBlockCtx ctx{eff::testing::test()};
     fs::DirectoryHandle const dir{};
-    auto opened = fs::mint_durable_file_at<fs::atomicity::Rename>(ctx, dir.ref().restrict<fixy::os::RightSet::sync>());
+    auto opened =
+        fs::mint_durable_file_at<fs::atomicity::Rename>(ctx, proc, dir.ref().restrict<fixy::os::RightSet::sync>());
     return opened.is_ok() ? 0 : 1;
 }
+}  // namespace

@@ -82,29 +82,19 @@ template <class Call>
     return file_ctx.match(call, call, call);
 }
 
-// Puts bytes at the entry name under dir, and keeps an entry that is at the
-// name (the keep commit of the durable replace of fixy/os/Fs.h).  An object
-// and a session-event batch take it, because their content names them, so a
-// sound entry does not change.  A kept entry gives
-// ReplaceOutcome::kept_entry, and the caller checks the entry at the name.
-// Bytes is a View of bytes or a TextView, the buffers that write_full takes.
-//
-// A file system with no RENAME_NOREPLACE gives einval, and the write then
-// replaces the entry.  The replace is sound for the store: the name of an
-// object is its content hash, so the replace puts an image of the same
-// content hash at the name.  The name of a batch is the hash of its bytes,
-// and the last whole file of the name wins.  Complexity: the steps of one
-// durable replace, and of a second one after einval.
-template <class Ctx, class Bytes>
-[[nodiscard]] ::fixy::Result<::fixy::fs::ReplaceOutcome, ::foundation::os::Errno>
-place_entry_at_(Ctx const& ctx, ::fixy::fs::ProcRootRef proc, ::fixy::fs::DirectoryHandle const& dir,
-                ::fixy::CText name, Bytes bytes) noexcept {
-    using ::foundation::os::Errno;
-    ::fixy::Result<::fixy::fs::ReplaceOutcome, Errno> placed =
-        ::fixy::fs::replace_file_at<::fixy::fs::atomicity::RenameAt2NoReplace>(ctx, proc, dir.ref(), name, bytes);
-    if (!placed.is_err_and([](Errno const& error) noexcept { return error == Errno::einval; })) return placed;
-    return ::fixy::fs::replace_file_at<::fixy::fs::atomicity::Rename>(ctx, proc, dir.ref(), name, bytes)
-        .map([](::fixy::Unit) noexcept { return ::fixy::fs::ReplaceOutcome::written; });
+// The commit of an object and of a session-event batch.  Their content names them, so
+// a sound entry at the name does not change: the commit keeps it and gives
+// ReplaceOutcome::kept_entry, and the caller checks the entry.
+using EntryCommit = ::fixy::fs::atomicity::RenameAt2NoReplace;
+
+// Tells a person the one error of an EntryCommit that no later try repairs: the file
+// system of the store has no call that keeps an entry (DurableStep::keep of
+// fixy/os/Fs.h).  Each other error writes nothing.
+void report_no_keep_(::foundation::os::Errno error) noexcept {
+    if (error != ::foundation::os::Errno::eopnotsupp) return;
+    ::fixy::report(::fixy::Sink::Err,
+                   "[crucible] the file system of the Cipher store has neither RENAME_NOREPLACE nor hard links, so the "
+                   "store writes no object and no batch there: put the store on another file system\n");
 }
 
 // One name of an entry in a directory: a constant text with no slash.  The
@@ -520,7 +510,8 @@ ContentHash Cipher::store_(FileCtx const& file_ctx, OpenView const&, ContentAddr
     };
     const auto place_object = [&]() -> Placed {
         return with_file_ctx_(file_ctx, [&](auto const& ctx) -> Placed {
-            return place_entry_at_(ctx, proc_root_.ref(), shard_dir, leaf.c_text(), written);
+            return ::fixy::fs::replace_file_at<EntryCommit>(ctx, proc_root_.ref(), shard_dir.ref(), leaf.c_text(),
+                                                            written);
         });
     };
     const Placed placed = is_present ? replace_object() : place_object();
@@ -530,6 +521,9 @@ ContentHash Cipher::store_(FileCtx const& file_ctx, OpenView const&, ContentAddr
     if (is_kept && with_file_ctx_(file_ctx, is_sound_and_flushed)) return hash;
     const bool is_stored = is_kept ? replace_object().is_ok() : placed.is_ok();
     if (!is_stored) {
+        for (const ::foundation::os::Errno error : placed.err()) {
+            report_no_keep_(error);
+        }
         return ContentHash{};
     }
 
@@ -781,9 +775,13 @@ Cipher::PersistResult Cipher::persist_session_events_(FileCtx const& file_ctx, O
             CRUCIBLE_TRY(_, check_stored_batch());
         } else {
             using Placed = ::fixy::Result<::fixy::fs::ReplaceOutcome, ::foundation::os::Errno>;
-            const Placed placed = place_entry_at_(ctx, proc_root_.ref(), session_dir, batch.c_text(),
-                                                  ::fixy::View<std::byte const>{encoded.view()});
-            if (placed.is_err()) return ::fixy::err(PersistRefusal::batch_write_failed);
+            const Placed placed =
+                ::fixy::fs::replace_file_at<EntryCommit>(ctx, proc_root_.ref(), session_dir.ref(), batch.c_text(),
+                                                         ::fixy::View<std::byte const>{encoded.view()});
+            for (const ::foundation::os::Errno error : placed.err()) {
+                report_no_keep_(error);
+                return ::fixy::err(PersistRefusal::batch_write_failed);
+            }
             const bool is_kept = placed.is_ok_and([](::fixy::fs::ReplaceOutcome const& place) noexcept {
                 return place == ::fixy::fs::ReplaceOutcome::kept_entry;
             });
@@ -1603,6 +1601,14 @@ Cipher::open_proc_root_(FileCtx const& file_ctx, ::foundation::os::RootSetRef co
         file_ctx, [&](auto ctx) { return open_durable_directory_at_(ctx, root_directory_, "objects").is_open(); }));
 
     CRUCIBLE_TRY(_, load_log(file_ctx, allocation));
+
+    // On a file system with no O_TMPFILE, an earlier owner that stopped can leave the
+    // file of an object, of a batch or of HEAD under an exclusive name.  The lock of the
+    // root proves that it ended.  Such a file costs its bytes and hides no commit, and the
+    // next open tries the remove again, so an error here does not refuse the open.
+    static_cast<void>(with_file_ctx_(file_ctx, [&](auto const& ctx) {
+                          return ::fixy::fs::remove_left_names(ctx, root_lock_, root_directory_.ref());
+                      }).is_ok());
 
     // The log is the record of the commits, so its last commit is the
     // head.  HEAD can lag the log after a failed HEAD write, so it gives the

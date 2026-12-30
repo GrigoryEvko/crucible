@@ -819,7 +819,9 @@ typedef struct {
 // data to disk.  Format: 16B header + 88B/op + 176B/meta + schema table.
 // The file goes to a temporary file in the directory of path, and a rename
 // puts it at path, so a reader of path sees the whole old file or the whole
-// new file.
+// new file.  A stop of the process in the export can leave the temporary file
+// beside path.  It is no trace, and no later export removes it, because a writer
+// on another host can own it.
 // vessel_root: the directory beneath which the export can write, the value of
 // CRUCIBLE_VESSEL_ROOT that the Python side reads, or NULL for none.  The
 // directory of path must be beneath the vessel root or beneath the temporary

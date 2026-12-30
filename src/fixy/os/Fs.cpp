@@ -509,7 +509,68 @@ struct WalkStep {
     return outcome;
 }
 
+// Removes each exclusive name of a durable file in the directory LEVEL, whose
+// descriptor lists from the first entry, and in each directory below it.  DEPTH counts
+// the directories of the walk above LEVEL.  FIRST takes the first error, and the walk
+// goes on after it.  An entry with no stated type is a directory when it opens as one.
+void clear_exclusive_names(UnlinkKeys keys, int level, std::size_t depth, os::Errno& first) noexcept {
+    auto const note = [&first](os::Errno error) noexcept {
+        if (first == os::Errno{}) first = error;
+    };
+    auto visit = [keys, level, depth, &note](os::DirectoryEntry const& entry) noexcept -> os::Visit {
+        char const* const name = core::detail::c_text_first_(entry.name().c_text());
+        if (core::starts_with(entry.name().view(), kExclusivePrefix)) {
+            os::Errno const error =
+                unlink_entry(keys.key<sc::SyscallId::unlinkat>(), level, name).err().value_or(os::Errno{});
+            if (error != os::Errno{} && error != os::Errno::enoent) note(error);
+            return os::Visit::proceed;
+        }
+        core::Option<os::FileType> const type = entry.type();
+        bool const can_be_directory = type.is_none() || type.is_some_and([](os::FileType const& stated) noexcept {
+            return stated == os::FileType::directory;
+        });
+        if (!can_be_directory) return os::Visit::proceed;
+        open_beneath_(keys.key<sc::SyscallId::openat2>(), level, name, kTreeLevelFlags, 0)
+            .match(
+                [keys, depth, &note](int descriptor) noexcept {
+                    ScopedNumber const below{CloseNumber{}, descriptor};
+                    if (depth == kLeftNameDepth) {
+                        note(os::Errno::enametoolong);
+                        return;
+                    }
+                    os::Errno inner{};
+                    clear_exclusive_names(keys, below.number(), depth + 1, inner);
+                    if (inner != os::Errno{}) note(inner);
+                },
+                [&note](os::Errno error) noexcept {
+                    bool const is_no_directory =
+                        error == os::Errno::enotdir || error == os::Errno::eloop || error == os::Errno::enoent;
+                    if (!is_no_directory) note(error);
+                });
+        return os::Visit::proceed;
+    };
+    os::Errno const listed = os::OpenNumber::admit(level)
+                                 .and_then([&visit](os::OpenNumber number) noexcept {
+                                     return os::detail::list_open_directory_(number, os::detail::erase_visitor_(visit))
+                                         .map_err([](os::ListingError error) noexcept { return error.error; });
+                                 })
+                                 .err()
+                                 .value_or(os::Errno{});
+    if (listed != os::Errno{}) note(listed);
+}
+
 }  // namespace
+
+UnitResult remove_exclusive_names_below_(UnlinkKeys keys, os::OpenNumber directory) noexcept {
+    return open_again(keys.key<sc::SyscallId::openat2>(), directory.raw())
+        .and_then([keys](int level) noexcept -> UnitResult {
+            ScopedNumber const held{CloseNumber{}, level};
+            os::Errno first{};
+            clear_exclusive_names(keys, held.number(), 0, first);
+            if (first != os::Errno{}) return core::err(first);
+            return core::Unit{};
+        });
+}
 
 UnitResult remove_entries_below_(UnlinkKeys keys, os::OpenNumber directory) noexcept {
     return open_again(keys.key<sc::SyscallId::openat2>(), directory.raw()).and_then([keys](int level) noexcept {
@@ -855,6 +916,27 @@ UnitResult take_rename_fault_(RenameCall call) noexcept { return take_commit_fau
 
 UnitResult take_sync_fault_(SyncCall call) noexcept { return take_commit_fault_(step_of(call)); }
 
+// The hard links of the plain file system of a test that the calling thread holds, or no
+// value (PlainFileSystemScope of fixy/os/Fs.h).  Only the test source reaches the cell, as
+// for the commit fault.
+CRUCIBLE_PROCESS_WIDE CRUCIBLE_THREAD_CELL inline constinit thread_local core::Option<PlainLinks> plain_links{};
+
+void arm_plain_file_system_(PlainLinks links) noexcept {
+    if (plain_links.is_some()) [[unlikely]] {
+        core::fatal(
+            "the plain file system of a test: the thread holds one, and the end of the second one would end it");
+    }
+    plain_links = core::Option<PlainLinks>::some(links);
+}
+
+void end_plain_file_system_() noexcept { plain_links = core::none; }
+
+bool is_plain_file_system_() noexcept { return plain_links.is_some(); }
+
+bool has_no_plain_links_() noexcept {
+    return core::Option<PlainLinks>{plain_links}.value_or(PlainLinks::real) == PlainLinks::absent;
+}
+
 core::Result<FileStatus, os::Errno> file_status_(StatusReadKey key, os::OpenNumber number) noexcept {
     int const descriptor = number.raw();
     ::stat status{};
@@ -884,6 +966,38 @@ core::Result<FileStatus, os::Errno> file_status_beneath_(OwnerReadKeys keys, int
             return os::OpenNumber::admit(entry).and_then(
                 [status_key](os::OpenNumber number) noexcept { return file_status_(status_key, number); });
         });
+}
+
+core::Result<bool, os::Errno> names_file_(OwnerReadKeys keys, os::OpenNumber number, int directory,
+                                          core::CText path) noexcept {
+    CRUCIBLE_TRY(own, file_identity_(keys.key<sc::SyscallId::fstat>(), number));
+    return file_status_beneath_(keys, directory, path)
+        .match([own](FileStatus entry) noexcept -> core::Result<bool, os::Errno> { return entry.identity == own; },
+               [](os::Errno error) noexcept -> core::Result<bool, os::Errno> {
+                   if (error == os::Errno::enoent) return false;
+                   return core::err(error);
+               });
+}
+
+core::Result<os::PathText<kPathBytes>, os::Errno> make_exclusive_name_(ExclusiveNameKeys keys,
+                                                                       ProcRootRef proc) noexcept {
+    constexpr os::OpenHowFlags kNameFlags{os::kOpenReadOnly | os::kOpenNoFollow | os::kOpenCloseOnExec};
+    // The characters of a UUID: 32 hexadecimal digits and four dashes.
+    char text[36]{};
+    CRUCIBLE_TRY(root, ::fixy::os::detail::HandleDoor::number_of(proc.directory()));
+    CRUCIBLE_TRY(descriptor, open_beneath_(keys.key<sc::SyscallId::openat2>(), root.raw(), "sys/kernel/random/uuid",
+                                           kNameFlags, 0));
+    ScopedNumber const held{CloseNumber{}, descriptor};
+    CRUCIBLE_TRY(number, os::OpenNumber::admit(descriptor));
+    CRUCIBLE_TRY(count, read_full_(keys.key<sc::SyscallId::read>(), number, text, sizeof text));
+    os::PathText<kPathBytes> name{};
+    bool is_name = count == sizeof text && name.append(kExclusivePrefix).is_ok();
+    for (char const character : text) {
+        bool const is_digit = (character >= '0' && character <= '9') || (character >= 'a' && character <= 'f');
+        is_name = is_name && (is_digit || character == '-') && name.append(character).is_ok();
+    }
+    if (!is_name) return core::err(os::Errno::eio);
+    return name;
 }
 
 core::Result<os::FileSystemType, os::Errno> file_system_type_(FileSystemKey key, os::OpenNumber number) noexcept {

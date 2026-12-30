@@ -10567,6 +10567,10 @@ set_tests_properties(test_os_fs_replace PROPERTIES FIXTURES_REQUIRED replace_fix
 # The durable file: each state in its type, the end after a failed sync, and
 # two writers of one name in two processes.
 fixy_test(test_os_durable_file)
+# The fallback of the durable file on a file system with no O_TMPFILE and no
+# RENAME_NOREPLACE: the link, the exclusive name of each writer, and the remove of a
+# name that a stopped writer left.
+fixy_test(test_os_durable_fallback)
 # The durable log: appends, the cut of a torn record, the cut after a failed
 # write, and the poison of a file after a failed sync.
 fixy_test(test_os_durable_log)
@@ -10691,6 +10695,16 @@ fixy_neg_compile_test(neg_os_fs_rename_fault_arm_narrowed_ctx
 fixy_neg_compile_test(neg_os_fs_rename_fault_scope_copy
   "use of deleted function"
   "a scope is the one rename fault of its thread")
+
+# The plain file system of a test: the durable files of a thread take the
+# fallback, for a context of the test source only.
+fixy_neg_compile_test(neg_os_fs_plain_file_system_arm_narrowed_ctx
+  "no matching function for call"
+  "fixy::fs::PlainFileSystemScope::arm\\(const foundation::effects::Ctx<foundation::effects::Test, foundation::effects::Row<")
+
+fixy_neg_compile_test(neg_os_fs_plain_file_system_scope_copy
+  "use of deleted function"
+  "a scope is the one plain file system of its thread")
 
 # The listings over the handle of a directory: the byte order of the sorted
 # list, two listings of one handle, the order of the kernel, the bound of the

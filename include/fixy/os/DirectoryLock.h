@@ -12,6 +12,8 @@
 //   DirectoryLockFaultScope the fault of a test: one call of the mint fails
 //   set_log_aside_at        sets a damaged log of the locked directory aside, and
 //                           puts a new log of its whole frames at its name
+//   remove_left_names       removes the files that stopped writers of durable files
+//                           left in the locked directory and below it
 //
 // Lock
 //   The mint opens the directory a second time and locks that open file
@@ -458,6 +460,44 @@ set_log_aside_at(Ctx const& ctx, Marker allocation, DirectoryLock const& lock, P
         _, detail::look_for_lock_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::fstat>(ctx), lock, directory)
                .map_err(not_locked));
     return detail::FramedLogDoor::set_aside_(ctx, allocation, proc, dir, name, damage);
+}
+
+// The gate of remove_left_names under a directory with the rights Held: the look for
+// the lock, the open of a file with no name, and the removes.
+template <typename Ctx, ::fixy::os::RightSet Held>
+concept CtxFitsLeftNameRemovalAt =
+    CtxFitsTemporaryMint<Ctx, Held>
+    && CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::fstat, ::fixy::atom::syscall::SyscallId::unlinkat>
+    && ::fixy::os::HoldsRights<Held, ::fixy::os::RightSet::lookup | ::fixy::os::RightSet::remove>;
+
+// Removes each file that a stopped writer of a durable file left in dir and in the
+// directories below it (the durable file of fixy/os/Fs.h).  lock is the lock of dir, so
+// each writer that takes this lock ended or is the caller.  Call it before the first
+// durable file of the owner, because it also removes the file of a writer that lives.  A
+// writer below dir that does not take the lock loses its file, and its commit then gives
+// an error.
+//
+// A file system with O_TMPFILE has no such file, so the door asks for one file with no
+// name and then walks nothing.  An error at one entry does not end the walk, and the first
+// error is the result.  A directory deeper than kLeftNameDepth below dir gives
+// enametoolong, and the door removes nothing in it.  Another lock, and a lock in a child
+// after a fork, give estale and remove nothing.  Complexity: linear in the entries of dir
+// and of the directories below it.
+template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
+    requires CtxFitsLeftNameRemovalAt<Ctx, Rights>
+[[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
+remove_left_names(Ctx const& ctx, DirectoryLock const& lock, DirectoryRef<Rights> dir) noexcept {
+    CRUCIBLE_TRY(directory, ::fixy::os::detail::HandleDoor::number_of(dir));
+    CRUCIBLE_TRY(_, detail::look_for_lock_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::fstat>(ctx), lock,
+                                           directory));
+    CRUCIBLE_TRY(has_no_left_name,
+                 detail::DurableFileDoor::has_unnamed_files_<Ctx>(
+                     ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::openat2>(ctx), directory));
+    if (has_no_left_name) return ::foundation::core::Unit{};
+    return detail::remove_exclusive_names_below_(
+        ::fixy::mint_grant_keys<::fixy::atom::syscall::SyscallId::openat2, ::fixy::atom::syscall::SyscallId::unlinkat>(
+            ctx),
+        directory);
 }
 
 }  // namespace fixy::fs

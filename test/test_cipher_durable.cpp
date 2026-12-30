@@ -67,14 +67,19 @@ using Payload = ::fixy::FixedArray<std::byte, kPayloadBytes>;
             [](::foundation::os::Errno) { return false; });
 }
 
+// The proc root that each writer takes for its mint and its commit.
+[[nodiscard]] fs::ProcRoot open_proc() {
+    ::foundation::os::RootSet const roots = fs::mint_test_root_set(kTest, fs::RootPlan{});
+    return fs::open_proc_root(kTest, roots.ref()).expect("the set of the test holds the proc root");
+}
+
 // Writes pattern into the open writer, syncs it and commits it at name.
 template <class Commit>
 [[nodiscard]] ::fixy::Result<fs::DurableCommitted<Commit>, fs::DurableFault>
-write_and_commit(::fixy::Result<fs::DurableFile<state::Open, Commit>, fs::DurableFault> minted, Payload const& pattern,
+write_and_commit(fs::ProcRoot const& proc,
+                 ::fixy::Result<fs::DurableFile<state::Open, Commit>, fs::DurableFault> minted, Payload const& pattern,
                  ::fixy::CText name) {
     IoBlockCtx ctx{eff::testing::test()};
-    ::foundation::os::RootSet const roots = fs::mint_test_root_set(ctx, fs::RootPlan{});
-    fs::ProcRoot const proc = fs::open_proc_root(ctx, roots.ref()).expect("the set of the test holds the proc root");
     return std::move(minted)
         .and_then([&ctx, &pattern](fs::DurableFile<state::Open, Commit> opened) noexcept {
             return fs::write_full(ctx, std::move(opened), pattern.view());
@@ -92,11 +97,12 @@ write_and_commit(::fixy::Result<fs::DurableFile<state::Open, Commit>, fs::Durabl
     IoBlockCtx ctx{eff::testing::test()};
     Payload const first = pattern_of(1);
     Payload const second = pattern_of(2);
-    if (write_and_commit(durable::mint_cold_writer(ctx, scratch.ref()), first, "cold").is_err()) {
+    fs::ProcRoot const proc = open_proc();
+    if (write_and_commit(proc, durable::mint_cold_writer(ctx, proc.ref(), scratch.ref()), first, "cold").is_err()) {
         ::fixy::report(::fixy::Sink::Err, "the first commit of the cold writer failed\n");
         return 1;
     }
-    if (write_and_commit(durable::mint_cold_writer(ctx, scratch.ref()), second, "cold").is_err()) {
+    if (write_and_commit(proc, durable::mint_cold_writer(ctx, proc.ref(), scratch.ref()), second, "cold").is_err()) {
         ::fixy::report(::fixy::Sink::Err, "the second commit of the cold writer failed\n");
         return 1;
     }
@@ -112,8 +118,10 @@ write_and_commit(::fixy::Result<fs::DurableFile<state::Open, Commit>, fs::Durabl
     IoBlockCtx ctx{eff::testing::test()};
     Payload const first = pattern_of(5);
     Payload const second = pattern_of(6);
-    if (write_and_commit(durable::mint_head_advancer(ctx, scratch.ref()), first, "HEAD").is_err()
-        || write_and_commit(durable::mint_head_advancer(ctx, scratch.ref()), second, "HEAD").is_err()) {
+    fs::ProcRoot const proc = open_proc();
+    if (write_and_commit(proc, durable::mint_head_advancer(ctx, proc.ref(), scratch.ref()), first, "HEAD").is_err()
+        || write_and_commit(proc, durable::mint_head_advancer(ctx, proc.ref(), scratch.ref()), second, "HEAD")
+               .is_err()) {
         ::fixy::report(::fixy::Sink::Err, "a commit of the writer of HEAD failed\n");
         return 1;
     }
@@ -132,8 +140,11 @@ write_and_commit(::fixy::Result<fs::DurableFile<state::Open, Commit>, fs::Durabl
     Payload const second = pattern_of(4);
     auto const is_written = [](fs::ReplaceOutcome outcome) noexcept { return outcome == fs::ReplaceOutcome::written; };
     auto const is_kept = [](fs::ReplaceOutcome outcome) noexcept { return outcome == fs::ReplaceOutcome::kept_entry; };
-    if (!write_and_commit(durable::mint_warm_writer(ctx, scratch.ref()), first, "warm").is_ok_and(is_written)
-        || !write_and_commit(durable::mint_warm_writer(ctx, scratch.ref()), second, "warm").is_ok_and(is_kept)) {
+    fs::ProcRoot const proc = open_proc();
+    if (!write_and_commit(proc, durable::mint_warm_writer(ctx, proc.ref(), scratch.ref()), first, "warm")
+             .is_ok_and(is_written)
+        || !write_and_commit(proc, durable::mint_warm_writer(ctx, proc.ref(), scratch.ref()), second, "warm")
+                .is_ok_and(is_kept)) {
         ::fixy::report(::fixy::Sink::Err, "the warm writer did not keep the entry at its name\n");
         return 1;
     }

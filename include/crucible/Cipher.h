@@ -33,6 +33,12 @@
 // container.  The lock of an overlay does not reach a second overlay on the same
 // upper directory, as a container has when it starts again.
 //
+// On a file system with no O_TMPFILE, such as NFS, a stop of the owner in a write can
+// leave the file of that write under a name that starts with ".durable-".  The file
+// hides no commit.  The next open removes each such file below the root, because its lock
+// proves that the owner ended.  On a file system with neither RENAME_NOREPLACE nor hard
+// links, the store writes no object and no batch, and it tells so on the standard error.
+//
 // A child after a fork shares the store of its parent and does not own it.  A
 // commit and a persist of the child give forked_child, a store of a region
 // gives the none hash, and the end of the store in the child leaves the lock to

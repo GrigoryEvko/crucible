@@ -2606,6 +2606,9 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::fs::RightsFaultScope,
      "the scope of the rights fault of a test: it holds nothing, its end ends the fault of its thread, and it is "
      "never a value in a signature"},
+    {^^::fixy::fs::PlainFileSystemScope,
+     "the scope of the plain file system of a test: it holds nothing, its end ends the one of its thread, and it is "
+     "never a value in a signature"},
     {^^::fixy::fs::DurableFile, kDescriptor},
     {^^::fixy::fs::DurableFault, kPayload},
     {^^::fixy::fs::DurableLog, kDescriptor},

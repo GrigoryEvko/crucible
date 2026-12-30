@@ -5262,19 +5262,19 @@ crucible_neg_compile_test(neg_cipher_durable_warm_writer_ctx_lacks_block
   "mint_warm_writer\\(\\{anonymous\\}::IoOnlyCtx&")
 crucible_neg_compile_test(neg_cipher_durable_warm_writer_lacks_create
   "no matching function for call"
-  "mint_warm_writer\\(\\{anonymous\\}::IoBlockCtx&, fixy::os::HandleRef<fixy::os::kind::Directory, fixy::os::RightSet::sync>")
+  "mint_warm_writer\\(\\{anonymous\\}::IoBlockCtx&, fixy::fs::ProcRootRef&, fixy::os::HandleRef<fixy::os::kind::Directory, fixy::os::RightSet::sync>")
 crucible_neg_compile_test(neg_cipher_durable_cold_writer_ctx_lacks_block
   "no matching function for call"
   "mint_cold_writer\\(\\{anonymous\\}::IoOnlyCtx&")
 crucible_neg_compile_test(neg_cipher_durable_cold_writer_lacks_create
   "no matching function for call"
-  "mint_cold_writer\\(\\{anonymous\\}::IoBlockCtx&, fixy::os::HandleRef<fixy::os::kind::Directory, fixy::os::RightSet::sync>")
+  "mint_cold_writer\\(\\{anonymous\\}::IoBlockCtx&, fixy::fs::ProcRootRef&, fixy::os::HandleRef<fixy::os::kind::Directory, fixy::os::RightSet::sync>")
 crucible_neg_compile_test(neg_cipher_durable_head_advancer_ctx_lacks_block
   "no matching function for call"
   "mint_head_advancer\\(\\{anonymous\\}::IoOnlyCtx&")
 crucible_neg_compile_test(neg_cipher_durable_head_advancer_lacks_create
   "no matching function for call"
-  "mint_head_advancer\\(\\{anonymous\\}::IoBlockCtx&, fixy::os::HandleRef<fixy::os::kind::Directory, fixy::os::RightSet::sync>")
+  "mint_head_advancer\\(\\{anonymous\\}::IoBlockCtx&, fixy::fs::ProcRootRef&, fixy::os::HandleRef<fixy::os::kind::Directory, fixy::os::RightSet::sync>")
 
 # State-discipline: SealedView cannot satisfy the MutableView parameter
 # of register_name / register_op — the only typed registration path
