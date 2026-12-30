@@ -127,7 +127,9 @@
 # of the unit moves is static for the same reason.  A consuming call of a callee
 # with no body gives no finding for a use through a second name when the callee is
 # a try_ door that fails, when the use comes before the call, or when a placement
-# new builds the object again at its storage after the call.  A body that reads,
+# new builds the object again at its storage after the call.  A function that the
+# code takes as a value gives no finding when it builds the object again or when its
+# type states the move, and a Box by value holds an object of the body.  A body that reads,
 # stores, or moves and builds again the object behind a member of a holder leaves
 # no object of the caller moved from.  The pointer local, the placement new and
 # the pointer member are quarantine lines.
@@ -320,6 +322,9 @@ exit hidden pass
 finding hidden quarantine raw-pointer-object src/hidden.cpp:101:18 | storage
 finding hidden quarantine raw-new-delete src/hidden.cpp:103:47 | placement new
 finding hidden quarantine raw-pointer-object src/hidden.cpp:111:12 | target
+finding hidden quarantine raw-function-pointer src/hidden.cpp:134:18 | by_reference
+finding hidden quarantine raw-function-pointer src/hidden.cpp:135:18 | by_move
+finding hidden quarantine raw-function-pointer src/hidden.cpp:136:27 | by_const
 
 compile empties src/empties.cpp must-consume=on
 flag empties -freflection

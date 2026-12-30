@@ -2,14 +2,14 @@
 // external linkage, and it reads a call of it as no move.  So a body that can
 // leave the whole object of a parameter by a reference or by a pointer moved
 // from or unbound, or its own object through a member with no && qualifier, is
-// a finding of the kind hidden-move: a move of the parameter, a move on one
-// path, a move of the own object, a constructor and an assignment operator that
-// move from their argument, a callee that closes a handle, a move of *items, and
-// a move of the object behind a member of a holder by a const reference and by
-// value.
+// a finding of the kind hidden-move: a move of the parameter, a move on one path, a move of
+// the own object, a constructor and an assignment operator that move from their argument, a
+// callee that closes a handle, a move of *items, and a move of the object behind a member of
+// a holder by a const reference and by value.
 #include <foundation/Linear.h>
 #include <foundation/PlantedBinding.h>
 #include <foundation/core/Array.h>
+#include <foundation/core/Ref.h>
 
 #include <utility>
 
@@ -102,5 +102,38 @@ void take_behind_a_member(Holder const& holder) noexcept {
 void take_behind_a_member_by_value(Holder holder) noexcept {
     [[maybe_unused]] Items const kept{std::move(*holder.target)};
 }
+
+// A caller through a function pointer sees no body, so a function that the code takes as a
+// value is a finding too: a static function by its address, an instance of a template, a
+// function in a table, a closure and a member function.  The object of a Box counts for a
+// function of external linkage.
+static void take_static(Items& items) noexcept { [[maybe_unused]] Items const kept{std::move(items)}; }
+
+template <class Owner>
+void take_instance(Owner& owner) noexcept { [[maybe_unused]] Owner const kept{std::move(owner)}; }
+
+static void take_in_a_table(Items& items) noexcept { [[maybe_unused]] Items const kept{std::move(items)}; }
+
+struct Giver {
+    Items items;
+    void give_up() noexcept { [[maybe_unused]] Giver const kept{std::move(*this)}; }
+};
+
+using Pointer = void (*)(Items&) noexcept;
+constexpr Pointer kPointers[] = {&take_in_a_table};
+
+void call_each(Items& items, Giver& giver, unsigned long at) noexcept {
+    Pointer const by_address = &take_static;
+    Pointer const by_instance = take_instance<Items>;
+    Pointer const by_closure = [](Items& given) noexcept { [[maybe_unused]] Items const kept{std::move(given)}; };
+    void (Giver::*const by_member)() noexcept = &Giver::give_up;
+    by_address(items);
+    by_instance(items);
+    by_closure(items);
+    kPointers[at](items);
+    (giver.*by_member)();
+}
+
+void take_behind_a_box(fc::Box<Items>& box) noexcept { [[maybe_unused]] Items const kept{std::move(*box)}; }
 
 }  // namespace planted

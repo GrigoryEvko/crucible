@@ -590,7 +590,12 @@
 //     plant-stale-borrows and of the control control-live-borrows pin these forms.
 //     A body that can leave an object behind a member of a parameter moved from
 //     gives the kind too, also for a parameter by value or to a const object (the
-//     members).
+//     members).  The object behind an owner counts for a parameter by a reference.
+//     A call through a function pointer shows no body.  So each function that the code
+//     takes as a value (function_value) gives the kind too, also a static function, an
+//     instance of a template and a closure.  A function in the initializer of a static
+//     is such a value, and a pointer to a generic closure stands for each instance of
+//     its operator (fail closed).
 //
 // Borrow of a sibling
 //     A class can hold an owner and a borrow of it as two members, give the owner
@@ -1497,6 +1502,10 @@ struct Reading {
 // each type that a call takes, by its TYPE_UID.
 std::unordered_map<std::uint64_t, Effect> unit_effects;
 std::unordered_set<unsigned> read_functions;
+
+// The functions that the code takes as a value (the hidden moves).
+void note_function_value(tree function);
+tree function_value(tree node);
 // The deleted functions that a taking names.  A call of one is an error of its own,
 // so it runs no code.
 std::unordered_set<unsigned> deleted_functions;
@@ -6139,6 +6148,10 @@ private:
         if (EXPR_P(node) && EXPR_HAS_LOCATION(node)) {
             location_ = EXPR_LOCATION(node);
         }
+        // The walk of a call reads no name of its callee, so this is no direct call.
+        if (tree const function = function_value(node)) {
+            note_function_value(function);
+        }
         // Only a chain of accesses keeps the mark of the object of an access.
         AccessMark const mark{is_access_base_, access_base_decl_};
         if (!is_access_chain(node)) {
@@ -8516,18 +8529,130 @@ bool can_hide_move(tree function) {
 std::vector<tree> store_definitions;
 std::unordered_set<unsigned> store_definition_ids;
 
-// The functions of the unit whose body can leave the object of a parameter moved
-// from or unbound and that a caller can lack, in the order of their bodies (the
-// hidden moves).
-std::vector<tree> move_definitions;
-std::unordered_set<unsigned> move_definition_ids;
+// A parameter through which a caller gives an object to a body that can leave an object
+// moved from or unbound (the hidden moves).  The end of the unit judges it.  A collection
+// can free the type of a closure before, so the record holds no tree.
+struct MovingParameter {
+    unsigned function = 0;  // the DECL_UID of the function
+    unsigned pattern = 0;  // the DECL_UID of its pattern, or of the function itself
+    std::uint64_t key = 0;  // the key of the effect on the parameter
+    Place place;
+    std::string function_name;
+    std::string text;
+    bool gives_object = false;  // the signature shows no move of the object of the parameter
+    bool gives_pointee = false;  // the parameter can give an object behind a member
+    bool is_hidden = false;  // a caller in a different unit can lack the body
+};
+
+// The parameters of the functions of the unit whose body moves or unbinds an object of
+// its caller, in the order of the bodies, and the functions that the code takes as a
+// value, by their DECL_UID (the hidden moves).
+std::vector<MovingParameter> moving_parameters;
+std::unordered_set<unsigned> moving_function_ids;
+std::unordered_set<unsigned> function_values;
+
+// The findings of a body whose move only a caller through a function pointer cannot see.
+std::unordered_set<location_t> moves_behind_pointers;
 
 // True when ENDS keeps a history of an object behind a member of the object of
 // the parameter (the members).
 bool has_pointee_part(const Ends& ends) {
     return std::any_of(ends.moving_parts.begin(), ends.moving_parts.end(), [](const auto& part) {
-        return std::find(part.first.begin(), part.first.end(), kPointeeStep) != part.first.end();
+        return std::any_of(part.first.begin(), part.first.end(), is_step_behind);
     });
+}
+
+// The name of FUNCTION as the code spells it: a constructor by the name of its
+// class.
+std::string spelled_function_name(tree function) {
+    tree const owner = DECL_CONTEXT(function);
+    if (!DECL_CONSTRUCTOR_P(function) || owner == NULL_TREE || !TYPE_P(owner) || TYPE_NAME(owner) == NULL_TREE) {
+        return qualified_name(function);
+    }
+    return qualified_name(owner) + "::" + simple_name(TYPE_NAME(owner));
+}
+
+// The text of the parameter at INDEX of FUNCTION: "this", or "parameter N" with
+// the place N of the parameter that the code spells.
+std::string parameter_text(tree function, int index) {
+    bool const has_object = DECL_IOBJ_MEMBER_FUNCTION_P(function);
+    return has_object && index == 0 ? std::string("this") : "parameter " + std::to_string(index + (has_object ? 0 : 1));
+}
+
+// Adds each parameter through which the body of FUNCTION can take an object of its
+// caller, and whose signature states no move (the hidden moves).  The object of a
+// constructor and of an assignment operator is no parameter here, and the finding of this
+// has the place of the function.  Complexity: linear in the parameters.
+void add_moving_parameters(tree function) {
+    bool const has_object = DECL_IOBJ_MEMBER_FUNCTION_P(function);
+    bool const is_special = DECL_CONSTRUCTOR_P(function) || DECL_ASSIGNMENT_OPERATOR_P(function);
+    int index = 0;
+    for (tree parameter = DECL_ARGUMENTS(function); parameter != NULL_TREE;
+         parameter = DECL_CHAIN(parameter), ++index) {
+        tree const type = TREE_TYPE(parameter);
+        bool const is_object = has_object && index == 0;
+        bool const is_lvalue_reference =
+            ((TREE_CODE(type) == REFERENCE_TYPE && !TYPE_REF_IS_RVALUE(type)) || TREE_CODE(type) == POINTER_TYPE)
+            && !is_const_target(type);
+        bool const is_moving_object =
+            is_object && !is_special && !FUNCTION_RVALUE_QUALIFIED(TREE_TYPE(function)) && !is_const_target(type);
+        MovingParameter moving;
+        moving.place =
+            place_of(is_object ? DECL_SOURCE_LOCATION(function) : DECL_SOURCE_LOCATION(parameter), Scope::quarantine);
+        moving.gives_object = is_object ? is_moving_object : is_lvalue_reference;
+        moving.gives_pointee = !is_object || !is_special;
+        if (moving.place.file == nullptr || !(moving.gives_object || moving.gives_pointee)) {
+            continue;
+        }
+        moving.function = DECL_UID(function);
+        moving.pattern = moving.function;
+        if (LAMBDA_FUNCTION_P(function) && DECL_TEMPLATE_INFO(function) != NULL_TREE
+            && TREE_CODE(DECL_TI_TEMPLATE(function)) == TEMPLATE_DECL) {
+            moving.pattern = DECL_UID(DECL_TEMPLATE_RESULT(most_general_template(DECL_TI_TEMPLATE(function))));
+        }
+        moving.key = parameter_key(function, index);
+        moving.function_name = spelled_function_name(function);
+        moving.text = parameter_text(function, index);
+        moving.is_hidden = can_hide_move(function);
+        moving_parameters.push_back(std::move(moving));
+    }
+}
+
+// Notes that the code takes FUNCTION as a value.  A pointer to a closure names a function
+// of the front end, and that function calls the operator of the closure.
+void note_function_value(tree function) {
+    tree const owner = DECL_CONTEXT(function);
+    if (owner != NULL_TREE && TYPE_P(owner) && is_closure_type(owner)) {
+        function = lambda_function(owner);
+    }
+    if (function != NULL_TREE && TREE_CODE(function) == FUNCTION_DECL) {
+        function_values.insert(DECL_UID(function));
+    }
+}
+
+// The function that NODE takes as a value: its address, a pointer to a member function or
+// its name.  Null for a different node.
+tree function_value(tree node) {
+    switch (TREE_CODE(node)) {
+        case ADDR_EXPR:
+            node = TREE_OPERAND(node, 0);
+            break;
+        case PTRMEM_CST:
+            node = PTRMEM_CST_MEMBER(node);
+            break;
+        default:
+            break;
+    }
+    return node != NULL_TREE && TREE_CODE(node) == FUNCTION_DECL ? node : NULL_TREE;
+}
+
+// The callback of cp_walk_tree that notes each function that an initializer takes as a
+// value.
+tree note_value_of_initializer(tree* node, int*, void*) {
+    if (tree const function = function_value(*node)) {
+        note_function_value(function);
+    }
+    return NULL_TREE;
 }
 
 // Adds the records of the body of FUNCTION to the records of the unit.
@@ -8546,8 +8671,8 @@ void commit(tree function, Reading&& reading) {
     if (has_store && can_lack_body(function) && store_definition_ids.insert(DECL_UID(function)).second) {
         store_definitions.push_back(function);
     }
-    if (has_move && can_hide_move(function) && move_definition_ids.insert(DECL_UID(function)).second) {
-        move_definitions.push_back(function);
+    if (has_move && !DECL_DESTRUCTOR_P(function) && moving_function_ids.insert(DECL_UID(function)).second) {
+        add_moving_parameters(function);
     }
     for (StaleUse& use : reading.uses) {
         stale_uses.push_back(std::move(use));
@@ -8848,13 +8973,6 @@ std::set<StoredPair> close_stores(Guess weakest) {
         }
     }
     return stored;
-}
-
-// The text of the parameter at INDEX of FUNCTION: "this", or "parameter N" with
-// the place N of the parameter that the code spells.
-std::string parameter_text(tree function, int index) {
-    bool const has_object = DECL_IOBJ_MEMBER_FUNCTION_P(function);
-    return has_object && index == 0 ? std::string("this") : "parameter " + std::to_string(index + (has_object ? 0 : 1));
 }
 
 // The verified mark (the stores of a borrow): each function that a caller can
@@ -9285,103 +9403,66 @@ bool moves_part(const Taking& taking, const std::vector<unsigned>& path, bool is
 
 // True when a path of a body that the call of TAKING reaches leaves an object
 // behind a member of the object of the taking moved from or unbound (the
-// members).  Complexity: the part heads of the effect, one memoized moves_part
-// each.
-bool moves_pointee(const Taking& taking) {
+// members).  With ENTERS_OWNERS, the object behind an owner counts too, because
+// the caller has the owner.  Complexity: the part heads of the effect, one
+// memoized moves_part each.
+bool moves_pointee(const Taking& taking, bool enters_owners) {
     auto const effect = unit_effects.find(taking.key);
     if (effect == unit_effects.end()) {
         return false;
     }
     for (const auto& [part, heads] : effect->second.all.moving_parts) {
-        if (std::find(part.begin(), part.end(), kPointeeStep) != part.end() && moves_part(taking, part, false)) {
+        bool const is_behind = std::any_of(part.begin(), part.end(), [&](unsigned step) {
+            return step == kPointeeStep || (enters_owners && step == kOwnerStep);
+        });
+        if (is_behind && moves_part(taking, part, false)) {
             return true;
         }
     }
     return false;
 }
 
-// The name of FUNCTION as the code spells it: a constructor by the name of its
-// class.
-std::string spelled_function_name(tree function) {
-    tree const owner = DECL_CONTEXT(function);
-    if (!DECL_CONSTRUCTOR_P(function) || owner == NULL_TREE || !TYPE_P(owner) || TYPE_NAME(owner) == NULL_TREE) {
-        return qualified_name(function);
-    }
-    return qualified_name(owner) + "::" + simple_name(TYPE_NAME(owner));
-}
-
-// The hidden moves: each function that a caller in a different unit can lack, and
-// whose body can leave the whole object of a parameter by a reference or by a
+// The hidden moves: each function that a caller in a different unit can lack, or that the
+// code takes as a value, gives the kind hidden-move when its body can leave an object of
+// its caller moved from or unbound: the whole object of a parameter by a reference or by a
 // pointer to an object that is not const, or its own object through a member with no &&
-// qualifier, moved from or unbound, gives the kind hidden-move.  Such a caller
-// reads the call as no move, so the signature must state the move: a parameter
-// by an rvalue reference or by value, or a member with the && qualifier.  The
-// object of a constructor and of an assignment operator is no parameter here, and
-// the finding of this has the place of the function.  A body that can leave an
-// object behind a member of a parameter of each kind moved from gives the kind
-// too, because a caller gives that object through the holder (the members).
-// Complexity: the parameters of the functions, each one memoized query of
-// moves_whole, unbinds_whole and moves_pointee.
+// qualifier.  Such a caller reads the call as no move, so the signature must state the
+// move: a parameter by an rvalue reference or by value, or a member with the && qualifier.
+// A body that can leave an object behind a member of a parameter of each kind moved from
+// gives the kind too, because a caller gives that object through the holder (the members).
+// Complexity: the parameters of the functions, each one memoized query of moves_whole,
+// unbinds_whole and moves_pointee.
 void check_hidden_moves() {
-    for (tree function : move_definitions) {
-        bool const has_object = DECL_IOBJ_MEMBER_FUNCTION_P(function);
-        bool const is_special = DECL_CONSTRUCTOR_P(function) || DECL_ASSIGNMENT_OPERATOR_P(function);
-        int index = 0;
-        for (tree parameter = DECL_ARGUMENTS(function); parameter != NULL_TREE;
-             parameter = DECL_CHAIN(parameter), ++index) {
-            tree const type = TREE_TYPE(parameter);
-            bool const is_object = has_object && index == 0;
-            bool const is_lvalue_reference =
-                ((TREE_CODE(type) == REFERENCE_TYPE && !TYPE_REF_IS_RVALUE(type)) || TREE_CODE(type) == POINTER_TYPE)
-                && !is_const_target(type);
-            bool const is_moving_object =
-                is_object && !is_special && !FUNCTION_RVALUE_QUALIFIED(TREE_TYPE(function)) && !is_const_target(type);
-            if (!(is_object ? is_moving_object : is_lvalue_reference)) {
-                continue;
+    for (const MovingParameter& moving : moving_parameters) {
+        bool const is_value = function_values.count(moving.function) != 0 || function_values.count(moving.pattern) != 0;
+        if (!moving.is_hidden && !is_value) {
+            continue;
+        }
+        Taking taking;
+        taking.callee = moving.function;
+        taking.key = moving.key;
+        auto const add_move = [&](const char* text) {
+            add_finding(Kind::hidden_move, nullptr, moving.place, moving.function_name + text + moving.text);
+            if (!moving.is_hidden) {
+                moves_behind_pointers.insert(moving.place.spelling);
             }
-            Taking taking;
-            taking.callee = DECL_UID(function);
-            taking.key = parameter_key(function, index);
-            // A consuming call that unbinds the object counts as a move of it too,
-            // so the unbind names the finding first.
-            bool const is_unbound = unbinds_whole(taking);
-            if (!is_unbound && !moves_whole(taking)) {
-                continue;
-            }
-            Place const place = place_of(is_object ? DECL_SOURCE_LOCATION(function) : DECL_SOURCE_LOCATION(parameter),
-                                         Scope::quarantine);
-            if (place.file != nullptr) {
-                add_finding(Kind::hidden_move, nullptr, place,
-                            spelled_function_name(function) + "() " + (is_unbound ? "unbinds " : "moves ")
-                                + parameter_text(function, index));
-            }
+        };
+        // A consuming call that unbinds the object counts as a move of it too, so the
+        // unbind names the finding first.
+        if (moving.gives_object && unbinds_whole(taking)) {
+            add_move("() unbinds ");
+        } else if (moving.gives_object && moves_whole(taking)) {
+            add_move("() moves ");
         }
         // An object behind a member of a parameter is an object of the caller, also
         // when the parameter is const or by value (the members).
-        index = 0;
-        for (tree parameter = DECL_ARGUMENTS(function); parameter != NULL_TREE;
-             parameter = DECL_CHAIN(parameter), ++index) {
-            if (has_object && index == 0 && is_special) {
-                continue;
-            }
-            Taking taking;
-            taking.callee = DECL_UID(function);
-            taking.key = parameter_key(function, index);
-            if (!moves_pointee(taking)) {
-                continue;
-            }
-            bool const is_object = has_object && index == 0;
-            Place const place = place_of(is_object ? DECL_SOURCE_LOCATION(function) : DECL_SOURCE_LOCATION(parameter),
-                                         Scope::quarantine);
-            if (place.file != nullptr) {
-                add_finding(Kind::hidden_move, nullptr, place,
-                            spelled_function_name(function) + "() moves an object behind a member of "
-                                + parameter_text(function, index));
-            }
+        if (moving.gives_pointee && moves_pointee(taking, moving.gives_object)) {
+            add_move("() moves an object behind a member of ");
         }
     }
-    move_definitions.clear();
-    move_definition_ids.clear();
+    moving_parameters.clear();
+    moving_function_ids.clear();
+    function_values.clear();
 }
 
 // Judges each use of a moved object at the end of the unit: a move, or a call
@@ -9626,10 +9707,18 @@ void report_moved_use(const Finding& finding) {
     inform(finding.spelling, "a test of this refusal is a fixture that must not compile");
 }
 
+void note_function_values(tree variable) {
+    tree initial = DECL_INITIAL(variable);
+    if (initial != NULL_TREE && initial != error_mark_node) {
+        static_cast<void>(cp_walk_tree_without_duplicates(&initial, note_value_of_initializer, nullptr));
+    }
+}
+
 void report_hidden_move(const Finding& finding) {
     error_at(finding.spelling,
              "this body moves or unbinds an object of the caller that it gets through a parameter, by a reference, a "
-             "pointer or a member, and a caller in a different unit cannot see the move: %s",
+             "pointer or a member, and a caller %s cannot see the move: %s",
+             moves_behind_pointers.count(finding.spelling) != 0 ? "through a function pointer" : "in a different unit",
              finding.entity.c_str());
     inform(finding.spelling, "such a caller reads the call as no move, so its use after the call reads a moved-from "
                              "object or an empty binding");

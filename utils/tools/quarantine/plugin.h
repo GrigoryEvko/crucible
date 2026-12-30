@@ -2511,6 +2511,9 @@ const std::vector<OwnerClass>& owner_classes(tree type);
 void register_live_borrows(const char* plugin_name);
 void finish_live_borrows();
 void report_stale_borrow(const Finding& finding);
+// live.cpp: notes each function that the initializer of the static VARIABLE takes as a value,
+// because a call through a function pointer shows no move (the hidden moves).
+void note_function_values(tree variable);
 // live.cpp: the error of one finding of the kind moved-use of the rule view-escape.
 void report_moved_use(const Finding& finding);
 // live.cpp: the error of one finding of the kind hidden-move of the rule view-escape.

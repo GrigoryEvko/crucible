@@ -3520,6 +3520,7 @@ void check_loan_key_reach(tree decl, tree type, const Place& place, const std::s
 // a linear sum, the statics of a linear value, the statics of a borrow).
 // ENTITY names it, and PLACE is the place of the lines of this family.
 void check_static_reach(tree decl, const Place& place, const std::string& entity) {
+    note_function_values(decl);
     tree const type = static_object_type(decl);
     if (type == NULL_TREE) {
         return;
