@@ -258,8 +258,8 @@ that the axis does not apply to the row.
 | `mint_held_take_key` | `include/fixy/concurrent/HugePageBroker.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_huge_page_broker` | `include/fixy/concurrent/HugePageBroker.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_lanes_channel` | `include/fixy/concurrent/PermissionedChannel.h` | Y | - | Y | Y | token | · | HS14: 9 |
-| `mint_merge(foundation::effects::Alloc, foundation::effects::cap::Nondet, typename T0_0::producer_count, T0_2&&, T0_3&&)` | `include/fixy/concurrent/MergeChannel.h` | Y | - | Y | Y | token | · | HS14: 28 |
-| `mint_merge(foundation::effects::Alloc, typename T0_0::producer_count, T0_2&&)` | `include/fixy/concurrent/MergeChannel.h` | Y | - | Y | Y | token | · | HS14: 28 |
+| `mint_merge(foundation::effects::Alloc, foundation::effects::cap::Nondet, typename T0_0::producer_count, T0_2&&, T0_3&&)` | `include/fixy/concurrent/MergeChannel.h` | Y | - | Y | Y | token | · | HS14: 29 |
+| `mint_merge(foundation::effects::Alloc, typename T0_0::producer_count, T0_2&&)` | `include/fixy/concurrent/MergeChannel.h` | Y | - | Y | Y | token | · | HS14: 29 |
 | `mint_mpmc_stage` | `include/fixy/concurrent/Stage.h` | Y | Y | Y | Y | ctx | Y | HS14: 2 |
 | `mint_parallel_for` | `include/fixy/concurrent/Spawn.h` | Y | - | Y | Y | ctx | Y | HS14: 27 |
 | `mint_parallel_for_n` | `include/fixy/concurrent/Spawn.h` | Y | - | Y | Y | ctx | Y | HS14: 12 |
@@ -520,9 +520,9 @@ that the axis does not apply to the row.
 | `mint_permission_combine` | `include/foundation/permissions/Permission.h` | Y | Y | Y | Y | token | · | HS14: 9 |
 | `mint_permission_combine_n` | `include/foundation/permissions/Permission.h` | Y | Y | Y | Y | token | · | HS14: 10 |
 | `mint_permission_fork_inline` | `include/foundation/permissions/PermissionFork.h` | Y | Y | Y | Y | ctx | Y | HS14: 11 |
-| `mint_permission_root` | `include/foundation/permissions/Permission.h` | Y | Y | Y | Y | token | · | HS14: 445 |
+| `mint_permission_root` | `include/foundation/permissions/Permission.h` | Y | Y | Y | Y | token | · | HS14: 444 |
 | `mint_permission_share` | `include/foundation/permissions/SharedPermission.h` | Y | Y | Y | Y | token | · | HS14: 4 |
-| `mint_permission_split` | `include/foundation/permissions/Permission.h` | Y | Y | Y | Y | token | · | HS14: 99 |
+| `mint_permission_split` | `include/foundation/permissions/Permission.h` | Y | Y | Y | Y | token | · | HS14: 98 |
 | `mint_permission_split_n` | `include/foundation/permissions/Permission.h` | Y | Y | Y | Y | token | · | HS14: 16 |
 | `mint_read_loan` | `include/foundation/permissions/ReadView.h` | Y | - | Y | Y | token | · | HS14: 8 |
 | `mint_scope_permission` | `include/foundation/permissions/Permission.h` | Y | Y | Y | Y | token | · | HS14: 3 |

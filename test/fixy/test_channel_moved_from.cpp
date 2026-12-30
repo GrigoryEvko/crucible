@@ -71,19 +71,17 @@ namespace perm = foundation::permissions;
 namespace {
 
 struct SpscTag {};
-struct MpscTag {};
+struct PoolTag {};
 struct ThreadedTag {};
 
 auto spsc_root() noexcept { return perm::mint_permission_root<c::channel_tag::Whole<c::ChannelForm::wire, SpscTag>>(); }
-auto mpsc_root() noexcept {
-    return perm::mint_permission_root<c::channel_tag::Whole<c::ChannelForm::merge, MpscTag>>();
-}
+auto pool_root() noexcept { return perm::mint_permission_root<c::channel_tag::Whole<c::ChannelForm::pool, PoolTag>>(); }
 auto threaded_root() noexcept {
     return perm::mint_permission_root<c::channel_tag::Whole<c::ChannelForm::wire, ThreadedTag>>();
 }
 
 using Spsc = c::channel_t<int, 8, decltype(spsc_root())>;
-using Mpsc = c::channel_t<int, 8, decltype(mpsc_root()), c::LaneCount{2}>;
+using Pool = c::channel_t<int, 8, decltype(pool_root())>;
 // A Box channel of the SPSC root: its tags are the tags of Spsc.
 using BoxChannel = c::box_channel_t<int, 2, decltype(spsc_root())>;
 
@@ -99,7 +97,7 @@ template <class Handle>
 }
 
 // A handle that holds a linear token carries the annotation linear.  The
-// producer handle of an MPSC channel holds a share of a pool, which is not
+// producer handle of a pool channel holds a share of a pool, which is not
 // linear, so that handle is not linear.
 template <class Handle>
 [[nodiscard]] consteval bool is_linear_handle() noexcept {
@@ -134,10 +132,9 @@ struct BoundValue {
     return perm::mint_permission_split<Spsc::producer_tag, Spsc::consumer_tag>(spsc_root());
 }
 
-// The pool of an MPSC channel takes the producer half of the root, and
-// the caller keeps the consumer half.
-[[nodiscard]] auto mpsc_halves() {
-    return perm::mint_permission_split<Mpsc::producer_tag, Mpsc::consumer_tag>(mpsc_root());
+// The two pools of a pool channel take the two halves of the root.
+[[nodiscard]] auto pool_halves() {
+    return perm::mint_permission_split<Pool::producer_tag, Pool::consumer_tag>(pool_root());
 }
 
 // Each attack reaches the moved-from handle through a call that the
@@ -195,10 +192,9 @@ void spsc_consumer() {
                  });
 }
 
-void mpsc_producer() {
-    auto [producer_root, consumer_perm] = mpsc_halves();
-    (void)consumer_perm;
-    Mpsc channel{std::move(producer_root)};
+void pool_producer() {
+    auto [producer_root, consumer_root] = pool_halves();
+    Pool channel{std::move(producer_root), std::move(consumer_root)};
     static_cast<void>(
         c::with_producer(channel, ::foundation::effects::testing::test().nondet, [](auto producer) noexcept {
             static_assert(!foundation::linear::is_linear_v<decltype(producer)>);
@@ -210,10 +206,9 @@ void mpsc_producer() {
 // The moved-from producer holds no pool share, so the producer root comes out
 // of the pool in the frame of the producer.  A push from it while the root is
 // out is the push that the withdrawn root forbids.
-void mpsc_producer_in_drained_window() {
-    auto [producer_root, consumer_perm] = mpsc_halves();
-    (void)consumer_perm;
-    Mpsc channel{std::move(producer_root)};
+void pool_producer_in_drained_window() {
+    auto [producer_root, consumer_root] = pool_halves();
+    Pool channel{std::move(producer_root), std::move(consumer_root)};
     ::foundation::effects::cap::Nondet const nondet = ::foundation::effects::testing::test().nondet;
     static_cast<void>(c::with_producer(channel, nondet, [&channel, nondet](auto producer) noexcept {
                           { [[maybe_unused]] auto moved = std::move(producer); }
@@ -224,16 +219,16 @@ void mpsc_producer_in_drained_window() {
                       }).expect("the channel lends a producer while no exclusive is out"));
 }
 
-void mpsc_consumer() {
-    auto [producer_root, consumer_perm] = mpsc_halves();
-    Mpsc channel{std::move(producer_root)};
-    c::with_consumer(channel, std::move(consumer_perm), [](auto consumer) noexcept {
-        static_assert(is_one_move_only_binding<decltype(consumer)>(0));
-        static_assert(is_linear_handle<decltype(consumer)>());
-        auto moved = std::move(consumer);
-        static_cast<void>(opaque_ref(consumer).try_pop(::foundation::effects::testing::test().nondet));
-        ::foundation::linear::drop(std::move(moved));
-    });
+// The consumer handle of a pool channel holds a share too, so it is not linear.
+void pool_consumer() {
+    auto [producer_root, consumer_root] = pool_halves();
+    Pool channel{std::move(producer_root), std::move(consumer_root)};
+    ::foundation::effects::cap::Nondet const nondet = ::foundation::effects::testing::test().nondet;
+    static_cast<void>(c::with_consumer(channel, nondet, [nondet](auto consumer) noexcept {
+                          static_assert(!foundation::linear::is_linear_v<decltype(consumer)>);
+                          [[maybe_unused]] auto moved = std::move(consumer);
+                          static_cast<void>(opaque_ref(consumer).try_pop(nondet));
+                      }).expect("the channel lends a consumer while no exclusive is out"));
 }
 
 void binding_after_move() {
@@ -495,21 +490,20 @@ void push_through_a_spent_box_producer() {
         test.alloc, test.nondet, Shape::producer_count::constant<1>(), [](::fixy::Box<int>) noexcept {}, attack));
 }
 
-// The MPSC producer is not linear, and the kind moved-use refuses each shape on
+// The producer of a pool channel is not linear, and the kind moved-use refuses each shape on
 // it too.  At run time the binding is its one guard.
 template <typename Shape>
-void with_mpsc_producer(Shape shape) {
-    auto [producer_root, consumer_perm] = mpsc_halves();
-    ::foundation::linear::drop(std::move(consumer_perm));
-    Mpsc channel{std::move(producer_root)};
+void with_pool_producer(Shape shape) {
+    auto [producer_root, consumer_root] = pool_halves();
+    Pool channel{std::move(producer_root), std::move(consumer_root)};
     static_cast<void>(
         c::with_producer(channel, ::foundation::effects::testing::test().nondet, [&shape](auto producer) noexcept {
             shape(producer);
         }).expect("the channel lends a producer while no exclusive is out"));
 }
 
-void mpsc_producer_moved_through_callee() {
-    with_mpsc_producer([](auto& producer) noexcept {
+void pool_producer_moved_through_callee() {
+    with_pool_producer([](auto& producer) noexcept {
         [[maybe_unused]] auto const taken = take_through_reference(producer);
         CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[mpsc-producer-moved-callee](moved-use): a use of a moved-from channel handle aborts")
         static_cast<void>(producer.try_push(1));
@@ -517,8 +511,8 @@ void mpsc_producer_moved_through_callee() {
     });
 }
 
-void mpsc_producer_moved_by_failed_try() {
-    with_mpsc_producer([](auto& producer) noexcept {
+void pool_producer_moved_by_failed_try() {
+    with_pool_producer([](auto& producer) noexcept {
         if (!try_end_shared(std::move(producer))) {
             CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[mpsc-producer-moved-failed-try](moved-use): a use of a moved-from channel handle aborts")
             static_cast<void>(opaque_ref(producer).try_push(1));
@@ -527,20 +521,19 @@ void mpsc_producer_moved_by_failed_try() {
     });
 }
 
-// The lease of the producer root of a merge moved out through a callee, then
+// The lease of the producer root of a pool channel moved out through a callee, then
 // given to a door under its old name.  The kind moved-use refuses the shape,
 // so it stands in a PROBE region.  The lease holds its channel through the
 // binding, and each door of the emptied lease ends the process before it
 // takes a claim.
-void mpsc_lease_moved_through_callee() {
-    auto [producer_root, consumer_perm] = mpsc_halves();
-    ::foundation::linear::drop(std::move(consumer_perm));
-    Mpsc channel{std::move(producer_root)};
+void pool_lease_moved_through_callee() {
+    auto [producer_root, consumer_root] = pool_halves();
+    Pool channel{std::move(producer_root), std::move(consumer_root)};
     auto lease = channel.try_withdraw_producer_root(::foundation::effects::testing::test().nondet)
                      .expect("the root comes out with no producer out");
     CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[mpsc-lease-moved-callee](moved-use): a use of a moved-from channel handle aborts")
     auto taken = take_through_reference(lease);
-    { [[maybe_unused]] Mpsc::DrainClaim const claim = opaque_ref(lease).claim_drain(); }
+    { [[maybe_unused]] Pool::DrainClaim const claim = opaque_ref(lease).claim_drain(); }
     std::move(taken).deposit();
     std::move(lease).deposit();
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
@@ -653,17 +646,17 @@ void moved_from_handles_end_the_process(::fixy::TestRunnerCtx const& test) {
     constexpr ::fixy::TextView kNoChannel{"foundation: fatal invariant failed: channel_ != nullptr"};
     ::fixy::check::expect_dies(test, spsc_producer, kNoChannel);
     ::fixy::check::expect_dies(test, spsc_consumer, kNoChannel);
-    ::fixy::check::expect_dies(test, mpsc_producer, kNoChannel);
-    ::fixy::check::expect_dies(test, mpsc_producer_in_drained_window, kNoChannel);
-    ::fixy::check::expect_dies(test, mpsc_consumer, kNoChannel);
+    ::fixy::check::expect_dies(test, pool_producer, kNoChannel);
+    ::fixy::check::expect_dies(test, pool_producer_in_drained_window, kNoChannel);
+    ::fixy::check::expect_dies(test, pool_consumer, kNoChannel);
     ::fixy::check::expect_dies(test, binding_after_move, kNoChannel);
     ::fixy::check::expect_dies(test, spsc_producer_moved_through_callee, kNoChannel);
     ::fixy::check::expect_dies(test, spsc_producer_moved_by_failed_try, kNoChannel);
-    ::fixy::check::expect_dies(test, mpsc_producer_moved_through_callee, kNoChannel);
-    ::fixy::check::expect_dies(test, mpsc_producer_moved_by_failed_try, kNoChannel);
+    ::fixy::check::expect_dies(test, pool_producer_moved_through_callee, kNoChannel);
+    ::fixy::check::expect_dies(test, pool_producer_moved_by_failed_try, kNoChannel);
     ::fixy::check::expect_dies(test, box_producer_moved_through_callee, kNoChannel);
     ::fixy::check::expect_dies(test, box_producer_moved_by_failed_try, kNoChannel);
-    ::fixy::check::expect_dies(test, mpsc_lease_moved_through_callee,
+    ::fixy::check::expect_dies(test, pool_lease_moved_through_callee,
                                ::fixy::TextView{"a door of a producer lease that a move emptied"});
     constexpr ::fixy::TextView kGivenAway{"a push went through a lane writer that a move or its end emptied"};
     ::fixy::check::expect_dies(test, lane_writer_after_move, kGivenAway);

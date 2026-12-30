@@ -40,11 +40,11 @@ namespace ses = fixy::channels::swmr_session;
 
 namespace {
 
-// The tag of Nondet, which the doors of the producer root of a merge take.
+// The tag of Nondet, which the doors of the pools of a pool channel take.
 constexpr foundation::effects::cap::Nondet kNondet = foundation::effects::testing::test().nondet;
 
 struct LinkTag {};
-struct MpscTag {};
+struct PoolTag {};
 struct WriterTag {
     using permission_row = foundation::effects::Row<>;
 };
@@ -60,9 +60,7 @@ struct RegionTag {
 // One call site for every root of each channel type.  Each call mints a
 // new root, and every root of one site has one brand.
 auto link_root() noexcept { return perm::mint_permission_root<c::channel_tag::Whole<c::ChannelForm::wire, LinkTag>>(); }
-auto mpsc_root() noexcept {
-    return perm::mint_permission_root<c::channel_tag::Whole<c::ChannelForm::merge, MpscTag>>();
-}
+auto pool_root() noexcept { return perm::mint_permission_root<c::channel_tag::Whole<c::ChannelForm::pool, PoolTag>>(); }
 auto writer_root() noexcept { return perm::mint_permission_root<WriterTag>(); }
 auto reader_root() noexcept { return perm::mint_permission_root<ReaderTag>(); }
 
@@ -73,7 +71,7 @@ auto other_link_root() noexcept {
 
 using Link = c::channel_t<int, 8, decltype(link_root())>;
 using OtherLink = c::channel_t<int, 8, decltype(other_link_root())>;
-using Mpsc = c::channel_t<int, 8, decltype(mpsc_root()), c::LaneCount{2}>;
+using Pool = c::channel_t<int, 8, decltype(pool_root())>;
 using Swmr = ses::SwmrSession<int, WriterTag, ReaderTag, foundation::brand::brand_of_t<decltype(reader_root())>,
                               foundation::brand::brand_of_t<decltype(writer_root())>>;
 
@@ -85,7 +83,7 @@ static_assert(!std::is_same_v<Link::brand_type, OtherLink::brand_type>);
 
 auto link_halves() noexcept { return perm::mint_permission_split<Link::producer_tag, Link::consumer_tag>(link_root()); }
 
-auto mpsc_halves() noexcept { return perm::mint_permission_split<Mpsc::producer_tag, Mpsc::consumer_tag>(mpsc_root()); }
+auto pool_halves() noexcept { return perm::mint_permission_split<Pool::producer_tag, Pool::consumer_tag>(pool_root()); }
 
 void second_spsc_producer() {
     Link channel{};
@@ -125,47 +123,32 @@ void recombined_access_while_a_handle_lives() {
     foundation::linear::drop(std::move(token));
 }
 
-void second_mpsc_consumer() {
-    auto [first_producer, first_consumer] = mpsc_halves();
-    auto [second_producer, second_consumer] = mpsc_halves();
-    Mpsc channel{std::move(first_producer)};
-    auto token = c::with_consumer(
-        channel, std::move(first_consumer),
-        [&channel, second = std::move(second_consumer)](auto held) mutable noexcept {
-            foundation::linear::drop(c::with_consumer(channel, std::move(second),
-                                                      [](auto again) noexcept { return std::move(again).release(); }));
-            return std::move(held).release();
-        });
-    foundation::linear::drop(std::move(token));
-}
-
-// The lease of the producer root of a merge holds its channel, and the claim
+// The lease of the producer root of a pool channel holds its channel, and the claim
 // of a drain, the recombined access and the deposit are its doors.  So no
 // door takes the lease of a second channel of the same site, and no identity
 // compare stays.  The deposit of the lease while the claim of a drain lives
 // would let the pool lend a producer while the drain owns the ring.  The
 // claim of the producer side refuses it.
 void deposit_during_a_drain() {
-    auto [producer_root, consumer_perm] = mpsc_halves();
-    ::foundation::linear::drop(std::move(consumer_perm));
-    Mpsc channel{std::move(producer_root)};
+    auto [producer_root, consumer_root] = pool_halves();
+    Pool channel{std::move(producer_root), std::move(consumer_root)};
     auto lease = channel.try_withdraw_producer_root(kNondet).expect("the root comes out with no producer out");
-    Mpsc::DrainClaim claim = lease.claim_drain();
+    Pool::DrainClaim claim = lease.claim_drain();
     std::move(lease).deposit();
     claim.drain([](int) noexcept {});
 }
 
 // A consumer handle that lives can pop beside the drain, so the claim of the
-// drain takes the claim of the consumer role too.
+// drain takes the root of the consumers out of its pool too.
 void drain_beside_a_live_consumer() {
-    auto [producer_root, consumer_perm] = mpsc_halves();
-    Mpsc channel{std::move(producer_root)};
-    c::with_consumer(channel, std::move(consumer_perm), [&channel](auto consumer) noexcept {
-        auto lease = channel.try_withdraw_producer_root(kNondet).expect("the root comes out with no producer out");
-        lease.claim_drain().drain([](int) noexcept {});
-        std::move(lease).deposit();
-        foundation::linear::drop(std::move(consumer));
-    });
+    auto [producer_root, consumer_root] = pool_halves();
+    Pool channel{std::move(producer_root), std::move(consumer_root)};
+    static_cast<void>(c::with_consumer(channel, kNondet, [&channel](auto) noexcept {
+                          auto lease = channel.try_withdraw_producer_root(kNondet).expect(
+                              "the root comes out with no producer out");
+                          lease.claim_drain().drain([](int) noexcept {});
+                          std::move(lease).deposit();
+                      }).expect("the channel lends a consumer while no exclusive is out"));
 }
 
 void second_swmr_writer() {
@@ -262,19 +245,17 @@ void attacks_end_the_process(::fixy::TestRunnerCtx const& test) {
                                ::fixy::TextView{"two live consumer handles of one channel"});
     ::fixy::check::expect_dies(test, recombined_access_while_a_handle_lives,
                                ::fixy::TextView{"recombined access to a wire channel while its producer handle lives"});
-    ::fixy::check::expect_dies(test, second_mpsc_consumer,
-                               ::fixy::TextView{"two live consumer handles of one channel"});
     ::fixy::check::expect_dies(
         test, deposit_during_a_drain,
-        ::fixy::TextView{
-            "a deposit of the producer root of a merge channel while a recombined access or a drain runs"});
-    ::fixy::check::expect_dies(test, drain_beside_a_live_consumer,
-                               ::fixy::TextView{"a drain of a merge channel while its consumer handle lives."});
+        ::fixy::TextView{"a deposit of the producer root of a pool channel while a recombined access or a drain runs"});
+    ::fixy::check::expect_dies(
+        test, drain_beside_a_live_consumer,
+        ::fixy::TextView{"a claim of the exclusive of a SharedPermissionPool at rest found a share or the lease out"});
     ::fixy::check::expect_dies(test, second_swmr_writer, kSecondSwmrWriter);
     ::fixy::check::expect_dies(test, writer_move_keeps_the_source_claim, kSecondSwmrWriter);
     ::fixy::check::expect_dies(test, pipeline_joins_two_links_of_one_type,
                                ::fixy::TextView{"a pipeline joins two channels of one type"});
-    ::fixy::check::pass(test, "  9 attacks refused\n");
+    ::fixy::check::pass(test, "  8 attacks refused\n");
 }
 
 // True when the reader door lends a reader of the session and the reader

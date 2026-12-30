@@ -12,16 +12,18 @@
 //     full and full.
 //   - The producer of a wire ends after single pushes and after a batch push that
 //     met a full ring.  The next producer finds the free cells.
-//   - The consumer of a merge ends in the middle of a walk, while its lane holds
-//     pops that it did not publish.  The next consumer goes on after them, and it
-//     publishes them with its own pops.
-//   - A producer of a merge ends, and the next one claims its lane.  It goes on
-//     after the items that the last one left in the lane.
+//   - A producer of a merge channel ends, and the pool opens the next one in its
+//     lane.  It goes on after the items that the last one left in the lane.
+//
+// A merge channel has one consumer for its life.  test_merge_channel moves it from
+// thread to thread in the middle of a walk.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/concurrent/MergeChannel.h>
 #include <fixy/concurrent/PermissionedChannel.h>
+#include <fixy/concurrent/ProducerPool.h>
 #include <foundation/Linear.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/permissions/Permission.h>
@@ -47,7 +49,6 @@ struct WireTag final {};
 // A wire of this tag carries a stream, so it takes the ring over lines of items
 // (fixy/concurrent/WireRing.h).
 struct[[= cc::item_stream{}]] StreamTag final {};
-struct MergeTag final {};
 
 inline constexpr std::size_t kCells = 16;
 // A row of ends that is longer than some laps of the cells.
@@ -106,14 +107,14 @@ enum class Leave : std::uint8_t {
 
 // The work of one consumer: some receives, and then the end of the handle on the
 // path that leave names.  Each path gives the token back.
-template <class Consumer, std::size_t Cells, std::size_t Most, class... Tag>
-[[nodiscard]] auto take_and_leave(Consumer consumer, Stream<Cells, Most>& stream, Leave leave, std::uint64_t count,
-                                  Tag... tag) noexcept {
+template <class Consumer, std::size_t Cells, std::size_t Most>
+[[nodiscard]] auto take_and_leave(Consumer consumer, Stream<Cells, Most>& stream, Leave leave,
+                                  std::uint64_t count) noexcept {
     if (leave == Leave::with_no_receive) return std::move(consumer).release();
     for (std::uint64_t step = 0; step < count; ++step) {
         bool const has_item = stream.pushed != stream.taken;
         Item const none = ~Item{0};
-        Item const item = consumer.try_pop(tag...).value_or(none);
+        Item const item = consumer.try_pop().value_or(none);
         stream.is_right = stream.is_right && (item != none) == has_item;
         if (item == none) break;
         stream.take(item);
@@ -121,9 +122,7 @@ template <class Consumer, std::size_t Cells, std::size_t Most, class... Tag>
     }
     if (leave == Leave::after_a_batch) {
         std::size_t const got =
-            consumer
-                .try_receive_batch(tag...,
-                                   [&stream](::fixy::View<Item const> items) noexcept { stream.take_run(items); })
+            consumer.try_receive_batch([&stream](::fixy::View<Item const> items) noexcept { stream.take_run(items); })
                 .match([](std::size_t given) noexcept { return given; },
                        [](cc::RingEmpty) noexcept { return std::size_t{0}; },
                        [](cc::StreamEnded) noexcept { return std::size_t{0}; });
@@ -205,78 +204,31 @@ void each_producer_of_a_wire_goes_on(TestRunnerCtx const& test) {
     pass(test, "  each_producer_of_a_wire_goes_on: PASSED for {} items over {} cells\n", stream.taken, Cells);
 }
 
-void each_consumer_of_a_merge_goes_on(TestRunnerCtx const& test) {
-    auto root = perm::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::merge, MergeTag>>();
-    using Merge = cc::channel_t<Item, kCells, decltype(root), cc::LaneCount{3}>;
-    // A pop publishes the tail of a lane one time for some pops, so a consumer
-    // that ends after fewer pops leaves some unpublished.
-    static_assert(Merge::ring_type::tail_interval > 1);
-    auto [producer_root, consumer_token] =
-        perm::mint_permission_split<typename Merge::producer_tag, typename Merge::consumer_tag>(std::move(root));
-    Merge channel{std::move(producer_root)};
-    Stream<kCells> stream{};
-    // The producer sees a cell as free only after the publish of its tail, so its
-    // pushes can meet a full lane before the ring of the stream is full.
-    std::uint64_t refused = 0;
-    bool const has_run =
-        cc::with_producer(
-            channel, kNondet,
-            [&channel, &stream, &refused, token = std::move(consumer_token)](auto producer) mutable noexcept {
-                for (std::uint64_t turn = 0; turn < kTurns; ++turn) {
-                    for (std::uint64_t step = 0; step < turn * 7 % 19; ++step) {
-                        bool const is_pushed = producer.try_push(stream.pushed);
-                        if (is_pushed) ++stream.pushed;
-                        refused += is_pushed ? 0 : 1;
-                        stream.is_right = stream.is_right && stream.pushed - stream.taken <= kCells;
-                    }
-                    token = cc::with_consumer(channel, std::move(token), [&stream, turn](auto consumer) noexcept {
-                        return take_and_leave(std::move(consumer), stream, leave_of(turn), turn * 5 % 11, kNondet);
-                    });
-                }
-                // The last consumer takes each item that is left, and then each cell is free again.
-                token = cc::with_consumer(channel, std::move(token), [&stream](auto consumer) noexcept {
-                    return take_and_leave(std::move(consumer), stream, Leave::after_single_pops, 2 * kCells, kNondet);
-                });
-                stream.is_right = stream.is_right && stream.taken == stream.pushed;
-                for (std::size_t cell = 0; cell < kCells; ++cell)
-                    stream.is_right = stream.is_right && producer.try_push(stream.pushed + cell);
-                ::foundation::linear::drop(std::move(token));
-                return true;
-            })
-            .value_or(false);
-    CRUCIBLE_TEST_ASSERT(test, has_run && stream.is_right);
-    CRUCIBLE_TEST_ASSERT(test, stream.taken > 8 * kCells && refused != 0);
-    pass(test, "  each_consumer_of_a_merge_goes_on: PASSED for {} items\n", stream.taken);
-}
-
 void each_producer_of_a_lane_goes_on(TestRunnerCtx const& test) {
-    auto root = perm::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::merge, MergeTag>>();
-    // One lane, so each producer claims the lane of the producer before it.
-    using Merge = cc::channel_t<Item, kCells, decltype(root), cc::LaneCount{1}>;
-    auto [producer_root, consumer_token] =
-        perm::mint_permission_split<typename Merge::producer_tag, typename Merge::consumer_tag>(std::move(root));
-    Merge channel{std::move(producer_root)};
+    // One lane, so the pool opens each producer in the lane of the producer before it.
+    using Shape = cc::Late<cc::MergeOf<Item, cc::LaneCells{kCells}, cc::LaneCount{1}>>;
     Stream<kCells> stream{};
-    cc::with_consumer(channel, std::move(consumer_token), [&channel, &stream](auto consumer) noexcept {
-        for (std::uint64_t turn = 0; turn < kTurns; ++turn) {
-            bool const has_run = cc::with_producer(channel, kNondet, [&stream, turn](auto producer) noexcept {
-                                     if (turn % 2 == 0) {
-                                         stream.push_some(producer, turn * 7 % 19);
-                                     } else {
-                                         stream.push_run(producer, turn * 7 % kCells);
-                                     }
-                                     std::move(producer).close();
-                                     return true;
-                                 }).value_or(false);
-            stream.is_right = stream.is_right && has_run;
-            // A batch receive publishes the tail, so the next producer sees each free cell.
-            for (std::uint64_t step = 0; step < turn % 3; ++step) {
-                static_cast<void>(consumer.try_receive_batch(
-                    kNondet, [&stream](::fixy::View<Item const> items) noexcept { stream.take_run(items); }));
+    static_cast<void>(cc::mint_merge<Shape>(
+        eff::testing::test().alloc, Shape::producer_count::constant<0, 1>(),
+        [&stream](auto&, auto consumer, auto producers, auto pool) noexcept {
+            std::move(producers).expect_empty("the channel starts with no producer");
+            for (std::uint64_t turn = 0; turn < kTurns; ++turn) {
+                auto producer = pool.open(kNondet).expect("the lane of the last producer is free");
+                if (turn % 2 == 0) {
+                    stream.push_some(producer, turn * 7 % 19);
+                } else {
+                    stream.push_run(producer, turn * 7 % kCells);
+                }
+                static_cast<void>(std::move(producer).close());
+                // A batch receive publishes the tail, so the next producer sees each free cell.
+                for (std::uint64_t step = 0; step < turn % 3; ++step) {
+                    static_cast<void>(consumer.try_receive_batch(
+                        kNondet, [&stream](::fixy::View<Item const> items) noexcept { stream.take_run(items); }));
+                }
             }
-        }
-        ::foundation::linear::drop(std::move(consumer));
-    });
+            static_cast<void>(std::move(pool).close());
+            static_cast<void>(std::move(consumer).close());
+        }));
     CRUCIBLE_TEST_ASSERT(test, stream.is_right);
     CRUCIBLE_TEST_ASSERT(test, stream.taken > 8 * kCells);
     pass(test, "  each_producer_of_a_lane_goes_on: PASSED for {} items\n", stream.taken);
@@ -294,7 +246,6 @@ int main() {
     each_producer_of_a_wire_goes_on<WireTag, kCells>(test);
     each_producer_of_a_wire_goes_on<WireTag, 64>(test);
     each_producer_of_a_wire_goes_on<StreamTag, 64>(test);
-    each_consumer_of_a_merge_goes_on(test);
     each_producer_of_a_lane_goes_on(test);
     pass(test, "test_channel_positions: PASSED\n");
     return 0;

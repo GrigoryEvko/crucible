@@ -5,7 +5,9 @@
 // channel, and reads the end of the stream: the last producer closes the
 // channel, and each consumer reads StreamEnded after the last item.  The lease of
 // the producer root drains the ring and opens the recombined access, which
-// takes the consumer root out of its pool.  The run of many threads opens a
+// takes the consumer root out of its pool.  The pool counts the shares of its
+// producers.  While a share is out, the root stays in, and while the root is out,
+// the pool lends no share.  The run of many threads opens a
 // producer handle and a consumer handle in the body of each thread.  Each item
 // leaves one time, and each consumer reads StreamEnded only after each item left.
 // A thread of the run waits on an event count that its peers notify, so a
@@ -148,6 +150,62 @@ void walk_the_lease() noexcept {
     CRUCIBLE_TEST_ASSERT(kTest, code == kEmpty);
 }
 
+// The pool counts the share of each live producer.  The producer root comes out only when no
+// share is out, and while it is out, the pool lends no share.  After the deposit it lends again.
+void count_the_shares() noexcept {
+    auto root = perm::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::pool, PoolTag>>();
+    using Pool = cc::channel_t<std::uint32_t, 8, decltype(root)>;
+    auto [producer_root, consumer_root] =
+        perm::mint_permission_split<Pool::producer_tag, Pool::consumer_tag>(std::move(root));
+    Pool channel{std::move(producer_root), std::move(consumer_root)};
+    CRUCIBLE_TEST_ASSERT(kTest, channel.outstanding_producers() == 0 && !channel.is_exclusive_active());
+    expect_ran(cc::with_producer(channel, kNondet, [&channel](auto) noexcept {
+        expect_ran(cc::with_producer(channel, kNondet, [&channel](auto) noexcept {
+            CRUCIBLE_TEST_ASSERT(kTest, channel.outstanding_producers() == 2);
+            channel.try_withdraw_producer_root(kNondet).expect_none("two producers hold a share");
+        }));
+        CRUCIBLE_TEST_ASSERT(kTest, channel.outstanding_producers() == 1);
+    }));
+    CRUCIBLE_TEST_ASSERT(kTest, channel.outstanding_producers() == 0);
+    auto lease = channel.try_withdraw_producer_root(kNondet).expect("the root comes out with no producer out");
+    CRUCIBLE_TEST_ASSERT(kTest, channel.is_exclusive_active());
+    cc::with_producer(channel, kNondet, [](auto) noexcept {}).expect_none("the root of the producers is out");
+    std::move(lease).deposit();
+    CRUCIBLE_TEST_ASSERT(kTest, !channel.is_exclusive_active());
+    expect_ran(cc::with_producer(channel, kNondet, [](auto) noexcept {}));
+}
+
+struct WireTag {};
+
+// A lend door that lends no end calls no body, and it ends the body at end_unrun_body of
+// foundation/Linear.h.  The body holds the producer of a wire, and the end of that producer closes
+// the wire.  So the consumer of the wire sees the end after the refused lend.
+void refuse_a_lend() noexcept {
+    auto pool_root = perm::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::pool, PoolTag>>();
+    using Pool = cc::channel_t<std::uint32_t, 8, decltype(pool_root)>;
+    auto [producer_root, consumer_root] =
+        perm::mint_permission_split<Pool::producer_tag, Pool::consumer_tag>(std::move(pool_root));
+    Pool pool{std::move(producer_root), std::move(consumer_root)};
+    auto lease = pool.try_withdraw_producer_root(kNondet).expect("the root comes out with no producer out");
+    auto wire_root = perm::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::wire, WireTag>>();
+    using Wire = cc::channel_t<std::uint32_t, 8, decltype(wire_root)>;
+    auto [wire_producer, wire_consumer] =
+        perm::mint_permission_split<Wire::producer_tag, Wire::consumer_tag>(std::move(wire_root));
+    Wire wire{};
+    bool const is_lent = cc::with_producer(wire, std::move(wire_producer), [&pool](auto producer) noexcept {
+        return cc::with_producer(pool, kNondet,
+                                 [held = std::move(producer)](auto) mutable noexcept { std::move(held).close(); })
+            .is_some();
+    });
+    std::int64_t const code = cc::with_consumer(wire, std::move(wire_consumer), [](auto consumer) noexcept {
+        std::int64_t const got = code_of(consumer.try_receive());
+        ::foundation::linear::drop(std::move(consumer));
+        return got;
+    });
+    std::move(lease).deposit();
+    CRUCIBLE_TEST_ASSERT(kTest, !is_lent && code == kClosed);
+}
+
 // The shared state of one run of many threads.  The consumers count each item
 // that they take, and each adds the key of its items and the squares of the
 // keys at its end.  A lost item or an item taken two times moves the count or
@@ -259,6 +317,8 @@ void run_many_threads(std::uint32_t producers, std::uint32_t consumers) noexcept
 int main() {
     walk_two_by_two();
     walk_the_lease();
+    count_the_shares();
+    refuse_a_lend();
     run_many_threads(1, 1);
     run_many_threads(4, 4);
     run_many_threads(6, 2);
