@@ -47,6 +47,12 @@ inline constexpr uint32_t kWideVariant = 2;
 inline constexpr int64_t kWideElements = int64_t{1} << 31;
 inline constexpr std::size_t kVigilRoomBytes = std::size_t{4} << 30;
 
+// The variant with no plan has the ops of the wide one, and each tensor from op 3
+// on holds 512 GiB.  That is past PoolAllocator::kMaxPoolBytes, so the planner
+// gives its region no memory plan.
+inline constexpr uint32_t kNoPlanVariant = 3;
+inline constexpr int64_t kNoPlanElements = int64_t{1} << 37;
+
 struct OpData {
     crucible::TraceRing::Entry entry{};
     ::fixy::FixedArray<crucible::TensorMeta, 2> metas{};
@@ -65,11 +71,12 @@ void align_and_activate(crucible::Vigil& vigil, const crucible::ShapeHash* shape
 void test_cache_switch_mid_iter();
 void test_cache_miss_fallback();
 
-// A region whose pool the host refuses, at the end of an alignment and at a
-// switch (test_region_cache_switch.cpp).  Each test runs its Vigil in a child
-// process under an address-space limit, so main runs them first, while the
-// test process has one thread.
-void test_refused_pool_at_an_alignment_records(::fixy::TestRunnerCtx const& test);
+// A region that the activation refuses at the end of an alignment, a region whose
+// pool the host cannot give, and a refused switch (test_region_cache_switch.cpp).
+// Each test runs its Vigil in a child process under an address-space limit, so
+// main runs them first, while the test process has one thread.
+void test_refused_region_at_an_alignment_records(::fixy::TestRunnerCtx const& test);
+void test_region_with_no_room_for_its_pool_replays(::fixy::TestRunnerCtx const& test);
 void test_refused_pool_at_a_switch_records(::fixy::TestRunnerCtx const& test);
 
 // The data that crosses a switch (test_region_cache_migration.cpp).

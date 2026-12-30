@@ -13,7 +13,8 @@ int main() {
     crucible::HeldRegions held{test.alloc};
     crucible::CrucibleContext ctx{test.alloc, held};
     auto kept = ctx.with_compiled([](crucible::CompiledScope& scope) noexcept {
-        return scope.resolve_slot_address(crucible::OutputPosition{0});
+        return scope.resolve_slot_address(crucible::OutputPosition{0},
+                                          scope.backed_view().expect("the pool is backed"));
     });
     static_cast<void>(kept);
     return 0;

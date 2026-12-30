@@ -6,6 +6,10 @@
 //   3. advance() + the addresses of an output and input — full per-op cost
 //   4. CrucibleContext advance path                     — overhead vs raw engine
 //
+// Then the activation of a region with a pool of 16 and of 700 MiB, and two such
+// regions in turns.  No op of these rows asks for an address, so the time of a row
+// is the time of the tables of the slots.
+//
 // Each "walk" is a full region traversal; the bench measures one walk
 // per sample. Auto-batch runs it multiple times per timed region with
 // engine.reset() at the top of each walk so state is repeatable.
@@ -27,9 +31,12 @@ namespace {
 // so they take that context from the test door.
 constexpr VigilFgCtx kVigilForeground = ::foundation::effects::testing::foreground<Vigil>();
 
+// The bytes of each slot of a region.
+using SlotBytes = ::fixy::Quantity<::fixy::unit::Byte, uint64_t>;
+
 // Synthetic region: N ops, one output + one input each. Slot layout:
-// op[i] writes to slot i, reads from slot (i-1) mod N. Plan gives each
-// slot 256 B of a dummy pool.
+// op[i] writes to slot i, reads from slot (i-1) mod N.  The plan gives each
+// slot slot_bytes of the pool, which is a multiple of the alignment of a pool.
 struct BenchRegion {
     // The arena holds the ops, the slot ids of each output and input, the
     // zero metadata of each output and input, no producer for each input,
@@ -40,7 +47,8 @@ struct BenchRegion {
     DagRef<RegionNode> region;
     uint32_t num_ops = 0;
 
-    explicit BenchRegion(uint32_t n) : region{build_region_(arena, n)}, num_ops{n} {}
+    explicit BenchRegion(uint32_t n, SlotBytes slot_bytes = SlotBytes{256})
+        : region{build_region_(arena, n, slot_bytes)}, num_ops{n} {}
 
     BenchRegion(const BenchRegion&) = delete;
     BenchRegion& operator=(const BenchRegion&) = delete;
@@ -48,8 +56,9 @@ struct BenchRegion {
 private:
     // A region of n ops, which one frame on the arena builds with its ops,
     // their runs, the plan and its slots.
-    [[nodiscard]] static DagRef<RegionNode> build_region_(::fixy::BumpArena<DagArena>& arena, uint32_t n) {
-        return ::foundation::core::with_arena_frame(arena, [n](auto& frame) noexcept {
+    [[nodiscard]] static DagRef<RegionNode> build_region_(::fixy::BumpArena<DagArena>& arena, uint32_t n,
+                                                          SlotBytes slot_bytes) {
+        return ::foundation::core::with_arena_frame(arena, [n, slot_bytes](auto& frame) noexcept {
             auto const alloc = ::foundation::effects::testing::test().alloc;
             auto out_slots_run = frame.array(alloc, n, SlotId{});
             auto in_slots_run = frame.array(alloc, n, SlotId{});
@@ -78,8 +87,8 @@ private:
 
             auto slots_run = frame.array(alloc, n, TensorSlot{});
             for (uint32_t i = 0; i < n; i++) {
-                *slots_run.view().get(i).expect("i is below n") = TensorSlot{.offset_bytes = i * 256ULL,
-                                                                             .nbytes = 256,
+                *slots_run.view().get(i).expect("i is below n") = TensorSlot{.offset_bytes = i * slot_bytes.raw(),
+                                                                             .nbytes = slot_bytes.raw(),
                                                                              .birth_op = OpIndex{0},
                                                                              .death_op = OpIndex{n},
                                                                              .dtype = ScalarType::Float,
@@ -94,7 +103,7 @@ private:
             const auto plan = frame.template make<MemoryPlan>(alloc);
             frame.store(plan, &MemoryPlan::slots, slots_run);
             plan->num_external = 0;
-            plan->pool_bytes = static_cast<uint64_t>(n) * 256;
+            plan->pool_bytes = n * slot_bytes.raw();
             plan->device_type = DeviceType::CPU;
             plan->device_idx = 0;
 
@@ -109,6 +118,8 @@ private:
 // Walks — each calls engine.reset() at top so repeated invocation
 // through auto-batch is stateless.  Each helper mints its own
 // ActiveView; engine is already initialized before being passed in.
+// A walk that reads addresses takes the proof of the pool by value, as a kernel
+// holds it: through a reference, each op would load the pool from memory again.
 ReplayStatus walk_advance_only(ReplayEngine& engine, ::fixy::View<const TraceEntry> ops) {
     auto av = engine.mint_active_view(kVigilForeground).expect("a region binds the engine");
     engine.reset(av);
@@ -119,7 +130,7 @@ ReplayStatus walk_advance_only(ReplayEngine& engine, ::fixy::View<const TraceEnt
     return last;
 }
 
-::fixy::Option<::fixy::RunAddress> walk_advance_output(ReplayEngine& engine, crucible::PoolAllocator const& pool,
+::fixy::Option<::fixy::RunAddress> walk_advance_output(ReplayEngine& engine, PoolAllocator::BackedView pool,
                                                        ::fixy::View<const TraceEntry> ops) {
     auto av = engine.mint_active_view(kVigilForeground).expect("a region binds the engine");
     engine.reset(av);
@@ -133,7 +144,7 @@ ReplayStatus walk_advance_only(ReplayEngine& engine, ::fixy::View<const TraceEnt
     return last_ptr;
 }
 
-::fixy::Option<::fixy::RunAddress> walk_advance_both(ReplayEngine& engine, crucible::PoolAllocator const& pool,
+::fixy::Option<::fixy::RunAddress> walk_advance_both(ReplayEngine& engine, PoolAllocator::BackedView pool,
                                                      ::fixy::View<const TraceEntry> ops) {
     auto av = engine.mint_active_view(kVigilForeground).expect("a region binds the engine");
     engine.reset(av);
@@ -157,10 +168,11 @@ ReplayStatus walk_context(CrucibleContext& ctx, ::fixy::View<const TraceEntry> o
         .with_compiled([ops](crucible::CompiledScope& scope) noexcept {
             ReplayStatus last = ReplayStatus::MATCH;
             ::fixy::Option<::fixy::RunAddress> last_ptr{::fixy::none};
+            const PoolAllocator::BackedView backed = crucible::test::backed_pool_of(scope);
             for (const TraceEntry& op : ops) {
                 const crucible::ReplayStep s = scope.advance(op.schema_hash, op.shape_hash);
                 for (const crucible::MatchedOp& matched : scope.matched_op(s))
-                    last_ptr = scope.resolve_slot_address(matched, crucible::OutputPosition{0});
+                    last_ptr = scope.resolve_slot_address(matched, crucible::OutputPosition{0}, backed);
                 bench::do_not_optimize(s);
                 last = s.status();
             }
@@ -168,6 +180,18 @@ ReplayStatus walk_context(CrucibleContext& ctx, ::fixy::View<const TraceEntry> o
             return last;
         })
         .expect("the bench activates the context first");
+}
+
+// The count of the samples of a row of an activation.  One activation takes some
+// tens of microseconds, so 10,000 samples give the p99 in less than a second.
+constexpr size_t kActivationSamples = 10000;
+
+template <class Body>
+[[nodiscard]] bench::Report run_activation(bench::RunName const& name, Body&& body) {
+    bench::Run row{name.view()};
+    for (::fixy::CpuIndex const cpu : bench::env_core())
+        static_cast<void>(row.core(cpu));
+    return row.samples(kActivationSamples).measure(static_cast<Body&&>(body));
 }
 
 }  // namespace
@@ -183,8 +207,8 @@ int main() {
     bench::print("  sizeof(CrucibleContext) : {} B\n", sizeof(CrucibleContext));
     bench::print("  sizeof(TraceEntry)      : {} B\n\n", sizeof(TraceEntry));
 
-    // Four rows for each of the three sizes.
-    ::fixy::FixedList<bench::Report, 12> reports{};
+    // Four rows for each of the three sizes, and two for each of the two pools.
+    ::fixy::FixedList<bench::Report, 16> reports{};
 
     constexpr ::fixy::FixedArray<uint32_t, 3> kSizes{8u, 100u, 1000u};
     for (uint32_t const n : kSizes) {
@@ -197,11 +221,14 @@ int main() {
         // lease of the region.
         crucible::test::LeaseRig leases{test.alloc, br.region};
         CrucibleContext engine_owner{test.alloc, leases.held};
-        engine_owner.activate(leases.source()).expect("the host gives the pool of the bench region");
+        engine_owner.activate(leases.source()).expect("the host gives the table of the bench region");
         ReplayEngine& engine = engine_owner.engine(test);
 
         CrucibleContext ctx{test.alloc, leases.held};
-        ctx.activate(leases.source()).expect("the host gives the pool of the bench region");
+        ctx.activate(leases.source()).expect("the host gives the table of the bench region");
+        static_cast<void>(crucible::test::back_pool(ctx));
+        // The proof comes after each change of the leases, which the two contexts share.
+        const PoolAllocator::BackedView backed = crucible::test::back_pool(engine_owner);
 
         // The ops of the region, which each walk reads.
         const ::fixy::View<const TraceEntry> region_ops = br.region->ops.view();
@@ -216,17 +243,48 @@ int main() {
                               bench::do_not_optimize(s);
                           }));
         bench::add_report(reports, bench::run(label2, [&] {
-                              auto p = walk_advance_output(engine, engine_owner.pool(), region_ops);
+                              auto p = walk_advance_output(engine, backed, region_ops);
                               bench::do_not_optimize(p);
                           }));
         bench::add_report(reports, bench::run(label3, [&] {
-                              auto p = walk_advance_both(engine, engine_owner.pool(), region_ops);
+                              auto p = walk_advance_both(engine, backed, region_ops);
                               bench::do_not_optimize(p);
                           }));
         bench::add_report(reports, bench::run(label4, [&] {
                               auto p = walk_context(ctx, region_ops);
                               bench::do_not_optimize(p);
                           }));
+    }
+
+    // The activation of a region of 100 ops, whose pool has the stated bytes.  Each
+    // round of the second row activates two regions in turns, as two models do that
+    // run one after the other.
+    constexpr ::fixy::FixedArray<uint64_t, 2> kPoolMebibytes{16, 700};
+    for (uint64_t const mebibytes : kPoolMebibytes) {
+        constexpr uint32_t kOps = 100;
+        // A slot takes its part of the pool, rounded down to the alignment.
+        const SlotBytes slot_bytes{(mebibytes << 20) / kOps / 256 * 256};
+        BenchRegion first{kOps, slot_bytes};
+        BenchRegion second{kOps, slot_bytes};
+        const ::foundation::effects::Test test = ::foundation::effects::testing::test();
+        crucible::test::LeaseRig leases{test.alloc, first.region};
+        crucible::HeldRegions::Holder other{};
+        crucible::test::lease_region(leases.held, other, second.region);
+        CrucibleContext ctx{test.alloc, leases.held};
+        bench::add_report(
+            reports,
+            run_activation(bench::format_name("activate               [{} MiB]", ::fixy::Padded<4>{mebibytes}), [&] {
+                ctx.activate(leases.source()).expect("the host gives the table of the bench region");
+                bench::do_not_optimize(ctx.pool().num_slots());
+            }));
+        bench::add_report(
+            reports,
+            run_activation(bench::format_name("two models in turns    [{} MiB]", ::fixy::Padded<4>{mebibytes}), [&] {
+                ctx.activate(leases.source()).expect("the host gives the table of the bench region");
+                bench::do_not_optimize(ctx.pool().num_slots());
+                ctx.activate(other).expect("the host gives the table of the bench region");
+                bench::do_not_optimize(ctx.pool().num_slots());
+            }));
     }
 
     bench::emit_reports_text(reports.view());

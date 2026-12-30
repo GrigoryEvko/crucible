@@ -37,7 +37,7 @@
 
 namespace {
 
-constexpr std::size_t kRosterRows = 102;
+constexpr std::size_t kRosterRows = 103;
 
 using ::borrow_roster::BorrowForm;
 using ::borrow_roster::forms_of;
@@ -190,6 +190,9 @@ constexpr ::fixy::FixedArray<RosterRow, kRosterRows> kBorrowRoster{
               "The doors of the publish stage for one job, on the thread of the stage, for the call of the job."},
     RosterRow{"crucible::BackgroundThread::OwnerMailboxScope", forms_of(frame_value),
               "The scope in which the publish stage holds the mailbox open."},
+    RosterRow{"crucible::BackedPoolView", forms_of(frame_value),
+              "The proof names its pool and the block of the pool, and the field audit of a ScopedView keeps it out of "
+              "each class.  A change that ends the block ends the proof, which the kind stale-borrow holds."},
     RosterRow{"crucible::MatchedOp", forms_of(frame_value),
               "A token of one matched op of the active region.  It states a refers mark, and no result of a body of "
               "the compiled scope holds it."},

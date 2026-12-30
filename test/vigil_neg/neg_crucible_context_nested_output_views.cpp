@@ -6,9 +6,11 @@
 #include <crucible/CrucibleContext.h>
 
 namespace {
-[[maybe_unused]] void write_nested(crucible::CompiledScope& scope) noexcept {
-    static_cast<void>(scope.with_output_views<float>(
-        [&scope](auto&) noexcept { return scope.with_output_views<float>([](auto&) noexcept {}).is_ok(); }));
+[[maybe_unused]] void write_nested(crucible::CompiledScope& scope,
+                                   crucible::PoolAllocator::BackedView const& backed) noexcept {
+    static_cast<void>(scope.with_output_views<float>(backed, [&scope, &backed](auto&) noexcept {
+        return scope.with_output_views<float>(backed, [](auto&) noexcept {}).is_ok();
+    }));
 }
 }  // namespace
 

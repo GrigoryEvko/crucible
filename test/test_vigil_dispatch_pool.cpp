@@ -89,8 +89,8 @@ void test_dispatch_pool_bounds() {
     flush_and_wait_region_published(kTest, vigil);
     align_and_activate(vigil, 3);
 
-    CRUCIBLE_TEST_ASSERT(kTest, vigil.context().pool().is_initialized());
-    CRUCIBLE_TEST_ASSERT(kTest, vigil.context().pool().pool_bytes() > 0);
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.context().pool().is_planned());
+    CRUCIBLE_TEST_ASSERT(kTest, !vigil.context().pool().is_backed() && vigil.context().pool().block_bytes() == 0);
 
     for (uint32_t i = 0; i < NUM_OPS; i++) {
         auto d = make_op(4, i);
@@ -106,9 +106,11 @@ void test_dispatch_pool_bounds() {
         // The output of the op starts at a byte of the pool, and its 4096
         // bytes end inside the pool.  offset_of compares the two addresses as
         // numbers, so an address outside the pool gives no position.
-        auto const offset = ::fixy::offset_of(pool.bytes(), *p);
+        auto const backed =
+            pool.mint_backed_view(vigil.mint_producer_context()).expect("the read of an address backs the pool");
+        auto const offset = ::fixy::offset_of(pool.bytes(backed), *p);
         CRUCIBLE_TEST_ASSERT(
-            kTest, offset.is_some_and([&pool](auto first) noexcept { return first + 4096 <= pool.bytes().size(); }));
+            kTest, offset.is_some_and([&pool](auto first) noexcept { return first + 4096 <= pool.block_bytes(); }));
     }
 
     CRUCIBLE_TEST_ASSERT(kTest, vigil.compiled_iterations() == 2);

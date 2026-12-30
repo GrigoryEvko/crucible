@@ -7,7 +7,10 @@
 
 namespace {
 
-[[maybe_unused]] void fill_pool(crucible::PoolAllocator const& pool) { ::fixy::fill(pool.bytes(), std::uint8_t{1}); }
+[[maybe_unused]] void fill_pool(crucible::PoolAllocator const& pool,
+                                crucible::PoolAllocator::BackedView const& backed) {
+    ::fixy::fill(pool.bytes(backed), std::uint8_t{1});
+}
 
 }  // namespace
 

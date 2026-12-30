@@ -117,11 +117,12 @@ void test_cache_miss_fallback() {
 
 namespace {
 
-// The two streams of the tests of a refused pool: variant A, and the wide
-// variant.
+// The streams of the tests of a refusal: variant A, the wide variant, and the
+// variant with no plan.
 enum class Stream : uint8_t {
     A,
     Wide,
+    NoPlan,
 };
 
 // One op of a stream: the iteration and the position of the op in it.  A
@@ -135,9 +136,23 @@ struct StreamOp {
 // Gives the Vigil one op of a stream through dispatch_op, and gives the
 // result.
 [[nodiscard]] DispatchResult dispatch_one(Vigil& vigil, StreamOp at) {
+    const uint32_t wide = (at.stream == Stream::Wide) ? kWideVariant : kNoPlanVariant;
     auto given =
-        (at.stream == Stream::A) ? make_op(SHAPE_A, 0, at.iter, at.op) : make_op(SHAPE_B, kWideVariant, at.iter, at.op);
+        (at.stream == Stream::A) ? make_op(SHAPE_A, 0, at.iter, at.op) : make_op(SHAPE_B, wide, at.iter, at.op);
     return crucible::test::dispatch_synthetic(vigil, given.entry, given.metas, given.n_metas);
+}
+
+// Records a wide form of B until the pipeline publishes its region.
+void publish_region_of(Vigil& vigil, uint32_t variant) {
+    feed_record(vigil, SHAPE_B, variant, 0);
+    feed_record(vigil, SHAPE_B, variant, 1);
+    feed_trigger(vigil, SHAPE_B, variant, 2);
+    flush_and_wait_region_published(kTest, vigil);
+}
+
+// The refusal of a read of the address of the first output, or no value for an address.
+[[nodiscard]] ::fixy::Option<crucible::AddressRefusal> refusal_of_an_address(Vigil& vigil) {
+    return vigil.resolve_slot_address(vigil.mint_producer_context(), crucible::OutputPosition{0}).err();
 }
 
 // True when the Vigil records and its mode cell holds the recording mode.
@@ -145,49 +160,65 @@ struct StreamOp {
 
 }  // namespace
 
-// The pipeline publishes the wide variant, whose pool the host cannot give.
-// The last op of the alignment asks for the pool one time, the activation is
-// refused, and the Vigil records: the process goes on.  The region goes to no
-// cache.  The lease of the alignment ends at the refusal, so the next ops of
-// the stream record: they walk no alignment, and none of them asks for the
-// pool again.  The Vigil runs in a child under an address-space limit
-// (foundation/limited_child.h).
-void test_refused_pool_at_an_alignment_records(::fixy::TestRunnerCtx const& test) {
+// The pipeline publishes the variant with no plan.  The activation at the last op
+// of the alignment refuses it, and the Vigil records: the process goes on.  The
+// region goes to no cache.  The lease of the alignment ends at the refusal, so the
+// next ops of the stream record.  The host refuses no storage on this way.  The
+// Vigil runs in a child under an address-space limit (foundation/limited_child.h).
+void test_refused_region_at_an_alignment_records(::fixy::TestRunnerCtx const& test) {
     ::fixy::process::ChildReport const report =
         crucible::test::run_under_limit(test, ::fixy::ByteCount{kVigilRoomBytes}, [] noexcept {
             Vigil vigil = crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {});
-            feed_record(vigil, SHAPE_B, kWideVariant, 0);
-            feed_record(vigil, SHAPE_B, kWideVariant, 1);
-            feed_trigger(vigil, SHAPE_B, kWideVariant, 2);
-            flush_and_wait_region_published(kTest, vigil);
+            publish_region_of(vigil, kNoPlanVariant);
 
             for (uint32_t i = 0; i < K; i++) {
-                CRUCIBLE_TEST_ASSERT(kTest, vigil.context().storage_refusals() == 0);
-                const DispatchResult aligned = dispatch_one(vigil, {.stream = Stream::Wide, .iter = 3, .op = i});
+                const DispatchResult aligned = dispatch_one(vigil, {.stream = Stream::NoPlan, .iter = 3, .op = i});
                 CRUCIBLE_TEST_ASSERT(kTest, aligned.is_record() && !aligned.enters_region());
             }
-            CRUCIBLE_TEST_ASSERT(kTest, records(vigil) && vigil.context().storage_refusals() == 1);
-            CRUCIBLE_TEST_ASSERT(kTest, vigil.region_cache().size() == 0);
+            CRUCIBLE_TEST_ASSERT(kTest, records(vigil) && vigil.region_cache().size() == 0);
 
             // The rest of the iteration and the first K ops of the next one
-            // record.  A walk that keeps its lease matches the K ops again and
-            // asks for the pool a second time.  The background can publish a
-            // region of these ops only after the last of them, so no op of the
-            // loop aligns to a new region.
+            // record.  The background can publish a region of these ops only
+            // after the last of them, so no op of the loop aligns to a new region.
             for (uint32_t i = K; i < NUM_OPS + K; i++) {
                 const DispatchResult recorded =
-                    dispatch_one(vigil, {.stream = Stream::Wide, .iter = 3 + i / NUM_OPS, .op = i % NUM_OPS});
+                    dispatch_one(vigil, {.stream = Stream::NoPlan, .iter = 3 + i / NUM_OPS, .op = i % NUM_OPS});
                 CRUCIBLE_TEST_ASSERT(kTest, recorded.is_record() && records(vigil));
-                CRUCIBLE_TEST_ASSERT(kTest, vigil.context().storage_refusals() == 1);
             }
+            CRUCIBLE_TEST_ASSERT(kTest, vigil.region_cache().size() == 0 && vigil.context().storage_refusals() == 0);
         });
     crucible::test::require_clean_exit(test, report);
-    ::fixy::check::pass(test, "  test_refused_pool_at_an_alignment_records: PASSED\n");
+    ::fixy::check::pass(test, "  test_refused_region_at_an_alignment_records: PASSED\n");
 }
 
-// The wide variant waits in the cache while the Vigil replays A.  The stream
-// then diverges to the wide variant at op 3, the cache gives its region, and
-// the switch asks for the pool, which the host refuses.  The context records
+// The host cannot give the pool of the wide variant, and its region replays: no op
+// asks for the block.  A read of an address asks for it, gives NoStorage, and the
+// next ops replay.  Each read asks the host again, and no read counts as a refused
+// activation.  The Vigil runs in a child under an address-space limit.
+void test_region_with_no_room_for_its_pool_replays(::fixy::TestRunnerCtx const& test) {
+    ::fixy::process::ChildReport const report =
+        crucible::test::run_under_limit(test, ::fixy::ByteCount{kVigilRoomBytes}, [] noexcept {
+            Vigil vigil = crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {});
+            publish_region_of(vigil, kWideVariant);
+            align_and_activate(vigil, SHAPE_B, kWideVariant, 3);
+            for (uint32_t i = 0; i < 2 * NUM_OPS; i++) {
+                const DispatchResult replayed =
+                    dispatch_one(vigil, {.stream = Stream::Wide, .iter = 4 + i / NUM_OPS, .op = i % NUM_OPS});
+                CRUCIBLE_TEST_ASSERT(kTest, replayed.is_compiled());
+                CRUCIBLE_TEST_ASSERT(kTest,
+                                     refusal_of_an_address(vigil) == ::fixy::some(crucible::AddressRefusal::NoStorage));
+                CRUCIBLE_TEST_ASSERT(kTest, vigil.is_compiled() && !vigil.context().pool().is_backed());
+            }
+            CRUCIBLE_TEST_ASSERT(kTest, vigil.compiled_iterations() == 3 && vigil.diverged_count() == 0);
+            CRUCIBLE_TEST_ASSERT(kTest, vigil.context().storage_refusals() == 0);
+        });
+    crucible::test::require_clean_exit(test, report);
+    ::fixy::check::pass(test, "  test_region_with_no_room_for_its_pool_replays: PASSED\n");
+}
+
+// The wide variant waits in the cache while the Vigil replays A with a backed
+// pool.  The stream then diverges to the wide variant at op 3, the cache gives its
+// region, and the switch asks for the pool, which the host refuses.  The context records
 // after it, and the mode cell must hold the recording mode too: the switch
 // stopped the replay itself, so no deactivation publishes the mode after it.
 // The Vigil runs in a child under an address-space limit.
@@ -195,10 +226,7 @@ void test_refused_pool_at_a_switch_records(::fixy::TestRunnerCtx const& test) {
     ::fixy::process::ChildReport const report =
         crucible::test::run_under_limit(test, ::fixy::ByteCount{kVigilRoomBytes}, [] noexcept {
             Vigil vigil = crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {});
-            feed_record(vigil, SHAPE_B, kWideVariant, 0);
-            feed_record(vigil, SHAPE_B, kWideVariant, 1);
-            feed_trigger(vigil, SHAPE_B, kWideVariant, 2);
-            flush_and_wait_region_published(kTest, vigil);
+            publish_region_of(vigil, kWideVariant);
 
             // The stream of A does not hold the wide region: op 3 differs.  So
             // the alignment ends at its bound with no activation, and the
@@ -225,6 +253,8 @@ void test_refused_pool_at_a_switch_records(::fixy::TestRunnerCtx const& test) {
                 const DispatchResult replayed = dispatch_one(vigil, {.stream = Stream::A, .iter = 18, .op = i});
                 CRUCIBLE_TEST_ASSERT(kTest, replayed.is_compiled());
             }
+            // A read of an address backs the pool of A, so the switch needs a block.
+            CRUCIBLE_TEST_ASSERT(kTest, refusal_of_an_address(vigil).is_none());
             const DispatchResult diverged = dispatch_one(vigil, {.stream = Stream::Wide, .iter = 18, .op = 3});
             CRUCIBLE_TEST_ASSERT(kTest, diverged.is_record() && diverged.status() == ReplayStatus::DIVERGED);
             CRUCIBLE_TEST_ASSERT(kTest, vigil.context().is_recording() && vigil.context().storage_refusals() == 1);

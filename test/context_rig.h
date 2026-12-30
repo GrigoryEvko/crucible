@@ -55,6 +55,22 @@ inline void lease_region(HeldRegions& held, HeldRegions::Holder& holder, DagRef<
     return context.with_active_region([](RegionNode const&) noexcept {}).is_none();
 }
 
+// The proof that the pool of the context is backed.  The host of a test has room
+// for the block, but for a test of the refusal, which calls the door itself.
+[[nodiscard]] inline PoolAllocator::BackedView back_pool(CrucibleContext& context CRUCIBLE_LIFETIMEBOUND) noexcept {
+    return context.back_pool().expect("the host gives the block of the pool");
+}
+PoolAllocator::BackedView back_pool(CrucibleContext&&) =
+    delete("a temporary context releases its pool at the end of the statement. Use a context that has a name");
+
+// The proof in a compiled scope, whose test backed the pool before it.
+[[nodiscard]] inline PoolAllocator::BackedView backed_pool_of(CompiledScope const& scope
+                                                              CRUCIBLE_LIFETIMEBOUND) noexcept {
+    return scope.backed_view().expect("the test backs the pool before the scope");
+}
+PoolAllocator::BackedView backed_pool_of(CompiledScope const&&) =
+    delete("the reference names the scope of a body, and a scope is never a temporary");
+
 // A table of leases and one holder.  The holder leases the region of the
 // constructor, or holds no lease.
 class LeaseRig final {

@@ -203,6 +203,7 @@ int main() {
     crucible::test::LeaseRig leases{::foundation::effects::testing::test().alloc, region};
     CrucibleContext ctx{::foundation::effects::testing::test().alloc, leases.held};
     CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(leases.source()).is_ok());
+    static_cast<void>(crucible::test::back_pool(ctx));
     CRUCIBLE_TEST_ASSERT(kTest, ctx.is_compiled());
 
     Reference reference;
@@ -251,7 +252,7 @@ int main() {
     CRUCIBLE_TEST_ASSERT(kTest, ctx.compiled_iterations() == 50);
     CRUCIBLE_TEST_ASSERT(kTest, ctx.diverged_count() == 0);
 
-    auto pv = ctx.pool().mint_initialized_view(kVigilForeground);
+    auto const pv = crucible::test::back_pool(ctx);
     const ::fixy::View<float const> pool_probs =
         ctx.pool().slot_view<float>(SlotId{SL_PROBS}, pv).expect("the probabilities are a pooled slot of floats");
     const ::fixy::View<float const> ref_probs = reference.probs.view();

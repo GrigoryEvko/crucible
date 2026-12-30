@@ -157,6 +157,8 @@ enum {
     // refused memory ends the process: the address space of the metadata log, the store
     // of a configured root, and each take of a stage thread after its start
     // (mint_boxed_vigil of crucible/Vigil.h).
+    // For crucible_op_addresses, the host refused the pool of the active region.  The
+    // Vigil then goes on with its replay, and a later call asks the host again.
     CRUCIBLE_HANDLE_NO_MEMORY = 9
 };
 
@@ -807,6 +809,11 @@ typedef struct {
 // Vigil records, the status is NOT_REPLAYING.  A call before the first match
 // of a region, a null block, and a capacity above 0 with an array that is
 // null or not aligned give REFUSED.  A status other than LIVE writes nothing.
+//
+// The pool of a region takes its memory at the first call after the replay of
+// the region begins, and each byte of it reads zero then.  So a program that
+// never calls the entry pays no memory for a pool.  With no room for the pool
+// the status is NO_MEMORY.
 CRUCIBLE_VESSEL_API uint32_t crucible_op_addresses(CrucibleHandle h, CrucibleOpAddresses* io) CRUCIBLE_VESSEL_NOEXCEPT;
 
 // ── Trace export ────────────────────────────────────────────────────

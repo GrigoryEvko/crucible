@@ -11,7 +11,8 @@ int main() {
     crucible::CrucibleContext ctx{test.alloc, held};
     auto given = ctx.with_compiled([](crucible::CompiledScope& scope) noexcept {
         auto const read_input = [](crucible::CompiledScope& scoped) noexcept {
-            return scoped.input_view<float>(crucible::InputPosition{0});
+            return scoped.input_view<float>(crucible::InputPosition{0},
+                                            scoped.backed_view().expect("the pool is backed"));
         };
         auto kept = scope.with_external_blocks(crucible::ExternalBlocks{}, read_input);
         static_cast<void>(kept);

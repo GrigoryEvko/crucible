@@ -13,6 +13,8 @@
 // reaches past a run.  Each kernel keeps the order of its float operations,
 // so its result has the same bits on each run.
 
+#include "context_rig.h"
+
 #include <crucible/CrucibleContext.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -605,7 +607,8 @@ void transpose_2d(::fixy::TestRunnerCtx const& test, ::fixy::View<float const> X
 // View of floats, end the process.
 [[nodiscard]] inline ::fixy::View<float const> read_input(CompiledScope const& scope, MatchedOp const& op,
                                                           InputPosition position) {
-    return scope.input_view<float>(op, position).expect("each input of a reference op is a slot of floats");
+    return scope.input_view<float>(op, position, test::backed_pool_of(scope))
+        .expect("each input of a reference op is a slot of floats");
 }
 
 // Runs kernel on the ViewMut of the one output of the matched op.  A refusal
@@ -614,12 +617,13 @@ void transpose_2d(::fixy::TestRunnerCtx const& test, ::fixy::View<float const> X
 template <class Kernel>
 void write_output(::fixy::TestRunnerCtx const& test, CompiledScope& scope, Kernel const& kernel) {
     std::size_t outputs = 0;
-    const auto written = scope.with_output_views<float>([&kernel, &outputs](auto& views) noexcept {
-        std::move(views).drain([&kernel, &outputs](auto view) noexcept {
-            kernel(std::move(view));
-            ++outputs;
+    const auto written =
+        scope.with_output_views<float>(test::backed_pool_of(scope), [&kernel, &outputs](auto& views) noexcept {
+            std::move(views).drain([&kernel, &outputs](auto view) noexcept {
+                kernel(std::move(view));
+                ++outputs;
+            });
         });
-    });
     CRUCIBLE_TEST_ASSERT(test, written.is_ok() && outputs == 1);
 }
 

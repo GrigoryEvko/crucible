@@ -30,6 +30,7 @@ void check_data_flow(crucible::test::TraceRig& /*rig*/, BackgroundThread const& 
     crucible::test::LeaseRig leases{::foundation::effects::testing::test().alloc, region};
     CrucibleContext ctx{::foundation::effects::testing::test().alloc, leases.held};
     CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(leases.source()).is_ok());
+    static_cast<void>(crucible::test::back_pool(ctx));
     const auto replayed = ctx.with_compiled([](CompiledScope& scope) noexcept {
         // The byte that the next write of an output writes, and that the next
         // read of an input expects.
@@ -37,21 +38,22 @@ void check_data_flow(crucible::test::TraceRig& /*rig*/, BackgroundThread const& 
         // Writes pattern into each byte of the output of the matched op.
         const auto is_output_written = [&scope, &pattern]() noexcept {
             return scope
-                .with_output_views<std::uint8_t>([&pattern](auto& views) noexcept {
-                    std::size_t count = 0;
-                    std::move(views).drain([&pattern, &count](auto view) noexcept {
-                        for (std::uint8_t& byte : view) {
-                            byte = pattern;
-                            ++count;
-                        }
-                    });
-                    return count;
-                })
+                .with_output_views<std::uint8_t>(crucible::test::backed_pool_of(scope),
+                                                 [&pattern](auto& views) noexcept {
+                                                     std::size_t count = 0;
+                                                     std::move(views).drain([&pattern, &count](auto view) noexcept {
+                                                         for (std::uint8_t& byte : view) {
+                                                             byte = pattern;
+                                                             ++count;
+                                                         }
+                                                     });
+                                                     return count;
+                                                 })
                 .is_ok_and([](std::size_t const& count) noexcept { return count == kTensorBytes; });
         };
         // True when each byte of the input of the matched op holds pattern.
         const auto is_input_pattern = [&scope, &pattern]() noexcept {
-            return scope.input_view<std::uint8_t>(InputPosition{0})
+            return scope.input_view<std::uint8_t>(InputPosition{0}, crucible::test::backed_pool_of(scope))
                 .expect("the matched op has an input")
                 .is_some_and([&pattern](::fixy::View<std::uint8_t const> const& bytes) noexcept {
                     return bytes.size() == kTensorBytes
@@ -90,24 +92,29 @@ void check_pool_bounds(crucible::test::TraceRig& /*rig*/, BackgroundThread const
     crucible::test::LeaseRig leases{::foundation::effects::testing::test().alloc, region};
     CrucibleContext ctx{::foundation::effects::testing::test().alloc, leases.held};
     CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(leases.source()).is_ok());
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.pool().pool_base().is_some());
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.pool().pool_bytes() > 0);
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.pool().block_bytes() == 0);
+    {
+        const auto backed = crucible::test::back_pool(ctx);
+        CRUCIBLE_TEST_ASSERT(kTest, ctx.pool().pool_base(backed).is_some());
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.pool().block_bytes() > 0);
 
     const auto replayed = ctx.with_compiled([](CompiledScope& scope) noexcept {
         // True when the door lends the output of the matched op, with the
         // tensor bytes.
         const auto is_output_inside = [&scope]() noexcept {
             return scope
-                .with_output_views<std::uint8_t>([](auto& views) noexcept {
-                    std::size_t count = 0;
-                    for (auto const& view : views) {
-                        for (std::uint8_t const& byte : view) {
-                            static_cast<void>(byte);
-                            ++count;
-                        }
-                    }
-                    return count;
-                })
+                .with_output_views<std::uint8_t>(crucible::test::backed_pool_of(scope),
+                                                 [](auto& views) noexcept {
+                                                     std::size_t count = 0;
+                                                     for (auto const& view : views) {
+                                                         for (std::uint8_t const& byte : view) {
+                                                             static_cast<void>(byte);
+                                                             ++count;
+                                                         }
+                                                     }
+                                                     return count;
+                                                 })
                 .is_ok_and([](std::size_t const& count) noexcept { return count == kTensorBytes; });
         };
 
@@ -121,12 +128,12 @@ void check_pool_bounds(crucible::test::TraceRig& /*rig*/, BackgroundThread const
         for (uint32_t i = 0; i < NUM_OPS; i++) {
             static_cast<void>(scope.advance(SCHEMA[i], SHAPE[i]));
             if (i > 0) {
-                CRUCIBLE_TEST_ASSERT(kTest,
-                                     scope.input_view<std::uint8_t>(InputPosition{0})
-                                         .expect("each op after the first has an input")
-                                         .is_some_and([](::fixy::View<std::uint8_t const> const& bytes) noexcept {
-                                             return bytes.size() == kTensorBytes;
-                                         }));
+                CRUCIBLE_TEST_ASSERT(
+                    kTest, scope.input_view<std::uint8_t>(InputPosition{0}, crucible::test::backed_pool_of(scope))
+                               .expect("each op after the first has an input")
+                               .is_some_and([](::fixy::View<std::uint8_t const> const& bytes) noexcept {
+                                   return bytes.size() == kTensorBytes;
+                               }));
             }
         }
     });

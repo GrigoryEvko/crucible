@@ -130,6 +130,16 @@ void fill_random_indices(::fixy::FixedArray<uint32_t, Count>& indices, SlotCount
         indices.set(position, random_slot<42>(DrawIndex{position.raw()}, num_slots));
 }
 
+// A backed pool of the plan, with the proof that a read takes.
+[[nodiscard]] PoolAllocator::BackedView plan_and_back(PoolAllocator& pool CRUCIBLE_LIFETIMEBOUND,
+                                                      MemoryPlan const& plan) {
+    auto const alloc = ::foundation::effects::testing::test().alloc;
+    pool.init(alloc, plan).expect("the host gives the table of the slots");
+    return pool.back(alloc, plan).expect("the host gives the block of the pool");
+}
+PoolAllocator::BackedView plan_and_back(PoolAllocator&&, MemoryPlan const&) =
+    delete("a temporary pool releases its block at the end of the statement");
+
 }  // namespace
 
 int main() {
@@ -156,8 +166,7 @@ int main() {
         ::fixy::BumpArena<crucible::DagArena> slot_arena = ::fixy::mint_bump_arena<crucible::DagArena>(kSlotBlock);
         MemoryPlan const& plan = make_uniform_plan(test.alloc, slot_arena, 1, 256);
         PoolAllocator pool;
-        pool.init(::foundation::effects::testing::test().alloc, plan).expect("the host gives the pool");
-        auto pv = pool.mint_initialized_view(kVigilForeground);
+        auto const pv = plan_and_back(pool, plan);
         const SlotId s0{0};
         auto r = bench::run("slot_ptr(1 slot, same)", [&] { bench::do_not_optimize(pool.slot_ptr(s0, pv)); });
         pool.destroy();
@@ -169,8 +178,7 @@ int main() {
             ::fixy::BumpArena<crucible::DagArena> slot_arena = ::fixy::mint_bump_arena<crucible::DagArena>(kSlotBlock);
             MemoryPlan const& plan = make_uniform_plan(test.alloc, slot_arena, N, 256);
             PoolAllocator pool;
-            pool.init(::foundation::effects::testing::test().alloc, plan).expect("the host gives the pool");
-            auto pv = pool.mint_initialized_view(kVigilForeground);
+            auto const pv = plan_and_back(pool, plan);
             auto r = bench::run(bench::format_name("slot_ptr({} slots, sweep)", N), [&, N] {
                 for (uint32_t i = 0; i < N; i++) {
                     bench::do_not_optimize(pool.slot_ptr(SlotId{i}, pv));
@@ -189,8 +197,7 @@ int main() {
             ::fixy::BumpArena<crucible::DagArena> slot_arena = ::fixy::mint_bump_arena<crucible::DagArena>(kSlotBlock);
             MemoryPlan const& plan = make_uniform_plan(test.alloc, slot_arena, N, 256);
             PoolAllocator pool;
-            pool.init(::foundation::effects::testing::test().alloc, plan).expect("the host gives the pool");
-            auto pv = pool.mint_initialized_view(kVigilForeground);
+            auto const pv = plan_and_back(pool, plan);
 
             ::fixy::FixedArray<uint32_t, ACCESS_COUNT> indices{};
             fill_random_indices(indices, SlotCount{N});
@@ -217,8 +224,7 @@ int main() {
         ::fixy::BumpArena<crucible::DagArena> slot_arena = ::fixy::mint_bump_arena<crucible::DagArena>(kSlotBlock);
         MemoryPlan const& plan = make_uniform_plan(test.alloc, slot_arena, N, 256);
         PoolAllocator pool;
-        pool.init(::foundation::effects::testing::test().alloc, plan).expect("the host gives the pool");
-        auto pv = pool.mint_initialized_view(kVigilForeground);
+        auto const pv = plan_and_back(pool, plan);
         auto r = bench::run("slot_ptr(100, direct ref)", [&] {
             for (uint32_t i = 0; i < N; i++)
                 bench::do_not_optimize(pool.slot_ptr(SlotId{i}, pv));
@@ -232,8 +238,7 @@ int main() {
         ::fixy::BumpArena<crucible::DagArena> slot_arena = ::fixy::mint_bump_arena<crucible::DagArena>(kSlotBlock);
         MemoryPlan const& plan = make_uniform_plan(test.alloc, slot_arena, N, 256);
         PoolAllocator pool;
-        pool.init(::foundation::effects::testing::test().alloc, plan).expect("the host gives the pool");
-        auto pv = pool.mint_initialized_view(kVigilForeground);
+        auto const pv = plan_and_back(pool, plan);
         const auto pool_ref = ::fixy::to(static_cast<const PoolAllocator&>(pool));
         bench::do_not_optimize(pool_ref);
         auto r = bench::run("slot_ptr(100, via pointer)", [&] {
@@ -249,8 +254,7 @@ int main() {
         ::fixy::BumpArena<crucible::DagArena> slot_arena = ::fixy::mint_bump_arena<crucible::DagArena>(kSlotBlock);
         MemoryPlan const& plan = make_uniform_plan(test.alloc, slot_arena, N, 256);
         PoolAllocator pool;
-        pool.init(::foundation::effects::testing::test().alloc, plan).expect("the host gives the pool");
-        auto pv = pool.mint_initialized_view(kVigilForeground);
+        auto const pv = plan_and_back(pool, plan);
         auto r = bench::run("table (100, a View)", [&] {
             pool.with_addresses(pv, [](crucible::AddressColumn column) noexcept {
                 for (const ::fixy::Option<::fixy::RunAddress>& address : column)
@@ -262,6 +266,9 @@ int main() {
     }());
 
     // ── init cold path ────────────────────────────────────────────────
+    //
+    // Each row of an init backs the pool too, so it takes the table and the
+    // block.  The rows of an activation in bench_replay_engine take the table alone.
     constexpr ::fixy::FixedArray<uint32_t, 4> kInitSlotCounts{10u, 100u, 1000u, 4096u};
     for (uint32_t N : kInitSlotCounts) {
         bench::add_report(reports, [&, N] {
@@ -269,8 +276,7 @@ int main() {
             MemoryPlan const& plan = make_uniform_plan(test.alloc, slot_arena, N, 256);
             return bench::run(bench::format_name("init({} slots)", N), [&] {
                 PoolAllocator pool;
-                pool.init(::foundation::effects::testing::test().alloc, plan).expect("the host gives the pool");
-                bench::do_not_optimize(pool.pool_base());
+                bench::do_not_optimize(pool.pool_base(plan_and_back(pool, plan)));
                 pool.destroy();
             });
         }());
@@ -284,7 +290,7 @@ int main() {
                           // bytes of the pool: the pool holds the tag of the
                           // sum of its block, and a sink of its bytes would
                           // be a byte route into the tag.
-                          bench::do_not_optimize(pool.pool_bytes());
+                          bench::do_not_optimize(pool.block_bytes());
                       }));
 
     bench::add_report(reports, [&] {
@@ -293,8 +299,7 @@ int main() {
         MemoryPlan const& plan = make_uniform_plan(test.alloc, slot_arena, N, 256);
         return bench::run("init+destroy (100 slots, pair)", [&] {
             PoolAllocator pool;
-            pool.init(::foundation::effects::testing::test().alloc, plan).expect("the host gives the pool");
-            bench::do_not_optimize(pool.pool_base());
+            bench::do_not_optimize(pool.pool_base(plan_and_back(pool, plan)));
             pool.destroy();
         });
     }());
@@ -307,15 +312,15 @@ int main() {
         MemoryPlan const& plan_b = make_uniform_plan(test.alloc, slot_arena, N, 512);
         return bench::run("detach+init(100 slots)", [&] {
             PoolAllocator pool;
-            pool.init(::foundation::effects::testing::test().alloc, plan_a).expect("the host gives the pool");
             {
-                auto pv = pool.mint_initialized_view(kVigilForeground);
-                auto old = pool.detach(pv);
+                static_cast<void>(plan_and_back(pool, plan_a));
+                auto old = pool.detach();
                 bench::do_not_optimize(old.view().size());
-                pool.init(::foundation::effects::testing::test().alloc, plan_b).expect("the host gives the pool");
+                pool.init(test.alloc, plan_b).expect("the host gives the table of the slots");
+                static_cast<void>(pool.back(test.alloc, plan_b).expect("the host gives the block of the pool"));
             }
             // The detached bytes go back to the heap at the end of the scope.
-            bench::do_not_optimize(pool.pool_base());
+            bench::do_not_optimize(pool.block_bytes());
             pool.destroy();
         });
     }());
@@ -341,8 +346,9 @@ int main() {
         bench::Report r{};
         ext_bytes = ::fixy::with_mut(std::move(ext_bytes), [&r, &plan_read](auto buffers) noexcept {
             PoolAllocator pool;
-            pool.init(::foundation::effects::testing::test().alloc, plan_read).expect("the host gives the pool");
-            auto pv = pool.mint_initialized_view(kVigilForeground);
+            pool.init(::foundation::effects::testing::test().alloc, plan_read)
+                .expect("the host gives the table of the slots");
+            auto const pv = pool.mint_planned_view(kVigilForeground);
             auto const ext_run = ::fixy::take_window<size_t{N_EXT} * 256>(std::move(buffers), 0)
                                      .expect("the heap run holds each external buffer");
             r = bench::run("register_external(20 slots)", [&] {
@@ -365,8 +371,7 @@ int main() {
         MemoryPlan const& plan = make_uniform_plan(test.alloc, slot_arena, NUM_SLOTS, 256);
 
         PoolAllocator pool;
-        pool.init(::foundation::effects::testing::test().alloc, plan).expect("the host gives the pool");
-        auto pv = pool.mint_initialized_view(kVigilForeground);
+        auto const pv = plan_and_back(pool, plan);
 
         struct OpSlots {
             SlotId in0{};

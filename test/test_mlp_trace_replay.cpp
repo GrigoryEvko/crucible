@@ -33,7 +33,7 @@ void activate_compiled_mode(Vigil& vigil) {
     CRUCIBLE_TEST_ASSERT(kTest, vigil.context().is_compiled());
     ::fixy::report(::fixy::Sink::Out, "   Aligned after {} ops. CrucibleContext: COMPILED\n", AK);
     ::fixy::report(::fixy::Sink::Out, "   Pool: {} bytes allocated\n",
-                   static_cast<unsigned long long>(vigil.context().pool().pool_bytes()));
+                   static_cast<unsigned long long>(vigil.context().pool().block_bytes()));
 
     for (uint32_t i = AK; i < NUM_OPS; i++) {
         auto pkt = build_op(3, i);

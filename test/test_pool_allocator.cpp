@@ -51,6 +51,16 @@ static crucible::DagRef<MemoryPlan const> make_manual_plan(::fixy::BumpArena<Dag
     return crucible::test::manual_plan(::foundation::effects::testing::test().alloc, arena, slots, pool_bytes, num_ext);
 }
 
+// Plans the pool and backs it, and gives the proof of the block.
+[[nodiscard]] static PoolAllocator::BackedView plan_and_back(PoolAllocator& pool CRUCIBLE_LIFETIMEBOUND,
+                                                             MemoryPlan const& plan) {
+    auto const alloc = ::foundation::effects::testing::test().alloc;
+    pool.init(alloc, plan).expect("the host gives the table of the slots");
+    return pool.back(alloc, plan).expect("the host gives the block of the pool");
+}
+static PoolAllocator::BackedView plan_and_back(PoolAllocator&&, MemoryPlan const&) =
+    delete("a temporary pool releases its block at the end of the statement");
+
 static void test_basic_init() {
     ::fixy::BumpArena<DagArena> arena = ::fixy::mint_bump_arena<DagArena>(Bytes{4096});
     auto slots_run = arena.array(::foundation::effects::testing::test().alloc, 3, TensorSlot{});
@@ -97,15 +107,15 @@ static void test_basic_init() {
     MemoryPlan const& plan = *plan_ref;
 
     PoolAllocator pool;
-    pool.init(::foundation::effects::testing::test().alloc, plan).expect("the host gives the pool");
     // The view is checked once, here.  Every later call that takes it
     // treats it as proof and re-checks nothing.
-    auto pv = pool.mint_initialized_view(kVigilForeground);
+    auto const pv = plan_and_back(pool, plan);
 
-    CRUCIBLE_TEST_ASSERT(kTest, pool.is_initialized());
-    CRUCIBLE_TEST_ASSERT(kTest, pool.pool_base().is_some());
-    CRUCIBLE_TEST_ASSERT(kTest, is_aligned<PoolAllocator::ALIGNMENT>(pool.pool_base().expect("the pool holds bytes")));
-    CRUCIBLE_TEST_ASSERT(kTest, pool.pool_bytes() == 3072);
+    CRUCIBLE_TEST_ASSERT(kTest, pool.is_planned());
+    CRUCIBLE_TEST_ASSERT(kTest, pool.pool_base(pv).is_some());
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         is_aligned<PoolAllocator::ALIGNMENT>(pool.pool_base(pv).expect("the pool holds bytes")));
+    CRUCIBLE_TEST_ASSERT(kTest, pool.block_bytes() == 3072);
     CRUCIBLE_TEST_ASSERT(kTest, pool.num_slots() == 3);
     CRUCIBLE_TEST_ASSERT(kTest, pool.num_external() == 1);
 
@@ -113,12 +123,12 @@ static void test_basic_init() {
     // each build, so a read of an unwritten slot gives the same bytes on each
     // run.
     std::uint64_t pool_sum = 0;
-    for (std::uint8_t const byte : pool.bytes()) {
+    for (std::uint8_t const byte : pool.bytes(pv)) {
         pool_sum += byte;
     }
     CRUCIBLE_TEST_ASSERT(kTest, pool_sum == 0);
 
-    auto* base = host_ptr<char>(pool.pool_base());
+    auto* base = host_ptr<char>(pool.pool_base(pv));
     CRUCIBLE_TEST_ASSERT(kTest, host_ptr(pool.slot_ptr(SlotId{0}, pv)) == base + 0);
     CRUCIBLE_TEST_ASSERT(kTest, host_ptr(pool.slot_ptr(SlotId{1}, pv)) == base + 1024);
 
@@ -168,14 +178,13 @@ static void test_external_registration() {
     MemoryPlan const& plan = *plan_ref;
 
     PoolAllocator pool;
-    pool.init(::foundation::effects::testing::test().alloc, plan).expect("the host gives the pool");
-    auto pv = pool.mint_initialized_view(kVigilForeground);
+    auto const pv = plan_and_back(pool, plan);
 
     CRUCIBLE_TEST_ASSERT(kTest, pool.slot_ptr(SlotId{1}, pv).is_none());
 
     // This buffer stands in for a parameter tensor the pool does not own.
     alignas(256) char fake_param[512]{};
-    pool.register_external(SlotId{1}, host_data(fake_param), pv);
+    pool.register_external(SlotId{1}, host_data(fake_param), pool.mint_planned_view(kVigilForeground));
 
     CRUCIBLE_TEST_ASSERT(kTest, host_ptr(pool.slot_ptr(SlotId{1}, pv)) == fake_param);
 
@@ -230,8 +239,7 @@ static void test_write_read_isolation() {
     MemoryPlan const& plan = *plan_ref;
 
     PoolAllocator pool;
-    pool.init(::foundation::effects::testing::test().alloc, plan).expect("the host gives the pool");
-    auto pv = pool.mint_initialized_view(kVigilForeground);
+    auto const pv = plan_and_back(pool, plan);
 
     std::memset(host_ptr(pool.slot_ptr(SlotId{0}, pv)), 0xAA, 256);
     std::memset(host_ptr(pool.slot_ptr(SlotId{1}, pv)), 0xBB, 512);
@@ -287,12 +295,11 @@ static void test_all_external() {
     MemoryPlan const& plan = *plan_ref;
 
     PoolAllocator pool;
-    pool.init(::foundation::effects::testing::test().alloc, plan).expect("the host gives the pool");
-    auto pv = pool.mint_initialized_view(kVigilForeground);
+    auto const pv = plan_and_back(pool, plan);
 
-    CRUCIBLE_TEST_ASSERT(kTest, pool.is_initialized());
-    CRUCIBLE_TEST_ASSERT(kTest, pool.pool_base().is_none());
-    CRUCIBLE_TEST_ASSERT(kTest, pool.pool_bytes() == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, pool.is_planned());
+    CRUCIBLE_TEST_ASSERT(kTest, pool.pool_base(pv).is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, pool.block_bytes() == 0);
     CRUCIBLE_TEST_ASSERT(kTest, pool.num_slots() == 2);
 
     CRUCIBLE_TEST_ASSERT(kTest, pool.slot_ptr(SlotId{0}, pv).is_none());
@@ -300,8 +307,8 @@ static void test_all_external() {
 
     alignas(256) char buf_a[1024]{};
     alignas(256) char buf_b[2048]{};
-    pool.register_external(SlotId{0}, host_data(buf_a), pv);
-    pool.register_external(SlotId{1}, host_data(buf_b), pv);
+    pool.register_external(SlotId{0}, host_data(buf_a), pool.mint_planned_view(kVigilForeground));
+    pool.register_external(SlotId{1}, host_data(buf_b), pool.mint_planned_view(kVigilForeground));
     CRUCIBLE_TEST_ASSERT(kTest, host_ptr(pool.slot_ptr(SlotId{0}, pv)) == buf_a);
     CRUCIBLE_TEST_ASSERT(kTest, host_ptr(pool.slot_ptr(SlotId{1}, pv)) == buf_b);
 
@@ -330,12 +337,13 @@ static void test_reinit() {
     MemoryPlan const& plan_a = *plan_a_ref;
 
     PoolAllocator pool;
-    pool.init(::foundation::effects::testing::test().alloc, plan_a).expect("the host gives the pool");
-    CRUCIBLE_TEST_ASSERT(kTest, pool.pool_bytes() == 512);
-    const ::fixy::Option<::fixy::RunAddress> old_base = pool.pool_base();
+    static_cast<void>(plan_and_back(pool, plan_a));
+    CRUCIBLE_TEST_ASSERT(kTest, pool.block_bytes() == 512);
 
+    // The new pool can stand at the address of the old one, because an
+    // allocator can give the same address back after the release.
     pool.destroy();
-    CRUCIBLE_TEST_ASSERT(kTest, !pool.is_initialized());
+    CRUCIBLE_TEST_ASSERT(kTest, !pool.is_planned());
 
     auto slots_b_run = arena.array(::foundation::effects::testing::test().alloc, 2, TensorSlot{});
     // A plain View of an arena run: the View carries no brand of its arena.
@@ -367,17 +375,15 @@ static void test_reinit() {
 
     const crucible::DagRef<MemoryPlan const> plan_b_ref = make_manual_plan(arena, slots_b_run.view(), 3072, 0);
     MemoryPlan const& plan_b = *plan_b_ref;
-    pool.init(::foundation::effects::testing::test().alloc, plan_b).expect("the host gives the pool");
-    auto pv_b = pool.mint_initialized_view(kVigilForeground);
+    auto const alloc = ::foundation::effects::testing::test().alloc;
+    pool.init(alloc, plan_b).expect("the host gives the table of the slots");
+    auto const pv_b = pool.back(alloc, plan_b).expect("the host gives the block of the pool");
 
-    CRUCIBLE_TEST_ASSERT(kTest, pool.is_initialized());
-    CRUCIBLE_TEST_ASSERT(kTest, pool.pool_bytes() == 3072);
+    CRUCIBLE_TEST_ASSERT(kTest, pool.is_planned());
+    CRUCIBLE_TEST_ASSERT(kTest, pool.block_bytes() == 3072);
     CRUCIBLE_TEST_ASSERT(kTest, pool.num_slots() == 2);
-    // The old base is deliberately not compared against the new one: an
-    // allocator is free to hand the same address back after the release.
-    (void)old_base;
 
-    auto* base = host_ptr<char>(pool.pool_base());
+    auto* base = host_ptr<char>(pool.pool_base(pv_b));
     CRUCIBLE_TEST_ASSERT(kTest, host_ptr(pool.slot_ptr(SlotId{0}, pv_b)) == base);
     CRUCIBLE_TEST_ASSERT(kTest, host_ptr(pool.slot_ptr(SlotId{1}, pv_b)) == base + 1024);
 
@@ -454,16 +460,15 @@ static void test_integration_with_sweep_line() {
     CRUCIBLE_TEST_ASSERT(kTest, plan.pool_bytes > 0);
 
     PoolAllocator pool;
-    pool.init(::foundation::effects::testing::test().alloc, plan).expect("the host gives the pool");
-    auto pv = pool.mint_initialized_view(kVigilForeground);
+    auto const pv = plan_and_back(pool, plan);
 
-    CRUCIBLE_TEST_ASSERT(kTest, pool.is_initialized());
-    CRUCIBLE_TEST_ASSERT(kTest, pool.pool_bytes() == plan.pool_bytes);
+    CRUCIBLE_TEST_ASSERT(kTest, pool.is_planned());
+    CRUCIBLE_TEST_ASSERT(kTest, pool.block_bytes() == plan.pool_bytes);
 
     CRUCIBLE_TEST_ASSERT(kTest, pool.slot_ptr(SlotId{3}, pv).is_none());
 
     alignas(256) char fake_param[512]{};
-    pool.register_external(SlotId{3}, host_data(fake_param), pv);
+    pool.register_external(SlotId{3}, host_data(fake_param), pool.mint_planned_view(kVigilForeground));
     CRUCIBLE_TEST_ASSERT(kTest, host_ptr(pool.slot_ptr(SlotId{3}, pv)) == fake_param);
 
     // Slot 0 is alive alongside slot 1 and then alongside slot 2, while
@@ -530,8 +535,7 @@ static void test_device_of_slots() {
     const crucible::DagRef<MemoryPlan const> plan_ref = make_manual_plan(arena, slots_run.view(), 256, 1);
     MemoryPlan const& plan = *plan_ref;
     PoolAllocator pool;
-    pool.init(::foundation::effects::testing::test().alloc, plan).expect("the host gives the pool");
-    auto pv = pool.mint_initialized_view(kVigilForeground);
+    auto const pv = plan_and_back(pool, plan);
 
     const crucible::TensorData pooled = pool.slot_data(SlotId{0}, pv).expect("slot 0 is pooled");
     CRUCIBLE_TEST_ASSERT(kTest, pooled.device() == crucible::kHostDevice);
@@ -542,7 +546,8 @@ static void test_device_of_slots() {
     // A plain View of an arena run: the View carries no brand of its arena.
     ::fixy::View<unsigned char> const fake_param = fake_param_run.view();
     const ::fixy::RunAddress param = ::fixy::mint_run_address(fake_param, 0).expect("the buffer holds 256 bytes");
-    pool.register_external(SlotId{1}, crucible::TensorData{param, accelerator}, pv);
+    pool.register_external(SlotId{1}, crucible::TensorData{param, accelerator},
+                           pool.mint_planned_view(kVigilForeground));
     CRUCIBLE_TEST_ASSERT(kTest,
                          pool.slot_data(SlotId{1}, pv) == ::fixy::some(crucible::TensorData{param, accelerator}));
     CRUCIBLE_TEST_ASSERT(kTest, pool.slot_ptr(SlotId{1}, pv) == ::fixy::some(param));
@@ -550,16 +555,16 @@ static void test_device_of_slots() {
     ::fixy::check::pass(kTest, "  test_device_of_slots: PASSED\n");
 }
 
-// The slot-bounds checks in PoolAllocator::init are CRUCIBLE_FATAL_INVARIANT
+// The slot-bounds checks in PoolAllocator::back are CRUCIBLE_FATAL_INVARIANT
 // rather than contract clauses, so that they hold whatever the contract
 // evaluation semantic is set to for the translation unit doing the including.
 // The pointer they guard later becomes a memcpy destination.
 //
-// The guard ends the process by design, so the init runs in a child through
+// The guard ends the process by design, so the back runs in a child through
 // expect_dies of the Check family.  Running this with NDEBUG defined is the
 // point of it: the same body under a bare assert returns normally and hands
 // out the pointer.
-static void expect_abort_on_init(::fixy::TestRunnerCtx const& test, const TensorSlot& slot, uint64_t pool_bytes,
+static void expect_abort_on_back(::fixy::TestRunnerCtx const& test, const TensorSlot& slot, uint64_t pool_bytes,
                                  ::fixy::TextView refusal) {
     ::fixy::BumpArena<DagArena> arena = ::fixy::mint_bump_arena<DagArena>(Bytes{4096});
     auto const slots_run = arena.array(::foundation::effects::testing::test().alloc, 1, slot);
@@ -569,7 +574,7 @@ static void expect_abort_on_init(::fixy::TestRunnerCtx const& test, const Tensor
         test,
         [&plan] noexcept {
             PoolAllocator pool;
-            pool.init(::foundation::effects::testing::test().alloc, plan).expect("the host gives the pool");
+            static_cast<void>(plan_and_back(pool, plan));
         },
         refusal);
 }
@@ -587,7 +592,7 @@ static void test_slot_bounds_guard_is_armed(::fixy::TestRunnerCtx const& test) {
                            .pad = {},
                            .slot_id = SlotId{0},
                            .pad2 = {}};
-    expect_abort_on_init(
+    expect_abort_on_back(
         test, past_end, 1024,
         ::fixy::TextView{"PoolAllocator: slot 0 does not fit the pool: offset=512 nbytes=1024 pool_bytes=1024"});
 
@@ -603,9 +608,16 @@ static void test_slot_bounds_guard_is_armed(::fixy::TestRunnerCtx const& test) {
                              .pad = {},
                              .slot_id = SlotId{0},
                              .pad2 = {}};
-    expect_abort_on_init(
+    expect_abort_on_back(
         test, misaligned, 4096,
         ::fixy::TextView{"PoolAllocator: slot 0 does not fit the pool: offset=1 nbytes=16 pool_bytes=4096"});
+
+    // A pool of no byte takes no memory, and the guard stands for it too.
+    TensorSlot in_no_pool = misaligned;
+    in_no_pool.offset_bytes = 0;
+    expect_abort_on_back(
+        test, in_no_pool, 0,
+        ::fixy::TextView{"PoolAllocator: slot 0 does not fit the pool: offset=0 nbytes=16 pool_bytes=0"});
 
     ::fixy::check::pass(test, "  test_slot_bounds_guard_is_armed: PASSED\n");
 }
@@ -660,8 +672,7 @@ static void test_slot_views() {
     MemoryPlan const& plan = *plan_ref;
 
     PoolAllocator pool;
-    pool.init(::foundation::effects::testing::test().alloc, plan).expect("the host gives the pool");
-    auto pv = pool.mint_initialized_view(kVigilForeground);
+    auto const pv = plan_and_back(pool, plan);
 
     const auto is_count = [](::fixy::View<float const> const& values) noexcept { return values.size() == 16; };
     CRUCIBLE_TEST_ASSERT(kTest, pool.slot_view<float>(SlotId{0}, pv).is_some_and(is_count));
@@ -676,9 +687,10 @@ static void test_slot_views() {
                                     .is_some_and([&pool, &pv](::fixy::View<std::uint8_t const> bytes) noexcept {
                                         return bytes.size() == 64
                                             && host_ptr<char>(pool.slot_ptr(SlotId{0}, pv))
-                                                   == host_ptr<char>(pool.pool_base()) + 256;
+                                                   == host_ptr<char>(pool.pool_base(pv)) + 256;
                                     }));
-    CRUCIBLE_TEST_ASSERT(kTest, host_ptr<char>(pool.slot_ptr(SlotId{2}, pv)) == host_ptr<char>(pool.pool_base()) + 512);
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         host_ptr<char>(pool.slot_ptr(SlotId{2}, pv)) == host_ptr<char>(pool.pool_base(pv)) + 512);
 
     ::foundation::AlignedBytes owner = ::foundation::mint_aligned_bytes_zeroed(
         ::foundation::effects::testing::test().alloc, ::fixy::BlockBytes<64>::constant<64>());
@@ -688,7 +700,7 @@ static void test_slot_views() {
         SlotId{1},
         crucible::TensorData{::fixy::mint_run_address(owner.view(), 0).expect("the block holds 64 bytes"),
                              crucible::kHostDevice},
-        pv);
+        pool.mint_planned_view(kVigilForeground));
     CRUCIBLE_TEST_ASSERT(kTest, pool.slot_ptr(SlotId{1}, pv) == ::fixy::mint_run_address(owner.view(), 0));
     CRUCIBLE_TEST_ASSERT(kTest, pool.slot_view<float>(SlotId{1}, pv).is_none());
 
@@ -721,8 +733,7 @@ static std::size_t change_the_lent_pool(Change const& change) noexcept {
                                                   .pad2 = {}});
     const crucible::DagRef<MemoryPlan const> plan_ref = make_manual_plan(arena, slots_run.view(), 256, 0);
     MemoryPlan const& plan = *plan_ref;
-    g_lent_pool.init(::foundation::effects::testing::test().alloc, plan).expect("the host gives the pool");
-    auto const pv = g_lent_pool.mint_initialized_view(kVigilForeground);
+    auto const pv = plan_and_back(g_lent_pool, plan);
     return g_lent_pool.with_addresses(pv, [&change](crucible::AddressColumn column) noexcept {
         change();
         return column.size();
@@ -734,7 +745,7 @@ static std::size_t change_the_lent_pool(Change const& change) noexcept {
 // the control.
 static void test_lent_pool_refuses_a_change() {
     constexpr ::fixy::TextView refusal{
-        "foundation: fatal: an init, a detach or the end of a PoolAllocator while a body door lends it"};
+        "foundation: fatal: an init, a back, a detach or the end of a PoolAllocator while a body door lends it"};
     ::fixy::check::expect_dies(
         kTest, [] noexcept { static_cast<void>(change_the_lent_pool([] noexcept { g_lent_pool.destroy(); })); },
         refusal);
@@ -742,8 +753,7 @@ static void test_lent_pool_refuses_a_change() {
         kTest,
         [] noexcept {
             static_cast<void>(change_the_lent_pool([] noexcept {
-                auto const pv = g_lent_pool.mint_initialized_view(kVigilForeground);
-                crucible::PoolBlock const block = g_lent_pool.detach(pv);
+                crucible::PoolBlock const block = g_lent_pool.detach();
                 static_cast<void>(block.view().size());
             }));
         },
@@ -761,7 +771,7 @@ static void test_lent_pool_refuses_a_change() {
         kTest,
         [] noexcept {
             static_cast<void>(change_the_lent_pool([] noexcept {
-                auto const pv = g_lent_pool.mint_initialized_view(kVigilForeground);
+                auto const pv = g_lent_pool.mint_backed_view(kVigilForeground).expect("the pool is backed");
                 static_cast<void>(g_lent_pool.with_addresses(
                     pv, [](crucible::AddressColumn column) noexcept { return column.size(); }));
                 g_lent_pool.destroy();
@@ -770,7 +780,7 @@ static void test_lent_pool_refuses_a_change() {
         refusal);
     CRUCIBLE_TEST_ASSERT(kTest, change_the_lent_pool([] noexcept {}) == 1);
     g_lent_pool.destroy();
-    CRUCIBLE_TEST_ASSERT(kTest, !g_lent_pool.is_initialized());
+    CRUCIBLE_TEST_ASSERT(kTest, !g_lent_pool.is_planned());
 
     ::fixy::check::pass(kTest, "  test_lent_pool_refuses_a_change: PASSED\n");
 }
@@ -797,52 +807,75 @@ constexpr TensorSlot kFirstSlot{.offset_bytes = 0,
 // True when the pool is in the state before an init: no bytes, no slot and no
 // external slot.
 [[nodiscard]] static bool is_empty_pool(PoolAllocator const& pool) {
-    return !pool.is_initialized() && pool.pool_bytes() == 0 && pool.num_slots() == 0 && pool.num_external() == 0
-        && pool.pool_base().is_none();
+    return !pool.is_planned() && !pool.is_backed() && pool.block_bytes() == 0 && pool.num_slots() == 0
+        && pool.num_external() == 0;
 }
 
-// An init of the small plan passes on the pool, which shows that a refused
-// init left it ready for a new init.
+// An init and a back of the small plan pass on the pool, which shows that a
+// refused init left it ready for a new init.
 static void require_small_init(PoolAllocator& pool, MemoryPlan const& small) {
-    CRUCIBLE_TEST_ASSERT(kTest, pool.init(::foundation::effects::testing::test().alloc, small).is_ok());
-    CRUCIBLE_TEST_ASSERT(kTest, pool.is_initialized() && pool.pool_bytes() == 256 && pool.num_slots() == 1);
-    auto const pv = pool.mint_initialized_view(kVigilForeground);
-    CRUCIBLE_TEST_ASSERT(kTest, pool.slot_ptr(SlotId{0}, pv) == pool.pool_base());
+    auto const pv = plan_and_back(pool, small);
+    CRUCIBLE_TEST_ASSERT(kTest, pool.is_planned() && pool.block_bytes() == 256 && pool.num_slots() == 1);
+    CRUCIBLE_TEST_ASSERT(kTest, pool.slot_ptr(SlotId{0}, pv) == pool.pool_base(pv));
 }
 
-// A plan whose pool the host cannot give refuses the init with
-// out_of_memory, and the process goes on.  The pool stays empty, and an init
-// of a small plan then passes.  The init runs in a child under an
-// address-space limit (foundation/limited_child.h), so the request touches no
-// memory of the host, and the child exits with the code 0.
-static void test_pool_past_the_room_refuses_the_init(::fixy::TestRunnerCtx const& test) {
+// A plan whose pool the host cannot give passes the init, which asks for no
+// byte of it, and refuses the back with out_of_memory.  The process goes on, and
+// the pool stays planned: each registered slot keeps its address, no block
+// stands, and a second back asks the host again.  After its end the pool takes a
+// small plan.  The pool runs in a child under an address-space limit
+// (foundation/limited_child.h), so the request touches no memory of the host, and
+// the child exits with the code 0.
+static void test_pool_past_the_room_refuses_the_back(::fixy::TestRunnerCtx const& test) {
     ::fixy::process::ChildReport const report = crucible::test::run_under_limit(test, [] noexcept {
         auto const alloc = ::foundation::effects::testing::test().alloc;
         ::fixy::BumpArena<DagArena> arena = ::fixy::mint_bump_arena<DagArena>(Bytes{4096});
-        auto const slots_run = arena.array(alloc, 1, kFirstSlot);
+        ::fixy::BumpArena<DagArena> small_arena = ::fixy::mint_bump_arena<DagArena>(Bytes{4096});
+        auto const slots_run = small_arena.array(alloc, 1, kFirstSlot);
+        TensorSlot external{kFirstSlot};
+        external.is_external = true;
+        external.slot_id = SlotId{1};
+        auto const two_slots =
+            arena.build_array<TensorSlot>(alloc, ::fixy::ElementCount{2}, [&external](::fixy::RunStart at) noexcept {
+                return at.value().raw() == 0 ? kFirstSlot : external;
+            });
         const crucible::DagRef<MemoryPlan const> roomless =
-            make_manual_plan(arena, slots_run.view(), kRoomlessPoolBytes, 0);
-        const crucible::DagRef<MemoryPlan const> small = make_manual_plan(arena, slots_run.view(), 256, 0);
+            make_manual_plan(arena, two_slots.view(), kRoomlessPoolBytes, 1);
+        const crucible::DagRef<MemoryPlan const> small = make_manual_plan(small_arena, slots_run.view(), 256, 0);
 
         PoolAllocator pool;
-        CRUCIBLE_TEST_ASSERT(kTest,
-                             pool.init(alloc, *roomless).err() == ::fixy::some(::fixy::AllocError::out_of_memory));
+        CRUCIBLE_TEST_ASSERT(kTest, pool.init(alloc, *roomless).is_ok());
+        ::foundation::AlignedBytes owner =
+            ::foundation::mint_aligned_bytes_zeroed(alloc, ::fixy::BlockBytes<64>::constant<64>());
+        pool.register_external(
+            SlotId{1},
+            crucible::TensorData{::fixy::mint_run_address(owner.view(), 0).expect("the block holds 64 bytes"),
+                                 crucible::TensorDevice{DeviceType::CUDA, 0}},
+            pool.mint_planned_view(kVigilForeground));
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            CRUCIBLE_TEST_ASSERT(kTest,
+                                 pool.back(alloc, *roomless).err() == ::fixy::some(::fixy::AllocError::out_of_memory));
+            CRUCIBLE_TEST_ASSERT(kTest, pool.is_planned() && !pool.is_backed() && pool.block_bytes() == 0);
+            CRUCIBLE_TEST_ASSERT(kTest, pool.num_slots() == 2 && pool.num_external() == 1);
+            CRUCIBLE_TEST_ASSERT(kTest, pool.slot_device(SlotId{1}, pool.mint_planned_view(kVigilForeground))
+                                            == crucible::TensorDevice{DeviceType::CUDA, 0});
+        }
+        pool.destroy();
         CRUCIBLE_TEST_ASSERT(kTest, is_empty_pool(pool));
         require_small_init(pool, *small);
     });
     crucible::test::require_clean_exit(test, report);
-    ::fixy::check::pass(test, "  test_pool_past_the_room_refuses_the_init: PASSED\n");
+    ::fixy::check::pass(test, "  test_pool_past_the_room_refuses_the_back: PASSED\n");
 }
 
 // The room of the child of the next test, and the count of the slots of its
-// plan: the host gives the 256 bytes of the pool, and the column of the bytes
-// of the slots, of 16 bytes for each slot, is past the room.
+// plan: the column of the bytes of the slots, of 16 bytes for each slot, is past
+// the room.
 constexpr std::size_t kColumnRoomBytes = std::size_t{4} << 20;
 constexpr std::size_t kRoomlessSlots = PoolAllocator::kMaxNumSlots;
 
-// The columns of the slots that the host cannot give refuse the init too,
-// after the bytes of the pool came.  The bytes go back, the pool stays empty,
-// and an init of a small plan then passes.  The test builds the plans before
+// The columns of the slots that the host cannot give refuse the init.  The pool
+// stays empty, and an init of a small plan then passes.  The test builds the plans before
 // the child starts, so the child asks only for the storage of the pool.
 static void test_columns_past_the_room_refuse_the_init(::fixy::TestRunnerCtx const& test) {
     auto const alloc = ::foundation::effects::testing::test().alloc;
@@ -886,11 +919,10 @@ static void read_a_pool_on_a_written_block() {
     ::foundation::alloc::SpanCounts const written = ::foundation::alloc::process_span_counts();
 
     PoolAllocator pool;
-    pool.init(alloc, *plan).expect("the host gives the pool");
+    auto const pv = plan_and_back(pool, *plan);
     bool const is_block_of_the_base = written.stack_gives != gives;
     CRUCIBLE_TEST_ASSERT(kTest, !is_block_of_the_base
                                     || ::foundation::alloc::process_span_counts().stack_takes > written.stack_takes);
-    auto const pv = pool.mint_initialized_view(kVigilForeground);
     CRUCIBLE_TEST_ASSERT(kTest, pool.slot_view<std::uint64_t>(SlotId{0}, pv)
                                     .is_some_and([](::fixy::View<std::uint64_t const> const& words) noexcept {
                                         std::uint64_t seen = 0;
@@ -914,7 +946,107 @@ static void test_pool_on_a_written_block_reads_zero() {
     ::fixy::check::pass(kTest, "  test_pool_on_a_written_block_reads_zero: PASSED\n");
 }
 
-// A pool with no init gives no proof that it is initialized: the mint of the
+// The plan of the tests of the two states: a pooled slot of 6 MiB, and an
+// external slot.
+static constexpr std::size_t kTwoStateBytes = std::size_t{6} << 20;
+[[nodiscard]] static crucible::DagRef<MemoryPlan const> make_two_state_plan(::fixy::BumpArena<DagArena>& arena) {
+    TensorSlot whole{kFirstSlot};
+    whole.nbytes = kTwoStateBytes;
+    TensorSlot external{kFirstSlot};
+    external.is_external = true;
+    external.slot_id = SlotId{1};
+    auto const slots = arena.build_array<TensorSlot>(
+        ::foundation::effects::testing::test().alloc, ::fixy::ElementCount{2},
+        [&whole, &external](::fixy::RunStart at) noexcept { return at.value().raw() == 0 ? whole : external; });
+    return make_manual_plan(arena, slots.view(), kTwoStateBytes, 1);
+}
+
+// An init takes no block: the allocator gives no span for the 6 MiB of the plan.
+// The device of each slot and the registration of an external slot need none.  A
+// back takes one block, and the registered slot keeps its address and its device.  A
+// second back takes nothing and gives the same addresses.  After an end the pool is
+// planned again with no block, also when the same plan comes back.
+static void test_planned_pool_takes_no_block() {
+    auto const alloc = ::foundation::effects::testing::test().alloc;
+    ::fixy::BumpArena<DagArena> arena = ::fixy::mint_bump_arena<DagArena>(Bytes{4096});
+    const crucible::DagRef<MemoryPlan const> plan = make_two_state_plan(arena);
+    ::foundation::AlignedBytes owner =
+        ::foundation::mint_aligned_bytes_zeroed(alloc, ::fixy::BlockBytes<64>::constant<64>());
+    const crucible::TensorData given{::fixy::mint_run_address(owner.view(), 0).expect("the block holds 64 bytes"),
+                                     crucible::TensorDevice{DeviceType::CUDA, 0}};
+    auto const count_takes = [] noexcept {
+        ::foundation::alloc::SpanCounts const counts = ::foundation::alloc::process_span_counts();
+        return counts.stack_takes + counts.fresh_maps;
+    };
+
+    PoolAllocator pool;
+    for (int round = 0; round < 2; ++round) {
+        std::uint64_t const takes = count_takes();
+        pool.init(alloc, *plan).expect("the host gives the table of the slots");
+        CRUCIBLE_TEST_ASSERT(kTest, pool.is_planned() && !pool.is_backed() && pool.block_bytes() == 0);
+        CRUCIBLE_TEST_ASSERT(kTest, pool.mint_backed_view(kVigilForeground).is_none());
+        CRUCIBLE_TEST_ASSERT(kTest, count_takes() == takes);
+        auto const planned = pool.mint_planned_view(kVigilForeground);
+        CRUCIBLE_TEST_ASSERT(kTest, pool.slot_device(SlotId{0}, planned) == crucible::kHostDevice);
+        pool.register_external(SlotId{1}, given, planned);
+
+        auto const pv = pool.back(alloc, *plan).expect("the host gives the block of the pool");
+        CRUCIBLE_TEST_ASSERT(kTest, pool.is_backed() && pool.block_bytes() == kTwoStateBytes);
+        CRUCIBLE_TEST_ASSERT(kTest, pool.slot_data(SlotId{1}, pv) == ::fixy::some(given));
+        CRUCIBLE_TEST_ASSERT(kTest, pool.slot_ptr(SlotId{0}, pv) == pool.pool_base(pv));
+        *host_ptr<std::uint8_t>(pool.slot_ptr(SlotId{0}, pv)) = 0x5A;
+        std::uint64_t const backed_takes = count_takes();
+        // A second back gives the proof of the same block, and it writes no byte.
+        auto const again = pool.back(alloc, *plan).expect("the block of a backed pool stands");
+        CRUCIBLE_TEST_ASSERT(kTest, *host_ptr<std::uint8_t>(pool.slot_ptr(SlotId{0}, again)) == 0x5A);
+        CRUCIBLE_TEST_ASSERT(kTest, count_takes() == backed_takes);
+
+        pool.destroy();
+        CRUCIBLE_TEST_ASSERT(kTest, is_empty_pool(pool));
+    }
+    ::fixy::check::pass(kTest, "  test_planned_pool_takes_no_block: PASSED\n");
+}
+
+// The registry of the hot regions holds the bytes of a block from the back to the
+// end of the pool.  A planned pool has no region.
+static void test_hot_region_of_a_block() {
+    auto const alloc = ::foundation::effects::testing::test().alloc;
+    ::fixy::BumpArena<DagArena> arena = ::fixy::mint_bump_arena<DagArena>(Bytes{4096});
+    const crucible::DagRef<MemoryPlan const> plan = make_two_state_plan(arena);
+    std::size_t const regions = crucible::warden::HotRegionRegistry::instance().size();
+    PoolAllocator pool;
+    pool.init(alloc, *plan).expect("the host gives the table of the slots");
+    CRUCIBLE_TEST_ASSERT(kTest, crucible::warden::HotRegionRegistry::instance().size() == regions);
+    static_cast<void>(pool.back(alloc, *plan).expect("the host gives the block of the pool"));
+    CRUCIBLE_TEST_ASSERT(kTest, crucible::warden::HotRegionRegistry::instance().size() == regions + 1);
+    pool.destroy();
+    CRUCIBLE_TEST_ASSERT(kTest, crucible::warden::HotRegionRegistry::instance().size() == regions);
+    ::fixy::check::pass(kTest, "  test_hot_region_of_a_block: PASSED\n");
+}
+
+// A child of a fork has a copy of a planned pool, and it can back it: the child
+// writes and reads its own block.  The pool of the parent stays planned.
+static void test_pool_backed_in_a_child_of_a_fork(::fixy::TestRunnerCtx const& test) {
+    auto const alloc = ::foundation::effects::testing::test().alloc;
+    ::fixy::BumpArena<DagArena> arena = ::fixy::mint_bump_arena<DagArena>(Bytes{4096});
+    const crucible::DagRef<MemoryPlan const> plan = make_two_state_plan(arena);
+    PoolAllocator pool;
+    pool.init(alloc, *plan).expect("the host gives the table of the slots");
+    ::fixy::process::ChildReport const report = crucible::test::run_under_limit(test, [&pool, plan] noexcept {
+        auto const pv = pool.back(::foundation::effects::testing::test().alloc, *plan)
+                            .expect("the host gives the block of the child");
+        std::uint8_t const& first = *host_ptr<std::uint8_t>(pool.slot_ptr(SlotId{0}, pv));
+        std::uint8_t& last = host_ptr<std::uint8_t>(pool.slot_ptr(SlotId{0}, pv))[kTwoStateBytes - 1];
+        CRUCIBLE_TEST_ASSERT(kTest, first == 0 && last == 0);
+        last = 0x5A;
+        CRUCIBLE_TEST_ASSERT(kTest, last == 0x5A);
+    });
+    crucible::test::require_clean_exit(test, report);
+    CRUCIBLE_TEST_ASSERT(kTest, pool.is_planned() && !pool.is_backed());
+    ::fixy::check::pass(test, "  test_pool_backed_in_a_child_of_a_fork: PASSED\n");
+}
+
+// A pool with no init gives no proof that it is planned: the mint of the
 // view ends the process.  Such a pool has no slot, so a registration with the
 // view of another pool ends the process at its one test of the slot id.
 static void test_pool_with_no_init_ends_the_process(::fixy::TestRunnerCtx const& test) {
@@ -922,10 +1054,12 @@ static void test_pool_with_no_init_ends_the_process(::fixy::TestRunnerCtx const&
         test,
         [] noexcept {
             PoolAllocator pool;
-            auto const pv = pool.mint_initialized_view(kVigilForeground);
-            static_cast<void>(pool.slot_ptr(SlotId{0}, pv).is_some());
+            auto const planned = pool.mint_planned_view(kVigilForeground);
+            static_cast<void>(pool.slot_device(SlotId{0}, planned));
         },
         ::fixy::TextView{"an init gives the pool the slots of a plan"});
+    PoolAllocator const empty;
+    CRUCIBLE_TEST_ASSERT(kTest, empty.mint_backed_view(kVigilForeground).is_none());
     ::fixy::check::expect_dies(
         test,
         [] noexcept {
@@ -935,12 +1069,12 @@ static void test_pool_with_no_init_ends_the_process(::fixy::TestRunnerCtx const&
             const crucible::DagRef<MemoryPlan const> small = make_manual_plan(arena, slots_run.view(), 256, 0);
             PoolAllocator live;
             require_small_init(live, *small);
-            auto const pv_of_live = live.mint_initialized_view(kVigilForeground);
+            auto const backed = live.mint_backed_view(kVigilForeground).expect("the pool is backed");
             crucible::TensorData const data{
-                live.slot_ptr(SlotId{0}, pv_of_live).expect("the pool holds the slot of the small plan"),
+                live.slot_ptr(SlotId{0}, backed).expect("the pool holds the slot of the small plan"),
                 crucible::kHostDevice};
             PoolAllocator pool;
-            pool.register_external(SlotId{0}, data, pv_of_live);
+            pool.register_external(SlotId{0}, data, live.mint_planned_view(kVigilForeground));
         },
         ::fixy::TextView{"a row write at the position 0 of columns of 0 rows"});
     ::fixy::check::pass(test, "  test_pool_with_no_init_ends_the_process: PASSED\n");
@@ -951,7 +1085,8 @@ int main() {
     ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
     // Each test of a refused pool runs its init in a child process, so main
     // runs them first.
-    test_pool_past_the_room_refuses_the_init(test);
+    test_pool_past_the_room_refuses_the_back(test);
+    test_pool_backed_in_a_child_of_a_fork(test);
     test_columns_past_the_room_refuse_the_init(test);
     test_pool_with_no_init_ends_the_process(test);
     test_basic_init();
@@ -962,6 +1097,8 @@ int main() {
     test_integration_with_sweep_line();
     test_device_of_slots();
     test_slot_views();
+    test_planned_pool_takes_no_block();
+    test_hot_region_of_a_block();
     test_lent_pool_refuses_a_change();
     test_pool_on_a_written_block_reads_zero();
     test_slot_bounds_guard_is_armed(test);

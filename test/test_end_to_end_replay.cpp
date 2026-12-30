@@ -55,7 +55,8 @@ void check_replay(crucible::test::TraceRig& /*rig*/, BackgroundThread const& /*b
     CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(leases.source()).is_ok());
     CRUCIBLE_TEST_ASSERT(kTest, ctx.is_compiled());
     CRUCIBLE_TEST_ASSERT(kTest, crucible::test::replays_region(ctx, region));
-    CRUCIBLE_TEST_ASSERT(kTest, ctx.pool().is_initialized());
+    CRUCIBLE_TEST_ASSERT(kTest, ctx.pool().is_planned() && !ctx.pool().is_backed());
+    static_cast<void>(crucible::test::back_pool(ctx));
 
     const auto replayed = ctx.with_compiled([](CompiledScope& scope) noexcept {
         CrucibleContext const& context = scope.context();
@@ -66,8 +67,10 @@ void check_replay(crucible::test::TraceRig& /*rig*/, BackgroundThread const& /*b
             } else {
                 CRUCIBLE_TEST_ASSERT(kTest, s == ReplayStatus::COMPLETE);
             }
-            CRUCIBLE_TEST_ASSERT(
-                kTest, scope.resolve_slot_address(OutputPosition{0}).expect("each op has an output").is_some());
+            CRUCIBLE_TEST_ASSERT(kTest,
+                                 scope.resolve_slot_address(OutputPosition{0}, crucible::test::backed_pool_of(scope))
+                                     .expect("each op has an output")
+                                     .is_some());
         }
         CRUCIBLE_TEST_ASSERT(kTest, context.compiled_iterations() == 1);
 

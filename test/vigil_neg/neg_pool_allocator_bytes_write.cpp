@@ -8,8 +8,9 @@
 
 namespace {
 
-[[maybe_unused]] void write_first_byte(crucible::PoolAllocator const& pool) {
-    for (std::uint8_t& byte : pool.bytes())
+[[maybe_unused]] void write_first_byte(crucible::PoolAllocator const& pool,
+                                       crucible::PoolAllocator::BackedView const& backed) {
+    for (std::uint8_t& byte : pool.bytes(backed))
         byte = 1;
 }
 

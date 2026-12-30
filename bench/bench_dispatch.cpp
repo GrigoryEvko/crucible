@@ -693,10 +693,11 @@ int main() {
         check_single_cpu_plan(*plan);
 
         PoolAllocator pool;
-        pool.init(::foundation::effects::testing::test().alloc, *plan).expect("the host gives the pool");
+        auto const alloc = ::foundation::effects::testing::test().alloc;
+        pool.init(alloc, *plan).expect("the host gives the table of the slots");
 
         uint32_t slot_idx = 0;
-        auto pv = pool.mint_initialized_view(kVigilForeground);
+        auto const pv = pool.back(alloc, *plan).expect("the host gives the block of the pool");
         auto r = bench::run("PoolAllocator::slot_ptr (cyclic, N=16)", [&] {
             bench::do_not_optimize(pool.slot_ptr(SlotId{slot_idx}, pv));
             slot_idx = (slot_idx + 1) & (NSLOTS - 1);

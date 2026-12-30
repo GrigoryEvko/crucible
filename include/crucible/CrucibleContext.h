@@ -238,7 +238,7 @@ enum class ExternalRefusal : uint8_t {
 // (CrucibleContext::refuse_storage_).
 enum class ActivationRefusal : std::uint8_t {
     no_plan,  // the region has no memory plan, so it cannot replay
-    storage_refused,  // the host gave no storage for the pool of the plan of the region
+    storage_refused,  // the host gave no storage for the table of the slots, or for the block of a switch
     lost_slot,  // the region of a switch reads a slot whose bytes the old pool no longer holds
 };
 
@@ -307,8 +307,9 @@ using ExternalAnswer = ::fixy::Result<CompiledResult<Body>, ViewRefusal>;
 struct[[= ::foundation::core::loan_key_mark{}]] CrucibleContext {
     // The caller gives the allocation capability of its context and the table
     // of leases of its foreground (crucible/HeldRegions.h).  The pool of each
-    // region that the context activates allocates through the capability.  The
-    // context keeps a Ref of the table for its life, and the guard of each
+    // region that the context activates allocates through the capability, and so
+    // does the block of a pool that the context backs.  The context keeps a Ref
+    // of the table for its life, and the guard of each
     // activation holds a lease of that table, so the table outlives the
     // context: a class that holds the two declares the table first.  The mark
     // gives the context the loan of the table, so a use of the context after
@@ -332,8 +333,12 @@ struct[[= ::foundation::core::loan_key_mark{}]] CrucibleContext {
     // the context stays as it is and the call gives no_plan.  A source with no
     // lease of the table of the context ends the process.
     //
-    // A plan comes from a file or from a caller, and it can name a pool that
-    // the host cannot give.  Then the call gives storage_refused, and the
+    // The pool is planned after the call (crucible/PoolAllocator.h): it holds
+    // the table of the slots and no block, so an activation asks the host for no
+    // byte of the plan.  back_pool takes the block.
+    //
+    // A plan comes from a file or from a caller, and it can have more slots
+    // than the host has room for.  Then the call gives storage_refused, and the
     // context records with no plan, no region and no lease of its guard, as
     // after deactivate (refuse_storage_).  A context that recorded before the
     // call is as it was.  A context that replayed another region stopped that
@@ -413,6 +418,26 @@ struct[[= ::foundation::core::loan_key_mark{}]] CrucibleContext {
     // True from a pause to the next resume, activation or deactivation.
     [[nodiscard]] bool is_paused() const noexcept { return is_paused_; }
 
+    // Takes the block of the pool of the active region, and gives the proof that
+    // each pooled slot has its address (the two states of
+    // crucible/PoolAllocator.h).  Only a caller that reads or writes the slots
+    // asks for it: a replay whose ops take their own memory needs no block.  A
+    // backed pool gives the proof with one compare.  A context that records gives
+    // NotReplaying.  When the host refuses the block, the call gives NoStorage,
+    // the pool stays planned and the replay goes on, because no op of the replay
+    // needs the block.  A later call asks the host again.
+    //
+    // The door takes a mutable name of the context, so no body of the compiled
+    // scope calls it.  Such a body gets the proof from CompiledScope::backed_view.
+    // Complexity: O(1), or linear in the slots and the fill of the block.
+    [[nodiscard]] CRUCIBLE_INLINE ::fixy::Result<PoolAllocator::BackedView, AddressRefusal> back_pool() & noexcept {
+        if (pool_.is_backed()) [[likely]]
+            return pool_.backed_view_();
+        return take_block_();
+    }
+    ::fixy::Result<PoolAllocator::BackedView, AddressRefusal> back_pool() && =
+        delete("a temporary context releases its pool at the end of the statement. Use a context that has a name");
+
 private:
     // The brand of the key of this context (the key of a context).  It is
     // private, so no code outside the context and its scope names the type of
@@ -453,13 +478,21 @@ public:
     // through this door.  The position and the time of the call come from the
     // front end, so the door gives a refusal: NotReplaying while the context
     // records, and the refusals of the engine
-    // (ReplayEngine::resolve_slot_address).  Complexity: O(1).
+    // (ReplayEngine::resolve_slot_address).
+    //
+    // The first call after an activation backs the pool (back_pool), so an
+    // address of a front end that asks for none costs no memory.  A call before
+    // the first match gives NoMatchedOp and takes no block.  A host with no room
+    // for the block gives NoStorage.  Complexity: O(1), and the cost of back_pool
+    // for the first call.
     // A const name of the context reads no address: only a mutable name, which the Vigil holds, reads one.
     template <SlotSide Side>
-    [[nodiscard]] CRUCIBLE_HOT SlotAddress read_slot_address(SlotPosition<Side> position) & {
+    [[nodiscard]] CRUCIBLE_INLINE SlotAddress read_slot_address(SlotPosition<Side> position) & {
         if (plan_.is_none()) [[unlikely]]
             return ::fixy::err(AddressRefusal::NotReplaying);
-        return resolve_slot_address_(position);
+        if (!pool_.is_backed()) [[unlikely]]
+            return read_first_address_(position);
+        return resolve_slot_address_(position, pool_.backed_view_());
     }
     template <SlotSide Side>
     SlotAddress read_slot_address(SlotPosition<Side> position) && =
@@ -476,7 +509,7 @@ public:
         const ::fixy::Option<DagRef<MemoryPlan const>> held = is_paused_ ? active_region_node_().plan.option() : plan_;
         for (const DagRef<MemoryPlan const>& plan : held) {
             if (external_slot_(plan->slots.view(), sid).is_none()) return ::fixy::none;
-            return pool_.slot_data(sid, pool_.initialized_view_());
+            return pool_.find_data_(sid);
         }
         return ::fixy::none;
     }
@@ -495,6 +528,13 @@ public:
     // Only these slots are alive across the switch, and only their bytes go
     // from the old pool to the new one.  When no slot is alive, the old pool
     // ends before the new one takes storage.
+    //
+    // All of that holds for a backed pool, and the pool of the new region is
+    // backed after the switch too.  A planned pool holds no byte, so no slot has a
+    // content that the switch could lose: a slot gets its content only through its
+    // address, and the first door that gives an address backs the pool.  So the
+    // switch of a planned pool searches no live slot, copies nothing, never gives
+    // lost_slot, and leaves the new pool planned.
     //
     // The old pool can have lost the bytes of a slot that the new region still
     // reads.  A slot that the old region read for the last time early can have
@@ -566,24 +606,45 @@ private:
     // of the compiled mode, so no door of the scope tests the mode.
     friend class CompiledScope;
 
-    // The address of a slot of the matched op in the pool of this context
+    // The address of a slot of the matched op in the backed pool of this context
     // (ReplayEngine::resolve_slot_address), for the scope and for the door of
     // an address.  The engine checks that it is live.
     template <SlotSide Side>
-    [[nodiscard]] CRUCIBLE_INLINE SlotAddress resolve_slot_address_(SlotPosition<Side> position) const {
+    [[nodiscard]] CRUCIBLE_INLINE SlotAddress resolve_slot_address_(SlotPosition<Side> position,
+                                                                    PoolAllocator::BackedView const& backed) const {
         auto av = engine_.active_view_();
-        return engine_.resolve_slot_address(position, pool_, av);
+        return engine_.resolve_slot_address(position, backed, av);
+    }
+
+    // The part of read_slot_address for a pool with no block.  The matched op
+    // comes first, so a call before the first match takes no block.
+    template <SlotSide Side>
+    [[nodiscard, gnu::cold]] CRUCIBLE_NOINLINE SlotAddress read_first_address_(SlotPosition<Side> position) noexcept {
+        if (engine_.last_matched_op().is_none()) return ::fixy::err(AddressRefusal::NoMatchedOp);
+        CRUCIBLE_TRY(backed, take_block_());
+        return resolve_slot_address_(position, backed);
+    }
+
+    // The part of back_pool for a pool with no block.  The path is cold and out
+    // of line, so an address door holds one call of it.
+    [[nodiscard, gnu::cold]] CRUCIBLE_NOINLINE ::fixy::Result<PoolAllocator::BackedView, AddressRefusal>
+    take_block_() noexcept {
+        CRUCIBLE_LET_ELSE(plan, ::fixy::Option<DagRef<MemoryPlan const>>{plan_},
+                          ::fixy::err(AddressRefusal::NotReplaying));
+        return pool_.back(allocation_, *plan).map_err([](::fixy::AllocError) noexcept {
+            return AddressRefusal::NoStorage;
+        });
     }
 
     // The View of the slot sid of an input of op, or no View for a slot that
     // op also writes, and the cases of PoolAllocator::slot_view.
     template <class T>
-    [[nodiscard]] ::fixy::Option<::fixy::View<T const>> input_slot_view_(TraceEntry const& op, SlotId sid) const {
+    [[nodiscard]] ::fixy::Option<::fixy::View<T const>>
+    input_slot_view_(TraceEntry const& op, SlotId sid, PoolAllocator::BackedView const& backed) const {
         const bool is_written =
             op.output_slot_ids().walk().any_of([sid](SlotId const& output) noexcept { return output == sid; });
         if (is_written) return ::fixy::Option<::fixy::View<T const>>{::fixy::none};
-        auto pv = pool_.initialized_view_();
-        return pool_.slot_view<T>(sid, pv);
+        return pool_.slot_view<T>(sid, backed);
     }
 
     // The windows of the outputs of the matched op in the bytes of the pool,
@@ -868,10 +929,10 @@ private:
         pool_.destroy();
     }
 
-    // The end of an activation or a switch whose pool the host refused
-    // (PoolAllocator::init).  The context goes to the state that deactivate
-    // gives, from each state that the three callers leave: no plan, no
-    // region, no lease of the guard, a clear engine and an empty pool.  So
+    // The end of an activation or a switch whose table or block the host refused
+    // (PoolAllocator::init, PoolAllocator::back).  The context goes to the
+    // state that deactivate gives, from each state that the callers leave: no
+    // plan, no region, no lease of the guard, a clear engine and an empty pool.  So
     // the context records from the next op, and no door of the compiled mode
     // opens on a pool that was not built.  The count of the refusals goes up
     // by one, and the door gives storage_refused.  The path is cold and out
@@ -1053,6 +1114,12 @@ private:
 //   binds of the reads of the external slots, and the scopes of external
 //   slots.
 //
+//   Each door of an address, of a view and of the outputs takes the proof that
+//   the pool is backed.  The caller backs the pool before it opens the scope
+//   (CrucibleContext::back_pool), and the body asks for the proof one time
+//   (backed_view) and gives it to the doors of each op.  So a kernel pays no test
+//   for an op, and a body that never asks for the proof cannot read a slot.
+//
 //   The gate of with_compiled refuses a body that reaches a context (the key
 //   of a context), and the scope gives its context only by a reference to
 //   const.  So no body changes the mode of a context while a scope lives, and
@@ -1078,14 +1145,23 @@ public:
         return counted_(context_->engine_.advance(schema_hash, shape_hash));
     }
 
+    // The proof that the pool is backed, for each door below that gives a slot,
+    // or no value for a planned pool (CrucibleContext::back_pool).  No body of the
+    // scope changes the pool, so the answer stays the same up to the end of the
+    // scope.  Complexity: one compare.
+    [[nodiscard]] ::fixy::Option<PoolAllocator::BackedView> backed_view() const& noexcept {
+        return context_->pool_.find_backed_view_();
+    }
+
     // The address of the slot of an output or an input of the matched op: the
     // first byte of the storage of the slot (ReplayEngine::resolve_slot_address).
     // It points into the pool of the context, or into the storage that the
     // owner of an external slot registered.  A position past the slots of its
     // side and a scope with no matched op give their refusals.
     template <SlotSide Side>
-    [[nodiscard]] CRUCIBLE_HOT SlotAddress resolve_slot_address(SlotPosition<Side> position) const& {
-        return context_->resolve_slot_address_(position);
+    [[nodiscard]] CRUCIBLE_HOT SlotAddress resolve_slot_address(SlotPosition<Side> position,
+                                                                PoolAllocator::BackedView const& backed) const& {
+        return context_->resolve_slot_address_(position, backed);
     }
 
     // The proof of the op that the last advance of the scope matched, for its
@@ -1100,8 +1176,9 @@ public:
     // position past the slots of its side ends the process.
     template <SlotSide Side>
     [[nodiscard]] CRUCIBLE_HOT ::fixy::Option<::fixy::RunAddress>
-    resolve_slot_address(MatchedOp const& op, SlotPosition<Side> position) const& {
-        return context_->engine_.resolve_slot_address(op, position, context_->pool_);
+    resolve_slot_address(MatchedOp const& op, SlotPosition<Side> position,
+                         PoolAllocator::BackedView const& backed) const& {
+        return context_->engine_.resolve_slot_address(op, position, backed);
     }
 
     // The address of an external slot and the device of its owner
@@ -1236,11 +1313,11 @@ public:
     // Complexity: O(outputs of the op).
     template <class T>
         requires ::foundation::lifetime::ImplicitLifetimeThroughout<T> && ::fixy::BitValid<T>
-    [[nodiscard]] InputView<T> input_view(InputPosition position) const& {
+    [[nodiscard]] InputView<T> input_view(InputPosition position, PoolAllocator::BackedView const& backed) const& {
         CrucibleContext const& context = *context_;
         CRUCIBLE_TRY(op, context.engine_.last_matched_op().ok_or(AddressRefusal::NoMatchedOp));
         CRUCIBLE_TRY(sid, ReplayEngine::slot_at_(op.entry().input_slot_ids(), position.raw()));
-        return context.input_slot_view_<T>(op.entry(), sid);
+        return context.input_slot_view_<T>(op.entry(), sid, backed);
     }
 
     // The same View of an input of the op that the token names, for a caller
@@ -1251,13 +1328,14 @@ public:
     // O(outputs of the op).
     template <class T>
         requires ::foundation::lifetime::ImplicitLifetimeThroughout<T> && ::fixy::BitValid<T>
-    [[nodiscard]] ::fixy::Option<::fixy::View<T const>> input_view(MatchedOp const& op, InputPosition position) const& {
+    [[nodiscard]] ::fixy::Option<::fixy::View<T const>> input_view(MatchedOp const& op, InputPosition position,
+                                                                   PoolAllocator::BackedView const& backed) const& {
         const ::fixy::View<const SlotId> inputs = op.entry().input_slot_ids();
         CRUCIBLE_PRE(position.raw() < inputs.size());
         const SlotId sid = inputs.window<1>(position.raw())
                                .expect("the precondition bounds the input position")
                                .at(::fixy::index<0>());
-        return context_->input_slot_view_<T>(op.entry(), sid);
+        return context_->input_slot_view_<T>(op.entry(), sid, backed);
     }
 
     // body gets a reference to a FixedList of one ViewMut<T> for each output
@@ -1285,13 +1363,13 @@ public:
     // each other order, and the cost of body.
     template <class T, class Body>
         requires ::foundation::lifetime::ImplicitLifetimeThroughout<T> && ::fixy::BitValid<T>
-    [[nodiscard]] auto with_output_views(Body&& body) & {
+    [[nodiscard]] auto with_output_views(PoolAllocator::BackedView const& /*backed*/, Body&& body) & {
         CrucibleContext& context = *context_;
         auto lend_windows = [&context, &body](CrucibleContext::OutputWindows windows) noexcept {
             PoolAllocator& pool = context.pool_;
             [[maybe_unused]] auto const lend = pool.lends_.lend();
-            // A pool with no block lends no byte, so each window that holds an
-            // element ends past it.
+            // The pool of a plan with no pooled byte lends no byte, so each
+            // window that holds an element ends past it.
             auto written = pool.slots_.with_storage_mut([&windows, &body](auto bytes) noexcept {
                 return ::foundation::with_mut_windows<T>(std::move(bytes), windows, static_cast<Body&&>(body));
             });
@@ -1306,11 +1384,10 @@ public:
     // the call (PoolAllocator::with_addresses).  Complexity: the cost of body.
     template <class Body>
         requires PoolColumnBody<Body>
-    [[= ::foundation::linear::borrow_match{}]] [[nodiscard]] auto with_addresses(Body&& body) const& noexcept {
+    [[= ::foundation::linear::borrow_match{}]] [[nodiscard]] auto
+        with_addresses(PoolAllocator::BackedView const& backed, Body&& body) const& noexcept {
         ::foundation::core::admit_arm(*this, body);
-        PoolAllocator const& pool = context_->pool_;
-        auto pv = pool.initialized_view_();
-        return pool.with_addresses(pv, static_cast<Body&&>(body));
+        return context_->pool_.with_addresses(backed, static_cast<Body&&>(body));
     }
 
     // Scope of external slots

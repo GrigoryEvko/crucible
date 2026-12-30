@@ -1,9 +1,23 @@
 #pragma once
 
-// Turns a memory plan into one aligned block of bytes plus a table that maps
-// each slot to the address of its data and to its device. Slots owned
-// elsewhere are registered by the owner and point outside the pool. The
-// rest point into it.
+// Turns a memory plan into a table that maps each slot to the address of its
+// data and to its device, and into one aligned block of bytes when somebody
+// asks for an address. Slots owned elsewhere are registered by the owner and
+// point outside the pool. The rest point into it.
+//
+// Two states
+//   planned   init(allocation, plan) builds the table.  Each slot has its
+//             device, and the owner of an external slot can register it.  A
+//             pooled slot has no address and no bytes, and the pool holds no
+//             block, so it takes no memory for the bytes of the plan.
+//   backed    back(allocation, plan) takes the block too, and writes the
+//             address and the bytes of each pooled slot.  The block of a plan
+//             with no pooled byte has no byte.
+//   A type names each state: the PlannedView proves the table, and the
+//   BackedView proves the table and the block.  Each door that gives the
+//   address or the bytes of a pooled slot takes the BackedView, so code that
+//   never backed the pool cannot read one.  A replay whose ops take their own
+//   memory reads no address, and its pool stays planned.
 //
 // The block is a foundation::AnyAlignedBytes from the zeroed mint, so each byte
 // reads zero before its first write.  detach() gives it to the caller, so the
@@ -19,10 +33,10 @@
 //
 // Column of bytes
 //   The bytes of each slot as a View: the window of the pool for a pooled
-//   slot, the bytes of an external slot that a scope of external slots of the
-//   context registered, or the empty View for an external slot outside such a
-//   scope.  The address of a slot is the first byte of its View, or the View is
-//   empty: init builds the address from the View, and each registration checks
+//   slot of a backed pool, the bytes of an external slot that a scope of
+//   external slots of the context registered, or the empty View for each other
+//   slot.  The address of a slot is the first byte of its View, or the View is
+//   empty: back builds the address from the View, and each registration checks
 //   it.  A reader of an input takes the bytes through slot_view, which gives a
 //   read-only View of T.  No door of the pool gives a mutable View of a slot:
 //   the context lends the outputs of an op through the frame door
@@ -32,8 +46,7 @@
 // device, also when the plan records a different device for the slot. A
 // registered slot keeps the device that its owner states.
 //
-// One thread builds it and the replay path only reads it once initialisation
-// has returned.
+// One thread builds it, backs it and reads it.
 //
 // Lent pool
 //   A body door lends a part of the pool to a body for the time of the call:
@@ -42,9 +55,10 @@
 //   context keeps Views in the column of bytes.  A change through a second name
 //   of the pool, such as a static pointer, would end what the body holds, and no
 //   type gate sees such a name.  So each body door opens a lend of the pool
-//   (foundation/core/LendCount.h), and an init, a destroy, a detach and the end
-//   of a lent pool end the process in each build.  The owner thread alone lends
-//   the pool.  No read of a slot and no registration reads the count.
+//   (foundation/core/LendCount.h), and an init, a back that takes the block, a
+//   destroy, a detach and the end of a lent pool end the process in each build.
+//   The owner thread alone lends the pool.  No read of a slot and no
+//   registration reads the count.
 
 #include <crucible/ForegroundCtx.h>
 #include <crucible/MerkleDag.h>
@@ -62,6 +76,7 @@
 #include <foundation/core/Columns.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/Oracle.h>
+#include <foundation/core/PackedWord.h>
 #include <foundation/core/Paired.h>
 #include <foundation/effects/Effect.h>
 
@@ -95,8 +110,30 @@ namespace crucible {
 // There is no tag for the empty state. The only method that requires it is
 // initialisation, which is reached through the object itself.
 namespace pool_state {
-struct Initialized {};
+// The table of the slots of a plan stands.
+struct Planned {};
+// The table and the block stand, so each pooled slot has its address.
+struct Backed {};
 }  // namespace pool_state
+
+// The proof of a backed pool: the state of the pool, and a borrow of its block.
+// Only a pool makes one.  The borrow gives no byte out.  It tells the checker of the
+// borrows that the proof ends with the block, so a use of the proof after a
+// destroy, a detach or a switch of the pool does not compile.
+class [[nodiscard]] BackedPoolView final {
+public:
+    [[nodiscard]] CRUCIBLE_INLINE constexpr PoolAllocator const& carrier() const noexcept { return state_.carrier(); }
+
+private:
+    using State = ::fixy::ScopedView<PoolAllocator, pool_state::Backed>;
+    friend struct PoolAllocator;
+
+    CRUCIBLE_INLINE constexpr BackedPoolView(State state, ::fixy::View<uint8_t const> block) noexcept
+        : state_{state}, block_{block} {}
+
+    State state_;
+    ::fixy::View<uint8_t const> block_;
+};
 
 // The columns of the slots of a pool, one row for each slot: the address, the
 // device and the bytes.
@@ -122,7 +159,7 @@ concept PoolColumnBody = std::is_nothrow_invocable_v<Body&&, AddressColumn>
 inline constexpr uint32_t kPoolAlignment = 256;
 
 // The addresses of a pool: the columns of its slots, and the address of its
-// first byte, or no address for a pool of no byte.
+// first byte, or no address for a pool with no block.
 struct PoolSlots {
     PoolSlotColumns columns{};
     ::fixy::Option<::fixy::RunAddress> base{};
@@ -131,8 +168,8 @@ struct PoolSlots {
 // The block of a pool, or no block.  A pool at least a huge page long has the
 // alignment of a huge page, and each other pool has kPoolAlignment.  The size of
 // the plan picks the alignment at run time, so the type states only the smaller
-// one.  A pool with no pooled byte holds no block, and so does a pool before its
-// init.
+// one.  A pool that is not backed holds no block, and neither does the pool of a
+// plan with no pooled byte.
 using PoolBlock = ::foundation::AnyAlignedBytes<kPoolAlignment>;
 
 struct CRUCIBLE_OWNER PoolAllocator {
@@ -155,7 +192,7 @@ struct CRUCIBLE_OWNER PoolAllocator {
 
     // True when a pool of pool_bytes can serve the slot.  An external slot
     // lives outside the pool.  A pooled slot must start on the alignment and
-    // end inside the pool, with no wrap in the sum.  init aborts on a slot
+    // end inside the pool, with no wrap in the sum.  back aborts on a slot
     // that fails the same test, through the window of the pool and the
     // alignment, and a loader of a plan refuses one with it.
     [[nodiscard]] static constexpr bool can_serve_slot(const TensorSlot& slot, uint64_t pool_bytes) noexcept {
@@ -166,58 +203,102 @@ struct CRUCIBLE_OWNER PoolAllocator {
         return is_inside && slot.offset_bytes % ALIGNMENT == 0;
     }
 
-    // Builds the pool of the plan, or gives the AllocError of the storage that
-    // the host refused.  A plan comes from a file or from a caller, and it can
-    // name a pool that the host cannot give.  So the bytes and the columns
-    // come from the fallible doors (foundation/alloc/Layout.h).  On an error
-    // init writes no member: the pool stays empty, a later init of a plan
-    // that the host can give passes, and the caller decides what a refused
-    // pool means.  Externally owned slots start null and are registered
-    // before replay.  The pool and the slot table allocate through the
-    // allocation capability of the caller.
+    // Builds the table of the plan, or gives the AllocError of the storage that
+    // the host refused.  The pool is planned after it: it holds no block, and it
+    // asks the host for no byte of the plan.  Each slot starts with no address,
+    // on the host.  A plan comes from a file or from a caller, and it can
+    // have more slots than the host has room for.  So the columns come from the
+    // fallible doors (foundation/alloc/Layout.h).  On an error init writes no
+    // member: the pool stays empty, a later init of a plan that the host can
+    // give passes, and the caller decides what a refused pool means.  The table
+    // allocates through the allocation capability of the caller.
     //
-    // init has no cold attribute.  GCC compiles a cold function for size, so
-    // the doors of the loop of the slots stay out of line, and the loop of a
-    // plan of 4096 slots took twice the cycles of each slot.  An init of a lent
-    // pool ends the process (the lent pool).
+    // init reads no place of a slot, so it tests none.  back tests each pooled
+    // slot before it gives the first address.
+    //
+    // An init of a lent pool ends the process (the lent pool).  Complexity: three
+    // fills, one for each column.
     [[nodiscard, gnu::noinline]]
     ::fixy::Result<::fixy::Unit, ::fixy::AllocError> init(::foundation::effects::Alloc allocation,
                                                           const MemoryPlan& plan) noexcept CRUCIBLE_NO_THREAD_SAFETY {
         refuse_lent_change_();
-        CRUCIBLE_PRE(!is_initialized());
-        CRUCIBLE_PRE(pool_bytes() == 0u);
+        CRUCIBLE_PRE(!is_planned());
+        CRUCIBLE_PRE(block_bytes() == 0u);
         const size_t plan_slots = plan.slots.size();
         CRUCIBLE_PRE(::foundation::decide::in_range<size_t>(plan_slots, 0u, kMaxNumSlots));
         CRUCIBLE_PRE(::foundation::decide::in_range<uint64_t>(plan.pool_bytes, 0u, kMaxPoolBytes));
         CRUCIBLE_PRE(plan.num_external <= plan_slots);
 
-        // The pair takes the block and builds the columns from its bytes.  The
-        // build reads the plan only as the places of its slots, which are
-        // numbers, so each address that it writes names the block.  A refused
-        // allocation of the block returns before the pair changes, and a refused
-        // allocation of the columns leaves the pair empty.  So the pool stays
-        // empty on each error.
-        CRUCIBLE_TRY(bound, bind_pool_(allocation, plan));
-        num_external_ = plan.num_external;
-        if (plan.pool_bytes > 0) {
-            // The region holds the bytes of the pool, and not the bytes that
-            // the round up to the alignment adds after them.  A full registry
-            // refuses the region, and the pool then goes on with no region.
-            // The pool keeps no key: its columns and the address of its first
-            // byte end a cache line of the context, and the line has no room for
-            // a key.  So the pool withdraws its region by its range.
+        // The pair takes no block, and it builds the columns.  A refused
+        // allocation of a column leaves the pair empty, so the pool stays empty.
+        const auto build = [allocation](::fixy::View<uint8_t> /*pool*/, auto places) noexcept {
+            return build_slots_(allocation, places.size());
+        };
+        CRUCIBLE_TRY(planned, slots_.replace(PoolBlock{}, plan.slots.view(), place_of_, build));
+        facts_ = facts_of_(plan.num_external, false);
+        // The writes above state the count and the state of the pool, so the
+        // check is an oracle of the test builds.
+        CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write, num_slots() == plan_slots && block_bytes() == 0u
+                                                                            && num_external() == plan.num_external
+                                                                            && (plan_slots == 0u || is_planned()));
+        return planned;
+    }
+
+    // The state with the block: the table of the plan and its block stand, so
+    // each pooled slot has its address and its bytes.
+    using BackedView = BackedPoolView;
+
+    // Takes the block of the plan, writes the address and the bytes of each
+    // pooled slot, and gives the proof, or the AllocError of the host.  plan is
+    // the plan of the init.  The pool of a caller that backs it again gives the
+    // proof with one compare.  Each byte of the block reads zero.  A registered
+    // external slot keeps its address, its device and its bytes, because only the
+    // rows of the pooled slots change.
+    //
+    // A plan can name a pool that the host cannot give, so the block comes from
+    // the fallible door.  It comes before the first write of the pool, and the
+    // rest asks for no storage, so a refused pool stays planned.  A back of a
+    // lent pool ends the process (the lent pool): it writes the columns that a
+    // body holds.
+    //
+    // back has no cold attribute.  GCC compiles a cold function for size, so
+    // the doors of the loop of the slots stay out of line, and the loop of a
+    // plan of 4096 slots took twice the cycles of each slot.  Complexity: linear
+    // in the slots, and the fill of the block.
+    [[nodiscard, gnu::noinline]]
+    ::fixy::Result<BackedView, ::fixy::AllocError> back(::foundation::effects::Alloc allocation,
+                                                        const MemoryPlan& plan) noexcept CRUCIBLE_NO_THREAD_SAFETY {
+        if (is_backed()) return backed_view_();
+        refuse_lent_change_();
+        CRUCIBLE_PRE(is_planned());
+        CRUCIBLE_PRE(plan.slots.size() == num_slots());
+
+        CRUCIBLE_TRY(block, mint_pool_block_(allocation, plan.pool_bytes));
+        slots_.adopt(std::move(block), plan.slots.view(), place_of_,
+                     [](::fixy::View<uint8_t> pool, PoolSlots& slots, auto places) noexcept {
+                         slots.base = ::fixy::mint_run_address(pool, 0);
+                         places.for_each([&slots, pool](size_t position, SlotPlace place) noexcept {
+                             if (!place.is_external) write_pooled_row_(slots.columns, pool, place, position);
+                         });
+                     });
+        facts_ = facts_of_(num_external(), true);
+        // The region holds the bytes of the pool, and not the bytes that
+        // the round up to the alignment adds after them.  A full registry
+        // refuses the region, and the pool then goes on with no region.
+        // The pool keeps no key: its columns and the address of its first
+        // byte end a cache line of the context, and the line has no room for
+        // a key.  So the pool withdraws its region by its range.
+        if (plan.pool_bytes != 0) {
             static_cast<void>(crucible::warden::register_hot_region(::fixy::pages::storage_of(slots_.storage()),
                                                                     is_huge_pool_(plan.pool_bytes)
                                                                         ? crucible::warden::RegionShape::stable
                                                                         : crucible::warden::RegionShape::resized));
         }
-        // The writes of the pool and of the columns above state the count, the
-        // bytes and the state of the pool, so the check is an oracle of the
-        // test builds.
-        CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write, num_slots() == plan_slots
-                                                                            && pool_bytes() == plan.pool_bytes
-                                                                            && (plan_slots == 0u || is_initialized()));
-        return bound;
+        // The writes above state the bytes and the state of the pool, so the
+        // check is an oracle of the test builds.
+        CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write,
+                        block_bytes() == plan.pool_bytes && is_backed());
+        return backed_view_();
     }
 
     // The destructor calls this on each path, so it has no cold attribute.
@@ -230,23 +311,32 @@ struct CRUCIBLE_OWNER PoolAllocator {
         refuse_lent_change_();
         withdraw_hot_region_();
         slots_.end();
-        num_external_ = 0;
+        facts_ = Facts{};
         // Back to the default-constructed shape, which is what a subsequent
         // initialisation requires.  The end and the write above state it, so the
         // check is an oracle of the test builds.
         CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write,
-                        pool_bytes() == 0u && columns_of_slots_().size() == 0u && num_external_ == 0u);
+                        block_bytes() == 0u && !is_planned() && num_external() == 0u);
     }
 
     // A caller takes one of these once per initialise-and-destroy cycle and
     // threads it through. Minting it is where the liveness check happens, so
-    // the methods that require it are unreachable on a dead pool.
-    using InitializedView = ::fixy::ScopedView<PoolAllocator, pool_state::Initialized>;
+    // the methods that require it are unreachable on a dead pool.  It proves
+    // nothing about the block.
+    using PlannedView = ::fixy::ScopedView<PoolAllocator, pool_state::Planned>;
 
     // The pool is foreground state, so the proof that it is live is minted
     // only on the thread that holds the producer claim of its Vigil.
-    [[nodiscard]] CRUCIBLE_INLINE constexpr InitializedView mint_initialized_view(VigilFgCtx const&) const noexcept {
-        return initialized_view_();
+    [[nodiscard]] CRUCIBLE_INLINE constexpr PlannedView mint_planned_view(VigilFgCtx const&) const noexcept {
+        return planned_view_();
+    }
+
+    // The proof of the block for a caller that only reads the pool, or no value
+    // for a pool that nobody backed.  back gives it to a caller that can take
+    // the block.
+    [[nodiscard]] CRUCIBLE_INLINE constexpr ::fixy::Option<BackedView>
+    mint_backed_view(VigilFgCtx const&) const noexcept {
+        return find_backed_view_();
     }
 
 private:
@@ -275,8 +365,8 @@ public:
     // The address of the data of a slot, or no address for an external slot
     // that its owner did not register yet.  Callers test for that case.
     //
-    // A pooled address is on the aligned base plus an offset that the
-    // initialisation loop checks to be a multiple of the alignment, so it is
+    // A pooled address is on the aligned base plus an offset that the loop
+    // of back checks to be a multiple of the alignment, so it is
     // a multiple of ALIGNMENT.  An external one is registered by an owner
     // that aligns it.
     //
@@ -288,41 +378,37 @@ public:
     // the two at the end of the statement.  A deleted `const&&` twin refuses
     // each read from a temporary pool, here and in the members that follow.
     [[nodiscard, gnu::pure, gnu::hot, gnu::always_inline]]
-    inline ::fixy::Option<::fixy::RunAddress> slot_ptr(SlotId sid, InitializedView const&) const& noexcept {
+    inline ::fixy::Option<::fixy::RunAddress> slot_ptr(SlotId sid, BackedView const&) const& noexcept {
         return find_address_(sid).expect("a slot id of the plan is below the count of its slots");
     }
 
-    ::fixy::Option<::fixy::RunAddress> slot_ptr(SlotId, InitializedView const&) const&& =
+    ::fixy::Option<::fixy::RunAddress> slot_ptr(SlotId, BackedView const&) const&& =
         delete("a temporary pool releases its memory at the end of the statement. Use a pool that has a name");
 
     // The address of the data of a slot and its device, or no address for an
     // external slot that its owner did not register yet.  One compare of the
     // id with the count of the slots gives the row, which reads the two
     // columns with no check.  An id at or past the count ends the process.
-    [[nodiscard]] ::fixy::Option<TensorData> slot_data(SlotId sid, InitializedView const&) const& noexcept {
-        using Data = ::fixy::Option<TensorData>;
-        const auto data_of_row = [](auto const& rows, auto row) noexcept {
-            const TensorDevice device = rows.at(::fixy::index<kDeviceColumn>(), row);
-            const Data data = rows.at(::fixy::index<kAddressColumn>(), row)
-                                  .match(
-                                      [device](::fixy::RunAddress const& first) noexcept {
-                                          return Data::some(TensorData{first, device});
-                                      },
-                                      [] noexcept { return Data{::fixy::none}; });
-            return ::fixy::Option<Data>::some(data);
-        };
-        return read_slot_(sid, data_of_row, [] noexcept { return ::fixy::Option<Data>{::fixy::none}; })
-            .expect("a slot id of the plan is below the count of its slots");
+    [[nodiscard]] ::fixy::Option<TensorData> slot_data(SlotId sid, BackedView const&) const& noexcept {
+        return find_data_(sid);
     }
 
-    ::fixy::Option<TensorData> slot_data(SlotId, InitializedView const&) const&& =
+    ::fixy::Option<TensorData> slot_data(SlotId, BackedView const&) const&& =
         delete("a temporary pool releases its memory at the end of the statement. Use a pool that has a name");
+
+    // The device of a slot: the host for a pooled slot, and the device of its
+    // owner for a registered external slot.  An id at or past the count ends the
+    // process.  Complexity: one compare.
+    [[nodiscard]] TensorDevice slot_device(SlotId sid, PlannedView const&) const noexcept {
+        return find_in_column_<kDeviceColumn, TensorDevice>(sid).expect(
+            "a slot id of the plan is below the count of its slots");
+    }
 
     // The data of an external slot: its address and the device of its owner.
     // The two columns take the two values.  An address alone gives no bytes,
     // so the column of bytes takes the empty View, and slot_view gives no
     // value for the slot.
-    CRUCIBLE_INLINE void register_external(SlotId sid, TensorData data, InitializedView const&) noexcept {
+    CRUCIBLE_INLINE void register_external(SlotId sid, TensorData data, PlannedView const&) noexcept {
         register_external_data_(sid, data);
     }
 
@@ -336,7 +422,7 @@ public:
     // program, so each bit pattern of T is a value (BitValid).  Complexity: O(1).
     template <class T>
         requires ::foundation::lifetime::ImplicitLifetimeThroughout<T> && ::fixy::BitValid<T>
-    [[nodiscard]] ::fixy::Option<::fixy::View<T const>> slot_view(SlotId sid, InitializedView const&) const& noexcept {
+    [[nodiscard]] ::fixy::Option<::fixy::View<T const>> slot_view(SlotId sid, BackedView const&) const& noexcept {
         using Found = ::fixy::Option<::fixy::View<T const>>;
         const ::fixy::Option<::fixy::View<uint8_t>> found = find_bytes_(sid);
         return found.match(
@@ -351,7 +437,7 @@ public:
     }
 
     template <class T>
-    ::fixy::Option<::fixy::View<T const>> slot_view(SlotId, InitializedView const&) const&& =
+    ::fixy::Option<::fixy::View<T const>> slot_view(SlotId, BackedView const&) const&& =
         delete("a temporary pool releases its memory at the end of the statement. Use a pool that has a name");
 
     // The column of addresses, for an inner loop that wants to hoist the
@@ -363,10 +449,10 @@ public:
     // a change of the pool through a second name in the body ends the process
     // (the lent pool).  The View holds the count of slots, so each read of it
     // checks its bound.  The view of the pool is required so that the column
-    // comes only from a live pool.
+    // comes only from a backed pool.
     template <class Body>
         requires PoolColumnBody<Body>
-    [[= ::foundation::linear::borrow_match{}]] [[nodiscard]] auto with_addresses(InitializedView const&,
+    [[= ::foundation::linear::borrow_match{}]] [[nodiscard]] auto with_addresses(BackedView const&,
                                                                                  Body&& body) const& noexcept {
         [[maybe_unused]] auto const lend = lends_.lend();
         return ::foundation::core::call_arm(*this, static_cast<Body&&>(body),
@@ -374,7 +460,7 @@ public:
     }
 
     template <class Body>
-    void with_addresses(InitializedView const&, Body&&) const&& =
+    void with_addresses(BackedView const&, Body&&) const&& =
         delete("a temporary pool releases its memory at the end of the statement. Use a pool that has a name");
 
     // The bytes of the pool for a read, and the address of its first byte (no
@@ -382,20 +468,28 @@ public:
     // (kHostDevice).  No View writes the bytes: a kernel writes its outputs
     // through with_output_views of the context, and the migration of a switch
     // of region copies through copy_into_slot_.
-    [[nodiscard]] ::fixy::View<uint8_t const> bytes() const& noexcept { return slots_.storage(); }
-    ::fixy::View<uint8_t const> bytes() const&& =
+    [[nodiscard]] ::fixy::View<uint8_t const> bytes(BackedView const&) const& noexcept { return slots_.storage(); }
+    ::fixy::View<uint8_t const> bytes(BackedView const&) const&& =
         delete("a temporary pool releases its memory at the end of the statement. Use a pool that has a name");
-    [[nodiscard, gnu::pure]] ::fixy::Option<::fixy::RunAddress> pool_base() const& noexcept { return pool_address_(); }
-    ::fixy::Option<::fixy::RunAddress> pool_base() const&& =
+    [[nodiscard, gnu::pure]] ::fixy::Option<::fixy::RunAddress> pool_base(BackedView const&) const& noexcept {
+        return pool_address_();
+    }
+    ::fixy::Option<::fixy::RunAddress> pool_base(BackedView const&) const&& =
         delete("a temporary pool releases its memory at the end of the statement. Use a pool that has a name");
-    [[nodiscard, gnu::pure]] uint64_t pool_bytes() const noexcept { return slots_.storage().size(); }
+    // The bytes that the block of the pool holds: zero for a planned pool, and
+    // the pool_bytes of its plan for a backed one.  The plan tells the bytes that
+    // a planned pool would take.
+    [[nodiscard, gnu::pure]] uint64_t block_bytes() const noexcept { return slots_.storage().size(); }
     // init bounds the count by kMaxNumSlots, so it fits 32 bits.
     [[nodiscard, gnu::pure]] uint32_t num_slots() const noexcept {
         return ::fixy::narrow<uint32_t>(columns_of_slots_().size())
             .expect("init bounds the count of slots by kMaxNumSlots");
     }
-    [[nodiscard, gnu::pure]] uint32_t num_external() const noexcept { return num_external_; }
-    [[nodiscard, gnu::pure]] constexpr bool is_initialized() const noexcept { return columns_of_slots_().size() > 0u; }
+    [[nodiscard, gnu::pure]] uint32_t num_external() const noexcept { return facts_.get<ExternalCount>(); }
+    [[nodiscard, gnu::pure]] constexpr bool is_planned() const noexcept { return columns_of_slots_().size() > 0u; }
+    // True when a back took the block of the pool.  Only a back of a planned pool
+    // sets the fact, and each end of the table clears it.
+    [[nodiscard, gnu::pure]] constexpr bool is_backed() const noexcept { return facts_.get<IsBacked>() != 0; }
 
     // The same values, with their allocation tier carried in the return type.
     // A slot address comes out of a preallocated table, which is the pool
@@ -414,56 +508,61 @@ public:
     using HugePinnedAddress = ::fixy::alloc_class::HugePage<::fixy::Option<::fixy::RunAddress>>;
 
     [[nodiscard, gnu::pure, gnu::hot, gnu::always_inline]]
-    inline PinnedAddress slot_ptr_pinned(SlotId sid, InitializedView const& view) const& noexcept {
+    inline PinnedAddress slot_ptr_pinned(SlotId sid, BackedView const& view) const& noexcept {
         return ::fixy::mint_band<PinnedAddress>(::fixy::AllocClassKeyGrant<PoolAllocClassGrant>::make_(),
                                                 slot_ptr(sid, view));
     }
 
-    PinnedAddress slot_ptr_pinned(SlotId, InitializedView const&) const&& =
+    PinnedAddress slot_ptr_pinned(SlotId, BackedView const&) const&& =
         delete("a temporary pool releases its memory at the end of the statement. Use a pool that has a name");
 
     // No address when the pool has no bytes, so the caller inspects the
     // result.
     [[nodiscard, gnu::pure]]
-    inline PinnedAddress pool_base_pinned() const& noexcept {
+    inline PinnedAddress pool_base_pinned(BackedView const&) const& noexcept {
         return ::fixy::mint_band<PinnedAddress>(::fixy::AllocClassKeyGrant<PoolAllocClassGrant>::make_(),
                                                 pool_address_());
     }
 
-    PinnedAddress pool_base_pinned() const&& =
+    PinnedAddress pool_base_pinned(BackedView const&) const&& =
         delete("a temporary pool releases its memory at the end of the statement. Use a pool that has a name");
 
     // The precondition is what makes the stronger claim true: it is exactly
-    // the condition under which initialisation chose the huge-page alignment.
+    // the condition under which back chose the huge-page alignment.
     [[nodiscard, gnu::pure]]
-    inline HugePinnedAddress pool_base_huge_pinned() const& noexcept {
-        CRUCIBLE_PRE(pool_bytes() >= crucible::warden::kHugePageBytes);
+    inline HugePinnedAddress pool_base_huge_pinned(BackedView const&) const& noexcept {
+        CRUCIBLE_PRE(block_bytes() >= crucible::warden::kHugePageBytes);
         return ::fixy::mint_band<HugePinnedAddress>(pool_address_());
     }
 
-    HugePinnedAddress pool_base_huge_pinned() const&& =
+    HugePinnedAddress pool_base_huge_pinned(BackedView const&) const&& =
         delete("a temporary pool releases its memory at the end of the statement. Use a pool that has a name");
 
     // Found by argument-dependent lookup from the view factory.
     [[nodiscard]] friend constexpr bool view_ok(PoolAllocator const& p,
-                                                std::type_identity<pool_state::Initialized>) noexcept {
-        return p.is_initialized();
+                                                std::type_identity<pool_state::Planned>) noexcept {
+        return p.is_planned();
+    }
+    [[nodiscard]] friend constexpr bool view_ok(PoolAllocator const& p,
+                                                std::type_identity<pool_state::Backed>) noexcept {
+        return p.is_backed();
     }
 
     // Hands the bytes out and empties this allocator, which lets a caller
     // keep the old data alive while it builds the replacement.  A pool of a
-    // plan with no pooled byte gives a block of no byte.  The view is stale once
-    // this returns, since the pool it vouched for is now empty.  It cannot be
-    // refreshed by assignment either.  A detach of a lent pool ends the process
-    // (the lent pool).
+    // plan with no pooled byte gives a block of no byte.  It takes no BackedView,
+    // because it ends each one: a proof borrows the block that leaves here.  A
+    // detach of a pool that is not backed ends the process, and so does a detach
+    // of a lent pool (the lent pool).
     [[nodiscard, gnu::cold]]
-    PoolBlock detach(InitializedView const&) noexcept {
+    PoolBlock detach() noexcept {
+        CRUCIBLE_PRE(is_backed());
         refuse_lent_change_();
         withdraw_hot_region_();
         // The pair ends the columns before the block leaves it, so no row names
         // a block that the caller holds.
         PoolBlock detached = slots_.take();
-        num_external_ = 0;
+        facts_ = Facts{};
         return detached;
     }
 
@@ -493,13 +592,37 @@ private:
     using Lends = ::fixy::LendCount<uint32_t>;
 
     [[noreturn]] CRUCIBLE_COLD static void report_lent_change_() noexcept {
-        ::fixy::fatal("an init, a detach or the end of a PoolAllocator while a body door lends it");
+        ::fixy::fatal("an init, a back, a detach or the end of a PoolAllocator while a body door lends it");
     }
 
     // Ends the process while a body door lends the pool (the lent pool).
     CRUCIBLE_INLINE void refuse_lent_change_() const noexcept {
         if (lends_.is_lent()) [[unlikely]]
             report_lent_change_();
+    }
+
+    // The words of the pool that no path of the replay of an op reads: the count
+    // of the external slots of the plan, at most kMaxNumSlots, and 1 for a pool
+    // that is backed.
+    struct ExternalCount final {};
+    struct IsBacked final {};
+    using Facts = ::fixy::PackedWord<uint32_t, ::fixy::BitField<ExternalCount, 31>, ::fixy::BitField<IsBacked, 1>>;
+    [[nodiscard]] static constexpr Facts facts_of_(uint32_t external_slots, bool is_backed) noexcept {
+        return Facts{}
+            .with<ExternalCount>(external_slots)
+            .expect("a plan has at most kMaxNumSlots external slots")
+            .with<IsBacked>(is_backed ? 1u : 0u)
+            .expect("one bit holds the fact");
+    }
+
+    // The proof of a backed pool, or no value.  Complexity: one compare.
+    [[nodiscard]] CRUCIBLE_INLINE constexpr ::fixy::Option<BackedView> find_backed_view_() const noexcept {
+        CRUCIBLE_LET_ELSE(state, ::fixy::erase_brand(::fixy::mint_view<pool_state::Backed>(*this)), ::fixy::none);
+        return ::fixy::some(BackedPoolView{state, slots_.storage()});
+    }
+    // The proof of a pool whose caller backed it.
+    [[nodiscard]] CRUCIBLE_INLINE constexpr BackedView backed_view_() const noexcept {
+        return find_backed_view_().expect("a back gives the pool the block of its plan");
     }
 
     // The mint tests the pool one time, in each build, and its failure path ends
@@ -510,12 +633,12 @@ private:
     // the same brand, and the rule brand-escape refuses a fresh brand that
     // leaves the door.  A brand for each pool waits for the brand of an arena or
     // a store.
-    [[nodiscard]] CRUCIBLE_INLINE constexpr InitializedView initialized_view_() const noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE constexpr PlannedView planned_view_() const noexcept {
         return ::fixy::erase_brand(
-            ::fixy::mint_view<pool_state::Initialized>(*this).expect("an init gives the pool the slots of a plan"));
+            ::fixy::mint_view<pool_state::Planned>(*this).expect("an init gives the pool the slots of a plan"));
     }
 
-    // The place of a slot of the plan: the numbers that the build of the columns
+    // The place of a slot of the plan: the numbers that the back of a pool
     // reads.  It holds no borrow, so no row can name a part of the plan.
     struct SlotPlace {
         uint64_t offset_bytes = 0;
@@ -523,31 +646,30 @@ private:
         bool is_external = false;
     };
 
-    // The addresses of the slots at places, for the bytes of pool, or the
-    // AllocError of the storage that the host refused.  The mint allocates each
-    // column one time and starts each row as the constant row of an external
-    // slot: no address, the host and no bytes.  Each column is one fill of a
-    // constant.  One pass over the places then writes the row of each pooled
-    // slot as parts (write_pooled_row_).  Complexity: linear in the places.
-    template <class Places>
+    // The place of a slot of the plan.  A closure object inlines into the loop of
+    // back, and a function would go in as a pointer, with one call for each slot.
+    static constexpr auto place_of_ = [](TensorSlot const& slot) noexcept -> SlotPlace {
+        return SlotPlace{.offset_bytes = slot.offset_bytes, .nbytes = slot.nbytes, .is_external = slot.is_external};
+    };
+
+    // The columns of count slots, or the AllocError of the storage that the host
+    // refused.  The mint allocates each column one time and starts each row as a
+    // slot with no address, on the host, with no bytes.  Each column is one fill
+    // of a constant.  Complexity: linear in the count.
     [[nodiscard]] CRUCIBLE_INLINE static ::fixy::Result<PoolSlots, ::fixy::AllocError>
-    build_slots_(::foundation::effects::Alloc allocation, ::fixy::View<uint8_t> pool, Places const& places) noexcept {
-        const ::fixy::Option<::fixy::RunAddress> base = ::fixy::mint_run_address(pool, 0);
-        if (places.size() == 0) return PoolSlots{.base = base};
+    build_slots_(::foundation::effects::Alloc allocation, std::size_t count) noexcept {
+        if (count == 0) return PoolSlots{};
         CRUCIBLE_TRY(columns,
                      ::fixy::try_mint_heap_columns(
-                         allocation, ::fixy::ElementCount{places.size()},
+                         allocation, ::fixy::ElementCount{count},
                          [](size_t /*position*/) noexcept { return ::fixy::Option<::fixy::RunAddress>{::fixy::none}; },
                          [](size_t /*position*/) noexcept { return TensorDevice{kHostDevice}; },
                          [](size_t /*position*/) noexcept { return ::fixy::View<uint8_t>{}; }));
-        places.for_each([&columns, pool](size_t position, SlotPlace place) noexcept {
-            if (!place.is_external) write_pooled_row_(columns, pool, place, position);
-        });
-        return PoolSlots{.columns = std::move(columns), .base = base};
+        return PoolSlots{.columns = std::move(columns), .base = {}};
     }
 
     // Writes the row of the pooled slot at position of the plan into columns,
-    // as init does for each pooled slot: the window of its bytes in the pool,
+    // as back does for each pooled slot: the window of its bytes in the pool,
     // the address of its first byte, and the host.  So the address of each
     // pooled slot is the first byte of its View by construction.  A pooled
     // slot of no byte has no first byte, so its address is the byte of the
@@ -562,10 +684,10 @@ private:
     // armed in a release build.  The window becomes a copy destination, so a
     // slot reaching past the pool would corrupt the heap silently instead of
     // trapping.  A slot off the alignment means the planner produced a slot
-    // that the hot path then reads with aligned loads.  A contract clause
-    // could not carry the check: it reads a slot of the plan that init walks,
-    // which no precondition on init can name.  The write inlines into the loop
-    // of init, so the loop takes no call for each slot.  Complexity: O(1).
+    // that the hot path then reads with aligned loads.  The check reads the block
+    // that came, so a caller that backs a pool with another plan ends the process
+    // too.  The write inlines into
+    // the loop of back, so the loop takes no call for each slot.  Complexity: O(1).
     CRUCIBLE_INLINE static void write_pooled_row_(PoolSlotColumns& columns, ::fixy::View<uint8_t> pool, SlotPlace place,
                                                   std::size_t position) noexcept {
         ::fixy::Option<::fixy::View<uint8_t>> window = pool.window(place.offset_bytes, place.nbytes);
@@ -615,7 +737,7 @@ private:
 
     // Ends the process for a pooled slot that the pool cannot serve: its
     // window ends past the pool, or its first byte is off the alignment.  The
-    // path is cold and out of line, so the loop of init holds no object of
+    // path is cold and out of line, so the loop of back holds no object of
     // it, and each arm of the loop that refuses a slot names it alone.  The
     // position is the position of the slot in the plan.
     [[noreturn]] CRUCIBLE_COLD static void refuse_slot_(SlotPlace place, uint64_t pool_bytes,
@@ -631,23 +753,8 @@ private:
         return pool_bytes >= crucible::warden::kHugePageBytes;
     }
 
-    // Mints the block of the pool of the plan, gives it to the pair, and builds the
-    // columns of the slots of the plan from its bytes, or gives the AllocError of
-    // the host.  Complexity: linear in the slots.
-    [[nodiscard]] CRUCIBLE_INLINE ::fixy::Result<::fixy::Unit, ::fixy::AllocError>
-    bind_pool_(::foundation::effects::Alloc allocation, const MemoryPlan& plan) noexcept {
-        const auto place_of = [](TensorSlot const& slot) noexcept -> SlotPlace {
-            return SlotPlace{.offset_bytes = slot.offset_bytes, .nbytes = slot.nbytes, .is_external = slot.is_external};
-        };
-        const auto build = [allocation](::fixy::View<uint8_t> pool, auto places) noexcept {
-            return build_slots_(allocation, pool, places);
-        };
-        CRUCIBLE_TRY(block, mint_pool_block_(allocation, plan.pool_bytes));
-        return slots_.replace(std::move(block), plan.slots.view(), place_of, build);
-    }
-
-    // The block of a pool of pool_bytes bytes at the alignment of its size, or no
-    // block for a pool of no byte, or the AllocError of the host.
+    // The block of a pool of pool_bytes bytes at the alignment of its size, or the
+    // AllocError of the host.  A pool of no byte takes no memory.
     [[nodiscard]] static ::fixy::Result<PoolBlock, ::fixy::AllocError>
     mint_pool_block_(::foundation::effects::Alloc allocation, uint64_t pool_bytes) noexcept {
         if (pool_bytes == 0) return PoolBlock{};
@@ -677,12 +784,32 @@ private:
         return ::foundation::try_mint_aligned_bytes_zeroed(allocation, bytes);
     }
 
+    // The address and the device of the slot sid, or no value for a slot with no
+    // address.  An id at or past the count ends the process.  The context reads an
+    // external slot of a planned pool through it, after it read the plan.
+    // Complexity: one compare.
+    [[nodiscard]] ::fixy::Option<TensorData> find_data_(SlotId sid) const noexcept {
+        using Data = ::fixy::Option<TensorData>;
+        const auto data_of_row = [](auto const& rows, auto row) noexcept {
+            const TensorDevice device = rows.at(::fixy::index<kDeviceColumn>(), row);
+            const Data data = rows.at(::fixy::index<kAddressColumn>(), row)
+                                  .match(
+                                      [device](::fixy::RunAddress const& first) noexcept {
+                                          return Data::some(TensorData{first, device});
+                                      },
+                                      [] noexcept { return Data{::fixy::none}; });
+            return ::fixy::Option<Data>::some(data);
+        };
+        return read_slot_(sid, data_of_row, [] noexcept { return ::fixy::Option<Data>{::fixy::none}; })
+            .expect("a slot id of the plan is below the count of its slots");
+    }
+
     // The address of the first byte of the pool, or no address for a pool of
     // no bytes.
     [[nodiscard]] ::fixy::Option<::fixy::RunAddress> pool_address_() const noexcept { return slots_.peek().base; }
 
     // Copies source into the first bytes of the slot sid, through the View of the
-    // slot that init wrote into the column of bytes.  The context calls it in a
+    // slot that back wrote into the column of bytes.  The context calls it in a
     // switch of region, for a pooled slot.  A source with more bytes than the
     // slot ends the process, and so does an id at or past the count of slots.
     // Complexity: O(source.size()).
@@ -731,7 +858,7 @@ private:
         CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write, is_address_of_bytes_(address, bytes));
     }
 
-    // Takes an external slot back to its state after init: no address, the host
+    // Takes an external slot back to its state after the init: no address, the host
     // and no View.  An id at or past the count of slots ends the process.
     // Complexity: O(1).
     void drop_external_(SlotId sid) noexcept { write_slot_(sid, ::fixy::none, kHostDevice, ::fixy::View<uint8_t>{}); }
@@ -771,25 +898,26 @@ private:
                        == ::fixy::Option<size_t>::some(slot.offset_bytes));
     }
 
-    // The layout: the two words of the count take bytes 0 to 7, the block bytes 8
+    // The layout: the facts and the lends take bytes 0 to 7, the block bytes 8
     // to 31, the three columns bytes 32 to 79, and the address of the first byte
     // bytes 80 to 87.  The context holds the pool at offset 104, so the columns
     // and that address stand on one line of the context (CrucibleContext.h).
-    uint32_t num_external_ = 0;
+    Facts facts_{};
     // The lends of the pool, which a body door of a const pool counts too.  No
     // path of the replay of an op reads it, so it stands before the columns.
     mutable Lends lends_{};
     // The block of the pool, and the columns of the slots, whose addresses and
     // Views name its bytes.  The pair ends the columns before the block, and it
-    // has no door that changes the block and keeps the columns
-    // (foundation/core/Paired.h).  A const allocator lends writable tensor
+    // keeps the columns only when a pool with no block gets its block (adopt of
+    // foundation/core/Paired.h).  A const allocator lends writable tensor
     // memory through the columns: slot_ptr is const and gives addresses that
     // the caller writes through.  No path of the replay of an op reads the
     // block.
     //
     // The columns hold the row of each slot, in three columns of one count:
     //   - The address of the slot, or no address for an external slot that
-    //     its owner did not register yet.  The replay reads this column.
+    //     its owner did not register yet and for each pooled slot of a planned
+    //     pool.  A read of an address takes this column.
     //   - The device of the slot.  A pooled slot is on the host, and a
     //     registered slot is on the device of its owner.
     //   - The bytes of the slot (the column of bytes).

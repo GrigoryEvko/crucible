@@ -206,7 +206,8 @@ template <class Body>
 }
 
 // The status of a refusal of an address door of the Vigil.  A Vigil that
-// records gives NOT_REPLAYING.  A position past the op, and a call before the
+// records gives NOT_REPLAYING, and a host with no room for the pool gives
+// NO_MEMORY.  A position past the op, and a call before the
 // first match of a region, are arguments that break their rule, so they give
 // REFUSED.  Each enumerator has its own case, so -Wswitch-enum refuses a new
 // enumerator with no status.  The default arm is for a value that names no
@@ -219,6 +220,8 @@ template <class Body>
             return CRUCIBLE_HANDLE_REFUSED;
         case crucible::AddressRefusal::NoPosition:
             return CRUCIBLE_HANDLE_REFUSED;
+        case crucible::AddressRefusal::NoStorage:
+            return CRUCIBLE_HANDLE_NO_MEMORY;
         default:
             ::fixy::unreachable();
     }
@@ -962,8 +965,10 @@ uint32_t crucible_observe_eager_numerics(CrucibleHandle h, uint32_t eager_numeri
 }
 
 // The read of position 0 of the outputs gives the mode of the replay: a Vigil
-// that records gives NOT_REPLAYING, and a call before the first match gives
-// REFUSED, each with no write.  An op with no output reads NoPosition there,
+// that records gives NOT_REPLAYING, a call before the first match gives
+// REFUSED, and a host with no room for the pool gives NO_MEMORY, each with no
+// write.  That read also takes the block of the pool, so no later read of the
+// call can lack it.  An op with no output reads NoPosition there,
 // which is a count of 0.  Only the thread that holds the Vigil changes its
 // mode, and that thread runs this entry, so the mode stays the same for the
 // walk.  The C caller knows the device of its own tensor.  Linear in the

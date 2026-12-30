@@ -992,8 +992,11 @@ public:
     // the next dispatch or the next change of the mode.  The position and the
     // time of the call come from the front end, so the door gives a refusal
     // and goes on: NotReplaying while the context records, NoMatchedOp before
-    // the first match of a region, and NoPosition past the slots of the side
-    // of the position.  The address leaves the replay through the keyed door
+    // the first match of a region, NoPosition past the slots of the side
+    // of the position, and NoStorage when the host has no room for the pool.
+    // The first call in the replay of a region takes the block of the pool
+    // (CrucibleContext::back_pool), so a replay that nobody asks for an address
+    // takes none.  The address leaves the replay through the keyed door
     // of the context for the foreign ABI (CrucibleContext::read_slot_address).
     // The context proves that the caller holds this Vigil's producer claim.
     // The pool gives the device of a slot (PoolAllocator::slot_data).
@@ -1640,7 +1643,7 @@ private:
     // crucible/HeldRegions.h).  Then the region in the slot goes to the cache,
     // the alignment walk closes, and the context replays the region, or
     // records when the region has no memory plan, or when the host refuses
-    // the pool of its plan.  The body is in
+    // the table of its slots.  The body is in
     // src/Vigil.cpp.  The lease of the Vigil keeps a Ref of the region, so the
     // region carries the mark.
     [[gnu::cold]] void adopt_region_(VigilFgCtx const& fg, Origin origin,
@@ -2418,9 +2421,9 @@ private:
         if (uint32_t{alignment_pos_.value()} >= threshold) {
             if (!replay_.activate(held_regions_, pending_activation_, ReplayState::RegionGiver::pipeline)) {
                 // A region with no memory plan, with other numerics than the
-                // run, or with a pool that the host refuses does not replay.
+                // run, or with a table that the host refuses does not replay.
                 // The lease of the alignment ends here, so the next op
-                // records, and no op asks for the same pool again before the
+                // records, and no op asks for the same table again before the
                 // pipeline publishes a region.
                 held_regions_.drop(pending_activation_);
                 return;
@@ -2582,7 +2585,7 @@ private:
     }
 
     // Verifies the prefix match, then the context changes its pool, copies the
-    // live slots and moves the engine.  Returns true when the switch
+    // live slots of a backed pool and moves the engine.  Returns true when the switch
     // succeeded and the engine sits at div_pos.  The entry of the cache in
     // slot leases the alternative region, and the guard of the context takes
     // a second lease of it at the switch.
@@ -2834,7 +2837,7 @@ private:
         // Replays the region of source from its first op, and the guard of the
         // context takes a lease of it.  The context records when the region
         // has no memory plan, when its numerics are not the numerics of the
-        // run, or when the host refuses the pool of its plan
+        // run, or when the host refuses the table of the slots of its plan
         // (CrucibleContext::activate).  The table gives the region for the
         // check of the numerics.  Returns true when the context replays.
         [[nodiscard]] bool activate(HeldRegions const& held, Holder const& source, RegionGiver giver) {
@@ -2923,7 +2926,7 @@ private:
         // (CrucibleContext::read_slot_address), through the mutable name of the
         // context.
         template <SlotSide Side>
-        [[nodiscard]] SlotAddress read_slot_address(SlotPosition<Side> position) noexcept {
+        [[nodiscard]] CRUCIBLE_INLINE SlotAddress read_slot_address(SlotPosition<Side> position) noexcept {
             return ctx_.read_slot_address(position);
         }
 

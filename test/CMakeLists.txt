@@ -5503,9 +5503,8 @@ crucible_neg_compile_test(neg_trace_loader_refuses_foreground_io
   "required for the satisfaction of .CtxFitsTraceLoad<Ctx>."
   "neg_trace_loader_refuses_foreground_io.cpp:13")
 
-# The view mints of PoolAllocator and ReplayEngine.  Each carrier has one
-# typed view, so the per-state mismatch used for CKernelTable and SchemaTable
-# does not apply.  Two fixtures per mint:
+# The view mints of PoolAllocator and ReplayEngine.  A pool has a view for each
+# of its two states, and the engine has one view.  Two fixtures per mint:
 #   * _cross_carrier: the view is offered where a CKernelTable view is
 #     required, and the two fixy::ScopedView instantiations do not
 #     convert, so the carrier is locked into the type.
@@ -5514,7 +5513,7 @@ crucible_neg_compile_test(neg_trace_loader_refuses_foreground_io
 
 crucible_neg_compile_test(neg_pool_allocator_bytes_write
   "binding reference of type .uint8_t&. \\{aka .unsigned char&.\\} to .const unsigned char. discards qualifiers"
-  "neg_pool_allocator_bytes_write\\.cpp:12:42: error")
+  "neg_pool_allocator_bytes_write\\.cpp:13:48: error")
 crucible_neg_compile_test(neg_pool_allocator_bytes_fill
   "no matching function for call to .fill\\(foundation::core::View<const unsigned char"
   "the expression .!\\(is_const_v<T>\\) \\[with T = const unsigned char\\]. evaluated to .false.")
@@ -5527,13 +5526,21 @@ crucible_neg_compile_test(neg_pool_allocator_addresses_body_writes_pool
 crucible_neg_compile_test(neg_pool_allocator_addresses_of_temporary
   "use of deleted function .void crucible::PoolAllocator::with_addresses\\("
   "a temporary pool releases its memory at the end of the statement")
-crucible_neg_compile_test(neg_pool_allocator_mint_initialized_view_cross_carrier
+# A pooled slot of a planned pool has no address and no bytes, and the proof of a
+# block ends with the block.
+crucible_neg_compile_test(neg_pool_allocator_pooled_read_with_planned_view
+  "neg_pool_allocator_pooled_read_with_planned_view\\.cpp:11:[0-9]+: error: "
+  "neg_pool_allocator_pooled_read_with_planned_view\\.cpp:16:[0-9]+: error: ")
+crucible_neg_compile_test(neg_pool_allocator_backed_view_past_the_block
+  "neg_pool_allocator_backed_view_past_the_block\\.cpp:13:[0-9]+: error: this use reads a borrow of pool in backed"
+  "neg_pool_allocator_backed_view_past_the_block\\.cpp:20:[0-9]+: error: this use reads a borrow of pool in backed")
+crucible_neg_compile_test(neg_pool_allocator_mint_backed_view_cross_carrier
   "invalid initialization of reference of type .const crucible::CKernelTable::MutableView&."
-  "from expression of type .fixy::ScopedView<crucible::PoolAllocator, crucible::pool_state::Initialized>.")
-crucible_neg_compile_test(neg_pool_allocator_mint_initialized_view_in_field
+  "from expression of type .crucible::BackedPoolView.")
+crucible_neg_compile_test(neg_pool_allocator_mint_backed_view_in_field
   "static assertion failed: Type contains a fixy::ScopedView<> in some field"
   "! fixy::contains_scoped_view<OffendingPoolContainer>\\(\\). evaluates to false"
-  "neg_pool_allocator_mint_initialized_view_in_field\\.cpp:32:[0-9]+: error: this function gives back a borrow of the local pool")
+  "neg_pool_allocator_mint_backed_view_in_field\\.cpp:13:[0-9]+: error: this function gives back a borrow of the local pool")
 # The walk of the roster test of the product borrows stops at a planted class that
 # holds a View with no row, and at a planted class that the unit cannot read.
 crucible_neg_compile_test(neg_product_class_borrow_without_row
@@ -5734,12 +5741,12 @@ crucible_neg_compile_test(neg_replay_engine_active_view_unbranded_ctx
 crucible_neg_compile_test(neg_replay_engine_active_view_other_brand
   "cannot convert .foundation::effects::Ctx<foundation::effects::ctx_cap::BrandedFg<.anonymous.::Stranger>, foundation::effects::Row<> >. to .const crucible::VigilFgCtx&."
   "neg_replay_engine_active_view_other_brand.cpp:16")
-crucible_neg_compile_test(neg_pool_allocator_initialized_view_unbranded_ctx
+crucible_neg_compile_test(neg_pool_allocator_planned_view_unbranded_ctx
   "cannot convert .foundation::effects::Ctx<foundation::effects::ctx_cap::Fg, foundation::effects::Row<> >. to .const crucible::VigilFgCtx&."
-  "neg_pool_allocator_initialized_view_unbranded_ctx.cpp:11")
-crucible_neg_compile_test(neg_pool_allocator_initialized_view_other_brand
+  "neg_pool_allocator_planned_view_unbranded_ctx.cpp:11")
+crucible_neg_compile_test(neg_pool_allocator_planned_view_other_brand
   "cannot convert .foundation::effects::Ctx<foundation::effects::ctx_cap::BrandedFg<.anonymous.::Stranger>, foundation::effects::Row<> >. to .const crucible::VigilFgCtx&."
-  "neg_pool_allocator_initialized_view_other_brand.cpp:15")
+  "neg_pool_allocator_planned_view_other_brand.cpp:15")
 # Each of these members has a deleted `&&` twin.  A call with the wrong
 # context then finds no match, and a note names the refused conversion.
 crucible_neg_compile_test(neg_vigil_output_ptr_unbranded_ctx

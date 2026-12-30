@@ -75,8 +75,10 @@ using EmptyBody = decltype([](CompiledScope&) noexcept {});
 using CountBody = decltype([](CompiledScope const& scope) noexcept { return scope.context().compiled_iterations(); });
 using ThrowingBody = decltype([](CompiledScope&) {});
 using PoolBody = decltype([](CompiledScope& scope) noexcept -> const PoolAllocator& { return scope.context().pool(); });
-using AddressBody =
-    decltype([](CompiledScope& scope) noexcept { return scope.resolve_slot_address(OutputPosition{0}); });
+using AddressBody = decltype([](CompiledScope& scope) noexcept {
+    return scope.resolve_slot_address(OutputPosition{0}, scope.backed_view().expect("the pool is backed"));
+});
+using ProofBody = decltype([](CompiledScope& scope) noexcept { return scope.backed_view(); });
 struct KeyBody {
     ::foundation::core::LoanKey<CheckBrand>& key;
     void operator()(CompiledScope& /*scope*/) const noexcept {}
@@ -88,6 +90,7 @@ static_assert(!CompiledBody<ThrowingBody, CheckBrand>, "a body of a scope must n
 static_assert(!CompiledBody<PoolBody, CheckBrand>, "a result must hold no borrow of the context");
 static_assert(!CompiledBody<AddressBody, CheckBrand>,
               "an address of a slot leaves the replay only through the address doors of a mutable context");
+static_assert(!CompiledBody<ProofBody, CheckBrand>, "the proof of a backed pool stays in its scope");
 static_assert(!CompiledBody<KeyBody, CheckBrand>, "a body that reaches a key of the brand reaches a context");
 static_assert(ExternalScopeBody<EmptyBody, CheckBrand> && !ExternalScopeBody<KeyBody, CheckBrand>);
 static_assert(std::is_same_v<ExternalAnswer<EmptyBody>, ::fixy::Result<::fixy::Unit, ViewRefusal>>);
@@ -120,6 +123,9 @@ concept ReadsAddress = requires(Context&& context) {
     static_cast<Context&&>(context).read_slot_address(OutputPosition{0});
     static_cast<Context&&>(context).read_slot_address(InputPosition{0});
 };
+template <class Context>
+concept BacksPool = requires(Context&& context) { static_cast<Context&&>(context).back_pool(); };
+static_assert(BacksPool<CrucibleContext&> && !BacksPool<CrucibleContext const&> && !BacksPool<CrucibleContext&&>);
 static_assert(ReadsAddress<CrucibleContext&>);
 static_assert(!ReadsAddress<CrucibleContext const&> && !ReadsAddress<CrucibleContext&&>);
 

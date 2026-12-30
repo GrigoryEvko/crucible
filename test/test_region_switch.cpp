@@ -45,6 +45,10 @@ using crucible::TraceEntry;
 constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 constexpr auto kAlloc = ::foundation::effects::testing::test().alloc;
 
+// The tests of the switch run a context with no Vigil, so they take the context of
+// its producer claim from the test door.
+constexpr crucible::VigilFgCtx kVigilForeground = ::foundation::effects::testing::foreground<crucible::Vigil>();
+
 using Bytes = ::fixy::Quantity<::fixy::unit::Byte, std::size_t>;
 
 // The result of an op: one slot of 256 bytes, so no slot holds a byte that the
@@ -241,10 +245,17 @@ void plan_of(RegionNode const&&) = delete("the reference names the plan of a reg
     return has_equal_bits(result, *plain.view().last().expect("a program has an op"));
 }
 
+// The state of the pool of the old region at the switch.
+enum class PoolOfOldRegion : uint8_t {
+    backed,
+    planned,
+};
+
 // The plans of the two regions of a switch.
 struct TwoPlans {
     PlanChoice old_region{};
     PlanChoice new_region{};
+    PoolOfOldRegion pool = PoolOfOldRegion::backed;
 };
 
 // The regions of two programs, a context that replays the first one, and the
@@ -265,6 +276,7 @@ void with_two_regions(::fixy::View<ProgramOp const> old_program, ::fixy::View<Pr
         cache.find(new_region->content_hash).expect("the cache holds the new region");
     CrucibleContext context{kAlloc, rig.held};
     CRUCIBLE_TEST_ASSERT(kTest, context.activate(rig.source()).is_ok());
+    if (plans.pool == PoolOfOldRegion::backed) static_cast<void>(crucible::test::back_pool(context));
     body(context, cache, entry, *old_region, *new_region);
 }
 
@@ -281,7 +293,8 @@ void with_two_regions(::fixy::View<ProgramOp const> old_program, ::fixy::View<Pr
 // slots that a switch at place finds alive.
 [[nodiscard]] bool holds_dead_bytes(CrucibleContext const& context, RegionNode const& region, uint32_t place) noexcept {
     uint64_t offset = 0;
-    for (uint8_t const byte : context.pool().bytes()) {
+    auto const backed = context.pool().mint_backed_view(kVigilForeground).expect("the switch backed the new pool");
+    for (uint8_t const byte : context.pool().bytes(backed)) {
         const bool is_live =
             plan_of(region).slots.view().walk().any_of([offset, place](TensorSlot const& slot) noexcept {
                 return slot.birth_op.raw() < place && slot.death_op.raw() >= place && slot.offset_bytes <= offset
@@ -435,6 +448,49 @@ void stay_on_this_cpu() noexcept {
         .keep();
 }
 
+// A planned pool holds no content of a slot, so a switch of it loses none.  The
+// switch that refuses a backed pool with lost_slot passes at the same op here, and
+// it takes no block: the new pool is planned too.  The region then replays from the
+// op of the switch, and its next iteration, with a backed pool, gives the bits of
+// plain arrays.
+void test_switch_of_a_planned_pool_loses_no_slot() {
+    const Program old_program = make_chain(7, false);
+    const Program new_program = make_chain(8, true);
+    constexpr TwoPlans kPlanned{.pool = PoolOfOldRegion::planned};
+    with_two_regions(
+        old_program.view(), new_program.view(), kPlanned,
+        [&](CrucibleContext& context, crucible::RegionCache const& cache, crucible::RegionCache::Slot entry,
+            RegionNode const&, RegionNode const& fresh) {
+            const auto advance_to = [&context](::fixy::View<ProgramOp const> program, uint32_t first, uint32_t end) {
+                const auto advanced =
+                    context.with_compiled([program, first, end](crucible::CompiledScope& scope) noexcept {
+                        for (uint32_t position = first; position < end; ++position) {
+                            static_cast<void>(crucible::cpu::advance_op(
+                                kTest, scope, SchemaHash{100 + op_at(program, position).kernel}, ShapeHash{200},
+                                position + 1 == program.size() ? crucible::ReplayStatus::COMPLETE
+                                                               : crucible::ReplayStatus::MATCH));
+                        }
+                    });
+                CRUCIBLE_TEST_ASSERT(kTest, advanced.is_some());
+            };
+            advance_to(old_program.view(), 0, 4);
+            CRUCIBLE_TEST_ASSERT(kTest, context.switch_region(cache, entry, 4).is_ok());
+            const crucible::ContentHash fresh_hash = fresh.content_hash;
+            CRUCIBLE_TEST_ASSERT(kTest, context
+                                            .with_active_region([fresh_hash](RegionNode const& region) noexcept {
+                                                return region.content_hash == fresh_hash;
+                                            })
+                                            .value_or(false));
+            CRUCIBLE_TEST_ASSERT(kTest, context.pool().is_planned() && !context.pool().is_backed());
+            CRUCIBLE_TEST_ASSERT(kTest, context.pool().block_bytes() == 0 && context.storage_refusals() == 0);
+            advance_to(new_program.view(), 4, 6);
+            static_cast<void>(crucible::test::back_pool(context));
+            CRUCIBLE_TEST_ASSERT(kTest,
+                                 gives_last_result(replay_ops(context, new_program.view(), 0, 6), new_program.view()));
+        });
+    ::fixy::check::pass(kTest, "  test_switch_of_a_planned_pool_loses_no_slot: PASSED\n");
+}
+
 // True when the process has room for one block of a pool, and for no second one
 // beside it.  The block ends at the return, so the next pool takes its room.
 [[nodiscard]] bool has_room_for_one_pool(::fixy::BlockBytes<crucible::PoolAllocator::ALIGNMENT> pool_bytes) noexcept {
@@ -500,6 +556,7 @@ int main() {
     ::fixy::report(::fixy::Sink::Out, "test_region_switch:\n");
     test_results_match_plain_arrays_after_a_switch();
     test_switch_refuses_a_lost_slot();
+    test_switch_of_a_planned_pool_loses_no_slot();
     test_switch_refuses_a_slot_that_an_op_wrote_over();
     test_one_pool_lives_when_no_slot_is_alive();
     ::fixy::check::pass(kTest, "test_region_switch: all tests passed\n");

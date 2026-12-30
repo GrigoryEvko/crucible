@@ -72,6 +72,16 @@ static TensorSlot make_slot(uint64_t off, uint64_t nbytes, uint32_t id, bool ext
     return s;
 }
 
+// Plans the pool and backs it, and gives the proof of the block.
+[[nodiscard]] static PoolAllocator::BackedView plan_and_back(PoolAllocator& pool CRUCIBLE_LIFETIMEBOUND,
+                                                             MemoryPlan const& plan) {
+    auto const alloc = ::foundation::effects::testing::test().alloc;
+    pool.init(alloc, plan).expect("the host gives the table of the slots");
+    return pool.back(alloc, plan).expect("the host gives the block of the pool");
+}
+static PoolAllocator::BackedView plan_and_back(PoolAllocator&&, MemoryPlan const&) =
+    delete("a temporary pool releases its block at the end of the statement");
+
 static void test_slot_ptr_pinned_bit_equality() {
     ::fixy::BumpArena<DagArena> arena = ::fixy::mint_bump_arena<DagArena>(Bytes{4096});
     const auto slots = ::fixy::check::run_of(kTest, ::foundation::effects::testing::test().alloc, arena,
@@ -80,8 +90,7 @@ static void test_slot_ptr_pinned_bit_equality() {
     MemoryPlan const& plan = *plan_ref;
 
     PoolAllocator pool;
-    pool.init(::foundation::effects::testing::test().alloc, plan).expect("the host gives the pool");
-    auto pv = pool.mint_initialized_view(kVigilForeground);
+    auto const pv = plan_and_back(pool, plan);
 
     const ::fixy::Option<::fixy::RunAddress> raw_0 = pool.slot_ptr(SlotId{0}, pv);
     const ::fixy::Option<::fixy::RunAddress> raw_1 = pool.slot_ptr(SlotId{1}, pv);
@@ -104,8 +113,7 @@ static void test_slot_ptr_pinned_type_identity() {
     MemoryPlan const& plan = *plan_ref;
 
     PoolAllocator pool;
-    pool.init(::foundation::effects::testing::test().alloc, plan).expect("the host gives the pool");
-    auto pv = pool.mint_initialized_view(kVigilForeground);
+    auto const pv = plan_and_back(pool, plan);
 
     using Got = decltype(pool.slot_ptr_pinned(SlotId{0}, pv));
     using Want = AllocClass<AllocClassTag_v::Pool, ::fixy::Option<::fixy::RunAddress>>;
@@ -182,18 +190,19 @@ static void test_pool_base_pinned_small_pool() {
     MemoryPlan const& plan = *plan_ref;
 
     PoolAllocator pool;
-    pool.init(::foundation::effects::testing::test().alloc, plan).expect("the host gives the pool");
+    auto const pv = plan_and_back(pool, plan);
 
-    auto pinned = pool.pool_base_pinned();
+    auto pinned = pool.pool_base_pinned(pv);
     static_assert(std::is_same_v<decltype(pinned), PoolAllocator::PinnedAddress>);
 
-    const ::fixy::Option<::fixy::RunAddress> raw = pool.pool_base();
+    const ::fixy::Option<::fixy::RunAddress> raw = pool.pool_base(pv);
     CRUCIBLE_TEST_ASSERT(kTest, std::move(pinned).consume() == raw);
     CRUCIBLE_TEST_ASSERT(kTest, raw.is_some());
 
     // The pool base is aligned at least to the allocator's own
     // granularity, whatever the pool size.
-    CRUCIBLE_TEST_ASSERT(kTest, is_aligned<PoolAllocator::ALIGNMENT>(pool.pool_base().expect("the pool holds bytes")));
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         is_aligned<PoolAllocator::ALIGNMENT>(pool.pool_base(pv).expect("the pool holds bytes")));
 
     pool.destroy();
 }
@@ -210,18 +219,18 @@ static void test_pool_base_huge_pinned() {
     MemoryPlan const& plan = *plan_ref;
 
     PoolAllocator pool;
-    pool.init(::foundation::effects::testing::test().alloc, plan).expect("the host gives the pool");
+    auto const pv = plan_and_back(pool, plan);
 
     // The accessor has a precondition on the pool being at least one
     // huge page, which the plan above satisfies.
-    auto pinned = pool.pool_base_huge_pinned();
+    auto pinned = pool.pool_base_huge_pinned(pv);
     static_assert(std::is_same_v<decltype(pinned), PoolAllocator::HugePinnedAddress>);
 
-    const ::fixy::Option<::fixy::RunAddress> raw = pool.pool_base();
+    const ::fixy::Option<::fixy::RunAddress> raw = pool.pool_base(pv);
     const ::fixy::Option<::fixy::RunAddress> wrapped = std::move(pinned).consume();
     CRUCIBLE_TEST_ASSERT(kTest, wrapped == raw);
     CRUCIBLE_TEST_ASSERT(kTest, raw.is_some());
-    CRUCIBLE_TEST_ASSERT(kTest, is_aligned<HP>(pool.pool_base().expect("the pool holds bytes")));
+    CRUCIBLE_TEST_ASSERT(kTest, is_aligned<HP>(pool.pool_base(pv).expect("the pool holds bytes")));
 
     pool.destroy();
 }
@@ -234,8 +243,7 @@ static void test_pool_relax_to_weaker() {
     MemoryPlan const& plan = *plan_ref;
 
     PoolAllocator pool;
-    pool.init(::foundation::effects::testing::test().alloc, plan).expect("the host gives the pool");
-    auto pv = pool.mint_initialized_view(kVigilForeground);
+    auto const pv = plan_and_back(pool, plan);
 
     auto pinned = pool.slot_ptr_pinned(SlotId{0}, pv);
     // Relaxing toward a weaker class is allowed.  Tightening toward a
@@ -279,8 +287,7 @@ static void test_e2e_fence_checked_consumer() {
     MemoryPlan const& plan = *plan_ref;
 
     PoolAllocator pool;
-    pool.init(::foundation::effects::testing::test().alloc, plan).expect("the host gives the pool");
-    auto pv = pool.mint_initialized_view(kVigilForeground);
+    auto const pv = plan_and_back(pool, plan);
 
     auto slot_pinned = pool.slot_ptr_pinned(SlotId{0}, pv);
     const ::fixy::Option<::fixy::RunAddress> data = pool_consumer(std::move(slot_pinned));
@@ -302,18 +309,18 @@ static void test_pool_base_pinned_with_huge_alignment() {
     MemoryPlan const& plan = *plan_ref;
 
     PoolAllocator pool;
-    pool.init(::foundation::effects::testing::test().alloc, plan).expect("the host gives the pool");
+    auto const pv = plan_and_back(pool, plan);
 
-    auto pool_pinned = pool.pool_base_pinned();
+    auto pool_pinned = pool.pool_base_pinned(pv);
     static_assert(std::is_same_v<decltype(pool_pinned), PoolAllocator::PinnedAddress>);
 
-    auto huge_pinned = pool.pool_base_huge_pinned();
+    auto huge_pinned = pool.pool_base_huge_pinned(pv);
     static_assert(std::is_same_v<decltype(huge_pinned), PoolAllocator::HugePinnedAddress>);
 
     const ::fixy::Option<::fixy::RunAddress> p1 = std::move(pool_pinned).consume();
     const ::fixy::Option<::fixy::RunAddress> p2 = std::move(huge_pinned).consume();
     CRUCIBLE_TEST_ASSERT(kTest, p1 == p2);
-    CRUCIBLE_TEST_ASSERT(kTest, is_aligned<HP>(pool.pool_base().expect("the pool holds bytes")));
+    CRUCIBLE_TEST_ASSERT(kTest, is_aligned<HP>(pool.pool_base(pv).expect("the pool holds bytes")));
 
     pool.destroy();
 }

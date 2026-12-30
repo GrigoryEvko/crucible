@@ -1,7 +1,7 @@
 // The body of the switch of region of crucible/CrucibleContext.h.
 //
-// A switch follows a divergence, and it builds a pool, so it is cold.  A unit
-// that includes the header compiles none of it.  This unit holds no other body.
+// A switch follows a divergence, and it builds the table of a pool, so it is
+// cold.  A unit that includes the header compiles none of it.  This unit holds no other body.
 // The dispatch library of the vessel takes each member of the archive that holds
 // a symbol it needs, so a body of the background pipeline beside this one would
 // bring a second copy of the pipeline into that library.
@@ -32,7 +32,7 @@ namespace {
     return !slots.walk().any_of([&slot, death, div_pos](TensorSlot const& other) noexcept {
         const uint32_t birth = other.birth_op.raw();
         if (other.is_external || birth <= death || birth >= div_pos) return false;
-        // The init of the pool checked that the end of each slot is in it, so
+        // The back of the pool checked that the end of each slot is in it, so
         // no sum wraps.
         return other.offset_bytes < slot.offset_bytes + slot.nbytes
             && slot.offset_bytes < other.offset_bytes + other.nbytes;
@@ -168,35 +168,42 @@ CrucibleContext::switch_region(RegionCache const& cache, RegionCache::Slot slot,
         cache.region_of(*table_, slot).expect("the cache gives the slot of an entry that holds a lease");
     CRUCIBLE_LET_ELSE(new_plan, alt->plan.option(), ::fixy::err(ActivationRefusal::no_plan));
 
+    // The count of the ops whose results the old pool can hold.  A slot gets its
+    // content through its address alone, and the first door that gives an address
+    // backs the pool.  So a planned pool holds no result of an op before div_pos,
+    // and a switch of it loses none.
+    const bool was_backed = pool_.is_backed();
+    const uint32_t kept_ops = was_backed ? div_pos : 0;
+
     // The slots of the new region that are alive across the switch, with the slots
-    // of the old plan that hold their bytes.  At the position 0 no op ran in this
-    // iteration, so no slot is alive.  The search reads the old region through the
-    // lease of the guard at the call, and the guard still holds it.
+    // of the old plan that hold their bytes.  With no kept op, no slot is alive.
+    // The search reads the old region through the lease of the guard at the call,
+    // and the guard still holds it.
     const RegionNode& old_region =
         *table_->region_of(guard_).expect("a compiled context holds the lease of the region that it replays");
     const MemoryPlan& old_plan = *old_region.plan.expect("the region of a compiled context has a memory plan");
-    SlotPairs pairs{.old_of_new = mint_no_slots(allocation_, div_pos == 0 ? 0 : new_plan->num_slots()),
-                    .new_of_old = mint_no_slots(allocation_, div_pos == 0 ? 0 : old_plan.num_slots())};
-    CRUCIBLE_LET_ELSE(live_slots, find_live_sources(old_region, *alt, div_pos, pairs),
+    SlotPairs pairs{.old_of_new = mint_no_slots(allocation_, kept_ops == 0 ? 0 : new_plan->num_slots()),
+                    .new_of_old = mint_no_slots(allocation_, kept_ops == 0 ? 0 : old_plan.num_slots())};
+    CRUCIBLE_LET_ELSE(live_slots, find_live_sources(old_region, *alt, kept_ops, pairs),
                       ::fixy::err(ActivationRefusal::lost_slot));
 
     if (live_slots == 0) {
         // The new region reads no byte of the old pool.  So the old pool ends
         // before the new one asks for storage, and the two never live at one
-        // time.  A refusal here finds the plan gone, the old pool ended and the
-        // guard still on the old region.  The context records after it, with no
-        // plan, no region and no lease.
+        // time.  The new pool has the state of the old one, so a planned pool
+        // takes no block here either.  A refusal here finds the plan gone, the old
+        // pool ended and the guard still on the old region.  The context records
+        // after it, with no plan, no region and no lease.
         stop_replay_();
-        if (pool_.init(allocation_, *new_plan).is_err()) [[unlikely]]
+        const bool has_pool =
+            pool_.init(allocation_, *new_plan).is_ok() && (!was_backed || pool_.back(allocation_, *new_plan).is_ok());
+        if (!has_pool) [[unlikely]]
             return ::fixy::err(refuse_storage_());
     } else {
         // The engine lets the old region go, and the lease change below binds it
         // to the new region.
         engine_.clear_();
-        // Detaching empties the pool, which makes the view stale, but it goes
-        // out of scope before anything touches the pool again.
-        auto pv = pool_.initialized_view_();
-        const PoolBlock old_pool = pool_.detach(pv);
+        const PoolBlock old_pool = pool_.detach();
         // The listed reads name slots of the old plan.
         drop_external_reads_();
         // A refusal here finds the engine clear, the pool empty, the plan and the
@@ -207,7 +214,7 @@ CrucibleContext::switch_region(RegionCache const& cache, RegionCache::Slot slot,
         // deactivates the context, and the pool of the old region ends too.  The
         // front end ran each op before the divergence itself, so the record of the
         // next ops reads no byte of the old pool.
-        if (pool_.init(allocation_, *new_plan).is_err()) [[unlikely]]
+        if (pool_.init(allocation_, *new_plan).is_err() || pool_.back(allocation_, *new_plan).is_err()) [[unlikely]]
             return ::fixy::err(refuse_storage_());
         copy_live_slots_(old_plan.slots.view(), new_plan->slots.view(), old_pool.view(), pairs.old_of_new.view());
     }
@@ -249,7 +256,7 @@ void CrucibleContext::copy_live_slots_(::fixy::View<const TensorSlot> old_slots,
             *old_slots.get(source->raw()).expect("the search keeps each old slot id below its count");
         const uint64_t nbytes = ::fixy::min(old_slot.nbytes, new_slot->nbytes);
         const ::fixy::View<const uint8_t> bytes =
-            old_pool.window(old_slot.offset_bytes, nbytes).expect("the old init kept each slot in its pool");
+            old_pool.window(old_slot.offset_bytes, nbytes).expect("the old back kept each slot in its pool");
         pool_.copy_into_slot_(new_sid, bytes);
     }
 }

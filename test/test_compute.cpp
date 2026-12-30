@@ -316,6 +316,7 @@ int main() {
     crucible::test::LeaseRig leases{::foundation::effects::testing::test().alloc, region};
     CrucibleContext ctx{::foundation::effects::testing::test().alloc, leases.held};
     CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(leases.source()).is_ok());
+    static_cast<void>(crucible::test::back_pool(ctx));
     CRUCIBLE_TEST_ASSERT(kTest, ctx.is_compiled());
 
     // The blocks of the external slots are in the scope for the time of the
@@ -333,7 +334,7 @@ int main() {
         // A read-only view, so that even these checks reach the pool the way
         // the hot path does.
         PoolAllocator const& pool = scoped.context().pool();
-        auto const pv = pool.mint_initialized_view(kVigilForeground);
+        auto const pv = crucible::test::backed_pool_of(scoped);
         for (auto const index : windows.indices()) {
             CRUCIBLE_TEST_ASSERT(kTest, pool.slot_ptr(windows.at(index).slot, pv) == addresses.at(index));
         }
@@ -363,7 +364,7 @@ int main() {
     CRUCIBLE_TEST_ASSERT(kTest, ctx.compiled_iterations() == 100);
     CRUCIBLE_TEST_ASSERT(kTest, ctx.diverged_count() == 0);
 
-    auto const pv = ctx.pool().mint_initialized_view(kVigilForeground);
+    auto const pv = crucible::test::back_pool(ctx);
     const ::fixy::View<float const> x_floats =
         ::foundation::lifetime::start_as_array<float>(::fixy::as_const(x_block).view());
     const ::fixy::View<float const> w1_floats =

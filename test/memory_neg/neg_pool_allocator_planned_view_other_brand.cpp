@@ -1,6 +1,6 @@
 // Negative-compile test. This file must fail to compile.
 //
-// The live view of the pool is minted only from the foreground context of
+// The proof of a planned pool is minted only from the foreground context of
 // a Vigil's producer claim.  The context of another state's claim proves
 // that its holder owns that state, not a Vigil.
 
@@ -12,7 +12,7 @@ struct Stranger {};
 
 int main() {
     crucible::PoolAllocator pool;
-    auto pv = pool.mint_initialized_view(::foundation::effects::testing::foreground<Stranger>());
+    auto pv = pool.mint_planned_view(::foundation::effects::testing::foreground<Stranger>());
     (void)pv;
     return 0;
 }

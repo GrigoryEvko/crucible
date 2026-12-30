@@ -10,7 +10,7 @@
 namespace {
 
 [[maybe_unused]] auto count_through_writer(crucible::PoolAllocator& pool,
-                                           crucible::PoolAllocator::InitializedView const& live) {
+                                           crucible::PoolAllocator::BackedView const& live) {
     return pool.with_addresses(
         live, [&pool](crucible::AddressColumn column) noexcept { return column.size() + pool.num_slots(); });
 }

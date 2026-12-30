@@ -255,7 +255,11 @@ void test_register_external_checks_the_plan() {
                 return kinds;
             })
             .expect("the Vigil replays a region");
-    auto pv = vigil.context().pool().mint_initialized_view(fg);
+    // The publish and the alignment asked for no address, so the pool holds no
+    // block.  The first read of an address takes it.
+    CRUCIBLE_TEST_ASSERT(kTest, !vigil.context().pool().is_backed());
+    static_cast<void>(vigil.resolve_slot_address(fg, crucible::OutputPosition{0}).expect("the op has an output"));
+    auto pv = vigil.context().pool().mint_backed_view(fg).expect("the read of an address backs the pool");
     uint32_t position = 0;
     uint32_t num_external = 0;
     for (const bool is_external : external_slots) {

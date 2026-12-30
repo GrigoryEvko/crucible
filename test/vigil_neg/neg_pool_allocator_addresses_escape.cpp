@@ -9,7 +9,7 @@
 namespace {
 
 [[maybe_unused]] auto keep_column(crucible::PoolAllocator const& pool,
-                                  crucible::PoolAllocator::InitializedView const& live) {
+                                  crucible::PoolAllocator::BackedView const& live) {
     return pool.with_addresses(live, [](crucible::AddressColumn column) noexcept { return column; });
 }
 

@@ -170,8 +170,7 @@ static void test_linear_match() {
     crucible::test::LeaseRig rig{test.alloc, region};
     CrucibleContext ctx{test.alloc, rig.held};
     CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()).is_ok());
-    const PoolAllocator& pool = ctx.pool();
-    auto pv = pool.mint_initialized_view(kVigilForeground);
+    const PoolAllocator::BackedView pool = crucible::test::back_pool(ctx);
 
     ReplayEngine& engine = ctx.engine(test);
     auto av = engine.mint_active_view(kVigilForeground).expect("a region binds the engine");
@@ -191,7 +190,7 @@ static void test_linear_match() {
 
         const ::fixy::Option<::fixy::RunAddress> ptr =
             engine.resolve_slot_address(OutputPosition{0}, pool, av).expect("each op of the region has an output");
-        CRUCIBLE_TEST_ASSERT(kTest, ptr == pool.slot_ptr(SlotId{i}, pv));
+        CRUCIBLE_TEST_ASSERT(kTest, ptr == pool.carrier().slot_ptr(SlotId{i}, pool));
     }
 
     {
@@ -204,7 +203,7 @@ static void test_linear_match() {
         CRUCIBLE_TEST_ASSERT(kTest, engine_index_of(engine) == OpIndex{2});
         const ::fixy::Option<::fixy::RunAddress> ptr =
             engine.resolve_slot_address(OutputPosition{0}, pool, av).expect("each op of the region has an output");
-        CRUCIBLE_TEST_ASSERT(kTest, ptr == pool.slot_ptr(SlotId{2}, pv));
+        CRUCIBLE_TEST_ASSERT(kTest, ptr == pool.carrier().slot_ptr(SlotId{2}, pool));
     }
     // The next iteration starts at the first op with no reset.
     CRUCIBLE_TEST_ASSERT(kTest, engine.advance(SchemaHash{100}, ShapeHash{200}, av).status() == ReplayStatus::MATCH);
@@ -233,8 +232,6 @@ static void test_schema_divergence() {
     crucible::test::LeaseRig rig{test.alloc, region};
     CrucibleContext ctx{test.alloc, rig.held};
     CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()).is_ok());
-    const PoolAllocator& pool = ctx.pool();
-    auto pv = pool.mint_initialized_view(kVigilForeground);
     ReplayEngine& engine = ctx.engine(test);
     auto av = engine.mint_active_view(kVigilForeground).expect("a region binds the engine");
     CRUCIBLE_TEST_ASSERT(kTest, engine.advance(SchemaHash{100}, ShapeHash{200}, av).status() == ReplayStatus::MATCH);
@@ -273,8 +270,6 @@ static void test_shape_divergence() {
     crucible::test::LeaseRig rig{test.alloc, region};
     CrucibleContext ctx{test.alloc, rig.held};
     CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()).is_ok());
-    const PoolAllocator& pool = ctx.pool();
-    auto pv = pool.mint_initialized_view(kVigilForeground);
     ReplayEngine& engine = ctx.engine(test);
     auto av = engine.mint_active_view(kVigilForeground).expect("a region binds the engine");
     CRUCIBLE_TEST_ASSERT(kTest, engine.advance(SchemaHash{100}, ShapeHash{200}, av).status() == ReplayStatus::MATCH);
@@ -309,8 +304,6 @@ static void test_reset() {
     crucible::test::LeaseRig rig{test.alloc, region};
     CrucibleContext ctx{test.alloc, rig.held};
     CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()).is_ok());
-    const PoolAllocator& pool = ctx.pool();
-    auto pv = pool.mint_initialized_view(kVigilForeground);
     ReplayEngine& engine = ctx.engine(test);
     auto av = engine.mint_active_view(kVigilForeground).expect("a region binds the engine");
     CRUCIBLE_TEST_ASSERT(kTest, engine.advance(SchemaHash{10}, ShapeHash{20}, av).status() == ReplayStatus::MATCH);
@@ -362,19 +355,18 @@ static void test_input_ptr() {
     crucible::test::LeaseRig rig{test.alloc, region};
     CrucibleContext ctx{test.alloc, rig.held};
     CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()).is_ok());
-    const PoolAllocator& pool = ctx.pool();
-    auto pv = pool.mint_initialized_view(kVigilForeground);
+    const PoolAllocator::BackedView pool = crucible::test::back_pool(ctx);
     ReplayEngine& engine = ctx.engine(test);
     auto av = engine.mint_active_view(kVigilForeground).expect("a region binds the engine");
     CRUCIBLE_TEST_ASSERT(kTest, engine.advance(SchemaHash{50}, ShapeHash{60}, av).status() == ReplayStatus::MATCH);
     CRUCIBLE_TEST_ASSERT(kTest, engine.resolve_slot_address(OutputPosition{0}, pool, av).expect("op 0 has an output")
-                                    == pool.slot_ptr(SlotId{0}, pv));
+                                    == pool.carrier().slot_ptr(SlotId{0}, pool));
 
     CRUCIBLE_TEST_ASSERT(kTest, engine.advance(SchemaHash{51}, ShapeHash{61}, av).status() == ReplayStatus::COMPLETE);
     CRUCIBLE_TEST_ASSERT(kTest, engine.resolve_slot_address(OutputPosition{0}, pool, av).expect("op 1 has an output")
-                                    == pool.slot_ptr(SlotId{1}, pv));
+                                    == pool.carrier().slot_ptr(SlotId{1}, pool));
     CRUCIBLE_TEST_ASSERT(kTest, engine.resolve_slot_address(InputPosition{0}, pool, av).expect("op 1 has an input")
-                                    == pool.slot_ptr(SlotId{0}, pv));
+                                    == pool.carrier().slot_ptr(SlotId{0}, pool));
 
     // A position past the inputs or the outputs of the matched op gives its
     // refusal, and the engine goes on: the read that follows gives the input.
@@ -389,7 +381,7 @@ static void test_input_ptr() {
         kTest, engine.resolve_slot_address(OutputPosition{0xFFFF}, pool, av).err().is_some_and(is_no_position));
 
     CRUCIBLE_TEST_ASSERT(kTest, engine.resolve_slot_address(InputPosition{0}, pool, av).expect("op 1 has an input")
-                                    == pool.slot_ptr(SlotId{0}, pv));
+                                    == pool.carrier().slot_ptr(SlotId{0}, pool));
 
     ::fixy::check::pass(kTest, "  test_input_ptr: PASSED\n");
 }
@@ -412,8 +404,7 @@ static void test_invalid_slot() {
     crucible::test::LeaseRig rig{test.alloc, region};
     CrucibleContext ctx{test.alloc, rig.held};
     CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()).is_ok());
-    const PoolAllocator& pool = ctx.pool();
-    auto pv = pool.mint_initialized_view(kVigilForeground);
+    const PoolAllocator::BackedView pool = crucible::test::back_pool(ctx);
     ReplayEngine& engine = ctx.engine(test);
     auto av = engine.mint_active_view(kVigilForeground).expect("a region binds the engine");
     CRUCIBLE_TEST_ASSERT(kTest, engine.advance(SchemaHash{77}, ShapeHash{88}, av).status() == ReplayStatus::COMPLETE);
@@ -447,8 +438,6 @@ static void test_current_entry() {
     crucible::test::LeaseRig rig{test.alloc, region};
     CrucibleContext ctx{test.alloc, rig.held};
     CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()).is_ok());
-    const PoolAllocator& pool = ctx.pool();
-    auto pv = pool.mint_initialized_view(kVigilForeground);
     ReplayEngine& engine = ctx.engine(test);
     auto av = engine.mint_active_view(kVigilForeground).expect("a region binds the engine");
     for (uint32_t i = 0; i < 3; i++) {
@@ -582,7 +571,7 @@ static void test_rewind_in_the_middle_drops_the_matched_op() {
     const auto is_no_matched_op = [](AddressRefusal const& refusal) noexcept {
         return refusal == AddressRefusal::NoMatchedOp;
     };
-    const PoolAllocator& pool = ctx.pool();
+    const PoolAllocator::BackedView pool = crucible::test::back_pool(ctx);
     CRUCIBLE_TEST_ASSERT(kTest,
                          engine.resolve_slot_address(OutputPosition{0}, pool, av).err().is_some_and(is_no_matched_op));
     CRUCIBLE_TEST_ASSERT(kTest,
@@ -772,15 +761,14 @@ static void test_integration_with_pool() {
         scope.register_external(SlotId{2}, param_data).expect("the plan marks slot 2 external");
     });
     CRUCIBLE_TEST_ASSERT(kTest, registered.is_some());
-    const PoolAllocator& pool = ctx.pool();
-    auto pv = pool.mint_initialized_view(kVigilForeground);
+    const PoolAllocator::BackedView pool = crucible::test::back_pool(ctx);
 
     ReplayEngine& engine = ctx.engine(test);
     auto av = engine.mint_active_view(kVigilForeground).expect("a region binds the engine");
     CRUCIBLE_TEST_ASSERT(kTest,
                          engine.advance(SchemaHash{0xAAAA}, ShapeHash{0xBBBB}, av).status() == ReplayStatus::MATCH);
     CRUCIBLE_TEST_ASSERT(kTest, engine.resolve_slot_address(OutputPosition{0}, pool, av).expect("op 0 has an output")
-                                    == pool.slot_ptr(SlotId{0}, pv));
+                                    == pool.carrier().slot_ptr(SlotId{0}, pool));
     // The external slot resolves to registered storage, not into the pool.
     CRUCIBLE_TEST_ASSERT(kTest, crucible::test::host_ptr(
                                     engine.resolve_slot_address(InputPosition{0}, pool, av).expect("op 0 has an input"))
@@ -793,9 +781,9 @@ static void test_integration_with_pool() {
     CRUCIBLE_TEST_ASSERT(kTest,
                          engine.advance(SchemaHash{0xCCCC}, ShapeHash{0xDDDD}, av).status() == ReplayStatus::COMPLETE);
     CRUCIBLE_TEST_ASSERT(kTest, engine.resolve_slot_address(OutputPosition{0}, pool, av).expect("op 1 has an output")
-                                    == pool.slot_ptr(SlotId{1}, pv));
+                                    == pool.carrier().slot_ptr(SlotId{1}, pool));
     CRUCIBLE_TEST_ASSERT(kTest, engine.resolve_slot_address(InputPosition{0}, pool, av).expect("op 1 has an input")
-                                    == pool.slot_ptr(SlotId{0}, pv));
+                                    == pool.carrier().slot_ptr(SlotId{0}, pool));
 
     // Reading op 1's input back finds op 0's fill, which is what proves
     // the two entries name the same pool bytes.
@@ -845,8 +833,7 @@ static void test_matched_op_token(::fixy::TestRunnerCtx const& test) {
     crucible::test::LeaseRig rig{source.alloc, region};
     CrucibleContext ctx{source.alloc, rig.held};
     CRUCIBLE_TEST_ASSERT(kTest, ctx.activate(rig.source()).is_ok());
-    const PoolAllocator& pool = ctx.pool();
-    auto pv = pool.mint_initialized_view(kVigilForeground);
+    const PoolAllocator::BackedView pool = crucible::test::back_pool(ctx);
     ReplayEngine& engine = ctx.engine(source);
     auto av = engine.mint_active_view(kVigilForeground).expect("a region binds the engine");
 
@@ -860,21 +847,21 @@ static void test_matched_op_token(::fixy::TestRunnerCtx const& test) {
     const ReplayStep diverged = engine.advance(SchemaHash{98}, ShapeHash{61}, av);
     CRUCIBLE_TEST_ASSERT(kTest, diverged.status() == ReplayStatus::DIVERGED);
     CRUCIBLE_TEST_ASSERT(kTest, engine.matched_op(diverged, av).is_none());
-    CRUCIBLE_TEST_ASSERT(kTest,
-                         engine.resolve_slot_address(first, OutputPosition{0}, pool) == pool.slot_ptr(SlotId{0}, pv));
+    CRUCIBLE_TEST_ASSERT(kTest, engine.resolve_slot_address(first, OutputPosition{0}, pool)
+                                    == pool.carrier().slot_ptr(SlotId{0}, pool));
     CRUCIBLE_TEST_ASSERT(kTest,
                          engine.resolve_slot_address(first, OutputPosition{0}, pool)
                              == engine.resolve_slot_address(OutputPosition{0}, pool, av).expect("op 0 has an output"));
 
     const crucible::MatchedOp second = engine.matched_op(engine.advance(SchemaHash{51}, ShapeHash{61}, av), av)
                                            .expect("a COMPLETE step gives the proof of its op");
-    CRUCIBLE_TEST_ASSERT(kTest,
-                         engine.resolve_slot_address(second, OutputPosition{0}, pool) == pool.slot_ptr(SlotId{1}, pv));
-    CRUCIBLE_TEST_ASSERT(kTest,
-                         engine.resolve_slot_address(second, InputPosition{0}, pool) == pool.slot_ptr(SlotId{0}, pv));
+    CRUCIBLE_TEST_ASSERT(kTest, engine.resolve_slot_address(second, OutputPosition{0}, pool)
+                                    == pool.carrier().slot_ptr(SlotId{1}, pool));
+    CRUCIBLE_TEST_ASSERT(kTest, engine.resolve_slot_address(second, InputPosition{0}, pool)
+                                    == pool.carrier().slot_ptr(SlotId{0}, pool));
     // The proof of op 0 still names op 0 after the advance over op 1.
-    CRUCIBLE_TEST_ASSERT(kTest,
-                         engine.resolve_slot_address(first, OutputPosition{0}, pool) == pool.slot_ptr(SlotId{0}, pv));
+    CRUCIBLE_TEST_ASSERT(kTest, engine.resolve_slot_address(first, OutputPosition{0}, pool)
+                                    == pool.carrier().slot_ptr(SlotId{0}, pool));
 
     ::fixy::check::expect_dies(
         test,

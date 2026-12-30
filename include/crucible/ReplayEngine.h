@@ -91,6 +91,7 @@ enum class AddressRefusal : uint8_t {
     NotReplaying,  // the context records, so it replays no region
     NoMatchedOp,  // no op matched since the activation of the region, or since a rewind in an iteration
     NoPosition,  // the matched op has no input or no output at the position
+    NoStorage,  // the host gave no storage for the block of the pool, and the replay goes on
 };
 
 // The answer of an address door: the address of the slot, no address for a
@@ -314,7 +315,7 @@ struct ReplayEngine {
 
     // The address of the slot of an output or an input of the last matched op:
     // the first byte of the storage of the slot, from the column of addresses
-    // of pool, the pool of the context.  A view at an offset starts
+    // of the backed pool of the context.  A view at an offset starts
     // storage_offset elements later.  It points into the pool, and the engine
     // does not own the pool.  A slot that the op does not have, or an external
     // slot that its owner did not register, gives no address.  A position past
@@ -322,10 +323,11 @@ struct ReplayEngine {
     // gives NoMatchedOp.  The window of one slot id is the one compare of the
     // position.  Complexity: O(1).
     template <SlotSide Side>
-    [[nodiscard]] CRUCIBLE_HOT SlotAddress resolve_slot_address(SlotPosition<Side> position, PoolAllocator const& pool,
+    [[nodiscard]] CRUCIBLE_HOT SlotAddress resolve_slot_address(SlotPosition<Side> position,
+                                                                PoolAllocator::BackedView const& backed,
                                                                 ActiveView const&) const {
         CRUCIBLE_TRY(sid, resolve_slot_(position));
-        return address_of_slot_(sid, pool);
+        return address_of_slot_(sid, backed.carrier());
     }
 
     // The proof of the op that the last advance matched, for its step, or no
@@ -340,8 +342,8 @@ struct ReplayEngine {
     }
 
     // The address of the slot of an output or an input of the op that the
-    // token names, from the column of addresses of pool, for a caller in the
-    // replay that holds the proof of the match.  The token proves a matched
+    // token names, from the column of addresses of the backed pool, for a
+    // caller in the replay that holds the proof of the match.  The token proves a matched
     // op, so the door tests none.  The position comes from code of the
     // program, so a position past the slots of its side is a defect of the
     // caller, and the precondition ends the process for it.  The window of one
@@ -350,8 +352,9 @@ struct ReplayEngine {
     // Complexity: O(1).
     template <SlotSide Side>
     [[nodiscard]] CRUCIBLE_HOT ::fixy::Option<::fixy::RunAddress>
-    resolve_slot_address(MatchedOp const& op, SlotPosition<Side> position, PoolAllocator const& pool) const {
-        return address_at_(slot_ids_of_<Side>(op.entry()), position.raw(), pool);
+    resolve_slot_address(MatchedOp const& op, SlotPosition<Side> position,
+                         PoolAllocator::BackedView const& backed) const {
+        return address_at_(slot_ids_of_<Side>(op.entry()), position.raw(), backed.carrier());
     }
 
     CRUCIBLE_INLINE void reset(ActiveView const&) { reset(); }
@@ -418,7 +421,7 @@ private:
     // reads each slot id of the region once: O(ops + slot ids).
     void init_(HeldRegions const& held, HeldRegions::Holder const& guard, const PoolAllocator& pool) noexcept
         CRUCIBLE_NO_THREAD_SAFETY {
-        CRUCIBLE_PRE(pool.is_initialized());
+        CRUCIBLE_PRE(pool.is_planned());
         const DagRef<RegionNode const> region =
             held.region_of(guard).expect("the context binds its engine after its guard took the lease of the region");
         // A region counts its ops in 32 bits, so each position below fits the
@@ -431,8 +434,8 @@ private:
         cursor_ = ::foundation::core::CyclicCursor<const TraceEntry>::cycle_from(region->ops.view())
                       .value_or(no_region_cursor_());
         current_ = ::fixy::none;
-        // The precondition above established that the pool is live, and an
-        // initialized pool holds at least one slot.
+        // The precondition above established that the pool is live, and a
+        // planned pool holds at least one slot.
         check_slot_ids_(region->ops.view(), pool.num_slots());
         // Load the first operation's guard values, so the first advance finds
         // them here like every later one does.

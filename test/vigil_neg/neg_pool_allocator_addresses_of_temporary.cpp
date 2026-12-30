@@ -8,7 +8,7 @@
 namespace {
 
 [[maybe_unused]] std::size_t read_temporary(crucible::PoolAllocator const&& pool,
-                                            crucible::PoolAllocator::InitializedView const& live) {
+                                            crucible::PoolAllocator::BackedView const& live) {
     return static_cast<crucible::PoolAllocator const&&>(pool).with_addresses(
         live, [](crucible::AddressColumn column) noexcept { return column.size(); });
 }

@@ -37,9 +37,11 @@ void* fake_ptr(uint32_t variant, uint32_t iter, uint32_t op) {
 
 namespace {
 
-// Variant 0 is A, variant 1 is B, and kWideVariant is the wide form of B.
+// Variant 0 is A, variant 1 is B, and kWideVariant and kNoPlanVariant are the
+// wide forms of B.
 int64_t tensor_size(uint32_t variant, uint32_t op_idx) {
     if (variant == 0 || op_idx < 3) return 1024;
+    if (variant == kNoPlanVariant) return kNoPlanElements;
     return (variant == kWideVariant) ? kWideElements : 2048;
 }
 
@@ -329,7 +331,8 @@ int main() {
     ::fixy::report(::fixy::Sink::Out, "test_region_cache:\n");
     // Each test of a refused pool runs its Vigil in a child process, so main
     // runs them first, while the test process has one thread.
-    test_refused_pool_at_an_alignment_records(kTest);
+    test_refused_region_at_an_alignment_records(kTest);
+    test_region_with_no_room_for_its_pool_replays(kTest);
     test_refused_pool_at_a_switch_records(kTest);
     test_cache_dedup_and_cap();
     test_insert_beside_keeps_the_waited_entries();

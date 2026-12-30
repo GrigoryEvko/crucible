@@ -5,9 +5,10 @@
 
 namespace crucible {
 
-static_assert(sizeof(PoolAllocator) == 88,
-              "PoolAllocator layout: 2*u32 + the block (24) + one HeapColumns of three columns (16 each) + the address "
-              "of the first byte (8)");
+static_assert(
+    sizeof(PoolAllocator) == 88,
+    "PoolAllocator layout: the facts (4) and the lends (4) + the block (24) + one HeapColumns of three columns (16 each) + the address "
+    "of the first byte (8)");
 static_assert(sizeof(PoolBlock) == 24 && sizeof(PoolSlots) == 56);
 
 // A move of a block leaves each byte at its address, so the pair of a pool takes
@@ -33,7 +34,7 @@ static_assert(::fixy::no_scoped_view_field_check<PoolAllocator>());
 // mark, because the plugin trusts a mark only in the base, so its step is
 // flow_kind.
 template <class Pool>
-concept GivesPoolBytes = requires(Pool const& pool) { pool.bytes(); };
+concept GivesPoolBytes = requires(Pool const& pool, typename Pool::BackedView const& backed) { pool.bytes(backed); };
 template <class Pool>
 concept FreesPoolBytes = requires(Pool& pool) { pool.destroy(); };
 static_assert(!::foundation::core::GivesBorrowOut<PoolAllocator> && GivesPoolBytes<PoolAllocator>
