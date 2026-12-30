@@ -648,10 +648,11 @@ template <class In, class Out>
                                  link_out = std::move(link_out), link_in = std::move(link_in),
                                  start_in = std::move(start_in)](auto&, auto fan_in, auto producers) mutable noexcept {
                                     auto fan_out = producers.take_last().expect("the fan has one producer");
+                                    int const failures = run_stages(
+                                        std::move(start_in), std::move(link_out), std::move(link_in),
+                                        std::move(fan_out), std::move(fan_in), std::move(sink_out), std::move(sink_in));
                                     std::move(producers).expect_empty("the fan has one producer");
-                                    return run_stages(std::move(start_in), std::move(link_out), std::move(link_in),
-                                                      std::move(fan_out), std::move(fan_in), std::move(sink_out),
-                                                      std::move(sink_in));
+                                    return failures;
                                 });
                         });
                 });
