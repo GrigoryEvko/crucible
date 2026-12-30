@@ -28,6 +28,7 @@
 #include <foundation/core/Checked.h>
 #include <foundation/core/ConstantTime.h>
 #include <foundation/core/BumpArena.h>
+#include <foundation/core/ByteWord.h>
 #include <foundation/core/CallRef.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/ChunkQueue.h>
@@ -521,6 +522,14 @@ using ::foundation::core::round_nonsaturating;
 using ::foundation::core::round_saturating;
 using ::foundation::core::StorageFloat;
 using ::foundation::core::StorageFloatOf;
+
+// The word of a run of 1 to 8 bytes in a stated order, and the store of its low bytes
+// (foundation/core/ByteWord.h).
+using ::foundation::core::ByteOrder;
+using ::foundation::core::RawByte;
+using ::foundation::core::read_word;
+using ::foundation::core::word_of_bytes_t;
+using ::foundation::core::write_low_bytes;
 
 using ::foundation::core::align_up;
 using ::foundation::core::bit_ceil;

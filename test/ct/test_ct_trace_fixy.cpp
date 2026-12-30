@@ -37,6 +37,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 #include <utility>
 
 namespace {
@@ -133,7 +134,11 @@ template <class T>
 [[nodiscard]] T value_at(TraceState const& state, std::size_t offset) noexcept {
     ::fixy::FixedArray<std::byte, sizeof(T)> image{};
     image.copy_window(0, bytes_at(state, offset, sizeof(T))).expect("the image holds the bytes of the value");
-    return ::fixy::bit_cast<T>(image);
+    if constexpr (std::is_integral_v<T>) {
+        return ::fixy::read_word<::fixy::ByteOrder::little>(image.view());
+    } else {
+        return ::fixy::bit_cast<T>(image);
+    }
 }
 
 // Each form names itself, the half of its secret and its body.
@@ -195,7 +200,7 @@ struct SignTag {
     static constexpr std::size_t half = 8;
     [[gnu::noinline]] static void call(TraceState& state) noexcept {
         auto [key, tag] = ::fixy::siphash::sign(key_of(state), bytes_at(state, 512, kMessageBytes));
-        state.result = ::fixy::bit_cast<std::uint64_t>(tag);
+        state.result = ::fixy::read_word<::fixy::ByteOrder::little>(tag.view());
     }
 };
 

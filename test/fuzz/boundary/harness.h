@@ -85,7 +85,7 @@ public:
             ::fixy::FixedArray<std::byte, sizeof(T)> image{};
             // A part holds at most sizeof(T) bytes, so the copy takes each of them.
             static_cast<void>(image.copy_prefix_at(Start::template constant<0>(), take_bytes(sizeof(T))));
-            return ::fixy::bit_cast<T>(image);
+            return ::fixy::bit_cast<T>(::fixy::read_word<::fixy::ByteOrder::little>(image.view()));
         }
     }
 

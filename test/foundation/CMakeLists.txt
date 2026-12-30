@@ -6633,6 +6633,25 @@ foundation_neg_compile_test(neg_core_scalar_bit_cast_enumeration
 foundation_neg_compile_test(neg_core_scalar_bit_cast_niche
   "no matching function for call to .bit_cast<NicheWord>\\(uint32_t\\)."
   "the expression .!has_checked_leaf_at\\(.*\\(\\^\\^ T\\) \\[with T = NicheWord\\]. evaluated to .false.")
+# read_word and write_low_bytes take a run whose count is in the type, from 1 to 8 bytes.  A
+# word does not come from a run of narrower elements by its bits, because the read waits for
+# each store that filled the run.
+foundation_test(test_core_byte_word)
+foundation_neg_compile_test(neg_core_read_word_of_a_dynamic_run
+  "error: use of deleted function .void foundation::core::read_word\\(.*T = const std::byte.*Count = 18446744073709551615"
+  "read_word takes a run of 1 to 8 bytes whose count is in the type: take window<N>\\(offset\\) of the View")
+foundation_neg_compile_test(neg_core_read_word_of_nine_bytes
+  "error: use of deleted function .void foundation::core::read_word\\(.*T = const std::byte.*Count = 9"
+  "read_word takes a run of 1 to 8 bytes whose count is in the type.*read each 8 bytes of a longer run by itself")
+foundation_neg_compile_test(neg_core_write_low_bytes_of_a_dynamic_run
+  "error: use of deleted function .void foundation::core::write_low_bytes\\("
+  "write_low_bytes takes a run of 1 to 8 bytes whose count is in the type: take_window<N>\\(run, offset\\)")
+foundation_neg_compile_test(neg_core_bit_cast_word_from_bytes
+  "error: use of deleted function .void foundation::core::bit_cast\\(.*To = long unsigned int"
+  "a word does not come from a run of narrower elements.*call read_word<ByteOrder::little>\\(run.view\\(\\)\\)")
+foundation_neg_compile_test(neg_core_decode_word_from_narrow_elements
+  "error: use of deleted function .void foundation::core::decode\\(.*To = long unsigned int"
+  "a word does not come from a run of narrower elements.*Join two wider elements with a shift")
 foundation_neg_compile_test(neg_core_enum_from_no_enumerator
   "no matching function for call to .enum_from<Strong>\\(int\\)."
   "the expression .has_enumerators\\(.*\\(\\^\\^ E\\) \\[with E = Strong\\]. evaluated to .false.")

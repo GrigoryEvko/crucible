@@ -53,6 +53,7 @@
 #include <foundation/Linear.h>
 #include <foundation/NoObject.h>
 #include <foundation/core/Array.h>
+#include <foundation/core/ByteWord.h>
 #include <foundation/core/Protocol.h>
 #include <foundation/core/Record.h>
 #include <foundation/core/Report.h>
@@ -393,10 +394,11 @@ class ReplayDoor final : ::foundation::NoObject<ReplayDoor> {
     [[nodiscard]] static ::foundation::core::Option<T> decode_image_(
         ::foundation::core::FixedArray<std::byte, detail::recording::payload_image_bytes<T>> const& bytes) noexcept {
         if constexpr (detail::recording::HasLeafImage<T>) {
+            auto const word = ::foundation::core::read_word<::foundation::core::ByteOrder::little>(bytes.view());
             if constexpr (std::is_same_v<T, bool>) {
-                if (::foundation::core::bit_cast<std::uint8_t>(bytes) > 1) return ::foundation::core::none;
+                if (word > 1) return ::foundation::core::none;
             }
-            return ::foundation::core::some(::foundation::core::bit_cast<T>(bytes));
+            return ::foundation::core::some(::foundation::core::bit_cast<T>(word));
         } else {
             return ::foundation::core::decode<T>(bytes.view()).ok();
         }

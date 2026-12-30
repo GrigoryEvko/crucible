@@ -77,7 +77,9 @@ template <std::size_t N>
     });
 }
 
-[[nodiscard]] std::uint64_t word_of(SipTag const& tag) noexcept { return ::fixy::bit_cast<std::uint64_t>(tag); }
+[[nodiscard]] std::uint64_t word_of(SipTag const& tag) noexcept {
+    return ::fixy::read_word<::fixy::ByteOrder::little>(tag.view());
+}
 
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[form-result-in-place]: a wrapper builds the result of a door in place, so no byte of the key goes through a register of the wrapper")
 

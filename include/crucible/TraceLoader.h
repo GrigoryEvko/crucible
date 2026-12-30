@@ -65,6 +65,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 #include <utility>
 
 #include <crucible/MerkleDag.h>
@@ -289,15 +290,20 @@ record_block_(::fixy::View<std::byte const, RecordBytes> record) noexcept {
     return record.template window_at<Offset, Bytes>();
 }
 
-// The field of the type Field at the offset Offset of a record.  The copy of
-// the bytes is the value, because the bytes and the platform are
-// little-endian.
+// The field of the type Field at the offset Offset of a record: an integer, or
+// the lanes of a list of them.  The bytes of the record and the platform are
+// little-endian, so the bits of the lanes are the value.
 template <class Field, std::size_t Offset, std::size_t RecordBytes>
     requires(Offset <= RecordBytes && sizeof(Field) <= RecordBytes - Offset)
 [[nodiscard]] inline Field read_record_field_(::fixy::View<std::byte const, RecordBytes> record) noexcept {
-    ::fixy::FixedArray<std::byte, sizeof(Field)> image{};
-    image.copy_from(record_block_<Offset, sizeof(Field)>(record));
-    return ::fixy::bit_cast<Field>(image);
+    ::fixy::View<std::byte const, sizeof(Field)> const bytes = record_block_<Offset, sizeof(Field)>(record);
+    if constexpr (std::is_integral_v<Field>) {
+        return ::fixy::bit_cast<Field>(::fixy::read_word<::fixy::ByteOrder::little>(bytes));
+    } else {
+        ::fixy::FixedArray<std::byte, sizeof(Field)> image{};
+        image.copy_from(bytes);
+        return ::fixy::bit_cast<Field>(image);
+    }
 }
 
 // The trace file, open for reading only, and its borrow.

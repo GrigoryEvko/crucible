@@ -23,9 +23,8 @@ template <auto Field, std::size_t Extent>
 [[nodiscard]] ::fixy::Option<typename decltype(Field)::value_type>
 decode_field(::fixy::View<std::byte const, Extent> bytes) noexcept {
     using Value = typename decltype(Field)::value_type;
-    ::fixy::FixedArray<std::byte, sizeof(Value)> word{};
-    word.copy_from(bytes.template window_at<Field.offset, sizeof(Value)>());
-    return ::fixy::decode<Value>(word);
+    return ::fixy::decode<Value>(
+        ::fixy::read_word<::fixy::ByteOrder::little>(bytes.template window_at<Field.offset, sizeof(Value)>()));
 }
 
 // The value of an integer field.  Each bit pattern of an integer is a value,

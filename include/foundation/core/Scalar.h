@@ -318,6 +318,24 @@ constexpr void visit_bases_([[maybe_unused]] T const& object, [[maybe_unused]] V
     return std::meta::remove_cv(std::meta::dealias(std::meta::remove_all_extents(type)));
 }
 
+// The size of one element when an object of the type is one run of elements: an array, or a
+// class whose only part with a byte is such a run, such as a FixedArray.  Each other type gives
+// 0.  Complexity: linear in the parts of each class on the way to the array.
+[[nodiscard]] consteval std::size_t run_element_bytes_(std::meta::info spelled) {
+    std::meta::info const type = std::meta::remove_cv(std::meta::dealias(spelled));
+    if (std::meta::is_array_type(type)) return std::meta::size_of(element_or_self_(type));
+    if (!std::meta::is_class_type(type) || !std::meta::is_complete_type(type)) return 0;
+    std::meta::info part{};
+    std::size_t count = member_count(type);
+    if (count == 1) part = member_type_at(type, 0);
+    for (std::size_t index = 0; index < base_count(type); ++index) {
+        if (is_empty_base_at(type, index)) continue;
+        part = base_type_at(type, index);
+        ++count;
+    }
+    return count == 1 ? run_element_bytes_(part) : 0;
+}
+
 // True when the bytes of a value of the type are the whole value: each leaf
 // is an integer, a floating value, a bool or an enumeration, or a vector or a
 // complex number of them, in an array or a class at each depth.  A part of type
@@ -716,6 +734,22 @@ concept DecodableFrom = std::is_object_v<To> && !std::is_array_v<To> && std::sam
                      && sizeof(To) == sizeof(From) && detail::is_plain_at(^^To) && detail::is_plain_at(^^From)
                      && detail::has_no_padding_bit_at(^^From) && (!HoldsSharedCell<To>) && (!HoldsSharedCell<From>);
 
+// A word that a copy would make from a run of narrower elements, such as a std::uint64_t from
+// eight bytes.  Code often fills such a run in parts, and the read of the word then waits until
+// each part is in the cache (the reason of foundation/core/ByteWord.h).  The type does not tell
+// who filled the run, so bit_cast and decode refuse each such pair, and read_word reads the
+// bytes in registers.
+template <class To, class From>
+concept WordFromNarrowRun = std::is_scalar_v<To> && (sizeof(To) > 1) && std::is_object_v<From>
+                         && detail::run_element_bytes_(^^From) != 0 && detail::run_element_bytes_(^^From) < sizeof(To);
+
+#define CRUCIBLE_NARROW_RUN_REFUSAL                                                                                                          \
+    "a word does not come from a run of narrower elements, because the read waits for each store that filled the "                           \
+    "run: call read_word<ByteOrder::little>(run.view()) of foundation/core/ByteWord.h for bytes of this host, a "                            \
+    "file or a cache, or read_word<ByteOrder::big> for bytes of a network.  Give that word to bit_cast for a "                               \
+    "float and to enum_from for an enumeration.  A run whose count only the run time knows gives a run of N bytes with window<N>(offset).  " \
+    "Join two wider elements with a shift"
+
 // A type of which each bit pattern of its bytes is a value: plain, with no
 // bool, no enumeration over bool, no closed enumeration and no part that
 // declares a niche.  An
@@ -778,7 +812,7 @@ template <class E, std::size_t Width, std::integral Word>
 // bool and each closed enumeration reads the bytes before a To exists.
 // Linear in the number of checked leaves of To.
 template <class To, class From>
-    requires DecodableFrom<To, From>
+    requires DecodableFrom<To, From> && (!WordFromNarrowRun<To, From>)
 [[nodiscard]] constexpr Option<To> decode(From const& source) noexcept {
     auto const image = __builtin_bit_cast(detail::ByteImage<sizeof(To)>, source);
     if constexpr (detail::has_checked_leaf_at(^^To)) {
@@ -797,7 +831,7 @@ template <class To, class From>
 // A To with the bits of source.  Each bit pattern is a value of a bit valid
 // To, so the copy has no check and no failure.
 template <class To, class From>
-    requires BitValid<To> && DecodableFrom<To, From>
+    requires BitValid<To> && DecodableFrom<To, From> && (!WordFromNarrowRun<To, From>)
 [[nodiscard]] constexpr To bit_cast(From const& source) noexcept {
     return __builtin_bit_cast(To, source);
 }
@@ -813,6 +847,14 @@ void decode(From const& source) = delete(CRUCIBLE_SHARED_CELL_REFUSAL);
 template <class To, class From>
     requires(!DecodableFrom<To, From>) && (HoldsSharedCell<To> || HoldsSharedCell<From>)
 void bit_cast(From const& source) = delete(CRUCIBLE_SHARED_CELL_REFUSAL);
+
+template <class To, class From>
+    requires DecodableFrom<To, From> && WordFromNarrowRun<To, From>
+void decode(From const& source) = delete(CRUCIBLE_NARROW_RUN_REFUSAL);
+
+template <class To, class From>
+    requires DecodableFrom<To, From> && WordFromNarrowRun<To, From>
+void bit_cast(From const& source) = delete(CRUCIBLE_NARROW_RUN_REFUSAL);
 
 // A class whose fields for_each_field gives, and whose bases for_each_base
 // gives: each field of the class and of its bases is public, or the class is

@@ -107,20 +107,6 @@ inline constexpr std::uint64_t xxh_prime64_4 = 9650029242287828579ULL;
 inline constexpr std::uint64_t xxh_prime64_5 = 2870177450012600261ULL;
 inline constexpr std::size_t xxh_stripe_bytes = 32;
 
-// The word whose little-endian image is the bytes of word.  The platform is
-// little-endian (foundation/Platform.h), so the copy of the bytes is the word.
-[[nodiscard, gnu::pure]] inline std::uint64_t load_le64(::fixy::View<std::byte const, 8> word) noexcept {
-    ::fixy::FixedArray<std::byte, 8> image{};
-    image.copy_from(word);
-    return ::fixy::bit_cast<std::uint64_t>(image);
-}
-
-[[nodiscard, gnu::pure]] inline std::uint32_t load_le32(::fixy::View<std::byte const, 4> word) noexcept {
-    ::fixy::FixedArray<std::byte, 4> image{};
-    image.copy_from(word);
-    return ::fixy::bit_cast<std::uint32_t>(image);
-}
-
 [[nodiscard, gnu::pure]] CRUCIBLE_HOT std::uint64_t round64(std::uint64_t acc, std::uint64_t lane) noexcept {
     acc += lane * xxh_prime64_2;
     acc = ::fixy::rotl(acc, 31);
@@ -171,7 +157,7 @@ template <std::size_t Word>
 [[nodiscard]] CRUCIBLE_HOT std::uint64_t tail_word(std::uint64_t hash, ::fixy::View<std::byte const> tail) noexcept {
     return tail.window<8>(Word * 8).match(
         [hash](::fixy::View<std::byte const, 8> word) noexcept {
-            std::uint64_t const mixed = hash ^ round64(0, load_le64(word));
+            std::uint64_t const mixed = hash ^ round64(0, ::fixy::read_word<::fixy::ByteOrder::little>(word));
             return ::fixy::rotl(mixed, 27) * xxh_prime64_1 + xxh_prime64_4;
         },
         [hash] noexcept { return hash; });
@@ -207,7 +193,8 @@ template <std::size_t Byte>
     ::fixy::View<std::byte const> const rest = tail.chunks<8>().rest();
     hash = rest.window<4>(0).match(
         [hash](::fixy::View<std::byte const, 4> half) noexcept {
-            std::uint64_t const mixed = hash ^ (static_cast<std::uint64_t>(load_le32(half)) * xxh_prime64_1);
+            std::uint64_t const word = ::fixy::read_word<::fixy::ByteOrder::little>(half);
+            std::uint64_t const mixed = hash ^ (word * xxh_prime64_1);
             return ::fixy::rotl(mixed, 23) * xxh_prime64_2 + xxh_prime64_3;
         },
         [hash] noexcept { return hash; });
