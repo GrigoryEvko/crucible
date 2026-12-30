@@ -36,6 +36,7 @@
 #include <foundation/ChannelBinding.h>
 #include <foundation/Lifetime.h>
 #include <foundation/Linear.h>
+#include <foundation/alloc/Demand.h>
 #include <foundation/alloc/Outbox.h>
 #include <foundation/contracts/Post.h>
 #include <foundation/contracts/Pre.h>
@@ -279,6 +280,29 @@ struct RunningPacking {
     PlanPacking packing;
     StreamPoint reset_point{};
     IterationDetector::ForwardOwner forward{};
+};
+
+// What each stage has in hand of the contents of its channels: the message that it received,
+// and the message that it made and did not push.  A stage keeps such a message only in its
+// class, so the slots of the class bound the messages outside of the channels (count_slots_of
+// of foundation/alloc/Demand.h).
+struct DrainHand {
+    ::fixy::Option<::fixy::Box<BgTraceBatch>> made{};
+};
+struct DetectHand {
+    ::fixy::Box<BgTraceBatch> batch;
+    ::fixy::Option<::fixy::Box<BgBuildWork>> made{};
+};
+struct BuildHand {
+    ::fixy::Box<BgBuildWork> work;
+    ::fixy::Option<::fixy::Box<BgGraphPublish>> made{};
+};
+// The publish stage can hold a second message: a receive in the check of a park, or in a turn
+// with a packing in hand.  Received is the result of a receive.
+template <class Received>
+struct PublishHand {
+    ::fixy::Option<Received> received{};
+    ::fixy::Option<Received> stashed{};
 };
 
 }  // namespace
@@ -596,6 +620,29 @@ private:
     static void MakeRegionFn(Input&& in, BgSinkProducerHandle&& out, MakeRegionCtx const& ctx);
 };
 
+// The rows are constants, so a type of a message that loses its bound stops the build here.
+::fixy::FixedArray<BackgroundThread::PartRow, 3> BackgroundThread::list_bounded_parts() noexcept {
+    using ::foundation::alloc::bound_part;
+    using ::foundation::alloc::PartBound;
+    using detail::bg_pipeline::BuildHand;
+    using detail::bg_pipeline::DetectHand;
+    using detail::bg_pipeline::DrainHand;
+    using detail::bg_pipeline::PublishHand;
+    static constexpr PartBound ring = bound_part<TraceRing>();
+    static constexpr PartBound batches = bound_part<Pipeline::TraceBatchChannel, DrainHand, DetectHand>();
+    static constexpr PartBound works = bound_part<Pipeline::BuildWorkChannel, DetectHand, BuildHand>();
+    // Each channel holds 64 messages, and the stage on each side of it has one more in hand.
+    static_assert(batches.contents.raw() == 66 && works.contents.raw() == 66);
+    // The publish stage can have two messages in hand (PublishHand).
+    using Published = ::fixy::Box<BgGraphPublish>;
+    static_assert(
+        ::foundation::alloc::count_slots_of<Published, PublishHand<::fixy::concurrent::Received<Published>>>().raw()
+        == 2);
+    return ::fixy::FixedArray<PartRow, 3>{PartRow{.part = MessagePart::trace_ring, .bound = ring},
+                                          PartRow{.part = MessagePart::trace_batches, .bound = batches},
+                                          PartRow{.part = MessagePart::build_works, .bound = works}};
+}
+
 namespace {
 
 // The callback of a BackgroundThread that its holder gives no callback.
@@ -751,6 +798,8 @@ void BackgroundThread::DetectState::drop_unclaimable_ops(DetectStage const& /*st
     total = ::fixy::saturating_sub(total, warmup);
 
     const uint32_t completed_len = ::fixy::saturating_sub(total, ops_past);
+    // The bound of a work (BgBuildWork::most_rows), one test for each iteration.
+    CRUCIBLE_FATAL_INVARIANT(completed_len <= BgBuildWork::most_rows.raw());
 
     ::fixy::Option<::fixy::Box<BgBuildWork>> built{::fixy::none};
     if (completed_len > 0) {
@@ -1070,8 +1119,9 @@ void BackgroundThread::Pipeline::DrainTraceRingFn(Input&& in, Output&& out, Pipe
     };
     // The end of the channel is a parameter, so the body captures no linear end.
     auto const push = [&ctx, alloc, can_spin](auto& output, TraceRing::OpColumns&& ops) noexcept {
-        detail::bg_pipeline::push_item(
-            ctx, output, ::fixy::mint_box<BgTraceBatch>(alloc, BgTraceBatch{.ops = std::move(ops)}), can_spin);
+        detail::bg_pipeline::DrainHand hand{
+            .made = ::fixy::some(::fixy::mint_box<BgTraceBatch>(alloc, BgTraceBatch{.ops = std::move(ops)}))};
+        detail::bg_pipeline::push_some(ctx, output, hand.made.take(), can_spin);
     };
     // The state of the wait between two pops.  An idle drain found no op and
     // no ask.  asks_taken is the count of the asks that the stage answered.
@@ -1179,28 +1229,29 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
     const auto detect_next = [&owner, &stage, &detect, &ctx, alloc, log, ring, can_spin](Input& input,
                                                                                          Output& sink) noexcept {
         CRUCIBLE_LET_ELSE(batch, detail::bg_pipeline::receive_for_stage(ctx, input, can_spin), StageStep::End);
+        detail::bg_pipeline::DetectHand hand{.batch = std::move(batch)};
+        using MadeWork = ::fixy::Option<::fixy::Box<BgBuildWork>>;
         // The iteration that the detector reports, with ops_past held ops after
         // it, goes to the build stage.
-        const auto push_iteration = [&stage, &ctx, alloc, can_spin](ResetCells& reset,
-                                                                    ::fixy::AtomicMonotonic<uint32_t>& iterations,
-                                                                    BoundarySources& sources, DetectState& state,
-                                                                    Output& output, uint32_t ops_past) noexcept {
+        const auto push_iteration = [&stage, &ctx, alloc,
+                                     can_spin](ResetCells& reset, ::fixy::AtomicMonotonic<uint32_t>& iterations,
+                                               BoundarySources& sources, DetectState& state, MadeWork& made,
+                                               Output& output, uint32_t ops_past) noexcept {
             (void)iterations.bump();
             sources.bump(state.detector.boundary_source());
-            detail::bg_pipeline::push_some(
-                ctx, output,
-                state.prepare_iteration_build_work(stage, alloc, reset.applied_by_detect_stage(stage), ops_past),
-                can_spin);
+            made = state.prepare_iteration_build_work(stage, alloc, reset.applied_by_detect_stage(stage), ops_past);
+            detail::bg_pipeline::push_some(ctx, output, made.take(), can_spin);
         };
         const auto detect_rows = [&stage, &push_iteration, alloc, log,
                                   ring](auto rows, ResetCells& reset, ::fixy::AtomicMonotonic<uint32_t>& iterations,
-                                        BoundarySources& sources, DetectState& state, Output& output) noexcept {
+                                        BoundarySources& sources, DetectState& state, MadeWork& made,
+                                        Output& output) noexcept {
             for (const auto row : rows.rows()) {
                 TraceRing::Entry const& entry = rows.at(::fixy::index<0>(), row);
                 MetaIndex const meta_start = rows.at(::fixy::index<1>(), row);
                 reset.apply_due(stage, state);
                 if (reset.give_due_marks(state.marks_read, state.stream_ops, state.detector, DueMarks::all))
-                    push_iteration(reset, iterations, sources, state, output, 0);
+                    push_iteration(reset, iterations, sources, state, made, output, 0);
                 // The exits at the point of a gap go first (IterationDetector::note_gap).
                 if (ring->has_gap_from(state.trace_cursor)) [[unlikely]]
                     state.detector.note_gap();
@@ -1214,7 +1265,7 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
                               rows.at(::fixy::index<3>(), row), rows.at(::fixy::index<4>(), row));
 
                 if (state.detector.check(alloc, entry.schema_hash, entry.shape_hash))
-                    push_iteration(reset, iterations, sources, state, output, IterationDetector::K);
+                    push_iteration(reset, iterations, sources, state, made, output, IterationDetector::K);
                 state.drop_unclaimable_ops(stage);
             }
             // The columns hold at most BATCH_SIZE rows, so the count fits 32
@@ -1222,12 +1273,12 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
             return static_cast<uint32_t>(rows.size());
         };
         const uint32_t op_count = ::foundation::core::with_view(
-            batch,
+            hand.batch,
             [&detect_rows](BgTraceBatch const& ops, ResetCells& reset, ::fixy::AtomicMonotonic<uint32_t>& iterations,
-                           BoundarySources& sources, DetectState& state, Output& output) noexcept {
-                return ::fixy::with_rows(ops.ops.view(), detect_rows, reset, iterations, sources, state, output);
+                           BoundarySources& sources, DetectState& state, MadeWork& made, Output& output) noexcept {
+                return ::fixy::with_rows(ops.ops.view(), detect_rows, reset, iterations, sources, state, made, output);
             },
-            owner.reset_, owner.iterations_completed, owner.boundary_sources, detect, sink);
+            owner.reset_, owner.iterations_completed, owner.boundary_sources, detect, hand.made, sink);
         // A reset at the end of the batch applies now, so the detector holds
         // no ops of the trace that diverged while it waits for the next op.  The
         // exit of a forward at the end of the batch applies too, so its region
@@ -1238,7 +1289,8 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
         const bool has_gap = ring->has_gap_from(detect.trace_cursor);
         owner.reset_.apply_due(stage, detect);
         if (owner.reset_.give_due_marks(detect.marks_read, detect.stream_ops, detect.detector, DueMarks::exits))
-            push_iteration(owner.reset_, owner.iterations_completed, owner.boundary_sources, detect, sink, 0);
+            push_iteration(owner.reset_, owner.iterations_completed, owner.boundary_sources, detect, hand.made, sink,
+                           0);
         if (has_gap) [[unlikely]]
             detect.detector.note_gap();
         // No later iteration can hold the ops of a forward that ended, or an op before a
@@ -1253,7 +1305,8 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
             .boundaries = detect.detector.boundaries_detected.get(),
             .period = detect.detector.confirmed ? DetectorPeriod::Confirmed : DetectorPeriod::Searching});
 
-        detail::bg_pipeline::push_item(ctx, sink, detect.make_commit_work(stage, alloc, op_count), can_spin);
+        hand.made = ::fixy::some(detect.make_commit_work(stage, alloc, op_count));
+        detail::bg_pipeline::push_some(ctx, sink, hand.made.take(), can_spin);
         return StageStep::Next;
     };
     while (detect_next(in, out) == StageStep::Next) {}
@@ -1277,14 +1330,16 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
     const bool can_spin = owner.can_stages_spin_.load_acquire();
     const auto build_next = [&owner, &build, &ctx, can_spin](Input& input, Output& sink) noexcept {
         CRUCIBLE_LET_ELSE(item, detail::bg_pipeline::receive_for_stage(ctx, input, can_spin), StageStep::End);
-        if (item->commit_only) {
+        detail::bg_pipeline::BuildHand hand{.work = std::move(item)};
+        if (hand.work->commit_only) {
             // Forward the marker downstream so total_processed advances
             // only after every preceding graph has been published.
             // Bumping here instead races the publish stage: the
             // foreground can see the counter catch up, dispatch, and find
             // no pending region, or an active region whose plan is still
             // being computed.
-            detail::bg_pipeline::push_item(ctx, sink, detail::bg_pipeline::forward_marker(std::move(item)), can_spin);
+            hand.made = ::fixy::some(detail::bg_pipeline::forward_marker(std::move(hand.work)));
+            detail::bg_pipeline::push_some(ctx, sink, hand.made.take(), can_spin);
             return StageStep::Next;
         }
 
@@ -1294,12 +1349,12 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
         // come while the build stage is mid-graph.  The commit markers carry
         // the floor of the metadata log, so a skipped work releases nothing
         // of its own.
-        if (item->reset_point != owner.requested_reset()) return StageStep::Next;
+        if (hand.work->reset_point != owner.requested_reset()) return StageStep::Next;
 
         // The columns and the tails of the ops, for which each chunk of the work ends.
         ::foundation::effects::Alloc const alloc = ctx.cap().alloc;
-        auto const [gathered, work] =
-            ::fixy::with_mut(std::move(item), [alloc](BgBuildWork& cut) noexcept { return cut.ops.gather(alloc); });
+        auto const [gathered, work] = ::fixy::with_mut(
+            std::move(hand.work), [alloc](BgBuildWork& cut) noexcept { return cut.ops.gather(alloc); });
 
         // One epoch of the build scratch covers this work item, with the slot
         // of the graph as its plan (TraceGraphPlan).  The graph
@@ -1320,29 +1375,28 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
         // hold that run.  The record path published each such record before
         // its op, and the publish stage releases a record only after the
         // build of its work.
-        ::fixy::Option<::fixy::Box<BgGraphPublish>> publish{::fixy::none};
         bool is_refused = false;
         BuildRefusal refused = BuildRefusal::MetaLogOverflow;
         TraceBuildState& build_state = build.trace;
         const MetaLogConsumerView meta_log = owner.meta_log_->owner_view();
-        build.scratch.arena.with_epoch<TraceGraphPlan>([&build_state, meta_log, alloc, &gathered, &work, &publish,
-                                                        &is_refused, &refused](TraceScratch::Epoch& epoch,
-                                                                               TraceGraphSlot graph_slot) noexcept {
-            BackgroundThread::build_trace_(build_state, meta_log, alloc, epoch, std::move(graph_slot),
-                                           gathered.ops.view(), gathered.tails.view().column(::fixy::index<0>()),
-                                           work->numerics)
-                .match(
-                    [&](BuiltTrace trace) noexcept {
-                        publish = ::fixy::some(
-                            ::fixy::mint_box<BgGraphPublish>(alloc, BgGraphPublish{.payload = std::move(trace.region),
-                                                                                   .reset_point = work->reset_point,
-                                                                                   .forward = work->forward}));
-                    },
-                    [&is_refused, &refused](BuildRefusal refusal) noexcept {
-                        is_refused = true;
-                        refused = refusal;
-                    });
-        });
+        build.scratch.arena.with_epoch<TraceGraphPlan>(
+            [&build_state, meta_log, alloc, &gathered, &work, &publish = hand.made, &is_refused,
+             &refused](TraceScratch::Epoch& epoch, TraceGraphSlot graph_slot) noexcept {
+                BackgroundThread::build_trace_(build_state, meta_log, alloc, epoch, std::move(graph_slot),
+                                               gathered.ops.view(), gathered.tails.view().column(::fixy::index<0>()),
+                                               work->numerics)
+                    .match(
+                        [&](BuiltTrace trace) noexcept {
+                            publish = ::fixy::some(::fixy::mint_box<BgGraphPublish>(
+                                alloc, BgGraphPublish{.payload = std::move(trace.region),
+                                                      .reset_point = work->reset_point,
+                                                      .forward = work->forward}));
+                        },
+                        [&is_refused, &refused](BuildRefusal refusal) noexcept {
+                            is_refused = true;
+                            refused = refusal;
+                        });
+            });
 
         // A built work counts in works_built, and a refused work counts in
         // the counter of its kind of refusal (works_refused).  A refused work
@@ -1353,7 +1407,7 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
         } else {
             (void)owner.works_built_.bump();
         }
-        detail::bg_pipeline::push_some(ctx, sink, std::move(publish), can_spin);
+        detail::bg_pipeline::push_some(ctx, sink, hand.made.take(), can_spin);
         return StageStep::Next;
     };
     // The light side of the park of the publish stage follows each turn that
@@ -1486,7 +1540,7 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
     // channel, and a turn with a packing in hand can take a region or the end.
     // The stage keeps it here, and the next turn with no packing handles it first.
     using Received = decltype(in.try_receive(ctx));
-    ::fixy::Option<Received> stashed{};
+    detail::bg_pipeline::PublishHand<Received> hand{};
     // The check of a park, after the stage stores parked and runs the heavy
     // side of the fence (fixy/concurrent/ParkWord.h): an item or the end of
     // the input, or a posted owner job.  The build stage notifies the word
@@ -1497,7 +1551,7 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
     // of the build stage.  The check gets the consumer end of the input and not
     // the input, which also names the owner, and the owner holds borrows
     // (ParkPart of fixy/concurrent/ParkWord.h).
-    auto const has_work = [&ctx, &stashed,
+    auto const has_work = [&ctx, &stashed = hand.stashed,
                            &mailbox = std::as_const(owner.owner_mailbox_)](decltype(in.inner_)& consumer) noexcept {
         Received received = consumer.try_receive(ctx);
         const bool is_item_or_end = !received.template is<::fixy::concurrent::RingEmpty>();
@@ -1511,12 +1565,13 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
         if (step == StageStep::Pack) {
             // A region or the end of the input that comes now stays in the stash.
             const bool goes_on =
-                detail::take_packing_turn(ctx, in, waiting, stashed, pack_on, release_records, count_ops);
+                detail::take_packing_turn(ctx, in, waiting, hand.stashed, pack_on, release_records, count_ops);
             step = goes_on ? StageStep::Pack : StageStep::Next;
         } else {
             // The receive wakes the build stage when that stage waits for room.
-            step = (stashed.is_some() ? stashed.take().expect("the stage kept a receive") : in.try_receive(ctx))
-                       .match(publish_message, park, end);
+            hand.received.fill(hand.stashed.is_some() ? hand.stashed.take().expect("the stage kept a receive")
+                                                      : in.try_receive(ctx));
+            step = hand.received.take().expect("the line above filled it").match(publish_message, park, end);
         }
         // Each message and each step of a packing ends a batch of the publish stage.
         detail::bg_pipeline::post_open_envelopes(ctx);

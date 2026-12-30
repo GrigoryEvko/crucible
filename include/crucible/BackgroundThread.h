@@ -44,6 +44,7 @@
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
 #include <foundation/algebra/lattices/AffinityLattice.h>
+#include <foundation/alloc/PlaceFacts.h>
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/DoorGates.h>
@@ -344,6 +345,15 @@ public:
     }
 
     [[nodiscard]] uint64_t size() const noexcept { return ops_.size(); }
+
+    // The most bytes of the heap of at most ops held ops (foundation/alloc/Demand.h).  Each op
+    // has at most one tail, and a tail has at most kScalarTailCapacity scalars.
+    [[nodiscard]] static consteval ::fixy::ByteCount most_heap_bytes(::fixy::ElementCount ops) noexcept {
+        const ::fixy::ElementCount scalars{::fixy::strict_mul(ops.raw(), std::size_t{kScalarTailCapacity})};
+        return ::fixy::ByteCount{
+            ::fixy::strict_add(::fixy::strict_add(Ops::most_heap_bytes(ops).raw(), Tails::most_heap_bytes(ops).raw()),
+                               Scalars::most_heap_bytes(scalars).raw())};
+    }
 
     // The position in the stream of records of the op at index, counted from the
     // oldest held op.  The index is below size().
@@ -847,11 +857,18 @@ private:
 // detect stage holds the Box of a batch as a const object, which lends no
 // writer, and reads the rows.
 struct BgTraceBatch {
+    // The most ops of one pop, which the drain stage asks for (BackgroundThread::BATCH_SIZE).
+    static constexpr ::fixy::ElementCount most_rows{std::size_t{4096}};
+
     TraceRing::OpColumns ops{};
 };
 
 // The work of one iteration, from the detect stage to the build stage.
 struct BgBuildWork {
+    // The most ops of one iteration.  The cut of the detect stage proves it
+    // (prepare_iteration_build_work).
+    static constexpr ::fixy::ElementCount most_rows{std::size_t{IterationDetector::MAX_PERIOD}};
+
     bool commit_only = false;
     uint32_t commit_count = 0;
     // The point of the last reset before the cut of this work.  Meaningless on
@@ -1702,6 +1719,27 @@ public:
     // diagnostics.
     [[nodiscard]] uint64_t works_built() const noexcept { return works_built_.get(); }
 
+    // A part of the pipeline that holds messages.
+    enum class MessagePart : uint8_t {
+        // The ops from the record path to the drain stage.
+        trace_ring = 0,
+        // The batches from the drain stage to the detect stage.
+        trace_batches = 1,
+        // The works from the detect stage to the build stage.
+        build_works = 2,
+    };
+    // The most messages of a part, and the most memory of them (bound_part of
+    // foundation/alloc/Demand.h).
+    struct PartRow {
+        MessagePart part = MessagePart::trace_ring;
+        ::foundation::alloc::PartBound bound{};
+    };
+    // The parts of the pipeline whose messages have a bound, in the order of the enumerators.
+    // The compiler makes each number from the types of the channel, of the message and of what
+    // the two stages have in hand.  The messages to the publish stage stand in no row, because
+    // the arena of a built region states no most bytes.
+    [[nodiscard]] static ::fixy::FixedArray<PartRow, 3> list_bounded_parts() noexcept;
+
 private:
     // The build stage is the one writer.
     ::fixy::AtomicMonotonic<uint64_t> works_built_ = ::fixy::mint_atomic_monotonic<uint64_t>(0);
@@ -2416,7 +2454,7 @@ private:
     };
 
 public:
-    static constexpr uint32_t BATCH_SIZE = 4096;
+    static constexpr uint32_t BATCH_SIZE{BgTraceBatch::most_rows.raw()};
 
     // The payloads below are plain data.  A stage reaches the thread it
     // serves through its input end (StageInput), so no payload points back

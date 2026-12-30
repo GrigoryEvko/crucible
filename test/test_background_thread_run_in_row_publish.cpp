@@ -129,10 +129,10 @@ enum class FirstRegion : uint8_t {
     published,
 };
 
-// Starts the pipeline of a thread whose region callback is the gate, and calls
-// the check with the gate, the rig, the thread and the Running handle.
+// Calls the check with the gate, the rig, a thread whose region callback is the gate, and the
+// Stopped handle of its pipeline.
 template <class Check>
-void run_gated(FirstRegion first, Check check) {
+void with_gated_thread(FirstRegion first, Check check) {
     Gate gate;
     gate.hold_next.store_release(first == FirstRegion::held);
     const BackgroundThread::RegionReadyCall on_ready =
@@ -141,9 +141,17 @@ void run_gated(FirstRegion first, Check check) {
     crucible::with_background_thread(eff::testing::test().alloc, rig.ring_side(), rig.log_side(),
                                      {.on_region_ready = ::fixy::some(::fixy::erase_brand(::fixy::to(on_ready)))},
                                      [&gate, &rig, &check](BackgroundThread const& bt, auto stopped) noexcept {
-                                         check(gate, rig, bt,
-                                               std::move(stopped).start(::fixy::InitLoadCtx{eff::testing::init()}));
+                                         check(gate, rig, bt, std::move(stopped));
                                      });
+}
+
+// Starts the pipeline of such a thread, and calls the check with the Running handle.
+template <class Check>
+void run_gated(FirstRegion first, Check check) {
+    with_gated_thread(
+        first, [&check](Gate& gate, crucible::test::TraceRig& rig, BackgroundThread const& bt, auto stopped) noexcept {
+            check(gate, rig, bt, std::move(stopped).start(::fixy::InitLoadCtx{eff::testing::init()}));
+        });
 }
 
 }  // namespace publish_rig
@@ -367,6 +375,70 @@ void test_mark_keeps_an_unapplied_restart() {
                                                               BackgroundThread const& bt, auto running) noexcept {
         check_mark_keeps_an_unapplied_restart(gate, rig, bt, std::move(running));
     });
+}
+
+// The works in flight at rest are the most works of the table of the pipeline.
+//
+// The ring holds the backlog before the start, so one batch carries it, and one commit
+// marker comes behind all works.  The held callback stops the publish stage.  Then the
+// channel to the publish stage fills, the build stage waits with a message in hand, the
+// channel to the build stage fills with works, and the detect stage waits with a work in
+// hand.  A work that is cut and not built is in flight, and the build stage still has the
+// work of its message in hand.  The table counts the slots of the classes of what each stage
+// has in hand (BackgroundThread::list_bounded_parts), so a stage that holds a work outside of
+// its class makes the two counts different.
+template <class Stopped>
+static void check_works_in_flight_match_their_bound(publish_rig::Gate& gate, crucible::test::TraceRig& rig,
+                                                    BackgroundThread const& bt, Stopped stopped) noexcept {
+    using namespace publish_rig;
+    static_assert(BACKLOG_ITERS * OPS_PER_ITER <= BackgroundThread::BATCH_SIZE);
+    push_family_a(rig, BACKLOG_ITERS);
+    auto running = std::move(stopped).start(::fixy::InitLoadCtx{eff::testing::init()});
+
+    auto const parts = BackgroundThread::list_bounded_parts();
+    const uint64_t most_works = parts.at(::fixy::index<2>()).bound.contents.raw();
+    // Rest: the callback has one region, the channel to the publish stage holds 64 messages, and
+    // the build stage has one more in hand.  A work counts as built before the push of its
+    // message, so the build stage then has a work in hand that counts as built.
+    while (bt.works_built() < 1 + 64 + 1 || bt.iterations_completed.get() - bt.works_built() + 1 < most_works) {
+        CRUCIBLE_SPIN_PAUSE;
+    }
+    // No stage can move now, so more looks give the same count.  A stage that holds a work outside
+    // of its class takes one more a moment later.
+    uint64_t at_rest = 0;
+    for (uint32_t look = 0; look < (1U << 20); ++look) {
+        at_rest = ::fixy::max(at_rest, bt.iterations_completed.get() - bt.works_built() + 1);
+        CRUCIBLE_SPIN_PAUSE;
+    }
+    gate.release.store_release(true);
+
+    // While the works drain, the read of the cut works comes first, so the difference is never
+    // too large.
+    uint64_t most_not_built = 0;
+    const uint64_t target = rig.ring_total_produced();
+    while (bt.total_processed.load_acquire() < target) {
+        const uint64_t cut = bt.iterations_completed.get();
+        most_not_built = ::fixy::max(most_not_built, ::fixy::saturating_sub(cut, bt.works_built()));
+        CRUCIBLE_SPIN_PAUSE;
+    }
+    static_cast<void>(std::move(running).stop());
+    CRUCIBLE_TEST_ASSERT(kTest, at_rest == most_works && "a stage holds a work outside of the class of its hand");
+    CRUCIBLE_TEST_ASSERT(kTest, most_not_built <= most_works && "more works are in flight than the table states");
+
+    ::fixy::report(::fixy::Sink::Out, "  works_in_flight_match_their_bound:         PASSED (works={})\n", at_rest);
+    for (BackgroundThread::PartRow const& row : parts.view()) {
+        ::fixy::report(::fixy::Sink::Out, "    {}: at most {} contents, {} bytes of the heap, {} bytes of own pages\n",
+                       ::fixy::enum_name_text(row.part), row.bound.contents.raw(), row.bound.memory.heap.raw(),
+                       row.bound.memory.own_pages.raw());
+    }
+}
+
+void test_works_in_flight_match_their_bound() {
+    publish_rig::with_gated_thread(
+        publish_rig::FirstRegion::held,
+        [](publish_rig::Gate& gate, crucible::test::TraceRig& rig, BackgroundThread const& bt, auto stopped) noexcept {
+            check_works_in_flight_match_their_bound(gate, rig, bt, std::move(stopped));
+        });
 }
 
 // The build stage builds no work of a backlog that a reset made stale.

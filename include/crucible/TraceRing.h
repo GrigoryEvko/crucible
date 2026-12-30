@@ -69,6 +69,7 @@
 #include <fixy/os/Pages.h>
 #include <foundation/Platform.h>
 #include <foundation/alloc/PageOwners.h>
+#include <foundation/alloc/PlaceFacts.h>
 #include <foundation/contracts/Decide.h>
 #include <foundation/contracts/Post.h>
 #include <foundation/contracts/Pre.h>
@@ -820,6 +821,19 @@ public:
     // The count of the entries that a full ring refused, from the start of
     // the ring.  A reset keeps it.
     [[nodiscard]] uint64_t drops() const noexcept { return drops_.get(); }
+
+    // The facts of the ring as a part that holds ops (foundation/alloc/PlaceFacts.h).  A
+    // content is one op: its entry, and its four values in the arrays beside the entries.
+    // A full ring refuses an op, and drops() counts it.  Each append publishes its op, and
+    // each drain gives its places back before it returns.
+    using value_type = Entry;
+    [[nodiscard]] static consteval ::foundation::alloc::PlaceFacts place_facts() noexcept {
+        return ::foundation::alloc::PlaceFacts{
+            .places = ::fixy::ElementCount{std::size_t{CAPACITY}},
+            .order = ::foundation::alloc::EndOrder::first_in_first_out,
+            .when_full = ::foundation::alloc::FullAnswer::refuses,
+        };
+    }
 
     // True when the recording refused an op just before the entry at the position.  The
     // answer is also true when the cell of the block of the position holds a later gap

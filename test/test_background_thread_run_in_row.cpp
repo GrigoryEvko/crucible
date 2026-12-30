@@ -423,6 +423,7 @@ int main() {
     test_reset_applies_at_its_point();
     test_mark_keeps_an_unapplied_restart();
     test_reset_skips_the_stale_backlog();
+    test_works_in_flight_match_their_bound();
     test_published_regions_keep_their_hashes();
     test_long_run_keeps_its_scratch();
     test_overflow_build_leaves_tail();

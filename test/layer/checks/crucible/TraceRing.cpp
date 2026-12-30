@@ -113,4 +113,13 @@ static_assert(!ParksUntil<StopThatKeeps> && !ParksUntil<StopWithAView> && ParksU
     return TraceRing::park_consumer(consumer, ctx, bound, [seen]() noexcept { return seen.size() == 0; });
 }
 
+// The ring as a part that holds ops: a full ring refuses an op and counts it, and no side holds
+// anything back between two calls.
+static_assert(::foundation::alloc::StatesPlaces<TraceRing>);
+static_assert(TraceRing::place_facts().places.raw() == TraceRing::CAPACITY
+              && TraceRing::place_facts().order == ::foundation::alloc::EndOrder::first_in_first_out
+              && TraceRing::place_facts().when_full == ::foundation::alloc::FullAnswer::refuses
+              && TraceRing::place_facts().held_by_starter.raw() == 0
+              && TraceRing::place_facts().held_by_ender.raw() == 0);
+
 }  // namespace crucible
