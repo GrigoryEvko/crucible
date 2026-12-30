@@ -438,7 +438,7 @@ public:
     // pool of this session.  While the root is out, the pool lends no share,
     // so no reader loads: the writer can reset the value with no read at the
     // same time.  deposit_reader_root gives the lease back, and the pool lends
-    // again.  These are the doors of the producer root of a merge channel of
+    // again.  These are the doors of the producer root of a pool channel of
     // fixy/concurrent/PermissionedChannel.h, for the pooled side of this
     // session.
     //

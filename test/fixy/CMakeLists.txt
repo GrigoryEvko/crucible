@@ -6655,7 +6655,7 @@ fixy_neg_compile_test(neg_channel_item_of_an_open_answer
   "use of deleted function .constexpr foundation::core::Option<T> fixy::concurrent::item_before_the_end\\("
   "no value would mean an empty ring and also the end of the stream")
 fixy_neg_compile_test(neg_channel_batch_push_of_a_temporary
-  "cannot bind non-const lvalue reference of type .foundation::core::View<const long unsigned int>&. to an rvalue of type"
+  "cannot bind non-const lvalue reference of type .foundation::core::View<const long unsigned int[^>]*>&. to an rvalue of type"
   "neg_channel_batch_push_of_a_temporary\\.cpp")
 # The body of a batch receive reads the cells of the ring in place.  It stores
 # no borrow of them, it reaches no consumer end and no erased object, and a ring

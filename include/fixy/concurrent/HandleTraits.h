@@ -538,7 +538,7 @@ template <class Body>
 concept LendGivesBodyBack =
     !::foundation::linear::HoldsNoLinearValue<Body> && ::foundation::core::HoldsNoBorrow<std::remove_cvref_t<Body>>;
 
-// A body of a lend door, such as the producer door of a merge channel (the
+// A body of a lend door, such as the producer door of a pool channel (the
 // lends).  The lend fails while the root of the end is out of the pool, and
 // then the door calls no body.  A body that holds a linear value and no
 // borrow comes back to the caller (LendGivesBodyBack).  Each other body ends

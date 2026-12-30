@@ -100,6 +100,7 @@
 #include <fixy/concurrent/ChannelEnd.h>
 #include <fixy/concurrent/EventCount.h>
 #include <fixy/concurrent/LaneRing.h>
+#include <fixy/concurrent/MergeRing.h>
 #include <fixy/concurrent/PermissionedChannel.h>
 #include <fixy/concurrent/SlotScope.h>
 #include <fixy/concurrent/WorkingSet.h>

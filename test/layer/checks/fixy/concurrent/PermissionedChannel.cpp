@@ -3,6 +3,7 @@
 #include <fixy/concurrent/PermissionedChannel.h>
 
 #include <fixy/concurrent/HandleTraits.h>
+#include <fixy/concurrent/MergeRing.h>
 
 namespace fixy::concurrent {
 
@@ -28,10 +29,9 @@ static_assert(!NamesAChannelOf<PermissionedChannel, ChannelForm::wire, WitnessTa
 static_assert(!NamesAChannelOf<PermissionedChannel, ChannelForm::pool, WitnessTag, ::foundation::brand::DefaultBrand>);
 static_assert(!NamesAChannelOf<PermissionedChannel, ChannelForm::wire, WitnessTag, int>);
 
-// The lanes form and the merge form name the count of their lanes after the
-// brand, and only they name a count.  The count of a merge bounds its live
-// producer handles, so it has no default.  A merge on the erased brand names
-// no type, as a wire does not.
+// The lanes form names the count of its lanes after the brand, and only it
+// names a count.  The merge form is no form of this class, so it names no type
+// with a count or with none.
 template <ChannelForm Form, typename Brand, LaneCount... Lanes>
 concept NamesACountedChannelOn = requires { typename PermissionedChannel<Form, int, 8, WitnessTag, Brand, Lanes...>; };
 template <ChannelForm Form, LaneCount... Lanes>
@@ -40,12 +40,10 @@ static_assert(NamesALanesChannelOf<ChannelForm::lanes, LaneCount{3}>);
 static_assert(!NamesALanesChannelOf<ChannelForm::lanes>);
 static_assert(!NamesALanesChannelOf<ChannelForm::wire, LaneCount{1}>);
 static_assert(!NamesALanesChannelOf<ChannelForm::pool, LaneCount{2}>);
-static_assert(NamesALanesChannelOf<ChannelForm::merge, LaneCount{2}>);
-static_assert(!NamesALanesChannelOf<ChannelForm::merge>);
-static_assert(!NamesACountedChannelOn<ChannelForm::merge, ::foundation::brand::DefaultBrand, LaneCount{2}>);
+static_assert(!NamesALanesChannelOf<ChannelForm::merge> && !NamesALanesChannelOf<ChannelForm::merge, LaneCount{2}>);
+static_assert(!NamesACountedChannelOn<ChannelForm::lanes, ::foundation::brand::DefaultBrand, LaneCount{2}>);
 
 using Wire = PermissionedChannel<ChannelForm::wire, int, 8, WitnessTag, WitnessBrand>;
-using Merge = PermissionedChannel<ChannelForm::merge, int, 8, WitnessTag, WitnessBrand, LaneCount{2}>;
 using Lanes = PermissionedChannel<ChannelForm::lanes, int, 8, WitnessTag, WitnessBrand, LaneCount{3}>;
 using Pool = PermissionedChannel<ChannelForm::pool, int, 8, WitnessTag, WitnessBrand>;
 
@@ -57,7 +55,7 @@ using ::foundation::alloc::FullAnswer;
 using ::foundation::alloc::PlaceFacts;
 using ::foundation::alloc::SideCount;
 using ::foundation::alloc::StatesPlaces;
-static_assert(StatesPlaces<Wire> && StatesPlaces<Merge> && StatesPlaces<Lanes> && StatesPlaces<Pool>);
+static_assert(StatesPlaces<Wire> && StatesPlaces<Lanes> && StatesPlaces<Pool>);
 [[nodiscard]] consteval bool has_facts(PlaceFacts facts, std::size_t places, std::size_t held, SideCount starters,
                                        SideCount enders, EndOrder order) noexcept {
     return facts.places.raw() == places && facts.held_by_ender.raw() == held && facts.held_by_starter.raw() == 0
@@ -66,7 +64,6 @@ static_assert(StatesPlaces<Wire> && StatesPlaces<Merge> && StatesPlaces<Lanes> &
 }
 static_assert(has_facts(Wire::place_facts(), 8, Wire::ring_type::visit_bound, SideCount::one, SideCount::one,
                         EndOrder::first_in_first_out));
-static_assert(has_facts(Merge::place_facts(), 16, 1, SideCount::many, SideCount::one, EndOrder::first_in_first_out));
 static_assert(has_facts(Lanes::place_facts(), 24, 3, SideCount::many, SideCount::one, EndOrder::first_in_first_out));
 static_assert(has_facts(Pool::place_facts(), 8, 0, SideCount::many, SideCount::many, EndOrder::none));
 // The ring of a stream holds the items of one line more than its capacity.
@@ -77,7 +74,7 @@ static_assert(Stream::place_facts().places.raw() == Stream::ring_type::most_item
 
 // The pool form: a pool of shares on each side.  Its consumer end holds a
 // share of the consumer pool, so it is not linear, and it has no release door
-// and no wait.  Its pop takes the tag of Nondet, as the pop of a merge does.
+// and no wait.  Its pop takes the tag of Nondet.
 // It opens with the two roots, and no default constructor builds it.
 static_assert(
     std::is_same_v<channel_t<int, 8, ::foundation::permissions::Permission<Pool::whole_tag, WitnessBrand>>, Pool>);
@@ -90,9 +87,9 @@ static_assert(std::is_constructible_v<Pool, ::foundation::permissions::Permissio
                                       ::foundation::permissions::Permission<Pool::consumer_tag, WitnessBrand>&&>);
 template <typename End>
 concept HasRelease = requires(End&& end) { static_cast<End&&>(end).release(); };
-static_assert(HasRelease<Merge::ConsumerEnd> && !HasRelease<Pool::ConsumerEnd>);
-static_assert(PooledProducerChannel<Pool> && PooledProducerChannel<Merge> && !PooledProducerChannel<Wire>);
-static_assert(PooledConsumerChannel<Pool> && !PooledConsumerChannel<Merge>);
+static_assert(HasRelease<Lanes::ConsumerEnd> && !HasRelease<Pool::ConsumerEnd>);
+static_assert(PooledProducerChannel<Pool> && !PooledProducerChannel<Lanes> && !PooledProducerChannel<Wire>);
+static_assert(PooledConsumerChannel<Pool> && !PooledConsumerChannel<Lanes> && !PooledConsumerChannel<Wire>);
 
 // The alias reads the form, the tag and the brand off the root, and takes the
 // count of the lanes after it.  The tags hold the form, so the forms of one
@@ -101,13 +98,10 @@ static_assert(
     std::is_same_v<channel_t<int, 8, ::foundation::permissions::Permission<Wire::whole_tag, WitnessBrand>>, Wire>);
 static_assert(
     std::is_same_v<
-        channel_t<int, 8, ::foundation::permissions::Permission<Merge::whole_tag, WitnessBrand>, LaneCount{2}>, Merge>);
-static_assert(
-    std::is_same_v<
         channel_t<int, 8, ::foundation::permissions::Permission<Lanes::whole_tag, WitnessBrand>, LaneCount{3}>, Lanes>);
-static_assert(!std::is_same_v<Wire::producer_tag, Merge::producer_tag>);
-static_assert(!std::is_same_v<Merge::producer_tag, Lanes::producer_tag>);
-static_assert(Wire::channel_form == ChannelForm::wire && Merge::ConsumerEnd::channel_form == ChannelForm::merge);
+static_assert(!std::is_same_v<Wire::producer_tag, Pool::producer_tag>);
+static_assert(!std::is_same_v<Pool::producer_tag, Lanes::producer_tag>);
+static_assert(Wire::channel_form == ChannelForm::wire && Wire::ConsumerEnd::channel_form == ChannelForm::wire);
 static_assert(Lanes::channel_form == ChannelForm::lanes && Lanes::ProducerEnd::channel_form == ChannelForm::lanes);
 
 // A scope brand that the checks name.  No frame door gives a handle on it,
@@ -122,7 +116,7 @@ using CheckConsumer = ConsumerHandle<Channel, CheckScope>;
 // scope brands give two handle types.
 struct OtherScope {};
 static_assert(std::is_same_v<Wire::producer_handle<CheckScope>, CheckProducer<Wire>>);
-static_assert(std::is_same_v<Merge::consumer_handle<CheckScope>, CheckConsumer<Merge>>);
+static_assert(std::is_same_v<Pool::consumer_handle<CheckScope>, CheckConsumer<Pool>>);
 static_assert(!std::is_same_v<Wire::producer_handle<CheckScope>, Wire::producer_handle<OtherScope>>);
 static_assert(std::is_same_v<CheckProducer<Lanes>::scope_type, CheckScope>);
 
@@ -133,11 +127,10 @@ static_assert(!std::is_same_v<Wire, OtherWire>);
 static_assert(!std::is_same_v<Wire::ProducerEnd::channel_type, OtherWire::ConsumerEnd::channel_type>);
 // An assignment would drop the token of the target end or handle.
 static_assert(!std::is_move_assignable_v<Wire::ProducerEnd> && !std::is_move_assignable_v<Wire::ConsumerEnd>);
-static_assert(!std::is_move_assignable_v<Merge::ProducerEnd> && !std::is_move_assignable_v<Merge::ConsumerEnd>);
+static_assert(!std::is_move_assignable_v<Pool::ProducerEnd> && !std::is_move_assignable_v<Pool::ConsumerEnd>);
 static_assert(!std::is_move_assignable_v<Lanes::ProducerEnd> && !std::is_move_assignable_v<Lanes::ConsumerEnd>);
 static_assert(!std::is_move_assignable_v<CheckProducer<Wire>> && !std::is_move_assignable_v<CheckConsumer<Wire>>);
-static_assert(!std::is_copy_constructible_v<CheckProducer<Merge>>
-              && std::is_move_constructible_v<CheckProducer<Merge>>);
+static_assert(!std::is_copy_constructible_v<CheckProducer<Pool>> && std::is_move_constructible_v<CheckProducer<Pool>>);
 
 // No code outside the frame doors builds an end or a handle: the key of the
 // frame doors has no public constructor and does not copy, the constructor of
@@ -146,7 +139,7 @@ static_assert(!std::is_copy_constructible_v<CheckProducer<Merge>>
 static_assert(!std::is_default_constructible_v<ChannelFrameKey> && !std::is_copy_constructible_v<ChannelFrameKey>);
 static_assert(!std::is_trivially_copyable_v<ChannelFrameKey>);
 static_assert(!std::is_constructible_v<CheckProducer<Wire>, Wire::ProducerEnd&&>);
-static_assert(!std::is_constructible_v<CheckConsumer<Merge>, Merge::ConsumerEnd&&>);
+static_assert(!std::is_constructible_v<CheckConsumer<Pool>, Pool::ConsumerEnd&&>);
 static_assert(!std::is_constructible_v<Wire::ProducerEnd, Wire&,
                                        ::foundation::permissions::Permission<Wire::producer_tag, WitnessBrand>&&>);
 template <typename Channel>
@@ -156,69 +149,59 @@ concept OpensAnEndWithNoKey = requires(
 };
 static_assert(!OpensAnEndWithNoKey<Wire>);
 
-// The wire producer is linear, and the producer of a merge or of a lane ends
-// at the end of its scope, where its pool share goes back.  The producer of a
-// merge holds the lease of its lane, which is not linear, and its end gives
-// the lane back (fixy/concurrent/MergeRing.h).  Each handle has
+// The wire producer is linear, and the producer of a pool or of a lane ends
+// at the end of its scope, where its pool share goes back.  Each handle has
 // the linearity of its end, and it marks its own end, so the drop door ends
 // it (foundation/Linear.h).
 static_assert(::foundation::linear::is_linear_type(^^Wire::ProducerEnd));
-static_assert(!::foundation::linear::is_linear_type(^^Merge::ProducerEnd));
+static_assert(!::foundation::linear::is_linear_type(^^Pool::ProducerEnd));
 static_assert(!::foundation::linear::is_linear_type(^^Lanes::ProducerEnd));
-// The lease of the lane of a merge producer is affine: it does not copy, it
-// moves, and its destructor is its one release.  So it is not linear, and the
-// producer end that holds it stays not linear.
-using MergeLaneLease = Merge::ring_type::LaneLease;
-static_assert(!::foundation::linear::is_linear_type(^^MergeLaneLease) && !std::is_copy_constructible_v<MergeLaneLease>
-              && !std::is_copy_assignable_v<MergeLaneLease> && std::is_nothrow_move_constructible_v<MergeLaneLease>);
-static_assert(::foundation::linear::is_linear_type(^^Merge::ConsumerEnd));
 static_assert(::foundation::linear::is_linear_type(^^Lanes::ConsumerEnd));
 static_assert(::foundation::linear::is_linear_type(^^CheckProducer<Wire>));
-static_assert(!::foundation::linear::is_linear_type(^^CheckProducer<Merge>));
+static_assert(!::foundation::linear::is_linear_type(^^CheckProducer<Pool>));
 static_assert(::foundation::linear::is_linear_type(^^CheckConsumer<Lanes>));
 static_assert(::foundation::linear::DroppableLinear<CheckProducer<Wire>>);
-static_assert(::foundation::linear::DroppableLinear<CheckConsumer<Merge>>);
+static_assert(::foundation::linear::DroppableLinear<CheckConsumer<Lanes>>);
 
 // The token and the claim of an end take no byte.  An end of a wire is its
-// binding of one pointer and the position of its side.  The ring of a merge and
-// the ring of lanes keep the position of the consumer, so that end is one
-// pointer.  A merge producer holds its pool share beside the binding.  A handle
-// adds no byte to its end.
+// binding of one pointer and the position of its side.  The ring of lanes keeps
+// the position of the consumer, so that end is one pointer.  A producer of a
+// pool holds its pool share beside the binding.  A handle adds no byte to its
+// end.
 static_assert(sizeof(Wire::ProducerEnd) == sizeof(void*) + sizeof(Wire::ring_type::ProducerPosition));
 static_assert(sizeof(Wire::ConsumerEnd) == sizeof(void*) + sizeof(Wire::ring_type::ConsumerPosition));
-static_assert(sizeof(Merge::ConsumerEnd) == sizeof(void*));
 static_assert(sizeof(Lanes::ConsumerEnd) == sizeof(void*));
 static_assert(sizeof(CheckProducer<Wire>) == sizeof(Wire::ProducerEnd));
-static_assert(sizeof(CheckProducer<Merge>) == sizeof(Merge::ProducerEnd));
+static_assert(sizeof(CheckProducer<Pool>) == sizeof(Pool::ProducerEnd));
 static_assert(sizeof(CheckConsumer<Lanes>) == sizeof(Lanes::ConsumerEnd));
 
-// The pool of a merge is the one door of its producer root, and no default
-// constructor builds a merge channel with an empty pool.  A wire starts with
-// no handle.
+// The pool of a pooled form is the one door of its producer root, and no
+// default constructor builds such a channel with an empty pool.  A wire starts
+// with no handle.
 static_assert(std::is_default_constructible_v<Wire>);
-static_assert(!std::is_default_constructible_v<Merge>);
+static_assert(!std::is_default_constructible_v<Pool>);
 static_assert(!std::is_default_constructible_v<Lanes>);
 
 // Each end and each handle is the pole of its role, with one pop and one
-// push.  The pop of a merge takes the tag of Nondet, and the pop of a lanes
+// push.  The pop of a pool takes the tag of Nondet, and the pop of a lanes
 // channel takes none, because its order is a function of the items of its
 // lanes.
-static_assert(is_producer_handle_v<Wire::ProducerEnd> && is_producer_handle_v<Merge::ProducerEnd>);
+static_assert(is_producer_handle_v<Wire::ProducerEnd> && is_producer_handle_v<Pool::ProducerEnd>);
 static_assert(is_producer_handle_v<Lanes::ProducerEnd>);
 static_assert(is_consumer_handle_v<Wire::ConsumerEnd> && !is_merge_consumer_handle_v<Wire::ConsumerEnd>);
-static_assert(is_merge_consumer_handle_v<Merge::ConsumerEnd>);
+static_assert(is_merge_consumer_handle_v<Pool::ConsumerEnd>);
 static_assert(is_consumer_handle_v<Lanes::ConsumerEnd> && !is_merge_consumer_handle_v<Lanes::ConsumerEnd>);
-static_assert(std::is_same_v<producer_handle_value_t<Merge::ProducerEnd>, int>
+static_assert(std::is_same_v<producer_handle_value_t<Pool::ProducerEnd>, int>
               && std::is_same_v<consumer_handle_value_t<Wire::ConsumerEnd>, int>);
 static_assert(is_producer_handle_v<CheckProducer<Wire>> && is_producer_handle_v<CheckProducer<Lanes>>);
-static_assert(is_merge_consumer_handle_v<CheckConsumer<Merge>> && is_consumer_handle_v<CheckConsumer<Wire>>);
-static_assert(std::is_same_v<producer_handle_value_t<CheckProducer<Merge>>, int>);
+static_assert(is_merge_consumer_handle_v<CheckConsumer<Pool>> && is_consumer_handle_v<CheckConsumer<Wire>>);
+static_assert(std::is_same_v<producer_handle_value_t<CheckProducer<Pool>>, int>);
 static_assert(ProducerPoleOf<Wire::ProducerEnd, Wire> && ProducerPoleOf<CheckProducer<Wire>, Wire>);
-static_assert(ConsumerPoleOf<CheckConsumer<Merge>, Merge> && !ConsumerPoleOf<CheckProducer<Merge>, Merge>);
+static_assert(ConsumerPoleOf<CheckConsumer<Pool>, Pool> && !ConsumerPoleOf<CheckProducer<Pool>, Pool>);
 static_assert(FrameProducerHandleOf<CheckProducer<Wire>, Wire> && !FrameProducerHandleOf<Wire::ProducerEnd, Wire>);
 
 // The scoped access gives the ring to its body in each form.  A wire takes the
-// whole at the door of the channel.  The access of a merge and of a lanes
+// whole at the door of the channel.  The access of a pool and of a lanes
 // channel is a door of the lease of the producer root, which holds its
 // channel, with the consumer token: a whole would hold no identity of the
 // pool.  The access door of a pooled channel takes a closed proof that no
@@ -239,32 +222,32 @@ template <typename Channel>
 concept HasRootDoors = requires(Channel& channel, ::foundation::effects::cap::Nondet nondet) {
     channel.try_withdraw_producer_root(nondet);
 };
-static_assert(GivesRecombinedAccess<Wire> && !GivesRecombinedAccess<Merge> && !GivesRecombinedAccess<Lanes>);
-static_assert(GivesLeasedAccess<Merge> && GivesLeasedAccess<Lanes>);
-static_assert(HasRootDoors<Merge> && HasRootDoors<Lanes> && !HasRootDoors<Wire>);
+static_assert(GivesRecombinedAccess<Wire> && !GivesRecombinedAccess<Pool> && !GivesRecombinedAccess<Lanes>);
+static_assert(GivesLeasedAccess<Pool> && GivesLeasedAccess<Lanes>);
+static_assert(HasRootDoors<Pool> && HasRootDoors<Lanes> && !HasRootDoors<Wire>);
 static_assert(
     std::is_same_v<Wire::recombined_token, ::foundation::permissions::Permission<Wire::whole_tag, WitnessBrand>>);
-static_assert(std::is_same_v<Merge::recombined_token, Merge::UnmintedWhole>
+static_assert(std::is_same_v<Pool::recombined_token, Pool::UnmintedWhole>
               && std::is_same_v<Lanes::recombined_token, Lanes::UnmintedWhole>);
-static_assert(!std::is_default_constructible_v<Merge::UnmintedWhole>
-              && !std::is_copy_constructible_v<Merge::UnmintedWhole>);
+static_assert(!std::is_default_constructible_v<Pool::UnmintedWhole>
+              && !std::is_copy_constructible_v<Pool::UnmintedWhole>);
 
 // The lease is the one door of the producer root out of the pool: it is
 // linear, its deposit consumes it, it does not copy, and an assignment does
 // not end it.  Only the channel builds one.  It holds the lease of the pool
 // and a binding of its channel.  Its claim of a drain and its access take the
 // lease by reference, so no door takes a temporary lease.
-static_assert(::foundation::linear::is_linear_type(^^Merge::ProducerLease));
-static_assert(!std::is_copy_constructible_v<Merge::ProducerLease> && std::is_move_constructible_v<Merge::ProducerLease>
-              && !std::is_move_assignable_v<Merge::ProducerLease>);
-static_assert(!std::is_constructible_v<Merge::ProducerLease, Merge&,
-                                       ::foundation::permissions::ExclusiveLease<Merge::producer_tag, WitnessBrand>&&>);
-static_assert(sizeof(Merge::ProducerLease)
-              == sizeof(::foundation::permissions::ExclusiveLease<Merge::producer_tag, WitnessBrand>) + sizeof(void*));
+static_assert(::foundation::linear::is_linear_type(^^Pool::ProducerLease));
+static_assert(!std::is_copy_constructible_v<Pool::ProducerLease> && std::is_move_constructible_v<Pool::ProducerLease>
+              && !std::is_move_assignable_v<Pool::ProducerLease>);
+static_assert(!std::is_constructible_v<Pool::ProducerLease, Pool&,
+                                       ::foundation::permissions::ExclusiveLease<Pool::producer_tag, WitnessBrand>&&>);
+static_assert(sizeof(Pool::ProducerLease)
+              == sizeof(::foundation::permissions::ExclusiveLease<Pool::producer_tag, WitnessBrand>) + sizeof(void*));
 template <typename Channel>
 concept ClaimsDrainOfATemporaryLease =
     requires(typename Channel::ProducerLease&& lease) { std::move(lease).claim_drain(); };
-static_assert(!ClaimsDrainOfATemporaryLease<Merge>);
+static_assert(!ClaimsDrainOfATemporaryLease<Pool>);
 
 // A producer door that the arguments open, with a body that takes the handle.
 // The arguments come as their types say: an rvalue for a type with no
@@ -299,10 +282,10 @@ static_assert(std::is_same_v<lane_tokens_t<Lanes>,
 static_assert(
     !std::is_constructible_v<Lanes, ::foundation::permissions::Permission<Lanes::producer_tag, WitnessBrand>&&>);
 static_assert(
-    std::is_constructible_v<Merge, ::foundation::permissions::Permission<Merge::producer_tag, WitnessBrand>&&>);
+    !std::is_constructible_v<Pool, ::foundation::permissions::Permission<Pool::producer_tag, WitnessBrand>&&>);
 static_assert(!std::is_default_constructible_v<LanesBuildKey<Lanes>>
               && !std::is_copy_constructible_v<LanesBuildKey<Lanes>>);
-static_assert(LanesChannelOfParts<Lanes> && !LanesChannelOfParts<Merge> && !LanesChannelOfParts<Wire>);
+static_assert(LanesChannelOfParts<Lanes> && !LanesChannelOfParts<Pool> && !LanesChannelOfParts<Wire>);
 // The parts of the mint do not copy or move, and each part leaves through a
 // door that names the parts: the channel by reference, and the first set in
 // an Option.
@@ -317,24 +300,23 @@ static_assert(std::is_same_v<decltype(std::declval<LanesChannelParts<Lanes>&>().
 // tag finds no door.
 template <typename Channel>
 concept WithdrawsRootWithNoTag = requires(Channel& channel) { channel.try_withdraw_producer_root(); };
-static_assert(OpensAProducer<Merge&, Nondet> && !OpensAProducer<Merge&> && !OpensAProducer<Lanes&>);
-static_assert(!WithdrawsRootWithNoTag<Merge> && !WithdrawsRootWithNoTag<Lanes>);
+static_assert(OpensAProducer<Pool&, Nondet> && !OpensAProducer<Pool&> && !OpensAProducer<Lanes&>);
+static_assert(!WithdrawsRootWithNoTag<Pool> && !WithdrawsRootWithNoTag<Lanes>);
 
-// A push of the recombined access of a merge claims a lane for the push, and
-// the claim reads the schedule, so the push takes the tag of Nondet.  A
-// producer of a merge names the lane that its claim took.
+// A push of the recombined access of a wire and of a pool names no lane, and a
+// push of a lanes channel names one.  Only a producer of a lanes channel names
+// its lane.
 template <typename Channel>
-concept PushesInAccessWithNoTag =
-    requires(typename Channel::RecombinedRing& ring, int const& item) { ring.try_push(item); };
+concept PushesInAccess = requires(typename Channel::RecombinedRing& ring, int const& item) { ring.try_push(item); };
 template <typename Channel>
-concept PushesInAccessWithTag =
-    requires(typename Channel::RecombinedRing& ring, Nondet nondet, int const& item) { ring.try_push(nondet, item); };
+concept PushesInALane = requires(typename Channel::RecombinedRing& ring, typename Channel::lane_index lane,
+                                 int const& item) { ring.try_push(lane, item); };
 template <typename End>
 concept NamesItsLane = requires(End const& end) { end.lane(); };
-static_assert(PushesInAccessWithTag<Merge> && !PushesInAccessWithNoTag<Merge>);
-static_assert(PushesInAccessWithNoTag<Wire> && !PushesInAccessWithTag<Wire>);
-static_assert(NamesItsLane<Merge::ProducerEnd> && NamesItsLane<Lanes::ProducerEnd> && !NamesItsLane<Wire::ProducerEnd>);
-static_assert(std::is_same_v<decltype(std::declval<Merge::ProducerEnd const&>().lane()), Merge::lane_index>);
+static_assert(PushesInAccess<Wire> && PushesInAccess<Pool> && !PushesInAccess<Lanes>);
+static_assert(PushesInALane<Lanes> && !PushesInALane<Wire> && !PushesInALane<Pool>);
+static_assert(NamesItsLane<Lanes::ProducerEnd> && !NamesItsLane<Pool::ProducerEnd> && !NamesItsLane<Wire::ProducerEnd>);
+static_assert(std::is_same_v<decltype(std::declval<Lanes::ProducerEnd const&>().lane()), Lanes::lane_index>);
 
 // The claim of a drain of a pooled form is a door of the lease of the
 // producer root, which proves that no producer handle lives.  A wire claims
@@ -354,7 +336,7 @@ concept ClaimsRootAtRest = requires(Channel& channel) { channel.claim_producer_r
 // holds a linear value by value finds no door.  The gate is a constraint and
 // no deleted twin: the door check of foundation/Transfer.h finds no
 // specialization of a deleted member template for its probe body, and
-// Synchronized<Wire>, <Merge> and <Lanes> hold below.  The drain of a ring of
+// Synchronized<Wire>, <Pool> and <Lanes> hold below.  The drain of a ring of
 // lanes has the same gate.
 struct PlainDrop {
     void operator()(int /*item*/) const noexcept {}
@@ -507,8 +489,8 @@ concept LendsProducerWith = requires(Channel& channel, ::foundation::effects::ca
 };
 static_assert(HandleLendFrameBody<PlainDrop> && HandleLendFrameBody<LendBodyWithToken>);
 static_assert(!HandleLendFrameBody<LendBodyWithOptionalToken>);
-static_assert(LendsProducerWith<Merge, LendBodyWithToken> && LendsProducerWith<Merge, LendBodyWithOptionalToken>
-              && !LendsProducerWith<Merge, BorrowingLendBodyWithOptionalToken>);
+static_assert(LendsProducerWith<Pool, LendBodyWithToken> && LendsProducerWith<Pool, LendBodyWithOptionalToken>
+              && !LendsProducerWith<Pool, BorrowingLendBodyWithOptionalToken>);
 static_assert(
     std::same_as<detail::lend_result_t<LendBodyWithOptionalToken, void>,
                  ::foundation::core::Result<::foundation::core::Unit, RefusedLend<LendBodyWithOptionalToken>>>);
@@ -529,19 +511,19 @@ struct ReturnsAClosureOfTheHandle {
         return [held = static_cast<decltype(producer)&&>(producer)]() mutable noexcept { return held.try_push(7); };
     }
 };
-static_assert(!LendsProducerWith<Merge, ReturnsTheHandle> && !LendsProducerWith<Merge, ReturnsAClosureOfTheHandle>);
-static_assert(!::foundation::core::FrameResult<CheckProducer<Merge>, CheckScope>);
+static_assert(!LendsProducerWith<Pool, ReturnsTheHandle> && !LendsProducerWith<Pool, ReturnsAClosureOfTheHandle>);
+static_assert(!::foundation::core::FrameResult<CheckProducer<Pool>, CheckScope>);
 
-static_assert(ClaimsDrainWithNoRoot<Wire> && !ClaimsDrainWithNoRoot<Merge> && !ClaimsDrainWithNoRoot<Lanes>);
-static_assert(ClaimsDrainWithLease<Merge> && ClaimsDrainWithLease<Lanes>);
-static_assert(!ClaimsDrainOfTheChannelWithALease<Merge> && !ClaimsDrainOfTheChannelWithALease<Lanes>);
-static_assert(!ClaimsRootAtRest<Wire> && ClaimsRootAtRest<Merge> && ClaimsRootAtRest<Lanes>);
+static_assert(ClaimsDrainWithNoRoot<Wire> && !ClaimsDrainWithNoRoot<Pool> && !ClaimsDrainWithNoRoot<Lanes>);
+static_assert(ClaimsDrainWithLease<Pool> && ClaimsDrainWithLease<Lanes>);
+static_assert(!ClaimsDrainOfTheChannelWithALease<Pool> && !ClaimsDrainOfTheChannelWithALease<Lanes>);
+static_assert(!ClaimsRootAtRest<Wire> && ClaimsRootAtRest<Pool> && ClaimsRootAtRest<Lanes>);
 
 // Each end and each handle states the capacity of its channel, so a check of
-// the waits reads it from the type of the handle.  A lanes channel and a merge
-// hold the capacity of each lane times the count of their lanes.
+// the waits reads it from the type of the handle.  A lanes channel holds the
+// capacity of each lane times the count of its lanes.
 static_assert(Wire::ProducerEnd::channel_capacity == 8 && Wire::ConsumerEnd::channel_capacity == 8);
-static_assert(Merge::ProducerEnd::channel_capacity == 16 && Merge::ConsumerEnd::channel_capacity == 16);
+static_assert(Pool::ProducerEnd::channel_capacity == 8 && Pool::ConsumerEnd::channel_capacity == 8);
 static_assert(Lanes::ProducerEnd::channel_capacity == 24 && Lanes::ConsumerEnd::channel_capacity == 24);
 static_assert(CheckProducer<Lanes>::channel_capacity == 24 && CheckConsumer<Wire>::channel_capacity == 8);
 using WideWire = PermissionedChannel<ChannelForm::wire, int, 64, WitnessTag, OtherBrand>;
@@ -552,16 +534,16 @@ static_assert(WideWire::ProducerEnd::channel_capacity == WideWire::channel_capac
 // handle moves to another thread, also beside its sender, as the value of a
 // body or a stage.  A handle borrows its channel, which can end before a pop
 // on another thread, so a handle is no value of a channel.
-static_assert(::foundation::transfer::Synchronized<Wire> && ::foundation::transfer::Synchronized<Merge>
+static_assert(::foundation::transfer::Synchronized<Wire> && ::foundation::transfer::Synchronized<Pool>
               && ::foundation::transfer::Synchronized<Lanes>);
-static_assert(::foundation::transfer::Sendable<Merge::ProducerEnd>
-              && ::foundation::transfer::SendableBeside<Merge::ProducerEnd>
-              && !::foundation::transfer::SendableOwned<Merge::ProducerEnd>);
+static_assert(::foundation::transfer::Sendable<Pool::ProducerEnd>
+              && ::foundation::transfer::SendableBeside<Pool::ProducerEnd>
+              && !::foundation::transfer::SendableOwned<Pool::ProducerEnd>);
 static_assert(::foundation::transfer::Sendable<Wire::ConsumerEnd>
               && !::foundation::transfer::SendableOwned<Wire::ConsumerEnd>);
-static_assert(::foundation::transfer::Sendable<CheckProducer<Merge>>
-              && ::foundation::transfer::SendableBeside<CheckProducer<Merge>>
-              && !::foundation::transfer::SendableOwned<CheckProducer<Merge>>);
+static_assert(::foundation::transfer::Sendable<CheckProducer<Pool>>
+              && ::foundation::transfer::SendableBeside<CheckProducer<Pool>>
+              && !::foundation::transfer::SendableOwned<CheckProducer<Pool>>);
 static_assert(::foundation::transfer::Sendable<CheckConsumer<Wire>>
               && !::foundation::transfer::SendableOwned<CheckConsumer<Wire>>);
 

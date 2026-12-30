@@ -165,6 +165,7 @@
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
 #include <foundation/algebra/Graded.h>
+#include <foundation/alloc/PlaceFacts.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/AtomicBitSet.h>
 #include <foundation/core/Choice.h>
@@ -664,6 +665,24 @@ public:
     static constexpr ChannelForm channel_form = ChannelForm::merge;
     // The items that the channel always has room for: one lane.
     static constexpr std::size_t channel_capacity = ring_type::channel_capacity;
+    // The facts of the channel as a part that holds items (foundation/alloc/PlaceFacts.h).  The
+    // mint opens at most Most lanes.  The consumer holds back the pops of a lane before the publish of
+    // its tail, and the items that a batch receive lends to its body.  A push that a full lane refuses
+    // leaves its item with the producer.
+    [[nodiscard]] static consteval ::foundation::alloc::PlaceFacts place_facts() noexcept {
+        using ::foundation::alloc::SideCount;
+        using ::foundation::core::ElementCount;
+        constexpr std::size_t held = ring_type::tail_interval - 1 + ring_type::visit_bound;
+        return ::foundation::alloc::PlaceFacts{
+            .places = ElementCount{channel_capacity * static_cast<std::size_t>(Most)},
+            .starters = Most == LaneCount{1} && !has_pool ? SideCount::one : SideCount::many,
+            .enders = SideCount::one,
+            .order = ::foundation::alloc::EndOrder::first_in_first_out,
+            .when_full = ::foundation::alloc::FullAnswer::refuses,
+            .held_by_ender = ElementCount{::foundation::core::min(held, channel_capacity)},
+        };
+    }
+    static constexpr ::foundation::alloc::NoLoss no_loss = ::foundation::alloc::NoLoss::starter_keeps_content;
 
     // The ends, and what the body of the mint gets after the channel.
     using lane_index = typename ring_type::lane_index;

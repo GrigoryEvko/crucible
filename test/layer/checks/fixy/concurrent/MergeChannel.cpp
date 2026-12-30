@@ -42,6 +42,21 @@ static_assert(ends_only_at_its_close<Producer> && ends_only_at_its_close<Consume
 // A producer has the size that the header gives: its channel, its lane and its position.
 static_assert(sizeof(Producer) == 32 && sizeof(Consumer) == 8);
 
+// The channel states its facts as a part that holds items: the cells of each lane that the mint
+// can open, many producers and one consumer.  The consumer holds back 15 pops before the publish of
+// a tail, and the 16 items of a visit.  A full lane refuses, and the producer keeps the item.
+using ::foundation::alloc::PlaceFacts;
+using ::foundation::alloc::SideCount;
+static_assert(::foundation::alloc::StatesPlaces<CheckChannel>);
+constexpr PlaceFacts kFacts = CheckChannel::place_facts();
+static_assert(kFacts.places.raw() == 64 * 8 && kFacts.held_by_ender.raw() == 15 + 16
+              && kFacts.held_by_starter.raw() == 0 && kFacts.kept_empty.raw() == 0);
+static_assert(kFacts.starters == SideCount::many && kFacts.enders == SideCount::one
+              && kFacts.order == ::foundation::alloc::EndOrder::first_in_first_out
+              && kFacts.when_full == ::foundation::alloc::FullAnswer::refuses);
+using LoneChannel = MergeOf<std::uint64_t, LaneCells{64}, LaneCount{1}>::channel<CheckBrand>;
+static_assert(LoneChannel::place_facts().starters == SideCount::one);
+
 // A pipeline reads the two poles of the channel, and the pop of the consumer is a merge.
 static_assert(is_producer_handle_v<Producer> && is_consumer_handle_v<Consumer> && is_merge_consumer_handle_v<Consumer>);
 static_assert(HandlesShareChannel<Producer, Consumer> && HandlesAgreeOnCapacity<Producer, Consumer>);

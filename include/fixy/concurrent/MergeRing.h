@@ -365,6 +365,8 @@ public:
     static constexpr std::size_t tail_interval = lane_capacity / 4 == 0 ? 1
                                                : lane_capacity / 4 > 64 ? 64
                                                                         : lane_capacity / 4;
+    // The most items that one visit in place lends (the room).
+    static constexpr std::size_t visit_bound = SpscRing<T, lane_capacity, Owner>::visit_bound;
 
     // The lease of one lane of one ring (the lanes).  It names the ring and
     // the lane, so its pushes reach only that lane of that ring.  Only a claim
