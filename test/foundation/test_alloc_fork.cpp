@@ -15,6 +15,9 @@
 //     counts it.
 //   - A purger of a child that reads a wiped canary makes no repair.  The next claim
 //     repairs, and the heap of its thread takes each block back.
+//   - A new thread of a child with no hook repairs first, so it seals the heap of the
+//     thread that forked.  That heap takes back each block that comes before its next
+//     tick, and it is no sealed orphan when its thread ends before the tick.
 
 #include <foundation/alloc/HeapState.h>
 #include <foundation/alloc/Layout.h>
@@ -28,8 +31,11 @@
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <fixy/os/ChunkPurger.h>
+#include <fixy/os/OwnedThread.h>
 #include <fixy/os/ThreadTasks.h>
+#include <foundation/Platform.h>
 #include <foundation/core/Array.h>
+#include <foundation/core/Atomic.h>
 #include <foundation/core/Fatal.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/Text.h>
@@ -206,6 +212,131 @@ void purger_of_a_child_repairs_nothing(TestRunnerCtx const& test) {
     pass(test, "  purger_of_a_child_repairs_nothing: PASSED\n");
 }
 
+// The gates of a child with no hook in which a new thread makes the first slow path.  Each start and each join of a
+// thread can enter the heap of its caller, and that repairs too.  So the new thread starts before the wipe of the
+// canary, and the thread that forked joins after the repair.
+constinit ::foundation::core::Atomic<std::uint32_t> is_canary_wiped{0};
+constinit ::foundation::core::Atomic<std::uint32_t> is_sealed{0};
+constinit ::foundation::core::Atomic<std::uint32_t> is_end_due{0};
+constinit ::foundation::core::Atomic<std::uint32_t> is_forked_thread_over{0};
+
+void wait_for(::foundation::core::Atomic<std::uint32_t> const& word) noexcept {
+    while (word.load_acquire() == 0)
+        CRUCIBLE_SPIN_PAUSE;
+}
+
+// The claim of the new thread after the wipe, which repairs and seals each heap of the child.
+[[nodiscard]] alloc::HeapState& claim_with_the_first_repair() noexcept {
+    wait_for(is_canary_wiped);
+    CRUCIBLE_FATAL_INVARIANT(alloc::alloc_root_.repairs() == 1);
+    alloc::HeapState& claimed = alloc::claim_thread_heap(grant_alloc());
+    CRUCIBLE_FATAL_INVARIANT(alloc::alloc_root_.repairs() == 2 && alloc::alloc_root_.live_heaps() == 1);
+    return claimed;
+}
+
+// Leaves the canary as a fork with no hook does, and waits until the new thread sealed the heap of the caller.
+void wipe_and_wait_for_the_seal() noexcept {
+    ::foundation::heap::RootTesting::wipe_canary(::foundation::effects::testing::test());
+    is_canary_wiped.store_release(1);
+    wait_for(is_sealed);
+}
+
+// A child with no hook in which a new thread makes the first slow path.  The new thread holds no heap, so its repair
+// seals the heap of the thread that forked.  Then it frees blocks of that heap.  The first tick of the forked thread
+// ends the seal, and its heap has each block back.
+void frees_into_the_sealed_heap_of_a_live_thread_come_home(TestRunnerCtx const& test) {
+    expect_dies(
+        test,
+        [] noexcept {
+            TestRunnerCtx const child{::foundation::effects::testing::test()};
+            constexpr std::size_t kBlocks = 1000;
+            using BlockIndex = ::foundation::core::Index<kBlocks>;
+            alloc::HeapState& own = alloc::claim_thread_heap(grant_alloc());
+            own.flush_bins();
+            std::size_t const taken_before = own.census().taken_slots().raw();
+            ::foundation::core::FixedArray<alloc::AddressWord, kBlocks> blocks{};
+            for (BlockIndex const index : ::foundation::core::IndexRange<kBlocks>{})
+                blocks.set(index,
+                           ::foundation::heap::RawHeap::allocate(::foundation::effects::testing::test(), own, kClass));
+            ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+            auto freeing = ::fixy::thread::mint_owned_thread(bg, ::fixy::thread::ThreadOptions{}, [blocks] noexcept {
+                               alloc::HeapState& other = claim_with_the_first_repair();
+                               for (alloc::AddressWord const block : blocks)
+                                   ::foundation::heap::RawHeap::release_any(::foundation::effects::testing::test(),
+                                                                            other, kClass, block);
+                               static_cast<void>(alloc::flush_thread_outbox(grant_alloc()));
+                               is_sealed.store_release(1);
+                               wait_for(is_end_due);
+                           }).expect("the host starts the thread of the test");
+            wipe_and_wait_for_the_seal();
+            CRUCIBLE_TEST_ASSERT(child, alloc::alloc_root_.repairs() == 2 && alloc::alloc_root_.dropped_blocks() == 0);
+            // Each refill of the bin is one slow path, and the takes go on until the tick counts this heap as held.
+            constexpr std::size_t kMostTakes = std::size_t{1} << 20;
+            std::size_t kept = 0;
+            for (; kept < kMostTakes && alloc::alloc_root_.live_heaps() == 1; ++kept)
+                static_cast<void>(
+                    ::foundation::heap::RawHeap::allocate(::foundation::effects::testing::test(), own, kClass));
+            CRUCIBLE_TEST_ASSERT(child, alloc::alloc_root_.live_heaps() == 2);
+            is_end_due.store_release(1);
+            std::move(freeing).join();
+            CRUCIBLE_TEST_ASSERT(child, alloc::alloc_root_.live_heaps() == 1);
+            own.flush_bins();
+            CRUCIBLE_TEST_ASSERT(child, own.census().taken_slots().raw() == taken_before + kept);
+            ::foundation::core::fatal("the sealed heap has each block back");
+        },
+        "the sealed heap has each block back");
+    pass(test, "  frees_into_the_sealed_heap_of_a_live_thread_come_home: PASSED\n");
+}
+
+// Takes a block on the calling thread, which another thread then frees.
+void free_on_another_thread(::fixy::thread::ThreadOptions const& one_cpu) noexcept {
+    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+    alloc::AddressWord const block = ::foundation::heap::RawHeap::allocate(
+        ::foundation::effects::testing::test(), alloc::claim_thread_heap(grant_alloc()), kClass);
+    ::fixy::thread::run_joined(bg, one_cpu, [block] noexcept {
+        ::foundation::heap::RawHeap::release_any(::foundation::effects::testing::test(),
+                                                 alloc::claim_thread_heap(grant_alloc()), kClass, block);
+        static_cast<void>(alloc::flush_thread_outbox(grant_alloc()));
+    }).expect("the host starts the thread that frees");
+}
+
+// A forked thread that ends before its first tick, after the repair of a new thread sealed its heap.  The detach ends
+// the seal, so the count of the held heaps is right, and the thread that adopts the heap gets its blocks back.
+void sealed_heap_of_an_ending_thread_is_no_sealed_orphan(TestRunnerCtx const& test) {
+    ::fixy::thread::ThreadOptions const one_cpu = options_on_this_cpu();
+    expect_dies(
+        test,
+        [one_cpu] noexcept {
+            TestRunnerCtx const child{::foundation::effects::testing::test()};
+            ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+            auto forked = ::fixy::thread::mint_owned_thread(bg, one_cpu, [one_cpu] noexcept {
+                              static_cast<void>(alloc::claim_thread_heap(grant_alloc()));
+                              ::fixy::BgLoadCtx const own_bg{::foundation::effects::testing::bg()};
+                              auto sealing = ::fixy::thread::mint_owned_thread(own_bg, one_cpu, [] noexcept {
+                                                 static_cast<void>(claim_with_the_first_repair());
+                                                 is_sealed.store_release(1);
+                                             }).expect("the host starts the thread that seals");
+                              wipe_and_wait_for_the_seal();
+                              std::move(sealing).join();
+                              CRUCIBLE_FATAL_INVARIANT(alloc::alloc_root_.live_heaps() == 0);
+                              is_forked_thread_over.store_release(1);
+                          }).expect("the host starts the thread that forked");
+            wait_for(is_forked_thread_over);
+            std::move(forked).join();
+            CRUCIBLE_TEST_ASSERT(child, alloc::alloc_root_.repairs() == 2 && alloc::alloc_root_.live_heaps() == 0);
+            std::uint32_t const claimed = alloc::alloc_root_.claimed_heaps();
+            ::fixy::thread::run_joined(bg, one_cpu, [one_cpu] noexcept {
+                free_on_another_thread(one_cpu);
+            }).expect("the host starts the thread that adopts");
+            // The two heaps of the last threads are the two orphans, so no claim took a fresh slot.
+            CRUCIBLE_TEST_ASSERT(child, alloc::alloc_root_.claimed_heaps() == claimed);
+            CRUCIBLE_TEST_ASSERT(child, alloc::alloc_root_.dropped_blocks() == 0);
+            ::foundation::core::fatal("the ended thread left a whole heap");
+        },
+        "the ended thread left a whole heap");
+    pass(test, "  sealed_heap_of_an_ending_thread_is_no_sealed_orphan: PASSED\n");
+}
+
 }  // namespace
 
 int main() {
@@ -215,6 +346,8 @@ int main() {
     wiped_canary_repairs_at_the_next_claim(test);
     free_into_a_sealed_heap_is_dropped(test);
     purger_of_a_child_repairs_nothing(test);
+    frees_into_the_sealed_heap_of_a_live_thread_come_home(test);
+    sealed_heap_of_an_ending_thread_is_no_sealed_orphan(test);
     pass(test, "test_alloc_fork: PASSED\n");
     return 0;
 }

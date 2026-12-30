@@ -241,6 +241,25 @@
 //   parent ends no call here.  The count of the repairs tells each heap that its box
 //   is one of the parent (the fork of foundation/alloc/RunBox.h).
 //
+//   Sealed heap of a live thread
+//     After a fork with no hook, a thread that the child started can make the
+//     first slow path of the child.  It holds no heap, so the repair keeps none,
+//     and it seals the heap of the thread that forked, although that thread lives.
+//     A child has no other thread of its parent.  So a thread that finds its own
+//     heap sealed is the one that forked, and it ends the seal: it resets its
+//     inbox, and then the root keeps the heap (keep_sealed_caller of
+//     src/foundation/alloc/Root.cpp).  The heap reads its seal at each tick and at
+//     its detach.  The detach repairs first, and a repair runs one time in each
+//     process, so no seal comes between that read and the push of the orphan.
+//     While the root keeps no heap, a free into a sealed heap goes onto the list of
+//     the returned blocks of the heap, which a fork leaves whole
+//     (foundation/alloc/ReturnedBlocks.h).  So no free of a block of the live
+//     thread is lost.  A free into the heap of a thread that the child lacks then
+//     writes 8 bytes into the block, which can copy its page, and dropped_blocks()
+//     does not count it.
+//     The look word tells such a heap nothing, because the live word after the
+//     repair can be the one that the heap saw before the fork.
+//
 //   The repair then drains the inbox of the kept heap.  A producer that the
 //   fork stopped between its exchange and its link leaves a link that no
 //   thread of the child stores, so the drain ends there for good.  The

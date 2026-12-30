@@ -177,11 +177,17 @@ struct RemoteDoor {
         envelope->origin = heap.self();
         ChunkOwner const owner = owner_of_key(slot.key);
         slot = OutboxSlot{};
-        if (is_sealed_heap_(owner)) [[unlikely]] {
+        GiveRoute const route = route_of_give_(owner);
+        if (route != GiveRoute::inbox) [[unlikely]] {
             // A repair after a fork sealed the owner, so no drain takes the
-            // envelope: its blocks are dropped and counted, and the envelope
-            // stays a spare of this heap.
-            count_dropped_blocks_(envelope->count);
+            // envelope, and it stays a spare of this heap.  Its blocks go onto the
+            // list of a heap whose thread can live, or they are dropped and
+            // counted.
+            if (route == GiveRoute::returned_blocks) {
+                push_run(owner, checked_class_of(*envelope), *envelope);
+            } else {
+                count_dropped_blocks_(envelope->count);
+            }
             keep_spare(heap, static_cast<EnvelopeLease&&>(envelope));
             return;
         }
@@ -221,11 +227,11 @@ struct RemoteDoor {
     }
 
     // Pushes one freed block with no envelope to the inbox of its owner (the full
-    // table of foundation/alloc/Envelope.h).  A block of a heap that a repair
-    // after a fork sealed is dropped and counted, as in post_slot.  Complexity: as
+    // table of foundation/alloc/Envelope.h).  A block of a heap whose thread is not
+    // in this process is dropped and counted, as in post_slot.  Complexity: as
     // the push of foundation/alloc/ReturnedBlocks.h.
     static void push_block(ChunkOwner owner, SizeClass size_class, AddressWord block) noexcept {
-        if (is_sealed_heap_(owner)) [[unlikely]] {
+        if (route_of_give_(owner) == GiveRoute::nowhere) [[unlikely]] {
             count_dropped_blocks_(EnvelopeWords{std::uint16_t{1}});
             return;
         }
@@ -330,7 +336,7 @@ struct RemoteDoor {
     // after a fork sealed takes no return, so the heap keeps the envelope.
     static void keep_or_return(HeapState& heap, EnvelopeLease envelope) noexcept {
         if (heap.spare_count_ < kKeptEnvelopes || envelope->origin == heap.self()
-            || is_sealed_heap_(envelope->origin)) {
+            || route_of_give_(envelope->origin) != GiveRoute::inbox) {
             keep_spare(heap, static_cast<EnvelopeLease&&>(envelope));
             return;
         }
@@ -411,6 +417,8 @@ void HeapState::flush_outbox() noexcept {
 }
 
 void HeapState::tick_(core::Option<SizeClass> active) noexcept {
+    // The drain of this tick then takes each block that came while the heap was sealed.
+    detail::keep_sealed_caller_();
     // The tick posts first, so the drain can keep the spares that the posts need
     // next.
     if (front_.open_envelopes_ != 0) flush_outbox();

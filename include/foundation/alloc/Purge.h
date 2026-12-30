@@ -103,9 +103,11 @@
 //
 //   The purger writes nothing into a heap, and it knows no heap.  So it leaves the
 //   repair of a child to the first slow path or claim of the child, and that repair
-//   tells the flip.  The epoch in the word has 30 bits.  A heap that makes no slow
-//   path for 2^30 flips can pass over one look, and its next tick reads the epoch of
-//   the source.
+//   tells the flip.  The epoch in the word has 30 bits, which wrap after 68 years at a
+//   decay of 2 s.  A heap that makes no slow path for a multiple of 2^30 flips passes
+//   over one look, and its next tick reads the epoch of the source.  So a wrap makes a
+//   give-back late, and it gives back no page that a thread uses: a purge takes a
+//   chunk with a swap of its entry and never reads this word.
 //
 // The programs of test/model/test_model_look.cpp search the functions of the
 // look beside a flip, a fork, a claim and the end of a thread.

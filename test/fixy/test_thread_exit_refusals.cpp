@@ -23,8 +23,12 @@
 //     task, and a start of one thread then works.
 //   - A refused record gives enomem.  The thread then runs its hooks first and calls its record last.
 //   - A thread with no heap gives a block back through each door of a release.  An address outside the window, and
-//     a release in a process whose allocator did not start, end the process with their text.  In a child of
-//     _Fork, the release drops the block of a heap whose thread is not in the child.
+//     a release in a process whose allocator did not start, end the process with their text.
+//   - A child of _Fork, which runs no fork hook, releases a block of a heap that the first repair sealed:
+//       - A thread that forked with a heap drops the block of a thread that the child lacks, and counts it.
+//       - A thread that forked with no heap cannot know whose heap lives.  Its release goes on with no count.
+//       - The new thread of a child repairs first, and it releases a block of the thread that forked.  That
+//         thread gets the block back at its next tick.
 //   - A foreign thread whose hooks the C library refuses keeps its slot, and the count tells it.  A later
 //     registration that succeeds covers the slot too.  A child of a fork gets the slot back.
 //   - The session watch follows such an ended thread only when it ended inside a wait.
@@ -47,6 +51,7 @@
 #include <foundation/ThreadSlot.h>
 #include <foundation/alloc/HeapState.h>
 #include <foundation/alloc/Layout.h>
+#include <foundation/alloc/Outbox.h>
 #include <foundation/alloc/Root.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Report.h>
@@ -301,16 +306,29 @@ void meet_a_cancel() noexcept {
     ::pthread_testcancel();
 }
 
-// Releases the block of the main thread in a child of _Fork, which runs no fork hook and does not have the main
-// thread.  True when the child counted the block as a dropped one.
-[[nodiscard]] bool drops_the_message_in_a_raw_child() noexcept {
+// Runs Check in a child of _Fork, which runs no fork hook and has only the calling thread.  Gives the answer of
+// Check, and false for a child that a signal ends.
+template <auto Check>
+[[nodiscard]] bool holds_in_a_raw_child() noexcept {
     ::pid_t const child = ::_Fork();
-    if (child == 0) {
-        release_the_message();
-        ::_exit(alloc::alloc_root_.dropped_blocks() == 1 ? 0 : 1);
-    }
+    if (child == 0) ::_exit(Check() ? 0 : 1);
     int status = 1;
     return child > 0 && ::waitpid(child, &status, 0) == child && status == 0;
+}
+
+// The calling thread holds a heap, and the message is a block of a thread that the child lacks.
+[[nodiscard]] bool drops_the_message() noexcept {
+    release_the_message();
+    static_cast<void>(alloc::flush_thread_outbox(alloc_of_test()));
+    return alloc::alloc_root_.dropped_blocks() == 1 && alloc::alloc_root_.live_heaps() == 1;
+}
+
+// The calling thread holds no heap, so the repair of its release keeps none.  Later the thread gets a heap.
+[[nodiscard]] bool releases_the_message_with_no_count() noexcept {
+    release_the_message();
+    bool const is_uncounted = alloc::alloc_root_.dropped_blocks() == 0 && alloc::alloc_root_.live_heaps() == 0;
+    refuse_calls(0, 0);
+    return is_uncounted && takes_a_block() && alloc::alloc_root_.live_heaps() == 1;
 }
 
 void take_the_key_after_the_base() noexcept {
@@ -628,17 +646,51 @@ void a_release_with_no_allocator_ends_the_process(TestRunnerCtx const& test) {
     pass(test, "  a_release_with_no_allocator_ends_the_process: PASSED\n");
 }
 
-void a_raw_child_drops_a_block_of_a_lost_heap(TestRunnerCtx const& test) {
+// The calling thread forked with a heap that holds the message.  A new thread with no heap makes the first slow path of
+// the child, so its repair seals that heap.  The first tick of the calling thread ends the seal, and its heap has the
+// message back.
+[[nodiscard]] bool gets_the_message_back() noexcept {
+    refuse_calls(0, kEachCall);
+    run_on_foreign_thread<&release_the_message>();
+    refuse_calls(0, 0);
+    if (alloc::alloc_root_.live_heaps() != 0 || alloc::alloc_root_.dropped_blocks() != 0) return false;
+    // Each refill of the bin is one slow path, and the takes go on until the tick counts this heap as held.
+    constexpr std::size_t kMostTakes = std::size_t{1} << 20;
+    std::size_t taken = 0;
+    for (; taken < kMostTakes && alloc::alloc_root_.live_heaps() == 0; ++taken)
+        static_cast<void>(::foundation::heap::RawHeap::allocate(::foundation::effects::testing::test(),
+                                                                alloc::current_heap(), kClassOfMessage));
+    return alloc::alloc_root_.live_heaps() == 1 && taken_slots_of_caller() == taken;
+}
+
+// The answer of a raw child of a foreign thread.
+constinit bool is_child_right = false;
+
+void a_raw_child_releases_a_block_of_a_sealed_heap(TestRunnerCtx const& test) {
     if constexpr (kHasSanitizer) {
         ::fixy::report(::fixy::Sink::Err, "[skipped] a sanitizer does not follow a child of _Fork\n");
         return;
     }
     in_a_child(test, [&test] noexcept {
-        static constinit bool is_dropped = false;
-        run_with_no_heap<[] noexcept { is_dropped = drops_the_message_in_a_raw_child(); }>();
-        CRUCIBLE_TEST_ASSERT(test, is_dropped);
+        take_the_message();
+        run_on_foreign_thread<[] noexcept {
+            static_cast<void>(alloc::thread_heap(alloc_of_test()));
+            is_child_right = holds_in_a_raw_child<&drops_the_message>();
+        }>();
+        CRUCIBLE_TEST_ASSERT(test, is_child_right);
     });
-    pass(test, "  a_raw_child_drops_a_block_of_a_lost_heap: PASSED\n");
+    in_a_child(test, [&test] noexcept {
+        run_with_no_heap<[] noexcept {
+            is_child_right = holds_in_a_raw_child<&releases_the_message_with_no_count>();
+        }>();
+        CRUCIBLE_TEST_ASSERT(test, is_child_right);
+    });
+    in_a_child(test, [&test] noexcept {
+        take_the_message();
+        CRUCIBLE_TEST_ASSERT(test, taken_slots_of_caller() == 1);
+        CRUCIBLE_TEST_ASSERT(test, holds_in_a_raw_child<&gets_the_message_back>());
+    });
+    pass(test, "  a_raw_child_releases_a_block_of_a_sealed_heap: PASSED\n");
 }
 
 // A foreign thread with three registrations, of which the C library refuses the first calls.  When it keeps the
@@ -777,7 +829,7 @@ int main() {
     a_join_returns_after_each_end_of_a_door_thread(test);
     a_start_at_the_limits_is_an_error(test);
     a_thread_with_no_heap_releases_through_each_door(test);
-    a_raw_child_drops_a_block_of_a_lost_heap(test);
+    a_raw_child_releases_a_block_of_a_sealed_heap(test);
     the_record_is_last_after_a_refusal(test);
     a_refused_slot_stays_held_and_counts(test);
     the_watch_follows_an_ended_thread_only_inside_a_wait(test);

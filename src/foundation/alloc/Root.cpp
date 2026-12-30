@@ -393,15 +393,32 @@ struct RootDoor {
         end_repair(word, root.host_source_.get()->purge_epoch());
     }
 
-    // True when the heap of the entry is sealed: its slot is below the seal
-    // of the last repair, and it is not the kept heap.  Complexity: two loads.
-    [[nodiscard]] static bool is_sealed(AllocRoot const& root, ChunkOwner owner) noexcept {
+    // Where a give to the heap of the entry goes.  A heap is sealed when its slot
+    // is below the seal of the last repair and it is not the kept heap.  With no
+    // kept heap, the thread that forked did not find its seal yet, and each sealed
+    // heap can be its own (the sealed heap of a live thread).  Complexity: two loads.
+    [[nodiscard]] static GiveRoute route_of_give(AllocRoot const& root, ChunkOwner owner) noexcept {
         std::uint32_t const sealed_below = root.sealed_below_.load_acquire();
         if (sealed_below == 0) [[likely]] {
-            return false;
+            return GiveRoute::inbox;
         }
-        if (owner == root.kept_heap_.load_acquire()) return false;
-        return slot_of_owner(owner) < sealed_below;
+        ChunkOwner const kept = root.kept_heap_.load_acquire();
+        if (owner == kept || slot_of_owner(owner) >= sealed_below) return GiveRoute::inbox;
+        return kept == ChunkOwner::none ? GiveRoute::returned_blocks : GiveRoute::nowhere;
+    }
+
+    // Ends the seal of the heap of the calling thread, when a repair of another
+    // thread sealed it (the sealed heap of a live thread).  The inbox starts again
+    // before the root keeps the heap, so no push meets the change.  Complexity: one
+    // load, and after a seal the drain of the inbox.
+    static void keep_sealed_caller(AllocRoot& root) noexcept {
+        HeapState& caller = current_heap();
+        if (is_sentinel(caller) || route_of_give(root, caller.self()) != GiveRoute::returned_blocks) [[likely]] {
+            return;
+        }
+        HeapStateDoor::reset_inbox_after_fork(caller);
+        static_cast<void>(root.live_heaps_.fetch_add_acq_rel(1));
+        root.kept_heap_.store_release(caller.self());
     }
 
     // Counts the blocks that a free into a sealed heap dropped.
@@ -533,6 +550,10 @@ struct RootDoor {
     static void detach(AllocRoot& root) noexcept {
         HeapState& heap = current_heap();
         if (is_sentinel(heap)) return;
+        // A sealed heap on an orphan stack would give its seal to the next thread.  A
+        // repair runs one time in each process, so no seal comes after these two calls.
+        repair(root);
+        keep_sealed_caller(root);
         HeapStateDoor::empty(heap, *root.host_source_.get());
         tls_heap_ = &sentinel_front_;
         HeapStateDoor::free_holder(heap);
@@ -808,7 +829,9 @@ void repair_after_fork_() noexcept {
     RootDoor::repair(root);
 }
 
-bool is_sealed_heap_(ChunkOwner owner) noexcept { return RootDoor::is_sealed(alloc_root_, owner); }
+GiveRoute route_of_give_(ChunkOwner owner) noexcept { return RootDoor::route_of_give(alloc_root_, owner); }
+
+void keep_sealed_caller_() noexcept { RootDoor::keep_sealed_caller(alloc_root_); }
 
 void count_dropped_blocks_(EnvelopeWords words) noexcept {
     RootDoor::count_dropped(alloc_root_, std::uint64_t{words.raw()});

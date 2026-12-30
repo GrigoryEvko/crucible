@@ -439,7 +439,7 @@ rule alloc-work
 - | work.take-instructions | 28 | fresh/192B/48MiB/1t | the measure of the landing gate
 - | work.take-instructions | 323 | fresh/192KiB/65472KiB/1t | the measure of the landing gate
 - | work.take-instructions | 28 | fresh/1KiB/64MiB/1t | the measure of the landing gate
-- | work.take-instructions | 4778 | fresh/1MiB/64MiB/1t | the measure of the landing gate
+- | work.take-instructions | 4766 | fresh/1MiB/64MiB/1t | the measure of the landing gate
 - | work.take-instructions | 308 | fresh/20KiB/65520KiB/1t | the measure of the landing gate
 - | work.take-instructions | 28 | fresh/224B/56MiB/1t | the measure of the landing gate
 - | work.take-instructions | 323 | fresh/224KiB/65408KiB/1t | the measure of the landing gate

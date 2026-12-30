@@ -1419,10 +1419,24 @@ namespace detail {
 // repair of this process.  src/foundation/alloc/Root.cpp holds the body.
 [[gnu::noinline]] void repair_after_fork_() noexcept;
 
-// True when a repair after a fork sealed the heap of the entry: its thread is
-// not in this process, so no drain takes an envelope from its inbox (the
-// repair after a fork of foundation/alloc/Root.h).  Complexity: two loads.
-[[nodiscard]] bool is_sealed_heap_(ChunkOwner owner) noexcept;
+// Where a give to a heap goes (the repair after a fork of foundation/alloc/Root.h).
+enum class GiveRoute : std::uint8_t {
+    // The thread of the heap drains its inbox.
+    inbox,
+    // A repair sealed the heap, and its thread can live in this process.  Only the
+    // list of the returned blocks takes a give, because a fork leaves it whole.
+    returned_blocks,
+    // The thread of the heap is not in this process, so no drain takes a give.
+    nowhere,
+};
+
+// The route of a give to the heap of the entry.  Complexity: two loads.
+[[nodiscard]] GiveRoute route_of_give_(ChunkOwner owner) noexcept;
+
+// Ends the seal of the heap of the calling thread, when a repair of another thread
+// sealed it (the sealed heap of a live thread of foundation/alloc/Root.h).
+// Complexity: one load in a process with no repair.
+void keep_sealed_caller_() noexcept;
 
 // Counts the blocks of an envelope that a post into a sealed heap dropped.
 void count_dropped_blocks_(EnvelopeWords words) noexcept;
