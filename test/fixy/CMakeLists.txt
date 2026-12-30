@@ -9037,7 +9037,7 @@ fixy_neg_compile_test(neg_merge_pop_without_nondet_tag
 fixy_neg_compile_test(neg_merge_pop_tag_from_ctx_without_nondet
   "no matching function for call to .mint_from_ctx<foundation::effects::Effect::Nondet>\\(const fixy::BgDrainCtx&\\)."
   "required for the satisfaction of .CtxOwnsCapability<Ctx, E>.")
-fixy_neg_compile_test(neg_endpoint_mpsc_consumer_ctx_without_nondet
+fixy_neg_compile_test(neg_endpoint_merge_consumer_ctx_without_nondet
   "no matching function for call to .mint_endpoint<"
   "required for the satisfaction of .CtxFitsEndpointMint<Substr, Dir, CtxT>.")
 fixy_neg_compile_test(neg_os_socket_receive_ctx_without_nondet

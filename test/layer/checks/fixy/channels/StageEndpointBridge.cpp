@@ -80,19 +80,18 @@ static_assert(!CtxFitsStageFromEndpoints<&int_stage_body, FgCtx, ConsEp, FloatPr
 // A positive control, so that a gate which rejects everything cannot pass.
 static_assert(StageHandlesMatchEndpoints<&int_stage_body, ConsEp, ProdEp>);
 
-// A stage can feed an MPSC channel.  Its producer handle takes the value
-// by reference to const, which is the producer pole, so the body is a
-// stage and the endpoint mint takes the MPSC producer endpoint.
-struct UTagMpsc {};
-using ChMpsc = concurrent::PermissionedChannel<concurrent::ChannelForm::merge, int, 64, UTagMpsc, UBrand,
-                                               concurrent::LaneCount{2}>;
-using MpscProdEp = Endpoint<ChMpsc, Direction::Producer, FgCtx, OutOf<ChMpsc>>;
+// A stage can feed a pool channel.  Its producer handle takes the value by
+// reference to const, which is the producer pole, so the body is a stage and the
+// endpoint mint takes the producer endpoint of the pool.
+struct UTagPool {};
+using ChPool = concurrent::PermissionedChannel<concurrent::ChannelForm::pool, int, 64, UTagPool, UBrand>;
+using PoolProdEp = Endpoint<ChPool, Direction::Producer, FgCtx, OutOf<ChPool>>;
 
-inline void feed_mpsc_body(InOf<Ch1>&&, OutOf<ChMpsc>&&) noexcept {}
+inline void feed_pool_body(InOf<Ch1>&&, OutOf<ChPool>&&) noexcept {}
 
-static_assert(concurrent::is_producer_handle_v<OutOf<ChMpsc>>);
-static_assert(concurrent::PipelineStage<&feed_mpsc_body>);
-static_assert(CtxFitsStageFromEndpoints<&feed_mpsc_body, FgCtx, ConsEp, MpscProdEp>);
+static_assert(concurrent::is_producer_handle_v<OutOf<ChPool>>);
+static_assert(concurrent::PipelineStage<&feed_pool_body>);
+static_assert(CtxFitsStageFromEndpoints<&feed_pool_body, FgCtx, ConsEp, PoolProdEp>);
 
 inline void fan_in_body(InOf<Ch1>&&, InOf<Ch1>&&, OutOf<Ch2>&&) noexcept {}
 inline void fan_out_body(InOf<Ch1>&&, OutOf<Ch2>&&, OutOf<Ch2>&&) noexcept {}

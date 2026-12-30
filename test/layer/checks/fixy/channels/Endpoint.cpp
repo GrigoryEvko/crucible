@@ -12,22 +12,22 @@ using endpoint_witness::UserTag;
 using endpoint_witness::UserBrand;
 using SmallSpsc =
     ::fixy::concurrent::PermissionedChannel<::fixy::concurrent::ChannelForm::wire, int, 64, UserTag, UserBrand>;
-using SmallMpsc = ::fixy::concurrent::PermissionedChannel<::fixy::concurrent::ChannelForm::merge, int, 64, UserTag,
-                                                          UserBrand, ::fixy::concurrent::LaneCount{2}>;
+using SmallPool =
+    ::fixy::concurrent::PermissionedChannel<::fixy::concurrent::ChannelForm::pool, int, 64, UserTag, UserBrand>;
 using endpoint_witness::FgCtx;
 // A scope brand that the checks name.  An endpoint holds a frame handle of the
 // end of its direction, on the scope brand of its frame.
 struct CheckScope {};
 using SpscProducer = ::fixy::concurrent::ProducerHandle<SmallSpsc, CheckScope>;
 using SpscConsumer = ::fixy::concurrent::ConsumerHandle<SmallSpsc, CheckScope>;
-using MpscProducer = ::fixy::concurrent::ProducerHandle<SmallMpsc, CheckScope>;
+using PoolProducer = ::fixy::concurrent::ProducerHandle<SmallPool, CheckScope>;
 using ProdEp = Endpoint<SmallSpsc, Direction::Producer, FgCtx, SpscProducer>;
 using ConsEp = Endpoint<SmallSpsc, Direction::Consumer, FgCtx, SpscConsumer>;
-using MpscProdEp = Endpoint<SmallMpsc, Direction::Producer, FgCtx, MpscProducer>;
+using PoolProdEp = Endpoint<SmallPool, Direction::Producer, FgCtx, PoolProducer>;
 
 static_assert(std::is_same_v<typename ProdEp::handle_type, SpscProducer>);
 static_assert(std::is_same_v<typename ConsEp::handle_type, SpscConsumer>);
-static_assert(std::is_same_v<typename MpscProdEp::handle_type, MpscProducer>);
+static_assert(std::is_same_v<typename PoolProdEp::handle_type, PoolProducer>);
 
 // An endpoint takes a frame handle of the end of its direction, and no end
 // and no handle of the other direction.
@@ -57,7 +57,7 @@ static_assert(std::is_nothrow_move_constructible_v<ProdEp>);
 // counts of the position of its side (fixy/concurrent/SpscRing.h), 24 bytes.
 static_assert(sizeof(ProdEp) == sizeof(SpscProducer), "an endpoint holds its handle and no byte beside it");
 static_assert(sizeof(ConsEp) == sizeof(SpscConsumer), "an endpoint holds its handle and no byte beside it");
-static_assert(sizeof(MpscProdEp) == sizeof(MpscProducer), "an endpoint holds its handle and no byte beside it");
+static_assert(sizeof(PoolProdEp) == sizeof(PoolProducer), "an endpoint holds its handle and no byte beside it");
 static_assert(sizeof(ProdEp) == sizeof(void*) + 2 * sizeof(std::uint64_t));
 static_assert(sizeof(ConsEp) == sizeof(void*) + 2 * sizeof(std::uint64_t));
 

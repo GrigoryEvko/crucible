@@ -118,46 +118,6 @@ static_assert(!channels::IsBridgeableDirection<BridgeSpsc, static_cast<channels:
     return 0;
 }
 
-// The read of the pole table of a merge pole takes the bare tag of Nondet
-// from the context of the step, so the consumer session receives in a
-// context that holds Nondet.  The root of the channel stands in the test, so
-// its brand stays in the test.
-struct MergeTag {};
-
-[[nodiscard]] int merge_pole_receives_in_a_nondet_context() {
-    const SnapshotCtx ctx{::foundation::effects::testing::test()};
-    auto root = perm::mint_permission_root<c::channel_tag::Whole<c::ChannelForm::merge, MergeTag>>();
-    using BridgeMerge = c::channel_t<int, 8, decltype(root), c::LaneCount{2}>;
-    auto [producer_root, consumer_perm] =
-        perm::mint_permission_split<BridgeMerge::producer_tag, BridgeMerge::consumer_tag>(std::move(root));
-    BridgeMerge channel{std::move(producer_root)};
-
-    const bool is_in_order =
-        c::with_consumer(channel, std::move(consumer_perm), [&ctx, &channel](auto consumer) noexcept {
-            auto head =
-                channels::mint_substrate_session<BridgeMerge, channels::Direction::Consumer>(ctx, std::move(consumer));
-
-            // A receive on an empty pole waits, so the test fills the pole
-            // first, and it ends the process when the pole refuses a value.
-            auto const filled = c::with_producer(
-                channel, kSnapshot, [](auto feeder) noexcept { return feeder.try_push(5) && feeder.try_push(6); });
-            if (filled.is_none()) ::fixy::fatal("test_endpoint: the merge channel lent no producer share");
-            if (filled != ::fixy::some(true))
-                ::fixy::fatal("test_endpoint: the merge channel refused a value below capacity");
-
-            // Each receive goes through the handle of the pole, and the detach
-            // door of the handle ends the stream and the pole with it.
-            auto [first, after_first] = std::move(head).recv(ctx);
-            auto [second, next] = std::move(after_first).recv(ctx);
-            std::move(next).detach(s::detach_reason::InfiniteLoopProtocol{});
-            return first == 5 && second == 6;
-        });
-    const bool is_drained = channel.empty_approx(kSnapshot);
-    return is_in_order && is_drained ? 0
-                                     : fail(is_in_order ? "the merge pole session left values in the channel"
-                                                        : "the merge pole session read the wrong values");
-}
-
 // ── The endpoint ─────────────────────────────────────────────────────
 
 struct EndpointTag {};
@@ -303,75 +263,6 @@ void doubling_stage(In&& in, Out&& out) noexcept {
         const bool is_doubled = drain.try_pop().value_or(-1) == 2 && drain.try_pop().value_or(-1) == 4;
         ::foundation::linear::drop(std::move(drain).release());
         return is_doubled ? 0 : fail("the stage did not run its body");
-    });
-}
-
-// A stage that feeds an MPSC channel.  The MPSC producer handle has the
-// producer pole, so the body is a stage and the endpoint mint takes it.
-struct FeedInTag {};
-struct FeedOutTag {};
-auto feed_in_root() noexcept {
-    return perm::mint_permission_root<c::channel_tag::Whole<c::ChannelForm::wire, FeedInTag>>();
-}
-auto feed_out_root() noexcept {
-    return perm::mint_permission_root<c::channel_tag::Whole<c::ChannelForm::merge, FeedOutTag>>();
-}
-using FeedIn = c::channel_t<int, 8, decltype(feed_in_root())>;
-using FeedOut = c::channel_t<int, 8, decltype(feed_out_root()), c::LaneCount{2}>;
-
-template <class In, class Out>
-void forwarding_stage(In&& in, Out&& out) noexcept {
-    while (true) {
-        auto value = in.try_pop();
-        if (value.is_none()) break;
-        (void)out.try_push(std::move(value).expect("the test above found an item") + 100);
-    }
-}
-
-[[nodiscard]] int stage_feeds_an_mpsc_channel() {
-    const FgCtx ctx = ::foundation::effects::testing::foreground();
-    auto [in_producer_perm, in_consumer_perm] =
-        perm::mint_permission_split<FeedIn::producer_tag, FeedIn::consumer_tag>(feed_in_root());
-    auto [out_producer_root, out_consumer_perm] =
-        perm::mint_permission_split<FeedOut::producer_tag, FeedOut::consumer_tag>(feed_out_root());
-    FeedIn in_channel{};
-    FeedOut out_channel{std::move(out_producer_root)};
-
-    auto feeder_token = c::with_producer(in_channel, std::move(in_producer_perm), [](auto feeder) noexcept {
-        (void)feeder.try_push(1);
-        (void)feeder.try_push(2);
-        return std::move(feeder).release();
-    });
-    ::foundation::linear::drop(std::move(feeder_token));
-
-    // The merge door gives no value when the MPSC channel lends no producer
-    // share.
-    const bool is_lent =
-        c::with_consumer(in_channel, std::move(in_consumer_perm), [&ctx, &out_channel](auto in) noexcept {
-            return c::with_producer(
-                       out_channel, kSnapshot,
-                       [&ctx, in = std::move(in)](auto out) mutable noexcept {
-                           auto stage =
-                               channels::mint_stage_from_endpoints<&forwarding_stage<decltype(in), decltype(out)>>(
-                                   ctx,
-                                   channels::mint_endpoint<FeedIn, channels::Direction::Consumer>(ctx, std::move(in)),
-                                   channels::mint_endpoint<FeedOut, channels::Direction::Producer>(ctx,
-                                                                                                   std::move(out)));
-                           std::move(stage).run();
-                       })
-                .is_some();
-        });
-    if (!is_lent) {
-        ::foundation::linear::drop(std::move(out_consumer_perm));
-        return fail("the MPSC channel lent no producer share");
-    }
-
-    return c::with_consumer(out_channel, std::move(out_consumer_perm), [](auto drain) noexcept {
-        // A pop of an MPSC channel is a merge, so it takes the tag of Nondet.
-        const ::foundation::effects::cap::Nondet merge = ::foundation::effects::testing::test().nondet;
-        const bool is_forwarded = drain.try_pop(merge).value_or(-1) == 101 && drain.try_pop(merge).value_or(-1) == 102;
-        ::foundation::linear::drop(std::move(drain).release());
-        return is_forwarded ? 0 : fail("the stage did not feed the MPSC channel");
     });
 }
 
@@ -582,10 +473,8 @@ struct RecordInTag {};
 int main() {
     int failures = 0;
     failures += bridge_round_trip();
-    failures += merge_pole_receives_in_a_nondet_context();
     failures += endpoint_send_recv_and_hand_back();
     failures += stage_from_endpoints_runs_its_body();
-    failures += stage_feeds_an_mpsc_channel();
     failures += mpmc_stage_from_endpoints_runs_its_body();
     failures += swmr_stage_runs_its_body();
     failures += recording_endpoint_records_each_step();

@@ -7,11 +7,11 @@ namespace bench_scaling {
 
 void run_merge_channel_rows(bench::Spread const& spread, ::fixy::View<ThreadCount const> counts,
                             Reports& reports) noexcept {
-    run_op_rows<OpKind::MergePermissionedPush>(
-        spread, counts, "merge permissioned push: the merge channel, a lane and each end in the body of its worker",
+    run_op_rows<OpKind::MergeChannelPush>(
+        spread, counts, "merge channel push: a lane for each producer, and each end in the body of its worker",
         reports);
-    run_op_rows<OpKind::MergePermissionedBatchPush>(
-        spread, counts, "merge permissioned batch push: the merge channel, batches of 16, a receive in place", reports);
+    run_op_rows<OpKind::MergeChannelBatchPush>(
+        spread, counts, "merge channel batch push: batches of 16, and a receive in place", reports);
 }
 
 }  // namespace bench_scaling

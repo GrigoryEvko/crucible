@@ -17,10 +17,15 @@
 // Whitney U) OR shows ≤ 5 % Δp99.  FAIL = any pair shows [REGRESS]
 // flag at > 5 % Δp99 with distinguishable z.
 //
-// The pairs are the merge channel and its bare ring.  The ring and the
-// channel hold one lane of kCap cells, so a push of each is the push of one
-// SPSC ring through the lease of the lane.  The permissioned SPSC channel has
-// its own bench, bench_spsc_session.cpp.
+// The pairs are the merge channel and its bare ring.  The bare ring is the class
+// that the channel holds: a merge ring with a lane block, here of one lane of
+// kCap cells.  Its push goes through the writer of the lane, which a producer of
+// the channel holds too.  So a pair measures the channel alone.  The
+// permissioned SPSC channel has its own bench, bench_spsc_session.cpp.
+//
+// No row compares with a record of "bare MergeRing" or of "wrapped merge".  Those
+// rows ran a ring with a fixed count of lanes, whose push goes through the lease of
+// a lane, and the channel of a pool over such a ring.
 //
 // Methodology:
 //   1. For each (bare, wrapped) pair, allocate fresh ring + handle.
@@ -34,25 +39,21 @@
 //     overhead claim.
 //   - Pop-side benches pre-fill enough items to never hit empty
 //     during measurement.
-//   - The setup splits one root into two tokens.  The pool of the
-//     channel takes the producer token, and the consumer handle takes
-//     the consumer token.
-//   - Each ring and each channel lives on the heap, and the row runs in
-//     the frame with_mut of its Box.
-//   - Each handle lives in the body of a frame door of
-//     fixy/concurrent/PermissionedChannel.h.  The frame opens before
-//     the timed row, and the row runs in its body.  A report owns its
-//     samples, so the body moves it into a local of the row.
+//   - The lanes of each ring live on the heap, and the bare ring lives
+//     in the frame of its row.
+//   - The channel is the one of fixy/concurrent/MergeChannel.h.  Its
+//     mint gives its two ends to a body, and the row runs in that body.
+//     A report owns its samples, so the body moves it into a local of
+//     the row.
 
 #include <cstdint>
 #include <utility>
 
 #include <fixy/Core.h>
 #include <fixy/channels/Endpoint.h>
+#include <fixy/channels/SubstrateSessionBridge.h>
+#include <fixy/concurrent/MergeChannel.h>
 #include <fixy/concurrent/MergeRing.h>
-#include <fixy/concurrent/PermissionedChannel.h>
-#include <foundation/Linear.h>
-#include <foundation/permissions/Permission.h>
 
 #include "bench_harness.h"
 
@@ -61,23 +62,6 @@ namespace {
 using Item = std::uint64_t;
 constexpr std::size_t kCap = 1U << 20;  // 1M slots — never fills
 
-// The UserTag keeps the Permission tree of this bench distinct from any
-// other channel in the process.
-struct MpscBenchTag {};
-
-auto bench_root() noexcept {
-    return ::foundation::permissions::mint_permission_root<
-        ::fixy::concurrent::channel_tag::Whole<::fixy::concurrent::ChannelForm::merge, MpscBenchTag>>();
-}
-
-using Channel = ::fixy::concurrent::channel_t<Item, kCap, decltype(bench_root()), ::fixy::concurrent::LaneCount{1}>;
-
-// The two halves of the root: the producer token for the pool and the
-// consumer token for the consumer handle.
-auto bench_halves() noexcept {
-    return ::foundation::permissions::mint_permission_split<Channel::producer_tag, Channel::consumer_tag>(bench_root());
-}
-
 // ─────────────────────────────────────────────────────────────────────
 // MergeRing pair
 // ─────────────────────────────────────────────────────────────────────
@@ -85,9 +69,20 @@ auto bench_halves() noexcept {
 // The allocation capability of the rings and the channels of the rows.
 constexpr ::foundation::effects::Alloc kAlloc = ::foundation::effects::testing::test().alloc;
 
-// The tag of Nondet, which the lend of a producer share and the claim of a
-// lane take.
+// The tag of Nondet, which the claim of a lane and the pop of a merge take.
 constexpr ::foundation::effects::cap::Nondet kNondet = ::foundation::effects::testing::test().nondet;
+
+// Builds a merge channel of one lane and gives its producer and its consumer to body.
+template <class Body>
+void with_merge_ends(Body const& body) {
+    using Shape =
+        ::fixy::concurrent::MergeOf<Item, ::fixy::concurrent::LaneCells{kCap}, ::fixy::concurrent::LaneCount{1}>;
+    static_cast<void>(::fixy::concurrent::mint_merge<Shape>(
+        kAlloc, Shape::producer_count::constant<1>(), [&body](auto&, auto consumer, auto producers) noexcept {
+            body(producers.take_last().expect("the channel has one producer"), std::move(consumer));
+            std::move(producers).expect_empty("the channel has one producer");
+        }));
+}
 
 // The owner of the bare ring.  It makes the proof of the one consumer (the
 // writers of fixy/concurrent/MergeRing.h), which pops on the thread of the
@@ -100,87 +95,58 @@ struct BareRingOwner final {
 };
 
 using BareRing = ::fixy::concurrent::MergeRing<Item, ::fixy::concurrent::LaneCells{kCap},
-                                               ::fixy::concurrent::LaneCount{1}, BareRingOwner>;
+                                               ::fixy::concurrent::lanes_of_the_mint, BareRingOwner>;
+constexpr auto kOneLane = ::fixy::concurrent::MintedLaneCount::constant<1>();
 
-bench::Report bare_mpsc_push() {
-    ::fixy::Box<BareRing> ring_box = ::fixy::mint_box<BareRing>(kAlloc);
+bench::Report bare_push() {
+    BareRing ring{kAlloc, kOneLane};
+    auto writer = ring.open_next_lane(BareRingOwner::consumer<BareRing>());
+    Item i = 0;
+    return bench::run("bare lane block, push", [&i, &writer] {
+        const bool ok = writer.try_push(++i);
+        bench::do_not_optimize(ok);
+    });
+}
+
+bench::Report channel_push() {
     bench::Report report{};
-    ring_box = ::fixy::with_mut(std::move(ring_box), [&report](BareRing& ring) noexcept {
+    with_merge_ends([&report](auto producer, auto consumer) noexcept {
         Item i = 0;
-        BareRing::LaneLease lease = ring.claim_lane(kNondet).expect("a ring of one lane has a free lane");
-        report = bench::run("bare MergeRing lease try_push", [&] {
-            const bool ok = lease.try_push(++i);
+        // Each row reaches a linear end through a Ref.
+        report = bench::run("merge channel, push", [&i, pusher = ::fixy::to(producer)] {
+            const bool ok = pusher->try_push(++i);
             bench::do_not_optimize(ok);
         });
-        std::move(lease).release();
+        static_cast<void>(std::move(producer).close());
+        static_cast<void>(std::move(consumer).close());
     });
     return report;
 }
 
-bench::Report wrapped_mpsc_push() {
-    auto [producer_root, consumer_perm] = bench_halves();
-    (void)consumer_perm;
-    ::fixy::Box<Channel> ch = ::fixy::mint_box<Channel>(kAlloc, std::move(producer_root));
-    bench::Report report{};
-    ch = ::fixy::with_mut(std::move(ch), [&report](Channel& channel) noexcept {
-        Item i = 0;
-        auto const lent = ::fixy::concurrent::with_producer(channel, kNondet, [&i, &report](auto p) noexcept {
-            report = bench::run("wrapped merge ProducerHandle::try_push", [&] {
-                const bool ok = p.try_push(++i);
-                bench::do_not_optimize(ok);
-            });
-        });
-        CRUCIBLE_BENCH_CHECK(lent.is_some());
+bench::Report bare_pop() {
+    BareRing ring{kAlloc, kOneLane};
+    auto writer = ring.open_next_lane(BareRingOwner::consumer<BareRing>());
+    for (Item i = 0; i < kCap / 2; ++i)
+        (void)writer.try_push(i);
+    // A pop of a merge ring is a merge, so it takes the tag of Nondet.
+    return bench::run("bare lane block, pop", [&ring] {
+        auto v = ring.try_pop(BareRingOwner::consumer<BareRing>(), kNondet);
+        bench::do_not_optimize(v);
     });
-    return report;
 }
 
-bench::Report bare_mpsc_pop() {
-    ::fixy::Box<BareRing> ring_box = ::fixy::mint_box<BareRing>(kAlloc);
+bench::Report channel_pop() {
     bench::Report report{};
-    ring_box = ::fixy::with_mut(std::move(ring_box), [&report](BareRing& ring) noexcept {
-        {
-            BareRing::LaneLease lease = ring.claim_lane(kNondet).expect("a ring of one lane has a free lane");
-            for (Item i = 0; i < kCap / 2; ++i)
-                (void)lease.try_push(i);
-            std::move(lease).release();
-        }
-        // A pop of a merge ring is a merge, so it takes the tag of Nondet.
-        const ::foundation::effects::cap::Nondet merge = ::foundation::effects::testing::test().nondet;
-        report = bench::run("bare MergeRing.try_pop", [&] {
-            auto v = ring.try_pop(BareRingOwner::consumer<BareRing>(), merge);
+    with_merge_ends([&report](auto producer, auto consumer) noexcept {
+        for (Item i = 0; i < kCap / 2; ++i)
+            (void)producer.try_push(i);
+        static_cast<void>(std::move(producer).close());
+        report = bench::run("merge channel, pop", [popper = ::fixy::to(consumer)] {
+            auto v = popper->try_pop(kNondet);
             bench::do_not_optimize(v);
         });
+        static_cast<void>(std::move(consumer).close());
     });
-    return report;
-}
-
-bench::Report wrapped_mpsc_pop() {
-    auto [producer_root, consumer_perm] = bench_halves();
-    ::fixy::Box<Channel> ch = ::fixy::mint_box<Channel>(kAlloc, std::move(producer_root));
-    bench::Report report{};
-    // The consumer token moves through the frame door of the Box to the body,
-    // which takes it as a parameter and gives it to the consumer frame.
-    auto const pop_row = [&report](Channel& channel, auto token) noexcept {
-        // The producer share goes back to the pool at the end of its frame,
-        // before the consumer frame opens.
-        auto const filled = ::fixy::concurrent::with_producer(channel, kNondet, [](auto p) noexcept {
-            for (Item i = 0; i < kCap / 2; ++i)
-                (void)p.try_push(i);
-        });
-        CRUCIBLE_BENCH_CHECK(filled.is_some());
-        // A pop of an MPSC channel is a merge, so it takes the tag of Nondet.
-        const ::foundation::effects::cap::Nondet merge = ::foundation::effects::testing::test().nondet;
-        // The row reaches the linear consumer handle through a Ref.
-        ::fixy::concurrent::with_consumer(channel, std::move(token), [&merge, &report](auto c) noexcept {
-            report = bench::run("wrapped merge ConsumerHandle::try_pop", [&merge, popper = ::fixy::to(c)] {
-                auto v = popper->try_pop(merge);
-                bench::do_not_optimize(v);
-            });
-            ::foundation::linear::drop(std::move(c));
-        });
-    };
-    ch = ::fixy::with_mut(std::move(ch), pop_row, std::move(consumer_perm));
     return report;
 }
 
@@ -189,76 +155,44 @@ bench::Report wrapped_mpsc_pop() {
 using MergeCtx = ::foundation::effects::Ctx<::foundation::effects::Test,
                                             ::foundation::effects::Row<::foundation::effects::Effect::Nondet>>;
 
-// The door that ends the closure of a round, with the linear handle that the
-// closure owns.  The closure is linear by its capture, and the drop door of
-// foundation/Linear.h cannot read a capture.
-template <class Round>
-[[= ::foundation::linear::drop_door{}]] void end_round(Round round) noexcept {
-    static_cast<void>(round);
-}
-
-// The hot pop through the consumer handle.  Each round pushes one item and
-// pops it, so the ring holds at most one item and each pop finds one.  The
-// producer frame and the consumer frame open before the row.  The closure
-// owns the consumer handle of the inner frame, the harness borrows the
-// closure, and end_round ends it.
-bench::Report handle_mpsc_round_trip() {
-    auto [producer_root, consumer_perm] = bench_halves();
-    const ::foundation::effects::Alloc alloc = ::foundation::effects::testing::test().alloc;
-    ::fixy::Box<Channel> ch = ::fixy::mint_box<Channel>(alloc, std::move(producer_root));
-    const ::foundation::effects::cap::Nondet merge = ::foundation::effects::testing::test().nondet;
+// The hot pop through the consumer.  Each round pushes one item and pops it, so
+// the ring holds at most one item and each pop finds one.
+bench::Report consumer_round_trip() {
     bench::Report report{};
-    auto const round_row = [&report, merge](Channel& channel, auto token) noexcept {
-        auto const lent = ::fixy::concurrent::with_producer(
-            channel, kNondet, [&channel, &report, merge, token = std::move(token)](auto p) mutable noexcept {
-                ::fixy::concurrent::with_consumer(
-                    channel, std::move(token), [&p, &report, merge](auto consumer) noexcept {
-                        Item i = 0;
-                        auto round = [&p, &i, merge, c = std::move(consumer)]() mutable {
-                            const bool pushed = p.try_push(++i);
-                            auto v = c.try_pop(merge);
-                            bench::do_not_optimize(pushed);
-                            bench::do_not_optimize(v);
-                        };
-                        report = bench::run("merge push, then ConsumerHandle::try_pop", round);
-                        end_round(std::move(round));
-                    });
-            });
-        CRUCIBLE_BENCH_CHECK(lent.is_some());
-    };
-    ch = ::fixy::with_mut(std::move(ch), round_row, std::move(consumer_perm));
+    with_merge_ends([&report](auto producer, auto consumer) noexcept {
+        Item i = 0;
+        report = bench::run("merge channel, push then pop",
+                            [&i, pusher = ::fixy::to(producer), popper = ::fixy::to(consumer)] {
+                                const bool pushed = pusher->try_push(++i);
+                                auto v = popper->try_pop(kNondet);
+                                bench::do_not_optimize(pushed);
+                                bench::do_not_optimize(v);
+                            });
+        static_cast<void>(std::move(producer).close());
+        static_cast<void>(std::move(consumer).close());
+    });
     return report;
 }
 
-// The same round through an endpoint, whose pop takes the tag of Nondet
-// from the context of the endpoint.  The closure owns the endpoint over the
-// consumer handle of the inner frame, and end_round ends it.
-bench::Report endpoint_mpsc_round_trip() {
-    auto [producer_root, consumer_perm] = bench_halves();
-    const ::foundation::effects::Alloc alloc = ::foundation::effects::testing::test().alloc;
-    ::fixy::Box<Channel> ch = ::fixy::mint_box<Channel>(alloc, std::move(producer_root));
+// The same round through an endpoint, whose pop takes the tag of Nondet from the
+// context of the endpoint.
+bench::Report endpoint_round_trip() {
     bench::Report report{};
-    auto const endpoint_row = [&report](Channel& channel, auto token) noexcept {
-        auto const lent = ::fixy::concurrent::with_producer(
-            channel, kNondet, [&channel, &report, token = std::move(token)](auto p) mutable noexcept {
-                ::fixy::concurrent::with_consumer(channel, std::move(token), [&p, &report](auto consumer) noexcept {
-                    Item i = 0;
-                    auto round =
-                        [&p, &i,
-                         endpoint = ::fixy::channels::mint_endpoint<Channel, ::fixy::channels::Direction::Consumer>(
-                             MergeCtx{::foundation::effects::testing::test()}, std::move(consumer))]() mutable {
-                            const bool pushed = p.try_push(++i);
-                            auto v = endpoint.try_recv();
-                            bench::do_not_optimize(pushed);
-                            bench::do_not_optimize(v);
-                        };
-                    report = bench::run("merge push, then Endpoint::try_recv", round);
-                    end_round(std::move(round));
-                });
-            });
-        CRUCIBLE_BENCH_CHECK(lent.is_some());
-    };
-    ch = ::fixy::with_mut(std::move(ch), endpoint_row, std::move(consumer_perm));
+    with_merge_ends([&report](auto producer, auto consumer) noexcept {
+        Item i = 0;
+        using Channel = typename decltype(consumer)::channel_type;
+        auto endpoint = ::fixy::channels::mint_endpoint<Channel, ::fixy::channels::Direction::Consumer>(
+            MergeCtx{::foundation::effects::testing::test()}, std::move(consumer));
+        report = bench::run("merge channel, push then endpoint receive",
+                            [&i, pusher = ::fixy::to(producer), receiver = ::fixy::to(endpoint)] {
+                                const bool pushed = pusher->try_push(++i);
+                                auto v = receiver->try_recv();
+                                bench::do_not_optimize(pushed);
+                                bench::do_not_optimize(v);
+                            });
+        static_cast<void>(std::move(endpoint).into_handle().close());
+        static_cast<void>(std::move(producer).close());
+    });
     return report;
 }
 
@@ -280,15 +214,15 @@ int main() {
                  Fixed<0>{bench::Compare::kFlagDeltaP99Pct});
 
     ::fixy::FixedArray<bench::Report, 6> reports{
-        // 0..1   MPSC push
-        bare_mpsc_push(),
-        wrapped_mpsc_push(),
-        // 2..3   MPSC pop
-        bare_mpsc_pop(),
-        wrapped_mpsc_pop(),
-        // 4..5   MPSC push, then pop
-        handle_mpsc_round_trip(),
-        endpoint_mpsc_round_trip(),
+        // 0..1   push
+        bare_push(),
+        channel_push(),
+        // 2..3   pop
+        bare_pop(),
+        channel_pop(),
+        // 4..5   push, then pop
+        consumer_round_trip(),
+        endpoint_round_trip(),
     };
 
     bench::emit_reports_text(reports.view());

@@ -17,26 +17,26 @@ struct UserBrand {};
 
 using Spsc =
     ::fixy::concurrent::PermissionedChannel<::fixy::concurrent::ChannelForm::wire, int, 64, UserTag, UserBrand>;
-using Mpsc = ::fixy::concurrent::PermissionedChannel<::fixy::concurrent::ChannelForm::merge, int, 64, UserTag,
-                                                     UserBrand, ::fixy::concurrent::LaneCount{2}>;
+using Pool =
+    ::fixy::concurrent::PermissionedChannel<::fixy::concurrent::ChannelForm::pool, int, 64, UserTag, UserBrand>;
 
 static_assert(std::is_same_v<end_for_t<Spsc, Direction::Producer>, typename Spsc::ProducerEnd>);
 static_assert(std::is_same_v<end_for_t<Spsc, Direction::Consumer>, typename Spsc::ConsumerEnd>);
-static_assert(std::is_same_v<end_for_t<Mpsc, Direction::Producer>, typename Mpsc::ProducerEnd>);
-static_assert(std::is_same_v<end_for_t<Mpsc, Direction::Consumer>, typename Mpsc::ConsumerEnd>);
+static_assert(std::is_same_v<end_for_t<Pool, Direction::Producer>, typename Pool::ProducerEnd>);
+static_assert(std::is_same_v<end_for_t<Pool, Direction::Consumer>, typename Pool::ConsumerEnd>);
 
 // A scope brand that the checks name, and the frame handles of the ends on
 // it.  No frame door gives a handle on it.
 struct CheckScope {};
 using SpscProducer = ::fixy::concurrent::ProducerHandle<Spsc, CheckScope>;
-using MpscConsumer = ::fixy::concurrent::ConsumerHandle<Mpsc, CheckScope>;
+using PoolConsumer = ::fixy::concurrent::ConsumerHandle<Pool, CheckScope>;
 static_assert(FrameHandleOfDirection<SpscProducer, Spsc, Direction::Producer>);
 static_assert(!FrameHandleOfDirection<SpscProducer, Spsc, Direction::Consumer>, "a producer has no other direction");
 static_assert(!FrameHandleOfDirection<typename Spsc::ProducerEnd, Spsc, Direction::Producer>,
               "a session runs over a frame handle, and no code outside the frame doors holds an end");
 static_assert(!FrameHandleOfDirection<SpscProducer&, Spsc, Direction::Producer>,
               "a reference to a handle is no handle");
-static_assert(FrameHandleOfDirection<MpscConsumer, Mpsc, Direction::Consumer>);
+static_assert(FrameHandleOfDirection<PoolConsumer, Pool, Direction::Consumer>);
 static_assert(PoleOfDirection<typename Spsc::ProducerEnd, Spsc, Direction::Producer>
               && PoleOfDirection<SpscProducer, Spsc, Direction::Producer>);
 
@@ -75,8 +75,8 @@ concept AnswersAsItsMembers =
     proto::PoleOfTheBase<Pole>
     && (proto::EndsWithNoConsumer<Pole>
         == (!::foundation::linear::LinearValue<Pole> || ::foundation::linear::DroppableLinear<Pole>));
-static_assert(AnswersAsItsMembers<SpscProducer> && AnswersAsItsMembers<MpscConsumer>
-              && AnswersAsItsMembers<::fixy::concurrent::ProducerHandle<Mpsc, CheckScope>>
+static_assert(AnswersAsItsMembers<SpscProducer> && AnswersAsItsMembers<PoolConsumer>
+              && AnswersAsItsMembers<::fixy::concurrent::ProducerHandle<Pool, CheckScope>>
               && AnswersAsItsMembers<::fixy::concurrent::ConsumerHandle<Spsc, CheckScope>>);
 static_assert(AnswersAsItsMembers<Merge::ProducerEnd> && AnswersAsItsMembers<LateProducer>
               && AnswersAsItsMembers<Merge::ConsumerEnd>);
@@ -84,24 +84,24 @@ static_assert(proto::EndsWithNoConsumer<SpscProducer> && !proto::EndsWithNoConsu
 static_assert(
     std::is_same_v<default_proto_for_t<Spsc, Direction::Consumer>, proto::Loop<proto::Recv<int, proto::Continue>>>);
 static_assert(
-    std::is_same_v<default_proto_for_t<Mpsc, Direction::Producer>, proto::Loop<proto::Send<int, proto::Continue>>>);
+    std::is_same_v<default_proto_for_t<Pool, Direction::Producer>, proto::Loop<proto::Send<int, proto::Continue>>>);
 static_assert(
-    std::is_same_v<default_proto_for_t<Mpsc, Direction::Consumer>, proto::Loop<proto::Recv<int, proto::Continue>>>);
+    std::is_same_v<default_proto_for_t<Pool, Direction::Consumer>, proto::Loop<proto::Recv<int, proto::Continue>>>);
 
 // The consumer end of each channel runs the dual of its producer end.
 static_assert(std::is_same_v<default_proto_for_t<Spsc, Direction::Consumer>,
                              proto::dual_of_t<default_proto_for_t<Spsc, Direction::Producer>>>);
-static_assert(std::is_same_v<default_proto_for_t<Mpsc, Direction::Consumer>,
-                             proto::dual_of_t<default_proto_for_t<Mpsc, Direction::Producer>>>);
+static_assert(std::is_same_v<default_proto_for_t<Pool, Direction::Consumer>,
+                             proto::dual_of_t<default_proto_for_t<Pool, Direction::Producer>>>);
 static_assert(
     proto::is_dual_v<default_proto_for_t<Spsc, Direction::Producer>, default_proto_for_t<Spsc, Direction::Consumer>>);
 static_assert(
-    proto::is_dual_v<default_proto_for_t<Mpsc, Direction::Producer>, default_proto_for_t<Mpsc, Direction::Consumer>>);
+    proto::is_dual_v<default_proto_for_t<Pool, Direction::Producer>, default_proto_for_t<Pool, Direction::Consumer>>);
 
 static_assert(IsBridgeableDirection<Spsc, Direction::Producer>);
 static_assert(IsBridgeableDirection<Spsc, Direction::Consumer>);
-static_assert(IsBridgeableDirection<Mpsc, Direction::Producer>);
-static_assert(IsBridgeableDirection<Mpsc, Direction::Consumer>);
+static_assert(IsBridgeableDirection<Pool, Direction::Producer>);
+static_assert(IsBridgeableDirection<Pool, Direction::Consumer>);
 
 static_assert(!IsBridgeableDirection<int, Direction::Producer>);
 static_assert(!IsBridgeableDirection<int, Direction::Consumer>);
@@ -121,15 +121,15 @@ static_assert(!IsBridgeableDirection<LooksLikeAChannel, Direction::Producer>);
 // protocol of the other direction as its peer.  A mint of one end refuses a
 // pole, and the pole door admits it.
 static_assert(proto::ChannelPole<typename Spsc::ProducerEnd> && proto::ChannelPole<typename Spsc::ConsumerEnd>);
-static_assert(proto::ChannelPole<SpscProducer> && proto::ChannelPole<MpscConsumer>);
+static_assert(proto::ChannelPole<SpscProducer> && proto::ChannelPole<PoolConsumer>);
 static_assert(!proto::PlainSessionResource<SpscProducer>);
-static_assert(!proto::PlainSessionResource<MpscConsumer>);
+static_assert(!proto::PlainSessionResource<PoolConsumer>);
 static_assert(std::is_same_v<proto::pole_protocol_t<SpscProducer>, default_proto_for_t<Spsc, Direction::Producer>>);
 static_assert(
     std::is_same_v<proto::pole_peer_protocol_t<SpscProducer>, default_proto_for_t<Spsc, Direction::Consumer>>);
-static_assert(std::is_same_v<proto::pole_protocol_t<MpscConsumer>, default_proto_for_t<Mpsc, Direction::Consumer>>);
+static_assert(std::is_same_v<proto::pole_protocol_t<PoolConsumer>, default_proto_for_t<Pool, Direction::Consumer>>);
 static_assert(
-    std::is_same_v<proto::pole_peer_protocol_t<MpscConsumer>, default_proto_for_t<Mpsc, Direction::Producer>>);
+    std::is_same_v<proto::pole_peer_protocol_t<PoolConsumer>, default_proto_for_t<Pool, Direction::Producer>>);
 static_assert(
     std::is_same_v<proto::pole_protocol_t<typename Spsc::ProducerEnd>, default_proto_for_t<Spsc, Direction::Producer>>);
 static_assert(proto::ChannelSidesAgree<proto::pole_protocol_t<SpscProducer>, proto::pole_peer_protocol_t<SpscProducer>,

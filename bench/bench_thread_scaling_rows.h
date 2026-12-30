@@ -46,11 +46,10 @@
 //   mpsc packed push   the same calls on the ring with packed cells
 //                      (CellSpacing::packed), whose cache line holds the cells
 //                      of some adjacent tickets
-//   merge permissioned try_push of a producer handle of the merge channel of
-//   push               fixy/concurrent/PermissionedChannel.h on each producer,
-//                      into the lane that its claim took, and try_pop of its
-//                      consumer handle on the last thread (the permissioned
-//                      rows)
+//   merge channel      try_push of a producer of the merge channel of
+//   push               fixy/concurrent/MergeChannel.h on each producer thread,
+//                      into its own lane, and try_pop of the consumer on the
+//                      last thread (the permissioned rows)
 //   mpsc batch push    try_push_batch of kBatch items from each producer, and
 //                      try_pop_batch of up to kPopBatch items on the consumer
 //   mpsc reference     try_push and try_pop of the pinned MPMCQueue of Erik
@@ -73,10 +72,9 @@
 //   batch push         token of the slot, and try_dequeue_bulk of up to
 //                      kMergePopBatch items with the consumer token, of the
 //                      pinned ConcurrentQueue: the reference of the merge batch
-//   merge permissioned try_push_batch of kBatch items of a producer handle of
-//   batch push         the merge channel, and try_receive_batch of its consumer
-//                      handle, which adds the items in their cells (the
-//                      permissioned rows)
+//   merge channel      try_push_batch of kBatch items of a producer of the merge
+//   batch push         channel, and try_receive_batch of its consumer, which adds
+//                      the items in their cells (the permissioned rows)
 //   lanes push         try_push of fixy/concurrent/LaneRing.h into the lane
 //                      of each producer, and try_pop on the last thread, which
 //                      takes one item of each lane in turn (the lanes)
@@ -179,28 +177,33 @@
 // Permissioned rows
 //   The rows of the permissioned channel run each worker beside the main
 //   thread through the doors of fixy/os/ThreadTasks.h, and not on a raw
-//   thread.  The main thread opens the frames of its own producer end and of
-//   the consumer end (the frame doors of fixy/concurrent/
-//   PermissionedChannel.h), and the workers start and join in the inner body.
-//   The consumer end moves into the body of its worker, and the body moves it
-//   onto its own stack.  Each producer worker opens the frame of its own end
-//   in its body, on its own stack.  So no end shares a line with an object of
-//   the frame of the main thread.  A body borrows only the atomics of the row
-//   (RowControl) and the channel, which is synchronized, as the door of the
-//   thread asks.
+//   thread.  A lanes row opens the frames of the producer end of the main thread
+//   and of the consumer end (the frame doors of fixy/concurrent/
+//   PermissionedChannel.h), and a merge row gets each end from mint_merge.  The
+//   workers start and join in that body.  The consumer end moves into the body
+//   of its worker, and the body moves it onto its own stack.  Each producer
+//   worker holds its own end on its own stack.  So no end shares a line with an
+//   object of the frame of the main thread.  A body borrows only the atomics of
+//   the row (RowControl) and the channel, which is synchronized, as the door of
+//   the thread asks.
 //
-//   The producer workers of a merge row share one body, and so do the workers
-//   of a pool row: run_beside_each calls it with the index of each thread.  The
-//   consumer of a row owns its end, and each producer worker of a lanes row
-//   owns the token of its lane.  Such a worker has a body of its own in
-//   run_beside.  The type of a channel holds the count of its lanes, so these
-//   rows take the counts 2, 4, 8 and 16.
+//   The producer workers of a merge row share one body, and run_beside_rights
+//   gives each of them its producer.  The workers of a pool row share one body
+//   too: run_beside_each calls it with the index of each thread.  The consumer
+//   of a row owns its end, and each producer worker of a lanes row owns the
+//   token of its lane.  Such a worker has a body of its own in run_beside.  The
+//   type of a channel holds the count of its lanes, so these rows take the
+//   counts 2, 4, 8 and 16.
 //
-//   A record of pool lend or of merge permissioned push from before 2026-12-26
-//   does not compare with a later one.  Its program had a body type for each
-//   thread, and the unit was so large that GCC left calls in the measured
-//   loops.  The end of a share and the pop of the consumer were such calls.  The
-//   op is the same, and the later record is the better measure of it.
+//   A record of pool lend from before 2026-12-26 does not compare with a later
+//   one.  Its program had a body type for each thread, and the unit was so large
+//   that GCC left calls in the measured loops.  The end of a share was such a
+//   call.  The op is the same, and the later record is the better measure of it.
+//
+//   The rows of the merge channel do not compare with a record of merge
+//   permissioned push or of merge permissioned batch push.  Those rows ran a
+//   producer of a pool, which pushed through the lease of its lane, into a ring
+//   with a fixed count of lanes.
 //
 // Phases of a row
 //   1. The window: each thread runs the op and counts it for kWindowNs.  The
@@ -277,6 +280,7 @@
 #include <fixy/Ctx.h>
 #include <fixy/channels/SwmrSession.h>
 #include <fixy/concurrent/LaneRing.h>
+#include <fixy/concurrent/MergeChannel.h>
 #include <fixy/concurrent/MergeRing.h>
 #include <fixy/concurrent/MpmcRing.h>
 #include <fixy/concurrent/MpscRing.h>
@@ -578,11 +582,11 @@ enum class OpKind : std::uint8_t {
     MpscPackedPush,
     MpscBatchPush,
     MpscReferencePush,
-    MergePermissionedPush,
+    MergeChannelPush,
     MergeReferencePush,
     MergeBatchPush,
     MergeReferenceBatchPush,
-    MergePermissionedBatchPush,
+    MergeChannelBatchPush,
     LanesPush,
     LanesPermissionedPush,
     MpscSlowPush,
@@ -714,7 +718,7 @@ template <OpKind Kind>
 inline constexpr std::uint64_t kItemsPerOp =
     Kind == OpKind::MpscBatchPush || kIsSideBatch<Kind> || Kind == OpKind::MpmcBatchPush
             || Kind == OpKind::MergeBatchPush || Kind == OpKind::MergeReferenceBatchPush
-            || Kind == OpKind::MergePermissionedBatchPush
+            || Kind == OpKind::MergeChannelBatchPush
         ? kBatch
         : 1;
 
@@ -1486,11 +1490,11 @@ template <OpKind Kind>
     if constexpr (Kind == OpKind::MpscPackedPush) return ::fixy::TextView{"mpsc packed push"};
     if constexpr (Kind == OpKind::MpscBatchPush) return ::fixy::TextView{"mpsc batch push"};
     if constexpr (Kind == OpKind::MpscReferencePush) return ::fixy::TextView{"mpsc reference push"};
-    if constexpr (Kind == OpKind::MergePermissionedPush) return ::fixy::TextView{"merge permissioned push"};
+    if constexpr (Kind == OpKind::MergeChannelPush) return ::fixy::TextView{"merge channel push"};
     if constexpr (Kind == OpKind::MergeReferencePush) return ::fixy::TextView{"merge reference push"};
     if constexpr (Kind == OpKind::MergeBatchPush) return ::fixy::TextView{"merge batch push"};
     if constexpr (Kind == OpKind::MergeReferenceBatchPush) return ::fixy::TextView{"merge reference batch push"};
-    if constexpr (Kind == OpKind::MergePermissionedBatchPush) return ::fixy::TextView{"merge permissioned batch push"};
+    if constexpr (Kind == OpKind::MergeChannelBatchPush) return ::fixy::TextView{"merge channel batch push"};
     if constexpr (Kind == OpKind::LanesPush) return ::fixy::TextView{"lanes push"};
     if constexpr (Kind == OpKind::LanesPermissionedPush) return ::fixy::TextView{"lanes permissioned push"};
     if constexpr (Kind == OpKind::MpscSlowPush) return ::fixy::TextView{"mpsc slow push"};
@@ -1747,48 +1751,19 @@ template <OpKind Kind>
     return result;
 }
 
-// The tag of the root of the channel of a permissioned row.  Each row mints
-// its root in its body, so the brand of the root stays in the scope that made
-// it.
+// The tag of the root of the channel of a lanes row.  Each row mints its root in
+// its body, so the brand of the root stays in the scope that made it.
 struct PermissionedRowTag final {};
 
-// The form of the channel of a permissioned op.
-template <OpKind Kind>
-inline constexpr ::fixy::concurrent::ChannelForm kRowForm =
-    Kind == OpKind::LanesPermissionedPush ? ::fixy::concurrent::ChannelForm::lanes
-                                          : ::fixy::concurrent::ChannelForm::merge;
-
-// The channel of a permissioned row of Threads threads and a root of type
-// Root: a merge channel or a lanes channel, each with one lane of
-// kLaneCapacity cells for each producer, so the two rows hold the same cells.
-template <OpKind Kind, std::uint32_t Threads, class Root>
-struct RowChannel {
-    using type = ::fixy::concurrent::channel_t<Item, kLaneCapacity, Root, ::fixy::concurrent::LaneCount{Threads - 1}>;
-};
-
-// The token of the producer of a slot of a merge row: none, because the pool
-// of a merge lends a share to each producer.  The producer of a slot of a
-// lanes row takes the token of its lane.
-struct NoSlotToken final {};
-
-// Opens the producer frame of a slot of a permissioned row, and runs the body
-// on its handle: a share that the pool of a merge lends, or the lane of the
-// token of the slot of a lanes channel.  The caller writes the body at the
-// call, and the frame door owns it.  No exclusive is out in the bench, so an
-// empty lend ends the process.  The handle ends at the end of the frame: a
-// share goes back to the pool, and the end of a lane ends the lane.
-template <OpKind Kind, class Channel, class SlotToken, class Body>
-void with_slot_producer(Channel& channel, SlotToken&& token, Body&& body) noexcept {
-    eff::cap::Nondet const nondet = eff::testing::test().nondet;
-    if constexpr (Kind == OpKind::LanesPermissionedPush) {
-        static_cast<void>(channel);
-        auto lent = ::fixy::concurrent::with_producer(nondet, std::move(token), std::forward<Body>(body));
-        static_cast<void>(std::move(lent).expect("the channel lends the lane of a slot while no exclusive is out"));
-    } else {
-        static_cast<void>(token);
-        auto lent = ::fixy::concurrent::with_producer(channel, nondet, std::forward<Body>(body));
-        static_cast<void>(std::move(lent).expect("the channel lends a producer while no exclusive is out"));
-    }
+// Opens the producer frame of a slot of a lanes row with the token of its lane, and
+// runs the body on its handle.  The caller writes the body at the call, and the frame
+// door owns it.  No exclusive is out in the bench, so an empty lend ends the process.
+// The end of the frame ends the handle and the lane.
+template <class SlotToken, class Body>
+void with_slot_producer(SlotToken&& token, Body&& body) noexcept {
+    auto lent =
+        ::fixy::concurrent::with_producer(eff::testing::test().nondet, std::move(token), std::forward<Body>(body));
+    static_cast<void>(std::move(lent).expect("the channel lends the lane of a slot while no exclusive is out"));
 }
 
 // The options of the worker of a slot of a permissioned row: its name and the
@@ -1829,6 +1804,26 @@ template <class Measure, class Body, class... Rest>
 // The workers of run_counted_workers, at most: a row of 16 threads has 15
 // threads beside the main thread.
 inline constexpr std::size_t kMaxCountedWorkers = 15;
+using WorkerCpus = ::fixy::FixedList<::fixy::CpuIndex, kMaxCountedWorkers>;
+
+// The CPUs of the slots 1 to count of the spread.
+[[nodiscard]] inline WorkerCpus list_worker_cpus(bench::Spread const& spread, std::uint32_t count) noexcept {
+    WorkerCpus cpus{};
+    for (std::uint32_t slot = 1; slot <= count; ++slot) {
+        static_cast<void>(
+            cpus.append(spread.of_slot(bench::ThreadSlot{slot}).expect("a row has at most the slots of the spread"))
+                .expect("a counted row has at most kMaxCountedWorkers workers"));
+    }
+    return cpus;
+}
+
+// Pins the calling worker of an index to the CPU of its slot, and gives the line of the
+// slot.
+[[nodiscard]] inline LineIndex pin_worker(WorkerCpus const& cpus, ::fixy::thread::BesideIndex index) noexcept {
+    bench::pin_calling_thread_to(*cpus.get(index.raw()).expect("each worker has a CPU"))
+        .expect("the pin of a worker to the CPU of its slot");
+    return LineIndex::check(index.raw() + 1).expect("a slot of a row is below kMaxThreads");
+}
 
 // Runs the measure of the main thread beside count workers on the slots from
 // slot 1 on.  Each worker calls the one shared worker with the line of its
@@ -1839,22 +1834,33 @@ inline constexpr std::size_t kMaxCountedWorkers = 15;
 template <class Worker, class Measure>
 [[nodiscard]] RowResult run_counted_workers(bench::Spread const& spread, std::uint32_t count, Worker const& worker,
                                             Measure& measure) noexcept {
-    ::fixy::FixedList<::fixy::CpuIndex, kMaxCountedWorkers> cpus{};
-    for (std::uint32_t slot = 1; slot <= count; ++slot) {
-        static_cast<void>(
-            cpus.append(spread.of_slot(bench::ThreadSlot{slot}).expect("a row has at most the slots of the spread"))
-                .expect("a counted row has at most kMaxCountedWorkers workers"));
-    }
     return ::fixy::thread::run_beside_each(
                Starter{eff::testing::bg()}, ::fixy::thread::ThreadOptions{.name = "scaling-beside"},
                ::fixy::thread::BesideCount<kMaxCountedWorkers>::check(count).expect(
                    "a counted row has at most kMaxCountedWorkers workers"),
-               [cpus, worker](::fixy::thread::BesideIndex index) noexcept {
-                   bench::pin_calling_thread_to(*cpus.get(index.raw()).expect("each worker has a CPU"))
-                       .expect("the pin of a worker to the CPU of its slot");
-                   worker(LineIndex::check(index.raw() + 1).expect("a slot of a row is below kMaxThreads"));
+               [cpus = list_worker_cpus(spread, count), worker](::fixy::thread::BesideIndex index) noexcept {
+                   worker(pin_worker(cpus, index));
                },
                [&measure]() noexcept { return measure(); })
+        .expect("the thread door starts the workers of a row");
+}
+
+// As run_counted_workers, with one worker for each producer of the list.  Each worker
+// calls the one shared worker with the line of its slot and its producer, and then it
+// closes the producer.  The continuation runs once and can own the consumer.
+template <class Producers, class Worker, class Continuation>
+[[nodiscard]] RowResult run_workers_with_ends(bench::Spread const& spread, Producers&& producers, Worker const& worker,
+                                              Continuation continuation) noexcept {
+    std::uint32_t const count = ::fixy::narrow<std::uint32_t>(producers.size()).expect("a row has at most 16 threads");
+    return ::fixy::thread::run_beside_rights(
+               Starter{eff::testing::bg()}, ::fixy::thread::ThreadOptions{.name = "scaling-beside"},
+               std::move(producers),
+               [cpus = list_worker_cpus(spread, count), worker](::fixy::thread::BesideIndex index, auto producer,
+                                                                auto const& /*own_ctx*/) noexcept {
+                   worker(pin_worker(cpus, index), producer);
+                   return std::move(producer).close();
+               },
+               std::move(continuation))
         .expect("the thread door starts the workers of a row");
 }
 
@@ -1867,38 +1873,30 @@ inline constexpr ::fixy::FixedArray<Item, kBatch> kPermissionedBatch{1, 2,  3,  
 // went in from the rest, so the op pushes until the rest is empty.
 template <OpKind Kind, class Producer>
 [[gnu::always_inline]] inline void push_permissioned(RowControl const& control, Producer& end) noexcept {
-    if constexpr (Kind == OpKind::MergePermissionedBatchPush) {
+    if constexpr (Kind == OpKind::MergeChannelBatchPush) {
         ::fixy::View<Item const> rest = kPermissionedBatch.view();
-        push_waiting(control, [&end, &rest]() noexcept {
-            static_cast<void>(end.try_push_batch(rest));
+        push_waiting(control, [target = ::fixy::to(end), &rest]() noexcept {
+            static_cast<void>(target->try_push_batch(rest));
             return rest.size() == 0;
         });
     } else {
-        push_waiting(control, [&end]() noexcept { return end.try_push(Item{1}); });
+        push_waiting(control, [target = ::fixy::to(end)]() noexcept { return target->try_push(Item{1}); });
     }
 }
 
-// Opens the frame of the producer end of a worker of a permissioned row on the
-// stack of the worker, and pushes into the end until the row stops.  The lend
-// comes before the worker counts itself ready, so it is outside the windows.
-// The end goes back to the pool of the channel at the end of its frame, and the
-// end of a lane ends the lane.
-template <OpKind Kind, class Channel, class SlotToken>
-void run_permissioned_pusher(RowControl& control, Channel& channel, SlotToken&& token, LineIndex line) noexcept {
-    with_slot_producer<Kind>(channel, std::forward<SlotToken>(token), [&control, line](auto end) noexcept {
-        // Each worker writes only the line of its own slot, through the frame of its loop.
-        run_producer_loop<Kind>(
-            control, [&control, &end] [[gnu::always_inline]] () noexcept { push_permissioned<Kind>(control, end); },
-            line);
-    });
-}
-
 // The body of the producer worker of the slot Slot of a lanes row, which owns
-// the token of its lane.
-template <OpKind Kind, std::size_t Slot, class Channel, class SlotToken>
-[[nodiscard]] auto make_beside_pusher(RowControl& control, Channel& channel, SlotToken token) noexcept {
-    return [&control, &channel, token = std::move(token)]() mutable noexcept {
-        run_permissioned_pusher<Kind>(control, channel, std::move(token), LineIndex{::fixy::index<Slot>()});
+// the token of its lane.  It opens the frame of its producer end on its own stack, and
+// pushes into the end until the row stops.  The lend comes before the worker counts
+// itself ready, so it is outside the windows.
+template <OpKind Kind, std::size_t Slot, class SlotToken>
+[[nodiscard]] auto make_beside_pusher(RowControl& control, SlotToken token) noexcept {
+    return [&control, token = std::move(token)]() mutable noexcept {
+        with_slot_producer(std::move(token), [&control](auto end) noexcept {
+            // Each worker writes only the line of its own slot, through the frame of its loop.
+            run_producer_loop<Kind>(
+                control, [&control, &end] [[gnu::always_inline]] () noexcept { push_permissioned<Kind>(control, end); },
+                LineIndex{::fixy::index<Slot>()});
+        });
     };
 }
 
@@ -1908,7 +1906,7 @@ template <OpKind Kind, std::size_t Slot, class Channel, class SlotToken>
 // receive of a merge adds the items in their cells.
 template <OpKind Kind, class Consumer>
 [[gnu::always_inline]] inline bool pop_permissioned(Consumer& from, std::uint64_t& sum) noexcept {
-    if constexpr (Kind == OpKind::MergePermissionedBatchPush) {
+    if constexpr (Kind == OpKind::MergeChannelBatchPush) {
         return from
             .try_receive_batch(eff::testing::test().nondet,
                                [&sum] [[gnu::always_inline]] (::fixy::View<Item const> items) noexcept {
@@ -1946,18 +1944,34 @@ template <OpKind Kind, std::uint32_t Threads, class Consumer>
             end, ::fixy::View<Item>{});
         control.lines.with_element(::fixy::index<Threads - 1>(),
                                    [item_sum](ThreadLine& line) noexcept { line.cell.store_release(item_sum); });
-        ::foundation::linear::drop(std::move(end));
+        // The consumer of a merge channel owes its close.
+        if constexpr (Kind == OpKind::LanesPermissionedPush) {
+            ::foundation::linear::drop(std::move(end));
+        } else {
+            static_cast<void>(std::move(end).close());
+        }
     };
 }
 
-// One row of a permissioned channel with Threads threads: the main thread and
-// the workers of slots 1 to Threads - 2 push, each through a producer handle
-// that the pool lends, and the worker of the last slot pops through the
-// consumer handle.  The producer of slot k of a lanes channel pushes into
-// lane k.  Each worker owns its end in its own frame, so no end shares a line
-// with an object that the main thread writes.  The channel of a row lives in
-// the frame of the row, and the row is not inline, so the stack holds the
-// channel of one row at a time and not the channels of each count of threads.
+// The measure of the main thread of a permissioned row of Threads threads, which
+// pushes through push.  It waits first until each worker counted itself ready.
+template <OpKind Kind, std::uint32_t Threads, class Push>
+[[nodiscard]] auto make_beside_measure(bench::Spread const& spread, RowControl& control, Push& push) noexcept {
+    ::fixy::CpuIndex const main_cpu =
+        spread.of_slot(bench::kMeasuringSlot).expect("a row has the slot of the main thread");
+    ConsumerPlace const place = last_slot_place_of(spread, ThreadCount{Threads});
+    return [&control, &push, main_cpu, place]() noexcept {
+        while (control.ready.value.load_acquire() + 1 < Threads)
+            CRUCIBLE_SPIN_PAUSE;
+        return finish_row<Kind>(control, ThreadCount{Threads}, place, main_cpu, push);
+    };
+}
+
+// One row of the lanes channel with Threads threads: the main thread and the
+// workers of slots 1 to Threads - 2 push, and the worker of the last slot pops
+// through the consumer handle.  The producer of slot k pushes into lane k.  Each
+// worker owns its end in its own frame, so no end shares a line with an object
+// that the main thread writes.
 //
 // The frame of the producer of the main thread opens first, and the consumer
 // frame opens in its body, so each end of the main thread lives until each
@@ -1966,79 +1980,109 @@ template <OpKind Kind, std::uint32_t Threads, class Consumer>
 // it into result.
 template <OpKind Kind, std::uint32_t Threads, std::size_t... Producers, class Channel, class ConsumerToken,
           class MainToken, class... WorkerTokens>
-[[nodiscard]] RowResult
-run_permissioned_row_on(bench::Spread const& spread, std::index_sequence<Producers...> /*pushers*/, Channel& channel,
-                        ConsumerToken consumer_perm, MainToken main_token, WorkerTokens... worker_tokens) {
+[[nodiscard]] RowResult run_lanes_row_on(bench::Spread const& spread, std::index_sequence<Producers...> /*pushers*/,
+                                         Channel& channel, ConsumerToken consumer_perm, MainToken main_token,
+                                         WorkerTokens... worker_tokens) {
     RowControl control{};
-    ::fixy::CpuIndex const main_cpu =
-        spread.of_slot(bench::kMeasuringSlot).expect("a row has the slot of the main thread");
-    ConsumerPlace const place = last_slot_place_of(spread, ThreadCount{Threads});
     RowResult result{};
-    with_slot_producer<Kind>(
-        channel, std::move(main_token),
-        [&control, &spread, &channel, &result, main_cpu, place, consumer_perm = std::move(consumer_perm),
-         ... worker_tokens = std::move(worker_tokens)](auto producer) mutable noexcept {
-            ::fixy::concurrent::with_consumer(
-                channel, std::move(consumer_perm),
-                [&control, &spread, &channel, &result, &producer, main_cpu, place,
-                 ... worker_tokens = std::move(worker_tokens)](auto consumer) mutable noexcept {
-                    auto push = [&control, &producer] [[gnu::always_inline]] () noexcept {
-                        push_permissioned<Kind>(control, producer);
-                    };
-                    auto measure = [&control, &push, main_cpu, place]() noexcept {
-                        while (control.ready.value.load_acquire() + 1 < Threads)
-                            CRUCIBLE_SPIN_PAUSE;
-                        return finish_row<Kind>(control, ThreadCount{Threads}, place, main_cpu, push);
-                    };
-                    if constexpr (Kind == OpKind::LanesPermissionedPush) {
-                        result = run_beside_workers(
-                            spread, bench::ThreadSlot{1}, measure,
-                            make_beside_pusher<Kind, Producers + 1>(control, channel, std::move(worker_tokens))...,
-                            make_beside_popper<Kind, Threads>(control, std::move(consumer)));
-                    } else {
-                        auto measure_beside_pushers = [&control, &spread, &channel, &measure]() noexcept {
-                            return run_counted_workers(
-                                spread, Threads - 2,
-                                [&control, &channel](LineIndex line) noexcept {
-                                    run_permissioned_pusher<Kind>(control, channel, NoSlotToken{}, line);
-                                },
-                                measure);
-                        };
-                        result = run_beside_workers(spread, bench::ThreadSlot{Threads - 1}, measure_beside_pushers,
-                                                    make_beside_popper<Kind, Threads>(control, std::move(consumer)));
-                    }
-                });
-        });
+    with_slot_producer(std::move(main_token),
+                       [&control, &spread, &channel, &result, consumer_perm = std::move(consumer_perm),
+                        ... worker_tokens = std::move(worker_tokens)](auto producer) mutable noexcept {
+                           ::fixy::concurrent::with_consumer(
+                               channel, std::move(consumer_perm),
+                               [&control, &spread, &result, &producer,
+                                ... worker_tokens = std::move(worker_tokens)](auto consumer) mutable noexcept {
+                                   auto push = [&control, &producer] [[gnu::always_inline]] () noexcept {
+                                       push_permissioned<Kind>(control, producer);
+                                   };
+                                   auto measure = make_beside_measure<Kind, Threads>(spread, control, push);
+                                   result = run_beside_workers(
+                                       spread, bench::ThreadSlot{1}, measure,
+                                       make_beside_pusher<Kind, Producers + 1>(control, std::move(worker_tokens))...,
+                                       make_beside_popper<Kind, Threads>(control, std::move(consumer)));
+                               });
+                       });
     return result;
 }
 
-// The channel of the row and the token of each producer: the lanes channel and
-// the first set of its tokens, one for each producer slot, or the merge
-// channel and no token.
-template <OpKind Kind, std::uint32_t Threads, std::size_t... Producers>
-[[nodiscard, gnu::noinline]] RowResult run_permissioned_row(bench::Spread const& spread,
-                                                            std::index_sequence<Producers...> pushers) {
-    auto root =
-        perm::mint_permission_root<::fixy::concurrent::channel_tag::Whole<kRowForm<Kind>, PermissionedRowTag>>();
-    using Channel = typename RowChannel<Kind, Threads, decltype(root)>::type;
+// The lanes channel of a row, with one lane of kLaneCapacity cells for each
+// producer, and the first set of its tokens.  The channel lives in the frame of the
+// row, and the row is not inline, so the stack holds the channel of one row at a time
+// and not the channels of each count of threads.
+template <OpKind Kind, std::uint32_t Threads>
+[[nodiscard, gnu::noinline]] RowResult run_lanes_channel_row(bench::Spread const& spread) {
+    auto root = perm::mint_permission_root<
+        ::fixy::concurrent::channel_tag::Whole<::fixy::concurrent::ChannelForm::lanes, PermissionedRowTag>>();
+    using Channel =
+        ::fixy::concurrent::channel_t<Item, kLaneCapacity, decltype(root), ::fixy::concurrent::LaneCount{Threads - 1}>;
     auto [producer_root, consumer_perm] =
         perm::mint_permission_split<typename Channel::producer_tag, typename Channel::consumer_tag>(std::move(root));
-    if constexpr (Kind == OpKind::LanesPermissionedPush) {
-        auto parts = ::fixy::concurrent::mint_lanes_channel<Channel>(std::move(producer_root));
-        auto [main_token, ... worker_tokens] = parts.take_lanes().expect("the first take gives the first set");
-        return run_permissioned_row_on<Kind, Threads>(spread, pushers, parts.channel(), std::move(consumer_perm),
-                                                      std::move(main_token), std::move(worker_tokens)...);
-    } else {
-        Channel channel{std::move(producer_root)};
-        return run_permissioned_row_on<Kind, Threads>(spread, pushers, channel, std::move(consumer_perm),
-                                                      NoSlotToken{});
-    }
+    auto parts = ::fixy::concurrent::mint_lanes_channel<Channel>(std::move(producer_root));
+    auto [main_token, ... worker_tokens] = parts.take_lanes().expect("the first take gives the first set");
+    return run_lanes_row_on<Kind, Threads>(spread, std::make_index_sequence<Threads - 2>{}, parts.channel(),
+                                           std::move(consumer_perm), std::move(main_token),
+                                           std::move(worker_tokens)...);
 }
 
-// The indexes of the producer workers of a lanes row of Threads threads.  The
-// producers of a merge row share one body, so that row has no such index.
+// One row of the merge channel with Threads threads, in the shape of the lanes row:
+// one lane of kLaneCapacity cells for each producer, so the two rows hold the same
+// cells.  The mint gives each producer and the consumer.  The producers of the workers
+// go to their threads as rights, and the consumer goes to the worker of the last slot.
+// Each producer closes on its own thread, and the row closes the one of the main thread
+// after the join.
 template <OpKind Kind, std::uint32_t Threads>
-using PusherIndexes = std::make_index_sequence<Kind == OpKind::LanesPermissionedPush ? Threads - 2 : 0>;
+[[nodiscard, gnu::noinline]] RowResult run_merge_channel_row(bench::Spread const& spread) {
+    using Shape = ::fixy::concurrent::MergeOf<Item, ::fixy::concurrent::LaneCells{kLaneCapacity},
+                                              ::fixy::concurrent::LaneCount{Threads - 1}>;
+    RowControl control{};
+    RowResult result{};
+    auto body = [&control, &spread, &result](auto&, auto consumer, auto producers) noexcept {
+        auto producer = producers.take_last().expect("the main thread has a producer");
+        // The producers of the workers go into a list of their own.  A producer counts as a
+        // loan of the list that it left, so that list stays in place until the row ended.
+        decltype(producers) worker_producers{};
+        while (producers.size() != 0) {
+            static_cast<void>(
+                worker_producers.append(producers.take_last().expect("the list holds a producer for each worker"))
+                    .expect("the workers have fewer producers than the row"));
+        }
+        // The push is const, so no worker beside it can store a borrow in its Ref.
+        auto const push = [&control, target = ::fixy::to(producer)] [[gnu::always_inline]] () noexcept {
+            push_permissioned<Kind>(control, *target);
+        };
+        auto measure = make_beside_measure<Kind, Threads>(spread, control, push);
+        result = run_workers_with_ends(
+            spread, std::move(worker_producers),
+            [&control](LineIndex line, auto& end) noexcept {
+                // Each worker writes only the line of its own slot, through the frame of its loop.
+                run_producer_loop<Kind>(
+                    control,
+                    [&control, target = ::fixy::to(end)] [[gnu::always_inline]] () noexcept {
+                        push_permissioned<Kind>(control, *target);
+                    },
+                    line);
+            },
+            [&control, &spread, &measure, owned = std::move(consumer)]() mutable noexcept {
+                return run_beside_workers(spread, bench::ThreadSlot{Threads - 1}, measure,
+                                          make_beside_popper<Kind, Threads>(control, std::move(owned)));
+            });
+        static_cast<void>(std::move(producer).close());
+        std::move(producers).expect_empty("each producer of the row left the list");
+    };
+    static_cast<void>(::fixy::concurrent::mint_merge<Shape>(
+        eff::testing::test().alloc, Shape::producer_count::template constant<Threads - 1>(), body));
+    return result;
+}
+
+// The row of a permissioned op with Threads threads.
+template <OpKind Kind, std::uint32_t Threads>
+[[nodiscard]] RowResult run_permissioned_row(bench::Spread const& spread) {
+    if constexpr (Kind == OpKind::LanesPermissionedPush) {
+        return run_lanes_channel_row<Kind, Threads>(spread);
+    } else {
+        return run_merge_channel_row<Kind, Threads>(spread);
+    }
+}
 
 // The permissioned row of a count of threads, or no row for a count that the
 // bench builds no row of.  The type of the channel of a row holds the count of
@@ -2049,13 +2093,13 @@ template <OpKind Kind>
     if (threads.raw() > spread.count()) return ::fixy::none;
     switch (threads.raw()) {
         case 2:
-            return ::fixy::some(run_permissioned_row<Kind, 2>(spread, PusherIndexes<Kind, 2>{}));
+            return ::fixy::some(run_permissioned_row<Kind, 2>(spread));
         case 4:
-            return ::fixy::some(run_permissioned_row<Kind, 4>(spread, PusherIndexes<Kind, 4>{}));
+            return ::fixy::some(run_permissioned_row<Kind, 4>(spread));
         case 8:
-            return ::fixy::some(run_permissioned_row<Kind, 8>(spread, PusherIndexes<Kind, 8>{}));
+            return ::fixy::some(run_permissioned_row<Kind, 8>(spread));
         case 16:
-            return ::fixy::some(run_permissioned_row<Kind, 16>(spread, PusherIndexes<Kind, 16>{}));
+            return ::fixy::some(run_permissioned_row<Kind, 16>(spread));
         default:
             return ::fixy::none;
     }
@@ -2194,8 +2238,8 @@ void run_op_rows(bench::Spread const& spread, ::fixy::View<ThreadCount const> co
             static_cast<void>(rows.append(run_row<Kind>(spread, ThreadCount{2}, ConsumerPlace::OtherL3))
                                   .expect("an op has at most kMaxRows rows"));
         }
-    } else if constexpr (Kind == OpKind::MergePermissionedPush || Kind == OpKind::LanesPermissionedPush
-                         || Kind == OpKind::MergePermissionedBatchPush) {
+    } else if constexpr (Kind == OpKind::MergeChannelPush || Kind == OpKind::LanesPermissionedPush
+                         || Kind == OpKind::MergeChannelBatchPush) {
         for (ThreadCount const threads : counts) {
             ::fixy::Option<RowResult> row = run_permissioned_row_of<Kind>(spread, threads);
             if (row.is_none()) continue;
