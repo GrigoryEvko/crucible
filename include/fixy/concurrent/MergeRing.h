@@ -78,9 +78,9 @@
 //   the line of the head from the producer for each line of cells.  In a block of more lanes
 //   the walk takes the items of the next lane in that time, so it does not rest.  A batch and
 //   a visit take all the items that one read of the head shows, so they do not rest either.
-//   The code of the rest costs an empty pop about one cycle.  A ring with a fixed count of
-//   lanes does not hold it: its producer pushes through a lease and is the slower side, so a
-//   rest gains little there.
+//   The code of the rest gives an empty pop one test of a word for each lane.  A ring with a
+//   fixed count of lanes does not hold it: its producer pushes through a lease and is the
+//   slower side, so a rest gains little there.
 //
 // Room
 //   The consumer keeps a DeferredPosition beside each lane (the positions of
@@ -609,14 +609,15 @@ public:
         // A ring has at least one lane, so the first visit needs no test of the count.
         std::size_t visits = 0;
         do {
-            ::foundation::core::Option<T> item = pop_cursor_lane_();
+            lane_type& lane = cursor_lane_();
+            ::foundation::core::Option<T> item = pop_cursor_lane_(lane);
             if (item.is_some()) [[likely]] {
                 taken_ += 1;
-                call_if_published_(freed);
-                if (taken_ >= quota) leave_cursor_lane_(freed);
+                call_if_published_(lane, freed);
+                if (taken_ >= quota) leave_cursor_lane_(lane, freed);
                 return item;
             }
-            leave_cursor_lane_<PublishReason::empty_pop>(freed);
+            leave_cursor_lane_(lane, freed);
         } while (++visits < count_lanes_());
         return ::foundation::core::none;
     }
@@ -636,7 +637,7 @@ public:
         do {
             lane_type& lane = cursor_lane_();
             if (lane.ring.has_item_proven(prove_lane_consumer_(), lane.consumer)) return true;
-            leave_cursor_lane_(no_call);
+            leave_cursor_lane_(lane, no_call);
         } while (++visits < count_lanes_());
         return false;
     }
@@ -703,9 +704,9 @@ public:
                 is_visit_over = count == 0 || taken_ >= quota;
             }
             if (is_visit_over) {
-                leave_cursor_lane_(freed);
+                leave_cursor_lane_(lane, freed);
             } else {
-                publish_cursor_lane_(freed);
+                publish_cursor_lane_(lane, freed);
             }
         }
         return written;
@@ -753,13 +754,13 @@ public:
                 if (count != 0) [[likely]] {
                     taken_ += count;
                     if (taken_ >= quota) {
-                        leave_cursor_lane_(freed);
+                        leave_cursor_lane_(lane, freed);
                     } else {
-                        publish_cursor_lane_(freed);
+                        publish_cursor_lane_(lane, freed);
                     }
                     return count;
                 }
-                leave_cursor_lane_(freed);
+                leave_cursor_lane_(lane, freed);
             } while (++visits < count_lanes_());
         }
         return 0;
@@ -901,16 +902,12 @@ private:
     // rest).
     static constexpr StreamRest lane_rest = has_lane_block ? StreamRest::of_one_ring : StreamRest::never;
 
-    // Why a consumer publishes the tail of the lane of its cursor: a pop found the lane empty,
-    // or another reason, such as the end of the quota.
-    enum class PublishReason : std::uint8_t {
-        empty_pop,
-        other,
-    };
+    // The four steps of a visit take the lane of the cursor from their caller, so a visit
+    // computes the address of the lane one time.  An empty pop of a consumer that waits is
+    // short enough for a second time to show.
 
     // The deferred pop of the lane of the cursor (the room).
-    [[nodiscard, gnu::always_inline]] ::foundation::core::Option<T> pop_cursor_lane_() noexcept {
-        lane_type& lane = cursor_lane_();
+    [[nodiscard, gnu::always_inline]] ::foundation::core::Option<T> pop_cursor_lane_(lane_type& lane) noexcept {
         return lane.ring.template try_pop_deferred_proven<tail_interval, lane_rest>(prove_lane_consumer_(),
                                                                                     lane.consumer);
     }
@@ -918,8 +915,7 @@ private:
     // Calls freed with the lane of the cursor when the deferred pop before the
     // call published its tail (the room).
     template <class Freed>
-    [[gnu::always_inline]] void call_if_published_(Freed& freed) noexcept {
-        lane_type const& lane = cursor_lane_();
+    [[gnu::always_inline]] void call_if_published_(lane_type const& lane, Freed& freed) noexcept {
         if (!lane.ring.has_deferred_pops_proven(prove_lane_consumer_(), lane.consumer)) {
             ::foundation::linear::call_lent(static_cast<::foundation::core::repeat_body_t<Freed, lane_index>&>(freed),
                                             cursor_index_());
@@ -927,26 +923,22 @@ private:
     }
 
     // The lane of the cursor publishes its tail when it holds deferred pops, and
-    // freed then takes the lane (the room).  An empty pop with no deferred pop says
-    // that the consumer waits, so the lane forgets its stream (the rest).
-    template <PublishReason Why = PublishReason::other, class Freed>
-    [[gnu::always_inline]] void publish_cursor_lane_(Freed& freed) noexcept {
-        lane_type& lane = cursor_lane_();
+    // freed then takes the lane (the room).
+    template <class Freed>
+    [[gnu::always_inline]] void publish_cursor_lane_(lane_type& lane, Freed& freed) noexcept {
         if (lane.ring.has_deferred_pops_proven(prove_lane_consumer_(), lane.consumer)) {
             lane.ring.publish_tail_proven(prove_lane_consumer_(), lane.consumer);
             ::foundation::linear::call_lent(static_cast<::foundation::core::repeat_body_t<Freed, lane_index>&>(freed),
                                             cursor_index_());
-        } else if constexpr (Why == PublishReason::empty_pop && lane_rest == StreamRest::of_one_ring) {
-            lane.ring.forget_runs_proven(prove_lane_consumer_(), lane.consumer);
         }
     }
 
     // The cursor leaves its lane: the lane publishes its tail, and the cursor
     // moves to the next lane with no item of the visit taken (the order of a
     // receive).
-    template <PublishReason Why = PublishReason::other, class Freed>
-    void leave_cursor_lane_(Freed& freed) noexcept {
-        publish_cursor_lane_<Why>(freed);
+    template <class Freed>
+    void leave_cursor_lane_(lane_type& lane, Freed& freed) noexcept {
+        publish_cursor_lane_(lane, freed);
         if constexpr (has_lane_block) {
             cursor_.step();
         } else {
