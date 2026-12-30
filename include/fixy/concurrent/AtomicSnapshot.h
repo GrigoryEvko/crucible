@@ -209,7 +209,7 @@ public:
     // value, which suits best-effort instrumentation.
     [[nodiscard]] ::fixy::Option<T> try_load() const noexcept {
         const std::uint64_t pre = seq_.load_acquire();
-        if ((pre & 1u) != 0u) {
+        if ((pre & 1u) != 0u) [[unlikely]] {
             return ::fixy::none;
         }
 
@@ -217,7 +217,7 @@ public:
         ReadWords const words = read_words_(word_indices_{});
 
         const std::uint64_t post = seq_.load_acquire();
-        if (pre != post) {
+        if (pre != post) [[unlikely]] {
             return ::fixy::none;
         }
         return ::fixy::Option<T>::some(words);

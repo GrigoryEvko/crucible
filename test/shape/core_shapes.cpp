@@ -4071,11 +4071,13 @@ struct RawThreeWords final {
 
 [[gnu::used]] std::optional<RawThreeWords> snapshot_try_load_raw(RawSnapshot const& cell) noexcept {
     std::uint64_t const before = cell.counter.load(std::memory_order_acquire);
-    if ((before & 1) != 0) return std::nullopt;
+    if ((before & 1) != 0) [[unlikely]]
+        return std::nullopt;
     std::uint64_t const first = cell.first.load(std::memory_order_acquire);
     std::uint64_t const second = cell.second.load(std::memory_order_acquire);
     std::uint64_t const third = cell.third.load(std::memory_order_acquire);
-    if (before != cell.counter.load(std::memory_order_acquire)) return std::nullopt;
+    if (before != cell.counter.load(std::memory_order_acquire)) [[unlikely]]
+        return std::nullopt;
     return std::optional<RawThreeWords>{std::in_place, first, second, third};
 }
 
