@@ -44,14 +44,16 @@ void wait_on_another_value_returns(TestRunnerCtx const& test) {
     pass(test, "  wait_on_another_value_returns: PASSED\n");
 }
 
-// A nap on a word that holds the value ends with no wake.  Without the time in the
-// call of the kernel, the first nap here would last for ever.
+// A nap on a word that holds the value ends with no wake, and it tells that its time
+// passed.  Without the time in the call of the kernel, the first nap here would last for
+// ever.  A word that holds another value ends the nap early.
 void naps_end_with_no_wake(TestRunnerCtx const& test) {
     core::Atomic<std::uint32_t> word{0};
     for (std::uint32_t const microseconds : ::fixy::FixedArray<std::uint32_t, 3>{1, 50, 1000}) {
-        os::wait_word_briefly(word, 0, os::Nap::of_microseconds(microseconds));
+        CRUCIBLE_TEST_ASSERT(test, os::wait_word_briefly(word, 0, os::Nap::of_microseconds(microseconds))
+                                       == os::NapEnd::time_passed);
     }
-    os::wait_word_briefly(word, 1, os::Nap::longest());
+    CRUCIBLE_TEST_ASSERT(test, os::wait_word_briefly(word, 1, os::Nap::longest()) == os::NapEnd::ended_early);
     CRUCIBLE_TEST_ASSERT(test, word.load_acquire() == 0);
     pass(test, "  naps_end_with_no_wake: PASSED\n");
 }

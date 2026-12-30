@@ -130,20 +130,28 @@
 //
 //   step_on(word) is the step of a waiter whose partner wakes a word
 //   (NapWord of foundation/os/WakeWord.h).  After the spin, the waiter marks the
-//   word, makes kPausesAfterTheMark more pauses, and then naps on the word:
-//   one millisecond first, and twice the time up to Nap::longest().  The
-//   partner ends such a nap at once.  The time covers a wake that it missed,
-//   and a cause that wakes no word, such as a stop test.
+//   word, makes check_pauses more pauses, which are about one microsecond on each
+//   host (foundation/os/WaitBudget.h), and then naps on the word: one millisecond
+//   first, and twice the time up to Nap::longest().  The partner ends such a nap at
+//   once.  The time covers a wake that it missed, and a cause that wakes no word,
+//   such as a stop test.
 //
 //   A sleep ends with no help of another thread, so a doze adds no way to stop
-//   for ever that a spin does not have.  So a context that owns Div and no
-//   Block can doze (foundation/effects/Effect.h).  As a spin, a doze posts no
-//   open envelope of a remote free (foundation/alloc/Outbox.h).
+//   for ever that a spin does not have.  So Div admits it, and Block is not
+//   necessary (foundation/effects/Effect.h).  The steps take no context, because this
+//   layer names none.  Each door that steps a doze for a caller asks the context of
+//   the caller for Div, as wait_scope of fixy/session/Watch.h does.  As a spin, a
+//   doze posts no open envelope of a remote free (foundation/alloc/Outbox.h).
 //
-//   A sleep tells the pauses that it stands for, one for each kDozePauseNanos.  A
-//   turn of the spin tells none, because the counter decides how many turns a
-//   spin has.  So a waiter that counts the pauses, such as the watch of
-//   fixy/session/Watch.h, gives the same count in each wait with the same sleeps.
+//   A sleep whose time passed tells the pauses that it stands for, one for each
+//   kDozePauseNanos.  A turn of the spin tells none, because the counter decides how
+//   many turns a spin has.  A sleep that a wake or a signal ended early tells none
+//   too, because nobody knows how long it was.  So the count of a waiter, such as the
+//   watch of fixy/session/Watch.h, never runs ahead of the time.
+//
+//   After a sleep that ended early, the next one takes half of the time.  So a
+//   thread that gets a signal in each millisecond, as from a profiler, still has
+//   sleeps whose time passes, and its count goes on.
 //
 // Counter with no tag
 //   Each other read of the counter of the base takes the bare tag of Nondet
@@ -360,10 +368,6 @@ inline constexpr std::uint32_t kDozePauseNanos = 32;
 // The longest sleep of a doze with no word, which is also its first nap on a word.
 inline constexpr Nap kLongestDoze = Nap::of_microseconds(1000);
 
-// The pauses between the mark of a word and the first nap on it, about one
-// microsecond (word of a napper of foundation/os/WakeWord.h).
-inline constexpr std::uint16_t kPausesAfterTheMark = 32;
-
 // The state of one wait that dozes (doze).  The waiter reads its condition, and
 // makes one step after each read that finds it false.  A new wait takes a new
 // state, so its first steps are pauses.
@@ -372,8 +376,8 @@ public:
     constexpr Doze() noexcept = default;
 
     // One turn while the spin lasts, and then one sleep.  Gives the pauses that
-    // a sleep stands for, and none for a turn.  Complexity: one turn, or one futex
-    // call.
+    // a sleep stands for, and none for a turn or for a sleep that ended early.
+    // Complexity: one turn, or one futex call.
     CRUCIBLE_INLINE SpinPauses step() noexcept {
         if (turns_left_ == 0 && !begins_a_round_()) [[unlikely]]
             return sleep_();
@@ -389,11 +393,11 @@ public:
         return take_a_turn_();
     }
 
-    // The sleeps that the wait made, at most kMostSleeps, for a test.
+    // The sleeps of the wait whose whole time passed, at most kMostSleeps, for a test.
     [[nodiscard]] constexpr std::uint32_t count_sleeps() const noexcept { return sleeps_; }
 
 private:
-    static constexpr std::uint16_t kMostSleeps = 0xFFFF;
+    static constexpr std::uint8_t kMostSleeps = 0xFF;
 
     enum class Stage : std::uint8_t {
         fresh,  // before the first read of the counter
@@ -419,12 +423,15 @@ private:
     [[nodiscard]] CRUCIBLE_COLD bool marks_first_(NapWord const& word) noexcept;
     CRUCIBLE_COLD SpinPauses sleep_() noexcept;
     CRUCIBLE_COLD SpinPauses nap_on_(NapWord const& word) noexcept;
-    // Counts one sleep, and gives the pauses that it stands for.
-    SpinPauses note_sleep_(Nap nap) noexcept;
+    // Counts a sleep whose time passed, chooses the time of the next one between the least
+    // and the most doublings, and gives the pauses that the sleep stands for.
+    SpinPauses note_end_(Nap nap, NapEnd end, std::int8_t least, std::int8_t most) noexcept;
 
     SpinCourse course_{};
     std::uint32_t turns_left_ = 0;
-    std::uint16_t sleeps_ = 0;
+    std::uint8_t sleeps_ = 0;
+    // The doublings of the time of the first sleep, or its halvings below zero.
+    std::int8_t doublings_ = 0;
     Stage stage_ = Stage::fresh;
     // True when each turn of the round is a long turn.
     bool is_long_ = false;

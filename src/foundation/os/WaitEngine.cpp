@@ -93,38 +93,41 @@ bool Doze::marks_first_(NapWord const& word) noexcept {
     // for.  So the waiter marks the word again before its next nap.
     if (word.is_marked()) return false;
     word.mark();
-    turns_left_ = kPausesAfterTheMark;
+    turns_left_ = detail::process_wait_facts.read_default_budget().check_pauses().raw();
     is_long_ = false;
     return true;
 }
 
-SpinPauses Doze::note_sleep_(Nap nap) noexcept {
-    if (sleeps_ != kMostSleeps) ++sleeps_;
-    return SpinPauses{nap.microseconds() * 1000 / kDozePauseNanos};
+SpinPauses Doze::note_end_(Nap nap, NapEnd end, std::int8_t least, std::int8_t most) noexcept {
+    if (end == NapEnd::time_passed) {
+        if (sleeps_ != kMostSleeps) ++sleeps_;
+        if (doublings_ < most) ++doublings_;
+        return SpinPauses{nap.microseconds() * 1000 / kDozePauseNanos};
+    }
+    // A partner that took the mark before the nap gives refused, and the waiter reads its
+    // condition again.  It says nothing about the time of the next nap.
+    if (end == NapEnd::ended_early && doublings_ > least) --doublings_;
+    return SpinPauses{std::uint32_t{0}};
 }
 
 SpinPauses Doze::sleep_() noexcept {
     // The first sleep takes 50 microseconds, and five doublings pass the longest one.
     constexpr std::uint32_t kFirstMicroseconds = 50;
-    constexpr std::uint32_t kMostDoublings = 5;
-    std::uint32_t const doublings = count_sleeps() < kMostDoublings ? count_sleeps() : kMostDoublings;
-    std::uint32_t const asked = kFirstMicroseconds << doublings;
+    constexpr std::int8_t kMostDoublings = 5;
+    std::uint32_t const asked = kFirstMicroseconds << doublings_;
     Nap const nap = asked < kLongestDoze.microseconds() ? Nap::of_microseconds(asked) : kLongestDoze;
     // No thread knows the word, so only the time or a signal ends the sleep.
     ::foundation::core::Atomic<std::uint32_t> const own_word{0};
-    wait_word_briefly(own_word, 0, nap);
-    return note_sleep_(nap);
+    return note_end_(nap, wait_word_briefly(own_word, 0, nap), 0, kMostDoublings);
 }
 
 SpinPauses Doze::nap_on_(NapWord const& word) noexcept {
-    // Four doublings reach the longest nap.
-    constexpr std::uint32_t kMostDoublings = 4;
-    std::uint32_t const doublings = count_sleeps() < kMostDoublings ? count_sleeps() : kMostDoublings;
-    Nap const nap = Nap::of_microseconds(kLongestDoze.microseconds() << doublings);
-    // A partner that took the mark in this moment lets no nap begin, and the waiter reads
-    // its condition again.
-    if (!word.nap(nap)) return SpinPauses{std::uint32_t{0}};
-    return note_sleep_(nap);
+    // Four doublings of the first nap reach the longest one, and four halvings give 62
+    // microseconds.
+    constexpr std::int8_t kMostDoublings = 4;
+    std::uint32_t const first = kLongestDoze.microseconds();
+    Nap const nap = Nap::of_microseconds(doublings_ < 0 ? first >> -doublings_ : first << doublings_);
+    return note_end_(nap, word.nap(nap), -kMostDoublings, kMostDoublings);
 }
 
 SpinSigns spin_signs_of(::foundation::core::Nondet /*nondet*/, SpinSite site) noexcept {

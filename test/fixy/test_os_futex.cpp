@@ -1,7 +1,7 @@
 // Tests of the futex door of fixy/os/Futex.h: the end of each wait, the
 // wakes, the wake at the address of a word, also of an ended or unmapped
-// word, the deadline, a signal that reaches a thread that waits, and a
-// signal that ends a wait as interrupted.  The
+// word, the deadline, a signal that reaches a thread that waits, a
+// signal that ends a wait as interrupted, and a signal that ends a nap.  The
 // tsan preset runs the same binary, and the signal test shows there that the
 // route of the primitive marks a futex wait as a blocking call (THE
 // SANITIZERS of foundation/os/Syscall.h).
@@ -19,6 +19,8 @@
 #include <foundation/effects/Ctx.h>
 #include <foundation/os/GuardedRegion.h>
 #include <foundation/os/Syscall.h>
+#include <foundation/os/WaitEngine.h>
+#include <foundation/os/WakeWord.h>
 
 #include <cstdint>
 
@@ -352,6 +354,48 @@ void test_a_signal_interrupts_a_waiter() {
     CRUCIBLE_FATAL_INVARIANT(interrupt_runs.load_acquire() != 0);
 }
 
+// Signals end many naps of a doze before their time, and such a nap counts no pause.  A
+// waiter that counts the pauses of its naps, such as the watch of fixy/session/Watch.h, would
+// else count more time than it waited.  Each nap here has a whole time or an early end, so the
+// test takes the same path on a slow host.
+void test_a_signal_ends_a_nap_that_counts_no_pause() {
+    CRUCIBLE_FATAL_INVARIANT(install_the_interrupting_handler());
+    BlockCtx const ctx{eff::testing::bg()};
+    ::foundation::os::NapWord const word{};
+    core::Atomic<std::uint64_t> waiter_thread{0};
+    core::Atomic<bool> is_over{false};
+    core::Atomic<bool> has_last_signal{false};
+    core::Atomic<std::uint32_t> uncounted_naps{0};
+    auto waiter = [&]() noexcept {
+        constexpr std::uint32_t kNaps = 10;
+        constexpr std::uint32_t kMostNaps = 10000;
+        waiter_thread.store_release(calling_thread());
+        ::foundation::os::Doze doze{};
+        while (uncounted_naps.load_acquire() < kNaps && word.count_naps() < kMostNaps) {
+            std::uint32_t const naps = word.count_naps();
+            bool const has_pauses = doze.step_on(word).raw() != 0;
+            if (word.count_naps() != naps && !has_pauses) static_cast<void>(uncounted_naps.fetch_add_acq_rel(1));
+        }
+        // The thread lives until the last signal, so each signal has a thread.
+        is_over.store_release(true);
+        while (!has_last_signal.load_acquire())
+            CRUCIBLE_SPIN_PAUSE;
+        CRUCIBLE_FATAL_INVARIANT(uncounted_naps.load_acquire() == kNaps);
+    };
+    auto signaler = [&]() noexcept {
+        while (waiter_thread.load_acquire() == 0)
+            CRUCIBLE_SPIN_PAUSE;
+        while (!is_over.load_acquire()) {
+            CRUCIBLE_FATAL_INVARIANT(send_the_interrupt(waiter_thread.load_acquire()));
+            for (std::uint32_t pause = 0; pause < 1000; ++pause)
+                CRUCIBLE_SPIN_PAUSE;
+        }
+        has_last_signal.store_release(true);
+    };
+    CRUCIBLE_FATAL_INVARIANT(
+        ::fixy::thread::run_joined(ctx, ThreadOptions{}, std::move(waiter), std::move(signaler)).is_ok());
+}
+
 }  // namespace
 
 int main() {
@@ -373,5 +417,6 @@ int main() {
     } else {
         test_a_signal_interrupts_a_waiter();
     }
+    test_a_signal_ends_a_nap_that_counts_no_pause();
     return 0;
 }

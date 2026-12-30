@@ -512,8 +512,8 @@ void test_a_doze_spins_and_then_sleeps(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, next.step().raw() == 0 && next.count_sleeps() == 0);
 }
 
-// A doze on a word marks the word after its spin, and pauses kPausesAfterTheMark more times
-// before its first nap.  A notifier that takes the mark there calls no kernel, and the waiter
+// A doze on a word marks the word after its spin, and makes the pauses of about one
+// microsecond (check_pauses of the budget) before its first nap.  A notifier that takes the mark there calls no kernel, and the waiter
 // marks the word again before it naps.  After a nap that its time ended, a notifier calls the
 // kernel one time.  After the wait, a notifier finds no mark.
 void test_a_doze_on_a_word_naps_after_its_mark(TestRunnerCtx const& test) {
@@ -527,17 +527,19 @@ void test_a_doze_on_a_word_naps_after_its_mark(TestRunnerCtx const& test) {
     word.notify();
     CRUCIBLE_TEST_ASSERT(test, word.count_wakes() == 0 && !word.is_marked());
     // A notifier can also take the mark right before the nap, and then no nap begins.
-    CRUCIBLE_TEST_ASSERT(test, !word.nap(os::Nap::longest()) && word.count_naps() == 0);
+    CRUCIBLE_TEST_ASSERT(test, word.nap(os::Nap::longest()) == os::NapEnd::refused && word.count_naps() == 0);
     std::uint32_t pauses = 0;
     while (doze.count_sleeps() == 0) {
         static_cast<void>(doze.step_on(word));
         ++pauses;
     }
     // The rest of the pauses after the first mark, those after the second one, and the nap.
-    CRUCIBLE_TEST_ASSERT(test, pauses == 2 * os::kPausesAfterTheMark);
+    std::uint32_t const check = os::default_budget_of_process(test.cap().nondet).check_pauses().raw();
+    CRUCIBLE_TEST_ASSERT(test, pauses == 2 * check);
     CRUCIBLE_TEST_ASSERT(test, word.count_naps() == 1 && word.is_marked());
     // The next nap needs no new mark.
-    CRUCIBLE_TEST_ASSERT(test, word.nap(os::Nap::of_microseconds(1)) && word.count_naps() == 2);
+    CRUCIBLE_TEST_ASSERT(test, word.nap(os::Nap::of_microseconds(1)) == os::NapEnd::time_passed);
+    CRUCIBLE_TEST_ASSERT(test, word.count_naps() == 2);
     word.notify();
     CRUCIBLE_TEST_ASSERT(test, word.count_wakes() == 1 && !word.is_marked());
     word.mark();
@@ -546,9 +548,8 @@ void test_a_doze_on_a_word_naps_after_its_mark(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, word.count_wakes() == 1);
 }
 
-// A nap of the longest time ends at the notify of another thread: the word counts one wake
-// for the mark that the notifier took.
-void test_a_notify_ends_a_nap(TestRunnerCtx const& test) {
+// Gives the wakes that the notify of another thread paid for one waiter, at most one.
+[[nodiscard]] std::uint32_t count_wakes_of_one_wait(TestRunnerCtx const& test) {
     os::NapWord const word{};
     ::foundation::core::Atomic<std::uint32_t> value{0};
     auto waiter = [&word, &value]() noexcept {
@@ -569,7 +570,19 @@ void test_a_notify_ends_a_nap(TestRunnerCtx const& test) {
     ::fixy::thread::run_joined_raw_probe(bg, test, "a waiter and its notifier share one word on purpose",
                                          ::fixy::thread::ThreadOptions{}, std::move(waiter), std::move(notifier))
         .expect("the host starts the two threads of the test");
-    CRUCIBLE_TEST_ASSERT(test, word.count_wakes() == 1 && !word.is_marked());
+    CRUCIBLE_TEST_ASSERT(test, word.count_wakes() <= 1 && !word.is_marked());
+    return word.count_wakes();
+}
+
+// The notify of another thread wakes a waiter that naps.  A notifier that loses its core
+// between its store and its notify can come after the end of the wait, and then it finds no
+// mark and makes no call.  So the test asks for one wake in some rounds, and not in each one.
+void test_a_notify_ends_a_nap(TestRunnerCtx const& test) {
+    constexpr std::uint32_t kMostRounds = 100;
+    std::uint32_t wakes = 0;
+    for (std::uint32_t round = 0; round < kMostRounds && wakes == 0; ++round)
+        wakes = count_wakes_of_one_wait(test);
+    CRUCIBLE_TEST_ASSERT(test, wakes == 1);
 }
 
 }  // namespace

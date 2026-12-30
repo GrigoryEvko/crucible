@@ -63,7 +63,7 @@ void run_one_nap(model::Run run) noexcept {
         [&]() noexcept {
             word.mark();
             if (head.load_acquire() == 0) {
-                has_napped = word.nap(os::Nap::longest());
+                has_napped = word.nap(os::Nap::longest()) != os::NapEnd::refused;
                 // The notifier took the mark before the nap, and it stored its head before that.
                 if constexpr (Side != Notifier::before_the_store) {
                     run.require(has_napped || head.load_acquire() == 1, "a refused nap has no head to read");
@@ -97,7 +97,7 @@ void run_two_naps(model::Run run) noexcept {
             if (head.load_acquire() < 1) static_cast<void>(word.nap(os::Nap::longest()));
             word.unmark();
             word.mark();
-            if (head.load_acquire() < 2) has_napped_last = word.nap(os::Nap::longest());
+            if (head.load_acquire() < 2) has_napped_last = word.nap(os::Nap::longest()) != os::NapEnd::refused;
         });
     // The consumer leaves the mark of its last wait to the notifiers.  A nap that still holds it
     // slept beside the second item.

@@ -13,8 +13,8 @@
 //           value arrives, a loop with no bound, a doze.  A doze is a spin whose
 //           later turns are sleeps that each end by themselves (doze of
 //           foundation/os/WaitEngine.h).  No lost wake can stop it, so it adds
-//           nothing that a spin does not admit.  It can see its value late, by a
-//           sleep of at most a millisecond and the delay of the kernel
+//           nothing that a spin does not admit.  It can see its value late, by one
+//           sleep, which takes at most 16 milliseconds, and the delay of the kernel
 //   Bg      the background-thread context, which holds the value atoms
 //   Init    the initialization context
 //   Test    the test-driver context
