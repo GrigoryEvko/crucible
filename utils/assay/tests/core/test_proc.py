@@ -34,6 +34,7 @@ import functools
 import os
 import selectors
 import signal
+import subprocess
 import sys
 import tempfile
 import threading
@@ -852,11 +853,14 @@ def deep_command(pid_file: Path, is_session: bool, timeout_s: float = SAFE_S, is
 
     A stop of the group of the command does not reach the grandchild, because the grandchild is in a different group
     (the sweep).  With is_ending, the command ends at once after the write, and it leaves the grandchild.  The file
-    gets its name with the pid in it, so a reader that sees the name reads the pid.
+    gets its name with the pid in it, so a reader that sees the name reads the pid.  The write comes after the
+    grandchild has its command line, because Popen returns in the middle of the start of the program.
     """
     code = (
         "import os, subprocess, sys, time\n"
         "child = subprocess.Popen(['sleep', '600'], process_group=0)\n"
+        "while not open(f'/proc/{child.pid}/cmdline').read():\n"
+        "    time.sleep(0.001)\n"
         "with open(sys.argv[1] + '.part', 'w') as part:\n"
         "    part.write(str(child.pid))\n"
         "os.replace(sys.argv[1] + '.part', sys.argv[1])\n"
@@ -910,6 +914,20 @@ def ended_grandchild(pid: int) -> None:
     testing.is_gone(pid)
     with contextlib.suppress(ChildProcessError):
         os.waitpid(pid, os.WNOHANG)
+
+
+def name_cases(expect: Callable[[str, bool], None]) -> None:
+    """Hold the name of a process with a command line and of one with an empty command line, such as a zombie."""
+    child = subprocess.Popen(["sleep", "0"])
+    is_zombie = os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT) is not None
+    name = proc.process_name(child.pid)
+    child.wait()
+    expect(
+        f"a process with no command line has the name of its program: {name}",
+        is_zombie and name == f"{child.pid} (sleep)",
+    )
+    expect("an ended process has its pid alone", proc.process_name(child.pid) == str(child.pid))
+    expect("a live process has its command line", " " in proc.process_name(os.getpid()))
 
 
 def is_named(names: tuple[str, ...], pid: int) -> bool:
@@ -1036,6 +1054,7 @@ def main(argv: list[str]) -> int:
         in_scratch(stream_cases),
         in_scratch(start_interrupt_cases),
         in_scratch(interrupt_cases),
+        name_cases,
         in_scratch(sweep_cases),
         in_scratch(group_cases),
         in_scratch(forked_cases),

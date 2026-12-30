@@ -1339,10 +1339,17 @@ def is_group_alive(group: int) -> bool:
 
 
 def process_name(pid: int) -> str:
-    """Return the pid and the words of the command line of a process for a message, or the pid alone."""
+    """Return the pid and the words of the command line of a process for a message, or the pid alone.
+
+    The command line is empty for a moment in the start of a program (execve), and for a zombie.  The name of the
+    program then stands for it.
+    """
     try:
         with open(f"/proc/{pid}/cmdline", "rb") as handle:
             words = handle.read().rstrip(b"\0").replace(b"\0", b" ")
+        if not words:
+            with open(f"/proc/{pid}/comm", "rb") as handle:
+                words = handle.read().rstrip(b"\n")
     except OSError:
         return str(pid)
     return f"{pid} ({decoded(words)[:120]})"
