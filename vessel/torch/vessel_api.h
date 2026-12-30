@@ -608,7 +608,7 @@ enum {
 // that names no value, gives the action REFUSED.  The guard word reads the tag
 // of a data scalar but not its value, and the replay binds its value.
 //
-// op_flags holds the byte of OpFlags of crucible/TraceRing.h with the five
+// op_flags holds the byte of OpFlags of crucible/OpFlags.h with the five
 // fields that the native paths set: the inference mode at bit 0, the
 // mutability at bit 1, the training phase in bits 2 and 3, the torch function
 // mode at bit 4 and the gradient mode at bit 5.  A bit of the tag of slot 4 in

@@ -17,6 +17,7 @@
 #include <crucible/PoolAllocator.h>
 #include <crucible/TraceRing.h>
 #include <crucible/ValidatedOp.h>
+#include <foundation/core/FieldPairs.h>
 #include <foundation/core/KeyedHash.h>
 #include <fixy/Core.h>
 #include <fixy/Protocol.h>
@@ -504,6 +505,79 @@ inline TensorMeta read_meta(Reader& r) {
         TensorMeta{});
 }
 
+// The counts of an op that stand in its fixed part.  The entry of the op derives
+// them from its arrays.
+struct OpCounts {
+    uint16_t num_inputs = 0;
+    uint16_t num_outputs = 0;
+    uint16_t num_scalar_args = 0;
+};
+
+// The fixed part of an op on the wire, as its image of the Protocol family
+// (Writer::write_image): each field in declaration order, the low byte first, with
+// no padding byte.  The arrays of the op and its tail follow it.
+//
+// The writer and the reader pair the fields of TraceEntry and of OpCounts with the
+// fields of the record by name (foundation/core/FieldPairs.h).  So a field that a
+// person adds to TraceEntry stops the build until the record has it, and a field
+// that the record gets changes the format, which needs a new CDAG_VERSION.
+struct[[= ::fixy::derive_protocol{}]] OpRecord {
+    SchemaHash schema_hash;
+    ShapeHash shape_hash;
+    ScopeHash scope_hash;
+    CallsiteHash callsite_hash;
+    uint16_t num_inputs = 0;
+    uint16_t num_outputs = 0;
+    uint16_t num_scalar_args = 0;
+    bool grad_enabled = false;
+    uint8_t flags = 0;  // the byte of StoredOpFlags
+    CKernelId kernel_id = CKernelId::OPAQUE;
+    OpDepth depth{};
+    uint16_t scalar_kinds = 0;  // the word of ScalarSlotKinds
+};
+
+// The least bytes of an op on the wire: its fixed part and the count byte of its
+// tail.
+inline constexpr size_t kOpMinWireBytes = ::fixy::encoded_size_v<OpRecord> + sizeof(uint8_t);
+
+// The words of an op in its record.
+struct OpToRecordRule {
+    [[nodiscard]] constexpr uint8_t operator()(StoredOpFlags flags, std::type_identity<uint8_t> /*to*/) const noexcept {
+        return flags.bits();
+    }
+    [[nodiscard]] constexpr uint16_t operator()(ScalarSlotKinds kinds,
+                                                std::type_identity<uint16_t> /*to*/) const noexcept {
+        return kinds.bits();
+    }
+};
+
+// The fields of an op from the words of its record.  A byte that sets the gradient
+// mode or the tag of slot 4, and a word with the bit above the data slots, are no
+// image that the writer produced, so each gives no value.
+struct OpFromRecordRule {
+    [[nodiscard]] constexpr ::fixy::Option<StoredOpFlags>
+    operator()(uint8_t byte, std::type_identity<StoredOpFlags> /*to*/) const noexcept {
+        return OpFlags::from_stored_byte(byte).ok().map(
+            [](OpFlags flags) noexcept { return StoredOpFlags::of(flags); });
+    }
+    [[nodiscard]] constexpr ::fixy::Option<ScalarSlotKinds>
+    operator()(uint16_t word, std::type_identity<ScalarSlotKinds> /*to*/) const noexcept {
+        return ScalarSlotKinds::from_bits(word);
+    }
+};
+
+// The record of the fixed part of an op.
+[[nodiscard]] inline OpRecord op_record_of(const TraceEntry& te) noexcept {
+    OpCounts counts{};
+    // The binding names each count, so a count that a person adds to OpCounts stops
+    // the build here.
+    auto& [num_inputs, num_outputs, num_scalar_args] = counts;
+    num_inputs = te.num_inputs();
+    num_outputs = te.num_outputs();
+    num_scalar_args = te.num_scalar_args();
+    return ::foundation::core::gather_fields<OpRecord, OpToRecordRule>(te, counts);
+}
+
 // A plan slot and a guard go on the wire as their images of the Protocol
 // family (Writer::write_image, Reader::read_image): each field in declaration
 // order, the low byte first, with each pad byte zero.  The reader judges each
@@ -669,26 +743,7 @@ CRUCIBLE_INLINE void write_region_body(Sink& w, const RegionNode& region) {
     }
 
     for (const TraceEntry& te : region.ops.view()) {
-        w.w(te.schema_hash.raw());
-        w.w(te.shape_hash.raw());
-        w.w(te.scope_hash.raw());
-        w.w(te.callsite_hash.raw());
-        w.w(te.num_inputs());
-        w.w(te.num_outputs());
-        w.w(te.num_scalar_args());
-        w.w(te.grad_enabled);
-        // One byte, laid out the same way the recording ring lays it out
-        // (OpFlags), with the four fields of the context.
-        {
-            OpFlags flags = OpFlags{}.with_phase(te.training_phase);
-            if (te.inference_mode) flags = flags.with_inference_mode();
-            if (te.is_mutable) flags = flags.with_mutable();
-            if (te.torch_function) flags = flags.with_torch_function();
-            w.w(flags.bits());
-        }
-        w.w(std::to_underlying(te.kernel_id));
-        w.w(te.depth.raw());
-        w.w(te.scalar_kinds.bits());
+        w.write_image(op_record_of(te));
 
         // Each array of the entry holds its count.
         for (const TensorMeta& meta : te.input_metas()) {
@@ -934,11 +989,10 @@ read_region_(::foundation::effects::Alloc a, ::fixy::View<const std::byte> image
         return is_alive ? ::fixy::Option<LoadError>{::fixy::none} : ::fixy::some(LoadError::slot_life_out_of_range);
     };
 
-    // An entry is variable-length, but its fixed part of hashes, counts and
-    // flags gives a floor per entry, which is enough to reject a declared op
-    // count that the remaining bytes cannot possibly hold.
-    constexpr size_t kTraceEntryMinWireBytes = 41;
-    if (!r.has_remaining(num_ops, kTraceEntryMinWireBytes)) {
+    // An entry is variable-length, but its fixed part gives a floor per entry,
+    // which is enough to reject a declared op count that the remaining bytes
+    // cannot possibly hold.
+    if (!r.has_remaining(num_ops, kOpMinWireBytes)) {
         return ::fixy::err(r.reason_or(LoadError::truncated));
     }
     DagFrameRun<TraceEntry, Fresh> ops_run = make_op_run(a, frame, num_ops);
@@ -950,52 +1004,28 @@ read_region_(::foundation::effects::Alloc a, ::fixy::View<const std::byte> image
         // The op, as the holder of the stores of its arrays.
         const auto op = hold_op(ops_run, position);
         TraceEntry& te = *op;
-        te.schema_hash = SchemaHash{r.r<uint64_t>()};
-        te.shape_hash = ShapeHash{r.r<uint64_t>()};
-        te.scope_hash = ScopeHash{r.r<uint64_t>()};
-        te.callsite_hash = CallsiteHash{r.r<uint64_t>()};
-        const uint16_t num_inputs = r.r<uint16_t>();
-        const uint16_t num_outputs = r.r<uint16_t>();
-        const uint16_t num_scalar_args = r.r<uint16_t>();
-        const bool is_count_above_limit = num_inputs > kMaxOpInputs || num_outputs > kMaxOpOutputs;
+        // The decode of the record refuses a gradient byte other than 0 and 1
+        // and a kernel id that names no kernel.  A refused record gives the
+        // default one, and its schema hash of zero ends the load below with
+        // the reason of the record.
+        const OpRecord record = r.read_image(OpRecord{});
+        const bool is_count_above_limit = record.num_inputs > kMaxOpInputs || record.num_outputs > kMaxOpOutputs;
         if (is_count_above_limit) return ::fixy::err(r.reason_or(LoadError::count_above_limit));
         // The count of the scalars is the count of the tagged slots, at most
         // kScalarSlots.
-        CRUCIBLE_LET_ELSE(tagged, ScalarCount::check(num_scalar_args),
+        CRUCIBLE_LET_ELSE(tagged, ScalarCount::check(record.num_scalar_args),
                           ::fixy::err(r.reason_or(LoadError::count_above_limit)));
-        te.grad_enabled = r.read_bool();
-        {
-            // The writer sets only the four fields of the context, so a byte
-            // that sets the gradient mode or the tag of slot 4 is not an
-            // image that the writer produced (from_stored_byte).  A refused
-            // byte reads as the flags of no field.
-            const OpFlags flags = r.read_parsed<uint8_t>(
-                [](uint8_t stored) noexcept { return OpFlags::from_stored_byte(stored); }, OpFlags{});
-            te.inference_mode = flags.is_inference_mode();
-            te.is_mutable = flags.is_mutable();
-            te.training_phase = flags.phase();
-            te.torch_function = flags.is_torch_function();
+        OpCounts counts{};
+        if (!::foundation::core::scatter_fields<OpFromRecordRule>(record, te, counts)) [[unlikely]] {
+            return ::fixy::err(r.reason_or(LoadError::field_out_of_range));
         }
-        // The kernel id: enum_from refuses each byte that names no id, in
-        // each build, and the refusal gives the error of the field.
-        te.kernel_id = r.read_enumerator(CKernelId::OPAQUE);
-        // Each value of the word is a depth (OpDepth).
-        te.depth = OpDepth{r.r<uint16_t>()};
-        // Each value of two bits is a tag, and each bit of the data slots is
-        // a role.  The writer writes only the bits of the slots below the
-        // count, so a word with a bit of a later slot is not an image that
-        // the writer produced.
-        // A refused word reads as the kinds of no slot.
-        te.scalar_kinds = r.read_parsed<uint16_t>(
-            [tagged](uint16_t word) noexcept {
-                return ScalarSlotKinds::from_bits(word).match(
-                    [tagged, word](ScalarSlotKinds read) noexcept -> ::fixy::Option<ScalarSlotKinds> {
-                        if (read.first(tagged).bits() != word) return ::fixy::none;
-                        return ::fixy::some(read);
-                    },
-                    []() noexcept -> ::fixy::Option<ScalarSlotKinds> { return ::fixy::none; });
-            },
-            ScalarSlotKinds{});
+        const auto [num_inputs, num_outputs, num_scalar_args] = counts;
+        // The writer writes only the bits of the slots below the count, so a
+        // word with a bit of a later slot is not an image that the writer
+        // produced.
+        if (te.scalar_kinds.first(tagged) != te.scalar_kinds) [[unlikely]] {
+            return ::fixy::err(r.reason_or(LoadError::field_out_of_range));
+        }
         // The op passes the one validator of an entry, as the entry of the
         // ring that it came from did, before the arrays of its counts take
         // arena memory.  The counts and the data slots passed their tests
@@ -1171,10 +1201,12 @@ read_region_(::foundation::effects::Alloc a, ::fixy::View<const std::byte> image
 
 // Gives the region of the image, or the reason that refused the image: a
 // parse error, a version mismatch, a count or a plan past its bound, or a
-// content hash that the operations do not fold to.  The reason is the first
-// fault of the image.  The load opens one frame on the arena, and it builds
-// each structure of the region in that frame.  The result is a family Ref, so
-// no slot of another frame takes the loaded node.
+// content hash that the operations do not fold to.  An image with one fault gives
+// the reason of that fault.  The load judges the fixed part of an op as a whole
+// before the bounds of its counts, so an op with two faults can give the reason
+// of the later one.  The load opens one frame on the arena, and it builds each
+// structure of the region in that frame.  The result is a family Ref, so no slot
+// of another frame takes the loaded node.
 CRUCIBLE_COLD [[nodiscard]] inline ::fixy::Result<LoadedRegionNode, LoadError>
 deserialize_region(::foundation::effects::Alloc a, ::fixy::View<const std::byte> image,
                    ::fixy::BumpArena<DagArena>& arena) {

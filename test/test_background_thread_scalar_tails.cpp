@@ -16,6 +16,8 @@
 //     holds one.  Each tail names the place of its op and the count of the ops
 //     before it, so a tail that is lost, that comes two times or that goes to a
 //     different op gives a wrong region.
+//   - each op of a region holds the stored flags of its entry, with no gradient mode
+//     and no tag of slot 4 in their byte.
 //   - the same with ops between two forwards that have tails, and after a restart
 //     of the detector.
 //   - one forward records more tailed ops than the tail ring holds.
@@ -72,16 +74,31 @@ constexpr uint64_t kSchemaBase = 0x100000;
     return tail;
 }
 
+// The flags of the entry of each op: the backward phase and the mutability, which an op
+// of a region stores in one byte, and the gradient mode, which it holds in a field.
+constexpr crucible::OpFlags kRecordedFlags =
+    crucible::OpFlags{}.with_phase(crucible::TrainingPhase::BACKWARD).with_mutable().with_grad_enabled();
+
+// True when the op holds the gradient mode in its field, and in the byte of its flags
+// the phase and the mutability alone.
+[[nodiscard]] bool holds_its_flags(crucible::TraceEntry const& op) noexcept {
+    return op.grad_enabled && op.flags.bits() == 0x06 && op.flags.is_mutable()
+        && op.flags.phase() == crucible::TrainingPhase::BACKWARD;
+}
+
 // Records the op at a place, with its tail when it has one.  The op of a tail holds
 // five scalar slots, the last one the digest of its overflow, as an entry that
-// overflows holds them.  Returns false when a ring refused the op.
+// overflows holds them, and the tag of that slot stands in the flags of the entry.
+// Returns false when a ring refused the op.
 [[nodiscard]] bool record_op(crucible::test::TraceRig& rig, uint64_t place, bool has_tail) noexcept {
     TraceRing::Entry entry{};
     entry.schema_hash = schema_of(place, has_tail);
     entry.shape_hash = crucible::ShapeHash{0xB000 + place};
+    entry.op_flags = kRecordedFlags;
     if (has_tail) {
         entry.num_scalar_args = uint8_t{crucible::kScalarSlots};
         entry.scalar_values.set(::fixy::index<4>(), int64_t{0x7A11});
+        entry.op_flags = kRecordedFlags.with_fifth_tag(ScalarType2::FLOAT);
     }
     const ::fixy::FixedArray<crucible::TensorMeta, 1> no_records{};
     return crucible::test::with_synthetic_op(
@@ -91,13 +108,14 @@ constexpr uint64_t kSchemaBase = 0x100000;
         });
 }
 
-// True when each op of the region holds its own tail: an op whose schema names a tail
-// holds the scalars of its place, whose serial numbers grow with the ops, and each other
-// op holds none.
+// True when each op of the region holds its flags and its own tail: an op whose schema
+// names a tail holds the scalars of its place, whose serial numbers grow with the ops,
+// and each other op holds none.
 [[nodiscard]] bool holds_its_tails(crucible::RegionNode const& region) noexcept {
     ::fixy::Option<uint64_t> first_serial{::fixy::none};
     for (uint32_t index = 0; index < region.num_ops(); ++index) {
         const crucible::TraceEntry& op = region.op_at(index);
+        if (!holds_its_flags(op)) return false;
         const uint64_t word = op.schema_hash.raw() - kSchemaBase;
         const uint64_t place = word / 2;
         const ::fixy::View<const ScalarTailSlot> tail = op.scalar_tail();

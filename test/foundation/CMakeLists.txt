@@ -7203,6 +7203,56 @@ target_link_libraries(test_core_known_count PRIVATE fixy)
 # The words of a text: each run of characters with no space and no tab, in
 # order, and the tail after the last word that the cursor gave.
 foundation_test(test_core_word_cursor)
+# The pairs of the fields of two or more classes by name.  Each fixture is one field
+# that a conversion by hand would lose, or one pair that moves no plain value.
+foundation_test(test_core_field_pairs)
+foundation_neg_compile_test(neg_core_field_pairs_new_field_of_a_source
+  "non-constant condition for static assertion"
+  "error: .__builtin_unreachable\\(\\). is not a constant expression"
+  "the field Op::is_view has no partner")
+foundation_neg_compile_test(neg_core_field_pairs_new_field_of_the_target
+  "non-constant condition for static assertion"
+  "error: .__builtin_unreachable\\(\\). is not a constant expression"
+  "the field OpImage::is_view has no partner")
+foundation_neg_compile_test(neg_core_field_pairs_name_in_two_sources
+  "non-constant condition for static assertion"
+  "error: .__builtin_unreachable\\(\\). is not a constant expression"
+  "the field OpImage::kernel has a partner in more than one class")
+foundation_neg_compile_test(neg_core_field_pairs_mark_on_a_paired_field
+  "non-constant condition for static assertion"
+  "error: .__builtin_unreachable\\(\\). is not a constant expression"
+  "the field OpImage::is_view has the mark local_part or pad_part, and it has a partner")
+foundation_neg_compile_test(neg_core_field_pairs_private_field
+  "non-constant condition for static assertion"
+  "error: .__builtin_unreachable\\(\\). is not a constant expression"
+  "the field Op::runs_ is not public, so it needs the mark local_part or pad_part")
+foundation_neg_compile_test(neg_core_field_pairs_two_types_with_no_rule
+  "non-constant condition for static assertion"
+  "error: .__builtin_unreachable\\(\\). is not a constant expression"
+  "the field Op::kernel has the type .*, its partner has the type .*, and the rule has no call with no throw")
+foundation_neg_compile_test(neg_core_field_pairs_enum_into_a_byte_rule
+  "non-constant condition for static assertion"
+  "error: .__builtin_unreachable\\(\\). is not a constant expression"
+  "the field Op::kernel has the type Kernel, its partner has the type .*, and the rule has no call with no throw")
+foundation_neg_compile_test(neg_core_field_pairs_derived_into_a_base_rule
+  "non-constant condition for static assertion"
+  "error: .__builtin_unreachable\\(\\). is not a constant expression"
+  "the field Op::shape has the type StridedShape, its partner has the type .*, and the rule has no call with no throw")
+foundation_neg_compile_test(neg_core_field_pairs_base_class
+  "non-constant condition for static assertion"
+  "error: .__builtin_unreachable\\(\\). is not a constant expression"
+  "a pair of fields reads no base class of Op")
+foundation_neg_compile_test(neg_core_field_pairs_borrow
+  "non-constant condition for static assertion"
+  "error: .__builtin_unreachable\\(\\). is not a constant expression"
+  "the field Op::inputs or its partner holds a borrow")
+foundation_neg_compile_test(neg_core_field_pairs_owner
+  "non-constant condition for static assertion"
+  "error: .__builtin_unreachable\\(\\). is not a constant expression"
+  "the field Op::ticket or its partner is a C array or is not trivially copyable")
+foundation_neg_compile_test(neg_core_field_pairs_rule_with_a_state
+  "constraints not satisfied"
+  "satisfaction of .FieldRule<Rule>.")
 foundation_test(test_core_iteration)
 crucible_property_test(test_core_iteration)
 foundation_test(test_core_verbs)

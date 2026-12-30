@@ -469,6 +469,32 @@ void test_entry_flags_doors() {
     ::fixy::check::pass(kTest, "  test_entry_flags_doors: PASSED\n");
 }
 
+// An op of a region holds the four stored fields of the flags of its entry.  The
+// gradient mode at bit 5 and the tag of slot 4 at bits 6 and 7 go, for each byte of
+// the front end and each tag, so the byte is one that an image takes back.
+void test_stored_flags() {
+    using crucible::OpFlags;
+    using crucible::StoredOpFlags;
+    for (uint32_t byte = 0; byte < 0x40; ++byte) {
+        const OpFlags front_end =
+            OpFlags::from_caller_byte(::fixy::wrapping_narrow<uint8_t>(byte)).expect("the byte has no tag of slot 4");
+        for (const ScalarType2 tag : ::fixy::FixedArray<ScalarType2, 4>{ScalarType2::INT, ScalarType2::FLOAT,
+                                                                        ScalarType2::BOOL, ScalarType2::NONE}) {
+            const OpFlags ring = front_end.with_fifth_tag(tag);
+            const StoredOpFlags stored = StoredOpFlags::of(ring);
+            CRUCIBLE_TEST_ASSERT(kTest, stored.bits() == (byte & 0x1Fu));
+            CRUCIBLE_TEST_ASSERT(kTest, stored.phase() == ring.phase() && stored.is_mutable() == ring.is_mutable()
+                                            && stored.is_inference_mode() == ring.is_inference_mode()
+                                            && stored.is_torch_function() == ring.is_torch_function());
+            CRUCIBLE_TEST_ASSERT(kTest,
+                                 OpFlags::from_stored_byte(stored.bits()).is_ok_and([stored](OpFlags read) noexcept {
+                                     return StoredOpFlags::of(read) == stored;
+                                 }));
+        }
+    }
+    ::fixy::check::pass(kTest, "  test_stored_flags: PASSED\n");
+}
+
 }  // namespace
 
 int main() {
@@ -484,6 +510,7 @@ int main() {
     test_guard_depth_saturates_below_the_marks();
     test_entry_flags_word();
     test_entry_flags_doors();
+    test_stored_flags();
     ::fixy::check::pass(kTest, "test_record_packed_words: PASS\n");
     return 0;
 }

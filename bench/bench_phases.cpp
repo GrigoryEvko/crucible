@@ -200,11 +200,7 @@ CopiedOps copy_ops_in_frame_(DagFrame<Fresh>& frame, crucible::test::OpenLog con
         te.scalar_kinds = re.scalar_kinds();
         te.grad_enabled = re.op_flags.is_grad_enabled();
 
-        const OpFlags flags = re.op_flags;
-        te.inference_mode = flags.is_inference_mode();
-        te.is_mutable = flags.is_mutable();
-        te.training_phase = flags.phase();
-        te.torch_function = flags.is_torch_function();
+        te.flags = StoredOpFlags::of(re.op_flags);
         te.kernel_id = CKernelId::OPAQUE;
         const uint32_t n_scalars = ::fixy::min(uint32_t{re.num_scalar_args}, kScalarSlots);
         auto scalars =

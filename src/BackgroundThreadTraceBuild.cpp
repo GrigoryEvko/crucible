@@ -500,11 +500,7 @@ BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
         // The flag bits are ground truth captured at the dispatch site
         // from the schema, thread-local state and dispatch keys, not
         // reconstructed here by heuristic.
-        const OpFlags flags = re.op_flags;
-        te.inference_mode = flags.is_inference_mode();
-        te.is_mutable = flags.is_mutable();
-        te.training_phase = flags.phase();
-        te.torch_function = flags.is_torch_function();
+        te.flags = StoredOpFlags::of(re.op_flags);
 
         // The scalars of each op go into its entry, also for an op with no
         // tensors, so they fold into the content hash.  The part holds the

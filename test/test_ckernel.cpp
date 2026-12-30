@@ -142,7 +142,7 @@ int main() {
     {
         TraceEntry te{};
         CRUCIBLE_TEST_ASSERT(test, te.kernel_id == CKernelId::OPAQUE);
-        CRUCIBLE_TEST_ASSERT(test, te.is_mutable == false);
+        CRUCIBLE_TEST_ASSERT(test, te.flags == StoredOpFlags{} && !te.flags.is_mutable());
         te.kernel_id = CKernelId::GEMM_ADDMM;
         CRUCIBLE_TEST_ASSERT(test, te.kernel_id == CKernelId::GEMM_ADDMM);
     }

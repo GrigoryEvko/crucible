@@ -1311,13 +1311,9 @@ trace_image_of(crucible::RegionNode const& region, ::foundation::effects::Alloc 
             rec.num_outputs = te.num_outputs();
             rec.num_scalars = te.num_scalar_args();
             rec.grad_enabled = te.grad_enabled ? 1 : 0;
-            // The four fields of the context in one byte for the format on
-            // disk (OpFlags::from_record reads it back).
-            crucible::OpFlags flags = crucible::OpFlags{}.with_phase(te.training_phase);
-            if (te.inference_mode) flags = flags.with_inference_mode();
-            if (te.is_mutable) flags = flags.with_mutable();
-            if (te.torch_function) flags = flags.with_torch_function();
-            rec.inference_mode = flags.bits();
+            // The byte of the stored flags, which OpFlags::from_record reads
+            // back.
+            rec.inference_mode = te.flags.bits();
             // The record stores the first five scalars: each lane of the record
             // takes the scalar at its position, when the entry holds one.  An
             // absent array leaves the zeros of the record.

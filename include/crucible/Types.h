@@ -196,7 +196,7 @@ enum class Layout : int8_t {
 };
 
 // The phase of the training step that recorded an operation.  The op flags
-// of a ring entry carry it in two bits (OpFlags of crucible/TraceRing.h).
+// of a ring entry carry it in two bits (OpFlags of crucible/OpFlags.h).
 enum class TrainingPhase : uint8_t {
     FORWARD = 0,
     BACKWARD = 1,
@@ -259,8 +259,9 @@ CRUCIBLE_STRONG_ID(MetaIndex, uint64_t);
 //
 // The count stops at the largest value of its word.  Each level of a nest is a
 // call of the dispatcher on the stack of one thread, so no nest gets near that
-// value.  Zero is a value of its own, and an op that names no depth has it.
-class OpDepth {
+// value.  Zero is a value of its own, and an op that names no depth has it.  Each
+// value of the word is a depth, so decode builds one from each image.
+class[[= ::fixy::derive_protocol{}]][[= ::fixy::decodes_each_image{}]] OpDepth {
 public:
     constexpr OpDepth() noexcept = default;
     constexpr explicit OpDepth(uint16_t depth) noexcept : depth_{depth} {}
@@ -474,7 +475,7 @@ private:
 // with two fields: the tag of each slot in the bits 0 to 9, two bits for each
 // slot with slot 0 in the low bits, and the data slots in the bits 10 to 14.
 // Bit 15 is zero.  The bits of a slot past the count of the stored scalars are
-// zero.  An op of a region keeps this word, so a TraceEntry stays 96 bytes.
+// zero.  An op of a region keeps this word.
 class ScalarSlotKinds {
     using Word = ::fixy::PackedWord<uint16_t, ::fixy::BitField<side::ScalarTagsField, kScalarTypeBits * kScalarSlots>,
                                     ::fixy::BitField<side::DataSlotsField, kScalarSlots>>;

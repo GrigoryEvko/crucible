@@ -22,6 +22,11 @@ static_assert(::fixy::encoded_size_v<Guard> == 12 && sizeof(Guard) == 12,
 static_assert(kTensorSlotWireBytes == 40 && sizeof(TensorSlot) == kTensorSlotWireBytes,
               "the image of a TensorSlot is its 40 bytes.  A new field changes the format of the store.");
 
+// The fixed part of an op.  Its fields pair with the fields of TraceEntry, so a new
+// field of an op changes the image, which needs a new CDAG_VERSION.
+static_assert(::fixy::encoded_size_v<OpRecord> == 45 && kOpMinWireBytes == 46,
+              "the image of the fixed part of an op is its 45 bytes.  A new field changes the format of the store.");
+
 // write_meta writes the image of a TensorMeta, and read_meta decodes it as an
 // UncheckedTensorMeta, so the two images have one size.  The test of the
 // store compares their bytes.

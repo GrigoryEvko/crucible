@@ -533,6 +533,8 @@ crucible_test(test_serialize)
 # by Serialize.h's hard read_gated branch even when the precondition of the
 # Refined door collapses to [[assume]].  Uses exit codes, not assert() (a no-op under NDEBUG).
 crucible_test(test_serialize_release_gate)
+# The reason of a load for one fault in each field of the fixed part of an op.
+crucible_test(test_serialize_op_faults)
 set_tests_properties(test_serialize test_serialize_release_gate PROPERTIES
   LABELS "determinism;axiom-detsafe")
 crucible_test(test_cipher test_cipher.cpp test_cipher_ticks.cpp)
@@ -2908,6 +2910,16 @@ crucible_neg_compile_test(neg_deserialize_region_raw_region_ptr
 crucible_neg_compile_test(neg_deserialize_region_cross_tag
   "conversion from .Tagged<\\[...\\],fixy::tags::source::Loaded>. to non-scalar type .Tagged<\\[...\\],fixy::tags::source::External>. requested"
   "neg_deserialize_region_cross_tag.cpp:28")
+# The fields of an op and the fields of its record on disk pair by name, so an
+# edit of one of the two that forgets the other names the field.
+crucible_neg_compile_test(neg_serialize_new_field_of_an_op
+  "non-constant condition for static assertion"
+  "error: .__builtin_unreachable\\(\\). is not a constant expression"
+  "the field WiderOp::is_view_op has no partner")
+crucible_neg_compile_test(neg_serialize_new_field_of_an_op_record
+  "non-constant condition for static assertion"
+  "error: .__builtin_unreachable\\(\\). is not a constant expression"
+  "the field WiderRecord::num_attributes has no partner")
 # The writer of an image holds the ViewMut of a frame, so its type names the
 # brand of the frame, and a body that returns it binds to the refused twin of
 # the frame door.

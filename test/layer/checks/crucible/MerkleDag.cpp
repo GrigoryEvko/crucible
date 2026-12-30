@@ -56,14 +56,15 @@ static_assert(
     "only a store of a frame fills the slots of a plan");
 
 // The arrays of an entry are a run-set slot of a frame: one ArenaRunSet of eight
-// pointers and four counts, so the entry takes 120 bytes.  The seventh run is
+// pointers and four counts, 72 bytes.  The four hashes take 32 bytes and the small
+// fields take 8, so the entry takes 112 bytes.  The seventh run is
 // the tail of the op (crucible/ScalarTail.h), and the eighth one holds the sources
 // of the outputs (StorageSource of crucible/Types.h).  The slot does not
 // copy or move, so an entry does not copy or move, and a run of entries
 // builds each entry in place.  Only a store of the frame of the entry fills
 // the slot, so the doors of the arrays take the frame and a holder of the
 // entry, and a plain entry is no holder.  An arena ends no entry.
-static_assert(sizeof(TraceEntry) == 120, "TraceEntry must be 120 bytes: the replay reads one entry for each op");
+static_assert(sizeof(TraceEntry) == 112, "TraceEntry must be 112 bytes: the replay reads one entry for each op");
 static_assert(std::is_trivially_destructible_v<TraceEntry>, "an arena ends no TraceEntry");
 static_assert(std::is_nothrow_default_constructible_v<TraceEntry>, "a run of entries builds each entry in place");
 static_assert(!std::is_copy_constructible_v<TraceEntry> && !std::is_move_constructible_v<TraceEntry>

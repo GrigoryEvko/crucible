@@ -102,11 +102,15 @@ build_round_trip_region(::foundation::effects::Alloc alloc, crucible::DagFrame<F
         op.scope_hash = crucible::ScopeHash{0x200 + i};
         op.callsite_hash = crucible::CallsiteHash{0x300 + i};
         op.grad_enabled = (i % 2 == 0);
-        // Vary op_flags across ops to exercise bit-packing round-trip.
-        op.inference_mode = (i == 0);
-        op.is_mutable = (i == 1);
-        op.training_phase = static_cast<crucible::TrainingPhase>(i % 4);
-        op.torch_function = (i == 2);
+        // Vary op_flags across ops to exercise bit-packing round-trip.  The flags
+        // of the ring of ops 0 and 2 also hold the gradient mode and the tag of
+        // slot 4, which no byte of an image holds.
+        crucible::OpFlags ring_flags = crucible::OpFlags{}.with_phase(static_cast<crucible::TrainingPhase>(i % 4));
+        if (i == 0) ring_flags = ring_flags.with_inference_mode();
+        if (i == 1) ring_flags = ring_flags.with_mutable();
+        if (i == 2) ring_flags = ring_flags.with_torch_function();
+        if (op.grad_enabled) ring_flags = ring_flags.with_grad_enabled().with_fifth_tag(crucible::ScalarType2::BOOL);
+        op.flags = crucible::StoredOpFlags::of(ring_flags);
         // Ops 0 and 1 run inside op 2, and op 0 inside op 1.
         op.depth = crucible::OpDepth{static_cast<uint16_t>(NUM_OPS - 1 - i)};
         // The one scalar of op i has the tag i: an integer, a double, a
@@ -561,12 +565,16 @@ static void check_descriptor_images_agree() {
         CRUCIBLE_TEST_ASSERT(kTest, loaded_op.num_outputs() == source_op.num_outputs());
         CRUCIBLE_TEST_ASSERT(kTest, loaded_op.num_scalar_args() == source_op.num_scalar_args());
 
-        // These five fields share one packed byte on the wire.
         CRUCIBLE_TEST_ASSERT(kTest, loaded_op.grad_enabled == source_op.grad_enabled);
-        CRUCIBLE_TEST_ASSERT(kTest, loaded_op.inference_mode == source_op.inference_mode);
-        CRUCIBLE_TEST_ASSERT(kTest, loaded_op.is_mutable == source_op.is_mutable);
-        CRUCIBLE_TEST_ASSERT(kTest, loaded_op.training_phase == source_op.training_phase);
-        CRUCIBLE_TEST_ASSERT(kTest, loaded_op.torch_function == source_op.torch_function);
+        CRUCIBLE_TEST_ASSERT(kTest, loaded_op.flags == source_op.flags);
+        CRUCIBLE_TEST_ASSERT(kTest, loaded_op.flags.is_inference_mode() == (i == 0)
+                                        && loaded_op.flags.is_mutable() == (i == 1)
+                                        && loaded_op.flags.is_torch_function() == (i == 2));
+        // The record holds each fixed field of an op, so this compare reads a
+        // field that a person adds later too.
+        CRUCIBLE_TEST_ASSERT(kTest, ::fixy::equal(crucible::detail_ser::op_record_of(loaded_op),
+                                                  crucible::detail_ser::op_record_of(source_op))
+                                        && "a load gives each fixed field of an op back");
         CRUCIBLE_TEST_ASSERT(kTest,
                              loaded_op.depth == source_op.depth && "the store keeps the nesting depth of each op");
         CRUCIBLE_TEST_ASSERT(kTest, loaded_op.scalar_kinds == source_op.scalar_kinds

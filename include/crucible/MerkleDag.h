@@ -4,6 +4,7 @@
 #include <crucible/DagArena.h>
 #include <crucible/DimHash.h>
 #include <crucible/NumericalRecipe.h>
+#include <crucible/OpFlags.h>
 #include <crucible/ScalarTail.h>
 #include <crucible/StorageNbytes.h>
 #include <crucible/TensorMeta.h>
@@ -237,8 +238,10 @@ private:
     //
     // An entry only reads its arrays, so each run holds const elements.  The
     // slot takes only runs of the frame of the op, and its type names the
-    // family of the DAG arenas.
-    [[no_unique_address]] ::foundation::core::FrameRunSetSlot<
+    // family of the DAG arenas.  The runs are addresses of this process, so the
+    // slot is a local part: the writer of an image writes the counts and the
+    // elements of the runs, and not the slot.
+    [[no_unique_address]][[= ::fixy::local_part{}]] ::foundation::core::FrameRunSetSlot<
         uint16_t, DagArena, ::fixy::RunOf<SlotId const, kOutputCount>, ::fixy::RunOf<SlotId const, kInputCount>,
         ::fixy::RunOf<StorageSource const, kInputCount>, ::fixy::RunOf<TensorMeta const, kInputCount>,
         ::fixy::RunOf<TensorMeta const, kOutputCount>, ::fixy::RunOf<int64_t const, kScalarCount>,
@@ -246,15 +249,15 @@ private:
 
 public:
     bool grad_enabled = false;
-    bool inference_mode = false;
+
+    // The inference mode, the mutability (an op in place or with an out=
+    // argument), the phase of the training step and the torch function mode.
+    StoredOpFlags flags{};
 
     // Stays OPAQUE until a schema-to-kernel mapping is registered for
     // schema_hash.
     CKernelId kernel_id = CKernelId::OPAQUE;
-    bool is_mutable = false;  // in-place or out= op
-
-    TrainingPhase training_phase = TrainingPhase::FORWARD;
-    bool torch_function = false;
+    [[= ::fixy::pad_part{}]] uint8_t pad0 = 0;
 
     // The nesting depth of the op.  A lowering takes only the ops of depth
     // zero, because each op of a larger depth runs inside one of them.
