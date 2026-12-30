@@ -68,7 +68,8 @@ static_assert(cc::CtxSetsDefaultSpin<::fixy::ColdInitCtx> && !cc::CtxSetsDefault
 void test_the_first_setting_wins() {
     ::fixy::ColdInitCtx const start{eff::testing::init()};
     CRUCIBLE_TEST_ASSERT(kTest, spins_by_default(os::kDefaultSpin) && os::kDefaultSpin == 10_us);
-    CRUCIBLE_TEST_ASSERT(kTest, dozes_after(os::kDozeSpin) && os::kDozeSpin == 50_us);
+    // This program has no conversation, so it holds no CPU allowance.
+    CRUCIBLE_TEST_ASSERT(kTest, os::cpu_allowance_of_process(kNondet).is_none() && dozes_after(os::kDozeSpin));
     CRUCIBLE_TEST_ASSERT(kTest, cc::fix_default_spin(start, 20_us));
     CRUCIBLE_TEST_ASSERT(kTest, spins_by_default(20_us) && !spins_by_default(os::kDefaultSpin));
     CRUCIBLE_TEST_ASSERT(kTest, dozes_after(20_us) && !dozes_after(os::kDozeSpin));

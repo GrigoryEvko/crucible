@@ -12,6 +12,7 @@
 #include <foundation/core/Text.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/WaitBudget.h>
 
 #include <cstdint>
 
@@ -53,10 +54,18 @@ void headroom_of_the_host_reads() {
     CRUCIBLE_FATAL_INVARIANT(headroom.is_ok() || headroom.err().value_or(os::Errno::eio) == os::Errno::eopnotsupp);
 }
 
+// Two reads of the limit of the host agree.  A program with no conversation holds no CPU
+// allowance, also after such a read.
+void cpu_limit_of_the_host_reads() {
+    CRUCIBLE_FATAL_INVARIANT(cgroup::is_cpu_limited(kStartup) == cgroup::is_cpu_limited(kStartup));
+    CRUCIBLE_FATAL_INVARIANT(os::cpu_allowance_of_process(::foundation::effects::testing::test().nondet).is_none());
+}
+
 }  // namespace
 
 int main() {
     parse_of_each_file_runs_at_run_time();
     headroom_of_the_host_reads();
+    cpu_limit_of_the_host_reads();
     return 0;
 }

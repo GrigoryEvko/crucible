@@ -131,6 +131,7 @@
 // base destructor aborts, because the base cannot reach a Resource.
 
 #include <fixy/concurrent/PermissionFork.h>
+#include <fixy/os/SpinBudget.h>
 #include <fixy/session/Admission.h>
 #include <fixy/session/Flow.h>
 #include <fixy/session/NetworkModel.h>
@@ -4001,6 +4002,9 @@ class SessionMintDoor final : ::foundation::NoObject<SessionMintDoor> {
     start_fork_(Ctx const& ctx, ::foundation::permissions::Permission<Parent, Brand>&& parent, SelfSide self_side,
                 PeerSide peer_side, detail::channel_records records) noexcept {
         using Forked = ForkedChannelResult<Parent, Brand>;
+        // A side that can sleep dozes while it waits, and the spin of a doze follows the CPU
+        // allowance of the process.
+        if constexpr (watch::CtxMaySleepInWait<Ctx>) ::fixy::time::detail::settle_cpu_allowance_();
         return ::fixy::concurrent::mint_permission_fork<SelfTag, PeerTag>(ctx, std::move(parent), std::move(self_side),
                                                                           std::move(peer_side))
             .match(

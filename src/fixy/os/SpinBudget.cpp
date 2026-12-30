@@ -20,6 +20,7 @@
 
 #include <fixy/os/SpinBudget.h>
 
+#include <fixy/os/Cgroup.h>
 #include <fixy/os/ClockSource.h>
 #include <fixy/os/Time.h>
 #include <foundation/NoObject.h>
@@ -69,6 +70,12 @@ public:
 
     // True for the one caller that may probe the wake cost.
     [[nodiscard]] static bool claim_wake_probe() noexcept { return detail::process_wait_facts.claim_wake_probe_(); }
+
+    // Writes the CPU allowance, when the process holds none.  True when the write
+    // took.
+    [[nodiscard]] static bool fix_allowance(CpuAllowance allowance) noexcept {
+        return detail::process_wait_facts.fix_allowance_(allowance);
+    }
 
     // Writes the default spin of the process.  True for the first call.
     [[nodiscard]] static bool fix_default_spin(SpinTime time) noexcept {
@@ -286,6 +293,14 @@ void settle_wait_facts_at_start_() noexcept {
             static_cast<void>(Door::fix_steal(steal));
         }
     }
+}
+
+void settle_cpu_allowance_() noexcept {
+    using ::foundation::os::CpuAllowance;
+    if (::foundation::os::detail::process_wait_facts.read_allowance().is_some()) return;
+    bool const is_limited = ::fixy::cgroup::detail::is_cpu_limited_();
+    static_cast<void>(
+        ::foundation::os::WaitFactsDoor::fix_allowance(is_limited ? CpuAllowance::limited : CpuAllowance::each_cpu));
 }
 
 bool fix_wake_cost_(::foundation::os::WakeSource source, ::foundation::os::WaitNanoseconds wake) noexcept {

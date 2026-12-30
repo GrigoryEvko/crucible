@@ -147,6 +147,12 @@ namespace detail {
 // True for the first call, and a later call writes nothing.
 [[nodiscard]] bool fix_default_spin_(::foundation::os::SpinTime time) noexcept;
 
+// Reads the CPU allowance of the process when no call read it before (CPU limit of
+// fixy/os/Cgroup.h).  The mint of a conversation calls it, so a program with no
+// conversation reads no file for it.  Two calls that race can both read, and the first
+// write wins.  Complexity: one load, and the first call reads some small files.
+void settle_cpu_allowance_() noexcept;
+
 }  // namespace detail
 
 // The budget with a spin of at most cap: the spin of the budget or the cap,

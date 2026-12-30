@@ -156,6 +156,11 @@ static_assert(stated_budget_of(0_ms, kSlowWakesAndSteal, kOneGhz).spin_ticks().r
 inline constexpr WaitBudget kStatedBeforeTheHook = stated_budget_of(kShortSpin, WaitFacts{}, TickRate{});
 static_assert(kStatedBeforeTheHook.spin_ticks().raw() == 0 && !kStatedBeforeTheHook.has_sign());
 
+// A doze of a process with a CPU limit spins for less, about the cost of one park and its
+// wake.
+static_assert(doze_spin_of(CpuAllowance::each_cpu) == kDozeSpin && kDozeSpin == 50_us);
+static_assert(doze_spin_of(CpuAllowance::limited) == kDefaultSpin && kDefaultSpin == 10_us);
+
 // A rate is one word with no padding, so its cell compares and swaps it
 // whole.  The rate cell and the facts of the process do not copy or move,
 // because each reader and each writer names the one object.

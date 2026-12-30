@@ -82,8 +82,9 @@ namespace detail {
 // the null page of src/foundation/os/NullPage.cpp, the check of a
 // debugger on the fatal path of src/foundation/Platform.cpp, the read of
 // the limit in a child before its exec in src/foundation/os/ChildProcess.cpp,
-// and the read of the steal share of /proc/stat in the start-up hook of
-// src/fixy/os/SpinBudget.cpp.
+// the read of the steal share of /proc/stat in the start-up hook of
+// src/fixy/os/SpinBudget.cpp, and the read of the CPU limit in
+// src/fixy/os/Cgroup.cpp at the first mint of a conversation.
 [[nodiscard]] core::Result<std::size_t, Errno> read_file_floor_(AbsoluteCText path, core::View<char> buffer) noexcept;
 
 // The read with no tag into TEXT.  The text then holds the characters read.

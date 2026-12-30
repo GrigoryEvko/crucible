@@ -24,10 +24,26 @@ inline constexpr std::size_t kNumberTextBytes = 32;
 
 constexpr os::AbsoluteCText kMembershipPath{"/proc/self/cgroup"};
 
-// The path of the file name of the level path under /sys/fs/cgroup.
-[[nodiscard]] core::Result<os::AbsolutePathText<kLevelPathBytes>, os::Errno> file_of_level_(core::TextView level,
-                                                                                            core::CText name) noexcept {
+// The text of the two numbers of cpu.max, and of a number of a file of cgroup v1.
+inline constexpr std::size_t kCpuTextBytes = 64;
+
+// The text of /proc/self/status, of which the line of the mask is after the first
+// kilobyte.
+inline constexpr std::size_t kStatusTextBytes = 4096;
+
+constexpr os::AbsoluteCText kStatusPath{"/proc/self/status"};
+
+// The folder of the controller cpu of cgroup v1 under /sys/fs/cgroup.  A host with
+// the two controllers cpu and cpuacct in one folder has a link of this name.
+constexpr core::TextView kCpuController{"/cpu"};
+
+// The path of the file name of the level path under /sys/fs/cgroup, or under the
+// folder of a controller of cgroup v1 there.
+[[nodiscard]] core::Result<os::AbsolutePathText<kLevelPathBytes>, os::Errno>
+file_of_level_(core::TextView level, core::CText name, core::TextView controller = core::TextView{}) noexcept {
     os::AbsolutePathText<kLevelPathBytes> file{"/sys/fs/cgroup"};
+    CRUCIBLE_TRY(placed, file.append(controller));
+    static_cast<void>(placed);
     if (level != core::TextView{"/"}) {
         CRUCIBLE_TRY(appended, file.append(level));
         static_cast<void>(appended);
@@ -78,7 +94,52 @@ constexpr os::AbsoluteCText kMembershipPath{"/proc/self/cgroup"};
     return Room{core::Option<std::uint64_t>::some(bytes > current ? bytes - current : 0)};
 }
 
+// Reads a file of the level into the text.  False when the level has no such file,
+// or when the read fails.
+[[nodiscard]] bool has_read_cpu_file_(core::TextView level, core::CText name, core::TextView controller,
+                                      core::FixedText<kCpuTextBytes>& text) noexcept {
+    CRUCIBLE_LET_ELSE(file, file_of_level_(level, name, controller), false);
+    return os::detail::read_file_floor_(file.c_text(), text).is_ok();
+}
+
+// The CPU limit of a level of cgroup v2, or no value.
+[[nodiscard]] core::Option<CpuLimit> cpu_limit_of_level_(core::TextView level) noexcept {
+    core::FixedText<kCpuTextBytes> text{};
+    if (!has_read_cpu_file_(level, core::CText{"cpu.max"}, core::TextView{}, text)) return core::none;
+    return cpu_limit_of(text.view());
+}
+
+// The CPU limit of a level of the controller cpu of cgroup v1, or no value.
+[[nodiscard]] core::Option<CpuLimit> cpu_limit_of_controller_level_(core::TextView level) noexcept {
+    core::FixedText<kCpuTextBytes> quota{};
+    core::FixedText<kCpuTextBytes> period{};
+    if (!has_read_cpu_file_(level, core::CText{"cpu.cfs_quota_us"}, kCpuController, quota)) return core::none;
+    if (!has_read_cpu_file_(level, core::CText{"cpu.cfs_period_us"}, kCpuController, period)) return core::none;
+    return cpu_limit_of(quota.view(), period.view());
+}
+
 }  // namespace
+
+// A process has its limit in one of the two versions, so the read of the second one
+// runs only for a process with a line of the controller.  The read of the mask runs
+// only for a process with a limit.
+bool is_cpu_limited_() noexcept {
+    core::FixedText<kMembershipTextBytes> membership{};
+    if (os::detail::read_file_floor_(kMembershipPath, membership).is_err()) return false;
+    core::Option<CpuLimit> limit{};
+    for (core::TextView const path : cgroup_path_of(membership.view())) {
+        limit = least_cpu_limit_(path, cpu_limit_of_level_);
+    }
+    if (limit.is_none()) {
+        for (core::TextView const path : cpu_controller_path_of(membership.view())) {
+            limit = least_cpu_limit_(path, cpu_limit_of_controller_level_);
+        }
+    }
+    CRUCIBLE_LET_ELSE(least, std::move(limit), false);
+    core::FixedText<kStatusTextBytes> status{};
+    if (os::detail::read_file_floor_(kStatusPath, status).is_err()) return false;
+    return is_less_than_cpus(least, count_allowed_cpus(status.view()));
+}
 
 // The walk goes from the level of the process to the root, one parent at a
 // time, so each step shortens the path and the walk ends.

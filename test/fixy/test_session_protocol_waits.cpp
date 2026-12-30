@@ -6,9 +6,12 @@
 #include "session_protocol_rig.h"
 
 #include <fixy/Core.h>
+#include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/os/Cgroup.h>
 #include <fixy/session/ProtocolChannel.h>
 #include <foundation/Platform.h>
+#include <foundation/os/WaitBudget.h>
 #include <foundation/os/WaitEngine.h>
 
 #include <cstdint>
@@ -195,20 +198,38 @@ struct AnswerAfterTheStop final {
     }
 };
 
+// The CPU allowance that the process holds, and the one that its cgroup gives.
+[[nodiscard]] ::fixy::Option<::foundation::os::CpuAllowance>
+held_allowance(::fixy::TestRunnerCtx const& test) noexcept {
+    return ::foundation::os::cpu_allowance_of_process(test.cap().nondet);
+}
+[[nodiscard]] ::foundation::os::CpuAllowance allowance_of_the_cgroup() noexcept {
+    using ::foundation::os::CpuAllowance;
+    ::fixy::InitLoadCtx const reads{::foundation::effects::testing::init()};
+    return ::fixy::cgroup::is_cpu_limited(reads) ? CpuAllowance::limited : CpuAllowance::each_cpu;
+}
+
 // Each message of a late side ends a nap of the other side.  With no notify after a send, each
-// count of the dialog stays at zero, and the time of the nap alone ends each wait.
+// count of the dialog stays at zero, and the time of the nap alone ends each wait.  The first
+// conversation whose sides can sleep reads the CPU allowance of the process.
 void test_a_late_message_wakes_the_other_side(::fixy::TestRunnerCtx const& test) {
     Counts wakes{};
+    CRUCIBLE_TEST_ASSERT(test, held_allowance(test).is_none());
     run_channel<Dialog, NapCtx>(AskLate<Counted::wakes>{::fixy::to(wakes)},
                                 AnswerLate<Counted::wakes>{::fixy::to(wakes)});
+    ::foundation::os::CpuAllowance const given = allowance_of_the_cgroup();
+    CRUCIBLE_TEST_ASSERT(test, held_allowance(test).is_some_and(
+                                   [given](::foundation::os::CpuAllowance held) noexcept { return held == given; }));
     CRUCIBLE_TEST_ASSERT(test, wakes.asker.load_acquire() >= 1);
     CRUCIBLE_TEST_ASSERT(test, wakes.answerer.load_acquire() >= 1);
 }
 
-// The sides of a fork whose context owns no Div wait as long, and no one of them sleeps.
+// The sides of a fork whose context owns no Div wait as long, and no one of them sleeps.  So
+// this conversation reads no CPU allowance.
 void test_a_side_with_no_div_never_naps(::fixy::TestRunnerCtx const& test) {
     Counts naps{};
     run_channel<Dialog, ForkCtx>(AskLate<Counted::naps>{::fixy::to(naps)}, AnswerLate<Counted::naps>{::fixy::to(naps)});
+    CRUCIBLE_TEST_ASSERT(test, held_allowance(test).is_none());
     CRUCIBLE_TEST_ASSERT(test, naps.asker.load_acquire() == 0);
     CRUCIBLE_TEST_ASSERT(test, naps.answerer.load_acquire() == 0);
 }
@@ -244,8 +265,8 @@ void test_a_stop_ends_a_wait_that_naps(::fixy::TestRunnerCtx const& test) {
 
 int main() {
     ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
-    protocol_channel_test::test_a_late_message_wakes_the_other_side(test);
     protocol_channel_test::test_a_side_with_no_div_never_naps(test);
+    protocol_channel_test::test_a_late_message_wakes_the_other_side(test);
     protocol_channel_test::test_late_room_wakes_the_sender(test);
     protocol_channel_test::test_a_receive_wakes_no_side_that_waits_for_a_message(test);
     protocol_channel_test::test_a_stop_ends_a_wait_that_naps(test);

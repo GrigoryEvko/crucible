@@ -57,7 +57,21 @@ WaitBudget ProcessWaitFacts::read_budget_or_(SpinTime preset) const noexcept {
 
 WaitBudget ProcessWaitFacts::read_default_budget() const noexcept { return read_budget_or_(kDefaultSpin); }
 
-WaitBudget ProcessWaitFacts::read_doze_budget() const noexcept { return read_budget_or_(kDozeSpin); }
+WaitBudget ProcessWaitFacts::read_doze_budget() const noexcept {
+    return read_budget_or_(doze_spin_of(read_allowance().value_or(CpuAllowance::each_cpu)));
+}
+
+::foundation::core::Option<CpuAllowance> ProcessWaitFacts::read_allowance() const noexcept {
+    using Allowance = ::foundation::core::Option<CpuAllowance>;
+    std::uint32_t const word = allowance_.load_acquire();
+    if (word == 0) return Allowance{};
+    return Allowance::some(word - 1 == static_cast<std::uint32_t>(CpuAllowance::limited) ? CpuAllowance::limited
+                                                                                         : CpuAllowance::each_cpu);
+}
+
+bool ProcessWaitFacts::fix_allowance_(CpuAllowance allowance) noexcept {
+    return write_first_fact(allowance_, static_cast<std::uint64_t>(allowance));
+}
 
 bool ProcessWaitFacts::fix_default_spin_(SpinTime time) noexcept {
     return write_first_fact(default_spin_, time.nanoseconds);

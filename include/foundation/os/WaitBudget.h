@@ -49,8 +49,12 @@
 //                          object for each process (facts of the process)
 //   tick_rate_of_process(nondet), wait_facts_of_process(nondet),
 //   wait_budget_of_process(nondet), stated_budget_of_process(nondet, time),
-//   default_budget_of_process(nondet), doze_budget_of_process(nondet)
+//   default_budget_of_process(nondet), doze_budget_of_process(nondet),
+//   cpu_allowance_of_process(nondet)
 //                          the reads of that object, with the tag of Nondet
+//   CpuAllowance, doze_spin_of(allowance)
+//                          whether a CPU limit holds the process, and the spin of
+//                          a doze then (default spin)
 //
 // Stated time
 //   A wait states the time that it spins before it parks, as a SpinTime.  The
@@ -71,11 +75,12 @@
 //
 // Default spin
 //   A wait that states no time takes the default spin of the process.  It is
-//   kDefaultSpin, or kDozeSpin for a wait that dozes, or the time that the
-//   program sets one time at its start (fix_default_spin of
-//   fixy/concurrent/EventCount.h).  The statement at the wait wins over the
-//   setting of the program, and the setting wins over the two constants.  So
-//   one call changes each wait that states no time.
+//   kDefaultSpin, or the time that the program sets one time at its start
+//   (fix_default_spin of fixy/concurrent/EventCount.h).  For a wait that dozes,
+//   it is kDozeSpin in a process that can use each CPU of its mask, and
+//   kDefaultSpin in a process with a CPU limit.  The statement at the wait wins
+//   over the setting of the program, and the setting wins over the constants.
+//   So one call changes each wait that states no time.
 //
 // Measured rule
 //   A waiter can also take the budget of the measured facts.  It
@@ -273,12 +278,27 @@ inline constexpr SpinTime kDefaultSpin = 10_us;
 // of its core.  With 50 us, each answer that takes less than 50 us comes as early as with
 // a spin that never ends, and a later one comes 10 to 24 us later.
 //
-// The spin costs time where a program has too few cores.  A server of 16 conversations
+// The spin costs time where a process has too few cores.  A server of 16 conversations
 // with a quota of 4 CPUs, half of them for work of about 20 us a request, uses up its quota
 // with each spin.  The p99 of a request is then 438 ms with 50 us, 165 ms with 10 us, and
-// 888 ms with a spin that never ends.  Such a program states a shorter time for all of its
-// waits at its start (fix_default_spin of fixy/concurrent/EventCount.h).
+// 888 ms with a spin that never ends.  So a process with a CPU limit takes kDefaultSpin in
+// place of it (doze_spin_of).  A program with more busy threads than cores and no limit can
+// state a shorter time for all of its waits at its start (fix_default_spin of
+// fixy/concurrent/EventCount.h).
 inline constexpr SpinTime kDozeSpin = 50_us;
+
+// The CPU time that a process can take: each CPU of its mask at all times, or less,
+// because its cgroup or one above it has a CPU limit (facts of the process).
+enum class CpuAllowance : std::uint8_t {
+    each_cpu = 0,
+    limited = 1,
+};
+
+// The spin of a doze of a process with the allowance, in a program that sets no
+// default spin.
+[[nodiscard]] constexpr SpinTime doze_spin_of(CpuAllowance allowance) noexcept {
+    return allowance == CpuAllowance::limited ? kDefaultSpin : kDozeSpin;
+}
 
 // The defaults of a fact that the host gives no measure of (unknown facts):
 // the cost of a park and its wake, and the cost of one pause.
@@ -572,6 +592,10 @@ class WaitFactsDoor;
 // holds it beside the facts, because each budget comes from here:
 //   default_spin_
 //             the nanoseconds plus one of the time that the program set, or zero
+// The first mint of a conversation reads the CPU allowance, and a later change of the
+// limit changes no fact (settle_cpu_allowance_ of fixy/os/SpinBudget.h):
+//   allowance_
+//             the CpuAllowance plus one
 class ProcessWaitFacts final : ::foundation::Pinned<ProcessWaitFacts> {
 public:
     constexpr ProcessWaitFacts() noexcept = default;
@@ -597,6 +621,9 @@ public:
     // The budget of a wait that dozes, at the rate (default spin).
     [[nodiscard]] WaitBudget read_doze_budget() const noexcept;
 
+    // The CPU allowance, or no value before the first write.
+    [[nodiscard]] ::foundation::core::Option<CpuAllowance> read_allowance() const noexcept;
+
 private:
     friend class WaitFactsDoor;
 
@@ -618,6 +645,9 @@ private:
     // call writes nothing.
     [[nodiscard]] bool fix_default_spin_(SpinTime time) noexcept;
 
+    // Writes the CPU allowance when the object holds none.  True when the write took.
+    [[nodiscard]] bool fix_allowance_(CpuAllowance allowance) noexcept;
+
     // The budget of the time that the program set, or of the preset when it set none.
     [[nodiscard]] WaitBudget read_budget_or_(SpinTime preset) const noexcept;
 
@@ -627,6 +657,7 @@ private:
     ::foundation::core::Atomic<std::uint64_t> wake_{0};
     ::foundation::core::Atomic<bool> is_wake_probe_claimed_{false};
     ::foundation::core::Atomic<std::uint32_t> default_spin_{0};
+    ::foundation::core::Atomic<std::uint32_t> allowance_{0};
 };
 
 namespace detail {
@@ -679,6 +710,13 @@ CRUCIBLE_PROCESS_WIDE inline constinit ProcessWaitFacts process_wait_facts{};
 // takes the bare tag of Nondet, as above.
 [[nodiscard]] inline WaitBudget doze_budget_of_process(::foundation::core::Nondet /*nondet*/) noexcept {
     return detail::process_wait_facts.read_doze_budget();
+}
+
+// The CPU allowance of the process, or no value before the first conversation (facts of the
+// process).  It is a fact of the host, so the read takes the bare tag of Nondet.
+[[nodiscard]] inline ::foundation::core::Option<CpuAllowance>
+cpu_allowance_of_process(::foundation::core::Nondet /*nondet*/) noexcept {
+    return detail::process_wait_facts.read_allowance();
 }
 
 }  // namespace foundation::os
