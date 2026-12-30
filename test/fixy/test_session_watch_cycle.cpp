@@ -207,7 +207,7 @@ void install(const Cycle& cycle, Member member) noexcept {
 void poll_to_trace_point(w::wait_scope& wait) noexcept {
     const std::uint64_t before = wait.trace_points();
     while (wait.trace_points() == before)
-        wait.poll();
+        wait.poll(kTest);
 }
 
 // The idle slot gets a new generation before each trace point, so no two

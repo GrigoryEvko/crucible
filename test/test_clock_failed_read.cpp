@@ -479,7 +479,7 @@ struct WaitWire {
             ++polls;
             if (plan == ClockDuringWait::Jumps) give_each_read(static_cast<std::time_t>(polls * 3600), 0);
             if (plan == ClockDuringWait::Fails) fail_each_read(Errno::einval);
-            wait.poll();
+            wait.poll(ctx);
             const std::uint64_t last = wait.last_trace_point();
             if (traced.first == 0) {
                 traced.first = last;

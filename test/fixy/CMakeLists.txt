@@ -3207,6 +3207,14 @@ fixy_test(test_session_pole_words)
 # the same channel with sides that are late on purpose, and counts the wakes of each side.
 fixy_test(test_session_protocol_channel)
 fixy_test(test_session_protocol_waits)
+# A wait of a session sleeps only in a context that owns Div.  The foreground thread and a
+# drain own none, so the two polls that sleep do not compile for them.
+fixy_neg_compile_test(neg_sess_wait_sleeps_on_the_foreground
+  "use of deleted function .void fixy::session::watch::wait_scope::poll\\(const Ctx&\\) .with Ctx = foundation::effects::Ctx<foundation::effects::ctx_cap::Fg"
+  "\\[Wait_Sleeps_Without_Div\\] this poll can sleep in the kernel")
+fixy_neg_compile_test(neg_sess_wait_naps_in_a_drain
+  "use of deleted function .void fixy::session::watch::wait_scope::poll_on\\(const Ctx&, const foundation::os::NapWord&\\)"
+  "\\[Wait_Sleeps_Without_Div\\] this poll can sleep in the kernel")
 fixy_neg_compile_test(neg_sess_recv_stop_declared_read
   "use of deleted function .*recv.*Transport_Shape. a receive with a stop test takes a polling read"
   "neg_sess_recv_stop_declared_read\\.cpp")

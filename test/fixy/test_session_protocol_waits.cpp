@@ -1,12 +1,14 @@
 // The waits of the channel of a protocol (fixy/session/ProtocolChannel.h) whose sides are late
-// on purpose.  A side that waits naps on its word, and each step of the other side that can end
-// the wait notifies that word.
+// on purpose.  A side whose context owns Div naps on a word while it waits, and each step of
+// the other side that can end the wait notifies the word of that wait.  A side with no Div
+// never sleeps.
 
 #include "session_protocol_rig.h"
 
 #include <fixy/Core.h>
 #include <fixy/check/Check.h>
 #include <fixy/session/ProtocolChannel.h>
+#include <foundation/Platform.h>
 #include <foundation/os/WaitEngine.h>
 
 #include <cstdint>
@@ -25,16 +27,33 @@ void be_late() noexcept {
         static_cast<void>(doze.step());
 }
 
-// The wakes that the other side paid for the waits of the side of the handle.
+// The words on which the side of the handle naps while it waits for a message, and for room.
 template <class Handle>
-[[nodiscard]] std::uint64_t wakes_of(Handle const& handle) noexcept {
+[[nodiscard]] s::WaitWordRef message_word_of(Handle const& handle) noexcept {
     using Pole = std::remove_cvref_t<decltype(handle.resource())>;
-    return s::pole_table_t<Pole>::wait_word(handle.resource())->count_wakes();
+    return s::pole_table_t<Pole>::wait_word(handle.resource());
+}
+template <class Handle>
+[[nodiscard]] s::WaitWordRef room_word_of(Handle const& handle) noexcept {
+    using Pole = std::remove_cvref_t<decltype(handle.resource())>;
+    return s::pole_table_t<Pole>::room_word(handle.resource());
 }
 
-// Each side is late before each message, and counts the wakes of its own word.
+// What a side of a late dialog counts of its own word: the wakes that the other side paid, or
+// its own naps.
+enum class Counted : std::uint8_t {
+    wakes,
+    naps
+};
+template <Counted What>
+[[nodiscard]] std::uint64_t count_of(s::WaitWordRef word) noexcept {
+    return What == Counted::wakes ? word->count_wakes() : word->count_naps();
+}
+
+// Each side is late before each message, and counts at its own word.
+template <Counted What>
 struct AskLate final {
-    CountsRef wakes;
+    CountsRef counts;
 
     template <class Head, class View, class Ctx>
     [[nodiscard]] auto operator()(Head head, View const& /*view*/, Ctx const& ctx) noexcept {
@@ -45,12 +64,13 @@ struct AskLate final {
             static_cast<void>(answer);
             head = std::move(next);
         }
-        wakes->asker.store_release(wakes_of(std::as_const(head)));
+        counts->asker.store_release(count_of<What>(message_word_of(std::as_const(head))));
         return std::move(head).template select<1>(ctx);
     }
 };
+template <Counted What>
 struct AnswerLate final {
-    CountsRef wakes;
+    CountsRef counts;
 
     template <class Head, class View, class Ctx>
     [[nodiscard]] auto operator()(Head head, View const& /*view*/, Ctx const& ctx) noexcept {
@@ -59,7 +79,7 @@ struct AnswerLate final {
             be_late();
             return std::move(answers).send(ctx, answer_to(question));
         });
-        wakes->answerer.store_release(wakes_of(std::as_const(at_end)));
+        counts->answerer.store_release(count_of<What>(message_word_of(std::as_const(at_end))));
         return at_end;
     }
 };
@@ -72,7 +92,7 @@ struct PourPastTheRoom final {
     [[nodiscard]] auto operator()(Head head, View const& /*view*/, Ctx const& ctx) noexcept {
         for (std::uint64_t number = 0; number < s::kMostStreamItems + kLateRounds; ++number)
             head = std::move(head).template select<0>(ctx).send(ctx, question_at(number));
-        wakes->asker.store_release(wakes_of(std::as_const(head)));
+        wakes->asker.store_release(room_word_of(std::as_const(head))->count_wakes());
         return std::move(head).template select<1>(ctx);
     }
 };
@@ -93,21 +113,130 @@ struct DrainLate final {
     }
 };
 
+// Questions that fit their ring, and then one answer.
+using StreamThenAnswer = s::Loop<s::Select<s::Send<Question, s::Continue>, s::Recv<Answer, s::End>>>;
+
+template <class Handle>
+struct SendsAnswer : std::false_type {};
+template <class Next, class Resource, class Loop, class Policy, class Set>
+struct SendsAnswer<s::SessionHandle<s::Send<Answer, Next>, Resource, Loop, Policy, Set>> : std::true_type {};
+
+// Pours the questions and waits for the answer.  It counts the wakes at its word for a message,
+// and the wakes at its word for room.
+struct PourAndWait final {
+    CountsRef wakes;
+
+    template <class Head, class View, class Ctx>
+    [[nodiscard]] auto operator()(Head head, View const& /*view*/, Ctx const& ctx) noexcept {
+        for (std::uint64_t number = 0; number < kLateRounds; ++number)
+            head = std::move(head).template select<0>(ctx).send(ctx, question_at(number));
+        auto waits = std::move(head).template select<1>(ctx);
+        auto [answer, at_end] = std::move(waits).recv(ctx);
+        static_cast<void>(answer);
+        wakes->asker.store_release(message_word_of(std::as_const(at_end))->count_wakes());
+        wakes->answerer.store_release(room_word_of(std::as_const(at_end))->count_wakes());
+        return std::move(at_end);
+    }
+};
+// Takes each question late, and then answers one time.
+struct DrainLateAndAnswer final {
+    template <class Head, class View, class Ctx>
+    [[nodiscard]] end_of_t<Head> operator()(Head head, View const& /*view*/, Ctx const& ctx) noexcept {
+        using Ended = end_of_t<Head>;
+        using Round = ::fixy::OneOf<Head, Ended>;
+        while (true) {
+            be_late();
+            Round round = std::move(head).branch(ctx, [&ctx](auto entered) noexcept -> Round {
+                if constexpr (SendsAnswer<decltype(entered)>::value) {
+                    return Round{std::move(entered).send(ctx, Answer{})};
+                } else {
+                    auto [question, next] = std::move(entered).recv(ctx);
+                    static_cast<void>(question);
+                    return Round{std::move(next)};
+                }
+            });
+            if (round.template is<Ended>()) return std::move(round).template expect<Ended>("the stream ended");
+            head = std::move(round).template expect<Head>("the stream goes on");
+        }
+    }
+};
+
+// Waits for an answer with a stop test that reports after the first nap.  The count then says
+// if the wait took its mark back: 1 for a marked word, and 2 for a word with no mark.
+struct StopAfterOneNap final {
+    CountsRef counts;
+
+    template <class Head, class View, class Ctx>
+    [[nodiscard]] auto operator()(Head head, View const& /*view*/, Ctx const& ctx) noexcept {
+        auto waits = std::move(head).template select<0>(ctx).send(ctx, question_at(0));
+        using AtRecv = decltype(waits);
+        s::WaitWordRef const word = message_word_of(std::as_const(waits));
+        auto ended = s::HandleFactory::recv(std::move(waits), ctx,
+                                            [word]() noexcept -> bool { return word->count_naps() != 0; });
+        auto stopped = std::move(ended).template expect<s::Stopped<AtRecv>>("the stop test ends the wait").handle;
+        counts->asker.store_release(word->is_marked() ? 1U : 2U);
+        auto [answer, next] = std::move(stopped).recv(ctx);
+        counts->answerer.store_release(answer.number);
+        return std::move(next).template select<1>(ctx);
+    }
+};
+// Answers only after the wait of the asker stopped.
+struct AnswerAfterTheStop final {
+    CountsRef counts;
+
+    template <class Head, class View, class Ctx>
+    [[nodiscard]] auto operator()(Head head, View const& /*view*/, Ctx const& ctx) noexcept {
+        return serve(std::move(head), ctx, [&ctx, &stopped = counts->asker](auto asked) noexcept {
+            auto [question, answers] = std::move(asked).recv(ctx);
+            while (stopped.load_acquire() == 0)
+                CRUCIBLE_SPIN_PAUSE;
+            return std::move(answers).send(ctx, answer_to(question));
+        });
+    }
+};
+
 // Each message of a late side ends a nap of the other side.  With no notify after a send, each
 // count of the dialog stays at zero, and the time of the nap alone ends each wait.
 void test_a_late_message_wakes_the_other_side(::fixy::TestRunnerCtx const& test) {
     Counts wakes{};
-    run_channel<Dialog>(AskLate{::fixy::to(wakes)}, AnswerLate{::fixy::to(wakes)});
+    run_channel<Dialog, NapCtx>(AskLate<Counted::wakes>{::fixy::to(wakes)},
+                                AnswerLate<Counted::wakes>{::fixy::to(wakes)});
     CRUCIBLE_TEST_ASSERT(test, wakes.asker.load_acquire() >= 1);
     CRUCIBLE_TEST_ASSERT(test, wakes.answerer.load_acquire() >= 1);
+}
+
+// The sides of a fork whose context owns no Div wait as long, and no one of them sleeps.
+void test_a_side_with_no_div_never_naps(::fixy::TestRunnerCtx const& test) {
+    Counts naps{};
+    run_channel<Dialog, ForkCtx>(AskLate<Counted::naps>{::fixy::to(naps)}, AnswerLate<Counted::naps>{::fixy::to(naps)});
+    CRUCIBLE_TEST_ASSERT(test, naps.asker.load_acquire() == 0);
+    CRUCIBLE_TEST_ASSERT(test, naps.answerer.load_acquire() == 0);
 }
 
 // Each late receive makes room, and it ends a nap of the sender.
 void test_late_room_wakes_the_sender(::fixy::TestRunnerCtx const& test) {
     Counts counts{};
-    run_channel<Stream>(PourPastTheRoom{::fixy::to(counts)}, DrainLate{::fixy::to(counts)});
+    run_channel<Stream, NapCtx>(PourPastTheRoom{::fixy::to(counts)}, DrainLate{::fixy::to(counts)});
     CRUCIBLE_TEST_ASSERT(test, counts.asker.load_acquire() >= 1);
     CRUCIBLE_TEST_ASSERT(test, counts.answerer.load_acquire() == s::kMostStreamItems + kLateRounds);
+}
+
+// A side that poured its stream and waits for the answer naps through each late receive of its
+// peer.  Only the answer wakes it.
+void test_a_receive_wakes_no_side_that_waits_for_a_message(::fixy::TestRunnerCtx const& test) {
+    static_assert(kLateRounds < s::kMostStreamItems, "the stream fits its ring, so the side never waits for room");
+    Counts wakes{};
+    run_channel<StreamThenAnswer, NapCtx>(PourAndWait{::fixy::to(wakes)}, DrainLateAndAnswer{});
+    CRUCIBLE_TEST_ASSERT(test, wakes.asker.load_acquire() <= 1);
+    CRUCIBLE_TEST_ASSERT(test, wakes.answerer.load_acquire() == 0);
+}
+
+// A stop test ends a wait during its naps, and the wait takes its mark back.
+void test_a_stop_ends_a_wait_that_naps(::fixy::TestRunnerCtx const& test) {
+    Counts counts{};
+    run_channel<Dialog, NapCtx>(StopAfterOneNap{::fixy::to(counts)}, AnswerAfterTheStop{::fixy::to(counts)});
+    CRUCIBLE_TEST_ASSERT(test, counts.asker.load_acquire() == 2);
+    CRUCIBLE_TEST_ASSERT(test, counts.answerer.load_acquire() == question_at(0).number);
 }
 
 }  // namespace
@@ -116,7 +245,10 @@ void test_late_room_wakes_the_sender(::fixy::TestRunnerCtx const& test) {
 int main() {
     ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
     protocol_channel_test::test_a_late_message_wakes_the_other_side(test);
+    protocol_channel_test::test_a_side_with_no_div_never_naps(test);
     protocol_channel_test::test_late_room_wakes_the_sender(test);
+    protocol_channel_test::test_a_receive_wakes_no_side_that_waits_for_a_message(test);
+    protocol_channel_test::test_a_stop_ends_a_wait_that_naps(test);
     ::fixy::check::pass(test, "test_session_protocol_waits: PASSED\n");
     return 0;
 }

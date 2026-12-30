@@ -108,11 +108,11 @@
 // holds at two traces confirm_after_trace_points apart, the scope prints
 // the cycle and aborts.  A step that does not wait never touches the watch.
 //
-// The watch reads no clock.  The sleeps of a wait decide when it traces, and
-// each one counts as the pauses that it stands for.  A turn of the spin counts
-// nothing, because the counter of the core decides how many turns a spin has.
-// So a verdict of the watch needs the same cycle at two points of that count,
-// and no time that was read decides it.
+// The watch reads no clock.  The pauses and the sleeps of a wait decide when it
+// traces (the polls of wait_scope).  A sleep whose time passed counts as the pauses
+// that it stands for, and a sleep that a wake or a signal ended early counts as none.
+// So the count of a doze never runs ahead of the time, and a verdict of the watch
+// needs the same cycle at two points of that count.
 //
 // ── The holder of an endpoint ───────────────────────────────────────
 //
@@ -243,12 +243,14 @@ inline constexpr std::uint32_t thread_capacity = ::foundation::kMaxThreadSlots;
 
 // The pauses of a wait from one trace point to the next.  A sleep counts as
 // one pause for each kDozePauseNanos of foundation/os/WaitEngine.h, and a turn
-// of the spin counts nothing.
+// of the spin of a doze counts nothing.
 inline constexpr std::uint32_t pauses_per_trace_point = 1024;
 
 // A wait that passes this many trace points starts to trace its chain.  The
-// count is 2^20 pauses of 32 ns each, so it is about 34 ms of sleep after the
-// spin.  The timer slack of the kernel adds its part to each sleep.
+// count is 2^20 pauses.  A doze sleeps about 34 ms for them, and the timer slack of
+// the kernel adds its part to each sleep.  A wait that only spins takes 32 ms on an
+// EPYC 9754, where a pause and a load take 30 ns, and about 50 ms on a core whose
+// pause takes 140 cycles at 3 GHz.
 inline constexpr std::uint64_t suspect_after_trace_points = 1024;
 
 // The same cycle must hold at two traces this many trace points apart.
@@ -1135,17 +1137,39 @@ template <::foundation::effects::IsCtx Ctx>
     return detail::install_hooks_();
 }
 
+// A context whose thread can sleep in the wait of a session: one that owns Effect::Div
+// (foundation/effects/Effect.h).  The foreground thread that records, a kernel and a replay
+// own no Div, so their waits only spin, and the call that sleeps does not compile for them.
+template <class Ctx>
+concept CtxMaySleepInWait = ::foundation::effects::IsCtx<Ctx>
+                         && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Div>;
+
+// The reason of the refused twin of each poll that can sleep.
+#define CRUCIBLE_WAIT_SLEEP_REFUSAL                                                                             \
+    "[Wait_Sleeps_Without_Div] this poll can sleep in the kernel, so it takes a context that owns Effect::Div " \
+    "(CtxMaySleepInWait).  The foreground thread owns no Div, and it calls poll() with no argument, which spins."
+
 // The wait of one thread on one endpoint.  A handle opens it before a
 // declared blocking call of its transport, and when a polling or trying
-// transport first finds nothing to do.  poll() runs between the retries.
+// transport first finds nothing to do.  A poll runs between the retries.
 // The scope lives on the stack of the waiting thread only.
 //
-// A peer that wakes nobody leaves the wait a doze (Doze of
-// foundation/os/WaitEngine.h): poll() is one turn of a spin for the default spin of
-// the process, and then one short sleep.  A Resource whose peer notifies a word
-// takes poll_on(), whose sleep the peer ends.  A sleep counts as the pauses that it
-// stands for, and a turn counts nothing, so waits with the same sleeps have the same
-// trace points, and the watch reads no clock.
+// Three polls differ in what the thread does:
+//   poll()             pauses once, for a thread with each context
+//   poll(ctx)          dozes for a context that owns Div (Doze of
+//                      foundation/os/WaitEngine.h): one turn of a spin for the default
+//                      spin of the process, and then one short sleep
+//   poll_on(ctx, word) the same for a Resource whose peer notifies the word, which ends
+//                      the sleep
+// The type of the context decides, and no value of the run.  A step over a pole of a
+// channel has a context, and a crash transport has the one of its mint.  A step over a
+// transport of the caller names no context, so it spins, and a declared transport
+// can give a context of its own to poll.
+//
+// A pause counts as one, and a sleep counts as the pauses that it stands for.  A turn of
+// the spin of a doze counts nothing, because the counter of the core decides how many
+// turns it has.  So waits with the same pauses and sleeps have the same trace points, and
+// the watch reads no clock.
 //
 // A scope of no endpoint, as under check::Off, does no work for the watch:
 // the constructor stores its first words and returns, and poll() only pauses
@@ -1156,8 +1180,8 @@ template <::foundation::effects::IsCtx Ctx>
 class wait_scope {
     endpoint_id endpoint_{};
     ::foundation::os::Doze doze_{};
-    // The pauses since the last trace point, and the bytes that fill their word, so
-    // the scope has no padding byte.
+    // The pauses since the last trace point, and the bytes that fill their word, so the
+    // scope has no padding byte.
     std::uint32_t pauses_ = 0;
     std::uint32_t pad_ = 0;
     std::uint64_t self_ = 0;
@@ -1224,13 +1248,22 @@ public:
         detail::store_blocked_on_(detail::index_of(self_), 0);
     }
 
-    /// Pauses once, or sleeps once after the spin of the wait.  A tracked
-    /// scope passes a trace point after each pauses_per_trace_point pauses,
-    /// and only a sleep counts, as the pauses that it stands for.  From
-    /// suspect_after_trace_points on, it traces the wait-for chain at most once
-    /// for each confirm_after_trace_points.  The same cycle at two traces of
-    /// this wait is a deadlock: it prints the cycle and aborts.
-    void poll() noexcept { count_pauses_(doze_.step()); }
+    /// Pauses once, and never sleeps.  A tracked scope passes a trace point after
+    /// each pauses_per_trace_point pauses.  From suspect_after_trace_points on, it
+    /// traces the wait-for chain at most once for each
+    /// confirm_after_trace_points.  The same cycle at two traces of this wait is a
+    /// deadlock: it prints the cycle and aborts.
+    void poll() noexcept {
+        CRUCIBLE_SPIN_PAUSE;
+        count_pauses_(::foundation::os::SpinPauses{std::uint32_t{1}});
+    }
+
+    /// Pauses once, or sleeps once after the spin of the wait.  Only a sleep counts
+    /// for the trace points, as the pauses that it stands for.
+    template <CtxMaySleepInWait Ctx>
+    void poll(Ctx const& /*sleeps*/) noexcept {
+        count_pauses_(doze_.step());
+    }
 
     /// The same for a wait whose peer notifies the word after each step that can
     /// end the wait (NapWord of foundation/os/WakeWord.h).  The sleep is a nap on
@@ -1238,9 +1271,19 @@ public:
     /// as a stop test or the report of a crash, reaches the waiting side at the end
     /// of a nap, which takes at most 16 milliseconds (Nap::longest()) and the delay
     /// of the kernel.  The caller calls unmark of the word when its wait ends.
-    void poll_on(::foundation::os::NapWord const& word) noexcept { count_pauses_(doze_.step_on(word)); }
+    template <CtxMaySleepInWait Ctx>
+    void poll_on(Ctx const& /*sleeps*/, ::foundation::os::NapWord const& word) noexcept {
+        count_pauses_(doze_.step_on(word));
+    }
 
-    /// The sleeps of this wait, for a test.
+    template <::foundation::effects::IsCtx Ctx>
+        requires(!CtxMaySleepInWait<Ctx>)
+    void poll(Ctx const&) noexcept = delete(CRUCIBLE_WAIT_SLEEP_REFUSAL);
+    template <::foundation::effects::IsCtx Ctx>
+        requires(!CtxMaySleepInWait<Ctx>)
+    void poll_on(Ctx const&, ::foundation::os::NapWord const&) noexcept = delete(CRUCIBLE_WAIT_SLEEP_REFUSAL);
+
+    /// The sleeps of this wait whose whole time passed, for a test.
     [[nodiscard]] std::uint32_t sleeps() const noexcept { return doze_.count_sleeps(); }
 
     /// The trace points that this wait passed.  A scope of no endpoint

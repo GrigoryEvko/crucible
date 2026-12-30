@@ -47,8 +47,13 @@ using SelfPole = typename Channel::self_home::pole_type;
 static_assert(sizeof(SelfPole) == 8 && std::is_nothrow_move_constructible_v<SelfPole>
               && !std::is_copy_constructible_v<SelfPole> && !std::is_default_constructible_v<SelfPole>);
 static_assert(ChannelPole<SelfPole> && HasPoleTable<SelfPole>);
-// The other side of the channel wakes a waiting pole.
-static_assert(detail::WakesItsWaiter<SelfPole> && !detail::WakesItsWaiter<Channel>);
+// The other side of the channel wakes a pole that waits for a message.  It wakes a pole that
+// waits for room only when the pole sends a stream.
+using StreamChannel = ProtocolChannel<Stream, ^^Body, ^^Body>;
+static_assert(detail::WakesItsReader<SelfPole> && !detail::WakesItsReader<Channel>);
+static_assert(!detail::WakesItsWriter<SelfPole> && !detail::WakesItsWriter<Channel>);
+static_assert(detail::WakesItsWriter<typename StreamChannel::self_home::pole_type>
+              && !detail::WakesItsWriter<typename StreamChannel::peer_home::pole_type>);
 static_assert(std::is_same_v<pole_protocol_t<SelfPole>, Dialog>
               && std::is_same_v<pole_peer_protocol_t<SelfPole>, dual_of_t<Dialog>>);
 

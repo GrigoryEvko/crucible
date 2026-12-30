@@ -55,7 +55,7 @@ struct SeenByCalls {
 void note_scope(s::watch::wait_scope& wait, Seen& seen) noexcept {
     seen.at_entry = wait.trace_points();
     while (wait.sleeps() == 0) {
-        wait.poll();
+        wait.poll(kTest);
         ++seen.polls;
     }
     seen.after_polls = wait.trace_points();

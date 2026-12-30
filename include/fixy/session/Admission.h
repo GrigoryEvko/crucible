@@ -1285,12 +1285,14 @@ concept ChannelSidesAgree =
 // such a pole gives a OneOf: the handle after the send, or a Record of the pole
 // and the value that nobody took (PoleTellsGone).
 //
-// A table whose channel wakes a waiting pole has one member more: a static
-// wait_word, WaitWordRef(Pole const&) of fixy/session/Transport.h, a Ref of the
-// word on which the thread of the pole naps while a try finds nothing
-// (foundation/os/WakeWord.h).  Each step of the other side that can end the
-// wait notifies that word.  With no such member, the wait dozes (doze of
-// foundation/os/WaitEngine.h).
+// A table whose channel wakes a waiting pole has a static wait_word,
+// WaitWordRef(Pole const&) of fixy/session/Transport.h: a Ref of the word on
+// which the thread of the pole naps while a read finds nothing
+// (foundation/os/WakeWord.h).  A static room_word of the same shape gives the
+// word of a wait for room.  Each step of the other side that can end a wait
+// notifies the word of that wait, and no other one.  With no such member, the
+// wait dozes (doze of foundation/os/WaitEngine.h).  A step whose context owns no
+// Div only spins (the polls of wait_scope of fixy/session/Watch.h).
 //
 // The registration stands in the file of its template, which is the header
 // of the channel or of the bridge of the channel.  The door reads the

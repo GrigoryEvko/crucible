@@ -681,6 +681,19 @@ template <typename Position, typename Peer, typename Sender, typename Read, type
     }
 }
 
+// One poll of a wait for the peer.  A crash of the peer notifies no word, so the thread
+// dozes when the context of the mint lets it sleep (the polls of wait_scope of
+// fixy/session/Watch.h), and it pauses else.
+template <typename Ctx>
+[[gnu::always_inline]] inline void poll_for_the_peer([[maybe_unused]] Ctx const& ctx,
+                                                     watch::wait_scope& wait) noexcept {
+    if constexpr (watch::CtxMaySleepInWait<Ctx>) {
+        wait.poll(ctx);
+    } else {
+        wait.poll();
+    }
+}
+
 // Reads again until the payload comes.  It runs only after the first read
 // found nothing, so it is outlined and cold, as wait_for_arrival of
 // fixy/session/Transport.h is.  The mark stays for a receiver that waits at
@@ -691,10 +704,10 @@ template <typename Position, typename Peer, typename Sender, typename Read, type
 // differ by at most 19 ticks.  Only the p99 of a wait with no tracked endpoint,
 // with no work at the other side, was lower with the pause first: 630 ticks
 // against 833.  With work of up to 200 multiplies there it was higher.
-template <typename Position, typename Peer, typename Sender, typename Read, typename Resource,
+template <typename Position, typename Peer, typename Sender, typename Ctx, typename Read, typename Resource,
           typename Payload = ::foundation::linear::lent_result_t<Read&, Resource&>>
     requires IsLentForm<Resource>
-[[nodiscard]] [[gnu::cold, gnu::noinline]] Payload wait_for_payload(Read& read, Resource& resource,
+[[nodiscard]] [[gnu::cold, gnu::noinline]] Payload wait_for_payload(Ctx const& ctx, Read& read, Resource& resource,
                                                                     const CrashCellCore& cell, std::uint64_t received,
                                                                     watch::endpoint_id endpoint) {
     watch::wait_scope wait{endpoint};
@@ -702,7 +715,7 @@ template <typename Position, typename Peer, typename Sender, typename Read, type
         Payload payload = ::fixy::session::detail::crash_transport::read_payload_once<Position, Peer, Sender>(
             read, resource, cell, received);
         if (payload.is_some()) return payload;
-        wait.poll();
+        ::fixy::session::detail::crash_transport::poll_for_the_peer(ctx, wait);
     }
 }
 
@@ -730,16 +743,16 @@ template <typename Position, typename Peer, typename Sender, typename Read, type
 // endpoint of the session, so the watch sees the wait and checks it
 // against the priority order.  A read that finds its payload at once
 // never touches the watch.
-template <typename Position, typename Peer, typename Sender, typename Read, typename Resource,
+template <typename Position, typename Peer, typename Sender, typename Ctx, typename Read, typename Resource,
           typename Payload = ::foundation::linear::lent_result_t<Read&, Resource&>>
     requires IsLentForm<Resource>
-[[nodiscard]] constexpr Payload await_payload(Read& read, Resource& resource, const CrashCellCore& cell,
+[[nodiscard]] constexpr Payload await_payload(Ctx const& ctx, Read& read, Resource& resource, const CrashCellCore& cell,
                                               std::uint64_t received, watch::endpoint_id endpoint) {
     Payload payload = ::fixy::session::detail::crash_transport::read_payload_once<Position, Peer, Sender>(
         read, resource, cell, received);
     if (payload.is_some()) [[likely]]
         return payload;
-    return ::fixy::session::detail::crash_transport::wait_for_payload<Position, Peer, Sender>(read, resource, cell,
+    return ::fixy::session::detail::crash_transport::wait_for_payload<Position, Peer, Sender>(ctx, read, resource, cell,
                                                                                               received, endpoint);
 }
 
@@ -755,10 +768,10 @@ template <typename Position, typename Peer, typename Sender, typename Read, type
 // still reports was never sent.  This wait runs only after the first try found
 // nothing, so it is outlined and cold.  It keeps the mark, as wait_for_payload
 // does: a tighter poll can take the line from the writer more often.
-template <bool IsFromPeer, typename Poll, typename Resource>
+template <bool IsFromPeer, typename Ctx, typename Poll, typename Resource>
     requires IsLentForm<Resource>
 [[nodiscard]] [[gnu::cold, gnu::noinline]] ::fixy::Option<LabelWord>
-wait_for_word(Poll& poll, Resource& resource, const CrashCellCore& cell, std::uint64_t received,
+wait_for_word(Ctx const& ctx, Poll& poll, Resource& resource, const CrashCellCore& cell, std::uint64_t received,
               watch::endpoint_id endpoint) {
     watch::wait_scope wait{endpoint};
     for (;;) {
@@ -768,16 +781,17 @@ wait_for_word(Poll& poll, Resource& resource, const CrashCellCore& cell, std::ui
         ::fixy::Option<LabelWord> word =
             ::foundation::linear::call_lent(static_cast<step_body_t<Poll, Resource&>&>(poll), resource);
         if (word.is_some()) return word;
-        wait.poll();
+        ::fixy::session::detail::crash_transport::poll_for_the_peer(ctx, wait);
     }
 }
 
 // The word of an Offer, as wait_for_word gives it.  The first try stands in
 // the caller, and a word that waits in the queue costs no call.
-template <bool IsFromPeer, typename Poll, typename Resource>
+template <bool IsFromPeer, typename Ctx, typename Poll, typename Resource>
     requires IsLentForm<Resource>
-[[nodiscard]] constexpr ::fixy::Option<LabelWord> await_word(Poll& poll, Resource& resource, const CrashCellCore& cell,
-                                                             std::uint64_t received, watch::endpoint_id endpoint) {
+[[nodiscard]] constexpr ::fixy::Option<LabelWord> await_word(Ctx const& ctx, Poll& poll, Resource& resource,
+                                                             const CrashCellCore& cell, std::uint64_t received,
+                                                             watch::endpoint_id endpoint) {
     if constexpr (IsFromPeer) {
         if (queue_is_drained(cell, received)) [[unlikely]]
             return ::fixy::none;
@@ -786,7 +800,7 @@ template <bool IsFromPeer, typename Poll, typename Resource>
         ::foundation::linear::call_lent(static_cast<step_body_t<Poll, Resource&>&>(poll), resource);
     if (word.is_some()) [[likely]]
         return word;
-    return ::fixy::session::detail::crash_transport::wait_for_word<IsFromPeer>(poll, resource, cell, received,
+    return ::fixy::session::detail::crash_transport::wait_for_word<IsFromPeer>(ctx, poll, resource, cell, received,
                                                                                endpoint);
 }
 
@@ -1215,13 +1229,14 @@ public:
         auto const& cell = *watched.frame_.peer_cell;
         auto const received = watched.counts_.received;
         auto const endpoint = watched.inner_.watch_endpoint();
+        Ctx const& ctx = watched.frame_.ctx;
         auto [value, next] =
             std::move(watched.inner_)
-                .recv([read = std::move(read), &cell, received, endpoint](
+                .recv([read = std::move(read), &ctx, &cell, received, endpoint](
                           LentResource<Resource>& resource) mutable noexcept(std::is_nothrow_move_constructible_v<T>)
                           -> ::fixy::Option<T> {
                     if constexpr (PollRead<Read, Resource, T>) {
-                        return detail::crash_transport::await_payload<Position, Peer, Sender>(read, resource, cell,
+                        return detail::crash_transport::await_payload<Position, Peer, Sender>(ctx, read, resource, cell,
                                                                                               received, endpoint);
                     } else {
                         return ::fixy::none;
@@ -1255,7 +1270,8 @@ public:
         using Sender = detail::crash_transport::keyed_sender_t<P, Peer>;
         LentResource<Resource>& lent = watched.inner_.resource();
         const ::fixy::Option<LabelWord> word = detail::crash_transport::await_payload<Position, Peer, Sender>(
-            poll, lent, *watched.frame_.peer_cell, watched.counts_.received, watched.inner_.watch_endpoint());
+            watched.frame_.ctx, poll, lent, *watched.frame_.peer_cell, watched.counts_.received,
+            watched.inner_.watch_endpoint());
         auto next =
             std::move(watched.inner_).recv([&word](LentResource<Resource>&) noexcept -> ::fixy::Option<LabelWord> {
                 return word;
@@ -1372,7 +1388,8 @@ public:
         if constexpr (PollRead<Poll, typename Handle::resource_type, LabelWord>) {
             LentResource<typename Handle::resource_type>& lent = watched.inner_.resource();
             word = detail::crash_transport::await_word<is_from_peer>(
-                poll, lent, *watched.frame_.peer_cell, watched.counts_.received, watched.inner_.watch_endpoint());
+                watched.frame_.ctx, poll, lent, *watched.frame_.peer_cell, watched.counts_.received,
+                watched.inner_.watch_endpoint());
         }
         if (word.is_some()) {
             // A word of the peer is one more message received.  The crash

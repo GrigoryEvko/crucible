@@ -2,6 +2,7 @@
 
 #include <fixy/session/Watch.h>
 
+#include <fixy/Ctx.h>
 #include <foundation/os/WaitEngine.h>
 #include <foundation/os/WakeWord.h>
 
@@ -37,6 +38,12 @@ static_assert(pauses_per_trace_point != 0
                   && ::foundation::os::Nap::longest().microseconds() * 1000 / ::foundation::os::kDozePauseNanos
                          < ~std::uint32_t{0} - pauses_per_trace_point,
               "the pauses of one sleep and of one trace point fit their count");
+// The foreground thread, a drain and a start with no Div only spin in a wait of a session.
+static_assert(!CtxMaySleepInWait<::fixy::HotFgCtx> && !CtxMaySleepInWait<::fixy::BgDrainCtx>
+                  && !CtxMaySleepInWait<::fixy::ColdInitCtx>,
+              "a wait sleeps only in a context that owns Div");
+static_assert(CtxMaySleepInWait<::fixy::BgLoadCtx> && CtxMaySleepInWait<::fixy::TestRunnerCtx>);
+
 // A wait traces first at suspect_after_trace_points, and then each
 // confirm_after_trace_points.  A confirm of zero traces at each trace point.
 static_assert(suspect_after_trace_points != 0 && confirm_after_trace_points != 0,

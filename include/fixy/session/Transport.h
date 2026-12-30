@@ -58,6 +58,11 @@ namespace fixy::session {
 // it waits.  A transport of any other shape could wait where the watch does
 // not see it, so each operation refuses it with [Transport_Shape].
 //
+// A wait of the handle sleeps after a short spin when the context of the step
+// owns Effect::Div, and it only spins else (the polls of wait_scope).  The step
+// over a transport of the caller names no context, so it spins.  A declared call
+// whose thread can sleep gives a context of its own to poll(ctx).
+//
 // A transport and a stop test hold no linear value by value
 // (HoldsNoLinearValue of foundation/Linear.h).  A step calls them again
 // while it waits, and a call is no consume, so a linear value that one of
@@ -305,36 +310,59 @@ struct no_stop {
     [[nodiscard]] constexpr bool operator()() const noexcept { return false; }
 };
 
-// A Resource whose peer notifies a word: a pole whose table has a wait_word (the pole
-// table of fixy/session/Admission.h), which gives a WaitWordRef.
+// The context of a step over a transport of the caller, which names none.  Its wait only
+// spins (the polls of wait_scope of fixy/session/Watch.h).
+struct no_context final {};
+
+// What a wait of a step waits for.
+enum class WaitsFor : std::uint8_t {
+    message,
+    room,
+};
+
+// A Resource whose peer notifies a word when it ends the wait: a pole whose table has the
+// member wait_word for a message, or room_word for room (the pole table of
+// fixy/session/Admission.h).  Each one gives a WaitWordRef.
 template <typename Resource>
-concept WakesItsWaiter = ChannelPole<std::remove_const_t<Resource>> && HasPoleTable<std::remove_const_t<Resource>>
+concept WakesItsReader = ChannelPole<std::remove_const_t<Resource>> && HasPoleTable<std::remove_const_t<Resource>>
                       && requires(Resource const& pole) {
                              {
                                  pole_table_t<std::remove_const_t<Resource>>::wait_word(pole)
                              } noexcept -> std::same_as<WaitWordRef>;
                          };
-
-// One poll of a wait on the Resource: a pause, or a sleep that the peer ends when it
-// notifies a word.
 template <typename Resource>
-[[gnu::always_inline]] inline void poll_wait(watch::wait_scope& wait, Resource const& resource) noexcept {
-    if constexpr (WakesItsWaiter<Resource>) {
-        wait.poll_on(*pole_table_t<Resource>::wait_word(resource));
-    } else {
-        static_cast<void>(resource);
+concept WakesItsWriter = ChannelPole<std::remove_const_t<Resource>> && HasPoleTable<std::remove_const_t<Resource>>
+                      && requires(Resource const& pole) {
+                             {
+                                 pole_table_t<std::remove_const_t<Resource>>::room_word(pole)
+                             } noexcept -> std::same_as<WaitWordRef>;
+                         };
+
+// One poll of a wait on the Resource, in the context of the step: a pause, a doze, or a
+// sleep that the peer ends when it notifies the word of the cause.  The type of the context
+// decides if the thread can sleep.
+template <WaitsFor Cause, typename Ctx, typename Resource>
+[[gnu::always_inline]] inline void poll_wait([[maybe_unused]] Ctx const& ctx, watch::wait_scope& wait,
+                                             [[maybe_unused]] Resource const& resource) noexcept {
+    if constexpr (!watch::CtxMaySleepInWait<Ctx>) {
         wait.poll();
+    } else if constexpr (Cause == WaitsFor::message && WakesItsReader<Resource>) {
+        wait.poll_on(ctx, *pole_table_t<Resource>::wait_word(resource));
+    } else if constexpr (Cause == WaitsFor::room && WakesItsWriter<Resource>) {
+        wait.poll_on(ctx, *pole_table_t<Resource>::room_word(resource));
+    } else {
+        wait.poll(ctx);
     }
 }
 
 // The end of a wait on the Resource.  It takes the mark of the word back, so the next step
-// of the peer makes no call of the kernel.
-template <typename Resource>
-[[gnu::always_inline]] inline void end_wait(Resource const& resource) noexcept {
-    if constexpr (WakesItsWaiter<Resource>) {
+// of the peer makes no call of the kernel.  A wait that cannot sleep marks no word.
+template <WaitsFor Cause, typename Ctx, typename Resource>
+[[gnu::always_inline]] inline void end_wait([[maybe_unused]] Resource const& resource) noexcept {
+    if constexpr (watch::CtxMaySleepInWait<Ctx> && Cause == WaitsFor::message && WakesItsReader<Resource>) {
         pole_table_t<Resource>::wait_word(resource)->unmark();
-    } else {
-        static_cast<void>(resource);
+    } else if constexpr (watch::CtxMaySleepInWait<Ctx> && Cause == WaitsFor::room && WakesItsWriter<Resource>) {
+        pole_table_t<Resource>::room_word(resource)->unmark();
     }
 }
 
@@ -347,6 +375,7 @@ template <typename Resource>
 // holds the value, and no value when `stop` reported.  With no_stop the wait
 // has no test of `stop`, and it gives the value itself.  The expect stands
 // right after the test of the same Option, so the compiler folds its check.
+// The type of `ctx`, the context of the step, decides if the wait can sleep.
 //
 // The wait keeps the cold mark also for a receiver that waits at each step.
 // With no mark the polls of the loop stand closer together.  In a ping-pong of
@@ -354,26 +383,26 @@ template <typename Resource>
 // fixy/session/CrashTransport.h then takes 278 ticks in place of 239.  The
 // probable cause is that a tighter poll takes the line from the writer more
 // often.
-template <typename T, typename Transport, typename Stop, typename Resource>
+template <typename T, typename Ctx, typename Transport, typename Stop, typename Resource>
     requires IsLentForm<Resource>
 [[gnu::cold, gnu::noinline]] auto
-wait_for_arrival(Transport& transport, Stop& stop, Resource& resource,
+wait_for_arrival(Ctx const& ctx, Transport& transport, Stop& stop, Resource& resource,
                  watch::endpoint_id endpoint) noexcept(read_is_nothrow<Transport, Resource, T>()
                                                        && ::foundation::linear::LentNothrowCall<Stop&>) {
     constexpr bool can_stop = !std::is_same_v<Stop, no_stop>;
     watch::wait_scope wait{endpoint};
     for (;;) {
-        ::fixy::session::detail::poll_wait(wait, resource);
+        ::fixy::session::detail::poll_wait<WaitsFor::message>(ctx, wait, resource);
         if constexpr (can_stop) {
             if (::foundation::linear::call_lent(static_cast<step_body_t<Stop>&>(stop))) {
-                ::fixy::session::detail::end_wait(resource);
+                ::fixy::session::detail::end_wait<WaitsFor::message, Ctx>(resource);
                 return ::fixy::Option<T>{};
             }
         }
         ::fixy::Option<T> arrived =
             ::foundation::linear::call_lent(static_cast<step_body_t<Transport, Resource&>&>(transport), resource);
         if (arrived.is_some()) {
-            ::fixy::session::detail::end_wait(resource);
+            ::fixy::session::detail::end_wait<WaitsFor::message, Ctx>(resource);
             if constexpr (can_stop) {
                 return arrived;
             } else {
@@ -389,31 +418,33 @@ wait_for_arrival(Transport& transport, Stop& stop, Resource& resource,
 // transport took it.  With no_stop the wait has no test of `stop` and
 // no result.  It keeps the cold mark, as wait_for_arrival does: a tighter poll
 // can take the line from the writer more often.
-template <typename Transport, typename Stop, typename Resource, typename T>
+template <typename Ctx, typename Transport, typename Stop, typename Resource, typename T>
     requires IsLentForm<Resource>
 [[gnu::cold, gnu::noinline]] auto
-wait_for_room(Transport& transport, Stop& stop, Resource& resource, T& value, watch::endpoint_id endpoint) noexcept(
-    ::foundation::linear::LentNothrowCall<Transport&, Resource&, T&> && ::foundation::linear::LentNothrowCall<Stop&>
-    && (std::is_same_v<Stop, no_stop> || std::is_nothrow_move_constructible_v<T>)) {
+wait_for_room(Ctx const& ctx, Transport& transport, Stop& stop, Resource& resource, T& value,
+              watch::endpoint_id endpoint) noexcept(::foundation::linear::LentNothrowCall<Transport&, Resource&, T&>
+                                                    && ::foundation::linear::LentNothrowCall<Stop&>
+                                                    && (std::is_same_v<Stop, no_stop>
+                                                        || std::is_nothrow_move_constructible_v<T>)) {
     constexpr bool can_stop = !std::is_same_v<Stop, no_stop>;
     watch::wait_scope wait{endpoint};
     for (;;) {
         if constexpr (can_stop) {
             if (::foundation::linear::call_lent(static_cast<step_body_t<Stop>&>(stop))) {
-                ::fixy::session::detail::end_wait(resource);
+                ::fixy::session::detail::end_wait<WaitsFor::room, Ctx>(resource);
                 return ::fixy::Option<T>::some(std::move(value));
             }
         }
         if (::foundation::linear::call_lent(static_cast<step_body_t<Transport, Resource&, T&>&>(transport), resource,
                                             value)) {
-            ::fixy::session::detail::end_wait(resource);
+            ::fixy::session::detail::end_wait<WaitsFor::room, Ctx>(resource);
             if constexpr (can_stop) {
                 return ::fixy::Option<T>{};
             } else {
                 return;
             }
         }
-        ::fixy::session::detail::poll_wait(wait, resource);
+        ::fixy::session::detail::poll_wait<WaitsFor::room>(ctx, wait, resource);
     }
 }
 
@@ -433,10 +464,10 @@ wait_for_room(Transport& transport, Stop& stop, Resource& resource, T& value, wa
 // stop test can reach, and the compiler keeps its fill in view.  The wait keeps
 // the cold mark, as wait_for_arrival does: a tighter poll can take the line
 // from the writer more often.
-template <typename Transport, typename Stop, typename Resource, typename T>
+template <typename Ctx, typename Transport, typename Stop, typename Resource, typename T>
     requires IsLentForm<Resource>
 [[gnu::cold, gnu::noinline, gnu::flatten]] auto wait_for_room_moved(
-    Transport& transport, Stop& stop, Resource& resource, T value,
+    Ctx const& ctx, Transport& transport, Stop& stop, Resource& resource, T value,
     watch::endpoint_id endpoint) noexcept(::foundation::linear::LentNothrowCall<Transport&, Resource&, T&&>
                                           && ::foundation::linear::LentNothrowCall<Stop&>
                                           && std::is_nothrow_move_constructible_v<T>) {
@@ -446,7 +477,7 @@ template <typename Transport, typename Stop, typename Resource, typename T>
     for (;;) {
         if constexpr (can_stop) {
             if (::foundation::linear::call_lent(static_cast<step_body_t<Stop>&>(stop))) {
-                ::fixy::session::detail::end_wait(resource);
+                ::fixy::session::detail::end_wait<WaitsFor::room, Ctx>(resource);
                 return back;
             }
         }
@@ -454,7 +485,7 @@ template <typename Transport, typename Stop, typename Resource, typename T>
             ::foundation::linear::call_lent(static_cast<step_body_t<Transport, Resource&, T>&>(transport), resource,
                                             back.take().expect("the wait holds the value"));
         if (returned.is_none()) {
-            ::fixy::session::detail::end_wait(resource);
+            ::fixy::session::detail::end_wait<WaitsFor::room, Ctx>(resource);
             if constexpr (can_stop) {
                 return ::fixy::Option<T>{};
             } else {
@@ -462,7 +493,7 @@ template <typename Transport, typename Stop, typename Resource, typename T>
             }
         }
         back.fill(std::move(returned).expect("the write gave the value back"));
-        ::fixy::session::detail::poll_wait(wait, resource);
+        ::fixy::session::detail::poll_wait<WaitsFor::room>(ctx, wait, resource);
     }
 }
 
@@ -471,10 +502,10 @@ template <typename Transport, typename Stop, typename Resource, typename T>
 // the transport took it.  A write that finds room costs one test of `stop`
 // and one call.  The caller gives the value by move, and a write of a
 // copyable payload reads it through a reference.
-template <typename T, typename Transport, typename Stop, typename Resource>
+template <typename T, typename Ctx, typename Transport, typename Stop, typename Resource>
     requires IsLentForm<Resource>
 [[nodiscard]] constexpr ::fixy::Option<T>
-write_unless(Transport& transport, Stop& stop, Resource& resource, T&& value,
+write_unless(Ctx const& ctx, Transport& transport, Stop& stop, Resource& resource, T&& value,
              watch::endpoint_id endpoint) noexcept(write_is_nothrow<Transport, Resource, T>()
                                                    && ::foundation::linear::LentNothrowCall<Stop&>
                                                    && std::is_nothrow_move_constructible_v<T>) {
@@ -488,23 +519,23 @@ write_unless(Transport& transport, Stop& stop, Resource& resource, T&& value,
         if (back.is_none()) [[likely]]
             return back;
         return ::fixy::session::detail::wait_for_room_moved(
-            transport, stop, resource, std::move(back).expect("the write gave the value back"), endpoint);
+            ctx, transport, stop, resource, std::move(back).expect("the write gave the value back"), endpoint);
     } else {
         if (::foundation::linear::call_lent(static_cast<step_body_t<Transport, Resource&, T&>&>(transport), resource,
                                             value)) [[likely]]
             return ::fixy::none;
-        return wait_for_room(transport, stop, resource, value, endpoint);
+        return ::fixy::session::detail::wait_for_room(ctx, transport, stop, resource, value, endpoint);
     }
 }
 
 // Writes `value` through either write shape.  A trying write that finds
 // room costs one call.  A declared write gets the scope opened for it.  The
 // caller gives the value by move, and a write of a copyable payload reads it
-// through a reference.
-template <typename T, typename Transport, typename Resource>
+// through a reference.  `ctx` is the context of the step, or no_context.
+template <typename T, typename Ctx, typename Transport, typename Resource>
     requires IsLentForm<Resource>
 [[gnu::always_inline]] constexpr void
-write_through(Transport& transport, Resource& resource, T&& value,
+write_through([[maybe_unused]] Ctx const& ctx, Transport& transport, Resource& resource, T&& value,
               watch::endpoint_id endpoint) noexcept(write_is_nothrow<Transport, Resource, T>()) {
     if constexpr (TryWrite<Transport, Resource, T> && ::foundation::linear::LinearValue<T>) {
         // The call is qualified, so argument-dependent lookup finds no
@@ -516,13 +547,13 @@ write_through(Transport& transport, Resource& resource, T&& value,
         if (back.is_some()) [[unlikely]] {
             no_stop never{};
             ::fixy::session::detail::wait_for_room_moved(
-                transport, never, resource, std::move(back).expect("the write gave the value back"), endpoint);
+                ctx, transport, never, resource, std::move(back).expect("the write gave the value back"), endpoint);
         }
     } else if constexpr (TryWrite<Transport, Resource, T>) {
         if (!::foundation::linear::call_lent(static_cast<step_body_t<Transport, Resource&, T&>&>(transport), resource,
                                              value)) [[unlikely]] {
             no_stop never{};
-            wait_for_room(transport, never, resource, value, endpoint);
+            ::fixy::session::detail::wait_for_room(ctx, transport, never, resource, value, endpoint);
         }
     } else {
         watch::wait_scope wait{endpoint};
@@ -534,17 +565,17 @@ write_through(Transport& transport, Resource& resource, T&& value,
 // polling read goes to the cold wait, which gives the value.  The expect
 // stands right after the test of the same Option, so the compiler folds its
 // check.
-template <typename T, typename Transport, typename Resource>
+template <typename T, typename Ctx, typename Transport, typename Resource>
     requires IsLentForm<Resource>
 [[nodiscard, gnu::always_inline]] constexpr T
-read_through(Transport& transport, Resource& resource,
+read_through([[maybe_unused]] Ctx const& ctx, Transport& transport, Resource& resource,
              watch::endpoint_id endpoint) noexcept(read_is_nothrow<Transport, Resource, T>()) {
     if constexpr (PollRead<Transport, Resource, T>) {
         ::fixy::Option<T> arrived =
             ::foundation::linear::call_lent(static_cast<step_body_t<Transport, Resource&>&>(transport), resource);
         if (arrived.is_none()) [[unlikely]] {
             no_stop never{};
-            return ::fixy::session::detail::wait_for_arrival<T>(transport, never, resource, endpoint);
+            return ::fixy::session::detail::wait_for_arrival<T>(ctx, transport, never, resource, endpoint);
         }
         return std::move(arrived).expect("the first read gave a value");
     } else {
@@ -558,10 +589,10 @@ read_through(Transport& transport, Resource& resource,
 // that finds the message costs one test of `stop` and one call.  A declared
 // read waits inside its call, where no test of `stop` runs, so this read
 // takes only a polling read.
-template <typename T, typename Transport, typename Stop, typename Resource>
+template <typename T, typename Ctx, typename Transport, typename Stop, typename Resource>
     requires IsLentForm<Resource> && PollRead<Transport, Resource, T>
 [[nodiscard]] constexpr ::fixy::Option<T>
-read_unless(Transport& transport, Stop& stop, Resource& resource,
+read_unless(Ctx const& ctx, Transport& transport, Stop& stop, Resource& resource,
             watch::endpoint_id endpoint) noexcept(read_is_nothrow<Transport, Resource, T>()
                                                   && ::foundation::linear::LentNothrowCall<Stop&>) {
     if (::foundation::linear::call_lent(static_cast<step_body_t<Stop>&>(stop))) [[unlikely]]
@@ -570,7 +601,7 @@ read_unless(Transport& transport, Stop& stop, Resource& resource,
         ::foundation::linear::call_lent(static_cast<step_body_t<Transport, Resource&>&>(transport), resource);
     if (arrived.is_some()) [[likely]]
         return arrived;
-    return ::fixy::session::detail::wait_for_arrival<T>(transport, stop, resource, endpoint);
+    return ::fixy::session::detail::wait_for_arrival<T>(ctx, transport, stop, resource, endpoint);
 }
 
 // A read of the same shape as `read` that gives each value it reads to

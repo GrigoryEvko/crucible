@@ -1116,9 +1116,9 @@ write_word_through(Source& source, LentResource<Resource>& resource, LabelWord w
         auto table_write = [&source] [[gnu::always_inline]] (Resource & pole, LabelWord & held) noexcept -> bool {
             return pole_table_t<Resource>::template write_word<typename Next::protocol>(source, pole, held);
         };
-        ::fixy::session::detail::write_through<LabelWord>(table_write, resource, std::move(word), endpoint);
+        ::fixy::session::detail::write_through<LabelWord>(source, table_write, resource, std::move(word), endpoint);
     } else {
-        ::fixy::session::detail::write_through<LabelWord>(source, resource, std::move(word), endpoint);
+        ::fixy::session::detail::write_through<LabelWord>(no_context{}, source, resource, std::move(word), endpoint);
     }
 }
 
@@ -1139,9 +1139,9 @@ read_word_through(Source& source, LentResource<Resource>& resource,
         auto table_read = [&source] [[gnu::always_inline]] (Resource & pole) noexcept -> ::fixy::Option<LabelWord> {
             return pole_table_t<Resource>::read_word(source, pole);
         };
-        return ::fixy::session::detail::read_through<LabelWord>(table_read, resource, endpoint);
+        return ::fixy::session::detail::read_through<LabelWord>(source, table_read, resource, endpoint);
     } else {
-        return ::fixy::session::detail::read_through<LabelWord>(source, resource, endpoint);
+        return ::fixy::session::detail::read_through<LabelWord>(no_context{}, source, resource, endpoint);
     }
 }
 
@@ -1347,12 +1347,14 @@ class HandleFactory final : ::foundation::NoObject<HandleFactory> {
     // transport form of the send gives the transport of its caller, and the
     // pole form gives the write of the pole table.  One body holds the form
     // with a stop test and the form without one, so the value moves to the
-    // transport through one reference in each form.
+    // transport through one reference in each form.  The pole form gives the
+    // context of the step, whose type decides if the wait for room can sleep,
+    // and the transport form gives no_context.
     template <typename T, typename R, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
-              typename Transport, typename Stop>
+              typename Ctx, typename Transport, typename Stop>
     [[nodiscard, gnu::always_inline]] static constexpr auto
-    send_value_(SessionHandle<Send<T, R>, Resource, LoopCtx, Policy, PS>&& handle, detail::sent_value_t<T> value,
-                Transport transport,
+    send_value_(SessionHandle<Send<T, R>, Resource, LoopCtx, Policy, PS>&& handle, Ctx const& ctx,
+                detail::sent_value_t<T> value, Transport transport,
                 [[maybe_unused]] Stop stop) noexcept(detail::write_is_nothrow<Transport, Resource, T>()
                                                      && ::foundation::linear::LentNothrowCall<Stop&>
                                                      && std::is_nothrow_move_constructible_v<Resource>
@@ -1375,22 +1377,23 @@ class HandleFactory final : ::foundation::NoObject<HandleFactory> {
         if constexpr (slot_form_v<T> != SlotForm::Plain) {
             auto [message, next_slots] = HoldFactory::message_from_slots<T>(std::move(held_slots), std::move(value));
             if constexpr (std::is_same_v<Stop, detail::no_stop>) {
-                detail::write_through<T>(transport, lent, std::move(message), endpoint);
+                detail::write_through<T>(ctx, transport, lent, std::move(message), endpoint);
                 return step_<R, Resource, LoopCtx, Policy, Next>(std::forward<Resource>(resource),
                                                                  std::move(next_slots), origin);
             } else {
-                ::fixy::Option<T> kept = detail::write_unless<T>(transport, stop, lent, std::move(message), endpoint);
+                ::fixy::Option<T> kept =
+                    detail::write_unless<T>(ctx, transport, stop, lent, std::move(message), endpoint);
                 auto next = step_<R, Resource, LoopCtx, Policy, Next>(std::forward<Resource>(resource),
                                                                       std::move(next_slots), origin);
                 return StoppedSend<decltype(next), T>{std::move(next), std::move(kept)};
             }
         } else if constexpr (std::is_same_v<Stop, detail::no_stop>) {
-            detail::write_through<T>(transport, lent, std::move(value), endpoint);
+            detail::write_through<T>(ctx, transport, lent, std::move(value), endpoint);
             HoldSlots<Next> slots = HoldFactory::as_set<Next>(std::move(held_slots));
             return step_<R, Resource, LoopCtx, Policy, Next>(std::forward<Resource>(resource), std::move(slots),
                                                              origin);
         } else {
-            ::fixy::Option<T> kept = detail::write_unless<T>(transport, stop, lent, std::move(value), endpoint);
+            ::fixy::Option<T> kept = detail::write_unless<T>(ctx, transport, stop, lent, std::move(value), endpoint);
             HoldSlots<Next> slots = HoldFactory::as_set<Next>(std::move(held_slots));
             auto next =
                 step_<R, Resource, LoopCtx, Policy, Next>(std::forward<Resource>(resource), std::move(slots), origin);
@@ -1413,10 +1416,10 @@ class HandleFactory final : ::foundation::NoObject<HandleFactory> {
             auto table_read = [&source] [[gnu::always_inline]] (Resource & pole) noexcept -> ::fixy::Option<T> {
                 return pole_table_t<Resource>::template read<T>(source, pole);
             };
-            return detail::read_through<T>(table_read, resource, endpoint);
+            return detail::read_through<T>(source, table_read, resource, endpoint);
         } else {
             std::decay_t<Source> transport{std::forward<Source>(source)};
-            return detail::read_through<T>(transport, resource, endpoint);
+            return detail::read_through<T>(detail::no_context{}, transport, resource, endpoint);
         }
     }
 
@@ -1434,10 +1437,10 @@ class HandleFactory final : ::foundation::NoObject<HandleFactory> {
             auto table_read = [&source](Resource& pole) noexcept -> ::fixy::Option<T> {
                 return pole_table_t<Resource>::template read<T>(source, pole);
             };
-            return detail::read_unless<T>(table_read, stop, resource, endpoint);
+            return detail::read_unless<T>(source, table_read, stop, resource, endpoint);
         } else {
             std::decay_t<Source> transport{std::forward<Source>(source)};
-            return detail::read_unless<T>(transport, stop, resource, endpoint);
+            return detail::read_unless<T>(detail::no_context{}, transport, stop, resource, endpoint);
         }
     }
 
@@ -1770,8 +1773,8 @@ public:
                                                            && ::foundation::linear::LentNothrowCall<Stop&>
                                                            && std::is_nothrow_move_constructible_v<Resource>
                                                            && std::is_nothrow_move_constructible_v<T>) {
-        return send_value_<T, R, Resource, LoopCtx, Policy, PS>(std::move(handle), std::move(value),
-                                                                std::move(transport), std::move(stop));
+        return send_value_<T, R, Resource, LoopCtx, Policy, PS>(
+            std::move(handle), detail::no_context{}, std::move(value), std::move(transport), std::move(stop));
     }
 
     // Sends a value over a pole of a channel, through the write of its pole
@@ -1785,7 +1788,7 @@ public:
          detail::sent_value_t<T> value) noexcept(std::is_nothrow_move_constructible_v<Resource>
                                                  && std::is_nothrow_move_constructible_v<T>) {
         return send_value_<T, R, Resource, LoopCtx, Policy, PS>(
-            std::move(handle), std::move(value),
+            std::move(handle), ctx, std::move(value),
             [&ctx] [[gnu::always_inline]] (Resource & pole, T & sent) noexcept -> bool {
                 return pole_table_t<Resource>::write(ctx, pole, sent);
             },
@@ -1806,7 +1809,7 @@ public:
         // Only the answer gone fills it, so a send that works makes no copy of its value.
         ::foundation::core::Option<T> untaken{};
         auto next = send_value_<T, R, Resource, LoopCtx, Policy, PS>(
-            std::move(handle), std::move(value),
+            std::move(handle), ctx, std::move(value),
             [&ctx, &untaken] [[gnu::always_inline]] (Resource & pole, T & sent) noexcept -> bool {
                 PoleWrite const written = pole_table_t<Resource>::write_or_gone(ctx, pole, sent);
                 if (written == PoleWrite::gone) [[unlikely]]
@@ -1862,10 +1865,10 @@ public:
             auto table_write = [&transport](Resource& pole, T&& marker) noexcept -> ::fixy::Option<T> {
                 return pole_table_t<Resource>::write(transport, pole, std::move(marker));
             };
-            detail::write_through<T>(table_write, resource, std::move(token), endpoint);
+            detail::write_through<T>(transport, table_write, resource, std::move(token), endpoint);
         } else {
             LentResource<Resource>& lent = resource;
-            detail::write_through<T>(transport, lent, std::move(token), endpoint);
+            detail::write_through<T>(detail::no_context{}, transport, lent, std::move(token), endpoint);
         }
         return step_<R, Resource, LoopCtx, Policy, Next>(std::forward<Resource>(resource),
                                                          HoldFactory::as_set<Next>(std::move(rest)), origin);
@@ -2090,8 +2093,8 @@ public:
         auto& core = core_(handle);
         // A constant variable, for the reason of the keyed send above.
         constexpr LabelWord step_word = detail::step_wire_word_of(^^Recv<T, R>);
-        ::fixy::Option<LabelWord> read =
-            detail::read_unless<LabelWord>(transport, stop, core.live_resource_(), core.session_().endpoint);
+        ::fixy::Option<LabelWord> read = detail::read_unless<LabelWord>(
+            detail::no_context{}, transport, stop, core.live_resource_(), core.session_().endpoint);
         // The expect stands right after the test of the same Option, so the
         // compiler folds its check.
         if (read.is_none()) [[unlikely]]
