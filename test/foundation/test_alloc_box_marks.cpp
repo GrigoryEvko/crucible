@@ -8,7 +8,8 @@
 //     for a medium one and for a chunk of large runs.
 //   - A bit of a slab with no page in a box costs one look.  The take that looks clears it.
 //   - A take between the call of the purger and the read of its answer uses the first pages of a run, some in
-//     its middle or the last ones, and it ends before the read or after it.  No page that it used gets clean.
+//     its middle or the last ones, and it ends before the read or after it.  The heap can turn busy before the
+//     read, and the next walk makes its own calls then.  No page that the take used gets clean.
 //   - The same for a take that fills its slab.  Then one block goes back first, or another thread gives each
 //     block of the slab back in one envelope.
 //   - A thread ends while an answer waits, and the next owner of its heap finds none.
@@ -172,6 +173,12 @@ public:
             run_slow_paths(2 * alloc::kPageSliceGap);
         }
         CRUCIBLE_TEST_ASSERT(kTest, !has_answer());
+    }
+    // Has so many slow paths before a flip that the heap is busy, and then walks each chunk of it with own calls.
+    void walk_as_a_busy_heap() noexcept {
+        run_slow_paths(alloc::kBusyHeapPaths);
+        TestPurger::flip();
+        run_slow_paths((end_chunk_ + 1) * alloc::kPageSliceGap);
     }
     // The same up to the step that finds no due page, so the free pages of the heap have no frame.
     void serve_and_read() noexcept {
@@ -655,6 +662,8 @@ void give_range(SlowHeap& heap, Blocks& blocks, std::size_t first, std::size_t e
 // The end of the block that takes pages of a run with an answer.
 enum class EndOfTake : std::uint8_t {
     before_the_read,
+    // The heap turns busy after the take, so the walk behind the read makes its own calls.
+    before_the_read_of_a_busy_heap,
     after_the_read,
 };
 
@@ -671,11 +680,12 @@ void take_behind_an_answer(SlowHeap& heap, Blocks& blocks, std::uint32_t number,
     CRUCIBLE_TEST_ASSERT(kTest, !SlowHeap::has_frame(taken));
     write_words(taken);
     CRUCIBLE_TEST_ASSERT(kTest, heap.has_answer() && SlowHeap::has_frame(taken));
-    if (end == EndOfTake::before_the_read) {
+    if (end != EndOfTake::after_the_read) {
         heap.give(taken);
         heap.flush();
     }
     std::uint64_t const reads = heap.count_checked_reads();
+    if (end == EndOfTake::before_the_read_of_a_busy_heap) heap.walk_as_a_busy_heap();
     heap.read_answers();
     CRUCIBLE_TEST_ASSERT(kTest, heap.count_checked_reads() > reads);
     if (end == EndOfTake::after_the_read) {
@@ -690,7 +700,8 @@ void take_behind_an_answer(SlowHeap& heap, Blocks& blocks, std::uint32_t number,
 }
 
 void test_take_behind_an_answer() {
-    core::FixedArray<EndOfTake, 2> const ends{EndOfTake::before_the_read, EndOfTake::after_the_read};
+    core::FixedArray<EndOfTake, 3> const ends{EndOfTake::before_the_read, EndOfTake::before_the_read_of_a_busy_heap,
+                                              EndOfTake::after_the_read};
     for (EndOfTake const end : ends) {
         // The lowest free block comes first, so it lies on the first pages of the run.
         core::FixedArray<std::uint32_t, 3> const numbers{kPageClass, 44U, 53U};

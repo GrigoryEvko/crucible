@@ -12,7 +12,11 @@
 // themselves:
 //   Heap::offer, use, run_slice, settle, let_chunk_go  PageStepDoor of src/foundation/alloc/PageStep.cpp
 //   Process::serve, close, repair                      RootDoor of src/foundation/alloc/Root.cpp
-// A change of one of these functions needs the same change here.
+// A change of one of these functions needs the same change here.  Two parts of the page step are not here,
+// because the purger reaches no word and no page of them:
+//   - The late answer.  After the turn done, only the owner reaches the box.  The order of the late read with
+//     the takes and the walks of the thread is a case of test/foundation/test_alloc_box_marks.cpp.
+//   - The own call of a heap whose boxes are full.  It gives back pages that lie in no box.
 
 #include "Litmus.h"
 #include "Runtime.h"

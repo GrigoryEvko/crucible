@@ -560,9 +560,11 @@ public:
     // OwnedChunk, so only that heap calls it, on its own thread.  One life of
     // a chunk is one owner, so the OwnedChunk ends the life of the giver, the
     // generation of the record steps, and a life of the taker starts (the
-    // chunk states of foundation/alloc/Metadata.h).  Complexity: O(1), two
-    // compare-and-swaps of the state word, one plain store into the record
-    // and one release store into the map.
+    // chunk states of foundation/alloc/Metadata.h).  The source knows no box
+    // of a heap, so the giver first leaves no page of the chunk in its boxes
+    // (clear_boxes_of_chunk_ of foundation/alloc/HeapState.h).  Complexity:
+    // O(1), two compare-and-swaps of the state word, one plain store into the
+    // record and one release store into the map.
     void set_owner(OwnedChunk chunk, ChunkOwner owner) noexcept;
 
     // Gives an owned chunk with no live slot back to the stack of the node as a
