@@ -148,14 +148,17 @@
 # Ref of an owner that is no linear class names the moved-from owner after its move,
 # so it is stale too (82).
 #
-# In the unit part_moves a part that std::get lends and a member of the same
-# std::pair can name one object.  A move of the member takes the borrow of the part
-# along to the new owner (23), and a move of the part takes the borrow of the member
+# In the unit part_moves a part that std::get lends and the member of the same
+# std::pair at its index are one object.  A move of the member takes the borrow of the
+# part along to the new owner (23), and a move of the part takes the borrow of the member
 # along (33).  An assignment of the pair ends a borrow of its part (47).  The object of a
-# Box is a part of the Box.  So a use through a door of the Box is moved-use after a move
-# out of *box (60), after a callee that moves *box (65) or gets the Box and moves its
-# object (70), after a move through a name of the object (76), and after a move of the
-# same member behind the Box (81).  Two moves through std::get name one part too (86).
+# Box is a part of the Box.  So a name of it is moved-use after a move out of *box (62),
+# and a door of the Box is moved-use after a callee that moves *box (67) or gets the Box
+# and moves its object (72), and after a move through a name of the object (78).  A name
+# of a member behind the Box reads a move of that member (84).  Two moves through std::get
+# name one part too (89), and so do the member and std::get (94).  A part of a std::tuple
+# moves with the tuple, also beside a Box of an object of its type (104).  A move of the
+# result of a conditional operator can move each of its two objects (110).
 #
 # In the unit passes a loop takes a new borrow in each pass, and a local keeps the
 # borrow of the pass before, which the assignment at the end of the pass ends.  The
@@ -232,8 +235,10 @@
 # closure (126), one member of a holder (133), an array that the body stores on one
 # path only (145), an array that the first call of the closure moved (152), a
 # closure that a callee runs (162), and a closure that a callee runs after a second
-# closure that moves the array (174).  The pointer local and the placement new are
-# quarantine lines.
+# closure that moves the array (174).  The order of the two goes through a copy and an
+# alias (217), a member (220), a closure around the two (226), and two callees that call
+# each other, whose first question must not lose the answer of the second one (228, 230).
+# The pointer local and the placement new are quarantine lines.
 #
 # In the unit placement a payload whose move runs code goes into storage through a
 # placement new, and the storage keeps the borrow of the channel: an Option filled
@@ -272,6 +277,8 @@
 # pointer sees no body either.  So a function that the code takes as a value is a
 # finding too: a static function by its address (110), an instance of a template
 # (113), a function in a table (115), a member function (119) and a closure (128).
+# The body that takes the address can name no owner: a body that gives the address back
+# (152), a constructor that keeps it (154) and a setter that stores it (156).
 # A move of the object of a Box that a function gets by a reference counts (137), and
 # so does a move of a public member (146), also in a callee and through a pointer (148).
 # The pointer parameter, the pointer local, the pointer member, the table and each
@@ -746,24 +753,30 @@ error takes src/takes.cpp:38 | this use reads a borrow of holder in before after
 compile part_moves src/part_moves.cpp
 flag part_moves -freflection
 exit part_moves fail
-finding part_moves view-escape stale-borrow src/part_moves.cpp:23:12 | borrow of pair in view after the end of the scope of moved
+finding part_moves view-escape stale-borrow src/part_moves.cpp:23:12 | borrow of pair.first in view after the end of the scope of moved
 finding part_moves view-escape stale-borrow src/part_moves.cpp:33:12 | borrow of pair.first in view after the end of the scope of moved
-finding part_moves view-escape stale-borrow src/part_moves.cpp:47:12 | borrow of pair in view after an assignment of pair
-finding part_moves view-escape moved-use src/part_moves.cpp:60:30 | box after a move of box
-finding part_moves view-escape moved-use src/part_moves.cpp:65:14 | box after a call of planted::take_out with box, which can move it
-finding part_moves view-escape moved-use src/part_moves.cpp:70:15 | box after a call of planted::take_out_of with box, which can move it
-finding part_moves view-escape moved-use src/part_moves.cpp:76:15 | box after a call of planted::take_out with box, which can move it
-finding part_moves view-escape moved-use src/part_moves.cpp:81:32 | box.first after a move of box.first
-finding part_moves view-escape moved-use src/part_moves.cpp:86:23 | pair after a call of planted::take_out with pair, which can move it
-error part_moves src/part_moves.cpp:23 | this use reads a borrow of pair in view after the end of the scope of moved
+finding part_moves view-escape stale-borrow src/part_moves.cpp:47:12 | borrow of pair.first in view after an assignment of pair
+finding part_moves view-escape moved-use src/part_moves.cpp:62:36 | name after a move of box
+finding part_moves view-escape moved-use src/part_moves.cpp:67:14 | box after a call of planted::take_out with box, which can move it
+finding part_moves view-escape moved-use src/part_moves.cpp:72:15 | box after a call of planted::take_out_of with box, which can move it
+finding part_moves view-escape moved-use src/part_moves.cpp:78:15 | box after a call of planted::take_out with box, which can move it
+finding part_moves view-escape moved-use src/part_moves.cpp:84:36 | name after a move of box.first
+finding part_moves view-escape moved-use src/part_moves.cpp:89:23 | pair.first after a call of planted::take_out with pair.first, which can move it
+finding part_moves view-escape moved-use src/part_moves.cpp:94:23 | pair.second after a call of planted::take_out with pair.second, which can move it
+finding part_moves view-escape moved-use src/part_moves.cpp:104:21 | name after a move of mixed
+finding part_moves view-escape moved-use src/part_moves.cpp:110:32 | other after a move of other
+error part_moves src/part_moves.cpp:23 | this use reads a borrow of pair.first in view after the end of the scope of moved
 error part_moves src/part_moves.cpp:33 | this use reads a borrow of pair.first in view after the end of the scope of moved
-error part_moves src/part_moves.cpp:47 | this use reads a borrow of pair in view after an assignment of pair
-error part_moves src/part_moves.cpp:60 | this use reads box after a move of box
-error part_moves src/part_moves.cpp:65 | this use reads box after a call of planted::take_out with box, which can move it
-error part_moves src/part_moves.cpp:70 | this use reads box after a call of planted::take_out_of with box, which can move it
-error part_moves src/part_moves.cpp:76 | this use reads box after a call of planted::take_out with box, which can move it
-error part_moves src/part_moves.cpp:81 | this use reads box.first after a move of box.first
-error part_moves src/part_moves.cpp:86 | this use reads pair after a call of planted::take_out with pair, which can move it
+error part_moves src/part_moves.cpp:47 | this use reads a borrow of pair.first in view after an assignment of pair
+error part_moves src/part_moves.cpp:62 | this use reads name after a move of box
+error part_moves src/part_moves.cpp:67 | this use reads box after a call of planted::take_out with box, which can move it
+error part_moves src/part_moves.cpp:72 | this use reads box after a call of planted::take_out_of with box, which can move it
+error part_moves src/part_moves.cpp:78 | this use reads box after a call of planted::take_out with box, which can move it
+error part_moves src/part_moves.cpp:84 | this use reads name after a move of box.first
+error part_moves src/part_moves.cpp:89 | this use reads pair.first after a call of planted::take_out with pair.first, which can move it
+error part_moves src/part_moves.cpp:94 | this use reads pair.second after a call of planted::take_out with pair.second, which can move it
+error part_moves src/part_moves.cpp:104 | this use reads name after a move of mixed
+error part_moves src/part_moves.cpp:110 | this use reads other after a move of other
 
 compile passes src/passes.cpp
 flag passes -freflection
@@ -909,6 +922,11 @@ finding moves view-escape moved-use src/moves.cpp:145:16 | items in the body of 
 finding moves view-escape moved-use src/moves.cpp:152:9 | items in the body of a closure after a call of a closure that captures items, which can move it
 finding moves view-escape moved-use src/moves.cpp:162:15 | items in the body of a closure after a move of items
 finding moves view-escape moved-use src/moves.cpp:174:13 | items in the body of a closure after a call of a closure that captures items, which can move it
+finding moves view-escape moved-use src/moves.cpp:217:15 | items in the body of a closure after a call of a closure that captures items, which can move it
+finding moves view-escape moved-use src/moves.cpp:220:13 | items in the body of a closure after a call of a closure that captures items, which can move it
+finding moves view-escape moved-use src/moves.cpp:226:11 | items in the body of a closure after a call of a closure that captures items, which can move it
+finding moves view-escape moved-use src/moves.cpp:228:21 | items in the body of a closure after a call of a closure that captures items, which can move it
+finding moves view-escape moved-use src/moves.cpp:230:20 | items in the body of a closure after a call of a closure that captures items, which can move it
 error moves src/moves.cpp:45 | this use reads items after a call of planted::take with items, which can move it
 error moves src/moves.cpp:51 | this use reads items after a call of planted::take_on_one_path with items, which can move it
 error moves src/moves.cpp:57 | this use reads items after a call of planted::take_through_a_callee with items, which can move it
@@ -926,6 +944,11 @@ error moves src/moves.cpp:145 | this use reads items in the body of a closure af
 error moves src/moves.cpp:152 | this use reads items in the body of a closure after a call of a closure that captures items, which can move it
 error moves src/moves.cpp:162 | this use reads items in the body of a closure after a move of items
 error moves src/moves.cpp:174 | this use reads items in the body of a closure after a call of a closure that captures items, which can move it
+error moves src/moves.cpp:217 | this use reads items in the body of a closure after a call of a closure that captures items, which can move it
+error moves src/moves.cpp:220 | this use reads items in the body of a closure after a call of a closure that captures items, which can move it
+error moves src/moves.cpp:226 | this use reads items in the body of a closure after a call of a closure that captures items, which can move it
+error moves src/moves.cpp:228 | this use reads items in the body of a closure after a call of a closure that captures items, which can move it
+error moves src/moves.cpp:230 | this use reads items in the body of a closure after a call of a closure that captures items, which can move it
 
 compile placement src/placement.cpp
 flag placement -freflection
@@ -991,6 +1014,11 @@ finding hidden view-escape hidden-move src/hidden.cpp:137:40 | planted::take_beh
 finding hidden view-escape hidden-move src/hidden.cpp:146:27 | planted::take_a_member() moves a member of parameter 1
 finding hidden quarantine raw-pointer-object src/hidden.cpp:148:39 | shelf
 finding hidden view-escape hidden-move src/hidden.cpp:148:39 | planted::take_a_member_of_a_member() moves a member of parameter 1
+finding hidden view-escape hidden-move src/hidden.cpp:152:38 | planted::take_for_a_result() moves parameter 1
+finding hidden view-escape hidden-move src/hidden.cpp:154:43 | planted::take_for_a_constructor() moves parameter 1
+finding hidden view-escape hidden-move src/hidden.cpp:156:38 | planted::take_for_a_setter() moves parameter 1
+finding hidden quarantine raw-function-pointer src/hidden.cpp:158:9 | pick_a_door
+finding hidden quarantine raw-function-pointer src/hidden.cpp:161:13 | door
 error hidden src/hidden.cpp:47 | this body moves or unbinds an object of the caller that it gets through a parameter, by a reference, a pointer or a member, and a caller in a different unit cannot see the move: planted::take_out() moves parameter 1
 error hidden src/hidden.cpp:49 | this body moves or unbinds an object of the caller that it gets through a parameter, by a reference, a pointer or a member, and a caller in a different unit cannot see the move: planted::take_on_one_path() moves parameter 1
 error hidden src/hidden.cpp:55 | this body moves or unbinds an object of the caller that it gets through a parameter, by a reference, a pointer or a member, and a caller in a different unit cannot see the move: planted::Keeper::hand_over() moves this
@@ -1010,6 +1038,9 @@ error hidden src/hidden.cpp:128 | this body moves or unbinds an object of the ca
 error hidden src/hidden.cpp:137 | this body moves or unbinds an object of the caller that it gets through a parameter, by a reference, a pointer or a member, and a caller in a different unit cannot see the move: planted::take_behind_a_box() moves an object behind a member of parameter 1
 error hidden src/hidden.cpp:146 | this body moves or unbinds an object of the caller that it gets through a parameter, by a reference, a pointer or a member, and a caller in a different unit cannot see the move: planted::take_a_member() moves a member of parameter 1
 error hidden src/hidden.cpp:148 | this body moves or unbinds an object of the caller that it gets through a parameter, by a reference, a pointer or a member, and a caller in a different unit cannot see the move: planted::take_a_member_of_a_member() moves a member of parameter 1
+error hidden src/hidden.cpp:152 | this body moves or unbinds an object of the caller that it gets through a parameter, by a reference, a pointer or a member, and a caller through a function pointer cannot see the move: planted::take_for_a_result() moves parameter 1
+error hidden src/hidden.cpp:154 | this body moves or unbinds an object of the caller that it gets through a parameter, by a reference, a pointer or a member, and a caller through a function pointer cannot see the move: planted::take_for_a_constructor() moves parameter 1
+error hidden src/hidden.cpp:156 | this body moves or unbinds an object of the caller that it gets through a parameter, by a reference, a pointer or a member, and a caller through a function pointer cannot see the move: planted::take_for_a_setter() moves parameter 1
 
 compile empties src/empties.cpp must-consume=on
 flag empties -freflection

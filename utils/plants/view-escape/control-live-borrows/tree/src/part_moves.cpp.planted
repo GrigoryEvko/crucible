@@ -81,4 +81,57 @@ unsigned long two_parts_of_one_pair(Pair pair) noexcept {
     return std::get<1>(pair).size();
 }
 
+unsigned long two_forms_of_two_parts(Pair pair) noexcept {
+    take_out(pair.first);
+    return std::get<1>(pair).size() + pair.second.size();
+}
+
+// Two parts of one type beside a Box of that type are two objects, also through a callee.
+using Mixed = std::tuple<ItemsBox, Items, Items>;
+
+static void take_one_part(Mixed& mixed) noexcept { take_out(std::get<1>(mixed)); }
+
+unsigned long other_part_beside_a_box(Mixed mixed) noexcept {
+    take_one_part(mixed);
+    return std::get<2>(mixed).size() + std::get<0>(mixed)->size();
+}
+
+// A machine that reads *box in one state and moves it in the next state, as with a local.
+unsigned long states_of_a_machine(ItemsBox box) noexcept {
+    unsigned long total = 0;
+    for (int state = 0; state < 2;) {
+        switch (state) {
+            case 0:
+                total += box->size();
+                state = 1;
+                break;
+            default:
+                [[maybe_unused]] Items const taken = std::move(*box);
+                state = 2;
+                break;
+        }
+    }
+    return total;
+}
+
+// Each round of a loop has a different Box.  The C array is a quarantine line.
+unsigned long box_of_each_round(ItemsBox first, ItemsBox second) noexcept {
+    ItemsBox boxes[2] = {std::move(first), std::move(second)};
+    unsigned long total = 0;
+    for (ItemsBox& each : boxes) {
+        Items const taken = std::move(*each);
+        total += taken.size();
+    }
+    return total;
+}
+
+// A callee that stores the object behind the Box again reads nothing of it.
+static void renew(Items& items) noexcept { items = Items{}; }
+
+unsigned long call_that_stores_the_object(ItemsBox box) noexcept {
+    take_out(*box);
+    renew(*box);
+    return box->size();
+}
+
 }  // namespace planted

@@ -177,4 +177,19 @@ void take_a_member_of_a_given_shelf(Shelf&& shelf) noexcept {
     [[maybe_unused]] Items const kept{std::move(shelf.lower)};
 }
 
+// A class can empty its own private Box, in a member function and in a friend, because no
+// caller can name the Box.
+class Boxed {
+public:
+    Items finish() noexcept;
+    friend Items finish_a_box(Boxed& boxed) noexcept;
+
+private:
+    fc::Box<Items> state_;
+};
+
+Items Boxed::finish() noexcept { return std::move(*state_); }
+
+Items finish_a_box(Boxed& boxed) noexcept { return std::move(*boxed.state_); }
+
 }  // namespace planted

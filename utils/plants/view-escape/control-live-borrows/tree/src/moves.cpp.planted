@@ -177,6 +177,42 @@ unsigned long two_closures_of_one_call(int flag) noexcept {
     return run_one(flag, give, read) + run_in_order(read_other, give_other);
 }
 
+// The reader runs first in a closure around the two, and through a member and a copy.  Two
+// closures of a callee around the two run on two paths.
+template <class First, class Second>
+struct Both {
+    First first;
+    Second second;
+    unsigned long run() const noexcept {
+        auto const reader = second;
+        unsigned long const size = reader();
+        return size + first();
+    }
+};
+
+template <class First, class Second>
+unsigned long pass_one(int flag, First const& first, Second const& second) noexcept {
+    auto const one = [&first]() noexcept { return first(); };
+    auto const other = [&second]() noexcept { return second(); };
+    return run_one(flag, [&one]() noexcept { return one(); }, [&other]() noexcept { return other(); });
+}
+
+unsigned long two_closures_on_other_ways(int flag) noexcept {
+    Items items{};
+    auto const give = [&items]() noexcept { return take(items).size(); };
+    auto const read = [&items]() noexcept { return items.size(); };
+    auto const around = [&give, &read]() noexcept {
+        unsigned long const size = read();
+        return size + give();
+    };
+    unsigned long total = around();
+    items = Items{};
+    Both<decltype(give), decltype(read)> const both{give, read};
+    total += both.run();
+    items = Items{};
+    return total + pass_one(flag, give, read);
+}
+
 // A value that a closure built can name each object through an erased pointer, but a call with
 // the value runs no closure.  The pointer member is a quarantine line.
 struct Built {

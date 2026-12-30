@@ -1,7 +1,7 @@
-// A part that std::get lends and a member of the same std::pair can name one
-// object, because the walk does not map an index to a field.  So a move of the
-// member takes the borrow of the part along, and a move of the part takes the
-// borrow of the member along to the new owner, whose end ends the borrow (23, 33).
+// A part that std::get lends and the member of the same std::pair at its index are
+// one object.  So a move of the member takes the borrow of the part along, and a move
+// of the part takes the borrow of the member along to the new owner, whose end ends
+// the borrow (23, 33).
 // An assignment of the pair ends a borrow of its part (47).
 #include <foundation/core/Array.h>
 #include <foundation/core/Ref.h>
@@ -48,7 +48,8 @@ unsigned long assignment_of_the_pair() noexcept {
 }
 
 // The one object of an owner is a part of it: a move through a door of a Box moves the
-// object, and each door of the Box reads it.
+// object, and each door of the Box reads it.  The rule use-after-move judges a use of *box
+// after a move of *box, so each use here has a second name or follows a call.
 using ItemsBox = ::foundation::core::Box<Items>;
 using PairBox = ::foundation::core::Box<Pair>;
 
@@ -56,8 +57,9 @@ static void take_out(Items& items) noexcept { Items const taken = std::move(item
 static void take_out_of(ItemsBox& box) noexcept { take_out(*box); }
 
 unsigned long move_out_of_a_box(ItemsBox box) noexcept {
+    Items& name = *box;
     Items const taken = std::move(*box);
-    return taken.size() + box->size();
+    return taken.size() + name.size();
 }
 
 unsigned long call_that_moves_out_of_a_box(ItemsBox box) noexcept {
@@ -77,13 +79,35 @@ unsigned long move_by_a_name_of_the_object(ItemsBox box) noexcept {
 }
 
 unsigned long move_of_a_member_behind_a_box(PairBox box) noexcept {
+    Items& name = box->first;
     Items const taken = std::move(box->first);
-    return taken.size() + box->first.size();
+    return taken.size() + name.size();
 }
 
 unsigned long two_moves_of_one_part(Pair pair) noexcept {
     take_out(std::get<0>(pair));
     return std::get<0>(pair).size();
+}
+
+unsigned long two_forms_of_one_part(Pair pair) noexcept {
+    take_out(pair.second);
+    return std::get<1>(pair).size();
+}
+
+// A part in the bytes of a std::tuple moves with the tuple, also beside a Box of an object of
+// the same type.
+using Mixed = std::tuple<ItemsBox, Items, Items>;
+
+unsigned long part_beside_a_box(Mixed mixed) noexcept {
+    Items& name = std::get<1>(mixed);
+    Mixed const moved = std::move(mixed);
+    return name.size() + std::get<2>(moved).size();
+}
+
+// A conditional operator gives one of two objects, so a move of its result can move each one.
+unsigned long one_of_two_boxes(ItemsBox box, ItemsBox other, int flag) noexcept {
+    Items const taken = std::move(flag > 0 ? *box : *other);
+    return taken.size() + other->size();
 }
 
 }  // namespace planted

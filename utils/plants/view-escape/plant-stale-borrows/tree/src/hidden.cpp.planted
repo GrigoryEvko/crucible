@@ -147,4 +147,27 @@ void take_a_member(Shelf& shelf) noexcept { [[maybe_unused]] Items const kept{st
 
 void take_a_member_of_a_member(Shelf* shelf) noexcept { take_static(shelf->upper.items); }
 
+// A function is a value also in a body that names no owner: a body that gives its address
+// back, a constructor that keeps it and a setter that stores it.
+static void take_for_a_result(Items& items) noexcept { [[maybe_unused]] Items const kept{std::move(items)}; }
+
+static void take_for_a_constructor(Items& items) noexcept { [[maybe_unused]] Items const kept{std::move(items)}; }
+
+static void take_for_a_setter(Items& items) noexcept { [[maybe_unused]] Items const kept{std::move(items)}; }
+
+Pointer pick_a_door() noexcept { return &take_for_a_result; }
+
+struct Door {
+    Pointer door;
+    Door() noexcept : door{&take_for_a_constructor} {}
+    void set() noexcept { door = &take_for_a_setter; }
+};
+
+void call_a_door(Door& given, Items& items) noexcept {
+    given.set();
+    given.door(items);
+}
+
+Door make_a_door() noexcept { return Door{}; }
+
 }  // namespace planted

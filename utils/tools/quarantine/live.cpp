@@ -87,12 +87,19 @@
 //     constant indices name two objects, and an index that the unit does not know
 //     matches each of them (fail closed).  A name of a structured binding over a
 //     reference names the part that its door gives (name_bound_part).
+//     A member of a std::pair whose class has a move is the part at its index, so
+//     pair.first and std::get<0> name one object (pair_part_of).
 //     The operator* and the operator-> of an owner class, as a Box, give the one object
-//     of the owner, and that object is the part at the index 0 (is_owned_object_door).
+//     of the owner, and that object is a part with an index of its own
+//     (is_owned_object_door, kOwnedIndex).
 //     So a move out of *box and a use of box->member meet, also through a callee, and two
 //     members behind one Box are two objects.  When the owner has the object behind a
 //     pointer (owner_route), a move of the owner keeps the object.  A borrow of the object
 //     then goes to the new owner, and a name of the object stays good.
+//     Limits: a name of the object of a Box stays on the first Box, so after a move of
+//     the Box a move through the name is no event for the new Box (fail open).  An owner
+//     whose operator* gives a different object after a step reads as one object (fail
+//     closed).
 //
 // Loans of a parameter
 //     A parameter of a borrow class, as a Ref or a ViewMut, names an object of the
@@ -479,9 +486,11 @@
 //     address of a placement new is no use either, and the clobber before its
 //     constructor builds nothing: the constructor builds the object.  A use by
 //     the name after a move of that name into a named object stays with the rule
-//     use-after-move.  A move into a parameter by value of a try_ door stays with
-//     this kind, because that rule reads such a door as one that keeps its
-//     argument.  At each exit of a body, the head of the history of the whole object
+//     use-after-move, and so does a use of *box after a move of *box, because that rule
+//     has a key for each of the two.  The result of a conditional operator is each of
+//     its two objects (add_arm_places).  A move into a parameter by value of a try_
+//     door stays with this kind, because that rule reads such a door as one that keeps
+//     its argument.  At each exit of a body, the head of the history of the whole object
 //     of a parameter by a reference or by a pointer, of this and of a capture by a
 //     reference goes into the effect (moving), and so does the head of each part of
 //     that object, by the path of its fields from the whole object (moving_parts).
@@ -525,8 +534,10 @@
 //     members (fail open).  A body that
 //     stores the object through a second callee builds nothing, and a move of an
 //     object into itself through two names, as move_into(held, held), leaves it
-//     moved from (fail closed).  The plant plant-stale-borrows and the control
-//     control-live-borrows of utils/plants/view-escape/ pin these forms (the units
+//     moved from (fail closed).  A guard that keeps a borrow of the object reads it at
+//     each use of the guard, also in a member that only disarms it (fail closed).  The
+//     plant plant-stale-borrows and the control control-live-borrows of
+//     utils/plants/view-escape/ pin these forms (the units
 //     moves, member_moves, ref_moves and pointer_moves), and the control
 //     control-live-limits pins the two Refs of one object and the pointer plus an
 //     offset.
@@ -540,13 +551,18 @@
 //     entry, as it ends each other event of a history.  A call that can run the closure is a
 //     use of each such part (read_by_closure), also when the call only takes the closure as
 //     an argument (fail closed).  A call of a second closure in the body adds the parts that
-//     the second closure reads (captured_paths).  When one call takes two closures, a move
-//     by one of them counts for a read by the other one only when a path of the callee runs
-//     the reader after the mover (runs_after).  So the two arms of a match are two paths.
-//     Limits: a capture of this, a closure or a member that a destructor uses, and the order
-//     of two closures that a callee gets behind a CallRef give no use (fail open).  A closure
-//     that moves the object in one round of a loop is a use in the next round, also when a value
-//     of the first call ends the loop (fail closed).  The units moves of the plant
+//     the second closure reads (captured_paths).  When one call takes two closures, also
+//     inside of one argument, a move by one of them counts for a read by the other one only
+//     when a path of the callee runs the reader after the mover (runs_after).  So the two
+//     arms of a match are two paths.  The order has the class of each closure (RunNode),
+//     so a copy, an alias, a member and a closure around the two keep it.  A CallRef counts
+//     as one closure, and a closure that a body puts into a CallRef has no order there, so
+//     each order counts (fail closed).
+//     Limits: a capture of this, a closure or a member that a destructor uses, and a closure
+//     behind a pointer in a class behind a pointer give no use (fail open).  Two closures of
+//     one class are one closure for the order (fail closed).  A closure that moves the
+//     object in one round of a loop is a use in the next round, also when a value of the
+//     first call ends the loop (fail closed).  The units moves of the plant
 //     plant-stale-borrows and of the control control-live-borrows pin these forms.
 //
 // Unbinds
@@ -611,12 +627,13 @@
 //     plant-stale-borrows and of the control control-live-borrows pin these forms.
 //     A body that can leave an object behind a member of a parameter moved from
 //     gives the kind too, also for a parameter by value or to a const object (the
-//     members).  The object behind an owner counts for a parameter by a reference.
+//     members).  The object behind an owner counts for a parameter by a reference when a
+//     caller can use that owner (is_open_part).
 //     A call through a function pointer shows no body.  So each function that the code
 //     takes as a value (function_value) gives the kind too, also a static function, an
-//     instance of a template and a closure.  A function in the initializer of a static
-//     is such a value, and a pointer to a generic closure stands for each instance of
-//     its operator (fail closed).
+//     instance of a template and a closure.  A body that the walk does not read
+//     (note_value_of_body) and the initializer of a static give such values too.  A
+//     pointer to a generic closure stands for each instance of its operator (fail closed).
 //
 // Borrow of a sibling
 //     A class can hold an owner and a borrow of it as two members, give the owner
@@ -872,6 +889,11 @@ constexpr unsigned kNoStep = kOwnerStep - 1U;
 constexpr unsigned kFirstPartStep = kNoStep - 1U;
 constexpr long kPartSteps = 1L << 16;
 
+// The index of the one object of an owner, as operator* of a Box names it (the parts).  No
+// door of a part has this index, so a part in the bytes of an object beside an owner of the
+// same type is no object of that owner.
+constexpr long kOwnedIndex = (1L << 32) - 2;
+
 // True when STEP goes behind a pointer, so a move of the object that has the pointer does
 // not move the object at the step.
 bool is_step_behind(unsigned step) { return step == kPointeeStep || step == kOwnerStep; }
@@ -883,6 +905,10 @@ enum class StepKind : std::uint8_t {
     element,
 };
 
+// The index of the part that the member FIELD of a std::pair is, or -1 (the parts).
+long pair_part_of(tree field);
+bool is_std_class_of(tree type, const char* name);
+
 // The places of one body (the places).  A place is an index, and each node knows
 // the place that it extends.
 class Places {
@@ -890,6 +916,10 @@ public:
     int root(tree decl) { return intern(kNoPlace, StepKind::root, decl); }
 
     int field(int place, tree field) {
+        long const index = pair_part_of(field);
+        if (index >= 0) {
+            return part(place, index, TREE_TYPE(field));
+        }
         return DECL_FIELD_IS_BASE(field) ? place : intern_step(place, StepKind::field, field);
     }
 
@@ -912,6 +942,10 @@ public:
         if (nodes_[place].kind != StepKind::element || nodes_[place].index < 0) {
             return false;
         }
+        // An element of a run of owners has the place of the run, so its parent can be an array.
+        if (nodes_[place].index == kOwnedIndex) {
+            return true;
+        }
         tree held = type(nodes_[place].parent);
         held = held != NULL_TREE && TREE_CODE(held) == REFERENCE_TYPE ? TREE_TYPE(held) : held;
         return held != NULL_TREE && CLASS_TYPE_P(held);
@@ -919,9 +953,9 @@ public:
 
     // The route from the owner that holds PLACE behind a pointer of its own, as a Box holds
     // its object, or null.  A part in the bytes of its object, as a value of a Record, has
-    // none.
+    // none, also beside an owner of an object of its type.
     const BorrowRoute* owner_route(int place) const {
-        if (!is_door_part(place) || type(place) == NULL_TREE) {
+        if (nodes_[place].index != kOwnedIndex || type(place) == NULL_TREE) {
             return nullptr;
         }
         tree const held = type(nodes_[place].parent);
@@ -936,10 +970,12 @@ public:
         if (node.kind == StepKind::field) {
             return DECL_UID(node.decl);
         }
-        if (!is_door_part(place) || node.index >= kPartSteps) {
+        // An owner with its object in its own bytes gives the first part.
+        long const index = node.index == kOwnedIndex ? 0 : node.index;
+        if (!is_door_part(place) || index >= kPartSteps) {
             return kNoStep;
         }
-        return owner_route(place) != nullptr ? kOwnerStep : kFirstPartStep - static_cast<unsigned>(node.index);
+        return owner_route(place) != nullptr ? kOwnerStep : kFirstPartStep - static_cast<unsigned>(index);
     }
 
     // The root of PLACE, as a declaration.
@@ -1083,10 +1119,13 @@ public:
                 if (node.index < 0) {
                     return text(node.parent) + "[]";
                 }
-                tree const array = type(node.parent);
-                return array != NULL_TREE && TREE_CODE(array) == ARRAY_TYPE
-                         ? text(node.parent) + "[" + std::to_string(node.index) + "]"
-                         : text(node.parent);
+                // A part of a std::pair has the name of its member.
+                tree const whole = type(node.parent);
+                if (whole != NULL_TREE && TREE_CODE(whole) == ARRAY_TYPE && node.index != kOwnedIndex) {
+                    return text(node.parent) + "[" + std::to_string(node.index) + "]";
+                }
+                bool const is_pair = node.index <= 1 && is_std_class_of(whole, "pair");
+                return text(node.parent) + (!is_pair ? "" : node.index == 0 ? ".first" : ".second");
             }
         }
         return "an object";
@@ -1462,10 +1501,11 @@ struct MoveEvent {
     // names: the caller can have moved the object before the call (the reads of a
     // capture).  It counts only for a read that asks for it.
     bool is_entry = false;
-    // For a call that takes a closure: the number of the call in its body, and the index of
-    // the closure (the reads of a capture).
+    // For a call that takes a closure: the number of the call in its body, the index of the
+    // argument, and the closure that the callee runs (the reads of a capture).
     int call = 0;
     int argument = -1;
+    unsigned closure = 0;
     unsigned name = 0;  // the DECL_UID of the name that a move into a named object reads, or 0
     Taking taking;
     // The size of the part of TEXT that names the call and its object, for a call.
@@ -1511,15 +1551,16 @@ struct HistoryRead {
     bool is_unbinds_only = false;  // an effect read that counts only the unbinds
     std::vector<unsigned> part{};  // the DECL_UID of each field step, empty for the place itself
     bool is_entry_only = false;  // a read that counts only the entry of the body (the reads of a capture)
-    // For a read by the closure at the argument ARGUMENT of the call CALL of CALLEE, beside a
-    // different closure of that call: only an event of that closure counts.
+    // For a read by the closure CLOSURE in the argument ARGUMENT of the call CALL of CALLEE,
+    // beside a different closure of that call: only an event of that closure counts.
     int call = 0;
     int argument = -1;
+    unsigned closure = 0;
     unsigned callee = 0;
 
     auto tied() const {
         return std::make_tuple(head, name, is_calls_only, is_effect, is_unbinds_only, part, is_entry_only, call,
-                               argument, callee);
+                               argument, closure, callee);
     }
     bool operator<(const HistoryRead& other) const { return tied() < other.tied(); }
 };
@@ -1540,13 +1581,32 @@ struct MovedUse {
     std::vector<unsigned> below{};
 };
 
-// Which closures a body runs on one path (the reads of a capture).  A pair has two closure
-// parameters of the function, and a path of the body can run the second one after the first
-// one.  A call that takes two closure parameters or more runs what its callee runs: PASSED
-// has the callee, and the index of each such argument with its parameter.
+// One call of a body that can run closures of the caller, or the join of two paths (the reads
+// of a capture).  A closure has the TYPE_UID of its class, so an alias, a copy and a member
+// are the same closure.  A class that hides its callable, as a CallRef, counts as one
+// closure.  The body of a closure also has a node for each read and each move of an object
+// that the closure itself captures.
+struct RunNode {
+    enum class Kind : std::uint8_t {
+        call,
+        join,
+        own_read,
+        own_move,
+    };
+    Kind kind = Kind::call;
+    unsigned function = 0;  // the function that gets the closures, or 0 for a function pointer
+    unsigned called = 0;  // the closure that the call itself runs, or 0
+    bool is_shared = false;  // the call gets two closures or more, and its callee has their order
+    TypeSet closures;
+    int before = -1;  // the node before this one on the path
+    int other = -1;  // the newest node of the second path of a join
+};
+
+// Which closures of its caller a body runs, and in which order (the reads of a capture).
+// Each node stands after the nodes that it names.
 struct ClosureRuns {
-    std::set<std::pair<int, int>> pairs;
-    std::set<std::pair<unsigned, std::vector<std::pair<int, int>>>> passed;
+    std::vector<RunNode> nodes;
+    TypeSet unordered;  // the closures that the body puts into an object that hides its callable
 };
 
 // The history nodes of the unit (the moves).
@@ -1758,7 +1818,7 @@ struct FlowState {
     std::set<int> built;  // the places that the path stores whole after their last event
     std::set<int> replaced;  // the parameters that a path gave a different borrow (the loans of a parameter)
     std::set<int> replaced_parts;  // the places in a parameter that a path gave a different borrow
-    std::set<int> ran;  // the closure parameters that a path ran (the reads of a capture)
+    int ran = -1;  // the newest node of the runs of closures on the path (the reads of a capture)
     bool is_reachable = true;
 };
 
@@ -1960,6 +2020,18 @@ bool is_std_class_of(tree type, const char* name) {
         && std::strcmp(IDENTIFIER_POINTER(DECL_NAME(decl)), name) == 0 && is_std_scope(decl);
 }
 
+// A member of a class with a move is one object with the part that std::get gives.  Each
+// other member stays a field, because a member that names an object is no part.
+long pair_part_of(tree field) {
+    static tree const first = get_identifier("first");
+    static tree const second = get_identifier("second");
+    tree const name = DECL_NAME(field);
+    bool const is_part = (name == first || name == second) && name != NULL_TREE && CLASS_TYPE_P(TREE_TYPE(field))
+                      && COMPLETE_TYPE_P(TREE_TYPE(field)) && TYPE_HAS_COMPLEX_MOVE_CTOR(TREE_TYPE(field))
+                      && !names_one_object(TREE_TYPE(field)) && is_std_class_of(DECL_CONTEXT(field), "pair");
+    return is_part ? (name == second ? 1 : 0) : -1;
+}
+
 // True when FUNCTION, a member function of the class RECEIVER that a base file
 // declares, carries the mark gives_indexed_part of foundation/Transfer.h, and
 // RECEIVER carries no mark sum of foundation/Linear.h (the parts).  The rule
@@ -2043,9 +2115,9 @@ bool is_owned_object_door(tree callee) {
                        [&](const OwnerClass& known) { return known.id == TYPE_UID(owner); });
 }
 
-// The constant index of the part that CALLEE gives, or -1: a door of a part, or 0 for the
-// door of the one object of an owner.
-long named_part_index_of(tree callee) { return is_owned_object_door(callee) ? 0 : part_index_of(callee); }
+// The constant index of the part that CALLEE gives, or -1: a door of a part, or kOwnedIndex
+// for the door of the one object of an owner.
+long named_part_index_of(tree callee) { return is_owned_object_door(callee) ? kOwnedIndex : part_index_of(callee); }
 
 // The constant index of the part that CALLEE gives to a name of a structured binding,
 // or -1: a door of a part, or the hook get<I> of a class of the base, such as a Record
@@ -2092,6 +2164,74 @@ bool is_rvalue_reference(tree type) { return TREE_CODE(type) == REFERENCE_TYPE &
 
 bool is_closure_type(tree type) {
     return type != NULL_TREE && CLASS_TYPE_P(type) && LAMBDA_TYPE_P(TYPE_MAIN_VARIANT(type));
+}
+
+// The closures that an object of TYPE can run, by the TYPE_UID of each class (RunNode):
+// TYPE itself, and each one in its members, its bases and its arrays.  A closure also has
+// each one behind a capture, at each depth.  A different class has each one behind a pointer
+// of its own, and with no ENTERS_POINTERS it has none there (fail open for a pointer to a
+// class with a pointer to a closure).  Complexity: the members of the classes, one time for
+// each class.
+const TypeSet& closures_in(tree type, bool enters_pointers = true) {
+    struct Answer {
+        TypeSet closures;
+        bool is_whole = false;  // the class was complete
+    };
+    static const TypeSet none;
+    static std::map<std::pair<unsigned, bool>, Answer> known;
+    type = element_class(type);
+    bool const is_closure = is_closure_type(type);
+    // The front end completes the class of a closure after its body, so the walk of that body
+    // reads the members that the class has then.
+    if (type == NULL_TREE || !CLASS_TYPE_P(type) || (!COMPLETE_TYPE_P(type) && !is_closure)) {
+        return none;
+    }
+    Answer& answer = known[std::make_pair(TYPE_UID(type), enters_pointers)];
+    if (answer.is_whole) {
+        return answer.closures;
+    }
+    answer.is_whole = COMPLETE_TYPE_P(type);
+    TypeSet closures;
+    if (is_closure || is_erased_call_class(type)) {
+        closures.push_back(TYPE_UID(type));
+    }
+    for (tree field = TYPE_FIELDS(type); field != NULL_TREE; field = DECL_CHAIN(field)) {
+        if (TREE_CODE(field) != FIELD_DECL) {
+            continue;
+        }
+        tree const held = TREE_TYPE(field);
+        if (!is_indirect_type(held)) {
+            add_types(closures, closures_in(held, enters_pointers));
+        } else if (is_closure || enters_pointers) {
+            add_types(closures, closures_in(TREE_TYPE(held), is_closure));
+        }
+    }
+    answer.closures = std::move(closures);
+    return answer.closures;
+}
+
+// The closures that a parameter of the type PARAMETER gives (closures_in).
+const TypeSet& closures_of_parameter(tree parameter) {
+    return closures_in(is_indirect_type(parameter) ? TREE_TYPE(parameter) : parameter);
+}
+
+// The DECL_UID of the function that a call of CALLEE runs, or 0 for a function pointer.
+unsigned function_id(tree callee) {
+    if (callee == NULL_TREE || TREE_CODE(callee) != FUNCTION_DECL) {
+        return 0;
+    }
+    return DECL_UID(DECL_CLONED_FUNCTION_P(callee) ? DECL_CLONED_FUNCTION(callee) : callee);
+}
+
+// The closure that a call of CALLEE itself runs (RunNode), or 0: the class of a call
+// operator of a closure or of a class that hides its callable.
+unsigned closure_of_call(tree callee) {
+    if (callee == NULL_TREE || TREE_CODE(callee) != FUNCTION_DECL || !DECL_CLASS_SCOPE_P(callee)
+        || !DECL_OVERLOADED_OPERATOR_P(callee) || !DECL_OVERLOADED_OPERATOR_IS(callee, CALL_EXPR)) {
+        return 0;
+    }
+    tree const type = TYPE_MAIN_VARIANT(DECL_CONTEXT(callee));
+    return is_closure_type(type) || is_erased_call_class(type) ? TYPE_UID(type) : 0U;
 }
 
 bool has_end(tree type) {
@@ -2229,6 +2369,13 @@ public:
             closure_object_ = DECL_ARGUMENTS(function);
             closure_ = TYPE_UID(TYPE_MAIN_VARIANT(DECL_CONTEXT(function)));
         }
+        std::size_t given = 0;
+        for (tree parameter = DECL_ARGUMENTS(function); parameter != NULL_TREE; parameter = DECL_CHAIN(parameter)) {
+            const TypeSet& closures = closures_of_parameter(TREE_TYPE(parameter));
+            add_types(given_closures_, closures);
+            given += closures.size();
+        }
+        orders_closures_ = given > 1;
         location_ = DECL_SOURCE_LOCATION(function);
     }
 
@@ -5215,6 +5362,10 @@ private:
         if (root != closure_object_ && is_object_parameter(root)) {
             move.is_effect_only = true;
         }
+        // The body of a closure moves a captured object, so the closure itself has run.
+        if (root == closure_object_) {
+            note_own_run(RunNode::Kind::own_move);
+        }
         auto const head = state_.moved_from.find(place);
         HistoryNode node;
         node.previous = head != state_.moved_from.end() ? head->second : -1;
@@ -5464,8 +5615,10 @@ private:
     }
 
     // The local or the parameter that NODE names through its members, elements,
-    // dereferences, addresses and the identity calls of std, or null.
-    static tree named_root(tree node) {
+    // dereferences, addresses and the identity calls of std, or null.  With ENTERS_OWNERS,
+    // the object behind an owner has the name of the owner, as *box has the name box.  The
+    // rule use-after-move has a key for such an object, so it judges a use by that name.
+    static tree named_root(tree node, bool enters_owners = false) {
         for (int depth = 0; node != NULL_TREE && depth < kTypeDepth; ++depth) {
             node = strip_value(node);
             if (node == NULL_TREE) {
@@ -5479,6 +5632,10 @@ private:
                     node = TREE_OPERAND(node, 0);
                     continue;
                 case CALL_EXPR:
+                    if (enters_owners && is_owned_object_door(cp_get_callee_fndecl_nofold(node))) {
+                        node = CALL_EXPR_ARG(node, 0);
+                        continue;
+                    }
                     if (identity_call(node) == NULL_TREE) {
                         return NULL_TREE;
                     }
@@ -5523,7 +5680,7 @@ private:
         tree const borrower = place != kNoPlace ? places_.root_decl(place) : NULL_TREE;
         if (borrower != NULL_TREE && (VAR_P(borrower) || TREE_CODE(borrower) == PARM_DECL)
             && DECL_NAME(borrower) != NULL_TREE) {
-            read_moved(borrower, place, door_depth(place));
+            read_moved(borrower, place, door_depth(place), true, named_root(node, true));
         }
     }
 
@@ -5541,7 +5698,7 @@ private:
             // The door of a borrow member of a local can name the object of its
             // loans itself, with no dereference (the members).
             int const least = door_depth(place) == kNoDoor ? 0 : door_depth(place);
-            read_moved(borrower, place, least, false);
+            read_moved(borrower, place, least, false, named_root(call, true), call == target_door_);
         }
     }
 
@@ -5580,6 +5737,13 @@ private:
         });
     }
 
+    // The body of a closure reads the captured object at WHOLE, after each closure that the
+    // path ran before (the reads of a capture).
+    void note_captured_read(int whole, CapturedRead&& read) {
+        effect_of_whole(whole).reads.insert(std::move(read));
+        note_own_run(RunNode::Kind::own_read);
+    }
+
     // A call that can run the closure of the capture READER, which names the object at PLACE,
     // is a use of each part of the object that the body reads before it stores the part (the
     // reads of a capture).  READ_OF_CALL has the call when only its other closures count.
@@ -5603,7 +5767,7 @@ private:
                 read.part = history.part;
                 read.is_closure_call = true;
                 read.reader = reader;
-                effect_of_whole(moved).reads.insert(std::move(read));
+                note_captured_read(moved, std::move(read));
             }
             std::string const key = "closure:" + std::to_string(static_cast<unsigned>(location_)) + ","
                                   + std::to_string(place) + "," + std::to_string(head) + ","
@@ -5707,8 +5871,12 @@ private:
     // door of a borrow reads the history of a moved place only at LEAST_DEPTH or
     // below, the object behind the door, because the walk of the call of the door
     // reads the name itself, and with no READS_LOANS it reads no loan of the name.
-    // Complexity: the moved places times the loans of the name.
-    void read_moved(tree decl, int part = kNoPlace, int least_depth = 0, bool reads_loans = true) {
+    // SPELLED is the name that the use spells, when it differs from DECL, as a
+    // reference to an element of a run of owners does.  With IS_TARGET, the call in
+    // hand takes the object by a reference that writes it.  Complexity: the moved
+    // places times the loans of the name.
+    void read_moved(tree decl, int part = kNoPlace, int least_depth = 0, bool reads_loans = true,
+                    tree spelled = NULL_TREE, bool is_target = false) {
         if (!reads_uses_ || !state_.is_reachable || state_.moved_from.empty() || is_unread_object_
             || (!VAR_P(decl) && TREE_CODE(decl) != PARM_DECL)
             || (part == kNoPlace && is_access_base_ && decl == access_base_decl_)) {
@@ -5727,7 +5895,7 @@ private:
         std::set<HistoryRead> reads;
         for (const auto& [moved, head] : state_.moved_from) {
             if (places_.depth(moved) >= least_depth && places_.holds(moved, read)) {
-                HistoryRead history{head, DECL_UID(decl), false, false};
+                HistoryRead history{head, DECL_UID(spelled != NULL_TREE ? spelled : decl), false, false};
                 if (moved != read) {
                     history.part = field_path(moved, read);
                 }
@@ -5746,9 +5914,9 @@ private:
                         CapturedRead captured;
                         captured.head = head;
                         captured.part = each.part;
-                        captured.has_target = decl == target_name_;
+                        captured.has_target = is_target || decl == target_name_;
                         captured.target = target_;
-                        effect_of_whole(moved).reads.insert(std::move(captured));
+                        note_captured_read(moved, std::move(captured));
                     }
                     if (has_move(head)) {
                         reads.insert(std::move(each));
@@ -5776,7 +5944,7 @@ private:
         MovedUse use;
         use.location = location_;
         use.name = part != kNoPlace ? places_.text(part) : identifier_text(DECL_NAME(decl));
-        use.has_target = decl == target_name_;
+        use.has_target = is_target || decl == target_name_;
         use.target = target_;
         std::string key = "moved:" + std::to_string(static_cast<unsigned>(location_));
         for (const HistoryRead& history : reads) {
@@ -6056,7 +6224,14 @@ private:
             }
         }
         keep_common(into.built, other.built);
-        into.ran.insert(other.ran.begin(), other.ran.end());
+        if (into.ran < 0 || other.ran < 0) {
+            into.ran = std::max(into.ran, other.ran);
+        } else if (into.ran != other.ran) {
+            RunNode node;
+            node.kind = RunNode::Kind::join;
+            node.other = other.ran;
+            into.ran = add_run_node(std::move(node), into.ran);
+        }
     }
 
     static void keep_common(std::set<int>& into, const std::set<int>& other) {
@@ -6720,6 +6895,21 @@ private:
         return found;
     }
 
+    // Adds to FOUND the places that a take of the object behind NODE takes (taken_places).
+    // A conditional operator can give the object of each of its two arms.
+    void add_arm_places(tree node, std::vector<int>& found) {
+        tree chosen = strip_value(node);
+        while (chosen != NULL_TREE && identity_call(chosen) != NULL_TREE) {
+            chosen = strip_value(identity_argument(chosen));
+        }
+        if (chosen == NULL_TREE || TREE_CODE(chosen) != COND_EXPR || TREE_OPERAND(chosen, 1) == NULL_TREE) {
+            add_indices(found, taken_places(place_of_pointee(node)));
+            return;
+        }
+        add_arm_places(TREE_OPERAND(chosen, 1), found);
+        add_arm_places(TREE_OPERAND(chosen, 2), found);
+    }
+
     Argument read_argument(tree node, tree parameter, bool is_consumed_object) {
         Argument argument;
         argument.node = node;
@@ -6731,7 +6921,7 @@ private:
             argument.is_rvalue = is_consumed_object || is_rvalue_reference(parameter);
             argument.is_write = argument.is_rvalue || !is_const_target(parameter);
             argument.loans = loans_at(node);
-            argument.places = taken_places(place_of_pointee(node));
+            add_arm_places(node, argument.places);
             argument.is_named = !argument.places.empty();
             if (argument.places.empty()) {
                 for (int loan : argument.loans) {
@@ -6810,6 +7000,8 @@ private:
                                 && !is_const_target(parameter_type) && has_complex_move(parameter_type);
             tree const outer_name =
                 std::exchange(target_name_, is_target ? named_root(argument_at(call, index)) : NULL_TREE);
+            tree const outer_door =
+                std::exchange(target_door_, is_target ? object_of(argument_at(call, index)) : NULL_TREE);
             Taking const outer_target =
                 std::exchange(target_, is_target ? taking_of_parameter(callee, static_cast<std::size_t>(index),
                                                                        TREE_TYPE(parameter_type))
@@ -6821,6 +7013,7 @@ private:
                 walk_expression(argument_at(call, index));
             }
             target_name_ = outer_name;
+            target_door_ = outer_door;
             target_ = outer_target;
             if (is_try_slot) {
                 try_slots_.pop_back();
@@ -6896,21 +7089,19 @@ private:
         }
         read_captures(arguments, 0, callee);
         ++calls_;
-        int closures = 0;
+        std::set<std::pair<std::size_t, unsigned>> closures;
         for (std::size_t index = 0; index < arguments.size(); ++index) {
-            bool is_closure = false;
             for (int loan : arguments[index].loans) {
                 if (loans_[loan].source == LoanSource::capture) {
-                    take_capture(loan, static_cast<int>(index));
-                    is_closure = true;
+                    take_capture(loan, arguments[index], static_cast<int>(index));
+                    closures.emplace(index, loans_[loan].closure);
                 }
             }
-            closures += is_closure ? 1 : 0;
         }
-        if (closures > 1) {
+        if (closures.size() > 1) {
             read_captures(arguments, calls_, callee);
         }
-        note_runs(callee, arguments);
+        note_runs(callee, facts.result, arguments);
         note_stores(facts, arguments);
         note_closure_stores(arguments);
         if (is_assignment && arguments.size() == 2) {
@@ -8000,7 +8191,7 @@ private:
         }
         if (!is_whole_move) {
             if (is_indirect_type(argument.parameter)) {
-                tree const name = named_root(argument.node);
+                tree const name = named_root(argument.node, true);
                 note_move_call(facts.callee, index, argument.held, place, true,
                                name != NULL_TREE ? DECL_UID(name) : 0U);
             }
@@ -8014,7 +8205,7 @@ private:
         bool const is_into_try =
             facts.built != kNoPlace
             && std::find(try_slots_.begin(), try_slots_.end(), places_.root_decl(facts.built)) != try_slots_.end();
-        tree const name = is_into_try ? NULL_TREE : named_root(argument.node);
+        tree const name = is_into_try ? NULL_TREE : named_root(argument.node, true);
         move.name = name != NULL_TREE ? DECL_UID(name) : 0U;
         note_move(place, std::move(move));
     }
@@ -8046,10 +8237,20 @@ private:
         return std::binary_search(own.begin(), own.end(), loan.closure);
     }
 
+    // The closure that the callee runs when it runs the closure of LOAN through ARGUMENT
+    // (RunNode): the closure itself, or the class that hides it there.
+    static unsigned run_closure_of(const Argument& argument, const Loan& loan) {
+        const TypeSet& closures = closures_in(argument.held);
+        bool const is_seen = std::binary_search(closures.begin(), closures.end(), loan.closure);
+        tree const held = element_class(argument.held);
+        return !is_seen && is_erased_call_class(held) ? TYPE_UID(held) : loan.closure;
+    }
+
     // Each closure of ARGUMENTS reads its captured objects.  With CALL 0 the read counts each
     // event before the call.  A different CALL is the number of a call that takes two closures
-    // or more, and then the read counts only what the other closures of that call do.
-    // Complexity: the captures of the closures times the moved places.
+    // or more, also inside of one argument, and then the read counts only what the other
+    // closures of that call do.  Complexity: the captures of the closures times the moved
+    // places.
     void read_captures(const std::vector<Argument>& arguments, int call, tree callee) {
         for (std::size_t index = 0; index < arguments.size(); ++index) {
             for (int loan : arguments[index].loans) {
@@ -8059,50 +8260,71 @@ private:
                 }
                 HistoryRead read;
                 read.call = call;
-                read.argument = call != 0 ? static_cast<int>(index) : -1;
-                read.callee = call != 0 && callee != NULL_TREE ? DECL_UID(callee) : 0U;
+                if (call != 0) {
+                    read.argument = static_cast<int>(index);
+                    read.closure = run_closure_of(arguments[index], loans_[loan]);
+                    read.callee = function_id(callee);
+                }
                 read_by_closure(loans_[loan].place, taking_of_capture(loans_[loan].closure, loans_[loan].field), read);
             }
         }
     }
 
-    // A call of CALLEE runs each closure parameter of the body that ARGUMENTS give it, after
-    // each one that the path ran before (the reads of a capture).
-    void note_runs(tree callee, const std::vector<Argument>& arguments) {
-        if (!state_.is_reachable) {
+    // Adds NODE to the runs of the body after the node BEFORE, and gives its index.
+    int add_run_node(RunNode&& node, int before) {
+        node.before = before;
+        reading_.runs.nodes.push_back(std::move(node));
+        return static_cast<int>(reading_.runs.nodes.size()) - 1;
+    }
+
+    // The body of a closure reads or moves an object that the closure itself captures.  The
+    // order counts only beside a closure that the closure gives.
+    void note_own_run(RunNode::Kind kind) {
+        if (!orders_closures_ || closure_ == 0) {
             return;
         }
-        std::vector<std::pair<int, int>> passed;
-        for (std::size_t index = 0; index < arguments.size(); ++index) {
-            tree const name = arguments[index].node != NULL_TREE ? named_root(arguments[index].node) : NULL_TREE;
-            tree type = name != NULL_TREE ? TREE_TYPE(name) : NULL_TREE;
-            type = type != NULL_TREE && is_indirect_type(type) ? TREE_TYPE(type) : type;
-            if (name == NULL_TREE || TREE_CODE(name) != PARM_DECL || !is_closure_type(element_class(type))) {
-                continue;
-            }
-            auto const parameter = parameters_.find(static_cast<int>(DECL_UID(name)));
-            if (parameter != parameters_.end() && name != closure_object_) {
-                passed.emplace_back(static_cast<int>(index), parameter->second);
-            }
+        RunNode node;
+        node.kind = kind;
+        node.called = closure_;
+        node.closures.push_back(closure_);
+        state_.ran = add_run_node(std::move(node), state_.ran);
+    }
+
+    // A call of CALLEE with the result RESULT can run each closure of the caller that
+    // ARGUMENTS give it, after each one that the path ran before (the reads of a capture).
+    // The body does not see when an object that hides its callable runs, so a closure that
+    // goes into one has no order.  An implicit copy or move runs nothing.  Complexity: the
+    // closures of the arguments.
+    void note_runs(tree callee, tree result, const std::vector<Argument>& arguments) {
+        if (!state_.is_reachable || given_closures_.empty()
+            || (callee != NULL_TREE && DECL_ARTIFICIAL(callee) && !LAMBDA_FUNCTION_P(callee))) {
+            return;
         }
-        for (const auto& [index, parameter] : passed) {
-            for (int const before : state_.ran) {
-                if (before != parameter) {
-                    reading_.runs.pairs.emplace(before, parameter);
+        RunNode node;
+        std::size_t count = 0;
+        for (const Argument& argument : arguments) {
+            for (unsigned const closure : closures_in(argument.held)) {
+                if (std::binary_search(given_closures_.begin(), given_closures_.end(), closure)) {
+                    add_types(node.closures, TypeSet{closure});
+                    ++count;
                 }
             }
         }
-        for (const auto& [index, parameter] : passed) {
-            state_.ran.insert(parameter);
+        if (count == 0) {
+            return;
         }
-        if (passed.size() > 1) {
-            reading_.runs.passed.emplace(callee != NULL_TREE ? DECL_UID(callee) : 0U, std::move(passed));
+        if (is_erased_call_class(result)) {
+            add_types(reading_.runs.unordered, node.closures);
         }
+        node.function = function_id(callee);
+        node.called = closure_of_call(callee);
+        node.is_shared = count > 1;
+        state_.ran = add_run_node(std::move(node), state_.ran);
     }
 
-    // A call can run a closure, and then its body takes the captured objects.  ARGUMENT is
-    // the index of the closure in the call.
-    void take_capture(int index, int argument) {
+    // A call can run a closure, and then its body takes the captured objects.  GIVEN is the
+    // argument that gives the closure, and ARGUMENT is its index in the call.
+    void take_capture(int index, const Argument& given, int argument) {
         Loan const loan = loans_[index];
         if (loan.place == kNoPlace) {
             return;
@@ -8121,6 +8343,7 @@ private:
             move.is_call = true;
             move.call = calls_;
             move.argument = argument;
+            move.closure = run_closure_of(given, loan);
             move.taking = end.taking;
             note_move(loan.place, std::move(move));
         }
@@ -8518,6 +8741,10 @@ private:
     bool reads_uses_;
     tree closure_object_ = NULL_TREE;
     unsigned closure_ = 0;
+    // The closures that the parameters give, and true when they give two or more, so their
+    // order counts (the reads of a capture).
+    TypeSet given_closures_;
+    bool orders_closures_ = false;
     int calls_ = 0;  // the calls that the walk read, which numbers the call of a closure (the reads of a capture)
     location_t location_ = UNKNOWN_LOCATION;
     // The walk is in the object of a member access or of an element, and the name
@@ -8545,9 +8772,11 @@ private:
     // The temporaries of the parameters by value of the try_ doors in hand (the
     // moves).
     std::vector<tree> try_slots_;
-    // The name that the argument in hand gives by a reference that writes it, and
-    // the parameter that takes it, or null (the moves).
+    // The name that the argument in hand gives by a reference that writes it, or the
+    // object that the argument is, as *box, and the parameter that takes it, or null
+    // (the moves).
     tree target_name_ = NULL_TREE;
+    tree target_door_ = NULL_TREE;
     Taking target_;
     // The whole objects of the caller that the body stores, and the stores of
     // whole objects at each exit (the moves).
@@ -8618,7 +8847,7 @@ bool has_effect(tree function) {
         if (held == NULL_TREE || !RECORD_OR_UNION_TYPE_P(held)) {
             continue;
         }
-        if (is_closure_type(held) || !COMPLETE_TYPE_P(held) || holds_borrow(held)
+        if (is_closure_type(held) || !COMPLETE_TYPE_P(held) || holds_borrow(held) || !closures_in(held).empty()
             || (!owner_classes(held).empty() && (!is_const || can_change_behind_const(held)))
             || (!is_const && is_indirect_type(type) && (has_complex_move(type) || holds_displaceable_elements(held)))) {
             return true;
@@ -8774,12 +9003,33 @@ bool has_borrow(tree function) {
     return visit_body(DECL_SAVED_TREE(function), find_borrow, nullptr) != NULL_TREE;
 }
 
+// The callback of visit_body that notes each function that a body takes as a value, by its
+// address or as a pointer to a member function (the hidden moves).  DATA holds the callee of
+// the newest call.  The visit gives a call, then its callee and then its arguments, so an
+// address that is no such callee is a value.
+tree note_value_of_body(tree* node, int*, void* data) {
+    tree& callee = *static_cast<tree*>(data);
+    if (TREE_CODE(*node) == CALL_EXPR || TREE_CODE(*node) == AGGR_INIT_EXPR) {
+        callee = callee_of(*node);
+    } else if (*node != callee && TREE_CODE(*node) != FUNCTION_DECL) {
+        if (tree const function = function_value(*node)) {
+            note_function_value(function);
+        }
+    }
+    return NULL_TREE;
+}
+
 // The last reading that an open question left open.
 Reading open_reading;
 
 Reading read_live(tree function) {
     bool const reads_uses = is_body_read_here(function, UNKNOWN_LOCATION);
     if (!has_effect(function) && !(reads_uses && (has_borrow(function) || has_move(function)))) {
+        // The walk does not read this body, and the body can still take a function as a value.
+        if (reads_uses) {
+            tree callee = NULL_TREE;
+            visit_body(DECL_SAVED_TREE(function), note_value_of_body, &callee);
+        }
         return Reading{};
     }
     return LiveWalk(function, reads_uses).run();
@@ -8947,10 +9197,15 @@ void commit(tree function, Reading&& reading) {
     read_functions.insert(DECL_UID(function));
     bool has_store = false;
     bool has_move = false;
-    if (!reading.runs.pairs.empty() || !reading.runs.passed.empty()) {
+    if (!reading.runs.nodes.empty()) {
         ClosureRuns& known = unit_runs[DECL_UID(function)];
-        known.pairs.insert(reading.runs.pairs.begin(), reading.runs.pairs.end());
-        known.passed.insert(reading.runs.passed.begin(), reading.runs.passed.end());
+        int const offset = static_cast<int>(known.nodes.size());
+        for (RunNode& node : reading.runs.nodes) {
+            node.before += node.before >= 0 ? offset : 0;
+            node.other += node.other >= 0 ? offset : 0;
+            known.nodes.push_back(std::move(node));
+        }
+        add_types(known.unordered, reading.runs.unordered);
     }
     for (auto& [key, effect] : reading.effects) {
         Effect& known = unit_effects[key];
@@ -9427,34 +9682,111 @@ bool is_unseen_consuming(const MoveEvent& event) {
         && read_functions.count(event.taking.callee) == 0 && deleted_functions.count(event.taking.callee) == 0;
 }
 
-// The questions of runs_after with their answers.  A question in hand has the answer false,
-// so a cycle of the calls runs nothing.
-std::map<std::tuple<unsigned, int, int>, bool> runs_memo;
+// True when the sorted set CLOSURES has CLOSURE.
+bool has_closure(const TypeSet& closures, unsigned closure) {
+    return std::binary_search(closures.begin(), closures.end(), closure);
+}
 
-// True when a path of the body of CALLEE can run the closure of the parameter SECOND after
-// the closure of the parameter FIRST, itself or in a callee (ClosureRuns).  The two arms of a
-// match run on two paths.  A function with no body in the unit can run each closure (fail
-// closed).  Complexity: the calls that the body reaches, one time for each pair.
-bool runs_after(unsigned callee, int first, int second) {
-    if (read_functions.count(callee) == 0) {
-        return true;
-    }
-    auto const [known, is_new] = runs_memo.try_emplace(std::make_tuple(callee, first, second), false);
-    auto const runs = unit_runs.find(callee);
-    if (!is_new || runs == unit_runs.end()) {
-        return known->second;
-    }
-    bool is_found = runs->second.pairs.count({first, second}) != 0;
-    for (const auto& [inner, arguments] : runs->second.passed) {
-        for (const auto& [one, one_parameter] : arguments) {
-            for (const auto& [other, other_parameter] : arguments) {
-                is_found =
-                    is_found || (one_parameter == first && other_parameter == second && runs_after(inner, one, other));
+// A question about the runs of closures (the reads of a capture): a function with one
+// closure, or a function with two of them in their order.  The memo has each answer.
+using RunQuestion = std::array<unsigned, 3>;
+std::map<RunQuestion, bool> runs_memo;
+
+// The answer to QUESTION: true when it, or a question that it asks in turn, is true.  STEP
+// answers one question for its own body, and it adds the questions that the body asks about
+// its callees.  No callee of a false answer has a true one, so each question of the search is
+// false then, also in a cycle of the calls.  Complexity: linear in the questions that the
+// search reaches.
+template <class Step>
+bool answer_runs(const RunQuestion& question, Step step) {
+    std::set<RunQuestion> seen{question};
+    std::vector<RunQuestion> waiting{question};
+    while (!waiting.empty()) {
+        RunQuestion const next = waiting.back();
+        waiting.pop_back();
+        auto const known = runs_memo.find(next);
+        std::vector<RunQuestion> inner;
+        if (known != runs_memo.end() ? known->second : step(next, inner)) {
+            runs_memo[question] = true;
+            return true;
+        }
+        for (const RunQuestion& asked : inner) {
+            if (seen.insert(asked).second) {
+                waiting.push_back(asked);
             }
         }
     }
-    known->second = is_found;
-    return is_found;
+    for (const RunQuestion& each : seen) {
+        runs_memo.emplace(each, false);
+    }
+    return false;
+}
+
+// True when a call of FUNCTION can run CLOSURE, itself or in a callee.  A function with no
+// body in the unit can run each closure (fail closed).  Complexity: the calls that the
+// function reaches, one time for each closure.
+bool runs_closure(unsigned function, unsigned closure) {
+    return answer_runs(RunQuestion{function, closure, 0}, [](const RunQuestion& asked, auto& inner) {
+        if (read_functions.count(asked[0]) == 0) {
+            return true;
+        }
+        auto const body = unit_runs.find(asked[0]);
+        if (body == unit_runs.end()) {
+            return false;
+        }
+        bool is_run = has_closure(body->second.unordered, asked[1]);
+        for (const RunNode& node : body->second.nodes) {
+            if (has_closure(node.closures, asked[1])) {
+                is_run = is_run || node.called == asked[1];
+                inner.push_back(RunQuestion{node.function, asked[1], 0});
+            }
+        }
+        return is_run;
+    });
+}
+
+// True when the node NODE of a body can run CLOSURE.
+bool runs_at(const RunNode& node, unsigned closure) {
+    return has_closure(node.closures, closure) && (node.called == closure || runs_closure(node.function, closure));
+}
+
+// True when a path of the body of CALLEE can run the closure SECOND after the closure FIRST,
+// itself or in a callee (ClosureRuns).  The two arms of a match run on two paths.  A function
+// with no body in the unit can run each closure (fail closed).  Complexity: the calls that
+// the body reaches, one time for each pair.
+bool runs_after(unsigned callee, unsigned first, unsigned second) {
+    return answer_runs(RunQuestion{callee, first, second}, [](const RunQuestion& asked, auto& inner) {
+        auto const [function, mover, reader] = asked;
+        if (read_functions.count(function) == 0) {
+            return true;
+        }
+        auto const body = unit_runs.find(function);
+        if (body == unit_runs.end()) {
+            return false;
+        }
+        const ClosureRuns& runs = body->second;
+        if (has_closure(runs.unordered, mover) || has_closure(runs.unordered, reader)) {
+            return true;
+        }
+        // True at the index of each node that a path reaches with a run of MOVER, the node
+        // itself too.  Each node stands after the nodes that it names.
+        std::vector<bool> has_mover(runs.nodes.size(), false);
+        for (std::size_t index = 0; index < runs.nodes.size(); ++index) {
+            const RunNode& node = runs.nodes[index];
+            auto const is_after = [&](int before) {
+                return before >= 0 && has_mover[static_cast<std::size_t>(before)];
+            };
+            bool const is_mover_before = is_after(node.before) || is_after(node.other);
+            if (is_mover_before && node.kind != RunNode::Kind::own_move && runs_at(node, reader)) {
+                return true;
+            }
+            if (node.is_shared && has_closure(node.closures, mover) && has_closure(node.closures, reader)) {
+                inner.push_back(RunQuestion{node.function, mover, reader});
+            }
+            has_mover[index] = is_mover_before || (node.kind != RunNode::Kind::own_read && runs_at(node, mover));
+        }
+        return false;
+    });
 }
 
 // True when the event EVENT counts for READ: a use leaves an event of the effect
@@ -9466,8 +9798,8 @@ bool counts_for(const MoveEvent& event, const HistoryRead& read) {
         return event.is_entry && read.is_entry_only;
     }
     if (read.call != 0
-        && (event.call != read.call || event.argument == read.argument
-            || !runs_after(read.callee, event.argument, read.argument))) {
+        && (event.call != read.call || (event.argument == read.argument && event.closure == read.closure)
+            || !runs_after(read.callee, event.closure, read.closure))) {
         return false;
     }
     if (event.is_lifted && !read.is_unbinds_only) {
@@ -9742,18 +10074,20 @@ bool moves_part(const Taking& taking, const std::vector<unsigned>& path, bool is
 
 // True when a path of a body that the call of TAKING reaches leaves an object
 // behind a member of the object of the taking moved from or unbound (the
-// members).  With ENTERS_OWNERS, the object behind an owner counts too, because
-// the caller has the owner.  Complexity: the part heads of the effect, one
-// memoized moves_part each.
+// members).  With ENTERS_OWNERS, the object behind an owner counts too when the
+// caller can use that owner (is_open_part), as it can use a Box that it gives.  A
+// class can empty its own private Box.  Complexity: the part heads of the effect,
+// one memoized moves_part each.
 bool moves_pointee(const Taking& taking, bool enters_owners) {
     auto const effect = unit_effects.find(taking.key);
     if (effect == unit_effects.end()) {
         return false;
     }
-    for (const auto& [part, heads] : effect->second.all.moving_parts) {
-        bool const is_behind = std::any_of(part.begin(), part.end(), [&](unsigned step) {
-            return step == kPointeeStep || (enters_owners && step == kOwnerStep);
-        });
+    const Ends& all = effect->second.all;
+    for (const auto& [part, heads] : all.moving_parts) {
+        bool const is_behind = std::find(part.begin(), part.end(), kPointeeStep) != part.end()
+                            || (enters_owners && std::find(part.begin(), part.end(), kOwnerStep) != part.end()
+                                && all.open_parts.count(part) != 0);
         if (is_behind && moves_part(taking, part, false)) {
             return true;
         }

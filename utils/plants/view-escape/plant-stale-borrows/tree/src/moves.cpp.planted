@@ -174,4 +174,60 @@ void two_closures_of_one_call() noexcept {
     run_both([&items]() noexcept { sink(std::move(items)); }, [&items]() noexcept { static_cast<void>(items.size()); });
 }
 
+// The order of two closures has the class of each one, so it goes through a copy, an alias,
+// a member, a closure around the two, and two callees that call each other.
+template <class First, class Second>
+void run_copies(First first, Second second) noexcept {
+    auto const mover = std::move(first);
+    auto const& reader = second;
+    mover();
+    reader();
+}
+
+template <class First, class Second>
+struct Both {
+    First first;
+    Second second;
+    void run() const noexcept { run_copies(first, second); }
+};
+
+template <class First, class Second>
+void run_after_turns(int turns, First&& first, Second&& second) noexcept;
+
+template <class First, class Second>
+void run_now_or_later(int turns, First&& first, Second&& second) noexcept {
+    if (turns > 0) {
+        run_after_turns(turns - 1, first, second);
+        return;
+    }
+    run_both(first, second);
+}
+
+template <class First, class Second>
+void run_after_turns(int turns, First&& first, Second&& second) noexcept {
+    if (turns > 0) {
+        run_now_or_later(turns - 1, first, second);
+    }
+}
+
+void two_closures_on_other_ways() noexcept {
+    Items items{};
+    auto const give = [&items]() noexcept { sink(std::move(items)); };
+    auto const read = [&items]() noexcept { static_cast<void>(items.size()); };
+    run_copies(give, read);
+    items = Items{};
+    Both<decltype(give), decltype(read)> const both{give, read};
+    both.run();
+    items = Items{};
+    auto const around = [&give, &read]() noexcept {
+        give();
+        read();
+    };
+    around();
+    items = Items{};
+    run_now_or_later(2, give, read);
+    items = Items{};
+    run_after_turns(1, give, read);
+}
+
 }  // namespace planted
