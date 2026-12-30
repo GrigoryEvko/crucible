@@ -520,7 +520,7 @@ static_assert(std::same_as<detail::lend_result_t<PlainDrop, int>, ::foundation::
 // body that gives nothing back lends, and the handle is no FrameResult of its
 // scope (foundation/core/Choice.h).  GCC writes no note of that gate for the
 // handle of a channel that names a count of lanes, so the fixtures
-// neg_merge_frame_result_* name the door, and this check holds the reason.
+// neg_pool_frame_result_* name the door, and this check holds the reason.
 struct ReturnsTheHandle {
     auto operator()(auto producer) && noexcept { return producer; }
 };

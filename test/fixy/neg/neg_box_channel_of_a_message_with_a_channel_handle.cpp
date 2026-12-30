@@ -18,11 +18,11 @@ namespace cc = ::fixy::concurrent;
 struct InnerTag {};
 struct ParcelTag {};
 using InnerRoot = decltype(::foundation::permissions::mint_permission_root<
-                           ::fixy::concurrent::channel_tag::Whole<::fixy::concurrent::ChannelForm::merge, InnerTag>>());
-using Inner = ::fixy::concurrent::channel_t<int, 8, InnerRoot, ::fixy::concurrent::LaneCount{2}>;
+                           ::fixy::concurrent::channel_tag::Whole<::fixy::concurrent::ChannelForm::pool, InnerTag>>());
+using Inner = ::fixy::concurrent::channel_t<int, 8, InnerRoot>;
 // A message that carries the producer end of a second channel.  The type
 // of a frame handle names the scope brand of its frame, so the message
-// names the end, which holds the same binding.  A producer of a merge is no
+// names the end, which holds the same binding.  A producer of a pool is no
 // linear value, so a Box can drop the message.
 struct Parcel {
     Inner::ProducerEnd producer;

@@ -1,6 +1,6 @@
 // Negative compile test.  This file must fail to compile.
 //
-// The producer lease of a merge channel holds the binding of its channel, so
+// The producer lease of a pool channel holds the binding of its channel, so
 // a lease is a borrow of the channel.  A Record that holds the lease, and a
 // name of a structured binding of that Record, are the same borrow.  A
 // function that gives that name back from the frame that owns the channel
@@ -19,17 +19,18 @@
 
 namespace {
 
-struct MergeTag {};
+struct PoolTag {};
 
 auto keep_the_bound_lease() noexcept {
     namespace cc = ::fixy::concurrent;
     auto root =
-        ::foundation::permissions::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::merge, MergeTag>>();
-    using Merge = cc::channel_t<int, 8, decltype(root), cc::LaneCount{2}>;
+        ::foundation::permissions::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::pool, PoolTag>>();
+    using Pool = cc::channel_t<int, 8, decltype(root)>;
     auto tokens =
-        ::foundation::permissions::mint_permission_split<Merge::producer_tag, Merge::consumer_tag>(std::move(root));
-    Merge channel{std::move(tokens.at(::foundation::core::index<0>()))};
-    auto [lease] = ::fixy::Record<Merge::ProducerLease>{
+        ::foundation::permissions::mint_permission_split<Pool::producer_tag, Pool::consumer_tag>(std::move(root));
+    Pool channel{std::move(tokens.at(::foundation::core::index<0>())),
+                 std::move(tokens.at(::foundation::core::index<1>()))};
+    auto [lease] = ::fixy::Record<Pool::ProducerLease>{
         channel.try_withdraw_producer_root(::foundation::effects::testing::test().nondet)
             .expect("the root comes out with no producer out")};
     return lease;

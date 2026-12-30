@@ -1,13 +1,13 @@
 // Negative compile test.  This file must fail to compile.
 //
-// A drain of an MPSC channel gives each item to its drop in the order of the
-// merge.  A drop with state could keep that order, so the drop holds no
+// A drain of a pool channel gives each item to its drop in the order of its
+// producers.  A drop with state could keep that order, so the drop holds no
 // state: its class is empty.  A lambda that captures a counter is not empty.
 // The claim of the drain is a door of the lease of the producer root, so only
 // the drop fails.
 //
 // Expected diagnostic: drain has no candidate, because the class of the drop
-// is not empty, so the drop of a merge fails ChannelDrainDrop.
+// is not empty, so the drop of a pool fails ChannelDrainDrop.
 
 #include <fixy/concurrent/PermissionedChannel.h>
 
@@ -20,8 +20,8 @@ namespace {
 struct UserTag {};
 struct UserBrand {};
 
-using Channel = ::fixy::concurrent::PermissionedChannel<::fixy::concurrent::ChannelForm::merge, int, 8, UserTag,
-                                                        UserBrand, ::fixy::concurrent::LaneCount{2}>;
+using Channel =
+    ::fixy::concurrent::PermissionedChannel<::fixy::concurrent::ChannelForm::pool, int, 8, UserTag, UserBrand>;
 
 [[maybe_unused]] int attempt(Channel& channel) noexcept {
     int count = 0;

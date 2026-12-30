@@ -1,6 +1,6 @@
 // Negative compile test.  This file must fail to compile.
 //
-// The access door of a merge channel takes a closed proof that no code mints,
+// The access door of a pool channel takes a closed proof that no code mints,
 // so the door takes no call on a pooled form.  The one constructor of the
 // proof is private, and the proof names no friend, so no code builds one.
 //
@@ -14,8 +14,8 @@ namespace {
 struct UserTag {};
 struct UserBrand {};
 
-using Channel = ::fixy::concurrent::PermissionedChannel<::fixy::concurrent::ChannelForm::merge, int, 8, UserTag,
-                                                        UserBrand, ::fixy::concurrent::LaneCount{2}>;
+using Channel =
+    ::fixy::concurrent::PermissionedChannel<::fixy::concurrent::ChannelForm::pool, int, 8, UserTag, UserBrand>;
 
 }  // namespace
 

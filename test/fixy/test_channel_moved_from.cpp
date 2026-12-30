@@ -35,10 +35,10 @@
 // try_ call that takes the end by value and fails.  The attacks below run
 // these shapes in PROBE regions, and the binding ends each of them.  The
 // kind also refuses a use of an end after a consuming member that unbinds it
-// and moves no whole object, such as close() && of the producer of a merge,
+// and moves no whole object, such as close() && of the producer of a pool,
 // through a second name or after a callee that makes the call (the fixtures
-// neg_view_escape_merge_producer_ref_after_its_close and
-// neg_view_escape_merge_producer_closed_through_a_callee).  The state test
+// neg_view_escape_pool_producer_ref_after_its_close and
+// neg_view_escape_pool_producer_closed_through_a_callee).  The state test
 // is_bound() of a binding is the one read that the kind permits after it.
 
 #include <fixy/Core.h>

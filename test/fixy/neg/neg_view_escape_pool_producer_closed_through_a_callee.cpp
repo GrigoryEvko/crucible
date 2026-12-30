@@ -1,4 +1,4 @@
-// The producer handle of a merge channel holds a share of a pool, so it is not
+// The producer handle of a pool channel holds a share of a pool, so it is not
 // linear.  A callee takes the handle by an lvalue reference and closes it.  The
 // close() && empties the binding of the handle and moves no whole object, and the
 // caller sees no move, so its name of the handle stays in scope.  The push by
@@ -18,7 +18,7 @@ namespace perm = ::foundation::permissions;
 
 namespace {
 struct LogTag {};
-auto log_root() noexcept { return perm::mint_permission_root<c::channel_tag::Whole<c::ChannelForm::merge, LogTag>>(); }
+auto log_root() noexcept { return perm::mint_permission_root<c::channel_tag::Whole<c::ChannelForm::pool, LogTag>>(); }
 
 template <class End>
 [[gnu::noipa]] void close_through_a_reference(End& end) noexcept {
@@ -26,11 +26,12 @@ template <class End>
 }
 }  // namespace
 
-using Channel = c::channel_t<int, 8, decltype(log_root()), c::LaneCount{2}>;
+using Channel = c::channel_t<int, 8, decltype(log_root())>;
 
 int main() {
     auto tokens = perm::mint_permission_split<Channel::producer_tag, Channel::consumer_tag>(log_root());
-    Channel channel{std::move(tokens.at(::foundation::core::index<0>()))};
+    Channel channel{std::move(tokens.at(::foundation::core::index<0>())),
+                    std::move(tokens.at(::foundation::core::index<1>()))};
     auto const lent =
         c::with_producer(channel, ::foundation::effects::testing::test().nondet, [](auto producer) noexcept {
             close_through_a_reference(producer);
