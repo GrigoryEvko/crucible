@@ -104,13 +104,13 @@ void run_other_pair_is_refused() {
     CRUCIBLE_TEST_ASSERT(kTest, s::own_digest_of<SenderToCoord>(refusal) == s::version_digest_v<SenderToCoord, 1>);
 }
 
-// The body of a message owns a copy of the payload of a decoded entry, so it
+// The body of a message owns a copy of the payload of an entry, so it
 // outlives the input buffer.  A body that borrowed the buffer would read a
 // dead object below, which the address sanitizer reports.
 [[nodiscard]] fed::FederationEntryBody body_of_a_buffer_that_ends() {
     ::fixy::FixedArray<std::byte, 4> const input{std::byte{1}, std::byte{2}, std::byte{3}, std::byte{4}};
-    fed::FederationEntryView const entry{.payload = ::fixy::View<std::byte const>{input.view()}};
-    return fed::copy_federation_body(::foundation::effects::testing::test().alloc, entry);
+    return fed::copy_federation_body(::foundation::effects::testing::test().alloc,
+                                     ::fixy::View<std::byte const>{input.view()});
 }
 
 void run_body_owns_its_bytes() {

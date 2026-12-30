@@ -35,9 +35,12 @@
 // a new width that this reader refuses, never a silent collision of two
 // hashes in one slot.
 //
-// The integrity of the payload is the receiver's business. This layer
-// never sees the payload in raw form, so a receiver hashes the bytes
-// itself and compares the result against the key.
+// The decode of an entry compares no payload with its key, because the
+// key does not always name the payload.  A key of a content is the hash of
+// the payload, and prove_payload of FederationEntryView makes the compare.
+// A key of a computation is the hash of its identity, so nothing in the
+// entry proves the payload, and unproven_payload gives it with the tag of
+// data from outside.
 //
 // The cardinality stamp carries the append-only rule for effect atoms
 // onto the wire. An atom's value never moves and a new atom takes the
@@ -70,6 +73,7 @@
 #include <fixy/Federation.h>
 #include <fixy/Protocol.h>
 #include <fixy/Tagged.h>
+#include <fixy/Tags.h>
 #include <fixy/session/ContentAddressed.h>
 #include <fixy/session/Global.h>
 #include <fixy/session/Projection.h>
@@ -241,6 +245,7 @@ enum class FederationError : std::uint8_t {
     OutputBufferTooSmall = 9,
     UnsupportedHashKind = 10,
     UnsupportedKeyWidth = 11,
+    PayloadKeyMismatch = 12,
 };
 
 // The name is the enumerator's identifier, read by reflection, so a new
@@ -319,10 +324,6 @@ serialize_federation_entry(::fixy::ViewMut<std::byte, Brand, Extent> out_buf, Fe
 // The receiver's own atom count arrives as an argument instead of
 // being read from a global, so a test can stand in as a newer or an
 // older peer.
-//
-// The caller reads the payload itself and checks that it hashes to
-// the key in the returned header.
-
 [[nodiscard]] inline ::fixy::Result<FederationEntryHeader, FederationError>
 deserialize_federation_header(::fixy::View<std::byte const> in_buf, std::uint16_t receiver_cardinality) noexcept {
     CRUCIBLE_TRY(header_bytes, in_buf.window<FEDERATION_HEADER_BYTES>(0).ok_or(FederationError::TruncatedHeader));
@@ -367,24 +368,73 @@ deserialize_federation_header(::fixy::View<std::byte const> in_buf, std::uint16_
     return hdr;
 }
 
-// The payload View borrows the input buffer. It stays valid only
-// while that buffer does.
+namespace detail {
+struct FederationEntryDoor;
+}  // namespace detail
 
-struct FederationEntryView {
-    FederationEntryHeader header{};
-    ::fixy::View<std::byte const> payload{};
+// The payload of an entry that no one compared with its key.
+using UnprovenFederationPayload = ::fixy::Tagged<::fixy::View<std::byte const>, ::fixy::tags::source::External>;
+
+// A decoded entry.  Its header passed each check of
+// deserialize_federation_header, and its payload passed none.  So the payload
+// has no plain accessor, and the two doors say what the caller knows of it.
+// Only deserialize_untrusted_federation_entry makes a view.
+//
+// The payload borrows the input buffer. It stays valid only while that
+// buffer does.
+class [[nodiscard]] FederationEntryView {
+public:
+    [[nodiscard]] constexpr FederationEntryHeader header() const noexcept { return header_; }
+
+    // The payload of an entry whose key is the hash of its content, or
+    // PayloadKeyMismatch when the payload does not hash to the key under
+    // hash_key.  Complexity: one hash of the payload.
+    [[nodiscard]] constexpr ::fixy::Result<::fixy::View<std::byte const>, FederationError>
+    prove_payload(::foundation::core::KeyedHashKeyBytes const& hash_key) const noexcept {
+        if (FederationKey{::foundation::core::keyed_hash(hash_key, payload_)} != header_.key) {
+            return ::fixy::err(FederationError::PayloadKeyMismatch);
+        }
+        return payload_;
+    }
+
+    // The payload with no proof.  The key of a computation names no content, so
+    // a receiver of its entry can compare only the key of the header.  The tag
+    // gives no read of the bytes before fixy::validate with the validator of
+    // their format.
+    [[nodiscard]] constexpr UnprovenFederationPayload unproven_payload() const noexcept {
+        return ::fixy::mint_tagged<::fixy::tags::source::External>(payload_);
+    }
+
+private:
+    friend struct detail::FederationEntryDoor;
+
+    constexpr FederationEntryView(FederationEntryHeader header, ::fixy::View<std::byte const> payload) noexcept
+        : header_{header}, payload_{payload} {}
+
+    FederationEntryHeader header_{};
+    ::fixy::View<std::byte const> payload_{};
 };
+
+namespace detail {
+
+// The one maker of a view.  Only deserialize_untrusted_federation_entry calls it.
+struct FederationEntryDoor {
+    [[nodiscard]] static constexpr FederationEntryView make(FederationEntryHeader header,
+                                                            ::fixy::View<std::byte const> payload) noexcept {
+        return FederationEntryView{header, payload};
+    }
+};
+
+}  // namespace detail
 
 [[nodiscard]] inline ::fixy::Result<FederationEntryView, FederationError>
 deserialize_untrusted_federation_entry(::fixy::View<std::byte const> in_buf,
                                        std::uint16_t receiver_cardinality) noexcept {
     CRUCIBLE_TRY(header, deserialize_federation_header(in_buf, receiver_cardinality));
 
-    return FederationEntryView{
-        .header = header,
-        .payload = in_buf.window(FEDERATION_HEADER_BYTES, header.payload_size)
-                       .expect("the header check puts the payload inside the buffer"),
-    };
+    return detail::FederationEntryDoor::make(header,
+                                             in_buf.window(FEDERATION_HEADER_BYTES, header.payload_size)
+                                                 .expect("the header check puts the payload inside the buffer"));
 }
 
 // The peer token comes only from the federation door of
@@ -472,17 +522,17 @@ struct[[= ::foundation::reflect::stable_number{7}]] FederationPull {
 
 // The body of an entry in a message.  A message can cross hosts, so it owns
 // its bytes, and a borrow of the input buffer cannot stand in a message.
-// The codec reads an entry in place through the View of FederationEntryView,
-// and copy_federation_body below makes the one copy of the body.
+// The codec reads an entry in place through FederationEntryView, and
+// copy_federation_body below makes the one copy of the body.
 struct[[= ::foundation::reflect::stable_number{8}]] FederationEntryBody {
     ::fixy::HeapArray<std::byte> bytes{};
 };
 
-// The owned body of a decoded entry: a copy of its payload bytes in new
+// The owned body of an entry: a copy of the bytes of its payload in new
 // storage of allocation.  Complexity: one allocation and a copy of each byte.
 [[nodiscard]] inline FederationEntryBody copy_federation_body(::foundation::effects::Alloc allocation,
-                                                              FederationEntryView const& entry) noexcept {
-    return FederationEntryBody{.bytes = ::fixy::mint_heap_array_copy<std::byte>(allocation, entry.payload)};
+                                                              ::fixy::View<std::byte const> payload) noexcept {
+    return FederationEntryBody{.bytes = ::fixy::mint_heap_array_copy<std::byte>(allocation, payload)};
 }
 
 // The messages of one federation key.  The tag names the computation whose

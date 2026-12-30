@@ -50,6 +50,12 @@ using LeafName = ::foundation::os::PathText<14>;
 // session_events: the sixteen hexadecimal digits of the session.
 using SessionName = ::foundation::os::PathText<16>;
 
+// The text whose 32 bytes are the key of the session-event batches.
+constexpr ::fixy::TextView kSessionEventBatchKeyText{"crucible cipher session events 2"};
+
+constexpr ::foundation::core::KeyedHashKeyBytes kSessionEventBatchHashKey =
+    detail_ser::key_of_text(kSessionEventBatchKeyText);
+
 [[nodiscard]] ShardName object_shard_(std::uint64_t hash) noexcept {
     return ::foundation::os::join_path<ShardName::capacity>(::fixy::HexText<2>{hash >> 56U});
 }
@@ -971,20 +977,23 @@ cipher::SessionLoadAccount Cipher::fill_session_log_(FileCtx const& file_ctx, ::
                                .map_err([](cipher::federation::FederationError) noexcept {
                                    return LoadError::batch_entry_malformed;
                                }));
-        const bool has_named_hashes =
-            session_event_batch_hash(view.payload) == hash && view.header.key == session_event_batch_key(view.payload);
-        if (!has_named_hashes) return ::fixy::err(LoadError::batch_hash_mismatch);
+        CRUCIBLE_TRY(
+            payload,
+            view.prove_payload(kSessionEventBatchHashKey).map_err([](cipher::federation::FederationError) noexcept {
+                return LoadError::batch_hash_mismatch;
+            }));
+        if (session_event_batch_hash(payload) != hash) return ::fixy::err(LoadError::batch_hash_mismatch);
 
         // The magic word and the version come first, so a batch of another
         // format is refused for its format and not for a count or a byte.
         CRUCIBLE_TRY(header_bytes,
-                     view.payload.window<kSessionEventBatchHeaderBytes>(0).ok_or(LoadError::batch_format_unread));
+                     payload.window<kSessionEventBatchHeaderBytes>(0).ok_or(LoadError::batch_format_unread));
         const SessionEventBatchHeader header =
             ::fixy::decode<SessionEventBatchHeader>(header_bytes).expect("each bit pattern of the header is a value");
         if (header.magic != kSessionEventBatchMagic || header.version != kSessionEventBatchVersion) {
             return ::fixy::err(LoadError::batch_format_unread);
         }
-        const std::size_t body_bytes = view.payload.size() - kSessionEventBatchHeaderBytes;
+        const std::size_t body_bytes = payload.size() - kSessionEventBatchHeaderBytes;
         if (header.image_bytes > body_bytes) return ::fixy::err(LoadError::batch_image_mismatch);
         const std::size_t image_bytes = ::fixy::narrow<std::size_t>(header.image_bytes)
                                             .expect("the image bytes are at most the bytes of the payload");
@@ -993,12 +1002,13 @@ cipher::SessionLoadAccount Cipher::fill_session_log_(FileCtx const& file_ctx, ::
             return ::fixy::err(LoadError::batch_count_mismatch);
         }
 
-        CRUCIBLE_TRY(events, ::fixy::session::decode_session_log(
-                                 allocation, view.payload.window(kSessionEventBatchHeaderBytes, events_bytes)
-                                                 .expect("the records lie after the header"))
-                                 .map_err([](::fixy::session::EventLogDecodeFailure) noexcept {
-                                     return LoadError::field_out_of_range;
-                                 }));
+        CRUCIBLE_TRY(
+            events,
+            ::fixy::session::decode_session_log(
+                allocation,
+                payload.window(kSessionEventBatchHeaderBytes, events_bytes).expect("the records lie after the header"))
+                .map_err(
+                    [](::fixy::session::EventLogDecodeFailure) noexcept { return LoadError::field_out_of_range; }));
         // The count check above gives the batch count events, and count is
         // above zero.
         const bool has_named_range =
@@ -1053,7 +1063,7 @@ cipher::SessionLoadAccount Cipher::fill_session_log_(FileCtx const& file_ctx, ::
             const std::size_t length = image_length_of_event(event);
             if (image_of_event(event).is_some()) {
                 const ::fixy::View<std::byte const> image =
-                    view.payload.window(first_image_byte + image_offset, length)
+                    payload.window(first_image_byte + image_offset, length)
                         .expect("the check of the lengths puts each image in the payload");
                 has_each_digest =
                     has_each_digest && ::foundation::core::hash_image(image).raw() == event.payload_hash().raw();
@@ -1063,7 +1073,7 @@ cipher::SessionLoadAccount Cipher::fill_session_log_(FileCtx const& file_ctx, ::
         if (!has_each_digest) return ::fixy::err(LoadError::batch_image_digest);
 
         ::fixy::HeapArray<std::byte> images = ::fixy::mint_heap_array_copy<std::byte>(
-            allocation, view.payload.window(kSessionEventBatchHeaderBytes + events_bytes, image_bytes)
+            allocation, payload.window(kSessionEventBatchHeaderBytes + events_bytes, image_bytes)
                             .expect("the images lie after the records"));
         return BatchContents{.events = std::move(events), .images = std::move(images)};
     };
@@ -1199,16 +1209,6 @@ ContentHash Cipher::session_event_batch_hash(::fixy::View<std::byte const> bytes
     if (h == ::fixy::max_of<uint64_t>) --h;
     return ContentHash{h};
 }
-
-namespace {
-
-// The text whose 32 bytes are the key of the session-event batches.
-constexpr ::fixy::TextView kSessionEventBatchKeyText{"crucible cipher session events 2"};
-
-constexpr ::foundation::core::KeyedHashKeyBytes kSessionEventBatchHashKey =
-    detail_ser::key_of_text(kSessionEventBatchKeyText);
-
-}  // namespace
 
 cipher::federation::FederationKey Cipher::session_event_batch_key(::fixy::View<std::byte const> bytes) noexcept {
     return cipher::federation::FederationKey{::foundation::core::keyed_hash(kSessionEventBatchHashKey, bytes)};

@@ -227,6 +227,18 @@ namespace detail {
 using EmptyR = ::foundation::effects::Row<>;
 using BgR = ::foundation::effects::Row<::foundation::effects::Effect::Bg>;
 
+// The validator of the payload of the smoke test: the payload is the body that
+// the test wrote.
+struct ProbeBody final {
+    using earned_tag = ::fixy::tags::source::Sanitized;
+
+    [[nodiscard]] static constexpr ::fixy::Result<::fixy::View<std::byte const>, FederationError>
+    check(::fixy::View<std::byte const> payload, ::fixy::View<std::byte const> body) noexcept {
+        if (!::fixy::equal(payload, body)) return ::fixy::err(FederationError::PayloadKeyMismatch);
+        return payload;
+    }
+};
+
 }  // namespace detail
 
 // The caller passes the local cipher permission it holds and the key of
@@ -259,8 +271,10 @@ template <typename Brand>
                 const auto decoded = deserialize_untrusted_federation_entry(entry, FEDERATION_UNIVERSE_CARDINALITY);
                 return decoded.match(
                     [&hash_key, &body](FederationEntryView const& view) noexcept {
-                        return view.header.key == federation_key<&probe_unary, EmptyR, int>(hash_key)
-                            && ::fixy::equal(view.payload, body.view());
+                        return view.header().key == federation_key<&probe_unary, EmptyR, int>(hash_key)
+                            && ::fixy::validate<detail::ProbeBody>(view.unproven_payload(),
+                                                                   ::fixy::View<std::byte const>{body.view()})
+                                   .is_ok();
                     },
                     [](FederationError) noexcept { return false; });
             },

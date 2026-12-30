@@ -9,6 +9,8 @@
 // malformed shape rather than interpret it, so most tests feed it a
 // deliberately broken header and demand a specific error.
 
+#include "federation_payload.h"
+
 #include <crucible/cipher/FederationProtocol.h>
 #include <crucible/Serialize.h>  // CDAG_MAGIC
 #include <crucible/Types.h>
@@ -34,6 +36,7 @@ constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
 using namespace crucible;
 namespace fed = crucible::cipher::federation;
+using ::crucible::test::payload_of;
 using ::foundation::core::Hash256;
 using ::foundation::core::index;
 
@@ -216,18 +219,55 @@ static void test_round_trip_basic() {
     auto view = fed::deserialize_untrusted_federation_entry(prefix(buf, value_of(written)), receiver_card);
     ASSERT_TRUE(view.is_ok());
 
-    CRUCIBLE_TEST_ASSERT(kTest, value_of(view).header.stamp.magic == fed::FEDERATION_MAGIC);
-    CRUCIBLE_TEST_ASSERT(kTest, value_of(view).header.stamp.protocol_version == fed::FEDERATION_PROTOCOL_V4);
-    CRUCIBLE_TEST_ASSERT(kTest, value_of(view).header.stamp.universe_cardinality == receiver_card);
-    CRUCIBLE_TEST_ASSERT(kTest, value_of(view).header.key == key);
-    CRUCIBLE_TEST_ASSERT(kTest, value_of(view).header.key.kind() == fed::FederationHashKind::blake3_keyed);
-    CRUCIBLE_TEST_ASSERT(kTest, value_of(view).header.key.width() == fed::FederationKeyWidth::bytes_32);
-    CRUCIBLE_TEST_ASSERT(kTest, value_of(view).header.payload_size == payload.size());
-    CRUCIBLE_TEST_ASSERT(kTest, value_of(view).header.reserved == 0u);
+    CRUCIBLE_TEST_ASSERT(kTest, value_of(view).header().stamp.magic == fed::FEDERATION_MAGIC);
+    CRUCIBLE_TEST_ASSERT(kTest, value_of(view).header().stamp.protocol_version == fed::FEDERATION_PROTOCOL_V4);
+    CRUCIBLE_TEST_ASSERT(kTest, value_of(view).header().stamp.universe_cardinality == receiver_card);
+    CRUCIBLE_TEST_ASSERT(kTest, value_of(view).header().key == key);
+    CRUCIBLE_TEST_ASSERT(kTest, value_of(view).header().key.kind() == fed::FederationHashKind::blake3_keyed);
+    CRUCIBLE_TEST_ASSERT(kTest, value_of(view).header().key.width() == fed::FederationKeyWidth::bytes_32);
+    CRUCIBLE_TEST_ASSERT(kTest, value_of(view).header().payload_size == payload.size());
+    CRUCIBLE_TEST_ASSERT(kTest, value_of(view).header().reserved == 0u);
 
-    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::equal(value_of(view).payload, payload.view()));
+    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::equal(payload_of(value_of(view)), payload.view()));
 
     ::fixy::check::pass(kTest, "  test_round_trip_basic:                          PASSED\n");
+}
+
+// The bytes of an entry with key and payload.
+[[nodiscard]] static ::fixy::FixedArray<std::byte, kHeader + 8> entry_of(fed::FederationKey const& key,
+                                                                         ::fixy::View<std::byte const> payload) {
+    auto const [written, buf] = ::foundation::core::build_fixed_array<std::byte, kHeader + 8>(
+        [&key, payload](auto run) noexcept { return fed::serialize_federation_entry(std::move(run), key, payload); });
+    CRUCIBLE_TEST_ASSERT(kTest, value_of(written) == kHeader + 8);
+    return buf;
+}
+
+// The decode of an entry compares no payload with its key.  A peer that sends
+// other bytes under the key of a content gives a sound header, and only the hash
+// of the payload finds it.  A key of another federation finds nothing either.
+static void test_payload_of_another_content() {
+    const auto content = bytes_of(0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08);
+    const auto other = bytes_of(0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x09);
+    const fed::FederationKey key = fed::federation_key_of_bytes(test_hash_key(), content.view());
+    const auto proves = [](::fixy::View<std::byte const> entry, ::foundation::core::KeyedHashKeyBytes const& hash_key) {
+        auto decoded = fed::deserialize_untrusted_federation_entry(entry, fed::FEDERATION_UNIVERSE_CARDINALITY);
+        ASSERT_TRUE(decoded.is_ok());
+        return value_of(decoded).prove_payload(hash_key);
+    };
+
+    const auto sound = entry_of(key, content.view());
+    const auto proven = proves(sound.view(), test_hash_key().keyed_hash_key());
+    ASSERT_TRUE(proven.is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::equal(value_of(proven), content.view()));
+
+    const auto forged = entry_of(key, other.view());
+    CRUCIBLE_TEST_ASSERT(kTest, error_of(proves(forged.view(), test_hash_key().keyed_hash_key()))
+                                    == fed::FederationError::PayloadKeyMismatch);
+    const ::fixy::FixedArray<std::byte, 32> zeros{};
+    const ::foundation::core::KeyedHashKeyBytes other_key{::fixy::View<std::byte const, 32>{zeros.view()}};
+    CRUCIBLE_TEST_ASSERT(kTest, error_of(proves(sound.view(), other_key)) == fed::FederationError::PayloadKeyMismatch);
+
+    ::fixy::check::pass(kTest, "  test_payload_of_another_content:                PASSED\n");
 }
 
 // An entry with no payload is legal, and means something: it announces
@@ -245,8 +285,8 @@ static void test_round_trip_empty_payload() {
     auto view = fed::deserialize_untrusted_federation_entry(prefix(buf, value_of(written)),
                                                             fed::FEDERATION_UNIVERSE_CARDINALITY);
     ASSERT_TRUE(view.is_ok());
-    CRUCIBLE_TEST_ASSERT(kTest, value_of(view).payload.size() == 0);
-    CRUCIBLE_TEST_ASSERT(kTest, value_of(view).header.payload_size == 0u);
+    CRUCIBLE_TEST_ASSERT(kTest, payload_of(value_of(view)).size() == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, value_of(view).header().payload_size == 0u);
 
     ::fixy::check::pass(kTest, "  test_round_trip_empty_payload:                  PASSED\n");
 }
@@ -631,7 +671,7 @@ static void test_header_overload_agreement() {
                                                              fed::FEDERATION_UNIVERSE_CARDINALITY);
         ASSERT_TRUE(h.is_ok());
         ASSERT_TRUE(e.is_ok());
-        CRUCIBLE_TEST_ASSERT(kTest, value_of(h).key == value_of(e).header.key);
+        CRUCIBLE_TEST_ASSERT(kTest, value_of(h).key == value_of(e).header().key);
     }
 
     ::fixy::check::pass(kTest, "  test_header_overload_agreement:                 PASSED\n");
@@ -693,7 +733,7 @@ static void test_round_trip_full_byte_range() {
     auto view = fed::deserialize_untrusted_federation_entry(prefix(buf, value_of(written)),
                                                             fed::FEDERATION_UNIVERSE_CARDINALITY);
     ASSERT_TRUE(view.is_ok());
-    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::equal(value_of(view).payload, payload.view()));
+    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::equal(payload_of(value_of(view)), payload.view()));
 
     ::fixy::check::pass(kTest, "  test_round_trip_full_byte_range:                PASSED\n");
 }
@@ -716,7 +756,7 @@ static void test_view_payload_aliases_input() {
 
     // The first byte of the payload is the byte of the buffer after the header.
     CRUCIBLE_TEST_ASSERT(
-        kTest, ::fixy::same_object(value_of(view).payload.get(0).expect("the payload holds eight bytes"),
+        kTest, ::fixy::same_object(payload_of(value_of(view)).get(0).expect("the payload holds eight bytes"),
                                    buf.get(fed::FEDERATION_HEADER_BYTES).expect("the buffer holds the payload")));
 
     ::fixy::check::pass(kTest, "  test_view_payload_aliases_input:                PASSED\n");
@@ -808,7 +848,7 @@ static void test_cardinality_boundary_uint16_max() {
 
     auto accept = fed::deserialize_untrusted_federation_entry(buf.view(), MAX_CARD);
     ASSERT_TRUE(accept.is_ok());
-    CRUCIBLE_TEST_ASSERT(kTest, value_of(accept).header.stamp.universe_cardinality == MAX_CARD);
+    CRUCIBLE_TEST_ASSERT(kTest, value_of(accept).header().stamp.universe_cardinality == MAX_CARD);
 
     auto reject_one_below = fed::deserialize_untrusted_federation_entry(buf.view(), MAX_CARD - 1u);
     ASSERT_TRUE(!reject_one_below.is_ok());
@@ -878,8 +918,8 @@ static void test_extra_bytes_at_end() {
     buf.with_view([&payload](auto encoded) noexcept {
         auto view = fed::deserialize_untrusted_federation_entry(encoded, fed::FEDERATION_UNIVERSE_CARDINALITY);
         ASSERT_TRUE(view.is_ok());
-        CRUCIBLE_TEST_ASSERT(kTest, value_of(view).header.payload_size == 4u);
-        CRUCIBLE_TEST_ASSERT(kTest, ::fixy::equal(value_of(view).payload, payload.view()));
+        CRUCIBLE_TEST_ASSERT(kTest, value_of(view).header().payload_size == 4u);
+        CRUCIBLE_TEST_ASSERT(kTest, ::fixy::equal(payload_of(value_of(view)), payload.view()));
     });
 
     ::fixy::check::pass(kTest, "  test_extra_bytes_at_end:                        PASSED\n");
@@ -903,7 +943,7 @@ static void test_partial_sentinel_accepted() {
 
         auto view = fed::deserialize_untrusted_federation_entry(buf.view(), fed::FEDERATION_UNIVERSE_CARDINALITY);
         ASSERT_TRUE(view.is_ok());
-        CRUCIBLE_TEST_ASSERT(kTest, value_of(view).header.key == key);
+        CRUCIBLE_TEST_ASSERT(kTest, value_of(view).header().key == key);
     }
 
     {
@@ -1083,7 +1123,7 @@ static void test_heap_buffer_round_trip() {
 
     auto view = fed::deserialize_untrusted_federation_entry(buf.view(), fed::FEDERATION_UNIVERSE_CARDINALITY);
     ASSERT_TRUE(view.is_ok());
-    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::equal(value_of(view).payload, payload.view()));
+    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::equal(payload_of(value_of(view)), payload.view()));
 
     ::fixy::check::pass(kTest, "  test_heap_buffer_round_trip:                    PASSED\n");
 }
@@ -1136,8 +1176,8 @@ static void test_permissioned_decode_tags_the_view() {
     static_assert(std::is_same_v<typename TaggedView::tag_type, fp::tag::FederatedPeer<FederationProtocolTestOrg>>);
 
     const fed::FederationEntryView view = value_of(tagged).value();
-    CRUCIBLE_TEST_ASSERT(kTest, view.header.key == key);
-    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::equal(view.payload, body.view()));
+    CRUCIBLE_TEST_ASSERT(kTest, view.header().key == key);
+    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::equal(payload_of(view), body.view()));
 
     ::fixy::check::pass(kTest, "  permissioned_decode_tags_the_view:               PASSED\n");
 }
@@ -1148,6 +1188,7 @@ int main() {
     test_magic_byte_order();
     test_version_byte_order();
     test_round_trip_basic();
+    test_payload_of_another_content();
     test_round_trip_empty_payload();
     test_serialize_rejects_sentinel();
     test_serialize_rejects_zero();

@@ -21,6 +21,11 @@ static_assert(sizeof(FederationKey) == 34 && alignof(FederationKey) == 1,
 static_assert(sizeof(FederationEntryHeader) == FEDERATION_HEADER_BYTES, "the header holds no padding byte");
 static_assert(::fixy::Decodable<FederationEntryStamp> && ::fixy::Decodable<FederationEntryHeader>);
 
+// Only the decode makes the view of an entry, so no caller states that a header passed
+// its checks, and no caller pairs a payload with a header by hand.
+static_assert(!std::is_default_constructible_v<FederationEntryView> && !std::is_aggregate_v<FederationEntryView>);
+static_assert(!std::is_constructible_v<FederationEntryView, FederationEntryHeader, ::fixy::View<std::byte const>>);
+
 // A named key lends its digest, and a temporary key does not.
 template <class Owner>
 concept LendsDigest = requires { std::declval<Owner>().digest(); };

@@ -1,3 +1,5 @@
+#include "federation_payload.h"
+
 #include <crucible/cipher/ComputationCacheFederation.h>
 #include <crucible/cipher/ComputationCache.h>
 #include <crucible/cipher/FederationProtocol.h>
@@ -28,6 +30,7 @@ constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 }  // namespace
 
 using namespace crucible;
+using ::crucible::test::payload_of;
 namespace fed = crucible::cipher::federation;
 namespace eff = ::foundation::effects;
 
@@ -301,8 +304,8 @@ static void test_t10_codec_round_trip() {
                                                             fed::FEDERATION_UNIVERSE_CARDINALITY);
     ASSERT_TRUE(view.is_ok());
 
-    ASSERT_TRUE(value_of(view).header.key == fed::federation_key<&t_unary, R0, int>(test_hash_key()));
-    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::equal(value_of(view).payload, body.view()));
+    ASSERT_TRUE(value_of(view).header().key == fed::federation_key<&t_unary, R0, int>(test_hash_key()));
+    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::equal(payload_of(value_of(view)), body.view()));
 
     ::fixy::check::pass(kTest, "  T10 codec_round_trip:                        PASSED\n");
 }
@@ -376,7 +379,7 @@ static void test_t15_payload_aliases_input() {
     ASSERT_TRUE(view.is_ok());
     // The first byte of the payload is the byte of the buffer after the header.
     CRUCIBLE_TEST_ASSERT(
-        kTest, ::fixy::same_object(value_of(view).payload.get(0).expect("the payload holds eight bytes"),
+        kTest, ::fixy::same_object(payload_of(value_of(view)).get(0).expect("the payload holds eight bytes"),
                                    buf.get(fed::FEDERATION_HEADER_BYTES).expect("the buffer holds the payload")));
 
     ::fixy::check::pass(kTest, "  T15 payload_aliases_input:                   PASSED\n");
@@ -410,8 +413,8 @@ static void test_t16_content_addressed_payload_elision() {
     auto view = fed::deserialize_untrusted_federation_entry(prefix(hash_only_buf, value_of(hash_only_written)),
                                                             fed::FEDERATION_UNIVERSE_CARDINALITY);
     ASSERT_TRUE(view.is_ok());
-    CRUCIBLE_TEST_ASSERT(kTest, value_of(view).payload.size() == 0);
-    ASSERT_TRUE(value_of(view).header.key == fed::federation_key<&t_unary, R0, int>(test_hash_key()));
+    CRUCIBLE_TEST_ASSERT(kTest, payload_of(value_of(view)).size() == 0);
+    ASSERT_TRUE(value_of(view).header().key == fed::federation_key<&t_unary, R0, int>(test_hash_key()));
 
     ::fixy::check::pass(kTest, "  T16 content_addressed_payload_elision:       PASSED\n");
 }
@@ -516,8 +519,8 @@ static void test_saturation_row_round_trip() {
     auto view = fed::deserialize_untrusted_federation_entry(prefix(buf, value_of(written)),
                                                             fed::FEDERATION_UNIVERSE_CARDINALITY);
     ASSERT_TRUE(view.is_ok());
-    CRUCIBLE_TEST_ASSERT(kTest, value_of(view).header.key == k_full);
-    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::equal(value_of(view).payload, body.view()));
+    CRUCIBLE_TEST_ASSERT(kTest, value_of(view).header().key == k_full);
+    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::equal(payload_of(value_of(view)), body.view()));
 
     ::fixy::check::pass(kTest, "  saturation_row_round_trip:                   PASSED\n");
 }
