@@ -442,17 +442,21 @@ class HeldList(NamedTuple):
     """A list of plain values that a forward can read: itself and each list in it with the items before the forward, its
     place, and the reads that reach it.
 
+    It also stands for an OrderedDict, whose items are its keys in their order.
+    move_to_end changes this order alone, and no watcher of a dict sees it.
+
     A plan holds the items.  So when the program clears the list, they live on up to
     the next call of the model, which ends the plan.
     """
 
-    parts: tuple[tuple[list[Any], tuple[Any, ...]], ...]
+    parts: tuple[tuple[list[Any] | collections.OrderedDict[Any, Any], tuple[Any, ...]], ...]
     place: str
     readers: set[Read | types.CodeType]
 
     def is_same(self) -> bool:
-        """True when each list still holds these items."""
-        return all(len(rows) == len(items) and all(map(operator.is_, tuple(rows), items)) for rows, items in self.parts)
+        """True when each list and each OrderedDict still holds these items."""
+        return all(len(items) == len(now) and all(map(operator.is_, now, items))
+                   for now, items in ((_ordered_items(rows), items) for rows, items in self.parts))
 
 
 class HeldMemo(NamedTuple):
@@ -1530,6 +1534,22 @@ def _lists_in(value: Any) -> tuple[tuple[list[Any], tuple[Any, ...]], ...] | Non
         if not _PLAIN_CONSTANTS.issuperset(map(id, map(type, items))):
             pending.extend(items)
     return tuple(parts)
+
+
+def _ordered_items(rows: list[Any] | collections.OrderedDict[Any, Any]) -> tuple[Any, ...]:
+    """The items of a list, or the keys of an OrderedDict in their order, read with no code of a subclass."""
+    return tuple(rows) if type(rows) is list else tuple(collections.OrderedDict.__iter__(rows))
+
+
+def _hashes_in_c(key: Any) -> bool:
+    """True when the hash and the compare of a key run no code of Python, so a replay can walk an OrderedDict with it.
+
+    The iterator of an OrderedDict looks each key up.  Linear in the items of a tuple.
+    """
+    if _is_a(key, tuple) and not all(map(_hashes_in_c, tuple.__iter__(key))):
+        return False
+    return id(type(key)) in _PLAIN_CONSTANTS or all(
+        _is_a(_find_in_class(type(key), name), types.WrapperDescriptorType) for name in ("__hash__", "__eq__"))
 
 
 def _counts_of(memo: Any) -> tuple[int, int, int]:
@@ -3169,6 +3189,18 @@ class _PinWalk:
         self.dicts.setdefault(id(owner), owner)
         self.places.setdefault(id(owner), place)
 
+    def _hold_order(self, table: collections.OrderedDict[Any, Any], reader: Read | types.CodeType, place: str) -> None:
+        """Hold the keys of an OrderedDict in their order (HeldList).  A table with one key has one order, and each new
+        key gives an event.  Linear in the keys."""
+        keys = _ordered_items(table)
+        if len(keys) < 2:
+            return
+        if all(map(_hashes_in_c, keys)):
+            self.lists.setdefault(id(table), HeldList(((table, keys),), place, set())).readers.add(reader)
+        else:
+            self.unwatched.append(UnwatchedState(reader, f"{place}, an OrderedDict with a key whose hash or compare is "
+                                                         f"code of Python"))
+
     def _follow(self, value: Any, reader: Read | types.CodeType, place: str) -> None:
         """Follow a value that code reads: watch its state and walk its code, or keep it as unwatched."""
         if id(type(value)) in _PLAIN_CONSTANTS or id(value) in self._tree or (id(value), reader) in self._seen:
@@ -3211,6 +3243,8 @@ class _PinWalk:
             return
         elif _is_a(value, dict):
             self._watch(value, place)
+            if _is_a(value, collections.OrderedDict):
+                self._hold_order(value, reader, place)
             factory = _FACTORY.__get__(value) if _is_a(value, collections.defaultdict) else None
             if factory is not None:
                 self._follow_called(factory, reader, f"the function of {place}")
@@ -3498,7 +3532,7 @@ class ReplayPins:
                  "functions", "codes", "unwatched", "bindings", "cells", "objects", "computes_names", "known",
                  "spaces", "module_spaces", "attribute_dicts", "asked_attributes", "held_tensors", "unbound", "asked_tensors",
                  "readers", "getters",
-                 "held_memos", "memos", "held_lists", "lists", "has_space", "token", "probes", "read_names", "names_of",
+                 "held_memos", "memos", "held_lists", "tree_tables", "lists", "has_space", "token", "probes", "read_names", "names_of",
                  "has_library_read", "ran",
                  "libraries", "plan")
 
@@ -3604,6 +3638,11 @@ class ReplayPins:
         self.held_memos: tuple[HeldMemo, ...] = tuple(walk.memos.values())
         self.memos: tuple[dict, ...] = ()
         self.held_lists: tuple[HeldList, ...] = tuple(walk.lists.values())
+        # The children and the tensors of a module that an earlier version of PyTorch
+        # wrote into a file are OrderedDicts.  Each forward can walk them.
+        self.tree_tables: tuple[HeldList, ...] = tuple(
+            HeldList(((owner, _ordered_items(owner)),), "the children or the tensors of a module", set())
+            for owner, size in self.sizes if size > 1 and _is_a(owner, collections.OrderedDict))
         self.lists: tuple[tuple[list[Any], tuple[Any, ...]], ...] = ()
         # The cache token of abc before the forward, each fact that a replay asks
         # again (hold_library_names), the names that the traced forward read with no
@@ -3666,7 +3705,7 @@ class ReplayPins:
         """The state for the replay module, in the order of its PinnedPart: the watched dicts, globals, types and
         functions, then 0, a closure cell and its content in turn, with the names (_hold_names) after them, each
         object, its class and its __dict__ in turn, the pairs of a probe and its value, and the pairs of a list and its
-        items.
+        items, or of an OrderedDict and its keys.
 
         The kernels of the ops are no part of the state, because the plan compares them (KernelPlaces of
         crucible_fallback.cpp).  Linear in the cells and the objects.
@@ -4030,16 +4069,17 @@ class ReplayPins:
         return self._hold_items(readers) or self._hold_names(trace, min(op_count * _NAMES_PER_OP, _MOST_NAMES), ran)
 
     def _hold_items(self, readers: set[Read | types.CodeType]) -> Refusal | None:
-        """Take the lists that some reads reach and the memos that the forward called into the state of the plan, or tell
-        why no plan can hold them.  Linear in their items."""
-        read = [held for held in self.held_lists if not held.readers.isdisjoint(readers)]
+        """Take the lists and the OrderedDicts that some reads reach and the memos that the forward called into the state
+        of the plan, or tell why no plan can hold them.  Linear in their items."""
+        read = [*self.tree_tables, *(held for held in self.held_lists if not held.readers.isdisjoint(readers))]
         for held in read:
             if not held.is_same():
-                return Refusal(f"the forward writes {held.place}, a list, which a replay does not run")
+                kind = "a list" if type(held.parts[0][0]) is list else "an OrderedDict"
+                return Refusal(f"the forward writes {held.place}, {kind}, which a replay does not run")
         self.lists = tuple({id(rows): (rows, items) for held in read for rows, items in held.parts}.values())
         if sum(len(items) for _, items in self.lists) > _MOST_ITEMS:
-            return Refusal(f"the forward reads lists with more than {_MOST_ITEMS} items together, such as {read[0].place}, "
-                           f"and each replay would compare them")
+            return Refusal(f"the forward reads lists and OrderedDicts with more than {_MOST_ITEMS} items together, such as "
+                           f"{read[0].place}, and each replay would compare them. A dict needs no such compare")
         # A hit runs no code, so a result can be older than each watched value.  Each new entry and cache_clear() write
         # the dict of the memo, and a hit does not.
         called = [memo for memo in self.held_memos if memo.has_calls()]

@@ -30,7 +30,9 @@
 //       probes holds a pair of a function of C and the value of its call for each
 //       fact with no event.
 //       lists holds pairs of a list and a tuple of its items, and a replay
-//       compares each item by identity.
+//       compares each item by identity.  It also holds pairs of an OrderedDict
+//       and a tuple of its keys in their order, because move_to_end changes the
+//       order with no event.
 //       A prepare whose references do not hold any more gives STALE
 //       and builds no plan.  The outcome SILENT_TYPE names a type whose changes
 //       give no event, with its place in the tuple types as the third item.
@@ -497,7 +499,7 @@ enum class PinnedPart : uint8_t {
     // function of C and the value of its call with no argument.
     probes,
     // Each list of plain values that a forward can read, as a pair of the list and a
-    // tuple of its items.
+    // tuple of its items, and each OrderedDict, as a pair of it and a tuple of its keys.
     lists,
 };
 inline constexpr std::ptrdiff_t kPinnedParts = 8;
@@ -818,11 +820,29 @@ using HeapTypePointer = PyHeapTypeObject*;
     return pinned;
 }
 
-// True when a list, the first item of a pair, has other items than the tuple, the
-// second one, holds.  The compare is by identity, because 1, 1.0 and True are equal
-// and give other texts.  Both hold their items in one array of addresses.  Linear in
-// the items.
+// True when an OrderedDict has other keys than a tuple, or the same ones in another
+// order.  The iterator is the one of C, so it runs no code of a subclass.  The walk of
+// the pins holds only keys whose hash and compare are code of C.  Linear in the keys.
+[[nodiscard]] CRUCIBLE_COLD static bool has_other_order(PyObject* table, PyObject* keys) {
+    if (PyODict_SIZE(table) != count_of(keys)) return true;
+    PyObject* const order = PyODict_Type.tp_iter(table);
+    const bool is_same = order != nullptr && holds_each(count_of(keys), [order, keys](std::ptrdiff_t place) {
+                             PyObject* const key = PyIter_Next(order);
+                             Py_XDECREF(key);
+                             return key == item_of(keys, place);
+                         });
+    Py_XDECREF(order);
+    PyErr_Clear();
+    return !is_same;
+}
+
+// True when the first item of a pair has other items than the tuple, the second one,
+// holds.  The first one is a list, or an OrderedDict, whose items are its keys
+// (has_other_order).  The compare is by identity, because 1, 1.0 and True are equal
+// and give other texts.  A list and a tuple hold their items in one array of addresses.
+// Linear in the items.
 [[nodiscard]] CRUCIBLE_COLD static bool has_other_items(PyObject* pair) {
+    if (!PyList_Check(item_of(pair, 0))) return has_other_order(item_of(pair, 0), item_of(pair, 1));
     const std::ptrdiff_t count = count_of(item_of(pair, 1));
     return count_of(item_of(pair, 0)) != count
         || !holds_each(count,
@@ -1205,10 +1225,11 @@ template <std::ptrdiff_t kCount>
     return is_tuple_with<2>(item) && is_dict(item_of(item, 0)) && PyFrozenSet_Check(item_of(item, 1));
 }
 
-// True when item is a pair of a list and a tuple: one entry of the lists of a
-// prepare.
+// True when item is a pair of a list or an OrderedDict and a tuple: one entry of the
+// lists of a prepare.
 [[nodiscard]] static bool is_list_pair(PyObject* item) {
-    return is_tuple_with<2>(item) && PyList_Check(item_of(item, 0)) && is_tuple(item_of(item, 1));
+    return is_tuple_with<2>(item) && (PyList_Check(item_of(item, 0)) || PyODict_Check(item_of(item, 0)))
+        && is_tuple(item_of(item, 1));
 }
 
 // True for a type whose changes give no event, because CPython gives it no

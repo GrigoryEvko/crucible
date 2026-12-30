@@ -16,6 +16,7 @@ tell the name.
     whole ...       the forward reads each name of an object, as vars() and copy do
     list ...        the write changes a list in place, which no watcher sees, and the forward
                     reads the list by its name or on a way that holds no name of it
+    order ...       the program moves a key of an OrderedDict, which no watcher sees
     special ...     the interpreter or code of C looks a name up with no name in any
                     code: an operator, a pattern, a conversion, "yield from"
     function ...    a function of C reads a name, or calls another one that does
@@ -159,6 +160,8 @@ def choose():
             return rate
     return 1.0
 """
+# The keys have different lengths, so their order shows in a number too.
+ORDER = "config.rates = collections.OrderedDict(a=2.0, bb=5.0, ccc=7.0, dddd=3.0)\n"
 ROW = """
 @dataclasses.dataclass
 class Row:
@@ -540,6 +543,47 @@ CASES: dict[str, Case] = {
         "setattr(config, 'other', 4.0)", has_plan=False),
     "list past the most items": Case("config.rates = [2.0] * 5000", "config.rates[0]", "config.rates.__setitem__(0, 5.0)",
                                      has_plan=False),
+    "order of the values": Case(ORDER, "next(iter(config.rates.values()))", "config.rates.move_to_end('a')"),
+    "order of the keys": Case(ORDER, "float(len(next(iter(config.rates))))", "config.rates.move_to_end('a')"),
+    "order of the items from the end": Case(
+        ORDER, "list(config.rates.items())[-1][1]", "config.rates.move_to_end('dddd', last=False)"),
+    "order backwards": Case(ORDER, "next(reversed(config.rates.values()))", "config.rates.move_to_end('a')"),
+    "order between the first and the last": Case(
+        ORDER, "list(config.rates.values())[1]", "config.rates.move_to_end('bb'), config.rates.move_to_end('dddd')"),
+    "order of a class with its own iterator": Case(
+        ORDER + "class Rates(collections.OrderedDict):\n    def __iter__(self): return iter(('a', 'bb'))\n"
+                "config.rates = Rates(config.rates)\n",
+        "list(collections.OrderedDict.values(config.rates))[0]", "config.rates.move_to_end('a')"),
+    "order of a table in a dict": Case(
+        ORDER + "config.rates = {'inner': config.rates}", "next(iter(config.rates['inner'].values()))",
+        "config.rates['inner'].move_to_end('a')"),
+    "order of a table of a model": Case(
+        ORDER + "class Holding(BareNet):\n    def __init__(self):\n        super().__init__()\n"
+                "        self.rates = config.rates\n    def forward(self, source):\n"
+                "        return (source @ self.weight) * next(iter(self.rates.values()))",
+        "None", "model.rates.move_to_end('a')", "Holding()"),
+    "order of keys of other classes": Case(
+        "config.rates = collections.OrderedDict({1: 2.0, None: 5.0, ('a', 2.0): 7.0, torch.float32: 3.0, float: 4.0})",
+        "next(iter(config.rates.values()))", "config.rates.move_to_end(1)"),
+    "order of keys with a hash of Python": Case(
+        "class Kind(enum.Enum):\n    FIRST = 1\n    SECOND = 2\n"
+        "config.rates = collections.OrderedDict({Kind.FIRST: 2.0, Kind.SECOND: 5.0})",
+        "next(iter(config.rates.values()))", "config.rates.move_to_end(Kind.FIRST)", has_plan=False),
+    "order that the forward changes": Case(
+        ORDER + "def choose():\n    config.rates.move_to_end(next(iter(config.rates)))\n"
+                "    return config.other + 1.0", "choose()", "setattr(config, 'other', 4.0)", has_plan=False),
+    "order that the forward keeps": Case(
+        ORDER + "def choose():\n    config.rates.move_to_end('dddd')\n    return next(iter(config.rates.values()))",
+        "choose()", "config.rates.move_to_end('a')"),
+    "order of too many keys": Case(
+        f"config.rates = collections.OrderedDict((index, 2.0 + index) for index in range({_MOST_ITEMS + 1}))",
+        "next(iter(config.rates.values()))", "config.rates.move_to_end(0)", has_plan=False),
+    "order of the layers of an earlier file": Case(
+        "class Stepping(BareNet):\n    def __init__(self):\n        super().__init__()\n"
+        "        self.steps = nn.Sequential(nn.ReLU(), nn.Hardtanh(0.1, 2.0), nn.Softsign())\n"
+        "        vars(self.steps)['_modules'] = collections.OrderedDict(self.steps._modules)\n"
+        "    def forward(self, source):\n        return self.steps(source @ self.weight)",
+        "None", "model.steps._modules.move_to_end('0'), model.steps._modules.move_to_end('1')", "Stepping()"),
     "special __itruediv__": in_place("__itruediv__", "/="),
     "special __ifloordiv__": in_place("__ifloordiv__", "//="),
     "special __imod__": in_place("__imod__", "%="),

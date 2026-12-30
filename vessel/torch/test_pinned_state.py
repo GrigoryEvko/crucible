@@ -16,6 +16,7 @@ and the types that the module reads.
 from __future__ import annotations
 
 import sys
+from collections import OrderedDict
 from pathlib import Path
 from types import CellType, FunctionType, ModuleType
 
@@ -47,7 +48,7 @@ RIGHT = {
                    scale.__doc__),
     "objects": (HOLDER, Holder, vars(HOLDER)),
     "probes": ((int, 0),),
-    "lists": (([1], (1,)),),
+    "lists": (([1], (1,)), (OrderedDict(a=1, b=2), ("a", "b"))),
 }
 
 # The name of a case, the part that it changes, and its value.
@@ -72,6 +73,8 @@ WRONG = (
     ("a sixth field of a function", "references", (5, scale, None)),
     ("a list with no items", "lists", (([1],),)),
     ("a tuple in the place of a list", "lists", (((1,), (1,)),)),
+    ("a dict in the place of an OrderedDict", "lists", (({"a": 1}, ("a",)),)),
+    ("a list in the place of the keys", "lists", ((OrderedDict(a=1), ["a"]),)),
     ("a list in the place of the items", "lists", (([1], [1]),)),
 )
 
