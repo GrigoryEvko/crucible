@@ -304,17 +304,17 @@ struct LongForwards {
 // A Vigil whose tail ring or trace ring gets full, because its pipeline works long on one
 // region.
 //
-// Each output of a heavy forward has one reader far behind it, and the readers come in a
-// mixed order.  So the packing of the memory plan walks many of the placed slots for each
-// slot (src/PlanBlocks.h).  That work is quadratic in the ops, and the record of the ops is
-// linear.  The pipeline releases a tail only after each region before it, so the ring keeps
-// each tail behind a heavy forward until the plan of its region ends.
+// Each op of a heavy forward reads eight outputs, so the build of its graph takes long for
+// the count of its ops.  The pipeline releases a tail when the commit marker of its batch
+// comes to the publish stage, and the marker stands behind each graph that the build stage
+// makes before it.  So the ring keeps each tail behind a heavy forward until the graph of
+// that forward ends.
 class HeldTails final {
 public:
     HeldTails()
         : vigil_{crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {})},
-          heavy_ops_{::fixy::mint_heap_array_with<OpData>(
-              kTest.cap().alloc, ::fixy::HeapCount<OpData>::constant<kHeavyOps>(), &make_heavy_op_)} {
+          heavy_ops_{::fixy::mint_heap_array_with<HeavyOp>(
+              kTest.cap().alloc, ::fixy::HeapCount<HeavyOp>::constant<kHeavyOps>(), &make_heavy_op_)} {
         // The first forward of a model gives no region, so the next one is the first to hold.
         record_heavy_forward_();
     }
@@ -324,12 +324,12 @@ public:
     // Records two heavy forwards and then, in a new forward of the model, as many tailed ops
     // as the tail ring holds.  The trace ring is empty before them, so it has room for each
     // one at each pace of the pipeline.  The next tailed op finds a full tail ring, unless
-    // both plans ended.
+    // both graphs ended.
     //
     // The boxes between the stages fill with the small batches of a slow recorder, and the
-    // trace ring keeps the other ops.  The end of the first plan empties the boxes, and the
+    // trace ring keeps the other ops.  The end of the first graph empties the boxes, and the
     // drain then takes the other ops in some large batches.  So the trace ring gets empty
-    // while the second plan holds each tail.
+    // while the second graph holds each tail.
     void fill_the_tail_ring(IterationDetector::ModelNumber model) {
         flush();
         for (uint32_t forward = 0; forward < 2; ++forward) {
@@ -342,8 +342,8 @@ public:
     }
 
     // Records a heavy forward, and then ops with no tensor until the trace ring refuses one.
-    // While the plan of the heavy forward runs, the boxes between the stages and then the
-    // trace ring get full.  When the plan ends first, the ring can take each op, and a new
+    // While the build stage makes the graph of the heavy forward, the boxes before it and then
+    // the trace ring get full.  When the graph ends first, the ring can take each op, and a new
     // round starts.
     //
     // The ops with no tensor are one forward.  Its bound is past MAX_PERIOD, so a forward
@@ -390,7 +390,8 @@ public:
 
     // Records one op with no tail in the open forward.  False when the trace ring refused it,
     // and the ring then counts it one time.
-    [[nodiscard]] bool record_op(OpData const& op) {
+    template <class Op>
+    [[nodiscard]] bool record_op(Op const& op) {
         const uint64_t refused = vigil_.ring_drops();
         (void)vigil_.take_entry_marks(vigil_.mint_producer_context());
         const bool is_taken = crucible::test::record_synthetic(vigil_, op.entry, op.metas, op.n_metas);
@@ -442,18 +443,35 @@ private:
     static constexpr IterationDetector::ModelNumber kFillModel{9};
     static constexpr uint32_t kHeavyOps = 1 << 14;
     static constexpr uint32_t kBlockOps = 1 << 10;
+    static constexpr uint16_t kHeavyInputs = 8;
+
+    // An op with more inputs than an op of the rig.
+    struct HeavyOp {
+        TraceRing::Entry entry{};
+        ::fixy::FixedArray<TensorMeta, kHeavyInputs + 1> metas{};
+        uint16_t n_metas = kHeavyInputs + 1;
+    };
 
     // The op of a heavy forward at the position.  Its output has an address of its own.  The
-    // ops of a block read the outputs of the block before it, each output one time, in the
-    // order of the multiples of 5.  The ops of the first block read one outside tensor, whose
-    // address is past each output.
-    [[nodiscard]] static OpData make_heavy_op_(std::size_t position) noexcept {
+    // ops of a block read the outputs of the block before it, each output eight times, in a
+    // mixed order.  The ops of the first block read one outside tensor, whose address is past
+    // each output.
+    [[nodiscard]] static HeavyOp make_heavy_op_(std::size_t position) noexcept {
         constexpr uint32_t kOutside = 100;
         const uint32_t op = ::fixy::narrow<uint32_t>(position).expect("a heavy forward has kHeavyOps ops");
-        const uint32_t source = op < kBlockOps ? 0 : (op / kBlockOps - 1) * kBlockOps + op * 5 % kBlockOps;
-        OpData heavy = make_op(0, kFusedOp + 1);
-        heavy.metas = ::fixy::FixedArray<TensorMeta, 2>{make_meta(fake_ptr(op < kBlockOps ? kOutside : 0, source)),
-                                                        make_meta(fake_ptr(0, op))};
+        HeavyOp heavy{.entry = make_op(0, kFusedOp + 1).entry};
+        heavy.entry.num_inputs = kHeavyInputs;
+        for (const auto place : heavy.metas.indices()) {
+            const uint32_t input = ::fixy::narrow<uint32_t>(place.raw()).expect("an op has nine records");
+            if (input == kHeavyInputs) {
+                heavy.metas.set(place, make_meta(fake_ptr(0, op)));
+            } else if (op < kBlockOps) {
+                heavy.metas.set(place, make_meta(fake_ptr(kOutside, 0)));
+            } else {
+                const uint32_t block = (op / kBlockOps - 1) * kBlockOps;
+                heavy.metas.set(place, make_meta(fake_ptr(0, block + (op * 5 + input * 127) % kBlockOps)));
+            }
+        }
         return heavy;
     }
 
@@ -483,7 +501,7 @@ private:
 
     void record_heavy_forward_() {
         enter_forward(kHeavyModel);
-        for (OpData const& heavy : heavy_ops_.view())
+        for (HeavyOp const& heavy : heavy_ops_.view())
             CRUCIBLE_FATAL_INVARIANT(record_op(heavy) && "the trace ring has room for each op");
         CRUCIBLE_FATAL_INVARIANT(end_forward(kHeavyModel));
         ++heavy_forwards_;
@@ -495,7 +513,7 @@ private:
     }
 
     Vigil vigil_;
-    ::fixy::HeapArray<OpData> const heavy_ops_;
+    ::fixy::HeapArray<HeavyOp> const heavy_ops_;
     OpData const tailed_ = make_tailed_op(0, kFusedOp, fused_of(0));
     OpData const plain_ = make_tailed_op(0, kFusedOp + 1, fused_of(0));
     OpData const bare_ = make_bare_op_();
@@ -548,10 +566,10 @@ void test_steps_with_more_tails_than_the_ring_give_a_region() {
 // wakes the drain here, and a refused op publishes nothing.  So a wake that the refused op
 // paid is the ask.  The op with no tail moves the stream past the last gap.  In the pause, the
 // drain takes that op and parks for the next one.  A drain that runs late gets a new try, and
-// a plan that ended gets a new round.
+// a graph that ended gets a new round.
 //
 // The ring is still full after the ask.  Two short forwards then lose the same op, so their
-// recorded ops are equal, and the detector takes no iteration from them.  When the plan ends
+// recorded ops are equal, and the detector takes no iteration from them.  When the graph ends
 // before them, the two are whole, and the second one is an iteration.
 void test_a_refused_tail_counts_and_asks_the_drain_stage() {
     constexpr auto kNondet = ::foundation::effects::testing::test().nondet;
