@@ -240,11 +240,9 @@ struct {
 } reclaim_ts SEC(".maps");
 
 /*
- * Two concurrent requests collide here only when they target the same device
- * and the same sector with the same length. Keying by the request pointer
- * would be exact, but the tracepoint exposes only the decoded fields, not the
- * pointer. LRU_HASH bounds the memory even when a driver path completes a
- * request without firing the done tracepoint.
+ * The key is the pointer of the request, which one request holds at a time.
+ * LRU_HASH bounds the memory even when a driver path completes a request without
+ * firing the done tracepoint. The next start of that request writes a new time.
  */
 struct {
     __uint(type, BPF_MAP_TYPE_LRU_HASH);
@@ -335,15 +333,6 @@ static __always_inline void note_map_full(void) { counter_add(MAP_FULL_DROPS, 1)
  * load time.
  */
 
-/* vmscan/mm_vmscan_direct_reclaim_end */
-struct sense_reclaim_end_ctx {
-    __u16 common_type;
-    __u8 common_flags;
-    __u8 common_preempt_count;
-    __s32 common_pid;
-    unsigned long nr_reclaimed; /* offset 8 */
-};
-
 /* vmscan/mm_vmscan_write_folio */
 struct sense_write_folio_ctx {
     __u16 common_type;
@@ -352,48 +341,6 @@ struct sense_write_folio_ctx {
     __s32 common_pid;
     unsigned long pfn; /* offset 8 */
     __s32 reclaim_flags; /* offset 16 */
-};
-
-/* huge_memory/mm_collapse_huge_page */
-struct sense_thp_collapse_ctx {
-    __u16 common_type;
-    __u8 common_flags;
-    __u8 common_preempt_count;
-    __s32 common_pid;
-    __u64 mm; /* offset 8: struct mm_struct* */
-    __s32 isolated; /* offset 16 */
-    __s32 status; /* offset 20: 1=succeeded */
-};
-
-/* migrate/mm_migrate_pages */
-struct sense_migrate_pages_ctx {
-    __u16 common_type;
-    __u8 common_flags;
-    __u8 common_preempt_count;
-    __s32 common_pid;
-    unsigned long succeeded; /* offset 8 */
-    unsigned long failed; /* offset 16 */
-    unsigned long thp_succeeded; /* offset 24 */
-    unsigned long thp_failed; /* offset 32 */
-    unsigned long thp_split; /* offset 40 */
-    unsigned long large_folio_split; /* offset 48 */
-    __u32 mode; /* offset 56 */
-    __s32 reason; /* offset 60: 5=numa_misplaced */
-};
-
-/* compaction/mm_compaction_end */
-struct sense_compaction_end_ctx {
-    __u16 common_type;
-    __u8 common_flags;
-    __u8 common_preempt_count;
-    __s32 common_pid;
-    unsigned long zone_start; /* offset 8 */
-    unsigned long migrate_pfn; /* offset 16 */
-    unsigned long free_pfn; /* offset 24 */
-    unsigned long zone_end; /* offset 32 */
-    __u8 sync; /* offset 40 */
-    __u8 __pad[3];
-    __s32 status; /* offset 44 */
 };
 
 /* kmem/mm_page_alloc_extfrag */
@@ -408,168 +355,6 @@ struct sense_extfrag_ctx {
     __s32 alloc_migratetype; /* offset 24 */
     __s32 fallback_migratetype; /* offset 28 */
     __s32 change_ownership; /* offset 32 */
-};
-
-/* block/block_io_start, block/block_io_done */
-struct sense_block_io_ctx {
-    __u16 common_type;
-    __u8 common_flags;
-    __u8 common_preempt_count;
-    __s32 common_pid;
-    __u32 dev; /* offset 8 */
-    __u32 __pad;
-    __u64 sector; /* offset 16 */
-    __u32 nr_sector; /* offset 24 */
-    __u32 bytes; /* offset 28 */
-    __u16 ioprio; /* offset 32 */
-    char rwbs[10]; /* offset 34 */
-    char comm[16]; /* offset 44 */
-};
-
-/* block/block_unplug */
-struct sense_block_unplug_ctx {
-    __u16 common_type;
-    __u8 common_flags;
-    __u8 common_preempt_count;
-    __s32 common_pid;
-    __s32 nr_rq; /* offset 8 */
-};
-
-/* filemap/mm_filemap_add_to_page_cache */
-struct sense_filemap_add_ctx {
-    __u16 common_type;
-    __u8 common_flags;
-    __u8 common_preempt_count;
-    __s32 common_pid;
-    unsigned long pfn; /* offset 8 */
-    unsigned long i_ino; /* offset 16 */
-    unsigned long index; /* offset 24 */
-    __u32 s_dev; /* offset 32 */
-    __u8 order; /* offset 36 */
-};
-
-/* iomap/iomap_readahead */
-struct sense_readahead_ctx {
-    __u16 common_type;
-    __u8 common_flags;
-    __u8 common_preempt_count;
-    __s32 common_pid;
-    __u32 dev; /* offset 8 */
-    __u32 __pad;
-    __u64 ino; /* offset 16 */
-    __s32 nr_pages; /* offset 24 */
-};
-
-/* writeback/balance_dirty_pages (only the fields we need) */
-struct sense_dirty_pages_ctx {
-    __u16 common_type;
-    __u8 common_flags;
-    __u8 common_preempt_count;
-    __s32 common_pid;
-    char bdi[32]; /* offset 8 */
-    unsigned long limit; /* offset 40 */
-    unsigned long setpoint; /* offset 48 */
-    unsigned long dirty; /* offset 56 */
-    unsigned long wb_setpoint; /* offset 64 */
-    unsigned long wb_dirty; /* offset 72 */
-    unsigned long dirty_ratelimit; /* offset 80 */
-    unsigned long task_ratelimit; /* offset 88 */
-    __u32 dirtied; /* offset 96 */
-    __u32 dirtied_pause; /* offset 100 */
-    unsigned long paused; /* offset 104 */
-    __s64 pause; /* offset 112: jiffies, >0 = throttled */
-};
-
-/* tcp/tcp_probe (only the fields we need) */
-struct sense_tcp_probe_ctx {
-    __u16 common_type;
-    __u8 common_flags;
-    __u8 common_preempt_count;
-    __s32 common_pid;
-    __u8 saddr[28]; /* offset 8 */
-    __u8 daddr[28]; /* offset 36 */
-    __u16 sport; /* offset 64 */
-    __u16 dport; /* offset 66 */
-    __u16 family; /* offset 68 */
-    __u32 mark; /* offset 72 */
-    __u16 data_len; /* offset 76 */
-    __u16 __pad;
-    __u32 snd_nxt; /* offset 80 */
-    __u32 snd_una; /* offset 84 */
-    __u32 snd_cwnd; /* offset 88 */
-    __u32 ssthresh; /* offset 92 */
-    __u32 snd_wnd; /* offset 96 */
-    __u32 srtt; /* offset 100 */
-    __u32 rcv_wnd; /* offset 104 */
-};
-
-/* tcp/tcp_cong_state_set */
-struct sense_cong_state_ctx {
-    __u16 common_type;
-    __u8 common_flags;
-    __u8 common_preempt_count;
-    __s32 common_pid;
-    __u64 skaddr; /* offset 8 */
-    __u16 sport; /* offset 16 */
-    __u16 dport; /* offset 18 */
-    __u16 family; /* offset 20 */
-    __u8 saddr[4]; /* offset 22 */
-    __u8 daddr[4]; /* offset 26 */
-    __u8 saddr_v6[16]; /* offset 30 */
-    __u8 daddr_v6[16]; /* offset 46 */
-    __u8 cong_state; /* offset 62 */
-};
-
-/* signal/signal_generate */
-struct sense_signal_ctx {
-    __u16 common_type;
-    __u8 common_flags;
-    __u8 common_preempt_count;
-    __s32 common_pid;
-    __s32 sig; /* offset 8 */
-    __s32 err; /* offset 12 */
-    __s32 code; /* offset 16 */
-    char comm[16]; /* offset 20 */
-    __s32 pid; /* offset 36: target PID */
-    __s32 group; /* offset 40 */
-    __s32 result; /* offset 44 */
-};
-
-/* oom/mark_victim */
-struct sense_oom_victim_ctx {
-    __u16 common_type;
-    __u8 common_flags;
-    __u8 common_preempt_count;
-    __s32 common_pid;
-    __s32 pid; /* offset 8 */
-};
-
-/* oom/reclaim_retry_zone */
-struct sense_reclaim_retry_ctx {
-    __u16 common_type;
-    __u8 common_flags;
-    __u8 common_preempt_count;
-    __s32 common_pid;
-    __s32 node; /* offset 8 */
-    __s32 zone_idx; /* offset 12 */
-    __s32 order; /* offset 16 */
-    __u32 __pad;
-    unsigned long reclaimable; /* offset 24 */
-    unsigned long available; /* offset 32 */
-    unsigned long min_wmark; /* offset 40 */
-    __s32 no_progress_loops; /* offset 48 */
-};
-
-/* thermal/thermal_zone_trip */
-struct sense_thermal_trip_ctx {
-    __u16 common_type;
-    __u8 common_flags;
-    __u8 common_preempt_count;
-    __s32 common_pid;
-    __u32 __data_loc_name; /* offset 8 */
-    __s32 id; /* offset 12 */
-    __s32 trip; /* offset 16 */
-    __u32 trip_type; /* offset 20: 0=ACTIVE,1=PASSIVE,2=HOT,3=CRITICAL */
 };
 
 static __always_inline __u32 tcp_state_to_idx(int state) {
@@ -588,17 +373,29 @@ static __always_inline __u32 tcp_state_to_idx(int state) {
 }
 
 /*
- * Folding the length in as well as the device and sector separates two
- * requests that share a start sector but differ in size. The result is not
- * collision free.
+ * The programs of this file with the section tp_btf are raw tracepoints. The
+ * context is the array of the arguments of the tracepoint, and each comment names
+ * the slots that the program reads. A slot of a type of 32 bits or less gets a cast
+ * to that type.
+ *
+ * The end of a tracepoint program waits for the kernel one time for each program,
+ * and the end of a raw one does not. So the hub ends faster. The kernel also skips
+ * a tracepoint program while any other BPF program runs on the CPU, and a raw one
+ * only while the same program runs there. So a raw program misses fewer events.
+ *
+ * Three events keep the program of a tracepoint record. rss_stat needs a sum over
+ * the CPUs, mm_page_alloc_extfrag the type of the block of a page, and
+ * mm_vmscan_write_folio a page flag whose number the kernel chooses. The record
+ * holds each of them, and a raw program cannot read them with a relocated load.
  */
-static __always_inline __u64 bio_key(__u32 dev, __u64 sector, __u32 bytes) {
-    return (sector << 20) ^ ((__u64)dev << 52) ^ (__u64)bytes;
-}
 
-SEC("tracepoint/sock/inet_sock_set_state")
-int sense_tcp_state(struct trace_event_raw_inet_sock_set_state* ctx) {
-    if (ctx->protocol != IPPROTO_TCP) return 0;
+/* Slot 0 is the socket, slot 1 the old state and slot 2 the new one. */
+SEC("tp_btf/inet_sock_set_state")
+int sense_tcp_state(__u64* ctx) {
+    struct sock* sk = (struct sock*)ctx[0];
+    int oldstate = (int)ctx[1];
+    int newstate = (int)ctx[2];
+    if (TRUSTED_READ(sk, sk_protocol) != IPPROTO_TCP) return 0;
 
     __u32 tgid = bpf_get_current_pid_tgid() >> 32;
     /* A tgid of 0 is allowed through because a TCP state change can fire from
@@ -607,8 +404,8 @@ int sense_tcp_state(struct trace_event_raw_inet_sock_set_state* ctx) {
     if (target_tgid == 0) return 0;
     if (tgid != target_tgid && tgid != 0) return 0;
 
-    if (ctx->oldstate != TCP_CLOSE) counter_sub_sat(tcp_state_to_idx(ctx->oldstate), 1);
-    if (ctx->newstate != TCP_CLOSE) counter_add(tcp_state_to_idx(ctx->newstate), 1);
+    if (oldstate != TCP_CLOSE) counter_sub_sat(tcp_state_to_idx(oldstate), 1);
+    if (newstate != TCP_CLOSE) counter_add(tcp_state_to_idx(newstate), 1);
 
     return 0;
 }
@@ -770,17 +567,6 @@ int sense_munmap_enter(struct trace_event_raw_sys_enter* ctx) {
     return 0;
 }
 
-/* exceptions/page_fault_user */
-struct trace_event_raw_page_fault_user {
-    unsigned short common_type;
-    unsigned char common_flags;
-    unsigned char common_preempt_count;
-    int common_pid;
-    unsigned long address;
-    unsigned long ip;
-    unsigned long error_code;
-};
-
 /*
  * Every user fault counts as minor. Bit 0 of the x86 error code says whether
  * the page table entry was present, which separates a copy-on-write or
@@ -788,8 +574,8 @@ struct trace_event_raw_page_fault_user {
  * question as whether the fault needed backing store. MEM_PAGE_FAULTS_MAJ
  * stays at zero.
  */
-SEC("tracepoint/exceptions/page_fault_user")
-int sense_page_fault(struct trace_event_raw_page_fault_user* ctx) {
+SEC("tp_btf/page_fault_user")
+int sense_page_fault(__u64* ctx) {
     if (!is_target()) return 0;
     counter_add(MEM_PAGE_FAULTS_MIN, 1);
     return 0;
@@ -834,10 +620,8 @@ int sense_rss_stat(struct trace_event_raw_rss_stat* ctx) {
     return 0;
 }
 
-/* The parameter is void* on purpose. This is not a syscall tracepoint, so a
- * syscall context type would name fields that are not there. */
-SEC("tracepoint/vmscan/mm_vmscan_direct_reclaim_begin")
-int sense_reclaim_begin(void* ctx) {
+SEC("tp_btf/mm_vmscan_direct_reclaim_begin")
+int sense_reclaim_begin(__u64* ctx) {
     if (!is_target()) return 0;
     __u32 tid = get_tid();
     __u64 ts = bpf_ktime_get_ns();
@@ -846,8 +630,8 @@ int sense_reclaim_begin(void* ctx) {
     return 0;
 }
 
-SEC("tracepoint/vmscan/mm_vmscan_direct_reclaim_end")
-int sense_reclaim_end(struct sense_reclaim_end_ctx* ctx) {
+SEC("tp_btf/mm_vmscan_direct_reclaim_end")
+int sense_reclaim_end(__u64* ctx) {
     if (!is_target()) return 0;
     __u64 now = bpf_ktime_get_ns();
     __u32 tid = get_tid();
@@ -868,27 +652,28 @@ int sense_write_folio(struct sense_write_folio_ctx* ctx) {
     return 0;
 }
 
-SEC("tracepoint/huge_memory/mm_collapse_huge_page")
-int sense_thp_collapse(struct sense_thp_collapse_ctx* ctx) {
-    /* status 1 is success */
-    if (ctx->status == 1)
+/* Slot 2 is the status, and 1 is success. */
+SEC("tp_btf/mm_collapse_huge_page")
+int sense_thp_collapse(__u64* ctx) {
+    if ((int)ctx[2] == 1)
         counter_add(THP_COLLAPSE_OK, 1);
     else
         counter_add(THP_COLLAPSE_FAIL, 1);
     return 0;
 }
 
-SEC("tracepoint/migrate/mm_migrate_pages")
-int sense_migrate_pages(struct sense_migrate_pages_ctx* ctx) {
-    /* reason 5 is numa_misplaced */
-    if (ctx->reason == 5) counter_add(NUMA_MIGRATE_PAGES, ctx->succeeded + ctx->thp_succeeded);
+/* Slot 0 is the count of the pages that moved, slot 2 the one of the huge pages
+ * that moved and slot 7 the reason. The reason 5 is numa_misplaced. */
+SEC("tp_btf/mm_migrate_pages")
+int sense_migrate_pages(__u64* ctx) {
+    if ((int)ctx[7] == 5) counter_add(NUMA_MIGRATE_PAGES, ctx[0] + ctx[2]);
     return 0;
 }
 
-SEC("tracepoint/compaction/mm_compaction_end")
-int sense_compaction_end(struct sense_compaction_end_ctx* ctx) {
-    /* sync == true means synchronous compaction (blocking the thread) */
-    if (ctx->sync) counter_add(COMPACTION_STALLS, 1);
+/* Slot 3 is true for a synchronous compaction, which blocks the thread. */
+SEC("tp_btf/mm_compaction_end")
+int sense_compaction_end(__u64* ctx) {
+    if ((__u8)ctx[3] != 0) counter_add(COMPACTION_STALLS, 1);
     return 0;
 }
 
@@ -897,17 +682,6 @@ int sense_extfrag(struct sense_extfrag_ctx* ctx) {
     if (ctx->change_ownership) counter_add(EXTFRAG_EVENTS, 1);
     return 0;
 }
-
-/*
- * The programs of the scheduler, of the locks and of the softirqs are raw
- * tracepoints (tp_btf). The context is the array of the arguments of the
- * tracepoint, and each comment names the slots that the program reads.
- *
- * The end of a tracepoint program waits for the kernel one time for each program,
- * and the end of a raw one does not. So the hub ends faster. The kernel also skips
- * a tracepoint program while any other BPF program runs on the CPU, and a raw one
- * only while the same program runs there. So a raw program misses fewer events.
- */
 
 /* The entry of task in our_tids, or NULL. The process comes first, because a task
  * of another process then costs one load and no lookup. The result is the entry
@@ -1132,18 +906,23 @@ int sense_clone3_exit(struct trace_event_raw_sys_exit* ctx) {
     return 0;
 }
 
-SEC("tracepoint/block/block_io_start")
-int sense_block_io_start(struct sense_block_io_ctx* ctx) {
+/* Slot 0 is the request. The low 8 bits of its flags hold the operation, and each
+ * other operation than a read and a write moves no data of a file. */
+SEC("tp_btf/block_io_start")
+int sense_block_io_start(__u64* ctx) {
     if (!is_target()) return 0;
 
-    if (ctx->rwbs[0] == 'R')
-        counter_add(DISK_READ_BYTES, (__u64)ctx->bytes);
-    else if (ctx->rwbs[0] == 'W')
-        counter_add(DISK_WRITE_BYTES, (__u64)ctx->bytes);
+    struct request* request = (struct request*)ctx[0];
+    __u32 operation = (__u32)TRUSTED_READ(request, cmd_flags) & 0xFF;
+    __u64 bytes = TRUSTED_READ(request, __data_len);
+    if (operation == REQ_OP_READ)
+        counter_add(DISK_READ_BYTES, bytes);
+    else if (operation == REQ_OP_WRITE)
+        counter_add(DISK_WRITE_BYTES, bytes);
 
     counter_add(DISK_IO_COUNT, 1);
 
-    __u64 key = bio_key(ctx->dev, ctx->sector, ctx->bytes);
+    __u64 key = ctx[0];
     __u64 ts = bpf_ktime_get_ns();
     /* The map evicts under pressure rather than failing, so a non-zero return
      * here means a malformed key rather than a full map. */
@@ -1152,81 +931,81 @@ int sense_block_io_start(struct sense_block_io_ctx* ctx) {
     return 0;
 }
 
-SEC("tracepoint/block/block_io_done")
-int sense_block_io_done(struct sense_block_io_ctx* ctx) {
-    __u64 now = bpf_ktime_get_ns();
-    __u64 key = bio_key(ctx->dev, ctx->sector, ctx->bytes);
+/* Slot 0 is the request, which any CPU and any task can complete. */
+SEC("tp_btf/block_io_done")
+int sense_block_io_done(__u64* ctx) {
+    __u64 key = ctx[0];
     __u64* start = bpf_map_lookup_elem(&bio_ts, &key);
-    if (start && *start > 0) {
-        __u64 elapsed = now - *start;
-        counter_add(DISK_IO_LATENCY_NS, elapsed);
-    }
+    if (!start) return 0;
+    counter_add(DISK_IO_LATENCY_NS, bpf_ktime_get_ns() - *start);
     bpf_map_delete_elem(&bio_ts, &key);
     return 0;
 }
 
-SEC("tracepoint/block/block_unplug")
-int sense_block_unplug(struct sense_block_unplug_ctx* ctx) {
+SEC("tp_btf/block_unplug")
+int sense_block_unplug(__u64* ctx) {
     if (!is_target()) return 0;
     counter_add(IO_UNPLUG_COUNT, 1);
     return 0;
 }
 
-SEC("tracepoint/filemap/mm_filemap_add_to_page_cache")
-int sense_page_cache_add(struct sense_filemap_add_ctx* ctx) {
+SEC("tp_btf/mm_filemap_add_to_page_cache")
+int sense_page_cache_add(__u64* ctx) {
     if (!is_target()) return 0;
     counter_add(PAGE_CACHE_MISSES, 1);
     return 0;
 }
 
-SEC("tracepoint/iomap/iomap_readahead")
-int sense_readahead(struct sense_readahead_ctx* ctx) {
+/* Slot 1 is the count of the pages. */
+SEC("tp_btf/iomap_readahead")
+int sense_readahead(__u64* ctx) {
     if (!is_target()) return 0;
-    if (ctx->nr_pages > 0) counter_add(READAHEAD_PAGES, (__u64)ctx->nr_pages);
+    int pages = (int)ctx[1];
+    if (pages > 0) counter_add(READAHEAD_PAGES, (__u64)pages);
     return 0;
 }
 
-SEC("tracepoint/writeback/balance_dirty_pages")
-int sense_dirty_pages(struct sense_dirty_pages_ctx* ctx) {
+/* Slot 6 is the pause of the writer in jiffies. */
+SEC("tp_btf/balance_dirty_pages")
+int sense_dirty_pages(__u64* ctx) {
     if (!is_target()) return 0;
-    if (ctx->pause > 0) counter_add(WRITE_THROTTLE_JIFFIES, (__u64)ctx->pause);
+    long pause = (long)ctx[6];
+    if (pause > 0) counter_add(WRITE_THROTTLE_JIFFIES, (__u64)pause);
     return 0;
 }
 
-/* The parameter is void* on purpose in the handlers below. None of them is a
- * syscall tracepoint, so a syscall context type would name fields that are not
- * there.
- *
- * A retransmit fires in the context of the task that owns the connection, so
+/* A retransmit fires in the context of the task that owns the connection, so
  * the target test is meaningful here. */
-SEC("tracepoint/tcp/tcp_retransmit_skb")
-int sense_tcp_retransmit(void* ctx) {
+SEC("tp_btf/tcp_retransmit_skb")
+int sense_tcp_retransmit(__u64* ctx) {
     if (!is_target()) return 0;
     counter_add(TCP_RETRANSMIT_COUNT, 1);
     return 0;
 }
 
-SEC("tracepoint/tcp/tcp_send_reset")
-int sense_tcp_reset(void* ctx) {
+SEC("tp_btf/tcp_send_reset")
+int sense_tcp_reset(__u64* ctx) {
     counter_add(TCP_RST_SENT, 1);
     return 0;
 }
 
-SEC("tracepoint/sock/inet_sk_error_report")
-int sense_sk_error(void* ctx) {
+SEC("tp_btf/inet_sk_error_report")
+int sense_sk_error(__u64* ctx) {
     if (!is_target()) return 0;
     counter_add(TCP_ERROR_COUNT, 1);
     return 0;
 }
 
-SEC("tracepoint/skb/kfree_skb")
-int sense_skb_drop(void* ctx) {
+SEC("tp_btf/kfree_skb")
+int sense_skb_drop(__u64* ctx) {
     counter_add(SKB_DROP_COUNT, 1);
     return 0;
 }
 
-SEC("tracepoint/tcp/tcp_probe")
-int sense_tcp_probe(struct sense_tcp_probe_ctx* ctx) {
+/* Slot 0 is the socket. The kernel keeps the smoothed round trip in units of an
+ * eighth of a microsecond. */
+SEC("tp_btf/tcp_probe")
+int sense_tcp_probe(__u64* ctx) {
     if (!is_target()) return 0;
 
     /* At most one sample per millisecond per CPU. */
@@ -1236,59 +1015,66 @@ int sense_tcp_probe(struct sense_tcp_probe_ctx* ctx) {
     if (last && (now - *last) < 1000000) return 0;
     bpf_map_update_elem(&tcp_probe_ts, &zero, &now, BPF_ANY);
 
-    if (ctx->srtt > 0) {
-        counter_min_nz(TCP_MIN_SRTT_US, (__u64)ctx->srtt);
-        counter_max(TCP_MAX_SRTT_US, (__u64)ctx->srtt);
+    struct tcp_sock* tcp = bpf_skc_to_tcp_sock((void*)ctx[0]);
+    if (!tcp) return 0;
+    __u32 srtt = TRUSTED_READ(tcp, srtt_us) >> 3;
+    if (srtt > 0) {
+        counter_min_nz(TCP_MIN_SRTT_US, srtt);
+        counter_max(TCP_MAX_SRTT_US, srtt);
     }
-    counter_set(TCP_LAST_CWND, (__u64)ctx->snd_cwnd);
+    counter_set(TCP_LAST_CWND, TRUSTED_READ(tcp, snd_cwnd));
 
     return 0;
 }
 
-SEC("tracepoint/tcp/tcp_cong_state_set")
-int sense_cong_state(struct sense_cong_state_ctx* ctx) {
+/* Slot 1 is the new state of the congestion control. */
+SEC("tp_btf/tcp_cong_state_set")
+int sense_cong_state(__u64* ctx) {
     if (!is_target()) return 0;
-    if (ctx->cong_state == TCP_CA_Loss) counter_add(TCP_CONG_LOSS, 1);
+    if ((__u8)ctx[1] == TCP_CA_Loss) counter_add(TCP_CONG_LOSS, 1);
     return 0;
 }
 
-SEC("tracepoint/signal/signal_generate")
-int sense_signal(struct sense_signal_ctx* ctx) {
-    __u32 target = (__u32)ctx->pid;
-    if (target_tgid != 0 && target != (__s32)target_tgid) return 0;
+/* Slot 0 is the signal and slot 2 the task that gets it. A signal can go to any
+ * thread of the process, so the test is the process of the task. */
+SEC("tp_btf/signal_generate")
+int sense_signal(__u64* ctx) {
+    if (!is_target_task((struct task_struct*)ctx[2])) return 0;
 
-    counter_set(SIGNAL_LAST_SIGNO, (__u64)ctx->sig);
-
-    int sig = ctx->sig;
+    int sig = (int)ctx[0];
+    counter_set(SIGNAL_LAST_SIGNO, (__u64)sig);
     if (sig == SIGSEGV || sig == SIGBUS || sig == SIGKILL || sig == SIGABRT || sig == SIGFPE)
         counter_add(SIGNAL_FATAL_COUNT, 1);
 
     return 0;
 }
 
-SEC("tracepoint/oom/mark_victim")
-int sense_oom_kill(struct sense_oom_victim_ctx* ctx) {
+/* Slot 0 is the task that the kernel ends. It can be any thread of the process that
+ * holds the memory, so the test is the process of the task. */
+SEC("tp_btf/mark_victim")
+int sense_oom_kill(__u64* ctx) {
     counter_add(OOM_KILLS_SYSTEM, 1);
-
-    if (target_tgid != 0 && (__u32)ctx->pid == target_tgid) counter_set(OOM_KILL_US, 1);
-
+    if (is_target_task((struct task_struct*)ctx[0])) counter_set(OOM_KILL_US, 1);
     return 0;
 }
 
-SEC("tracepoint/oom/reclaim_retry_zone")
-int sense_oom_retry(struct sense_reclaim_retry_ctx* ctx) {
-    if (ctx->no_progress_loops > 0) counter_max(RECLAIM_STALL_LOOPS, (__u64)ctx->no_progress_loops);
+/* Slot 5 is the count of the loops with no progress. */
+SEC("tp_btf/reclaim_retry_zone")
+int sense_oom_retry(__u64* ctx) {
+    int loops = (int)ctx[5];
+    if (loops > 0) counter_max(RECLAIM_STALL_LOOPS, (__u64)loops);
     return 0;
 }
 
-SEC("tracepoint/thermal/thermal_zone_trip")
-int sense_thermal_trip(struct sense_thermal_trip_ctx* ctx) {
-    counter_max(THERMAL_MAX_TRIP, (__u64)ctx->trip_type);
+/* Slot 2 is the type of the trip: 0 active, 1 passive, 2 hot and 3 critical. */
+SEC("tp_btf/thermal_zone_trip")
+int sense_thermal_trip(__u64* ctx) {
+    counter_max(THERMAL_MAX_TRIP, (__u32)ctx[2]);
     return 0;
 }
 
-SEC("tracepoint/mce/mce_record")
-int sense_mce(void* ctx) {
+SEC("tp_btf/mce_record")
+int sense_mce(__u64* ctx) {
     counter_add(MCE_COUNT, 1);
     return 0;
 }

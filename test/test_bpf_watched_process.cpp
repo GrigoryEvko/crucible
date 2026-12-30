@@ -31,9 +31,12 @@
 #include <fixy/os/Fs.h>
 #include <fixy/os/Futex.h>
 #include <fixy/os/Process.h>
+#include <fixy/os/SignalTesting.h>
+#include <fixy/os/ThreadTasks.h>
 #include <fixy/os/Time.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/File.h>
+#include <foundation/os/SignalDoor.h>
 
 #include "bpf_embedded_objects.h"
 #include "bpf_object_model.h"
@@ -228,11 +231,28 @@ void burn_cpu_time(std::uint64_t nanoseconds) noexcept {
     while (read_cpu_time() < end) {}
 }
 
-// The scheduler counts of the hub agree with the ones that the kernel keeps for the
-// thread and for the process.  A hub count can hold a few events more, because the reads
-// of the kernel lie inside the reads of the hub.  The time of a child is no time of this
-// process, and its switches and wakeups are none of this thread.
-void test_scheduler_counts_agree_with_the_kernel(perf::LoadFacts const& facts) noexcept {
+// Sends the signal user_one to a worker thread of this process.  The thread blocks the
+// signal first and ends with it, so no action of the signal runs.
+void signal_a_worker_thread() noexcept {
+    namespace os = ::foundation::os;
+    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+    CRUCIBLE_TEST_ASSERT(
+        kTest, ::fixy::thread::run_joined(bg, ::fixy::thread::ThreadOptions{}, []() noexcept {
+                   os::SignalKey const key = ::fixy::signal::mint_test_signal_key(kTest);
+                   CRUCIBLE_TEST_ASSERT(kTest, os::change_signal_mask(key, os::SignalMaskChange::block,
+                                                                      os::SignalMask::of(os::SignalNumber::user_one))
+                                                   .is_ok());
+                   CRUCIBLE_TEST_ASSERT(kTest,
+                                        os::send_signal_to_calling_thread(key, os::SignalNumber::user_one).is_ok());
+               }).is_ok());
+}
+
+// The counts of the hub agree with the ones that the kernel keeps for the thread and for
+// the process.  A hub count can hold a few events more, because the reads of the kernel
+// lie inside the reads of the hub.  The time of a child is no time of this process, and
+// its switches and wakeups are none of this thread.  A signal to any thread of the process
+// is a signal of the process.
+void test_hub_counts_agree_with_the_kernel(perf::LoadFacts const& facts) noexcept {
     constexpr std::uint64_t kBurn = 100000000;
     ::foundation::os::RootSet const roots = ::fixy::fs::mint_root_set(kStartup, ::fixy::fs::RootPlan{});
     perf::LoadSpec const spec{.facade = "the scheduler counts",
@@ -248,6 +268,10 @@ void test_scheduler_counts_agree_with_the_kernel(perf::LoadFacts const& facts) n
     auto const count_of_hub = [&mapped](crucible::perf::Idx counter) noexcept {
         return read_count(mapped, std::size_t{counter} * sizeof(std::uint64_t));
     };
+
+    signal_a_worker_thread();
+    CRUCIBLE_TEST_ASSERT(kTest, count_of_hub(crucible::perf::SIGNAL_LAST_SIGNO)
+                                    == std::to_underlying(::foundation::os::SignalNumber::user_one));
 
     std::uint64_t const hub_switches = count_of_hub(crucible::perf::SCHED_CTX_VOL);
     std::uint64_t const hub_wakeups = count_of_hub(crucible::perf::WAKEUPS_RECEIVED);
@@ -300,7 +324,7 @@ int main() {
             test_counts_its_process(row, bytes, facts);
         });
         CRUCIBLE_TEST_ASSERT(kTest, watching == kCounts.size());
-        test_scheduler_counts_agree_with_the_kernel(facts);
+        test_hub_counts_agree_with_the_kernel(facts);
     });
     ::fixy::check::pass(kTest, "test_bpf_watched_process: all PASSED\n");
     return 0;

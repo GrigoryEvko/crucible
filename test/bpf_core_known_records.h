@@ -69,22 +69,17 @@ namespace crucible::test {
     field("pid", signed32, 12);
     structure("task_struct", 1);
     records.member(0, identity, 100 * 8);
-    structure("trace_event_raw_inet_sock_set_state", 3);
-    field("protocol", unsigned32, 36);
-    field("newstate", signed32, 40);
-    field("oldstate", signed32, 44);
     structure("trace_event_raw_rss_stat", 2);
     field("member", signed32, 20);
     field("size", signed64, 32);
-    structure("trace_event_raw_sched_migrate_task", 1);
-    field("pid", signed32, 52);
-    structure("trace_event_raw_sched_stat_runtime", 1);
-    field("runtime", unsigned32, 28);
-    structure("trace_event_raw_sched_stat_template", 2);
-    field("pid", signed32, 60);
-    field("delay", unsigned64, 72);
-    structure("trace_event_raw_softirq", 1);
-    field("vec", unsigned32, 12);
+    structure("sock", 1);
+    field("sk_protocol", unsigned32, 36);
+    structure("request", 2);
+    field("cmd_flags", unsigned32, 28);
+    field("__data_len", unsigned64, 48);
+    structure("tcp_sock", 2);
+    field("srtt_us", unsigned32, 60);
+    field("snd_cwnd", unsigned32, 76);
     structure("kvm_steal_time", 2);
     field("steal", unsigned64, 8);
     field("version", unsigned32, 20);
@@ -109,7 +104,7 @@ inline constexpr std::uint8_t kImmediate64 = 0x18;
 
 // One row for each field and each opcode that the objects hold.  The two rows
 // with two opcodes are the unsigned fields of another size.
-inline constexpr ::fixy::FixedArray<KnownAnswer, 23> kKnownAnswers{
+inline constexpr ::fixy::FixedArray<KnownAnswer, 22> kKnownAnswers{
     KnownAnswer{"trace_event_raw_sys_enter.id", kLoad32, kLoad32, 24},
     KnownAnswer{"trace_event_raw_sys_enter.args[0]", kLoad32, kLoad32, 40},
     KnownAnswer{"trace_event_raw_sys_enter.args[0]", kLoad64, kLoad64, 40},
@@ -121,16 +116,15 @@ inline constexpr ::fixy::FixedArray<KnownAnswer, 23> kKnownAnswers{
     KnownAnswer{"trace_event_raw_sched_switch.prev_state", kLoad64, kLoad64, 64},
     KnownAnswer{"task_struct.pid", kImmediate64, kImmediate64, 112},
     KnownAnswer{"task_struct.tgid", kImmediate64, kImmediate64, 104},
-    KnownAnswer{"trace_event_raw_inet_sock_set_state.protocol", kLoad16, kLoad32, 36},
-    KnownAnswer{"trace_event_raw_inet_sock_set_state.oldstate", kLoad32, kLoad32, 44},
-    KnownAnswer{"trace_event_raw_inet_sock_set_state.newstate", kLoad32, kLoad32, 40},
+    KnownAnswer{"task_struct.pid", kLoad32, kLoad32, 112},
+    KnownAnswer{"task_struct.tgid", kLoad32, kLoad32, 104},
     KnownAnswer{"trace_event_raw_rss_stat.member", kImmediate64, kImmediate64, 20},
     KnownAnswer{"trace_event_raw_rss_stat.size", kImmediate64, kImmediate64, 32},
-    KnownAnswer{"trace_event_raw_sched_migrate_task.pid", kLoad32, kLoad32, 52},
-    KnownAnswer{"trace_event_raw_sched_stat_runtime.runtime", kLoad64, kLoad32, 28},
-    KnownAnswer{"trace_event_raw_sched_stat_template.pid", kImmediate64, kImmediate64, 60},
-    KnownAnswer{"trace_event_raw_sched_stat_template.delay", kImmediate64, kImmediate64, 72},
-    KnownAnswer{"trace_event_raw_softirq.vec", kImmediate64, kImmediate64, 12},
+    KnownAnswer{"sock.sk_protocol", kLoad16, kLoad32, 36},
+    KnownAnswer{"request.cmd_flags", kLoad32, kLoad32, 28},
+    KnownAnswer{"request.__data_len", kLoad32, kLoad64, 48},
+    KnownAnswer{"tcp_sock.srtt_us", kLoad32, kLoad32, 60},
+    KnownAnswer{"tcp_sock.snd_cwnd", kLoad32, kLoad32, 76},
     KnownAnswer{"kvm_steal_time.version", kImmediate64, kImmediate64, 20},
     KnownAnswer{"kvm_steal_time.steal", kImmediate64, kImmediate64, 8}};
 

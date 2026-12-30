@@ -195,10 +195,11 @@ void prepare_object(::fixy::TextView name, perf::ObjectBytes bytes, btf::TargetR
     counts.lines += lines;
 }
 
-// The tracing programs of the embedded objects: 13 of the sense hub, one of
+// The tracing programs of the embedded objects: the ones of the sense hub, one of
 // sched_tp_btf and two of syscall_tp_btf.  The fixed records hold no raw tracepoint, so
 // each of them is refused.
-constexpr std::size_t kTracingPrograms = 13 + 1 + 2;
+constexpr std::size_t kTracingProgramsOfTheHub = 37;
+constexpr std::size_t kTracingPrograms = kTracingProgramsOfTheHub + 1 + 2;
 
 // Each program has a prepared form, or the refusal of the part that the fixed
 // records lack.
@@ -243,7 +244,7 @@ void test_leaves_out_only_the_absent_events() {
         CRUCIBLE_TEST_ASSERT(kTest, perf::has_event(program, kernel) == is_present);
         left_out += is_present ? 0U : 1U;
     }
-    CRUCIBLE_TEST_ASSERT(kTest, left_out == 12);
+    CRUCIBLE_TEST_ASSERT(kTest, left_out == kTracingProgramsOfTheHub - 1);
     ::fixy::check::pass(kTest, "  test_leaves_out_only_the_absent_events: PASSED\n");
 }
 
