@@ -2,6 +2,7 @@
 
 #include <foundation/alloc/Demand.h>
 
+#include <foundation/alloc/Layout.h>
 #include <foundation/alloc/PageOwners.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Choice.h>
@@ -16,6 +17,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 
 namespace foundation::alloc {
 
@@ -86,6 +88,13 @@ struct Small final {
 
 constexpr MemoryBound heap_of(std::size_t bytes) noexcept { return MemoryBound{.heap = core::ByteCount{bytes}}; }
 
+using detail::WalkGap;
+// True when the walk has no number for a T, for the reason gap.
+template <class T>
+consteval bool has_gap(WalkGap gap) {
+    return !HasMemoryBound<T> && memory_answer_v<T>.gap == gap;
+}
+
 }  // namespace demand_check
 
 using namespace demand_check;
@@ -100,7 +109,7 @@ static_assert(most_memory_of<Constant>() == heap_of(896 + 4096));
 // A count of the run time has a bound only from the class that states the most rows, and
 // the answer names the class with no bound.
 static_assert(!HasMemoryBound<Counted> && !HasMemoryBound<core::HeapArray<std::uint64_t>>);
-static_assert(memory_answer_v<Counted>.unbounded != std::meta::info{});
+static_assert(has_gap<Counted>(WalkGap::no_rows) && memory_answer_v<Counted>.culprit != std::meta::info{});
 static_assert(most_memory_of<Bounded>() == heap_of(4096));
 static_assert(most_memory_of<Nested>() == heap_of(4096 + 128));
 static_assert(most_memory_of<Deep>() == heap_of(32 + 4 * 896));
@@ -112,18 +121,136 @@ static_assert(most_memory_of<core::OneOf<core::Box<Inner>, Bounded>>() == heap_o
 static_assert(!HasMemoryBound<core::Option<Counted>>);
 
 // A class that hides its release has no bound, until it states one.
-static_assert(!HasMemoryBound<Hiding> && !HasMemoryBound<core::Option<Hiding>> && HasMemoryBound<Stating>);
-static_assert(!HasMemoryBound<HidingBesideAnOwner> && most_memory_of<EndingItsParts>() == heap_of(896));
-static_assert(!HasMemoryBound<Growing> && !HasMemoryBound<Small>);
+static_assert(has_gap<Hiding>(WalkGap::hidden_release) && !HasMemoryBound<core::Option<Hiding>>);
+static_assert(HasMemoryBound<Stating>);
+static_assert(has_gap<HidingBesideAnOwner>(WalkGap::hidden_release)
+              && most_memory_of<EndingItsParts>() == heap_of(896));
+static_assert(has_gap<Growing>(WalkGap::no_slots) && has_gap<Small>(WalkGap::no_slots));
 // A list ends its elements in a body, and each element counts.
 static_assert(most_memory_of<core::FixedList<core::Box<Inner>, 4>>() == heap_of(4 * 896));
+
+// A statement whose form is wrong has no number, and no count of a class around it takes its place.
+namespace demand_check {
+struct PlainRows final {
+    static constexpr std::size_t most_rows = 100000;
+    core::HeapArray<std::uint64_t> values;
+};
+class PrivateRows final {
+    static constexpr core::ElementCount most_rows{std::size_t{100000}};
+    core::HeapArray<std::uint64_t> values_;
+
+public:
+    explicit PrivateRows(core::HeapArray<std::uint64_t> values) noexcept
+        : values_{static_cast<decltype(values)&&>(values)} {}
+};
+struct ZeroRows final {
+    static constexpr core::ElementCount most_rows{std::size_t{0}};
+    core::HeapArray<std::uint64_t> values;
+};
+struct WrongMemory final {
+    core::Box<Inner> one;
+    [[nodiscard]] static consteval std::size_t most_memory() noexcept { return 64; }
+};
+struct WrongHeapBytes final {
+    core::Box<Inner> one;
+    [[nodiscard]] static consteval std::size_t most_heap_bytes(core::ElementCount rows) noexcept { return rows.raw(); }
+};
+template <class T>
+struct Around16 final {
+    static constexpr core::ElementCount most_rows{std::size_t{16}};
+    T held;
+};
+// Parts in words that forget their loss, or that state no place.
+struct NoLossStated final {
+    using value_type = core::Box<Inner>;
+    [[nodiscard]] static consteval PlaceFacts place_facts() noexcept {
+        return PlaceFacts{.places = core::ElementCount{std::size_t{64}}};
+    }
+    core::FixedArray<std::uint64_t, 64> words{};
+};
+struct NoPlaces final {
+    using value_type = core::Box<Inner>;
+    [[nodiscard]] static consteval PlaceFacts place_facts() noexcept {
+        return PlaceFacts{.when_full = FullAnswer::grows};
+    }
+    core::FixedArray<std::uint64_t, 64> words{};
+};
+}  // namespace demand_check
+static_assert(has_gap<PlainRows>(WalkGap::wrong_rows) && has_gap<Around16<PlainRows>>(WalkGap::wrong_rows));
+static_assert(has_gap<Around16<PrivateRows>>(WalkGap::wrong_rows) && has_gap<ZeroRows>(WalkGap::zero_rows));
+static_assert(has_gap<WrongMemory>(WalkGap::wrong_memory) && has_gap<WrongHeapBytes>(WalkGap::wrong_heap_bytes));
+static_assert(has_gap<NoLossStated>(WalkGap::wrong_places) && has_gap<NoPlaces>(WalkGap::wrong_places));
+
+// No derived class inherits a statement.  The base keeps its number, and the walk reads the rest.
+namespace demand_check {
+struct Frame {
+    core::HeapArray<std::uint64_t> values;
+    [[nodiscard]] static consteval MemoryBound most_memory() noexcept { return heap_of(4096); }
+};
+struct PictureFrame final : Frame {
+    core::Box<Inner> picture;
+};
+struct RowsBase {
+    static constexpr core::ElementCount most_rows{std::size_t{4}};
+    core::HeapArray<std::uint64_t> values;
+};
+struct MoreRows final : RowsBase {
+    core::HeapArray<std::uint64_t> more;
+};
+}  // namespace demand_check
+static_assert(most_memory_of<PictureFrame>() == heap_of(4096 + 896));
+static_assert(most_memory_of<RowsBase>() == heap_of(32) && has_gap<MoreRows>(WalkGap::no_rows));
+
+// The bytes of a block do not wrap: a count past the largest layout has no number.
+namespace demand_check {
+struct Wide final {
+    core::FixedArray<std::uint64_t, 6> words{};
+};
+template <class T, std::size_t Rows>
+struct ManyRows final {
+    static constexpr core::ElementCount most_rows{Rows};
+    core::HeapArray<T> values;
+};
+}  // namespace demand_check
+static_assert(has_gap<ManyRows<std::uint64_t, std::size_t{1} << 61>>(WalkGap::too_large));
+static_assert(has_gap<ManyRows<Wide, 384307168202282326>>(WalkGap::too_large));
+static_assert(has_gap<ManyRows<Wide, std::size_t{1} << 36>>(WalkGap::too_large));
+
+// An array behind a mask has a power of two of slots.
+namespace demand_check {
+struct Masked final {
+    static constexpr core::ElementCount most_rows{std::size_t{600000}};
+    core::MaskedArray<std::uint64_t> slots;
+};
+}  // namespace demand_check
+static_assert(most_memory_of<Masked>() == heap_of(std::size_t{8} << 20));
+
+// A class that holds itself through a block has no number, and the walk ends.
+namespace demand_check {
+struct Node final {
+    core::Option<core::Box<Node>> next;
+};
+// A pointer has no owner in its type.  A cell of a Box counts as the Box.
+template <class T>
+struct Keeping final {
+    T held{};
+};
+using Pointing = Keeping<std::add_pointer_t<Inner>>;
+struct CellKeeper final {};
+struct Cells final {
+    core::FixedArray<core::BoxCell<Inner, CellKeeper>, 4> cells{};
+};
+}  // namespace demand_check
+static_assert(has_gap<Node>(WalkGap::nests_too_deep) && has_gap<Pointing>(WalkGap::raw_pointer));
+static_assert(most_memory_of<Cells>() == heap_of(4 * 896));
 
 // A borrow holds no block.
 static_assert(most_memory_of<core::View<Constant>>() == MemoryBound{});
 
-// The pages of a page owner are own pages.
-static_assert(most_memory_of<Paged>() == MemoryBound{.own_pages = core::ByteCount{std::size_t{4096}}});
-static_assert(most_memory_of<PageArray<std::uint64_t, 1024>>().own_pages.raw() == 8192);
+// The pages of a page owner are own pages, each one the largest base page of the platform.  An
+// array with one element more than a page holds takes two of them.
+static_assert(most_memory_of<Paged>() == MemoryBound{.own_pages = core::ByteCount{kMostPageBytes}});
+static_assert(most_memory_of<PageArray<std::uint64_t, kMostPageBytes / 8 + 1>>().own_pages.raw() == 2 * kMostPageBytes);
 
 // A queue of chunks: 600 rows can start at the last row of a chunk of 256, so they lie in at
 // most four chunks.  The directory of four slots stands beside the one of two slots.
@@ -133,6 +260,12 @@ struct Queued final {
 };
 static_assert(most_memory_of<Queued>() == heap_of(4 * 2048 + 32 + 16));
 static_assert(!HasMemoryBound<core::ChunkQueue<256, std::uint64_t>>);
+// A chunk of one row: three rows lie in three chunks.
+struct QueuedAlone final {
+    static constexpr core::ElementCount most_rows{std::size_t{3}};
+    core::ChunkQueue<1, std::uint64_t> rows;
+};
+static_assert(most_memory_of<QueuedAlone>().heap.raw() >= 3 * sizeof(std::uint64_t));
 
 // The slots for a content in the class of what a side has in hand.
 namespace demand_check {
@@ -153,6 +286,26 @@ static_assert(count_slots_of<core::Box<Inner>, DeepHand>().raw() == 3 + 4);
 static_assert(count_slots_of<core::Box<Constant>, Hand>().raw() == 1);
 static_assert(count_slots_of<core::Box<int>, Hand>().raw() == 0);
 static_assert(count_slots_of<core::Box<Inner>, core::Box<Inner>>().raw() == 1);
+// The object of a content out of its Box, its word and its cell are each one slot.  A hand with
+// a member that the walk does not know has no count.
+namespace demand_check {
+struct HandAhead final {
+    core::Option<core::Box<Inner>> made;
+    core::Option<Inner> ahead{};
+    core::BoxWord<Inner, CellKeeper> word{};
+    core::FixedArray<core::BoxCell<Inner, CellKeeper>, 2> cells{};
+};
+struct PointingHand final {
+    core::Option<core::Box<Inner>> made;
+    Keeping<std::add_pointer_t<void>> other{};
+};
+template <class Hand>
+constexpr WalkGap hand_gap_v = detail::slots_in_(^^core::Box<Inner>, ^^Hand, 0, ^^Hand).gap;
+}  // namespace demand_check
+static_assert(count_slots_of<core::Box<Inner>, HandAhead>().raw() == 5);
+static_assert(hand_gap_v<PointingHand> == WalkGap::raw_pointer
+              && hand_gap_v<HidingBesideAnOwner> == WalkGap::hidden_release);
+static_assert(hand_gap_v<Deep> == WalkGap::run_in_hand);
 
 // The bound of a part: its own blocks, and the blocks of the contents in its places and in the
 // hands of its sides.
@@ -212,5 +365,19 @@ static_assert(bound_part<Shelf, Hand, Constant>().contents.raw() == 9 + 3 + 1);
 static_assert(bound_part<Shelf, Hand, Constant>().memory
               == MemoryBound{.heap = core::ByteCount{std::size_t{13 * 896}},
                              .own_pages = whole_pages(core::ByteCount{std::size_t{800}})});
+// A part with many threads on a side gets the hand of each one.
+namespace demand_check {
+struct Merge final {
+    using value_type = core::Box<Inner>;
+    static constexpr NoLoss no_loss = NoLoss::starter_keeps_content;
+    [[nodiscard]] static consteval PlaceFacts place_facts() noexcept {
+        return PlaceFacts{.places = core::ElementCount{std::size_t{8}}, .starters = SideCount::many};
+    }
+};
+struct MergeHand final {
+    core::Option<core::Box<Inner>> made;
+};
+}  // namespace demand_check
+static_assert(bound_part<Merge, EachOf<MergeHand, 16>, MergeHand>().contents.raw() == 8 + 16 + 1);
 
 }  // namespace foundation::alloc

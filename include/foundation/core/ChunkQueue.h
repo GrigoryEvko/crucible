@@ -334,7 +334,7 @@ public:
     // first row is the last one of a chunk, and its directory beside the smaller one that it
     // replaces.  The rows are above zero.
     [[nodiscard]] static consteval ByteCount most_heap_bytes(ElementCount rows) noexcept {
-        std::size_t const chunks = strict_add(rows.raw(), N - 2) / N + 1;
+        std::size_t const chunks = strict_add(strict_sub(rows.raw(), std::size_t{1}), N - 1) / N + 1;
         std::size_t const slots =
             max(bit_ceil(chunks).expect("the most rows of a queue lie in fewer than 2^63 chunks"), kFirstSlots);
         std::size_t const directory = strict_mul(slots, sizeof(HeldChunk));

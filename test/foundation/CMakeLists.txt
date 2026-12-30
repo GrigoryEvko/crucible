@@ -4495,16 +4495,22 @@ foundation_neg_compile_test(neg_alloc_page_box_of_another_type
 foundation_neg_compile_test(neg_alloc_page_box_with_a_destructor
   "no matching function for call to .mint_page_box<.anonymous.::EndsWithAReport>"
   "required for the satisfaction of .PageObject<T>.")
-# A bound of the memory of a type names the class with no bound, and no part without a bound
-# of its places has one.
+# A bound of the memory of a type tells the reason and names the class with no bound, and no part
+# without a bound of its places has one.
 foundation_neg_compile_test(neg_alloc_most_memory_of_an_unbounded_run
-  "static assertion failed: most_memory_of: a block of this type has no bound"
+  "static assertion failed: a block of this type has a count of the run time, and no class around it states the most rows"
   "static assertion failed: foundation::core::.*HeapArrayState<")
+foundation_neg_compile_test(neg_alloc_most_memory_of_a_private_count
+  "static assertion failed: this class declares most_rows in a wrong form"
+  "static assertion failed: .*Message")
+foundation_neg_compile_test(neg_alloc_bound_of_a_part_with_many_starters
+  "static assertion failed: bound_part: many threads start or end the contents of this part, and each one has a hand"
+  "In instantiation of .consteval foundation::alloc::PartBound foundation::alloc::bound_part\\(\\)")
 foundation_neg_compile_test(neg_alloc_bound_of_a_part_with_no_places
   "no matching function for call to .bound_part<.anonymous.::Endless>"
   "required for the satisfaction of .StatesPlaces<Part>.")
 foundation_neg_compile_test(neg_alloc_slots_of_a_hand_with_a_run
-  "static assertion failed: count_slots_of: the hand holds a run of contents whose count comes at run time"
+  "static assertion failed: the hand holds a run of contents whose count comes at run time"
   "static assertion failed: foundation::core::.*HeapArrayState<")
 # An owner whose end runs no code for its object holds no linear value.
 foundation_neg_compile_test(neg_alloc_page_box_of_a_linear_value

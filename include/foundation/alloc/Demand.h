@@ -2,22 +2,30 @@
 
 // The most memory that a value of a type holds, from its type alone.
 //
-//   memory_answer_v<T>         the bound of the blocks that a T holds, or the class that
-//                              has none
+//   memory_answer_v<T>         the bound of the blocks that a T holds, or the reason and the
+//                              class for which the walk has none
 //   HasMemoryBound<T>          true when each block of a T has a bound
 //   most_memory_of<T>()        the bound, for a type that has one
 //   count_slots_of<T, Hand>()  the slots for a T in the members of the class Hand
 //   bound_part<Part, Hands...>()
 //                              the bound of a part whose sides have the classes Hands in
 //                              hand
+//   EachOf<Hand, Count>        the hands of Count threads of one side, for bound_part
+//
+// Number or refusal
+//   The walk gives a number only for what it counted.  Each class is one of a closed list of
+//   kinds (HeldKind), and each class or member outside of the list ends in a refusal that names
+//   the class and the reason (WalkGap).  So a kind of member that a later change adds has no
+//   bound until the walk knows it, and it never counts as zero.
 //
 // Blocks
 //   A value holds the blocks of its owners, at each depth.  The storage facts of an owner
 //   (foundation/core/Storage.h) name the layout of a block, or the bytes of a count of
-//   rows.  The fold walks the bases and the members of a class (TypeParts of
+//   slots.  The walk reads the bases and the members of a class (TypeParts of
 //   foundation/core/TypeParts.h) and adds the blocks up.  A sum, such as an Option or a
 //   OneOf, holds one alternative, so it adds the largest one.  A borrow holds no block.
-//   The bytes of the value itself stand in its owner, so they are no part of the bound.
+//   The word and the cell of a Box count as the Box.  A block counts for each place, also in
+//   an open heap scope.
 //
 // Rows
 //   A block with a count of the run time has a bound only when its class states the most
@@ -26,10 +34,9 @@
 //       static constexpr core::ElementCount most_rows{4096};
 //
 //   The count holds for each such block of the class and of its members, up to a member
-//   whose class states its own.  The code that builds the class proves the count.
-//   A count bounds a block only when the block has one slot for each row, which the state of
-//   the owner says (has_slot_for_each_row).  An owner that grows holds an old and a new
-//   block at one time, with more slots than rows, so it has no bound from a count.
+//   whose class states its own.  The code that builds the class proves the count.  The state
+//   of the owner tells the slots of a count of rows (slots_for).  An owner that grows holds an
+//   old and a new block at one time, so its state gives no slots, and it has no bound.
 //
 // Statement
 //   A class whose blocks the walk cannot read states them itself, in one of two forms:
@@ -37,35 +44,44 @@
 //       static consteval MemoryBound most_memory() noexcept;
 //       static consteval core::ByteCount most_heap_bytes(core::ElementCount rows) noexcept;
 //
-//   The second form gets the most rows of the class that holds it.  A class whose destructor has
-//   a body that ends only its parts, such as a list that ends its elements or a channel that
-//   ends its contents, carries the mark of foundation/core/Owner.h, and the walk reads them:
+//   The second form gets the most rows of the class that holds it.  A statement of the memory
+//   takes the place of the walk, so it counts each member of the class.  A class whose
+//   destructor has a body that ends only its parts, such as a list that ends its elements or a
+//   channel that ends its contents, carries the mark of foundation/core/Owner.h, and the walk
+//   reads them:
 //
 //       class [[= ::foundation::core::ends_only_its_parts{}]] Holder;
 //
-// No bound
-//   A block with no most rows has no bound.  An owner that releases its resource itself has
-//   none until it states one.  A class whose destructor has a body, or shows no destructor, has
-//   none either, because the body can give back a block that the walk does not see.  The type
-//   then does not satisfy HasMemoryBound, and a call of most_memory_of stops the build with the
-//   name of the class.  No large number stands in for a bound.
+//   A statement counts only for the class that declares it, and no derived class inherits it.  A
+//   statement in a wrong form, such as a private one or one of another type, has no bound.
 //
 // Part
 //   A part that states its facts (StatesPlaces of foundation/alloc/PlaceFacts.h) holds its
 //   own blocks, and the blocks of its most contents, in its places and in the empty places
-//   that it keeps.  bound_part adds the contents that a side has in hand.  A side keeps those in
-//   one class of its own, so the compiler counts its slots, and a slot that a later change
-//   adds raises the bound.  A hand that holds a run of contents with a count of the run time
-//   has no count of slots, and stops the build.
+//   that it keeps.  The places count each content that the part holds, also one in a member.
+//   bound_part adds the contents that a side has in hand.  A side keeps those in one class of
+//   its own, so the compiler counts its slots, and a slot that a later change adds raises the
+//   bound.  An object, a Box of it, and the word and the cell of the Box are each one slot.  A
+//   hand that holds a run of contents with a count of the run time stops the build.
+//   bound_part does not add the other blocks of a hand.
+//
+// Limits
+//   These are in no bound:
+//     - The bytes of the value itself.  They stand in its owner.
+//     - The memory that the allocator keeps (HeldMemory of foundation/alloc/HeldMemory.h).
+//     - A static or a thread_local member.  It belongs to no value of the class.
+//     - A block behind a reference or a borrow.  Its owner counts it.
+//     - A block that an integer names, or an object in the bytes of an arena.  No type tells
+//       of the two.
 //
 // Heap and pages
-//   HeldMemory of foundation/alloc/HeldMemory.h counts each block of the heap up to its
-//   largest class.  Own pages, such as those of a PageBox, do not stand in it.  So a sum
-//   with the count of HeldMemory adds only the own pages (one count of misc/FORESIGHT.md).
+//   HeldMemory counts each block of the heap up to its largest class.  Own pages, such as
+//   those of a PageBox, do not stand in it.  So a sum with the count of HeldMemory adds only
+//   the own pages (one count of misc/FORESIGHT.md).
 //
 // Compile time
 //   Only a file that asks for a bound includes this header.  The walk keeps one answer for
-//   each type and count of rows.
+//   each type and what stands around it.
 
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/PlaceFacts.h>
@@ -74,21 +90,35 @@
 #include <foundation/core/Owner.h>
 #include <foundation/core/Protocol.h>
 #include <foundation/core/Quantity.h>
+#include <foundation/core/Ref.h>
 #include <foundation/core/Storage.h>
 #include <foundation/core/TypeParts.h>
 #include <foundation/reflect/Annotation.h>
+#include <foundation/reflect/ConstevalList.h>
 #include <foundation/reflect/Members.h>
 
 #include <concepts>
 #include <cstddef>
+#include <cstdint>
 #include <meta>
 #include <type_traits>
 
 namespace foundation::alloc {
 
+// The hands of Count threads that each have a Hand (bound_part).
+template <class Hand, std::size_t Count>
+struct EachOf final {};
+
 namespace detail {
 
-// A class that states the bound of its blocks, and one that states it for a count of rows.
+// What a class states of its blocks.  Each concept asks for the exact form.
+template <std::size_t Rows>
+struct RowsConstant final {};
+template <class T>
+concept StatesMostRows = requires {
+    requires std::same_as<std::remove_cvref_t<decltype(T::most_rows)>, core::ElementCount>;
+    typename RowsConstant<T::most_rows.raw()>;
+};
 template <class T>
 concept StatesMemory = requires {
     { T::most_memory() } noexcept -> std::same_as<MemoryBound>;
@@ -97,126 +127,357 @@ template <class T>
 concept StatesHeapBytesOfRows = requires {
     { T::most_heap_bytes(core::ElementCount{std::size_t{1}}) } noexcept -> std::same_as<core::ByteCount>;
 };
-template <class T>
-concept StatesMostRows = requires {
-    { T::most_rows } -> std::convertible_to<core::ElementCount>;
+
+// Why the walk has no number for a type.
+enum class WalkGap : std::uint8_t {
+    none = 0,
+    // A block with a count of the run time in a class that states no most rows.
+    no_rows,
+    // most_rows of zero.
+    zero_rows,
+    // A state that shows some blocks, or that tells no slots for a count of rows.
+    no_slots,
+    // A statement whose name the class declares and whose form is wrong.
+    wrong_rows,
+    wrong_memory,
+    wrong_heap_bytes,
+    wrong_places,
+    // An owner that releases its resource itself.
+    releases_itself,
+    // A destructor with a body that nothing explains.
+    hidden_release,
+    // A class whose state reflection does not show.
+    hidden_state,
+    raw_pointer,
+    // A class that holds itself, or that nests deeper than kMostNesting blocks.
+    nests_too_deep,
+    too_large,
+    // A run of contents in a hand, with a count of the run time.
+    run_in_hand,
 };
 
-// No class above states the most rows.
+// The answer of a walk: an amount, or the reason and the class for which there is none.
+template <class Amount>
+struct WalkAnswer final {
+    Amount amount{};
+    WalkGap gap = WalkGap::none;
+    std::meta::info culprit{};
+
+    [[nodiscard]] consteval bool has_number() const { return gap == WalkGap::none; }
+};
+// The slots for a content in a hand.
+struct HandAmount final {
+    std::size_t slots = 0;
+};
+using MemoryAnswer = WalkAnswer<MemoryBound>;
+using SlotAnswer = WalkAnswer<HandAmount>;
+
+// The largest amount of an answer.  No sum of two amounts wraps.
+inline constexpr std::size_t kMostAmount = std::size_t{1} << 62;
+// The most blocks around a class, one inside of the other.
+inline constexpr std::size_t kMostNesting = 32;
+// No class states the most rows.
 inline constexpr std::size_t kNoRows = 0;
 
-// The answer of the walk for one type: the bound, or the class with no bound.
-struct MemoryAnswer final {
-    MemoryBound bound{};
-    std::meta::info unbounded{};
+// The arithmetic of the two amounts, and the test that a result is an amount.
+[[nodiscard]] consteval bool is_amount_(HandAmount amount) { return amount.slots <= kMostAmount; }
+[[nodiscard]] consteval bool is_amount_(MemoryBound bound) {
+    return bound.heap.raw() <= kMostAmount && bound.own_pages.raw() <= kMostAmount;
+}
+[[nodiscard]] consteval HandAmount sum_of_(HandAmount left, HandAmount right) {
+    return HandAmount{left.slots + right.slots};
+}
+[[nodiscard]] consteval MemoryBound sum_of_(MemoryBound left, MemoryBound right) { return left + right; }
+[[nodiscard]] consteval HandAmount larger_of_(HandAmount left, HandAmount right) {
+    return HandAmount{core::max(left.slots, right.slots)};
+}
+[[nodiscard]] consteval MemoryBound larger_of_(MemoryBound left, MemoryBound right) {
+    return left.or_the_larger(right);
+}
+[[nodiscard]] consteval bool fits_product_(std::size_t amount, std::size_t count) {
+    return count == 0 || amount <= kMostAmount / count;
+}
+[[nodiscard]] consteval bool fits_product_(HandAmount amount, std::size_t count) {
+    return fits_product_(amount.slots, count);
+}
+[[nodiscard]] consteval bool fits_product_(MemoryBound amount, std::size_t count) {
+    return fits_product_(amount.heap.raw(), count) && fits_product_(amount.own_pages.raw(), count);
+}
+[[nodiscard]] consteval HandAmount product_of_(HandAmount amount, std::size_t count) {
+    return HandAmount{amount.slots * count};
+}
+[[nodiscard]] consteval MemoryBound product_of_(MemoryBound amount, std::size_t count) {
+    return amount.times(core::ElementCount{count});
+}
 
-    [[nodiscard]] consteval bool has_bound() const { return unbounded == std::meta::info{}; }
-    // The answer of two parts that live at one time.  The first class with no bound stays.
-    [[nodiscard]] consteval MemoryAnswer with(MemoryAnswer const& other) const {
-        if (!has_bound()) return *this;
-        if (!other.has_bound()) return other;
-        return MemoryAnswer{.bound = bound + other.bound};
+// The answer of an amount that a class or a layout gives.
+template <class Amount>
+[[nodiscard]] consteval WalkAnswer<Amount> answer_of_(Amount amount, std::meta::info holder) {
+    if (!is_amount_(amount)) return WalkAnswer<Amount>{.gap = WalkGap::too_large, .culprit = holder};
+    return WalkAnswer<Amount>{.amount = amount};
+}
+// The answer of two things that live at one time, of one of two, and of count things.  The
+// first gap stays, and holder is the class that a result past the largest amount names.
+template <class Amount>
+[[nodiscard]] consteval WalkAnswer<Amount> add_(WalkAnswer<Amount> const& left, WalkAnswer<Amount> const& right,
+                                                std::meta::info holder) {
+    if (!left.has_number()) return left;
+    if (!right.has_number()) return right;
+    return answer_of_(sum_of_(left.amount, right.amount), holder);
+}
+template <class Amount>
+[[nodiscard]] consteval WalkAnswer<Amount> larger_(WalkAnswer<Amount> const& left, WalkAnswer<Amount> const& right) {
+    if (!left.has_number()) return left;
+    if (!right.has_number()) return right;
+    return WalkAnswer<Amount>{.amount = larger_of_(left.amount, right.amount)};
+}
+template <class Amount>
+[[nodiscard]] consteval WalkAnswer<Amount> times_(WalkAnswer<Amount> const& one, std::size_t count,
+                                                  std::meta::info holder) {
+    if (!one.has_number()) return one;
+    if (!fits_product_(one.amount, count)) {
+        return WalkAnswer<Amount>{.gap = WalkGap::too_large, .culprit = holder};
     }
-    [[nodiscard]] consteval MemoryAnswer or_(MemoryAnswer const& other) const {
-        if (!has_bound()) return *this;
-        if (!other.has_bound()) return other;
-        return MemoryAnswer{.bound = bound.or_the_larger(other.bound)};
+    return WalkAnswer<Amount>{.amount = product_of_(one.amount, count)};
+}
+
+// What a class declares itself, also in private: the names of the statements, and a destructor
+// with a body.  A name of a base is not in it, so no derived class inherits a statement.
+struct OwnStatements final {
+    bool has_rows = false;
+    bool has_memory = false;
+    bool has_heap_bytes = false;
+    bool has_places = false;
+    bool has_release_body = false;
+};
+// Complexity: linear in the members of the class.
+[[nodiscard]] consteval OwnStatements read_own_statements_(std::meta::info type) {
+    using ::foundation::reflect::has_identifier_named;
+    OwnStatements found{};
+    // The visitor gives false for each member, so it sees each one.
+    static_cast<void>(::foundation::reflect::find_member(
+        type, std::meta::access_context::unchecked(), [&found](std::meta::info member) {
+            if (std::meta::is_destructor(member)) {
+                found.has_release_body = found.has_release_body || std::meta::is_user_provided(member);
+            } else {
+                found.has_rows = found.has_rows || has_identifier_named(member, "most_rows");
+                found.has_memory = found.has_memory || has_identifier_named(member, "most_memory");
+                found.has_heap_bytes = found.has_heap_bytes || has_identifier_named(member, "most_heap_bytes");
+                found.has_places = found.has_places || has_identifier_named(member, "place_facts");
+            }
+            return false;
+        }));
+    return found;
+}
+template <class T>
+inline constexpr OwnStatements own_statements_v = read_own_statements_(^^T);
+
+// The gap of a statement whose name the class declares and whose form is wrong.
+template <class T>
+[[nodiscard]] consteval WalkGap wrong_statement_of_() {
+    constexpr OwnStatements said = own_statements_v<T>;
+    if constexpr (said.has_rows && !StatesMostRows<T>) {
+        return WalkGap::wrong_rows;
+    } else if constexpr (said.has_memory && !StatesMemory<T>) {
+        return WalkGap::wrong_memory;
+    } else if constexpr (said.has_heap_bytes && !StatesHeapBytesOfRows<T>) {
+        return WalkGap::wrong_heap_bytes;
+    } else if constexpr (said.has_places && !StatesPlaces<T>) {
+        return WalkGap::wrong_places;
+    } else {
+        return WalkGap::none;
     }
-    [[nodiscard]] consteval MemoryAnswer times(std::size_t count) const {
-        return has_bound() ? MemoryAnswer{.bound = bound.times(core::ElementCount{count})} : *this;
-    }
+}
+
+// The kinds of a class that the two walks know: the closed list.  A class of no kind here is
+// unknown, and its gap tells why.
+enum class HeldKind : std::uint8_t {
+    unknown = 0,
+    // An Option, a Result or a OneOf: one of its alternatives.
+    sum,
+    // The state of an owner that names the facts of its storage.
+    block,
+    // A borrow, or a call through one: it holds nothing.
+    borrow,
+    // A class that holds its bases and its members, and nothing else.
+    parts,
+};
+struct ClassKind final {
+    HeldKind kind = HeldKind::unknown;
+    WalkGap gap = WalkGap::none;
 };
 
-// What the classes around a type state for it: the most rows of a block, or kNoRows, and the
-// content of the part that holds the type, or a null reflection.
+// True when the state of an owner among the bases and the members explains the body of the
+// destructor: the body gives the block of that state back.
+template <class T>
+[[nodiscard]] consteval bool holds_a_state_() {
+    core::detail::TypeParts const& parts = core::detail::held_parts_v<T>;
+    core::detail::PartRun const run = parts.run();
+    for (std::size_t index = 0; index < parts.size; ++index) {
+        std::meta::info const part = run[index].type;
+        if (!run[index].has(core::detail::PartFact::was_reference) && std::meta::is_class_type(part)
+            && std::meta::extract<bool>(std::meta::substitute(^^core::NamesItsFacts, {part}))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// True for a pointer member of an owner of the base beside the state of that owner: a cursor
+// into the block of the state, such as the current byte of an arena.
+template <class T>
+[[nodiscard]] consteval bool is_cursor_of_an_owner_(std::meta::info member) {
+    return std::meta::is_pointer_type(member) && ::foundation::reflect::is_class_of_the_base_(^^T)
+        && holds_a_state_<T>();
+}
+
+// A destructor with no body of its own only ends the bases and the members, and the walk reads
+// each of them.  A closure has no body there, and a compiler that does not show its captures
+// gives it a hidden state.
+template <class T>
+[[nodiscard]] consteval ClassKind read_kind_() {
+    if constexpr (core::detail::is_sum_at(^^T)) {
+        return ClassKind{.kind = HeldKind::sum};
+    } else if constexpr (core::NamesItsFacts<T>) {
+        return ClassKind{.kind = HeldKind::block};
+    } else if constexpr (wrong_statement_of_<T>() != WalkGap::none) {
+        return ClassKind{.gap = wrong_statement_of_<T>()};
+    } else if constexpr (requires { requires core::HoldsNoHeapStorage<T>; }) {
+        return ClassKind{.gap = WalkGap::releases_itself};
+    } else {
+        core::detail::TypeParts const& parts = core::detail::held_parts_v<T>;
+        if (parts.is_unreadable) return ClassKind{.gap = WalkGap::hidden_state};
+        if constexpr (std::is_trivially_destructible_v<T>) {
+            bool const is_borrow =
+                parts.is_borrow || parts.is_frame_borrow || parts.refers_static || parts.states_calls_erased;
+            return ClassKind{.kind = is_borrow ? HeldKind::borrow : HeldKind::parts};
+        } else {
+            bool const is_explained = !own_statements_v<T>.has_release_body
+                                   || ::foundation::reflect::carries_annotation(^^T, ^^core::ends_only_its_parts)
+                                   || holds_a_state_<T>();
+            if (!is_explained) return ClassKind{.gap = WalkGap::hidden_release};
+            return ClassKind{.kind = HeldKind::parts};
+        }
+    }
+}
+template <class T>
+inline constexpr ClassKind class_kind_v = read_kind_<T>();
+
+// The type of a Box for its word and its cell, and each other type itself.
+[[nodiscard]] consteval std::meta::info box_of_word_(std::meta::info bare) {
+    if (!std::meta::is_class_type(bare) || !std::meta::has_template_arguments(bare)) return bare;
+    std::meta::info const family = std::meta::template_of(bare);
+    bool const is_word = family == ^^core::BoxWord || family == ^^core::BoxCell;
+    if (!is_word) return bare;
+    return std::meta::dealias(
+        std::meta::substitute(^^core::Box, {::foundation::reflect::template_argument_at(bare, 0)}));
+}
+// The object of a Box, of its word and of its cell, and each other type itself.
+[[nodiscard]] consteval std::meta::info object_of_(std::meta::info bare) {
+    std::meta::info const box = box_of_word_(bare);
+    if (!std::meta::is_class_type(box) || !std::meta::has_template_arguments(box)
+        || std::meta::template_of(box) != ^^core::Box) {
+        return box;
+    }
+    return std::meta::remove_cv(std::meta::dealias(::foundation::reflect::template_argument_at(box, 0)));
+}
+
+[[nodiscard]] consteval std::meta::info bare_of_(std::meta::info type) {
+    return std::meta::remove_cv(std::meta::dealias(type));
+}
+[[nodiscard]] consteval bool is_class_or_union_type_(std::meta::info bare) {
+    return std::meta::is_class_type(bare) || std::meta::is_union_type(bare);
+}
+// True for a pointer to an object, whose owner no type tells.
+[[nodiscard]] consteval bool is_object_pointer_(std::meta::info bare) {
+    return std::meta::is_pointer_type(bare) && !std::meta::is_function_type(std::meta::remove_pointer(bare));
+}
+
+// What stands around a type: the most rows of a block, or kNoRows, the content of the part that
+// holds the type, or a null reflection, and the count of the blocks around it.
 struct Around final {
     std::size_t rows = kNoRows;
     std::meta::info content{};
+    std::size_t nesting = 0;
 };
 
-template <class T, std::size_t Rows, std::meta::info Content>
+template <class T, std::size_t Rows, std::meta::info Content, std::size_t Nesting>
 [[nodiscard]] consteval MemoryAnswer read_memory_();
 
-// The kept answer of one type, with what the classes around it state.
-template <class T, std::size_t Rows, std::meta::info Content>
-inline constexpr MemoryAnswer kept_memory_v = read_memory_<T, Rows, Content>();
+// The kept answer of one class, with what stands around it.
+template <class T, std::size_t Rows, std::meta::info Content, std::size_t Nesting>
+inline constexpr MemoryAnswer kept_memory_v = read_memory_<T, Rows, Content, Nesting>();
 
-[[nodiscard]] consteval MemoryAnswer kept_memory_of_(std::meta::info type, Around around) {
-    std::meta::info const bare = std::meta::remove_cv(std::meta::dealias(type));
-    if (!std::meta::is_class_type(bare) && !std::meta::is_union_type(bare)) return MemoryAnswer{};
-    return std::meta::extract<MemoryAnswer const&>(
-        std::meta::substitute(^^kept_memory_v, {bare, std::meta::reflect_constant(around.rows),
-                                                std::meta::reflect_constant(around.content)}));
+// The answer of a held type in the class holder.  The content of the part around it counts in
+// the places of that part, and not here.
+[[nodiscard]] consteval MemoryAnswer memory_of_held_(std::meta::info type, Around around, std::meta::info holder) {
+    std::meta::info const bare = box_of_word_(bare_of_(type));
+    if (std::meta::is_array_type(bare)) {
+        return times_(memory_of_held_(std::meta::remove_extent(bare), around, holder), std::meta::extent(bare), holder);
+    }
+    if (is_object_pointer_(bare)) return MemoryAnswer{.gap = WalkGap::raw_pointer, .culprit = holder};
+    if (!is_class_or_union_type_(bare) || bare == around.content) return MemoryAnswer{};
+    if (around.nesting > kMostNesting) return MemoryAnswer{.gap = WalkGap::nests_too_deep, .culprit = bare};
+    return std::meta::extract<MemoryAnswer const&>(std::meta::substitute(
+        ^^kept_memory_v, {bare, std::meta::reflect_constant(around.rows), std::meta::reflect_constant(around.content),
+                          std::meta::reflect_constant(around.nesting)}));
 }
 
-// The answer of an element and of an array of them.
-[[nodiscard]] consteval MemoryAnswer memory_of_held_(std::meta::info type, Around around) {
-    std::meta::info const bare = std::meta::remove_cv(std::meta::dealias(type));
-    if (!std::meta::is_array_type(bare)) return kept_memory_of_(bare, around);
-    return memory_of_held_(std::meta::remove_extent(bare), around).times(std::meta::extent(bare));
-}
-
-// A state whose storage facts and count of rows give the bytes of all its blocks: one block of
-// a constant layout, or one block with a slot for each row.
+// A state whose storage facts give the bytes of its one block: a constant layout, or the slots
+// of a count of rows.
 template <class State>
 concept OneConstantBlock = core::detail::ConstantStorage<typename State::facts> && core::detail::ShowsOneBlock<State>;
 template <class State>
-concept OneBlockOfRows = core::detail::ShowsOneBlock<State> && requires { requires State::has_slot_for_each_row; };
+concept OneBlockOfRows = core::detail::ShowsOneBlock<State> && requires(core::ElementCount rows) {
+    { State::slots_for(rows) } noexcept -> std::same_as<core::ElementCount>;
+};
 
-// The answer of the block of the state of an owner: the bytes of its layout, and the blocks of
-// its elements.  A block of a place with a state, such as an arena, stands in the bytes of
-// that place.
-template <class State, std::size_t Rows>
-[[nodiscard]] consteval MemoryAnswer memory_of_block_() {
-    using Facts = typename State::facts;
+// The slots of the block of a state, and the bytes of its layout.  No block has more slots than
+// the largest layout has bytes, so a larger count of rows gets no arithmetic.
+struct BlockSize final {
+    std::size_t slots = 0;
     std::size_t bytes = 0;
-    std::size_t elements = 0;
+    WalkGap gap = WalkGap::none;
+};
+template <class State, std::size_t Rows>
+[[nodiscard]] consteval BlockSize size_of_block_() {
+    using Facts = typename State::facts;
     if constexpr (OneConstantBlock<State>) {
-        bytes = Facts::layout.bytes().raw();
-        if constexpr (!std::is_void_v<typename Facts::element>) elements = bytes / sizeof(typename Facts::element);
-    } else if constexpr (OneBlockOfRows<State> && Rows != kNoRows) {
-        bytes = Facts::bytes_of(core::ElementCount{Rows}).raw();
-        elements = Rows;
+        std::size_t const bytes = Facts::layout.bytes().raw();
+        if constexpr (std::is_void_v<typename Facts::element>) {
+            return BlockSize{.bytes = bytes};
+        } else {
+            return BlockSize{.slots = bytes / sizeof(typename Facts::element), .bytes = bytes};
+        }
+    } else if constexpr (!OneBlockOfRows<State>) {
+        return BlockSize{.gap = WalkGap::no_slots};
+    } else if constexpr (Rows == kNoRows) {
+        return BlockSize{.gap = WalkGap::no_rows};
+    } else if constexpr (Rows > kMaxBlockBytes) {
+        return BlockSize{.gap = WalkGap::too_large};
     } else {
-        return MemoryAnswer{.unbounded = ^^State};
-    }
-    MemoryAnswer answer{};
-    if constexpr (core::AllocationCapability<typename Facts::place>) {
-        answer.bound.heap = block_bytes(core::ByteCount{bytes});
-    }
-    if constexpr (std::is_void_v<typename Facts::element>) {
-        return answer;
-    } else {
-        return answer.with(memory_of_held_(^^typename Facts::element, Around{.rows = Rows}).times(elements));
+        constexpr core::ElementCount slots = State::slots_for(core::ElementCount{Rows});
+        if (Facts::count::check(slots.raw()).is_none()) return BlockSize{.gap = WalkGap::too_large};
+        return BlockSize{.slots = slots.raw(), .bytes = Facts::bytes_of(slots).raw()};
     }
 }
 
-// True for a class whose own destructor can give a block back that the walk does not see.  A
-// destructor with no body of its own only ends the bases and the members, and the walk reads
-// each of them.  A body explains itself when the class holds the state of an owner that names its
-// facts, or carries the mark ends_only_its_parts.  A closure and a class with a private destructor show no
-// destructor.
-template <class T>
-[[nodiscard]] consteval bool hides_its_release_() {
-    if constexpr (std::is_trivially_destructible_v<T>
-                  || ::foundation::reflect::carries_annotation(^^T, ^^core::ends_only_its_parts)) {
-        return false;
+// The answer of the state of an owner: the bytes of its block, and the blocks of the elements in
+// its slots.
+template <class State, std::size_t Rows, std::meta::info Content, std::size_t Nesting>
+[[nodiscard]] consteval MemoryAnswer memory_of_block_() {
+    constexpr BlockSize size = size_of_block_<State, Rows>();
+    if constexpr (size.gap != WalkGap::none) {
+        return MemoryAnswer{.gap = size.gap, .culprit = ^^State};
     } else {
-        std::meta::info const destructor =
-            ::foundation::reflect::find_member(^^T, std::meta::access_context::unprivileged(),
-                                               [](std::meta::info member) { return std::meta::is_destructor(member); });
-        if (destructor != std::meta::info{} && !std::meta::is_user_provided(destructor)) return false;
-        constexpr core::detail::TypeParts const& parts = core::detail::held_parts_v<T>;
-        core::detail::PartRun const run = parts.run();
-        for (std::size_t index = 0; index < parts.size; ++index) {
-            if (run[index].has(core::detail::PartFact::was_reference)) continue;
-            std::meta::info const part = run[index].type;
-            if (std::meta::is_class_type(part)
-                && std::meta::extract<bool>(std::meta::substitute(^^core::NamesItsFacts, {part}))) {
-                return false;
-            }
+        MemoryAnswer const block = answer_of_(MemoryBound{.heap = block_bytes(core::ByteCount{size.bytes})}, ^^State);
+        using Element = typename State::facts::element;
+        if constexpr (std::is_void_v<Element>) {
+            return block;
+        } else {
+            Around const around{.rows = Rows, .content = Content, .nesting = Nesting + 1};
+            return add_(block, times_(memory_of_held_(^^Element, around, ^^State), size.slots, ^^State), ^^State);
         }
-        return true;
     }
 }
 
@@ -228,8 +489,8 @@ template <class T>
     MemoryAnswer answer{};
     for (std::size_t index = 0; index < parts.size; ++index) {
         core::detail::TypePart const part = run[index];
-        if (part.has(core::detail::PartFact::was_reference)) continue;
-        answer = answer.with(memory_of_held_(part.type, around));
+        if (part.has(core::detail::PartFact::was_reference) || is_cursor_of_an_owner_<T>(part.type)) continue;
+        answer = add_(answer, memory_of_held_(part.type, around, ^^T), ^^T);
     }
     return answer;
 }
@@ -241,186 +502,254 @@ template <StatesPlaces Part>
     return core::strict_add(facts.places.raw(), facts.kept_empty.raw());
 }
 
-// The blocks of a part that states its places, with those of its contents.  A part that wraps
-// another one of the same content, such as a parked channel, holds each content one time.  The
-// outer part counts it, or the inner one when it has more places.
-template <StatesPlaces T, std::size_t Rows, std::meta::info Content>
+// The blocks of a part that states its places, with those of its contents.  Its members and the
+// parts that it wraps hold the same contents, so each content counts one time: by the places of
+// the outer part, or by what stands inside when that is more.
+template <StatesPlaces T, std::size_t Rows, std::meta::info Content, std::size_t Nesting>
 [[nodiscard]] consteval MemoryAnswer memory_of_part_() {
-    constexpr std::meta::info own = std::meta::remove_cv(std::meta::dealias(^^typename T::value_type));
-    MemoryAnswer const inside = memory_of_parts_<T>(Around{.rows = Rows, .content = Content});
+    constexpr std::meta::info own = box_of_word_(bare_of_(^^typename T::value_type));
+    MemoryAnswer const inside = memory_of_parts_<T>(Around{.rows = Rows, .content = Content, .nesting = Nesting});
     if constexpr (own == Content) {
         return inside;
     } else {
-        MemoryAnswer const contents = memory_of_held_(own, Around{}).times(room_of_<T>());
-        return contents.with(memory_of_parts_<T>(Around{.rows = Rows, .content = own})).or_(inside);
+        MemoryAnswer const contents =
+            times_(memory_of_held_(own, Around{.nesting = Nesting + 1}, ^^T), room_of_<T>(), ^^T);
+        MemoryAnswer const rest = memory_of_parts_<T>(Around{.rows = Rows, .content = own, .nesting = Nesting});
+        return larger_(add_(contents, rest, ^^T), inside);
     }
 }
 
 // The walk of one class (blocks).  Complexity: linear in the bases and the members of the
 // class, and one read of the kept answer of each.
-template <class T, std::size_t Outer, std::meta::info Content>
+template <class T, std::size_t Outer, std::meta::info Content, std::size_t Nesting>
 [[nodiscard]] consteval MemoryAnswer read_memory_() {
-    if constexpr (StatesMemory<T>) {
-        return MemoryAnswer{.bound = T::most_memory()};
+    constexpr ClassKind kind = class_kind_v<T>;
+    if constexpr (kind.kind == HeldKind::sum) {
+        Around const around{.rows = Outer, .content = Content, .nesting = Nesting};
+        MemoryAnswer answer{};
+        for (std::size_t index = 0; index < core::detail::sum_alternative_count_at(^^T); ++index) {
+            answer = larger_(answer, memory_of_held_(core::detail::sum_alternative_at(^^T, index), around, ^^T));
+        }
+        return answer;
+    } else if constexpr (kind.kind == HeldKind::block) {
+        return memory_of_block_<T, Outer, Content, Nesting>();
+    } else if constexpr (wrong_statement_of_<T>() != WalkGap::none) {
+        return MemoryAnswer{.gap = kind.gap, .culprit = ^^T};
+    } else if constexpr (own_statements_v<T>.has_memory) {
+        return answer_of_(T::most_memory(), ^^T);
     } else {
         constexpr std::size_t rows = [] consteval {
-            if constexpr (StatesMostRows<T>) return core::ElementCount{T::most_rows}.raw();
+            if constexpr (own_statements_v<T>.has_rows) return T::most_rows.raw();
             return Outer;
         }();
-        if constexpr (StatesHeapBytesOfRows<T>) {
-            if constexpr (rows == kNoRows) return MemoryAnswer{.unbounded = ^^T};
-            return MemoryAnswer{.bound = {.heap = T::most_heap_bytes(core::ElementCount{rows})}};
-        } else if constexpr (core::detail::is_sum_at(^^T)) {
-            MemoryAnswer answer{};
-            for (std::size_t index = 0; index < core::detail::sum_alternative_count_at(^^T); ++index) {
-                answer =
-                    answer.or_(memory_of_held_(core::detail::sum_alternative_at(^^T, index), Around{.rows = rows}));
+        if constexpr (own_statements_v<T>.has_rows && rows == kNoRows) {
+            return MemoryAnswer{.gap = WalkGap::zero_rows, .culprit = ^^T};
+        } else if constexpr (own_statements_v<T>.has_heap_bytes) {
+            if constexpr (rows == kNoRows) {
+                return MemoryAnswer{.gap = WalkGap::no_rows, .culprit = ^^T};
+            } else if constexpr (rows > kMaxBlockBytes) {
+                return MemoryAnswer{.gap = WalkGap::too_large, .culprit = ^^T};
+            } else {
+                return answer_of_(MemoryBound{.heap = T::most_heap_bytes(core::ElementCount{rows})}, ^^T);
             }
-            return answer;
-        } else if constexpr (core::NamesItsFacts<T>) {
-            return memory_of_block_<T, rows>();
-        } else if constexpr (requires { requires core::HoldsNoHeapStorage<T>; }) {
-            return MemoryAnswer{.unbounded = ^^T};
-        } else if constexpr (core::detail::held_parts_v<T>.is_borrow) {
+        } else if constexpr (kind.kind == HeldKind::unknown) {
+            return MemoryAnswer{.gap = kind.gap, .culprit = ^^T};
+        } else if constexpr (kind.kind == HeldKind::borrow) {
             return MemoryAnswer{};
-        } else if constexpr (hides_its_release_<T>()) {
-            return MemoryAnswer{.unbounded = ^^T};
-        } else if constexpr (StatesPlaces<T>) {
-            return memory_of_part_<T, rows, Content>();
+        } else if constexpr (own_statements_v<T>.has_places) {
+            return memory_of_part_<T, rows, Content, Nesting>();
         } else {
-            return memory_of_parts_<T>(Around{.rows = rows, .content = Content});
+            return memory_of_parts_<T>(Around{.rows = rows, .content = Content, .nesting = Nesting});
         }
     }
 }
 
-// The slots for a content in one held type (count_slots_of), or the class whose slots have no
-// count.
-struct SlotAnswer final {
-    std::size_t count = 0;
-    std::meta::info unbounded{};
-
-    [[nodiscard]] consteval bool has_count() const { return unbounded == std::meta::info{}; }
-    [[nodiscard]] consteval SlotAnswer with(SlotAnswer const& other) const {
-        if (!has_count()) return *this;
-        if (!other.has_count()) return other;
-        return SlotAnswer{.count = core::strict_add(count, other.count)};
-    }
-    [[nodiscard]] consteval SlotAnswer or_(SlotAnswer const& other) const {
-        if (!has_count()) return *this;
-        if (!other.has_count()) return other;
-        return SlotAnswer{.count = core::max(count, other.count)};
-    }
-    [[nodiscard]] consteval SlotAnswer times(std::size_t factor) const {
-        return has_count() ? SlotAnswer{.count = core::strict_mul(count, factor)} : *this;
-    }
-};
-
-template <class T, std::meta::info Content>
+template <class T, std::meta::info Content, std::size_t Nesting>
 [[nodiscard]] consteval SlotAnswer read_slots_();
 
-template <class T, std::meta::info Content>
-inline constexpr SlotAnswer kept_slots_v = read_slots_<T, Content>();
+template <class T, std::meta::info Content, std::size_t Nesting>
+inline constexpr SlotAnswer kept_slots_v = read_slots_<T, Content, Nesting>();
 
-[[nodiscard]] consteval SlotAnswer slots_in_(std::meta::info content, std::meta::info type) {
-    std::meta::info const bare = std::meta::remove_cv(std::meta::dealias(type));
-    if (bare == content) return SlotAnswer{.count = 1};
+// The slots for a content in one held type of the class holder (count_slots_of).
+[[nodiscard]] consteval SlotAnswer slots_in_(std::meta::info content, std::meta::info type, std::size_t nesting,
+                                             std::meta::info holder) {
+    std::meta::info const bare = bare_of_(type);
     if (std::meta::is_array_type(bare)) {
-        return slots_in_(content, std::meta::remove_extent(bare)).times(std::meta::extent(bare));
+        return times_(slots_in_(content, std::meta::remove_extent(bare), nesting, holder), std::meta::extent(bare),
+                      holder);
     }
-    if (!std::meta::is_class_type(bare) && !std::meta::is_union_type(bare)) return SlotAnswer{};
-    return std::meta::extract<SlotAnswer const&>(
-        std::meta::substitute(^^kept_slots_v, {bare, std::meta::reflect_constant(content)}));
+    if (object_of_(bare) == object_of_(content)) return SlotAnswer{.amount = HandAmount{1}};
+    if (is_object_pointer_(bare)) return SlotAnswer{.gap = WalkGap::raw_pointer, .culprit = holder};
+    if (!is_class_or_union_type_(bare)) return SlotAnswer{};
+    if (nesting > kMostNesting) return SlotAnswer{.gap = WalkGap::nests_too_deep, .culprit = bare};
+    return std::meta::extract<SlotAnswer const&>(std::meta::substitute(
+        ^^kept_slots_v, {bare, std::meta::reflect_constant(content), std::meta::reflect_constant(nesting)}));
 }
 
 // The slots in the elements of the block of an owner.  A count of the run time has no bound
 // here, because a hand states no most rows.
-template <class State, std::meta::info Content>
+template <class State, std::meta::info Content, std::size_t Nesting>
 [[nodiscard]] consteval SlotAnswer slots_in_block_() {
-    using Facts = typename State::facts;
-    if constexpr (std::is_void_v<typename Facts::element>) {
+    using Element = typename State::facts::element;
+    if constexpr (std::is_void_v<Element>) {
         return SlotAnswer{};
     } else {
-        SlotAnswer const one = slots_in_(Content, ^^typename Facts::element);
-        if (one.has_count() && one.count == 0) return one;
+        SlotAnswer const one = slots_in_(Content, ^^Element, Nesting + 1, ^^State);
+        if (one.has_number() && one.amount.slots == 0) return one;
         if constexpr (OneConstantBlock<State>) {
-            return one.times(Facts::layout.bytes().raw() / sizeof(typename Facts::element));
+            return times_(one, size_of_block_<State, kNoRows>().slots, ^^State);
         } else {
-            return SlotAnswer{.unbounded = ^^State};
+            return SlotAnswer{.gap = WalkGap::run_in_hand, .culprit = ^^State};
         }
     }
 }
 
 // The walk of one class (count_slots_of).  Complexity: as for read_memory_.
-template <class T, std::meta::info Content>
+template <class T, std::meta::info Content, std::size_t Nesting>
 [[nodiscard]] consteval SlotAnswer read_slots_() {
+    constexpr ClassKind kind = class_kind_v<T>;
     SlotAnswer answer{};
-    if constexpr (core::detail::is_sum_at(^^T)) {
+    if constexpr (kind.kind == HeldKind::sum) {
         for (std::size_t index = 0; index < core::detail::sum_alternative_count_at(^^T); ++index) {
-            answer = answer.or_(slots_in_(Content, core::detail::sum_alternative_at(^^T, index)));
+            answer = larger_(answer, slots_in_(Content, core::detail::sum_alternative_at(^^T, index), Nesting, ^^T));
         }
-    } else if constexpr (core::NamesItsFacts<T>) {
-        answer = slots_in_block_<T, Content>();
-    } else if constexpr (!core::detail::held_parts_v<T>.is_borrow) {
+    } else if constexpr (kind.kind == HeldKind::block) {
+        answer = slots_in_block_<T, Content, Nesting>();
+    } else if constexpr (kind.kind == HeldKind::unknown) {
+        answer = SlotAnswer{.gap = kind.gap, .culprit = ^^T};
+    } else if constexpr (kind.kind == HeldKind::parts) {
         core::detail::TypeParts const& parts = core::detail::held_parts_v<T>;
         core::detail::PartRun const run = parts.run();
         for (std::size_t index = 0; index < parts.size; ++index) {
-            if (run[index].has(core::detail::PartFact::was_reference)) continue;
-            answer = answer.with(slots_in_(Content, run[index].type));
+            core::detail::TypePart const part = run[index];
+            if (part.has(core::detail::PartFact::was_reference) || is_cursor_of_an_owner_<T>(part.type)) continue;
+            answer = add_(answer, slots_in_(Content, part.type, Nesting, ^^T), ^^T);
         }
-        if constexpr (StatesPlaces<T>) {
-            answer = answer.or_(slots_in_(Content, ^^typename T::value_type).times(room_of_<T>()));
+        if constexpr (own_statements_v<T>.has_places) {
+            SlotAnswer const one = slots_in_(Content, ^^typename T::value_type, Nesting + 1, ^^T);
+            answer = larger_(answer, times_(one, room_of_<T>(), ^^T));
         }
     }
     return answer;
 }
 
+// Stops the build with the reason of a gap.  The assertion after a call names the class.
+template <WalkGap Gap>
+consteval void explain_gap_() {
+    static_assert(
+        Gap != WalkGap::no_rows,
+        "a block of this type has a count of the run time, and no class around it states the most rows.  State "
+        "most_rows in the class that holds the block, or most_memory() in a class around it");
+    static_assert(Gap != WalkGap::zero_rows, "most_rows is zero, so it bounds no block.  State a count above zero");
+    static_assert(
+        Gap != WalkGap::no_slots,
+        "the state of this owner gives no slots for a count of rows, as for an owner that grows or that holds "
+        "some blocks.  State most_memory() in the class that holds the owner");
+    static_assert(Gap != WalkGap::wrong_rows,
+                  "this class declares most_rows in a wrong form.  Write `static constexpr ElementCount most_rows{N};` "
+                  "in the public part of the class");
+    static_assert(Gap != WalkGap::wrong_memory,
+                  "this class declares most_memory in a wrong form.  Write `static consteval MemoryBound most_memory() "
+                  "noexcept` in the public part of the class");
+    static_assert(Gap != WalkGap::wrong_heap_bytes,
+                  "this class declares most_heap_bytes in a wrong form.  Write `static consteval ByteCount "
+                  "most_heap_bytes(ElementCount rows) noexcept` in the public part of the class");
+    static_assert(
+        Gap != WalkGap::wrong_places,
+        "this class declares place_facts, but it does not satisfy StatesPlaces.  Give it value_type, a count of "
+        "places above zero, and no_loss or drops() when a start can lose a content");
+    static_assert(
+        Gap != WalkGap::releases_itself,
+        "this owner releases its resource itself, so its facts name no bytes.  State most_memory() in the class "
+        "that holds the owner");
+    static_assert(
+        Gap != WalkGap::hidden_release,
+        "the destructor of this class has a body, which can give a block back that no part shows.  When the body "
+        "ends only the parts of the class, give the class the mark [[= "
+        "::foundation::core::ends_only_its_parts{}]].  Else state most_memory()");
+    static_assert(Gap != WalkGap::hidden_state,
+                  "reflection does not show the state of this class.  Hold a named class with named members");
+    static_assert(
+        Gap != WalkGap::raw_pointer,
+        "this class holds a pointer to an object, and no type tells who owns the object.  Hold a Box or a Ref, "
+        "or state most_memory()");
+    static_assert(Gap != WalkGap::nests_too_deep,
+                  "this class holds itself through a block, or it nests deeper than 32 blocks, so no count of blocks "
+                  "bounds it.  State most_memory() in the class");
+    static_assert(Gap != WalkGap::too_large,
+                  "the rows or the bytes of this class are more than a layout holds.  State a smaller count");
+    static_assert(Gap != WalkGap::run_in_hand,
+                  "the hand holds a run of contents whose count comes at run time.  Hold them in a FixedList, or in a "
+                  "part that states its places");
+}
+
 }  // namespace detail
 
 template <class T>
-inline constexpr detail::MemoryAnswer memory_answer_v = detail::memory_of_held_(^^T, detail::Around{});
+inline constexpr detail::MemoryAnswer memory_answer_v = detail::memory_of_held_(^^T, detail::Around{}, ^^T);
 
-// A type whose blocks each have a bound (no bound).
+// A type whose blocks each have a bound (number or refusal).
 template <class T>
-concept HasMemoryBound = memory_answer_v<T>.has_bound();
+concept HasMemoryBound = memory_answer_v<T>.has_number();
 
-// The most memory of the blocks of a T, at each depth.  The bytes of the T itself stand in
-// its owner.  A T with no bound stops the build, and the second message names the class.
+// The most memory of the blocks of a T, at each depth.  A T with no bound stops the build: the
+// first message tells the reason, and the second one names the class.
 template <class T>
 [[nodiscard]] consteval MemoryBound most_memory_of() noexcept {
-    static_assert(HasMemoryBound<T>,
-                  "most_memory_of: a block of this type has no bound.  State most_rows in the class that holds the "
-                  "block, or state most_memory() or most_heap_bytes(rows) in the class that owns it.  The next message "
-                  "names the class");
     if constexpr (!HasMemoryBound<T>) {
-        static_assert(HasMemoryBound<T>, std::meta::display_string_of(memory_answer_v<T>.unbounded));
+        detail::explain_gap_<memory_answer_v<T>.gap>();
+        static_assert(HasMemoryBound<T>, std::meta::display_string_of(memory_answer_v<T>.culprit));
     }
-    return memory_answer_v<T>.bound;
+    return memory_answer_v<T>.amount;
 }
 
 // The slots for a T among the members of Hand: what the holder of a Hand has in hand at
-// one time.  A sum has the slots of its largest alternative.  A Hand with a run of contents
-// whose count comes at run time stops the build, and the second message names the class.
+// one time.  A sum has the slots of its largest alternative.  A Hand with a member that the walk
+// does not know stops the build, as most_memory_of does.
 template <class T, class Hand>
 [[nodiscard]] consteval core::ElementCount count_slots_of() noexcept {
-    constexpr detail::SlotAnswer answer = detail::slots_in_(std::meta::remove_cv(std::meta::dealias(^^T)), ^^Hand);
-    static_assert(answer.has_count(),
-                  "count_slots_of: the hand holds a run of contents whose count comes at run time.  Hold them in a "
-                  "FixedList, or in a part that states its places.  The next message names the class");
-    if constexpr (!answer.has_count()) {
-        static_assert(answer.has_count(), std::meta::display_string_of(answer.unbounded));
+    constexpr detail::SlotAnswer answer = detail::slots_in_(detail::bare_of_(^^T), ^^Hand, 0, ^^Hand);
+    if constexpr (!answer.has_number()) {
+        detail::explain_gap_<answer.gap>();
+        static_assert(answer.has_number(), std::meta::display_string_of(answer.culprit));
     }
-    return core::ElementCount{answer.count};
+    return core::ElementCount{answer.amount.slots};
 }
 
-// The bound of a part whose sides have the classes Hands in hand (part).  A borrow of a part
-// holds no content, so the caller names the part itself.
+namespace detail {
+
+// The slots of the hands of one class, or of the hands of some threads.
+template <class T, class Hand>
+struct HandSlots final {
+    static constexpr std::size_t count = count_slots_of<T, Hand>().raw();
+    static constexpr bool tells_threads = false;
+};
+template <class T, class Hand, std::size_t Count>
+struct HandSlots<T, EachOf<Hand, Count>> final {
+    static constexpr std::size_t count = core::strict_mul(count_slots_of<T, Hand>().raw(), Count);
+    static constexpr bool tells_threads = true;
+};
+
+}  // namespace detail
+
+// The bound of a part whose sides have the classes Hands in hand (part).  With no hand, it is the
+// bound of the part alone.  A side with many threads gives EachOf of its hand and of the count of
+// its threads.  A borrow of a part holds no content, and a derived class states no places, so the
+// caller names the part itself.
 template <StatesPlaces Part, class... Hands>
 [[nodiscard]] consteval PartBound bound_part() noexcept {
-    static_assert(!core::detail::held_parts_v<Part>.is_borrow,
+    static_assert(detail::own_statements_v<Part>.has_places,
+                  "bound_part: this type inherits the facts of a part.  Name the part itself");
+    static_assert(detail::class_kind_v<Part>.kind != detail::HeldKind::borrow,
                   "bound_part: this type borrows a part, and holds none of its contents.  Name the part");
     using Content = typename Part::value_type;
+    constexpr PlaceFacts facts = Part::place_facts();
+    static_assert(sizeof...(Hands) == 0 || (facts.starters == SideCount::one && facts.enders == SideCount::one)
+                      || (detail::HandSlots<Content, Hands>::tells_threads || ...),
+                  "bound_part: many threads start or end the contents of this part, and each one has a hand.  Give "
+                  "EachOf<Hand, Count> with the count of the threads for that side");
     std::size_t in_hand = 0;
-    ((in_hand = core::strict_add(in_hand, count_slots_of<Content, Hands>().raw())), ...);
+    ((in_hand = core::strict_add(in_hand, detail::HandSlots<Content, Hands>::count)), ...);
     std::size_t const inside = detail::room_of_<Part>();
     return PartBound{.contents = core::ElementCount{core::strict_add(inside, in_hand)},
                      .memory = most_memory_of<Part>() + most_memory_of<Content>().times(core::ElementCount{in_hand})};

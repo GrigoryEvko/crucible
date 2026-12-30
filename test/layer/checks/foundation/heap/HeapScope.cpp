@@ -5,6 +5,7 @@
 #include <foundation/Brand.h>
 #include <foundation/Linear.h>
 #include <foundation/Transfer.h>
+#include <foundation/alloc/Demand.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/core/AllocTag.h>
 #include <foundation/core/Choice.h>
@@ -14,6 +15,7 @@
 #include <foundation/core/Storage.h>
 #include <foundation/permissions/Permission.h>
 
+#include <cstdint>
 #include <type_traits>
 
 namespace foundation::heap {
@@ -106,5 +108,10 @@ struct KeepsByReference final {
 };
 static_assert(!CanMintHeapScope<heap_scope_check::Brand, KeepsByReference<core::Option<core::View<int const>>>>);
 static_assert(CanMintHeapScope<heap_scope_check::Brand, KeepsByReference<int>>);
+
+// A block of an open scope is memory of the heap too, so the bound of its Box counts it.
+static_assert(alloc::most_memory_of<core::Box<std::uint64_t, Place>>()
+              == alloc::most_memory_of<core::Box<std::uint64_t>>());
+static_assert(alloc::most_memory_of<core::Box<std::uint64_t, Place>>().heap.raw() >= sizeof(std::uint64_t));
 
 }  // namespace foundation::heap

@@ -3,6 +3,7 @@
 #include <crucible/BackgroundThread.h>
 
 #include <foundation/Transfer.h>
+#include <foundation/alloc/Demand.h>
 #include <foundation/core/EndOrder.h>
 #include <foundation/core/LendTable.h>
 
@@ -176,5 +177,19 @@ static_assert(::foundation::core::holds_row<BackgroundThread>(::foundation::core
                                                               ::foundation::core::StorageMark::bare,
                                                               ::foundation::core::LendStep::flow_kind,
                                                               ::foundation::core::LendRule::open));
+
+// A stage that keeps a batch ahead of its push has one message more in hand, also with no Box
+// around it.  So the count of the messages of the pipeline cannot stay the same.
+namespace {
+struct HandOfOneBatch final {
+    ::fixy::Option<::fixy::Box<BgTraceBatch>> made{};
+};
+struct HandWithABatchAhead final {
+    ::fixy::Option<::fixy::Box<BgTraceBatch>> made{};
+    ::fixy::Option<BgTraceBatch> ahead{};
+};
+}  // namespace
+static_assert(::foundation::alloc::count_slots_of<::fixy::Box<BgTraceBatch>, HandOfOneBatch>().raw() == 1);
+static_assert(::foundation::alloc::count_slots_of<::fixy::Box<BgTraceBatch>, HandWithABatchAhead>().raw() == 2);
 
 }  // namespace crucible
