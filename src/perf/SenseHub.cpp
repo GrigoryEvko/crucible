@@ -5,8 +5,11 @@
 #include <crucible/perf/detail/HubCalls.h>
 #include <crucible/perf/detail/HubPrograms.h>
 
+#include "SenseHubState.h"
+
 #include <fixy/os/Process.h>
 #include <foundation/core/EnumFacts.h>
+#include <foundation/effects/Effect.h>
 #include <foundation/os/Directory.h>
 #include <foundation/os/File.h>
 #include <foundation/os/PathText.h>
@@ -17,38 +20,12 @@
 
 namespace crucible::perf {
 
-// The tag of the mapping of the facade.  The mapping takes the singleton
-// root of the tag, so the tag has a stable identity and external linkage.
-struct SenseHubCountersTag {};
-
-struct SenseHub::State : ::foundation::NonMovable<SenseHub::State> {
-    static constexpr int kMaxLinks = 64;
-
-    detail::BpfObject<kMaxLinks> object{};
-    ::fixy::Option<detail::ReadOnlyMapping<SenseHubCountersTag>> counters{};
-    // The form of the programs of object that count the system calls.
-    SystemCallForm calls = SystemCallForm::tracepoints;
-    // kNoBound for each group with a program that does not count, and zero for each other
-    // one.
-    SkippedRuns missing{};
-    // The calls of each group that can have begun before the load, at most.  They end in any
-    // later window with no count, so the number never goes down.
-    SkippedRuns open_calls{};
-};
-
-SenseHub::SenseHub(::fixy::Box<State> state) noexcept
-    : state_{::fixy::Option<::fixy::Box<State>>::some(std::move(state))} {}
-SenseHub::SenseHub(SenseHub&&) noexcept = default;
-SenseHub& SenseHub::operator=(SenseHub&&) noexcept = default;
-SenseHub::~SenseHub() = default;
-
 namespace {
 
-using HubState = detail::FacadeDoor::State<SenseHub>;
+using detail::HeldHubState;
+using detail::HubReports;
+using detail::HubState;
 using CounterIndex = ::fixy::Index<NUM_COUNTERS>;
-
-// The name of the hub in each line of a load.
-constexpr ::fixy::TextView kHubFacade = "BPF sense hub";
 
 // The fact of each slot, from the annotation of its enumerator.  A reserved slot has the
 // fact of an estimate, which has no bound.
@@ -169,13 +146,13 @@ constexpr ::fixy::TextView kSwitchIsOff = "count no call, because kernel.ftrace_
 // Why the programs of many functions of state do not run at a read of this thread, or no
 // value when they do.  The kernel skips the run of a program that is busy on its CPU, and a
 // skipped run also proves that the kernel calls the programs.
-[[nodiscard]] ::fixy::Option<::fixy::TextView> find_silence(HubState const& state,
-                                                            ::fixy::InitLoadCtx const& ctx) noexcept {
-    HubWindowKey const key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::bpf>(ctx);
+[[nodiscard]] ::fixy::Option<::fixy::TextView> find_silence(HubState const& state, HubWindowKey key,
+                                                            ::foundation::effects::cap::IO io,
+                                                            ::foundation::effects::cap::Block block) noexcept {
     uint64_t const skipped = count_skipped_file_runs(state, key);
     uint64_t const counted = read_counters(state)[IO_READ_OPS];
     // The read of the switch is the counted call.
-    if (!is_function_tracing_on(ctx.cap().io, ctx.cap().block)) return ::fixy::some(::fixy::TextView{kSwitchIsOff});
+    if (!is_function_tracing_on(io, block)) return ::fixy::some(::fixy::TextView{kSwitchIsOff});
     if (read_counters(state)[IO_READ_OPS] > counted || count_skipped_file_runs(state, key) > skipped)
         return ::fixy::none;
     return ::fixy::some(::fixy::TextView{"count no read of the thread that loads"});
@@ -210,16 +187,16 @@ constexpr ::fixy::TextView kSwitchIsOff = "count no call, because kernel.ftrace_
 }
 
 // The calls of each group that began before the call of this function and are in progress, at
-// most: one for each thread of the process other than the calling one that is in such a call,
-// and one in each group for a thread that the kernel does not tell.
+// most: one for each thread of the process other than the ones of the load that is in such a
+// call, and one in each group for a thread that the kernel does not tell.
 //
 // The kernel lists the threads in the order of their starts, and an end of a thread can cut
 // the list.  So the count of the threads comes first, and each thread that the list lacks
 // counts for each group.  A kernel with no file syscall gives no upper end.
-[[nodiscard]] SkippedRuns count_open_calls(::fixy::InitLoadCtx const& ctx) noexcept {
-    auto const caps = ctx.cap();
-    ::fixy::process::ThreadId const own = ::fixy::process::current_thread(ctx);
-    uint64_t const threads = count_threads(caps.io, caps.block);
+[[nodiscard]] SkippedRuns count_open_calls(::foundation::effects::cap::IO io, ::foundation::effects::cap::Block block,
+                                           ::foundation::effects::cap::Nondet nondet,
+                                           detail::LoadThreads own) noexcept {
+    uint64_t const threads = count_threads(io, block);
     SkippedRuns open{};
     uint64_t listed = 0;
     bool tells_calls = false;
@@ -230,57 +207,101 @@ constexpr ::fixy::TextView kSwitchIsOff = "count no call, because kernel.ftrace_
         ::fixy::TextView digits = entry.name().view();
         if (!is_built) return ::foundation::os::Visit::proceed;
         ++listed;
-        if (proc_text::take_decimal(digits).value_or(0) == std::to_underlying(own)) {
+        std::uint64_t const thread = proc_text::take_decimal(digits).value_or(0);
+        if (thread == std::to_underlying(own.attaching)) {
             ::fixy::FixedText<256> text{};
-            tells_calls = ::foundation::os::read_file(caps.io, caps.block, path.c_text(), text).is_ok();
+            tells_calls = ::foundation::os::read_file(io, block, path.c_text(), text).is_ok();
             return ::foundation::os::Visit::proceed;
         }
-        for (detail::HubGroupRange const groups : look_at_thread(caps.io, caps.block, path.c_text()))
+        if (thread == std::to_underlying(own.waiting)) return ::foundation::os::Visit::proceed;
+        for (detail::HubGroupRange const groups : look_at_thread(io, block, path.c_text()))
             add_skipped(open, groups, 1);
         return ::foundation::os::Visit::proceed;
     };
-    bool const is_listed =
-        ::foundation::os::for_each_entry(caps.io, caps.block, caps.nondet, "/proc/self/task", look).is_ok();
+    bool const is_listed = ::foundation::os::for_each_entry(io, block, nondet, "/proc/self/task", look).is_ok();
     bool const is_known = is_listed && tells_calls && threads != kNoBound;
     add_skipped(open, detail::kSystemCallGroups, is_known ? ::fixy::saturating_sub(threads, listed) : kNoBound);
     return open;
 }
 
-// Loads the object against the type records of kernel with the programs of the form
-// calls, attaches its programs and maps the counters.  False means that the facade is
-// unavailable in this form, and the reason is already reported.
-[[nodiscard]] bool fill_state(HubState& state, ::fixy::InitLoadCtx const& ctx,
-                              ::foundation::os::RootSetRef const& roots, detail::LoadFacts const& facts,
-                              LoadReports reports, SystemCallForm calls) noexcept {
-    const detail::LoadSpec spec{
+// The programs of the form calls in state, against the type records of the kernel.  False
+// means that the hub is unavailable in this form, and the reason is already reported.
+[[nodiscard]] bool load_programs(HubState& state, ::fixy::InitLoadCtx const& ctx,
+                                 ::foundation::os::RootSetRef const& roots, detail::LoadFacts const& facts,
+                                 HubReports reports, SystemCallForm calls) noexcept {
+    state.calls = calls;
+    return state.object.open_and_load(ctx, roots, facts, detail::spec_of_hub(reports.refusal, calls));
+}
+
+// The first value that load_form(calls, reports) gives, for the form of the options and
+// then for each form before it in the list of SystemCallForm.
+template <class LoadForm>
+[[nodiscard]] auto load_first_form(::fixy::InitLoadCtx const& ctx, LoadOptions const& options,
+                                   LoadForm const& load_form) noexcept {
+    for (SystemCallForm const form :
+         ::fixy::FixedArray<SystemCallForm, 2>{SystemCallForm::probed_functions, SystemCallForm::traced_functions}) {
+        if (form > options.system_calls) continue;
+        // The end of a hub waits for the kernel, so a form that cannot count loads nothing.
+        if (!is_function_tracing_on(ctx.cap().io, ctx.cap().block)) {
+            detail::report_unavailable(detail::reports_of(options, form).refusal, detail::kHubFacade,
+                                       detail::name_call_form(form), kSwitchIsOff);
+            continue;
+        }
+        auto loaded = load_form(form, detail::reports_of(options, form));
+        if (loaded.is_some()) return loaded;
+    }
+    return load_form(SystemCallForm::tracepoints, detail::reports_of(options, SystemCallForm::tracepoints));
+}
+
+}  // namespace
+
+HubReports detail::reports_of(LoadOptions const& options, SystemCallForm calls) noexcept {
+    bool const is_last = calls == SystemCallForm::tracepoints;
+    bool const tells_a_refusal = is_last || reports_each_step(options.reports);
+    return HubReports{.refusal = tells_a_refusal ? options.reports : LoadReports::none, .partial = options.reports};
+}
+
+detail::LoadSpec detail::spec_of_hub(LoadReports reports, SystemCallForm calls) noexcept {
+    return LoadSpec{
         .facade = kHubFacade,
-        .bytecode = detail::sense_hub_bpf_object(),
+        .bytecode = sense_hub_bpf_object(),
         .attach_advice = "no programs attached (apply CAP_BPF+CAP_PERFMON+CAP_DAC_READ_SEARCH; kernel missing "
                          "every tracepoint, or lacking CAP_PERFMON or CAP_DAC_READ_SEARCH)",
         .reports = reports,
         .calls = calls,
     };
-    state.calls = calls;
-    if (!state.object.load(ctx, roots, facts, spec)) return false;
+}
+
+bool detail::settle_attached_hub(HubState& state, HubReports reports, HubWindowKey key,
+                                 ::foundation::effects::cap::IO io, ::foundation::effects::cap::Block block,
+                                 ::foundation::effects::cap::Nondet nondet, LoadThreads own) noexcept {
     state.object.visit_missing_programs([&missing = state.missing](::fixy::TextView name) noexcept {
-        add_skipped(missing, groups_of(detail::find_hub_program(name)), kNoBound);
+        add_skipped(missing, groups_of(find_hub_program(name)), kNoBound);
     });
-    state.counters = detail::map_array<SenseHubCountersTag>(ctx, state.object, spec, "counters",
-                                                            ::fixy::ByteCount{NUM_COUNTERS * sizeof(uint64_t)});
-    if (state.counters.is_none()) return false;
-    if (calls != SystemCallForm::tracepoints) {
-        ::fixy::Option<::fixy::TextView> const silence = find_silence(state, ctx);
+    if (state.calls != SystemCallForm::tracepoints) {
+        ::fixy::Option<::fixy::TextView> const silence = find_silence(state, key, io, block);
         for (::fixy::TextView const reason : silence)
-            detail::report_unavailable(reports, spec.facade, detail::name_call_form(calls), reason);
+            report_unavailable(reports.refusal, kHubFacade, name_call_form(state.calls), reason);
         if (silence.is_some()) return false;
         // Each program is attached, so a call that begins from now on has its count.
-        state.open_calls = count_open_calls(ctx);
+        state.open_calls = count_open_calls(io, block, nondet, own);
     }
-    state.object.report_partial(spec.reports, spec.facade);
+    state.object.report_partial(reports.partial, kHubFacade);
     return true;
 }
 
-}  // namespace
+HeldHubState detail::load_hub_programs(::fixy::InitLoadCtx const& ctx, ::foundation::os::RootSetRef const& roots,
+                                       LoadOptions const& options) noexcept {
+    return with_load_facts(ctx, [&ctx, &roots, &options](LoadFacts const& facts) noexcept -> HeldHubState {
+        return load_first_form(
+            ctx, options, [&ctx, &roots, &facts](SystemCallForm calls, HubReports reports) noexcept -> HeldHubState {
+                return FacadeDoor::fill(::fixy::mint_box<HubState>(ctx.cap().alloc),
+                                        [&ctx, &roots, &facts, calls, reports](HubState& held) noexcept {
+                                            return load_programs(held, ctx, roots, facts, reports, calls);
+                                        });
+            });
+    });
+}
 
 ::fixy::Option<SenseHub> load_sense_hub(::fixy::InitLoadCtx const& ctx, ::foundation::os::RootSetRef const& roots,
                                         LoadOptions const& options) noexcept {
@@ -292,27 +313,13 @@ constexpr ::fixy::TextView kSwitchIsOff = "count no call, because kernel.ftrace_
 ::fixy::Option<SenseHub> detail::load_sense_hub_against(::fixy::InitLoadCtx const& ctx,
                                                         ::foundation::os::RootSetRef const& roots,
                                                         LoadFacts const& facts, LoadOptions const& options) noexcept {
-    auto const load_form = [&ctx, &roots, &facts](SystemCallForm calls, LoadReports reports) noexcept {
+    return load_first_form(ctx, options, [&ctx, &roots, &facts](SystemCallForm calls, HubReports reports) noexcept {
         return FacadeDoor::load<SenseHub>(
             ctx, [&ctx, &roots, &facts, calls, reports](FacadeDoor::State<SenseHub>& state) noexcept {
-                return fill_state(state, ctx, roots, facts, reports, calls);
+                return load_programs(state, ctx, roots, facts, reports, calls)
+                    && attach_hub_programs(state, ctx, reports, ::fixy::process::current_thread(ctx));
             });
-    };
-    // Each kernel has the tracepoints, so their load tells why the hub is unavailable.  The
-    // load of another form is silent, unless the caller wants the lines of each step.
-    LoadReports const quiet = reports_each_step(options.reports) ? options.reports : LoadReports::none;
-    for (SystemCallForm const form :
-         ::fixy::FixedArray<SystemCallForm, 2>{SystemCallForm::probed_functions, SystemCallForm::traced_functions}) {
-        if (form > options.system_calls) continue;
-        // The end of a hub waits for the kernel, so a form that cannot count loads nothing.
-        if (!is_function_tracing_on(ctx.cap().io, ctx.cap().block)) {
-            report_unavailable(quiet, kHubFacade, name_call_form(form), kSwitchIsOff);
-            continue;
-        }
-        ::fixy::Option<SenseHub> hub = load_form(form, quiet);
-        if (hub.is_some()) return hub;
-    }
-    return load_form(SystemCallForm::tracepoints, options.reports);
+    });
 }
 
 Snapshot SenseHub::read(::foundation::effects::cap::Nondet /*nondet*/) const noexcept {

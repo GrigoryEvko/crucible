@@ -37,7 +37,7 @@
 
 namespace {
 
-constexpr std::size_t kRosterRows = 100;
+constexpr std::size_t kRosterRows = 102;
 
 using ::borrow_roster::BorrowForm;
 using ::borrow_roster::forms_of;
@@ -290,6 +290,10 @@ constexpr ::fixy::FixedArray<RosterRow, kRosterRows> kBorrowRoster{
               "The tag of the Id alias BlockPosition.  The header declares it, and no unit defines it."},
     RosterRow{"crucible::observe::DefaultConcurrentHdrTag", forms_of(unreadable),
               "The default tag of a concurrent HdrHistogram.  The header declares it, and no unit defines it."},
+    RosterRow{"crucible::perf::detail::HubJob", forms_of(unreadable),
+              "src/perf/SenseHubStart.cpp defines it, and no header shows it."},
+    RosterRow{"crucible::perf::detail::HubThreadDoor", forms_of(unreadable),
+              "The door to the constructors of the two handles.  src/perf/SenseHubStart.cpp defines it."},
     RosterRow{"crucible::perf::SchedSwitch::State", forms_of(unreadable),
               "src/perf/SchedSwitch.cpp defines it, and no header shows it."},
     RosterRow{"crucible::perf::LockContention::State", forms_of(unreadable),
@@ -299,7 +303,7 @@ constexpr ::fixy::FixedArray<RosterRow, kRosterRows> kBorrowRoster{
     RosterRow{"crucible::perf::SchedTpBtf::State", forms_of(unreadable),
               "src/perf/SchedTpBtf.cpp defines it, and no header shows it."},
     RosterRow{"crucible::perf::SenseHub::State", forms_of(unreadable),
-              "src/perf/SenseHub.cpp defines it, and no header shows it."},
+              "src/perf/SenseHubState.h defines it for the two source files of the hub, and no other header shows it."},
     RosterRow{"crucible::perf::SenseHubV2::State", forms_of(unreadable),
               "src/perf/SenseHubV2.cpp defines it, and no header shows it."},
     RosterRow{"crucible::perf::StealClock::State", forms_of(unreadable),

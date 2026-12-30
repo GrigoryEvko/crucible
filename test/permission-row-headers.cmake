@@ -7,7 +7,6 @@
 set(CRUCIBLE_PERMISSION_ROW_HEADERS
     crucible/PermissionedMetaLog.h
     crucible/observe/Metrics.h
-    crucible/perf/detail/BpfHub.h
     crucible/warden/Quarantine.h
     fixy/Federation.h
     fixy/OwnedRegion.h

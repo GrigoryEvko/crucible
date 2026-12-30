@@ -1150,7 +1150,10 @@ if(CRUCIBLE_HAVE_BPF)
   # The sense hub counts each system call of its lists in each form of its programs,
   # no refused call, and each call that began before the load.
   crucible_test(test_bpf_hub_calls)
-  set(_bpf_load_tests test_bpf_load test_bpf_watched_process test_bpf_hub_calls)
+  # The start and the end of the sense hub on a thread give the hub of a load, and
+  # they leave no program.
+  crucible_test(test_bpf_hub_handles)
+  set(_bpf_load_tests test_bpf_load test_bpf_watched_process test_bpf_hub_calls test_bpf_hub_handles)
   foreach(_bpf_rights network steal_time)
     crucible_part_test(test_bpf_load_${_bpf_rights} test_bpf_load ${_bpf_rights})
     list(APPEND _bpf_load_tests test_bpf_load_${_bpf_rights})
@@ -2253,6 +2256,13 @@ crucible_neg_compile_test(neg_perf_sense_hub_load_no_cap
 crucible_neg_compile_test(neg_perf_sense_hub_read_without_nondet_tag
     "no matching function for call to .crucible::perf::SenseHub::read\\(\\) const."
     "candidate expects 1 argument, 0 provided")
+# Each handle of a hub on a thread ends at a named door.
+crucible_neg_compile_test(neg_perf_starting_sense_hub_dropped
+    "a linear sum can end with a payload that no consumer took"
+    "started \\(foundation::core::Option<crucible::perf::StartingSenseHub>\\)")
+crucible_neg_compile_test(neg_perf_ending_sense_hub_dropped
+    "a linear sum can end with a payload that no consumer took"
+    "ending \\(foundation::core::Option<crucible::perf::EndingSenseHub>\\)")
 
 crucible_neg_compile_test(neg_perf_sched_switch_load_wrong_cap
     "invalid initialization of reference of type .const fixy::InitLoadCtx&.*from expression of type .const fixy::BgLoadCtx."

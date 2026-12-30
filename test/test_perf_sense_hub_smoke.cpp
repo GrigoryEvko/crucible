@@ -1,4 +1,5 @@
 #include <crucible/perf/SenseHub.h>
+#include <crucible/perf/SenseHubStart.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -379,15 +380,16 @@ static_assert(std::is_move_constructible_v<crucible::perf::SenseHub>,
               "SenseHub must be movable so the process-wide singleton can "
               "be constructed-then-emplaced into std::optional");
 
-// The hub holds one opaque pointer to its state and nothing else.
-// Everything it owns lives behind that pointer, off its own footprint.
+// The hub holds two opaque pointers and nothing else: the one to its state,
+// and the one to the thread that still closes a refused form.
+// Everything it owns lives behind them, off its own footprint.
 // A field added without the no-unique-address attribute would inflate
 // it, and every consumer holding one in static storage would quietly pay
 // the cache footprint.
 struct DummyState {};
-static_assert(sizeof(crucible::perf::SenseHub) == sizeof(::fixy::Option<::fixy::Box<DummyState>>),
-              "SenseHub must equal the size of an Option of a Box of its state.  A larger size "
-              "means that a field was added");
+static_assert(sizeof(crucible::perf::SenseHub) == 2 * sizeof(::fixy::Option<::fixy::Box<DummyState>>),
+              "SenseHub must equal the size of two Options of a Box.  A larger size means that a "
+              "field was added");
 
 }  // namespace
 
@@ -462,6 +464,19 @@ int main() {
     ::fixy::Option<crucible::perf::SenseHub> loaded =
         crucible::perf::load_sense_hub(startup, roots.ref(), crucible::perf::kQuietLoad);
     static_assert(std::is_same_v<decltype(loaded), ::fixy::Option<crucible::perf::SenseHub>>);
+    // A start loads its programs on the caller, so it tells a refusal at once, and it has the
+    // answer of a load.
+    bool const has_started = crucible::perf::start_sense_hub(startup, roots.ref(), crucible::perf::kQuietLoad)
+                                 .match(
+                                     [](crucible::perf::StartingSenseHub starting) noexcept {
+                                         std::move(starting).end().wait();
+                                         return true;
+                                     },
+                                     []() noexcept { return false; });
+    if (has_started != loaded.is_some()) {
+        ::fixy::report(::fixy::Sink::Err, "perf::start_sense_hub() and perf::load_sense_hub() have two answers\n");
+        return 1;
+    }
     // A process with the BPF capabilities must load.  A process without them
     // skips.  A populated hub also carries counters that must agree with
     // each other.

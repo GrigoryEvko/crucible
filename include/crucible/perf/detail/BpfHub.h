@@ -55,7 +55,6 @@
 #include <foundation/effects/Ctx.h>
 #include <foundation/os/Auxiliary.h>
 #include <foundation/os/Errno.h>
-#include <foundation/permissions/Permission.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -307,6 +306,14 @@ public:
     [[nodiscard]] bool load(Ctx const& ctx, ::foundation::os::RootSetRef const& roots, LoadFacts const& facts,
                             LoadSpec const& spec) noexcept {
         return open_and_load(ctx, roots, facts, spec) && attach_all_(ctx, spec);
+    }
+
+    // Attaches each program that open_and_load made, with the spec of that load: the
+    // second half of load.  It reads no facts of the load, so another thread can do it.
+    template <::foundation::effects::IsCtx Ctx>
+        requires CtxFitsFacadeLoad<Ctx>
+    [[nodiscard]] bool attach(Ctx const& ctx, LoadSpec const& spec) noexcept {
+        return attach_all_(ctx, spec);
     }
 
     // Loads each map and each program, with the global id of this process in the
@@ -751,18 +758,13 @@ private:
     ::fixy::Monotonic<std::size_t> attach_failures_ = ::fixy::mint_monotonic<std::size_t>(0);
 };
 
-// The region tag of one mapped BPF map.  It carries the tag of the
-// facade, so the mapping of one facade does not pass for the mapping of
-// another.  Its permission row is empty, because the mapping context, and
-// not the permission, carries the effects of the map call.
-template <class Tag>
-struct bpf_map_region final {
-    using permission_row = ::foundation::effects::Row<>;
-};
-
+// The region of one mapped BPF map.  It carries the tag of the facade, so the
+// mapping of one facade does not pass for the mapping of another.  Its brand
+// states that the kernel writes the pages (the writer of a BPF map of
+// fixy/os/OwnedMmap.h).
 template <class Tag>
 using ReadOnlyMapping =
-    ::fixy::OwnedMmap<bpf_map_region<Tag>, ::fixy::mmap::prot::ReadOnly, ::fixy::mmap::share::Shared>;
+    ::fixy::OwnedMmap<Tag, ::fixy::mmap::prot::ReadOnly, ::fixy::mmap::share::Shared, ::fixy::mmap::KernelWritten>;
 
 // A facade loads under a context that may map a BPF map read-only and
 // shared: one that owns IO and Block.
@@ -795,21 +797,11 @@ template <class Tag, int MaxLinks, ::foundation::effects::IsCtx Ctx>
     CRUCIBLE_LET_ELSE(length, ::fixy::align_up(bytes.raw(), page),
                       refuse_unavailable(spec.reports, spec.facade, map_name,
                                          "the bytes of the map, rounded up to whole pages, do not fit in size_t"));
-    // The mapping is on the erased identity of its tag, because a facade
-    // names the type of its mapping member before the root exists.  So the
-    // root is the singleton root of the tag, claimed for the call of the map.
-    // The map door only reads it, and the body gives it back right after the
-    // map, so two loads of one facade at one time end the process.  Nothing
-    // discards the pages of the mapping, and it has no pool, so no door asks
-    // for the root later.
-    using Owner = ::foundation::permissions::ErasedPermission<bpf_map_region<Tag>>;
-    using Mapped = ::fixy::Result<ReadOnlyMapping<Tag>, ::foundation::os::Errno>;
-    auto const map_with = [&ctx, map, length](Owner&& owner) noexcept {
-        Mapped mapped =
-            ReadOnlyMapping<Tag>::mint_region(ctx, owner, map, ::fixy::ByteCount{length}, ::fixy::fs::FileOffset{0});
-        return ::foundation::core::Record{std::move(mapped), std::move(owner)};
-    };
-    Mapped mapped = ::foundation::permissions::with_singleton_root<bpf_map_region<Tag>>(map_with);
+    // The programs of the kernel write the pages, and the mapping only reads them, so
+    // it takes no permission (the writer of a BPF map of fixy/os/OwnedMmap.h).  Thus two
+    // loads of one facade can map at one time, on one thread or on two.
+    ::fixy::Result<ReadOnlyMapping<Tag>, ::foundation::os::Errno> mapped =
+        ReadOnlyMapping<Tag>::mint_region(ctx, map, ::fixy::ByteCount{length}, ::fixy::fs::FileOffset{0});
     for (::foundation::os::Errno const error : mapped.err()) {
         report_unavailable(spec.reports, spec.facade, map_name,
                            "mmap failed (apply CAP_BPF; BPF_F_MMAPABLE needs CAP_BPF or kernel 5.5 or later)",
@@ -944,10 +936,29 @@ struct FacadeDoor {
     // that the facade is unavailable, and fill already reported the reason.
     template <class Facade, ::foundation::effects::IsCtx Ctx, class Fill>
     [[nodiscard]] static ::fixy::Option<Facade> load(Ctx const& ctx, Fill const& fill) noexcept {
-        auto [is_filled, state] = ::fixy::with_mut(::fixy::mint_box<State<Facade>>(ctx.cap().alloc),
-                                                   [&fill](State<Facade>& held) noexcept { return fill(held); });
+        return FacadeDoor::fill(::fixy::mint_box<State<Facade>>(ctx.cap().alloc), fill).map(&make<Facade>);
+    }
+
+    // The state when fill_part(state) is true, for a load of more than one step.  Else the
+    // state ends here.
+    template <class Held, class Fill>
+    [[nodiscard]] static ::fixy::Option<::fixy::Box<Held>> fill(::fixy::Box<Held> started,
+                                                                Fill const& fill_part) noexcept {
+        auto [is_filled, state] =
+            ::fixy::with_mut(std::move(started), [&fill_part](Held& held) noexcept { return fill_part(held); });
         if (!is_filled) return ::fixy::none;
-        return ::fixy::Option<Facade>::some(Facade{std::move(state)});
+        return ::fixy::some(std::move(state));
+    }
+
+    // The facade of a state that each step filled, and the state of a facade that ends.  A
+    // moved-from facade has none.
+    template <class Facade>
+    [[nodiscard]] static Facade make(::fixy::Box<State<Facade>> state) noexcept {
+        return Facade{std::move(state)};
+    }
+    template <class Facade>
+    [[nodiscard]] static ::fixy::Option<::fixy::Box<State<Facade>>> take_state(Facade facade) noexcept {
+        return std::move(facade.state_);
     }
 
     // The load of a facade alone: fill(state, facts) gets the facts of the load,

@@ -22,6 +22,9 @@ namespace crucible::perf {
 
 namespace detail {
 struct FacadeDoor;
+// The state of a hub with a thread that works on it (crucible/perf/SenseHubStart.h).
+struct HubJob;
+struct HubThreadDoor;
 }  // namespace detail
 
 // The programs of the hub in groups.  A window counts the losses of each group for itself,
@@ -381,6 +384,8 @@ public:
 private:
     // The door builds the facade in each load.
     friend struct detail::FacadeDoor;
+    // The door of the start and of the end on a thread.
+    friend struct detail::HubThreadDoor;
     // The key of the owner door of the Box of the state (borrow_owned of
     // foundation/core/Ref.h).
     using OwnerKey = ::foundation::core::box_owner_key<SenseHub>;
@@ -395,10 +400,13 @@ private:
     end_window_(HubWindowKey key, ::foundation::effects::cap::IO io, ::foundation::effects::cap::Block block,
                 HubWindowStart const& start) const noexcept;
 
-    // A moved-from facade holds no state.  Each constructor sets the member,
-    // so it has no default initializer: one here would end a Box in each unit
-    // that sees only the declaration of State.
+    // A moved-from facade holds no state.  Each constructor sets the two members,
+    // so they have no default initializer: one here would end a Box in each unit
+    // that sees only the declarations of State and of HubJob.
     ::fixy::Option<::fixy::Box<State>> state_;
+    // The thread that still closes the form that the kernel refused before this
+    // one, for a hub of a start.  The end of the hub waits for it.
+    ::fixy::Option<::fixy::Box<detail::HubJob>> refused_;
 };
 
 // Returns none when the kernel refuses the load: no CAP_BPF, a tracepoint

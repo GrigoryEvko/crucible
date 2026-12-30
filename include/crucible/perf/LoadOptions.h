@@ -65,10 +65,12 @@ enum class SystemCallForm : std::uint8_t {
     // also a call that no program counts.
     tracepoints = 1,
     // One program for each group of calls, which the kernel calls from the functions of the
-    // calls.  Linux 7.2.10 has this attach.  A call that no program counts pays nothing, and
-    // the hub ends in about half of the time of the tracepoints.  The caller asks for this
-    // form by name, because the hub starts later: the kernel patches its code for each
-    // program, about 120 ms for all of them on a host of 224 CPUs.
+    // calls.  Linux 7.2.10 has this attach.  A call that no program counts pays nothing.
+    // The kernel patches its code for each program at the start, and it waits for fewer
+    // programs at the end.  On a host of 224 CPUs, the hub starts about 130 ms later than
+    // with the tracepoints, 370 ms in place of 240, and it ends about 1.5 s sooner, 1.2 s in
+    // place of 2.8.  So a load takes this form only when its caller names it, and a start
+    // on a thread takes it by default (crucible/perf/SenseHubStart.h).
     traced_functions,
     // One program at the entry of the counted calls and one at their exit, which run
     // with preemption off.  So each call counts, also when threads share a CPU.  The

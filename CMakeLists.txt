@@ -910,6 +910,7 @@ if (CRUCIBLE_HAVE_BPF)
     GLOBAL PROPERTY CRUCIBLE_BPF_EMBED_SOURCES)
   set(_CRUCIBLE_PERF_SOURCES
     src/perf/SenseHub.cpp
+    src/perf/SenseHubStart.cpp
     src/perf/SchedSwitch.cpp
     src/perf/PmuSample.cpp
     src/perf/LockContention.cpp
