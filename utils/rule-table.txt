@@ -1960,18 +1960,18 @@ witness <fixy/os/Process.h> private | fixy::process::ChildReport | fixy::process
 # id, the read end and the keys is private, and only spawn_child calls it,
 # after the fork.  Only a move or a wait leaves the empty Child, which names
 # no process.
-witness <fixy/os/Process.h> private | fixy::process::Child | fixy::process::Child{forge::rvalue<std::int32_t>(), forge::rvalue<std::int32_t>(), forge::rvalue<fixy::time::ClockWaitKeys>()}
+witness <fixy/os/Process.h> private | fixy::process::Child | fixy::process::Child{forge::rvalue<std::int32_t>(), forge::rvalue<std::int32_t>(), forge::rvalue<foundation::os::OwnerProcess>(), forge::rvalue<fixy::time::ClockWaitKeys>()}
 # A traced child names a process that the calling thread traces, its read end
 # of the standard error, the key of ptrace and the clock keys of its mint.
 # The constructor from the id, the read end and the keys is private, and only
 # spawn_traced_child calls it, after the first stop of the child.  Only a move
 # or a wait leaves the empty TracedChild, which names no process.
-witness <fixy/os/Process.h> private | fixy::process::TracedChild | fixy::process::TracedChild{forge::rvalue<std::int32_t>(), forge::rvalue<std::int32_t>(), forge::rvalue<fixy::process::detail::PtraceKey>(), forge::rvalue<fixy::time::ClockWaitKeys>()}
+witness <fixy/os/Process.h> private | fixy::process::TracedChild | fixy::process::TracedChild{forge::rvalue<std::int32_t>(), forge::rvalue<std::int32_t>(), forge::rvalue<foundation::os::OwnerProcess>(), forge::rvalue<fixy::process::detail::PtraceKey>(), forge::rvalue<fixy::time::ClockWaitKeys>()}
 # A program child names a program that start_program started after its exec
 # passed, its read end of the output and the clock keys of its mint.  The
 # constructor from the id, the read end and the keys is private, so a forger
 # cannot make a linear handle that waits for or kills a process of its choice.
-witness <fixy/os/Process.h> private | fixy::process::ProgramChild | fixy::process::ProgramChild{forge::rvalue<std::int32_t>(), forge::rvalue<std::int32_t>(), forge::rvalue<fixy::time::ClockWaitKeys>()}
+witness <fixy/os/Process.h> private | fixy::process::ProgramChild | fixy::process::ProgramChild{forge::rvalue<std::int32_t>(), forge::rvalue<std::int32_t>(), forge::rvalue<foundation::os::OwnerProcess>(), forge::rvalue<fixy::time::ClockWaitKeys>()}
 # An environment name holds only letters, digits and '_', so an entry of an
 # environment ends its name at its first '='.  The constructor from the
 # characters is private, and only check_environment_name calls it after the

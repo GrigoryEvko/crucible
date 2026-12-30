@@ -10,7 +10,8 @@
 // The cache root of test/scratch_dir.h reaches the program as an entry.  Two
 // threads start programs at the same time while they allocate, so a child that took a lock
 // of the allocator after the fork would wait for ever.  cat reads its input
-// of /dev/null to its end, and stop_program ends a program that sleeps.
+// of /dev/null to its end, and stop_program ends a program that sleeps.  A child
+// of a fork that stops its copy of a ProgramChild leaves the program of the test.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -21,6 +22,7 @@
 #include <foundation/effects/Effect.h>
 
 #include "../scratch_dir.h"
+#include "copy_fork.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -30,6 +32,7 @@ namespace {
 
 namespace eff = ::foundation::effects;
 namespace fp = ::fixy::process;
+using ::crucible::test::CopyFork;
 using ::foundation::os::Errno;
 
 // The context of each door of the test.
@@ -240,6 +243,31 @@ constexpr int kStartsPerThread = 16;
     return 0;
 }
 
+// A child of a fork ends its copy of a ProgramChild.  The copy gives echild and
+// sends no signal, so the program of the test ends by itself after its sleep.
+[[nodiscard]] int check_a_copy_in_a_child_stops_no_program() {
+    fp::ProgramArguments arguments{};
+    if (arguments.append("0.5").is_err()) return 111;
+    ::foundation::os::RootSet const roots = ::fixy::fs::mint_test_root_set(kCtx, ::fixy::fs::RootPlan{});
+    fp::ProgramChild program =
+        fp::start_program(kCtx, roots.ref(), path_of("/usr/bin/sleep"), arguments, fp::ProgramEnvironment{})
+            .expect("the test starts sleep");
+    CopyFork const forked = CopyFork::here();
+    if (forked.is_child()) {
+        CRUCIBLE_TEST_ASSERT(kCtx, fp::stop_program(std::move(program)).is_err_and([](Errno error) noexcept {
+            return error == Errno::echild;
+        }));
+        return CopyFork::end_child<int>();
+    }
+    bool const has_copy_ended = forked.has_child_ended_well();
+    bool const has_slept =
+        fp::wait_program_within(std::move(program), kProgramLimit)
+            .is_ok_and([](fp::ChildReport const& report) noexcept { return report.is_exit_with(0); });
+    if (!has_copy_ended) return 112;
+    if (!has_slept) return 113;
+    return 0;
+}
+
 }  // namespace
 
 int main() {
@@ -251,6 +279,7 @@ int main() {
     if (failed == 0) failed = check_passes_the_cache_home();
     if (failed == 0) failed = check_starts_from_two_threads();
     if (failed == 0) failed = check_reads_no_input_and_stops();
+    if (failed == 0) failed = check_a_copy_in_a_child_stops_no_program();
     if (failed != 0) {
         ::fixy::report(::fixy::Sink::Err, "test_os_program: check {} failed\n", failed);
         return failed;

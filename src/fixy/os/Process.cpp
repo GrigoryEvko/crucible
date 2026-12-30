@@ -231,6 +231,34 @@ void fail_run(TraceRun& run, os::Errno error) noexcept {
 
 }  // namespace
 
+core::Result<StartedChild, os::Errno> start_held_child_() noexcept {
+    CRUCIBLE_TRY(process, os::OwnerProcess::try_begin());
+    CRUCIBLE_TRY(start, os::detail::start_child_());
+    return StartedChild{.parts = {.child = start.child, .error_output = start.error_output}, .process = process};
+}
+
+core::Result<StartedChild, ProgramStartError> ChildDoor::start_program(os::ProgramStartKeys const& keys,
+                                                                       os::RootSetRef const& roots, core::CText path,
+                                                                       ProgramArguments const& arguments,
+                                                                       ProgramEnvironment const& environment,
+                                                                       os::DescriptorClose close) noexcept {
+    // A C library with no room for the handlers of a fork refuses the start as its fork does.
+    CRUCIBLE_TRY(process, os::OwnerProcess::try_begin().map_err([](os::Errno error) noexcept {
+        return ProgramStartError{.step = ProgramStartStep::fork, .error = error};
+    }));
+    CRUCIBLE_TRY(start, os::detail::start_program_(keys, roots, path, arguments.texts_, environment.texts_, close));
+    return StartedChild{.parts = {.child = start.child, .error_output = start.output}, .process = process};
+}
+
+ChildParts ChildHold::take() noexcept {
+    ChildParts const parts = core::exchange(parts_, ChildParts{});
+    if (parts.child > 0 && !process_.is_caller()) {
+        os::detail::close_child_output_(parts.error_output);
+        return ChildParts{};
+    }
+    return parts;
+}
+
 core::Result<ChildReport, os::Errno> collect_child_(ChildParts parts) noexcept {
     OutputRing ring{};
     core::Option<os::Errno> const read_error = read_output_to_end(parts.error_output, ring);
@@ -287,7 +315,9 @@ void enter_trace_(PtraceKey key, TracedMemory memory) noexcept {
     ::fixy::signal::detail::stop_self_();
 }
 
-core::Result<TracedChild, os::Errno> attach_tracer_(PtraceKey key, ClockWaitKeys clocks, ChildParts parts) noexcept {
+core::Result<TracedChild, os::Errno> attach_tracer_(PtraceKey key, ClockWaitKeys clocks,
+                                                    StartedChild started) noexcept {
+    ChildParts const parts = started.parts;
     core::Result<os::detail::ChildEvent, os::Errno> first =
         os::detail::wait_child_event_(parts.child, os::detail::ChildWait::block);
     if (first.is_err()) {
@@ -308,7 +338,7 @@ core::Result<TracedChild, os::Errno> attach_tracer_(PtraceKey key, ClockWaitKeys
         os::detail::close_child_output_(parts.error_output);
         return core::err(os::error_of_word(set));
     }
-    return ChildDoor::make_traced(parts.child, parts.error_output, key, clocks);
+    return ChildDoor::make_traced(started, key, clocks);
 }
 
 void discard_traced_child_(ChildParts parts) noexcept {
@@ -423,3 +453,22 @@ ProcessState probe_process_(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::p
 }
 
 }  // namespace fixy::process::detail
+
+namespace fixy::process {
+
+Child::~Child() {
+    detail::ChildParts const parts = held_.take();
+    if (parts.child > 0) static_cast<void>(detail::collect_child_(parts));
+}
+
+TracedChild::~TracedChild() {
+    detail::ChildParts const parts = held_.take();
+    if (parts.child > 0) detail::discard_traced_child_(parts);
+}
+
+ProgramChild::~ProgramChild() {
+    detail::ChildParts const parts = held_.take();
+    if (parts.child > 0) static_cast<void>(detail::stop_program_(parts));
+}
+
+}  // namespace fixy::process

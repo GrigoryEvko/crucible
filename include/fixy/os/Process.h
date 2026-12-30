@@ -180,6 +180,16 @@
 //   clock wait of wait_program_within.  The door makes the key of each raw
 //   call of the start from the context (mint_grant_key of fixy/os/GrantKey.h).
 //
+// Copy of an owner
+//   A child of a fork holds a copy of each Child, TracedChild and ProgramChild
+//   of its parent.  The process that the copy names is a child of the parent,
+//   and the pipe of its output is one for the two processes.  So the copy must
+//   send no signal, and it must read no byte of the output.  Each owner keeps
+//   the process that started its child (OwnerProcess of foundation/os/Fork.h).
+//   In each other process the owner gives up no parts: it closes its copy of
+//   the read end, each wait gives the error echild, and the end of the owner
+//   does nothing more.
+//
 // This header includes no system header.  The door file src/fixy/os/Process.cpp
 // issues each ptrace call and the open of the probe, and src/fixy/os/Signal.cpp
 // raises SIGSTOP and sends SIGKILL.
@@ -201,12 +211,14 @@
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Text.h>
 #include <foundation/core/TextJoin.h>
+#include <foundation/core/Values.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Lift.h>
 #include <foundation/effects/Row.h>
 #include <foundation/os/ChildProcess.h>
 #include <foundation/os/Directory.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/Fork.h>
 #include <foundation/reflect/TypeList.h>
 
 #include <cstddef>
@@ -416,6 +428,47 @@ enum class WaitEnd : std::uint8_t {
     at_limit,
 };
 
+// The id of a child and the read end of its output, which a ChildHold gives up.
+struct ChildParts {
+    std::int32_t child = 0;
+    std::int32_t error_output = -1;
+};
+
+// A child that a door of this header started, and the process that started it.  In the child
+// itself the id is zero.
+struct StartedChild {
+    ChildParts parts{};
+    ::foundation::os::OwnerProcess process{};
+};
+
+// The start of a child of foundation/os/ChildProcess.h for an owner of this header.  The door
+// takes the process of the owner before the fork.
+[[nodiscard]] ::foundation::core::Result<StartedChild, ::foundation::os::Errno> start_held_child_() noexcept;
+
+// The child process of an owner, the read end of its output, and the process that started the
+// child (the copy of an owner).  A move leaves the hold of no process.
+class ChildHold final {
+public:
+    ChildHold(ChildParts parts, ::foundation::os::OwnerProcess process) noexcept : parts_{parts}, process_{process} {}
+    ChildHold(ChildHold&& other) noexcept
+        : parts_{::foundation::core::exchange(other.parts_, ChildParts{})}, process_{other.process_} {}
+    ChildHold(ChildHold const&) = delete("a hold names one process, and a copy would wait for it two times");
+    ChildHold& operator=(ChildHold const&) = delete("a hold names one process");
+    ChildHold& operator=(ChildHold&&) = delete("a hold names one process for its life");
+    ~ChildHold() = default;
+
+    // The id of the child, or zero for the hold of no process.
+    [[nodiscard]] std::int32_t child() const noexcept { return parts_.child; }
+
+    // Gives the parts up.  In a child of a fork the hold is a copy, whose process belongs to
+    // the parent, so the call closes the read end there and gives the parts of no process.
+    [[nodiscard]] ChildParts take() noexcept;
+
+private:
+    ChildParts parts_{};
+    ::foundation::os::OwnerProcess process_{};
+};
+
 }  // namespace detail
 
 // What a wait gives: the end of the child, and the last bytes of its standard
@@ -494,30 +547,30 @@ private:
 // takes it.  A Child that no wait took waits for its child in its
 // destructor.  A move or a wait leaves the empty Child, which names no
 // process and holds no descriptor, and a wait for it gives the error echild.
-// Each Child holds the clock keys of a deadline wait, which spawn_child took
-// from its context.
+// The copy of a Child in a child of a fork is such an empty Child too (the copy
+// of an owner).  Each Child holds the clock keys of a deadline wait, which
+// spawn_child took from its context.
 class [[nodiscard]] Child {
 public:
-    Child(Child&& other) noexcept : id_{other.id_}, error_output_{other.error_output_}, clocks_{other.clocks_} {
-        other.id_ = 0;
-        other.error_output_ = -1;
-    }
+    Child(Child&&) noexcept = default;
     Child& operator=(Child&&) = delete("a Child names one process: wait for it, and keep the report");
     Child(Child const&) = delete("a Child names one process, and a copy would wait for it two times");
     Child& operator=(Child const&) = delete("a Child names one process, and a copy would wait for it two times");
 
     ~Child();
 
-    [[nodiscard]] ProcessId id() const noexcept { return static_cast<ProcessId>(static_cast<std::uint32_t>(id_)); }
+    [[nodiscard]] ProcessId id() const noexcept {
+        return static_cast<ProcessId>(static_cast<std::uint32_t>(held_.child()));
+    }
 
 private:
-    Child(std::int32_t id, std::int32_t error_output, ::fixy::time::ClockWaitKeys clocks) noexcept
-        : id_{id}, error_output_{error_output}, clocks_{clocks} {}
+    Child(std::int32_t id, std::int32_t error_output, ::foundation::os::OwnerProcess process,
+          ::fixy::time::ClockWaitKeys clocks) noexcept
+        : held_{detail::ChildParts{id, error_output}, process}, clocks_{clocks} {}
 
     friend struct detail::ChildDoor;
 
-    std::int32_t id_ = 0;
-    std::int32_t error_output_ = -1;
+    detail::ChildHold held_;
     [[no_unique_address]] ::fixy::time::ClockWaitKeys clocks_;
 };
 
@@ -527,35 +580,33 @@ private:
 // TracedChild that no wait took ends its child with SIGKILL in its
 // destructor.  A move or a wait leaves the empty TracedChild, which names no
 // process and holds no descriptor, and a wait for it gives the error echild.
-// Each TracedChild holds the key of ptrace and the clock keys of a deadline
-// wait of its mint.
+// The copy of a TracedChild in a child of a fork is such an empty TracedChild
+// too (the copy of an owner).  Each TracedChild holds the key of ptrace and the
+// clock keys of a deadline wait of its mint.
 class [[nodiscard]] TracedChild {
 public:
-    TracedChild(TracedChild&& other) noexcept
-        : id_{other.id_}, error_output_{other.error_output_}, key_{other.key_}, clocks_{other.clocks_} {
-        other.id_ = 0;
-        other.error_output_ = -1;
-    }
+    TracedChild(TracedChild&&) noexcept = default;
     TracedChild& operator=(TracedChild&&) = delete("a TracedChild names one process: wait for it, and keep the report");
     TracedChild(TracedChild const&) = delete("a TracedChild names one process, and one thread traces it");
     TracedChild& operator=(TracedChild const&) = delete("a TracedChild names one process, and one thread traces it");
 
     ~TracedChild();
 
-    [[nodiscard]] ProcessId id() const noexcept { return static_cast<ProcessId>(static_cast<std::uint32_t>(id_)); }
+    [[nodiscard]] ProcessId id() const noexcept {
+        return static_cast<ProcessId>(static_cast<std::uint32_t>(held_.child()));
+    }
 
 private:
-    TracedChild(std::int32_t id, std::int32_t error_output, detail::PtraceKey key,
-                ::fixy::time::ClockWaitKeys clocks) noexcept
-        : id_{id}, error_output_{error_output}, key_{key}, clocks_{clocks} {}
+    TracedChild(std::int32_t id, std::int32_t error_output, ::foundation::os::OwnerProcess process,
+                detail::PtraceKey key, ::fixy::time::ClockWaitKeys clocks) noexcept
+        : held_{detail::ChildParts{id, error_output}, process}, key_{key}, clocks_{clocks} {}
 
     friend struct detail::ChildDoor;
 
-    std::int32_t id_ = 0;
-    std::int32_t error_output_ = -1;
+    detail::ChildHold held_;
     [[no_unique_address]] detail::PtraceKey key_;
     // The seal of each key needs its own byte, so the clock keys go after the
-    // id and the descriptor.
+    // hold of the child.
     [[no_unique_address]] ::fixy::time::ClockWaitKeys clocks_;
 };
 
@@ -572,14 +623,13 @@ class EnvironmentName;
 // the rule must-consume refuses a ProgramChild that no door ends.  A
 // ProgramChild that no door ended still sends SIGKILL to its program and waits
 // for it in its destructor.  A move leaves the empty ProgramChild, which names
-// no process and holds no descriptor.  Each ProgramChild holds the clock keys
-// of a deadline wait, which start_program took from its context.
+// no process and holds no descriptor.  The copy of a ProgramChild in a child of
+// a fork is such an empty ProgramChild too (the copy of an owner).  Each
+// ProgramChild holds the clock keys of a deadline wait, which start_program took
+// from its context.
 class [[nodiscard]][[= ::foundation::linear::linear{}]] ProgramChild final {
 public:
-    ProgramChild(ProgramChild&& other) noexcept : id_{other.id_}, output_{other.output_}, clocks_{other.clocks_} {
-        other.id_ = 0;
-        other.output_ = -1;
-    }
+    ProgramChild(ProgramChild&&) noexcept = default;
     ProgramChild& operator=(ProgramChild&&) = delete("a ProgramChild names one process: end it with a door");
     ProgramChild(ProgramChild const&) = delete("a ProgramChild names one process, and a copy would wait for it twice");
     ProgramChild& operator=(ProgramChild const&) = delete("a ProgramChild names one process");
@@ -589,17 +639,17 @@ public:
     // The id of the program.  A ProgramChild that names a process holds an
     // id above zero, and the empty one holds zero, so the bits are the id.
     [[nodiscard]] ProcessId id() const noexcept {
-        return static_cast<ProcessId>(::foundation::core::bit_cast<std::uint32_t>(id_));
+        return static_cast<ProcessId>(::foundation::core::bit_cast<std::uint32_t>(held_.child()));
     }
 
 private:
-    ProgramChild(std::int32_t id, std::int32_t output, ::fixy::time::ClockWaitKeys clocks) noexcept
-        : id_{id}, output_{output}, clocks_{clocks} {}
+    ProgramChild(std::int32_t id, std::int32_t output, ::foundation::os::OwnerProcess process,
+                 ::fixy::time::ClockWaitKeys clocks) noexcept
+        : held_{detail::ChildParts{id, output}, process}, clocks_{clocks} {}
 
     friend struct detail::ChildDoor;
 
-    std::int32_t id_ = 0;
-    std::int32_t output_ = -1;
+    detail::ChildHold held_;
     [[no_unique_address]] ::fixy::time::ClockWaitKeys clocks_;
 };
 
@@ -718,16 +768,9 @@ private:
 
 namespace detail {
 
-// The id of a child and the read end of its output, which a Child gives up.
-struct ChildParts {
-    std::int32_t child = 0;
-    std::int32_t error_output = -1;
-};
-
 struct ChildDoor {
-    [[nodiscard]] static Child make(std::int32_t child, std::int32_t error_output,
-                                    ::fixy::time::ClockWaitKeys clocks) noexcept {
-        return Child{child, error_output, clocks};
+    [[nodiscard]] static Child make(StartedChild started, ::fixy::time::ClockWaitKeys clocks) noexcept {
+        return Child{started.parts.child, started.parts.error_output, started.process, clocks};
     }
 
     // The clock keys that a child holds.
@@ -740,32 +783,21 @@ struct ChildDoor {
     [[nodiscard]] static ForkedChild make_forked_child() noexcept { return ForkedChild{}; }
 
     // The parts of the child.  The Child then names no process.
-    [[nodiscard]] static ChildParts take(Child& child) noexcept {
-        ChildParts const parts{child.id_, child.error_output_};
-        child.id_ = 0;
-        child.error_output_ = -1;
-        return parts;
-    }
+    [[nodiscard]] static ChildParts take(Child& child) noexcept { return child.held_.take(); }
 
-    [[nodiscard]] static TracedChild make_traced(std::int32_t child, std::int32_t error_output, PtraceKey key,
+    [[nodiscard]] static TracedChild make_traced(StartedChild started, PtraceKey key,
                                                  ::fixy::time::ClockWaitKeys clocks) noexcept {
-        return TracedChild{child, error_output, key, clocks};
+        return TracedChild{started.parts.child, started.parts.error_output, started.process, key, clocks};
     }
 
     // The key of ptrace that the traced child holds.
     [[nodiscard]] static PtraceKey key_of(TracedChild const& child) noexcept { return child.key_; }
 
     // The parts of the traced child.  The TracedChild then names no process.
-    [[nodiscard]] static ChildParts take(TracedChild& child) noexcept {
-        ChildParts const parts{child.id_, child.error_output_};
-        child.id_ = 0;
-        child.error_output_ = -1;
-        return parts;
-    }
+    [[nodiscard]] static ChildParts take(TracedChild& child) noexcept { return child.held_.take(); }
 
-    [[nodiscard]] static ProgramChild make_program(std::int32_t child, std::int32_t output,
-                                                   ::fixy::time::ClockWaitKeys clocks) noexcept {
-        return ProgramChild{child, output, clocks};
+    [[nodiscard]] static ProgramChild make_program(StartedChild started, ::fixy::time::ClockWaitKeys clocks) noexcept {
+        return ProgramChild{started.parts.child, started.parts.error_output, started.process, clocks};
     }
 
     [[nodiscard]] static ::fixy::time::ClockWaitKeys clocks_of(ProgramChild const& child) noexcept {
@@ -774,17 +806,14 @@ struct ChildDoor {
 
     // The parts of the program, and the end of the ProgramChild.
     [[= ::foundation::linear::drop_door{}]] [[nodiscard]] static ChildParts take(ProgramChild&& child) noexcept {
-        ProgramChild held{std::move(child)};
-        ChildParts const parts{held.id_, held.output_};
-        held.id_ = 0;
-        held.output_ = -1;
-        return parts;
+        ProgramChild ended{std::move(child)};
+        return ended.held_.take();
     }
 
     // The start of the program at path with the texts of arguments and of
-    // environment (the start of a program).
-    [[nodiscard]] static ::foundation::core::Result<::foundation::os::detail::ProgramStart,
-                                                    ::foundation::os::ProgramStartError>
+    // environment (the start of a program).  The door takes the process of the
+    // owner before the fork.
+    [[nodiscard]] static ::foundation::core::Result<StartedChild, ::foundation::os::ProgramStartError>
     start_program(::foundation::os::ProgramStartKeys const& keys, ::foundation::os::RootSetRef const& roots,
                   ::foundation::core::CText path, ProgramArguments const& arguments,
                   ProgramEnvironment const& environment, ::foundation::os::DescriptorClose close) noexcept;
@@ -793,14 +822,6 @@ struct ChildDoor {
     template <std::size_t Capacity>
     [[nodiscard]] static constexpr EnvironmentName
     make_name(::foundation::core::FixedText<Capacity> const& characters) noexcept;
-
-    // The parts of a ProgramChild that its destructor ends.
-    [[nodiscard]] static ChildParts take_in_end(ProgramChild& child) noexcept {
-        ChildParts const parts{child.id_, child.output_};
-        child.id_ = 0;
-        child.output_ = -1;
-        return parts;
-    }
 
     [[nodiscard]] static SyscallStop
     make_entry_stop(PtraceKey key, std::int32_t child, SyscallNumber number,
@@ -849,9 +870,9 @@ void enter_trace_(PtraceKey key, TracedMemory memory) noexcept;
 // PTRACE_O_EXITKILL.  A child that ended before its stop gives eperm when it
 // exited with kChildTraceRefused, and eio on each other end.  On each error,
 // the child is ended and collected, and the descriptor is closed.  The
-// TracedChild keeps the key.
+// TracedChild keeps the key and the process that started the child.
 [[nodiscard]] ::foundation::core::Result<TracedChild, ::foundation::os::Errno>
-attach_tracer_(PtraceKey key, ::fixy::time::ClockWaitKeys clocks, ChildParts parts) noexcept;
+attach_tracer_(PtraceKey key, ::fixy::time::ClockWaitKeys clocks, StartedChild started) noexcept;
 
 // Ends the traced child with SIGKILL, collects it, and closes the descriptor.
 void discard_traced_child_(ChildParts parts) noexcept;
@@ -913,24 +934,6 @@ struct TraceRun {
 [[nodiscard]] ::foundation::core::Result<ChildReport, ::foundation::os::Errno> end_trace_(TraceRun& run) noexcept;
 
 }  // namespace detail
-
-inline Child::~Child() {
-    if (id_ > 0) {
-        static_cast<void>(detail::collect_child_(detail::ChildDoor::take(*this)));
-    }
-}
-
-inline TracedChild::~TracedChild() {
-    if (id_ > 0) {
-        detail::discard_traced_child_(detail::ChildDoor::take(*this));
-    }
-}
-
-inline ProgramChild::~ProgramChild() {
-    if (id_ > 0) {
-        static_cast<void>(detail::stop_program_(detail::ChildDoor::take_in_end(*this)));
-    }
-}
 
 template <std::size_t Capacity>
 ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
@@ -998,9 +1001,9 @@ template <eff::IsCtx Ctx, typename Body>
     // The arm of the start runs the body in the child and ends the child, so
     // the start is a match and not a map.  The match calls the arm one time.
     using Spawned = ::foundation::core::Result<Child, os::Errno>;
-    return os::detail::start_child_().match(
-        [&body, clocks](os::detail::ChildStart start) noexcept -> Spawned {
-            if (start.child == 0) {
+    return detail::start_held_child_().match(
+        [&body, clocks](detail::StartedChild started) noexcept -> Spawned {
+            if (started.parts.child == 0) {
                 if constexpr (ChildBodyTakesProof<Body>) {
                     ForkedChild const proof = detail::ChildDoor::make_forked_child();
                     if constexpr (linear::OnceClosure<Body, ForkedChild const&>) {
@@ -1015,7 +1018,7 @@ template <eff::IsCtx Ctx, typename Body>
                 }
                 os::detail::exit_child_(0);
             }
-            return detail::ChildDoor::make(start.child, start.error_output, clocks);
+            return detail::ChildDoor::make(started, clocks);
         },
         [](os::Errno error) noexcept -> Spawned { return ::foundation::core::err(error); });
 }
@@ -1087,9 +1090,9 @@ spawn_traced_child(Ctx const& test, TracedMemory memory, Body&& body) noexcept {
     ::fixy::time::ClockWaitKeys const clocks{
         .read = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::clock_gettime>(test),
         .sleep = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::clock_nanosleep>(test)};
-    return os::detail::start_child_().match(
-        [&body, memory, key, clocks](os::detail::ChildStart start) noexcept -> Spawned {
-            if (start.child == 0) {
+    return detail::start_held_child_().match(
+        [&body, memory, key, clocks](detail::StartedChild started) noexcept -> Spawned {
+            if (started.parts.child == 0) {
                 detail::enter_trace_(key, memory);
                 if constexpr (::foundation::linear::OnceClosure<Body>) {
                     ::foundation::linear::call_once(static_cast<Body&&>(body));
@@ -1098,7 +1101,7 @@ spawn_traced_child(Ctx const& test, TracedMemory memory, Body&& body) noexcept {
                 }
                 os::detail::exit_child_(0);
             }
-            return detail::attach_tracer_(key, clocks, detail::ChildParts{start.child, start.error_output});
+            return detail::attach_tracer_(key, clocks, started);
         },
         [](os::Errno error) noexcept -> Spawned { return ::foundation::core::err(error); });
 }
@@ -1340,14 +1343,6 @@ private:
     ::foundation::os::ProgramTexts texts_{};
 };
 
-inline ::foundation::core::Result<::foundation::os::detail::ProgramStart, ::foundation::os::ProgramStartError>
-detail::ChildDoor::start_program(::foundation::os::ProgramStartKeys const& keys,
-                                 ::foundation::os::RootSetRef const& roots, ::foundation::core::CText path,
-                                 ProgramArguments const& arguments, ProgramEnvironment const& environment,
-                                 ::foundation::os::DescriptorClose close) noexcept {
-    return ::foundation::os::detail::start_program_(keys, roots, path, arguments.texts_, environment.texts_, close);
-}
-
 // The gate of the start of a program: the row of execve, and the clock wait of
 // wait_program_within.  execve is in the family ProcessControl, which also
 // holds clone, the call that the fork of the C library makes.  Its row holds
@@ -1388,8 +1383,8 @@ start_program(Ctx const& ctx, ::foundation::os::RootSetRef const& roots, Program
     // The child takes the mask of this thread at the fork, and the start returns after it.
     [[maybe_unused]] ::fixy::thread::WideMaskScope const cpus_of_the_program{};
     return detail::ChildDoor::start_program(keys, roots, path.value().c_text().c_text(), arguments, environment, close)
-        .map([clocks](::foundation::os::detail::ProgramStart start) noexcept {
-            return detail::ChildDoor::make_program(start.child, start.output, clocks);
+        .map([clocks](detail::StartedChild started) noexcept {
+            return detail::ChildDoor::make_program(started, clocks);
         });
 }
 

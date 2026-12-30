@@ -18,6 +18,9 @@
 // The traced child: the stops of its system calls, a text in its memory, a
 // signal that ends it, its limit, and a TracedChild that no wait takes.
 //
+// The copy of an owner in a child of a fork: the copy of a Child takes no
+// output of the parent, and the copy of a TracedChild sends no signal.
+//
 // The probe of a process: the process of the test, a child before and after
 // its wait, an id that no process can hold, two ids that the kernel refuses,
 // and the answer of each error.
@@ -26,6 +29,7 @@
 
 #include "../scratch_dir.h"
 #include "child_probe.h"
+#include "copy_fork.h"
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
@@ -50,6 +54,7 @@ using child_probe::kGetpidNumber;
 using child_probe::kOpenat2Number;
 using child_probe::kOpenatNumber;
 using child_probe::kWriteNumber;
+using crucible::test::CopyFork;
 
 // The text of each line of the large output.
 constexpr ::fixy::TextView kLongLine{
@@ -124,6 +129,12 @@ template <class Body>
 [[nodiscard]] fp::ChildReport run_child(::fixy::TestRunnerCtx const& test, Body&& body) {
     fp::Child child = fp::spawn_child(test, std::forward<Body>(body)).expect("the test starts a child");
     return fp::wait(std::move(child)).expect("the test waits for its child");
+}
+
+// True when a wait found no child of the calling process.
+[[nodiscard]] bool is_refused_with_echild(::fixy::Result<fp::ChildReport, ::foundation::os::Errno> const& waited) {
+    return waited.is_err_and(
+        [](::foundation::os::Errno error) noexcept { return error == ::foundation::os::Errno::echild; });
 }
 
 // Starts a traced child, or gives none on a host that refuses the trace, such
@@ -592,6 +603,56 @@ void traced_child_with_no_wait(::fixy::TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, static_cast<std::uint32_t>(child.id()) > 0);
 }
 
+// A copy of a Child in a child of a fork reads no byte of the output and waits
+// for no process (the copy of an owner).  The first fork ends its copy, and the
+// second one waits for it and gets echild.  The Child of the test then gives
+// its whole output.  An end that read the output of the parent reads it to its
+// end, so the report of the test would hold no byte.
+void copy_of_a_child_leaves_the_output(::fixy::TestRunnerCtx const& test) {
+    fp::Child child = fp::spawn_child(test, [] noexcept {
+                          ::fixy::report(::fixy::Sink::Err, "the output of the child\n");
+                      }).expect("the test starts a child");
+    CopyFork const ending = CopyFork::here();
+    if (ending.is_child()) {
+        static_cast<void>(fp::Child{std::move(child)});
+        return CopyFork::end_child<void>();
+    }
+    CRUCIBLE_TEST_ASSERT(test, ending.has_child_ended_well());
+    CopyFork const waiting = CopyFork::here();
+    if (waiting.is_child()) {
+        CRUCIBLE_TEST_ASSERT(test, is_refused_with_echild(fp::wait(std::move(child))));
+        return CopyFork::end_child<void>();
+    }
+    CRUCIBLE_TEST_ASSERT(test, waiting.has_child_ended_well());
+    fp::ChildReport const report = fp::wait(std::move(child)).expect("the test waits for its child");
+    CRUCIBLE_TEST_ASSERT(test, report.is_exit_with(0));
+    CRUCIBLE_TEST_ASSERT(test, report.output() == ::fixy::TextView{"the output of the child\n"});
+}
+
+// A copy of a TracedChild in a child of a fork sends no signal.  The first fork
+// ends its copy, and the second one waits for it and gets echild.  The traced
+// child then runs from its first stop to its own end.
+void copy_of_a_traced_child_sends_no_signal(::fixy::TestRunnerCtx const& test) {
+    ::fixy::Option<fp::TracedChild> started = start_traced(test, fp::TracedMemory::sealed, [] noexcept {});
+    if (started.is_none()) return;
+    fp::TracedChild child = std::move(started).expect("the host traces the child");
+    CopyFork const ending = CopyFork::here();
+    if (ending.is_child()) {
+        static_cast<void>(fp::TracedChild{std::move(child)});
+        return CopyFork::end_child<void>();
+    }
+    CRUCIBLE_TEST_ASSERT(test, ending.has_child_ended_well());
+    CopyFork const waiting = CopyFork::here();
+    if (waiting.is_child()) {
+        CRUCIBLE_TEST_ASSERT(test, is_refused_with_echild(fp::wait_within(std::move(child), kLongLimit)));
+        return CopyFork::end_child<void>();
+    }
+    CRUCIBLE_TEST_ASSERT(test, waiting.has_child_ended_well());
+    fp::ChildReport const report =
+        fp::wait_within(std::move(child), kLongLimit).expect("the test waits for its traced child");
+    CRUCIBLE_TEST_ASSERT(test, report.is_exit_with(0));
+}
+
 // The process probe of fixy/os/Process.h.  A child that ended holds its id
 // until its wait, so it is alive.  After the wait the kernel frees the id, and
 // it gives the ids in a sequence up to 4194304, so no other process takes the
@@ -684,6 +745,8 @@ int main() {
     traced_child_ends_at_the_limit(test);
     traced_child_report_holds_each_write(test);
     traced_child_with_no_wait(test);
+    copy_of_a_child_leaves_the_output(test);
+    copy_of_a_traced_child_sends_no_signal(test);
     probe_tells_the_state_of_a_process(test);
     probe_judges_each_error(test);
     current_user_is_the_effective_user(test);

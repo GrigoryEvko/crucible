@@ -12,12 +12,14 @@ namespace fixy::process::detail::process_invariants {
 // The key of ptrace is an empty class, so each holder of the key keeps the
 // size of its other members: a stop is its words, and a run is its state.
 // The two clock keys hold two seals, and each seal of a class needs its own
-// byte.  So a Child is its id and its descriptor, and a TracedChild adds one
-// word for the clock keys after the seal of its key of ptrace.
+// byte.  So a Child and a ProgramChild are the hold of their process: its id,
+// its descriptor and the process that started it.  A TracedChild adds one
+// aligned word for the clock keys after the seal of its key of ptrace.
 static_assert(std::is_empty_v<PtraceKey>);
 static_assert(sizeof(::fixy::time::ClockWaitKeys) == 2);
-static_assert(sizeof(Child) == 2 * sizeof(std::int32_t));
-static_assert(sizeof(TracedChild) == 3 * sizeof(std::int32_t));
+static_assert(sizeof(ChildHold) == sizeof(ChildParts) + sizeof(::foundation::os::OwnerProcess));
+static_assert(sizeof(Child) == sizeof(ChildHold) && sizeof(ProgramChild) == sizeof(ChildHold));
+static_assert(sizeof(TracedChild) == sizeof(ChildHold) + alignof(ChildHold));
 static_assert(sizeof(SyscallStop) == 72);
 // A stop holds the entry or the exit of its call, and only the arm of its
 // match reads either one.

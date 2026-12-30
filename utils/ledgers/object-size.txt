@@ -11,6 +11,7 @@ rule object-size
 @build/CMakeFiles/crucible_vigil.dir/src/BackgroundThread.cpp.o | object | 1351.118 | - | the owner decision of 2026-11-15 on budget limits: the static libraries take UBSan in the preset default
 @build/CMakeFiles/crucible_vigil.dir/src/Vigil.cpp.o | object | 1028.538 | - | the owner decision of 2026-11-15 on budget limits: the Vigil follows the recording thread and reads the refusal of its pipeline
 @build/test/CMakeFiles/test_bench_harness.dir/test_bench_harness.cpp.o | object | 2011.593 | - | the owner decision of 2026-11-15 on budget limits
+@build/test/CMakeFiles/test_bpf_watched_process.dir/test_bpf_watched_process.cpp.o | object | 1024.25 | - | the owner decision of 2026-11-15 on budget limits
 @build/test/CMakeFiles/test_cipher.dir/test_cipher.cpp.o | object | 1361.754 | - | the owner decision of 2026-11-15 on budget limits: the writer of a region image has a second form that counts its bytes before the store takes storage, and the tests make regions that no load takes
 @build/test/CMakeFiles/test_cipher_session_log.dir/test_cipher_session_log.cpp.o | object | 1027.881 | - | the owner decision of 2026-11-15 on budget limits
 @build/test/CMakeFiles/test_cntp_fec.dir/test_cntp_fec.cpp.o | object | 1034.832 | - | the owner decision of 2026-11-15 on budget limits
@@ -57,7 +58,7 @@ rule object-size
 @build/test/fixy/CMakeFiles/test_pool_host.dir/test_pool_host.cpp.o | object | 1436.664 | - | the owner decision of 2026-11-15 on budget limits
 @build/test/fixy/CMakeFiles/test_session_rollback.dir/test_session_rollback.cpp.o | object | 1394.037 | - | the owner decision of 2026-11-15 on budget limits
 @build/test/fixy/CMakeFiles/test_strided_view.dir/test_strided_view.cpp.o | object | 1140.457 | - | the owner decision of 2026-11-15 on budget limits
-@build/test/foundation/CMakeFiles/test_alloc_take_refusals.dir/test_alloc_take_refusals.cpp.o | object | 1036.21 | - | the owner decision of 2026-11-15 on budget limits: each start of a thread holds the memory of its signal stack and ends it at the join
+@build/test/foundation/CMakeFiles/test_alloc_take_refusals.dir/test_alloc_take_refusals.cpp.o | object | 1130.027 | - | the owner decision of 2026-11-15 on budget limits
 @build/test/foundation/CMakeFiles/test_core_elementwise.dir/elementwise_unit_rounds_double.cpp.o | object | 1044.16 | - | the owner decision of 2026-11-15 on budget limits
 @build/test/foundation/CMakeFiles/test_core_elementwise.dir/elementwise_unit_rounds_float.cpp.o | object | 1230.097 | - | the owner decision of 2026-11-15 on budget limits
 @build/test/foundation/CMakeFiles/test_core_elementwise.dir/elementwise_unit_selects_double.cpp.o | object | 1535.281 | - | the owner decision of 2026-11-15: a correct change that fails only on a cost limit raises the row.  write_pointwise gives each op one lane plan for each class of each input, so the tests of the walk compile in some units, each with the ops of one group, and the largest unit holds the scaled product of a difference of four inputs
