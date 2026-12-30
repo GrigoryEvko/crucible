@@ -10348,6 +10348,16 @@ fixy_test(test_os_file_rights)
 # The lock of a directory: one owner among the opens of all processes, a child
 # that shares the lock, a killed owner, and a file system that is not local.
 fixy_test(test_os_directory_lock)
+# A handle that no child of a fork keeps: its end beside a living child, with the end of a
+# plain handle as the control, and the copy of the child.  The fixtures are a context with
+# no close and a call that keeps the handle.
+fixy_test(test_os_unshared_handle)
+fixy_neg_compile_test(neg_os_unshared_handle_ctx_lacks_io
+  "no matching function for call to .mint_unshared_handle\\("
+  "required for the satisfaction of .CtxFitsUnsharedHandle<Ctx>.")
+fixy_neg_compile_test(neg_os_unshared_handle_of_a_named_handle
+  "use of deleted function"
+  "a descriptor has one owner: a copy would close it two times")
 # The copy of a file holds its range after the file changes, and refuses a range
 # outside the file.  The control shows the two risks of a private map.
 fixy_test(test_os_file_copy)

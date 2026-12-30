@@ -34,26 +34,18 @@
 //
 // Fork
 //   A child after a fork shares the open file of its parent, and the lock lives
-//   until each number of the open file is closed.  So a child closes the number
-//   of each lock in its fork, before the fork returns there (the start step
-//   directory_locks of foundation/StartOrder.h).  A run that starts after a kill
-//   of its owner then gets the lock, also while a child of the killed owner
-//   lives, such as a loader of data.
-//   The owner keeps the epoch of the fork of its mint (foundation/os/Fork.h).  In
-//   the child, is_of_this_process is false, so an owner of a store refuses each
+//   until each number of the open file is closed.  So the owner holds an
+//   UnsharedHandle (fixy/os/UnsharedHandle.h), whose number each child closes in its
+//   fork.  A run that starts after a kill of its owner then gets the lock, also while
+//   a child of the killed owner lives, such as a loader of data.
+//   In the child, is_of_this_process is false, so an owner of a store refuses each
 //   write there, and the end of the copy closes no number and unlocks nothing.  A
 //   daemon that forks away from its parent owns the lock again when it mints a new
 //   one after the end of its parent.
-//   A fork that runs no handler of the C library, such as _Fork or a raw clone,
-//   raises no epoch and closes nothing.  Its child looks like the parent:
-//   is_of_this_process is true there, and its end frees the lock of the parent.
-//   Such a child must start a program or exit with _exit.  A fork of another thread
-//   between the open of the mint and its entry in the table of the locks gives a
-//   child that keeps the number too.  The end of the owner frees that lock all the
-//   same, and only a kill of the owner leaves it to that child.
-//   A program that closes each number of its process, as some libraries for daemons
-//   do, closes the number of a lock too.  A later open of the program can get that
-//   number, and a child then closes it in its fork.
+//   The limits are the ones of an UnsharedHandle.  In a child of a fork that runs no
+//   handler of the C library, is_of_this_process is true, and the end there frees the
+//   lock of the parent.  When a child keeps the number, the end of the owner frees the
+//   lock all the same, and only a kill of the owner leaves it to that child.
 //
 // Other machines and other mounts
 //   A lock of a network file system does not hold.  On NFS 4.2, the lock of a
@@ -85,14 +77,13 @@
 #include <fixy/os/Fs.h>
 #include <fixy/os/GrantKey.h>
 #include <fixy/os/Handle.h>
+#include <fixy/os/UnsharedHandle.h>
 #include <foundation/NoObject.h>
-#include <foundation/StartOrder.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Fatal.h>
 #include <foundation/core/Text.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/os/Errno.h>
-#include <foundation/os/Fork.h>
 #include <foundation/os/MapWords.h>
 #include <foundation/os/OpenFlags.h>
 
@@ -139,7 +130,7 @@ enum class LockRefusal : std::uint8_t {
     not_local,
     // A call failed: the arm of the epoch of a fork, the open of the
     // directory, the read of the type of its file system, or the lock.  A process
-    // that holds kDirectoryLocks locks gets it with emfile.
+    // that holds kUnsharedHandles of fixy/os/UnsharedHandle.h gets it with emfile.
     failed,
 };
 
@@ -150,16 +141,12 @@ struct DirectoryLockFault {
     ::foundation::os::Errno error = ::foundation::os::Errno::eio;
 };
 
-// The largest count of the locks that a process holds at one time.  A child after
-// a fork looks at each cell of the table of the locks.
-inline constexpr std::uint32_t kDirectoryLocks = 64;
-
 // The key of the lock and the unlock of an open file.
 using DirectoryLockKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::flock>;
 
 // The open of a directory for a lock: its number takes the lock, and no door
-// makes or removes an entry through it.
-using LockedDirectoryHandle = DirectoryHandleOf<::fixy::os::RightSet::lookup>;
+// makes or removes an entry through it.  No child of a fork keeps the number.
+using LockedDirectoryHandle = ::fixy::os::UnsharedHandle<DirectoryHandleOf<::fixy::os::RightSet::lookup>>;
 
 class DirectoryLock;
 
@@ -167,7 +154,7 @@ class DirectoryLock;
 // rights Held, the read of the type of its file system, and the lock.
 template <typename Ctx, ::fixy::os::RightSet Held>
 concept CtxFitsDirectoryLock =
-    CtxFitsDirectoryOpenAt<Ctx, Held>
+    CtxFitsDirectoryOpenAt<Ctx, Held> && ::fixy::os::CtxFitsUnsharedHandle<Ctx>
     && CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::fstatfs, ::fixy::atom::syscall::SyscallId::flock>;
 
 namespace detail {
@@ -177,23 +164,11 @@ namespace detail {
 change_directory_lock_(DirectoryLockKey key, ::foundation::os::OpenNumber number,
                        ::foundation::os::LockOperation operation) noexcept;
 
-// Puts number into the table of the locks of the process, whose numbers a child
-// closes in its fork.  False when the table is full.  Complexity: linear in
-// kDirectoryLocks.
-[[nodiscard]] bool hold_lock_number_(::foundation::os::OpenNumber number) noexcept;
-
-// Unlocks the open file of directory, whose owner ends, and takes its number out of
-// the table.  The number leaves the table before its close, so no child closes a
-// number that another open got.  The unlock comes first, because a child of a fork
-// at this time can close its number later than the owner.  An error of the unlock
-// leaves nothing that the owner can repair.
+// Unlocks the open file of directory, whose owner ends.  The unlock comes before the
+// close, because a child of a fork at this time can close its number later than the
+// owner.  In a child after a fork the borrow of directory is empty, so the call unlocks
+// nothing.  An error of the unlock leaves nothing that the owner can repair.
 void free_directory_lock_(DirectoryLockKey key, LockedDirectoryHandle const& directory) noexcept;
-
-// The start step directory_locks of foundation/StartOrder.h: the fork hook that
-// closes each number of the table in a child.  The attribute stands on this first
-// declaration, because GCC drops the priority of an attribute on a later one.
-[[gnu::constructor(::foundation::start_priority_of(::foundation::StartStep::directory_locks))]] void
-close_locks_in_each_child_() noexcept;
 
 // Unit when lock is the lock of the directory of the number directory and this
 // process holds it.  Another lock, and a lock in a child after a fork, give estale,
@@ -215,22 +190,14 @@ public:
     DirectoryLock& operator=(DirectoryLock&&) =
         delete("an assignment would end the lock that it replaces. Move-construct a new owner");
 
-    // The end in a child closes nothing: the fork closed the number there, and the
-    // number can belong to a later open of the child.
-    ~DirectoryLock() noexcept {
-        if (is_of_this_process()) {
-            detail::free_directory_lock_(key_, directory_);
-        } else {
-            ::fixy::os::detail::HandleDoor::forget_closed_number(directory_);
-        }
-    }
+    // The end in a child after a fork, and of an owner that a move emptied, unlocks
+    // nothing and closes nothing.
+    ~DirectoryLock() noexcept { detail::free_directory_lock_(key_, directory_); }
 
     // True when this owner holds the lock and the calling process minted it.
     // False in a child after a fork, and for an owner that a move emptied.
     // Complexity: one acquire load, and no system call.
-    [[nodiscard]] bool is_of_this_process() const noexcept {
-        return directory_.is_open() && epoch_ == ::foundation::os::current_fork_epoch();
-    }
+    [[nodiscard]] bool is_of_this_process() const noexcept { return directory_.is_of_this_process(); }
 
 private:
     friend class detail::DirectoryLockDoor;
@@ -238,11 +205,10 @@ private:
     detail::look_for_lock_(StatusReadKey key, DirectoryLock const& lock,
                            ::foundation::os::OpenNumber directory) noexcept;
 
-    DirectoryLock(LockedDirectoryHandle&& directory, ::foundation::os::ForkEpoch epoch, DirectoryLockKey key) noexcept
-        : directory_{std::move(directory)}, epoch_{epoch}, key_{key} {}
+    DirectoryLock(LockedDirectoryHandle&& directory, DirectoryLockKey key) noexcept
+        : directory_{std::move(directory)}, key_{key} {}
 
     LockedDirectoryHandle directory_{};
-    ::foundation::os::ForkEpoch epoch_{std::uint64_t{0}};
     [[no_unique_address]] DirectoryLockKey key_;
 };
 
@@ -316,17 +282,13 @@ public:
         using ::fixy::atom::syscall::SyscallId;
         using ::foundation::os::Errno;
         constexpr auto failed = [](Errno error) noexcept { return DirectoryLockFault{LockRefusal::failed, error}; };
-        CRUCIBLE_TRY(_, ::foundation::os::arm_fork_epoch().map_err(failed));
-        CRUCIBLE_TRY(directory, open_directory_at(ctx, dir.template restrict<::fixy::os::RightSet::lookup>(),
-                                                  ::foundation::core::CText{"."})
-                                    .map_err(failed));
+        CRUCIBLE_TRY(opened, open_directory_at(ctx, dir.template restrict<::fixy::os::RightSet::lookup>(),
+                                               ::foundation::core::CText{"."})
+                                 .map_err(failed));
+        CRUCIBLE_TRY(directory, ::fixy::os::mint_unshared_handle(ctx, std::move(opened)).map_err(failed));
         CRUCIBLE_TRY(number, ::fixy::os::detail::HandleDoor::number_of(directory.ref()).map_err(failed));
-        ::foundation::os::ForkEpoch const epoch = ::foundation::os::current_fork_epoch();
-        if (!hold_lock_number_(number)) return ::foundation::core::err(failed(Errno::emfile));
         DirectoryLockKey const key = ::fixy::mint_grant_key<SyscallId::flock>(ctx);
-        // The number is in the table, so the end of this owner takes it out again,
-        // also after a refusal below.
-        DirectoryLock owner{std::move(directory), epoch, key};
+        DirectoryLock owner{std::move(directory), key};
         if (asks_the_file_system_(reach)) {
             CRUCIBLE_TRY(_, take_fault_of_<Ctx>(DirectoryLockCall::file_system_type).map_err(failed));
             CRUCIBLE_TRY(type,

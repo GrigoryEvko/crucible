@@ -346,6 +346,7 @@ that the axis does not apply to the row.
 | `mint_tracepoint_event` | `include/fixy/os/PerfEvent.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_tsc_reader` | `include/fixy/os/Time.h` | Y | - | Y | Y | ctx | Y | HS14: 4 |
 | `mint_typed_bpf_map_ref` | `include/fixy/os/BpfTypedMap.h` | Y | - | Y | Y | token | · | HS14: 2 |
+| `mint_unshared_handle` | `include/fixy/os/UnsharedHandle.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_untyped_bpf_map` | `include/fixy/os/Bpf.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_verity_file_at` | `include/fixy/os/Fs.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 
@@ -530,4 +531,4 @@ that the axis does not apply to the row.
 | layer | mints | ctx | token | member | ctx with no fit | under the HS14 floor |
 |---|---|---|---|---|---|---|
 | crucible (`include/crucible/`) | 89 | 51 | 29 | 9 | 0 | 0 |
-| substrate (`include/foundation/`, `include/fixy/`) | 277 | 112 | 160 | 5 | 0 | 0 |
+| substrate (`include/foundation/`, `include/fixy/`) | 278 | 113 | 160 | 5 | 0 | 0 |

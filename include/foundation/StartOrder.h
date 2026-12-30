@@ -55,9 +55,9 @@
 //                          past the caches.  Each copy of a step before it
 //                          stores through the caches, which gives the same
 //                          bytes
-//   directory_locks        fixy/os: the fork hook that closes the numbers of the
-//                          locks of directories in each child
-//                          (DirectoryLock.h), after the handlers of a fork
+//   unshared_handles       fixy/os: the fork hook that closes the numbers of the
+//                          unshared handles in each child (UnsharedHandle.h),
+//                          after the handlers of a fork
 //   heap_pad               fixy/check: the pad of the heap of a test
 //                          (Digest.h), after each step of the base, so the
 //                          reserved argument of the pad is read
@@ -78,7 +78,7 @@ enum class StartStep : int {
     span_cache = 110,
     wait_facts = 111,
     memory_facts = 112,
-    directory_locks = 113,
+    unshared_handles = 113,
     heap_pad = 114,
 };
 

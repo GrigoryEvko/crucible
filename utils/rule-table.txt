@@ -2108,9 +2108,13 @@ witness <fixy/os/Fs.h> private | fixy::fs::DurableLog | fixy::fs::DurableLog{for
 # frame covers.  Only its mint, after the recovery of the tail, builds one: a
 # forger with an offset of its own would write frames that no read accepts.
 witness <fixy/os/Fs.h> private | fixy::fs::FramedLog | fixy::fs::FramedLog{forge::rvalue<fixy::fs::DurableLog>(), fixy::fs::FileOffset{0}}
+# An unshared handle comes only from its mint, which puts its number into the
+# table that each child of a fork closes.  A forger with a handle would hold a
+# number that a child keeps.
+witness <fixy/os/UnsharedHandle.h> private | fixy::os::UnsharedHandle<fixy::os::Handle<fixy::os::kind::File, fixy::os::RightSet::read>> | fixy::os::UnsharedHandle<fixy::os::Handle<fixy::os::kind::File, fixy::os::RightSet::read>>{forge::rvalue<fixy::os::Handle<fixy::os::kind::File, fixy::os::RightSet::read>>(), forge::rvalue<foundation::os::OwnerProcess>()}
 # The lock of a directory comes only from its mint, which takes it.  A forger
 # with a descriptor would own a directory that another process owns too.
-witness <fixy/os/DirectoryLock.h> private | fixy::fs::DirectoryLock | fixy::fs::DirectoryLock{forge::rvalue<fixy::fs::LockedDirectoryHandle>(), forge::rvalue<foundation::os::ForkEpoch>(), forge::rvalue<fixy::fs::DirectoryLockKey>()}
+witness <fixy/os/DirectoryLock.h> private | fixy::fs::DirectoryLock | fixy::fs::DirectoryLock{forge::rvalue<fixy::fs::LockedDirectoryHandle>(), forge::rvalue<fixy::fs::DirectoryLockKey>()}
 witness <fixy/os/Socket.h> deleted | fixy::net::SocketDoor | fixy::net::SocketDoor{}
 # The key of shutdown with no context comes only from the end of the write
 # half of a stream socket, whose end policy takes the number alone.  No

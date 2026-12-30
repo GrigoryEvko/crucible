@@ -632,6 +632,7 @@ add_library(fixy STATIC
   src/fixy/os/HostProfile.cpp
   src/fixy/os/HostReads.cpp
   src/fixy/os/Topology.cpp
+  src/fixy/os/UnsharedHandle.cpp
   src/fixy/session/Watch.cpp
 )
 target_include_directories(fixy PUBLIC include/)

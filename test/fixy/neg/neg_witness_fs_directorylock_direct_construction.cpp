@@ -24,6 +24,6 @@ template <class T> T&& rvalue() noexcept;
 }  // namespace forge
 
 int main() {
-    [[maybe_unused]] auto forged = fixy::fs::DirectoryLock{forge::rvalue<fixy::fs::LockedDirectoryHandle>(), forge::rvalue<foundation::os::ForkEpoch>(), forge::rvalue<fixy::fs::DirectoryLockKey>()};
+    [[maybe_unused]] auto forged = fixy::fs::DirectoryLock{forge::rvalue<fixy::fs::LockedDirectoryHandle>(), forge::rvalue<fixy::fs::DirectoryLockKey>()};
     return 0;
 }

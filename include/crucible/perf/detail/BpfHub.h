@@ -48,6 +48,7 @@
 #include <fixy/os/OwnedMmap.h>
 #include <fixy/os/PerfEvent.h>
 #include <fixy/os/Process.h>
+#include <fixy/os/UnsharedHandle.h>
 #include <foundation/Lifetime.h>
 #include <foundation/NoObject.h>
 #include <foundation/Pinned.h>
@@ -142,15 +143,19 @@ struct LoadSpec {
 }
 
 // The attach of one program: the event that holds it, or its link.  The end of
-// either ends the attach.
-using AttachedProgram =
-    ::fixy::OneOf<::fixy::perf::TracepointEventHandle, ::fixy::perf::PerfEventHandle, ::fixy::bpf::LinkHandle>;
+// either ends the attach.  No child of a fork keeps the number of either
+// (fixy/os/UnsharedHandle.h), so the end also ends the attach while a child lives, such as
+// a loader of data.
+using AttachedProgram = ::fixy::OneOf<::fixy::os::UnsharedHandle<::fixy::perf::TracepointEventHandle>,
+                                      ::fixy::os::UnsharedHandle<::fixy::perf::PerfEventHandle>,
+                                      ::fixy::os::UnsharedHandle<::fixy::bpf::LinkHandle>>;
 
 // A load reads the numbers of the tracepoints and the ids of the calling thread,
 // and it makes the objects of the bpf door and the events of the perf event door.
 template <class Ctx>
-concept CtxFitsFacadeLoad = CtxFitsTracepointRead<Ctx> && ::fixy::process::CtxFitsIdentityRead<Ctx>
-                         && ::fixy::bpf::CtxFitsBpfCall<Ctx> && ::fixy::perf::CtxFitsPerfEventMint<Ctx>;
+concept CtxFitsFacadeLoad =
+    CtxFitsTracepointRead<Ctx> && ::fixy::process::CtxFitsIdentityRead<Ctx> && ::fixy::bpf::CtxFitsBpfCall<Ctx>
+    && ::fixy::perf::CtxFitsPerfEventMint<Ctx> && ::fixy::os::CtxFitsUnsharedHandle<Ctx>;
 
 // The room of the log of a load, in the frame of the load.  Since Linux 6.4 the
 // kernel keeps the end of a longer log, which tells why it refused the program.
@@ -382,8 +387,9 @@ public:
     [[nodiscard]] ::fixy::Result<AttachedProgram, ::foundation::os::Errno>
     attach_to_event(Ctx const& ctx, ::fixy::TextView name, ::fixy::perf::PerfEventHandle event) const noexcept {
         CRUCIBLE_LET_ELSE(program, find_program(name), ::fixy::err(::foundation::os::Errno::enoent));
-        CRUCIBLE_TRY(_, ::fixy::bpf::attach_bpf_program(ctx, program, event.ref()));
-        return AttachedProgram{std::move(event)};
+        CRUCIBLE_TRY(held, ::fixy::os::mint_unshared_handle(ctx, std::move(event)));
+        CRUCIBLE_TRY(_, ::fixy::bpf::attach_bpf_program(ctx, program, held.ref()));
+        return AttachedProgram{std::move(held)};
     }
 
     // A facade with fewer than min_attached kept attaches is unavailable, and
@@ -584,6 +590,15 @@ private:
                    []() noexcept { return ::fixy::Option<::fixy::perf::TracepointId>{}; });
     }
 
+    // The attach that holds link.  A refusal of the unshared handle ends the link.
+    template <::foundation::effects::IsCtx Ctx>
+        requires CtxFitsFacadeLoad<Ctx>
+    [[nodiscard]] static ::fixy::Result<AttachedProgram, ::foundation::os::Errno>
+    keep_link_(Ctx const& ctx, ::fixy::bpf::LinkHandle link) noexcept {
+        CRUCIBLE_TRY(held, ::fixy::os::mint_unshared_handle(ctx, std::move(link)));
+        return AttachedProgram{std::move(held)};
+    }
+
     // The link of loaded, a tracing program of many functions, to its functions.
     template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsFacadeLoad<Ctx>
@@ -596,7 +611,7 @@ private:
         }
         CRUCIBLE_TRY(opened,
                      ::fixy::bpf::mint_bpf_tracing_link(ctx, loaded.handle.ref(), loaded.side, functions.view()));
-        return AttachedProgram{std::move(opened).consume()};
+        return keep_link_(ctx, std::move(opened).consume());
     }
 
     // The link of loaded, a kprobe program of many functions, to its functions.
@@ -615,7 +630,7 @@ private:
         }
         CRUCIBLE_TRY(opened,
                      ::fixy::bpf::mint_bpf_functions_link(ctx, loaded.handle.ref(), loaded.side, functions.view()));
-        return AttachedProgram{std::move(opened).consume()};
+        return keep_link_(ctx, std::move(opened).consume());
     }
 
     // The attach of loaded to the target that its type names.
@@ -628,14 +643,14 @@ private:
             case ::fixy::bpf::ProgramType::tracepoint: {
                 CRUCIBLE_LET_ELSE(tracepoint, tracepoint_in_(tracepoints_, loaded.place), ::fixy::err(Errno::enoent));
                 CRUCIBLE_TRY(opened, ::fixy::perf::mint_tracepoint_event(ctx, tracepoint));
-                ::fixy::perf::TracepointEventHandle event = std::move(opened).consume();
+                CRUCIBLE_TRY(event, ::fixy::os::mint_unshared_handle(ctx, std::move(opened).consume()));
                 CRUCIBLE_TRY(_, ::fixy::bpf::attach_bpf_program(ctx, loaded.handle.ref(), event.ref()));
                 return AttachedProgram{std::move(event)};
             }
             case ::fixy::bpf::ProgramType::tracing: {
                 if (loaded.traced.size() != 0) return link_function_types_(ctx, loaded);
                 CRUCIBLE_TRY(opened, ::fixy::bpf::mint_bpf_raw_tracepoint_link(ctx, loaded.handle.ref()));
-                return AttachedProgram{std::move(opened).consume()};
+                return keep_link_(ctx, std::move(opened).consume());
             }
             case ::fixy::bpf::ProgramType::kprobe:
                 return link_functions_(ctx, loaded);

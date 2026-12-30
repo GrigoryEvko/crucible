@@ -255,9 +255,10 @@ void check_a_failed_call() {
     CRUCIBLE_TEST_ASSERT(kCtx, lock_of(dir).is_ok());
 }
 
-// A process holds kDirectoryLocks locks at most.  The next mint gives emfile, and the
+// A process holds kUnsharedHandles locks at most.  The next mint gives emfile, and the
 // end of one lock makes room for it.
 void check_the_table_of_the_locks() {
+    constexpr std::uint32_t kMostLocks = ::fixy::os::kUnsharedHandles;
     fs::TemporaryDirectory const dir = make_owner();
     auto const lock_entry = [&dir](std::uint64_t number) {
         ::foundation::os::PathText<32> name{};
@@ -268,14 +269,13 @@ void check_the_table_of_the_locks() {
         return fs::mint_directory_lock(kCtx, entry.ref(), fs::LockReach::local_file_system);
     };
     {
-        ::fixy::FixedList<fs::DirectoryLock, fs::kDirectoryLocks> locks{};
-        for (std::uint64_t number = 0; number < fs::kDirectoryLocks; ++number) {
+        ::fixy::FixedList<fs::DirectoryLock, kMostLocks> locks{};
+        for (std::uint64_t number = 0; number < kMostLocks; ++number) {
             CRUCIBLE_TEST_ASSERT(kCtx, locks.append(lock_entry(number).expect("the table has a free cell")).is_ok());
         }
-        CRUCIBLE_TEST_ASSERT(kCtx,
-                             is_refused_with(lock_entry(fs::kDirectoryLocks), fs::LockRefusal::failed, Errno::emfile));
+        CRUCIBLE_TEST_ASSERT(kCtx, is_refused_with(lock_entry(kMostLocks), fs::LockRefusal::failed, Errno::emfile));
     }
-    CRUCIBLE_TEST_ASSERT(kCtx, lock_entry(fs::kDirectoryLocks).is_ok());
+    CRUCIBLE_TEST_ASSERT(kCtx, lock_entry(kMostLocks).is_ok());
 }
 
 // The directory of the process in the proc file system, which the list of the local

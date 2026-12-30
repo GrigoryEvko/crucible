@@ -85,7 +85,7 @@ void test_each_embedded_object() {
 
 // An object of two link slots counts two outcomes.  A third settle gets false
 // and counts no failure, so attach_failures() stays within its bound, and the
-// process goes on.  A closed handle is an attach here, so the test needs no
+// process goes on.  An owner with no link is an attach here, so the test needs no
 // capability.
 void test_settle_refuses_an_outcome_past_the_bound() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
@@ -97,7 +97,8 @@ void test_settle_refuses_an_outcome_past_the_bound() {
 
     detail::BpfObject<2> attaching{};
     for (int turn = 0; turn < 3; ++turn) {
-        bool const is_kept = attaching.settle(alloc, detail::AttachedProgram{::fixy::bpf::LinkHandle{}});
+        bool const is_kept =
+            attaching.settle(alloc, detail::AttachedProgram{::fixy::os::UnsharedHandle<::fixy::bpf::LinkHandle>{}});
         CRUCIBLE_TEST_ASSERT(kTest, is_kept == (turn < 2));
     }
     CRUCIBLE_TEST_ASSERT(kTest, attaching.attached().value() == 2 && attaching.attach_failures().value() == 0);
