@@ -108,9 +108,11 @@
 // holds at two traces confirm_after_trace_points apart, the scope prints
 // the cycle and aborts.  A step that does not wait never touches the watch.
 //
-// The watch reads no clock.  A count of the polls of a wait decides when it
-// traces, so two runs with the same polls trace at the same points, and a
-// verdict of the watch depends on no time.
+// The watch reads no clock.  The sleeps of a wait decide when it traces, and
+// each one counts as the pauses that it stands for.  A turn of the spin counts
+// nothing, because the counter of the core decides how many turns a spin has.
+// So a verdict of the watch needs the same cycle at two points of that count,
+// and no time that was read decides it.
 //
 // ── The holder of an endpoint ───────────────────────────────────────
 //
@@ -175,6 +177,7 @@
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/ThreadExit.h>
+#include <foundation/os/WaitEngine.h>
 #include <foundation/reflect/Mix.h>
 
 #include <cstddef>
@@ -238,13 +241,14 @@ inline constexpr std::uint32_t endpoint_capacity = 4096;
 // (foundation/ThreadSlot.h).
 inline constexpr std::uint32_t thread_capacity = ::foundation::kMaxThreadSlots;
 
-// The polls of a wait from one trace point to the next.  A power of two.
-inline constexpr std::uint32_t polls_per_trace_point = 1024;
+// The pauses of a wait from one trace point to the next.  A sleep counts as
+// one pause for each kDozePauseNanos of foundation/os/WaitEngine.h, and a turn
+// of the spin counts nothing.
+inline constexpr std::uint32_t pauses_per_trace_point = 1024;
 
 // A wait that passes this many trace points starts to trace its chain.  The
-// count is 2^20 polls.  A poll of one pause and one load takes 30 ns on an
-// EPYC 9754, so the count is 32 ms there, and about 50 ms on a core whose
-// pause takes 140 cycles at 3 GHz.
+// count is 2^20 pauses of 32 ns each, so it is about 34 ms of sleep after the
+// spin.  The timer slack of the kernel adds its part to each sleep.
 inline constexpr std::uint64_t suspect_after_trace_points = 1024;
 
 // The same cycle must hold at two traces this many trace points apart.
@@ -1136,17 +1140,25 @@ template <::foundation::effects::IsCtx Ctx>
 // transport first finds nothing to do.  poll() runs between the retries.
 // The scope lives on the stack of the waiting thread only.
 //
-// A scope of no endpoint, as under check::Off, does no work: the
-// constructor stores six zero words and returns, and poll() only pauses.
-// A tracked scope counts its trace points, and the count decides when it
-// traces.  The chain of its last trace lives in the suspect of its thread
-// (detail::g_suspects), not in the scope, so no scope carries a chain to
-// clear.
+// A peer that wakes nobody leaves the wait a doze (Doze of
+// foundation/os/WaitEngine.h): poll() is one turn of a spin for the default spin of
+// the process, and then one short sleep.  A Resource whose peer notifies a word
+// takes poll_on(), whose sleep the peer ends.  A sleep counts as the pauses that it
+// stands for, and a turn counts nothing, so waits with the same sleeps have the same
+// trace points, and the watch reads no clock.
+//
+// A scope of no endpoint, as under check::Off, does no work for the watch:
+// the constructor stores its first words and returns, and poll() only pauses
+// or sleeps.  A tracked scope counts its trace points, and the count decides
+// when it traces.  The chain of its last trace lives in the suspect of its
+// thread (detail::g_suspects), not in the scope, so no scope carries a chain
+// to clear.
 class wait_scope {
     endpoint_id endpoint_{};
-    std::uint32_t spins_ = 0;
-    // The four bytes after the count of the polls, so the scope has no
-    // padding byte.
+    ::foundation::os::Doze doze_{};
+    // The pauses since the last trace point, and the bytes that fill their word, so
+    // the scope has no padding byte.
+    std::uint32_t pauses_ = 0;
     std::uint32_t pad_ = 0;
     std::uint64_t self_ = 0;
     // The trace points that this wait passed, and the trace point of its
@@ -1157,14 +1169,23 @@ class wait_scope {
     // its traces write.  Zero for a scope of no endpoint.
     std::uint64_t wait_epoch_ = 0;
 
-    // Counts a trace point.  From suspect_after_trace_points on, it traces
-    // the wait-for chain at most once for each confirm_after_trace_points.
-    // The same cycle at two traces of this wait, link for link, is a
-    // deadlock: it prints the cycle and aborts.  Only the count decides, so
-    // the polls of a wait give each decision.
+    // Adds the pauses of one poll of a tracked scope.
+    void count_pauses_(::foundation::os::SpinPauses pauses) noexcept {
+        if (!names_a_record(endpoint_)) return;
+        pauses_ += pauses.raw();
+        if (pauses_ >= pauses_per_trace_point) trace_when_due_();
+    }
+
+    // Counts the trace points of the pauses since the last one.  A long sleep
+    // passes some of them at once.  From suspect_after_trace_points on, it
+    // traces the wait-for chain at most once for each
+    // confirm_after_trace_points.  The same cycle at two traces of this wait,
+    // link for link, is a deadlock: it prints the cycle and aborts.  Only the
+    // count decides, so the polls of a wait give each decision.
     [[gnu::cold, gnu::noinline]] void trace_when_due_() noexcept {
         // A wait does not pass 2^64 trace points, so the count does not wrap.
-        ++trace_points_;
+        trace_points_ += pauses_ / pauses_per_trace_point;
+        pauses_ %= pauses_per_trace_point;
         if (trace_points_ < suspect_after_trace_points
             || trace_points_ - last_trace_point_ < confirm_after_trace_points)
             return;
@@ -1203,16 +1224,24 @@ public:
         detail::store_blocked_on_(detail::index_of(self_), 0);
     }
 
-    /// Pauses once.  Each polls_per_trace_point-th poll of a tracked scope is
-    /// a trace point.  From suspect_after_trace_points on, it traces the
-    /// wait-for chain at most once for each confirm_after_trace_points.  The
-    /// same cycle at two traces of this wait is a deadlock: it prints the
-    /// cycle and aborts.
-    void poll() noexcept {
-        CRUCIBLE_SPIN_PAUSE;
-        if (!names_a_record(endpoint_) || (++spins_ & (polls_per_trace_point - 1u)) != 0) return;
-        trace_when_due_();
-    }
+    /// Pauses once, or sleeps once after the spin of the wait.  A tracked
+    /// scope passes a trace point after each pauses_per_trace_point pauses,
+    /// and only a sleep counts, as the pauses that it stands for.  From
+    /// suspect_after_trace_points on, it traces the wait-for chain at most once
+    /// for each confirm_after_trace_points.  The same cycle at two traces of
+    /// this wait is a deadlock: it prints the cycle and aborts.
+    void poll() noexcept { count_pauses_(doze_.step()); }
+
+    /// The same for a wait whose peer notifies the word after each step that can
+    /// end the wait (NapWord of foundation/os/WakeWord.h).  The sleep is a nap on
+    /// the word, so the peer ends it at once.  A cause that notifies no word, such
+    /// as a stop test or the report of a crash, reaches the waiting side at the end
+    /// of a nap, which takes at most 16 milliseconds (Nap::longest()) and the delay
+    /// of the kernel.  The caller calls unmark of the word when its wait ends.
+    void poll_on(::foundation::os::NapWord const& word) noexcept { count_pauses_(doze_.step_on(word)); }
+
+    /// The sleeps of this wait, for a test.
+    [[nodiscard]] std::uint32_t sleeps() const noexcept { return doze_.count_sleeps(); }
 
     /// The trace points that this wait passed.  A scope of no endpoint
     /// counts none.

@@ -31,6 +31,8 @@
 #include <foundation/os/Errno.h>
 #include <foundation/os/FutexWords.h>
 #include <foundation/os/Vdso.h>
+#include <foundation/os/WaitEngine.h>
+#include <foundation/os/WakeWord.h>
 
 #include <cstdint>
 #include <ctime>
@@ -443,7 +445,7 @@ void transaction_stamps_read_no_clock(Tally& tally) {
 // What the clock of this executable does while a session wait polls.
 enum class ClockDuringWait : std::uint8_t {
     Kernel,  // the kernel answers each read
-    Jumps,  // each trace point moves the reading one hour on
+    Jumps,  // each poll moves the reading one hour on
     Fails,  // each read fails
 };
 
@@ -459,9 +461,8 @@ struct WaitWire {
     int value = 0;
 };
 
-// Opens a wait on the endpoint of a session, and polls it for twice the
-// trace points of its first trace, under the clock plan.  It notes each
-// trace point at which the wait traced.
+// Opens a wait on the endpoint of a session, and polls it until it traced two
+// times, under the clock plan.  It notes the two trace points.
 [[nodiscard]] TracePoints trace_points_of_one_wait(ClockDuringWait plan) {
     namespace session = ::fixy::session;
     const fixy::TestRunnerCtx ctx{eff::testing::test()};
@@ -469,18 +470,21 @@ struct WaitWire {
     TracePoints traced{};
     {
         session::watch::wait_scope wait{end.watch_endpoint()};
+        // Two times the trace points of the second trace, so a wait that never
+        // traces ends too.
         constexpr std::uint64_t kTracePoints =
-            session::watch::suspect_after_trace_points + session::watch::confirm_after_trace_points;
-        for (std::uint64_t point = 1; point <= kTracePoints; ++point) {
-            if (plan == ClockDuringWait::Jumps) give_each_read(static_cast<std::time_t>(point * 3600), 0);
+            2 * (session::watch::suspect_after_trace_points + session::watch::confirm_after_trace_points);
+        std::uint64_t polls = 0;
+        while (traced.second == 0 && wait.trace_points() < kTracePoints) {
+            ++polls;
+            if (plan == ClockDuringWait::Jumps) give_each_read(static_cast<std::time_t>(polls * 3600), 0);
             if (plan == ClockDuringWait::Fails) fail_each_read(Errno::einval);
-            for (std::uint32_t poll = 0; poll < session::watch::polls_per_trace_point; ++poll)
-                wait.poll();
-            if (wait.last_trace_point() != point) continue;
+            wait.poll();
+            const std::uint64_t last = wait.last_trace_point();
             if (traced.first == 0) {
-                traced.first = point;
-            } else if (traced.second == 0) {
-                traced.second = point;
+                traced.first = last;
+            } else if (last != traced.first) {
+                traced.second = last;
             }
         }
     }
@@ -489,26 +493,34 @@ struct WaitWire {
     return traced;
 }
 
-// The watch of a session wait reads no clock.  The count of the polls of a
-// wait decides when it traces, so two waits with the same polls trace at the
-// same trace points, and a clock that jumps or fails changes none of them.
-void expect_traces_at_the_poll_count(Tally& tally, ClockDuringWait plan) {
-    constexpr std::uint64_t kFirst = ::fixy::session::watch::suspect_after_trace_points;
-    constexpr std::uint64_t kSecond = kFirst + ::fixy::session::watch::confirm_after_trace_points;
+// The watch of a session wait reads no clock.  The count of the pauses of a
+// wait decides when it traces, and a sleep counts as the pauses that it stands
+// for.  So each wait traces at the same trace points as the wait before it, and
+// a clock that jumps or fails changes none of them.
+void expect_traces_as(Tally& tally, TracePoints expected, ClockDuringWait plan) {
     const TracePoints traced = trace_points_of_one_wait(plan);
-    if (traced.first == kFirst && traced.second == kSecond) return;
+    if (traced.first == expected.first && traced.second == expected.second) return;
     ::fixy::report(::fixy::Sink::Err,
                    "the session watch, clock plan {}: the wait traced at the trace points {} and {}, and it must "
                    "trace at {} and {}\n",
-                   static_cast<int>(plan), traced.first, traced.second, kFirst, kSecond);
+                   static_cast<int>(plan), traced.first, traced.second, expected.first, expected.second);
     tally.expect(false);
 }
 
-void session_watch_traces_at_its_poll_count(Tally& tally) {
-    expect_traces_at_the_poll_count(tally, ClockDuringWait::Kernel);
-    expect_traces_at_the_poll_count(tally, ClockDuringWait::Kernel);
-    expect_traces_at_the_poll_count(tally, ClockDuringWait::Jumps);
-    expect_traces_at_the_poll_count(tally, ClockDuringWait::Fails);
+void session_watch_traces_at_its_pause_count(Tally& tally) {
+    namespace watch = ::fixy::session::watch;
+    // The most trace points that one sleep passes.
+    constexpr std::uint64_t kOfOneSleep = 1
+                                        + ::foundation::os::Nap::longest().microseconds() * 1000
+                                              / ::foundation::os::kDozePauseNanos / watch::pauses_per_trace_point;
+    const TracePoints traced = trace_points_of_one_wait(ClockDuringWait::Kernel);
+    tally.expect(traced.first >= watch::suspect_after_trace_points
+                 && traced.first <= watch::suspect_after_trace_points + kOfOneSleep);
+    tally.expect(traced.second >= traced.first + watch::confirm_after_trace_points
+                 && traced.second <= traced.first + watch::confirm_after_trace_points + kOfOneSleep);
+    expect_traces_as(tally, traced, ClockDuringWait::Kernel);
+    expect_traces_as(tally, traced, ClockDuringWait::Jumps);
+    expect_traces_as(tally, traced, ClockDuringWait::Fails);
 }
 
 }  // namespace
@@ -524,7 +536,7 @@ int main() {
     plant_gives_the_clock_before_it(tally);
     owned_time_is_the_time_of_each_clock(tally);
     transaction_stamps_read_no_clock(tally);
-    session_watch_traces_at_its_poll_count(tally);
+    session_watch_traces_at_its_pause_count(tally);
     if (tally.failures != 0) {
         ::fixy::report(::fixy::Sink::Err, "test_clock_failed_read: {} check(s) failed\n", tally.failures);
         return 1;

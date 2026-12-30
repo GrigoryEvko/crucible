@@ -3203,8 +3203,10 @@ fixy_test(test_session_recv_stop)
 # context of the step, and the table moves each word.
 fixy_test(test_session_pole_words)
 # The channel that comes from its protocol: a dialog, a dialog with labels, two questions
-# for each answer, and a stream, each over two threads.
+# for each answer, and a stream, each over two threads.  test_session_protocol_waits runs
+# the same channel with sides that are late on purpose, and counts the wakes of each side.
 fixy_test(test_session_protocol_channel)
+fixy_test(test_session_protocol_waits)
 fixy_neg_compile_test(neg_sess_recv_stop_declared_read
   "use of deleted function .*recv.*Transport_Shape. a receive with a stop test takes a polling read"
   "neg_sess_recv_stop_declared_read\\.cpp")

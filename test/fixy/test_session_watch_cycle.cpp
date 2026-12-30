@@ -55,9 +55,6 @@ namespace s = ::fixy::session;
 namespace w = ::fixy::session::watch;
 namespace wd = ::fixy::session::watch::detail;
 
-// The poll count of one trace point of a wait.
-constexpr int kPollsToTracePoint = 1024;
-
 // The bound of the trace points of one case.  A wait traces first at
 // suspect_after_trace_points, and then once for each
 // confirm_after_trace_points, so a case that passes needs some thousands.
@@ -205,8 +202,11 @@ void install(const Cycle& cycle, Member member) noexcept {
     return Member{.generation = generation, .wait_epoch = word_between(after_holder, target)};
 }
 
+// Polls the wait to its next trace point.  A long sleep passes some of them at
+// once.
 void poll_to_trace_point(w::wait_scope& wait) noexcept {
-    for (int poll = 0; poll < kPollsToTracePoint; ++poll)
+    const std::uint64_t before = wait.trace_points();
+    while (wait.trace_points() == before)
         wait.poll();
 }
 
@@ -265,7 +265,7 @@ void one_cycle_at_two_traces_of_one_wait_is_a_deadlock(const Cycle& cycle) {
         w::wait_scope outer{cycle.waited};
         const std::uint64_t outer_epoch = wd::read_wait_epoch_(slot);
         poll_to_trace_point(outer);
-        CRUCIBLE_TEST_ASSERT(kTest, outer.trace_points() == 1);
+        CRUCIBLE_TEST_ASSERT(kTest, outer.trace_points() >= 1);
         {
             w::wait_scope inner{cycle.waited};
             const std::uint64_t inner_epoch = wd::read_wait_epoch_(slot);

@@ -125,17 +125,18 @@ void forget_records_in_child() noexcept {
 void report_deadlock(wait_chain const& chain, std::uint64_t self) noexcept {
     if (g_registry.is_reporting.exchange_acq_rel(1) != 0) {
         // Another thread on the cycle reports it and ends the process.
+        ::foundation::os::Doze doze{};
         for (;;)
-            CRUCIBLE_SPIN_PAUSE;
+            static_cast<void>(doze.step());
     }
     core::report(core::Sink::Err,
                  "\n"
                  "fixy::session: DEADLOCK ACROSS SESSIONS\n"
-                 "  {} thread(s) wait in a cycle, and the cycle held for two traces {} polls apart.\n"
+                 "  {} thread(s) wait in a cycle, and the cycle held for two traces {} pauses apart.\n"
                  "  Each thread waits on an endpoint whose peer the next thread holds.  An endpoint\n"
                  "  escaped the fork that made its channel, so threads and channels no longer form\n"
                  "  a forest.\n",
-                 chain.count, confirm_after_trace_points * polls_per_trace_point);
+                 chain.count, confirm_after_trace_points * pauses_per_trace_point);
     for (std::size_t index = 0; index < chain.count; ++index) {
         chain_link const& link = chain.links[index];
         std::uint64_t const waiter = index == 0 ? self : chain.links[index - 1].holder;

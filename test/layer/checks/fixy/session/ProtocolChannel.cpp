@@ -47,6 +47,8 @@ using SelfPole = typename Channel::self_home::pole_type;
 static_assert(sizeof(SelfPole) == 8 && std::is_nothrow_move_constructible_v<SelfPole>
               && !std::is_copy_constructible_v<SelfPole> && !std::is_default_constructible_v<SelfPole>);
 static_assert(ChannelPole<SelfPole> && HasPoleTable<SelfPole>);
+// The other side of the channel wakes a waiting pole.
+static_assert(detail::WakesItsWaiter<SelfPole> && !detail::WakesItsWaiter<Channel>);
 static_assert(std::is_same_v<pole_protocol_t<SelfPole>, Dialog>
               && std::is_same_v<pole_peer_protocol_t<SelfPole>, dual_of_t<Dialog>>);
 

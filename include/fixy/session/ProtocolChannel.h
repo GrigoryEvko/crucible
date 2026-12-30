@@ -34,9 +34,19 @@
 //   that gives a count of multiplies (foundation/core/WorkChain.h).  The other side then
 //   looks for the answer at a better time.  A wrong count costs time and no more.
 //
+// Waits
+//   A side that finds no message, or no room, spins for the default spin of the process
+//   (foundation/os/WaitBudget.h), and then it naps on a word of its own (NapWord of
+//   foundation/os/WakeWord.h).  A side cannot post the open envelopes of its heap before a
+//   nap, because its context can own no Alloc (foundation/alloc/Outbox.h).  The other side
+//   notifies that word after each send, and after each receive that makes room for a stream.
+//   This costs one load of a line that stays shared while nobody naps, and one call of the
+//   kernel for a side that naps.  So a side that waits long burns no core, and its message
+//   still wakes it at once.
+//
 // Memory
 //   The channel lives in a frame of the mint, which joins both sides before it returns.
-//   A dialog with small messages takes 4352 bytes there, and two streams take a little more
+//   A dialog with small messages takes 4480 bytes there, and two streams take a little more
 //   than two times kStreamBytes.
 //   What a side alone reads and writes lives in the frame of the thread of that side (Home):
 //   its positions, a word that waits for its value, and the value that came with a word.  The
@@ -72,6 +82,7 @@
 #include <foundation/core/Compare.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/WorkChain.h>
+#include <foundation/os/WakeWord.h>
 #include <foundation/permissions/Permission.h>
 
 #include <concepts>
@@ -349,6 +360,20 @@ class[[= ::foundation::transfer::synchronized{}]] ProtocolChannel final
     using Lines = typename detail::ChannelLinesOf<Proto>::type;
 
     Lines lines_{};
+    // The word on which the thread of each side naps while it waits (waits).  Each one has a
+    // cache line of its own, which the other side only reads while nobody naps.
+    alignas(64)::foundation::os::NapWord self_waits_{};
+    alignas(64)::foundation::os::NapWord peer_waits_{};
+
+    // The word of a side.
+    template <typename Side>
+    [[nodiscard]] ::foundation::os::NapWord const& waits_of_() const noexcept {
+        if constexpr (std::same_as<Side, ChannelSelf>) {
+            return self_waits_;
+        } else {
+            return peer_waits_;
+        }
+    }
 
 public:
     template <typename Side>
@@ -410,12 +435,28 @@ class[[= ::foundation::transfer::thread_bound{}]]
     // The value whose word a step took, until the next step takes it.
     [[no_unique_address]] detail::HeldValue<Hears> held_{};
 
+    using OtherSide = std::conditional_t<std::same_as<Side, ChannelSelf>, ChannelPeer, ChannelSelf>;
+    // True when the other side can wait for room: its direction has no bound of the messages
+    // under way (the lines of the channel).
+    static constexpr bool other_waits_for_room_ =
+        !std::is_void_v<Hears>
+        && (std::same_as<Side, ChannelSelf> ? message_bounds_v<Proto>.received : message_bounds_v<Proto>.sent)
+               .count()
+               .is_none();
+
+    // Each step that can end a wait of the other side notifies its word (waits).
     template <typename Item>
     [[nodiscard, gnu::always_inline]] bool try_send_(Item const& item) noexcept {
-        return channel_->lines_.template try_send<Side>(own_, item);
+        if (!channel_->lines_.template try_send<Side>(own_, item)) return false;
+        channel_->template waits_of_<OtherSide>().notify();
+        return true;
     }
     [[nodiscard, gnu::always_inline]] auto try_hear_() noexcept {
-        return channel_->lines_.template try_hear<Side>(own_, known_);
+        auto heard = channel_->lines_.template try_hear<Side>(own_, known_);
+        if constexpr (other_waits_for_room_) {
+            if (heard.is_some()) channel_->template waits_of_<OtherSide>().notify();
+        }
+        return heard;
     }
     // The message of a value, with the word that waits for it.
     template <typename T>
@@ -438,6 +479,11 @@ public:
         : channel_{::foundation::core::to(channel)}, own_{channel.lines_.template open<Side>()} {}
 
     [[nodiscard]] pole_type pole() noexcept { return pole_type{*this}; }
+
+    // The word on which this side naps while it waits.
+    [[nodiscard]] WaitWordRef wait_word() const noexcept {
+        return ::foundation::core::to(channel_->template waits_of_<Side>());
+    }
 
     // Sends a value, with the word that waits for it.  A ring with no room takes neither.
     template <typename T>
@@ -506,6 +552,8 @@ struct protocol_pole_protocols {
     using peer_protocol = dual_of_t<self_protocol>;
     // The channel lives in the memory of one process.
     static constexpr SessionReach session_reach = SessionReach::Local;
+
+    [[nodiscard]] static WaitWordRef wait_word(Pole const& pole) noexcept { return pole.home_->wait_word(); }
 
     template <typename T, ::foundation::effects::IsCtx Ctx>
     [[nodiscard, gnu::always_inline]] static bool write(Ctx const& /*ctx*/, Pole& pole, T& value) noexcept {

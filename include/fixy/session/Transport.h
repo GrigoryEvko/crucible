@@ -16,6 +16,8 @@
 #include <fixy/session/Wire.h>
 #include <foundation/Linear.h>
 #include <foundation/core/DoorGates.h>
+#include <foundation/core/Ref.h>
+#include <foundation/os/WakeWord.h>
 
 #include <concepts>
 #include <cstddef>
@@ -269,6 +271,10 @@ concept ReadTransport = ReadShape<F, Resource, T> && ReadGates<F, Resource, T>;
     "declares its wait, as fixy::session::LabelWord(Resource&, fixy::session::watch::wait_scope&).  A read of "  \
     "another shape can wait where the watch of fixy/session/Watch.h does not see it." CRUCIBLE_LENT_RESOURCE_CURE
 
+// The borrow of the word on which the thread of a waiting pole naps.  The table of the pole
+// gives it (the pole table of fixy/session/Admission.h).
+using WaitWordRef = ::foundation::core::Ref<::foundation::os::NapWord const, ::foundation::os::NapWordBrand>;
+
 namespace detail {
 
 template <typename F, typename Resource, typename T>
@@ -299,6 +305,39 @@ struct no_stop {
     [[nodiscard]] constexpr bool operator()() const noexcept { return false; }
 };
 
+// A Resource whose peer notifies a word: a pole whose table has a wait_word (the pole
+// table of fixy/session/Admission.h), which gives a WaitWordRef.
+template <typename Resource>
+concept WakesItsWaiter = ChannelPole<std::remove_const_t<Resource>> && HasPoleTable<std::remove_const_t<Resource>>
+                      && requires(Resource const& pole) {
+                             {
+                                 pole_table_t<std::remove_const_t<Resource>>::wait_word(pole)
+                             } noexcept -> std::same_as<WaitWordRef>;
+                         };
+
+// One poll of a wait on the Resource: a pause, or a sleep that the peer ends when it
+// notifies a word.
+template <typename Resource>
+[[gnu::always_inline]] inline void poll_wait(watch::wait_scope& wait, Resource const& resource) noexcept {
+    if constexpr (WakesItsWaiter<Resource>) {
+        wait.poll_on(*pole_table_t<Resource>::wait_word(resource));
+    } else {
+        static_cast<void>(resource);
+        wait.poll();
+    }
+}
+
+// The end of a wait on the Resource.  It takes the mark of the word back, so the next step
+// of the peer makes no call of the kernel.
+template <typename Resource>
+[[gnu::always_inline]] inline void end_wait(Resource const& resource) noexcept {
+    if constexpr (WakesItsWaiter<Resource>) {
+        pole_table_t<Resource>::wait_word(resource)->unmark();
+    } else {
+        static_cast<void>(resource);
+    }
+}
+
 // Retries a polling read until it gives a value or `stop` reports.  It runs
 // only after the first read found nothing, so it is outlined and cold.  It
 // waits through a watch::wait_scope, which refuses a wait that breaks the
@@ -324,13 +363,17 @@ wait_for_arrival(Transport& transport, Stop& stop, Resource& resource,
     constexpr bool can_stop = !std::is_same_v<Stop, no_stop>;
     watch::wait_scope wait{endpoint};
     for (;;) {
-        wait.poll();
+        ::fixy::session::detail::poll_wait(wait, resource);
         if constexpr (can_stop) {
-            if (::foundation::linear::call_lent(static_cast<step_body_t<Stop>&>(stop))) return ::fixy::Option<T>{};
+            if (::foundation::linear::call_lent(static_cast<step_body_t<Stop>&>(stop))) {
+                ::fixy::session::detail::end_wait(resource);
+                return ::fixy::Option<T>{};
+            }
         }
         ::fixy::Option<T> arrived =
             ::foundation::linear::call_lent(static_cast<step_body_t<Transport, Resource&>&>(transport), resource);
         if (arrived.is_some()) {
+            ::fixy::session::detail::end_wait(resource);
             if constexpr (can_stop) {
                 return arrived;
             } else {
@@ -356,18 +399,21 @@ wait_for_room(Transport& transport, Stop& stop, Resource& resource, T& value, wa
     watch::wait_scope wait{endpoint};
     for (;;) {
         if constexpr (can_stop) {
-            if (::foundation::linear::call_lent(static_cast<step_body_t<Stop>&>(stop)))
+            if (::foundation::linear::call_lent(static_cast<step_body_t<Stop>&>(stop))) {
+                ::fixy::session::detail::end_wait(resource);
                 return ::fixy::Option<T>::some(std::move(value));
+            }
         }
         if (::foundation::linear::call_lent(static_cast<step_body_t<Transport, Resource&, T&>&>(transport), resource,
                                             value)) {
+            ::fixy::session::detail::end_wait(resource);
             if constexpr (can_stop) {
                 return ::fixy::Option<T>{};
             } else {
                 return;
             }
         }
-        wait.poll();
+        ::fixy::session::detail::poll_wait(wait, resource);
     }
 }
 
@@ -399,12 +445,16 @@ template <typename Transport, typename Stop, typename Resource, typename T>
     ::fixy::Option<T> back = ::fixy::Option<T>::some(static_cast<T&&>(value));
     for (;;) {
         if constexpr (can_stop) {
-            if (::foundation::linear::call_lent(static_cast<step_body_t<Stop>&>(stop))) return back;
+            if (::foundation::linear::call_lent(static_cast<step_body_t<Stop>&>(stop))) {
+                ::fixy::session::detail::end_wait(resource);
+                return back;
+            }
         }
         ::fixy::Option<T> returned =
             ::foundation::linear::call_lent(static_cast<step_body_t<Transport, Resource&, T>&>(transport), resource,
                                             back.take().expect("the wait holds the value"));
         if (returned.is_none()) {
+            ::fixy::session::detail::end_wait(resource);
             if constexpr (can_stop) {
                 return ::fixy::Option<T>{};
             } else {
@@ -412,7 +462,7 @@ template <typename Transport, typename Stop, typename Resource, typename T>
             }
         }
         back.fill(std::move(returned).expect("the write gave the value back"));
-        wait.poll();
+        ::fixy::session::detail::poll_wait(wait, resource);
     }
 }
 

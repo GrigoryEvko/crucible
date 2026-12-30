@@ -751,10 +751,9 @@ struct LowEnd {
 };
 using Idle = s::Recv<int, s::End>;
 
-// The polls of a wait after which the watch reported each cycle that it holds: the first trace of the wait, the
+// The trace points of a wait after which the watch reported each cycle that it holds: the first trace of the wait, the
 // second one that confirms it, and one more.
-constexpr std::uint64_t kPollsToAReport =
-    (w::suspect_after_trace_points + 2 * w::confirm_after_trace_points) * w::polls_per_trace_point;
+constexpr std::uint64_t kTracePointsToAReport = w::suspect_after_trace_points + 2 * w::confirm_after_trace_points;
 
 // A wait of the calling thread whose peer an ended thread holds.  A foreign thread runs Body with refused hooks: it
 // waits on an end of a second channel, whose peer the calling thread holds, and takes the peer of the wait.  Its
@@ -777,7 +776,7 @@ void wait_for_an_ended_thread(TestRunnerCtx const& test) noexcept {
     CRUCIBLE_TEST_ASSERT(test, ::foundation::live_thread_slots() == slots_before + 1);
     {
         w::wait_scope wait{waited.watch_endpoint()};
-        for (std::uint64_t poll = 0; poll < kPollsToAReport; ++poll)
+        while (wait.trace_points() < kTracePointsToAReport)
             wait.poll();
     }
     std::move(waited).detach(s::detach_reason::TestInstrumentation{});

@@ -1,9 +1,9 @@
 // The cost of the watch of fixy/session/Watch.h on a declared read and a
 // declared write.  Under check::Off the handle keeps no record, so the
 // scope that it opens for a declared call has no endpoint: the scope counts
-// no trace point, and its poll only pauses.  Under check::Enforced the scope
-// is tracked, and it counts its first trace point after 1024 polls.  The
-// check file of Watch.h holds the size of the scope, so a scope holds no
+// no trace point, and its poll only pauses or sleeps.  Under check::Enforced
+// the scope is tracked, and it counts its first trace point at its first sleep.
+// The check file of Watch.h holds the size of the scope, so a scope holds no
 // wait-for chain to clear.
 
 #include <fixy/Core.h>
@@ -34,14 +34,13 @@ struct Wire {
     int value = 0;
 };
 
-// The poll count of one trace point of a scope.
-constexpr std::uint32_t kPollsToTracePoint = s::watch::polls_per_trace_point;
-
 // What a declared call saw of the scope that the handle gave it: the count
-// of its trace points at the entry and after one trace point of polls.
+// of its trace points at the entry and after its first sleep, and its polls
+// until then.
 struct Seen {
     std::uint64_t at_entry = 0;
     std::uint64_t after_polls = 0;
+    std::uint32_t polls = 0;
 };
 
 // What the declared write and the declared read of one session saw.
@@ -50,12 +49,15 @@ struct SeenByCalls {
     Seen read{};
 };
 
-// Polls the scope to its first trace point, and records the count of its
-// trace points before and after.
+// Polls the scope through its spin and one sleep, and records the count of its
+// trace points before and after.  A sleep stands for more pauses than a trace
+// point has, so a tracked scope passes one there.
 void note_scope(s::watch::wait_scope& wait, Seen& seen) noexcept {
     seen.at_entry = wait.trace_points();
-    for (std::uint32_t poll = 0; poll < kPollsToTracePoint; ++poll)
+    while (wait.sleeps() == 0) {
         wait.poll();
+        ++seen.polls;
+    }
     seen.after_polls = wait.trace_points();
 }
 
@@ -95,8 +97,17 @@ void enforced_counts_the_trace_point() {
     const SeenByCalls seen = run_declared_calls<s::check::Enforced>();
     CRUCIBLE_TEST_ASSERT(kTest, seen.write.at_entry == 0);
     CRUCIBLE_TEST_ASSERT(kTest, seen.read.at_entry == 0);
-    CRUCIBLE_TEST_ASSERT(kTest, seen.write.after_polls == 1);
-    CRUCIBLE_TEST_ASSERT(kTest, seen.read.after_polls == 1);
+    CRUCIBLE_TEST_ASSERT(kTest, seen.write.after_polls >= 1);
+    CRUCIBLE_TEST_ASSERT(kTest, seen.read.after_polls >= 1);
+}
+
+// A wait spins first and then sleeps, with and without the check.  Each call ends
+// at its first sleep (note_scope), so a wait that only pauses never ends here.
+void each_wait_sleeps_after_its_spin() {
+    const SeenByCalls checked = run_declared_calls<s::check::Enforced>();
+    const SeenByCalls unchecked = run_declared_calls<s::check::Off>();
+    CRUCIBLE_TEST_ASSERT(kTest, checked.write.polls >= 2 && checked.read.polls >= 2);
+    CRUCIBLE_TEST_ASSERT(kTest, unchecked.write.polls >= 2 && unchecked.read.polls >= 2);
 }
 
 }  // namespace
@@ -104,6 +115,7 @@ void enforced_counts_the_trace_point() {
 int main() {
     off_counts_no_trace_point();
     enforced_counts_the_trace_point();
+    each_wait_sleeps_after_its_spin();
     ::fixy::check::pass(kTest, "test_session_watch_cost: OK\n");
     return 0;
 }
