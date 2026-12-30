@@ -4,12 +4,10 @@ format 1
 rule must-consume
 reason bench/ | the benches hold the endpoints of a channel and a token for the run of a bench, and drop them at the end
 reason include/fixy/ | the wrappers move a token out of a field of a marked class or out of a tuple through std::get, and consume an upgrade behind a test of its option
-reason include/fixy/concurrent/ | the fork consumes its parent token in a temporary that GCC folds, and the drained access consumes an upgrade behind a test of its option
 reason include/fixy/session/ | the session doors move each handle, value and token out of a field of a marked class or through a closure, which the rule does not follow
 reason test/ | the tests drop tokens and handles at the end of a test, consume a value two times to show the abort, and discard linear temporaries.  Some tests consume a token behind a test of its option
 bench/ | discarded-temporary | 2 | - | -
 bench/ | unconsumed | 1 | - | -
-include/fixy/concurrent/ | unconsumed | 12 | - | the entity of a line names its linear type, so each type that one line of a template ends is its own line.  These lines hid the types of their instances
 include/fixy/session/ | double-consume | 2 | - | -
 include/fixy/session/ | unconsumed | 32 | - | the entity of a line names its linear type, so each type that one line of a template ends is its own line.  These lines hid the types of their instances
 include/fixy/session/ | use-after-consume | 1 | - | tokens_from_ of Flow.h moves each part of the slots out through at(), a reference helper, and the rule reads that as a move of the whole, so each later part reads as a use after a consume: the limit of the rule that also gives the double-consume rows of this directory

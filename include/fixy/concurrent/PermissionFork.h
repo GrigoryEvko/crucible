@@ -311,8 +311,18 @@ class PermissionForkThreads final : ::foundation::NoObject<PermissionForkThreads
             ChildCtx const child_ctx =
                 ::foundation::effects::detail::mint_thread_context_<::foundation::effects::brand_of_t<ChildCtx>>(
                     *source.ctx);
-            *source.child = ::foundation::permissions::detail::lend_into_(child_ctx, std::move(*source.child),
-                                                                          moved_body, *source.value);
+            lend_child_(child_ctx, *source.child, moved_body, *source.value);
+        }
+
+    private:
+        // Lends the token of the child to the body, and writes the token that the body gives back
+        // over the place of the child.  The lend moved the old token out of that place, so the
+        // write ends no token that anyone holds.
+        [[= ::foundation::linear::drop_door{}]]
+            CRUCIBLE_INLINE static void lend_child_(ChildCtx const& child_ctx,
+                                                    ::foundation::permissions::Permission<Child, Brand>& place,
+                                                    Body& body, ::foundation::core::Option<Value>& slot) noexcept {
+            place = ::foundation::permissions::detail::lend_into_(child_ctx, std::move(place), body, slot);
         }
     };
 
@@ -377,7 +387,10 @@ class PermissionForkThreads final : ::foundation::NoObject<PermissionForkThreads
         using Joined = typename Facts::template joined<Parent>;
         using Forked = ::foundation::core::Result<Joined, RefusedFork<Parent, Brand>>;
         ::foundation::permissions::detail::permission_fork_check_<true, Children...>();
-        auto&& [... child] = ::foundation::permissions::mint_permission_split_n<Children...>(ctx, std::move(parent));
+        // The tokens of the children stand in an object with a name, so the rule must-consume sees that
+        // the split consumes the parent.
+        auto children = ::foundation::permissions::mint_permission_split_n<Children...>(ctx, std::move(parent));
+        auto& [... child] = children;
         typename Facts::slots values{};
         auto& [... value] = values;
         ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> const started =
