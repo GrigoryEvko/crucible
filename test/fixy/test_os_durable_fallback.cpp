@@ -148,6 +148,26 @@ void test_each_commit(Contents const& old_bytes, Contents const& new_bytes) {
     CRUCIBLE_TEST_ASSERT(kCtx, holds_bytes(dir.ref(), "file", new_bytes.view()) && entry_count(dir) == 1);
 }
 
+// Only a file of the fallback has an exclusive name.  An owner of a directory reads it from
+// its own file, and it then knows if a stopped writer can have left such a name.
+void test_a_file_tells_its_exclusive_name() {
+    fs::TemporaryDirectory const dir = make_owner();
+    fs::ProcRoot const proc = open_proc();
+    auto const has_exclusive_name = [&dir, &proc] {
+        return fs::mint_durable_file_at<Keep>(kCtx, proc.ref(), dir.ref())
+            .match(
+                [](fs::DurableFile<fs::durable_state::Open, Keep> file) noexcept {
+                    bool const is_named = file.has_exclusive_name();
+                    fs::abandon(kCtx, std::move(file));
+                    return is_named;
+                },
+                [](fs::DurableFault) noexcept -> bool { fixy::fatal("the test opens its durable file"); });
+    };
+    CRUCIBLE_TEST_ASSERT(kCtx, !has_exclusive_name());
+    fs::PlainFileSystemScope const plain = fs::PlainFileSystemScope::arm(kCtx);
+    CRUCIBLE_TEST_ASSERT(kCtx, has_exclusive_name() && entry_count(dir) == 0);
+}
+
 // A server that loses the answer to a link gives eexist to the second try of its client.
 // The parent links the file of the writer just before the writer does, so the writer gets
 // the same eexist.  The entry is its own file, and the writer reports it as written.
@@ -276,6 +296,7 @@ int main() {
     Contents const old_bytes = durable_writes::contents_of(durable_writes::kOldText);
     Contents const new_bytes = durable_writes::contents_of(durable_writes::kNewText);
     test_each_commit(old_bytes, new_bytes);
+    test_a_file_tells_its_exclusive_name();
     test_a_lost_answer_of_the_link(new_bytes);
     test_a_late_call_for_an_ended_name<Rename>(old_bytes, new_bytes);
     test_a_late_call_for_an_ended_name<Keep>(old_bytes, new_bytes);

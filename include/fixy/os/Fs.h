@@ -3827,6 +3827,11 @@ public:
                                                    "holds: give the file to a door of the durable file");
     ~DurableFile() = default;
 
+    // True for a file of the fallback, whose file system has no O_TMPFILE.  Only there can
+    // a stopped writer leave an exclusive name.  So an owner learns from its own write if
+    // remove_left_names of fixy/os/DirectoryLock.h has work, with no call of the kernel.
+    [[nodiscard]] bool has_exclusive_name() const noexcept { return fallback_name_.is_some(); }
+
 private:
     friend class detail::DurableFileDoor;
 

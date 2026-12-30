@@ -902,11 +902,21 @@ static void test_keep_rename_faults_of_a_new_object(::fixy::TextView root) {
         auto cipher = open_cipher_under(root, ::fixy::TextView{"rename_fault"});
         auto ov = cipher.mint_open_view(store_ctx());
         {
+            // The object is the first write of this owner on such a file system, so its
+            // store also removes the file that an earlier owner left.
+            using NewFile = ::fixy::atom::fs::mode<::fixy::fs::open_mode::WriteExclusive>;
+            const ::fixy::fs::DirectoryHandle dir = root_directory_of(cipher);
+            CRUCIBLE_TEST_ASSERT(kTest, ::fixy::fs::mint_file_at<NewFile>(store_ctx(), dir.ref(), ".durable-left")
+                                            .expect("the test makes a left file")
+                                            .consume()
+                                            .is_open());
             const ::fixy::fs::PlainFileSystemScope plain = ::fixy::fs::PlainFileSystemScope::arm(kTest);
             CRUCIBLE_TEST_ASSERT(kTest,
                                  store_hash(cipher, crucible::Cipher::content_addressed(::fixy::to(written_region)))
                                          == written_region.content_hash
                                      && "a store writes its object on a plain file system");
+            CRUCIBLE_TEST_ASSERT(kTest,
+                                 !::fixy::fs::has_entry_at(store_ctx(), dir.ref(), ".durable-left").value_or(true));
         }
         CRUCIBLE_TEST_ASSERT(kTest, !holds_object_temporary(cipher, written_region.content_hash));
         {

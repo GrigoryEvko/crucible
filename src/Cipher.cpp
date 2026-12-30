@@ -202,19 +202,25 @@ template <class Ctx>
                [](::foundation::os::Errno) { return ::fixy::fs::DirectoryHandle{}; });
 }
 
-// Makes the directory name under dir when it is missing, syncs dir, and
-// opens the directory.  A new directory is a new entry of dir, and the sync
-// of dir makes that entry durable.  The sync runs also when the directory
-// is there, because the process that made it can have ended before its own
-// sync.  An empty handle stands for a directory that does not open, or for a
-// sync that fails.  The store owns each directory that it opens here.
+// Makes the directory name under dir when it is missing, and syncs dir.  A new
+// directory is a new entry of dir, and the sync of dir makes that entry
+// durable.  The sync runs also when the directory is there, because the
+// process that made it can have ended before its own sync.  False for a sync
+// that fails.  An entry at name that is no directory shows only in its open.
+template <class Ctx>
+[[nodiscard]] bool make_durable_directory_at_(Ctx const& ctx, ::fixy::fs::DirectoryHandle const& dir,
+                                              ::fixy::CText name) noexcept {
+    static_cast<void>(::fixy::fs::make_directory_at(ctx, dir.ref(), name).is_ok());
+    return ::fixy::fs::sync<::fixy::fs::sync_op::FsyncParentDir>(ctx, dir.ref()).is_ok();
+}
+
+// Makes the directory name under dir durable (make_durable_directory_at_), and
+// opens it.  An empty handle stands for a directory that does not open, or for
+// a sync that fails.  The store owns each directory that it opens here.
 template <class Ctx>
 [[nodiscard]] ::fixy::fs::DirectoryHandle
 open_durable_directory_at_(Ctx const& ctx, ::fixy::fs::DirectoryHandle const& dir, ::fixy::CText name) noexcept {
-    static_cast<void>(::fixy::fs::make_directory_at(ctx, dir.ref(), name).is_ok());
-    if (::fixy::fs::sync<::fixy::fs::sync_op::FsyncParentDir>(ctx, dir.ref()).is_err()) {
-        return ::fixy::fs::DirectoryHandle{};
-    }
+    if (!make_durable_directory_at_(ctx, dir, name)) return ::fixy::fs::DirectoryHandle{};
     return open_level_(ctx, dir, name);
 }
 
@@ -432,6 +438,31 @@ struct IndexLine {
 
 }  // namespace
 
+template <class Commit, class Ctx, class Content>
+::fixy::Result<::fixy::fs::DurableCommitted<Commit>, ::fixy::fs::DurableFault>
+Cipher::put_file_(Ctx const& ctx, ::fixy::fs::DirectoryHandle const& dir, ::fixy::CText name,
+                  Content content) noexcept {
+    namespace fs = ::fixy::fs;
+    bool has_exclusive_name = false;
+    auto placed = fs::mint_durable_file_at<Commit>(ctx, proc_root_.ref(), dir.ref())
+                      .and_then([&ctx, content, &has_exclusive_name](
+                                    fs::DurableFile<fs::durable_state::Open, Commit> opened) noexcept {
+                          has_exclusive_name = opened.has_exclusive_name();
+                          return fs::write_full(ctx, std::move(opened), content);
+                      })
+                      .and_then([&ctx](fs::DurableFile<fs::durable_state::Written, Commit> written) noexcept {
+                          return fs::sync(ctx, std::move(written));
+                      })
+                      .and_then([this, &ctx, name](fs::DurableFile<fs::durable_state::Synced, Commit> synced) noexcept {
+                          return fs::commit_at(ctx, proc_root_.ref(), std::move(synced), name);
+                      });
+    if (has_exclusive_name && !has_removed_left_names_) {
+        has_removed_left_names_ = true;
+        static_cast<void>(fs::remove_left_names(ctx, root_lock_, root_directory_.ref()).is_ok());
+    }
+    return placed;
+}
+
 // Each receiver of an open view below takes OpenView, the view on the erased
 // identity that mint_open_view gives.  The bodies are in this file and are not
 // templates, so no receiver can take the brand of a caller.
@@ -506,16 +537,14 @@ StoreResult Cipher::store_(FileCtx const& file_ctx, OpenView const&, ContentAddr
     using Placed = ::fixy::Result<::fixy::fs::ReplaceOutcome, StoreError>;
     const auto replace_object = [&]() -> Placed {
         return with_file_ctx_(file_ctx, [&](auto const& ctx) -> Placed {
-            return ::fixy::fs::replace_file_at<::fixy::fs::atomicity::Rename>(ctx, proc_root_.ref(), shard_dir.ref(),
-                                                                              leaf.c_text(), written)
+            return put_file_<::fixy::fs::atomicity::Rename>(ctx, shard_dir, leaf.c_text(), written)
                 .map([](::fixy::Unit) noexcept { return ::fixy::fs::ReplaceOutcome::written; })
-                .map_err([](::foundation::os::Errno) noexcept { return StoreError::write_failed; });
+                .map_err([](::fixy::fs::DurableFault) noexcept { return StoreError::write_failed; });
         });
     };
     const auto place_object = [&]() -> Placed {
         return with_file_ctx_(file_ctx, [&](auto const& ctx) -> Placed {
-            return ::fixy::fs::replace_file_at<EntryCommit>(ctx, proc_root_.ref(), shard_dir.ref(), leaf.c_text(),
-                                                            written)
+            return put_file_<EntryCommit>(ctx, shard_dir, leaf.c_text(), written)
                 .map_err([](::fixy::fs::DurableFault fault) noexcept {
                     return has_no_keep_(fault) ? StoreError::no_keep_commit : StoreError::write_failed;
                 });
@@ -774,9 +803,8 @@ Cipher::PersistResult Cipher::persist_session_events_(FileCtx const& file_ctx, O
         if (is_batch_present) {
             CRUCIBLE_TRY(_, check_stored_batch());
         } else {
-            CRUCIBLE_TRY(placed, ::fixy::fs::replace_file_at<EntryCommit>(ctx, proc_root_.ref(), session_dir.ref(),
-                                                                          batch.c_text(),
-                                                                          ::fixy::View<std::byte const>{encoded.view()})
+            CRUCIBLE_TRY(placed, put_file_<EntryCommit>(ctx, session_dir, batch.c_text(),
+                                                        ::fixy::View<std::byte const>{encoded.view()})
                                      .map_err([](::fixy::fs::DurableFault fault) noexcept {
                                          return has_no_keep_(fault) ? PersistRefusal::no_keep_commit
                                                                     : PersistRefusal::batch_write_failed;
@@ -1297,8 +1325,8 @@ Cipher::CommitResult Cipher::advance_head(FileCtx const& file_ctx, OpenView cons
     // commit, and the open takes the head from the log.
     const ::fixy::FixedText<17> head_line = ::fixy::join_text<17>(hash_digits, ::fixy::TextLiteral{"\n"});
     const bool is_head_written = with_file_ctx_(file_ctx, [&](auto ctx) {
-        return ::fixy::fs::replace_file_at<cipher::durable::head_advance_stance::commit_type>(
-                   ctx, proc_root_.ref(), root_directory_.ref(), "HEAD", head_line.view())
+        return put_file_<cipher::durable::head_advance_stance::commit_type>(ctx, root_directory_, "HEAD",
+                                                                            head_line.view())
             .is_ok();
     });
 
@@ -1599,20 +1627,13 @@ Cipher::open_proc_root_(FileCtx const& file_ctx, ::foundation::os::RootSetRef co
     open_id_ = StoreOpenId{detail_store_open::next_open.fetch_add_acq_rel(std::uint64_t{1})};
 
     // The open makes objects when it is missing and syncs the root, which
-    // holds it.  A store opens objects again, so a failure here shows in
-    // the first store.
+    // holds it.  It does not open objects, because each store of an object
+    // opens it.  So a failure here, and an entry at objects that is no
+    // directory, show in the first store.
     static_cast<void>(with_file_ctx_(
-        file_ctx, [&](auto ctx) { return open_durable_directory_at_(ctx, root_directory_, "objects").is_open(); }));
+        file_ctx, [&](auto ctx) { return make_durable_directory_at_(ctx, root_directory_, "objects"); }));
 
     CRUCIBLE_TRY(_, load_log(file_ctx, allocation));
-
-    // On a file system with no O_TMPFILE, an earlier owner that stopped can leave the
-    // file of an object, of a batch or of HEAD under an exclusive name.  The lock of the
-    // root proves that it ended.  Such a file costs its bytes and hides no commit, and the
-    // next open tries the remove again, so an error here does not refuse the open.
-    static_cast<void>(with_file_ctx_(file_ctx, [&](auto const& ctx) {
-                          return ::fixy::fs::remove_left_names(ctx, root_lock_, root_directory_.ref());
-                      }).is_ok());
 
     // The log is the record of the commits, so its last commit is the
     // head.  HEAD can lag the log after a failed HEAD write, so it gives the

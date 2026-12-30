@@ -472,16 +472,19 @@ concept CtxFitsLeftNameRemovalAt =
 
 // Removes each file that a stopped writer of a durable file left in dir and in the
 // directories below it (the durable file of fixy/os/Fs.h).  lock is the lock of dir, so
-// each writer that takes this lock ended or is the caller.  Call it before the first
-// durable file of the owner, because it also removes the file of a writer that lives.  A
+// each writer that takes this lock ended or is the caller.  Call it while the owner has no
+// open durable file, because it also removes the file of a writer that lives.  A
 // writer below dir that does not take the lock loses its file, and its commit then gives
 // an error.
 //
 // A file system with O_TMPFILE has no such file, so the door asks for one file with no
-// name and then walks nothing.  An error at one entry does not end the walk, and the first
-// error is the result.  A directory deeper than kLeftNameDepth below dir gives
-// enametoolong, and the door removes nothing in it.  Another lock, and a lock in a child
-// after a fork, give estale and remove nothing.  Complexity: linear in the entries of dir
+// name and then walks nothing.  That look costs more than a small write.  So an owner that
+// writes durable files calls the door only after a file with has_exclusive_name.
+//
+// An error at one entry does not end the walk, and the first error is the result.  A
+// directory deeper than kLeftNameDepth below dir gives enametoolong, and the door removes
+// nothing in it.  Another lock, and a lock in a child after a fork, give estale and
+// remove nothing.  Complexity: linear in the entries of dir
 // and of the directories below it.
 template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsLeftNameRemovalAt<Ctx, Rights>

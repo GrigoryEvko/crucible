@@ -35,9 +35,11 @@
 //
 // On a file system with no O_TMPFILE, such as NFS, a stop of the owner in a write can
 // leave the file of that write under a name that starts with ".durable-".  The file
-// hides no commit.  The next open removes each such file below the root, because its lock
-// proves that the owner ended.  On a file system with neither RENAME_NOREPLACE nor hard
-// links, the store writes no object and no batch, and each of them gives no_keep_commit.
+// costs its bytes and hides no commit.  An open does not look for such files, and an owner
+// that only reads keeps them.  The first object, batch or commit that a later owner writes
+// removes each of them below the root, because its lock proves that the earlier owner
+// ended.  On a file system with neither RENAME_NOREPLACE nor hard links, the store writes
+// no object and no batch, and each of them gives no_keep_commit.
 //
 // A child after a fork shares the store of its parent and does not own it.  A
 // commit, a persist and a store of a region in the child give forked_child, and
@@ -854,6 +856,8 @@ private:
     ::fixy::fs::ProcRoot proc_root_;
     // The id of this open, which each StoredObject of this store holds.
     StoreOpenId open_id_{};
+    // True after put_file_ removed the files of earlier owners that stopped.
+    bool has_removed_left_names_ = false;
     ContentHash head_{};
     // What the open found that the log lost.  Only the open writes it.
     LogLoss log_loss_{};
@@ -921,6 +925,19 @@ private:
                                                                ::fixy::session::RestoredSessionEventLog& log,
                                                                ::fixy::session::StepId from_step,
                                                                ::fixy::SegmentList<cipher::StepRange>& gaps) const;
+
+    // Puts content at name under dir with the commit Commit, as replace_file_at of
+    // fixy/os/Fs.h does.  Each object, batch and HEAD of the store goes through it.
+    //
+    // On a file system with no O_TMPFILE, the first call of this store also removes
+    // the files that earlier owners left under exclusive names.  The store holds the
+    // lock of its root from its open to its end, so each other owner ended.  The
+    // file of this call ended before the remove, and the store writes one file at a
+    // time.  Such a file hides no commit, so an error of the remove is no error of
+    // the write, and the next owner that writes tries it again.
+    template <class Commit, class Ctx, class Content>
+    [[nodiscard]] ::fixy::Result<::fixy::fs::DurableCommitted<Commit>, ::fixy::fs::DurableFault>
+    put_file_(Ctx const& ctx, ::fixy::fs::DirectoryHandle const& dir, ::fixy::CText name, Content content) noexcept;
 
     // The commit that record_event starts.  The commit takes the next place
     // of commits_, and the in-memory event and the log line each hold that

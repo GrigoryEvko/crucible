@@ -748,11 +748,17 @@ void test_a_file_at_each_second_name(fs::TemporaryDirectory const& scratch) {
     CRUCIBLE_TEST_ASSERT(kTest, open_past(scratch, "names", damage).is_ok());
 }
 
+// True when dir holds an entry at name.
+[[nodiscard]] bool has_entry(fs::DirectoryHandle const& dir, ::fixy::CText name) {
+    return fs::has_entry_at(kTest, dir.ref(), name).expect("the test looks for an entry");
+}
+
 // On a file system with no O_TMPFILE, a kill in a write of the store leaves the file of
 // the write under an exclusive name: in the root for HEAD, in a shard for an object, and in
-// the folder of a session for a batch.  The next open removes each of them and keeps each
-// other entry and the commit.
-void test_the_next_open_removes_left_files(fs::TemporaryDirectory const& scratch) {
+// the folder of a session for a batch.  An owner that only reads keeps each of them.  The
+// first write of an owner removes each of them and keeps each other entry and the commit.
+// The later writes of that owner look for none.
+void test_the_first_write_removes_left_files(fs::TemporaryDirectory const& scratch) {
     {
         Cipher cipher = open_store(scratch, "left");
         commit(cipher, 1, 1);
@@ -769,18 +775,75 @@ void test_the_next_open_removes_left_files(fs::TemporaryDirectory const& scratch
     put_bytes(shard, ".durable-object", part.view());
     put_bytes(shard, "00000000000001", part.view());
     put_bytes(session, ".durable-batch", part.view());
-    {
-        const fs::PlainFileSystemScope plain = fs::PlainFileSystemScope::arm(kTest);
-        const Cipher cipher = open_store(scratch, "left");
-        CRUCIBLE_TEST_ASSERT(kTest, cipher.head() == hash_of(1));
-    }
-    const auto has_entry = [](fs::DirectoryHandle const& dir, ::fixy::CText name) {
-        return fs::has_entry_at(kTest, dir.ref(), name).expect("the test looks for an entry");
+    const auto count_left = [&root, &shard, &session] {
+        return int{has_entry(root, ".durable-root")} + int{has_entry(shard, ".durable-object")}
+             + int{has_entry(session, ".durable-batch")};
     };
-    CRUCIBLE_TEST_ASSERT(kTest, !has_entry(root, ".durable-root") && !has_entry(shard, ".durable-object")
-                                    && !has_entry(session, ".durable-batch"));
+    const fs::PlainFileSystemScope plain = fs::PlainFileSystemScope::arm(kTest);
+    {
+        const Cipher reader = open_store(scratch, "left");
+        CRUCIBLE_TEST_ASSERT(kTest, reader.head() == hash_of(1) && count_left() == 3);
+    }
+    Cipher cipher = open_store(scratch, "left");
+    commit(cipher, 2, 2);
+    CRUCIBLE_TEST_ASSERT(kTest, count_left() == 0);
     CRUCIBLE_TEST_ASSERT(kTest,
                          has_entry(root, "HEAD") && has_entry(root, "log") && has_entry(shard, "00000000000001"));
+    put_bytes(root, ".durable-root", part.view());
+    commit(cipher, 3, 3);
+    CRUCIBLE_TEST_ASSERT(kTest, count_left() == 1 && cipher.head() == hash_of(3));
+}
+
+// A crash leaves a file, and the next owner makes one commit and ends.  The write of HEAD
+// starts under an exclusive name too, so the remove must come after the rename of that
+// file: it takes the left file and not the file of the one commit.  With no log, the head
+// comes from HEAD, so the last open reads the file of that write.
+void test_the_one_write_of_an_owner_stays(fs::TemporaryDirectory const& scratch) {
+    const fs::PlainFileSystemScope plain = fs::PlainFileSystemScope::arm(kTest);
+    {
+        Cipher crashed = open_store(scratch, "once");
+        commit(crashed, 1, 1);
+    }
+    const fs::DirectoryHandle root = open_directory(scratch, "once");
+    const Bytes part = read_bytes(root, "HEAD");
+    put_bytes(root, ".durable-left", part.view());
+    {
+        Cipher cipher = open_store(scratch, "once");
+        commit(cipher, 2, 2);
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, !has_entry(root, ".durable-left") && has_entry(root, "HEAD"));
+    CRUCIBLE_TEST_ASSERT(kTest, fs::unlink_at(kTest, root.ref(), "log").is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, open_store(scratch, "once").head() == hash_of(2));
+}
+
+// The first owner is in the middle of a write, and its file stands under an exclusive
+// name.  A second owner that opens the store at that moment gets store_in_use from the lock
+// of the root, so it writes nothing and removes nothing.  After the end of the first owner,
+// the second one opens, and its first write, the persist of a batch, removes the file.
+void test_no_owner_removes_the_file_of_a_live_one(fs::TemporaryDirectory const& scratch) {
+    const fs::PlainFileSystemScope plain = fs::PlainFileSystemScope::arm(kTest);
+    const fs::DirectoryHandle root = [&scratch] {
+        const Cipher first = open_store(scratch, "owners");
+        fs::DirectoryHandle dir = open_directory(scratch, "owners");
+        const Bytes part =
+            ::fixy::mint_heap_array(kTest.cap().alloc, ::fixy::HeapCount<std::byte>::constant<4>(), std::byte{'x'});
+        put_bytes(dir, ".durable-live", part.view());
+        CRUCIBLE_TEST_ASSERT(kTest, open_result(scratch, "owners").is_err_and([](Cipher::OpenRefusal const& refusal) {
+            return refusal.reason() == Cipher::OpenError::store_in_use;
+        }));
+        CRUCIBLE_TEST_ASSERT(kTest, has_entry(dir, ".durable-live"));
+        return dir;
+    }();
+    Cipher second = open_store(scratch, "owners");
+    CRUCIBLE_TEST_ASSERT(kTest, has_entry(root, ".durable-live"));
+    ::fixy::session::PersistedSessionEventLog log{cipher_session_log::kSession};
+    cipher_session_log::record_ticks(kTest, kTest.cap().alloc, log, 5);
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         second
+                             .persist_session_events(kTest, second.mint_open_view(kTest), kTest.cap().alloc, log,
+                                                     Cipher::SessionEventWindow{.first = StepId{1}, .last = StepId{5}})
+                             .is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, !has_entry(root, ".durable-live"));
 }
 
 // A file system with neither RENAME_NOREPLACE nor hard links has no call that keeps an
@@ -954,7 +1017,9 @@ int main() {
     test_a_lost_group_is_told(scratch);
     test_records_that_turned_into_zeros(scratch);
     test_a_file_at_each_second_name(scratch);
-    test_the_next_open_removes_left_files(scratch);
+    test_the_first_write_removes_left_files(scratch);
+    test_the_one_write_of_an_owner_stays(scratch);
+    test_no_owner_removes_the_file_of_a_live_one(scratch);
     test_a_file_system_with_no_keep(scratch);
     test_a_log_of_a_later_version(scratch);
     test_a_changed_log_refuses_the_door(scratch);
