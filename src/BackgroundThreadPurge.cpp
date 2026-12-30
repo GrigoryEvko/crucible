@@ -27,11 +27,12 @@ HostPurgeTurn::HostPurgeTurn(MakeRegionCtx const& ctx) noexcept
         clock_.read(::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx)).ok();
     if (now.is_none()) return ::fixy::pages::kHostChunkDecay;
     ::fixy::pages::MonotonicReading const reading = std::move(now).expect("the test above found a reading");
-    ::fixy::Box<::fixy::pages::HostChunkPurger> held = purger_.take().expect("the test above found the purger");
-    static_cast<void>(held->purge(ctx, reading));
-    ::foundation::os::Nanoseconds const wait = held->time_to_next_step(reading);
-    purger_ = ::fixy::Option<::fixy::Box<::fixy::pages::HostChunkPurger>>::some(std::move(held));
-    return wait;
+    return purger_.with_mut(
+        [&ctx, &reading](auto purger) noexcept -> ::foundation::os::Nanoseconds {
+            static_cast<void>(purger->purge(ctx, reading));
+            return purger->time_to_next_step(reading);
+        },
+        []() noexcept -> ::foundation::os::Nanoseconds { return ::fixy::pages::kHostChunkDecay; });
 }
 
 ::fixy::Option<::fixy::futex::Deadline>

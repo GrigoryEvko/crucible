@@ -205,7 +205,6 @@ struct PmuSample::State : ::foundation::NonMovable<PmuSample::State> {
 PmuSample::PmuSample(::fixy::Box<State> state) noexcept
     : state_{::fixy::Option<::fixy::Box<State>>::some(std::move(state))} {}
 PmuSample::PmuSample(PmuSample&&) noexcept = default;
-PmuSample& PmuSample::operator=(PmuSample&&) noexcept = default;
 PmuSample::~PmuSample() = default;
 
 namespace {

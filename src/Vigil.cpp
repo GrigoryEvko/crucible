@@ -104,7 +104,7 @@ FoldableNumericsHash Vigil::prepare_start_(::fixy::InitLoadCtx const& startup,
                         auto keep = [store = std::move(opened)]() mutable noexcept { return std::move(store); };
                         ::fixy::try_mint_box_built<Cipher>(startup.cap().alloc, std::move(keep))
                             .match(
-                                [&cipher](::fixy::Box<Cipher> box) noexcept { cipher = ::fixy::some(std::move(box)); },
+                                [&cipher](::fixy::Box<Cipher> box) noexcept { cipher.fill(std::move(box)); },
                                 [&refused_takes](::fixy::AllocError refused) noexcept { refused_takes.keep(refused); });
                     },
                     [path, &store_refusal, &refused_takes](Cipher::OpenRefusal refusal) {
@@ -140,11 +140,9 @@ FoldableNumericsHash Vigil::prepare_start_(::fixy::InitLoadCtx const& startup,
                     start.policy);
             };
             ::fixy::try_mint_box_built<DeadlineWatchdog>(startup.cap().alloc, build)
-                .match(
-                    [&watchdog_slot](::fixy::Box<DeadlineWatchdog> box) noexcept {
-                        watchdog_slot = ::fixy::some(std::move(box));
-                    },
-                    [&refused_takes](::fixy::AllocError refused) noexcept { refused_takes.keep(refused); });
+                .match([&watchdog_slot](
+                           ::fixy::Box<DeadlineWatchdog> box) noexcept { watchdog_slot.fill(std::move(box)); },
+                       [&refused_takes](::fixy::AllocError refused) noexcept { refused_takes.keep(refused); });
         },
         [] noexcept {});
 
@@ -156,7 +154,7 @@ Vigil::~Vigil() = default;
 
 ContentHash Vigil::head_hash() const noexcept {
     return cipher_.match(
-        [](::fixy::Box<Cipher> const& cipher) noexcept {
+        [](::fixy::Box<Cipher, ::fixy::WithHolder> const& cipher) noexcept {
             return ::foundation::core::with_view(cipher, [](Cipher const& store) noexcept { return store.head(); });
         },
         []() noexcept { return ContentHash{}; });

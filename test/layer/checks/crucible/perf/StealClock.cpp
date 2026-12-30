@@ -4,6 +4,9 @@
 
 namespace crucible::perf {
 
+// The facade moves as a whole.  No assignment ends its kernel program early.
+static_assert(__is_constructible(StealClock, StealClock&&) && !__is_assignable(StealClock&, StealClock&&));
+
 // Block is the atom that decides this gate.  ColdInitCtx and BgCompileCtx
 // both carry Alloc and IO, and the gate rejects both for the same missing
 // atom.

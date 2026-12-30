@@ -104,7 +104,6 @@ public:
     SchedSwitch&
     operator=(const SchedSwitch&) = delete("SchedSwitch owns unique BPF object + mmap — copying would double-close");
     SchedSwitch(SchedSwitch&&) noexcept;
-    SchedSwitch& operator=(SchedSwitch&&) noexcept;
     ~SchedSwitch();
 
 private:
@@ -119,7 +118,7 @@ private:
     // A moved-from facade holds no state.  Each constructor sets the member,
     // so it has no default initializer: one here would end a Box in each unit
     // that sees only the declaration of State.
-    ::fixy::Option<::fixy::Box<State>> state_;
+    ::fixy::Option<::fixy::Box<State, ::fixy::WithHolder>> state_;
 };
 
 // Returns none when the kernel refuses the load: no CAP_BPF or

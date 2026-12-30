@@ -17,7 +17,6 @@ struct SchedSwitch::State : detail::RingState<SchedSwitchRingTag, TimelineSchedE
 SchedSwitch::SchedSwitch(::fixy::Box<State> state) noexcept
     : state_{::fixy::Option<::fixy::Box<State>>::some(std::move(state))} {}
 SchedSwitch::SchedSwitch(SchedSwitch&&) noexcept = default;
-SchedSwitch& SchedSwitch::operator=(SchedSwitch&&) noexcept = default;
 SchedSwitch::~SchedSwitch() = default;
 
 namespace {

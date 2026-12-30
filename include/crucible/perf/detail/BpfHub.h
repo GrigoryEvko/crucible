@@ -922,9 +922,12 @@ struct RingState : ::foundation::NonMovable<RingState<Tag, Event>> {
 };
 
 // The state that a facade holds on the heap.  A moved-from facade holds
-// none, and each read of it gives zero or an empty view.
-template <class State>
-using HeldState = ::fixy::Option<::fixy::Box<State>>;
+// none, and each read of it gives zero or an empty view.  Place is the word of the
+// member, which says when the state ends (the owner of a member of
+// foundation/core/Storage.h): with its facade, or handed on, as for a SenseHub that a
+// thread ends.
+template <class State, class Place>
+using HeldState = ::fixy::Option<::fixy::Box<State, Place>>;
 
 // The door to the private state of a facade.  Each facade names this door
 // as its one friend, so each load of a facade builds the facade here.
@@ -975,10 +978,10 @@ struct FacadeDoor {
 // read(state) of the state that a facade holds, in the read frame of its
 // Box, or fallback for a moved-from facade.  read gives a value that holds no
 // borrow of the state.
-template <class State, class Value, class Read>
-[[nodiscard]] Value read_held(HeldState<State> const& held, Value fallback, Read read) noexcept {
+template <class State, class Place, class Value, class Read>
+[[nodiscard]] Value read_held(HeldState<State, Place> const& held, Value fallback, Read read) noexcept {
     return held.match(
-        [&read](::fixy::Box<State> const& state) noexcept -> Value {
+        [&read](::fixy::Box<State, Place> const& state) noexcept -> Value {
             return ::foundation::core::with_view(state, read);
         },
         [&fallback] noexcept -> Value { return fallback; });
@@ -989,15 +992,19 @@ template <class State, class Value, class Read>
 // its key, so the owner door of its Box (borrow_owned of
 // foundation/core/Ref.h) reads the state, and the view stays a borrow of the
 // facade.  The view door of the facade is bound to the facade.
-template <class Owner, class State, class Value, class Read>
+template <class Owner, class State, class Place, class Value, class Read>
 [[nodiscard]] Value view_held(::foundation::core::box_owner_key<Owner> const& key,
-                              HeldState<State> const& held CRUCIBLE_LIFETIMEBOUND, Value fallback, Read read) noexcept {
+                              HeldState<State, Place> const& held CRUCIBLE_LIFETIMEBOUND, Value fallback,
+                              Read read) noexcept {
     return held.match(
-        [&key, &read](::fixy::Box<State> const& state) noexcept -> Value { return read(borrow_owned(key, state)); },
+        [&key, &read](::fixy::Box<State, Place> const& state) noexcept -> Value {
+            return read(borrow_owned(key, state));
+        },
         [&fallback] noexcept -> Value { return fallback; });
 }
-template <class Owner, class State, class Value, class Read>
-void view_held(::foundation::core::box_owner_key<Owner> const& key, HeldState<State> const&& held, Value fallback,
+template <class Owner, class State, class Place, class Value, class Read>
+void view_held(::foundation::core::box_owner_key<Owner> const& key, HeldState<State, Place> const&& held,
+               Value fallback,
                Read read) = delete("a view of a temporary state dangles at the end of the full expression");
 
 // Maps the timeline and the counter of a ring facade whose object loaded.
@@ -1061,18 +1068,18 @@ template <class Facade, ::foundation::effects::IsCtx Ctx>
 }
 
 // The four reads of a ring facade.
-template <class State>
-[[nodiscard]] uint64_t ring_count(HeldState<State> const& held) noexcept {
+template <class State, class Place>
+[[nodiscard]] uint64_t ring_count(HeldState<State, Place> const& held) noexcept {
     return read_held(held, uint64_t{0}, [](State const& state) noexcept { return state.count(); });
 }
 
-template <class State>
-[[nodiscard]] uint64_t ring_write_index(HeldState<State> const& held) noexcept {
+template <class State, class Place>
+[[nodiscard]] uint64_t ring_write_index(HeldState<State, Place> const& held) noexcept {
     return read_held(held, uint64_t{0}, [](State const& state) noexcept { return state.write_index(); });
 }
 
-template <class State>
-[[nodiscard]] uint64_t ring_dropped(HeldState<State> const& held) noexcept {
+template <class State, class Place>
+[[nodiscard]] uint64_t ring_dropped(HeldState<State, Place> const& held) noexcept {
     return read_held(held, uint64_t{0}, [](State const& state) noexcept { return state.dropped(); });
 }
 
@@ -1081,9 +1088,9 @@ template <class State>
 // programs can have lost since the load.  A loss before older can hide an event after it,
 // because the exit of a call finds the start that its enter kept.  A moved-from facade gives
 // ebadf.  Complexity: one bpf system call for each program.
-template <class State>
+template <class State, class Place>
 [[nodiscard]] ::fixy::Result<CountRange, ::foundation::os::Errno>
-ring_count_since(HeldState<State> const& held, SkippedRunsKey key, uint64_t older) noexcept {
+ring_count_since(HeldState<State, Place> const& held, SkippedRunsKey key, uint64_t older) noexcept {
     using Range = ::fixy::Result<CountRange, ::foundation::os::Errno>;
     return read_held(held, Range{::fixy::err(::foundation::os::Errno::ebadf)},
                      [key, older](State const& state) noexcept -> Range {
@@ -1098,27 +1105,28 @@ ring_count_since(HeldState<State> const& held, SkippedRunsKey key, uint64_t olde
 }
 
 // The view of the events of the ring, with the key of the facade.
-template <class Owner, class State>
+template <class Owner, class State, class Place>
 [[nodiscard]] ::fixy::mmap::SharedView<const typename State::event_type>
 ring_events(::foundation::core::box_owner_key<Owner> const& key,
-            HeldState<State> const& held CRUCIBLE_LIFETIMEBOUND) noexcept {
+            HeldState<State, Place> const& held CRUCIBLE_LIFETIMEBOUND) noexcept {
     return view_held(key, held, ::fixy::mmap::SharedView<const typename State::event_type>{},
                      [](State const& state) noexcept { return state.events(); });
 }
-template <class Owner, class State>
-void ring_events(::foundation::core::box_owner_key<Owner> const& key, HeldState<State> const&& held) =
+template <class Owner, class State, class Place>
+void ring_events(::foundation::core::box_owner_key<Owner> const& key, HeldState<State, Place> const&& held) =
     delete("a view of a temporary state dangles at the end of the full expression");
 
 // A moved-from facade reports zero for both attach counts.
-template <class State>
+template <class State, class Place>
 [[nodiscard]] ::fixy::MaxBounded<State::kMaxLinks, std::size_t>
-attached_programs(HeldState<State> const& held) noexcept {
+attached_programs(HeldState<State, Place> const& held) noexcept {
     return read_held(held, ::fixy::mint_refined<::fixy::bounded_above<State::kMaxLinks>>(std::size_t{0}),
                      [](State const& state) noexcept { return state.object.attached(); });
 }
 
-template <class State>
-[[nodiscard]] ::fixy::MaxBounded<State::kMaxLinks, std::size_t> attach_failures(HeldState<State> const& held) noexcept {
+template <class State, class Place>
+[[nodiscard]] ::fixy::MaxBounded<State::kMaxLinks, std::size_t>
+attach_failures(HeldState<State, Place> const& held) noexcept {
     return read_held(held, ::fixy::mint_refined<::fixy::bounded_above<State::kMaxLinks>>(std::size_t{0}),
                      [](State const& state) noexcept { return state.object.attach_failures(); });
 }

@@ -17,7 +17,6 @@ struct LockContention::State : detail::RingState<LockContentionRingTag, Timeline
 LockContention::LockContention(::fixy::Box<State> state) noexcept
     : state_{::fixy::Option<::fixy::Box<State>>::some(std::move(state))} {}
 LockContention::LockContention(LockContention&&) noexcept = default;
-LockContention& LockContention::operator=(LockContention&&) noexcept = default;
 LockContention::~LockContention() = default;
 
 namespace {

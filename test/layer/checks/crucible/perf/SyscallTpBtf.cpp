@@ -4,6 +4,9 @@
 
 namespace crucible::perf {
 
+// The facade moves as a whole.  No assignment ends its kernel programs early.
+static_assert(__is_constructible(SyscallTpBtf, SyscallTpBtf&&) && !__is_assignable(SyscallTpBtf&, SyscallTpBtf&&));
+
 // Block is the atom that decides this gate.  ColdInitCtx and
 // BgCompileCtx both carry Alloc and IO, and the gate rejects both for
 // the same missing atom.  The gate reads the wait, not the capability

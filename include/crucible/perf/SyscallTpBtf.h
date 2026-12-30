@@ -80,7 +80,6 @@ public:
     SyscallTpBtf&
     operator=(const SyscallTpBtf&) = delete("SyscallTpBtf owns unique BPF object + mmap — copying would double-close");
     SyscallTpBtf(SyscallTpBtf&&) noexcept;
-    SyscallTpBtf& operator=(SyscallTpBtf&&) noexcept;
     ~SyscallTpBtf();
 
 private:
@@ -98,7 +97,7 @@ private:
     // A moved-from facade holds no state.  Each constructor sets the member,
     // so it has no default initializer: one here would end a Box in each unit
     // that sees only the declaration of State.
-    ::fixy::Option<::fixy::Box<State>> state_;
+    ::fixy::Option<::fixy::Box<State, ::fixy::WithHolder>> state_;
 };
 
 // Both the syscall-enter and the syscall-exit program must attach.  A half

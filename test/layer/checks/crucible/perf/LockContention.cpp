@@ -4,6 +4,10 @@
 
 namespace crucible::perf {
 
+// The facade moves as a whole.  No assignment ends its kernel programs early.
+static_assert(__is_constructible(LockContention, LockContention&&)
+              && !__is_assignable(LockContention&, LockContention&&));
+
 static_assert(sizeof(TimelineLockEvent) == 64, "TimelineLockEvent must be 64 B (futex_addr 8 + wait_ns 8 + "
                                                "tid 4 + _pad 4 + ts_ns 8 + commit 8 + _pad8 24) to match the "
                                                "kernel-side event struct — wire contract with the "

@@ -4,6 +4,9 @@
 
 namespace crucible::perf {
 
+// The facade moves as a whole.  No assignment ends its kernel programs early.
+static_assert(__is_constructible(SenseHubV2, SenseHubV2&&) && !__is_assignable(SenseHubV2&, SenseHubV2&&));
+
 namespace v2 {
 
 static_assert(static_cast<uint32_t>(Idx::MAP_FULL_DROPS) < NUM_COUNTERS,

@@ -8,7 +8,6 @@ struct SenseHubV2::State {
 };
 
 SenseHubV2::SenseHubV2(SenseHubV2&&) noexcept = default;
-SenseHubV2& SenseHubV2::operator=(SenseHubV2&&) noexcept = default;
 SenseHubV2::~SenseHubV2() noexcept = default;
 
 // The stub load.  sense_hub_v2_implemented is false, and the header gives

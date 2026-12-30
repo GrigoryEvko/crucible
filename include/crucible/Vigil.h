@@ -2668,7 +2668,7 @@ private:
     // here: an initializer makes each unit that includes this header define
     // the constructor of the Option, which can end the Box.  The constructor
     // in src/Vigil.cpp makes the empty Option.
-    ::fixy::Option<::fixy::Box<Cipher>> cipher_;
+    ::fixy::Option<::fixy::Box<Cipher, ::fixy::WithHolder>> cipher_;
     // The reason that the store did not open.  Only the constructor writes it.
     ::fixy::Option<StoreOpenError> store_refusal_{};
     ::fixy::AtomicMonotonic<uint64_t> step_ = ::fixy::mint_atomic_monotonic<uint64_t>(0);
@@ -2988,7 +2988,7 @@ private:
     // The constructor makes the watchdog only when the configuration asks
     // for it, and the Option is empty otherwise.  The member has no
     // initializer, for the reason that cipher_ gives.
-    ::fixy::Option<::fixy::Box<::crucible::warden::DeadlineWatchdog>> wd_;
+    ::fixy::Option<::fixy::Box<::crucible::warden::DeadlineWatchdog, ::fixy::WithHolder>> wd_;
     ::crucible::warden::VerdictLog watchdog_log_{};
 
     // The allocation capability of the startup context.  A registration of a

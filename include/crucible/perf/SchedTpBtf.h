@@ -66,7 +66,6 @@ public:
     SchedTpBtf&
     operator=(const SchedTpBtf&) = delete("SchedTpBtf owns unique BPF object + mmap — copying would double-close");
     SchedTpBtf(SchedTpBtf&&) noexcept;
-    SchedTpBtf& operator=(SchedTpBtf&&) noexcept;
     ~SchedTpBtf();
 
 private:
@@ -81,7 +80,7 @@ private:
     // A moved-from facade holds no state.  Each constructor sets the member,
     // so it has no default initializer: one here would end a Box in each unit
     // that sees only the declaration of State.
-    ::fixy::Option<::fixy::Box<State>> state_;
+    ::fixy::Option<::fixy::Box<State, ::fixy::WithHolder>> state_;
 };
 
 // The BTF-typed raw tracepoint needs a kernel built with

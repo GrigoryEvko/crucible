@@ -26,7 +26,6 @@ struct StealClock::State : ::foundation::NonMovable<StealClock::State> {
 StealClock::StealClock(::fixy::Box<State> state) noexcept
     : state_{::fixy::Option<::fixy::Box<State>>::some(std::move(state))} {}
 StealClock::StealClock(StealClock&&) noexcept = default;
-StealClock& StealClock::operator=(StealClock&&) noexcept = default;
 StealClock::~StealClock() = default;
 
 namespace {

@@ -4,6 +4,9 @@
 
 namespace crucible::perf {
 
+// The facade moves as a whole.  No assignment ends its kernel programs early.
+static_assert(__is_constructible(SchedSwitch, SchedSwitch&&) && !__is_assignable(SchedSwitch&, SchedSwitch&&));
+
 static_assert(sizeof(TimelineSchedEvent) == 32, "TimelineSchedEvent must be 32 B (with the commit word last) to "
                                                 "match the kernel-side event struct — wire contract with the "
                                                 "BPF_F_MMAPABLE map.  32 divides 64 evenly, so events[N] never "

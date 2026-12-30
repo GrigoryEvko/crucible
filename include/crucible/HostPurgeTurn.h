@@ -37,12 +37,11 @@ public:
     ~HostPurgeTurn() = default;
 
     // One turn: one bounded step of the purge when it is due, and the time to
-    // the next step.  The turn takes the Box of the purger out of its slot for
-    // the step and puts it back.  A stage with no purger, and a failed read of
-    // the clock, purge nothing and wait one decay time.  The time is zero while
-    // a generation is carried, and the stage then takes the next turn with no
-    // park.  Complexity: one read of the clock and one bounded step of the
-    // purge of the host.
+    // the next step.  The step runs on the purger in its slot, in the frame of the
+    // slot.  A stage with no purger, and a failed read of the clock, purge
+    // nothing and wait one decay time.  The time is zero while a generation is
+    // carried, and the stage then takes the next turn with no park.  Complexity:
+    // one read of the clock and one bounded step of the purge of the host.
     [[nodiscard]] ::foundation::os::Nanoseconds take(MakeRegionCtx const& ctx) noexcept;
 
     // The deadline of a park up to the next step, wait after now, or none when a
@@ -51,7 +50,7 @@ public:
     deadline_after(MakeRegionCtx const& ctx, ::foundation::os::Nanoseconds wait) const noexcept;
 
 private:
-    ::fixy::Option<::fixy::Box<::fixy::pages::HostChunkPurger>> purger_{};
+    ::fixy::Option<::fixy::Box<::fixy::pages::HostChunkPurger, ::fixy::UntilReplaced>> purger_{};
     ::fixy::time::ClockReader<::fixy::ClockSource_v::Monotonic> const clock_;
 };
 

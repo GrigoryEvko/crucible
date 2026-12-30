@@ -4,6 +4,10 @@
 
 namespace crucible::perf {
 
+// The facade moves as a whole.  No assignment ends its kernel programs early.
+static_assert(__is_constructible(SyscallLatency, SyscallLatency&&)
+              && !__is_assignable(SyscallLatency&, SyscallLatency&&));
+
 static_assert(sizeof(TimelineSyscallEvent) == 32, "TimelineSyscallEvent must be 32 B (duration_ns 8 + tid 4 + "
                                                   "syscall_nr 4 + ts_ns 8 + commit 8) to match the kernel-side "
                                                   "event struct — wire contract with the BPF_F_MMAPABLE map.  32 "

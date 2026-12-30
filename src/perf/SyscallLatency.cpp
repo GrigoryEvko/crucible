@@ -17,7 +17,6 @@ struct SyscallLatency::State : detail::RingState<SyscallLatencyRingTag, Timeline
 SyscallLatency::SyscallLatency(::fixy::Box<State> state) noexcept
     : state_{::fixy::Option<::fixy::Box<State>>::some(std::move(state))} {}
 SyscallLatency::SyscallLatency(SyscallLatency&&) noexcept = default;
-SyscallLatency& SyscallLatency::operator=(SyscallLatency&&) noexcept = default;
 SyscallLatency::~SyscallLatency() = default;
 
 namespace {

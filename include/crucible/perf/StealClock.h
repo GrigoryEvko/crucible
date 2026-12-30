@@ -134,7 +134,6 @@ public:
     StealClock&
     operator=(const StealClock&) = delete("StealClock owns a unique BPF object, and a copy would close it two times");
     StealClock(StealClock&&) noexcept;
-    StealClock& operator=(StealClock&&) noexcept;
     ~StealClock();
 
 private:
@@ -150,7 +149,7 @@ private:
     // A moved-from facade holds no state.  Each constructor sets the member,
     // so it has no default initializer: one here would end a Box in each unit
     // that sees only the declaration of State.
-    ::fixy::Option<::fixy::Box<State>> state_;
+    ::fixy::Option<::fixy::Box<State, ::fixy::WithHolder>> state_;
 };
 
 // Loads the program of the steal clock.  Returns none when CAP_BPF or

@@ -456,11 +456,12 @@ private:
 
     // A moved-from facade holds no state.  Each constructor sets the two members,
     // so they have no default initializer: one here would end a Box in each unit
-    // that sees only the declarations of State and of HubJob.
-    ::fixy::Option<::fixy::Box<State>> state_;
+    // that sees only the declarations of State and of HubJob.  Both are handed on:
+    // end_sense_hub gives them to the thread that ends the hub.
+    ::fixy::Option<::fixy::Box<State, ::fixy::HandedOn>> state_;
     // The thread that still closes the form that the kernel refused before this
     // one, for a hub of a start.  The end of the hub waits for it.
-    ::fixy::Option<::fixy::Box<detail::HubJob>> refused_;
+    ::fixy::Option<::fixy::Box<detail::HubJob, ::fixy::HandedOn>> refused_;
 };
 
 // Returns none when the kernel refuses the load: no CAP_BPF, a tracepoint

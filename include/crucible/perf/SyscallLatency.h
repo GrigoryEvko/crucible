@@ -102,7 +102,6 @@ public:
     SyscallLatency& operator=(const SyscallLatency&) =
         delete("SyscallLatency owns unique BPF object + mmap — copying would double-close");
     SyscallLatency(SyscallLatency&&) noexcept;
-    SyscallLatency& operator=(SyscallLatency&&) noexcept;
     ~SyscallLatency();
 
 private:
@@ -120,7 +119,7 @@ private:
     // A moved-from facade holds no state.  Each constructor sets the member,
     // so it has no default initializer: one here would end a Box in each unit
     // that sees only the declaration of State.
-    ::fixy::Option<::fixy::Box<State>> state_;
+    ::fixy::Option<::fixy::Box<State, ::fixy::WithHolder>> state_;
 };
 
 // Both the syscall-enter and the syscall-exit tracepoint must attach.  A

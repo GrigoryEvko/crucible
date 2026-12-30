@@ -4,6 +4,9 @@
 
 namespace crucible::perf {
 
+// The facade moves as a whole.  No assignment ends its kernel programs early.
+static_assert(__is_constructible(PmuSample, PmuSample&&) && !__is_assignable(PmuSample&, PmuSample&&));
+
 static_assert(sizeof(PmuSampleEvent) == 32, "PmuSampleEvent must be 32 B = ip(8) + tid(4) + event_type(1) + "
                                             "_pad[3] + ts_ns(8) + commit(8), and 32 divides 64 evenly so each "
                                             "slot is cache-line-coresident");

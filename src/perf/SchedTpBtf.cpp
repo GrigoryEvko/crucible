@@ -17,7 +17,6 @@ struct SchedTpBtf::State : detail::RingState<SchedTpBtfRingTag, TimelineSchedEve
 SchedTpBtf::SchedTpBtf(::fixy::Box<State> state) noexcept
     : state_{::fixy::Option<::fixy::Box<State>>::some(std::move(state))} {}
 SchedTpBtf::SchedTpBtf(SchedTpBtf&&) noexcept = default;
-SchedTpBtf& SchedTpBtf::operator=(SchedTpBtf&&) noexcept = default;
 SchedTpBtf::~SchedTpBtf() = default;
 
 namespace {

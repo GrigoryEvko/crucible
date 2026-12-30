@@ -466,7 +466,6 @@ public:
     SenseHubV2&
     operator=(const SenseHubV2&) = delete("SenseHubV2 owns unique BPF object + mmap; copying would double-close");
     SenseHubV2(SenseHubV2&&) noexcept;
-    SenseHubV2& operator=(SenseHubV2&&) noexcept;
     ~SenseHubV2() noexcept;
 
 private:
@@ -475,7 +474,7 @@ private:
     // The stub load builds no state, so no constructor takes one.  The member
     // has no default initializer: one here would end a Box in each unit that
     // sees only the declaration of State.
-    ::fixy::Option<::fixy::Box<State>> state_;
+    ::fixy::Option<::fixy::Box<State, ::fixy::WithHolder>> state_;
 };
 
 // The load takes the startup load context.  Its row carries Block,

@@ -17,7 +17,6 @@ struct SyscallTpBtf::State : detail::RingState<SyscallTpBtfRingTag, TimelineSysc
 SyscallTpBtf::SyscallTpBtf(::fixy::Box<State> state) noexcept
     : state_{::fixy::Option<::fixy::Box<State>>::some(std::move(state))} {}
 SyscallTpBtf::SyscallTpBtf(SyscallTpBtf&&) noexcept = default;
-SyscallTpBtf& SyscallTpBtf::operator=(SyscallTpBtf&&) noexcept = default;
 SyscallTpBtf::~SyscallTpBtf() = default;
 
 namespace {

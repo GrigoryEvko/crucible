@@ -137,7 +137,6 @@ public:
     PmuSample(const PmuSample&) = delete("PmuSample owns unique BPF object + perf_event FDs + mmap");
     PmuSample& operator=(const PmuSample&) = delete("PmuSample owns unique BPF object + perf_event FDs + mmap");
     PmuSample(PmuSample&&) noexcept;
-    PmuSample& operator=(PmuSample&&) noexcept;
     ~PmuSample();
 
 private:
@@ -152,7 +151,7 @@ private:
     // A moved-from facade holds no state.  Each constructor sets the member,
     // so it has no default initializer: one here would end a Box in each unit
     // that sees only the declaration of State.
-    ::fixy::Option<::fixy::Box<State>> state_;
+    ::fixy::Option<::fixy::Box<State, ::fixy::WithHolder>> state_;
 };
 
 // An event type the machine does not support is skipped, so a partial

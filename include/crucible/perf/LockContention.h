@@ -105,7 +105,6 @@ public:
     LockContention& operator=(const LockContention&) =
         delete("LockContention owns unique BPF object + mmap — copying would double-close");
     LockContention(LockContention&&) noexcept;
-    LockContention& operator=(LockContention&&) noexcept;
     ~LockContention();
 
 private:
@@ -123,7 +122,7 @@ private:
     // A moved-from facade holds no state.  Each constructor sets the member,
     // so it has no default initializer: one here would end a Box in each unit
     // that sees only the declaration of State.
-    ::fixy::Option<::fixy::Box<State>> state_;
+    ::fixy::Option<::fixy::Box<State, ::fixy::WithHolder>> state_;
 };
 
 // Both the futex-enter and the futex-exit tracepoint must attach.  A half
