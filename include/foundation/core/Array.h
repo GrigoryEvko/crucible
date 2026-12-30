@@ -1974,6 +1974,7 @@ struct HeapArrayState {
     // The storage of a HeapArray: the take of its mints and the give of its end
     // read these facts (the facts of foundation/core/Storage.h).
     using facts = BoundedCount<T, Align, Place>;
+    static constexpr bool has_slot_for_each_row = true;
 
     T* first = nullptr;
     std::size_t count = 0;
@@ -2006,6 +2007,7 @@ struct MaskedArrayState {
     using owner_state_mark = OwnerStateMark;
     // The storage of a MaskedArray, as for a HeapArray.
     using facts = BoundedCount<T, Align, Place>;
+    static constexpr bool has_slot_for_each_row = true;
 
     T* first = nullptr;
     std::size_t mask = 0;

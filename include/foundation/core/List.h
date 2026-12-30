@@ -204,7 +204,7 @@ namespace detail {
 // copies, moves and ends each element below its count itself.  The count of
 // the list is the tag of the union: no code reads a slot at or past it.
 template <class T, std::size_t N>
-union[[= ::foundation::core::counted_slots{}]] ListSlots {
+union[[= ::foundation::core::counted_slots{}]][[= ::foundation::core::ends_only_its_parts{}]] ListSlots {
 private:
     // The active member before the first append of an element that is not
     // trivially default constructible.  It holds no value.
@@ -385,8 +385,8 @@ class IndexOrder;
 template <class T, std::size_t N>
     requires OwnedElement<T> && IndexCount<N> && ViewExtent<T, N> && std::is_nothrow_move_constructible_v<T>
 class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::is_linear_type(^^T)>]]
-                   [[= ::foundation::lifetime::no_start_over_bytes{}]][[= equal_parts{}]] FixedList final
-    : public RunReadVerbs<FixedList<T, N>, T, dynamic_extent, N, ReadVerbSet::all_verbs> {
+                   [[= ::foundation::lifetime::no_start_over_bytes{}]][[= equal_parts{}]][[= ends_only_its_parts{}]]
+    FixedList final : public RunReadVerbs<FixedList<T, N>, T, dynamic_extent, N, ReadVerbSet::all_verbs> {
     detail::ListSlots<T, N> slots_{};
     detail::IndexWord<N> count_ = 0;
 

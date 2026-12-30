@@ -162,7 +162,7 @@ class FixedHeapArrayCountDoor final : ::foundation::NoObject<FixedHeapArrayCount
 template <class T, std::size_t N, std::size_t Align = alignof(T), StoragePlace Place>
     requires OwnedElement<T> && IndexCount<N> && ViewExtent<T, N> && detail::HeapArrayAlignment<T, Align>
               && DroppablePayload<T>
-class [[nodiscard]][[= ::foundation::transfer::by_arguments<0>{}]] FixedHeapArray final
+class [[nodiscard]][[= ::foundation::transfer::by_arguments<0>{}]][[= ends_only_its_parts{}]] FixedHeapArray final
     : public RunReadVerbs<FixedHeapArray<T, N, Align, Place>, T, N, N, ReadVerbSet::view_and_loop>,
       public FixedRunDoors<FixedHeapArray<T, N, Align, Place>, T, N>,
       public OwnerCore<detail::still_owner::FixedHeapArrayState<T, N, Align, Place>,

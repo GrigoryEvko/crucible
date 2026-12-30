@@ -64,6 +64,9 @@
 //                                  block, where the end of an element does work
 //     refuse_change(state)         ends the process while the owner lends its storage,
 //                                  where the owner counts its lends
+//     has_slot_for_each_row        true where the one block has exactly one slot for each
+//                                  element that the owner holds, so a most count of the
+//                                  elements bounds the block (foundation/alloc/Demand.h)
 //
 //   OwnerBlocks reads the facts from the type of the state, and the first element and
 //   the count from the state.  Its two gives are private.  So no owner writes facts,

@@ -75,6 +75,7 @@
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/LapSealed.h>
 #include <foundation/core/Oracle.h>
+#include <foundation/core/Owner.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Row.h>
 
@@ -191,7 +192,7 @@ class ValidatedOp;
 //
 // Each data member is private.  Each public member function is const or
 // static, and each static door that writes takes the end of its side.
-struct CRUCIBLE_OWNER TraceRing {
+struct CRUCIBLE_OWNER[[= ::foundation::core::ends_only_its_parts{}]] TraceRing {
     // Entry is bit-copied into the trace file, so its layout is a persisted
     // format, not an implementation detail: reordering or resizing a field
     // changes what readers of an existing trace see.
@@ -487,6 +488,7 @@ public:
           hot_region_{crucible::warden::register_hot_region(::fixy::pages::storage_of(slots_.storage()),
                                                             crucible::warden::RegionShape::stable)
                           .ok()} {}
+    // The end withdraws the key of the region, and the page box gives the slots back.
     ~TraceRing() {
         for (crucible::warden::HotRegionKey const key : hot_region_)
             crucible::warden::unregister_hot_region(key);

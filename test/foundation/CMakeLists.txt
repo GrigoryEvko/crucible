@@ -4503,6 +4503,9 @@ foundation_neg_compile_test(neg_alloc_most_memory_of_an_unbounded_run
 foundation_neg_compile_test(neg_alloc_bound_of_a_part_with_no_places
   "no matching function for call to .bound_part<.anonymous.::Endless>"
   "required for the satisfaction of .StatesPlaces<Part>.")
+foundation_neg_compile_test(neg_alloc_slots_of_a_hand_with_a_run
+  "static assertion failed: count_slots_of: the hand holds a run of contents whose count comes at run time"
+  "static assertion failed: foundation::core::.*HeapArrayState<")
 # An owner whose end runs no code for its object holds no linear value.
 foundation_neg_compile_test(neg_alloc_page_box_of_a_linear_value
   "static assertion failed: PageBox: the release of the pages runs no code of the object, so a linear object would be lost"

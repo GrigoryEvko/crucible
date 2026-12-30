@@ -205,6 +205,12 @@ concept HoldsNoHeapStorage = std::same_as<typename State::facts, NoHeapStorage>;
 template <class State>
 concept NamesItsFacts = requires { typename State::facts; } && !HoldsNoHeapStorage<State>;
 
+// The mark of a class whose destructor has a body that ends only its parts: its bases, its
+// members, their elements and, in a channel, its contents.  The body gives back no block that
+// the class shows nowhere, so a walk of the parts sees each block of the class
+// (foundation/alloc/Demand.h).
+struct ends_only_its_parts final {};
+
 // A state that releases what it owns itself.
 template <class State>
 concept ReleasesItself = requires(State const& state) {

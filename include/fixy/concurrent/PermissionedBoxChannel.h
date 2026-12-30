@@ -72,6 +72,7 @@
 #include <foundation/Platform.h>
 #include <foundation/alloc/PlaceFacts.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Owner.h>
 #include <foundation/core/Ref.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/permissions/Permission.h>
@@ -213,7 +214,8 @@ public:
 template <ChannelForm Form, PayloadCarrier Carrier, std::size_t Capacity, typename UserTag,
           ::foundation::brand::IsFreshBrand Brand, LaneCount... Lanes>
     requires CarrierForm<Form, Lanes...>
-class CarrierChannel : public ::foundation::Pinned<CarrierChannel<Form, Carrier, Capacity, UserTag, Brand, Lanes...>> {
+class[[= ::foundation::core::ends_only_its_parts{}]] CarrierChannel
+    : public ::foundation::Pinned<CarrierChannel<Form, Carrier, Capacity, UserTag, Brand, Lanes...>> {
     using cell_type = typename Carrier::cell_type;
     using cell_channel = PermissionedChannel<Form, cell_type, Capacity, UserTag, Brand, Lanes...>;
     using disciplines = typename Carrier::template row_disciplines<Form>;
