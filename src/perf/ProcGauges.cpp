@@ -140,8 +140,9 @@ ProcGauges ProcGauges::init(::fixy::InitLoadCtx const& init) noexcept {
 
     // Every block device present now gets one path, in the byte order of the
     // names of the devices.  A device hot-plugged afterwards is picked up only
-    // by a fresh init.  A host with no /sys/block, or with more devices than
-    // the bound of the listing, has no block device gauge.
+    // by a fresh init.  A host with no /sys/block, with more devices than the
+    // bound of the listing, or with no memory for the listing has no block device
+    // gauge for the whole session.
     auto keep_device = [&gauges, io, block](::foundation::os::DirectoryEntry const& entry) noexcept {
         BlockStatPath const path = ::foundation::os::join_absolute_path<BlockStatPath::capacity>(
             ::fixy::TextLiteral{"sys/block/"}, entry.name(), ::fixy::TextLiteral{"/stat"});
