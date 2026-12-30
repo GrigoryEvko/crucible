@@ -6,6 +6,7 @@ The far process runs on this host with a tree of its own, and a shell script sta
 
 import asyncio
 import contextlib
+import gc
 import io
 import json
 import os
@@ -752,10 +753,51 @@ def turn_cases(expect: testing.Expect) -> None:
 
     with planted_tree() as (tree, work):
         found = asyncio.run(sent(tree, work))
+        unread, texts = asyncio.run(asyncio.wait_for(failed_sends(tree, work), WAIT_S))
+    expect(f"the error of a send whose only reader ended gives no traceback: {unread}", unread == [])
+    expect(
+        f"a send that fails tells a changed file from a lost connection: {texts}",
+        len(texts) == 2 and "changed before" in texts[0] and "connection to the far host ended" in texts[1],
+    )
     sequence = ["ahead 3", "wanted", "ahead 0", "ahead 1", "ahead 2", "ahead 4"]
     expect(f"a file that a test waits for goes first, also when it went ahead: {found}", found == sequence)
     found = asyncio.run(asyncio.wait_for(ended(), WAIT_S))
     expect(f"a caller that ends gives its turn to the next one: {found}", found == ["c", "e", "last"])
+
+
+async def failed_sends(tree: Path, work: Path) -> tuple[list[str], list[str]]:
+    """Let three sends fail: one whose reader ended, one of a file that changes, and one with no connection.
+
+    Returns:
+        The errors that nobody read, and the errors that the two readers got
+    """
+    near = farm_near.Near("", str(tree), str(work / "near.socket"), lambda: 1000.0, f"{tree}.lock")
+    near.writer = mock.Mock(drain=mock.AsyncMock())
+    unread: list[str] = []
+    asyncio.get_running_loop().set_exception_handler(lambda _loop, context: unread.append(context["message"]))
+    texts: list[str] = []
+    for name in ("no reader", "changed", "no connection"):
+        path = tree / "build" / name
+        path.write_text("a file\n", encoding="utf-8")
+        async with near.send_turn.held(farm_near.LAST_TURN):
+            reader = asyncio.create_task(near.send_file(str(path), False))
+            while not near.send_turn.waiting:
+                await asyncio.sleep(0.001)
+            if name == "no reader":
+                reader.cancel()
+                await asyncio.gather(reader, return_exceptions=True)
+            if name == "no connection":
+                near.writer = None
+            else:
+                path.write_text("a longer file\n", encoding="utf-8")
+        while near.sending:
+            await asyncio.sleep(0.001)
+        [result] = await asyncio.gather(reader, return_exceptions=True)
+        if isinstance(result, farm.FarmError):
+            texts.append(str(result))
+    # asyncio reports an error that nobody read when the task goes away.
+    gc.collect()
+    return unread, texts
 
 
 async def overtaken(tree: Path, work: Path) -> bool:

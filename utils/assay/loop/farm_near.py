@@ -698,9 +698,11 @@ class Near:
             self.steps[key] = TURN_STEP
             async with self.send_turn.held(key):
                 self.steps[key] = PIPE_STEP
+                if self.writer is None:
+                    raise FarmError(f"the connection to the far host ended before {path} went over")
                 found = os.lstat(path)
-                if farm.signature(found) != state or self.writer is None:
-                    raise FarmError(f"{path} changed, or the connection to the far host ended")
+                if farm.signature(found) != state:
+                    raise FarmError(f"{path} changed before it went over")
                 entry = [os.path.relpath(path, self.tree), found.st_mode & 0o777, len(data), None]
                 head: Head = {"kind": "files", "entries": [entry]}
                 if is_lean or not self.inputs.is_scanned(path):
@@ -717,13 +719,20 @@ class Near:
         if key not in self.sending:
             self.sending[key] = asyncio.create_task(deliver())
             # The states of the inputs tell what the far host has after the send, and a forgotten file goes over again.
-            self.sending[key].add_done_callback(lambda _: self.end_send(key))
+            self.sending[key].add_done_callback(lambda task: self.end_send(key, task))
         if is_wanted:
             self.send_turn.wanted.add(key)
         await asyncio.shield(self.sending[key])
 
-    def end_send(self, key: tuple[str, tuple[int, int, int, int], bool]) -> None:
-        """Forget the send of a file that ended."""
+    def end_send(self, key: tuple[str, tuple[int, int, int, int], bool], task: asyncio.Task[None]) -> None:
+        """Forget the send of a file that ended, and read its error.
+
+        Each test that waits for the file gets the error too.  A test that ended before the send leaves no reader, for
+        example for a file that a test makes and removes.  Then asyncio would write a traceback for an error that
+        changes nothing.
+        """
+        if not task.cancelled():
+            task.exception()
         self.sending.pop(key, None)
         self.steps.pop(key, None)
         self.send_turn.wanted.discard(key)
