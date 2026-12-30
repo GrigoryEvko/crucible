@@ -42,6 +42,7 @@ int check_moved_from_refuses(TestRunnerCtx const& test) {
     Holder stepped{};
     CountMachine taken = take_out(stepped.machine);
     if (taken.data().value != 1) return 1;
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[moved-machine-doors](moved-use): each door of a moved-from machine ends the process")
     expect_dies(
         test, [&stepped] noexcept { (void)::fixy::transition_to(std::move(stepped.machine), Counting{3}); }, kEmptied);
 
@@ -56,6 +57,7 @@ int check_moved_from_refuses(TestRunnerCtx const& test) {
     Holder extracted{};
     CountMachine extracted_taken = take_out(extracted.machine);
     expect_dies(test, [&extracted] noexcept { (void)std::move(extracted.machine).extract(); }, kEmptied);
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
     return read_taken.data().value + written_taken.data().value + extracted_taken.data().value == 3 ? 0 : 6;
 }
@@ -74,7 +76,9 @@ int check_assignment_builds_again(TestRunnerCtx const& test) {
     CountMachine taken = take_out(holder.machine);
     assign_from(holder.machine, taken);
     if (holder.machine.data().value != 1) return 20;
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[assigned-from-machine](moved-use): a read of a machine that an assignment emptied ends the process")
     expect_dies(test, [&taken] noexcept { (void)taken.data(); }, kEmptied);
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
     // A self assignment keeps the flag, so the read after it does not abort.
     assign_from(holder.machine, holder.machine);

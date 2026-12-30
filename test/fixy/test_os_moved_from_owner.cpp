@@ -29,6 +29,7 @@
 #include <fixy/os/PerfEvent.h>
 #include <fixy/os/Socket.h>
 #include <fixy/os/Time.h>
+#include <foundation/Quarantine.h>
 #include <foundation/core/Array.h>
 
 #include <cstddef>
@@ -102,6 +103,7 @@ template <typename T>
 
     auto bytes = fixy::mint_keyed(fixy::fixed_array_owner<std::byte, 4>);
     if (source.is_open() || source.ref().is_open()) return answered(name, "is_open");
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[moved-file-doors](moved-use): each door of a file refuses a moved-from owner")
     bool const refuses_read = bytes.with_mut([&ctx, &source](auto run) noexcept {
         return refuses_with(fs::read_full(ctx, source.ref(), std::move(run)), Errno::ebadf);
     });
@@ -113,6 +115,7 @@ template <typename T>
         })) {
         return answered(name, "write_full");
     }
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     if (!refuses_with(fs::write_full(ctx, source.ref(), fixy::TextView{"text"}), Errno::ebadf)) {
         return answered(name, "write_full of a text");
     }
@@ -143,6 +146,7 @@ template <typename T>
 
     auto bytes = fixy::mint_keyed(fixy::fixed_array_owner<std::byte, 4>);
     if (source.is_open() || source.ref().is_open()) return answered(name, "is_open");
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[moved-socket-doors](moved-use): each door of a socket refuses a moved-from owner")
     if (!bytes.with_view([&ctx, &source](auto sent) noexcept {
             return refuses_with(fixy::net::send_bytes(ctx, source.ref(), sent), Errno::ebadf);
         })) {
@@ -154,6 +158,7 @@ template <typename T>
     if (!refuses_receive) {
         return answered(name, "receive_bytes");
     }
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     if (!refuses_with(fixy::net::bind_netlink(ctx, source.ref()), Errno::ebadf)) {
         return answered(name, "bind_netlink");
     }

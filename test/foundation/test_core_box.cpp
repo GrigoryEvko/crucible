@@ -270,6 +270,7 @@ void test_consume_of_moved_from_aborts(::fixy::TestRunnerCtx const& test) {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
     Box<int> source = mint_box<int>(alloc, 1);
     Box<int> target{std::move(source)};
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[consume-moved-box](moved-use): consume() of a moved-from Box ends the process")
     ::fixy::check::expect_null_read_ends(test, [&source] noexcept { keep_read(std::move(source).consume()); });
     CRUCIBLE_FATAL_INVARIANT(*target == 1);
     constexpr ::foundation::core::TextView empty_consume{
@@ -282,6 +283,7 @@ void test_consume_of_moved_from_aborts(::fixy::TestRunnerCtx const& test) {
     Box<EmptyObject> const empty_target{std::move(empty)};
     ::fixy::check::expect_dies(
         test, [&empty] noexcept { static_cast<void>(std::move(empty).consume()); }, empty_consume);
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 }
 
 // The death test borrows a moved-from Box on purpose.  The object of a Box of
@@ -372,6 +374,7 @@ void test_frame_door() {
 void test_frame_of_moved_from_aborts(::fixy::TestRunnerCtx const& test) {
     Box<int> source = mint_box<int>(::foundation::effects::testing::test().alloc, 4);
     Box<int> target{std::move(source)};
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[frame-moved-box](moved-use): a frame door of a moved-from Box ends the process")
     ::fixy::check::expect_null_read_ends(test, [&source] noexcept {
         static_cast<void>(::foundation::core::with_mut(std::move(source), [](int& object) noexcept { object = 5; }));
     });
@@ -383,6 +386,7 @@ void test_frame_of_moved_from_aborts(::fixy::TestRunnerCtx const& test) {
             static_cast<void>(::foundation::core::with_mut(std::move(large), [](LargeObject&) noexcept {}));
         },
         kEmptyBorrow);
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     auto [value, target_back] =
         ::foundation::core::with_mut(std::move(target), [](int& object) noexcept { return object; });
     CRUCIBLE_FATAL_INVARIANT(value == 4);
@@ -421,9 +425,11 @@ void test_read_frame() {
 void test_read_frame_of_moved_from_aborts(::fixy::TestRunnerCtx const& test) {
     Box<int> source = mint_box<int>(::foundation::effects::testing::test().alloc, 4);
     Box<int> target{std::move(source)};
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[read-frame-moved-box](moved-use): a read frame of a moved-from Box ends the process")
     ::fixy::check::expect_null_read_ends(test, [&source] noexcept {
         keep_read(::foundation::core::with_view(source, [](int const& object) noexcept { return object; }));
     });
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     int const value = ::foundation::core::with_view(target, [](int const& object) noexcept { return object; });
     CRUCIBLE_FATAL_INVARIANT(value == 4);
 }
@@ -562,7 +568,9 @@ void test_owner_door(::fixy::TestRunnerCtx const& test) {
         CRUCIBLE_FATAL_INVARIANT(live_objects == 1);
         OwnerOfBox moved{std::move(owner)};
         CRUCIBLE_FATAL_INVARIANT(moved.label() == 6 && live_objects == 1);
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[owner-of-moved-box](moved-use): a read through a moved-from owner of a Box ends the process")
         ::fixy::check::expect_null_read_ends(test, [&owner] noexcept { keep_read(owner.label()); });
+        CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     }
     CRUCIBLE_FATAL_INVARIANT(live_objects == 0);
 }
@@ -824,9 +832,11 @@ void test_word_of_no_object_aborts(::fixy::TestRunnerCtx const& test) {
 
     Box<int> source = mint_box<int>(::foundation::effects::testing::test().alloc, 3);
     Box<int> target{std::move(source)};
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[courier-of-moved-box](moved-use): a word of a moved-from Box ends the process")
     ::fixy::check::expect_dies(
         test, [&source] { static_cast<void>(WordCourier::receive(WordCourier::send(std::move(source)))); },
         "a borrow of a Box that holds no object");
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     CRUCIBLE_FATAL_INVARIANT(*target == 3);
 }
 

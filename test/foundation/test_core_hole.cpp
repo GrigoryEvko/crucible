@@ -221,10 +221,12 @@ void test_hole_of_moved_from_box_aborts(::fixy::TestRunnerCtx const& test) {
     CountedHole hole = mint_hole<sizeof(Counted), alignof(Counted)>(::foundation::effects::testing::test().alloc);
     Box<Counted> source = mint_box<Counted>(std::move(hole), std::uint64_t{4});
     Box<Counted> target{std::move(source)};
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[hole-of-moved-box](moved-use): the mint of a Hole from a moved-from Box ends the process")
     ::fixy::check::expect_dies(
         test, [&source] noexcept { mint_hole(std::move(source)).consume(); },
         ::foundation::core::TextView{
             "foundation: fatal: a borrow of a Box that holds no object: the Box was moved from or consumed"});
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     CRUCIBLE_FATAL_INVARIANT(label_in(target) == 4);
 }
 

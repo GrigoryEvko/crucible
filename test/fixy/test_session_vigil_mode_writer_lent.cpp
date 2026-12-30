@@ -14,6 +14,7 @@
 #include <fixy/check/Check.h>
 #include <fixy/session/VigilMode.h>
 
+#include <foundation/Quarantine.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
 
@@ -34,9 +35,11 @@ void the_owner_cannot_write_while_the_writer_is_lent(::fixy::TestRunnerCtx const
     vm::ModeCell cell{writer};
     const BgCtx ctx{eff::testing::bg()};
     auto session = vm::mint_vigil_mode_bridge(ctx, cell, std::move(writer));
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[write-with-lent-writer](moved-use): a write with a writer that the session holds ends the process")
     ::fixy::check::expect_dies(
         test, [&cell, &writer] noexcept { cell.publish_compiled(writer); },
         ::fixy::TextView{"fixy::session::diagnostic [VigilMode_Writer_Not_Held]"});
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     auto terminal = std::move(session).select<2>(s::no_label);
     const vm::ModeWriter returned = std::move(terminal).close().return_writer();
     cell.publish_compiled(returned);

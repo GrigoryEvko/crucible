@@ -4163,7 +4163,8 @@ private:
         using ::foundation::os::Errno;
         constexpr int kFallbackFlags = ::foundation::os::kOpenReadWrite | ::foundation::os::kOpenCreate
                                      | ::foundation::os::kOpenExclusive | ::foundation::os::kOpenCloseOnExec;
-        using Opened = core::Result<DurableFile<durable_state::Open, Commit>, DurableFault>;
+        using OpenedFile = core::Result<Linear<TemporaryFile>, DurableFault>;
+        using Tried = core::Option<OpenedFile>;
         BeneathOpenKey const open_key = name_keys.key<::fixy::atom::syscall::SyscallId::openat2>();
         int const at = ::fixy::os::detail::HandleDoor::descriptor_of(directory.ref());
         for (std::uint64_t attempt = 0; attempt < kExclusiveTries; ++attempt) {
@@ -4171,22 +4172,26 @@ private:
                 return DurableFault{DurableStep::open, error};
             }));
             // No value: the name is there already, and the door takes another one.
-            core::Option<Opened> tried =
+            Tried tried =
                 FileDoor::open_file_at_<TemporaryFile, kFallbackFlags>(
                     open_key, at, core::detail::c_text_first_(name.c_text()), perms)
                     .match(
-                        [&directory, &name,
-                         removal_keys](Linear<TemporaryFile> opened) noexcept -> core::Option<Opened> {
-                            return core::Option<Opened>::some(Opened{DurableFile<durable_state::Open, Commit>{
-                                std::move(opened).consume(), std::move(directory),
-                                core::Option<::foundation::os::PathText<kPathBytes>>::some(name), removal_keys}});
+                        [](Linear<TemporaryFile> opened) noexcept -> Tried {
+                            return Tried::some(OpenedFile{std::move(opened)});
                         },
-                        [](Errno refusal) noexcept -> core::Option<Opened> {
+                        [](Errno refusal) noexcept -> Tried {
                             if (refusal == Errno::eexist) return core::none;
-                            return core::Option<Opened>::some(
-                                Opened{core::err(DurableFault{DurableStep::open, refusal})});
+                            return Tried::some(OpenedFile{core::err(DurableFault{DurableStep::open, refusal})});
                         });
-            if (tried.is_some()) return std::move(tried).expect("the try ended the open");
+            if (tried.is_some()) {
+                return std::move(tried)
+                    .expect("the try ended the open")
+                    .map([&directory, &name, removal_keys](Linear<TemporaryFile> opened) noexcept {
+                        return DurableFile<durable_state::Open, Commit>{
+                            std::move(opened).consume(), std::move(directory),
+                            core::Option<::foundation::os::PathText<kPathBytes>>::some(name), removal_keys};
+                    });
+            }
         }
         return core::err(DurableFault{DurableStep::open, Errno::eexist});
     }

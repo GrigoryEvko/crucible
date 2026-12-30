@@ -53,17 +53,19 @@
 //     handle that the holder has as a member
 //   - a move of an element of an array at an index that the unit does not know
 //   - a Ref of foundation::core::to(handle), taken before the move
-//
-// These routes to a moved-from or unbound handle compile:
-//
 //   - a handle that an owner of the base holds, when the move and the use each
-//     take it through a door of the owner, as *box of a Box or at() of a
-//     Record: the walk joins two uses of one name, and not two calls of a door
-//   - a call through a function pointer that takes the handle by lvalue
-//     reference and moves it out
+//     take it through a door of the owner, as *box of a Box or at() of a Record
+//   - a function that takes the handle by lvalue reference and moves it out,
+//     when the code takes that function as a value, as a function pointer
+//
+// This route to a moved-from or unbound handle compiles:
+//
+//   - a closure that captures the handle by reference, and a call of the
+//     closure after the move: the capture reads nothing, and the walk does not
+//     join the use in the body of the closure with the move
 //
 // So the check runs in each build, Release too.  It can go when the rules
-// refuse each of these routes for each holder of a binding.
+// refuse this route for each holder of a binding.
 //
 // A handle that declares its own move operations defaulted gets this
 // behaviour with no further code.  A handle that turns into a handle of

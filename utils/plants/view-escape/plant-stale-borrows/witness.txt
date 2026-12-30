@@ -227,8 +227,13 @@
 # move into a parameter by value of a try_ call that fails (82); and a reference
 # local (91) and a Ref of to() (98) after a move through a callee.  The address of
 # a placement new is no use, but the argument of its constructor reads the
-# moved-from array through the pointer of that address (107).  The pointer local
-# and the placement new are quarantine lines.
+# moved-from array through the pointer of that address (107).  A call of a closure
+# reads what its body reads of a captured array: after a move (118), through a second
+# closure (126), one member of a holder (133), an array that the body stores on one
+# path only (145), an array that the first call of the closure moved (152), a
+# closure that a callee runs (162), and a closure that a callee runs after a second
+# closure that moves the array (174).  The pointer local and the placement new are
+# quarantine lines.
 #
 # In the unit placement a payload whose move runs code goes into storage through a
 # placement new, and the storage keeps the borrow of the channel: an Option filled
@@ -896,6 +901,13 @@ finding moves view-escape moved-use src/moves.cpp:98:12 | alias after a call of 
 finding moves quarantine raw-pointer-object src/moves.cpp:105:18 | storage
 finding moves view-escape moved-use src/moves.cpp:107:58 | storage after a call of planted::take with items, which can move it
 finding moves quarantine raw-new-delete src/moves.cpp:107:66 | placement new
+finding moves view-escape moved-use src/moves.cpp:118:16 | items in the body of a closure after a call of planted::take with items, which can move it
+finding moves view-escape moved-use src/moves.cpp:126:17 | items in the body of a closure after a call of planted::take with items, which can move it
+finding moves view-escape moved-use src/moves.cpp:133:16 | holder in the body of a closure after a call of planted::take with holder.items, which can move it
+finding moves view-escape moved-use src/moves.cpp:145:16 | items in the body of a closure after a call of planted::take with items, which can move it
+finding moves view-escape moved-use src/moves.cpp:152:9 | items in the body of a closure after a call of a closure that captures items, which can move it
+finding moves view-escape moved-use src/moves.cpp:162:15 | items in the body of a closure after a move of items
+finding moves view-escape moved-use src/moves.cpp:174:13 | items in the body of a closure after a call of a closure that captures items, which can move it
 error moves src/moves.cpp:45 | this use reads items after a call of planted::take with items, which can move it
 error moves src/moves.cpp:51 | this use reads items after a call of planted::take_on_one_path with items, which can move it
 error moves src/moves.cpp:57 | this use reads items after a call of planted::take_through_a_callee with items, which can move it
@@ -906,6 +918,13 @@ error moves src/moves.cpp:82 | this use reads items after a move of items
 error moves src/moves.cpp:91 | this use reads alias after a call of planted::take with items, which can move it
 error moves src/moves.cpp:98 | this use reads alias after a call of planted::take with items, which can move it
 error moves src/moves.cpp:107 | this use reads storage after a call of planted::take with items, which can move it
+error moves src/moves.cpp:118 | this use reads items in the body of a closure after a call of planted::take with items, which can move it
+error moves src/moves.cpp:126 | this use reads items in the body of a closure after a call of planted::take with items, which can move it
+error moves src/moves.cpp:133 | this use reads holder in the body of a closure after a call of planted::take with holder.items, which can move it
+error moves src/moves.cpp:145 | this use reads items in the body of a closure after a call of planted::take with items, which can move it
+error moves src/moves.cpp:152 | this use reads items in the body of a closure after a call of a closure that captures items, which can move it
+error moves src/moves.cpp:162 | this use reads items in the body of a closure after a move of items
+error moves src/moves.cpp:174 | this use reads items in the body of a closure after a call of a closure that captures items, which can move it
 
 compile placement src/placement.cpp
 flag placement -freflection

@@ -722,6 +722,7 @@ void moved_from_positions_end_the_process(::fixy::TestRunnerCtx const& test) {
 
     Wire::AskerPosition next_asker{std::move(asker)};
     CRUCIBLE_TEST_ASSERT(test, wire.try_hear_answer_proven(as_asker, next_asker) == ::fixy::some(std::uint64_t{2}));
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[moved-wire-positions](moved-use): a step with a moved-from position of a wire ends the process")
     ::fixy::check::expect_dies(
         test, [&] noexcept { wire.ask_proven(as_asker, asker, 3); }, ::fixy::TextView{"own.sent_ == own.heard_"});
     ::fixy::check::expect_dies(
@@ -735,6 +736,7 @@ void moved_from_positions_end_the_process(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::expect_dies(
         test, [&] noexcept { wire.answer_proven(as_answerer, answerer, 3); },
         ::fixy::TextView{"own.sent_.next() == own.heard_"});
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     wire.ask_proven(as_asker, next_asker, 3);
     CRUCIBLE_TEST_ASSERT(test,
                          wire.try_hear_question_proven(as_answerer, next_answerer) == ::fixy::some(std::uint64_t{3}));

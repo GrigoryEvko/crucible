@@ -108,4 +108,70 @@ unsigned long placement_that_reads_the_moved_object() noexcept {
     return storage->size();
 }
 
+// A call of a closure reads what its body reads of a captured array: after a move, through a
+// second closure, one member of a captured holder, a closure that stores the array on one
+// path only, a closure that moves the array in two calls, and a closure that a callee runs.
+unsigned long closure_after_a_move() noexcept {
+    Items items{};
+    auto const read = [&items]() noexcept { return items.size(); };
+    [[maybe_unused]] Items const taken = take(items);
+    return read();
+}
+
+unsigned long closure_in_a_closure() noexcept {
+    Items items{};
+    auto const inner = [&items]() noexcept { return items.size(); };
+    auto const outer = [&inner]() noexcept { return inner(); };
+    [[maybe_unused]] Items const taken = take(items);
+    return outer();
+}
+
+unsigned long closure_that_reads_a_member() noexcept {
+    Holder holder{};
+    auto const read = [&holder]() noexcept { return holder.items.size(); };
+    [[maybe_unused]] Items const taken = take(holder.items);
+    return read();
+}
+
+unsigned long closure_that_stores_on_one_path(int flag) noexcept {
+    Items items{};
+    auto const read = [&items, flag]() noexcept {
+        if (flag > 0) {
+            items = Items{};
+        }
+        return items.size();
+    };
+    [[maybe_unused]] Items const taken = take(items);
+    return read();
+}
+
+void closure_that_moves_two_times() noexcept {
+    Items items{};
+    auto const give = [&items]() noexcept { sink(std::move(items)); };
+    give();
+    give();
+}
+
+template <class Body>
+unsigned long run(Body body) noexcept { return body(); }
+
+unsigned long closure_that_a_callee_runs() noexcept {
+    Items items{};
+    auto const read = [&items]() noexcept { return items.size(); };
+    [[maybe_unused]] Items const taken{std::move(items)};
+    return run(read);
+}
+
+// A callee runs two closures on one path, and the one that it runs first moves the array.
+template <class First, class Second>
+void run_both(First first, Second second) noexcept {
+    first();
+    second();
+}
+
+void two_closures_of_one_call() noexcept {
+    Items items{};
+    run_both([&items]() noexcept { sink(std::move(items)); }, [&items]() noexcept { static_cast<void>(items.size()); });
+}
+
 }  // namespace planted

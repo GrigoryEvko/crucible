@@ -125,4 +125,73 @@ unsigned long placement_after_a_move() noexcept {
     return storage->size();
 }
 
+// A call of a closure after a move is good when its body stores the captured array first,
+// itself or in a callee, when it reads the other member, when the function stores the array
+// before the call, and when the closure reads a copy that it took before the move.
+unsigned long closures_after_a_move(Holder first, Holder second) noexcept {
+    Items items{};
+    unsigned long const size = items.size();
+    auto const store = [&items]() noexcept {
+        items = Items{};
+        return items.size();
+    };
+    auto const store_in_a_callee = [&items]() noexcept {
+        swap_out(items);
+        return items.size();
+    };
+    auto const read = [&items]() noexcept { return items.size(); };
+    auto const read_a_copy = [size]() noexcept { return size; };
+    auto const read_the_other = [&second]() noexcept { return second.items.size(); };
+    [[maybe_unused]] Items const taken = take(items);
+    unsigned long total = store() + read() + read_a_copy();
+    [[maybe_unused]] Items const again = take(items);
+    total += store_in_a_callee();
+    [[maybe_unused]] Items const moved = take(first.items);
+    return total + read_the_other();
+}
+
+// A closure that tries a door with an rvalue reference keeps the array when the door fails.
+bool closure_that_tries_again(int flag) noexcept {
+    Items items{};
+    auto const hold = [&items](int turn) noexcept { return try_hold(std::move(items), turn); };
+    return hold(flag);
+}
+
+// A callee runs one of two closures, as a match does, or it runs the reader first.
+template <class First, class Second>
+unsigned long run_one(int flag, First first, Second second) noexcept { return flag > 0 ? first() : second(); }
+
+template <class First, class Second>
+unsigned long run_in_order(First first, Second second) noexcept {
+    unsigned long const size = first();
+    return size + second();
+}
+
+unsigned long two_closures_of_one_call(int flag) noexcept {
+    Items items{};
+    Items other{};
+    auto const read = [&items]() noexcept { return items.size(); };
+    auto const give = [&items]() noexcept { return take(items).size(); };
+    auto const read_other = [&other]() noexcept { return other.size(); };
+    auto const give_other = [&other]() noexcept { return take(other).size(); };
+    return run_one(flag, give, read) + run_in_order(read_other, give_other);
+}
+
+// A value that a closure built can name each object through an erased pointer, but a call with
+// the value runs no closure.  The pointer member is a quarantine line.
+struct Built {
+    Items items;
+    void const* seen = nullptr;
+    unsigned long size() const noexcept { return items.size(); }
+};
+
+template <class Body>
+Built build_with(Body&& body) noexcept { return body(); }
+
+unsigned long value_that_a_closure_built() noexcept {
+    Items items{};
+    Built const built = build_with([&items]() noexcept { return Built{std::move(items)}; });
+    return built.size();
+}
+
 }  // namespace planted
