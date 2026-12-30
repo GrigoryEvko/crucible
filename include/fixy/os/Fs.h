@@ -89,6 +89,7 @@
 #include <foundation/effects/Row.h>
 #include <foundation/os/Directory.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/Fork.h>
 #include <foundation/os/MapWords.h>
 #include <foundation/os/OpenFlags.h>
 #include <foundation/os/PathText.h>
@@ -2862,6 +2863,7 @@ public:
             path_ = other.path_;
             name_ = other.name_;
             removal_keys_ = other.removal_keys_;
+            process_ = other.process_;
         }
         return *this;
     }
@@ -2884,10 +2886,15 @@ private:
 
     // Removes the entries below the directory, then the directory, and leaves
     // the owner empty.  The removal takes the keys that the mint made from its
-    // context, so the end of the owner needs no context.
+    // context, so the end of the owner needs no context.  A child of a fork holds a
+    // copy of the owner, and its parent uses the directory, so the end in a child
+    // closes the two numbers and removes nothing.
     void remove_() noexcept {
         if (!directory_.is_open()) return;
         for (UnlinkKeys const keys : removal_keys_) {
+            if (!process_.is_caller()) [[unlikely]] {
+                break;
+            }
             static_cast<void>(
                 ::foundation::os::OpenNumber::admit(::fixy::os::detail::HandleDoor::owned_descriptor_of(directory_))
                     .and_then([keys](::foundation::os::OpenNumber directory) noexcept {
@@ -2910,6 +2917,8 @@ private:
     // The keys of the removal, from the context of the mint.  An owner that
     // holds a directory holds them.
     ::foundation::core::Option<UnlinkKeys> removal_keys_{};
+    // The process of the mint, which alone removes the directory.
+    ::foundation::os::OwnerProcess process_{};
 };
 
 // Declared here and defined below TemporaryDirectoryDoor, because the door
@@ -2945,6 +2954,7 @@ template <class Ctx>
 ::foundation::core::Result<Linear<TemporaryDirectory>, ::foundation::os::Errno>
 TemporaryDirectoryDoor::make_(Ctx const& ctx, ::foundation::os::RootSetRef const& roots) noexcept {
     using ::foundation::os::Errno;
+    CRUCIBLE_TRY(owner_process, ::foundation::os::OwnerProcess::try_begin());
     constexpr auto tmp_key = host_root_key<::foundation::os::HostRoot::tmp>();
     CRUCIBLE_TRY(host_path, ::foundation::os::AbsolutePathText<kPathBytes>::copy_of(roots.path_of(tmp_key.slot())));
     CRUCIBLE_TRY(space, read_pid_namespace(ctx, roots));
@@ -2980,6 +2990,7 @@ TemporaryDirectoryDoor::make_(Ctx const& ctx, ::foundation::os::RootSetRef const
                 owner.parent_ = std::move(parent);
                 owner.directory_ = std::move(directory);
                 owner.removal_keys_ = ::foundation::core::Option<UnlinkKeys>::some(keys);
+                owner.process_ = owner_process;
                 return mint_linear<TemporaryDirectory>(std::move(owner));
             },
             [&](Errno error) noexcept -> ::foundation::core::Result<Linear<TemporaryDirectory>, Errno> {
@@ -3859,11 +3870,13 @@ private:
     using FallbackName = ::foundation::os::PathText<kPathBytes>;
 
     DurableFile(TemporaryFile&& file, DurableDirectory&& directory,
-                ::foundation::core::Option<FallbackName> fallback_name, UnlinkKeys removal_keys) noexcept
+                ::foundation::core::Option<FallbackName> fallback_name, UnlinkKeys removal_keys,
+                ::foundation::os::OwnerProcess process) noexcept
         : file_{std::move(file)},
           directory_{std::move(directory)},
           fallback_name_{fallback_name},
-          removal_keys_{removal_keys} {}
+          removal_keys_{removal_keys},
+          process_{process} {}
 
     // The file of previous in the state State: the door of the step that
     // advances the file consumes previous here.
@@ -3873,7 +3886,8 @@ private:
         : file_{std::move(previous.file_)},
           directory_{std::move(previous.directory_)},
           fallback_name_{previous.fallback_name_},
-          removal_keys_{previous.removal_keys_} {}
+          removal_keys_{previous.removal_keys_},
+          process_{previous.process_} {}
 
     TemporaryFile file_{};
     DurableDirectory directory_{};
@@ -3882,6 +3896,8 @@ private:
     // The keys of the remove of the name of a file of the fallback, from the
     // context of the mint.
     [[no_unique_address]] UnlinkKeys removal_keys_;
+    // The process of the mint, whose end alone removes the exclusive name.
+    ::foundation::os::OwnerProcess process_{};
 };
 
 namespace detail {
@@ -3911,6 +3927,8 @@ public:
         namespace core = ::foundation::core;
         using ::foundation::os::Errno;
         using Opened = core::Result<DurableFile<durable_state::Open, Commit>, DurableFault>;
+        CRUCIBLE_TRY(process, ::foundation::os::OwnerProcess::try_begin().map_err(
+                                  [](Errno error) noexcept { return DurableFault{DurableStep::open, error}; }));
         ExclusiveNameKeys const name_keys =
             ::fixy::mint_grant_keys<::fixy::atom::syscall::SyscallId::openat2, ::fixy::atom::syscall::SyscallId::read>(
                 ctx);
@@ -3920,21 +3938,23 @@ public:
         // of the rights of dir that each step of the file uses.
         return open_directory_at(ctx, dir.template restrict<durable_directory_rights>(), ".")
             .match(
-                [name_keys, removal_keys, proc, perms](DurableDirectory directory) noexcept -> Opened {
+                [name_keys, removal_keys, process, proc, perms](DurableDirectory directory) noexcept -> Opened {
                     int const at = ::fixy::os::detail::HandleDoor::descriptor_of(directory.ref());
                     return open_unnamed_<Ctx>(name_keys.template key<::fixy::atom::syscall::SyscallId::openat2>(), at,
                                               perms)
                         .match(
-                            [&directory, removal_keys](Linear<TemporaryFile> opened) noexcept -> Opened {
-                                return DurableFile<durable_state::Open, Commit>{
-                                    std::move(opened).consume(), std::move(directory), core::none, removal_keys};
+                            [&directory, removal_keys, process](Linear<TemporaryFile> opened) noexcept -> Opened {
+                                return DurableFile<durable_state::Open, Commit>{std::move(opened).consume(),
+                                                                                std::move(directory), core::none,
+                                                                                removal_keys, process};
                             },
-                            [&directory, name_keys, removal_keys, proc, perms](Errno refusal) noexcept -> Opened {
+                            [&directory, name_keys, removal_keys, process, proc,
+                             perms](Errno refusal) noexcept -> Opened {
                                 if (refusal != Errno::eopnotsupp) {
                                     return core::err(DurableFault{DurableStep::open, refusal});
                                 }
-                                return open_fallback_<Commit>(name_keys, removal_keys, proc, std::move(directory),
-                                                              perms);
+                                return open_fallback_<Commit>(name_keys, removal_keys, process, proc,
+                                                              std::move(directory), perms);
                             });
                 },
                 [](Errno error) noexcept -> Opened { return core::err(DurableFault{DurableStep::open, error}); });
@@ -4126,11 +4146,15 @@ public:
     // The end of file with no commit.  It removes the exclusive name of a file
     // of the fallback, and the close of its descriptor frees a file with no
     // name.  It gives fault back, so a door ends the file and gives its fault
-    // in one expression.
+    // in one expression.  In a child of a fork the name is the one of the parent, so
+    // the end leaves it.
     template <class State, ReplaceCommit Commit>
     [[= ::foundation::linear::drop_door{}]] static DurableFault end_(DurableFile<State, Commit>&& file,
                                                                      DurableFault fault) noexcept {
         DurableFile<State, Commit> const ended{std::move(file)};
+        if (!ended.process_.is_caller()) [[unlikely]] {
+            return fault;
+        }
         for (::foundation::os::PathText<kPathBytes> const& name : ended.fallback_name_) {
             int const at = ::fixy::os::detail::HandleDoor::descriptor_of(ended.directory_.ref());
             static_cast<void>(unlink_beneath_(ended.removal_keys_, at, name.c_text()).is_ok());
@@ -4157,8 +4181,8 @@ private:
     // that stopped.  Complexity: at most kExclusiveTries names.
     template <ReplaceCommit Commit>
     [[nodiscard]] static ::foundation::core::Result<DurableFile<durable_state::Open, Commit>, DurableFault>
-    open_fallback_(ExclusiveNameKeys name_keys, UnlinkKeys removal_keys, ProcRootRef proc, DurableDirectory&& directory,
-                   FileMode perms) noexcept {
+    open_fallback_(ExclusiveNameKeys name_keys, UnlinkKeys removal_keys, ::foundation::os::OwnerProcess process,
+                   ProcRootRef proc, DurableDirectory&& directory, FileMode perms) noexcept {
         namespace core = ::foundation::core;
         using ::foundation::os::Errno;
         constexpr int kFallbackFlags = ::foundation::os::kOpenReadWrite | ::foundation::os::kOpenCreate
@@ -4186,10 +4210,10 @@ private:
             if (tried.is_some()) {
                 return std::move(tried)
                     .expect("the try ended the open")
-                    .map([&directory, &name, removal_keys](Linear<TemporaryFile> opened) noexcept {
+                    .map([&directory, &name, removal_keys, process](Linear<TemporaryFile> opened) noexcept {
                         return DurableFile<durable_state::Open, Commit>{
                             std::move(opened).consume(), std::move(directory),
-                            core::Option<::foundation::os::PathText<kPathBytes>>::some(name), removal_keys};
+                            core::Option<::foundation::os::PathText<kPathBytes>>::some(name), removal_keys, process};
                     });
             }
         }

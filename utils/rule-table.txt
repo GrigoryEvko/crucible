@@ -2070,7 +2070,7 @@ witness <fixy/os/Handle.h> private | fixy::os::HandleRef<fixy::os::kind::File, f
 # A transit carries the descriptor of a Handle to another thread.  Its
 # constructor from a number is private, and its one friend is the Handle,
 # whose departure makes each borrow of the number stale first.
-witness <fixy/os/Handle.h> private | fixy::os::HandleInTransit<fixy::os::kind::File, fixy::os::RightSet::read> | fixy::os::HandleInTransit<fixy::os::kind::File, fixy::os::RightSet::read>{forge::rvalue<int>()}
+witness <fixy/os/Handle.h> private | fixy::os::HandleInTransit<fixy::os::kind::File, fixy::os::RightSet::read> | fixy::os::HandleInTransit<fixy::os::kind::File, fixy::os::RightSet::read>{forge::rvalue<fixy::os::detail::OwnedNumber<fixy::os::detail::NoOwnerProcess>>()}
 # The key of a transit opens the doors of an owner that take a number back or
 # end it.  Its constructor is private, and its one friend is the transit.
 witness <fixy/os/Handle.h> private | fixy::os::TransitKey | fixy::os::TransitKey{}
@@ -2087,7 +2087,7 @@ witness <fixy/os/Socket.h> private | fixy::net::ForeignSocketRef<fixy::net::sock
 # private constructor, and its one friend is the half, whose door ends the
 # number.
 witness <fixy/os/Socket.h> private | fixy::net::StreamReadHalf<fixy::os::kind::Socket<fixy::net::socket_kind::UnixStream>, fixy::net::socket_rights, foundation::brand::DefaultBrand> | fixy::net::StreamReadHalf<fixy::os::kind::Socket<fixy::net::socket_kind::UnixStream>, fixy::net::socket_rights, foundation::brand::DefaultBrand>{forge::rvalue<int>()}
-witness <fixy/os/Socket.h> private | fixy::net::StreamWriteHalf<fixy::os::kind::Socket<fixy::net::socket_kind::UnixStream>, fixy::net::socket_rights, foundation::brand::DefaultBrand> | fixy::net::StreamWriteHalf<fixy::os::kind::Socket<fixy::net::socket_kind::UnixStream>, fixy::net::socket_rights, foundation::brand::DefaultBrand>{forge::rvalue<int>()}
+witness <fixy/os/Socket.h> private | fixy::net::StreamWriteHalf<fixy::os::kind::Socket<fixy::net::socket_kind::UnixStream>, fixy::net::socket_rights, foundation::brand::DefaultBrand> | fixy::net::StreamWriteHalf<fixy::os::kind::Socket<fixy::net::socket_kind::UnixStream>, fixy::net::socket_rights, foundation::brand::DefaultBrand>{forge::rvalue<int>(), forge::rvalue<foundation::os::OwnerProcess>()}
 witness <fixy/os/Socket.h> private | fixy::net::StreamReadEnded<foundation::brand::DefaultBrand> | fixy::net::StreamReadEnded<foundation::brand::DefaultBrand>{}
 witness <fixy/os/Socket.h> private | fixy::net::StreamWriteEnded<foundation::brand::DefaultBrand> | fixy::net::StreamWriteEnded<foundation::brand::DefaultBrand>{}
 # The doors of a descriptor handle.  No object of a door exists, its members
@@ -2099,7 +2099,7 @@ witness <fixy/os/Fs.h> deleted | fixy::fs::TemporaryDirectoryDoor | fixy::fs::Te
 # A durable file holds the state of its steps in its type, so only the doors
 # of the durable file build one: a forger with a descriptor gets no file in
 # the state Synced, which a commit takes.
-witness <fixy/os/Fs.h> private | fixy::fs::DurableFile<fixy::fs::durable_state::Synced, fixy::fs::atomicity::Rename> | fixy::fs::DurableFile<fixy::fs::durable_state::Synced, fixy::fs::atomicity::Rename>{forge::rvalue<fixy::fs::TemporaryFile>(), forge::rvalue<fixy::fs::DurableDirectory>(), foundation::core::none, forge::rvalue<fixy::fs::UnlinkKeys>()}
+witness <fixy/os/Fs.h> private | fixy::fs::DurableFile<fixy::fs::durable_state::Synced, fixy::fs::atomicity::Rename> | fixy::fs::DurableFile<fixy::fs::durable_state::Synced, fixy::fs::atomicity::Rename>{forge::rvalue<fixy::fs::TemporaryFile>(), forge::rvalue<fixy::fs::DurableDirectory>(), foundation::core::none, forge::rvalue<fixy::fs::UnlinkKeys>(), forge::rvalue<foundation::os::OwnerProcess>()}
 # A durable log holds the identity that the poison set of the process keys
 # on, so only its mint builds one: a forger with a descriptor and an identity
 # of its own would append to a poisoned file.

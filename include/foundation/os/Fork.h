@@ -10,6 +10,9 @@
 //   arm_fork_epoch()            makes sure that the base is registered with the
 //                               C library, so each later fork raises the epoch
 //                               in its child
+//   OwnerProcess                the process in which an owner began, for an
+//                               owner whose end acts on what a child shares
+//                               with its parent
 //   ForkHooks                   the prepare, the parent and the child hook of
 //                               one owner, each one nullable
 //   register_fork_hooks(hooks)  adds the hooks of one owner to the table, and
@@ -169,6 +172,46 @@ CRUCIBLE_PROCESS_WIDE CRUCIBLE_THREAD_CELL inline constinit thread_local ForkOfT
 // room for the handlers, or a different thread tries again at the same time.
 // Complexity: one load.
 [[nodiscard]] core::Result<core::Unit, Errno> arm_fork_epoch() noexcept;
+
+// The process in which an owner began.
+//
+// A child of a fork holds a copy of each owner of its parent, and it ends them too.  The
+// end of most owners acts on the child alone: a close ends the number of the child, and an
+// unmap ends its own map.  Some ends act on what the two processes share, such as the
+// remove of a directory, the shutdown of a socket or the signal to a program.  Such an owner
+// keeps an OwnerProcess, and its end does the shared act only in the process that began it.
+//
+// The door of the owner takes the process first, and then it makes the shared thing.  A
+// handler of a signal can fork between two steps of the door, and its child then goes on in
+// the door.  In this order that child is never taken for the owner of a thing of its parent.
+//
+// A child of _Fork or of a raw clone runs no handler of the C library, so it has the epoch of
+// its parent, and is_caller() is true there for each owner of the parent.  Such a child must
+// start a program or exit with _exit, and it must end no owner.
+class OwnerProcess final {
+public:
+    // The process of an empty owner, which has no end to do.
+    constexpr OwnerProcess() noexcept = default;
+
+    // The calling process, with the epoch armed.  The error is the one of arm_fork_epoch.  Self
+    // is this class: a Result needs a complete class, and the class is complete at the call.
+    // Complexity: two acquire loads.
+    template <class Self = OwnerProcess>
+        requires std::is_same_v<Self, OwnerProcess>
+    [[nodiscard]] static core::Result<Self, Errno> try_begin() noexcept {
+        CRUCIBLE_TRY(_, arm_fork_epoch());
+        return Self{current_fork_epoch()};
+    }
+
+    // True in the process that began the owner, and false in each child of a later fork.
+    // Complexity: one acquire load.
+    [[nodiscard]] bool is_caller() const noexcept { return epoch_ == current_fork_epoch(); }
+
+private:
+    constexpr explicit OwnerProcess(ForkEpoch epoch) noexcept : epoch_{epoch} {}
+
+    ForkEpoch epoch_{std::uint64_t{0}};
+};
 
 // Adds the hooks of one owner to the table, and arms the epoch.  The hooks
 // run at each fork after the call.  The table is full after kForkHookRows

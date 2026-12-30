@@ -13,6 +13,7 @@
 // file system of the parent.
 
 #include "child_probe.h"
+#include "copy_fork.h"
 #include "durable_writes.h"
 
 #include <fixy/Core.h>
@@ -38,6 +39,7 @@ namespace eff = ::foundation::effects;
 namespace fp = ::fixy::process;
 namespace fs = ::fixy::fs;
 namespace os = ::foundation::os;
+using ::crucible::test::CopyFork;
 using durable_writes::Contents;
 using durable_writes::entry_count;
 using durable_writes::has_outcome;
@@ -290,6 +292,30 @@ void test_no_hard_links(Contents const& old_bytes, Contents const& new_bytes) {
     CRUCIBLE_TEST_ASSERT(kCtx, holds_bytes(dir.ref(), "file", old_bytes.view()) && entry_count(dir) == 1);
 }
 
+// A child of a fork that abandons its copy of a file leaves the exclusive name, and the commit of the parent makes the
+// entry from it.
+template <class Commit>
+void test_an_end_in_a_child_leaves_the_name(Contents const& bytes) {
+    fs::TemporaryDirectory const dir = make_owner();
+    fs::PlainFileSystemScope const plain = fs::PlainFileSystemScope::arm(kCtx);
+    fs::ProcRoot const proc = open_proc();
+    bool const has_committed =
+        fs::mint_durable_file_at<Commit>(kCtx, proc.ref(), dir.ref())
+            .and_then([&proc, &dir, &bytes](fs::DurableFile<fs::durable_state::Open, Commit> opened) noexcept {
+                ExclusiveName const name = exclusive_name(dir);
+                CopyFork const forked = CopyFork::here();
+                if (forked.is_child()) {
+                    fs::abandon(kCtx, std::move(opened));
+                    return CopyFork::end_child<fixy::Result<fs::DurableCommitted<Commit>, fs::DurableFault>>();
+                }
+                CRUCIBLE_TEST_ASSERT(kCtx, forked.has_child_ended_well() && has_entry(dir, name.c_text()));
+                return durable_writes::commit_whole(proc.ref(), std::move(opened), "file", bytes.view());
+            })
+            .is_ok();
+    CRUCIBLE_TEST_ASSERT(kCtx, has_committed);
+    CRUCIBLE_TEST_ASSERT(kCtx, holds_bytes(dir.ref(), "file", bytes.view()) && entry_count(dir) == 1);
+}
+
 }  // namespace
 
 int main() {
@@ -297,6 +323,8 @@ int main() {
     Contents const new_bytes = durable_writes::contents_of(durable_writes::kNewText);
     test_each_commit(old_bytes, new_bytes);
     test_a_file_tells_its_exclusive_name();
+    test_an_end_in_a_child_leaves_the_name<Rename>(new_bytes);
+    test_an_end_in_a_child_leaves_the_name<Keep>(new_bytes);
     test_a_lost_answer_of_the_link(new_bytes);
     test_a_late_call_for_an_ended_name<Rename>(old_bytes, new_bytes);
     test_a_late_call_for_an_ended_name<Keep>(old_bytes, new_bytes);

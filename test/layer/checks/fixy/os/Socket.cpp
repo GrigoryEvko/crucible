@@ -84,7 +84,11 @@ using WriteTransit = ::fixy::os::HandleInTransit<UnixKind, socket_rights, stream
 static_assert(ReadHalf::rights == (::fixy::os::RightSet::read | ::fixy::os::RightSet::ioctl_socket)
                   && WriteHalf::rights == (::fixy::os::RightSet::write | ::fixy::os::RightSet::ioctl_socket),
               "each half holds one direction, and the two keep the control calls");
-static_assert(sizeof(ReadHalf) == sizeof(int) && sizeof(WriteHalf) == sizeof(int), "a half is its number");
+static_assert(sizeof(ReadHalf) == sizeof(int), "a read half is its number");
+// A write half also holds the process in which it began.  The 8 bytes, with 4 of padding, buy this: the end of its copy in
+// a child of a fork leaves the stream of the parent open.
+static_assert(sizeof(WriteHalf) == 2 * sizeof(::foundation::os::OwnerProcess),
+              "a write half is its number and its process");
 static_assert(::foundation::linear::is_linear_v<ReadHalf> && ::foundation::linear::owes_consume_at_end(^^ReadHalf)
                   && ::foundation::linear::is_linear_v<WriteHalf>
                   && ::foundation::linear::owes_consume_at_end(^^WriteHalf),

@@ -11,6 +11,7 @@
 // launcher gives as the reserved argument --crucible-temporary-directory.
 
 #include "../scratch_dir.h"
+#include "copy_fork.h"
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/os/Args.h>
@@ -28,6 +29,7 @@ namespace {
 namespace eff = ::foundation::effects;
 namespace fs = ::fixy::fs;
 namespace src = ::fixy::tags::source;
+using ::crucible::test::CopyFork;
 using ::foundation::os::Errno;
 
 using Path = ::foundation::os::PathText<::fixy::kPathBytes>;
@@ -185,10 +187,33 @@ constexpr ::fixy::TestRunnerCtx kCtx{eff::testing::test()};
     return 0;
 }
 
+// A child of a fork holds a copy of the owner.  The end of the copy leaves the tree, which the parent uses, and the end
+// of the owner in the parent removes it.
+[[nodiscard]] int check_end_in_a_child_leaves_the_tree() {
+    Path path{};
+    {
+        fs::TemporaryDirectory owner = make_owner();
+        path.append(owner.path().c_text()).expect("the path of the owner fits a path");
+        if (fs::make_directory_at(kCtx, owner.ref(), "inner").is_err()) return 20;
+        CopyFork const forked = CopyFork::here();
+        if (forked.is_child()) {
+            {
+                fs::TemporaryDirectory const ended = std::move(owner);
+            }
+            return CopyFork::end_child<int>();
+        }
+        if (!forked.has_child_ended_well()) return 21;
+        if (!holds_path(path.c_text())) return 22;
+        if (!fs::has_entry_at(kCtx, owner.ref(), "inner").value_or(false)) return 23;
+    }
+    return holds_path(path.c_text()) ? 24 : 0;
+}
+
 }  // namespace
 
 int main() {
     int failed = check_owner_removes_its_tree();
+    if (failed == 0) failed = check_end_in_a_child_leaves_the_tree();
     if (failed == 0) failed = check_two_mints_get_two_names();
     if (failed == 0) failed = check_name_in_use_takes_the_next_count();
     if (failed == 0) failed = check_moves_take_the_directory();

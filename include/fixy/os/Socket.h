@@ -45,6 +45,7 @@
 #include <foundation/effects/Lift.h>
 #include <foundation/effects/Row.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/Fork.h>
 #include <foundation/os/PathText.h>
 #include <foundation/reflect/Instance.h>
 
@@ -377,8 +378,13 @@ filled_part_(::foundation::core::ViewMut<std::byte, Brand, Extent>&& buffer,
 // end of the stream, and the close.  A socket with no connection refuses the
 // shutdown, and the close follows.  The owner of the number calls it with the
 // number alone, so it takes the key of shutdown from ShutDownKey.
+//
+// A child of a fork shares the socket with its parent, and a shutdown in the child would
+// end the stream of the parent.  So the end in a child closes the number alone
+// (ActsOutside of fixy/os/Handle.h).
 struct ShutDownAndClose final {
     static void end_(int descriptor) noexcept;
+    static void close_alone_(int descriptor) noexcept { ::fixy::fs::detail::close_owned_descriptor_(descriptor); }
 };
 
 // The one source of the key of shutdown with no context.  A write half comes
@@ -466,6 +472,9 @@ struct stream_read_part final {
 
 template <class Brand>
 struct stream_write_part final {
+    // The end of a write half shuts down its direction (ActsOutside of fixy/os/Handle.h).
+    static constexpr bool ends_outside = true;
+
     template <class Kind, ::fixy::os::RightSet Rights>
     using owner = StreamWriteHalf<Kind, Rights, Brand>;
 };
@@ -521,6 +530,8 @@ class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear:
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 
     [[nodiscard]] explicit StreamReadHalf(int descriptor) noexcept : descriptor_{Close{}, descriptor} {}
+    [[nodiscard]] explicit StreamReadHalf(::fixy::os::detail::OwnedNumber<Close>&& number) noexcept
+        : descriptor_{std::move(number)} {}
 
     // Gives the number to the door of the frame, which owns it from then on.
     [[nodiscard]] int release_number_() && noexcept { return descriptor_.release(); }
@@ -530,8 +541,10 @@ class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear:
 public:
     // The half of a number that a transit carried.  The generation stays.
     // Only a transit has the key (TransitKey of fixy/os/Handle.h).
-    [[nodiscard]] static StreamReadHalf from_number_(::fixy::os::TransitKey, int descriptor) noexcept {
-        return StreamReadHalf{descriptor};
+    template <class InTransit>
+    [[nodiscard]] static StreamReadHalf from_transit_(::fixy::os::TransitKey,
+                                                      ::fixy::os::detail::OwnedNumber<InTransit>&& number) noexcept {
+        return StreamReadHalf{::fixy::os::detail::OwnedNumber<Close>{Close{}, std::move(number)}};
     }
 
     // The end of a number that a transit carried and that did not arrive.
@@ -572,7 +585,7 @@ public:
     // half on this thread is stale from then on.  Complexity: one atomic step.
     [[nodiscard]] ::fixy::os::HandleInTransit<Kind, Rights, stream_read_part<Brand>> depart() && noexcept {
         ::fixy::fs::detail::advance_descriptor_generation_(descriptor_.number());
-        return ::fixy::os::HandleInTransit<Kind, Rights, stream_read_part<Brand>>{descriptor_.release()};
+        return ::fixy::os::HandleInTransit<Kind, Rights, stream_read_part<Brand>>{std::move(descriptor_)};
     }
 };
 
@@ -588,8 +601,12 @@ class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear:
     // No start of a lifetime over bytes builds a half (foundation/ByteSeal.h).
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 
-    [[nodiscard]] explicit StreamWriteHalf(int descriptor) noexcept
-        : descriptor_{detail::ShutDownAndClose{}, descriptor} {}
+    // The process is the one that split the socket.  Only in it does the end of
+    // the half end the write direction.
+    [[nodiscard]] StreamWriteHalf(int descriptor, ::foundation::os::OwnerProcess process) noexcept
+        : descriptor_{detail::ShutDownAndClose{}, descriptor, process} {}
+    [[nodiscard]] explicit StreamWriteHalf(::fixy::os::detail::OwnedNumber<detail::ShutDownAndClose>&& number) noexcept
+        : descriptor_{std::move(number)} {}
 
     // Gives the number to the door of the frame, which owns it from then on.
     [[nodiscard]] int release_number_() && noexcept { return descriptor_.release(); }
@@ -599,8 +616,12 @@ class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear:
 public:
     // The half of a number that a transit carried.  The generation stays.
     // Only a transit has the key (TransitKey of fixy/os/Handle.h).
-    [[nodiscard]] static StreamWriteHalf from_number_(::fixy::os::TransitKey, int descriptor) noexcept {
-        return StreamWriteHalf{descriptor};
+    template <class InTransit>
+    [[nodiscard]] static StreamWriteHalf from_transit_(::fixy::os::TransitKey,
+                                                       ::fixy::os::detail::OwnedNumber<InTransit>&& number) noexcept {
+        using detail::ShutDownAndClose;
+        return StreamWriteHalf{
+            ::fixy::os::detail::OwnedNumber<ShutDownAndClose>{ShutDownAndClose{}, std::move(number)}};
     }
 
     // The end of a number that a transit carried and that did not arrive: the
@@ -646,7 +667,7 @@ public:
     // half on this thread is stale from then on.  Complexity: one atomic step.
     [[nodiscard]] ::fixy::os::HandleInTransit<Kind, Rights, stream_write_part<Brand>> depart() && noexcept {
         ::fixy::fs::detail::advance_descriptor_generation_(descriptor_.number());
-        return ::fixy::os::HandleInTransit<Kind, Rights, stream_write_part<Brand>>{descriptor_.release()};
+        return ::fixy::os::HandleInTransit<Kind, Rights, stream_write_part<Brand>>{std::move(descriptor_)};
     }
 };
 
@@ -869,6 +890,14 @@ class SocketDoor final : ::foundation::NoObject<SocketDoor> {
         if (first < 0) {
             return Split{::foundation::core::err(Refused{::foundation::os::Errno::ebadf, std::move(socket)})};
         }
+        // The process of the write half comes before its number (OwnerProcess of
+        // foundation/os/Fork.h).
+        ::foundation::core::Result<::foundation::os::OwnerProcess, ::foundation::os::Errno> begun =
+            ::foundation::os::OwnerProcess::try_begin();
+        if (begun.is_err()) {
+            return Split{::foundation::core::err(Refused{::foundation::os::Errno::enomem, std::move(socket)})};
+        }
+        ::foundation::os::OwnerProcess const process = std::move(begun).expect("the test above found the process");
         ::foundation::core::Result<int, ::foundation::os::Errno> duplicated =
             ::fixy::fs::detail::admit_opened_number_(::fixy::fs::detail::duplicate_descriptor_(key, first));
         if (duplicated.is_err()) {
@@ -879,7 +908,8 @@ class SocketDoor final : ::foundation::NoObject<SocketDoor> {
         ::fixy::fs::detail::advance_descriptor_generation_(first);
         ::fixy::fs::detail::advance_descriptor_generation_(second);
         static_cast<void>(socket.descriptor_.release());
-        Back back = ::foundation::linear::call_lent(static_cast<Body&&>(body), ReadHalf{first}, WriteHalf{second});
+        Back back =
+            ::foundation::linear::call_lent(static_cast<Body&&>(body), ReadHalf{first}, WriteHalf{second, process});
         return Split{value_of_back_<Kind, Rights, Brand>(std::move(back))};
     }
 

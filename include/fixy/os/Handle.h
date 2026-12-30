@@ -87,11 +87,13 @@
 //   half of a stream socket.  One template carries each of them.  A part is a
 //   class of the base (TransitPart), so no class outside the base names an
 //   owner that forges a transit of a number.  arrive() gives the number back
-//   through from_number_ of the owner, and the end of a transit that did not
+//   through from_transit_ of the owner, and the end of a transit that did not
 //   arrive ends the number through end_number_ of the owner.  The two doors
-//   take a TransitKey, which only a transit makes, so no other code calls them.  Each argument of a transit is a
-//   tag or a value, so the transfer walk reads it as Sendable with no
-//   statement.
+//   take a TransitKey, which only a transit makes, so no other code calls them.
+//   A transit carries the whole core of the owner, so an owner whose end acts
+//   outside of its process keeps its process on the way (OwnedNumber).  Each
+//   argument of a transit is a tag or a value, so the transfer walk reads it as
+//   Sendable with no statement.
 //
 //   A transit is linear and owes a consume at its end, as a live fixy::Linear
 //   does, so it ends in arrive().  The drop door and end_unrun_body of
@@ -188,6 +190,7 @@
 #include <foundation/core/Values.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/Fork.h>
 #include <foundation/os/PathText.h>
 #include <foundation/reflect/Annotation.h>
 #include <foundation/reflect/Members.h>
@@ -195,6 +198,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <meta>
+#include <type_traits>
 #include <utility>
 
 namespace fixy::fs {
@@ -548,27 +552,63 @@ struct HandleDoor final : ::foundation::NoObject<HandleDoor> {
 // shutdown and a close.  No code outside the owner names End, so no code
 // outside it builds a core that ends a number of its choice.  A move takes
 // the number, and the source holds -1.  The end of the core ends its number.
+//
+// The end_ of an End that ActsOutside changes the open file of the number, which a child of
+// a fork shares with its parent, and close_alone_ of it closes the number alone.  The core
+// then keeps the process in which it began (OwnerProcess of foundation/os/Fork.h), and in a
+// child of a fork it closes the number alone.  The process follows the number through each
+// move and through a transit, so a copy in a child never becomes the owner of the child.
+template <class End>
+concept ActsOutside = requires(int number) {
+    { End::close_alone_(number) } noexcept;
+};
+
+// The part of a core whose end acts on its process alone.
+struct NoOwnerProcess final {};
+
 template <class End>
 class [[nodiscard]] OwnedNumber final {
+    using Process = std::conditional_t<ActsOutside<End>, ::foundation::os::OwnerProcess, NoOwnerProcess>;
+
     int number_ = -1;
+    [[no_unique_address]] Process process_{};
+
+    template <class Other>
+    friend class OwnedNumber;
 
 public:
     // The empty core holds no number and ends nothing.
     constexpr OwnedNumber() noexcept = default;
 
     // The core of number, which the owner holds from then on.
-    constexpr OwnedNumber(End, int number) noexcept : number_{number} {}
+    constexpr OwnedNumber(End, int number) noexcept
+        requires(!ActsOutside<End>)
+        : number_{number} {}
+
+    // The core of number, whose owner began in process.
+    constexpr OwnedNumber(End, int number, ::foundation::os::OwnerProcess process) noexcept
+        requires ActsOutside<End>
+        : number_{number}, process_{process} {}
+
+    // Takes the number of a core that ends it in another way, with its process (the transit).
+    // The two ends act outside, or neither one does, so no such step loses the process.
+    template <class Other>
+        requires(ActsOutside<End> == ActsOutside<Other>)
+    constexpr OwnedNumber(End, OwnedNumber<Other>&& other) noexcept
+        : number_{::foundation::core::exchange(other.number_, -1)}, process_{other.process_} {}
 
     OwnedNumber(OwnedNumber const&) = delete("a number has one owner: a copy would end it two times");
     OwnedNumber& operator=(OwnedNumber const&) = delete("a number has one owner: a copy would end it two times");
 
-    constexpr OwnedNumber(OwnedNumber&& other) noexcept : number_{::foundation::core::exchange(other.number_, -1)} {}
+    constexpr OwnedNumber(OwnedNumber&& other) noexcept
+        : number_{::foundation::core::exchange(other.number_, -1)}, process_{other.process_} {}
 
     // Ends the number of this core, and takes the number of other.
     OwnedNumber& operator=(OwnedNumber&& other) noexcept {
         if (this != &other) {
             end();
             number_ = ::foundation::core::exchange(other.number_, -1);
+            process_ = other.process_;
         }
         return *this;
     }
@@ -584,7 +624,15 @@ public:
 
     // Ends the number now, and leaves the core empty.
     void end() noexcept {
-        if (number_ >= 0) End::end_(::foundation::core::exchange(number_, -1));
+        if (number_ < 0) return;
+        int const number = ::foundation::core::exchange(number_, -1);
+        if constexpr (ActsOutside<End>) {
+            if (!process_.is_caller()) [[unlikely]] {
+                End::close_alone_(number);
+                return;
+            }
+        }
+        End::end_(number);
     }
 };
 
@@ -760,12 +808,17 @@ public:
     // step.
     [[nodiscard]] HandleInTransit<Kind, Rights> depart() && noexcept {
         ::fixy::fs::detail::advance_descriptor_generation_(descriptor_.number());
-        return HandleInTransit<Kind, Rights>{descriptor_.release()};
+        return HandleInTransit<Kind, Rights>{std::move(descriptor_)};
     }
 
     // The Handle of a number that a transit carried (the transit).  The
     // generation of the number stays.  Only a transit has the key.
-    [[nodiscard]] static Handle from_number_(TransitKey, int descriptor) noexcept { return adopt_number_(descriptor); }
+    template <class InTransit>
+    [[nodiscard]] static Handle from_transit_(TransitKey, detail::OwnedNumber<InTransit>&& number) noexcept {
+        Handle handle{};
+        handle.descriptor_ = detail::OwnedNumber<Close>{Close{}, std::move(number)};
+        return handle;
+    }
 
     // The end of a number that a transit carried and that did not arrive: the
     // close of the descriptor.  Only a transit has the key.
@@ -774,9 +827,9 @@ public:
     }
 
 private:
-    // The Handle of a number that the base owns already, for the transit and
-    // for the join of the halves of a stream socket (fixy/os/Socket.h).  The
-    // generation of the number stays.
+    // The Handle of a number that the base owns already, for the join of the
+    // halves of a stream socket (fixy/os/Socket.h).  The generation of the
+    // number stays.
     [[nodiscard]] static Handle adopt_number_(int descriptor) noexcept {
         Handle handle{};
         handle.descriptor_ = detail::OwnedNumber<Close>{Close{}, descriptor};
@@ -809,8 +862,14 @@ class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear:
     // ends it, so no descriptor leaks: a Handle and a read half close it, and
     // a write half shuts down its direction first.  The rule must-consume
     // reports such an end.
+    // A part that states ends_outside has an owner whose end acts outside (ActsOutside).
     struct EndAsTheOwner final {
         static void end_(int descriptor) noexcept { owner_type::end_number_(TransitKey{}, descriptor); }
+        static void close_alone_(int descriptor) noexcept
+            requires requires { requires Part::ends_outside; }
+        {
+            ::fixy::fs::detail::close_owned_descriptor_(descriptor);
+        }
     };
 
     // The number of the descriptor, or -1 for the transit of an empty Handle
@@ -820,8 +879,10 @@ class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear:
     // (foundation/ByteSeal.h).
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 
-    // The one door is depart() of the owner.
-    [[nodiscard]] explicit HandleInTransit(int descriptor) noexcept : descriptor_{EndAsTheOwner{}, descriptor} {}
+    // The one door is depart() of the owner, which gives its whole core.
+    template <class Held>
+    [[nodiscard]] explicit HandleInTransit(detail::OwnedNumber<Held>&& number) noexcept
+        : descriptor_{EndAsTheOwner{}, std::move(number)} {}
 
     friend owner_type;
 
@@ -846,7 +907,7 @@ public:
     // of that generation exists before this call.  The transit of an empty
     // Handle gives an empty Handle.
     [[nodiscard]] owner_type arrive() && noexcept {
-        return owner_type::from_number_(TransitKey{}, descriptor_.release());
+        return owner_type::from_transit_(TransitKey{}, std::move(descriptor_));
     }
 };
 

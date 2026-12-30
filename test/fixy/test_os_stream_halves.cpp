@@ -15,6 +15,8 @@
 // and in order, and the end of the write half on its thread ends the stream
 // for the echo.  The split of an empty Handle gives the Handle back with ebadf.
 
+#include "copy_fork.h"
+
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
@@ -34,6 +36,7 @@ namespace net = fixy::net;
 
 namespace {
 
+using crucible::test::CopyFork;
 using foundation::os::Errno;
 
 // The context of the test, which each check of the Check family takes.
@@ -200,6 +203,50 @@ void test_the_end_of_the_write_half_ends_the_stream() {
     CRUCIBLE_TEST_ASSERT(kTest, is_end_seen);
     CRUCIBLE_TEST_ASSERT(kTest, is_read_kept);
     fixy::check::pass(kTest, "  test_the_end_of_the_write_half_ends_the_stream: PASSED\n");
+}
+
+// How a child of a fork ends its copy of a write half: at the door of the half, at the
+// door after a transit, or in a transit that does not arrive.
+enum class CopyEnd : std::uint8_t {
+    at_the_door,
+    after_a_transit,
+    in_a_transit,
+};
+
+// A child of a fork holds a copy of the write half.  Each end of the copy closes the
+// number of the child alone, so the peer finds no end of the stream, and the write
+// half of the parent still writes.  A transit in the child gives the copy no other owner.
+template <CopyEnd End>
+void test_an_end_of_the_write_half_in_a_child_keeps_the_stream() {
+    IoBlockCtx const ctx{eff::testing::test()};
+    auto [mine, peer] = open_pair(ctx);
+    CRUCIBLE_TEST_ASSERT(kTest, mine.is_open() && peer.is_open());
+    Four const ping{std::byte{'p'}, std::byte{'i'}, std::byte{'n'}, std::byte{'g'}};
+    bool is_stream_whole = false;
+    bool const is_joined =
+        net::with_stream_halves(ctx, std::move(mine),
+                                [&ctx, &peer, &ping, &is_stream_whole](auto read, auto write) noexcept {
+                                    using Halves = fixy::Record<decltype(read), decltype(write)>;
+                                    CopyFork const forked = CopyFork::here();
+                                    if (forked.is_child()) {
+                                        if constexpr (End == CopyEnd::at_the_door) {
+                                            static_cast<void>(std::move(write).shut_down_and_close());
+                                        } else if constexpr (End == CopyEnd::after_a_transit) {
+                                            static_cast<void>(std::move(write).depart().arrive().shut_down_and_close());
+                                        } else {
+                                            static_cast<void>(std::move(write).depart());
+                                        }
+                                        return CopyFork::end_child<Halves>();
+                                    }
+                                    is_stream_whole =
+                                        forked.has_child_ended_well() && !finds_the_end_now(ctx, peer.ref())
+                                        && fixy::fs::write_full(ctx, write.ref(), fixy::TextView{"ping"}).is_ok()
+                                        && reads_four(ctx, peer.ref(), ping);
+                                    return Halves{std::move(read), std::move(write)};
+                                })
+            .match([](auto joined) noexcept { return joined.is_open(); }, [](Refused) noexcept { return false; });
+    CRUCIBLE_TEST_ASSERT(kTest, is_stream_whole && is_joined);
+    fixy::check::pass(kTest, "  test_an_end_of_the_write_half_in_a_child_keeps_the_stream: PASSED\n");
 }
 
 // The end of the read half keeps the write half, and the frame gives the
@@ -383,6 +430,9 @@ int main() {
     fixy::report(fixy::Sink::Out, "test_os_stream_halves:\n");
     test_a_split_divides_the_directions_and_joins();
     test_the_end_of_the_write_half_ends_the_stream();
+    test_an_end_of_the_write_half_in_a_child_keeps_the_stream<CopyEnd::at_the_door>();
+    test_an_end_of_the_write_half_in_a_child_keeps_the_stream<CopyEnd::after_a_transit>();
+    test_an_end_of_the_write_half_in_a_child_keeps_the_stream<CopyEnd::in_a_transit>();
     test_the_end_of_the_read_half_keeps_the_write_half();
     test_two_ends_give_a_value();
     test_a_half_that_departs_makes_its_borrow_stale();

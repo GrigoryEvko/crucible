@@ -24,6 +24,6 @@ template <class T> T&& rvalue() noexcept;
 }  // namespace forge
 
 int main() {
-    [[maybe_unused]] auto forged = fixy::os::HandleInTransit<fixy::os::kind::File, fixy::os::RightSet::read>{forge::rvalue<int>()};
+    [[maybe_unused]] auto forged = fixy::os::HandleInTransit<fixy::os::kind::File, fixy::os::RightSet::read>{forge::rvalue<fixy::os::detail::OwnedNumber<fixy::os::detail::NoOwnerProcess>>()};
     return 0;
 }

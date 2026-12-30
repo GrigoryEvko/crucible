@@ -119,7 +119,7 @@ void recombined_access_while_a_handle_lives() {
     Link channel{};
     auto [producer, consumer] = link_halves();
     auto token = c::with_producer(channel, std::move(producer), [&channel](auto held) noexcept {
-        static_cast<void>(channel.with_recombined_access(link_root(), [](auto&) noexcept {}));
+        foundation::linear::drop(channel.with_recombined_access(link_root(), [](auto&) noexcept {}));
         return std::move(held).release();
     });
     foundation::linear::drop(std::move(token));

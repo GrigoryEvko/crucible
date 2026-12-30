@@ -24,6 +24,6 @@ template <class T> T&& rvalue() noexcept;
 }  // namespace forge
 
 int main() {
-    [[maybe_unused]] auto forged = fixy::net::StreamWriteHalf<fixy::os::kind::Socket<fixy::net::socket_kind::UnixStream>, fixy::net::socket_rights, foundation::brand::DefaultBrand>{forge::rvalue<int>()};
+    [[maybe_unused]] auto forged = fixy::net::StreamWriteHalf<fixy::os::kind::Socket<fixy::net::socket_kind::UnixStream>, fixy::net::socket_rights, foundation::brand::DefaultBrand>{forge::rvalue<int>(), forge::rvalue<foundation::os::OwnerProcess>()};
     return 0;
 }
