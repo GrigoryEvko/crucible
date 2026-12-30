@@ -79,7 +79,8 @@ exit borrows_by_value pass
 # target of a pointer member and an owner by value are locals too.  Beside a pointer to an
 # object of the caller, a store goes into a local through its own name, or behind a pointer
 # in a local object of its own.  Both are the ways out that the note of the unit
-# pointer_names of the plant names.  The rule quarantine names each pointer.
+# pointer_names of the plant names.  A copy of an entry of the caller is the key of a row,
+# and the borrow that it carries names no row.  The rule quarantine names each pointer.
 
 compile const_links src/const_links.cpp
 flag const_links -freflection

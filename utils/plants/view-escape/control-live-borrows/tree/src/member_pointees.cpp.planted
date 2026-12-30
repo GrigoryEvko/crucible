@@ -5,9 +5,13 @@
 // object behind a second holder after a move through the first holder, and of
 // the object behind the second member of a pair after a move through the first; a
 // store of a different target into the member after a move, then a use through
-// the member; and a callee that reads the object before a move.  The holders are
-// the planted header include/foundation/PlantedHolder.h.
+// the member; and a callee that reads the object before a move.  A View also stays
+// good when a holder that moves itself only reads its object, names a different
+// object, or gets a different borrow before the change.  The holders are the planted
+// header include/foundation/PlantedHolder.h, and the borrow class is the planted
+// header include/foundation/PlantedRef.h.
 #include <foundation/PlantedHolder.h>
+#include <foundation/PlantedRef.h>
 #include <foundation/core/Array.h>
 
 #include <utility>
@@ -72,6 +76,70 @@ unsigned long read_before_the_move() noexcept {
     unsigned long const count = fc::read_target(holder);
     fc::move_target(holder);
     return count;
+}
+
+struct Handle {
+    fc::PlantedRef<Items> target;
+
+    unsigned long size() && noexcept {
+        Handle const held{std::move(*this)};
+        return held.target->size();
+    }
+    void reset() && noexcept {
+        Handle const held{std::move(*this)};
+        *held.target = Items{};
+    }
+    void reset_after_a_rebind(fc::PlantedRef<Items> next) noexcept {
+        target = next;
+        fc::PlantedRef<Items> const copy = target;
+        *copy = Items{};
+    }
+};
+
+unsigned long view_past_a_holder_that_only_reads() noexcept {
+    Items items{};
+    auto const view = items.view();
+    unsigned long const size = Handle{fc::PlantedRef<Items>{items}}.size();
+    return size + view.size();
+}
+
+unsigned long view_past_a_holder_of_a_different_object() noexcept {
+    Items items{};
+    Items other{};
+    auto const view = items.view();
+    Handle{fc::PlantedRef<Items>{other}}.reset();
+    return view.size();
+}
+
+unsigned long view_past_a_holder_with_a_different_borrow() noexcept {
+    Items items{};
+    Items other{};
+    auto const view = items.view();
+    Handle handle{fc::PlantedRef<Items>{items}};
+    handle.reset_after_a_rebind(fc::PlantedRef<Items>{other});
+    return view.size();
+}
+
+// A door hands a handle of its caller on to the body of the caller, beside an object that
+// borrows the same items.  The door itself lends nothing, and the body only reads.
+struct Reader {
+    fc::PlantedRef<Items> source;
+};
+
+template <class Body>
+unsigned long run_with(Body body, Reader const& reader, Handle handle) noexcept {
+    return body(reader, std::move(handle));
+}
+
+unsigned long handle_beside_a_reader_of_its_object() noexcept {
+    Items items{};
+    Reader const reader{fc::PlantedRef<Items>{items}};
+    return run_with(
+        [](Reader const& given, Handle handle) noexcept {
+            auto const read = [&given]() noexcept { return given.source->size(); };
+            return read() + std::move(handle).size();
+        },
+        reader, Handle{fc::PlantedRef<Items>{items}});
 }
 
 }  // namespace planted

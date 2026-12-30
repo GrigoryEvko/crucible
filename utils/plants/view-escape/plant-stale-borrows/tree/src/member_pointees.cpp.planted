@@ -109,4 +109,34 @@ unsigned long borrow_member_of_a_callee() noexcept {
     return holder.target->size();
 }
 
+// A body copies the member of a holder, or moves the whole holder into a local, and then it
+// changes the object behind the member.  An older View of the object is stale.
+struct Handle {
+    fc::PlantedRef<Items> target;
+
+    void reset() && noexcept {
+        Handle const held{std::move(*this)};
+        *held.target = Items{};
+    }
+};
+
+static void reset_through_a_copy(Handle const& handle) noexcept {
+    fc::PlantedRef<Items> const copy = handle.target;
+    *copy = Items{};
+}
+
+unsigned long view_past_a_copy_of_the_member() noexcept {
+    Items items{};
+    auto const view = items.view();
+    reset_through_a_copy(Handle{fc::PlantedRef<Items>{items}});
+    return view.size();
+}
+
+unsigned long view_past_a_holder_that_moves_itself() noexcept {
+    Items items{};
+    auto const view = items.view();
+    Handle{fc::PlantedRef<Items>{items}}.reset();
+    return view.size();
+}
+
 }  // namespace planted

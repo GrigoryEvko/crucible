@@ -134,8 +134,11 @@
 # object again after a callee that moves it, the object of a second holder and of
 # the second member of a pair after a move through the first, a store of a
 # different target into the member after a move, and a callee that reads the
-# object before a move.  The holders are the planted header
-# include/foundation/PlantedHolder.h, as in the plant.
+# object before a move.  A View also stays good when a holder that moves itself only
+# reads its object, names a different object, or gets a different borrow before the
+# change.  A door hands a holder of its caller on to a body, beside a reader of the same
+# object, and it lends nothing itself.  The holders and the borrow class are the planted
+# headers of the plant.
 # In the unit empties a list of the base ends each element at clear(), and the
 # annotation empties_holder of its clear() says so.  A clear before the end of the
 # source of a View drops the loans of the list, so a use of the list after that end

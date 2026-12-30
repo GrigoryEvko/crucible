@@ -271,7 +271,9 @@
 # (81); a holder that a constructor built (88); a callee by a const reference that
 # reads the object (95); and a member of a borrow class, with a callee that takes
 # the object (102) and a callee that takes the holder (109, through the member
-# and by the loan of the member).  The holders are the planted header
+# and by the loan of the member).  A body that changes the object through a copy of
+# the member (132), or through a local into which the holder moved itself (139), ends
+# an older View of the object.  The holders are the planted header
 # include/foundation/PlantedHolder.h, because a pointer member outside the base is
 # a quarantine line, and the borrow class is the planted header
 # include/foundation/PlantedRef.h.
@@ -1138,6 +1140,8 @@ finding member_pointees view-escape moved-use src/member_pointees.cpp:95:27 | it
 finding member_pointees view-escape moved-use src/member_pointees.cpp:102:12 | items after a call of planted::take with items, which can move it
 finding member_pointees view-escape moved-use src/member_pointees.cpp:109:19 | holder.target after a call of planted::move_ref_target with holder, which can move the object behind holder.target
 finding member_pointees view-escape moved-use src/member_pointees.cpp:109:25 | items after a call of planted::move_ref_target with holder, which can move the object behind holder.target
+finding member_pointees view-escape stale-borrow src/member_pointees.cpp:132:12 | borrow of items in view after a call of planted::reset_through_a_copy with items
+finding member_pointees view-escape stale-borrow src/member_pointees.cpp:139:12 | borrow of items in view after a call of planted::Handle::reset with items
 error member_pointees src/member_pointees.cpp:39 | this use reads items after a move of items
 error member_pointees src/member_pointees.cpp:46 | this use reads items after a move of items
 error member_pointees src/member_pointees.cpp:53 | this use reads items after a call of foundation::core::move_target with holder, which can move the object behind holder.target
@@ -1150,6 +1154,8 @@ error member_pointees src/member_pointees.cpp:95 | this use reads items after a 
 error member_pointees src/member_pointees.cpp:102 | this use reads items after a call of planted::take with items, which can move it
 error member_pointees src/member_pointees.cpp:109 | this use reads holder.target after a call of planted::move_ref_target with holder, which can move the object behind holder.target
 error member_pointees src/member_pointees.cpp:109 | this use reads items after a call of planted::move_ref_target with holder, which can move the object behind holder.target
+error member_pointees src/member_pointees.cpp:132 | this use reads a borrow of items in view after a call of planted::reset_through_a_copy with items
+error member_pointees src/member_pointees.cpp:139 | this use reads a borrow of items in view after a call of planted::Handle::reset with items
 
 # In the unit own_parts a member function stores a borrow of a member of its object
 # in a different member, so the object holds a borrow of itself.  A copy of the

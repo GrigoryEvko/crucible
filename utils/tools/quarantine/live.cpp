@@ -94,6 +94,11 @@
 //     from the parameter holds a loan of that object, at the place behind the
 //     parameter (loans_of_name).  So two references out of one ViewMut name one run,
 //     and a copy of a Ref names the object of the Ref.
+//     A parameter of a class that holds a borrow class in a member, as a handle with a
+//     Ref, gives a copy of itself or of the member the same loan, also when the body gets
+//     the handle by a reference or as its own object (loans_of_copy).  So a handle that
+//     moves itself into a local still changes the object of its caller.  After a store
+//     into the member, a copy of it holds no loan (fail open).
 //     The name of the parameter itself holds no loan, as the name of a parameter by a
 //     reference holds none.  So a store through a Ref after a move builds the object
 //     again, and it is no use of the moved object.
@@ -1532,6 +1537,7 @@ struct Loan {
     bool is_guess = false;  // only the types tell that a call carried the borrow on (the borrows of a local)
     bool is_changed = false;  // a View or a Ref took the borrow from a different View or Ref (changes_borrow)
     bool is_lent = false;  // a call proves that its result names storage of its argument (the temporaries)
+    bool is_of_copy = false;  // a copy of a parameter or of its member carries the borrow (loans_of_copy)
     unsigned closure = 0;  // the closure and the field of a capture
     unsigned field = 0;
     TypeSet route;
@@ -1543,7 +1549,7 @@ struct Loan {
 
     auto key(location_t location) const {
         return std::make_tuple(place, named, static_cast<int>(source), is_unique, is_erased, is_moved, is_class_borrow,
-                               is_guess, is_changed, is_lent, closure, field, route, direct, targets, types,
+                               is_guess, is_changed, is_lent, is_of_copy, closure, field, route, direct, targets, types,
                                store.tied(), static_cast<unsigned>(location));
     }
 };
@@ -1590,6 +1596,7 @@ struct FlowState {
     std::map<int, int> moved_from;  // the head of the history of each place that a path can leave moved from
     std::set<int> built;  // the places that the path stores whole after their last event
     std::set<int> replaced;  // the parameters that a path gave a different borrow (the loans of a parameter)
+    std::set<int> replaced_parts;  // the places in a parameter that a path gave a different borrow
     bool is_reachable = true;
 };
 
@@ -2320,33 +2327,81 @@ private:
         return loans_of_name(places_.root_decl(place));
     }
 
+    // True when DECL is a parameter that still holds the borrows that the caller gave it.
+    // The object of a closure is none, because its captures have loans of their own.
+    bool is_given_object(tree decl) const {
+        int const id = static_cast<int>(DECL_UID(decl));
+        return TREE_CODE(decl) == PARM_DECL && decl != closure_object_ && state_.loans.count(id) == 0
+            && state_.replaced.count(id) == 0;
+    }
+
     // The loans of a value that the body takes from the name DECL (the loans of a
     // parameter).
     std::vector<int> loans_of_name(tree decl) {
-        int const id = static_cast<int>(DECL_UID(decl));
-        auto const known = state_.loans.find(id);
+        auto const known = state_.loans.find(static_cast<int>(DECL_UID(decl)));
         if (known != state_.loans.end()) {
             return known->second;
         }
-        tree const type = TREE_TYPE(decl);
-        tree const target =
-            TREE_CODE(decl) == PARM_DECL && state_.replaced.count(id) == 0 ? borrow_target(type) : NULL_TREE;
+        std::vector<int> found;
+        if (is_given_object(decl) && borrow_target(TREE_TYPE(decl)) != NULL_TREE) {
+            add_given_loans(places_.root(decl), TREE_TYPE(decl), false, 0, found);
+        }
+        return found;
+    }
+
+    // The loans of a copy of the object at PLACE, when that object is a parameter, its
+    // object by a reference, or a member of one: the borrows that it holds in its bytes
+    // (the loans of a parameter).
+    std::vector<int> loans_of_copy(int place) {
+        std::vector<int> found;
+        if (place == kNoPlace || !is_given_object(places_.root_decl(place))) {
+            return found;
+        }
+        for (int step = place; step != kNoPlace; step = places_.parent(step)) {
+            if (places_.kind(step) == StepKind::dereference && places_.depth(step) != 1) {
+                return found;
+            }
+        }
+        add_given_loans(place, places_.type(place), true, 0, found);
+        return found;
+    }
+
+    // Adds the loan of each borrow class that the object at PLACE of the class TYPE holds
+    // in its bytes, as the caller gave it.  A member that the body gave a different borrow
+    // adds none (the loans of a parameter).  With IS_OF_COPY, a copy of the object carries
+    // the loans.  Complexity: linear in the members of TYPE.
+    void add_given_loans(int place, tree type, bool is_of_copy, int depth, std::vector<int>& found) {
+        if (place == kNoPlace || type == NULL_TREE || !CLASS_TYPE_P(type) || !COMPLETE_TYPE_P(type)
+            || is_closure_type(type) || depth > kTypeDepth
+            || std::any_of(state_.replaced_parts.begin(), state_.replaced_parts.end(),
+                           [&](int part) { return places_.holds(part, place); })) {
+            return;
+        }
+        tree const target = borrow_target(type);
         if (target == NULL_TREE) {
-            return {};
+            if (holds_borrow(type)) {
+                for (tree field = TYPE_FIELDS(type); field != NULL_TREE; field = DECL_CHAIN(field)) {
+                    if (TREE_CODE(field) == FIELD_DECL) {
+                        add_given_loans(places_.field(place, field), TREE_TYPE(field), is_of_copy, depth + 1, found);
+                    }
+                }
+            }
+            return;
         }
         const BorrowRoute& route = borrow_route(type, target);
         Loan loan;
-        loan.place = places_.dereference(places_.root(decl));
+        loan.place = places_.dereference(place);
         loan.named = loan.place;
         loan.source = LoanSource::call;
         loan.is_unique = !CP_TYPE_CONST_P(target);
         loan.is_erased = route.is_erased;
         loan.is_class_borrow = true;
+        loan.is_of_copy = is_of_copy;
         loan.route = route.route;
         loan.direct = route.direct;
         loan.targets = route.targets;
         loan.types = types_named_by(type);
-        return {add_loan(std::move(loan))};
+        add_index(found, add_loan(std::move(loan)));
     }
 
     // The body gives the parameter of ID a different borrow, so a value of the name
@@ -2354,6 +2409,13 @@ private:
     void note_replaced(int id) {
         if (parameters_.count(id) != 0) {
             state_.replaced.insert(id);
+        }
+    }
+
+    // The body gives the member at PLACE of a parameter a different borrow.
+    void note_replaced_part(int place) {
+        if (place != kNoPlace && places_.depth(place) != 0 && parameters_.count(root_id(place)) != 0) {
+            state_.replaced_parts.insert(place);
         }
     }
 
@@ -2439,6 +2501,9 @@ private:
                     return loans_of_value(DECL_VALUE_EXPR(node));
                 }
                 std::vector<int> found = loans_of_name(node);
+                if (found.empty()) {
+                    found = loans_of_copy(places_.root(node));
+                }
                 // A reference as a value is the address of its object.
                 if (TREE_CODE(TREE_TYPE(node)) == REFERENCE_TYPE) {
                     int const place = place_of_pointee(node);
@@ -2475,11 +2540,14 @@ private:
                     }
                 }
                 // A borrow that a member holds.  A borrow behind a pointer is of
-                // an object that the body does not know.
+                // an object that the body does not know, but for the object of a
+                // parameter.
                 int const place = place_of_lvalue(node);
-                return place != kNoPlace && !places_.has_dereference(place) && holds_borrow(TREE_TYPE(node))
-                         ? loans_of_place(place)
-                         : std::vector<int>{};
+                if (place == kNoPlace || !holds_borrow(TREE_TYPE(node))) {
+                    return {};
+                }
+                std::vector<int> found = places_.has_dereference(place) ? std::vector<int>{} : loans_of_place(place);
+                return found.empty() ? loans_of_copy(place) : found;
             }
             default:
                 return {};
@@ -2962,6 +3030,9 @@ private:
             bool const is_carried = is_lent || is_constructor || is_door_object(callee, index);
             bool const is_changed = !lent.empty() && changes_borrow(callee, index, result, held, parameter_type);
             add_indices(found, passed_loans(lent, result, is_guess, is_carried, is_changed));
+            if (is_constructor && (DECL_COPY_CONSTRUCTOR_P(callee) || DECL_MOVE_CONSTRUCTOR_P(callee))) {
+                add_indices(found, loans_of_copy(place_of_pointee(argument)));
+            }
         }
         return found;
     }
@@ -3322,7 +3393,9 @@ private:
     void store_member(tree target, tree value) {
         tree const owner = strip_value(TREE_OPERAND(target, 0));
         tree const field = TREE_OPERAND(target, 1);
-        store_member_loans(place_of_lvalue(target), field, value);
+        int const member = place_of_lvalue(target);
+        store_member_loans(member, field, value);
+        note_replaced_part(member);
         tree const object = holder_of_member(owner);
         if (object == NULL_TREE || !VAR_P(object) || DECL_HAS_VALUE_EXPR_P(object) || TREE_CODE(field) != FIELD_DECL
             || !holds_borrow(TREE_TYPE(object))) {
@@ -5620,6 +5693,7 @@ private:
             }
         }
         into.replaced.insert(other.replaced.begin(), other.replaced.end());
+        into.replaced_parts.insert(other.replaced_parts.begin(), other.replaced_parts.end());
         keep_common(into.moved, other.moved);
         keep_common(into.taken_out, other.taken_out);
         // An object that one path leaves moved from stays moved from: the joined
@@ -7318,14 +7392,16 @@ private:
         }
     }
 
-    // A frame door lends the object of each unique loan of ARGUMENT to its body.
+    // A frame door lends the object of each unique loan of ARGUMENT to its body.  A door that
+    // moves a handle of its caller into its body lends nothing of its own: the caller gave
+    // the handle for that body (fail open).
     void lend_borrowed_objects(const Argument& argument) {
         if (!state_.is_reachable) {
             return;
         }
         for (int loan : argument.loans) {
-            if (loans_[loan].is_unique && loans_[loan].place != kNoPlace
-                && loans_[loan].source != LoanSource::capture) {
+            if (loans_[loan].is_unique && loans_[loan].place != kNoPlace && loans_[loan].source != LoanSource::capture
+                && !loans_[loan].is_of_copy) {
                 note_lent(loans_[loan].place, argument.parameter);
             }
         }
@@ -7347,8 +7423,9 @@ private:
             }
             end_other_loans(argument, place, end);
             note_taking(place, end.taking);
-            // A frame door gives a unique borrow of the object to its body.
-            if (facts.is_body_call) {
+            // A frame door gives a unique borrow of the object to its body, but not
+            // when it hands a borrow of its caller on (lend_borrowed_objects).
+            if (facts.is_body_call && !loans_[loan].is_of_copy) {
                 note_lent(place, argument.parameter);
             }
         }
@@ -7679,6 +7756,22 @@ private:
         return lent;
     }
 
+    // True when only the types tell that KEPT can name the object at PLACE, and the borrow
+    // came from a copy of a parameter.  table.like(Entry{given}) gives a row of the table,
+    // and the View that the copy holds names no row, so a store into the row does not reach
+    // the caller.  Complexity: linear in the loans of the argument.
+    bool is_guessed_from_copy(const Argument& kept, int place) const {
+        bool is_found = false;
+        for (int index : kept.loans) {
+            const Loan& loan = loans_[index];
+            if (loan.place == place && !(loan.is_of_copy && loan.is_guess)) {
+                return false;
+            }
+            is_found = is_found || loan.place == place;
+        }
+        return is_found && !kept.is_named;
+    }
+
     // A call that can store a borrow of one argument in the object of a different
     // argument, a holder (the stores of a borrow).  A holder of the caller, through a
     // parameter by a reference or a pointer, gives the effect on that parameter a
@@ -7714,6 +7807,9 @@ private:
                 std::set<StoreStep> const steps =
                     given.is_closure ? std::set<StoreStep>{} : store_steps_of(given, call);
                 for (int place : kept.places) {
+                    if (is_guessed_from_copy(kept, place)) {
+                        continue;
+                    }
                     if (is_object_of_caller(place)) {
                         std::vector<int> const lent =
                             loans_of_argument(given.node, given.parameter, kept.held, false, -1, false);
@@ -7902,6 +7998,9 @@ private:
             return;
         }
         int const place = arguments[0].places[0];
+        if (facts.is_copy) {
+            note_replaced_part(place);
+        }
         if (places_.has_dereference(place) || !holds_borrow(TREE_TYPE(places_.root_decl(place)))) {
             return;
         }

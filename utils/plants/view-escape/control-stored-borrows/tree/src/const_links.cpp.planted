@@ -215,4 +215,14 @@ unsigned long store_behind_a_pointer_with_its_own_object(Entry& given) noexcept 
     return own.kept.size() + theirs.entry->kept.size();
 }
 
+// A copy of an entry of the caller is only the key of a row.  The View that the copy carries
+// names no row, so the row is one of the local table.
+unsigned long store_beside_a_copy_of_a_key(Entry const& like) noexcept {
+    Numbers const local{};
+    Table table{};
+    table.find_entry(Entry{like}).set(local.view());
+    table.find_entry(Entry{like}).kept = local.view();
+    return table.left.kept.size();
+}
+
 }  // namespace planted
