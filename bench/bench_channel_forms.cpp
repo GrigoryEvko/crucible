@@ -13,6 +13,14 @@
 // of bench_permissioned_channel.cpp and the tests of each form run the same
 // calls on several threads.
 //
+// Places of a row
+//   A channel lies on the stack in part, and the harness runs the row from a frame of the same
+//   stack.  The core holds a load back when its low 12 address bits equal those of a store
+//   before it (the start of a position of fixy/concurrent/SpscRing.h).  So the distance of the
+//   two frames can slow a row, and each build has another distance.  Over 64 distances, the row
+//   of the lanes took 21.9 ns in the middle, and 25 ns at one of them.  So each row runs at three
+//   places, and the bench keeps the report with the middle p50.
+//
 // Each call is a function of its own, aligned to 64 bytes and never inlined,
 // so the code of one row does not move against the code of another row, and
 // the instructions of each call stand apart in the binary.  The codegen rows
@@ -62,6 +70,28 @@ void keep_row(RowReports& reports, bench::Report measured) noexcept {
                  picoseconds(measured.pct.p50), picoseconds(measured.pct.p99), picoseconds(measured.pct.p99_9),
                  picoseconds(measured.pct.max), static_cast<std::uint64_t>(measured.pct.cv * 1000.0 + 0.5));
     bench::add_report(reports, std::move(measured));
+}
+
+// Runs a row with the frame of the harness Shift bytes farther down the stack.
+template <std::size_t Shift, class Body>
+[[nodiscard, gnu::noinline]] bench::Report run_shifted(::fixy::TextView name, Body const& body) noexcept {
+    ::fixy::FixedArray<std::uint8_t, Shift> shift{};
+    bench::do_not_optimize(shift);
+    return bench::run(name, body);
+}
+
+// Runs a row at three places of the stack, and gives the report with the middle p50 (the places
+// of a row).
+template <class Body>
+[[nodiscard]] bench::Report run_at_places(::fixy::TextView name, Body const& body) noexcept {
+    bench::Report first = run_shifted<64>(name, body);
+    bench::Report second = run_shifted<1344>(name, body);
+    bench::Report third = run_shifted<2688>(name, body);
+    bool const is_second_slower = second.pct.p50 > first.pct.p50;
+    bool const is_third_slower = third.pct.p50 > first.pct.p50;
+    if (is_second_slower != is_third_slower) return first;
+    bool const is_third_past_second = third.pct.p50 > second.pct.p50;
+    return is_second_slower == is_third_past_second ? std::move(second) : std::move(third);
 }
 
 // The item of a pop, or zero for no item.
@@ -152,20 +182,20 @@ void report_wire(RowReports& reports) noexcept {
     auto [producer_perm, consumer_perm] =
         perm::mint_permission_split<Wire::producer_tag, Wire::consumer_tag>(std::move(root));
     // The frame of the two ends opens before the row, and the row runs in its body.
-    cc::with_ends(
-        channel, std::move(producer_perm), std::move(consumer_perm), [&reports](auto producer, auto consumer) noexcept {
-            bench::Report row = bench::run("wire push then pop",
-                                           [producer_ref = ::fixy::to(producer), consumer_ref = ::fixy::to(consumer)] {
-                                               bool const is_pushed = push_once(*producer_ref, 7);
-                                               bench::do_not_optimize(is_pushed);
-                                               Item const item = pop_wire_once(*consumer_ref);
-                                               bench::do_not_optimize(item);
-                                           });
-            keep_row(reports, std::move(row));
-            bench::do_not_optimize(run_wire_rounds(producer, consumer, 64));
-            ::foundation::linear::drop(std::move(producer));
-            ::foundation::linear::drop(std::move(consumer));
-        });
+    cc::with_ends(channel, std::move(producer_perm), std::move(consumer_perm),
+                  [&reports](auto producer, auto consumer) noexcept {
+                      bench::Report row = run_at_places("wire push then pop", [producer_ref = ::fixy::to(producer),
+                                                                               consumer_ref = ::fixy::to(consumer)] {
+                          bool const is_pushed = push_once(*producer_ref, 7);
+                          bench::do_not_optimize(is_pushed);
+                          Item const item = pop_wire_once(*consumer_ref);
+                          bench::do_not_optimize(item);
+                      });
+                      keep_row(reports, std::move(row));
+                      bench::do_not_optimize(run_wire_rounds(producer, consumer, 64));
+                      ::foundation::linear::drop(std::move(producer));
+                      ::foundation::linear::drop(std::move(consumer));
+                  });
 }
 
 // The merge holds the lanes of the lanes row: a producer has each lane, and the producer of the
@@ -179,13 +209,14 @@ void report_merge(RowReports& reports) noexcept {
         [&reports, merge](auto&, auto consumer, auto producers) noexcept {
             auto idle = producers.take_last().expect("the list holds two producers");
             auto producer = producers.take_last().expect("the list holds two producers");
-            bench::Report row = bench::run("merge channel push then pop", [producer_ref = ::fixy::to(producer),
-                                                                           consumer_ref = ::fixy::to(consumer), merge] {
-                bool const is_pushed = push_once(*producer_ref, 7);
-                bench::do_not_optimize(is_pushed);
-                Item const item = pop_merge_once(*consumer_ref, merge);
-                bench::do_not_optimize(item);
-            });
+            bench::Report row =
+                run_at_places("merge channel push then pop",
+                              [producer_ref = ::fixy::to(producer), consumer_ref = ::fixy::to(consumer), merge] {
+                                  bool const is_pushed = push_once(*producer_ref, 7);
+                                  bench::do_not_optimize(is_pushed);
+                                  Item const item = pop_merge_once(*consumer_ref, merge);
+                                  bench::do_not_optimize(item);
+                              });
             keep_row(reports, std::move(row));
             bench::do_not_optimize(run_merge_rounds(producer, consumer, merge, 64));
             static_cast<void>(std::move(producer).close());
@@ -217,18 +248,18 @@ void report_lanes(RowReports& reports) noexcept {
                     cc::with_consumer(
                         channel, std::move(consumer_perm), [&reports, &first, &second](auto consumer) noexcept {
                             bench::Report row =
-                                bench::run("lanes push into two lanes then two receives",
-                                           [first_ref = ::fixy::to(first), second_ref = ::fixy::to(second),
-                                            consumer_ref = ::fixy::to(consumer)] {
-                                               bool const is_first_pushed = push_once(*first_ref, 7);
-                                               bench::do_not_optimize(is_first_pushed);
-                                               bool const is_second_pushed = push_once(*second_ref, 8);
-                                               bench::do_not_optimize(is_second_pushed);
-                                               Item const first_item = receive_lanes_once(*consumer_ref);
-                                               bench::do_not_optimize(first_item);
-                                               Item const second_item = receive_lanes_once(*consumer_ref);
-                                               bench::do_not_optimize(second_item);
-                                           });
+                                run_at_places("lanes push into two lanes then two receives",
+                                              [first_ref = ::fixy::to(first), second_ref = ::fixy::to(second),
+                                               consumer_ref = ::fixy::to(consumer)] {
+                                                  bool const is_first_pushed = push_once(*first_ref, 7);
+                                                  bench::do_not_optimize(is_first_pushed);
+                                                  bool const is_second_pushed = push_once(*second_ref, 8);
+                                                  bench::do_not_optimize(is_second_pushed);
+                                                  Item const first_item = receive_lanes_once(*consumer_ref);
+                                                  bench::do_not_optimize(first_item);
+                                                  Item const second_item = receive_lanes_once(*consumer_ref);
+                                                  bench::do_not_optimize(second_item);
+                                              });
                             keep_row(reports, std::move(row));
                             bench::do_not_optimize(run_lanes_rounds(first, second, consumer, 64));
                             ::foundation::linear::drop(std::move(consumer));
@@ -255,7 +286,7 @@ void report_parked_lanes(RowReports& reports) noexcept {
     ::foundation::effects::cap::Nondet const lend = ::foundation::effects::testing::test().nondet;
     auto measure = [&ctx, &reports](auto first, auto second, auto consumer) noexcept {
         bench::Report row =
-            bench::run("parked lanes push into two lanes then two receives", [&ctx, first, second, consumer] {
+            run_at_places("parked lanes push into two lanes then two receives", [&ctx, first, second, consumer] {
                 bool const is_first_pushed = push_parked_once(*first, ctx, 7);
                 bench::do_not_optimize(is_first_pushed);
                 bool const is_second_pushed = push_parked_once(*second, ctx, 8);
