@@ -73,7 +73,7 @@
 //
 // Rest
 //   A single pop from a lane block of one lane rests before it reads the head of its lane
-//   again in the middle of a stream (the rest of a stream of fixy/concurrent/SpscRing.h).
+//   again in a stream or in a burst (the rest of a stream of fixy/concurrent/SpscRing.h).
 //   The consumer of one lane has no other work in that time, and without the rest it takes
 //   the line of the head from the producer for each line of cells.  In a block of more lanes
 //   the walk takes the items of the next lane in that time, so it does not rest.  A batch and
