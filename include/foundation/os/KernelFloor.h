@@ -252,6 +252,13 @@ enum class KernelFlag : std::uint8_t {
     bpf_type_info,
     // BPF_RAW_TRACEPOINT_OPEN of the attach of a raw tracepoint program.
     bpf_raw_tracepoint,
+    // BPF_LINK_CREATE of a kprobe program with the attach type
+    // BPF_TRACE_KPROBE_MULTI, the attach of one program to many functions.
+    bpf_many_functions,
+    // The word recursion_misses of BPF_OBJ_GET_INFO_BY_FD, the runs of a program that
+    // the kernel skipped.  Linux 5.12 brought the word, and Linux 6.7 counts in it the
+    // runs of a program of a tracepoint record or a kprobe too.
+    bpf_skipped_runs,
     // BPF_PROG_TEST_RUN of the run of a program.
     bpf_test_run,
     // BPF_MAP_FREEZE and BPF_F_RDONLY_PROG of a map that no program and no
@@ -639,6 +646,16 @@ inline constexpr KernelVersion kBpfAtomics{5, 12, 0};
                              .need = FlagNeed::fallback,
                              .word = "BPF_RAW_TRACEPOINT_OPEN",
                              .fallback = "The bpf door gives the error of the kernel. The program does not attach."};
+        case KernelFlag::bpf_many_functions:
+            return FlagFloor{.release = {5, 18, 0},
+                             .need = FlagNeed::fallback,
+                             .word = "BPF_LINK_CREATE, BPF_TRACE_KPROBE_MULTI",
+                             .fallback = "The sense hub loads one tracepoint program for each system call."};
+        case KernelFlag::bpf_skipped_runs:
+            return FlagFloor{.release = {6, 7, 0},
+                             .need = FlagNeed::fallback,
+                             .word = "BPF_OBJ_GET_INFO_BY_FD, recursion_misses",
+                             .fallback = "The bpf door gives eopnotsupp. The sense hub gives no reading with a bound."};
         case KernelFlag::bpf_test_run:
             return FlagFloor{.release = {4, 12, 0},
                              .need = FlagNeed::fallback,

@@ -2698,6 +2698,8 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::bpf::ProgramRecords, kPayload},
     {^^::fixy::bpf::ProgramShape, kPayload},
     {^^::fixy::bpf::RunResult, kPayload},
+    {^^::fixy::bpf::TracedFunction, kPayload},
+    {^^::fixy::bpf::ProgramRuns, kPayload},
     {^^::fixy::time::PtpDeviceDoor, kDescriptorDoor},
     {^^::fixy::time::PtpClockCaps, kPayload},
     {^^::fixy::fp::CanonicalizeRecipeSpec, kPayload},

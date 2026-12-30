@@ -15,6 +15,11 @@
 //                       the kernel in an instruction of a program
 //   mint_bpf_raw_tracepoint_link(ctx, program)   the attach of a tracing
 //                       program to its raw tracepoint (BPF_RAW_TRACEPOINT_OPEN)
+//   mint_bpf_functions_link(ctx, program, side, functions)   the attach of one
+//                       kprobe program to the entry or to the exit of many
+//                       functions of the kernel, in one step (BPF_LINK_CREATE)
+//   read_bpf_program_runs(ctx, program)     the runs of a program that the kernel
+//                       skipped (BPF_OBJ_GET_INFO_BY_FD)
 //   attach_bpf_program(ctx, program, event)   the attach of a program to a perf
 //                       event of fixy/os/PerfEvent.h, which then holds it
 //   lookup_bpf_map, update_bpf_map          the read and the write of one
@@ -73,6 +78,7 @@
 #include <foundation/core/Choice.h>
 #include <foundation/core/Convert.h>
 #include <foundation/core/Id.h>
+#include <foundation/core/List.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Scalar.h>
@@ -151,6 +157,7 @@ enum class MapFlags : std::uint32_t {
 
 // The program types of the door: enum bpf_prog_type of the kernel.
 enum class ProgramType : std::uint32_t {
+    kprobe = 2,
     sched_cls = 3,
     tracepoint = 5,
     xdp = 6,
@@ -162,12 +169,36 @@ enum class ProgramType : std::uint32_t {
 };
 
 // The attach type that a program states at its load: enum bpf_attach_type
-// of the kernel.  A tracing program of a raw tracepoint states raw_tracepoint,
-// and each other program of the door states none.
+// of the kernel.  A tracing program of a raw tracepoint states raw_tracepoint, a
+// kprobe program of many functions states many_functions, and each other program of
+// the door states none.
 enum class ExpectedAttach : std::uint32_t {
     none = 0,
     raw_tracepoint = 23,
+    many_functions = 42,
 };
+
+// The side of a function on which a program of many functions runs: the flags of
+// BPF_LINK_CREATE for this attach.
+enum class FunctionSide : std::uint32_t {
+    entry = 0,
+    exit = 1,
+};
+
+// The value that a program of many functions reads to know which function runs
+// (bpf_get_attach_cookie).
+enum class AttachCookie : std::uint64_t {
+};
+
+// One function of a program of many functions: its name in the symbols of the kernel,
+// and its cookie.
+struct TracedFunction final {
+    ::foundation::core::CText name{""};
+    AttachCookie cookie{0};
+};
+
+// The most functions of one attach of the door.
+inline constexpr std::size_t kMostTracedFunctions = 64;
 
 // The count of the entries of a map.
 using EntryCount = ::foundation::core::Quantity<::foundation::core::unit::Element, std::uint32_t>;
@@ -207,9 +238,11 @@ inline constexpr std::uint32_t kMapLookupElement = 1;  // BPF_MAP_LOOKUP_ELEM
 inline constexpr std::uint32_t kMapUpdateElement = 2;  // BPF_MAP_UPDATE_ELEM
 inline constexpr std::uint32_t kProgramLoad = 5;  // BPF_PROG_LOAD
 inline constexpr std::uint32_t kProgramTestRun = 10;  // BPF_PROG_TEST_RUN
+inline constexpr std::uint32_t kObjectInfo = 15;  // BPF_OBJ_GET_INFO_BY_FD
 inline constexpr std::uint32_t kRawTracepointOpen = 17;  // BPF_RAW_TRACEPOINT_OPEN
 inline constexpr std::uint32_t kTypeInfoLoad = 18;  // BPF_BTF_LOAD
 inline constexpr std::uint32_t kMapFreeze = 22;  // BPF_MAP_FREEZE
+inline constexpr std::uint32_t kLinkCreate = 28;  // BPF_LINK_CREATE
 inline constexpr std::uint32_t kLogLevel = 1;  // the level of a log of the verifier
 // BPF_F_SLEEPABLE: the kernel loads a syscall program only with this flag.
 inline constexpr std::uint32_t kSleepable = std::uint32_t{1} << 4U;
@@ -304,6 +337,36 @@ struct RawTracepointAttributes final {
     std::uint64_t name = 0;
     std::uint32_t prog_fd = 0;
     std::uint32_t pad_after_prog_fd = 0;
+};
+
+// The part of union bpf_attr of BPF_LINK_CREATE for a program of many functions.  syms
+// and cookies are the addresses of two arrays of cnt entries, and each entry of syms is
+// the address of a name.
+struct FunctionsLinkAttributes final {
+    std::uint32_t prog_fd = 0;
+    std::uint32_t target_fd = 0;
+    std::uint32_t attach_type = 0;
+    std::uint32_t flags = 0;
+    std::uint32_t side = 0;
+    std::uint32_t cnt = 0;
+    std::uint64_t syms = 0;
+    std::uint64_t addrs = 0;
+    std::uint64_t cookies = 0;
+};
+
+// The part of union bpf_attr of BPF_OBJ_GET_INFO_BY_FD.  The kernel writes the count of
+// the bytes that it filled into info_len.
+struct ObjectInfoAttributes final {
+    std::uint32_t bpf_fd = 0;
+    std::uint32_t info_len = 0;
+    std::uint64_t info = 0;
+};
+
+// The start of struct bpf_prog_info up to the word recursion_misses.  The words before
+// it hold sizes and addresses of rooms for more facts, and a zero asks for none.
+struct ProgramInfo final {
+    ::foundation::core::FixedArray<std::uint64_t, 26> words_before{};
+    std::uint64_t recursion_misses = 0;
 };
 
 // The part of union bpf_attr of BPF_PROG_TEST_RUN.
@@ -647,6 +710,11 @@ struct RunResult final {
     std::uint32_t returned = 0;
 };
 
+// The runs of a program that the kernel skipped, because the program was busy.
+struct ProgramRuns final {
+    std::uint64_t skipped = 0;
+};
+
 // The door to the makes of bpf.  No object of it exists.  Its member is
 // private, and its friend is the door of the handles below.  A Handle
 // befriends this class, so a handle of a BPF object comes only from a mint
@@ -930,6 +998,45 @@ mint_bpf_raw_tracepoint_link(Ctx const& ctx, ProgramRef<Rights> program) noexcep
                                                                                   detail::bytes_of_(attributes));
 }
 
+// Attaches a kprobe program to one side of each function of functions, in one step.  The
+// load of the program stated many_functions.  The program runs at that side of each of
+// them while the link is open, and the end of the link ends all of it in one step.  The
+// kernel attaches all of them or none: a name that it does not have, or a function that
+// it cannot trace, refuses the whole call.  A list with no function gives einval, and one
+// of more than kMostTracedFunctions gives e2big, with no call.
+//
+// The kernel runs the program with preemption off, so no task loses its CPU inside of it.
+// A tracing program and, on Linux 7.2, the program of a system call tracepoint run with
+// preemption on.  The kernel skips each run of a program that is busy on its CPU, so a
+// task that loses its CPU inside of one hides the events of each other task there
+// (read_bpf_program_runs).  Complexity: linear in the functions.
+template <eff::IsCtx Ctx, ::fixy::os::RightSet Rights>
+    requires CtxFitsBpfAttach<Ctx, Rights>
+[[nodiscard]] inline ::foundation::core::Result<Linear<LinkHandle>, ::foundation::os::Errno>
+mint_bpf_functions_link(Ctx const& ctx, ProgramRef<Rights> program, FunctionSide side,
+                        ::foundation::core::View<TracedFunction const> functions) noexcept {
+    if (functions.is_empty()) return ::foundation::core::err(::foundation::os::Errno::einval);
+    ::foundation::core::FixedList<std::uint64_t, kMostTracedFunctions> names{};
+    ::foundation::core::FixedList<std::uint64_t, kMostTracedFunctions> cookies{};
+    for (TracedFunction const& traced : functions) {
+        bool const is_kept = names.append(detail::address_of_text_(traced.name)).is_ok()
+                          && cookies.append(std::to_underlying(traced.cookie)).is_ok();
+        if (!is_kept) return ::foundation::core::err(::foundation::os::Errno::e2big);
+    }
+    CRUCIBLE_TRY(count, detail::kernel_count_(names.size()));
+    CRUCIBLE_TRY(descriptor, detail::descriptor_word_(program));
+    detail::FunctionsLinkAttributes const attributes{
+        .prog_fd = descriptor,
+        .attach_type = std::to_underlying(ExpectedAttach::many_functions),
+        .side = std::to_underlying(side),
+        .cnt = count,
+        .syms = detail::address_of_bytes_(::foundation::core::detail::storage_of_run_(names.view())),
+        .cookies = detail::address_of_bytes_(::foundation::core::detail::storage_of_run_(cookies.view()))};
+    auto const key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::bpf>(ctx);
+    return MakeDoor_<::fixy::os::kind::BpfLink, ::fixy::os::RightSet::none>::make(key, detail::kLinkCreate,
+                                                                                  detail::bytes_of_(attributes));
+}
+
 // Attaches a program to a perf event.  A tracepoint program takes the event of
 // a tracepoint, and a perf_event program takes an event with a period, whose
 // samples run it.  The kernel gives einval for a program of another type, and
@@ -1065,6 +1172,37 @@ template <RunContext Context, ::fixy::os::RightSet Rights, eff::IsCtx Ctx>
 [[nodiscard]] inline ::foundation::core::Result<RunResult, ::foundation::os::Errno>
 run_bpf_program(Ctx const& ctx, ProgramRef<Rights> program, Context& context) noexcept {
     return run_bpf_program(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::bpf>(ctx), program, context);
+}
+
+// The runs of program that the kernel skipped since its load, on each CPU and for each
+// process of the host.  The kernel skips a run when the program is busy on that CPU.  So
+// a program that counts events counted each of them while this number did not change.  A
+// kernel before Linux 6.7 does not count each skipped run, and then the read gives
+// eopnotsupp.
+//
+// The form with a key is for a source file, as the one of run_bpf_program is.
+template <::fixy::os::RightSet Rights>
+[[nodiscard]] inline ::foundation::core::Result<ProgramRuns, ::foundation::os::Errno>
+read_bpf_program_runs(detail::CallKey call, ProgramRef<Rights> program) noexcept {
+    namespace os = ::foundation::os;
+    bool const is_counted = os::mint_flag_admitted<os::KernelFlag::bpf_skipped_runs>(os::running_kernel()).is_some();
+    if (!is_counted) return ::foundation::core::err(os::Errno::eopnotsupp);
+    CRUCIBLE_TRY(descriptor, detail::descriptor_word_(program));
+    detail::ProgramInfo info{};
+    detail::ObjectInfoAttributes attributes{.bpf_fd = descriptor,
+                                            .info_len = std::uint32_t{sizeof(info)},
+                                            .info = detail::address_of_bytes_(detail::bytes_of_(info))};
+    CRUCIBLE_TRY(done, detail::issue_command_(call, detail::kObjectInfo, detail::bytes_of_(attributes)));
+    static_cast<void>(done);
+    if (attributes.info_len < sizeof(info)) return ::foundation::core::err(::foundation::os::Errno::eopnotsupp);
+    return ProgramRuns{.skipped = info.recursion_misses};
+}
+
+template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
+    requires CtxFitsBpfCall<Ctx>
+[[nodiscard]] inline ::foundation::core::Result<ProgramRuns, ::foundation::os::Errno>
+read_bpf_program_runs(Ctx const& ctx, ProgramRef<Rights> program) noexcept {
+    return read_bpf_program_runs(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::bpf>(ctx), program);
 }
 
 }  // namespace fixy::bpf

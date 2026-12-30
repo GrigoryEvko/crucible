@@ -55,6 +55,8 @@ static_assert(bpf::detail::kProgramTestRun == BPF_PROG_TEST_RUN);
 static_assert(bpf::detail::kRawTracepointOpen == BPF_RAW_TRACEPOINT_OPEN);
 static_assert(bpf::detail::kTypeInfoLoad == BPF_BTF_LOAD);
 static_assert(bpf::detail::kMapFreeze == BPF_MAP_FREEZE);
+static_assert(bpf::detail::kLinkCreate == BPF_LINK_CREATE);
+static_assert(bpf::detail::kObjectInfo == BPF_OBJ_GET_INFO_BY_FD);
 static_assert(bpf::detail::kNameBytes == BPF_OBJ_NAME_LEN);
 static_assert(bpf::detail::kSleepable == BPF_F_SLEEPABLE);
 static_assert(std::to_underlying(bpf::MapType::hash) == BPF_MAP_TYPE_HASH);
@@ -73,6 +75,7 @@ static_assert(!bpf::is_per_cpu(bpf::UntypedMapType::stack_trace) && !bpf::is_per
 static_assert(std::to_underlying(bpf::MapFlags::no_prealloc) == BPF_F_NO_PREALLOC);
 static_assert(std::to_underlying(bpf::MapFlags::read_only_program) == BPF_F_RDONLY_PROG);
 static_assert(std::to_underlying(bpf::MapFlags::mappable) == BPF_F_MMAPABLE);
+static_assert(std::to_underlying(bpf::ProgramType::kprobe) == BPF_PROG_TYPE_KPROBE);
 static_assert(std::to_underlying(bpf::ProgramType::sched_cls) == BPF_PROG_TYPE_SCHED_CLS);
 static_assert(std::to_underlying(bpf::ProgramType::tracepoint) == BPF_PROG_TYPE_TRACEPOINT);
 static_assert(std::to_underlying(bpf::ProgramType::xdp) == BPF_PROG_TYPE_XDP);
@@ -82,6 +85,9 @@ static_assert(std::to_underlying(bpf::ProgramType::sk_msg) == BPF_PROG_TYPE_SK_M
 static_assert(std::to_underlying(bpf::ProgramType::tracing) == BPF_PROG_TYPE_TRACING);
 static_assert(std::to_underlying(bpf::ProgramType::syscall) == BPF_PROG_TYPE_SYSCALL);
 static_assert(std::to_underlying(bpf::ExpectedAttach::raw_tracepoint) == BPF_TRACE_RAW_TP);
+static_assert(std::to_underlying(bpf::ExpectedAttach::many_functions) == BPF_TRACE_KPROBE_MULTI);
+static_assert(std::to_underlying(bpf::FunctionSide::entry) == 0);
+static_assert(std::to_underlying(bpf::FunctionSide::exit) == BPF_F_KPROBE_MULTI_RETURN);
 static_assert(std::to_underlying(bpf::UpdateFlag::any) == BPF_ANY);
 static_assert(std::to_underlying(bpf::UpdateFlag::only_new) == BPF_NOEXIST);
 static_assert(std::to_underlying(bpf::UpdateFlag::only_existing) == BPF_EXIST);
@@ -142,6 +148,21 @@ static_assert(offsetof(LoadRecord, fd_array) == offsetof(::bpf_attr, fd_array));
 using RawRecord = bpf::detail::RawTracepointAttributes;
 static_assert(offsetof(RawRecord, name) == offsetof(::bpf_attr, raw_tracepoint.name));
 static_assert(offsetof(RawRecord, prog_fd) == offsetof(::bpf_attr, raw_tracepoint.prog_fd));
+using FunctionsRecord = bpf::detail::FunctionsLinkAttributes;
+static_assert(offsetof(FunctionsRecord, prog_fd) == offsetof(::bpf_attr, link_create.prog_fd));
+static_assert(offsetof(FunctionsRecord, target_fd) == offsetof(::bpf_attr, link_create.target_fd));
+static_assert(offsetof(FunctionsRecord, attach_type) == offsetof(::bpf_attr, link_create.attach_type));
+static_assert(offsetof(FunctionsRecord, flags) == offsetof(::bpf_attr, link_create.flags));
+static_assert(offsetof(FunctionsRecord, side) == offsetof(::bpf_attr, link_create.kprobe_multi.flags));
+static_assert(offsetof(FunctionsRecord, cnt) == offsetof(::bpf_attr, link_create.kprobe_multi.cnt));
+static_assert(offsetof(FunctionsRecord, syms) == offsetof(::bpf_attr, link_create.kprobe_multi.syms));
+static_assert(offsetof(FunctionsRecord, addrs) == offsetof(::bpf_attr, link_create.kprobe_multi.addrs));
+static_assert(offsetof(FunctionsRecord, cookies) == offsetof(::bpf_attr, link_create.kprobe_multi.cookies));
+using InfoRecord = bpf::detail::ObjectInfoAttributes;
+static_assert(offsetof(InfoRecord, bpf_fd) == offsetof(::bpf_attr, info.bpf_fd));
+static_assert(offsetof(InfoRecord, info_len) == offsetof(::bpf_attr, info.info_len));
+static_assert(offsetof(InfoRecord, info) == offsetof(::bpf_attr, info.info));
+static_assert(offsetof(bpf::detail::ProgramInfo, recursion_misses) == offsetof(::bpf_prog_info, recursion_misses));
 using RunRecord = bpf::detail::TestRunAttributes;
 static_assert(offsetof(RunRecord, prog_fd) == offsetof(::bpf_attr, test.prog_fd));
 static_assert(offsetof(RunRecord, retval) == offsetof(::bpf_attr, test.retval));
@@ -466,6 +487,28 @@ void test_refuses_names_before_the_call() {
     ::fixy::check::pass(kTest, "  test_refuses_names_before_the_call: PASSED\n");
 }
 
+// The attach to many functions refuses an empty list, a list that is too long and an
+// empty handle before any call, so this test needs no capability.
+void test_refuses_a_list_of_functions_before_the_call() {
+    IoBlockCtx const ctx{eff::testing::test()};
+    bpf::ProgramHandle const program{};
+    core::FixedArray<bpf::TracedFunction, bpf::kMostTracedFunctions + 1> const functions{};
+    auto const is_refused = [&](std::size_t count, Errno expected) noexcept {
+        return bpf::mint_bpf_functions_link(ctx, program.ref(), bpf::FunctionSide::entry,
+                                            functions.view().window(0, count).expect("the array holds the window"))
+            .match(
+                [](::fixy::Linear<bpf::LinkHandle> held) noexcept {
+                    bpf::LinkHandle const link = std::move(held).consume();
+                    return false;
+                },
+                [expected](Errno error) noexcept { return error == expected; });
+    };
+    CRUCIBLE_TEST_ASSERT(kTest, is_refused(0, Errno::einval));
+    CRUCIBLE_TEST_ASSERT(kTest, is_refused(functions.size(), Errno::e2big));
+    CRUCIBLE_TEST_ASSERT(kTest, is_refused(1, Errno::ebadf));
+    ::fixy::check::pass(kTest, "  test_refuses_a_list_of_functions_before_the_call: PASSED\n");
+}
+
 // A program reads its maps through their indexes: each of two maps gives its
 // own bytes.
 void test_programs_with_maps() {
@@ -651,6 +694,7 @@ int main() {
     test_refuses_a_write_of_other_bytes_with_no_call();
     test_names_objects_in_a_load();
     test_refuses_names_before_the_call();
+    test_refuses_a_list_of_functions_before_the_call();
     constexpr std::uint64_t kWanted =
         crucible::test::perf_capabilities_detail::kBpf | crucible::test::perf_capabilities_detail::kPerfmon;
     if ((crucible::test::effective_capabilities() & kWanted) != kWanted) {
