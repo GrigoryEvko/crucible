@@ -496,9 +496,20 @@ void wait_on_word(auto const& ctx, ::fixy::concurrent::ParkWord const& word, boo
     }
 }
 
+// The messages that the build stage can have in front of a marker that goes.  A stage that waits
+// for the last of them sleeps one time more for each short work, when the stages share their CPUs.
+// The markers take at most so many places of the channel, and the works have the others.
+inline constexpr size_t kMostMessagesAhead = 3;
+
+// True when a marker of the detect stage can go to the build stage.  Only the detect stage pushes,
+// so the answer holds until its next push.
+[[nodiscard]] bool can_marker_go(auto const& output, ::foundation::effects::cap::Nondet nondet) noexcept {
+    return output.items_left(nondet) <= kMostMessagesAhead;
+}
+
 // Waits with a kept marker before the detect stage receives (BgGraphCommit).  The marker
-// goes out when the build stage took each message before it.  While that stage has a
-// message left, the wait also ends at the next batch or at the end of the batches, and the
+// goes out when the build stage has at most kMostMessagesAhead messages left.  While that
+// stage has more, the wait also ends at the next batch or at the end of the batches, and the
 // marker stays for the batch to join.  With no kept marker the call waits for nothing, so
 // an idle stage waits on its channel alone.
 //
@@ -512,10 +523,10 @@ void settle_marker(auto const& ctx, ::fixy::concurrent::ParkWord const& word, Ba
     const ::foundation::effects::cap::Nondet nondet =
         ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx);
     const auto is_due = [nondet](Batches const& end, Output const& works) noexcept {
-        return works.is_drained(nondet) || end.has_item_or_end(nondet);
+        return can_marker_go(works, nondet) || end.has_item_or_end(nondet);
     };
     wait_on_word(ctx, word, can_spin, is_due, batches, std::as_const(output));
-    if (output.is_drained(nondet)) send_marker(output, kept);
+    if (can_marker_go(output, nondet)) send_marker(output, kept);
 }
 
 // Waits until the messages in flight leave room for one of rows rows (RowsInFlight).  The
@@ -687,7 +698,7 @@ private:
 
     // The detect stage feeds each entry to the iteration detector, cuts a
     // work item at each boundary, and pushes a commit marker after its
-    // batches, one marker for some batches while the build stage has a message
+    // batches, one marker for some batches while the build stage has some messages
     // left (BgGraphCommit).  It applies each divergence reset at the point of the
     // divergence in the op stream.
     template <class Input, class Output>
@@ -1503,7 +1514,7 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
     // waits for room.
     //
     // Each receive notifies the word of the detect stage, which can keep a marker
-    // until this stage took the last message (BgGraphCommit).  The stage parks on a word
+    // until this stage has few messages left (BgGraphCommit).  The stage parks on a word
     // of its own while its next region has no room (build_park_).
     const bool can_spin = owner.can_stages_spin_.load_acquire();
     ::fixy::concurrent::ParkWord const& build_park = owner.build_park_;

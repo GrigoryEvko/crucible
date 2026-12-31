@@ -989,9 +989,9 @@ struct BgBuildWork {
 // One marker can count some batches.  A batch can hold one op, so with one marker
 // for each batch, the markers of 64 ops would fill the channel of the build stage
 // while it builds one long work, and the detect stage would then wait with an empty
-// hand.  So the detect stage sends a marker only when the build stage took each
-// message before it.  Else it keeps the count of the ops, and the next batches join
-// it.  Three rules hold for a kept count:
+// hand.  So the detect stage sends a marker only when the build stage has few
+// messages left (can_marker_go of src/BackgroundThread.cpp).  Else it keeps the count
+// of the ops, and the next batches join it.  Three rules hold for a kept count:
 //   - The marker takes its floors when it goes, and not when a batch joins.  So its
 //     floors belong to its place in the channel.
 //   - No marker passes a work.  An iteration carries the kept count, with the floors
@@ -1000,7 +1000,7 @@ struct BgBuildWork {
 //     cut do not wait for its build.
 //   - A flush ends.  While the detect stage keeps a count, it parks on a word that
 //     the drain stage and the build stage notify (detect_park_), and it sends the
-//     marker when the build stage took the last message, or at the end of its input.
+//     marker when the build stage has few messages left, or at the end of its input.
 struct BgGraphCommit {
     uint32_t commit_count = 0;
 };

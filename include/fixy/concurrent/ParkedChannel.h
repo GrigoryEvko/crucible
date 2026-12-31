@@ -513,6 +513,15 @@ public:
             return inner_.empty_approx(nondet);
         }
 
+        // The most items that the consumer did not take.  Only a push of this end
+        // makes the count larger, so an answer stays a bound until the next one
+        // (is_drained).
+        [[nodiscard]] std::size_t items_left(::foundation::effects::cap::Nondet nondet) const noexcept
+            requires(channel_form == ChannelForm::wire)
+        {
+            return inner_.size_approx(nondet);
+        }
+
         // Ends the stream, and then notifies items, so a consumer that parks
         // after its last receive reads the end.  A producer of a lanes channel
         // ends its lane, and the consumer that waits for the lane of its turn
@@ -1045,6 +1054,12 @@ public:
         requires requires(End const& end) { end.is_drained(nondet); }
     {
         return End::is_drained(nondet);
+    }
+
+    [[nodiscard]] std::size_t items_left(::foundation::effects::cap::Nondet nondet) const noexcept
+        requires requires(End const& end) { end.items_left(nondet); }
+    {
+        return End::items_left(nondet);
     }
 
     template <class Ctx>

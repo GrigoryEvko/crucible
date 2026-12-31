@@ -15,7 +15,7 @@
 //   - Each region holds one whole iteration.  The count of the ops of each batch before
 //     the cut of a region comes before the region, and that of the cut comes after it.
 //     A flush returns after each region.
-//   - The kept marker goes when the build stage took the last message, also when no
+//   - The kept marker goes when the build stage has few messages left, also when no
 //     batch and no flush comes after it.
 //   - A work with no room waits for the rows of the work before it (RowsInFlight).  A
 //     work that a restart makes stale gives its rows back too.
@@ -243,8 +243,8 @@ void wait_for_each_count(TraceRig const& rig, BackgroundThread const& bt) noexce
 }
 
 // After the last batch, only the build stage can wake the detect stage, which sleeps with a
-// kept marker.  It does that when it takes the last message.
-void test_a_kept_marker_goes_after_the_last_message() {
+// kept marker.  It does that while it takes the messages in front of the marker.
+void test_a_kept_marker_goes_after_the_last_batch() {
     Gate gate{kFirstLoopPeriod};
     with_gate(gate, [&gate](TraceRig& rig, BackgroundThread const& bt, auto stopped) noexcept {
         auto running = std::move(stopped).start(::fixy::InitLoadCtx{eff::testing::init()});
@@ -255,7 +255,7 @@ void test_a_kept_marker_goes_after_the_last_message() {
         CRUCIBLE_TEST_ASSERT(kTest, recorder.refused() == 0);
         static_cast<void>(std::move(running).stop());
     });
-    ::fixy::check::pass(kTest, "  test_a_kept_marker_goes_after_the_last_message: PASSED\n");
+    ::fixy::check::pass(kTest, "  test_a_kept_marker_goes_after_the_last_batch: PASSED\n");
 }
 
 // The work with no room goes when the build stage gives the rows of the first one back.
@@ -328,7 +328,7 @@ void test_a_stop_counts_the_kept_marker() {
 int main() {
     test_a_held_build_stage_refuses_no_op(20000, 100000, 2);
     test_a_held_build_stage_refuses_no_op(150000, 301000, 1);
-    test_a_kept_marker_goes_after_the_last_message();
+    test_a_kept_marker_goes_after_the_last_batch();
     test_a_work_with_no_room_goes_later();
     test_a_stale_work_gives_its_rows_back();
     test_a_stop_counts_the_kept_marker();

@@ -17,8 +17,8 @@
 //   take_markers(...)             takes the markers that the channel holds
 //   take_packing_turn(...)        one turn of the stage with a packing in hand
 //
-// Before the build stage, the detect stage keeps one marker while that stage has work, so the
-// markers do not fill the channel between the two (BgGraphCommit):
+// Before the build stage, the detect stage keeps one marker while that stage has some messages
+// left, so the markers do not fill the channel between the two (BgGraphCommit):
 //
 //   KeptMarker kept{}      no marker
 //   kept.join(ops)         the ops of a batch join the kept marker
@@ -55,7 +55,7 @@ private:
     uint32_t ops_ = 0;
 };
 
-// The marker that the detect stage keeps while the build stage has a message left
+// The marker that the detect stage keeps while the build stage has some messages left
 // (BgGraphCommit of crucible/BackgroundThread.h): the count of the ops of each batch that
 // joined, and no floor, because a marker takes its floors when it goes.  A batch of an ask
 // can hold no op, and its marker still brings a floor, so a kept count of 0 is a marker.
