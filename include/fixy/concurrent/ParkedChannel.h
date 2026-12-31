@@ -759,6 +759,16 @@ public:
         // True when the stream ended, with acquire order.
         [[nodiscard]] bool is_closed() const noexcept { return inner_.is_closed(); }
 
+        // True when the next receive gives an item or the end of the stream.  The call takes
+        // no item, so a consumer that waits for a second cause too can test it before a park
+        // on a word that its producer notifies after each push and after its close.  A false
+        // answer can be old.
+        [[nodiscard]] bool has_item_or_end(::foundation::effects::cap::Nondet nondet) const noexcept
+            requires(channel_form == ChannelForm::wire)
+        {
+            return !inner_.empty_approx(nondet) || inner_.is_closed();
+        }
+
         // Ends the consumer: stores that the consumer is gone, ends the end of
         // the wire, and then wakes each waiter of each count of room.
         template <class Ctx>
@@ -1127,6 +1137,12 @@ public:
     }
 
     [[nodiscard]] bool is_closed() const noexcept { return End::is_closed(); }
+
+    [[nodiscard]] bool has_item_or_end(::foundation::effects::cap::Nondet nondet) const noexcept
+        requires requires(End const& end) { end.has_item_or_end(nondet); }
+    {
+        return End::has_item_or_end(nondet);
+    }
 
     template <class Ctx>
     void close(Ctx const& ctx) && noexcept

@@ -147,6 +147,7 @@ void expect_a_full_ring_gives_the_box_back(::fixy::BgLoadCtx const& ctx) {
                 CRUCIBLE_FATAL_INVARIANT(is_pushed(producer.try_push(ctx, make_parcel(0))));
                 CRUCIBLE_FATAL_INVARIANT(is_pushed(producer.try_push(ctx, make_parcel(1))));
                 CRUCIBLE_FATAL_INVARIANT(!producer.is_drained(nondet_of(ctx)));
+                CRUCIBLE_FATAL_INVARIANT(consumer.has_item_or_end(nondet_of(ctx)));
                 ParcelBox kept = box_of_refusal(producer.try_push(ctx, make_parcel(2)), cc::PushRefusal::Full);
                 CRUCIBLE_FATAL_INVARIANT(label_of(kept) == 2);
                 CRUCIBLE_FATAL_INVARIANT(label_of(consumer.try_pop(ctx).expect("the ring is full")) == 0);
@@ -155,7 +156,10 @@ void expect_a_full_ring_gives_the_box_back(::fixy::BgLoadCtx const& ctx) {
                 CRUCIBLE_FATAL_INVARIANT(!producer.is_drained(nondet_of(ctx)));
                 CRUCIBLE_FATAL_INVARIANT(label_of(consumer.try_pop(ctx).expect("the ring holds one parcel")) == 2);
                 CRUCIBLE_FATAL_INVARIANT(producer.is_drained(nondet_of(ctx)));
+                // The consumer sees the end of the stream as something to receive.
+                CRUCIBLE_FATAL_INVARIANT(!consumer.has_item_or_end(nondet_of(ctx)));
                 std::move(producer).close(ctx);
+                CRUCIBLE_FATAL_INVARIANT(consumer.has_item_or_end(nondet_of(ctx)));
                 std::move(consumer).close(ctx);
             });
     }
