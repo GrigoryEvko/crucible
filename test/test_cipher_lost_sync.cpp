@@ -12,7 +12,9 @@
 //                          its commit has it on the disk.
 //   lose_the_root          The sync of the root fails in the open.  No commit passes.
 //   lose_the_parent        The open makes the root of the store, and the sync of its parent fails.  No later
-//                          open passes.
+//                          open of that root or of one beneath it passes.
+//   fail_one_open          One call to openat2 fails in the open that makes the root, at each place of the open.
+//                          A later open that passes has its root on the disk.
 //   lose_a_session         The sync behind the name of a batch of events fails.  The next persist finds the
 //                          batch, and writes it again before the index names it.
 //   start_no_worker        The kernel cancels each request, as with no thread left for a worker.  Each region
@@ -89,6 +91,9 @@ struct Asked {
     std::uint64_t step = 0;
 };
 using AskedList = ::fixy::FixedList<Asked, 512>;
+
+// The places of the calls to openat2 that fail_one_open tries.  A place past the last call hits nothing.
+constexpr std::uint32_t kFailedOpens = 24;
 
 // What a call answered: the count of its commits, and true when the append to the log failed.  The log can then
 // hold commits that the call did not answer, so no call follows.
@@ -344,8 +349,31 @@ template <std::size_t Count>
     const bool is_refused = open_result(scratch, "store").is_err() && disk.hits() == 1;
     disk.start(DiskFaults{});
     const bool is_refused_again = open_result(scratch, "store").is_err();
+    const bool is_refused_below = open_result(scratch, "store/below").is_err();
+    // The make of another root writes its own entry, and the sync after it covers that entry.
+    const bool is_other_made = open_result(scratch, "other").is_ok();
     disk.stop();
-    return is_refused && is_refused_again;
+    return is_refused && is_refused_again && is_refused_below && is_other_made;
+}
+
+// An open whose call nth to openat2 finds no free descriptor, and a second open of the same root.  When the
+// second one passes, the entry of the root is on the disk.
+[[nodiscard]] bool fail_one_open(fs::TemporaryDirectory const& scratch, std::uint32_t nth) {
+    SyncedDisk& disk = SyncedDisk::of_process();
+    if (!disk.watch(scratch.path().view(), 1)) fp::exit_now(kTest, std::uint8_t{2});
+    disk.start(one_fault(DiskFault{.site = FaultSite::openat2, .nth = nth, .error = Errno::emfile}));
+    static_cast<void>(open_result(scratch, "store").is_ok());
+    disk.start(DiskFaults{});
+    const bool is_open = open_result(scratch, "store").is_ok();
+    disk.stop();
+    disk.promised = is_open ? 1 : 0;
+    disk.keep_states();
+    const auto path = store_path(scratch, "state");
+    const StatesLooked looked = disk.look_at_states(path.c_text().view(), [&scratch](std::size_t promised) {
+        const bool has_root = fs::has_entry_at(kTest, scratch.ref(), "state/store").value_or(false);
+        return promised == 0 || has_root ? ::fixy::TextView{} : ::fixy::TextView{"the root of an open store is lost"};
+    });
+    return looked.wrong == 0;
 }
 
 // The count of the events that the store at state gives for the session of the tests, or zero for a load that is
@@ -539,6 +567,9 @@ int main() {
     run_case(::fixy::TextView{"lose_a_shard_in_turn"}, lose_a_shard_in_turn);
     run_case(::fixy::TextView{"lose_the_root"}, lose_the_root);
     run_case(::fixy::TextView{"lose_the_parent"}, lose_the_parent);
+    for (std::uint32_t nth = 1; nth <= kFailedOpens; ++nth)
+        run_case(::fixy::TextView{"fail_one_open"},
+                 [nth](fs::TemporaryDirectory const& scratch) { return fail_one_open(scratch, nth); });
     run_case(::fixy::TextView{"lose_a_session"}, lose_a_session);
     run_case(::fixy::TextView{"start_no_worker"}, start_no_worker);
     run_case(::fixy::TextView{"keep_descriptors_free"}, keep_descriptors_free);

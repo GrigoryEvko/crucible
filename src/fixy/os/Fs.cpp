@@ -342,22 +342,31 @@ core::Result<os::OpenNumber, os::Errno> make_root_beneath_(MadeRootKeys keys, os
     namespace traversal = ::fixy::sanitize::path_traversal;
     ScopedNumber parent{CloseNumber{}, top.raw()};
     auto const open_key = keys.key<sc::SyscallId::openat2>();
+    auto const status_key = keys.key<sc::SyscallId::fstat>();
+    CRUCIBLE_TRY(_, refuse_failed_sync_above_(keys, top));
     for (traversal::PathPart next = traversal::next_part_(root); next.part.size() != 0;) {
         os::PathText<kPathBytes> part{};
         CRUCIBLE_TRY(_, part.append(next.part));
         char const* const name = core::detail::c_text_first_(part.c_text());
+        CRUCIBLE_TRY(directory, os::OpenNumber::admit(parent.number()));
         UnitResult const made = make_directory_entry(keys.key<sc::SyscallId::mkdirat>(), parent.number(), name, mode);
         if (made.is_err_and([](os::Errno const& error) noexcept { return error != os::Errno::eexist; })) {
             return core::err(made.err().value_or(os::Errno::eio));
         }
         if (made.is_ok()) {
-            CRUCIBLE_TRY(readable, open_beneath_(open_key, parent.number(), ".", kMadeRootFlags, 0));
-            ScopedNumber const synced{CloseNumber{}, readable};
-            CRUCIBLE_TRY(number, os::OpenNumber::admit(synced.number()));
-            CRUCIBLE_TRY(_, sync_written_entries_(keys.subset<sc::SyscallId::fsync, sc::SyscallId::fstat>(), number));
-        } else {
-            CRUCIBLE_TRY(number, os::OpenNumber::admit(parent.number()));
-            if (has_failed_sync_(keys.key<sc::SyscallId::fstat>(), number)) return core::err(os::Errno::eio);
+            UnitResult const synced =
+                open_beneath_(open_key, parent.number(), ".", kMadeRootFlags, 0).and_then([&keys](int opened) noexcept {
+                    ScopedNumber const readable{CloseNumber{}, opened};
+                    return os::OpenNumber::admit(readable.number()).and_then([&keys](os::OpenNumber number) noexcept {
+                        return sync_all_(keys.key<sc::SyscallId::fsync>(), number);
+                    });
+                });
+            if (synced.is_err()) {
+                remember_failed_sync_(status_key, directory);
+                return core::err(synced.err().value_or(os::Errno::eio));
+            }
+        } else if (has_failed_sync_(status_key, directory)) {
+            return core::err(os::Errno::eio);
         }
         next = traversal::next_part_(next.rest);
         os::OpenHowFlags const flags = next.part.size() == 0 ? kMadeRootFlags : kMadePartFlags;
@@ -1122,6 +1131,40 @@ bool has_failed_sync_(StatusReadKey key, os::OpenNumber directory) noexcept {
     return file_identity_(key, directory)
         .match([](FileIdentity identity) noexcept { return failed_directories.holds(identity); },
                [](os::Errno) noexcept { return true; });
+}
+
+namespace {
+
+// Opens the parent of the directory DIRECTORY, also when it is on another file system.  The
+// parent of the top of the file tree is the top itself.
+[[nodiscard]] core::Result<int, os::Errno> open_parent(BeneathOpenKey key, int directory) noexcept {
+    os::OpenHow const how{.flags = kDirectoryPartFlags.raw(), .mode = 0, .resolve = os::kResolveNoMagicLinks};
+    auto const call = ::fixy::granted_call(key);
+    return open_beneath_steps_([call, directory, &how] {
+        return os::result_of(os::raw_syscall(call, directory, "..", static_cast<void const*>(&how), sizeof how));
+    });
+}
+
+}  // namespace
+
+// The walk ends at the directory that is its own parent.
+UnitResult refuse_failed_sync_above_(MadeRootKeys keys, os::OpenNumber directory) noexcept {
+    if (failed_directories.is_empty()) return core::Unit{};
+    auto const open_key = keys.key<sc::SyscallId::openat2>();
+    auto const status_key = keys.key<sc::SyscallId::fstat>();
+    CRUCIBLE_TRY(lowest, file_identity_(status_key, directory));
+    CRUCIBLE_TRY(first, open_parent(open_key, directory.raw()));
+    FileIdentity below = lowest;
+    ScopedNumber level{CloseNumber{}, first};
+    for (;;) {
+        CRUCIBLE_TRY(number, os::OpenNumber::admit(level.number()));
+        CRUCIBLE_TRY(above, file_identity_(status_key, number));
+        if (above == below) return core::Unit{};
+        if (failed_directories.holds(above)) return core::err(os::Errno::eio);
+        CRUCIBLE_TRY(next, open_parent(open_key, level.number()));
+        level = ScopedNumber{CloseNumber{}, next};
+        below = above;
+    }
 }
 
 core::Result<core::ElementCount, os::Errno> open_file_limit_(::fixy::GrantKey<sc::SyscallId::getrlimit> key) noexcept {

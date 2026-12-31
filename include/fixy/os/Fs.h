@@ -617,8 +617,10 @@ make_directory_beneath_(MakeDirectoryKeys keys, int directory, ::foundation::cor
 // part that appears as a link after the open of top: a part in the middle
 // opens with O_PATH, and needs only the search right, and the root opens for a
 // read.  A missing part is made with the permission bits mode, and its parent
-// is synced, so the new entry is on the disk.  A part that is there under a
-// parent whose sync failed gives eio.  An empty root gives top.  The
+// is synced, so the new entry is on the disk.  A failure between the make and
+// the end of the sync counts as a failed sync of the parent.  A part that is
+// there under a parent whose sync failed gives eio, and so does a top with such
+// a directory above it.  An empty root gives top.  The
 // first error ends the make, and the parts that it made stay.  Complexity: one
 // open for each part, and one make, one open and one sync more for each part
 // that the make makes.
@@ -882,6 +884,13 @@ void remember_failed_sync_(StatusReadKey key, ::foundation::os::OpenNumber direc
 // True when directory is in the set.  With an empty set the call reads one word and makes
 // no system call.  Complexity: linear in the count of the directories of the set.
 [[nodiscard]] bool has_failed_sync_(StatusReadKey key, ::foundation::os::OpenNumber directory) noexcept;
+
+// Gives eio when a directory above directory is in the set, up to the top of the file tree:
+// the failed sync can have lost an entry of the path.  With an empty set the call reads one
+// word and makes no system call.  Complexity: one open and one read of a status for each
+// directory above, and for each a walk of the set.
+[[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
+refuse_failed_sync_above_(MadeRootKeys keys, ::foundation::os::OpenNumber directory) noexcept;
 
 // The soft limit of the open files of the process (open_file_limit).
 [[nodiscard]] ::foundation::core::Result<::foundation::core::ElementCount, ::foundation::os::Errno>

@@ -105,12 +105,6 @@ struct StatesLooked {
     std::size_t wrong = 0;
 };
 
-// The text of a std string.
-[[nodiscard]] inline ::fixy::TextView text_of(std::string const& text) {
-    return ::foundation::core::mint_foreign_text(text.data(), ::foundation::core::ElementCount{text.size()})
-        .characters();
-}
-
 // The std string of a text.
 [[nodiscard]] inline std::string string_of(::fixy::TextView text) {
     std::string copy{};
