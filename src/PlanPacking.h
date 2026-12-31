@@ -53,11 +53,11 @@ public:
           is_over_{steps == PackingSteps::one_slot} {}
 
     // A step up to a deadline.  A slot of the search takes from two hundred nanoseconds to
-    // some microseconds, and one of the raise or of the proof about a hundred nanoseconds.
-    // So the looks at the counter cost less than a hundredth of the packing, and a step ends
-    // some tens of microseconds after its deadline.
+    // some ten microseconds, and one of the raise or of the proof about a hundred nanoseconds.
+    // So the looks at the counter cost about a hundredth of the packing, and a step of the search
+    // ends at most some ten slots after its deadline.
     explicit constexpr PackingPace(Deadline deadline) noexcept
-        : search_look_{16}, walk_look_{256}, deadline_{::fixy::some(deadline)} {}
+        : search_look_{8}, walk_look_{256}, deadline_{::fixy::some(deadline)} {}
 
     [[nodiscard]] constexpr std::size_t search_look() const noexcept { return search_look_; }
     [[nodiscard]] constexpr std::size_t walk_look() const noexcept { return walk_look_; }
