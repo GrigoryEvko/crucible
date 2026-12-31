@@ -98,6 +98,12 @@
 //       The first op of this region that a replay refuses, in the form of the result
 //       of a prepare, with the outcome DONE when there is none.  It needs no trace of a
 //       forward (scan_region_of_model of replay_api.h).
+//   keep(handle, pinned) -> Plan | None, holds(plan) -> bool
+//       A plan with a pinned state and no op.  It answers no call, and it watches what a
+//       walk read, from a try of a plan up to the next one (KeptWalk of
+//       crucible_native.py).  holds tells whether the state is still the one of the
+//       start.  None stands for a state that changed before, for a type whose changes give
+//       no event, and for a process whose places all have a plan.
 //   drop(plan) -> None, drop(None) -> None
 //       Ends the plan and its watch now.  A later replay of it gives STALE.  The
 //       call also drops each plan that another thread ended, whose Vigil belongs
@@ -121,7 +127,7 @@
 //   counts() -> dict
 //       watched_writes, the events of the watched dicts, stale_calls, the
 //       calls that a watched write or a changed reference sent to the eager
-//       path, and plans, the places that a plan holds.
+//       path, and plans, the places that a plan holds, also one of keep.
 //   arm(handle) -> None, disarm(handle) -> None
 //       Watch the outputs of the ops of the Vigil of handle across one eager
 //       forward (Vigil::start_output_watch), so the prepare after it finds the
@@ -309,6 +315,11 @@ public:
     [[nodiscard]] bool holds(PlanName name) const noexcept {
         Kept const kept = places_.at(name.place);
         return kept.phase == Phase::open && kept.number == name.number;
+    }
+
+    // True when the plan with the name did not end and no event changed what it reads.
+    [[nodiscard]] bool is_current(PlanName name) const noexcept {
+        return holds(name) && places_.at(name.place).gate == PlanGate::current;
     }
 
     // The Vigil of the plan at a place.
@@ -1503,6 +1514,18 @@ template <class ArgumentAt>
     });
 }
 
+// Gives a plan object with a name its pinned state, whose tuple its place then holds, and
+// watches the state.  Gives the object back, or drops it and gives null with a Python error
+// when a watch fails.  Linear in the state and in the rows of all plans.
+[[nodiscard]] static PyObject* start_watch(PyObject* plan, PyObject* tuple, PinnedState pinned) {
+    Py_INCREF(tuple);
+    (*plan_pins.get())[name_of(plan).place.raw()] = std::move(pinned);
+    add_watches(tuple, name_of(plan).place);
+    if (watch_pinned(tuple)) return plan;
+    Py_DECREF(plan);
+    return nullptr;
+}
+
 static PyObject* prepare(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
     if (nargs != 7 || !PyBool_Check(args[6]) || !is_tuple(args[5]))
         return raise_type_error("prepare takes a handle, the tuple of the pinned state, three tuples of tensors, the "
@@ -1537,20 +1560,39 @@ static PyObject* prepare(PyObject* /*module*/, PyObject* const* args, Py_ssize_t
                            : crucible::vessel::replay::ForwardDraws::none);
     if (status.handle_status != CRUCIBLE_HANDLE_LIVE || status.outcome != CRUCIBLE_REPLAY_DONE)
         return refused_prepare_of(plan, status);
-    Py_INCREF(pinned.tuple);
-    (*plan_pins.get())[name.place.raw()] = std::move(pinned);
     state.parameter_arguments[name.place.raw()] = parameters_of(call.size(), [items = args[4]](std::size_t position) {
         return item_of(items, ::fixy::narrow<Py_ssize_t>(position).expect("a position of one call"));
     });
-    add_watches(args[1], name.place);
-    if (!watch_pinned(args[1])) {
-        Py_DECREF(plan);
-        return nullptr;
-    }
+    if (start_watch(plan, args[1], std::move(pinned)) == nullptr) return nullptr;
     PyObject* const types = part_of(args[1], PinnedPart::types);
     if (has_item(types, is_silent_type))
         return refused_prepare_of(plan, silent_type_status(place_of_item(types, is_silent_type)));
     return prepare_result(status, plan);
+}
+
+// Drops a plan object and gives None.
+static PyObject* none_after(PyObject* plan) {
+    Py_DECREF(plan);
+    return Py_NewRef(Py_None);
+}
+
+// A plan object with no op that watches a state, or None when no place is free or a type of
+// the state is silent.  Null with a Python error when a watch fails.
+static PyObject* watch_of(CrucibleHandle handle, PyObject* tuple, PinnedState pinned) {
+    PyObject* const plan = plan_type.tp_alloc(&plan_type, 0);
+    if (plan == nullptr) return nullptr;
+    CRUCIBLE_LET_ELSE(name, open_place(handle), none_after(plan));
+    set_name(plan, name);
+    if (start_watch(plan, tuple, std::move(pinned)) == nullptr) return nullptr;
+    return has_item(part_of(tuple, PinnedPart::types), is_silent_type) ? none_after(plan) : plan;
+}
+
+// holds(plan) -> bool.  Linear in the references of the state.
+static PyObject* holds(PyObject* /*module*/, PyObject* plan) {
+    if (!Py_IS_TYPE(plan, &plan_type)) return raise_type_error("holds takes the plan of a keep or of a prepare");
+    return PyBool_FromLong(
+        plan_table.is_current(name_of(plan)) && holds_references((*plan_pins.get())[name_of(plan).place.raw()]) ? 1
+                                                                                                                : 0);
 }
 
 // The run of one replay on a plan.  It owns a reference of the plan object, so
@@ -1731,6 +1773,19 @@ static PyObject* scan(PyObject* /*module*/, PyObject* const* args, Py_ssize_t na
         });
 }
 
+// keep(handle, pinned) -> Plan | None.  Linear in the state and in the rows of all plans.
+static PyObject* keep(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
+    return call_with_two(args, nargs, "keep takes a handle and the tuple of the pinned state",
+                         [](PyObject* number, PyObject* tuple) -> PyObject* {
+                             CRUCIBLE_LET_ELSE(handle, handle_of(number), nullptr);
+                             if (!is_pinned_state(tuple)) return nullptr;
+                             PinnedState pinned = pinned_state_of(tuple);
+                             return !holds_right_types(pinned) ? nullptr
+                                  : holds_references(pinned)   ? watch_of(handle, tuple, std::move(pinned))
+                                                               : Py_NewRef(Py_None);
+                         });
+}
+
 // drop(plan | None) -> None.  None gives the name of no plan.
 static PyObject* drop(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
     if (nargs != 1 || (!Py_IS_TYPE(args[0], &plan_type) && args[0] != Py_None))
@@ -1836,7 +1891,7 @@ static void free_module(void* /*module*/) {
 
 // The methods of the module.  _PyCFunction_CAST of CPython gives a fast-call
 // function the type of the slot of a method.
-CRUCIBLE_PROCESS_WIDE inline std::array<PyMethodDef, 20> methods{{
+CRUCIBLE_PROCESS_WIDE inline std::array<PyMethodDef, 22> methods{{
     {"prepare", _PyCFunction_CAST(prepare), METH_FASTCALL,
      "Build the plan of the active region, and watch the pinned dicts."},
     {"replay", _PyCFunction_CAST(replay), METH_FASTCALL,
@@ -1857,6 +1912,9 @@ CRUCIBLE_PROCESS_WIDE inline std::array<PyMethodDef, 20> methods{{
      "The content hash of the region that the next forward of a wrapped module replays, or 0."},
     {"scan", _PyCFunction_CAST(scan), METH_FASTCALL,
      "The first op of that region which a replay refuses, in the form of the result of a prepare."},
+    {"keep", _PyCFunction_CAST(keep), METH_FASTCALL,
+     "Watch a pinned state with a plan that answers no call, or give None."},
+    {"holds", holds, METH_O, "Whether the pinned state of a plan is still the one of its start."},
     {"drop", _PyCFunction_CAST(drop), METH_FASTCALL, "End a plan and its watch now."},
     {"counts", _PyCFunction_CAST(counts), METH_FASTCALL, "The counts of the watched writes and of the stale calls."},
     {"arm", arm, METH_O, "Watch the outputs of a Vigil across one eager forward."},

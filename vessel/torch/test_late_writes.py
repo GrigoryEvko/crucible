@@ -301,6 +301,8 @@ class Sub(Base):
 # A class with 900 functions, and one of them.
 MANY_FUNCTIONS = ("class Kind:\n    pass\nfor place in range(900): setattr(Kind, f'step{place}', lambda self: 1.0)\n"
                   "read = Kind.step3")
+# The same with a tuple of the functions, which a walk follows also when none of them ran.
+HELD_FUNCTIONS = f"{MANY_FUNCTIONS}\nSTEPS = tuple(vars(Kind)[f'step{{place}}'] for place in range(900))"
 # A model with many ops that reads the name of that function.
 DEEP = ("\nclass Deep(BareNet):\n    def forward(self, source):\n"
         "        for _ in range(16): source = torch.tanh(source @ self.weight)\n"
@@ -1101,6 +1103,10 @@ CASES: dict[str, Case] = {
     "annotations of a function": Case(
         "def helper(rate: 2.0 = 1.0): return rate\nhelper.__annotations__", "float(helper.__annotations__['rate']) * helper()",
         "helper.__annotations__.update(rate=5.0)"),
+    # The walk reaches the function before the code that asks for its annotations.
+    "annotations that another function reads": Case(
+        "def helper(rate: 2.0): return rate\ndef pick(): return helper.__annotations__['rate']", "pick() if helper else 1.0",
+        "helper.__annotations__.update(rate=5.0)"),
     "annotations of a class": Case("class Kind:\n    rate: 2.0\nKind.__annotations__", "float(Kind.__annotations__['rate'])",
                                    "Kind.__annotations__.update(rate=5.0)"),
     "annotations beside keyword defaults": Case(
@@ -1221,9 +1227,9 @@ CASES: dict[str, Case] = {
         "@functools.lru_cache\ndef recall(_key):\n    return config.scale\nrecall(0)\nconfig.scale = 5.0", "recall(0)",
         "recall.cache_clear()"),
     "silent name of one of many functions": Case(
-        MANY_FUNCTIONS, "2.0 if read.__name__ == '<lambda>' and Kind else 3.0", "setattr(read, '__na' + 'me__', 'x')", has_plan=False),
+        HELD_FUNCTIONS, "2.0 if read.__name__ == '<lambda>' and STEPS else 3.0", "setattr(read, '__na' + 'me__', 'x')", has_plan=False),
     "silent name of one of many functions beside many ops": Case(
-        MANY_FUNCTIONS + DEEP, "None", "setattr(read, '__na' + 'me__', 'x')", "Deep()"),
+        HELD_FUNCTIONS + DEEP.replace("Kind", "STEPS"), "None", "setattr(read, '__na' + 'me__', 'x')", "Deep()"),
     # Such a model gets a walk of the code that ran, and a function that did not run and that nothing reads has no name there.
     "silent name of one of too many functions": Case(
         MANY_FUNCTIONS.replace("900", "4200") + DEEP, "None", "setattr(read, '__na' + 'me__', 'x')", "Deep()"),

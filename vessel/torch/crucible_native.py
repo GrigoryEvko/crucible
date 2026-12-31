@@ -65,8 +65,8 @@ import torch
 from torch.optim.optimizer import register_optimizer_step_post_hook
 
 from call_form import MOST_FORMS, CallForm, CallForms
-from replay_pins import (ForwardTrace, NameRecorder, Refusal, RefusalReach, ReplayPins, StateLog, is_error_of_session,
-                         place_of, place_of_name)
+from replay_pins import (STEPS_BESIDE_TRACE, STEPS_OF_CALL, ForwardTrace, LargeWalkError, NameRecorder, Refusal, RefusalReach,
+                         ReplayPins, StateLog, Told, is_error_of_session, place_of, place_of_name, touches)
 from result_form import NoFormError, ResultForm, read_result
 from tensor_names import known_functions, silent_names
 
@@ -1160,6 +1160,62 @@ class RegionInputs:
             known.add(call_input)
 
 
+class KeptWalk:
+    """The walk of the last try of a plan, for the next try of the same model (ReplayPins.go_on).
+
+    A walk reads the Python state of a model, which takes some 60 ms for a model of a library such as transformers.  A try
+    that gives no plan tells what more to read, and a walk with many steps takes more than one call.  So the walk lives on up
+    to the next try.  A plan of the replay module that answers no call watches all that the walk read
+    (ReplayPins.walked_state), and a write of it ends the walk.
+
+    A model whose state changes between its calls would lose each walk before its end.  So after the first loss, each walk
+    of the model runs to its end in one call.
+
+    The model holds the walk through its forward, and the walk holds the model.  The garbage collector sees this cycle, also
+    through the plan.
+
+    Attributes:
+        is_split: True when the last call left a part of its walk or its trace for the next call
+        most: The most steps of a walk in one call, or None for no bound
+    """
+
+    __slots__ = ("is_split", "most", "_pins", "_watch")
+
+    def __init__(self) -> None:
+        """Start with no walk."""
+        self.is_split = False
+        self.most: int | None = STEPS_OF_CALL
+        self._pins: ReplayPins | None = None
+        self._watch: Any = None
+
+    def put(self, pins: ReplayPins, state_log: StateLog, module: Any, handle: int, is_split: bool = False) -> None:
+        """Keep the walk of pins, when nothing wrote what it read since the start of the log of this try.  The watch starts
+        before the end of the log, so no write is without one of the two."""
+        state = pins.walked_state()
+        watch = None if state is None else module.keep(handle, state)
+        has_each = state_log.end()
+        if watch is None or not has_each or touches(state_log.writes(), state):
+            self.most = None
+        else:
+            self._pins, self._watch, self.is_split = pins, watch, is_split
+
+    def take(self, module: Any, session_hooks: frozenset[int]) -> ReplayPins | None:
+        """Give the walk back when what it read is as it was, and keep none.  The caller opened the log of its try before,
+        and the log hears each object of the walk after the end of the watch too (unwatch_later of replay_module.cpp)."""
+        pins, watch = self._pins, self._watch
+        self.clear()
+        if watch is None:
+            return None
+        if pins.session_hooks == session_hooks and module.holds(watch):
+            return pins
+        self.most = None
+        return None
+
+    def clear(self) -> None:
+        """Keep no walk, and end its watch."""
+        self._pins, self._watch, self.is_split = None, None, False
+
+
 class InputRecord:
     """What the calls with one input showed (InputHistory).
 
@@ -1222,6 +1278,10 @@ class InputRecord:
         if self._tried > 0:
             self.refuse()
         return False
+
+    def note_split(self) -> None:
+        """Take a call that walked a part of the state alone (KeptWalk) out of the count of the try."""
+        self._tried = max(self._tried - 1, 0)
 
     def note_row_of_one(self) -> None:
         """Count a recorded call that came alone between two calls with one other input."""
@@ -1414,6 +1474,12 @@ class InputHistory:
         self._refused_inputs += is_first
         return is_first and self._refused_inputs <= MOST_REFUSED_INPUTS
 
+    def note_split(self, call_input: int) -> None:
+        """Let the try of a refused input take one more call, after one that walked a part of the state alone."""
+        record = self._records.get(call_input)
+        if record is not None:
+            record.note_split()
+
     def note_answered(self) -> None:
         """Keep the model for good, after a plan that answered calls."""
         self._has_answered = True
@@ -1499,6 +1565,7 @@ class SessionForward:
         is_of_form: True for the entry of the replay of a form (CallForm), which never stands in the model
         history: The inputs that a replay refused, and the ones that come alone
         pace: The calls that try to get a plan
+        kept_walk: The walk of the last of these calls
     """
 
     # Each class with a session forward on a model of it: the count of these
@@ -1525,7 +1592,7 @@ class SessionForward:
         self._forget: Any = None
         self._end_use: Callable[[], Any] = lambda: None
         self.is_of_form = False
-        self.history, self.pace = InputHistory(), VerifyPace()
+        self.history, self.pace, self.kept_walk = InputHistory(), VerifyPace(), KeptWalk()
 
     def leave_out(self, calls: int) -> None:
         """Take calls that the replay does not see (CallForms.note_unanswered) from the wait up to its next try.
@@ -4362,7 +4429,7 @@ class CrucibleNative:
         reasons = EagerReasons(type(model).__name__, self.replay_refusals)
         pauses = None if forms is None else forms.pauses
         running = [None] if forms is None else forms.running
-        history, pace = entry.history, entry.pace
+        history, pace, kept_walk = entry.history, entry.pace, entry.kept_walk
         # The region of the last plan.
         plan_region = [0]
         # The pace of the calls after a trace that missed a name, for each region together.
@@ -4672,10 +4739,24 @@ class CrucibleNative:
             return results[0] if results else run_eagerly(*args)
 
         def walk_pins(state_log: StateLog, session_hooks: frozenset[int]) -> ReplayPins:
-            """Walk the state of the model for the pins of a plan.  The log hears each write from here on."""
+            """Walk the state of the model for the pins of a plan, or go on with the walk of the last try.  The log hears
+            each write from here on."""
             state_log.begin()
-            return ReplayPins(model, session_hooks, frozenset(learned), needs_namespaces[0], known_codes[0],
-                              dict(state_readers), constants, state_log.listen)
+            told = Told(frozenset(learned), needs_namespaces[0], known_codes[0], dict(state_readers))
+            pins = kept_walk.take(module, session_hooks)
+            if pins is not None:
+                try:
+                    pins.go_on(told, state_log.listen, kept_walk.most)
+                    return pins
+                except LargeWalkError:
+                    # The first forward of a new walk tells the code that it runs.
+                    pass
+            return ReplayPins(model, session_hooks, told, constants, state_log.listen, kept_walk.most)
+
+        def keep_walk(pins: ReplayPins, state_log: StateLog, result: Any) -> Any:
+            """Keep the walk of a try with no plan for the next one (KeptWalk), and give the result of the call."""
+            kept_walk.put(pins, state_log, module, self._handle)
+            return result
 
         def verify_traced(state_log: StateLog, run: Callable[..., Any], *args: Any) -> Any:
             """Run the forward with run, and prepare a plan when the forward is one iteration of the region.
@@ -4707,6 +4788,11 @@ class CrucibleNative:
 
             After some verifies in a row that gave no gain, a call can run
             with no verify (VerifyPace).
+
+            A walk with many steps takes some calls, whose forward runs with no
+            trace.  A try that tells the walk what more to read keeps it for the
+            next one (KeptWalk).  The first try of a model with much code only
+            finds the code that its forward runs.
             """
             if since_prepare[0] > follow.first + 1:
                 reasons.note_answered()
@@ -4730,7 +4816,7 @@ class CrucibleNative:
                 return result
             # A try of a refused input has a pace of its own.
             if not history.is_refused(call_input):
-                if region != 0 and can_run and not pace.should_verify(region):
+                if region != 0 and can_run and not kept_walk.is_split and not pace.should_verify(region):
                     return run(*args)
                 if has_missed[0] and not pace_of_misses.should_verify(0):
                     return run(*args)
@@ -4743,14 +4829,22 @@ class CrucibleNative:
             if pins is not None and not module.has_plain_classes(*pins.bound):
                 reasons.note("subclass")
                 return run(*args)
+            if pins is not None and kept_walk.most is not None and (not pins.is_whole or pins.steps > STEPS_BESIDE_TRACE):
+                # The trace and the rest of the walk come in the next calls, so no call takes the time of both.
+                kept_walk.put(pins, state_log, module, self._handle, is_split=True)
+                history.note_split(call_input)
+                return run(*args)
             is_known_argument = pins is not None and pins.holds_any(args)
             if is_known_argument and has_traced_known[0]:
                 reasons.note("known argument")
                 return run(*args)
             if pins is not None:
                 region_inputs.note_trace(call_input)
+            # The first try of a model with much code only finds the code that the forward runs.
+            finds_code = pins is not None and pins.ran is not None and known_codes[0] is None
             trace = ForwardTrace(lambda: vessel.status(self._handle).replay_cursor, module,
-                                 {} if pins is None else pins.held_tensors, args, dispatch.generation_at)
+                                 {} if pins is None else pins.held_tensors, args, dispatch.generation_at,
+                                 keeps_code_alone=finds_code)
             asked: frozenset[str] = frozenset()
             asked_of_tensors: frozenset[str] = frozenset()
             has_drawn = True
@@ -4813,25 +4907,25 @@ class CrucibleNative:
                 return result
             if not is_iteration_of(region, before, after):
                 reasons.note(reason_of_recording(after) or "other ops")
-                return result
+                return keep_walk(pins, state_log, result)
             region_inputs.note_iteration(region, call_input)
             if ReplayPins.has_foreign_hooks(model, session_hooks):
                 reasons.note("hooks")
                 return result
-            known_codes[0] = pins.ran
-            unknown = pins.unknown_codes(trace)
-            if unknown:
-                known_codes[0] |= unknown
-                reasons.note("unknown code")
-                return result
-            unknown_readers = pins.unknown_state_readers(trace)
-            if unknown_readers:
-                state_readers.update(unknown_readers)
-                reasons.note("state of a library")
-                return result
+            # The walk goes on with all that this forward told, so the next try most often needs no other one.
+            misses_names = recorder is None and pins.misses_names(trace)
+            misses_namespaces = pins.misses_namespaces(trace, asked)
+            needs_recorder[0] = needs_recorder[0] or misses_names
+            needs_namespaces[0] = needs_namespaces[0] or misses_namespaces
+            unknown, unknown_readers = pins.unknown_codes(trace), pins.unknown_state_readers(trace)
+            known_codes[0] = None if pins.ran is None else pins.ran | unknown
+            state_readers.update(unknown_readers)
+            if finds_code or unknown or unknown_readers:
+                reasons.note("unknown code" if finds_code or unknown else "state of a library")
+                return keep_walk(pins, state_log, result)
             if not pins.learn(asked):
                 reasons.note("getattr")
-                return result
+                return keep_walk(pins, state_log, result)
             refusal = pins.refusal_of(trace, after.active_num_ops, asked, asked_of_tensors, args)
             if refusal is not None:
                 refuse(refusal, args)
@@ -4839,13 +4933,9 @@ class CrucibleNative:
             if trace.missed_names:
                 reasons.note("missed names")
                 return result
-            misses_names = recorder is None and pins.misses_names(trace)
-            misses_namespaces = pins.misses_namespaces(trace, asked)
             if misses_names or misses_namespaces:
-                needs_recorder[0] = needs_recorder[0] or misses_names
-                needs_namespaces[0] = needs_namespaces[0] or misses_namespaces
                 reasons.note("getattr")
-                return result
+                return keep_walk(pins, state_log, result)
             if is_known_argument:
                 has_traced_known[0] = True
                 reasons.note("known argument")
@@ -4884,8 +4974,10 @@ class CrucibleNative:
                     refuse(Refusal(f"the process holds 256 plans of other wrapped models, {MODELS_ARE_FULL}",
                                    "enable_region_replay", RefusalReach.MODEL), args)
                 else:
-                    # A dropped model holds its plan up to the next collection.
+                    # A dropped model holds its plan up to the next collection, and a kept walk has a place too.
                     has_collected[0] = True
+                    for other in self._live_forwards():
+                        other.kept_walk.clear()
                     gc.collect()
             elif outcome.name in EAGER_REASONS:
                 reasons.note(outcome.name)
@@ -4898,6 +4990,7 @@ class CrucibleNative:
                         "tensor with no error for at most %d calls, until a sampled follow finds it "
                         "(enable_region_replay)", type(model).__name__, follow.every - 1)
                 pins.plan, pins.form, pins.build = prepared.plan, form, form.compile_builder()
+                pins.end_walk()
                 planned[0] = pins
                 plan_region[0] = region
                 planned_region[0] = after.active_content_hash
@@ -5202,9 +5295,10 @@ class CrucibleNative:
         return cells[-1] if cells else [None]
 
     def _drop_session_forward(self, entry: SessionForward) -> None:
-        """Give the model of entry its forward back, and end the plan of entry when it has one."""
+        """Give the model of entry its forward back, and end the plan and the walk of entry when it has one."""
         entry.has_ended[0] = True
         entry.remove()
+        entry.kept_walk.clear()
         if entry.planned is not None and entry.planned[0] is not None:
             plan = entry.planned[0].plan
             entry.planned[0] = None

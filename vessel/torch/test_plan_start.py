@@ -869,7 +869,7 @@ def judge_memory() -> list[str]:
     problems = []
     layer = nn.TransformerEncoderLayer(WIDTH, 2, WIDTH, batch_first=True)
     model = nn.Sequential(nn.TransformerEncoder(layer, 4, enable_nested_tensor=False), Gate("")).eval()
-    walk = functools.partial(ReplayPins, model, frozenset(), frozenset(), False, None, {}, ())
+    walk = functools.partial(ReplayPins, model, frozenset())
     # The first walk fills the tables of the process.
     run_uncollected(walk)
     gc.collect()

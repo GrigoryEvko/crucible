@@ -139,12 +139,12 @@ CASES = {
 @contextmanager
 def each_model_by_ran_code() -> Iterator[None]:
     """Give each model a walk of the code that its forwards ran."""
-    kept = replay_pins._MOST_VALUES, replay_pins._MOST_FUNCTIONS
-    replay_pins._MOST_VALUES = replay_pins._MOST_FUNCTIONS = -1
+    kept = replay_pins._MOST_STEPS_OF_ALL_CODE
+    replay_pins._MOST_STEPS_OF_ALL_CODE = -1
     try:
         yield
     finally:
-        replay_pins._MOST_VALUES, replay_pins._MOST_FUNCTIONS = kept
+        replay_pins._MOST_STEPS_OF_ALL_CODE = kept
 
 
 def judge_ran(name: str) -> list[str]:

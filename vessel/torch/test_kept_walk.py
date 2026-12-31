@@ -1,0 +1,479 @@
+#!/usr/bin/env python3
+"""The walk of the pins lives on between the tries of a plan, and no plan comes of a state that changed there.
+
+A try that gives no plan keeps its walk for the next one, and a walk with many steps takes
+more than one call (KeptWalk of crucible_native.py).  Each case but the last three gives a
+walk few steps for one call, so a small model has the tries of a large one.
+
+    same        a walk in many parts that learns in some forwards what the program reads finds
+                what one new walk with the same knowledge finds, for a part of the programs of
+                test_late_writes.py
+    writes      a write at any point from the first try to the plan, by an attribute, a dict,
+                a class, a global, a default, a cell or a slot, leaves no plan with the former
+                object: a later change of the new one shows in the next call
+    lost        a program that writes the state after each call loses each walk, and it gets a
+                plan as soon as it stops
+    refused     the calls that walk a part of the state take no call from the try of a refused
+                input, so a long walk brings the plan in one try
+    steps      no call walks more steps than its bound, and a call with a trace walks few
+    ends        the kept walk of a model ends with the model, with its wrap and with the
+                session, and the process then holds no plan and no watch of it
+    places      a process whose places are all taken keeps no walk, and it goes on
+    module      keep and holds of the replay module: a write, another content of a cell and a
+                name that does not count, and what the two refuse
+
+Usage:
+    python test_kept_walk.py [CASE ...]
+
+Exit 0 when each case passes, 1 otherwise.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import gc
+import sys
+import time
+import types
+import weakref
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from typing import Any, NamedTuple
+from unittest import mock
+
+import torch
+from torch import nn
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import crucible_native
+import replay_pins
+import test_late_writes
+from case_runner import run_cases, wait_for_regions
+from crucible_native import CrucibleNative, KeptWalk, ReplayOutcome, ReplayPins
+from replay_pins import Told
+from test_plan_start import HELD_KINDS, WARM_CALLS, WIDTH, Config, make_held
+
+# The steps of one call in these cases.  A step of the walk can count more, so the parts differ in their size.
+FEW_STEPS = 6
+# One program of so many of test_late_writes.py gives a case of "same".
+PROGRAMS_OF_ONE = 12
+# The points of the tries of one model where a case writes.
+POINTS = 40
+# The calls that give a model of these cases its plan.
+MOST_CALLS = 120
+
+
+@contextlib.contextmanager
+def walk_in_parts(steps: int = FEW_STEPS) -> Iterator[None]:
+    """Give each model a walk of the code that ran, with few steps for one call."""
+    with mock.patch.object(replay_pins, "_MOST_STEPS_OF_ALL_CODE", -1), mock.patch.object(
+            crucible_native, "STEPS_OF_CALL", steps), mock.patch.object(crucible_native, "STEPS_BESIDE_TRACE", steps):
+        yield
+
+
+def facts_of(walk: Any) -> dict[str, Any]:
+    """What a walk found, with no order and with no place, which name the way that the walk took first."""
+    return {
+        "dicts": set(walk.dicts), "types": set(walk.types), "functions": set(walk.functions), "codes": walk.codes,
+        "names": walk.names, "namespaces": walk.namespaces, "libraries": set(walk.libraries), "tensors": set(walk.tensors),
+        "globals": {key: frozenset(names) for key, (_, names) in walk.globals.items()},
+        "objects": {key: (id(pin.cls), id(pin.namespace)) for key, pin in walk.objects.items()},
+        "cells": {(id(cell), id(content)) for _, cell, content in (*walk.cells, *walk.library_cells)},
+        "lists": {key: frozenset(held.readers) for key, held in walk.lists.items()},
+        "slots": {key: frozenset(held.readers) for key, held in walk.slots.items()},
+        "memos": set(walk.memos), "loggers": set(walk.loggers), "unwatched": {state.reader for state in walk.unwatched},
+        "readers": walk.readers, "getters": set(walk.getters),
+        "flags": (walk.has_space, walk.computes_names, walk.has_whole_read, walk.reads_namespaces, walk.has_empty_cell)}
+
+
+def judge_same_walk(name: str) -> tuple[list[str], int]:
+    """Run a program up to its plan or its refusal, and compare the last walk with a new one of the same knowledge.
+
+    Returns:
+        The problems, and the most calls that one walk took
+    """
+    space = test_late_writes.make_space(test_late_writes.CASES[name])
+    model, problems, calls = space["model"], [], [0]
+    judge, take_steps = ReplayPins.refusal_of, ReplayPins._take_steps
+    told: dict[int, Told] = {}
+
+    def take(pins: ReplayPins, known: Told, most: int | None) -> None:
+        """Keep what a walk knows, and count its calls."""
+        calls[0] = calls[0] + 1 if id(pins) in told else 1
+        told[id(pins)] = known
+        take_steps(pins, known, most)
+
+    def compare(pins: ReplayPins, *args: Any) -> Any:
+        """Walk again in one part, and compare what the two found, before the judge of the forward."""
+        most = calls[0]
+        again = ReplayPins(model, pins.session_hooks, told[id(pins)])
+        calls[0] = most
+        ours, others = facts_of(pins._walk), facts_of(again._walk)
+        problems.extend(f"{name}: the {field} of a walk in {most} calls are other ones than those of one walk: "
+                        f"{len(ours[field]) if hasattr(ours[field], '__len__') else ours[field]} and "
+                        f"{len(others[field]) if hasattr(others[field], '__len__') else others[field]}"
+                        for field in ours if ours[field] != others[field])
+        found.append(most)
+        return judge(pins, *args)
+
+    found: list[int] = []
+    with walk_in_parts(), mock.patch.object(ReplayPins, "_take_steps", take), mock.patch.object(
+            ReplayPins, "refusal_of", compare), CrucibleNative() as ctx, torch.no_grad():
+        ctx.enable_region_replay(model)
+        for _ in range(MOST_CALLS):
+            model(torch.rand(4, test_late_writes.WIDTH))
+            ctx.flush()
+            if found:
+                break
+    # The undo of a program takes its change back.
+    space["change"]()
+    space["undo"]()
+    return problems, max(found, default=0)
+
+
+def judge_same() -> list[str]:
+    """Compare the walks of some programs (judge_same_walk)."""
+    names = list(test_late_writes.CASES)[::PROGRAMS_OF_ONE]
+    results = [judge_same_walk(name) for name in names]
+    problems = [problem for found, _ in results for problem in found]
+    in_parts = sum(calls > 2 for _, calls in results)
+    if in_parts < len(names) // 2:
+        problems.append(f"the walks of {in_parts} of {len(names)} programs take more than two calls")
+    return problems
+
+
+class Followed(NamedTuple):
+    """What the calls of a model gave: the function starts and the tries up to its plan, the replays after them, whether the
+    call after the change gives the new number, and the text of the last refusal, or None."""
+
+    starts: int
+    tries: int
+    replays: int
+    is_right: bool
+    refusal: str | None
+
+
+def follow_with_write(kind: str, point: int | None = None, after: int | None = None) -> Followed:
+    """Give a model its plan in many calls, and give the name an equal new object at one function start from the first try
+    on, or after one try.  Then change the number of the new object.
+
+    Args:
+        kind: The name (make_held)
+        point: The number of the function start, or None for no such write
+        after: The number of the try before the write, or None for no such write
+    """
+    (model, get, put), source = make_held(kind), torch.randn(4, WIDTH)
+    put(Config(2.0))
+    monitoring, starts = sys.monitoring, [0]
+    tool, events = monitoring.OPTIMIZER_ID, monitoring.events
+
+    def note_start(_code: Any, _offset: int) -> None:
+        """Count a start, and write at the wanted one."""
+        starts[0] += 1
+        if starts[0] == point:
+            put(Config(2.0))
+
+    with walk_in_parts(), CrucibleNative() as ctx, torch.no_grad():
+        ctx.enable_region_replay(model)
+        for _ in range(2):
+            model(source)
+            ctx.flush()
+        wait_for_regions(ctx, 1)
+        monitoring.use_tool_id(tool, "writes in some tries")
+        try:
+            monitoring.register_callback(tool, events.PY_START, note_start)
+            for call in range(MOST_CALLS):
+                monitoring.set_events(tool, events.PY_START)
+                model(source)
+                monitoring.set_events(tool, 0)
+                if call == after:
+                    put(Config(2.0))
+                if ctx.prepare_outcomes[ReplayOutcome.DONE] > 0:
+                    break
+        finally:
+            monitoring.free_tool_id(tool)
+        for _ in range(WARM_CALLS):
+            model(source)
+            ctx.flush()
+        replays = ctx.replay_outcomes[ReplayOutcome.DONE]
+        get().scale = 7.0
+        result = model(source)
+        with ctx.unrecorded():
+            is_right = torch.equal(result, torch.relu(model.lin(source)) * 7.0)
+    return Followed(starts[0], call + 1, replays, is_right, ctx.replay_refusal)
+
+
+def judge_writes() -> list[str]:
+    """Write at many points of the tries of a model and after each of them (follow_with_write).  A write inside of the
+    forward refuses its input for some calls, and one between two calls refuses nothing."""
+    problems = []
+    for kind in HELD_KINDS:
+        # The first try of a process fills tables, so the second one tells the counts.
+        follow_with_write(kind)
+        alone = follow_with_write(kind)
+        if alone.tries < 4 or not alone.replays or not alone.is_right:
+            problems.append(f"{kind}: with no write: {alone}")
+        points = sorted({*range(1, alone.starts, max(1, alone.starts // POINTS)), alone.starts - 1})
+        inside = {point: follow_with_write(kind, point=point) for point in points}
+        between = {after: follow_with_write(kind, after=after) for after in range(alone.tries)}
+        for name, found in (("at the start", inside), ("after the try", between)):
+            problems += [f"{kind}: a write {name} {place}: {followed}" for place, followed in found.items()
+                         if not followed.replays or not followed.is_right or (followed.refusal and found is between)]
+    return problems
+
+
+def judge_lost() -> list[str]:
+    """Write the state of a model after each of its first calls, and count the tries that lose their walk."""
+    (model, _, put), source = make_held("attribute"), torch.randn(4, WIDTH)
+    lost, take = [], KeptWalk.take
+
+    def note_loss(kept: KeptWalk, *args: Any) -> Any:
+        """Keep whether a try found a walk that a write ended."""
+        had = kept._watch is not None
+        pins = take(kept, *args)
+        lost.append(had and pins is None)
+        return pins
+
+    problems = []
+    with walk_in_parts(), mock.patch.object(KeptWalk, "take", note_loss), CrucibleNative() as ctx, torch.no_grad():
+        ctx.enable_region_replay(model)
+        for _ in range(12):
+            model(source)
+            ctx.flush()
+            put(Config(2.0))
+        if not any(lost) or ctx.replay_outcomes[ReplayOutcome.DONE] != 0:
+            problems.append(f"{sum(lost)} of {len(lost)} tries lose their walk, and "
+                            f"{ctx.replay_outcomes[ReplayOutcome.DONE]} calls replay between the writes")
+        for _ in range(WARM_CALLS):
+            model(source)
+            ctx.flush()
+        if ctx.replay_outcomes[ReplayOutcome.DONE] == 0:
+            problems.append(f"no call replays after the last write: {dict(ctx.replay_refusals)}, {ctx.replay_refusal}")
+    return problems
+
+
+def wrap(inner: Callable[[Config], float]) -> Callable[[Config], float]:
+    """A function that calls another one."""
+    return lambda config: inner(config)
+
+
+class Timed(nn.Module):
+    """A layer that reads a number through some functions, and that asks for the time while told so."""
+
+    def __init__(self) -> None:
+        """Make the layer and the functions."""
+        super().__init__()
+        self.lin, self.is_timed, self.config = nn.Linear(WIDTH, WIDTH), True, Config(2.0)
+        self.read: Callable[[Config], float] = lambda config: config.scale
+        for _ in range(12):
+            self.read = wrap(self.read)
+
+    def forward(self, source: torch.Tensor) -> torch.Tensor:
+        """The layer, times the number."""
+        if self.is_timed and time.perf_counter_ns() == 0:
+            return source
+        return torch.relu(self.lin(source)) * self.read(self.config)
+
+
+def judge_refused() -> list[str]:
+    """Take away the cause of a refusal, and count the calls up to the plan of a walk with more parts than a try of a
+    refused input has calls."""
+    problems, model, source, parts = [], Timed().eval(), torch.randn(4, WIDTH), []
+    put = KeptWalk.put
+
+    def note_part(kept: KeptWalk, *args: Any, is_split: bool = False) -> None:
+        """Keep that a call walked a part alone."""
+        parts.append(is_split)
+        put(kept, *args, is_split=is_split)
+
+    with walk_in_parts(2), mock.patch.object(KeptWalk, "put", note_part), CrucibleNative() as ctx, torch.no_grad():
+        ctx.enable_region_replay(model)
+        for _ in range(MOST_CALLS):
+            model(source)
+            ctx.flush()
+            if ctx.replay_refusal is not None:
+                break
+        model.is_timed = False
+        parts.clear()
+        for calls in range(MOST_CALLS):
+            if ctx.prepare_outcomes[ReplayOutcome.DONE] > 0:
+                break
+            model(source)
+            wait_for_regions(ctx, 1)
+        if sum(parts) <= crucible_native.TRY_CALLS or calls > sum(parts) + 8:
+            problems.append(f"the plan comes {calls} calls after the cause of the refusal went away, with a walk in "
+                            f"{sum(parts)} parts: {ctx.replay_refusal}")
+    return problems
+
+
+def judge_steps() -> list[str]:
+    """Count the steps of the walk in each call of a model, and look which calls run a trace."""
+    problems, rows, take_steps, enter = [], [], ReplayPins._take_steps, crucible_native.ForwardTrace.__enter__
+
+    def note_steps(pins: ReplayPins, told: Told, most: int | None) -> None:
+        """Keep the bound and the steps of a call."""
+        take_steps(pins, told, most)
+        rows.append([most, pins.steps, False])
+
+    def note_trace(trace: Any) -> Any:
+        """Keep that the call of the last walk runs a trace."""
+        rows[-1][2] = True
+        return enter(trace)
+
+    (model, *_), source, bound = make_held("dict"), torch.randn(4, WIDTH), 8
+    with walk_in_parts(bound), mock.patch.object(ReplayPins, "_take_steps", note_steps), mock.patch.object(
+            crucible_native.ForwardTrace, "__enter__", note_trace), CrucibleNative() as ctx, torch.no_grad():
+        ctx.enable_region_replay(model)
+        for _ in range(WARM_CALLS):
+            model(source)
+            ctx.flush()
+        if ctx.replay_outcomes[ReplayOutcome.DONE] == 0:
+            problems.append(f"no call replays: {dict(ctx.replay_refusals)}, {ctx.replay_refusal}")
+    # The last function of a call, with the values that it reads, can take some steps past the bound.
+    over = [row for row in rows if row[0] != bound or row[1] > bound + 24 or (row[2] and row[1] > bound)]
+    if over or not any(steps >= bound and not has_trace for _, steps, has_trace in rows):
+        problems.append(f"the calls walk {rows}, each with the bound, the steps and whether it runs a trace")
+    return problems
+
+
+def judge_ends() -> list[str]:
+    """End a model, its wrap and its session while a walk of it waits for the next try."""
+    problems = []
+    for way in ("model", "wrap", "session"):
+        (model, get, _), source = make_held("attribute"), torch.randn(4, WIDTH)
+        with walk_in_parts(), torch.no_grad(), contextlib.ExitStack() as stack:
+            ctx = stack.enter_context(CrucibleNative())
+            ctx.enable_region_replay(model)
+            for _ in range(MOST_CALLS):
+                model(source)
+                ctx.flush()
+                if ctx.replay_counts()["plans"] > 0:
+                    break
+            module, entry = ctx._dispatch.replay_module(), ctx._live_forwards()[0]
+            had = entry.kept_walk._watch is not None and ctx.prepare_outcomes[ReplayOutcome.DONE] == 0
+            is_alive, namespace = weakref.ref(model), get().__dict__
+            # The entry holds the walk, and the walk holds the model.
+            del entry
+            if way == "wrap":
+                ctx.disable_region_replay(model)
+            elif way == "session":
+                stack.close()
+            else:
+                del model, get, _
+                gc.collect()
+            plans, log = module.counts()["plans"], []
+            module.begin_log(log)
+            namespace["late"] = 1.0
+            module.end_log(log)
+        if not had or plans or log or (way == "model" and is_alive() is not None):
+            problems.append(f"the end of the {way}: a walk waited: {had}, {plans} plans stay, the log hears {log}, and the "
+                            f"model lives: {is_alive() is not None}")
+    return problems
+
+
+def judge_places() -> list[str]:
+    """Take each place of a plan, and let a model go on with no kept walk."""
+    problems, (model, *_), source = [], make_held("attribute"), torch.randn(4, WIDTH)
+    with walk_in_parts(), CrucibleNative() as ctx, torch.no_grad():
+        module, plans = ctx._dispatch.replay_module(), []
+        empty = ((),) * 8
+        while (plan := module.keep(ctx._handle, empty)) is not None:
+            plans.append(plan)
+        ctx.enable_region_replay(model)
+        for call in range(WARM_CALLS):
+            if call == 4:
+                # The first try with the whole walk found no place for its plan.  After a second one, the model runs eagerly
+                # for the rest of the session.
+                plans.clear()
+            model(source)
+            ctx.flush()
+        if ctx.replay_outcomes[ReplayOutcome.DONE] == 0:
+            problems.append(f"no call replays after the places are free: {dict(ctx.replay_refusals)}, {ctx.replay_refusal}")
+    return problems
+
+
+def judge_module() -> list[str]:
+    """Ask keep and holds of the replay module for a small state."""
+    problems, table, names, content = [], {"one": 1}, {"one": 1, "two": 2}, [1]
+
+    class Kind:
+        """A class of the program."""
+
+    def compute() -> list[int]:
+        """The content of the cell."""
+        return content
+
+    cell, thing = compute.__closure__[0], Kind()
+
+    def state_of(**others: Any) -> tuple[Any, ...]:
+        """A state with the objects above."""
+        parts = {"dicts": (table,), "globals": ((names, frozenset({"one"})),), "types": (Kind,), "functions": (compute,),
+                 "references": (0, cell, cell.cell_contents), "objects": (thing, type(thing), thing.__dict__), "probes": (),
+                 "lists": ((content, tuple(content)),)}
+        return tuple((parts | others).values())
+
+    def write_cell() -> None:
+        """Give the cell another list."""
+        nonlocal content
+        content = [1]
+
+    changes: dict[str, tuple[Callable[[], Any], bool]] = {
+        "a write of a dict": (lambda: table.update(one=2), False),
+        "a write of a name": (lambda: names.update(one=2), False),
+        "a write of another name": (lambda: names.update(two=3), True),
+        "a write of a class": (lambda: setattr(Kind, "size", 1), False),
+        "another code of a function": (lambda: setattr(compute, "__defaults__", None), False),
+        "another content of a cell": (write_cell, False),
+        "another class of an object": (lambda: setattr(thing, "__class__", type("Other", (), {})), False),
+        "an item of a list": (lambda: content.append(2), False),
+        "nothing": (lambda: None, True)}
+    with CrucibleNative() as ctx:
+        module, handle = ctx._dispatch.replay_module(), ctx._handle
+        for name, (change, is_same) in changes.items():
+            plan = module.keep(handle, state_of())
+            before = module.holds(plan)
+            change()
+            if not before or module.holds(plan) is not is_same:
+                problems.append(f"{name}: the state holds before it: {before}, and after it: {module.holds(plan)}")
+            module.drop(plan)
+            if module.holds(plan):
+                problems.append(f"{name}: the state holds after the end of the plan")
+        if module.keep(handle, state_of(references=(0, cell, None))) is not None:
+            problems.append("a state that changed before gets a plan")
+        silent = types.new_class("Silent", (), {"metaclass": type("Meta", (type,), {"mro": lambda cls: type.mro(cls)})})
+        if module.keep(handle, state_of(types=(silent,))) is not None:
+            problems.append("a class whose changes give no event gets a plan")
+        for wrong in ((), (handle,), (handle, ()), ("one", state_of()), (handle, state_of(dicts=(1,)))):
+            with contextlib.suppress(TypeError):
+                module.keep(*wrong)
+                problems.append(f"keep takes {len(wrong)} wrong arguments")
+        with contextlib.suppress(TypeError):
+            module.holds(None)
+            problems.append("holds takes no plan")
+        gc.collect()
+        if (plans := module.counts()["plans"]) != 0:
+            problems.append(f"{plans} plans stay")
+    return problems
+
+
+CASES: dict[str, Callable[[], list[str]]] = {
+    "same": judge_same,
+    "writes": judge_writes,
+    "lost": judge_lost,
+    "refused": judge_refused,
+    "steps": judge_steps,
+    "ends": judge_ends,
+    "places": judge_places,
+    "module": judge_module,
+}
+
+
+def main(names: list[str]) -> int:
+    """Run the named cases, or each one (run_cases)."""
+    torch.set_num_threads(1)
+    return run_cases("test_kept_walk", CASES, names)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
