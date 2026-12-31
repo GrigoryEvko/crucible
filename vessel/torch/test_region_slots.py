@@ -21,6 +21,7 @@ Exit 0 when each check passes, 1 otherwise.
 
 from __future__ import annotations
 
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -32,7 +33,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import torch  # noqa: E402
 import torch.nn as nn  # noqa: E402
 
-from crucible_native import CrucibleNative, RegionSlot, TlsMode, _DispatchLib, attach  # noqa: E402
+from crucible_native import (  # noqa: E402
+    TENSOR_MEMORY_VARIABLE,
+    CrucibleNative,
+    RegionSlot,
+    TlsMode,
+    _DispatchLib,
+    attach,
+)
 from test_region_ops import (  # noqa: E402
     BATCH,
     HIDDEN,
@@ -165,6 +173,8 @@ def check_reused_address() -> list[str]:
 
 def main() -> int:
     """Run each check and report."""
+    # The address of REUSED_ELEMENTS comes back only from the malloc of the C library, so the tensors stay there.
+    os.environ.pop(TENSOR_MEMORY_VARIABLE, None)
     problems = check_mlp() + check_reused_address()
     for line in problems:
         print(f"  FAIL: {line}")

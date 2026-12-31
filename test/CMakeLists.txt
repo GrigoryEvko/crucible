@@ -6486,7 +6486,7 @@ if(NOT "${TORCH_DIR}" STREQUAL "")
   set_tests_properties(vessel_test_abi_version vessel_test_evaluation_loops vessel_test_model_plans
     vessel_test_record_gate vessel_test_record_tensor_kinds vessel_test_region_follow_0 vessel_test_region_follow_1
     vessel_test_region_follow_2 vessel_test_region_follow_3 vessel_test_region_replay vessel_test_switched_reads
-    vessel_test_watched_globals vessel_test_wrapped_models PROPERTIES PROCESSORS 16)
+    vessel_test_tensor_memory vessel_test_watched_globals vessel_test_wrapped_models PROPERTIES PROCESSORS 16)
   if(_vessel_blocker)
     message(STATUS "vessel tests: ${_vessel_blocker}, so each vessel test is registered as disabled")
   endif()

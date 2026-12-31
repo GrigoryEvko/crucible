@@ -113,7 +113,7 @@ struct RecordCase {
     uint32_t version = CRUCIBLE_CONFIGURATION_VERSION;
     uint32_t size = uint32_t{sizeof(CrucibleConfiguration)};
     uint32_t perf_reports = CRUCIBLE_PERF_REPORTS_FAILURES;
-    uint32_t pad0 = 0;
+    uint32_t tensor_memory = CRUCIBLE_TENSOR_MEMORY_OF_PYTORCH;
     uint64_t pmu_period_hardware = 0;
     ::fixy::CText host_profiles{""};
     uint32_t expected = CRUCIBLE_HANDLE_LIVE;
@@ -139,16 +139,19 @@ constexpr std::size_t kLongPathBytes = 4103;
 // The cases of the record of the configuration: each case breaks one rule of
 // the record, or keeps each rule.  long_path is the C text of a path past the
 // bound of the create.  The create refuses another version or size, a
-// reports value past EACH_STEP, a pad word that is not zero, and a path that
+// reports value past EACH_STEP, a memory value with no name, and a path that
 // is relative, holds a ".." part or passes 4096 characters.  It gives a Vigil
-// for an empty path, an absolute path, a period and each reports value.
-[[nodiscard]] ::fixy::FixedArray<RecordCase, 10> record_cases(::fixy::CText long_path) noexcept {
+// for an empty path, an absolute path, a period, each reports value and each
+// memory value.
+[[nodiscard]] ::fixy::FixedArray<RecordCase, 11> record_cases(::fixy::CText long_path) noexcept {
     constexpr uint32_t kRefusedStatus = CRUCIBLE_HANDLE_REFUSED;
-    return ::fixy::FixedArray<RecordCase, 10>{
+    return ::fixy::FixedArray<RecordCase, 11>{
         RecordCase{.version = 2, .expected = kRefusedStatus, .label = "a record of another version is refused"},
         RecordCase{.size = 40, .expected = kRefusedStatus, .label = "a record of another size is refused"},
         RecordCase{.perf_reports = 3, .expected = kRefusedStatus, .label = "a reports value past EACH_STEP is refused"},
-        RecordCase{.pad0 = 1, .expected = kRefusedStatus, .label = "a pad word that is not zero is refused"},
+        RecordCase{.tensor_memory = 2, .expected = kRefusedStatus, .label = "a memory value with no name is refused"},
+        RecordCase{.tensor_memory = CRUCIBLE_TENSOR_MEMORY_OF_CRUCIBLE,
+                   .label = "a record that asks for the tensors of Crucible gives a Vigil"},
         RecordCase{.host_profiles = ::fixy::CText{"relative/profiles"},
                    .expected = kRefusedStatus,
                    .label = "a relative path of the host profiles is refused"},
@@ -257,7 +260,7 @@ constexpr CrucibleConfiguration kDefaultConfiguration{
     .version = CRUCIBLE_CONFIGURATION_VERSION,
     .size = sizeof(CrucibleConfiguration),
     .perf_reports = CRUCIBLE_PERF_REPORTS_FAILURES,
-    .pad0 = 0,
+    .tensor_memory = CRUCIBLE_TENSOR_MEMORY_OF_PYTORCH,
     .pmu_period_hardware = 0,
     .pmu_period_dynamic = 0,
     .pmu_period_software = 0,
@@ -285,7 +288,7 @@ constexpr CrucibleConfiguration kDefaultConfiguration{
         .version = item.version,
         .size = item.size,
         .perf_reports = item.perf_reports,
-        .pad0 = item.pad0,
+        .tensor_memory = item.tensor_memory,
         .pmu_period_hardware = item.pmu_period_hardware,
         .pmu_period_dynamic = 0,
         .pmu_period_software = 0,
@@ -849,7 +852,7 @@ void test_create_takes_the_record_of_the_configuration() {
            "a create with no record of the configuration is refused");
     ::fixy::FixedText<kLongPathBytes> const path = long_path_text();
     ::fixy::CText const long_path = ::fixy::mint_c_text(path.view()).expect("the long path ends with its zero");
-    ::fixy::FixedArray<RecordCase, 10> const cases = record_cases(long_path);
+    ::fixy::FixedArray<RecordCase, 11> const cases = record_cases(long_path);
     for (RecordCase const& item : cases.view()) {
         EXPECT(is_create_as_expected(item.expected, create_of_case(item)), item.label);
     }

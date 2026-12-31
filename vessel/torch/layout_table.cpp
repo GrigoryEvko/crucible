@@ -223,6 +223,7 @@ int main() {
     write_constants<CRUCIBLE_SESSION_STEP_DONE>();
     write_constants<CRUCIBLE_CONFIGURATION_VERSION>();
     write_constants<CRUCIBLE_PERF_REPORTS_NONE>();
+    write_constants<CRUCIBLE_TENSOR_MEMORY_OF_PYTORCH>();
     write_constants<CRUCIBLE_REPLAY_DONE>();
     write_entries();
     return 0;

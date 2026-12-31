@@ -4,9 +4,11 @@
 configuration_of of crucible_native.py builds the record CrucibleConfiguration
 of vessel_api.h at each create.  The checks:
 
-    record     the record has the version and the size of its layout, a pad
-               word of zero, and the defaults with an empty environment: the
-               reports FAILURES, the period 0 of each event and no directory
+    record     the record has the version and the size of its layout, and the
+               defaults with an empty environment: the reports FAILURES, the
+               period 0 of each event, no directory, and tensors in the memory
+               of PyTorch.  Only CRUCIBLE_TENSOR_MEMORY=1 gives the memory of
+               Crucible
     reports    CRUCIBLE_PERF_VERBOSE that starts with 1 gives EACH_STEP, else
                CRUCIBLE_PERF_QUIET that starts with 1 gives NONE
     periods    a period is ASCII decimal digits of a number above zero that
@@ -37,6 +39,7 @@ from crucible_native import (  # noqa: E402
     ConfigurationLayout,
     CrucibleConfiguration,
     PerfReports,
+    TensorMemory,
     configuration_of,
     host_profiles_of,
     perf_reports_of,
@@ -55,7 +58,11 @@ def check_record(problems: list[str]) -> None:
     record = configuration_of({})
     check(problems, record.version == ConfigurationLayout.VERSION, "the record holds the version of its layout")
     check(problems, record.size == ctypes.sizeof(CrucibleConfiguration), "the record holds its size")
-    check(problems, record.pad0 == 0, "the pad word of the record is zero")
+    check(problems, record.tensor_memory == TensorMemory.OF_PYTORCH, "an empty environment keeps the memory of PyTorch")
+    for value, wanted in (("1", TensorMemory.OF_CRUCIBLE), ("0", TensorMemory.OF_PYTORCH),
+                          ("", TensorMemory.OF_PYTORCH), ("yes", TensorMemory.OF_PYTORCH)):
+        given = configuration_of({"CRUCIBLE_TENSOR_MEMORY": value}).tensor_memory
+        check(problems, given == wanted, f"CRUCIBLE_TENSOR_MEMORY={value!r} gives {wanted.name}")
     check(problems, record.perf_reports == PerfReports.FAILURES, "an empty environment gives the reports FAILURES")
     periods = (record.pmu_period_hardware, record.pmu_period_dynamic, record.pmu_period_software)
     check(problems, periods == (0, 0, 0), "an empty environment gives the period of each event")

@@ -458,20 +458,31 @@ class PerfReports(enum.IntEnum):
     EACH_STEP = 2
 
 
+class TensorMemory(enum.IntEnum):
+    """Who gives the memory of the CPU tensors of PyTorch (CRUCIBLE_TENSOR_MEMORY_* of vessel_api.h)."""
+
+    OF_PYTORCH = 0
+    # The heap of Crucible, for each tensor after the first session of the process.
+    OF_CRUCIBLE = 1
+
+
 class CrucibleConfiguration(ctypes.Structure):
     """The configuration of one Vigil, in the layout of CrucibleConfiguration of vessel_api.h.
 
     configuration_of builds it from the environment of the process at each
     create, because the library reads no environment.  A period of 0 takes
     the period of the event, and a host_profiles of None names no directory
-    of the host profiles.  The pad word stays zero.
+    of the host profiles.  The first session of the process reads
+    tensor_memory, and a later one changes nothing.  The first session that
+    asks for other memory than the process has writes one line to the
+    standard error.
     """
 
     _fields_ = [
         ("version", ctypes.c_uint32),
         ("size", ctypes.c_uint32),
         ("perf_reports", ctypes.c_uint32),
-        ("pad0", ctypes.c_uint32),
+        ("tensor_memory", ctypes.c_uint32),
         ("pmu_period_hardware", ctypes.c_uint64),
         ("pmu_period_dynamic", ctypes.c_uint64),
         ("pmu_period_software", ctypes.c_uint64),
@@ -504,6 +515,7 @@ PERF_VERBOSE_VARIABLE = "CRUCIBLE_PERF_VERBOSE"
 PMU_PERIOD_HARDWARE_VARIABLE = "CRUCIBLE_PERF_PMU_PERIOD_HW"
 PMU_PERIOD_DYNAMIC_VARIABLE = "CRUCIBLE_PERF_PMU_PERIOD_IBS"
 PMU_PERIOD_SOFTWARE_VARIABLE = "CRUCIBLE_PERF_PMU_PERIOD_SW"
+TENSOR_MEMORY_VARIABLE = "CRUCIBLE_TENSOR_MEMORY"
 HOST_PROFILES_VARIABLE = "CRUCIBLE_HOST_PROFILE_DIR"
 CACHE_HOME_VARIABLE = "XDG_CACHE_HOME"
 HOME_VARIABLE = "HOME"
@@ -575,19 +587,25 @@ def perf_reports_of(environment: Mapping[str, str]) -> PerfReports:
     return PerfReports.FAILURES
 
 
+def tensor_memory_of(environment: Mapping[str, str]) -> TensorMemory:
+    """Return who gives the memory of the CPU tensors: Crucible for CRUCIBLE_TENSOR_MEMORY=1, else PyTorch."""
+    return TensorMemory.OF_CRUCIBLE if environment.get(TENSOR_MEMORY_VARIABLE) == "1" else TensorMemory.OF_PYTORCH
+
+
 def configuration_of(environment: Mapping[str, str]) -> CrucibleConfiguration:
     """Return the record of the configuration of a Vigil from the environment (CrucibleConfiguration of vessel_api.h).
 
     The record holds the reports of the perf layer (perf_reports_of), the
-    PMU periods (period_of) and the directory of the host profiles
-    (host_profiles_of).  The record keeps the bytes of the path alive.
+    memory of the tensors (tensor_memory_of), the PMU periods (period_of) and
+    the directory of the host profiles (host_profiles_of).  The record keeps
+    the bytes of the path alive.
     """
     profiles = host_profiles_of(environment)
     return CrucibleConfiguration(
         version=ConfigurationLayout.VERSION,
         size=ctypes.sizeof(CrucibleConfiguration),
         perf_reports=perf_reports_of(environment),
-        pad0=0,
+        tensor_memory=tensor_memory_of(environment),
         pmu_period_hardware=period_of(environment.get(PMU_PERIOD_HARDWARE_VARIABLE)),
         pmu_period_dynamic=period_of(environment.get(PMU_PERIOD_DYNAMIC_VARIABLE)),
         pmu_period_software=period_of(environment.get(PMU_PERIOD_SOFTWARE_VARIABLE)),
@@ -2528,6 +2546,7 @@ MIRRORED_CONSTANTS: dict[str, type[enum.IntEnum]] = {
     "CRUCIBLE_REPLAY_": ReplayOutcome,
     "CRUCIBLE_CONFIGURATION_": ConfigurationLayout,
     "CRUCIBLE_PERF_REPORTS_": PerfReports,
+    "CRUCIBLE_TENSOR_MEMORY_": TensorMemory,
 }
 
 # The library of an entry line of the layout table: an entry of vessel_api.h,

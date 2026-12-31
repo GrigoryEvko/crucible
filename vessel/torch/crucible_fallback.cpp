@@ -23,6 +23,7 @@
 #include "session_steps.h"
 #include "storage_generation.h"
 #include "storage_positions.h"
+#include "tensor_memory.h"
 #include "vigil_handles.h"
 
 #include <fixy/Core.h>
@@ -5033,7 +5034,10 @@ CRUCIBLE_API uint32_t crucible_dispatch_last_error(char* out, uint32_t capacity,
 CRUCIBLE_API uint32_t crucible_dispatch_open_session(CrucibleSession* io) noexcept {
     if (io == nullptr) return CRUCIBLE_HANDLE_REFUSED;
     LibrarySessionSteps steps{};
-    return crucible::vessel::open_session(steps, *io);
+    const uint32_t status = crucible::vessel::open_session(steps, *io);
+    // The create checked the record, so a live session has one.
+    if (status == CRUCIBLE_HANDLE_LIVE) crucible::vessel::settle_tensor_memory(io->configuration->tensor_memory);
+    return status;
 }
 
 // The close of a session on the steps of the two libraries (dispatch_api.h).

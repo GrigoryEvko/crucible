@@ -276,7 +276,7 @@ struct ConfigurationWords {
     uint32_t version = 0;
     uint32_t size = 0;
     uint32_t perf_reports = 0;
-    uint32_t pad0 = 0;
+    uint32_t tensor_memory = 0;
     uint64_t pmu_period_hardware = 0;
     uint64_t pmu_period_dynamic = 0;
     uint64_t pmu_period_software = 0;
@@ -292,7 +292,8 @@ configured_parts_of(::fixy::Option<ConfigurationWords> given) noexcept {
     using Parts = ::fixy::Option<ConfiguredParts>;
     CRUCIBLE_LET_ELSE(words, std::move(given), ::fixy::none);
     const bool is_known_record = words.version == CRUCIBLE_CONFIGURATION_VERSION
-                              && words.size == sizeof(CrucibleConfiguration) && words.pad0 == 0;
+                              && words.size == sizeof(CrucibleConfiguration)
+                              && words.tensor_memory <= CRUCIBLE_TENSOR_MEMORY_OF_CRUCIBLE;
     if (!is_known_record) return ::fixy::none;
     CRUCIBLE_LET_ELSE(reports, reports_of(words.perf_reports), ::fixy::none);
     ConfiguredParts parts{};
@@ -472,7 +473,7 @@ configuration_words_of(const CrucibleConfiguration* configuration) noexcept {
         .version = checked.value()->version,
         .size = checked.value()->size,
         .perf_reports = checked.value()->perf_reports,
-        .pad0 = checked.value()->pad0,
+        .tensor_memory = checked.value()->tensor_memory,
         .pmu_period_hardware = checked.value()->pmu_period_hardware,
         .pmu_period_dynamic = checked.value()->pmu_period_dynamic,
         .pmu_period_software = checked.value()->pmu_period_software,

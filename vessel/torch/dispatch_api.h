@@ -80,7 +80,9 @@ CRUCIBLE_API uint32_t crucible_dispatch_last_error(char* out, uint32_t capacity,
 // that did not give LIVE, and step names it.  The open then undoes each step
 // before it, in the reverse order, so a failed open leaves no live Vigil and
 // no TLS state.  A null block, an option bit with no name and a pad word that
-// is not zero give REFUSED, and the entry writes nothing.
+// is not zero give REFUSED, and the entry writes nothing.  The first open of
+// the process that gives LIVE also settles who gives the memory of the CPU
+// tensors (tensor_memory of the record, tensor_memory.h).
 CRUCIBLE_API uint32_t crucible_dispatch_open_session(CrucibleSession* io) noexcept;
 // The close of a session in one call, for the block of its open: the clear
 // of the TLS mode, context and scope (the option RECORD), and the end of the

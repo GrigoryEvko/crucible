@@ -148,8 +148,11 @@ print("the child ended", flush=True)
 # the child leaves for one read.  The limit stands for the read alone: the kernels of
 # the loop take their own blocks.
 STORAGE = """
+import os
 import sys
 sys.path.insert(0, sys.argv[1])
+# With the tensors in the heap of Crucible, the memory of an ended tensor gives the pool its room under the limit.
+os.environ.pop("CRUCIBLE_TENSOR_MEMORY", None)
 import resource
 import torch
 torch.set_num_threads(1)

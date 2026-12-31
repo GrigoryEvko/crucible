@@ -168,7 +168,7 @@ if(TORCH_DIR AND EXISTS "${TORCH_DIR}/torch/include")
     # Splitting them would give each .so its own copy of the header-only
     # Crucible and its own backward-window counter.
     add_library(crucible_dispatch SHARED
-        crucible_fallback.cpp level_note.cpp layout_note.cpp)
+        crucible_fallback.cpp tensor_memory.cpp level_note.cpp layout_note.cpp)
 
     # PyTorch headers from the built fork.
     #

@@ -135,7 +135,7 @@ constexpr CrucibleConfiguration kEntryConfiguration{
     .version = CRUCIBLE_CONFIGURATION_VERSION,
     .size = sizeof(CrucibleConfiguration),
     .perf_reports = CRUCIBLE_PERF_REPORTS_FAILURES,
-    .pad0 = 0,
+    .tensor_memory = CRUCIBLE_TENSOR_MEMORY_OF_PYTORCH,
     .pmu_period_hardware = 0,
     .pmu_period_dynamic = 0,
     .pmu_period_software = 0,

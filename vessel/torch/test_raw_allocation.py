@@ -6,7 +6,9 @@ frees them through the raw deleter of the CPU allocator that is current at
 the free (IDeepRegistration.cpp of PyTorch).  A session keeps the CPU
 allocator of PyTorch: the generation of a storage comes from its StorageImpl
 (storage_generation.h).  So a buffer made in one phase of a session and freed
-in another frees through the allocator that made it.
+in another frees through the allocator that made it.  With the switch of
+tensor_memory.h on, the allocator changes one time, and test_tensor_memory
+makes sure of these frees.
 
 Each check runs in a child process, so an abort ends only the child:
 

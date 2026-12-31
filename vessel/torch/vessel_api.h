@@ -271,6 +271,15 @@ enum {
     CRUCIBLE_PERF_REPORTS_EACH_STEP = 2
 };
 
+// Who gives the memory of the CPU tensors of PyTorch
+// (CrucibleConfiguration.tensor_memory).
+enum {
+    // The allocator that PyTorch has.
+    CRUCIBLE_TENSOR_MEMORY_OF_PYTORCH = 0,
+    // The heap of Crucible, for each tensor after the open of the session.
+    CRUCIBLE_TENSOR_MEMORY_OF_CRUCIBLE = 1
+};
+
 // The configuration of one Vigil, which the caller gives at each create: the
 // reports of the perf layer, the sample periods of the PMU events and the
 // directory of the host profiles.  Python reads them from the environment of
@@ -278,6 +287,11 @@ enum {
 //   version              CRUCIBLE_CONFIGURATION_VERSION
 //   size                 sizeof(CrucibleConfiguration)
 //   perf_reports         a CRUCIBLE_PERF_REPORTS_* value
+//   tensor_memory        a CRUCIBLE_TENSOR_MEMORY_* value.  Only
+//                        crucible_dispatch_open_session reads it, at the first
+//                        session that it opens in the process.  The answer
+//                        holds for the process, so a later value changes
+//                        nothing
 //   pmu_period_hardware, pmu_period_dynamic, pmu_period_software
 //                        the sample period of each class of PMU event, or 0
 //                        for the period of the event
@@ -286,14 +300,14 @@ enum {
 //                        no directory.  The first Vigil of the process reads
 //                        the profile of its host there, and with no directory
 //                        it reads no profile
-// A record with another version or size, a reports value past EACH_STEP, a pad
-// word that is not zero, and a path that is not absolute, holds a ".." part or
-// has more than 4096 characters break the rule of the record.
+// A record with another version or size, a reports value past EACH_STEP, a
+// memory value with no name, and a path that is not absolute, holds a ".." part
+// or has more than 4096 characters break the rule of the record.
 typedef struct {
     uint32_t version;
     uint32_t size;
     uint32_t perf_reports;
-    uint32_t pad0;  // zero
+    uint32_t tensor_memory;
     uint64_t pmu_period_hardware;
     uint64_t pmu_period_dynamic;
     uint64_t pmu_period_software;
