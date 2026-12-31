@@ -4,6 +4,7 @@
 
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
+#include <foundation/core/Branded.h>
 #include <foundation/core/CallRef.h>
 #include <foundation/core/DataAddress.h>
 #include <foundation/core/Link.h>
@@ -17,6 +18,29 @@
 #include <meta>
 #include <type_traits>
 #include <utility>
+
+// Nodes of a caller, which stand outside of the base.  Each one takes the brand of a loan.
+namespace arena_caller {
+
+template <class Brand>
+struct NodeOf {
+    ::foundation::core::Link<int, Brand> value{};
+    int count = 0;
+};
+
+template <class Brand>
+struct NodeWithReference {
+    ::foundation::core::Link<int, Brand> value{};
+    int& target;
+};
+
+template <class Brand>
+struct NodeWithView {
+    ::foundation::core::Link<int, Brand> value{};
+    ::foundation::core::View<int const> numbers{};
+};
+
+}  // namespace arena_caller
 
 namespace foundation::core {
 
@@ -404,22 +428,41 @@ struct[[= ::foundation::brand::arena_family_brand{}]] ShelfOf final {};
 }
 static_assert(keeps_the_loans_that_last_longer());
 
-// The known limit of the gate: an Option, a Record and a node of a caller name the call
-// of their loan in an argument, so the gate reads them as a proof of a frame.  A loan
-// alone, a Link that can name no object and an array of loans pass.
-template <class Brand>
-struct NodeOf {
-    Link<int, Brand> value{};
-    int count = 0;
-};
-[[nodiscard]] consteval bool refuses_a_class_with_a_loan_member() {
-    using Name = CRUCIBLE_SCOPE_BRAND;
-    using Call = ::foundation::brand::CallLife<Name, int>;
-    using Loan = Ref<int, Call>;
-    return !ArenaKeeps<Option<Loan>, Call> && !ArenaKeeps<Record<Loan, int>, Call> && !ArenaKeeps<NodeOf<Call>, Call>
-        && ArenaKeeps<Loan, Call> && ArenaKeeps<Link<int, Call>, Call> && ArenaKeeps<Loan[2], Call>;
+// A holder of a loan names the call of the loan in an argument.  It passes when the call
+// outlives the arena and each part of the holder passes.  So does a node of a caller.
+[[nodiscard]] consteval bool keeps_a_holder_of_a_longer_loan() {
+    using OuterName = CRUCIBLE_SCOPE_BRAND;
+    using InnerName = CRUCIBLE_SCOPE_BRAND;
+    using Outer = ::foundation::brand::CallLife<OuterName, int>;
+    using Loan = Ref<int, Outer>;
+    using Inner = ::foundation::brand::CallLife<InnerName, Loan>;
+    static_assert(ArenaKeeps<Loan, Inner> && ArenaKeeps<Link<int, Outer>, Inner> && ArenaKeeps<Loan[2], Inner>);
+    static_assert(ArenaKeeps<Option<Loan>, Inner> && ArenaKeeps<Result<int, Loan>, Inner>);
+    static_assert(ArenaKeeps<Record<Loan, int>, Inner> && ArenaKeeps<Option<Record<Loan, int>>, Inner>);
+    static_assert(ArenaKeeps<FixedArray<Loan, 2>, Inner> && ArenaKeeps<FixedList<Loan, 2>, Inner>);
+    static_assert(ArenaKeeps<::arena_caller::NodeOf<Outer>, Inner> && ArenaKeeps<Option<Loan>, Outer>);
+    // The loan of the inner call ends before the outer arena, and no call outlives an arena
+    // of a tag.
+    using ShortLoan = Ref<int, Inner>;
+    static_assert(!ArenaKeeps<Option<ShortLoan>, Outer> && !ArenaKeeps<Record<Loan, ShortLoan>, Outer>);
+    static_assert(!ArenaKeeps<::arena_caller::NodeOf<Inner>, Outer> && !ArenaKeeps<Option<Loan>, Family>);
+    static_assert(!ArenaKeeps<FixedList<ShortLoan, 2>, Outer> && !ArenaKeeps<Option<Option<ShortLoan>>, Outer>);
+    static_assert(BorrowsOutlive<Option<Loan>, Inner> && !BorrowsOutlive<Option<ShortLoan>, Outer>);
+    // A holder of a longer loan gives no way in for a second borrow: a View, a Ref with no
+    // brand of a life, and a reference.
+    static_assert(!ArenaKeeps<Record<Loan, View<int const>>, Inner>);
+    static_assert(!ArenaKeeps<Record<Loan, Ref<int, Unmarked>>, Inner>);
+    static_assert(!ArenaKeeps<::arena_caller::NodeWithReference<Outer>, Inner>);
+    static_assert(!ArenaKeeps<::arena_caller::NodeWithView<Outer>, Inner>);
+    // A class of the base that takes the brand of a call proves a fact of its frame, also
+    // inside of a holder.
+    static_assert(!ArenaKeeps<BrandedIndex<Outer>, Inner> && !ArenaKeeps<Option<BrandedIndex<Outer>>, Inner>);
+    static_assert(!ArenaKeeps<ViewMut<int, Outer>, Inner> && !ArenaKeeps<Record<int, ViewMut<int, Outer>>, Inner>);
+    static_assert(!ArenaKeeps<Ref<int, ScopedObjectBrand<Outer>>, Inner>);
+    static_assert(!ArenaKeeps<Option<Ref<int, ScopedObjectBrand<Outer>>>, Inner>);
+    return true;
 }
-static_assert(refuses_a_class_with_a_loan_member());
+static_assert(keeps_a_holder_of_a_longer_loan());
 
 // An object of the arena of a scope that names no body keeps only borrows of that scope
 // and of static storage, and a class that names a scope brand proves a fact of a frame.

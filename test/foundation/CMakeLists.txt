@@ -5936,6 +5936,9 @@ foundation_neg_compile_test(neg_core_bump_arena_scope_linear_body
 foundation_neg_compile_test(neg_core_bump_arena_outer_scope_keeps_an_inner_loan
   "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::make\\(this Arena&, Marker, Args&& ...\\) \\[with T = foundation::core::Ref<int, foundation::brand::CallLife<.*Arena = foundation::core::BumpArena<foundation::brand::CallLife<.*\\]."
   "an object of an arena lives until the arena ends, so it holds no borrow of a different owner")
+foundation_neg_compile_test(neg_core_bump_arena_outer_scope_keeps_an_option_of_an_inner_loan
+  "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::make\\(this Arena&, Marker, Args&& ...\\) \\[with T = foundation::core::Option<foundation::core::Ref<int, foundation::brand::CallLife<.*Arena = foundation::core::BumpArena<foundation::brand::CallLife<.*\\]."
+  "an object of an arena lives until the arena ends, so it holds no borrow of a different owner")
 foundation_neg_compile_test(neg_core_bump_arena_family_keeps_a_loan_of_a_call
   "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::make\\(this Arena&, Marker, Args&& ...\\) \\[with T = foundation::core::Ref<int, foundation::brand::CallLife<.*Arena = foundation::core::BumpArena<Family>; Brand = Family\\]."
   "an object of an arena lives until the arena ends, so it holds no borrow of a different owner")

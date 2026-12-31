@@ -265,6 +265,40 @@ void test_object_of_an_inner_scope_keeps_a_loan_of_an_outer_one() {
     CRUCIBLE_FATAL_INVARIANT(**constant == 100);
 }
 
+// A node of a caller that holds a loan of an arena.
+template <class Brand>
+struct CountedNode {
+    ::foundation::core::Option<Ref<std::uint32_t, Brand>> number{};
+    std::uint32_t count = 0;
+};
+
+// An object of the arena of an inner call holds a loan of the outer call in an Option, in a
+// Record and in a node of the caller.  Each of them reads the object of the outer arena.
+void test_holder_in_an_inner_scope_keeps_a_loan_of_an_outer_one() {
+    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    std::uint32_t const total = ::foundation::core::with_bump_arena(
+        alloc, Bytes{4096}, [alloc]<class Outer>(Outer& outer) noexcept -> std::uint32_t {
+            using Loan = Ref<std::uint32_t, typename Outer::brand_type>;
+            using Node = CountedNode<typename Outer::brand_type>;
+            Loan const loan = outer.template make<std::uint32_t>(alloc, 7U);
+            return ::foundation::core::with_bump_arena(
+                alloc, Bytes{4096}, [loan, alloc](auto& inner) noexcept -> std::uint32_t {
+                    using MaybeLoan = ::foundation::core::Option<Loan>;
+                    using CountedLoan = ::foundation::core::Record<std::uint32_t, Loan>;
+                    auto const maybe = inner.template make<MaybeLoan>(alloc, MaybeLoan::some(loan));
+                    auto const pair = inner.template make<CountedLoan>(alloc, CountedLoan{2U, loan});
+                    auto const node =
+                        inner.template make<Node>(alloc, Node{.number = MaybeLoan::some(loan), .count = 3});
+                    *loan = 10;
+                    auto const& [count, beside] = *pair;
+                    auto const read = [](Loan const& held) noexcept { return *held; };
+                    auto const none = []() noexcept { return std::uint32_t{0}; };
+                    return maybe->match(read, none) + node->number.match(read, none) + *beside + count + node->count;
+                });
+        });
+    CRUCIBLE_FATAL_INVARIANT(total == 35);
+}
+
 // A body with a name goes to the door as an lvalue, and its type is the body that the life
 // of the call names.  So the arena keeps the loan that the body captures.
 void test_named_body_shows_the_calls_of_its_captures() {
@@ -1010,6 +1044,7 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, PropertyPl
     test_array_fills_each_element();
     test_loan_of_an_outer_scope_leaves_an_inner_call();
     test_object_of_an_inner_scope_keeps_a_loan_of_an_outer_one();
+    test_holder_in_an_inner_scope_keeps_a_loan_of_an_outer_one();
     test_named_body_shows_the_calls_of_its_captures();
     test_window_keeps_the_run();
     test_empty_array_takes_no_bytes();

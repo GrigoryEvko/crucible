@@ -135,6 +135,7 @@
 #include <foundation/core/TypeWalk.h>
 #include <foundation/core/WholeMove.h>
 #include <foundation/reflect/Annotation.h>
+#include <foundation/reflect/ConstevalList.h>
 #include <foundation/reflect/Instance.h>
 #include <foundation/reflect/TypeComponents.h>
 #include <foundation/reflect/TypeList.h>
@@ -1481,7 +1482,10 @@ template <class Arm, class Payload>
 //   Pointer to member                 hit                 hit           clear
 //   Array                             its element         its element   its element
 //   Class that states a refers mark   hit                 hit           hit, unless keeper keeps it
-//   Class with a scope brand argument its parts           its parts     hit, unless keeper keeps it
+//   Class of the base with the brand  its parts           its parts     hit, unless keeper keeps it
+//   of a call as its own argument
+//   Class with an argument that       its parts           its parts     as each other class, when each
+//   names a call at a depth                                             such call outlives keeper, else hit
 //   Option, Result and sum slot       its payloads        its payloads  as each other class
 //   Owner of the base                 its type arguments  its parts     its type arguments
 //   Class with raw storage            its parts           its parts     its type arguments, its parts
@@ -1641,6 +1645,22 @@ struct HoldsBorrow {
         return life_outlives_(parts.owner_brand, keeper);
     }
 
+    // True when each call that the type names in its arguments, at each depth, outlives
+    // keeper.  Such a call is open while the arena lives, so a fact that the type proves
+    // about it stays true for an object of the arena.  Complexity: linear in the type
+    // arguments that name a call.
+    [[nodiscard]] consteval bool names_only_longer_calls_(std::meta::info type) const {
+        if (keeper == std::meta::info{}) return false;
+        for (std::meta::info const argument : ::foundation::reflect::read_template_arguments(type)) {
+            if (!std::meta::is_type(argument)) continue;
+            std::meta::info const bare = ::foundation::reflect::bare_type(std::meta::dealias(argument));
+            if (!is_scope_brand_(bare)) continue;
+            bool const is_open = is_call_brand_(bare) ? life_outlives_(bare, keeper) : names_only_longer_calls_(bare);
+            if (!is_open) return false;
+        }
+        return true;
+    }
+
     // The rule of in_arena.
     [[nodiscard]] consteval bool visits_kept_(TypeWalk& walk, WalkNode const& node) const {
         std::meta::info const type = node.type;
@@ -1654,10 +1674,16 @@ struct HoldsBorrow {
         if (is_closure_class_(type)) return lists_held_(walk, node);
         if (is_plain_class_(type)) return false;
         TypeParts const parts = walk.open(node);
-        if (parts.is_frame_borrow || parts.is_borrow || parts.is_frame_slot) return !keeps_borrow_(parts);
+        if (parts.is_borrow || parts.is_frame_slot || is_loan_of_frame_(type, parts)) return !keeps_borrow_(parts);
         if (is_stated_address_(parts)) return false;
-        PartRun const run = parts.run();
-        if (parts.holds_bytes || parts.is_storage_owner) {
+        // A class that names a call only in an argument, such as an Option of a loan, passes
+        // when the call outlives the arena and each part passes.  The parts of such a class
+        // hide its members, so the walk reads its held parts.
+        if (parts.is_frame_borrow && !names_only_longer_calls_(type)) return true;
+        TypeParts const shown =
+            parts.is_frame_borrow ? std::meta::extract<TypeParts const&>(kept_held_parts_of(type)) : parts;
+        if (shown.holds_bytes || shown.is_storage_owner) {
+            PartRun const run = parts.run();
             for (std::size_t index = 0; index < parts.argument_count; ++index) {
                 TypePart const argument = run[index];
                 WalkNode const reached = reached_node_(argument.type, in_arena);
@@ -1666,9 +1692,10 @@ struct HoldsBorrow {
                 walk.push(reached);
             }
         }
-        if (parts.is_storage_owner) return false;
-        for (std::size_t index = parts.member_start; index < parts.size; ++index) {
-            TypePart const part = run[index];
+        if (shown.is_storage_owner) return false;
+        PartRun const held = shown.run();
+        for (std::size_t index = shown.member_start; index < shown.size; ++index) {
+            TypePart const part = held[index];
             if (part.has(PartFact::was_reference)) return true;
             // An own pointer of a class that states refers_static{} names static storage.
             if (parts.refers_static && std::meta::is_pointer_type(part.type)) continue;

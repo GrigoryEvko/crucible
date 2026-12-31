@@ -91,17 +91,17 @@
 //       of that epoch, and an object of a scope the borrows of that scope
 //     - Each other class that states refers{}, refers_unique{} or
 //       refers_deep{} is a refusal, such as a View, a Ref of the erased brand
-//       and a class outside the base that states the mark.  So is a class
-//       with a scope brand in its type arguments, which can prove a fact of a
-//       frame
-//     - The known limit: no class with a loan of a call as a member passes.  An
-//       Option, a Record and a class template of a caller, such as a
-//       Node<Brand>, name the call in an argument, so they are refusals, and
-//       they prove no fact.  A named class with such a member, also a local
-//       class, stops the build where a walk reads it (refuse_scope_member_ of
-//       foundation/core/TypeParts.h).  The loan itself passes, as an object, as an
-//       element of an array and as a Link<T, Brand>, which can name no object.  So
-//       make each part of a node as an object or as a run of its own
+//       and a class outside the base that states the mark.  So is a class of the
+//       base that takes the brand of a call as its own argument, such as a
+//       BrandedIndex, which proves a fact of a frame
+//     - A class that names a call only through an argument, such as an Option, a
+//       Record or a FixedList of a loan, and a class template of a caller, such as a
+//       Node<Brand>, pass when each call that they name outlives the arena and each
+//       of their parts passes
+//     - A named class with a loan of a call as a member, also a local class, stops
+//       the build where a walk reads it (refuse_scope_member_ of
+//       foundation/core/TypeParts.h).  So write such a node as a class template of
+//       the brand
 //     - A reference member, a pointer to an object and an incomplete class are
 //       refusals.  A class whose state reflection does not show stops the
 //       build, because the walk cannot tell what it holds
@@ -435,9 +435,8 @@ concept ArenaKeeps = !detail::holds_loose_borrow_(^^T, ^^Brand);
     "holds a Ref, a Link or an ArenaRun of that scope or epoch.  An object of a scope also holds one of an outer " \
     "call that the body of the scope names in a capture, and an object of each arena holds one of static "         \
     "storage.  Hold a copy of the value, and not a View, a Ref of the erased brand or a pointer.  An object that " \
-    "needs one of a different arena owns a share of that arena (KeptSlot of foundation/core/ArenaShare.h).  No "   \
-    "class with a loan of a call as a member passes, also no Option and no Record of one: make each loan as an "   \
-    "object, as an element of an array or as a Link of its own"
+    "needs one of a different arena owns a share of that arena (KeptSlot of foundation/core/ArenaShare.h).  An "   \
+    "Option, a Record, a list and a class template of the brand hold a loan by the same rule as the loan alone"
 
 namespace detail {
 
