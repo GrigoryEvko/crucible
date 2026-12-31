@@ -8433,7 +8433,8 @@ crucible_property_test(test_core_bit_set)
 foundation_test(test_core_atomic_bit_set)
 target_link_libraries(test_core_atomic_bit_set PRIVATE fixy)
 # A SharedRow gives a reference that names its object for the life of the
-# row, and four threads count in the objects of one row at the same time.
+# row, and four threads count in the objects of one row at the same time.  A
+# HeadedRow starts only the objects of its count.
 foundation_test(test_core_shared_row)
 target_link_libraries(test_core_shared_row PRIVATE fixy)
 # lowest, take_lowest, first_run and longest_run agree with a plain walk of

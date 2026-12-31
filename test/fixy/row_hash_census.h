@@ -1796,6 +1796,9 @@ inline constexpr StatedZero kZeros[] = {
     {^^::foundation::core::SharedRow,
      "a row of objects that many threads share by design: an owner that its holder keeps in place, never a value in "
      "a kernel signature"},
+    {^^::foundation::core::HeadedRow,
+     "the first objects of a shared row beside a head: an owner that its holder keeps in place, never a value in a "
+     "kernel signature"},
     {^^::foundation::core::RandomStream,
      "the Philox stream of one op of a region: a key of 64 bits that makes no claim about its values"},
     {^^::foundation::core::RandomSeedTag, "the tag of the seed of a random stream: it holds no value"},

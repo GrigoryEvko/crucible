@@ -1,7 +1,8 @@
 // Tests of the shared row of foundation/core/SharedRow.h: the objects start
 // with their default constructor, a reference at an index names one object
 // for the life of the row, and four threads that keep references to the
-// objects of one row count in them at the same time.
+// objects of one row count in them at the same time.  A row with a head starts
+// only the objects of its count.
 
 #include <foundation/core/SharedRow.h>
 
@@ -21,6 +22,7 @@
 namespace {
 
 using ::foundation::core::Atomic;
+using ::foundation::core::HeadedRow;
 using ::foundation::core::Index;
 using ::foundation::core::SharedRow;
 
@@ -81,12 +83,54 @@ void test_threads_share_the_objects() {
     ::fixy::check::pass(kTest, "  threads_share_the_objects: PASSED\n");
 }
 
+// The count of the objects that started.
+constinit Atomic<std::uint64_t> started{0};
+
+// An object whose constructor counts its start.
+struct CountedStart final {
+    CountedStart() noexcept : place{started.fetch_add_acq_rel(1)} {}
+    Atomic<std::uint64_t> const place;
+};
+
+// A row with a head starts only the objects of its count, in the order of the indexes.  A
+// place past the count gives no object.
+void test_a_headed_row_starts_the_objects_of_its_count() {
+    using Headed = HeadedRow<std::uint64_t, CountedStart, kObjects>;
+    std::uint64_t const before = started.load_acquire();
+    std::uint64_t const head = 7;
+    Headed const row{3, head};
+    CRUCIBLE_TEST_ASSERT(kTest, started.load_acquire() == before + 3 && row.size() == 3 && row.peek() == 7);
+    for (std::size_t position = 0; position < 3; ++position) {
+        CRUCIBLE_TEST_ASSERT(kTest, row.at(index_of(position)).place.load_acquire() == before + position);
+    }
+    ::fixy::check::expect_dies(
+        kTest, [&row]() noexcept { CRUCIBLE_TEST_ASSERT(kTest, row.at(index_of(3)).place.load_acquire() == 0); },
+        ::foundation::core::TextView{"index.raw() < count_"});
+    ::fixy::check::expect_dies(
+        kTest, [&head]() noexcept { static_cast<void>(Headed{kObjects + 1, head}); },
+        ::foundation::core::TextView{"count <= N"});
+    ::fixy::check::pass(kTest, "  a_headed_row_starts_the_objects_of_its_count: PASSED\n");
+}
+
+// A head that is a reference names the object that the row got, and a head by value is a copy
+// of it.
+void test_a_head_is_a_copy_or_a_reference() {
+    std::uint64_t part = 1;
+    HeadedRow<std::uint64_t, Counter, 2> const copied{1, part};
+    HeadedRow<std::uint64_t const&, Counter, 2> const lent{1, part};
+    part = 2;
+    CRUCIBLE_TEST_ASSERT(kTest, copied.peek() == 1 && lent.peek() == 2);
+    ::fixy::check::pass(kTest, "  a_head_is_a_copy_or_a_reference: PASSED\n");
+}
+
 }  // namespace
 
 int main() {
     ::fixy::check::pass(kTest, "test_core_shared_row:\n");
     test_a_kept_reference_names_its_object();
     test_threads_share_the_objects();
+    test_a_headed_row_starts_the_objects_of_its_count();
+    test_a_head_is_a_copy_or_a_reference();
     ::fixy::check::pass(kTest, "test_core_shared_row: ALL PASSED\n");
     return 0;
 }
