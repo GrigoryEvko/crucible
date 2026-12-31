@@ -336,23 +336,22 @@ struct LargeFrame {
     bool const has_third = end > frame.end();
     fixy::HeapArray<std::byte> const third =
         payload_of(has_third ? end - frame.end() - fs::kFrameOverheadBytes : 1, std::byte{0x43});
-    bool const is_made = fs::mint_framed_log_at(kCtx, dir.ref(), "whole")
-                             .and_then([&first](fs::FramedLog log) noexcept {
-                                 return fs::append_frame(kCtx, std::move(log), first.view());
-                             })
-                             .and_then([&second](fs::FramedLog log) noexcept {
-                                 return fs::append_frame(kCtx, std::move(log), second.view());
-                             })
-                             .and_then([&third, has_third](fs::FramedLog log) noexcept {
-                                 return has_third ? fs::append_frame(kCtx, std::move(log), third.view())
-                                                  : fixy::Result<fs::FramedLog, fs::DurableFault>{std::move(log)};
-                             })
-                             .match(
-                                 [](fs::FramedLog log) {
-                                     fs::close_framed_log(kCtx, std::move(log));
-                                     return true;
-                                 },
-                                 [](fs::DurableFault) { return false; });
+    bool const is_made =
+        fs::mint_framed_log_at(kCtx, dir.ref(), "whole")
+            .and_then(
+                [&first](fs::FramedLog log) noexcept { return fs::append_frame(kCtx, std::move(log), first.view()); })
+            .and_then(
+                [&second](fs::FramedLog log) noexcept { return fs::append_frame(kCtx, std::move(log), second.view()); })
+            .and_then([&third, has_third](fs::FramedLog log) noexcept -> fixy::Result<fs::FramedLog, fs::DurableFault> {
+                if (!has_third) return log;
+                return fs::append_frame(kCtx, std::move(log), third.view());
+            })
+            .match(
+                [](fs::FramedLog log) {
+                    fs::close_framed_log(kCtx, std::move(log));
+                    return true;
+                },
+                [](fs::DurableFault) { return false; });
     if (!is_made) return fixy::none;
     ReadFile const file =
         fs::mint_file_at<fs::read_only>(kCtx, dir.ref(), "whole").expect("the test opens its log").consume();
