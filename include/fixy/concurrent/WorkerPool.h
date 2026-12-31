@@ -1147,9 +1147,11 @@ private:
     }
 
     // One call that runs body(worker, grain) for each of the grains, in ranges over each
-    // member that can take one.  The result tells how the loop ended.
+    // member that can take one.  The result tells how the loop ended.  This function and the
+    // two span functions are hot, so GCC 16 aligns the loop over the grains.  With an empty
+    // body, a loop that lies in two cache lines takes two times as long as one in one line.
     template <class Body>
-    [[nodiscard]] loop_result_t<::foundation::core::Unit, grain_given_t<Body, PoolWorker>>
+    [[nodiscard, gnu::hot]] loop_result_t<::foundation::core::Unit, grain_given_t<Body, PoolWorker>>
     run_grains_(TaskScope const& scope, std::size_t grains, Body const& body) noexcept {
         using Given = grain_given_t<Body, PoolWorker>;
         using Answer = loop_result_t<::foundation::core::Unit, Given>;
@@ -1174,7 +1176,7 @@ private:
     // The grains of a span in order (the scope): a grain reads the cancel of
     // the scope at its start.
     template <class Body>
-    void run_span_(TaskScope const& scope, GrainSpan span, Body const& body) noexcept {
+    [[gnu::hot]] void run_span_(TaskScope const& scope, GrainSpan span, Body const& body) noexcept {
         for (std::size_t grain = span.first().raw(); grain < span.end().raw(); ++grain) {
             if (scope.is_cancelled(nondet_)) return;
             ::foundation::linear::call_lent(body, *this, ::foundation::core::GrainId{grain});
@@ -1184,8 +1186,8 @@ private:
     // The same for a body that can fail.  The grains of a span go up, so the first grain
     // above the lowest failed one ends the span.
     template <class Error, class Body>
-    void run_failing_span_(TaskScope const& scope, LowestFailure<Error>& failure, GrainSpan span,
-                           Body const& body) noexcept {
+    [[gnu::hot]] void run_failing_span_(TaskScope const& scope, LowestFailure<Error>& failure, GrainSpan span,
+                                        Body const& body) noexcept {
         for (std::size_t at = span.first().raw(); at < span.end().raw(); ++at) {
             ::foundation::core::GrainId const grain{at};
             if (scope.is_cancelled(nondet_) || failure.stops(grain)) return;
