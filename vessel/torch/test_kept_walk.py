@@ -526,12 +526,14 @@ def judge_refused() -> list[str]:
 
 def make_program(helpers: int, kinds: frozenset[str]) -> nn.Module:
     """A model whose code names some helper functions, and whose forward learns some kinds of facts: the code of a library that
-    reads a state (readers), and a whole namespace that code of a library reads (namespace)."""
+    reads a state (readers), one that reads a state of torch._VF, which only the walk of the code that ran reaches (late), and
+    a whole namespace that code of a library reads (namespace)."""
     space: dict[str, Any] = {"nn": nn, "torch": torch, "tree_map": _pytree.tree_map, "copy": copy, "Config": Config}
     names = [f"helper_{place}" for place in range(helpers)]
     lines = [f"def {name}(x): return x" for name in names]
     lines.append(f"def select(x): return x if x is not None else [{', '.join(names)}]")
     result = "select(self.lin(x)) * " + ("copy.copy(self.config).scale" if "namespace" in kinds else "self.config.scale")
+    result = f"torch.split({result}, {WIDTH}, -1)[0]" if "late" in kinds else result
     lines += ["class Program(nn.Module):", "    def __init__(self):", "        super().__init__()",
               f"        self.lin, self.config = nn.Linear({WIDTH}, {WIDTH}), Config(2.0)", "    def forward(self, x):",
               f"        return tree_map(lambda value: value, [{result}])[0]" if "readers" in kinds else f"        return {result}"]
@@ -542,11 +544,13 @@ def make_program(helpers: int, kinds: frozenset[str]) -> nn.Module:
 def judge_calls() -> list[str]:
     """Count the calls up to the first plan.  Two calls give the region.  A session that walks again in each try spends one try
     on the code of a large model, one on each kind of facts, and the last one gives the plan.  A walk in parts gets no other
-    call than these."""
+    call than these.  Two readers of a state cost one try together."""
     problems, source = [], torch.randn(4, WIDTH)
-    for kinds in (frozenset(), {"readers"}, {"namespace"}, {"readers", "namespace"}):
+    for kinds in (frozenset(), {"readers"}, {"late"}, {"readers", "late"}, {"namespace"}, {"readers", "namespace"},
+                  {"readers", "late", "namespace"}):
         for helpers in (4, 120, 1_100):
-            model, most = make_program(helpers, frozenset(kinds)), 3 + len(kinds) + (helpers > replay_pins._MOST_FUNCTIONS)
+            most = 3 + bool(kinds & {"readers", "late"}) + ("namespace" in kinds) + (helpers > replay_pins._MOST_FUNCTIONS)
+            model = make_program(helpers, frozenset(kinds))
             with CrucibleNative() as ctx, torch.no_grad():
                 ctx.enable_region_replay(model)
                 for calls in range(1, 20):
