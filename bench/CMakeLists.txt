@@ -530,6 +530,9 @@ crucible_bench(bench_siphash)
 crucible_bench(bench_smoke)
 # One write_full of one byte on a regular file.
 crucible_bench(bench_file_doors)
+# Reads of a ring of io_uring beside the plain reads of the same bytes: one of 4 KiB, one of 1 MiB, and
+# 64 of 4 KiB with one call of the kernel.
+crucible_bench(bench_ring_requests)
 # One getsockopt through the borrow of a socket Handle and through its shared
 # ref, which a table of cntp stores.
 crucible_bench(bench_socket_doors)
