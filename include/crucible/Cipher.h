@@ -1009,21 +1009,20 @@ private:
                                                                ::fixy::SegmentList<cipher::StepRange>& gaps) const;
 
     // Puts content at name under dir with the commit Commit, as replace_file_at of
-    // fixy/os/Fs.h does.  Each object, batch and HEAD of the store goes through it.
-    //
-    // On a file system with no O_TMPFILE, the first call of this store also removes
-    // the files that earlier owners left under exclusive names.  The store holds the
-    // lock of its root from its open to its end, so each other owner ended.  The
-    // file of this call ended before the remove, and the store writes one file at a
-    // time.  Such a file hides no commit, so an error of the remove is no error of
-    // the write, and the next owner that writes tries it again.
+    // fixy/os/Fs.h does.  Each batch and HEAD of the store goes through it, and each
+    // object that the store does not write in a group (store_together_).
     template <class Commit, class Ctx, class Content>
     [[nodiscard]] ::fixy::Result<::fixy::fs::DurableCommitted<Commit>, ::fixy::fs::DurableFault>
     put_file_(Ctx const& ctx, ::fixy::fs::DirectoryHandle const& dir, ::fixy::CText name, Content content) noexcept;
 
-    // Removes the files that earlier owners left (put_file_), one time for this
-    // store, when a write used an exclusive name.  No file of this store may be
-    // open under such a name.
+    // Removes the files that earlier owners left under exclusive names, one time for
+    // this store.  Each write calls it after its files ended, and has_exclusive_name
+    // tells that a file had such a name, as on a file system with no O_TMPFILE.
+    //
+    // The store holds the lock of its root from its open to its end, so each other
+    // owner ended.  The remove would take the name of an open file of this store too,
+    // so no such file may be open.  A left file hides no commit, so an error of the
+    // remove is no error of the write, and the next owner that writes tries it again.
     template <class Ctx>
     void remove_left_names_once_(Ctx const& ctx, bool has_exclusive_name) noexcept;
 
