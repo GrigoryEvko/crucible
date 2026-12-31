@@ -3526,6 +3526,30 @@ def load_replay_module(path: Path) -> Any:
     return module
 
 
+# The writes of torch.Tensor by the sessions of this process since the last call of give_back_tensor_tags.
+_TENSOR_WRITES = [0]
+
+
+def give_back_tensor_tags(module: Any) -> None:
+    """Give torch.Tensor and each class below it the version tags back that the sessions of this process took.
+
+    A class gets 1000 version tags in its life.  After a write of the class, the next read of an attribute takes one, also
+    for each class below it.  Each session writes torch.Tensor.backward two times.  With no tag left, CPython caches no
+    attribute of the class for any code, and it gives no event for a change, so no model gets a plan.
+
+    One write takes one tag at most.  So a class can get more tags back than the sessions took, and it then has more than
+    1000 for the writes of the program.  Linear in the classes.
+    """
+    writes, _TENSOR_WRITES[0] = _TENSOR_WRITES[0], 0
+    waiting, seen = [torch.Tensor], set()
+    while waiting:
+        cls = waiting.pop()
+        if id(cls) not in seen:
+            seen.add(id(cls))
+            module.give_back_tags(cls, writes)
+            waiting.extend(type.__subclasses__(cls))
+
+
 # =====================================================================
 # Dispatch library wrapper (TLS accessors from crucible_fallback.cpp)
 # =====================================================================
@@ -4394,7 +4418,7 @@ class CrucibleNative:
         dispatch = self._dispatch
         if dispatch is None:
             raise RuntimeError("enable_region_replay needs the dispatch library of the session")
-        dispatch.replay_module()
+        give_back_tensor_tags(dispatch.replay_module())
         # A second call for one model starts its replay again.
         self.disable_region_replay(model)
         self.replay_refusal = None
@@ -5448,11 +5472,13 @@ class CrucibleNative:
 
         self._tensor_backward = original
         torch.Tensor.backward = backward  # type: ignore[method-assign]
+        _TENSOR_WRITES[0] += 1
 
     def _restore_tensor_backward(self) -> None:
         """Put the runtime's own Tensor.backward back."""
         if self._tensor_backward is not None:
             torch.Tensor.backward = self._tensor_backward  # type: ignore[method-assign]
+            _TENSOR_WRITES[0] += 1
             self._tensor_backward = None
 
     @property

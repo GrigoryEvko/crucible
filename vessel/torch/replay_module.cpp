@@ -112,6 +112,10 @@
 //       call also drops each plan that another thread ended, whose Vigil belongs
 //       to the calling thread, and the bytes that the last armed forward left for
 //       its prepare (drop_made_tensors of replay_api.h).  None does this alone.
+//   give_back_tags(cls, count) -> None
+//       Lowers the count of the version tags that CPython gave to a class.  A session
+//       writes torch.Tensor, and it takes no tag of the program with that
+//       (give_back_tensor_tags of crucible_native.py).
 //   reads_names: bool
 //       True when the reader of names works for this version of CPython.
 //   read_names(key, known, on_name) -> bool
@@ -671,6 +675,13 @@ template <class IsOther>
     for (std::ptrdiff_t place = 0; is_new && place < count; ++place)
         is_new = is_other(place);
     return is_new;
+}
+
+// A count after it went down by some, to 0 at least.  A mark can stand in the place of the
+// count, and it stays as it is.
+[[nodiscard]] constexpr uint16_t lower_count(uint16_t count, uint16_t mark, uint64_t given) noexcept {
+    const uint64_t taken = ::fixy::min(uint64_t{count}, given);
+    return count == mark ? mark : ::fixy::narrow<uint16_t>(count - taken).expect("a count that goes down");
 }
 
 // Body on the place of the first item of each entry of a flat run of size items,
@@ -1500,13 +1511,16 @@ template <std::ptrdiff_t kCount>
         && is_tuple(item_of(item, 1));
 }
 
+// The fields of a class.  The caller gives a class and no other object.
+[[nodiscard]] static PyTypeObject* fields_of_class(PyObject* cls) { return _PyType_CAST(cls); }
+
 // True for a type whose changes give no event, because CPython gives it no
 // version tag.  A type gets a bounded count of tags in its life, 1000 in
 // CPython 3.14, and a change after a read takes one.  A type whose metaclass has
 // an mro() of its own gets none.  A type gets a tag only when each type in the
 // order of its bases has one.
 [[nodiscard]] static bool is_silent_type(PyObject* type) {
-    return PyUnstable_Type_AssignVersionTag(_PyType_CAST(type)) == 0;
+    return PyUnstable_Type_AssignVersionTag(fields_of_class(type)) == 0;
 }
 
 // Watches each dict, each globals dict and each type of the pinned state, or
@@ -1656,6 +1670,20 @@ static PyObject* holds(PyObject* /*module*/, PyObject* plan) {
     return PyBool_FromLong(
         plan_table.is_current(name_of(plan)) && holds_references((*plan_pins.get())[name_of(plan).place.raw()]) ? 1
                                                                                                                 : 0);
+}
+
+// give_back_tags(cls, count) -> None: lowers the count of the version tags that the class
+// cls got, to 0 at least.  CPython reads this count only as the bound of a class that
+// changes without end, and each tag stays the only one of its number.  A class whose
+// attributes CPython never caches keeps its mark in the place of a count.
+static PyObject* give_back_tags(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
+    if (nargs != 2 || !PyType_Check(args[0]) || !PyLong_Check(args[1]))
+        return raise_type_error("give_back_tags takes a class and a count of tags");
+    const unsigned long given = PyLong_AsUnsignedLong(args[1]);
+    if (PyErr_Occurred() != nullptr) return nullptr;
+    PyTypeObject* const cls = fields_of_class(args[0]);
+    cls->tp_versions_used = lower_count(cls->tp_versions_used, _Py_ATTR_CACHE_UNUSED, given);
+    Py_RETURN_NONE;
 }
 
 // The run of one replay on a plan.  It owns a reference of the plan object, so
@@ -1960,7 +1988,7 @@ static void free_module(void* /*module*/) {
 
 // The methods of the module.  _PyCFunction_CAST of CPython gives a fast-call
 // function the type of the slot of a method.
-CRUCIBLE_PROCESS_WIDE inline std::array<PyMethodDef, 22> methods{{
+CRUCIBLE_PROCESS_WIDE inline std::array<PyMethodDef, 23> methods{{
     {"prepare", _PyCFunction_CAST(prepare), METH_FASTCALL,
      "Build the plan of the active region, and watch the pinned dicts."},
     {"replay", _PyCFunction_CAST(replay), METH_FASTCALL,
@@ -1985,6 +2013,8 @@ CRUCIBLE_PROCESS_WIDE inline std::array<PyMethodDef, 22> methods{{
      "Watch a pinned state with a plan that answers no call, or give None."},
     {"holds", holds, METH_O, "Whether the pinned state of a plan is still the one of its start."},
     {"drop", _PyCFunction_CAST(drop), METH_FASTCALL, "End a plan and its watch now."},
+    {"give_back_tags", _PyCFunction_CAST(give_back_tags), METH_FASTCALL,
+     "Lower the count of the version tags that a class got."},
     {"counts", _PyCFunction_CAST(counts), METH_FASTCALL, "The counts of the watched writes and of the stale calls."},
     {"arm", arm, METH_O, "Watch the outputs of a Vigil across one eager forward."},
     {"disarm", disarm, METH_O, "End the watch of the outputs of a Vigil."},

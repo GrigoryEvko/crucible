@@ -15,6 +15,8 @@ the forward itself.
                     own mro(), gives no plan
     watched FORM    a dict, an object, a global and a function give their event
                     after each count of writes, so the model still replays
+    many sessions   the sessions of a process take no tag of torch.Tensor and of
+                    its classes for good, so a model replays after any count of them
 
 Usage:
     python test_worn_watches.py [CASE ...]
@@ -38,6 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from case_runner import run_cases
 from crucible_native import CrucibleNative, ReplayOutcome
+from test_name_reader import fields_of
 
 WIDTH = 8
 # The steps of a program that counts them in a class: more than the tags of a class.
@@ -46,6 +49,8 @@ STEPS = 1200
 WRITES = 3000
 # The calls that make a plan, and the calls after a change.
 CALLS = 30
+# The sessions of one process.  Each one takes two tags of torch.Tensor, and a class gets 1000.
+SESSIONS = 600
 
 
 class Net(nn.Module):
@@ -166,21 +171,22 @@ def judge_base_counter() -> list[str]:
     return judge_counted(lambda: Derived.scale, count, lambda step: setattr(Base, "scale", float(step % 7 + 1)), Base)
 
 
+class Meta(type):
+    """A metaclass with an own mro(), whose classes get no tag."""
+
+    def mro(cls) -> list[type]:
+        """Return the same order as type.mro."""
+        return super().mro()
+
+
+class Ordered(metaclass=Meta):
+    """The class that holds the number of a case."""
+
+    scale = 2.0
+
+
 def judge_own_order() -> list[str]:
     """Read a class whose metaclass gives the order of its bases."""
-
-    class Meta(type):
-        """A metaclass with an own mro()."""
-
-        def mro(cls) -> list[type]:
-            """Return the same order as type.mro."""
-            return super().mro()
-
-    class Ordered(metaclass=Meta):
-        """The class that holds the number."""
-
-        scale = 2.0
-
     return judge_changed(lambda: Ordered.scale, lambda _index: None, lambda: setattr(Ordered, "scale", 5.0),
                          "Ordered")
 
@@ -245,6 +251,36 @@ def judge_keyword_default_in_place() -> list[str]:
     return judge_changed(lambda: compute(), lambda _index: None, lambda: defaults.update(factor=5.0), None)
 
 
+def judge_sessions() -> list[str]:
+    """Open more sessions than the tags of a class allow with no replay, and then some with one.  Each of these replays, and
+    the counts of the tags of torch.Tensor and of a class below it stay where the first one left them.  A class that gets no
+    tag keeps its mark after give_back_tags, so it still gives no plan."""
+    problems, counts, model = [], [], Net(lambda: 2.0)
+    for _ in range(SESSIONS):
+        with CrucibleNative(), torch.no_grad():
+            model(torch.rand(4, WIDTH))
+    for turn in range(5):
+        with CrucibleNative() as ctx, torch.no_grad():
+            ctx.enable_region_replay(model)
+            for _ in range(CALLS):
+                is_right(ctx, model)
+                ctx.flush()
+            if ctx.replay_outcomes[ReplayOutcome.DONE] == 0:
+                problems.append(f"no call of the session {turn} after {SESSIONS} others replays: {ctx.replay_refusal}")
+            module = ctx._dispatch.replay_module()
+        counts.append([fields_of(cls)[2] for cls in (torch.Tensor, nn.Parameter)])
+    if any(now > first for later in counts[1:] for now, first in zip(later, counts[0])):
+        problems.append(f"the tags of torch.Tensor and of torch.nn.Parameter grow with the sessions: {counts}")
+    module.give_back_tags(Ordered, 10)
+    for wrong in ((), (Ordered,), (model, 1), (Ordered, 1.0), (Ordered, -1)):
+        try:
+            module.give_back_tags(*wrong)
+            problems.append(f"give_back_tags takes {wrong}")
+        except (TypeError, OverflowError):
+            pass
+    return problems + judge_own_order()
+
+
 OTHER_CODE = (lambda scale=2.0, *, factor=1.0: scale + factor + 40.0).__code__
 
 CASES: dict[str, Callable[[], list[str]]] = {
@@ -267,6 +303,7 @@ CASES: dict[str, Callable[[], list[str]]] = {
     "watched keyword defaults": lambda: judge_function("__kwdefaults__", {"factor": 1.0}, {"factor": 5.0}),
     "watched keyword default in place": judge_keyword_default_in_place,
     "watched code": lambda: judge_function("__code__", None, OTHER_CODE),
+    "many sessions": judge_sessions,
 }
 
 
