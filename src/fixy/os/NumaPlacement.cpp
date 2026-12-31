@@ -110,6 +110,8 @@ nodes_of_mask_words(unsigned long const (&words)[numa_mask_words]) noexcept {
             return ::foundation::os::kMemoryPolicyInterleave;
         case numa::ThreadPolicyKind::preferred:
             return ::foundation::os::kMemoryPolicyPreferred;
+        case numa::ThreadPolicyKind::local:
+            return ::foundation::os::kMemoryPolicyLocal;
         default:
             return -1;
     }
@@ -131,16 +133,10 @@ get_mempolicy_sys(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::get_mempoli
              .err()) {
         return ::foundation::core::err(error);
     }
-    numa::ThreadMemoryPolicy policy{};
-    for (numa::ThreadPolicyKind const kind : numa::thread_policy_kind_of(word)) {
-        policy.kind = kind;
-        for (::foundation::os::Errno const error : nodes_of_mask_words(mask).err()) {
-            return ::foundation::core::err(error);
-        }
-        policy.nodes = nodes_of_mask_words(mask).expect("the check above read the mask");
-        return policy;
-    }
-    return ::foundation::core::err(::foundation::os::Errno::eopnotsupp);
+    CRUCIBLE_LET_ELSE(kind, numa::thread_policy_kind_of(word),
+                      ::foundation::core::err(::foundation::os::Errno::eopnotsupp));
+    CRUCIBLE_TRY(nodes, nodes_of_mask_words(mask));
+    return numa::thread_policy_of(kind, nodes);
 }
 
 namespace {
@@ -197,8 +193,8 @@ get_mempolicy_sys(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::get_mempoli
     return at_first;
 }
 
-// set_mempolicy reads the node count less one bits of the mask.  The policy
-// first_touch takes no mask, and the door passes none.
+// set_mempolicy reads the node count less one bits of the mask.  The policies
+// first_touch and local take no mask, and the door passes none.
 ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 set_mempolicy_sys(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::set_mempolicy> key,
                   numa::ThreadMemoryPolicy const& policy) noexcept {
@@ -207,7 +203,7 @@ set_mempolicy_sys(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::set_mempoli
     }
     unsigned long mask[numa_mask_words]{};
     fill_mask_words(policy.nodes, mask);
-    bool const has_nodes = policy.kind != numa::ThreadPolicyKind::first_touch;
+    bool const has_nodes = !policy.nodes.is_empty();
     return ::foundation::os::unit_of(
         ::foundation::os::raw_syscall(::fixy::granted_call(key), thread_policy_word(policy.kind),
                                       has_nodes ? static_cast<void const*>(mask) : static_cast<void const*>(nullptr),

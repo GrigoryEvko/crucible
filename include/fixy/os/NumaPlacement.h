@@ -641,10 +641,14 @@ enum class ThreadPolicyKind : std::uint8_t {
     // Each page on the one node of the mask, or on another node when that
     // node is low on free memory (MPOL_PREFERRED).
     preferred,
+    // The pages as first_touch, and the kernel does not scan the memory of
+    // the process in this thread (MPOL_LOCAL).  The policy has no nodes.
+    // fixy/os/LocalMemoryPolicy.h gives it for a part of the life of a thread.
+    local,
 };
 
-// The memory policy of a thread: its kind and its nodes.  first_touch has
-// no nodes, and each other kind has at least one.
+// The memory policy of a thread: its kind and its nodes.  first_touch and
+// local have no nodes, and each other kind has at least one.
 struct ThreadMemoryPolicy final {
     ThreadPolicyKind kind = ThreadPolicyKind::first_touch;
     NumaNodeSet nodes{};
@@ -657,7 +661,7 @@ struct ThreadMemoryPolicy final {
 
 // The kind of the policy word that get_mempolicy gives, or no value for
 // a word that the door does not name: a policy of a later kernel, such as
-// MPOL_LOCAL or MPOL_WEIGHTED_INTERLEAVE, or a word with a mode flag.
+// MPOL_WEIGHTED_INTERLEAVE, or a word with a mode flag.
 [[nodiscard]] constexpr Option<ThreadPolicyKind> thread_policy_kind_of(int word) noexcept {
     switch (word) {
         case ::foundation::os::kMemoryPolicyDefault:
@@ -668,16 +672,26 @@ struct ThreadMemoryPolicy final {
             return Option<ThreadPolicyKind>::some(ThreadPolicyKind::interleave);
         case ::foundation::os::kMemoryPolicyPreferred:
             return Option<ThreadPolicyKind>::some(ThreadPolicyKind::preferred);
+        case ::foundation::os::kMemoryPolicyLocal:
+            return Option<ThreadPolicyKind>::some(ThreadPolicyKind::local);
         default:
             return none;
     }
 }
 
-// True when policy is a policy that set_mempolicy takes: first_touch with no
-// nodes, preferred with one node, and bind or interleave with at least one.
+// The policy of a kind and the nodes that get_mempolicy gives.  A kernel
+// before 5.14 gives MPOL_LOCAL as MPOL_PREFERRED with no node.
+[[nodiscard]] constexpr ThreadMemoryPolicy thread_policy_of(ThreadPolicyKind kind, NumaNodeSet const& nodes) noexcept {
+    bool const is_local = kind == ThreadPolicyKind::preferred && nodes.is_empty();
+    return ThreadMemoryPolicy{.kind = is_local ? ThreadPolicyKind::local : kind, .nodes = nodes};
+}
+
+// True when policy is a policy that set_mempolicy takes: first_touch or local with
+// no nodes, preferred with one node, and bind or interleave with at least one.
 [[nodiscard]] constexpr bool is_settable_thread_policy(ThreadMemoryPolicy const& policy) noexcept {
     switch (policy.kind) {
         case ThreadPolicyKind::first_touch:
+        case ThreadPolicyKind::local:
             return policy.nodes.is_empty();
         case ThreadPolicyKind::preferred:
             return policy.nodes.size() == 1;
