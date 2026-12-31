@@ -2446,9 +2446,19 @@ struct OwnerClass {
     bool is_lazy = false;  // is_fixed read a special member that the front end did not declare yet
 };
 
-// Starts the reading of one body, which is wide or not.  A reference to an answer
-// of an earlier reading ends here.
-void begin_route_reading(bool is_wide);
+// How a reading of route.cpp takes a class that is not complete.
+enum class RouteReading : std::uint8_t {
+    narrow,  // as a class with no part
+    wide,  // as a class that can name, hold and own each object, for the end of the unit
+    // As wide, and each pointer to such a class can also reach an object whose type the
+    // argument names.  A use that this reading finds is no finding: it only keeps the body
+    // until the end of the unit, where the class can be complete.
+    guessing,
+};
+
+// Starts the reading of one body.  A reference to an answer of an earlier reading ends
+// here.
+void begin_route_reading(RouteReading reading);
 // True when each use of a kept answer of route.cpp and of escape.cpp walks the
 // answer again, and gives an error at a difference (the argument kept-check of
 // plugin.cpp).

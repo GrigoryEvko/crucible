@@ -551,3 +551,9 @@ exit new_homes pass
 compile temporary_members src/temporary_members.cpp must-consume=on
 flag temporary_members -freflection
 exit temporary_members pass
+
+# In the unit late_cells the owner has a pointer to a cell whose class is not complete, and no
+# use reads a dead object.
+compile late_cells src/late_cells.cpp must-consume=on
+flag late_cells -freflection
+exit late_cells pass

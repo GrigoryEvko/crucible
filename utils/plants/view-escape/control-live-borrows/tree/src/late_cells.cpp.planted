@@ -1,0 +1,26 @@
+// An owner has a raw pointer to a cell whose class is not complete in the body that uses it,
+// and no use reads a dead object: a read before an assignment, and a move of the owner.
+#include <foundation/PlantedCell.h>
+
+#include <utility>
+
+namespace planted {
+
+struct Plain {
+    unsigned long word = 0;
+};
+using Owner = ::foundation::core::PlantedCellOwner<Plain>;
+
+unsigned long read_before_the_assignment(Owner first, Owner second) noexcept {
+    unsigned long const word = first.look().word;
+    first = std::move(second);
+    return word;
+}
+
+unsigned long move_of_the_owner(Owner first) noexcept {
+    Plain const& old = first.look();
+    Owner const kept = std::move(first);
+    return old.word;
+}
+
+}  // namespace planted

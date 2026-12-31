@@ -1601,3 +1601,14 @@ finding temporary_members view-escape stale-borrow src/temporary_members.cpp:53:
 error temporary_members src/temporary_members.cpp:37 | this use reads a borrow of local in late after the end of the scope of local
 error temporary_members src/temporary_members.cpp:46 | this use reads a borrow of local in late after the end of the scope of local
 error temporary_members src/temporary_members.cpp:53 | this use reads a borrow of items in early after the end of the scope of gone
+
+# In the unit late_cells the owner has a pointer to a cell whose class is not complete, and the
+# borrowed class is a type argument of the owner.  An assignment (18) and the end of the owner
+# (24) end the object in the cell.
+compile late_cells src/late_cells.cpp must-consume=on
+flag late_cells -freflection
+exit late_cells fail
+finding late_cells view-escape stale-borrow src/late_cells.cpp:18:16 | borrow of first in old after an assignment of first
+finding late_cells view-escape stale-borrow src/late_cells.cpp:24:16 | borrow of first in old after the end of the scope of gone
+error late_cells src/late_cells.cpp:18 | this use reads a borrow of first in old after an assignment of first
+error late_cells src/late_cells.cpp:24 | this use reads a borrow of first in old after the end of the scope of gone

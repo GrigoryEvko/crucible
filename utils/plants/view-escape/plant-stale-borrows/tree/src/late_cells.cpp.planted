@@ -1,0 +1,27 @@
+// An owner has a raw pointer to a cell whose class is not complete in the body that uses it,
+// and the borrowed class is a type argument of the owner.  An assignment, or the end of the
+// owner, ends the object in the cell.
+#include <foundation/PlantedCell.h>
+
+#include <utility>
+
+namespace planted {
+
+struct Plain {
+    unsigned long word = 0;
+};
+using Owner = ::foundation::core::PlantedCellOwner<Plain>;
+
+unsigned long assignment_of_the_owner(Owner first, Owner second) noexcept {
+    Plain const& old = first.look();
+    first = std::move(second);
+    return old.word;
+}
+
+unsigned long end_of_the_owner(Owner first) noexcept {
+    Plain const& old = first.look();
+    { Owner const gone = std::move(first); }
+    return old.word;
+}
+
+}  // namespace planted

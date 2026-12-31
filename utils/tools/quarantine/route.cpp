@@ -86,7 +86,13 @@
 //     class.  A walk that meets an incomplete class counts an unread part, so the
 //     body that asks waits for the end of the unit (the kept bodies of plugin.h).
 //     A wide reading takes an incomplete class as one that can name, hold and own
-//     each object, so each kind of reading has its own open answers.
+//     each object, so each kind of reading has its own open answers (RouteReading).
+//     When a part of the argument has the type of a target, a wide reading names that
+//     part and no class behind a pointer that it cannot read.  But a class template
+//     that the unit only names so far can hold the target too.  So the reading that
+//     asks if a body must wait for the end of the unit guesses that it does
+//     (make_route).  At the end the class is complete, and the narrow reading is exact.
+//     A class that the unit never completes gives no such route (fail open).
 //
 //     An open answer holds the facts that it read and that can change before the
 //     end of the unit: each incomplete class with its attributes, and the lazy
@@ -128,8 +134,11 @@ constexpr unsigned kErasedType = ~0U;
 constexpr unsigned kRawBytes = ~0U - 1U;
 constexpr unsigned kVoidStorage = ~0U - 2U;
 
-// True in a wide reading (the answers).
-bool is_wide_reading = false;
+// The reading in progress (the answers).
+RouteReading reading_width = RouteReading::narrow;
+
+// True in a wide reading and in a guessing one.
+bool is_wide_reading() { return reading_width != RouteReading::narrow; }
 
 // A fact that an open answer read and that can change before the end of the unit
 // (the answers).
@@ -264,7 +273,7 @@ public:
         if (is_check_walk) {
             return walk_for_check(make);
         }
-        auto& open = open_[is_wide_reading ? 1 : 0];
+        auto& open = open_[static_cast<std::size_t>(reading_width)];
         auto kept = open.find(key);
         if (kept != open.end() && holds(kept->second)) {
             if (checks_kept_answers) {
@@ -356,8 +365,8 @@ private:
 
     const char* name_;
     std::unordered_map<std::uint64_t, Answer> closed_;
-    // The open answers of the narrow reading and of the wide reading.
-    std::unordered_map<std::uint64_t, OpenAnswer> open_[2];
+    // The open answers of each kind of reading, in the order of RouteReading.
+    std::unordered_map<std::uint64_t, OpenAnswer> open_[3];
     // The answers of the walks again of one reading, and its number.
     std::map<std::size_t, Answer> checked_;
     unsigned checked_reading_ = 0;
@@ -408,7 +417,7 @@ tree readable_class(tree type, TypeSet* set = nullptr) {
     if (!COMPLETE_TYPE_P(type)) {
         ++unread_parts;
         note_incomplete_class(type);
-        if (is_wide_reading && set != nullptr) {
+        if (is_wide_reading() && set != nullptr) {
             add_id(*set, kErasedType);
             add_id(*set, kRawBytes);
         }
@@ -595,7 +604,7 @@ void add_targets(tree type, TargetSet& set, Visits& visits, int depth, ByteTarge
         return;
     }
     tree const object = element_class(type);
-    if (is_wide_reading && object != NULL_TREE && RECORD_OR_UNION_TYPE_P(object) && !COMPLETE_TYPE_P(object)) {
+    if (is_wide_reading() && object != NULL_TREE && RECORD_OR_UNION_TYPE_P(object) && !COMPLETE_TYPE_P(object)) {
         set.names_only_unread = true;  // targets_of() gives the two answers of such a class
     }
     type = readable_class(object, &set.ids);
@@ -965,7 +974,7 @@ void add_owners(tree type, std::vector<OwnerClass>& owners, Visits& visits, bool
     tree const object = element_class(type);
     type = readable_class(object);
     // In a wide reading an incomplete class is an owner of each object.
-    if (type == NULL_TREE && is_wide_reading && object != NULL_TREE && RECORD_OR_UNION_TYPE_P(object)) {
+    if (type == NULL_TREE && is_wide_reading() && object != NULL_TREE && RECORD_OR_UNION_TYPE_P(object)) {
         static const TypeSet each_object{kRawBytes, kErasedType};
         owners.push_back(OwnerClass{TYPE_UID(object), &each_object, &each_object, nullptr, false, false});
     }
@@ -1024,7 +1033,7 @@ void add_ended_targets(tree type, TypeSet& set, Visits& visits) {
         tree target = element_class(TREE_TYPE(type));
         if (target != NULL_TREE && CLASS_TYPE_P(target)) {
             bool const is_readable = readable_class(target) != NULL_TREE;
-            if (is_readable ? is_owner_class(target) : is_wide_reading) {
+            if (is_readable ? is_owner_class(target) : is_wide_reading()) {
                 add_id(set, TYPE_UID(target));
             }
         }
@@ -1182,9 +1191,12 @@ BorrowRoute make_route(tree result, tree held) {
     answer.reach = Reach::into;
     answer.is_erased = is_erased;
     const TypeSet& contents = contents_of(held);
+    // In a guessing reading the raw bytes behind an owner can stand for a class that is
+    // not complete, and that class can hold each target (readable_class).
     bool can_be_raw = true;
     for (unsigned target : targets) {
-        can_be_raw = can_be_raw && (target == kErasedType || !has_id(contents, target));
+        can_be_raw = can_be_raw
+                  && (reading_width == RouteReading::guessing || target == kErasedType || !has_id(contents, target));
     }
     auto const is_behind = [&](const OwnerClass& owner, const TypeSet& behind) {
         return owner.has_raw_blocks || have_common_type(targets, behind)
@@ -1211,8 +1223,8 @@ bool is_raw_byte(tree type) { return type == unsigned_char_type_node || is_byte_
 
 bool is_one_byte_type(tree type) { return type != NULL_TREE && !VOID_TYPE_P(type) && is_erased_type(type); }
 
-void begin_route_reading(bool is_wide) {
-    is_wide_reading = is_wide;
+void begin_route_reading(RouteReading reading) {
+    reading_width = reading;
     ++reading_number;
 }
 

@@ -1,0 +1,46 @@
+// An owner of the base with a raw pointer to a cell, whose class template no code of the unit
+// completes before the bodies that use the owner.
+#pragma once
+
+#include <foundation/Platform.h>
+#include <foundation/core/Owner.h>
+
+namespace foundation::core {
+
+template <class T>
+struct PlantedCell final {
+    unsigned long mark = 0;
+    T object{};
+};
+
+template <class T>
+void give_back(PlantedCell<T>* cell) noexcept {
+    cell->mark = 0;
+}
+
+template <class T>
+struct PlantedCellState {
+    using owner_state_mark = OwnerStateMark;
+    using facts = NoHeapStorage;
+    PlantedCell<T>* cell = nullptr;
+    [[nodiscard]] static constexpr PlantedCellState emptied(PlantedCellState const& /*state*/) noexcept { return {}; }
+    static void release(PlantedCellState const& state) noexcept {
+        if (state.cell != nullptr) give_back(state.cell);
+    }
+};
+
+template <class T>
+class PlantedCellOwner final : public OwnerCore<PlantedCellState<T>, PlantedCellOwner<T>> {
+    using Core = OwnerCore<PlantedCellState<T>, PlantedCellOwner>;
+
+public:
+    explicit PlantedCellOwner(PlantedCell<T>* cell) noexcept : Core{PlantedCellState<T>{cell}} {}
+    PlantedCellOwner(PlantedCellOwner&&) noexcept = default;
+    PlantedCellOwner& operator=(PlantedCellOwner&&) noexcept = default;
+    ~PlantedCellOwner() = default;
+    [[nodiscard]] T const& look(this PlantedCellOwner const& self CRUCIBLE_LIFETIMEBOUND) noexcept {
+        return self.state_.cell->object;
+    }
+};
+
+}  // namespace foundation::core

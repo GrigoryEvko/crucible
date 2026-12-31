@@ -1789,11 +1789,11 @@ bool keep_taken_owners(tree held) {
 // never completes owns itself, and a special member that no lookup declared still
 // reads as one that can assign the class (fail closed).
 void close_taken_owners(tree held) {
-    begin_route_reading(false);
+    begin_route_reading(RouteReading::narrow);
     if (!keep_taken_owners(held)) {
-        begin_route_reading(true);
+        begin_route_reading(RouteReading::wide);
         keep_taken_owners(held);
-        begin_route_reading(false);
+        begin_route_reading(RouteReading::narrow);
     }
 }
 
@@ -9811,13 +9811,13 @@ void commit(tree function, Reading&& reading) {
 }
 
 // A reading that takes an incomplete class as one that can name, hold and own each
-// object.
-Reading read_live_wide(tree function) {
-    begin_route_reading(true);
+// object.  WIDTH is wide or guessing.
+Reading read_live_wide(tree function, RouteReading width) {
+    begin_route_reading(width);
     set_wide_borrows(true);
     Reading reading = read_live(function);
     set_wide_borrows(false);
-    begin_route_reading(false);
+    begin_route_reading(RouteReading::narrow);
     return reading;
 }
 
@@ -9825,19 +9825,19 @@ Reading read_live_wide(tree function) {
 // the wide reading at the end.
 void read_body(tree function) {
     unsigned const unread = unread_parts;
-    begin_route_reading(false);
+    begin_route_reading(RouteReading::narrow);
     Reading reading = read_live(function);
     if (is_run_again()) {
         open_reading = std::move(reading);
         return;
     }
-    commit(function, unread_parts == unread ? std::move(reading) : read_live_wide(function));
+    commit(function, unread_parts == unread ? std::move(reading) : read_live_wide(function, RouteReading::wide));
 }
 
 // The wide reading (BodyReader of plugin.h).  A body whose wide reading gives no
 // use and the same effects needs no second reading.
 bool read_body_wide(tree function) {
-    Reading const reading = read_live_wide(function);
+    Reading const reading = read_live_wide(function, RouteReading::guessing);
     if (!reading.uses.empty() || !reading.sibling_borrows.empty() || !reading.moved_uses.empty()
         || !reading.frame_stores.empty() || !(reading.effects == open_reading.effects)) {
         return true;

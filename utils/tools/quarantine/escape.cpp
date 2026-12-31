@@ -3369,7 +3369,7 @@ tree collect_body_node(tree* node, int*, void* data) {
 // parameters.  The reading of route.cpp has the width of this reading, so a
 // class that a wide reading cannot read names each object.
 void read_body(tree function) {
-    begin_route_reading(open_answer == OpenAnswer::each);
+    begin_route_reading(open_answer == OpenAnswer::each ? RouteReading::wide : RouteReading::narrow);
     tree body = DECL_SAVED_TREE(function);
     bool const returns_borrow = can_hold_ending_borrow(TREE_TYPE(DECL_RESULT(function)));
     std::vector<tree> nodes;
