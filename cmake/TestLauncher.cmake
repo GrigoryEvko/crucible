@@ -35,7 +35,7 @@ file(REMOVE "${CMAKE_BINARY_DIR}/CTestCustom.cmake")
 
 # crucible_script_test(NAME <name> COMMAND <program> [<arg>...] [CONFIGURATIONS <config>...]
 #                      [WORKING_DIRECTORY <dir>] [COMMAND_EXPAND_LISTS] [TRACE never] [KEEP_TMPDIR] [KEPT_HEAP]
-#                      [NEAR])
+#                      [NEAR] [UNCOUNTED])
 #
 # Register a script test, with the arguments of add_test(), and put the test
 # launcher with the name of the test in front of its command.  With no python3,
@@ -53,13 +53,16 @@ file(REMOVE "${CMAKE_BINARY_DIR}/CTestCustom.cmake")
 # (utils/assay/loop/far_guard.py).  On 2026-12-27, the self-tests of the gate
 # and the PyTorch tests, which fork a child for each case, took 1.4 to 3.6
 # times longer there.  The script tests that start compilers did not.
+# UNCOUNTED gives the launcher the option --count never, for a test that runs
+# benches.  The launcher then counts no instructions, and the rule step-cost
+# has no judge of the test (utils/assay/loop/teststep.py, the measured rules).
 #
 # On x86_64, a command that names the file of a target ($<TARGET_FILE:NAME>)
 # gives the launcher --x86-level with the need of each such target, so the
 # launcher skips the test on a host below the need (the need of a test of
 # cmake/TestLevel.cmake).  The value starts with v1, so it is never empty.
 function(crucible_script_test)
-  cmake_parse_arguments(PARSE_ARGV 0 _script "COMMAND_EXPAND_LISTS;KEEP_TMPDIR;KEPT_HEAP;NEAR"
+  cmake_parse_arguments(PARSE_ARGV 0 _script "COMMAND_EXPAND_LISTS;KEEP_TMPDIR;KEPT_HEAP;NEAR;UNCOUNTED"
                         "NAME;WORKING_DIRECTORY;TRACE" "COMMAND;CONFIGURATIONS")
   if(NOT _script_NAME OR NOT _script_COMMAND OR _script_UNPARSED_ARGUMENTS OR _script_KEYWORDS_MISSING_VALUES)
     message(FATAL_ERROR "crucible_script_test() takes NAME <name> COMMAND <program> [<arg>...] and the other "
@@ -94,6 +97,9 @@ function(crucible_script_test)
     endif()
     if(_script_NEAR)
       list(APPEND _script_launcher --far never)
+    endif()
+    if(_script_UNCOUNTED)
+      list(APPEND _script_launcher --count never)
     endif()
     string(REGEX MATCHALL "\\$<TARGET_FILE:[A-Za-z0-9_.+-]+>" _script_files "${_script_COMMAND}")
     if(_script_files AND CRUCIBLE_TEST_LEVELS)

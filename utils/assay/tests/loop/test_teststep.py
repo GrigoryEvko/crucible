@@ -790,6 +790,16 @@ class Planted:
             f"a run with {cost_meter.INSTRUCTIONS_ENV}=0 has no count and no judge of its instructions, and it passes",
             status == 0 and "[step-cost]" not in said and self._count_of("test_working") is None,
         )
+        status, said = self.launch_script("test_uncounted", "--count", test_launcher.COUNT_NEVER, str(worker))
+        expect(
+            "with --count never, a test above the limit has no count and no judge of its instructions, and it passes",
+            status == 0 and "[step-cost]" not in said and self._count_of("test_uncounted") is None,
+        )
+        status, said = self.launch_script("test_other_count", "--count", "other", "true")
+        expect(
+            "--count with a value other than never is a usage error that names the value",
+            status == 2 and "--count takes the value never, and it got 'other'" in said,
+        )
         self.budget(2000)
         status, said = self.launch(worker)
         count = self._count_of("test_working")

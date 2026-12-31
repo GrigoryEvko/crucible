@@ -6705,9 +6705,10 @@ if(TARGET bench_alloc_cells AND NOT CRUCIBLE_BENCH)
   set_tests_properties(guard_alloc_memory guard_alloc_work PROPERTIES FIXTURES_REQUIRED alloc_cells)
 endif()
 # The compare of the benches of this build with the ones of main, which refuses a slower row (cmake/SpeedPrograms.cmake,
-# utils/assay/loop/speed.py).  It runs only in a landing, on the reserved cores of this host, so it stays near.
+# utils/assay/loop/speed.py).  It runs only in a landing, on the reserved cores of this host, so it stays near.  A noisy
+# row takes up to nine pairs of runs in place of three, so its instructions tell nothing about the size of the test.
 if(TARGET speed_bench_trace_ring_1)
-  crucible_script_test(NAME speed_beside_main TRACE never NEAR
+  crucible_script_test(NAME speed_beside_main TRACE never NEAR UNCOUNTED
     COMMAND python3 ${CMAKE_SOURCE_DIR}/utils/bin/loop speed ${CMAKE_BINARY_DIR} --landing)
   set_tests_properties(speed_beside_main PROPERTIES LABELS "ci_guard;build;first" SKIP_RETURN_CODE 77)
 endif()

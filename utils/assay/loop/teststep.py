@@ -249,6 +249,11 @@ Measured rules
         for each CPU, the counts of such tests increased up to 21 times, to
         at most 12.1 G.  That count is much less than the limit of the kind
         test of step-cost, and such a test has no row.
+      * With the option --count never, the launcher counts no instructions,
+        so the run has no judge of them.  A test that runs benches takes it.
+        A bench runs for a fixed time, and a compare of benches runs them
+        again until the noise lets it decide.  Its count then tells the noise
+        of the host and not the size of the test.
       * The record keeps the wall time of the run as a plain fact, and no
         rule judges it.  The wall time increases with the load of the host.
         ccache_wrapper_self_test ran 43.4 s of user time in 7.4 s of wall
@@ -470,10 +475,11 @@ HEAP_PAD_ARGUMENT = "--crucible-heap-pad="
 ELF_MAGIC = b"\x7fELF"
 SEARCH_PATH = "PATH"
 # The options before the command, each with one value, the one value of --trace (the read set), the one value of
-# --tmpdir (the scratch of a test), the one value of --heap (the heap of a test), and the one value of --far (the second
-# host).
+# --tmpdir (the scratch of a test), the one value of --heap (the heap of a test), the one value of --far (the second
+# host), and the one value of --count (the measured rules).
 OPTIONS = (
     "--build-dir",
+    "--count",
     "--cpu-limit",
     "--name",
     "--emulator-words",
@@ -487,7 +493,14 @@ TRACE_NEVER = "never"
 TMPDIR_KEEP = "keep"
 HEAP_KEPT = "kept"
 FAR_NEVER = "never"
-ONLY_VALUES = {"--trace": TRACE_NEVER, "--tmpdir": TMPDIR_KEEP, "--heap": HEAP_KEPT, "--far": FAR_NEVER}
+COUNT_NEVER = "never"
+ONLY_VALUES = {
+    "--trace": TRACE_NEVER,
+    "--tmpdir": TMPDIR_KEEP,
+    "--heap": HEAP_KEPT,
+    "--far": FAR_NEVER,
+    "--count": COUNT_NEVER,
+}
 # The settings of glibc for a test with --heap kept: huge pages, no mapping of its own for a block of less than 1 GiB,
 # and a top of the heap that grows by 64 MiB and goes back to the kernel only from 4 GiB (the heap of a test).
 KEPT_HEAP = (
@@ -505,8 +518,8 @@ GUARD_MASTER = "utils/bin/guard"
 MASTERS = (GUARD_MASTER, MASTER, "utils/bin/setup")
 PACKAGE = "assay"
 USAGE = (
-    "usage: loop test-step [--build-dir BUILD] [--cpu-limit SECONDS] [--name NAME] [--emulator-words N] [--far never] "
-    "[--heap kept] [--tmpdir keep] [--trace never] [--x86-level LEVEL[,LEVEL]...] [EMULATOR [EMULATOR_ARG]...] "
+    "usage: loop test-step [--build-dir BUILD] [--count never] [--cpu-limit SECONDS] [--name NAME] [--emulator-words N] "
+    "[--far never] [--heap kept] [--tmpdir keep] [--trace never] [--x86-level LEVEL[,LEVEL]...] [EMULATOR [EMULATOR_ARG]...] "
     "PROGRAM [ARG]... | "
     "guard selftest tests.loop.test_teststep"
 )
@@ -824,11 +837,23 @@ def is_test_name(name: str) -> bool:
 class Options:
     """The options of the command line: each one is None when the command line does not give it."""
 
-    __slots__ = ("build_dir", "cpu_limit", "emulator_words", "far", "heap", "name", "tmpdir", "trace", "x86_level")
+    __slots__ = (
+        "build_dir",
+        "count",
+        "cpu_limit",
+        "emulator_words",
+        "far",
+        "heap",
+        "name",
+        "tmpdir",
+        "trace",
+        "x86_level",
+    )
 
     def __init__(self) -> None:
         """Start with no option."""
         self.build_dir: str | None = None
+        self.count: str | None = None
         self.cpu_limit: str | None = None
         self.name: str | None = None
         self.emulator_words: str | None = None
@@ -1278,8 +1303,8 @@ def main(argv: list[str]) -> int:
     """Run the test of the command line, and end as it ended.
 
     Args:
-        argv: [--build-dir BUILD] [--cpu-limit SECONDS] [--name NAME] [--emulator-words N] [--far never] [--heap kept]
-            [--tmpdir keep] [--trace never] [--x86-level LEVELS] [EMULATOR...] PROGRAM [ARG]...
+        argv: [--build-dir BUILD] [--count never] [--cpu-limit SECONDS] [--name NAME] [--emulator-words N] [--far never]
+            [--heap kept] [--tmpdir keep] [--trace never] [--x86-level LEVELS] [EMULATOR...] PROGRAM [ARG]...
 
     Returns:
         2 on a usage error.  Else the function ends the process as the test ended
@@ -1396,7 +1421,7 @@ def main(argv: list[str]) -> int:
             run = cost_meter.measure(
                 [*command, *reserved],
                 cpu_limit_s=cpu_limit_s,
-                count_instructions=True,
+                count_instructions=options.count != COUNT_NEVER,
                 supervisor=None if plan is None else plan.tracer,
             )
         except OSError as error:
