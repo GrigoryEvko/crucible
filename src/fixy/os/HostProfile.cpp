@@ -141,7 +141,7 @@ constexpr FixedArray<TextView, level_confidence_count> kConfidenceNames{
 // Appends the text to the profile text, and marks a text past the capacity.
 struct ProfileWriter {
     Alloc alloc;
-    base_core::GrowText text = base_core::mint_grow_text(host_profile_capacity);
+    base_core::GrowTextOf<base_core::HandedOn> text = base_core::mint_grow_text(host_profile_capacity);
     bool is_full = false;
 
     void add(TextView piece) noexcept { is_full = is_full || text.append(alloc, piece).is_err(); }

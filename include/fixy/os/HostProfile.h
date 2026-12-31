@@ -372,7 +372,6 @@ public:
                                                  View<AffinityMask const> groups) noexcept;
 
     HostProfile(HostProfile&&) noexcept = default;
-    HostProfile& operator=(HostProfile&&) noexcept = default;
     HostProfile(HostProfile const&) = delete("a profile owns its matrix, and a copy would allocate with no tag");
     HostProfile&
     operator=(HostProfile const&) = delete("a profile owns its matrix, and a copy would allocate with no tag");
@@ -463,8 +462,8 @@ private:
     [[nodiscard]] std::size_t cell_(ProfileGroup from, ProfileGroup to) const noexcept;
 
     HostIdentity identity_{};
-    HeapArray<AffinityMask> groups_{};
-    HeapArray<std::uint32_t> handoff_ns_{};
+    HeapArray<AffinityMask, ::foundation::core::WithHolder> groups_{};
+    HeapArray<std::uint32_t, ::foundation::core::WithHolder> handoff_ns_{};
     FixedArray<StreamBandwidth, bandwidth_scope_count> bandwidth_{};
     FixedArray<RateLadder, ladder_kind_count> ladders_{};
     FixedList<HostLoad, calibration_loads_most> calibration_loads_{};

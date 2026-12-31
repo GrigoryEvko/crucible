@@ -333,7 +333,7 @@ struct CpuTimerCount {
 // The counts of the local timer of each CPU, and the line that gave them.
 struct LocalTimerCounts {
     TimerLine line = TimerLine::local_timer;
-    ::foundation::core::HeapArray<CpuTimerCount> counts{};
+    ::foundation::core::HeapArray<CpuTimerCount, ::foundation::core::WithHolder> counts{};
 };
 
 // The CPU of each column of the header line "CPU0 CPU1 ..." of

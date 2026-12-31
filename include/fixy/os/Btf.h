@@ -214,7 +214,6 @@ public:
     [[nodiscard]] static auto adopt(Marker alloc, ::foundation::core::HeapArray<std::uint8_t> bytes) noexcept;
 
     TypeRecords(TypeRecords&&) noexcept = default;
-    TypeRecords& operator=(TypeRecords&&) noexcept = default;
     TypeRecords(TypeRecords const&) = delete("a TypeRecords owns the storage of its records");
     TypeRecords& operator=(TypeRecords const&) = delete("a TypeRecords owns the storage of its records");
     ~TypeRecords() = default;
@@ -310,8 +309,8 @@ public:
 private:
     // The parts of a read.
     struct Parts {
-        ::foundation::core::HeapArray<std::uint8_t> bytes{};
-        ::foundation::core::HeapArray<std::uint32_t> offsets{};
+        ::foundation::core::HeapArray<std::uint8_t, ::foundation::core::HandedOn> bytes{};
+        ::foundation::core::HeapArray<std::uint32_t, ::foundation::core::HandedOn> offsets{};
         Header header{};
     };
 
@@ -332,8 +331,8 @@ private:
     // that type gave, so the walk of the read bounds it.
     void set_word_(std::uint32_t offset, std::uint32_t word) noexcept;
 
-    ::foundation::core::HeapArray<std::uint8_t> bytes_{};
-    ::foundation::core::HeapArray<std::uint32_t> offsets_{};
+    ::foundation::core::HeapArray<std::uint8_t, ::foundation::core::WithHolder> bytes_{};
+    ::foundation::core::HeapArray<std::uint32_t, ::foundation::core::WithHolder> offsets_{};
     Header header_{};
 };
 

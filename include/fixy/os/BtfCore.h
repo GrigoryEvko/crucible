@@ -161,10 +161,10 @@ using FieldName = ::foundation::core::FixedText<160>;
 struct NameChains {
     // The first type of each chain, or void for an empty chain.  Their count is a
     // power of two and one more: the last chain holds the types with no name.
-    ::foundation::core::HeapArray<TypeId> first{};
+    ::foundation::core::HeapArray<TypeId, ::foundation::core::WithHolder> first{};
     // The type after each type in its chain, or void after the last one.  The type
     // of the id 1 is at the place 0.
-    ::foundation::core::HeapArray<TypeId> next{};
+    ::foundation::core::HeapArray<TypeId, ::foundation::core::WithHolder> next{};
 };
 
 // The type records of a target, with its types in chains by the hash of their
@@ -183,7 +183,6 @@ public:
     [[nodiscard]] static auto order(Marker alloc, TypeRecords records) noexcept;
 
     TargetRecords(TargetRecords&&) noexcept = default;
-    TargetRecords& operator=(TargetRecords&&) noexcept = default;
     TargetRecords(TargetRecords const&) = delete("a TargetRecords owns the storage of its records");
     TargetRecords& operator=(TargetRecords const&) = delete("a TargetRecords owns the storage of its records");
     ~TargetRecords() = default;

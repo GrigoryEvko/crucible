@@ -725,7 +725,7 @@ constexpr std::size_t kCacheIndexesPerCpu = 8;
 // The caches that the probe read: the first count slots, in the order of the
 // reads.
 struct CacheScratch {
-    base_core::HeapArray<CacheGroup> slots{};
+    base_core::HeapArray<CacheGroup, base_core::WithHolder> slots{};
     std::size_t count = 0;
 };
 
@@ -874,7 +874,7 @@ constexpr std::uint32_t kUnreadPackage = 0xFFFFFFFF;
 struct PackageTable {
     Topology::Package (&slots)[Topology::package_capacity];
     PathBuilder const& root;
-    base_core::HeapArray<std::uint32_t> id_of_cpu{};
+    base_core::HeapArray<std::uint32_t, base_core::WithHolder> id_of_cpu{};
     std::size_t count = 0;
     bool is_refused = false;
 };
@@ -994,7 +994,7 @@ void place_l3_group_(CpuIndex cpu, CpuIndex first_cpu, bool is_new, PackageTable
 
 // The L3 groups of the probe: the first count slots of the storage.
 struct L3Groups {
-    base_core::HeapArray<AffinityMask> slots{};
+    base_core::HeapArray<AffinityMask, base_core::HandedOn> slots{};
     std::size_t count = 0;
 };
 
@@ -1035,9 +1035,9 @@ struct L3Groups {
 // The three parallel tables of the NUMA nodes: the ids, the CPUs and the
 // distance rows.  No node when the tree names none.
 struct NumaTables {
-    base_core::HeapArray<NumaNodeId> node_ids{};
-    base_core::HeapArray<AffinityMask> cores_on_node{};
-    base_core::HeapArray<NumaDistance> distance{};
+    base_core::HeapArray<NumaNodeId, base_core::HandedOn> node_ids{};
+    base_core::HeapArray<AffinityMask, base_core::HandedOn> cores_on_node{};
+    base_core::HeapArray<NumaDistance, base_core::HandedOn> distance{};
 };
 
 // The node ids in ascending order.  They are ids, not positions: a host with
@@ -1129,7 +1129,7 @@ using SlotOfCpu = base_core::HeapArray<std::uint16_t>;
 // The SMT groups of the online CPUs: the first count masks, each one the
 // online CPUs of one core, and the slot of the core of each online CPU.
 struct CoreTable {
-    base_core::HeapArray<AffinityMask> masks{};
+    base_core::HeapArray<AffinityMask, base_core::HandedOn> masks{};
     std::size_t count = 0;
     SlotOfCpu slot_of_cpu{};
 };
@@ -1168,7 +1168,7 @@ struct CoreTable {
 // masks, and the slot of the group of each CPU.  A CPU whose file does not
 // read has no slot.
 struct ListedGroups {
-    base_core::HeapArray<AffinityMask> masks{};
+    base_core::HeapArray<AffinityMask, base_core::WithHolder> masks{};
     std::size_t count = 0;
     SlotOfCpu slot_of_cpu{};
 };
@@ -1337,7 +1337,7 @@ probe_huge_page_sizes_(PathBuilder const& root) noexcept {
 
 // The facts of the map and the level order of the host.
 struct CpuMap {
-    base_core::HeapArray<CpuFacts> facts{};
+    base_core::HeapArray<CpuFacts, base_core::HandedOn> facts{};
     LevelOrder level_order = LevelOrder::L3InNode;
 };
 

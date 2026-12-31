@@ -662,7 +662,7 @@ private:
 
     // The L3 groups: the first l3_group_count_ slots, with one slot for each
     // online CPU of the probe.
-    HeapArray<AffinityMask> l3_groups_{};
+    HeapArray<AffinityMask, ::foundation::core::UntilReplaced> l3_groups_{};
     std::size_t l3_group_count_ = 0;
 
     // One entry per NUMA node, in ascending order of node id.  The node ids
@@ -672,9 +672,9 @@ private:
     // the distance to each online node in the same order, so a row also
     // indexes by position.  A lookup by id goes through numa_position_ and
     // never uses the id as a position.
-    HeapArray<NumaNodeId> numa_node_ids_{};
-    HeapArray<AffinityMask> cores_on_node_{};
-    HeapArray<NumaDistance> numa_distance_{};
+    HeapArray<NumaNodeId, ::foundation::core::UntilReplaced> numa_node_ids_{};
+    HeapArray<AffinityMask, ::foundation::core::UntilReplaced> cores_on_node_{};
+    HeapArray<NumaDistance, ::foundation::core::UntilReplaced> numa_distance_{};
 
     // The packages of packages(): the first package_count_ slots.
     Package packages_[package_capacity]{};
@@ -683,21 +683,21 @@ private:
     // The map of the CPUs: the facts of each CPU id below cpu_capacity, the
     // online CPUs of the probe, the SMT group of each core slot, and the
     // isolated and nohz_full CPUs.
-    HeapArray<CpuFacts> facts_{};
+    HeapArray<CpuFacts, ::foundation::core::UntilReplaced> facts_{};
     AffinityMask online_{};
-    HeapArray<AffinityMask> core_masks_{};
+    HeapArray<AffinityMask, ::foundation::core::UntilReplaced> core_masks_{};
     AffinityMask isolated_{};
     AffinityMask nohz_full_{};
     LevelOrder level_order_ = LevelOrder::L3InNode;
 
     // The caches, the dies and their slot of each CPU id, the clusters, the
     // traits of each CPU id, the present CPUs and the pages.
-    HeapArray<CacheGroup> cache_groups_{};
-    HeapArray<AffinityMask> dies_{};
-    HeapArray<std::uint16_t> die_of_cpu_{};
+    HeapArray<CacheGroup, ::foundation::core::UntilReplaced> cache_groups_{};
+    HeapArray<AffinityMask, ::foundation::core::UntilReplaced> dies_{};
+    HeapArray<std::uint16_t, ::foundation::core::UntilReplaced> die_of_cpu_{};
     DieSource die_source_ = DieSource::L3Groups;
-    HeapArray<AffinityMask> clusters_{};
-    HeapArray<CpuTraits> traits_{};
+    HeapArray<AffinityMask, ::foundation::core::UntilReplaced> clusters_{};
+    HeapArray<CpuTraits, ::foundation::core::UntilReplaced> traits_{};
     AffinityMask present_{};
     Option<::fixy::pages::ThpMode> thp_mode_{};
     FixedList<std::size_t, huge_page_size_capacity> huge_page_sizes_{};
@@ -902,9 +902,9 @@ public:
     }
 
 private:
-    HeapArray<CpuIndex> order_{};
-    HeapArray<StealRings> rings_{};
-    HeapArray<std::uint16_t> position_of_cpu_{};
+    HeapArray<CpuIndex, ::foundation::core::UntilReplaced> order_{};
+    HeapArray<StealRings, ::foundation::core::UntilReplaced> rings_{};
+    HeapArray<std::uint16_t, ::foundation::core::UntilReplaced> position_of_cpu_{};
     StealRingNames ring_names_{};
 };
 
