@@ -6,8 +6,8 @@
 // (fix_wake_cost_from_profile of fixy/os/SpinBudget.h).
 //
 //   probe_wake_cost_once(ctx)
-//                          one probe at the first start of a pipeline or of a
-//                          pool, when no source wrote the wake cost
+//                          one probe in the process, when no source wrote the
+//                          wake cost
 //
 // Probe
 //   The probe starts one responder thread, and the starter and the responder
@@ -17,9 +17,11 @@
 //   starter waits kProbeRestTurns turns of the plain arm, so the responder is
 //   asleep when the starter wakes it.  A round trip is two passes, so the
 //   wake cost is half of the median round trip, which a preemption of one
-//   round does not move.  The probe runs one time for each process, at most
-//   some milliseconds, at the start of a pipeline or of a pool, and never on
-//   the record path.
+//   round does not move.  The probe runs one time for each process, and it
+//   takes one to some milliseconds.  So no start of a pipeline or of a pool
+//   calls it, because the caller of such a start waits for it.  A program with
+//   a pause of its own can call it, such as a calibration, and never on the
+//   record path.
 //
 // The wake cost changes only the time of a wait, so no result depends on it.
 

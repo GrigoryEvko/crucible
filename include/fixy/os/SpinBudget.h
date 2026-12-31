@@ -75,10 +75,10 @@
 //     1. the host profile of the process (fixy/os/HostProfile.h), when it
 //        holds a measured futex wake: its load writes the measure through
 //        fix_wake_cost_from_profile (WakeSource::profile)
-//     2. else one probe at the first start of a pipeline: a
-//        futex ping-pong of kWakeProbeRounds round trips between the starter
-//        and a new thread, whose median it takes (fixy/os/WakeProbe.h).  The
-//        probe never runs on the record path (WakeSource::probe)
+//     2. else one probe that the program calls: a futex ping-pong of
+//        kWakeProbeRounds round trips between the starter and a new thread,
+//        whose median it takes (fixy/os/WakeProbe.h).  No start of a pipeline
+//        or of a pool calls it (WakeSource::probe)
 //     3. else kDefaultWakeNanos of foundation/os/WaitBudget.h, or the time that
 //        the wait names in its place, as a pool does (wait_budget_capped_at)
 //   A source writes the wake cost one time, and a source of a lower rank

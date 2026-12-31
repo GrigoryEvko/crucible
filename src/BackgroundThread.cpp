@@ -32,7 +32,6 @@
 #include <fixy/os/OwnedThread.h>
 #include <fixy/os/SpinBudget.h>
 #include <fixy/os/Time.h>
-#include <fixy/os/WakeProbe.h>
 #include <foundation/ChannelBinding.h>
 #include <foundation/Lifetime.h>
 #include <foundation/Linear.h>
@@ -1641,11 +1640,6 @@ BackgroundThread::~BackgroundThread() = default;
 
 ::fixy::Result<::fixy::Unit, ::foundation::os::Errno> BackgroundThread::start_(::fixy::InitLoadCtx const& startup,
                                                                                PlanTarget const& target) {
-    // The first start of a pipeline in the process probes the wake cost, when
-    // no host profile gave it, so a pool that starts later finds it
-    // (fixy/os/WakeProbe.h).  No stage reads it: each one states its time.  The
-    // start is no part of the record path.
-    ::fixy::time::probe_wake_cost_once(startup);
     // The store comes before the thread starts, so a flush after this start
     // waits for the pipeline, and the thread stores stopped at its end.
     begin_pipeline_run_();
