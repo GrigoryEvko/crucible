@@ -389,7 +389,7 @@ that the axis does not apply to the row.
 | `mint_aligned_bytes` | `include/foundation/AlignedBytes.h` | Y | - | Y | Y | token | · | HS14: 5 |
 | `mint_aligned_bytes_zeroed` | `include/foundation/AlignedBytes.h` | Y | - | Y | Y | token | · | HS14: 15 |
 | `mint_shift_count` | `include/foundation/Simd.h` | Y | Y | Y | Y | token | · | HS14: 2 |
-| `mint_slot_offset` | `include/foundation/SlotCell.h` | Y | - | Y | Y | token | · | HS14: 3 |
+| `mint_slot_offset` | `include/foundation/SlotCell.h` | Y | - | Y | Y | token | · | HS14: 4 |
 | `mint_slot_rows` | `include/foundation/SlotRows.h` | Y | - | Y | Y | token | · | HS14: 2 |
 
 ## include/foundation/alloc/
@@ -413,9 +413,9 @@ that the axis does not apply to the row.
 | `mint_address_key` | `include/foundation/core/Ref.h` | Y | - | Y | Y | token | · | HS14: 3 |
 | `mint_arena_parcel` | `include/foundation/core/ArenaFrame.h` | Y | - | Y | Y | token | · | HS14: 3 |
 | `mint_bit_set_from_bits` | `include/foundation/core/BitSet.h` | Y | Y | Y | Y | token | · | HS14: 2 |
-| `mint_box` | `include/foundation/core/BumpArena.h` | Y | - | Y | Y | token | · | HS14: 109 |
-| `mint_box(T0_1, T0_2&& ...)` | `include/foundation/core/Ref.h` | Y | - | Y | Y | token | · | HS14: 109 |
-| `mint_box(foundation::core::Hole<T0_1, T0_2, T0_3>&&, T0_4&& ...)` | `include/foundation/core/Ref.h` | Y | - | Y | Y | token | · | HS14: 109 |
+| `mint_box` | `include/foundation/core/BumpArena.h` | Y | - | Y | Y | token | · | HS14: 110 |
+| `mint_box(T0_1, T0_2&& ...)` | `include/foundation/core/Ref.h` | Y | - | Y | Y | token | · | HS14: 110 |
+| `mint_box(foundation::core::Hole<T0_1, T0_2, T0_3>&&, T0_4&& ...)` | `include/foundation/core/Ref.h` | Y | - | Y | Y | token | · | HS14: 110 |
 | `mint_box_built` | `include/foundation/core/Ref.h` | Y | - | Y | Y | token | · | HS14: 3 |
 | `mint_branded_scope(foundation::core::View<T0_1, T0_2>, T0_3&&)` | `include/foundation/core/Branded.h` | Y | Y | Y | Y | token | · | HS14: 35 |
 | `mint_branded_scope(foundation::core::ViewMut<T0_1, T0_2, T0_3>&&, T0_4&&)` | `include/foundation/core/Branded.h` | Y | Y | Y | Y | token | · | HS14: 35 |

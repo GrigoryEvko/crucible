@@ -351,6 +351,15 @@ static_assert(!RunsElementCode<OneBlockState> && !RunsElementCode<StateOfFacts<U
 static_assert(RunsElementCode<StateOfFacts<OneObject<EndsWithCode>>>);
 static_assert(RunsElementCode<StateOfFacts<OneObject<Declared>>>);
 
+// The object of an owner.  A pinned class that states nothing about its operator new
+// passes.  The checks of foundation/core/Ref.h and of foundation/permissions/ReadView.h
+// hold the classes that live in a frame.
+struct PinnedAnywhere final {
+    PinnedAnywhere() = default;
+    PinnedAnywhere(PinnedAnywhere&&) = delete("a PinnedAnywhere keeps its address");
+};
+static_assert(StorableObject<int> && StorableObject<Record> && StorableObject<PinnedAnywhere>);
+
 // No code outside OwnerBlocks reaches a give, also not with a block that it built.
 template <class Doors>
 concept GivesABlock = requires(HeldBlock<Bounded> block) { Doors::give_(block); };

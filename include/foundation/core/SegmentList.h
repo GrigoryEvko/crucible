@@ -167,12 +167,17 @@
 
 namespace foundation::core {
 
+// The element of a list, which append_with builds in a segment.  An object that lives
+// only in a frame, such as a CallRef, is no element (StorableObject of
+// foundation/core/Storage.h).
+template <class T>
+concept SegmentElement = OwnedElement<T> && StorableObject<T>;
+
 // Place is the type of the token of the segments, or the word of a member that tells
 // when the segments end (the place and the owner of a member of
 // foundation/core/Storage.h).  A cursor, a prefix and a stage only read, so they name no
 // place.
-template <class T, OwnerPlace Place = Alloc>
-    requires OwnedElement<T>
+template <SegmentElement T, OwnerPlace Place = Alloc>
 class SegmentList;
 template <class T>
 class SegmentCursor;
@@ -313,8 +318,7 @@ struct SegmentDirectory {
 private:
     // The readers of a slot: the list, its prefix, the cursor of its loop and
     // the stage of its walk.
-    template <class U, OwnerPlace Place>
-        requires OwnedElement<U>
+    template <SegmentElement U, OwnerPlace Place>
     friend class ::foundation::core::SegmentList;
     template <class Const>
         requires PrefixElement<Const>
@@ -713,8 +717,7 @@ class [[nodiscard]][[= ::foundation::transfer::refers{^^Const}]] SegmentPrefix f
     std::size_t count_ = 0;
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 
-    template <class U, OwnerPlace Place>
-        requires OwnedElement<U>
+    template <SegmentElement U, OwnerPlace Place>
     friend class SegmentList;
     friend class detail::SegmentElementStage<T>;
     friend class detail::SegmentRunStage<T>;
@@ -872,8 +875,7 @@ inline constexpr auto segment_storage_mark_<true> = owns_its_storage{};
 
 }  // namespace detail
 
-template <class T, OwnerPlace Place>
-    requires OwnedElement<T>
+template <SegmentElement T, OwnerPlace Place>
 class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::is_linear_type(^^T)>]]
                    [[= ::foundation::lifetime::no_start_over_bytes{}]][[= ::foundation::transfer::by_arguments{}]]
                    [[= keeps_its_blocks{}]][[= detail::segment_storage_mark_<detail::holds_no_borrow_of_element_<T>()>]]

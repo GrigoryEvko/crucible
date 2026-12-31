@@ -119,7 +119,7 @@ namespace foundation::core {
 
 // The element of a live list (the elements).
 template <class T>
-concept LiveListElement = OwnedElement<T> && DroppablePayload<T> && ::foundation::transfer::Shareable<T>
+concept LiveListElement = SegmentElement<T> && DroppablePayload<T> && ::foundation::transfer::Shareable<T>
                        && ::foundation::transfer::SendableOwned<T>;
 
 // The writer of a live list: the proof of the one writer, which only its owner

@@ -6087,6 +6087,13 @@ foundation_neg_compile_test(neg_core_box_array_payload
 foundation_neg_compile_test(neg_core_box_copied
   "use of deleted function .foundation::core::Box<T, Place>::Box\\(const foundation::core::Box<T, Place>&\\) \\[with T = int; Place = foundation::core::Alloc\\]."
   "a Box owns its object alone: a copy would free the object two times")
+# A Box and a list refuse an object that lives only in the frame that builds it.
+foundation_neg_compile_test(neg_core_box_of_a_call_ref
+  "no matching function for call to .mint_box<.anonymous.::Call>\\(foundation::core::Alloc&,"
+  "required for the satisfaction of .StorableObject<T>. \\[with T = foundation::core::CallRef<int\\(int\\)")
+foundation_neg_compile_test(neg_core_segment_list_of_a_call_ref
+  "template constraint failure for .template<class T, class Place>  requires \\(SegmentElement<T>\\) && \\(OwnerPlace<Place>\\) class foundation::core::SegmentList."
+  "required for the satisfaction of .StorableObject<T>. \\[with T = foundation::core::CallRef<int\\(int\\)")
 # mint_box_built takes only a build that gives the payload as a prvalue and
 # does not throw.
 foundation_neg_compile_test(neg_core_box_built_of_another_type

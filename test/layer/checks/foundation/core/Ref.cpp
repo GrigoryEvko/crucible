@@ -800,6 +800,17 @@ static_assert(!CanMintBoxInHole<std::uint64_t, sizeof(std::uint64_t), 16>);
 static_assert(!CanMintBoxInHole<std::uint32_t, sizeof(std::uint64_t), alignof(std::uint64_t)>);
 static_assert(!CanMintBoxInHole<std::uint64_t, sizeof(std::uint64_t), alignof(std::uint64_t), char const*>);
 
+// No mint of a Box takes an object that lives only in a frame.  A class that holds such
+// an object as a member passes, because its own constructor names the callable.
+using FrameCall = CallRef<void() noexcept>;
+struct HoldsFrameCall final {
+    FrameCall call = FrameCall::of<+[]() noexcept {}>();
+};
+static_assert(!CanMintBox<FrameCall, Alloc, void (&)() noexcept>);
+static_assert(!CanMintBoxInHole<FrameCall, sizeof(FrameCall), alignof(FrameCall), void (&)() noexcept>);
+static_assert(!CanMintBoxBuilt<FrameCall, Alloc, FrameCall (*)() noexcept>);
+static_assert(CanMintBox<HoldsFrameCall, Alloc>);
+
 // The mint of a Hole from a Box gives a Hole of the size and the alignment
 // of the object.  The fixture neg_core_hole_of_lvalue_box shows that the
 // mint takes an rvalue Box only.

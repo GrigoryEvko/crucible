@@ -1176,8 +1176,12 @@ template <std::size_t Size, std::size_t Align, StoragePlace Place = Alloc>
     requires HoleShape<Size, Align>
 class Hole;
 
+// The gate of the mint of a Box from the arguments of its object.  An object that
+// lives only in a frame, such as a CallRef, has no Box (StorableObject of
+// foundation/core/Storage.h).
 template <class T, class Marker, class... Args>
-concept CanMintBox = CompleteBoxPayload<T> && StoragePlace<Marker> && std::constructible_from<T, Args&&...>;
+concept CanMintBox =
+    CompleteBoxPayload<T> && StorableObject<T> && StoragePlace<Marker> && std::constructible_from<T, Args&&...>;
 
 // A build of the object of a Box of T: a callable that gives a T as a
 // prvalue and does not throw, with the allocation capability.  The build
@@ -1187,7 +1191,7 @@ concept CanMintBox = CompleteBoxPayload<T> && StoragePlace<Marker> && std::const
 // store gate.
 template <class T, class Marker, class Build>
 concept CanMintBoxBuilt =
-    CompleteBoxPayload<T> && StoragePlace<Marker> && ArmsHoldNoLinearValue<Build>
+    CompleteBoxPayload<T> && StorableObject<T> && StoragePlace<Marker> && ArmsHoldNoLinearValue<Build>
     && ::foundation::linear::LentNothrowCall<Build&&> && std::same_as<::foundation::linear::lent_result_t<Build&&>, T>;
 
 // True when a Box of T is linear: T is complete where the Box is first
@@ -2522,8 +2526,8 @@ template <DroppableBoxPayload T, StoragePlace Place>
 // The gate of the mint of a Box in a Hole: the Hole has the exact size and
 // alignment of T, so the Box gives back the storage that the Hole holds.
 template <class T, std::size_t Size, std::size_t Align, class... Args>
-concept CanMintBoxInHole =
-    CompleteBoxPayload<T> && Size == sizeof(T) && Align == alignof(T) && std::constructible_from<T, Args&&...>;
+concept CanMintBoxInHole = CompleteBoxPayload<T> && StorableObject<T> && Size == sizeof(T) && Align == alignof(T)
+                        && std::constructible_from<T, Args&&...>;
 
 // A Box of the object that the arguments build in the storage of a Hole
 // that the caller gives up.  The mint calls no allocation door, so it takes

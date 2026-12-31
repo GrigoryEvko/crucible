@@ -4,6 +4,7 @@
 
 #include <foundation/Lifetime.h>
 #include <foundation/Linear.h>
+#include <foundation/core/Storage.h>
 
 namespace foundation::permissions {
 
@@ -188,6 +189,13 @@ static_assert(ReadViewResultStaysInside<int>);
 static_assert(!ReadViewResultStaysInside<int&>);
 static_assert(!ReadViewResultStaysInside<ReadView<read_view_test_tag> const*>);
 static_assert(!ReadViewResultStaysInside<HoldsViewPointer>);
+
+// A view lives in the frame of its door, so no owner builds it in storage, and no owner
+// builds a class that derives from it.
+using FrameView = ReadView<read_view_test_tag, read_view_brand_a>;
+struct DerivedView : FrameView {};
+static_assert(!::foundation::core::StorableObject<FrameView>);
+static_assert(!::foundation::core::StorableObject<DerivedView>);
 
 }  // namespace detail::read_view_self_test
 

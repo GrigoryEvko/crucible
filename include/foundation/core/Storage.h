@@ -17,6 +17,9 @@
 //                                  (the owner of a member)
 //   OwnerPlace<Place>              the gate of the place of an owner class: a place of
 //                                  storage, or a word of a member
+//   StorableObject<T>              the gate of an object that an owner builds in
+//                                  storage: its class deletes no operator new, or
+//                                  it moves
 //   SameStorage<Facts, Other>      true when the two name one constant layout
 //   PlaceRight<Place>              the proof of one take that its caller holds the
 //                                  token of the place
@@ -195,6 +198,7 @@
 #include <foundation/core/WholeMove.h>
 #include <foundation/core/Zeroize.h>
 #include <foundation/reflect/Annotation.h>
+#include <foundation/reflect/ConstevalList.h>
 #include <foundation/reflect/Members.h>
 
 #include <concepts>
@@ -313,6 +317,37 @@ concept ReplacesBlock = std::same_as<Target, UntilReplaced> && std::same_as<Sour
         requires ::foundation::core::StayingPlace<Place>                                                         \
                   && (!::foundation::core::detail::ReplacesBlock<OwnerClass, Place, End>)                        \
     OwnerClass& operator=(__VA_ARGS__&&) = delete(CRUCIBLE_BLOCK_REPLACED_REFUSAL)
+
+namespace detail {
+
+// True when the class or a base of it deletes a public operator new for one object.  A
+// function of a reflection and not a template, because a unit can specialize a
+// template.  Complexity: linear in the members of the class and of its bases.
+[[nodiscard]] consteval bool deletes_its_new_at_(std::meta::info type) {
+    std::meta::access_context const outside = std::meta::access_context::unprivileged();
+    std::meta::info const deleted_new = ::foundation::reflect::find_member(type, outside, [](std::meta::info member) {
+        return std::meta::is_operator_function(member) && std::meta::operator_of(member) == std::meta::op_new
+            && std::meta::is_deleted(member);
+    });
+    if (deleted_new != std::meta::info{}) return true;
+    for (std::meta::info const base : ::foundation::reflect::read_bases(type, outside)) {
+        if (deletes_its_new_at_(std::meta::type_of(base))) return true;
+    }
+    return false;
+}
+
+}  // namespace detail
+
+// The gate of an object that an owner builds in storage of a place.  A class with no
+// move and with a deleted operator new lives in the frame that builds it, such as a
+// CallRef, which borrows a callable of that frame.  An owner builds its object with a
+// placement new, which asks no operator new of the class, so the mint of the owner
+// asks here.  A class that moves passes with a deleted operator new, such as a
+// Permission: the owner holds the object that a frame gave up.  A class that holds a
+// CallRef as a member passes too, because it answers for its member.  The trait of the
+// move comes last, so it instantiates no move of a class that states nothing about new.
+template <class T>
+concept StorableObject = !std::is_class_v<T> || !detail::deletes_its_new_at_(^^T) || std::is_move_constructible_v<T>;
 
 // The note of the refused takes of one owner.  A member that must be built in place,
 // such as the map of a member tag, cannot come out of a Result.  So its mint takes a

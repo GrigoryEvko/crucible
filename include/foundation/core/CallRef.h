@@ -29,9 +29,11 @@
 //     A CallRef borrows its callable, as a Ref borrows its object.  It
 //     refuses the one shape that always dangles: a callable or an object
 //     that is a temporary.  The constructor and bind of an rvalue are
-//     deleted.  A CallRef has no copy and no move, and no new-expression
-//     builds one, so it lives where its initializer builds it: in a frame, or
-//     in a member of an object that the frame holds.  A function, as of<>
+//     deleted.  A CallRef has no copy and no move.  No new-expression builds
+//     one, and no owner of the base builds one in its storage, such as a Box
+//     or a SegmentList (StorableObject of foundation/core/Storage.h).  So it
+//     lives where its initializer builds it: in a frame, or in a member of an
+//     object that the frame holds.  A function, as of<>
 //     gives it, has no object, so it never dangles.
 //
 //     A CallRef holds an erased address, which is a borrow, so no object of
