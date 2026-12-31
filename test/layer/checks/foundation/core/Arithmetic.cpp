@@ -124,9 +124,11 @@ static_assert(DividesCeilAsConstant<7, 2> && !DividesCeilAsConstant<7, 0> && !Di
         for (std::size_t parts = 1; parts <= 16; ++parts) {
             if (shard_start(total, parts, 0) != 0) return false;
             if (shard_start(total, parts, parts) != total) return false;
+            ShardCut const cut{total, parts};
             for (std::size_t index = 0; index < parts; ++index) {
-                std::size_t const start = shard_start(total, parts, index);
-                std::size_t const next = shard_start(total, parts, index + 1);
+                std::size_t const start = cut.start(index);
+                std::size_t const next = cut.start(index + 1);
+                if (start != shard_start(total, parts, index)) return false;
                 if (next < start || next - start > total / parts + 1 || next - start < total / parts) return false;
             }
         }

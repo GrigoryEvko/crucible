@@ -256,10 +256,13 @@ public:
     template <class... Parts>
     RangeCall(std::size_t grains, std::uint32_t ranges, Parts&... parts) noexcept : row_{ranges, parts...} {
         CRUCIBLE_PRE(ranges >= 1 && grains <= kMostCallGrains);
+        // Range r ends where range r + 1 starts, so the loop asks for one start of each range.
+        ::foundation::core::ShardCut const cut{grains, ranges};
+        ::foundation::core::GrainId first{0};
         for (std::uint32_t range = 0; range < ranges; ++range) {
-            word_(range).open(
-                GrainSpan{::foundation::core::GrainId{::foundation::core::shard_start(grains, ranges, range)},
-                          ::foundation::core::GrainId{::foundation::core::shard_start(grains, ranges, range + 1)}});
+            ::foundation::core::GrainId const end{cut.start(std::size_t{range} + 1)};
+            word_(range).open(GrainSpan{first, end});
+            first = end;
         }
     }
 

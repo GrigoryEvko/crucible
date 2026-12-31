@@ -1673,6 +1673,8 @@ inline constexpr StatedZero kZeros[] = {
      "the proof of an index below a count: a number whose bound is its type, and it makes no claim about an element"},
     {^^::foundation::core::StaticIndex, "the proof of a constant index: it holds nothing, and the index is its type"},
     {^^::foundation::core::LeftOut, "the fields that a rule of pairs leaves out: a tag type with no state"},
+    {^^::foundation::core::ShardCut,
+     "the cut of a count of items into parts of nearly one size: plain counts that make no claim about an item"},
     {^^::foundation::core::IndexCursor,
      "the position of a loop over the indexes of a count: it lives inside the loop, and it is never a value in a "
      "signature"},

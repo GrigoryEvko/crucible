@@ -31,6 +31,8 @@
 //   shard_start(total, parts, index)        the first item of part index
 //                                           of the cut of total items into
 //                                           parts parts of nearly one size
+//   ShardCut{total, parts}.start(index)     the same for a loop over the
+//                                           parts, with one divide
 //   gcd(a, b)                             the greatest common divisor as
 //                                           an unsigned value, for each input
 //   midpoint(a, b)                          the floor of the exact mean of a
@@ -377,21 +379,44 @@ template <Integer T>
     return rounds_up ? static_cast<T>(quotient + T{1}) : quotient;
 }
 
-// The first item of part `index` when a cut gives `total` items to `parts`
-// parts.  Each of the first total % parts parts holds one item more than the
-// other parts.  Part i ends where part i + 1 starts, part 0 starts at 0 and
-// part `parts` starts at total.  So the parts tile [0, total) with no gap and
-// no overlap, and no start is past total.  The arithmetic cannot wrap,
-// because index * (total / parts) is not more than total for an index that
-// is not more than parts.  A cut into no part and an index past the parts
-// end the process.  Complexity: O(1).
-[[nodiscard]] constexpr std::size_t shard_start(std::size_t total, std::size_t parts, std::size_t index) noexcept {
-    if (parts == 0 || index > parts) [[unlikely]] {
-        fatal("shard_start got a cut into no part, or an index past the parts of the cut");
+// The cut of `total` items into `parts` parts.  Each of the first
+// total % parts parts holds one item more than the other parts.  Part i ends
+// where part i + 1 starts, part 0 starts at 0 and part `parts` starts at
+// total.  So the parts tile [0, total) with no gap and no overlap, and no
+// start is past total.  The constructor divides one time, and start does not
+// divide, so a loop over the parts holds one cut.  A cut into no part and an
+// index past the parts end the process.
+class ShardCut final {
+public:
+    constexpr ShardCut(std::size_t total, std::size_t parts) noexcept : parts_{parts} {
+        if (parts == 0) [[unlikely]] {
+            fatal("a cut into no part");
+        }
+        smaller_count_ = total / parts;
+        larger_parts_ = total % parts;
     }
-    std::size_t const smaller_count = total / parts;
-    std::size_t const larger_parts = total % parts;
-    return index * smaller_count + (index < larger_parts ? index : larger_parts);
+
+    // The first item of part `index`.  The arithmetic cannot wrap, because
+    // index * (total / parts) is not more than total for an index that is not
+    // more than parts.  Complexity: O(1).
+    [[nodiscard]] constexpr std::size_t start(std::size_t index) const noexcept {
+        if (index > parts_) [[unlikely]] {
+            fatal("an index past the parts of a cut");
+        }
+        return index * smaller_count_ + (index < larger_parts_ ? index : larger_parts_);
+    }
+
+private:
+    std::size_t parts_ = 0;
+    std::size_t smaller_count_ = 0;
+    std::size_t larger_parts_ = 0;
+};
+
+// The first item of part `index` of the cut of `total` items into `parts`
+// parts (ShardCut), for a caller that needs one or two starts.  Complexity:
+// O(1), with one divide.
+[[nodiscard]] constexpr std::size_t shard_start(std::size_t total, std::size_t parts, std::size_t index) noexcept {
+    return ShardCut{total, parts}.start(index);
 }
 
 template <Integer T>
