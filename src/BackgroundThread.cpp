@@ -581,7 +581,9 @@ void wait_for_room(auto const& ctx, ::fixy::concurrent::ParkWord const& word, Ro
 // the build stage still reads the work.
 [[nodiscard]] ::fixy::Box<BgGraphPublish> marker_in_front(::foundation::effects::Alloc alloc, BgGraphCommit commit,
                                                           StreamPoint reset_point) noexcept {
-    return ::fixy::mint_box<BgGraphPublish>(alloc, BgGraphPublish{.payload = commit, .reset_point = reset_point});
+    return ::fixy::mint_box_built<BgGraphPublish>(alloc, [commit, reset_point]() noexcept {
+        return BgGraphPublish{.payload = commit, .reset_point = reset_point};
+    });
 }
 
 // The step of the loop of a stage after one receive: the next receive, the
