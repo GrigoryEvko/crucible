@@ -14,8 +14,17 @@
 // all. One compiled case is repeated here so the gate covers both leaves from
 // a single binary.
 //
-// The four cases, and which of them to believe
-// --------------------------------------------
+// The first lap of the metadata log
+// ---------------------------------
+// The first lap of the log writes pages that no record wrote before, and each
+// later lap writes over old records.  A program is in a later lap after some
+// iterations, so two cases record a whole lap before they measure.  One of
+// them has the op of the other cases.  The other one has an op with eight
+// sizes, such as a view of rank 8.  Its scalars do not fit the slots of an
+// entry, so the recorder also writes a tail (crucible/ScalarTail.h).
+//
+// The four other cases, and which of them to believe
+// --------------------------------------------------
 // "record leaf [2 appends, no drainer]" is the producer-side cost of one
 // record: the MetaLog append and the ring append that record_op makes, with
 // no background thread reading behind them. This is the number the
@@ -120,6 +129,33 @@ constexpr ::fixy::FixedArray<ShapeHash, NUM_OPS> SHAPE{
                                       built.num_outputs = 1;
                                       return built;
                                   }};
+}
+
+// The sizes of the op with a tail, which are whole numbers.  The first four
+// stand in the slots of the entry, and the last slot holds a digest.
+constexpr uint8_t kSizes = 8;
+
+// The entry of seal_body_entry with the scalar slots of an op of kSizes sizes.
+// The digest is a constant, because the recorder only copies it.
+[[nodiscard]] CRUCIBLE_INLINE TraceRing::SealedEntry seal_sizes_entry(SchemaHash schema_hash) noexcept {
+    return TraceRing::SealedEntry{::fixy::build_sealed, [schema_hash]() noexcept {
+                                      TraceRing::Entry built{};
+                                      built.schema_hash = schema_hash;
+                                      built.shape_hash = SHAPE.at(::fixy::index<1>());
+                                      built.num_inputs = 1;
+                                      built.num_outputs = 1;
+                                      built.num_scalar_args = kScalarSlots;
+                                      built.scalar_values = {2, 3, 4, 5, 0x5E1F};
+                                      return built;
+                                  }};
+}
+
+// The tail of the op of seal_sizes_entry: each size from the slot of the digest on.
+[[nodiscard]] ScalarTail tail_of_sizes() noexcept {
+    ScalarTail tail{};
+    for (uint8_t position = kScalarSlots - 1; position < kSizes; ++position)
+        CRUCIBLE_BENCH_CHECK(tail.try_append(int64_t{position} + 2, position, ScalarType2::INT));
+    return tail;
 }
 
 // The position of an op in the cycle of the NUM_OPS ops.
@@ -334,6 +370,53 @@ void start_pipeline(Vigil& vigil) {
     vigil.flush(waiter).expect("the pipeline of the bench runs");
 }
 
+// The report of dispatch_op on the RECORD path in a later lap of each ring.  seal gives the entry of
+// an op from its schema hash.  give_tail puts the tail of the op into the record stack of the Vigil
+// just before the dispatch, as a recording path does, or it does nothing.
+//
+// The ops of the first lap are those of the row, and each one has two records.  A lap of the
+// metadata log is 524,288 of them.  That is 8 laps of the trace ring, and of the tail ring for an op
+// with a tail.  The lap waits for the pipeline after each half of the trace ring, so each ring takes
+// each op, and the last wait leaves the rings empty for the row.
+template <class Seal, class GiveTail>
+[[nodiscard]] CRUCIBLE_NOINLINE bench::Report report_later_lap(RowCores const& cores, ::fixy::TextView name,
+                                                               Seal const& seal, GiveTail const& give_tail) {
+    constexpr uint64_t kOpsOfLap = MetaLog::DEFAULT_CAPACITY / 2;
+    constexpr uint64_t kOpsOfPart = RING_CAPACITY / 2;
+    static_assert(kOpsOfLap % kOpsOfPart == 0 && MetaLog::TAIL_CAPACITY <= kOpsOfLap);
+    Vigil vigil = make_vigil(cores);
+    start_pipeline(vigil);
+    const OpData d = make_op(0, 1);
+    uint64_t tick = 0;
+    uint64_t recorded = 0;
+    const auto record_one = [&] {
+        const TraceRing::SealedEntry entry = seal(SchemaHash{0x1000000u + tick++});
+        give_tail(vigil);
+        const auto r = vigil.dispatch_op(certify_synthetic_op(entry, d.records));
+        recorded += static_cast<uint64_t>(r.is_record());
+        bench::do_not_optimize(r);
+    };
+    const ::fixy::TestRunnerCtx waiter{::foundation::effects::testing::test()};
+    for (uint64_t op = 1; op <= kOpsOfLap; ++op) {
+        record_one();
+        if (op % kOpsOfPart == 0) vigil.flush(waiter).expect("the pipeline of the bench runs");
+    }
+    bench::Report report = bench::Run(name)
+                               .warmup(RECORD_WARMUP)
+                               .samples(RECORD_SAMPLES)
+                               .batch(RECORD_BATCH)
+                               .core(record_core_of(cores))
+                               .measure(record_one);
+    vigil.flush(waiter).expect("the pipeline of the bench runs");
+    const auto log = vigil.meta_log_figures();
+    if (recorded != tick || log.refused_ops != 0 || log.refused_tails != 0)
+        ::fixy::fatal("bench_record_leaf: {} of {} calls took the RECORD path in {}, and the log refused {} ops and {} "
+                      "tails",
+                      recorded, tick, name, log.refused_ops, log.refused_tails);
+    bench::print_thread_cpus(name);
+    return report;
+}
+
 // ── The gate ───────────────────────────────────────────────────────
 //
 // A ceiling per case, in nanoseconds, read from a committed file, plus a
@@ -514,8 +597,8 @@ int main() {
     }
     bench::elevate_priority();
 
-    // The four recording cases below.
-    ::fixy::FixedList<bench::Report, 4> reports{};
+    // The five recording cases below, and the compiled one.
+    ::fixy::FixedList<bench::Report, 6> reports{};
 
     // ── The recording leaf with no drainer behind it ────────────────
     //
@@ -640,6 +723,19 @@ int main() {
         bench::print_thread_cpus("dispatch_op [RECORD leaf, ring has room]");
         return report;
     }());
+
+    // ── The recording leaf in a later lap of the log ────────────────
+    bench::add_report(reports, report_later_lap(
+                                   cores, "dispatch_op [RECORD leaf, later lap of the log]",
+                                   [](SchemaHash schema_hash) noexcept { return seal_body_entry(schema_hash); },
+                                   [](Vigil&) noexcept {}));
+    const ScalarTail tail = tail_of_sizes();
+    bench::add_report(reports, report_later_lap(
+                                   cores, "dispatch_op [RECORD leaf, 8 sizes with a tail, later lap]",
+                                   [](SchemaHash schema_hash) noexcept { return seal_sizes_entry(schema_hash); },
+                                   [&tail](Vigil& vigil) noexcept {
+                                       vigil.op_record_stack(vigil.mint_producer_context()).give_live_tail(tail);
+                                   }));
 
     // ── The shadow-dispatch leaf ────────────────────────────────────
     //

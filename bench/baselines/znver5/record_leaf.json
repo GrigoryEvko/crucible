@@ -15,5 +15,14 @@
    "p50_ns":50.12, "p99_ns":75.50, "gate":0},
 
   {"name":"dispatch_op [RECORD leaf, ring has room]",
-   "p50_ns":54.45, "p99_ns":107.05, "gate":0}
+   "p50_ns":54.45, "p99_ns":107.05, "gate":0},
+
+  {"_comment": "The two rows of a later lap come from reserved cores of a virtual machine on an",
+   "_comment2": "EPYC 9754, and from no run of the bench host. Thus they are advisory, and the",
+   "_comment3": "compare of loop speed with main judges them.",
+   "name":"dispatch_op [RECORD leaf, later lap of the log]",
+   "p50_ns":51.4, "p99_ns":92.7, "gate":0},
+
+  {"name":"dispatch_op [RECORD leaf, 8 sizes with a tail, later lap]",
+   "p50_ns":119.0, "p99_ns":177.8, "gate":0}
 ]
