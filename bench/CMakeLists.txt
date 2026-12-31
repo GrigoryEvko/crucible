@@ -515,6 +515,7 @@ target_compile_definitions(bench_phases PRIVATE
   CRUCIBLE_BENCH_DEFAULT_TRACE="${CMAKE_SOURCE_DIR}/test/data/minigpt_cpu.crtrace")
 crucible_bench(bench_perf_loader)
 crucible_bench(bench_philox)
+crucible_bench(bench_plan_shapes)
 crucible_bench(bench_pool_allocator)
 crucible_bench(bench_reflect)
 # The reference rapidhash of the hash of the Protocol family.
