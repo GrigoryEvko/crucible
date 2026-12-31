@@ -8,6 +8,7 @@
 //   * simd::reduce_xor/add + reduce_min/max + masked variants
 //   * dim_hash_simd vs dim_hash_scalar at ndim=1..8 (speedup ratio)
 //   * compute_storage_nbytes_simd vs compute_storage_nbytes_scalar
+//   * decode_tensor_meta at ndim=1, 2, 4 and 8
 //
 // Single-target builds only: prints arch summary at start, no
 // multi-target dispatch reporting (per the post-Path-B cleanup).
@@ -21,6 +22,7 @@
 
 #include <crucible/DimHash.h>
 #include <crucible/StorageNbytes.h>
+#include <crucible/TensorFields.h>
 #include <crucible/TensorMeta.h>
 #include <crucible/Types.h>
 #include <foundation/Simd.h>
@@ -92,6 +94,25 @@ struct RankInputs {
     crucible::TensorMeta mvar{};
 };
 
+// The fields of a descriptor with Rank sizes, as a writer outside the process gives
+// them.
+struct FieldInputs {
+    crucible::UncheckedTensorMeta fields{};
+};
+
+// The report of the read of one descriptor from outside the process: the check of
+// its lanes, the check of each other field, and the TensorMeta of them.
+template <uint8_t Rank>
+[[nodiscard]] bench::Report run_on_fields(::fixy::TextView name) {
+    return bench::run_in_home(
+        name, []() noexcept { return FieldInputs{.fields = crucible::fields_of(make_meta_ndim(Rank))}; },
+        [] [[gnu::always_inline]] (auto& row) noexcept {
+            bench::mark_changed(row.fields);
+            auto const meta = crucible::decode_tensor_meta(row.fields, ::fixy::none);
+            bench::do_not_optimize(meta);
+        });
+}
+
 // The report of a row whose step runs on the inputs in a home of its own.
 template <typename Step>
 [[nodiscard]] bench::Report run_on_inputs(::fixy::TextView name, Step step) {
@@ -139,8 +160,8 @@ int main() {
 
     // Each body is always inline, so the timed loop of each row holds the
     // operation itself and not a call, whatever the inliner decides for a
-    // main of 23 rows.
-    ::fixy::FixedArray<bench::Report, 23> reports{
+    // main of 28 rows.
+    ::fixy::FixedArray<bench::Report, 28> reports{
         // ─── Facade primitives ──────────────────────────────────────
         run_on_inputs("iota_v<i64x8>()                    [const constructor]",
                       [] [[gnu::always_inline]] (auto&) noexcept {
@@ -299,6 +320,19 @@ int main() {
                     ::fixy::Index<crucible::kMaxTensorNDim + 1>::check(static_cast<std::size_t>(row.ndim_8))
                         .expect("the rank of the bench is at most 8"));
                 uint64_t h = dim_hash_simd(row.mvar);
+                bench::do_not_optimize(h);
+            }),
+
+        // ─── Read of a descriptor from outside the process ──────────
+        run_on_fields<1>("decode_tensor_meta (ndim=1)"),
+        run_on_fields<2>("decode_tensor_meta (ndim=2)"),
+        run_on_fields<4>("decode_tensor_meta (ndim=4)"),
+        run_on_fields<8>("decode_tensor_meta (ndim=8)"),
+        bench::run_in_home(
+            "dim_hash_simd  (ndim=2)            [SIMD]", []() noexcept { return make_meta_ndim(2); },
+            [] [[gnu::always_inline]] (auto& meta) noexcept {
+                bench::mark_changed(meta);
+                uint64_t h = dim_hash_simd(meta);
                 bench::do_not_optimize(h);
             }),
     };

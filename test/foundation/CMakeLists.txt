@@ -99,6 +99,17 @@ foundation_test(test_simd_reduction_limits)
 # the limits of each lane type.  In the preset ubsan-strict, a signed overflow
 # ends the test.
 foundation_test(test_simd_operator_limits)
+# Each comparison, the prefix mask, the questions about a mask and the sum of
+# foundation/Simd.h, at 32 to 128 bytes, against the scalar operation.  The first
+# program runs the registers of the level of the build.  Two programs more compile
+# for the registers of SSE2 and for those of AVX-512.
+foundation_test(test_simd_wide_masks)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+  foundation_test(test_simd_wide_masks_v1 test_simd_wide_masks.cpp)
+  target_compile_options(test_simd_wide_masks_v1 PRIVATE -march=x86-64)
+  foundation_test(test_simd_wide_masks_v4 test_simd_wide_masks.cpp)
+  target_compile_options(test_simd_wide_masks_v4 PRIVATE -march=x86-64-v4)
+endif()
 # The shifts of foundation/Simd.h for each count of each lane type against the
 # scalar shift, and the refusals of mint_shift_count.  The digest of the
 # results is the same at each x86 level.

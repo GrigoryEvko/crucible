@@ -110,6 +110,27 @@ template <typename ElementType>
 
 inline namespace CRUCIBLE_SIMD_TARGET {
 
+// The width in bytes of the widest vector register of the target: 64 with
+// AVX-512F, 32 with AVX, and 16 on each other target, which covers SSE2 and
+// NEON.  A kernel whose result does not depend on its count of lanes, such as
+// the tree sums of foundation/core/Reduce.h, takes this width.  GCC splits a
+// wider vector into registers of this width, and a 16-lane float vector on
+// AVX2 then ran 16 times slower than an 8-lane one.
+#if defined(__AVX512F__)
+inline constexpr std::size_t native_vector_bytes = 64;
+#elif defined(__AVX__)
+inline constexpr std::size_t native_vector_bytes = 32;
+#else
+inline constexpr std::size_t native_vector_bytes = 16;
+#endif
+
+// True on each x86 target of 64 bits, and false on NEON.
+#if defined(__SSE2__)
+inline constexpr bool kSse2Available = true;
+#else
+inline constexpr bool kSse2Available = false;
+#endif
+
 namespace detail {
 
 // The element types that GCC accepts in a vector: an arithmetic type
@@ -163,6 +184,91 @@ struct wrap_vector<ElementType, Lanes> {
 template <typename ElementType, int Lanes>
 using wrap_vector_t = typename wrap_vector<ElementType, Lanes>::type;
 
+// Vectors wider than a register
+//
+// GCC splits the arithmetic of a vector that is wider than a register into
+// registers, but it computes a compare of such a vector one lane at a time, and it
+// reads the lanes of a reduction through the stack.  So compare_by_register and
+// fold_to_register halve the vector until each part fits a register.  A lane has the
+// same answer at each width, so each level gives the same bits.  A vector that fits a
+// register takes the operation as it is.
+
+// The Lanes lanes of value from the lane First on.
+template <int First, typename Raw, int... Lane>
+[[nodiscard, gnu::always_inline]] constexpr auto lanes_from(Raw value,
+                                                            std::integer_sequence<int, Lane...> /*lanes*/) noexcept {
+    return __builtin_shufflevector(value, value, (First + Lane)...);
+}
+
+// The two halves of a vector in the order of its lanes.  A cast of the bits of the
+// pair joins them with whole registers.  GCC makes a shuffle of the halves into a
+// vector that is wider than a register one lane at a time.
+template <typename Half>
+struct half_pair {
+    Half low{};
+    Half high{};
+};
+
+enum class Comparison : std::uint8_t {
+    equal,
+    not_equal,
+    less,
+    less_equal,
+    greater,
+    greater_equal,
+};
+
+// One comparison of each pair of lanes, one register at a time.
+template <Comparison Which, int Lanes, typename Raw>
+[[nodiscard, gnu::always_inline]] constexpr auto compare_by_register(Raw left, Raw right) noexcept {
+    if constexpr (sizeof(Raw) > native_vector_bytes) {
+        constexpr int kHalf = Lanes / 2;
+        constexpr std::make_integer_sequence<int, kHalf> half{};
+        auto low = compare_by_register<Which, kHalf>(lanes_from<0>(left, half), lanes_from<0>(right, half));
+        auto high = compare_by_register<Which, kHalf>(lanes_from<kHalf>(left, half), lanes_from<kHalf>(right, half));
+        return __builtin_bit_cast(decltype(left == right), half_pair<decltype(low)>{low, high});
+    } else if constexpr (Which == Comparison::equal) {
+        return left == right;
+    } else if constexpr (Which == Comparison::not_equal) {
+        return left != right;
+    } else if constexpr (Which == Comparison::less) {
+        return left < right;
+    } else if constexpr (Which == Comparison::less_equal) {
+        return left <= right;
+    } else if constexpr (Which == Comparison::greater) {
+        return left > right;
+    } else {
+        return left >= right;
+    }
+}
+
+enum class LaneFold : std::uint8_t {
+    bit_or,
+    bit_and,
+    sum,
+};
+
+// The lanes of value in one register: each lane is the fold of the lanes of value that
+// stand at its place in each register.
+template <LaneFold Which, int Lanes, typename Raw>
+[[nodiscard, gnu::always_inline]] constexpr auto fold_to_register(Raw value) noexcept {
+    if constexpr (sizeof(Raw) <= native_vector_bytes) {
+        return value;
+    } else {
+        constexpr int kHalf = Lanes / 2;
+        constexpr std::make_integer_sequence<int, kHalf> half{};
+        const auto low = lanes_from<0>(value, half);
+        const auto high = lanes_from<kHalf>(value, half);
+        if constexpr (Which == LaneFold::bit_or) {
+            return fold_to_register<Which, kHalf>(low | high);
+        } else if constexpr (Which == LaneFold::bit_and) {
+            return fold_to_register<Which, kHalf>(low & high);
+        } else {
+            return fold_to_register<Which, kHalf>(low + high);
+        }
+    }
+}
+
 }  // namespace detail
 
 // A lane holds all ones for true and zero for false, which is what the
@@ -210,17 +316,19 @@ private:
 
 template <typename MaskElement, int Lanes>
 [[nodiscard]] constexpr bool any_of(mask<MaskElement, Lanes> m) noexcept {
-    const auto lanes = m.raw();
+    const auto lanes = detail::fold_to_register<detail::LaneFold::bit_or, Lanes>(m.raw());
+    constexpr int kRegisterLanes = static_cast<int>(sizeof(lanes) / sizeof(MaskElement));
     bool acc = false;
-    for (int lane = 0; lane < Lanes; ++lane)
+    for (int lane = 0; lane < kRegisterLanes; ++lane)
         acc = acc || (lanes[lane] != 0);
     return acc;
 }
 template <typename MaskElement, int Lanes>
 [[nodiscard]] constexpr bool all_of(mask<MaskElement, Lanes> m) noexcept {
-    const auto lanes = m.raw();
+    const auto lanes = detail::fold_to_register<detail::LaneFold::bit_and, Lanes>(m.raw());
+    constexpr int kRegisterLanes = static_cast<int>(sizeof(lanes) / sizeof(MaskElement));
     bool acc = true;
-    for (int lane = 0; lane < Lanes; ++lane)
+    for (int lane = 0; lane < kRegisterLanes; ++lane)
         acc = acc && (lanes[lane] != 0);
     return acc;
 }
@@ -335,12 +443,24 @@ public:
     friend vec operator>>(vec a, vec counts) = delete("a lane of the counts can reach the width of a lane: use "
                                                       "shift_right with one ShiftCount");
 
-    [[nodiscard]] friend constexpr mask_type operator==(vec a, vec b) noexcept { return mask_type{a.v_ == b.v_}; }
-    [[nodiscard]] friend constexpr mask_type operator!=(vec a, vec b) noexcept { return mask_type{a.v_ != b.v_}; }
-    [[nodiscard]] friend constexpr mask_type operator<(vec a, vec b) noexcept { return mask_type{a.v_ < b.v_}; }
-    [[nodiscard]] friend constexpr mask_type operator<=(vec a, vec b) noexcept { return mask_type{a.v_ <= b.v_}; }
-    [[nodiscard]] friend constexpr mask_type operator>(vec a, vec b) noexcept { return mask_type{a.v_ > b.v_}; }
-    [[nodiscard]] friend constexpr mask_type operator>=(vec a, vec b) noexcept { return mask_type{a.v_ >= b.v_}; }
+    [[nodiscard]] friend constexpr mask_type operator==(vec a, vec b) noexcept {
+        return mask_type{detail::compare_by_register<detail::Comparison::equal, Lanes>(a.v_, b.v_)};
+    }
+    [[nodiscard]] friend constexpr mask_type operator!=(vec a, vec b) noexcept {
+        return mask_type{detail::compare_by_register<detail::Comparison::not_equal, Lanes>(a.v_, b.v_)};
+    }
+    [[nodiscard]] friend constexpr mask_type operator<(vec a, vec b) noexcept {
+        return mask_type{detail::compare_by_register<detail::Comparison::less, Lanes>(a.v_, b.v_)};
+    }
+    [[nodiscard]] friend constexpr mask_type operator<=(vec a, vec b) noexcept {
+        return mask_type{detail::compare_by_register<detail::Comparison::less_equal, Lanes>(a.v_, b.v_)};
+    }
+    [[nodiscard]] friend constexpr mask_type operator>(vec a, vec b) noexcept {
+        return mask_type{detail::compare_by_register<detail::Comparison::greater, Lanes>(a.v_, b.v_)};
+    }
+    [[nodiscard]] friend constexpr mask_type operator>=(vec a, vec b) noexcept {
+        return mask_type{detail::compare_by_register<detail::Comparison::greater_equal, Lanes>(a.v_, b.v_)};
+    }
 
 private:
     // The converting constructor reads each lane of a vec of a different
@@ -1048,10 +1168,13 @@ template <typename V>
     requires DetSafeSimd<V>
 [[nodiscard]] CRUCIBLE_INLINE typename V::value_type reduce_add(V value) noexcept {
     using Unsigned = std::make_unsigned_t<typename V::value_type>;
-    const typename V::raw_type lanes = value.raw();
-    Unsigned acc = static_cast<Unsigned>(lanes[0]);
-    for (int lane = 1; lane < static_cast<int>(V::size()); ++lane)
-        acc = static_cast<Unsigned>(acc + static_cast<Unsigned>(lanes[lane]));
+    constexpr int kLanes = static_cast<int>(V::size());
+    const auto lanes = detail::fold_to_register<detail::LaneFold::sum, kLanes>(
+        __builtin_bit_cast(detail::raw_vector_t<Unsigned, kLanes>, value.raw()));
+    constexpr int kRegisterLanes = static_cast<int>(sizeof(lanes) / sizeof(Unsigned));
+    Unsigned acc = lanes[0];
+    for (int lane = 1; lane < kRegisterLanes; ++lane)
+        acc = static_cast<Unsigned>(acc + lanes[lane]);
     return static_cast<typename V::value_type>(acc);
 }
 
@@ -1126,10 +1249,48 @@ template <typename V>
     return V([](auto lane) noexcept -> ElementType { return static_cast<ElementType>(decltype(lane)::value); });
 }
 
+namespace detail {
+
+// The prefix mask of the lanes of V, whose first lane has the number First.
+//
+// SSE2 has no compare of integer lanes of 64 bits, and AVX2 has none of unsigned
+// lanes.  A count and each lane number fit 32 bits, so on x86 before AVX-512 such
+// lanes compare as signed lanes of 32 bits, for which each level has one instruction.
+// The number of a lane stands in both of its halves, so both halves give one answer.
+template <typename V, int First>
+[[nodiscard, gnu::always_inline]] constexpr typename V::mask_type prefix_by_register(int count) noexcept {
+    using ElementType = typename V::value_type;
+    using RawMask = typename V::mask_type::raw_type;
+    constexpr int kLanes = static_cast<int>(V::size());
+    if constexpr (sizeof(V) > native_vector_bytes) {
+        using Half = vec<ElementType, kLanes / 2>;
+        const half_pair halves{prefix_by_register<Half, First>(count).raw(),
+                               prefix_by_register<Half, First + kLanes / 2>(count).raw()};
+        return typename V::mask_type{__builtin_bit_cast(RawMask, halves)};
+    } else if constexpr (kSse2Available && native_vector_bytes < 64
+                         && std::integral<ElementType> && sizeof(ElementType) == 8) {
+        if constexpr (std::unsigned_integral<ElementType>) {
+            if (count < 0) count = core::max_of<int>;
+        }
+        using Narrow = vec<std::int32_t, 2 * kLanes>;
+        constexpr Narrow numbers([](auto half) noexcept { return First + decltype(half)::value / 2; });
+        return typename V::mask_type{__builtin_bit_cast(RawMask, (numbers < Narrow(count)).raw())};
+    } else {
+        constexpr V numbers([](auto lane) noexcept { return static_cast<ElementType>(First + decltype(lane)::value); });
+        return numbers < V(static_cast<ElementType>(count));
+    }
+}
+
+}  // namespace detail
+
+// The mask of the first count lanes: each lane whose number is less than count, where
+// both are values of the lane type.  So a negative count gives no lane for signed
+// lanes, and each lane for unsigned lanes of 64 bits.
+//
+// The mask goes one register at a time, so the count is in each lane of one register.
 template <typename V>
 [[nodiscard, gnu::pure]] CRUCIBLE_INLINE typename V::mask_type prefix_mask(int count) noexcept {
-    using ElementType = typename V::value_type;
-    return iota_v<V>() < V(static_cast<ElementType>(count));
+    return detail::prefix_by_register<V, 0>(count);
 }
 
 #if defined(__AVX512F__)
@@ -1154,20 +1315,6 @@ inline constexpr bool kSse42Available = false;
 inline constexpr bool kNeonAvailable = true;
 #else
 inline constexpr bool kNeonAvailable = false;
-#endif
-
-// The width in bytes of the widest vector register of the target: 64 with
-// AVX-512F, 32 with AVX, and 16 on each other target, which covers SSE2 and
-// NEON.  A kernel whose result does not depend on its count of lanes, such as
-// the tree sums of foundation/core/Reduce.h, takes this width.  GCC splits a
-// wider vector into registers of this width, and a 16-lane float vector on
-// AVX2 then ran 16 times slower than an 8-lane one.
-#if defined(__AVX512F__)
-inline constexpr std::size_t native_vector_bytes = 64;
-#elif defined(__AVX__)
-inline constexpr std::size_t native_vector_bytes = 32;
-#else
-inline constexpr std::size_t native_vector_bytes = 16;
 #endif
 
 // The count of the lanes of ElementType in one register of
