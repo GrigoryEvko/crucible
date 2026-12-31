@@ -90,6 +90,13 @@
 //   claim, the workers keep the affinity of the process, no Run pins, and the
 //   bench marks its rows as noisy.
 //
+// New rows
+//   A new row changes the code that the compiler makes for the other rows of this
+//   program.  One more row on the far core made the row far start 15 to 18 %
+//   slower with the same pool, and the speed check of a landing refused it.  So a
+//   row for a new question goes into a program of its own, such as
+//   bench_pool_birth.
+//
 // Command
 //       python3 utils/bin/loop bench --cores 9 bench_worker_pool
 
