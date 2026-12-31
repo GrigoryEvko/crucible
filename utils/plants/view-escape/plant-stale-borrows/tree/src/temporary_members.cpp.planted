@@ -23,6 +23,11 @@ struct Outer {
     Snapshot inner{};
 };
 
+struct Two {
+    View first{};
+    View second{};
+};
+
 Snapshot snapshot_of(Local const& local CRUCIBLE_LIFETIMEBOUND) noexcept { return Snapshot{local.view(), 4}; }
 Snapshot snapshot_of(Local const&& local) = delete("the result names the array, so give a name to it");
 Outer outer_of(Local const& local CRUCIBLE_LIFETIMEBOUND) noexcept { return Outer{Snapshot{local.view(), 4}}; }
@@ -42,6 +47,16 @@ unsigned long assignment_of_a_member_of_a_member() noexcept {
     {
         Local const local{7, 7, 7, 7};
         late = outer_of(local).inner.view;
+    }
+    return late.size();
+}
+
+unsigned long second_of_two_views() noexcept {
+    Local const lives{7, 7, 7, 7};
+    View late{};
+    {
+        Local const ends{7, 7, 7, 7};
+        late = Two{lives.view(), ends.view()}.second;
     }
     return late.size();
 }

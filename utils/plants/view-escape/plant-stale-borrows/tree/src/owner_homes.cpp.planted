@@ -1,0 +1,84 @@
+// A call gives an owner one of two homes: its result, or the object of a different argument.
+// The body of the callee tells which one, that home ends, and a View from before the call
+// reads after it.
+#include <foundation/core/Array.h>
+#include <foundation/core/List.h>
+#include <foundation/core/Region.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+struct Workspace {
+    Items scratch{};
+    int round = 0;
+};
+
+Items run_step(Workspace& workspace, Items items) noexcept {
+    workspace.scratch = Items{};
+    ++workspace.round;
+    return items;
+}
+
+Items trade(Items& target, Items items) noexcept { return std::exchange(target, std::move(items)); }
+
+unsigned long result_of_a_step_ends() noexcept {
+    Items items{};
+    View const view = items.view();
+    Workspace workspace{};
+    { Items const next = run_step(workspace, std::move(items)); }
+    return view.size();
+}
+
+unsigned long result_of_a_step_is_replaced() noexcept {
+    Items items{};
+    View const view = items.view();
+    Workspace workspace{};
+    items = run_step(workspace, std::move(items));
+    items = Items{};
+    return view.size();
+}
+
+unsigned long slot_of_a_trade_is_replaced() noexcept {
+    Items items{};
+    View const view = items.view();
+    Items slot{};
+    Items const old = trade(slot, std::move(items));
+    slot = Items{};
+    return view.size();
+}
+
+unsigned long old_value_of_an_exchange_ends() noexcept {
+    Items slot{};
+    View const view = slot.view();
+    { Items const old = std::exchange(slot, Items{}); }
+    return view.size();
+}
+
+unsigned long element_and_list_end() noexcept {
+    fc::FixedList<Items, 2> list{};
+    Items items{};
+    View const view = items.view();
+    static_cast<void>(list.append(std::move(items)).expect("the list is empty"));
+    { Items const last = list.take_last().expect("one element"); }
+    list.clear();
+    return view.size();
+}
+
+unsigned long one_of_two_paths(bool is_ended) noexcept {
+    Items items{};
+    View const view = items.view();
+    Workspace workspace{};
+    items = run_step(workspace, std::move(items));
+    if (is_ended) {
+        Items const gone = std::move(items);
+    }
+    return view.size();
+}
+
+}  // namespace planted

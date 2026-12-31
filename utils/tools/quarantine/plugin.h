@@ -2449,6 +2449,7 @@ struct OwnerClass {
     bool has_raw_blocks = false;
     bool is_fixed = false;
     bool is_lazy = false;  // is_fixed read a special member that the front end did not declare yet
+    bool is_right = false;  // the owner holds the right to write a run, and no storage (holds_write_right)
 };
 
 // How a reading of route.cpp takes a class that is not complete.
@@ -2563,11 +2564,14 @@ struct Taking {
     // The call gave false on the path, so a move counts only at an exit of the body that can
     // give false (the refused calls of live.cpp).
     bool is_refused = false;
+    // The argument is behind an lvalue reference, or the result can give it back.  So a function with no body
+    // in the unit ends no right to write of it (the right to write of live.cpp).
+    bool keeps_right = false;
 
     bool operator<(const Taking& other) const {
-        return std::tie(key, callee, is_capture, is_inner, owners, is_body_only, is_refused)
+        return std::tie(key, callee, is_capture, is_inner, owners, is_body_only, is_refused, keeps_right)
              < std::tie(other.key, other.callee, other.is_capture, other.is_inner, other.owners, other.is_body_only,
-                        other.is_refused);
+                        other.is_refused, other.keeps_right);
     }
 };
 

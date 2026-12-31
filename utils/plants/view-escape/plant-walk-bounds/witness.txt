@@ -90,3 +90,17 @@ error types src/types.cpp:75 | an object of static or thread storage duration ho
 error types src/types.cpp:76 | an object of static or thread storage duration holds a borrow that names no object of static storage: planted::deep_static
 error types src/types.cpp:77 | an object of static or thread storage duration holds a borrow that names no object of static storage: planted::shallow_mutable
 error types src/types.cpp:78 | an object of static or thread storage duration holds a borrow that names no object of static storage: planted::deep_mutable
+
+# In the unit names one View can name each of 4160 owners, and the walk of the live borrows
+# follows at most 4096 loans of one name.  The function gets one line that says so (33), and its
+# stale read gets none.  The same read in a function of its own is a finding (46).
+compile names src/names.cpp must-consume=on
+flag names -freflection
+exit names fail
+finding names view-escape stale-borrow src/names.cpp:33:15 | no use in planted::one_view_of_each
+finding names quarantine c-array-object src/names.cpp:33:40 | owners
+finding names quarantine std-entity src/names.cpp:39:43 | std::move
+finding names quarantine std-entity src/names.cpp:45:43 | std::move
+finding names view-escape stale-borrow src/names.cpp:46:12 | borrow of last in view after a call of planted::take_items with a temporary
+error names src/names.cpp:33 | this function has more borrows than the walk of the live borrows follows, so it judges no use in planted::one_view_of_each
+error names src/names.cpp:46 | this use reads a borrow of last in view after a call of planted::take_items with a temporary

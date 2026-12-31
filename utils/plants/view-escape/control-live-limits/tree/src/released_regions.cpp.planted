@@ -1,7 +1,6 @@
 // A region gives its token away through release(), and a View from before it reads after it.
 // The token is the right to write the run, and the walk does not follow it.
 #include <fixy/OwnedRegion.h>
-#include <foundation/Linear.h>
 #include <foundation/core/Region.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/permissions/Permission.h>
@@ -20,20 +19,9 @@ using View = fc::View<int const>;
 
 void hand_token_on(::foundation::permissions::Permission<RunTag> token) noexcept;
 
-template <class Region>
-void end_region(Region region) noexcept {
-    ::foundation::linear::drop(std::move(region).release());
-}
-
 unsigned long token_goes_to_a_callee(Run run) noexcept {
     View const view = ::fixy::mint_borrowed(run);
     hand_token_on(std::move(run).release());
-    return view.size();
-}
-
-unsigned long callee_ends_the_token(Run run) noexcept {
-    View const view = ::fixy::mint_borrowed(run);
-    end_region(std::move(run));
     return view.size();
 }
 

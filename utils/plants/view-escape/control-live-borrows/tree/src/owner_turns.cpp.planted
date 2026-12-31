@@ -1,0 +1,83 @@
+// Two buffers take turns, in a nest of loops and in a long row of lines, with a View of each
+// turn.  The walk keeps one form of a loan for each home, so the number of its loans grows with
+// the lines and not with the ways through them.
+#include <foundation/core/Array.h>
+#include <foundation/core/Region.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+template <class Owner>
+Owner trade(Owner& target, Owner owner) noexcept {
+    return std::exchange(target, std::move(owner));
+}
+
+template <class Owner>
+Owner run_step(Owner& scratch, Owner owner) noexcept {
+    scratch = Owner{};
+    return owner;
+}
+
+unsigned long turns_in_five_loops(Items front, Items back) noexcept {
+    unsigned long sum = 0;
+    for (int one = 0; one < 2; ++one)
+        for (int two = 0; two < 2; ++two)
+            for (int three = 0; three < 2; ++three)
+                for (int four = 0; four < 2; ++four)
+                    for (int five = 0; five < 2; ++five) {
+                        View const view = front.view();
+                        sum += view.size();
+                        front = std::exchange(back, std::move(front));
+                    }
+    return sum;
+}
+
+unsigned long three_buffers_in_two_loops(Items one, Items two, Items three) noexcept {
+    unsigned long sum = 0;
+    for (int outer = 0; outer < 2; ++outer)
+        for (int inner = 0; inner < 2; ++inner) {
+            View const view = one.view();
+            sum += view.size();
+            one = trade(two, std::move(one));
+            two = run_step(three, std::move(two));
+            three = trade(one, std::move(three));
+            one = run_step(two, std::move(one));
+        }
+    return sum;
+}
+
+unsigned long eight_named_turns(Items front, Items back) noexcept {
+    unsigned long sum = 0;
+    View const one = front.view();
+    front = trade(back, std::move(front));
+    sum += one.size();
+    View const two = front.view();
+    front = trade(back, std::move(front));
+    sum += one.size() + two.size();
+    View const three = front.view();
+    front = trade(back, std::move(front));
+    sum += two.size() + three.size();
+    View const four = front.view();
+    front = trade(back, std::move(front));
+    sum += three.size() + four.size();
+    View const five = front.view();
+    front = trade(back, std::move(front));
+    sum += four.size() + five.size();
+    View const six = front.view();
+    front = trade(back, std::move(front));
+    sum += five.size() + six.size();
+    View const seven = front.view();
+    front = trade(back, std::move(front));
+    sum += six.size() + seven.size();
+    View const eight = front.view();
+    front = trade(back, std::move(front));
+    return sum + one.size() + seven.size() + eight.size();
+}
+
+}  // namespace planted

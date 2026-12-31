@@ -251,7 +251,7 @@ bool is_same_answer(const std::vector<OwnerClass>& one, const std::vector<OwnerC
             first.state == nullptr ? second.state == nullptr : second.state != nullptr && *first.state == *second.state;
         return first.id == second.id && *first.behind == *second.behind && *first.own_behind == *second.own_behind
             && has_same_state && first.has_raw_blocks == second.has_raw_blocks && first.is_fixed == second.is_fixed
-            && first.is_lazy == second.is_lazy;
+            && first.is_lazy == second.is_lazy && first.is_right == second.is_right;
     };
     return std::equal(one.begin(), one.end(), other.begin(), other.end(), is_same_owner);
 }
@@ -981,7 +981,7 @@ void add_owners(tree type, std::vector<OwnerClass>& owners, Visits& visits, bool
     // In a wide reading an incomplete class is an owner of each object.
     if (type == NULL_TREE && is_wide_reading() && object != NULL_TREE && RECORD_OR_UNION_TYPE_P(object)) {
         static const TypeSet each_object{kRawBytes, kErasedType};
-        owners.push_back(OwnerClass{TYPE_UID(object), &each_object, &each_object, nullptr, false, false});
+        owners.push_back(OwnerClass{TYPE_UID(object), &each_object, &each_object, nullptr, false, false, false, false});
     }
     if (type == NULL_TREE || is_borrow_class(type)) {
         return;
@@ -1001,7 +1001,7 @@ void add_owners(tree type, std::vector<OwnerClass>& owners, Visits& visits, bool
         if (known == owners.end()) {
             owners.push_back(OwnerClass{id, &types_behind(type), &types_behind_itself(type),
                                         keeps_blocks ? &state_of(type) : nullptr, keeps_blocks && has_raw_blocks(type),
-                                        is_fixed, is_lazy});
+                                        is_fixed, is_lazy, holds_write_right(type)});
         } else {
             known->is_fixed = known->is_fixed && is_fixed;
             known->is_lazy = known->is_lazy || is_lazy;

@@ -1,0 +1,49 @@
+// One View can name each of 4160 owners, so the name holds more loans than the walk of the live
+// borrows follows.  The walk judges no use in that function, also not the stale one at its end,
+// and it says so at the function.  The function after it has the same stale read, and the walk
+// judges it.
+#include <foundation/core/Array.h>
+#include <foundation/core/Region.h>
+
+#include <utility>
+
+#define PLANTED_TAKE(NUMBER) \
+    if (which == (NUMBER)) view = owners[NUMBER].view();
+#define PLANTED_TAKE_8(NUMBER)                                                                              \
+    PLANTED_TAKE(8 * (NUMBER)) PLANTED_TAKE(8 * (NUMBER) + 1) PLANTED_TAKE(8 * (NUMBER) + 2)                \
+    PLANTED_TAKE(8 * (NUMBER) + 3) PLANTED_TAKE(8 * (NUMBER) + 4) PLANTED_TAKE(8 * (NUMBER) + 5)            \
+    PLANTED_TAKE(8 * (NUMBER) + 6) PLANTED_TAKE(8 * (NUMBER) + 7)
+#define PLANTED_TAKE_64(NUMBER)                                                                             \
+    PLANTED_TAKE_8(8 * (NUMBER)) PLANTED_TAKE_8(8 * (NUMBER) + 1) PLANTED_TAKE_8(8 * (NUMBER) + 2)          \
+    PLANTED_TAKE_8(8 * (NUMBER) + 3) PLANTED_TAKE_8(8 * (NUMBER) + 4) PLANTED_TAKE_8(8 * (NUMBER) + 5)      \
+    PLANTED_TAKE_8(8 * (NUMBER) + 6) PLANTED_TAKE_8(8 * (NUMBER) + 7)
+#define PLANTED_TAKE_320(NUMBER)                                                                            \
+    PLANTED_TAKE_64(5 * (NUMBER)) PLANTED_TAKE_64(5 * (NUMBER) + 1) PLANTED_TAKE_64(5 * (NUMBER) + 2)       \
+    PLANTED_TAKE_64(5 * (NUMBER) + 3) PLANTED_TAKE_64(5 * (NUMBER) + 4)
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+unsigned long take_items(Items items) noexcept { return items.size(); }
+
+unsigned long one_view_of_each(Items (&owners)[4160], Items last, int which) noexcept {
+    View view{};
+    PLANTED_TAKE_320(0) PLANTED_TAKE_320(1) PLANTED_TAKE_320(2) PLANTED_TAKE_320(3) PLANTED_TAKE_320(4)
+    PLANTED_TAKE_320(5) PLANTED_TAKE_320(6) PLANTED_TAKE_320(7) PLANTED_TAKE_320(8) PLANTED_TAKE_320(9)
+    PLANTED_TAKE_320(10) PLANTED_TAKE_320(11) PLANTED_TAKE_320(12)
+    view = last.view();
+    static_cast<void>(take_items(std::move(last)));
+    return view.size();
+}
+
+unsigned long one_view_of_one(Items last) noexcept {
+    View const view = last.view();
+    static_cast<void>(take_items(std::move(last)));
+    return view.size();
+}
+
+}  // namespace planted

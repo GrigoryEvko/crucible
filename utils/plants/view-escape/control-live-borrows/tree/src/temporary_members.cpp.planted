@@ -16,6 +16,15 @@ struct Snapshot {
     int count = 0;
 };
 
+struct Two {
+    View first{};
+    View second{};
+};
+
+Two two_of(Local const& one CRUCIBLE_LIFETIMEBOUND, Local const& other CRUCIBLE_LIFETIMEBOUND) noexcept {
+    return Two{one.view(), other.view()};
+}
+Two two_of(Local const&& one, Local const&& other) = delete("the result names the arrays, so give names to them");
 Snapshot snapshot_of(Local const& local CRUCIBLE_LIFETIMEBOUND) noexcept { return Snapshot{local.view(), 4}; }
 Snapshot snapshot_of(Local const&& local) = delete("the result names the array, so give a name to it");
 View view_of(Local const& local CRUCIBLE_LIFETIMEBOUND) noexcept { return snapshot_of(local).view; }
@@ -35,6 +44,26 @@ unsigned long read_in_the_expression() noexcept {
 unsigned long array_of_the_caller() noexcept {
     Local const local{7, 7, 7, 7};
     return view_of(local).size();
+}
+
+unsigned long first_of_two_views() noexcept {
+    Local const lives{7, 7, 7, 7};
+    View early{};
+    {
+        Local const ends{7, 7, 7, 7};
+        early = Two{lives.view(), ends.view()}.first;
+    }
+    return early.size();
+}
+
+unsigned long first_view_of_a_call() noexcept {
+    Local const lives{7, 7, 7, 7};
+    View early{};
+    {
+        Local const ends{7, 7, 7, 7};
+        early = two_of(lives, ends).first;
+    }
+    return early.size();
 }
 
 int number_of_a_temporary() noexcept {

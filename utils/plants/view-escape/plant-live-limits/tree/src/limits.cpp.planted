@@ -69,18 +69,6 @@ unsigned long swap_in_a_callee() noexcept {
     return view.size();
 }
 
-unsigned long old_owner_in_a_local(List list) noexcept {
-    auto const view = list.get(0).expect("the list holds an element")->view();
-    Items const held = list.exchange(fc::index<0>(), Items{});
-    return view.size() + held.size();
-}
-
-unsigned long removed_owner_in_a_local(List list) noexcept {
-    auto const view = list.get(0).expect("the list holds an element")->view();
-    auto const held = list.remove(fc::index<0>());
-    return view.size() + (held.is_some() ? 1 : 0);
-}
-
 unsigned long owner_out_of_a_box(fc::Box<Items> box) noexcept {
     auto const view = box->view();
     Items const items = std::move(box).consume();

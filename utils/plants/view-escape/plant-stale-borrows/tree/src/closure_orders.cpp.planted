@@ -1,0 +1,59 @@
+// A closure holds an owner by value and a View of it, and its body reads the View after the
+// end of the owner: in the same call, on one of two paths, or in the second call.
+#include <foundation/core/Array.h>
+#include <foundation/core/Region.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+unsigned long take_items(Items items) noexcept { return items.size(); }
+
+unsigned long read_of_a_copy_of_the_view() noexcept {
+    Items items{};
+    auto run = [view = items.view(), own = std::move(items)]() mutable noexcept {
+        View const copy = view;
+        own = Items{};
+        return copy.size();
+    };
+    return run();
+}
+
+unsigned long end_on_one_path(bool is_ended) noexcept {
+    Items items{};
+    auto run = [view = items.view(), own = std::move(items)](bool is_last) mutable noexcept {
+        if (is_last) {
+            static_cast<void>(take_items(std::move(own)));
+        }
+        return view.size();
+    };
+    return run(is_ended);
+}
+
+unsigned long second_call() noexcept {
+    Items items{};
+    auto run = [view = items.view(), own = std::move(items)]() mutable noexcept {
+        unsigned long const size = view.size();
+        own = Items{};
+        return size;
+    };
+    unsigned long const first = run();
+    return first + run();
+}
+
+unsigned long capture_by_reference() noexcept {
+    Items items{};
+    View const view = items.view();
+    auto run = [&view, own = std::move(items)]() mutable noexcept {
+        own = Items{};
+        return view.size();
+    };
+    return run();
+}
+
+}  // namespace planted

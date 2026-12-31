@@ -1,0 +1,117 @@
+// A call gives an owner one of two homes, and the home that got it lives while a View from
+// before the call reads.  The other home can end.
+#include <foundation/core/Array.h>
+#include <foundation/core/List.h>
+#include <foundation/core/Region.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+struct Workspace {
+    Items scratch{};
+    int round = 0;
+};
+
+Items run_step(Workspace& workspace, Items items) noexcept {
+    workspace.scratch = Items{};
+    ++workspace.round;
+    return items;
+}
+
+Items trade(Items& target, Items items) noexcept { return std::exchange(target, std::move(items)); }
+
+unsigned long two_steps() noexcept {
+    Items items{};
+    View const view = items.view();
+    Workspace workspace{};
+    items = run_step(workspace, std::move(items));
+    items = run_step(workspace, std::move(items));
+    return view.size();
+}
+
+unsigned long workspace_ends() noexcept {
+    Items items{};
+    View const view = items.view();
+    {
+        Workspace workspace{};
+        items = run_step(workspace, std::move(items));
+    }
+    return view.size();
+}
+
+unsigned long workspace_is_replaced() noexcept {
+    Items items{};
+    View const view = items.view();
+    Workspace workspace{};
+    Items const next = run_step(workspace, std::move(items));
+    workspace.scratch = Items{};
+    return view.size() + next.size();
+}
+
+unsigned long two_exchanges() noexcept {
+    Items front{};
+    Items back{};
+    View const view = front.view();
+    front = std::exchange(back, std::move(front));
+    front = std::exchange(back, std::move(front));
+    return view.size();
+}
+
+unsigned long two_trades() noexcept {
+    Items front{};
+    Items back{};
+    View const view = front.view();
+    front = trade(back, std::move(front));
+    front = trade(back, std::move(front));
+    return view.size();
+}
+
+unsigned long old_value_ends() noexcept {
+    Items items{};
+    View const view = items.view();
+    Items slot{};
+    { Items const old = std::exchange(slot, std::move(items)); }
+    return view.size();
+}
+
+unsigned long element_leaves_its_list() noexcept {
+    Items kept{};
+    Items items{};
+    View const view = items.view();
+    {
+        fc::FixedList<Items, 2> list{};
+        static_cast<void>(list.append(std::move(items)).expect("the list is empty"));
+        kept = list.take_last().expect("one element");
+    }
+    return view.size();
+}
+
+unsigned long old_owner_in_a_local(fc::FixedList<Items, 2> list) noexcept {
+    auto const view = list.get(0).expect("the list holds an element")->view();
+    Items const held = list.exchange(fc::index<0>(), Items{});
+    return view.size() + held.size();
+}
+
+unsigned long removed_owner_in_a_local(fc::FixedList<Items, 2> list) noexcept {
+    auto const view = list.get(0).expect("the list holds an element")->view();
+    auto const held = list.remove(fc::index<0>());
+    return view.size() + (held.is_some() ? 1 : 0);
+}
+
+unsigned long different_element_leaves() noexcept {
+    Items items{};
+    View const view = items.view();
+    fc::FixedList<Items, 2> list{};
+    static_cast<void>(list.append(std::move(items)).expect("the list is empty"));
+    static_cast<void>(list.append(Items{}).expect("the list has one element"));
+    static_cast<void>(list.take_last());
+    return view.size();
+}
+
+}  // namespace planted

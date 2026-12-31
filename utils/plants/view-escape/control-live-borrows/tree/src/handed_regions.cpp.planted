@@ -2,6 +2,7 @@
 // the region comes back to its caller, who keeps the right to write.
 #include <fixy/OwnedRegion.h>
 #include <foundation/Linear.h>
+#include <foundation/Platform.h>
 #include <foundation/core/Region.h>
 #include <foundation/effects/Effect.h>
 
@@ -19,6 +20,20 @@ using View = fc::View<int const>;
 
 void hand_on(Run run) noexcept;
 [[nodiscard]] Run give_back(Run run) noexcept;
+void write_run(Run& run) noexcept;
+
+// A stage that keeps its region for its life.  Its step stands in a different unit.
+class Stage {
+    Run run_;
+
+public:
+    explicit Stage(Run run) noexcept : run_{std::move(run)} {}
+    Stage(Stage const&) = delete;
+    Stage& operator=(Stage const&) = delete;
+    View view(this Stage const& self CRUCIBLE_LIFETIMEBOUND) noexcept { return ::fixy::mint_borrowed(self.run_); }
+    void view(this Stage const&& self) = delete("a View of a temporary stage outlives it");
+    void count_a_step() noexcept;
+};
 
 unsigned long read_before_the_call(Run run) noexcept {
     View const view = ::fixy::mint_borrowed(run);
@@ -52,6 +67,26 @@ unsigned long callee_gives_the_region_back(Run run) noexcept {
     unsigned long const size = view.size();
     hand_on(std::move(next));
     return size;
+}
+
+unsigned long older_view_of_a_region_that_comes_back(Run run) noexcept {
+    View const view = ::fixy::mint_borrowed(run);
+    Run next = give_back(std::move(run));
+    unsigned long const size = view.size();
+    hand_on(std::move(next));
+    return size;
+}
+
+unsigned long region_by_a_reference(Run& run) noexcept {
+    View const view = ::fixy::mint_borrowed(run);
+    write_run(run);
+    return view.size();
+}
+
+unsigned long step_of_a_stage(Stage& stage) noexcept {
+    View const view = stage.view();
+    stage.count_a_step();
+    return view.size();
 }
 
 unsigned long different_region(Run run, Run other) noexcept {

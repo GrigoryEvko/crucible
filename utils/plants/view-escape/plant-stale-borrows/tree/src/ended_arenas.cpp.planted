@@ -1,0 +1,67 @@
+// A region leaves its name, its arena ends, and an older View of the run reads.  The region
+// owns no storage, so the end of its old place is the last fact that the walk has.
+#include <fixy/OwnedRegion.h>
+#include <foundation/Brand.h>
+#include <foundation/Linear.h>
+#include <foundation/Platform.h>
+#include <foundation/core/BumpArena.h>
+#include <foundation/core/Quantity.h>
+#include <foundation/core/Region.h>
+#include <foundation/effects/Effect.h>
+#include <foundation/permissions/Permission.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+struct RunTag final {
+    using permission_row = ::foundation::effects::Row<>;
+};
+struct[[= ::foundation::brand::arena_family_brand{}]] Family final {};
+using Arena = fc::BumpArena<Family>;
+using Bytes = fc::Quantity<fc::unit::Byte, unsigned long>;
+using Token = ::foundation::permissions::Permission<RunTag>;
+using Run = ::fixy::OwnedRegion<int, RunTag>;
+using View = fc::View<int const>;
+
+template <class Region>
+void end_region(Region region) noexcept {
+    ::foundation::linear::drop(std::move(region).release());
+}
+
+template <class Region>
+Region give_back(Region region) noexcept {
+    return region;
+}
+
+Run make_run(::foundation::effects::Alloc alloc, Arena& arena CRUCIBLE_LIFETIMEBOUND, Token token) noexcept {
+    return ::fixy::mint_owned_region<int>(alloc, arena, fc::ElementCount{4}, std::move(token));
+}
+Run make_run(::foundation::effects::Alloc alloc, Arena&& arena, Token token) = delete("the region names the arena");
+
+unsigned long region_gives_its_token_back(::foundation::effects::Alloc alloc, Token token) noexcept {
+    View view{};
+    {
+        Arena arena = fc::mint_bump_arena<Family>(Bytes{4096});
+        Run run = make_run(alloc, arena, std::move(token));
+        view = ::fixy::mint_borrowed(run);
+        ::foundation::linear::drop(std::move(run).release());
+    }
+    return view.size();
+}
+
+unsigned long region_comes_back_and_ends(::foundation::effects::Alloc alloc, Token token) noexcept {
+    View view{};
+    {
+        Arena arena = fc::mint_bump_arena<Family>(Bytes{4096});
+        Run run = make_run(alloc, arena, std::move(token));
+        view = ::fixy::mint_borrowed(run);
+        Run next = give_back(std::move(run));
+        end_region(std::move(next));
+    }
+    return view.size();
+}
+
+}  // namespace planted

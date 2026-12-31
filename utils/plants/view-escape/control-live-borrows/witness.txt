@@ -563,3 +563,22 @@ exit late_cells pass
 compile handed_regions src/handed_regions.cpp must-consume=on
 flag handed_regions -freflection
 exit handed_regions pass
+
+# In the unit owner_homes a call gives an owner one of two homes, and the home that got it lives,
+# or the walk does not know which element of a list left it.
+compile owner_homes src/owner_homes.cpp must-consume=on
+flag owner_homes -freflection
+exit owner_homes pass
+
+# In the unit closure_orders the body of a closure reads its View before the end of the owner, or
+# the owner that ends is no owner of the View.
+compile closure_orders src/closure_orders.cpp must-consume=on
+flag closure_orders -freflection
+exit closure_orders pass
+
+# In the unit owner_turns two or three owners take turns.  The argument loans-limit holds the
+# number of loans of each body: a walk that keeps one form for each way through the calls makes
+# more than 100,000 for the eight turns.
+compile owner_turns src/owner_turns.cpp must-consume=on
+flag owner_turns -freflection -fplugin-arg-crucible_quarantine-loans-limit=600
+exit owner_turns pass

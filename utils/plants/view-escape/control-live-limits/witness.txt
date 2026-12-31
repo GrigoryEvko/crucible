@@ -41,7 +41,7 @@ exit limits pass
 
 # The unit released_regions pins the limit of release(): the region gives its token to the caller of
 # release(), and the walk does not follow the token.  So a View of the run stays good after the
-# token went to a callee with no body, and after a callee took the region and ended its token.
+# token went to a callee with no body.
 compile released_regions src/released_regions.cpp must-consume=on
 flag released_regions -freflection
 exit released_regions pass

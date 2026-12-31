@@ -1591,16 +1591,19 @@ error new_homes src/new_homes.cpp:94 | this use reads a borrow of items in view 
 error new_homes src/new_homes.cpp:101 | this use reads a borrow of items in view after the end of the scope of a temporary
 
 # In the unit temporary_members a View comes out of a member of a temporary that holds a
-# borrow: an assignment (37), a member of a member (46), and an initializer (53).
+# borrow: an assignment (42), a member of a member (51), the second one of two Views (61), and an
+# initializer (68).
 compile temporary_members src/temporary_members.cpp must-consume=on
 flag temporary_members -freflection
 exit temporary_members fail
-finding temporary_members view-escape stale-borrow src/temporary_members.cpp:37:12 | borrow of local in late after the end of the scope of local
-finding temporary_members view-escape stale-borrow src/temporary_members.cpp:46:12 | borrow of local in late after the end of the scope of local
-finding temporary_members view-escape stale-borrow src/temporary_members.cpp:53:12 | borrow of items in early after the end of the scope of gone
-error temporary_members src/temporary_members.cpp:37 | this use reads a borrow of local in late after the end of the scope of local
-error temporary_members src/temporary_members.cpp:46 | this use reads a borrow of local in late after the end of the scope of local
-error temporary_members src/temporary_members.cpp:53 | this use reads a borrow of items in early after the end of the scope of gone
+finding temporary_members view-escape stale-borrow src/temporary_members.cpp:42:12 | borrow of local in late after the end of the scope of local
+finding temporary_members view-escape stale-borrow src/temporary_members.cpp:51:12 | borrow of local in late after the end of the scope of local
+finding temporary_members view-escape stale-borrow src/temporary_members.cpp:61:12 | borrow of ends in late after the end of the scope of ends
+finding temporary_members view-escape stale-borrow src/temporary_members.cpp:68:12 | borrow of items in early after the end of the scope of gone
+error temporary_members src/temporary_members.cpp:42 | this use reads a borrow of local in late after the end of the scope of local
+error temporary_members src/temporary_members.cpp:51 | this use reads a borrow of local in late after the end of the scope of local
+error temporary_members src/temporary_members.cpp:61 | this use reads a borrow of ends in late after the end of the scope of ends
+error temporary_members src/temporary_members.cpp:68 | this use reads a borrow of items in early after the end of the scope of gone
 
 # In the unit late_cells the owner has a pointer to a cell whose class is not complete, and the
 # borrowed class is a type argument of the owner.  An assignment (18) and the end of the owner
@@ -1614,14 +1617,61 @@ error late_cells src/late_cells.cpp:18 | this use reads a borrow of first in old
 error late_cells src/late_cells.cpp:24 | this use reads a borrow of first in old after the end of the scope of gone
 
 # In the unit handed_regions a region of an arena leaves its caller by a value: into a callee
-# with no body in the unit (35), into one that writes the run (41), and into a call after a
-# move to a new name (48).
+# with no body in the unit (40), into one that writes the run (46), into one that ends the token
+# (52), and into a call after a move to a new name (59).
 compile handed_regions src/handed_regions.cpp must-consume=on
 flag handed_regions -freflection
 exit handed_regions fail
-finding handed_regions view-escape stale-borrow src/handed_regions.cpp:35:12 | borrow of run in view after a call of planted::hand_on with a temporary, which reaches a function with no body in this unit
-finding handed_regions view-escape stale-borrow src/handed_regions.cpp:41:12 | borrow of run in view after a call of planted::write_region with a temporary
-finding handed_regions view-escape stale-borrow src/handed_regions.cpp:48:12 | borrow of run in view after a call of planted::hand_on with a temporary, which reaches a function with no body in this unit
-error handed_regions src/handed_regions.cpp:35 | this use reads a borrow of run in view after a call of planted::hand_on with a temporary, which reaches a function with no body in this unit
-error handed_regions src/handed_regions.cpp:41 | this use reads a borrow of run in view after a call of planted::write_region with a temporary
-error handed_regions src/handed_regions.cpp:48 | this use reads a borrow of run in view after a call of planted::hand_on with a temporary, which reaches a function with no body in this unit
+finding handed_regions view-escape stale-borrow src/handed_regions.cpp:40:12 | borrow of run in view after a call of planted::hand_on with a temporary, which reaches a function with no body in this unit
+finding handed_regions view-escape stale-borrow src/handed_regions.cpp:46:12 | borrow of run in view after a call of planted::write_region with a temporary
+finding handed_regions view-escape stale-borrow src/handed_regions.cpp:52:12 | borrow of run in view after the end of the scope of a temporary
+finding handed_regions view-escape stale-borrow src/handed_regions.cpp:59:12 | borrow of run in view after a call of planted::hand_on with a temporary, which reaches a function with no body in this unit
+error handed_regions src/handed_regions.cpp:40 | this use reads a borrow of run in view after a call of planted::hand_on with a temporary, which reaches a function with no body in this unit
+error handed_regions src/handed_regions.cpp:46 | this use reads a borrow of run in view after a call of planted::write_region with a temporary
+error handed_regions src/handed_regions.cpp:52 | this use reads a borrow of run in view after the end of the scope of a temporary
+error handed_regions src/handed_regions.cpp:59 | this use reads a borrow of run in view after a call of planted::hand_on with a temporary, which reaches a function with no body in this unit
+
+# In the unit owner_homes a call gives an owner one of two homes, and the home that got it
+# ends: the result of a step (35) and a new value over it (44), the slot of a trade (53), the
+# old value of an exchange (60), an element and then its list (70), and the result on one of
+# two paths (81).
+compile owner_homes src/owner_homes.cpp must-consume=on
+flag owner_homes -freflection
+exit owner_homes fail
+finding owner_homes view-escape stale-borrow src/owner_homes.cpp:35:12 | borrow of items in view after the end of the scope of next
+finding owner_homes view-escape stale-borrow src/owner_homes.cpp:44:12 | borrow of items in view after an assignment of items
+finding owner_homes view-escape stale-borrow src/owner_homes.cpp:53:12 | borrow of items in view after an assignment of slot
+finding owner_homes view-escape stale-borrow src/owner_homes.cpp:60:12 | borrow of slot in view after the end of the scope of old
+finding owner_homes view-escape stale-borrow src/owner_homes.cpp:70:12 | borrow of items in view after a call of foundation::core::FixedList::clear with list
+finding owner_homes view-escape stale-borrow src/owner_homes.cpp:81:12 | borrow of items in view after the end of the scope of gone
+error owner_homes src/owner_homes.cpp:35 | this use reads a borrow of items in view after the end of the scope of next
+error owner_homes src/owner_homes.cpp:44 | this use reads a borrow of items in view after an assignment of items
+error owner_homes src/owner_homes.cpp:53 | this use reads a borrow of items in view after an assignment of slot
+error owner_homes src/owner_homes.cpp:60 | this use reads a borrow of slot in view after the end of the scope of old
+error owner_homes src/owner_homes.cpp:70 | this use reads a borrow of items in view after a call of foundation::core::FixedList::clear with list
+error owner_homes src/owner_homes.cpp:81 | this use reads a borrow of items in view after the end of the scope of gone
+
+# In the unit closure_orders the body of a closure reads a View after the end of the owner in a
+# different capture, so the call of the closure is the use: a read of a copy (24), an end on one
+# of two paths (35), a second call (46) and a View that the closure captures by a reference (56).
+compile closure_orders src/closure_orders.cpp must-consume=on
+flag closure_orders -freflection
+exit closure_orders fail
+finding closure_orders view-escape stale-borrow src/closure_orders.cpp:24:15 | borrow of items in a closure argument after a call of a closure that captures own
+finding closure_orders view-escape stale-borrow src/closure_orders.cpp:35:15 | borrow of items in a closure argument after a call of a closure that captures own
+finding closure_orders view-escape stale-borrow src/closure_orders.cpp:46:23 | borrow of items in run after a call of planted::second_call::(lambda)::operator() with run
+finding closure_orders view-escape stale-borrow src/closure_orders.cpp:56:15 | borrow of items in a closure argument after a call of a closure that captures own
+error closure_orders src/closure_orders.cpp:24 | this use reads a borrow of items in a closure argument after a call of a closure that captures own
+error closure_orders src/closure_orders.cpp:35 | this use reads a borrow of items in a closure argument after a call of a closure that captures own
+error closure_orders src/closure_orders.cpp:46 | this use reads a borrow of items in run after a call of planted::second_call::(lambda)::operator() with run
+error closure_orders src/closure_orders.cpp:56 | this use reads a borrow of items in a closure argument after a call of a closure that captures own
+
+# In the unit ended_arenas a region leaves its name for no known place, and its arena ends: after
+# release() (52), and after a callee gave the region back and a second one ended it (64).
+compile ended_arenas src/ended_arenas.cpp must-consume=on
+flag ended_arenas -freflection
+exit ended_arenas fail
+finding ended_arenas view-escape stale-borrow src/ended_arenas.cpp:52:12 | borrow of run in view after the end of the scope of run
+finding ended_arenas view-escape stale-borrow src/ended_arenas.cpp:64:12 | borrow of run in view after the end of the scope of a temporary
+error ended_arenas src/ended_arenas.cpp:52 | this use reads a borrow of run in view after the end of the scope of run
+error ended_arenas src/ended_arenas.cpp:64 | this use reads a borrow of run in view after the end of the scope of a temporary

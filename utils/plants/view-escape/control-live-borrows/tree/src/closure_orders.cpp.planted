@@ -1,0 +1,77 @@
+// A closure holds an owner by value and a View beside it, and its body reads no ended storage:
+// the read comes first, the owner moves into a home that lives, or the View names a different
+// owner.
+#include <foundation/core/Array.h>
+#include <foundation/core/Region.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+unsigned long take_items(Items items) noexcept { return items.size(); }
+
+unsigned long read_comes_first() noexcept {
+    Items items{};
+    auto run = [view = items.view(), own = std::move(items)]() mutable noexcept {
+        unsigned long const size = view.size();
+        static_cast<void>(take_items(std::move(own)));
+        return size;
+    };
+    return run();
+}
+
+unsigned long view_is_replaced() noexcept {
+    Items items{};
+    auto run = [view = items.view(), own = std::move(items)]() mutable noexcept {
+        view = View{};
+        own = Items{};
+        return view.size();
+    };
+    return run();
+}
+
+unsigned long owner_goes_into_a_local() noexcept {
+    Items items{};
+    auto run = [view = items.view(), own = std::move(items)]() mutable noexcept {
+        Items const mine = std::move(own);
+        return view.size() + mine.size();
+    };
+    return run();
+}
+
+unsigned long owner_goes_into_a_captured_home() noexcept {
+    Items items{};
+    Items home{};
+    auto run = [view = items.view(), own = std::move(items), &home]() mutable noexcept {
+        home = std::move(own);
+        return view.size();
+    };
+    return run() + home.size();
+}
+
+unsigned long view_of_a_different_owner() noexcept {
+    Items items{};
+    Items other{};
+    auto run = [view = other.view(), own = std::move(items)]() mutable noexcept {
+        own = Items{};
+        return view.size();
+    };
+    return run();
+}
+
+unsigned long view_of_a_second_capture() noexcept {
+    Items items{};
+    Items other{};
+    auto run = [view = other.view(), own = std::move(items), kept = std::move(other)]() mutable noexcept {
+        own = Items{};
+        return view.size() + kept.size();
+    };
+    return run();
+}
+
+}  // namespace planted

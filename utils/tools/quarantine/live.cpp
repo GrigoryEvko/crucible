@@ -170,9 +170,12 @@
 //     Limit: a function with no mark that is no member gives no proof, so a View that it
 //     takes from a temporary stays (fail open).  The rule lifetime-twin asks for the mark
 //     on such a parameter by a const reference.
-//     A member of a temporary that holds a borrow gives the borrows of the whole
-//     temporary, because no name holds them (temporary_at).  So the View of
-//     Holder{view}.words stays a borrow of the object that the View names.
+//     A member of a temporary that holds a borrow gives its borrow on, because no name
+//     holds it (add_loans_of_temporary).  So the View of Holder{view}.words stays a borrow
+//     of the object that the View names.  A member of an initializer has the borrows of its
+//     own value.  A member of the result of a call has the borrows of the whole result,
+//     unless the result has two parts that hold a borrow and the borrows name two objects.
+//     Then no fact tells which part has which borrow, so the member gets none (fail open).
 //     The unit temporaries of the control control-live-borrows pins the correct forms.
 //
 // Right to write
@@ -182,10 +185,17 @@
 //     the owner.  Such an owner has an end, as an owner of storage (holds_write_right).
 //     So a call that takes the region by a value and does not give it back ends each
 //     borrow of the run, also when the callee has no body in the unit.  A move to a new
-//     name, and a frame door that gives the region back, keep the right with the caller,
-//     and the borrows go to the new owner.  A write in such a frame door is no end: the
-//     same thread reads the new values after it, as with a HeapArray.
-//     Limit: release() ends no borrow, because the token of the region stays with the
+//     name, a callee that can give the region back in its result, and a frame door that does
+//     so keep the right with the caller, and the borrows go to the new owner.  A write in such
+//     a frame door is no end: the same thread reads the new values after it, as with a
+//     HeapArray.
+//     A callee with no body in the unit that gets the region, or an object with a region in
+//     it, by an lvalue reference ends no borrow: a region has no assignment, and the kind
+//     hidden-move refuses a body that moves an object of its caller away.
+//     The run is a part of an arena, and the region held it no longer than the arena.  So a
+//     region that leaves for no known place keeps its loans on its old place, and the end of
+//     that place ends them at the latest (transfer_loans).
+//     Limit: release() itself ends no borrow, because the token of the region stays with the
 //     caller (fail open).
 //     The units handed_regions of the plant plant-stale-borrows and of the control
 //     control-live-borrows pin these forms.
@@ -233,14 +243,25 @@
 //     they judge a later use.  One closure that captures the object by a reference
 //     that is not const and holds a borrow of it is both arguments, because its body
 //     can end the object through the capture and then read the borrow.  A closure that
-//     holds an owner by value and a borrow of its storage is both arguments too
-//     (check_owned_capture).  The effect of a body has no order, so a body that reads the
-//     borrow first and then ends the owner gives a finding (fail closed).  A borrow class
+//     holds an owner by value and a borrow of its storage is both arguments too, when its
+//     body reads the borrow after the end of the owner (the order in a closure).  A borrow class
 //     counts also when its argument can write, as a walk that a fold takes by an rvalue
 //     reference and as a View of the payload of a Box that is not const.  Two borrow
 //     classes that can both write the same types at one place name two parts of one run,
 //     as the halves of a ViewMut, so they judge no pair.  A Ref of the owner is no such
 //     part, and it ends the borrow.
+//
+// Order in a closure
+//     A closure can hold an owner by value, and a borrow of the storage of that owner beside
+//     it.  Its body can read the borrow first and then end the owner, or move the owner into a
+//     home that lives on.  The effect of a body on a capture has no such order.  So the walk of
+//     the body assumes a loan from each capture that holds a borrow to each owner capture
+//     whose types agree (assume_capture_loans).  It moves that loan with the owner and ends it
+//     with the owner, as for a local.  A read of the borrow after that end is a fact of the
+//     body and no finding, because the body does not see if the borrow names the owner.  The
+//     call of the closure sees that, and with the fact it is the finding (check_owned_capture).
+//     Limit: a closure inside of a different closure or in a member of a class has no such
+//     call (fail open).
 //
 // Borrows through a capture
 //     A closure argument also holds each loan that its captures hold: the loans of a
@@ -272,13 +293,9 @@
 //     A move of an owner keeps the storage behind it, so each loan whose route has
 //     a class in the bytes of the moved object goes to the new object.  A call
 //     whose result can hold the owner gives the loan to the object of the result.
-//     When one different argument can keep the owner too, such as the array of an
-//     exchange, or the list of an append whose result gives a refused element back,
-//     the loan goes to the object of that argument.  So the end of that object ends the
-//     borrow, also when the result got the owner (fail closed).  When two or more
-//     arguments can keep it, the loan goes to no place, and only the body of the call
-//     ends it (fail open).  The units new_homes of the plant plant-stale-borrows and of
-//     the control control-live-borrows pin these forms.
+//     When one different argument can keep the owner too, the body of the callee tells the
+//     home (the homes of an owner).  When two or more arguments can keep it, the loan goes to
+//     no place, and only the body of the call ends it (fail open).
 //     An owner can also leave its wrapper, as the array leaves in take() of a class
 //     that holds it.  Then the result cannot hold the wrapper, but it can hold each
 //     owner of the route whose own pointers name a target.  The loan goes to the
@@ -287,14 +304,38 @@
 //     that is not const can hold the object, as the pointer of std::construct_at
 //     does, the loan goes to the object of that argument.  A call that takes the
 //     object by a reference that writes it can move a member out into its result,
-//     as take() of a keyed holder gives its array out.  When the class of the result
-//     is an owner that the object holds by value, each loan whose owner the result
-//     can hold also names the object of the result, so the end of the result ends
-//     the borrow (share_with_result).  An object behind a pointer
-//     is no local of the body, so a body that moves an owner into it ends nothing.
+//     as take() of a keyed holder gives its array out (the homes of an owner).  An object
+//     behind a pointer is no local of the body, so a body that moves an owner into it ends
+//     nothing.
 //     The front end gives a trivial assignment of a class from a temporary as a read
 //     of the temporary through its address, so the store gets the loans of the
 //     temporary, as an assignment through operator= does.
+//
+// Homes of an owner
+//     A call can give an owner more than one home, by the types alone: run_step(workspace,
+//     std::move(items)) gives it back, trade(slot, std::move(items)) keeps it in the slot,
+//     and list.take_last() gives one of the elements out.  So each loan of the owner gets one
+//     form for each home, with a question to the body of the callee (HomeCall).  The forms of
+//     one owner have one split.  An event ends only the form at its place.
+//     The walk of each body answers for its own parameters (Homes): the result or the object
+//     of a parameter that gets the owner, and an exit that leaves the owner where it was.  A
+//     body that gives its parameter on to a different callee has a step, and the end of the
+//     unit closes the steps (close_homes).
+//     A use is stale when each home that counts has an end there (stale_text).  The homes that
+//     count are the ones whose questions all have the answer yes.  When no home has, the
+//     owner is in one of them all the same, so each one counts.  Two forms with the same
+//     questions are one home on two paths, and one of them is enough.  The two homes at a door
+//     that gives an owner out of its object are two paths too: take() of a holder either gives
+//     its array out or it does not.  But when a call carried the borrow into a list, the
+//     walk only guesses its home, so both homes must have an end (has_paths).
+//     A callee with an answer that the walk knows at once, as std::exchange, needs no split
+//     (one_home).  A loan with kMostHomes questions gets no further home (fail open).
+//     Limit: no fact tells which element of a list a door gives out.  So after take_last() the
+//     end of the list and the end of the element both have to come before the use (fail
+//     open).
+//     The units owner_homes of the plant plant-stale-borrows and of the control
+//     control-live-borrows pin these forms, and the test borrow_programs of the guard
+//     compares random programs with their runs under AddressSanitizer.
 //
 // Own bytes
 //     An object that holds its elements in its own bytes, as a FixedArray or a
@@ -797,6 +838,13 @@
 //     locations, identifiers and text, so no collection can free a tree of it.  A
 //     body that names an incomplete class waits for the end of the unit (the kept
 //     bodies of plugin.h), and only its last reading gives records.
+//
+// Bound
+//     Each event of a body reads the loans of the body, so the cost of a walk is the events times
+//     the loans.  A chain of calls with several homes for one owner can make many loans.  The walk
+//     stops when one name holds more than kMostLoansOfName loans, or when the body makes more than
+//     kMostLoans.  Then the function gets one finding that says so, and no use in it is a finding.
+//     So a body can never use up the memory of the compiler.
 //
 // Limits
 //     A join takes each end of its branches.  Two elements of one array are one
@@ -1324,6 +1372,49 @@ struct StoreCall {
     bool operator==(const StoreCall& other) const { return tied() == other.tied(); }
 };
 
+// A home that a callee can give an owner of its caller (the homes of an owner): the object
+// of a parameter, by the index of the parameter, or one of these two.
+constexpr int kResultHome = -1;  // the result of the call
+constexpr int kOwnHome = -2;  // the object that had the owner before the call
+
+// The question if the callee gives the owner of the parameter KEY the home HOME.  CALLEE is
+// the function of KEY, or 0 for an unknown function.  With IS_PATH, the homes of this call are
+// paths through the callee, so an end in one of them is enough.
+struct HomeCall {
+    std::uint64_t key = 0;
+    unsigned callee = 0;
+    int home = kResultHome;
+    bool is_path = false;
+
+    auto tied() const { return std::tie(key, callee, home, is_path); }
+    bool operator<(const HomeCall& other) const { return tied() < other.tied(); }
+    bool operator==(const HomeCall& other) const { return tied() == other.tied(); }
+};
+
+// The homes that a body gives the owner of one of its parameters (the homes of an owner).
+// DIRECT has each home that a path of the body gives itself.  A step gives its home when the
+// callee answers its question with yes.  IS_TAKEN tells that an exit follows a move of the
+// whole object out of the parameter on each path, or of the one owner in it that the result
+// can hold.  STAYS has, for each other exit, the calls that got the whole object on each path:
+// the object stays when it stays in each call.
+struct Homes {
+    std::set<int> direct;
+    std::set<std::pair<int, HomeCall>> steps;
+    bool is_taken = false;
+    std::set<std::set<HomeCall>> stays;
+
+    void add(const Homes& other) {
+        direct.insert(other.direct.begin(), other.direct.end());
+        steps.insert(other.steps.begin(), other.steps.end());
+        is_taken = is_taken || other.is_taken;
+        stays.insert(other.stays.begin(), other.stays.end());
+    }
+
+    bool operator==(const Homes& other) const {
+        return direct == other.direct && steps == other.steps && is_taken == other.is_taken && stays == other.stays;
+    }
+};
+
 // How sure the borrow of a step is.  Each value is a weaker fact than the one before it.
 enum class Guess : std::uint8_t {
     none,
@@ -1421,9 +1512,11 @@ struct Effect {
     Ends inner;
     Stores stores;
     std::set<CapturedRead> reads;
+    Homes homes;
 
     bool operator==(const Effect& other) const {
-        return all == other.all && inner == other.inner && stores == other.stores && reads == other.reads;
+        return all == other.all && inner == other.inner && stores == other.stores && reads == other.reads
+            && homes == other.homes;
     }
 };
 
@@ -1465,6 +1558,26 @@ struct AliasPair {
     bool operator==(const AliasPair& other) const { return key() == other.key(); }
 };
 
+// Two captures by value of one closure, by the DECL_UID of their fields: the capture LENDER can
+// hold a borrow of the owner in the capture OWNER (the order in a closure).  CLOSURE is the
+// TYPE_UID of the closure, or 0 for no pair.
+struct CapturePair {
+    unsigned closure = 0;
+    unsigned lender = 0;
+    unsigned owner = 0;
+
+    auto tied() const { return std::tie(closure, lender, owner); }
+    bool operator<(const CapturePair& other) const { return tied() < other.tied(); }
+};
+
+// One home of the owner of a loan at a use, with the questions that must all have the answer
+// yes, and the ends of the loan there (the homes of an owner).
+struct HomeOfLoan {
+    std::set<HomeCall> calls;
+    std::vector<JudgedEnd> ends;
+    bool is_of_many = false;  // the object there can hold more than one such owner
+};
+
 // A use of a name whose loan has an end (the use).
 struct StaleUse {
     location_t location = UNKNOWN_LOCATION;
@@ -1481,6 +1594,13 @@ struct StaleUse {
     Taking lender;  // the parameter that gets the lent object
     StoreCall store;  // the call that stores the borrow in the holder, when the loan has one (the stores)
     location_t stored_at = UNKNOWN_LOCATION;  // the place of that call, for the text
+    // The homes of the owner, the one of ENDS first, or none when the walk knows the one home.
+    std::vector<HomeOfLoan> homes;
+    // The use is a fact of the body of a closure, and no finding: this body reads the borrow of the
+    // pair after an end of its owner.  With NEEDS_PAIR, the use is a call of the closure whose
+    // captures are such a pair, and it is stale only with that fact (the order in a closure).
+    CapturePair pair;
+    bool needs_pair = false;
 };
 
 // A call whose two arguments name one object (the two names).
@@ -1707,8 +1827,17 @@ int add_history_node(HistoryNode&& node) {
     return static_cast<int>(history_nodes.size()) - 1;
 }
 
+// The most loans that the walk makes for one body, and the most that one name holds at one time
+// (the bound).  Each body of the tree stays under both.
+constexpr std::size_t kMostLoans = 65536;
+constexpr std::size_t kMostLoansOfName = 4096;
+
+// The place of each function that the walk does not judge (the bound).
+std::unordered_set<location_t> unjudged_functions;
+
 // What one reading of a body gives.
 struct Reading {
+    bool is_unjudged = false;  // the body passed the bound, so the reading has no use (the bound)
     ClosureRuns runs;
     std::unordered_map<std::uint64_t, Effect> effects;
     std::vector<StaleUse> uses;
@@ -1744,6 +1873,9 @@ std::vector<FrameStore> frame_stores;
 std::unordered_set<unsigned> own_borrow_members;
 std::vector<MovedUse> moved_uses;
 std::unordered_map<unsigned, TypeSet> taken_owners;
+
+// The owners of a right to write in the sets of taken_owners (the right to write).
+TypeSet right_owners;
 
 // The end of the borrow of each finding, by the place of its use.
 std::unordered_map<location_t, location_t> end_locations;
@@ -1793,6 +1925,7 @@ bool keep_taken_owners(tree held) {
             if (!owner.is_fixed) {
                 add_types(owners, TypeSet{owner.id});
                 is_lazy = is_lazy || owner.is_lazy;
+                add_types(right_owners, owner.is_right ? TypeSet{owner.id} : TypeSet{});
             }
         }
     });
@@ -1834,6 +1967,8 @@ struct Loan {
     bool is_changed = false;  // a View or a Ref took the borrow from a different View or Ref (changes_borrow)
     bool is_lent = false;  // a call proves that its result names storage of its argument (the temporaries)
     bool is_of_copy = false;  // a copy of a parameter or of its member carries the borrow (loans_of_copy)
+    bool is_of_many = false;  // the object at the place can hold more than one such owner (the homes of an owner)
+    bool is_carried = false;  // a call with two homes carried the owner to the place (the homes of an owner)
     unsigned closure = 0;  // the closure and the field of a capture
     unsigned field = 0;
     TypeSet route;
@@ -1842,11 +1977,20 @@ struct Loan {
     TypeSet types;  // each type that the borrow names, or none for the whole object (route.cpp, the targets)
     StoreCall store;  // the call that stores the borrow in the local that holds the loan (the stores)
     location_t stored_at = UNKNOWN_LOCATION;  // the place of that call, for the text
+    // The loans of one SPLIT are the homes of one owner, and HOMES has the questions that must
+    // all have the answer yes for this one (the homes of an owner).
+    int split = -1;
+    std::set<HomeCall> homes;
+    // A loan that the walk of the body of a closure assumes between two captures, and the capture
+    // that gives a closure the loan, by the DECL_UID of its field (the order in a closure).
+    CapturePair pair;
+    unsigned lender = 0;
 
     auto key(location_t location) const {
         return std::make_tuple(place, named, static_cast<int>(source), is_unique, is_erased, is_moved, is_class_borrow,
                                is_guess, is_changed, is_lent, is_of_copy, closure, field, route, direct, targets, types,
-                               store.tied(), static_cast<unsigned>(location));
+                               store.tied(), split, homes, pair.closure, pair.lender, pair.owner, lender, is_of_many,
+                               is_carried, static_cast<unsigned>(location));
     }
 };
 
@@ -1887,6 +2031,10 @@ struct FlowState {
     std::map<int, std::vector<int>> members;
     std::map<int, std::vector<int>> ended;  // the ends of each loan
     std::map<int, std::vector<HeldOwner>> held;  // the owners of the caller in each local
+    // The parameters whose owner each local has when a callee answers the question with yes, and
+    // the calls that got the whole object of a parameter on each path (the homes of an owner).
+    std::map<int, std::set<std::pair<int, HomeCall>>> sent;
+    std::map<int, std::set<HomeCall>> passed;
     std::set<int> moved;  // the parameters by value that each path moved away
     std::set<int> taken_out;  // the places whose owner each path moved to a local
     std::map<int, int> moved_from;  // the head of the history of each place that a path can leave moved from
@@ -1931,6 +2079,14 @@ void add_indices(std::vector<int>& into, const std::vector<int>& from) {
     for (int index : from) {
         add_index(into, index);
     }
+}
+
+// True for std::exchange: it gives the old value of its first argument back, and the first
+// argument gets the second one.  A function of std takes no mark, so the walk holds this name
+// as text (the homes of an owner).
+bool is_std_exchange(tree function) {
+    static tree const name = get_identifier("exchange");
+    return DECL_NAME(function) == name && !DECL_CLASS_SCOPE_P(function) && is_std_scope(function);
 }
 
 // The declaration of the most general template of FUNCTION, or FUNCTION when it
@@ -2464,6 +2620,20 @@ public:
             leave();
         }
         note_exit_builds();
+        for (const auto& [index, homes] : exits_) {
+            bool const stays_plainly = !homes.is_taken && homes.stays.size() == 1 && homes.stays.begin()->empty();
+            if (!stays_plainly) {
+                homes_of(index).add(homes);
+            }
+        }
+        if (is_past_bound_) {
+            // The walk saw a part of the body, so its uses can be wrong.  The effects stay.
+            Reading unjudged;
+            unjudged.is_unjudged = true;
+            unjudged.effects = std::move(reading_.effects);
+            unjudged.runs = std::move(reading_.runs);
+            return unjudged;
+        }
         return std::move(reading_);
     }
 
@@ -2693,12 +2863,18 @@ private:
         }
         found->second = static_cast<int>(loans_.size());
         loans_.push_back(std::move(loan));
+        count_loan();
+        return found->second;
+    }
+
+    // Counts one more loan.  Past the bound, the walk stops at its next node (the bound).
+    void count_loan() {
+        is_past_bound_ = is_past_bound_ || loans_.size() > kMostLoans;
         if (state.loans_limit != 0 && loans_.size() == state.loans_limit + 1) {
             error_at(DECL_SOURCE_LOCATION(function_),
                      "quarantine: the walk of the live borrows makes more than %wu loans for this body",
                      state.loans_limit);
         }
-        return found->second;
     }
 
     // Adds the loan MADE, a form of the loan SOURCE, with the ends of SOURCE.  The last loan of
@@ -2721,6 +2897,34 @@ private:
         return index;
     }
 
+    // Adds the loan MADE that a transfer of an owner makes out of the loan SOURCE.  A loan with a
+    // split has one index for each form, at each place of the code, and the ends of each source of
+    // this transfer.  IS_HELD has the loans that a name holds before the transfer, and FRESH the
+    // forms that the transfer made: a form that is in none of the two starts with no end, because
+    // its old ends are of a value that is gone (the homes of an owner).
+    int add_moved_loan(Loan made, int source, const std::vector<bool>& is_held, std::set<int>& fresh) {
+        if (made.split < 0) {
+            return add_derived_loan(std::move(made), source);
+        }
+        auto const found = state_.ended.find(source);
+        std::vector<int> const ends = found != state_.ended.end() ? found->second : std::vector<int>{};
+        auto const [form, is_new] = loan_index_.emplace(made.key(UNKNOWN_LOCATION), static_cast<int>(loans_.size()));
+        int const index = form->second;
+        if (is_new) {
+            loans_.push_back(std::move(made));
+            count_loan();
+        }
+        bool const is_kept =
+            static_cast<std::size_t>(index) < is_held.size() && is_held[static_cast<std::size_t>(index)];
+        if (fresh.insert(index).second && !is_kept) {
+            state_.ended.erase(index);
+        }
+        if (!ends.empty()) {
+            add_indices(state_.ended[index], ends);
+        }
+        return index;
+    }
+
     Loan address_loan(int place, tree pointer) {
         Loan loan;
         loan.place = place;
@@ -2734,6 +2938,11 @@ private:
     std::vector<int> loans_of_place(int place) {
         if (place == kNoPlace) {
             return {};
+        }
+        int const lender = lender_at(place);
+        if (lender >= 0) {
+            auto const assumed = state_.loans.find(lender);
+            return assumed != state_.loans.end() ? assumed->second : std::vector<int>{};
         }
         int dereferences = 0;
         for (int step = place; step != kNoPlace; step = places_.parent(step)) {
@@ -2853,8 +3062,9 @@ private:
                 return loans_of_value(door);
             }
         }
-        if (tree const temporary = temporary_behind(node)) {
-            return loans_of_value(temporary);
+        std::vector<int> of_temporary;
+        if (add_loans_behind_temporary(node, of_temporary)) {
+            return of_temporary;
         }
         if (TREE_CODE(node) == CALL_EXPR && identity_call(node) == NULL_TREE) {
             return loans_of_value(node);
@@ -2875,14 +3085,14 @@ private:
         if (node == NULL_TREE) {
             return {};
         }
-        if (tree const temporary = temporary_behind(node)) {
-            return loans_of_value(temporary);
+        std::vector<int> found;
+        if (add_loans_behind_temporary(node, found)) {
+            return found;
         }
         int const place = place_of_pointee(node);
         if (place != kNoPlace) {
             return loans_of_place(place);
         }
-        std::vector<int> found;
         if (tree call = base_call(node)) {
             for (int index = 0; index < argument_count(call); ++index) {
                 tree argument = argument_at(call, index);
@@ -2894,36 +3104,114 @@ private:
         return found;
     }
 
-    // The temporary that the lvalue NODE names, or the one that holds the member NODE in its
-    // bytes, or null.  A member that holds no borrow gives null, because it reads none of its
-    // temporary.  An assignment reads its source through an address, as *&TARGET_EXPR.
-    // Complexity: linear in the depth of the member.
-    static tree temporary_at(tree node) {
-        node = strip_value(node);
-        bool const has_borrow = node != NULL_TREE && holds_borrow(TREE_TYPE(node));
-        for (int steps = 0; node != NULL_TREE; ++steps, node = strip_value(node)) {
-            if (TREE_CODE(node) == TARGET_EXPR) {
-                return steps == 0 || has_borrow ? node : NULL_TREE;
-            }
-            if (TREE_CODE(node) == INDIRECT_REF) {
-                tree const address = strip_value(TREE_OPERAND(node, 0));
-                if (address == NULL_TREE || TREE_CODE(address) != ADDR_EXPR) {
-                    return NULL_TREE;
-                }
-                node = TREE_OPERAND(address, 0);
-            } else if (TREE_CODE(node) == COMPONENT_REF || TREE_CODE(node) == ARRAY_REF) {
-                node = TREE_OPERAND(node, 0);
-            } else {
-                return NULL_TREE;
+    // The number of the parts of TYPE that hold a borrow, and 2 for two or more: a borrow class,
+    // a pointer and a reference are one part, and an array is two.  Complexity: linear in the
+    // members of the class.
+    static int count_borrow_parts(tree type, int depth = 0) {
+        if (type == NULL_TREE || !holds_borrow(type) || depth > kTypeDepth) {
+            return 0;
+        }
+        if (TREE_CODE(type) == ARRAY_TYPE) {
+            return 2;
+        }
+        if (!CLASS_TYPE_P(type) || is_borrow_class(type)) {
+            return 1;
+        }
+        int count = 0;
+        for (tree field = TYPE_FIELDS(type); field != NULL_TREE && count < 2; field = DECL_CHAIN(field)) {
+            count += TREE_CODE(field) == FIELD_DECL ? count_borrow_parts(TREE_TYPE(field), depth + 1) : 0;
+        }
+        return std::min(count, 2);
+    }
+
+    // The value that initializes the member FIELD of the object that INITIAL builds.  It is null
+    // when no initializer of INITIAL tells it, and IS_ABSENT then tells that the initializer
+    // names no value for the member, so the member holds no borrow.
+    static tree value_of_member(tree initial, tree field, bool& is_absent) {
+        initial = strip_value(initial);
+        while (initial != NULL_TREE && TREE_CODE(initial) == TARGET_EXPR) {
+            initial = strip_value(TARGET_EXPR_INITIAL(initial));
+        }
+        if (initial == NULL_TREE || field == NULL_TREE || TREE_CODE(initial) != CONSTRUCTOR) {
+            return NULL_TREE;
+        }
+        unsigned position = 0;
+        tree known = NULL_TREE;
+        tree value = NULL_TREE;
+        FOR_EACH_CONSTRUCTOR_ELT(CONSTRUCTOR_ELTS(initial), position, known, value) {
+            if (known == field) {
+                return value;
             }
         }
+        is_absent = true;
         return NULL_TREE;
     }
 
-    // The temporary that the address NODE names, as temporary_at gives it, or null.
-    static tree temporary_behind(tree node) {
+    // Adds the loans of the lvalue NODE to FOUND when NODE names a temporary, or a member of one
+    // that holds a borrow.  Returns false for each other lvalue.  An assignment reads its source
+    // through an address, as *&TARGET_EXPR.  A member of an initializer has the loans of its own
+    // value.  A call gives its loans to the whole result.  When the result has two parts that
+    // hold a borrow and the loans name two objects, no fact tells which part has which loan, so
+    // the member gets none (fail open).  Complexity: linear in the depth of the member and in the
+    // initializers on the way to it.
+    bool add_loans_of_temporary(tree node, std::vector<int>& found) {
         node = strip_value(node);
-        return node != NULL_TREE && TREE_CODE(node) == ADDR_EXPR ? temporary_at(TREE_OPERAND(node, 0)) : NULL_TREE;
+        bool const has_borrow = node != NULL_TREE && holds_borrow(TREE_TYPE(node));
+        std::vector<tree> fields;
+        while (node != NULL_TREE && TREE_CODE(node) != TARGET_EXPR) {
+            if (TREE_CODE(node) == INDIRECT_REF) {
+                tree const address = strip_value(TREE_OPERAND(node, 0));
+                if (address == NULL_TREE || TREE_CODE(address) != ADDR_EXPR) {
+                    return false;
+                }
+                node = TREE_OPERAND(address, 0);
+            } else if (TREE_CODE(node) == COMPONENT_REF || TREE_CODE(node) == ARRAY_REF) {
+                fields.push_back(TREE_CODE(node) == COMPONENT_REF ? TREE_OPERAND(node, 1) : NULL_TREE);
+                node = TREE_OPERAND(node, 0);
+            } else {
+                return false;
+            }
+            node = strip_value(node);
+        }
+        if (node == NULL_TREE || (!fields.empty() && !has_borrow)) {
+            return false;
+        }
+        tree value = node;
+        for (; !fields.empty(); fields.pop_back()) {
+            bool is_absent = false;
+            tree const field = fields.back();
+            tree const inner = value_of_member(value, field, is_absent);
+            if (is_absent) {
+                return true;
+            }
+            if (inner == NULL_TREE) {
+                break;
+            }
+            if (fields.size() == 1 && is_indirect_type(TREE_TYPE(field))) {
+                add_indices(found, loans_of_member(field, inner, NULL_TREE));
+                return true;
+            }
+            value = inner;
+        }
+        std::vector<int> const whole = loans_of_value(value);
+        if (!fields.empty() && count_borrow_parts(TREE_TYPE(value)) > 1) {
+            std::set<int> objects;
+            for (int const loan : whole) {
+                objects.insert(loans_[loan].place);
+            }
+            if (objects.size() > 1) {
+                return true;
+            }
+        }
+        add_indices(found, whole);
+        return true;
+    }
+
+    // The same for the object at the address NODE.
+    bool add_loans_behind_temporary(tree node, std::vector<int>& found) {
+        node = strip_value(node);
+        return node != NULL_TREE && TREE_CODE(node) == ADDR_EXPR
+            && add_loans_of_temporary(TREE_OPERAND(node, 0), found);
     }
 
     std::vector<int> loans_of_value(tree node) {
@@ -2978,8 +3266,9 @@ private:
             case INDIRECT_REF: {
                 // A temporary has no name that holds its borrows, so its value gives them, also
                 // for a member of it.
-                if (tree const temporary = temporary_at(node)) {
-                    return loans_of_value(temporary);
+                std::vector<int> found;
+                if (add_loans_of_temporary(node, found)) {
+                    return found;
                 }
                 // A borrow that a member holds.  A borrow behind a pointer is of
                 // an object that the body does not know, but for the object of a
@@ -2988,7 +3277,8 @@ private:
                 if (place == kNoPlace || !holds_borrow(TREE_TYPE(node))) {
                     return {};
                 }
-                std::vector<int> found = places_.has_dereference(place) ? std::vector<int>{} : loans_of_place(place);
+                bool const is_known = !places_.has_dereference(place) || lender_at(place) >= 0;
+                found = is_known ? loans_of_place(place) : std::vector<int>{};
                 return found.empty() ? loans_of_copy(place) : found;
             }
             default:
@@ -3317,7 +3607,8 @@ private:
     // The loans of the value VALUE of the member FIELD of an object.  CLOSURE is
     // the class of a closure, or null.  A capture of a parameter gives the parameter
     // the effect is_captured.
-    std::vector<int> loans_of_member(tree field, tree value, tree closure) {
+    // LENDER is not 0 for a question inside of the question for a capture (the order in a closure).
+    std::vector<int> loans_of_member(tree field, tree value, tree closure, unsigned lender = 0) {
         bool const is_field = field != NULL_TREE && TREE_CODE(field) == FIELD_DECL;
         unsigned const closure_id = closure != NULL_TREE ? TYPE_UID(TYPE_MAIN_VARIANT(closure)) : 0U;
         std::vector<int> found;
@@ -3330,6 +3621,15 @@ private:
                     effect.inner.is_captured = true;
                 });
             }
+        }
+        if (is_field && closure_id != 0 && lender == 0 && !is_owner_capture(field) && has_owner_capture(closure)) {
+            // The loans of a closure with an owner tell which capture holds them.
+            for (int const loan : loans_of_member(field, value, closure, DECL_UID(field))) {
+                Loan captured = loans_[loan];
+                captured.lender = DECL_UID(field);
+                add_index(found, add_derived_loan(std::move(captured), loan));
+            }
+            return found;
         }
         if (!is_field || !is_indirect_type(TREE_TYPE(field))) {
             for (int loan : loans_of_value(value)) {
@@ -4569,6 +4869,9 @@ private:
         }
         for (int index : loans) {
             Loan const loan = loans_[index];
+            if (loan.pair.closure != 0) {
+                continue;
+            }
             int const member = loan.place != kNoPlace ? sibling_member(loan.place, target) : kNoPlace;
             bool const is_shared = member != kNoPlace || places_.holds(loan.place, target);
             // A store of the body into an object writes each member of that object.
@@ -4794,11 +5097,183 @@ private:
             && (!is_indirect_type(TREE_TYPE(decl)) || is_rvalue_reference(TREE_TYPE(decl)));
     }
 
+    // ── The homes of an owner ──
+
+    // The parameters whose owner the object at PLACE has: the parameter of PLACE, or the ones
+    // whose owners its local holds.
+    std::set<int> owner_parameters(int place) const {
+        std::set<int> found;
+        int const index = parameter_index(place);
+        if (index >= 0) {
+            found.insert(index);
+        } else if (place != kNoPlace) {
+            auto const held = state_.held.find(root_id(place));
+            for (std::size_t one = 0; held != state_.held.end() && one < held->second.size(); ++one) {
+                found.insert(parameter_index(held->second[one].place));
+            }
+        }
+        return found;
+    }
+
+    Homes& homes_of(int index) { return reading_.effects[parameter_key(function_, index)].homes; }
+
+    // The owner at PLACE goes into the object of the caller at HOME.
+    void note_home(int home, int place) {
+        int const target = parameter_index(home);
+        if (target < 0) {
+            return;
+        }
+        for (int const index : owner_parameters(place)) {
+            if (index != target) {
+                homes_of(index).direct.insert(target);
+            }
+        }
+        auto const sent = place != kNoPlace ? state_.sent.find(root_id(place)) : state_.sent.end();
+        if (sent != state_.sent.end()) {
+            for (const auto& [index, call] : sent->second) {
+                if (index != target) {
+                    homes_of(index).steps.emplace(target, call);
+                }
+            }
+        }
+    }
+
+    // The one home that the callee gives the owner of its parameter at INDEX, among the homes
+    // HOMES, when the walk knows it at once: std::exchange, or a function with a body that the
+    // unit read before and that asks no further call.  kNoAnswer for each other callee, whose
+    // answer the end of the unit gives.  Such an answer needs no form for each home.
+    static constexpr int kNoAnswer = -3;
+    static int one_home(tree callee, std::size_t index, std::initializer_list<int> homes) {
+        if (callee == NULL_TREE) {
+            return kNoAnswer;
+        }
+        if (is_std_exchange(callee)) {
+            return index == 0 ? kResultHome : 0;
+        }
+        Taking const taking = taking_of_parameter(callee, index, NULL_TREE);
+        auto const effect = unit_effects.find(taking.key);
+        if (read_functions.count(taking.callee) == 0 || effect == unit_effects.end()) {
+            return kNoAnswer;
+        }
+        const Homes& given = effect->second.homes;
+        bool const asks_more = !given.steps.empty()
+                            || std::any_of(given.stays.begin(), given.stays.end(),
+                                           [](const std::set<HomeCall>& exit) { return !exit.empty(); });
+        int found = kNoAnswer;
+        int count = 0;
+        for (int const home : homes) {
+            bool const is_left = given.is_taken && given.stays.empty() && given.direct.count(kResultHome) != 0;
+            if (home == kOwnHome ? !is_left : given.direct.count(home) != 0) {
+                found = home;
+                ++count;
+            }
+        }
+        return asks_more || count != 1 ? kNoAnswer : found;
+    }
+
+    // The callee of CALL gets the owner at PLACE, and it can give it to the object at HOME.
+    void note_sent(int home, int place, const HomeCall& call) {
+        if (home == kNoPlace) {
+            return;
+        }
+        int const target = parameter_index(home);
+        for (int const index : owner_parameters(place)) {
+            if (target < 0) {
+                state_.sent[root_id(home)].emplace(index, call);
+            } else if (index != target) {
+                homes_of(index).steps.emplace(target, call);
+            }
+        }
+    }
+
+    // The body ends here: the result has each owner that its object holds, and the object of
+    // each parameter by a reference stays there or left it.  Complexity: linear in the
+    // parameters and in the places that an owner left.
+    void leave_homes() {
+        tree const result = DECL_RESULT(function_);
+        int const id = result != NULL_TREE ? static_cast<int>(DECL_UID(result)) : -1;
+        auto const held = state_.held.find(id);
+        for (std::size_t one = 0; held != state_.held.end() && one < held->second.size(); ++one) {
+            homes_of(parameter_index(held->second[one].place)).direct.insert(kResultHome);
+        }
+        auto const sent = state_.sent.find(id);
+        if (sent != state_.sent.end()) {
+            for (const auto& [index, call] : sent->second) {
+                homes_of(index).steps.emplace(kResultHome, call);
+            }
+        }
+        int index = 0;
+        for (tree parameter = DECL_ARGUMENTS(function_); parameter != NULL_TREE;
+             parameter = DECL_CHAIN(parameter), ++index) {
+            tree const type = TREE_TYPE(parameter);
+            // The class of a closure is not complete in its own body, and its captures are known there.
+            if (!is_indirect_type(type) || is_const_target(type)
+                || !(has_end(TREE_TYPE(type)) || is_closure_type(TREE_TYPE(type)))) {
+                continue;
+            }
+            int const whole = places_.dereference(places_.root(parameter));
+            tree const given = result != NULL_TREE ? TREE_TYPE(result) : NULL_TREE;
+            bool const has_one = given != NULL_TREE && count_owner_parts(TREE_TYPE(type), given) == 1;
+            bool const is_taken = std::any_of(state_.taken_out.begin(), state_.taken_out.end(), [&](int taken) {
+                return places_.holds(taken, whole)
+                    || (has_one && places_.holds(whole, taken) && can_hold_object(given, places_.type(taken)));
+            });
+            Homes& exits = exits_[index];
+            if (is_taken) {
+                exits.is_taken = true;
+            } else {
+                auto const passed = state_.passed.find(whole);
+                exits.stays.insert(passed != state_.passed.end() ? passed->second : std::set<HomeCall>{});
+            }
+        }
+    }
+
+    // The most questions of one loan.  An owner that goes through more calls has a home that the
+    // walk does not know (fail open).
+    static constexpr std::size_t kMostHomes = 8;
+
+    // The number of the split of the loan LOAN at the call in hand.  A loop comes to a call again
+    // with a value that a new pass made at the site of LOAN.  When no name holds a form of the
+    // split of the pass before, the value gets a split of its own, with none of the old ends.
+    int split_of(int loan) {
+        if (loans_[loan].split >= 0) {
+            return loans_[loan].split;
+        }
+        auto const [known, is_new] = splits_.emplace(std::make_pair(loan, location_), split_count_);
+        bool is_held = false;
+        for (const auto& [local, loans] : state_.loans) {
+            is_held =
+                is_held || (!is_new && std::any_of(loans.begin(), loans.end(), [&, split = known->second](int one) {
+                    return loans_[one].split == split;
+                }));
+        }
+        if (is_new || !is_held) {
+            known->second = split_count_++;
+        }
+        return known->second;
+    }
+
+    // The form of the loan LOAN at PLACE, the home that CALL gives the owner of the loan.  The
+    // forms of one split SPLIT with the same questions at one place are one loan, with the ends of
+    // each, because the judgment reads them as one home.  Else each call in a row would double
+    // the forms, one for each history of ends.
+    Loan loan_at_home(int loan, int split, int place, const HomeCall& call) {
+        Loan made = loans_[loan];
+        made.split = split;
+        bool const is_known = made.homes.count(call) != 0 || made.homes.size() < kMostHomes;
+        made.place = is_known ? place : kNoPlace;
+        if (is_known) {
+            made.homes.insert(call);
+        }
+        return made;
+    }
+
     // The local ROOT gets the owner at PLACE by a move.  An object behind a pointer
     // is no local: the storage that the pointer names keeps the owner, and no end
     // of the frame ends it.
     void hold_owner(int root, int place, tree type) {
         if (root != kNoPlace && places_.has_dereference(root)) {
+            note_home(root, place);
             if (parameter_index(place) >= 0) {
                 state_.taken_out.insert(place);
             } else {
@@ -4829,6 +5304,12 @@ private:
     void move_held(int from, int to) {
         if (from == kNoPlace || to == kNoPlace || root_id(from) == root_id(to)) {
             return;
+        }
+        auto const sent = state_.sent.find(root_id(from));
+        if (sent != state_.sent.end()) {
+            std::set<std::pair<int, HomeCall>> const calls = sent->second;
+            state_.sent.erase(sent);
+            state_.sent[root_id(to)].insert(calls.begin(), calls.end());
         }
         auto found = state_.held.find(root_id(from));
         if (found == state_.held.end()) {
@@ -4879,6 +5360,7 @@ private:
     // each parameter by value that the path did not move away, ends with it.
     void leave() {
         leave_moved();
+        leave_homes();
         tree result = TREE_TYPE(TREE_TYPE(function_));
         for (const auto& [local, held] : state_.held) {
             for (const HeldOwner& owner : held) {
@@ -5207,6 +5689,19 @@ private:
         return move == MoveKind::whole || !names_whole_object(from, loan);
     }
 
+    // One flag for each loan: true when a name holds it on this path.  Complexity: linear in the loans of the
+    // body and of the names.
+    std::vector<bool> held_loans() {
+        std::vector<bool> held(loans_.size(), false);
+        for (const auto& [local, loans] : state_.loans) {
+            is_past_bound_ = is_past_bound_ || loans.size() > kMostLoansOfName;
+            for (int const loan : loans) {
+                held[static_cast<std::size_t>(loan)] = true;
+            }
+        }
+        return held;
+    }
+
     // The loans of FROM go to TO with the owner that the route names (the
     // transfer).  A move ends a loan of a part of the moved object.  A move of an
     // object of a class that states linear{} leaves it spent, so it also ends a loan
@@ -5218,7 +5713,14 @@ private:
     // A loan whose place only matches FROM, as a part matches a member of the same
     // object, can name a different object (the parts).  So the local keeps that loan
     // on its place, and it holds the loan at TO beside it (fail closed).
-    void transfer_loans(int from, int to, tree type, tree result = NULL_TREE, MoveKind move = MoveKind::none) {
+    // A loan that no name holds gives no use, so it gets no copy at TO.  Without this, a View that takes
+    // turns between two owners in a loop would copy each older loan again at each turn.
+    // The right to write a run is no storage, so its loans stay on the place that the right leaves for no
+    // known place: the run ends with that place at the latest (the right to write).
+    // With HOMES, the callee gives the owner one of these homes in place of TO, and each loan gets
+    // a form at each home (the homes of an owner).  IS_CARRIED tells the same of TO alone.
+    void transfer_loans(int from, int to, tree type, tree result = NULL_TREE, MoveKind move = MoveKind::none,
+                        const std::vector<std::pair<int, HomeCall>>& homes = {}, bool is_carried = false) {
         if (!state_.is_reachable || from == kNoPlace) {
             return;
         }
@@ -5230,9 +5732,12 @@ private:
         tree const moved_class = element_class(places_.type(from));
         bool const is_moved_object = object != NULL_TREE && CLASS_TYPE_P(object) && moved_class == object;
         bool const is_linear_object = is_moved_object && states_linear(object);
-        std::map<int, int> moved;
-        std::map<int, int> matched;
+        std::map<int, std::vector<int>> moved;
+        std::map<int, std::vector<int>> matched;
         std::size_t const count = loans_.size();
+        std::vector<bool> const is_held = held_loans();
+        std::set<int> fresh;
+        bool const stays_here = to == kNoPlace && result == NULL_TREE && holds_write_right(object);
         for (std::size_t index = 0; index < count; ++index) {
             int const loan = static_cast<int>(index);
             if (!places_.holds(from, loans_[index].place)) {
@@ -5253,6 +5758,22 @@ private:
                 }
                 continue;
             }
+            if (!is_held[index] || stays_here) {
+                continue;
+            }
+            bool const is_on_path = places_.ancestor(loans_[index].place, places_.depth(from)) == from;
+            std::vector<int>& forms = (is_on_path ? moved : matched)[loan];
+            int const split = homes.empty() ? -1 : split_of(loan);
+            for (const auto& [home, call] : homes) {
+                int const at = home == kNoPlace ? kNoPlace : places_.rebase(loans_[index].place, from, home);
+                Loan at_home = loan_at_home(loan, split, at, call);
+                at_home.is_moved = true;
+                at_home.is_carried = true;
+                forms.push_back(add_moved_loan(std::move(at_home), loan, is_held, fresh));
+            }
+            if (!homes.empty()) {
+                continue;
+            }
             Loan made = loans_[index];
             if (result != NULL_TREE) {
                 made.place = is_inner_loan(made, result) ? to : kNoPlace;
@@ -5260,26 +5781,29 @@ private:
                 made.place = to == kNoPlace ? kNoPlace : places_.rebase(made.place, from, to);
             }
             made.is_moved = true;
-            bool const is_on_path = places_.ancestor(loans_[index].place, places_.depth(from)) == from;
-            (is_on_path ? moved : matched).emplace(loan, add_derived_loan(std::move(made), loan));
+            made.is_carried = made.is_carried || is_carried;
+            forms.push_back(add_moved_loan(std::move(made), loan, is_held, fresh));
         }
         if (moved.empty() && matched.empty()) {
             return;
         }
         for (auto& [local, loans] : state_.loans) {
+            std::vector<int> kept;
             std::vector<int> added;
-            for (int& loan : loans) {
-                int const original = loan;
-                auto const found = moved.find(original);
+            for (int const loan : loans) {
+                auto const found = moved.find(loan);
                 if (found != moved.end()) {
-                    loan = found->second;
+                    add_indices(kept, found->second);
+                } else {
+                    add_index(kept, loan);
                 }
-                auto const beside = matched.find(original);
+                auto const beside = matched.find(loan);
                 if (beside != matched.end()) {
-                    added.push_back(beside->second);
+                    add_indices(added, beside->second);
                 }
             }
-            add_indices(loans, added);
+            add_indices(kept, added);
+            loans = std::move(kept);
         }
     }
 
@@ -5376,6 +5900,37 @@ private:
         return JudgedEnd{end.kind, end.location, end_text(end), end.taking, end.types, end.is_body_only, end.elements};
     }
 
+    // Gives USE the homes of the owner of the loan LOAN, whose form here has the ends ENDS: this
+    // one first, and then each other form that a name holds.  Complexity: linear in the loans of
+    // the names.
+    void add_homes(StaleUse& use, int loan, const std::vector<int>& ends) const {
+        int const split = loans_[loan].split;
+        if (split < 0) {
+            return;
+        }
+        auto const add_home = [&](int form, const std::vector<int>& of_form) {
+            HomeOfLoan home;
+            home.calls = loans_[form].homes;
+            home.is_of_many = loans_[form].is_of_many;
+            for (int const index : of_form) {
+                if (ends_[index].alias.function == 0) {
+                    home.ends.push_back(judged_end(ends_[index]));
+                }
+            }
+            use.homes.push_back(std::move(home));
+        };
+        add_home(loan, ends);
+        std::set<int> seen{loan};
+        for (const auto& [local, loans] : state_.loans) {
+            for (int const form : loans) {
+                if (loans_[form].split == split && seen.insert(form).second) {
+                    auto const ended = state_.ended.find(form);
+                    add_home(form, ended != state_.ended.end() ? ended->second : std::vector<int>{});
+                }
+            }
+        }
+    }
+
     // Records a use of NAME, whose loan LOAN has an end (the records).
     void record_use(const std::string& name, int loan, const std::vector<int>& ends) {
         std::string key = name + ":" + std::to_string(loan) + ":" + std::to_string(static_cast<unsigned>(location_));
@@ -5390,6 +5945,8 @@ private:
         use.borrow = "borrow of " + places_.text(loans_[loan].named) + " in " + name;
         use.store = loans_[loan].store;
         use.stored_at = loans_[loan].stored_at;
+        add_homes(use, loan, ends);
+        use.pair = loans_[loan].pair;
         for (int index : ends) {
             const End& end = ends_[index];
             JudgedEnd judged = judged_end(end);
@@ -5400,6 +5957,7 @@ private:
             StaleUse alias;
             alias.location = location_;
             alias.store = loans_[loan].store;
+            alias.pair = loans_[loan].pair;
             alias.alias = end.alias;
             alias.ends.push_back(std::move(judged));
             reading_.uses.push_back(std::move(alias));
@@ -5409,19 +5967,36 @@ private:
         }
     }
 
+    // A use of the capture at PLACE, or of a part of it, when the walk assumes loans for it (the
+    // order in a closure).
+    void read_lender(int place) {
+        int const id = lender_at(place);
+        if (id >= 0) {
+            read_loans(id, places_.text(places_.ancestor(place, 2)));
+        }
+    }
+
     // A use of the local DECL by the name NAME.
     void read_use(tree decl, tree name) {
+        read_loans(static_cast<int>(DECL_UID(decl)), identifier_text(DECL_NAME(name)));
+    }
+
+    // A use of the name NAME, whose loans stand at ID.
+    void read_loans(int id, const std::string& name) {
         if (!reads_uses_ || !state_.is_reachable) {
             return;
         }
-        auto found = state_.loans.find(static_cast<int>(DECL_UID(decl)));
+        auto found = state_.loans.find(id);
         if (found == state_.loans.end()) {
             return;
         }
+        // One record holds each home of an owner.
+        std::set<int> splits;
         for (int loan : found->second) {
             auto ended = state_.ended.find(loan);
-            if (ended != state_.ended.end() && !ended->second.empty()) {
-                record_use(identifier_text(DECL_NAME(name)), loan, ended->second);
+            if (ended != state_.ended.end() && !ended->second.empty()
+                && (loans_[loan].split < 0 || splits.insert(loans_[loan].split).second)) {
+                record_use(name, loan, ended->second);
             }
         }
     }
@@ -5432,6 +6007,9 @@ private:
         }
         read_moved(decl);
         if (VAR_P(decl) && DECL_HAS_VALUE_EXPR_P(decl)) {
+            if (!lenders_.empty()) {
+                read_lender(place_of_lvalue(DECL_VALUE_EXPR(decl)));
+            }
             // A name of a structured binding reads its hidden object.
             if (DECL_DECOMPOSITION_P(decl) && DECL_DECOMP_BASE(decl) != NULL_TREE && holds_borrow(TREE_TYPE(decl))) {
                 read_use(DECL_DECOMP_BASE(decl), decl);
@@ -5920,6 +6498,7 @@ private:
         if (closure_object_ == NULL_TREE || !reads_uses_) {
             return;
         }
+        assume_capture_loans();
         int const closure = places_.dereference(places_.root(closure_object_));
         for (tree field = TYPE_FIELDS(DECL_CONTEXT(function_)); field != NULL_TREE; field = DECL_CHAIN(field)) {
             if (TREE_CODE(field) != FIELD_DECL || !is_capture_field(field)
@@ -5934,6 +6513,92 @@ private:
             state_.moved_from.emplace(places_.dereference(places_.field(closure, field)),
                                       add_history_node(std::move(node)));
         }
+    }
+
+    // ── The order in a closure ──
+
+    // True for a capture by value of an owner.
+    static bool is_owner_capture(tree field) {
+        return TREE_CODE(field) == FIELD_DECL && is_capture_field(field) && !is_indirect_type(TREE_TYPE(field))
+            && !is_closure_type(TREE_TYPE(field)) && has_end(TREE_TYPE(field));
+    }
+
+    static bool has_owner_capture(tree closure) {
+        for (tree field = TYPE_FIELDS(closure); field != NULL_TREE; field = DECL_CHAIN(field)) {
+            if (is_owner_capture(field)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // The body of the closure does not see if a borrow in one capture names an owner in a different
+    // one.  So the walk assumes a loan for each such pair whose types agree, and a read of the
+    // borrow after an end of the owner is a fact of the body.  The call of the closure knows the
+    // borrow, and it asks for that fact.  Complexity: the square of the captures.
+    void assume_capture_loans() {
+        int const closure = places_.dereference(places_.root(closure_object_));
+        tree const type = DECL_CONTEXT(function_);
+        for (tree lender = TYPE_FIELDS(type); lender != NULL_TREE; lender = DECL_CHAIN(lender)) {
+            if (TREE_CODE(lender) != FIELD_DECL || !is_capture_field(lender)) {
+                continue;
+            }
+            tree const held = is_indirect_type(TREE_TYPE(lender)) ? TREE_TYPE(TREE_TYPE(lender)) : TREE_TYPE(lender);
+            if (!CLASS_TYPE_P(held) || is_closure_type(held) || !holds_borrow(held)) {
+                continue;
+            }
+            std::vector<int> loans;
+            for (tree owner = TYPE_FIELDS(type); owner != NULL_TREE; owner = DECL_CHAIN(owner)) {
+                if (owner == lender || !is_owner_capture(owner)) {
+                    continue;
+                }
+                const BorrowRoute& route = borrow_route(held, TREE_TYPE(owner));
+                if (route.reach != Reach::into) {
+                    continue;
+                }
+                Loan loan;
+                loan.place = places_.field(closure, owner);
+                loan.named = loan.place;
+                loan.source = LoanSource::call;
+                loan.is_erased = route.is_erased;
+                loan.is_class_borrow = true;
+                loan.route = route.route;
+                loan.direct = route.direct;
+                loan.targets = route.targets;
+                loan.types = types_named_by(held);
+                loan.pair = CapturePair{closure_, DECL_UID(lender), DECL_UID(owner)};
+                add_index(loans, add_loan(std::move(loan)));
+            }
+            if (!loans.empty()) {
+                lenders_.insert(static_cast<int>(DECL_UID(lender)));
+                state_.loans.emplace(static_cast<int>(DECL_UID(lender)), std::move(loans));
+            }
+        }
+    }
+
+    // The capture that PLACE is, or that holds it, when the walk assumes loans for it, or -1.
+    int lender_at(int place) const {
+        if (lenders_.empty() || place == kNoPlace || places_.depth(place) < 2
+            || places_.root_decl(place) != closure_object_) {
+            return -1;
+        }
+        int const member = places_.ancestor(place, 2);
+        int const id = places_.kind(member) == StepKind::field ? static_cast<int>(DECL_UID(places_.decl(member))) : -1;
+        return lenders_.count(id) != 0 ? id : -1;
+    }
+
+    // The body stores LOANS in the object at PLACE of a capture: they replace the assumed loans of
+    // the whole capture, and they stand beside them for a part.
+    void store_in_lender(int place, const std::vector<int>& loans) {
+        int const id = lender_at(place);
+        if (id < 0) {
+            return;
+        }
+        tree const field = places_.decl(places_.ancestor(place, 2));
+        if (places_.depth(place) == (is_indirect_type(TREE_TYPE(field)) ? 3 : 2)) {
+            state_.loans[id].clear();
+        }
+        add_indices(state_.loans[id], loans);
     }
 
     // The body of a destructor starts with an entry on each object behind a member of its own
@@ -6466,6 +7131,19 @@ private:
                 }
             }
         }
+        for (const auto& [local, calls] : other.sent) {
+            into.sent[local].insert(calls.begin(), calls.end());
+        }
+        for (auto one = into.passed.begin(); one != into.passed.end();) {
+            auto const found = other.passed.find(one->first);
+            std::set<HomeCall> common;
+            if (found != other.passed.end()) {
+                std::set_intersection(one->second.begin(), one->second.end(), found->second.begin(),
+                                      found->second.end(), std::inserter(common, common.begin()));
+            }
+            one->second = std::move(common);
+            one = one->second.empty() ? into.passed.erase(one) : std::next(one);
+        }
         into.replaced.insert(other.replaced.begin(), other.replaced.end());
         into.replaced_parts.insert(other.replaced_parts.begin(), other.replaced_parts.end());
         keep_common(into.moved, other.moved);
@@ -6680,7 +7358,7 @@ private:
     }
 
     void walk_statement(tree node) {
-        if (node == NULL_TREE || node == error_mark_node) {
+        if (node == NULL_TREE || node == error_mark_node || is_past_bound_) {
             return;
         }
         switch (TREE_CODE(node)) {
@@ -7023,7 +7701,7 @@ private:
     }
 
     void walk_expression(tree node) {
-        if (node == NULL_TREE || node == error_mark_node || TYPE_P(node)) {
+        if (node == NULL_TREE || node == error_mark_node || TYPE_P(node) || is_past_bound_) {
             return;
         }
         if (EXPR_P(node) && EXPR_HAS_LOCATION(node)) {
@@ -7186,6 +7864,9 @@ private:
             case COMPONENT_REF:
             case ARRAY_REF:
                 read_moved_part(node);
+                if (!lenders_.empty()) {
+                    read_lender(place_of_lvalue(node));
+                }
                 break;
             default:
                 break;
@@ -7274,6 +7955,9 @@ private:
             end_loans(place, make_end(EndKind::assignment, place), TREE_TYPE(target), naming_local(target));
             note_ended(place, TREE_TYPE(target));
             note_state_store(target, place);
+        }
+        if (lender_at(place) >= 0) {
+            store_in_lender(place, loans_of_value(value));
         }
         tree stripped = strip_value(target);
         if (stripped == NULL_TREE) {
@@ -7606,10 +8290,10 @@ private:
         // An argument that keeps a moved object gets its loans after the call takes
         // the argument itself, so a change of its old value ends none of them.
         for (const KeptObject& kept : std::exchange(kept_objects_, {})) {
-            transfer_loans(kept.from, kept.to, kept.type, NULL_TREE, MoveKind::whole);
+            transfer_loans(kept.from, kept.to, kept.type, NULL_TREE, MoveKind::whole, kept.homes, kept.is_carried);
             // An owner of the caller that the result can hold does not leave its place for
             // sure, so the effect of this body does not name it.
-            if (!kept.can_be_result) {
+            if (kept.homes.empty()) {
                 note_kept(kept.from, kept.to, kept.type);
             }
         }
@@ -7880,8 +8564,7 @@ private:
 
     // The closure CLOSURE at the place OBJECT holds the borrow HELD, and the owner of the
     // borrow is a capture by value of the same closure.  Its body can end that capture and
-    // then read the borrow.  The effect of the body on the capture judges the use, and it
-    // has no order, so a body that reads first gives a finding too (fail closed).
+    // then read the borrow.  The walk of the body tells that order (the order in a closure).
     void check_owned_capture(const Argument& closure, int object, int held, unsigned own, tree callee) {
         int const place = loans_[held].place;
         if (place == object || !places_.holds(object, place)) {
@@ -7895,8 +8578,15 @@ private:
         end.callee = callee;
         end.is_closure = true;
         end.taking = taking_of_capture(own, DECL_UID(places_.decl(capture)));
-        if (ends_loan(loans_[held], capture, end, places_.type(capture))) {
-            record_use(holder_of(closure, held), held, {add_end(end)});
+        if (loans_[held].lender == 0 || !ends_loan(loans_[held], capture, end, places_.type(capture))) {
+            return;
+        }
+        std::size_t const before = reading_.uses.size();
+        record_use(holder_of(closure, held), held, {add_end(end)});
+        if (reading_.uses.size() != before) {
+            StaleUse& use = reading_.uses.back();
+            use.needs_pair = true;
+            use.pair = CapturePair{own, loans_[held].lender, DECL_UID(places_.decl(capture))};
         }
     }
 
@@ -8341,16 +9031,17 @@ private:
 
     // The body of the call can end the object at PLACE that ARGUMENT gives.  With
     // RESULT, the result of the call is a value of RESULT that can get an owner inside
-    // the object.
+    // the object.  GIVES_INNER tells the same for the effect of this body only.
     void end_by_call(const CallFacts& facts, const Argument& argument, std::size_t index, int place,
-                     tree result = NULL_TREE) {
+                     tree result = NULL_TREE, bool gives_inner = false) {
         End end = make_end(EndKind::call, place);
         end.callee = facts.callee;
         end.taking = taking_of_parameter(facts.callee, index, argument.held);
+        end.taking.keeps_right = !argument.is_rvalue;
         is_rvalue_end_ = argument.is_rvalue;
         end_loans(place, end, argument.held, argument.through, result);
         is_rvalue_end_ = false;
-        note_taking(place, end.taking, result != NULL_TREE);
+        note_taking(place, end.taking, gives_inner || result != NULL_TREE);
         // A frame door gives a part of the object to its body by a reference.  A
         // reference to the object itself is a second name of it.
         if (!argument.is_rvalue && facts.is_body_call && is_part(place)) {
@@ -8427,8 +9118,12 @@ private:
             } else if (argument.is_rvalue) {
                 take_moved(facts, arguments, index, place);
             } else {
-                end_by_call(facts, argument, index, place);
-                share_with_result(facts, argument, place);
+                bool const gives_inner = can_give_to_result(facts, argument, place);
+                std::map<int, int> const given =
+                    gives_inner ? give_to_result(facts, argument, index, place) : std::map<int, int>{};
+                end_by_call(facts, argument, index, place, NULL_TREE, gives_inner);
+                keep_beside_result(taking_of_parameter(facts.callee, index, argument.held), given,
+                                   !given.empty() && count_owner_parts(argument.held, facts.result) != 1);
                 if (argument.is_named && is_indirect_type(argument.parameter) && is_whole_of(place, argument.held)) {
                     note_move_call(facts.callee, index, argument.held, place, false);
                 }
@@ -8436,48 +9131,139 @@ private:
         }
     }
 
-    // A call that takes the object at PLACE by a reference that writes it, and whose
-    // result is of an owner class that the object holds by value, can move that
-    // member out into the result, as take() of a keyed holder does (the transfer).
-    // Each loan whose owner the result can hold then also names the object of the
-    // result: a derived loan beside the loan on the object.  Complexity: linear in
-    // the loans and in the loans of the locals.
-    void share_with_result(const CallFacts& facts, const Argument& argument, int place) {
+    // The number of the parts of TYPE that are an owner which a value of RESULT can hold, and 2 for
+    // two or more.  An array and an object behind a pointer count as two, because the walk does not
+    // know their number.  An Option has one.  A list that keeps its elements as bytes shows none, so
+    // only the answer 1 tells one owner.  Complexity: linear in the parts of the class.
+    static int count_owner_parts(tree type, tree result, int depth = 0) {
+        type = strip_array_types(type);
+        tree const object = element_class(type);
+        if (object == NULL_TREE || !CLASS_TYPE_P(object) || depth > kTypeDepth
+            || !(COMPLETE_TYPE_P(object) || is_closure_type(object))) {
+            return 0;
+        }
+        if (is_indirect_type(type)) {
+            return can_hold_object(result, TREE_TYPE(type)) ? 2 : 0;
+        }
+        if (can_hold_object(result, object)) {
+            return 1;
+        }
+        int count = 0;
+        for (tree field = TYPE_FIELDS(object); field != NULL_TREE && count < 2; field = DECL_CHAIN(field)) {
+            if (TREE_CODE(field) == FIELD_DECL) {
+                int const parts = count_owner_parts(TREE_TYPE(field), result, depth + 1);
+                count += parts != 0 && TREE_CODE(TREE_TYPE(field)) == ARRAY_TYPE ? 2 : parts;
+            }
+        }
+        return std::min(count, 2);
+    }
+
+    // True for a call whose result can hold an owner inside the object at PLACE, which ARGUMENT
+    // gives by a reference that writes it: take() of a keyed holder, an exchange, and the
+    // take_last() of a list that gives an Option (the homes of an owner).
+    bool can_give_to_result(const CallFacts& facts, const Argument& argument, int place) const {
+        tree const result = element_class(facts.result);
+        return state_.is_reachable && facts.result_place != kNoPlace && !facts.is_constructor && !facts.is_assignment
+            && places_.root_decl(facts.result_place) != places_.root_decl(place) && result != NULL_TREE
+            && CLASS_TYPE_P(result) && can_hold_owner(facts.result, ended_parts(argument.held));
+    }
+
+    // Each loan of the object at PLACE whose owner the result can hold gets a form at the object
+    // of the result, with the ends that it had before the call (can_give_to_result).  An end of
+    // an owner that stays in the object ends that form too.  A loan with no room for one more
+    // question stays as it is.  Returns the form of each such loan.  Complexity: linear in the
+    // loans and in the loans of the locals.
+    std::map<int, int> give_to_result(const CallFacts& facts, const Argument& argument, std::size_t index, int place) {
+        std::map<int, int> given;
+        std::set<int> fresh;
         int const holder = facts.result_place;
-        if (!state_.is_reachable || holder == kNoPlace || facts.is_constructor || facts.is_assignment
-            || places_.root_decl(holder) == places_.root_decl(place)) {
-            return;
+        int const known = one_home(facts.callee, index, {kResultHome, kOwnHome});
+        if (known == kOwnHome) {
+            return given;
         }
-        tree const given = element_class(facts.result);
-        const TypeSet& parts = ended_parts(argument.held);
-        if (given == NULL_TREE || !CLASS_TYPE_P(given)
-            || !std::binary_search(parts.begin(), parts.end(), static_cast<unsigned>(TYPE_UID(given)))) {
-            return;
+        Taking taking = taking_of_parameter(facts.callee, index, argument.held);
+        taking.keeps_right = true;
+        HomeCall to_result{taking.key, taking.callee, kResultHome};
+        note_sent(holder, place, to_result);
+        bool const is_of_many = count_owner_parts(argument.held, facts.result) != 1;
+        if (is_whole_of_caller(place)) {
+            state_.passed[place].insert(HomeCall{taking.key, taking.callee, kOwnHome});
         }
-        std::map<int, int> shared;
+        taking.is_inner = true;
         std::size_t const count = loans_.size();
-        for (std::size_t index = 0; index < count; ++index) {
-            if (!places_.holds(place, loans_[index].place) || !is_inner_loan(loans_[index], facts.result)) {
+        std::vector<bool> const is_held = held_loans();
+        for (std::size_t each = 0; each < count; ++each) {
+            if (!is_held[each] || !places_.holds(place, loans_[each].place)
+                || !is_inner_loan(loans_[each], facts.result)) {
                 continue;
             }
-            Loan made = loans_[index];
-            made.place = holder;
+            int const loan = static_cast<int>(each);
+            to_result.is_path = has_paths(loan, is_of_many);
+            if (loans_[each].homes.size() >= kMostHomes && loans_[each].homes.count(to_result) == 0) {
+                continue;
+            }
+            Loan made = loans_[loan];
+            if (known == kResultHome) {
+                made.place = holder;
+            } else {
+                made = loan_at_home(loan, split_of(loan), holder, to_result);
+            }
             made.is_moved = true;
-            int const loan = static_cast<int>(index);
-            shared.emplace(loan, add_derived_loan(std::move(made), loan));
+            int const form = add_moved_loan(std::move(made), loan, is_held, fresh);
+            End end = make_end(EndKind::call, place);
+            end.callee = facts.callee;
+            end.taking = taking;
+            if (ends_loan(loans_[loan], place, end, argument.held)) {
+                end_loan(form, end);
+            }
+            given.emplace(loan, form);
         }
-        if (shared.empty()) {
+        return given;
+    }
+
+    // True when the two homes of LOAN at a door of an object are two paths: the object has one such
+    // owner, or the borrow came out of the object itself, so the element that leaves can be its
+    // own one.  A borrow that a call carried into a list has a home that the walk only guesses,
+    // so its use needs an end in both homes (the homes of an owner).
+    bool has_paths(int loan, bool is_of_many) const { return !is_of_many || !loans_[loan].is_carried; }
+
+    // After the ends of the call of TAKING, each loan of GIVEN has two homes: the object that it
+    // named, with those ends, and its form at the object of the result.  Complexity: linear in
+    // the loans of the locals.  A form with no split is the one home of its owner.
+    // IS_OF_MANY tells that the object can hold more than one such owner.
+    void keep_beside_result(const Taking& taking, const std::map<int, int>& given, bool is_of_many) {
+        std::map<int, int> kept;
+        std::set<int> fresh;
+        std::vector<bool> const is_held = held_loans();
+        for (const auto& [loan, form] : given) {
+            if (loans_[form].split == loans_[loan].split && loans_[form].homes == loans_[loan].homes) {
+                continue;
+            }
+            int const place = loans_[loan].place;
+            HomeCall const stays{taking.key, taking.callee, kOwnHome, has_paths(loan, is_of_many)};
+            Loan made = loan_at_home(loan, loans_[form].split, place, stays);
+            made.place = place;
+            made.is_of_many = made.is_of_many || is_of_many;
+            kept.emplace(loan, add_moved_loan(std::move(made), loan, is_held, fresh));
+        }
+        if (given.empty()) {
             return;
         }
         for (auto& [local, loans] : state_.loans) {
-            std::vector<int> added;
-            for (int loan : loans) {
-                auto found = shared.find(loan);
-                if (found != shared.end()) {
-                    added.push_back(found->second);
+            std::vector<int> forms;
+            for (int const loan : loans) {
+                auto const at_result = given.find(loan);
+                if (at_result == given.end()) {
+                    add_index(forms, loan);
+                    continue;
                 }
+                auto const own = kept.find(loan);
+                if (own != kept.end()) {
+                    add_index(forms, own->second);
+                }
+                add_index(forms, at_result->second);
             }
-            loans.insert(loans.end(), added.begin(), added.end());
+            loans = std::move(forms);
         }
     }
 
@@ -8616,8 +9402,9 @@ private:
     // A call that takes the object at PLACE by a move.
     // The place of the one argument other than INDEX that can keep the object of the
     // argument INDEX: a pointer or a reference that is not const, to a class that can
-    // hold it.  kNoPlace when no argument or more than one can.
-    int keeping_place(const std::vector<Argument>& arguments, std::size_t index) const {
+    // hold it.  kNoPlace when no argument or more than one can.  KEEPER_INDEX gets the index of
+    // that argument.
+    int keeping_place(const std::vector<Argument>& arguments, std::size_t index, int* keeper_index = nullptr) const {
         const Argument& argument = arguments[index];
         int found = kNoPlace;
         int count = 0;
@@ -8630,6 +9417,9 @@ private:
             }
             ++count;
             found = keeper.places.size() == 1 ? keeper.places[0] : kNoPlace;
+            if (keeper_index != nullptr) {
+                *keeper_index = static_cast<int>(other);
+            }
         }
         return count == 1 ? found : kNoPlace;
     }
@@ -8674,7 +9464,7 @@ private:
             if (keeper == kNoPlace) {
                 transfer_loans(place, kNoPlace, argument.held, NULL_TREE, MoveKind::consume);
             } else {
-                kept_objects_.push_back(KeptObject{place, keeper, argument.held});
+                kept_objects_.push_back(KeptObject{place, keeper, argument.held, {}, false});
             }
             return;
         }
@@ -8695,17 +9485,35 @@ private:
         End end = make_end(EndKind::call, place);
         end.callee = facts.callee;
         end.taking = taking_of_parameter(facts.callee, index, argument.held);
+        end.taking.keeps_right = true;
         if (!facts.is_constructor) {
             is_rvalue_end_ = true;
             end_loans(place, end, argument.held, NULL_TREE);
             is_rvalue_end_ = false;
             note_taking(place, end.taking);
         }
-        // One different argument can keep the object, as the list of an append does whose
-        // result gives a refused element back.  The loans go to that argument.
-        int const keeper = is_kept_elsewhere ? keeping_place(arguments, index) : kNoPlace;
+        // One different argument can keep the object, as the list of an append does, and the
+        // result can hold it too, as a refused element.  The body of the callee tells the home.
+        int keeper_index = -1;
+        int const keeper = is_kept_elsewhere ? keeping_place(arguments, index, &keeper_index) : kNoPlace;
+        int const known = keeper != kNoPlace ? one_home(facts.callee, index, {kResultHome, keeper_index}) : kNoAnswer;
+        if (known == keeper_index && keeper != kNoPlace && places_.root_decl(keeper) != places_.root_decl(place)) {
+            note_home(keeper, place);
+            kept_objects_.push_back(KeptObject{place, keeper, argument.held, {}, true});
+            return;
+        }
+        if (known == kResultHome && facts.result_place != kNoPlace) {
+            transfer_loans(place, facts.result_place, argument.held, NULL_TREE, MoveKind::whole);
+            hold_owner(facts.result_place, place, argument.held);
+            return;
+        }
         if (keeper != kNoPlace && places_.root_decl(keeper) != places_.root_decl(place)) {
-            kept_objects_.push_back(KeptObject{place, keeper, argument.held, true});
+            HomeCall const to_result{end.taking.key, end.taking.callee, kResultHome};
+            HomeCall const to_keeper{end.taking.key, end.taking.callee, keeper_index};
+            note_sent(facts.result_place, place, to_result);
+            note_sent(keeper, place, to_keeper);
+            kept_objects_.push_back(
+                KeptObject{place, keeper, argument.held, {{facts.result_place, to_result}, {keeper, to_keeper}}});
             return;
         }
         // A result or a built object that keeps the object takes it whole.
@@ -8788,6 +9596,9 @@ private:
     // does not know, leaves its place.  A caller that gives its owner by a move
     // knows that.
     void note_kept(int place, int to, tree type) {
+        if (to != kNoPlace && parameter_index(to) >= 0 && parameter_index(place) >= 0) {
+            note_home(to, place);
+        }
         if (to != kNoPlace && (parameter_index(to) < 0 || parameter_index(place) < 0)) {
             hold_owner(to, place, type);
         } else if (parameter_index(place) >= 0 && !is_given_parameter(place)) {
@@ -9258,6 +10069,7 @@ private:
         int const place = arguments[0].places[0];
         if (facts.is_copy) {
             note_replaced_part(place);
+            store_in_lender(place, arguments[1].loans);
         }
         if (places_.has_dereference(place) || !holds_borrow(TREE_TYPE(places_.root_decl(place)))) {
             return;
@@ -9337,9 +10149,18 @@ private:
         int from = kNoPlace;
         int to = kNoPlace;
         tree type = NULL_TREE;
-        bool can_be_result = false;  // the result of the call can hold the object too
+        // The result and the object at TO, when the callee can give the object to each of them.
+        std::vector<std::pair<int, HomeCall>> homes{};
+        bool is_carried = false;  // the walk knows that the callee gives the object to TO
     };
     std::vector<KeptObject> kept_objects_;
+    // The number of each split, by the loan and the place of the call, and the exits of the body
+    // for each parameter by a reference (the homes of an owner).
+    std::map<std::pair<int, location_t>, int> splits_;
+    int split_count_ = 0;
+    bool is_past_bound_ = false;  // the walk stopped (the bound)
+    std::set<int> lenders_;  // the captures with assumed loans, by the DECL_UID of the field (the order in a closure)
+    std::map<int, Homes> exits_;
     // The temporaries with an end of the full expression in hand.
     std::vector<tree> temporaries_;
     // True where the hidden cursor of a range loop is a use.
@@ -9793,6 +10614,7 @@ void commit(tree function, Reading&& reading) {
         known.inner.add(effect.inner);
         known.stores.add(effect.stores);
         known.reads.insert(effect.reads.begin(), effect.reads.end());
+        known.homes.add(effect.homes);
         has_store = has_store || !effect.stores.sources.empty() || !effect.stores.steps.empty();
         has_move =
             has_move || !effect.all.moving.empty() || !effect.all.open_parts.empty() || has_pointee_part(effect.all);
@@ -9802,6 +10624,13 @@ void commit(tree function, Reading&& reading) {
     }
     if (has_move && !DECL_DESTRUCTOR_P(function) && moving_function_ids.insert(DECL_UID(function)).second) {
         add_moving_parameters(function);
+    }
+    if (reading.is_unjudged) {
+        Place const place = place_of(DECL_SOURCE_LOCATION(function), Scope::quarantine);
+        if (place.file != nullptr) {
+            unjudged_functions.insert(place.spelling);
+            add_finding(Kind::stale_borrow, nullptr, place, "no use in " + qualified_name(function));
+        }
     }
     for (StaleUse& use : reading.uses) {
         stale_uses.push_back(std::move(use));
@@ -9854,7 +10683,7 @@ void read_body(tree function) {
 // use and the same effects needs no second reading.
 bool read_body_wide(tree function) {
     Reading const reading = read_live_wide(function, RouteReading::guessing);
-    if (!reading.uses.empty() || !reading.sibling_borrows.empty() || !reading.moved_uses.empty()
+    if (reading.is_unjudged || !reading.uses.empty() || !reading.sibling_borrows.empty() || !reading.moved_uses.empty()
         || !reading.frame_stores.empty() || !(reading.effects == open_reading.effects)) {
         return true;
     }
@@ -9926,7 +10755,11 @@ void collect_ends(const Taking& taking, const TypeSet& own, TakingEnds& ends, Se
         }
         auto owners = taken_owners.find(taking.owners);
         if (owners != taken_owners.end()) {
-            add_types(ends.unseen, owners->second);
+            TypeSet unseen;
+            const TypeSet& kept = taking.keeps_right ? right_owners : TypeSet{};
+            std::set_difference(owners->second.begin(), owners->second.end(), kept.begin(), kept.end(),
+                                std::back_inserter(unseen));
+            add_types(ends.unseen, unseen);
         }
         if (deleted_functions.count(taking.callee) == 0 && releasing_functions.count(taking.callee) == 0) {
             ends.unseen_callees.insert(taking.callee);
@@ -10037,6 +10870,65 @@ std::string judged_through_text(const StaleUse& use, const JudgedEnd& end) {
         }
     }
     return std::string();
+}
+
+// ── The judgment of the homes of an owner ──
+
+// The homes that the bodies of the unit give the owners of their parameters: the key of the
+// parameter, and the home (close_homes).
+std::set<std::pair<std::uint64_t, int>> given_homes;
+
+// Fills given_homes with the least fixed point of the steps.  Complexity: the homes times the
+// steps of the unit.
+void close_homes() {
+    given_homes.clear();
+    std::vector<std::pair<std::uint64_t, const Homes*>> with_steps;
+    for (const auto& [key, effect] : unit_effects) {
+        for (int const home : effect.homes.direct) {
+            given_homes.emplace(key, home);
+        }
+        if (!effect.homes.steps.empty()) {
+            with_steps.emplace_back(key, &effect.homes);
+        }
+    }
+    for (bool is_grown = true; is_grown;) {
+        is_grown = false;
+        for (const auto& [key, homes] : with_steps) {
+            for (const auto& [home, call] : homes->steps) {
+                bool const is_given = given_homes.count({call.key, call.home}) != 0;
+                is_grown = (is_given && given_homes.emplace(key, home).second) || is_grown;
+            }
+        }
+    }
+}
+
+// True when the object of the parameter KEY of CALLEE can stay there: no exit of the body tells
+// that it left, or the body gives it to no result, so the object ended in its place.  ASKED has
+// the parameters of the calls around this one, and a cycle answers yes.
+bool stays_home(std::uint64_t key, std::set<std::uint64_t>& asked) {
+    auto const effect = unit_effects.find(key);
+    if (effect == unit_effects.end() || (!effect->second.homes.is_taken && effect->second.homes.stays.empty())
+        || given_homes.count({key, kResultHome}) == 0 || !asked.insert(key).second) {
+        return true;
+    }
+    const std::set<std::set<HomeCall>>& exits = effect->second.homes.stays;
+    bool const stays = std::any_of(exits.begin(), exits.end(), [&](const std::set<HomeCall>& calls) {
+        return std::all_of(calls.begin(), calls.end(),
+                           [&](const HomeCall& call) { return stays_home(call.key, asked); });
+    });
+    asked.erase(key);
+    return stays;
+}
+
+// The answer of the unit to the question CALL.  A function with no body in the unit gives no
+// home, and the object of its caller can stay.
+bool gives_home(const HomeCall& call) {
+    bool const has_body = call.callee != 0 && read_functions.count(call.callee) != 0;
+    if (call.home == kOwnHome) {
+        std::set<std::uint64_t> asked;
+        return !has_body || stays_home(call.key, asked);
+    }
+    return has_body && given_homes.count({call.key, call.home}) != 0;
 }
 
 // ── The judgment of the stores of a borrow ──
@@ -10975,7 +11867,77 @@ void judge_alias_calls(std::map<AliasPair, AliasLines>& facts) {
     alias_calls.clear();
 }
 
+// The end that makes USE stale, with its text, or an empty text (the homes of an owner).  The
+// homes that count are the ones whose questions all have the answer yes, or each home when no
+// one has: then the owner is in one of them, and the walk does not know in which one.  The use
+// is stale when the owner ended in each home that counts.  Two forms with the same questions are
+// one home on two paths that join before the use, so an end on one of the paths is enough.  The
+// homes of a call that are paths through its body count as one home too (HomeCall::is_path).
+std::string stale_text(const StaleUse& use, const JudgedEnd*& found) {
+    auto const text_of = [&](const JudgedEnd& end, bool is_own) {
+        bool const is_lent = !use.is_holder || use.is_receiver || ends_of(use.lender).is_lent;
+        return !is_lent ? std::string() : use.is_through && is_own ? judged_through_text(use, end) : judged_text(end);
+    };
+    // The call of END gave an owner of an object with more than one to its result.  Then an end of
+    // that owner in the body is no end of an owner that stays in the object.
+    auto const is_beside_given = [](const JudgedEnd& end, const HomeOfLoan& home) {
+        bool const stays = home.calls.count(HomeCall{end.taking.key, end.taking.callee, kOwnHome, false}) != 0
+                        || home.calls.count(HomeCall{end.taking.key, end.taking.callee, kOwnHome, true}) != 0;
+        return home.is_of_many && stays && given_homes.count({end.taking.key, kResultHome}) != 0;
+    };
+    auto const first_text = [&](const std::vector<JudgedEnd>& ends, bool is_own, const HomeOfLoan& home) {
+        for (const JudgedEnd& end : ends) {
+            JudgedEnd judged = end;
+            judged.taking.is_inner = end.taking.is_inner || (end.kind == EndKind::call && is_beside_given(end, home));
+            std::string text = text_of(judged, is_own);
+            if (!text.empty()) {
+                found = &end;
+                return text;
+            }
+        }
+        return std::string();
+    };
+    if (use.homes.empty()) {
+        return first_text(use.ends, true, HomeOfLoan{});
+    }
+    std::vector<const HomeOfLoan*> counted;
+    for (const HomeOfLoan& home : use.homes) {
+        if (std::all_of(home.calls.begin(), home.calls.end(), gives_home)) {
+            counted.push_back(&home);
+        }
+    }
+    if (counted.empty()) {
+        for (const HomeOfLoan& home : use.homes) {
+            counted.push_back(&home);
+        }
+    }
+    // The questions of a home, with one name for the homes of a call that are paths.
+    auto const home_of = [](const HomeOfLoan& form) {
+        std::set<HomeCall> calls;
+        for (HomeCall call : form.calls) {
+            call.home = call.is_path ? kResultHome : call.home;
+            calls.insert(call);
+        }
+        return calls;
+    };
+    std::map<std::set<HomeCall>, std::pair<std::string, const JudgedEnd*>> texts;
+    for (const HomeOfLoan* const form : counted) {
+        auto& [text, end] = texts[home_of(*form)];
+        if (text.empty()) {
+            text = first_text(form->ends, form == &use.homes.front(), *form);
+            end = found;
+        }
+    }
+    if (std::any_of(texts.begin(), texts.end(), [](const auto& one) { return one.second.first.empty(); })) {
+        return std::string();
+    }
+    auto const& [text, end] = texts.at(home_of(*counted.front()));
+    found = end;
+    return text;
+}
+
 void finish_live_borrows() {
+    close_homes();
     auto const is_of_call = [](const auto& record) { return record.store.source >= 0; };
     bool const has_store = std::any_of(stale_uses.begin(), stale_uses.end(), is_of_call)
                         || std::any_of(sibling_borrows.begin(), sibling_borrows.end(), is_of_call);
@@ -10992,8 +11954,19 @@ void finish_live_borrows() {
     // different form at the same place keeps its text.  A plain borrow beside a
     // writer keeps its place in the first pass.
     std::map<AliasPair, AliasLines> alias_facts;
+    // The facts of the bodies of the closures (the order in a closure).
+    std::set<CapturePair> read_after_end;
+    for (const StaleUse& use : stale_uses) {
+        const JudgedEnd* end = nullptr;
+        if (use.pair.closure != 0 && !use.needs_pair && !stale_text(use, end).empty()) {
+            read_after_end.insert(use.pair);
+        }
+    }
     for (bool const is_through_pass : {false, true}) {
         for (const StaleUse& use : stale_uses) {
+            if (use.pair.closure != 0 && (!use.needs_pair || read_after_end.count(use.pair) == 0)) {
+                continue;
+            }
             bool const is_late = use.is_through && !use.is_plain;
             Place place = is_late == is_through_pass ? place_of(use.location, Scope::quarantine) : Place{};
             if (place.file == nullptr) {
@@ -11011,21 +11984,16 @@ void finish_live_borrows() {
                 }
                 continue;
             }
-            for (const JudgedEnd& end : use.ends) {
-                bool const is_lent = !use.is_holder || use.is_receiver || ends_of(use.lender).is_lent;
-                std::string const text = !is_lent       ? std::string()
-                                       : use.is_through ? judged_through_text(use, end)
-                                                        : judged_text(end);
-                if (!text.empty()) {
-                    add_finding(Kind::stale_borrow, nullptr, place, use.borrow + " after " + text);
-                    end_locations.emplace(place.spelling, end.location);
-                    if (is_displacement(end)) {
-                        displaced_uses.insert(place.spelling);
-                    }
-                    if (use.stored_at != UNKNOWN_LOCATION) {
-                        store_locations.emplace(place.spelling, use.stored_at);
-                    }
-                    break;
+            const JudgedEnd* end = nullptr;
+            std::string const text = stale_text(use, end);
+            if (!text.empty()) {
+                add_finding(Kind::stale_borrow, nullptr, place, use.borrow + " after " + text);
+                end_locations.emplace(place.spelling, end->location);
+                if (is_displacement(*end)) {
+                    displaced_uses.insert(place.spelling);
+                }
+                if (use.stored_at != UNKNOWN_LOCATION) {
+                    store_locations.emplace(place.spelling, use.stored_at);
                 }
             }
         }
@@ -11087,6 +12055,16 @@ void report_hidden_move(const Finding& finding) {
 }
 
 void report_stale_borrow(const Finding& finding) {
+    if (unjudged_functions.count(finding.spelling) != 0) {
+        error_at(finding.spelling,
+                 "this function has more borrows than the walk of the live borrows follows, so it judges %s",
+                 finding.entity.c_str());
+        inform(finding.spelling,
+               "one name can hold %wu borrows at one time, and one function can have %wu.  Split the "
+               "function, or end each borrow in a scope of its own before the next owner moves",
+               static_cast<unsigned HOST_WIDE_INT>(kMostLoansOfName), static_cast<unsigned HOST_WIDE_INT>(kMostLoans));
+        return;
+    }
     error_at(finding.spelling, "this use reads a %s", finding.entity.c_str());
     auto const store = store_locations.find(finding.spelling);
     if (store != store_locations.end()) {

@@ -21,6 +21,11 @@ using View = fc::View<int const>;
 void hand_on(Run run) noexcept;
 
 template <class Region>
+void end_region(Region region) noexcept {
+    ::foundation::linear::drop(std::move(region).release());
+}
+
+template <class Region>
 void write_region(Region region) noexcept {
     auto back = ::fixy::with_mut(std::move(region), [](auto elements) noexcept {
         for (int& element : elements)
@@ -38,6 +43,12 @@ unsigned long callee_with_no_body(Run run) noexcept {
 unsigned long callee_that_writes(Run run) noexcept {
     View const view = ::fixy::mint_borrowed(run);
     write_region(std::move(run));
+    return view.size();
+}
+
+unsigned long callee_that_ends_the_token(Run run) noexcept {
+    View const view = ::fixy::mint_borrowed(run);
+    end_region(std::move(run));
     return view.size();
 }
 
