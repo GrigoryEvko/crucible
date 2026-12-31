@@ -4,23 +4,16 @@
 // on one for the end of the half that a thief took, and the thief opens it.
 //
 // Protocol
-//   The word holds closed, open or parked.
-//     opener  open() exchanges the word to open, with acq_rel order, so the
-//             writes of the opener before the open reach the waiter.  A word
-//             that held parked takes a futex wake of the waiter.
+//   The word holds closed or open, and a mark for a waiter that sleeps.  It is a
+//   SleeperWord (foundation/os/SleeperWord.h), whose protocol loses no wake.
+//     opener  open() changes the word to open, so the writes of the opener
+//             before the open reach the waiter.  A marked word takes a futex
+//             wake of the waiter.
 //     waiter  is_open() reads the word with acquire order.  wait<Policy>()
 //             calls its poll and tests the word until the time of the policy
 //             passes.  The poll is the work that the waiter does in
-//             the meantime, such as a steal of a pool.  The waiter
-//             then moves the word from closed to parked with a CAS of acq_rel
-//             order and sleeps on the word while it holds parked.  It first
-//             posts the outbox of the heap of the thread.  A CAS that
-//             fails read open, with acquire order, so the writes of the
-//             opener reach the waiter on that path too.
-//   So an open before the CAS of the waiter makes the CAS fail, and an open
-//   after it reads parked and wakes the waiter.  No wake is lost.  The CAS
-//   and the exchange of the opener are two steps on one word, so their order
-//   needs no seq_cst step.
+//             the meantime, such as a steal of a pool.  The waiter then posts
+//             the outbox of the heap of the thread, marks the word, and sleeps.
 //
 // Park elsewhere
 //   A waiter that parks on a word of its own, such as the slot of a joiner
@@ -58,10 +51,9 @@
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Array.h>
-#include <foundation/core/Atomic.h>
-#include <foundation/core/Choice.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/os/SleeperWord.h>
 #include <foundation/os/WaitBudget.h>
 #include <foundation/os/WaitEngine.h>
 
@@ -82,10 +74,7 @@ public:
 
     // The opener: opens the latch and wakes a parked waiter.  Complexity: one
     // exchange, and one futex wake only when the waiter parks.
-    void open(::fixy::futex::FutexKey key) noexcept {
-        if (word_.exchange_acq_rel(LatchState::open) == LatchState::parked) [[unlikely]]
-            wake_(key);
-    }
+    void open(::fixy::futex::FutexKey /*key*/) noexcept { word_.change_to<LatchState::open>(); }
     template <class Ctx>
         requires ::fixy::futex::CtxMayUseFutex<Ctx>
     void open(Ctx const& ctx) noexcept {
@@ -95,35 +84,31 @@ public:
     // The opener of a waiter that parks elsewhere (park elsewhere): opens the
     // latch with no futex wake, and gives true when the waiter marked the
     // latch parked.  Complexity: one exchange.
-    [[nodiscard]] bool open_and_test_parked() noexcept {
-        return word_.exchange_acq_rel(LatchState::open) == LatchState::parked;
-    }
+    [[nodiscard]] bool open_and_test_parked() noexcept { return word_.change_with_no_wake<LatchState::open>(); }
 
     // The test of the waiter, with acquire order.
-    [[nodiscard]] bool is_open() const noexcept { return word_.load_acquire() == LatchState::open; }
+    [[nodiscard]] bool is_open() const noexcept { return word_.holds<LatchState::open>(); }
 
-    // True when the waiter moved the latch to parked, for a test that opens
+    // True when the waiter marked the latch, for a test that opens
     // a latch only after its waiter took the park path.  The door takes a
     // context that owns Test.
     template <class Ctx>
         requires ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Test>
     [[nodiscard]] bool is_parked_for_test(Ctx const& /*ctx*/) const noexcept {
-        return word_.load_acquire() == LatchState::parked;
+        return word_.is_marked();
     }
 
-    // The waiter that parks elsewhere (park elsewhere): moves the latch from
-    // closed to parked, and gives false when the latch is open.  A failure
-    // reads the word with acquire order, so the writes of the opener reach
-    // the waiter.  Complexity: one CAS.
-    [[nodiscard]] bool try_mark_parked() noexcept {
-        return word_.try_move_acq_rel(LatchState::closed, LatchState::parked);
-    }
+    // The waiter that parks elsewhere (park elsewhere): marks a closed latch,
+    // and gives false when the latch is open.  A failure reads the word with
+    // acquire order, so the writes of the opener reach the waiter.
+    // Complexity: one CAS.
+    [[nodiscard]] bool try_mark_parked() noexcept { return word_.try_mark_from<LatchState::closed>(); }
 
     // Closes an open latch for its next use (one shot).  Only the waiter
     // calls it, after its wait ended.  Complexity: one load and one store.
     void rearm() noexcept {
         CRUCIBLE_FATAL_INVARIANT(is_open());
-        word_.store_release(LatchState::closed);
+        word_.restart(LatchState::closed);
     }
 
     // The waiter: polls and tests until the latch opens (the protocol).  The
@@ -145,23 +130,13 @@ public:
             return is_open();
         };
         // The spin is the one of the engine of foundation/os/WaitEngine.h, for
-        // the time of the policy.  The park posts the outbox, moves the latch
-        // to parked, and sleeps on the word until the opener moves it to open.
+        // the time of the policy.  The park posts the outbox and sleeps on the
+        // word until the opener wakes it.
         ::foundation::os::WaitBudget const budget = wait_budget_of<Policy>(
             ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx));
         auto park = [this, &ctx]() noexcept {
-            ::foundation::alloc::OutboxFlushed const flushed = ::foundation::alloc::flush_thread_outbox(
-                ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx));
-            static_cast<void>(flushed);
-            if (!word_.try_move_acq_rel(LatchState::closed, LatchState::parked)) {
-                return ::foundation::os::ParkOutcome::woke;
-            }
-            ::fixy::futex::FutexKey const key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex>(ctx);
-            while (word_.load_acquire() == LatchState::parked) {
-                static_cast<void>(
-                    ::fixy::futex::detail::wait_on(key, word_, LatchState::parked, ::foundation::core::none)
-                        .expect("the kernel refused the futex wait of a latch on its own word"));
-            }
+            word_.sleep_one_time(::foundation::alloc::flush_thread_outbox(
+                ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx)));
             return ::foundation::os::ParkOutcome::woke;
         };
         ::foundation::os::WaitOutcome const outcome =
@@ -178,17 +153,11 @@ public:
 private:
     // The state of the latch (the protocol).
     enum class LatchState : std::uint32_t {
-        closed = 0,
-        open = 1,
-        parked = 2,
+        closed[[= ::foundation::os::waited_on{}]] = 0,
+        open[[= ::foundation::os::ends_waits{}]] = 1,
     };
 
-    void wake_(::fixy::futex::FutexKey key) noexcept {
-        static_cast<void>(::fixy::futex::detail::wake_waiters(key, word_, 1)
-                              .expect("the kernel refused the futex wake of a latch on its own word"));
-    }
-
-    ::fixy::futex::StateWord<LatchState> word_{LatchState::closed};
+    ::foundation::os::SleeperWord<LatchState> word_{LatchState::closed};
     // The bytes after the word, so the latch holds no padding byte.
     ::foundation::core::FixedArray<std::uint8_t, 60> const pad_{};
 };
