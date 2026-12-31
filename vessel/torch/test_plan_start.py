@@ -52,7 +52,7 @@ from torch import nn
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import crucible_native
-from case_runner import run_cases
+from case_runner import run_cases, wait_for_regions
 from crucible_native import CrucibleNative, ForwardTrace, ReplayOutcome, ReplayPins, run_uncollected, same_bits
 
 WIDTH = 8
@@ -495,6 +495,7 @@ def try_with_write(kind: str, point: int | None) -> tuple[int, int, bool, bool]:
         ctx.enable_region_replay(model)
         # Two calls give the region, and the next one is the try.
         call_model(ctx, model, source, 2)
+        wait_for_regions(ctx, 1)
         tries = ctx.prepare_outcomes[ReplayOutcome.DONE]
         monitoring.use_tool_id(tool, "writes in a try")
         try:

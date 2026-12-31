@@ -68,7 +68,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import call_form
 import crucible_native
 from call_form import MISSES_BETWEEN_PAUSES, MISSES_TO_PAUSE, MOST_FORMS
-from case_runner import run_cases
+from case_runner import run_cases, wait_for_regions
 from crucible_native import CrucibleNative, ReplayOutcome
 
 SIZE = 4
@@ -159,8 +159,17 @@ EAGER: dict[str, tuple[str, Style]] = {
 }
 
 
-def run_styles(styles: tuple[Style, ...], row: int = 5, calls: int = CALLS) -> tuple[list[int], int, dict[str, int], str]:
+def is_plain(args: tuple[Any, ...], kwargs: dict[str, Any]) -> bool:
+    """True for a call of tensors by position alone, whose replay begins with the first one."""
+    return not kwargs and all(isinstance(value, torch.Tensor) for value in args)
+
+
+def run_styles(styles: tuple[Style, ...], row: int = 5, calls: int = CALLS,
+               can_replay: bool = False) -> tuple[list[int], int, dict[str, int], str]:
     """Call one model with each style in turn, row calls of each.
+
+    With can_replay, each style gets a region from its first two forwards that the session records, and the calls wait for
+    it.  So the count of the replays is the same on a slow host.
 
     Returns:
         The calls whose result differs from the one of the forward itself, the calls that a replay answered, the counts of
@@ -168,15 +177,21 @@ def run_styles(styles: tuple[Style, ...], row: int = 5, calls: int = CALLS) -> t
     """
     torch.manual_seed(1)
     model, wrong = Net(), []
+    # The recorded calls that each style still needs for its region.  A form begins with its second call.
+    needed: dict[Style, int] = {}
     with CrucibleNative() as ctx, torch.no_grad():
         ctx.enable_region_replay(model)
         for call in range(calls):
-            args, kwargs = styles[call // row % len(styles)](torch.rand(SIZE, SIZE))
+            style = styles[call // row % len(styles)]
+            args, kwargs = style(torch.rand(SIZE, SIZE))
+            needed[style] = needed.get(style, 2 if is_plain(args, kwargs) else 3) - 1
             result = model(*args, **kwargs)
             with ctx.unrecorded():
                 if not torch.equal(result, Net.forward(model, *args, **kwargs)):
                     wrong.append(call)
             ctx.flush()
+            if can_replay and needed[style] == 0:
+                wait_for_regions(ctx, sum(calls_left <= 0 for calls_left in needed.values()))
         return wrong, ctx.replay_outcomes[ReplayOutcome.DONE], dict(ctx.replay_refusals), str(ctx.replay_refusal)
 
 
@@ -184,7 +199,7 @@ def judge_replayed() -> list[str]:
     """Judge each style of REPLAYED."""
     problems = []
     for name, style in REPLAYED.items():
-        wrong, replays, reasons, refusal = run_styles((style,))
+        wrong, replays, reasons, refusal = run_styles((style,), can_replay=True)
         # Two calls form the region, one prepares the plan, and three are follows.
         if wrong or replays < CALLS - 8 or refusal != "None":
             problems.append(f"{name}: the calls {wrong} are wrong, {replays} of {CALLS} calls replay, and the reasons are "
@@ -201,8 +216,7 @@ def judge_turns() -> list[str]:
     """
     def eager_calls(style: Style) -> int:
         """The calls of a style that run the forward.  A form begins at its second call."""
-        args, kwargs = style(torch.rand(SIZE, SIZE))
-        return EAGER_CALLS + int(bool(kwargs) or not all(isinstance(value, torch.Tensor) for value in args))
+        return EAGER_CALLS + int(not is_plain(*style(torch.rand(SIZE, SIZE))))
 
     plain: Style = lambda source: ((source,), {})
     number, mask = REPLAYED["constants by name"], REPLAYED["by position and by name"]
@@ -214,7 +228,7 @@ def judge_turns() -> list[str]:
     problems = []
     for name, (styles, row) in mixes.items():
         calls = 100 if row == 1 else 2 * row * len(styles)
-        wrong, replays, reasons, refusal = run_styles(styles, row, calls)
+        wrong, replays, reasons, refusal = run_styles(styles, row, calls, can_replay=True)
         if wrong or replays < calls - sum(map(eager_calls, set(styles))):
             problems.append(f"{name}: the calls {wrong} are wrong, {replays} of {calls} calls replay, and the reasons are "
                             f"{reasons} and {refusal!r}")
@@ -915,7 +929,8 @@ def judge_library() -> list[str]:
                 with ctx.unrecorded():
                     if values_of(result) != values_of(Decoder.forward(model, **kwargs)):
                         wrong.append(call)
-                ctx.flush()
+                # A form begins with its second call, and two recorded calls give its region.
+                wait_for_regions(ctx, int(call >= 2))
             replays, refusal = ctx.replay_outcomes[ReplayOutcome.DONE], str(ctx.replay_refusal)
         if wrong or replays < CALLS - 8:
             problems.append(f"{name}: the calls {wrong} are wrong, {replays} of {CALLS} calls replay, and the refusal is "

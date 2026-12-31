@@ -16,9 +16,14 @@ With the words `--part K/N`, the cases of one part of N run in this way
 from __future__ import annotations
 
 import gc
+import os
 from collections.abc import Callable, Mapping, Sequence
+from typing import Any
 
 from child_runner import CHILD_SECONDS, VESSEL_DIRECTORY, positions_of, run_children
+
+# The most questions of wait_for_regions, which take some seconds on an idle host.
+MOST_WAITS = 1 << 18
 
 
 def run_cases(test: str, cases: Mapping[str, Callable[[], list[str]]], names: Sequence[str],
@@ -60,6 +65,31 @@ def run_cases(test: str, cases: Mapping[str, Callable[[], list[str]]], names: Se
     if not has_problem:
         print(passed_line(test, len(chosen)), flush=True)
     return int(has_problem)
+
+
+def wait_for_regions(ctx: Any, count: int) -> int:
+    """Wait until the background thread of a session gave a count of its models and forms their regions.
+
+    A flush covers the ops of a forward.  The background thread takes the exit of the forward after them, so the region can
+    come after the flush (note_exit of crucible/BackgroundThread.h).  A test that counts replays waits here in place of one
+    more call on a slow host.
+
+    Args:
+        ctx: The session (CrucibleNative), between two forwards
+        count: The count of the regions
+
+    Returns:
+        The count of the regions at the end, which is less after MOST_WAITS questions
+    """
+    module, found = ctx._dispatch.replay_module(), 0
+    for _ in range(MOST_WAITS):
+        ctx.flush()
+        numbers = [entry.number for entry in ctx._live_forwards() if entry.number is not None]
+        found = sum(module.region_of(ctx._handle, number) != 0 for number in numbers)
+        if found >= count:
+            break
+        os.sched_yield()
+    return found
 
 
 def passed_line(test: str, count: int) -> str:
