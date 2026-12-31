@@ -3570,7 +3570,7 @@ def _has_more_functions(classes: Iterable[type], bound: int) -> bool:
         add(vars(function).get("__wrapped__"))
         if not is_library_code(function.__code__):
             for code in nested_codes(function.__code__):
-                for value in map(function.__globals__.get, _loaded_globals(code)):
+                for value in map(functools.partial(dict.get, function.__globals__), _loaded_globals(code)):
                     if type(value) is types.FunctionType or (_is_a(value, type) and not _is_library(value)):
                         add(value)
     return len(functions) > bound
