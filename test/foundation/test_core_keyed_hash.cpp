@@ -33,7 +33,7 @@ using ::foundation::core::KeyedHashKeyBytes;
 using ::foundation::core::TextView;
 using ::foundation::core::View;
 
-constexpr std::size_t kLongest = 132097;
+constexpr std::size_t kLongest = 393217;
 
 // The input of the vectors: the byte i % 251 at i.
 template <std::size_t Length>
@@ -112,8 +112,9 @@ constexpr FixedArray<Vector, 16> kVectors{
 // for the same key and input at the sizes where the run-time arm changes its
 // form: a region record of one full and one short chunk, counts of chunks
 // that are powers of two, the byte after one, a short last chunk after 4, 16
-// and 127 full chunks, and one and two chunks after a batch of 64.
-constexpr FixedArray<Vector, 11> kBoundaries{
+// and 127 full chunks, one chunk after 64, and one byte after one, two and
+// three batches of 128 chunks.
+constexpr FixedArray<Vector, 13> kBoundaries{
     Vector{1828, "34fe5e78be92dbc5178dbab749a0c3ac4ddb99fa3232142c8b1cf087c487c900"},
     Vector{4096, "befc660aea2f1718884cd8deb9902811d332f4fc4a38cf7c7300d597a081bfc0"},
     Vector{4097, "00df940cd36bb9fa7cbbc3556744e0dbc8191401afe70520ba292ee3ca80abbc"},
@@ -125,6 +126,8 @@ constexpr FixedArray<Vector, 11> kBoundaries{
     Vector{130772, "7546f98b959731acce6a465606a6c209dc1ec47b8eb1cbd4b3a26c5b8c8e9080"},
     Vector{131072, "def66234dd1a614a994a3dbe7bbc8edf9bbc3fae90222334c8a77320f94d3fe8"},
     Vector{132097, "bc0b30ee821a95da717a00e80447ec45dcaca453b3f88f36020aac884a1ed57a"},
+    Vector{262145, "d90e1ca9e8c450f1937898a2a38d4fe2e6977cfa280db88213603eb9e61af23d"},
+    Vector{393217, "418cad701f5e8191bf1a9c92257b69f8758fc066a2e6ced8b74f8bf85d676a88"},
 };
 
 // The keyed hash of the first length bytes of the input.

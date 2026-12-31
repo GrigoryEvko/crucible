@@ -822,8 +822,7 @@ inline void blake3_run_rows_(Blake3Cv key, Blake3Run const& run, Blake3Cv* out) 
     // All ones in the rows of a short last input.
     Rows is_short[Groups] = {};
     for (std::size_t group = 0; group < Groups; ++group) {
-        Rows const numbers =
-            blake3_input_numbers_<Count>(positions) + static_cast<std::uint32_t>(group * stacked);
+        Rows const numbers = blake3_input_numbers_<Count>(positions) + static_cast<std::uint32_t>(group * stacked);
         fourth_base[group] = fourth_first + numbers * counter_steps;
         if (wait != 0) {
             is_short[group] = static_cast<Rows>(numbers == run.last_index());
@@ -898,8 +897,8 @@ inline void blake3_run_inputs_(Blake3Cv key, Blake3Run const& run, Blake3Cv* out
         for (std::size_t block = 0; block < rest.last_blocks; ++block) {
             Blake3Row words[4]{};
             blake3_load_rows_(rest.first + block * blake3_block_bytes, words);
-            std::uint32_t const block_flags = rest.flags | (block == 0 ? rest.start_flags : 0)
-                                            | (block + 1 == rest.blocks ? rest.end_flags : 0);
+            std::uint32_t const block_flags =
+                rest.flags | (block == 0 ? rest.start_flags : 0) | (block + 1 == rest.blocks ? rest.end_flags : 0);
             value = blake3_compress_cv_(value, words, rest.counter, blake3_block_bytes, block_flags);
         }
         out[done] = value;
@@ -927,8 +926,9 @@ inline void blake3_run_inputs_(Blake3Cv key, Blake3Run const& run, Blake3Cv* out
 }
 
 // The most chunks that one batch of the tree hashes: their chaining values are
-// on the stack.
-inline constexpr std::size_t blake3_batch_chunks = 64;
+// on the stack.  The last levels of a batch have too few pairs for the lanes,
+// so a larger batch runs them fewer times.
+inline constexpr std::size_t blake3_batch_chunks = 128;
 
 // The most chunks of a last batch that runs with arrays of its own small
 // size: a message of at most 16 chunks zeroes fewer bytes of arrays.

@@ -4198,15 +4198,20 @@ crucible_property_test(test_core_protocol_heap)
 foundation_test(test_core_keyed_hash)
 target_link_libraries(test_core_keyed_hash PRIVATE fixy)
 set_property(TEST test_core_keyed_hash APPEND PROPERTY LABELS output_digest)
-# The arm of x86-64-v4 in a build with a sanitizer, whose masked load of a
-# partial block gives its bytes to the sanitizer
-# (foundation/core/BuiltinAccess.h).  The program compiles the source of the
+# The arms of the other x86-64 levels in a build with a sanitizer.  The arms of
+# v1 and v2 rotate the lanes in other ways than the arm of the build, and the
+# masked load of a partial block of v4 gives its bytes to the sanitizer
+# (foundation/core/BuiltinAccess.h).  Each program compiles the source of the
 # arm itself, so its definition wins over the member of the archive, which has
 # the level of the build.
 if(_crucible_sanitizers AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
-  foundation_test(test_core_keyed_hash_v4 test_core_keyed_hash.cpp
-                  ${CMAKE_SOURCE_DIR}/src/foundation/core/KeyedHash.cpp)
-  target_link_libraries(test_core_keyed_hash_v4 PRIVATE fixy)
+  foreach(_level IN ITEMS v1 v2 v4)
+    foundation_test(test_core_keyed_hash_${_level} test_core_keyed_hash.cpp
+                    ${CMAKE_SOURCE_DIR}/src/foundation/core/KeyedHash.cpp)
+    target_link_libraries(test_core_keyed_hash_${_level} PRIVATE fixy)
+  endforeach()
+  target_compile_options(test_core_keyed_hash_v1 PRIVATE -march=x86-64)
+  target_compile_options(test_core_keyed_hash_v2 PRIVATE -march=x86-64-v2)
   target_compile_options(test_core_keyed_hash_v4 PRIVATE -march=x86-64-v4)
 endif()
 # The stable identity image: the stable names of a function and of a list of
