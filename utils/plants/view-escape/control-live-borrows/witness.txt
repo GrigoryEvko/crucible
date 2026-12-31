@@ -557,3 +557,9 @@ exit temporary_members pass
 compile late_cells src/late_cells.cpp must-consume=on
 flag late_cells -freflection
 exit late_cells pass
+
+# In the unit handed_regions the caller keeps the right to write the run while a View reads it,
+# or no View is older than the call that takes the region.
+compile handed_regions src/handed_regions.cpp must-consume=on
+flag handed_regions -freflection
+exit handed_regions pass

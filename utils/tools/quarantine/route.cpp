@@ -13,7 +13,9 @@
 //     to it ends nothing.  Behind a pointer it ends with the owner of the pointer.  An
 //     owner of the base owns the types of the arguments that its mark names, also when
 //     it keeps its elements behind a pointer to void or their address as a number
-//     (escape.cpp, the borrow).
+//     (escape.cpp, the borrow).  A linear owner of a run outside of it, such as an
+//     OwnedRegion, is an owner too, because it holds the right to write that run
+//     (holds_write_right).
 //
 // Targets
 //     The targets of a result are the types that its pointers name, also in the
@@ -444,8 +446,11 @@ bool is_erased_type(tree type) {
     return VOID_TYPE_P(type) || is_one_byte_integer || is_byte_enumeration(type);
 }
 
-// True for a class whose values own the storage that its pointers name.
-bool is_owner_class(tree type) { return CLASS_TYPE_P(type) && TYPE_HAS_NONTRIVIAL_DESTRUCTOR(type); }
+// True for a class whose values own the storage that its pointers name, or the right to
+// write it.
+bool is_owner_class(tree type) {
+    return CLASS_TYPE_P(type) && (TYPE_HAS_NONTRIVIAL_DESTRUCTOR(type) || holds_write_right(type));
+}
 
 // Calls VISIT with each type argument that the values of the owner TYPE of the
 // base hold (escape.cpp, the borrow).  Returns false for a class that is no such

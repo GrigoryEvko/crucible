@@ -1,0 +1,65 @@
+// The region of a run leaves its caller, and no View from before the call reads after it, or
+// the region comes back to its caller, who keeps the right to write.
+#include <fixy/OwnedRegion.h>
+#include <foundation/Linear.h>
+#include <foundation/core/Region.h>
+#include <foundation/effects/Effect.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+struct RunTag final {
+    using permission_row = ::foundation::effects::Row<>;
+};
+using Run = ::fixy::OwnedRegion<int, RunTag>;
+using View = fc::View<int const>;
+
+void hand_on(Run run) noexcept;
+[[nodiscard]] Run give_back(Run run) noexcept;
+
+unsigned long read_before_the_call(Run run) noexcept {
+    View const view = ::fixy::mint_borrowed(run);
+    unsigned long const size = view.size();
+    hand_on(std::move(run));
+    return size;
+}
+
+unsigned long move_to_a_new_name(Run run) noexcept {
+    View const view = ::fixy::mint_borrowed(run);
+    Run next = std::move(run);
+    unsigned long const size = view.size();
+    ::foundation::linear::drop(std::move(next).release());
+    return size;
+}
+
+unsigned long frame_door_gives_the_region_back(Run run) noexcept {
+    View const view = ::fixy::mint_borrowed(run);
+    auto next = ::fixy::with_mut(std::move(run), [](auto elements) noexcept {
+        for (int& element : elements)
+            element = 7;
+    });
+    unsigned long const size = view.size();
+    ::foundation::linear::drop(std::move(next).release());
+    return size;
+}
+
+unsigned long callee_gives_the_region_back(Run run) noexcept {
+    Run next = give_back(std::move(run));
+    View const view = ::fixy::mint_borrowed(next);
+    unsigned long const size = view.size();
+    hand_on(std::move(next));
+    return size;
+}
+
+unsigned long different_region(Run run, Run other) noexcept {
+    View const view = ::fixy::mint_borrowed(run);
+    hand_on(std::move(other));
+    unsigned long const size = view.size();
+    ::foundation::linear::drop(std::move(run).release());
+    return size;
+}
+
+}  // namespace planted

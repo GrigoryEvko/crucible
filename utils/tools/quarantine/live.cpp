@@ -175,6 +175,21 @@
 //     Holder{view}.words stays a borrow of the object that the View names.
 //     The unit temporaries of the control control-live-borrows pins the correct forms.
 //
+// Right to write
+//     A linear owner of a run in storage that it does not own, as an OwnedRegion of an
+//     arena, gives no storage back at its end.  But it is the one holder of the right to
+//     write that run, so an older View reads beside no writer only while the caller keeps
+//     the owner.  Such an owner has an end, as an owner of storage (holds_write_right).
+//     So a call that takes the region by a value and does not give it back ends each
+//     borrow of the run, also when the callee has no body in the unit.  A move to a new
+//     name, and a frame door that gives the region back, keep the right with the caller,
+//     and the borrows go to the new owner.  A write in such a frame door is no end: the
+//     same thread reads the new values after it, as with a HeapArray.
+//     Limit: release() ends no borrow, because the token of the region stays with the
+//     caller (fail open).
+//     The units handed_regions of the plant plant-stale-borrows and of the control
+//     control-live-borrows pin these forms.
+//
 // Displaced elements
 //     A FixedList and a FixedText keep their elements in their own bytes.  A door such
 //     as take_last(), remove(), insert() or clear() ends an element or moves one, and it
@@ -2296,7 +2311,8 @@ unsigned closure_of_call(tree callee) {
 
 bool has_end(tree type) {
     type = element_class(type);
-    return type != NULL_TREE && CLASS_TYPE_P(type) && COMPLETE_TYPE_P(type) && TYPE_HAS_NONTRIVIAL_DESTRUCTOR(type);
+    return type != NULL_TREE && CLASS_TYPE_P(type) && COMPLETE_TYPE_P(type)
+        && (TYPE_HAS_NONTRIVIAL_DESTRUCTOR(type) || holds_write_right(type));
 }
 
 bool holds_displaceable_elements(tree type, int depth = 0);

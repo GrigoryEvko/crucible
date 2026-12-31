@@ -2354,6 +2354,11 @@ bool names_static_storage(tree type);
 bool is_storage_owner(tree type);
 bool is_block_keeper(tree type);
 bool is_outside_owner(tree type);
+// True for a linear owner of an outside run, such as an OwnedRegion: the one holder of the
+// right to write that run.  Its end gives no storage back, but a borrow of the run reads
+// beside no writer only while the caller keeps that right.  So a borrow ends when the owner
+// leaves the caller, as it does for an owner of storage (the right to write of live.cpp).
+bool holds_write_right(tree type);
 tree outside_run_core(tree type);
 bool states_its_storage(tree type);
 bool states_data_bytes(tree type);

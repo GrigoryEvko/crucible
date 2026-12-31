@@ -3582,6 +3582,10 @@ bool is_block_keeper(tree type) { return is_base_storage_owner(type) || is_base_
 
 bool is_outside_owner(tree type) { return outside_run_core(type) != NULL_TREE; }
 
+bool holds_write_right(tree type) {
+    return type != NULL_TREE && CLASS_TYPE_P(type) && is_outside_owner(type) && is_linear_class(type);
+}
+
 void set_wide_borrows(bool is_wide) { open_answer = is_wide ? OpenAnswer::each : OpenAnswer::no; }
 
 void check_static_borrow(tree decl, const std::string& entity) {

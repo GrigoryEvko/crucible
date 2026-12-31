@@ -1,0 +1,51 @@
+// A region of an arena leaves its caller, and a View from before the call reads after it.
+// The region gives no storage back.  The right to write the run goes with the region, so
+// the callee, or a thread behind it, can write while the View reads.
+#include <fixy/OwnedRegion.h>
+#include <foundation/Linear.h>
+#include <foundation/core/Region.h>
+#include <foundation/effects/Effect.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+struct RunTag final {
+    using permission_row = ::foundation::effects::Row<>;
+};
+using Run = ::fixy::OwnedRegion<int, RunTag>;
+using View = fc::View<int const>;
+
+void hand_on(Run run) noexcept;
+
+template <class Region>
+void write_region(Region region) noexcept {
+    auto back = ::fixy::with_mut(std::move(region), [](auto elements) noexcept {
+        for (int& element : elements)
+            element = 7;
+    });
+    ::foundation::linear::drop(std::move(back).release());
+}
+
+unsigned long callee_with_no_body(Run run) noexcept {
+    View const view = ::fixy::mint_borrowed(run);
+    hand_on(std::move(run));
+    return view.size();
+}
+
+unsigned long callee_that_writes(Run run) noexcept {
+    View const view = ::fixy::mint_borrowed(run);
+    write_region(std::move(run));
+    return view.size();
+}
+
+unsigned long callee_after_a_new_name(Run run) noexcept {
+    View const view = ::fixy::mint_borrowed(run);
+    Run next = std::move(run);
+    hand_on(std::move(next));
+    return view.size();
+}
+
+}  // namespace planted
