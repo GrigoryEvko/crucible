@@ -260,6 +260,8 @@
 //     with the owner, as for a local.  A read of the borrow after that end is a fact of the
 //     body and no finding, because the body does not see if the borrow names the owner.  The
 //     call of the closure sees that, and with the fact it is the finding (check_owned_capture).
+//     An assumed loan judges no other thing: no store, and no call that gets the borrow and the
+//     owner in two arguments, because the effect of a callee has no order (fail open).
 //     Limit: a closure inside of a different closure or in a member of a class has no such
 //     call (fail open).
 //
@@ -2062,6 +2064,7 @@ struct Argument {
     tree through = NULL_TREE;  // the local reference or pointer that names the object
     std::vector<int> places;
     std::vector<int> loans;
+    std::vector<int> assumed;  // the loans that the walk of a closure body assumes (the order in a closure)
     bool is_write = false;
     bool is_rvalue = false;
     bool is_closure = false;
@@ -4521,7 +4524,7 @@ private:
         }
         for (int index : lent) {
             int const place = loans_[index].place;
-            if (loans_[index].is_guess || !ends_with_frame(place)) {
+            if (loans_[index].is_guess || loans_[index].pair.closure != 0 || !ends_with_frame(place)) {
                 continue;
             }
             tree const type = place == object ? places_.type(object) : part;
@@ -8115,6 +8118,16 @@ private:
         add_arm_places(TREE_OPERAND(chosen, 2), found);
     }
 
+    // Moves the assumed loans of ARGUMENT to a list of their own.  The effect of a callee has no order, and
+    // the body does not see if the loan is real, so such a loan is no fact for a check of the arguments (the
+    // order in a closure).
+    void keep_assumed_apart(Argument& argument) const {
+        auto const first = std::stable_partition(argument.loans.begin(), argument.loans.end(),
+                                                 [&](int loan) { return loans_[loan].pair.closure == 0; });
+        argument.assumed.assign(first, argument.loans.end());
+        argument.loans.erase(first, argument.loans.end());
+    }
+
     Argument read_argument(tree node, tree parameter, bool is_consumed_object) {
         Argument argument;
         argument.node = node;
@@ -8126,6 +8139,7 @@ private:
             argument.is_rvalue = is_consumed_object || is_rvalue_reference(parameter);
             argument.is_write = argument.is_rvalue || !is_const_target(parameter);
             argument.loans = loans_at(node);
+            keep_assumed_apart(argument);
             add_arm_places(node, argument.places);
             argument.is_named = !argument.places.empty();
             if (argument.places.empty()) {
@@ -8142,6 +8156,7 @@ private:
         }
         tree value = value_of_argument(node);
         argument.loans = loans_of_value(value);
+        keep_assumed_apart(argument);
         argument.is_rvalue = has_end(parameter);
         argument.is_write = argument.is_rvalue;
         if (argument.is_rvalue) {
@@ -10067,9 +10082,11 @@ private:
             return;
         }
         int const place = arguments[0].places[0];
+        std::vector<int> lent = arguments[1].loans;
+        add_indices(lent, arguments[1].assumed);
         if (facts.is_copy) {
             note_replaced_part(place);
-            store_in_lender(place, arguments[1].loans);
+            store_in_lender(place, lent);
         }
         if (places_.has_dereference(place) || !holds_borrow(TREE_TYPE(places_.root_decl(place)))) {
             return;
@@ -10080,8 +10097,8 @@ private:
             state_.loans.erase(id);
             note_replaced(id);
         }
-        if (!arguments[1].loans.empty()) {
-            add_indices(state_.loans[id], arguments[1].loans);
+        if (!lent.empty()) {
+            add_indices(state_.loans[id], lent);
         }
     }
 

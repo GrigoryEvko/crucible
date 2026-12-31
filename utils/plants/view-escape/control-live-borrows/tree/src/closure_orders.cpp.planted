@@ -1,6 +1,8 @@
 // A closure holds an owner by value and a View beside it, and its body reads no ended storage:
 // the read comes first, the owner moves into a home that lives, or the View names a different
-// owner.
+// owner.  The last three bodies give the borrow and the owner to one call or store the borrow, and
+// the walk of the body does not know that the borrow names a different object.
+#include <foundation/Linear.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Region.h>
 
@@ -13,7 +15,32 @@ namespace fc = ::foundation::core;
 using Items = fc::HeapArray<int>;
 using View = fc::View<int const>;
 
+struct [[= ::foundation::linear::linear{}]] Held {
+    Items items{};
+};
+
+struct Label {
+    fc::TextView form{};
+};
+
+struct Shelf {
+    View view{};
+    void keep(View given) noexcept { view = given; }
+};
+
 unsigned long take_items(Items items) noexcept { return items.size(); }
+
+unsigned long read_label_beside(Label const& label, Held held) noexcept {
+    unsigned long const size = label.form.size() + held.items.size();
+    ::foundation::linear::drop(std::move(held));
+    return size;
+}
+
+unsigned long read_and_end(View view, Items& items) noexcept {
+    unsigned long const size = view.size();
+    items = Items{};
+    return size;
+}
 
 unsigned long read_comes_first() noexcept {
     Items items{};
@@ -72,6 +99,33 @@ unsigned long view_of_a_second_capture() noexcept {
         return view.size() + kept.size();
     };
     return run();
+}
+
+unsigned long linear_owner_beside_a_text(Label const& label) noexcept {
+    Held held{};
+    auto run = [&label, own = std::move(held)]() mutable noexcept { return read_label_beside(label, std::move(own)); };
+    return ::foundation::linear::call_once(std::move(run));
+}
+
+unsigned long callee_reads_first() noexcept {
+    Items items{};
+    auto run = [view = items.view(), own = std::move(items)]() mutable noexcept { return read_and_end(view, own); };
+    return run();
+}
+
+unsigned long store_beside_a_moved_owner() noexcept {
+    Items other{};
+    Shelf shelf{};
+    {
+        Items items{};
+        auto run = [&shelf, view = other.view(), own = std::move(items)]() mutable noexcept {
+            Items const mine = std::move(own);
+            shelf.keep(view);
+            return mine.size();
+        };
+        static_cast<void>(run());
+    }
+    return shelf.view.size();
 }
 
 }  // namespace planted
