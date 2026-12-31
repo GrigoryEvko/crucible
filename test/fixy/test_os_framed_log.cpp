@@ -310,27 +310,32 @@ void put_bytes(fs::TemporaryDirectory const& owner, fixy::CText name, fixy::View
         .map([&count](fs::FramesRead) noexcept { return count; });
 }
 
-// The size of a page of a file and of a sector of a disk, and the frame of the
-// case below: it starts before a page boundary and reaches past the next sector
-// of the page after it, so it lies in four sectors.
+// The size of a page of a file and of a sector of a disk.
 constexpr std::size_t kPageBytes = 4096;
 constexpr std::size_t kSectorBytes = 512;
-constexpr std::size_t kLargeFrameAt = 3500;
-constexpr std::size_t kLargePayload = 1500;
-constexpr std::size_t kLargeLogBytes = kLargeFrameAt + kLargePayload + fs::kFrameOverheadBytes;
 
-// A frame in four sectors and two pages: a stop of the host can keep each set
-// of the sectors, and the file then ends at the end of the frame or at the page
-// boundary inside it.  The log opens after each such stop with the frame before
-// it, and it takes the next frame.
-[[nodiscard]] int check_opens_after_each_stop_of_a_large_frame() {
+// A frame of the cases below: its place in the file and the size of its payload.
+struct LargeFrame {
+    std::size_t place = 0;
+    std::size_t payload = 0;
+
+    [[nodiscard]] constexpr std::size_t end() const noexcept { return place + payload + fs::kFrameOverheadBytes; }
+};
+
+// The bytes of a log with one frame from the header to the place of frame, the frame,
+// and a frame up to end when end is past it.  No value for a log that the kernel refuses.
+[[nodiscard]] fixy::Option<fixy::HeapArray<std::byte>> log_with(LargeFrame frame, std::size_t end) {
     fs::TemporaryDirectory const dir = make_owner();
-    fixy::HeapArray<std::byte> const first = fixy::mint_heap_array(
-        kCtx.cap().alloc,
-        fixy::HeapCount<std::byte>::constant<kLargeFrameAt - fs::kFramedLogHeaderBytes - fs::kFrameOverheadBytes>(),
-        std::byte{0x41});
-    fixy::HeapArray<std::byte> const second =
-        fixy::mint_heap_array(kCtx.cap().alloc, fixy::HeapCount<std::byte>::constant<kLargePayload>(), std::byte{0x42});
+    auto const payload_of = [](std::size_t bytes, std::byte value) {
+        return fixy::mint_heap_array(
+            kCtx.cap().alloc, fixy::HeapCount<std::byte>::expect_fits(bytes, "a payload of the case fits"), value);
+    };
+    fixy::HeapArray<std::byte> const first =
+        payload_of(frame.place - fs::kFramedLogHeaderBytes - fs::kFrameOverheadBytes, std::byte{0x41});
+    fixy::HeapArray<std::byte> const second = payload_of(frame.payload, std::byte{0x42});
+    bool const has_third = end > frame.end();
+    fixy::HeapArray<std::byte> const third =
+        payload_of(has_third ? end - frame.end() - fs::kFrameOverheadBytes : 1, std::byte{0x43});
     bool const is_made = fs::mint_framed_log_at(kCtx, dir.ref(), "whole")
                              .and_then([&first](fs::FramedLog log) noexcept {
                                  return fs::append_frame(kCtx, std::move(log), first.view());
@@ -338,38 +343,107 @@ constexpr std::size_t kLargeLogBytes = kLargeFrameAt + kLargePayload + fs::kFram
                              .and_then([&second](fs::FramedLog log) noexcept {
                                  return fs::append_frame(kCtx, std::move(log), second.view());
                              })
+                             .and_then([&third, has_third](fs::FramedLog log) noexcept {
+                                 return has_third ? fs::append_frame(kCtx, std::move(log), third.view())
+                                                  : fixy::Result<fs::FramedLog, fs::DurableFault>{std::move(log)};
+                             })
                              .match(
                                  [](fs::FramedLog log) {
                                      fs::close_framed_log(kCtx, std::move(log));
                                      return true;
                                  },
                                  [](fs::DurableFault) { return false; });
-    if (!is_made) return 131;
+    if (!is_made) return fixy::none;
     ReadFile const file =
         fs::mint_file_at<fs::read_only>(kCtx, dir.ref(), "whole").expect("the test opens its log").consume();
-    auto const [count, whole] = fixy::with_mut(
-        fixy::mint_heap_array(kCtx.cap().alloc, fixy::HeapCount<std::byte>::constant<kLargeLogBytes>(), std::byte{0}),
+    auto [count, whole] = fixy::with_mut(
+        fixy::mint_heap_array(kCtx.cap().alloc, fixy::HeapCount<std::byte>::expect_fits(end, "a log of the case fits"),
+                              std::byte{0}),
         [&file](auto run) noexcept { return fs::read_full(kCtx, file.ref(), std::move(run)).value_or(0); });
-    if (count != kLargeLogBytes) return 132;
+    if (count != end) return fixy::none;
+    return fixy::some(std::move(whole));
+}
 
-    // Bit n of kept tells that sector n of the frame is on the disk.  All four
-    // bits stand for a whole frame, so the loop ends before them.
-    constexpr std::size_t kFirstSector = kLargeFrameAt / kSectorBytes;
-    for (std::size_t kept = 0; kept < 15; ++kept) {
-        fixy::HeapArray<std::byte> planted = fixy::mint_heap_array_copy<std::byte>(kCtx.cap().alloc, whole.view());
-        for (std::size_t place = kLargeFrameAt; place < kLargeLogBytes; ++place) {
-            std::size_t const sector = place / kSectorBytes - kFirstSector;
-            if (((kept >> sector) & 1U) == 0) planted.set(place, std::byte{0});
+// A copy of the log whole that lost the sectors of frame out of the set kept.
+[[nodiscard]] fixy::HeapArray<std::byte> lose_sectors(fixy::View<std::byte const> whole, LargeFrame frame,
+                                                      std::size_t kept) {
+    fixy::HeapArray<std::byte> planted = fixy::mint_heap_array_copy<std::byte>(kCtx.cap().alloc, whole);
+    for (std::size_t place = frame.place; place < frame.end(); ++place) {
+        std::size_t const sector = place / kSectorBytes - frame.place / kSectorBytes;
+        if (((kept >> sector) & 1U) == 0) planted.set(place, std::byte{0});
+    }
+    return planted;
+}
+
+// The frames of the cases below.  Each one starts before a page boundary and reaches past
+// it.  The length word of the last four crosses the end of a sector, so the loss of one
+// sector takes a part of the word.  The last frame has the size of a record of 64 commits.
+constexpr fixy::FixedArray<LargeFrame, 5> kLargeFrames{
+    LargeFrame{.place = 3500, .payload = 1500}, LargeFrame{.place = 3581, .payload = 1500},
+    LargeFrame{.place = 3582, .payload = 1500}, LargeFrame{.place = 3583, .payload = 1500},
+    LargeFrame{.place = 3071, .payload = 3775},
+};
+
+// A stop of the host can keep each set of the sectors of a frame, and the file then ends at
+// the end of the frame or at the page boundary inside it.  The log opens after each such
+// stop with the frame before it, and it takes the next frame.
+[[nodiscard]] int check_opens_after_each_stop_of_a_large_frame() {
+    fs::TemporaryDirectory const dir = make_owner();
+    for (LargeFrame const frame : kLargeFrames) {
+        fixy::Option<fixy::HeapArray<std::byte>> const whole = log_with(frame, frame.end());
+        if (whole.is_none()) return 131;
+        std::size_t const sectors = (frame.end() - 1) / kSectorBytes - frame.place / kSectorBytes + 1;
+        // Bit n of kept tells that sector n of the frame is on the disk.  All bits stand for
+        // a whole frame, so the loop ends before them.
+        for (std::size_t kept = 0; kept + 1 < (std::size_t{1} << sectors); ++kept) {
+            fixy::HeapArray<std::byte> const planted =
+                whole.match([frame, kept](auto const& bytes) { return lose_sectors(bytes.view(), frame, kept); },
+                            []() { return fixy::HeapArray<std::byte>{}; });
+            for (std::size_t const size : fixy::FixedArray<std::size_t, 2>{frame.end(), kPageBytes}) {
+                put_bytes(dir, "log", planted.view().window(0, size).expect("the log holds its first bytes"));
+                bool const is_open =
+                    frame_count(dir).is_some_and([](std::size_t found) noexcept { return found == 1; })
+                    && append_texts(dir, "log", kThree).is_ok()
+                    && frame_count(dir).is_some_and([](std::size_t found) noexcept { return found == 2; });
+                if (!is_open) {
+                    fixy::report(fixy::Sink::Err,
+                                 "the log with the sectors {} of a frame at {} and {} bytes does not open\n", kept,
+                                 frame.place, size);
+                    return 133;
+                }
+            }
         }
-        for (std::size_t const size : fixy::FixedArray<std::size_t, 2>{kLargeLogBytes, kPageBytes}) {
-            put_bytes(dir, "log", planted.view().window(0, size).expect("the log holds its first bytes"));
-            bool const is_open = frame_count(dir).is_some_and([](std::size_t found) noexcept { return found == 1; })
-                              && append_texts(dir, "log", kThree).is_ok()
-                              && frame_count(dir).is_some_and([](std::size_t found) noexcept { return found == 2; });
-            if (!is_open) {
-                fixy::report(fixy::Sink::Err, "the log with the sectors {} of a frame and {} bytes does not open\n",
-                             kept, size);
-                return 133;
+    }
+    return 0;
+}
+
+// The same losses with a whole frame behind them are a damage and no torn tail, because the
+// writer syncs each frame before the next one.  The file ends at a page boundary, as after
+// a cut append, and the read still refuses it at the frame.
+[[nodiscard]] int check_refuses_lost_sectors_before_a_frame() {
+    fs::TemporaryDirectory const dir = make_owner();
+    for (LargeFrame const frame : kLargeFrames) {
+        fixy::Option<fixy::HeapArray<std::byte>> const whole = log_with(frame, 2 * kPageBytes);
+        if (whole.is_none()) return 134;
+        std::size_t const sectors = (frame.end() - 1) / kSectorBytes - frame.place / kSectorBytes + 1;
+        // The frame behind starts in the last sector of the frame, so that one stays.
+        std::size_t const last = std::size_t{1} << (sectors - 1);
+        for (std::size_t kept = last; kept + 1 < 2 * last; ++kept) {
+            fixy::HeapArray<std::byte> const planted =
+                whole.match([frame, kept](auto const& bytes) { return lose_sectors(bytes.view(), frame, kept); },
+                            []() { return fixy::HeapArray<std::byte>{}; });
+            put_bytes(dir, "log", planted.view());
+            bool const is_refused =
+                fs::read_frames_at(kCtx, dir.ref(), "log", [](fixy::View<std::byte const>) noexcept {
+                    return ::foundation::os::Visit::proceed;
+                }).is_err_and([frame](fs::DurableFault const& fault) noexcept {
+                    return fault.step == fs::DurableStep::corrupt
+                        && fault.offset.raw() == static_cast<std::int64_t>(frame.place);
+                });
+            if (!is_refused) {
+                fixy::report(fixy::Sink::Err, "the log with the sectors {} of a frame at {} and a frame behind opens\n",
+                             kept, frame.place);
+                return 135;
             }
         }
     }
@@ -720,6 +794,7 @@ int main() {
     count_case(check_cuts_zeros_from_inside_a_frame());
     count_case(check_opens_after_a_stop_at_each_boundary());
     count_case(check_opens_after_each_stop_of_a_large_frame());
+    count_case(check_refuses_lost_sectors_before_a_frame());
     count_case(check_read_refuses_a_length_over_whole_frames());
     count_case(check_mint_keeps_whole_frames_behind_a_length());
     count_case(check_mint_syncs_the_frames_of_another_writer());

@@ -81,6 +81,27 @@ using ::foundation::os::Errno;
 // multiple of it.
 constexpr std::size_t kFilePageBytes = 4096;
 
+// The unit of the bytes that a disk writes or loses.
+constexpr std::size_t kSectorBytes = 512;
+
+// True when word, the first four bytes of a rest at the offset at, can be the length word
+// of a frame of more than count bytes after the loss of one sector.  Only a word that
+// crosses the end of a sector can lose a part.  Its other bytes are the ones of the length,
+// so the largest length with these bytes decides.
+[[nodiscard]] constexpr bool is_split_length_past(std::uint64_t word, FileOffset at, std::size_t count) noexcept {
+    std::size_t const in_first_sector = kSectorBytes - core::saturating_narrow<std::size_t>(at.raw()) % kSectorBytes;
+    if (in_first_sector >= 4 || word > kMaxFramePayload) return false;
+    std::uint64_t const bits = 8 * std::uint64_t{in_first_sector};
+    std::uint64_t const first_part = word & ((std::uint64_t{1} << bits) - 1);
+    std::uint64_t const second_part = word >> bits;
+    if ((first_part == 0) == (second_part == 0)) return false;
+    std::uint64_t const largest_rest = (kMaxFramePayload - first_part) >> bits;
+    std::uint64_t const largest =
+        first_part == 0 ? core::min(word | ((std::uint64_t{1} << bits) - 1), std::uint64_t{kMaxFramePayload})
+                        : first_part | (largest_rest << bits);
+    return largest + kFrameOverheadBytes > count;
+}
+
 // True when one append that a stop of the host cut can leave rest, the bytes of
 // the file from the offset at to its end, at most kMaxFrameBytes of them.  No
 // whole frame starts in such a rest, and one of these holds:
@@ -89,7 +110,7 @@ constexpr std::size_t kFilePageBytes = 4096;
 // 3. The frame ends at the end of the file, and each of its two length words is
 //    whole or lost.
 // 4. The length word is lost, and the file ends at a page boundary inside the
-//    frame.
+//    frame.  A word that crosses the end of a sector can lose one of its two parts.
 // Complexity: that of holds_whole_frame.
 [[nodiscard]] bool is_cut_append(core::View<std::byte const> rest, FileOffset at) noexcept {
     std::size_t const count = rest.size();
@@ -98,7 +119,7 @@ constexpr std::size_t kFilePageBytes = 4096;
     std::uint64_t const word = load_le_(rest, 0, 4);
     if (is_payload_length(word) && word + kFrameOverheadBytes >= count) return true;
     std::size_t const file_bytes = core::saturating_narrow<std::size_t>(at.raw()) + count;
-    if (word == 0 && file_bytes % kFilePageBytes == 0) return true;
+    if (file_bytes % kFilePageBytes == 0 && (word == 0 || is_split_length_past(word, at, count))) return true;
     if (count <= kFrameOverheadBytes) return false;
     std::size_t const length = count - kFrameOverheadBytes;
     return is_rest_of_length(word, length) && is_rest_of_length(load_le_(rest, 4 + length, 4), length);
