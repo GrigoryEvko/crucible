@@ -1706,9 +1706,16 @@ def _real_path(name: str) -> str:
         return name
 
 
+@functools.cache
+def _directory_of_file(name: str) -> str:
+    """The real directory of a file, with a separator at its end.  The cache holds one entry for each of a few modules,
+    because a real path takes one call of the system for each part of the path."""
+    return os.path.join(os.path.dirname(os.path.realpath(name)), "")
+
+
 def _directory_of(module: Any) -> str:
     """The directory of a loaded module, with a separator at its end."""
-    return os.path.join(os.path.dirname(os.path.realpath(module.__file__)), "")
+    return _directory_of_file(module.__file__)
 
 
 _STANDARD_DIRECTORY = _directory_of(os)
