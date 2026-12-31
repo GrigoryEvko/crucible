@@ -1010,7 +1010,7 @@ private:
 
     // Puts content at name under dir with the commit Commit, as replace_file_at of
     // fixy/os/Fs.h does.  Each batch and HEAD of the store goes through it, and each
-    // object that the store does not write in a group (store_together_).
+    // object that the store does not write in a group (store_group_).
     template <class Commit, class Ctx, class Content>
     [[nodiscard]] ::fixy::Result<::fixy::fs::DurableCommitted<Commit>, ::fixy::fs::DurableFault>
     put_file_(Ctx const& ctx, ::fixy::fs::DirectoryHandle const& dir, ::fixy::CText name, Content content) noexcept;
@@ -1041,18 +1041,10 @@ private:
     [[nodiscard]] CommitRegionsResult commit_regions_(FileCtx const& file_ctx, OpenView const& view,
                                                       ::fixy::View<RegionCommit const> commits);
 
-    // Stores the objects of the first regions of commits, at least one of them
-    // when nothing fails.
-    template <class Ctx>
-    [[nodiscard]] StoredGroup store_group_(Ctx const& ctx, FileCtx const& file_ctx, OpenView const& view,
-                                           ::fixy::View<RegionCommit const> commits);
-
     // Stores the objects of the first regions of commits with one wait for each
-    // slow step (commit_regions).  commits has at most one region for each entry
-    // of ring.
-    template <class Ring, class Ctx>
-    [[nodiscard]] StoredGroup store_together_(Ctx const& ctx, FileCtx const& file_ctx, OpenView const& view,
-                                              ::fixy::View<RegionCommit const> commits, ::fixy::Linear<Ring> ring);
+    // slow step (commit_regions), at least one of them when nothing fails.
+    [[nodiscard]] StoredGroup store_group_(FileCtx const& file_ctx, OpenView const& view,
+                                           ::fixy::View<RegionCommit const> commits);
 
     // Stores the objects of commits one after the other.
     [[nodiscard]] StoredGroup store_in_turn_(FileCtx const& file_ctx, OpenView const& view,
