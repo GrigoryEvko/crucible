@@ -25,9 +25,15 @@
 //     wait_for_each(ctx)     returns when each request ended, with one call for all of them
 //     start_queued(ctx)      gives the queued requests to the kernel and waits for none, for a thread
 //                            that works while the kernel does
-//   One read of a few pages that the kernel has in memory is slower than read_full_at of
-//   fixy/os/Fs.h, because a ring has more work for each request.  A ring is for many requests at one
-//   time and for a file that the kernel reads from the device.
+//
+// Bytes in memory and bytes of a device
+//   A ring gains its time from a device, which then has many requests at one time.  Eight or more reads
+//   of one wait take a small part of the time of as many calls of read_full_at (fixy/os/Fs.h), and about
+//   the time of eight threads that make these calls, with less CPU time than them.  One read alone takes
+//   the same time in both forms.
+//   For bytes that the kernel has in memory, a ring gains nothing.  Many reads take the time of plain
+//   calls, and one read of some pages is slower.  Such a caller keeps read_full_at, or it divides the
+//   copy over threads.  bench/bench_ring_requests.cpp measures each of these cases.
 //
 // Thread of a ring
 //   The thread that waits for a request collects its end.  No second thread and no futex stand between
