@@ -18,6 +18,8 @@
 //   test_plain_file_system         A file system with no O_TMPFILE.  The files of the call have exclusive names,
 //                                  and the file that an earlier owner left goes.
 //   test_no_ring                   The kernel refuses io_uring.
+//   test_few_descriptors           The process has few descriptors left.  The call makes smaller groups, and each
+//                                  region gets its commit.
 //   test_child_after_a_fork        A child of the owner commits nothing.
 //
 // Each look at a store opens it again, so it reads the objects from the disk.
@@ -26,7 +28,7 @@
 #include "cipher_store_files.h"
 #include "filtered_call.h"
 #include "fixy/copy_fork.h"
-#include "fixy/file_size_limit.h"
+#include "fixy/process_limits.h"
 #include "scratch_dir.h"
 
 #include <crucible/Cipher.h>
@@ -208,6 +210,18 @@ void test_stop_at_a_region(fs::TemporaryDirectory const& scratch) {
     }
     CRUCIBLE_TEST_ASSERT(kTest, holds_commits(scratch, "no_payload", first_of(good, 2)));
     {
+        // The hash of the region is not the fold of its ops, so no load would take its object.
+        const crucible::DagRef<crucible::RegionNode> forged = make_sized_region(arena, 310, 2);
+        forged->content_hash = ContentHash{0x1234};
+        Cipher cipher = open_store(scratch, "forged");
+        RegionCommits commits{};
+        add_commit(commits, good.get(0).expect("a commit of the case")->payload, 300);
+        add_commit(commits, Cipher::content_addressed(forged), 301);
+        add_commit(commits, good.get(2).expect("a commit of the case")->payload, 302);
+        CRUCIBLE_TEST_ASSERT(kTest, is_stopped(commit_all(cipher, commits), 1, StoreError::unloadable_hash));
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, holds_commits(scratch, "forged", first_of(good, 1)));
+    {
         Cipher cipher = open_store(scratch, "step_order");
         RegionCommits commits{};
         for (Cipher::RegionCommit const& commit : first_of(good, 4))
@@ -306,6 +320,22 @@ void test_no_ring(fs::TemporaryDirectory const& scratch) {
     CRUCIBLE_TEST_ASSERT(kTest, holds_commits(scratch, "no_ring", commits.view()));
 }
 
+void test_few_descriptors(fs::TemporaryDirectory const& scratch) {
+    RegionArena arena = make_region_arena();
+    const RegionCommits commits = make_commits(arena, 9, 850);
+    run_in_a_child([&scratch, &commits] noexcept {
+        Cipher cipher = open_store(scratch, "many");
+        CRUCIBLE_TEST_ASSERT(kTest, commit_all(cipher, commits).is_ok());
+        Cipher near_limit = open_store(scratch, "few");
+        CRUCIBLE_FATAL_INVARIANT(crucible::test::limit_open_files(24));
+        CRUCIBLE_TEST_ASSERT(kTest, commit_all(near_limit, commits).is_ok());
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, holds_commits(scratch, "few", commits.view()));
+    // The log near the limit has more records, so the call made smaller groups.
+    CRUCIBLE_TEST_ASSERT(kTest, read_bytes(open_directory(scratch, "few"), "log").size()
+                                    > read_bytes(open_directory(scratch, "many"), "log").size());
+}
+
 void test_child_after_a_fork(fs::TemporaryDirectory const& scratch) {
     RegionArena arena = make_region_arena();
     const RegionCommits commits = make_commits(arena, 3, 900);
@@ -339,6 +369,7 @@ int main() {
     test_failed_head(scratch);
     test_plain_file_system(scratch);
     test_no_ring(scratch);
+    test_few_descriptors(scratch);
     test_child_after_a_fork(scratch);
     return 0;
 }

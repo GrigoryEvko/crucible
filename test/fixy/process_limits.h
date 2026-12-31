@@ -1,16 +1,21 @@
 #pragma once
 
-// A limit of the size of a file, for a test of a write that the kernel cuts or refuses.  The test runs the
-// limit in a child process, so the limit ends with the child.
+// Two limits of a process, for a test of what the kernel does at them.  The test sets a limit in a child
+// process, so the limit ends with the child.
 //
-// A write that starts before the limit moves the bytes up to it, and the kernel gives their count and no
-// error.  A write that starts at the limit gives EFBIG.
+// Size of a file
+//   A write that starts before the limit moves the bytes up to it, and the kernel gives their count and no
+//   error.  A write that starts at the limit gives EFBIG.
+//
+// Open files
+//   Each new descriptor has a number below the limit.  An open with no such number gives EMFILE.
 
+#include <fixy/Core.h>
 #include <foundation/Quarantine.h>
 
 #include <cstdint>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE[limit-the-size-of-a-file]: a limit of the process makes the kernel write a part of a buffer and give no error")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE[limits-of-the-process]: a limit of the process makes the kernel write a part of a buffer or refuse an open")
 #include <signal.h>
 #include <sys/resource.h>
 
@@ -28,10 +33,18 @@ namespace crucible::test {
 // Ends the limit of limit_file_size in the process of the number.  A parent lifts the limit of its child.
 [[nodiscard]] inline bool lift_file_size_limit(std::uint32_t process) noexcept {
     ::rlimit limit{};
-    int const number = static_cast<int>(process);
+    int const number = ::fixy::wrapping_narrow<int>(process);
     if (::prlimit(number, RLIMIT_FSIZE, nullptr, &limit) != 0) return false;
     limit.rlim_cur = limit.rlim_max;
     return ::prlimit(number, RLIMIT_FSIZE, &limit, nullptr) == 0;
+}
+
+// Limits the number of each new descriptor of the process to the numbers below count.
+[[nodiscard]] inline bool limit_open_files(std::uint64_t count) noexcept {
+    ::rlimit limit{};
+    if (::getrlimit(RLIMIT_NOFILE, &limit) != 0) return false;
+    limit.rlim_cur = count;
+    return ::setrlimit(RLIMIT_NOFILE, &limit) == 0;
 }
 
 }  // namespace crucible::test

@@ -37,7 +37,7 @@
 #include "../filtered_call.h"
 #include "../scratch_dir.h"
 #include "copy_fork.h"
-#include "file_size_limit.h"
+#include "process_limits.h"
 #include "ring_rig.h"
 
 namespace {

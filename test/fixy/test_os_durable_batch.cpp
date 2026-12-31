@@ -39,7 +39,7 @@
 #include "../filtered_call.h"
 #include "copy_fork.h"
 #include "durable_writes.h"
-#include "file_size_limit.h"
+#include "process_limits.h"
 #include "ring_rig.h"
 
 namespace {

@@ -717,23 +717,22 @@ Cipher::StoredGroup Cipher::store_together_(Ctx const& ctx, FileCtx const& file_
     }
     const bool has_shards = fs::sync<fs::sync_op::FsyncParentDir>(ctx, objects_dir.ref()).is_ok();
 
-    // The regions up to the first one that fails go on.  The files of a region before it
-    // are open, so they go through the whole batch in each case.
+    // The group has the regions before the first one whose object does not open, and the next
+    // group starts with that one.  A group has two descriptors for each region, so a process
+    // near its limit of open files gets smaller groups and no failure.
     GroupFiles files{};
     GroupObjects objects{};
     ::fixy::BitSet<kGroupRegions> is_new{};
-    StoredGroup prepared{};
-    if (!has_shards) prepared.stop = ::fixy::some(StoreError::directory_failed);
+    std::size_t prepared = 0;
     for (RegionCommit const& commit : commits) {
-        if (prepared.stop.is_some()) break;
+        if (!has_shards) break;
         const ::fixy::Result<AddedObject, StoreError> added =
             add_object_(ctx, allocation_, proc_root_.ref(), objects_dir, commit.payload, objects, files);
-        prepared.stop = added.err();
-        if (added.is_err() || added.is_ok_and([](AddedObject what) { return what == AddedObject::no_room; })) break;
+        if (!added.is_ok_and([](AddedObject what) { return what != AddedObject::no_room; })) break;
         if (added.is_ok_and([](AddedObject what) { return what == AddedObject::opened; })) {
-            is_new.set(::fixy::Index<kGroupRegions>::check(prepared.count).expect("a group has at most 64 regions"));
+            is_new.set(::fixy::Index<kGroupRegions>::check(prepared).expect("a group has at most 64 regions"));
         }
-        ++prepared.count;
+        ++prepared;
     }
 
     bool has_exclusive_name = false;
@@ -749,12 +748,14 @@ Cipher::StoredGroup Cipher::store_together_(Ctx const& ctx, FileCtx const& file_
         });
     static_cast<void>(std::move(ring_back).consume());
     remove_left_names_once_(ctx, has_exclusive_name);
+    // The first object does not open.  store() needs fewer descriptors, and it gives the reason.
+    if (prepared == 0) return store_in_turn_(file_ctx, view, commits.window(0, 1).expect("a group has a region"));
 
     // An entry that was there, or that another writer or the same call made, takes the way of
     // store(): a sound one counts as stored, and a damaged one gets the image of this region.
     std::size_t new_place = 0;
     std::size_t place = 0;
-    for (RegionCommit const& commit : commits.window(0, prepared.count).expect("the group holds its first regions")) {
+    for (RegionCommit const& commit : commits.window(0, prepared).expect("the group holds its first regions")) {
         const auto index = ::fixy::Index<kGroupRegions>::check(place).expect("a group has at most 64 regions");
         bool is_written = false;
         if (is_new.test(index)) {
@@ -775,7 +776,7 @@ Cipher::StoredGroup Cipher::store_together_(Ctx const& ctx, FileCtx const& file_
         }
         ++place;
     }
-    return prepared;
+    return StoredGroup{.count = prepared};
 }
 
 template <class Ctx>
