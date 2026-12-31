@@ -305,11 +305,14 @@ public:
     }
 
     // The expedited barrier of the process.  Its fences stand at the places of the other threads,
-    // so it is in conflict with each step of them, and no reduction of the search knows that.  So
-    // a program with a barrier takes a search with no reduction.
+    // so it takes a turn, and it is in conflict with each step of them (test/model/Operation.h).
+    // A spin that the probe passes takes no turns.
     void barrier(Site site) noexcept {
-        if (limits_.is_reduced && limits_.preemptions == Limits::kNoBound)
-            fail("a program with a barrier of the process needs a search with no reduction");
+        constexpr Operation kBarrier{.kind = Kind::barrier, .order = Order::seq_cst};
+        if (probe_.is_passing())
+            count_step_();
+        else
+            take_turn_(kBarrier);
         ::fixy::FixedList<ThreadIndex, kThreads> others{};
         for (ThreadIndex const thread : threads_.indices()) {
             // The thread 0 only starts the others and waits for their end.
@@ -320,6 +323,7 @@ public:
         memory_.barrier(current_, others);
         if (is_traced_)
             trace_.append(Step{.what = "barrier", .site = site, .thread = current_, .order = Order::seq_cst});
+        settle_(kBarrier, false);
     }
 
     // The turn of a spin (the end of a wait in test/model/Runtime.h).

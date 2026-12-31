@@ -7,6 +7,9 @@
 // three sets must be equal.  A large random program runs without the second search,
 // because it has too many executions there.
 //
+// The part barriers puts one or two barriers of the process into each small random program.  The
+// axioms have no such barrier, so there the two searches must give one set.
+//
 // Some programs stand here in full, because few random programs have their shape.
 // The other ones are random.  Their numbers come from a Philox stream whose seed is
 // the number of the program, so each run has the same programs.
@@ -23,8 +26,11 @@
 #include "Runtime.h"
 
 #include <fixy/Core.h>
+#include <fixy/Ctx.h>
+#include <fixy/concurrent/AsymmetricFence.h>
 #include <foundation/core/AtomicWord.h>
 #include <foundation/core/RandomStream.h>
+#include <foundation/effects/Ctx.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -35,6 +41,7 @@ namespace model = crucible::test::model;
 namespace axioms = crucible::test::model::axioms;
 namespace word = ::foundation::core::detail;
 namespace core = ::foundation::core;
+namespace cc = ::fixy::concurrent;
 using axioms::Kind;
 using axioms::Operation;
 using axioms::Order;
@@ -220,8 +227,23 @@ void run_fence(Order order) noexcept {
     }
 }
 
+// The barriers of the process that the threads of a program run: one before the operation at
+// each of the two places, in the thread of that operation.  With no fence there is no barrier.
+struct Barriers final {
+    ::fixy::Option<cc::AsymmetricFence> fence{};
+    std::size_t first = 0;
+    std::size_t second = 0;
+
+    void run_before(std::size_t place) const noexcept {
+        for (cc::AsymmetricFence const& own : fence) {
+            if (place == first) own.heavy();
+            if (place == second) own.heavy();
+        }
+    }
+};
+
 // One execution of the program.
-[[nodiscard]] axioms::Outcome run_program(model::Run run, Program const& program) noexcept {
+[[nodiscard]] axioms::Outcome run_program(model::Run run, Program const& program, Barriers const& barriers) noexcept {
     std::uint32_t first = 0;
     std::uint32_t second = 0;
     std::uint32_t third = 0;
@@ -236,8 +258,10 @@ void run_fence(Order order) noexcept {
     auto const run_thread = [&](std::uint8_t thread, std::uint64_t& digits) noexcept {
         std::size_t place = 0;
         for (Operation const& operation : program) {
-            if (operation.thread == thread)
+            if (operation.thread == thread) {
+                barriers.run_before(place);
                 digits |= axioms::digit_of(place, run_operation(operation, cell_of(operation)));
+            }
             ++place;
         }
     };
@@ -256,12 +280,12 @@ struct Totals final {
     std::uint64_t executions_with_each_order = 0;
 };
 
-[[nodiscard]] OutcomeSet search_outcomes(Program const& program, bool is_reduced, std::uint64_t& executions,
-                                         std::uint64_t& repeats) noexcept {
+[[nodiscard]] OutcomeSet search_outcomes(Program const& program, Barriers const& barriers, bool is_reduced,
+                                         std::uint64_t& executions, std::uint64_t& repeats) noexcept {
     OutcomeSet found{};
     model::Explored const explored =
         model::explore("a random program", model::Limits{.is_reduced = is_reduced},
-                       [&](model::Run run) noexcept { found.insert(run_program(run, program)); });
+                       [&](model::Run run) noexcept { found.insert(run_program(run, program, barriers)); });
     executions += explored.executions;
     repeats += explored.repeats;
     return found;
@@ -280,23 +304,36 @@ void expect_equal(std::uint64_t number, Program const& program, OutcomeSet const
     bool const has_each = found.holds_each_of(expected);
     bool const has_more = !expected.holds_each_of(found);
     if (has_each && !has_more) return;
-    ::fixy::report(::fixy::Sink::Err, "program {}, {}: {} outcomes, and the axioms give {}\n", number, name,
-                   found.size(), expected.size());
+    ::fixy::report(::fixy::Sink::Err, "program {}, {}: {} outcomes, and {} expected ones\n", number, name, found.size(),
+                   expected.size());
     ::fixy::report(::fixy::Sink::Err, "  the search missed one: {}, it has one too many: {}\n", !has_each, has_more);
     print_program(program);
-    ::fixy::fatal("the search and the axioms give different outcomes");
+    ::fixy::fatal("the search gives other outcomes than the expected ones");
 }
 
 // The three ways give one set of outcomes.
 void check_program(std::uint64_t number, Program const& program, bool has_each_order, Totals& totals) noexcept {
     OutcomeSet const expected = axioms::find_outcomes(program);
     totals.outcomes += expected.size();
-    expect_equal(number, program, search_outcomes(program, true, totals.executions, totals.repeats), expected,
-                 "with the reduction");
+    expect_equal(number, program, search_outcomes(program, Barriers{}, true, totals.executions, totals.repeats),
+                 expected, "with the reduction");
     if (!has_each_order) return;
     std::uint64_t none = 0;
-    expect_equal(number, program, search_outcomes(program, false, totals.executions_with_each_order, none), expected,
-                 "with each order");
+    expect_equal(number, program, search_outcomes(program, Barriers{}, false, totals.executions_with_each_order, none),
+                 expected, "with each order");
+}
+
+// The two searches give one set of outcomes for a program with barriers of the process.  The
+// axioms have no such barrier, so the search that takes each order gives the expected set.
+void check_barriers(std::uint64_t number, Program const& program, cc::AsymmetricFence fence, Totals& totals) noexcept {
+    std::size_t const operations = program.size();
+    Barriers const barriers{
+        .fence = ::fixy::some(fence), .first = number % operations, .second = (number / operations) % operations};
+    std::uint64_t none = 0;
+    OutcomeSet const expected = search_outcomes(program, barriers, false, totals.executions_with_each_order, none);
+    totals.outcomes += expected.size();
+    expect_equal(number, program, search_outcomes(program, barriers, true, totals.executions, totals.repeats), expected,
+                 "with barriers and the reduction");
 }
 
 template <class... Operations>
@@ -360,18 +397,29 @@ int main() {
     std::uint64_t const programs = is_large ? kLargePrograms : kPrograms;
     // The drawn programs take too long for one test of the gate, so the part odd_numbers takes each second one.
     bool const is_odd_part = model::is_part_run("odd_numbers");
+    bool const has_barriers = model::is_part_run("barriers");
     Totals totals{};
-    if (!is_odd_part) {
+    if (!is_odd_part && !has_barriers) {
         check_program(programs, order_through_a_release(), true, totals);
         check_program(programs + 1, two_loads_after_a_fence(), true, totals);
         check_program(programs + 2, load_before_a_fence(), true, totals);
         check_program(programs + 3, two_fences_and_a_relaxed_store(), true, totals);
     }
-    std::uint64_t const step = is_large ? 1 : 2;
+    std::uint64_t const step = is_large || has_barriers ? 1 : 2;
     std::uint64_t drawn = 0;
+    // The program registers for the barrier before its first execution (test/model/Doors.cpp).
+    ::fixy::BgLoadCtx const context{::foundation::effects::testing::bg()};
+    cc::AsymmetricFence const fence = cc::mint_asymmetric_fence(context);
+    if (has_barriers && fence.kind() != cc::FenceKind::expedited)
+        ::fixy::fatal("the kernel of the host has no expedited barrier");
     for (std::uint64_t number = is_odd_part ? 1 : 0; number < programs; number += step) {
         Program const program = draw_program(number);
-        check_program(number, program, program.size() <= kSmall, totals);
+        bool const is_small = program.size() <= kSmall;
+        if (has_barriers && !is_small) continue;
+        if (has_barriers)
+            check_barriers(number, program, fence, totals);
+        else
+            check_program(number, program, is_small, totals);
         ++drawn;
     }
     ::fixy::report(::fixy::Sink::Out, "  {} programs, {} outcomes, {} executions and {} repeats, {} with each order\n",

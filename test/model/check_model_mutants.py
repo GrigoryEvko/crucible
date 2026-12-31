@@ -16,8 +16,9 @@ Command
 
         python3 utils/bin/loop heavy -j 8 -- python3 test/model/check_model_mutants.py build-tsan .
 
-    The 53 rows take 51 s with 8 workers on the build host (2026-12-22, AMD
-    EPYC 9655).  A NUMBER runs one row, and the report of a run names the
+    The script runs each test and each part of a test.  The 57 rows take less
+    than two minutes with 8 workers on the build host (2026-12-31, AMD EPYC
+    9655).  A NUMBER runs one row, and the report of a run names the
     number of each row.  No test of a preset runs the script.
 
 Copy
@@ -222,6 +223,30 @@ MUTANTS = (
         "                other.first_message = other.covered_messages + 1;",
     ),
     Mutant(
+        "the barrier of the process is in conflict with no operation",
+        "Operation.h",
+        "    if (first.kind == Kind::barrier || second.kind == Kind::barrier) return true;\n",
+        "",
+    ),
+    Mutant(
+        "the barrier of the process takes no turn",
+        "Engine.h",
+        "            take_turn_(kBarrier);",
+        "            count_step_();",
+    ),
+    Mutant(
+        "the barrier of the process opens no covered operation",
+        "Engine.h",
+        "        settle_(kBarrier, false);\n",
+        "",
+    ),
+    Mutant(
+        "the barrier of the process puts no fence into the other threads",
+        "Memory.h",
+        "            seq_cst_.put_before(first, seq_cst_.count() - 1);\n        }\n        fence(caller",
+        "        }\n        fence(caller",
+    ),
+    Mutant(
         "the search covers the thread that it takes",
         "Engine.h",
         "        cover_(ready.view().prefix_up_to(choice));",
@@ -399,7 +424,10 @@ class Build:
         self.directory = directory
         self.root = root
         lists = (root / MODEL / "CMakeLists.txt").read_text(encoding="utf-8")
-        self.tests = tuple(re.findall(r"^model_test\((\w+)\)", lists, flags=re.MULTILINE))
+        calls = re.findall(r"^model_test\((\w+)((?: [\w-]+)*)\)", lists, flags=re.MULTILINE)
+        self.tests = tuple(name for name, _ in calls)
+        # The words of each run: the program with no argument, and one time with each of its parts.
+        self.runs = tuple((name, *part) for name, parts in calls for part in ([], *([one] for one in parts.split())))
         ninja = cmake.cache(directory)["CMAKE_MAKE_PROGRAM"].value
         done = subprocess.run(
             [ninja, "-n", "-C", str(directory), "-t", "commands", *self.tests],
@@ -444,17 +472,23 @@ class Build:
 def failure_of(build: Build, source: str, copy: Path) -> str | None:
     """Run the model tests on a built copy, and return the first failure, or None when each test passes."""
     environment = os.environ | {"LD_LIBRARY_PATH": str(copy)}
-    for test in build.tests:
+    for test, *part in build.runs:
         program = copy / test if source == "Doors" else build.directory / MODEL / test
+        name = " ".join([test, *part])
         try:
             done = subprocess.run(
-                [str(program)], env=environment, capture_output=True, text=True, check=False, timeout=TEST_SECONDS
+                [str(program), *part],
+                env=environment,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=TEST_SECONDS,
             )
         except subprocess.TimeoutExpired:
-            return f"{test} does not end"
+            return f"{name} does not end"
         if done.returncode != 0:
             said = next((line.strip() for line in done.stderr.splitlines() if line.strip()), "")
-            return f"{test}: code {done.returncode} {said[:100]}".rstrip()
+            return f"{name}: code {done.returncode} {said[:100]}".rstrip()
     return None
 
 

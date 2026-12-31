@@ -13,8 +13,9 @@
 //
 // That is the sleep set of the partial-order reduction.  What makes a result new:
 //
-//   conflict   a futex wake and a different futex operation of the same word.  The
-//              covered operation then has its full result again
+//   conflict   a futex wake and a different futex operation of the same word, or the
+//              barrier of the process and each operation.  The covered operation then
+//              has its full result again
 //   message    a store gives a covered load of the cell one more message to read.
 //              Each older message ran before, so the load reads only a message that
 //              is younger than its cover
@@ -24,8 +25,10 @@
 // before the first one in the modification order.  The order of the seq_cst
 // operations is a property of the messages and the places, and not of the turns
 // (test/model/SeqCst.h).  A fence is a step of its thread alone, so it takes no
-// turn.  Programs with the reduction and without it have the same outcomes
-// (test/model/test_model_axioms.cpp).
+// turn.  The barrier of the process puts a fence at the place where each other thread
+// stands, so its result depends on each step before it.  It takes a turn, and that turn
+// is in conflict with each operation.  Programs with the reduction and without it have
+// the same outcomes (test/model/test_model_axioms.cpp).
 
 #include "Knowledge.h"
 
@@ -44,6 +47,8 @@ enum class Kind : std::uint8_t {
     sleep,
     sleep_end,
     wake,
+    // The barrier of the process, which has no cell.
+    barrier,
 };
 
 struct Operation final {
@@ -62,6 +67,7 @@ struct Operation final {
 
 // True when the two orders of the operations can give two states.
 [[nodiscard]] constexpr bool has_conflict(Operation const& first, Operation const& second) noexcept {
+    if (first.kind == Kind::barrier || second.kind == Kind::barrier) return true;
     return first.location == second.location && is_futex(first.kind) && is_futex(second.kind)
         && (first.kind == Kind::wake || second.kind == Kind::wake);
 }

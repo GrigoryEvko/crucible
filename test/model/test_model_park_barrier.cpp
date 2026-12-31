@@ -10,7 +10,11 @@
 //
 // The fence is the expedited kind of fixy/concurrent/AsymmetricFence.h, whose heavy side
 // reaches the system call.  The checker runs the barrier in its place (test/model/Memory.h).
-// It knows no reduction for a program with a barrier, so each search here has none.
+// The barrier is in conflict with each step, and the reduction of the search knows that
+// (test/model/Operation.h).
+//
+// Only the preset tsan builds this test, and it runs two parts: the parks with no argument, and
+// the loop of the drain as the part drain.  No preset runs the large sizes.
 //
 // test_model_park_word.cpp has the parks of one kind, and the wrong orders of their code.
 
@@ -220,11 +224,9 @@ void run_foreign_stop(model::Run run, Tools const& tools, std::uint32_t count) n
     run.require(stream.word.count_wakes() == drained.paid, "a park paid a wake that did not end it");
 }
 
-// A search over each execution, and one with a bound of preemptions, which takes no reduction.
-constexpr model::Limits kEach{.is_reduced = false};
-[[nodiscard]] constexpr model::Limits with_preemptions(std::uint32_t most) noexcept {
-    return model::Limits{.preemptions = most};
-}
+// A search with no bound of the preemptions.  Only the drain with a call and a stop needs a bound:
+// its whole search does not end in 10,000,000 executions.
+constexpr model::Limits kEach{};
 
 }  // namespace
 
@@ -257,22 +259,21 @@ int main() {
     // it reached.
     constexpr TwoParks kLevel{.brief = 2, .unbounded = 2, .items = 2};
 
-    // The size for a person is test_model_park_barrier large.  Its result of 2026-12-29, in 30 s
-    // of one core: no failure in 2244486 executions of the two parks, with no bound, in 85415
-    // of the drain of three items, and in 184319 of the call and the stop.
+    // The size for a person is test_model_park_barrier large.  Its result of 2026-12-31, in two
+    // minutes of one core: no failure in 151308 executions of the drain of three items, with no
+    // bound, and in 3565258 of the call and the stop.
     if (model::is_large_run()) {
-        expect_success("a brief park at 1 and one at 2", two_parks(right, kRising),
-                       {.executions = 4000000, .is_reduced = false});
-        expect_success("a drain of three items", items(right, 3), with_preemptions(2));
-        expect_success("a drain, a call and a stop", call_and_stop, with_preemptions(2));
+        expect_success("a drain of three items", items(right, 3), kEach);
+        expect_success("a drain, a call and a stop", call_and_stop,
+                       model::Limits{.executions = 10000000, .preemptions = 3});
         return 0;
     }
     if (model::is_part_run("drain")) {
         expect_failure("a drain with no barrier", "no thread can take a step", items(wrong, 1), kEach);
         expect_success("a drain of one item", items(right, 1), kEach);
-        expect_success("a drain of two items", items(right, 2), with_preemptions(3));
-        expect_success("a drain, a call and a stop", call_and_stop, with_preemptions(1));
-        expect_success("a drain and a stop of a third thread", foreign_stop, with_preemptions(2));
+        expect_success("a drain of two items", items(right, 2), kEach);
+        expect_success("a drain and a stop of a third thread", foreign_stop, kEach);
+        expect_success("a drain, a call and a stop", call_and_stop, model::Limits{.preemptions = 1});
         return 0;
     }
     expect_failure("a brief park at 1 and one at 2 with no barrier", "no thread can take a step",
@@ -280,7 +281,7 @@ int main() {
     expect_failure("a brief park at 2 and one at 1 with no barrier", "no thread can take a step",
                    two_parks(wrong, kFalling), kEach);
     expect_failure("a barrier before the mark", "no thread can take a step", early_barrier, kEach);
-    expect_success("a brief park at 1 and one at 2", two_parks(right, kRising), with_preemptions(3));
+    expect_success("a brief park at 1 and one at 2", two_parks(right, kRising), kEach);
     expect_success("a brief park at 2 and one at 1", two_parks(right, kFalling), kEach);
     expect_success("two parks at one position", two_parks(right, kLevel), kEach);
     return 0;
