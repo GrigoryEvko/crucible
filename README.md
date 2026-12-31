@@ -100,7 +100,7 @@ These settings are for a physical host and for a VM. The values of `kernel.timer
 
 | Setting | Value | Value before | What it removes |
 |---|---|---|---|
-| `kernel.numa_balancing` | 0 | 1 | The kernel scans the memory of a program in a thread of that program. A program that records for 2 s had a pause of about 7 ms in 14 of 14 runs. With the value 0, it had none in 14 runs |
+| `kernel.numa_balancing` | 0 | 1 | The kernel scans the memory of a program in a thread of that program. A thread that held 2 GiB in pages of 4 KiB, and read them, had a pause of about 11 ms about once a second. With the value 0, the kernel did not scan, and the longest pause was 0.5 ms at the median of 6 runs |
 | `kernel.timer_migration` | 0 | 1 | The kernel moves the timer of an idle core to a different core, and the thread wakes late. The slowest 0.1 % of the wakes were 0.4 ms late on one VM and 2.3 ms on the other one. With the value 0, they are 0.15 ms late |
 | `transparent_hugepage/defrag` | `defer` | `madvise` | A page fault waits while the kernel makes a free block of 2 MiB. On a busy build host, tasks waited for memory in 2.7 % of the time, and in 0.3 % with `defer` |
 | `vm.watermark_scale_factor` | 100 | 10 | Together with the next row: the kernel frees memory earlier, in the background. Under a heavy load, a free block of 2 MiB was ready for 94 % of the requests in place of 87 % |
@@ -133,6 +133,15 @@ These settings are for a physical host and for a VM. The values of `kernel.timer
 To take the settings back, remove the two files and restart the system.
 
 `sched/preempt` helps a program that shares its cores with other programs. Do not put two busy threads on one reserved core: there, `full` makes the slowest 1 % of the wakes slower (0.6 ms in place of 0.03 ms).
+
+A session of Crucible keeps the scan of `kernel.numa_balancing` out of its recording thread without the setting: the thread has the memory policy `MPOL_LOCAL` while a session is open. The setting still helps in these cases:
+
+- Other threads of the program are busy. They scan too, and a page that they marked costs the recording thread a page fault.
+- The program or `numactl` gave the thread a memory policy. Crucible does not change it.
+- A filter of system calls refuses the policy. The preset filter of Docker does so for a container without `CAP_SYS_NICE`.
+- A thread enters a `CrucibleMode` a second time, or takes one from another thread. Only the open of a session sets the policy.
+
+A pool of worker threads that starts inside of a session inherits the policy, and it keeps the policy after the session. A program that sets `MPOL_LOCAL` itself after the open of a session loses it at the close. `CrucibleNative.memory_policy()` tells which policy the open gave the thread, or why it gave none.
 
 `kernel.numa_balancing = 0` has a price for a program that does not place its memory. The kernel no longer moves the pages of that program to the processor that uses them. `kernel.timer_migration = 0` can cost a little power, because an idle core wakes for its own timers. We did not measure the power.
 
