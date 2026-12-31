@@ -414,6 +414,7 @@ crucible_test(test_iteration_detector_window)
 crucible_test(test_iteration_history)
 crucible_test(test_iteration_stretch)
 crucible_test(test_pending_ops)
+crucible_test(test_rows_in_flight)
 crucible_test(test_vigil_unrepeated_prefix)
 crucible_test(test_vigil_idle_wait)
 # The values of the detector that the Vigil gives, read while the pipeline
