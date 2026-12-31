@@ -1183,7 +1183,6 @@ template <class Family, class... Ts>
 class [[nodiscard]][[= ::foundation::transfer::by_arguments{}]] ArenaParcel final {
 public:
     ArenaParcel(ArenaParcel&&) noexcept = default;
-    ArenaParcel& operator=(ArenaParcel&&) noexcept = default;
     ArenaParcel(ArenaParcel const&) = delete("a parcel owns its arena alone: a copy would free it two times");
     ArenaParcel&
     operator=(ArenaParcel const&) = delete("a parcel owns its arena alone: a copy would free it two times");
@@ -1206,10 +1205,13 @@ public:
 private:
     friend class ArenaFrameDoor;
 
-    ArenaParcel(Box<BumpArena<Family>>&& arena, Record<ArenaRun<Ts, Family>...>& runs) noexcept
-        : arena_{static_cast<Box<BumpArena<Family>>&&>(arena)}, runs_{runs} {}
+    // seal_runs gives the runs of a frame on the arena in its member.
+    template <class SealRuns>
+    ArenaParcel(Box<BumpArena<Family>>&& arena, SealRuns&& seal_runs) noexcept
+        : arena_{static_cast<Box<BumpArena<Family>>&&>(arena)},
+          runs_{::foundation::linear::call_lent(static_cast<SealRuns&&>(seal_runs), *arena_)} {}
 
-    Box<BumpArena<Family>> arena_;
+    Box<BumpArena<Family>, WithHolder> arena_;
     Record<ArenaRun<Ts, Family>...> runs_;
 };
 
@@ -1354,13 +1356,19 @@ class ArenaFrameDoor final : ::foundation::NoObject<ArenaFrameDoor> {
     // A frame on the arena of the Box of a parcel.
     template <class Family, class Fresh, class... Ts>
     [[nodiscard]] static ArenaFrame<Family, Fresh> open(ArenaParcel<Family, Ts...>& parcel) noexcept {
-        return open<Family, Fresh>(parcel.arena_);
+        return ArenaFrame<Family, Fresh>{frame_object_(detail::FrameDoor::key(), parcel.arena_)};
     }
 
-    template <class Family, class Fresh, class... Ts>
-    [[nodiscard]] static ArenaParcel<Family, Ts...> seal(Box<BumpArena<Family>>&& arena,
-                                                         ArenaSeal<Family, Fresh, Ts...>& sealed) noexcept {
-        return ArenaParcel<Family, Ts...>{static_cast<Box<BumpArena<Family>>&&>(arena), sealed.runs_};
+    // The parcel of the arena.  The body seals its runs in a frame on the arena
+    // in the parcel, so the arena changes its owner before a run borrows it.
+    template <class Parcel, class Fresh, class Family, class Body>
+    [[nodiscard]] static Parcel seal(Box<BumpArena<Family>>&& arena, Body&& body) noexcept {
+        return Parcel{static_cast<Box<BumpArena<Family>>&&>(arena), [&body](BumpArena<Family>& held) noexcept {
+                          ArenaFrame<Family, Fresh> frame = open<Family, Fresh>(held);
+                          ::foundation::linear::lent_result_t<Body&&, ArenaFrame<Family, Fresh>&> sealed =
+                              ::foundation::linear::call_lent(static_cast<Body&&>(body), frame);
+                          return sealed.runs_;
+                      }};
     }
 
     // Calls the body with the frame and each run of the parcel as a FrameRun
@@ -1425,11 +1433,8 @@ template <class... Refused, class Family, class Body, ::foundation::brand::IsBra
     requires(sizeof...(Refused) == 0) && ArenaParcelBody<Body, Family, Fresh>
 [[nodiscard]] scope_result_t<Fresh, detail::minted_parcel_t<Body, Family, Fresh>>
 mint_arena_parcel(Box<BumpArena<Family>>&& arena, Body&& body) noexcept {
-    Box<BumpArena<Family>> held = static_cast<Box<BumpArena<Family>>&&>(arena);
-    ArenaFrame<Family, Fresh> frame = ArenaFrameDoor::open<Family, Fresh>(held);
-    ::foundation::linear::lent_result_t<Body&&, ArenaFrame<Family, Fresh>&> sealed =
-        ::foundation::linear::call_lent(static_cast<Body&&>(body), frame);
-    return ArenaFrameDoor::seal(static_cast<Box<BumpArena<Family>>&&>(held), sealed);
+    return ArenaFrameDoor::seal<detail::minted_parcel_t<Body, Family, Fresh>, Fresh>(
+        static_cast<Box<BumpArena<Family>>&&>(arena), static_cast<Body&&>(body));
 }
 
 // Calls body with a new frame on the arena of the parcel and each run of the

@@ -28,7 +28,8 @@ int main() {
     fc::Record<fc::ArenaRun<std::uint32_t, TestFamily>> runs{other.array(alloc, std::size_t{3}, std::uint32_t{7})};
     fc::Box<fc::BumpArena<TestFamily>> boxed = fc::mint_box<fc::BumpArena<TestFamily>>(
         alloc, fc::ArenaBlockSize{fc::Quantity<fc::unit::Byte, std::size_t>{4096}});
-    fc::ArenaParcel<TestFamily, std::uint32_t> parcel{std::move(boxed), runs};
+    auto const give_runs = [&runs](fc::BumpArena<TestFamily>&) noexcept { return runs; };
+    fc::ArenaParcel<TestFamily, std::uint32_t> parcel{std::move(boxed), give_runs};
     static_cast<void>(parcel);
     return 0;
 }
