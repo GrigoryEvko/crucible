@@ -341,7 +341,7 @@ def judge_young() -> list[str]:
         if phase == "start":
             seen.append(info["generation"])
 
-    for was_on, count, wanted in ((True, 500, [0, 0]), (True, 1, [0]), (False, 500, [])):
+    for was_on, count, wanted in ((True, 500, [0, 0]), (True, 40, [0, 0]), (True, 1, [0]), (False, 500, [])):
         gc.collect()
         gc.callbacks.append(note)
         try:

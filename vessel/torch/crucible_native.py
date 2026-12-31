@@ -762,8 +762,9 @@ def run_uncollected(step: Callable[..., Any], *args: Any) -> Any:
     what it drops by its counts, so nothing piles up.  Its bounds hold its memory (ReplayPins).
 
     The young garbage of the program goes before the step, so its finalizers write no state that the step read.  When the
-    objects of the step make a collection due, the end collects the young objects alone.  Else the next allocation of the
-    program starts a collection, and that one can be a full one too.
+    step leaves more than a small part of the objects that make a collection due, the end collects the young objects alone.
+    Else the trace of the forward after the step makes the other ones, and the collection that starts there can be a full
+    one too.  A full one looks at each object of the process, which takes 200 ms beside a library such as transformers.
 
     The end stands in this function and in no context manager, because a signal handler can raise an error at the start of
     a function.  The collector is on after it only when it was on before.  A finalizer that turns it off finds it off.  A
@@ -777,7 +778,7 @@ def run_uncollected(step: Callable[..., Any], *args: Any) -> Any:
         return step(*args)
     finally:
         try:
-            is_due = is_on and gc.get_count()[0] > gc.get_threshold()[0] > 0
+            is_due = is_on and gc.get_count()[0] > gc.get_threshold()[0] // 8 > 0
         finally:
             if is_on:
                 gc.enable()
@@ -870,6 +871,10 @@ CALLS_BETWEEN_VERIFIES = 1024
 # count that the other ones share, which is the content hash of no region.
 REGIONS_WITH_A_PACE = 16
 OTHER_REGIONS = -1
+
+# The walks in a row with no answered call after which the session keeps no walk of the model (KeptWalk).  One of them can
+# come from a library that makes a table at its first use.
+LOST_WALKS = 2
 
 # The most calls from one try of a refused input to the next one (InputHistory).
 # A try costs a traced forward and a prepare, about as much as 70 calls of a small
@@ -1167,34 +1172,39 @@ class KeptWalk:
     to the next try.  A plan of the replay module that answers no call watches all that the walk read
     (ReplayPins.walked_state), and a write of it ends the walk.
 
-    A model whose state changes between its calls would lose each walk before its end.  So after the first loss, each walk
-    of the model runs to its end in one call.
+    A model whose state changes after some calls can lose each walk before its end, or each plan before its first answer.
+    So after LOST_WALKS such walks in a row the session keeps no walk of the model, and each walk runs to its end in one
+    call.
 
     The model holds the walk through its forward, and the walk holds the model.  The garbage collector sees this cycle, also
     through the plan.
 
     Attributes:
         is_split: True when the last call left a part of its walk or its trace for the next call
-        most: The most steps of a walk in one call, or None for no bound
+        most: The most steps of a walk in one call, or None for a model whose walks the session keeps no more
     """
 
-    __slots__ = ("is_split", "most", "_pins", "_watch")
+    __slots__ = ("is_split", "most", "_lost", "_has_plan", "_pins", "_watch")
 
     def __init__(self) -> None:
         """Start with no walk."""
         self.is_split = False
         self.most: int | None = STEPS_OF_CALL
+        # The lost walks since the last plan that answered a call, and whether the last try gave a plan.
+        self._lost, self._has_plan = 0, False
         self._pins: ReplayPins | None = None
         self._watch: Any = None
 
     def put(self, pins: ReplayPins, state_log: StateLog, module: Any, handle: int, is_split: bool = False) -> None:
         """Keep the walk of pins, when nothing wrote what it read since the start of the log of this try.  The watch starts
         before the end of the log, so no write is without one of the two."""
+        if self.most is None:
+            return
         state = pins.walked_state()
         watch = None if state is None else module.keep(handle, state)
         has_each = state_log.end()
         if watch is None or not has_each or touches(state_log.writes(), state):
-            self.most = None
+            self._note_loss()
         else:
             self._pins, self._watch, self.is_split = pins, watch, is_split
 
@@ -1207,8 +1217,27 @@ class KeptWalk:
             return None
         if pins.session_hooks == session_hooks and module.holds(watch):
             return pins
-        self.most = None
+        self._note_loss()
         return None
+
+    def note_plan(self) -> None:
+        """Keep that the walk of the last try gave a plan."""
+        self._has_plan = True
+
+    def judge_plan(self, has_answered: bool) -> None:
+        """Take the end of the last plan, if there is one, and whether it answered a call.  The walk of a plan with no answer
+        is a lost one, because the parts of the walk took the calls that the plan could answer."""
+        if has_answered:
+            self._lost = 0
+        elif self._has_plan:
+            self._note_loss()
+        self._has_plan = False
+
+    def _note_loss(self) -> None:
+        """Count a walk that gave no answer."""
+        self._lost += 1
+        if self._lost == LOST_WALKS:
+            self.most = None
 
     def clear(self) -> None:
         """Keep no walk, and end its watch."""
@@ -4790,10 +4819,12 @@ class CrucibleNative:
             next one (KeptWalk).  The first try of a model with much code only
             finds the code that its forward runs.
             """
-            if since_prepare[0] > follow.first + 1:
+            has_answered = since_prepare[0] > follow.first + 1
+            if has_answered:
                 reasons.note_answered()
                 pace.note_answered(plan_region[0])
                 history.note_answered()
+            kept_walk.judge_plan(has_answered)
             since_prepare[0] = 0
             before = vessel.status(self._handle)
             call_input = input_of(*args)
@@ -4987,6 +5018,7 @@ class CrucibleNative:
                         "(enable_region_replay)", type(model).__name__, follow.every - 1)
                 pins.plan, pins.form, pins.build = prepared.plan, form, form.compile_builder()
                 pins.end_walk()
+                kept_walk.note_plan()
                 planned[0] = pins
                 plan_region[0] = region
                 planned_region[0] = after.active_content_hash

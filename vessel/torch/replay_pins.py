@@ -3442,7 +3442,10 @@ class _PinWalk:
                     self._walk_function(self._pending.pop())
                 else:
                     holder, name, read = self._wanted.popleft()
-                    if (value := holder.namespace.get(name, _ABSENT)) is not _ABSENT:
+                    value = holder.namespace.get(name, _ABSENT)
+                    # Most values are numbers and texts, or functions that another read reached.
+                    if (value is not _ABSENT and id(type(value)) not in _PLAIN_CONSTANTS
+                            and (id(value), read) not in self._seen):
                         self._follow(value, read, f"{holder.place}.{name}")
         return True
 
@@ -3567,13 +3570,17 @@ class _PinWalk:
             is_told = holder.is_module or holder.lazy is not None
             asks_each = has_each[0 if is_told else 1]
             is_known = place < looked and (not asks_each or had_each[0 if is_told else 1])
+            if is_known and holder.namespace.keys().isdisjoint(new):
+                continue
             names = holder.namespace.keys() & new if is_known else (
                 list(holder.namespace) if asks_each else holder.namespace.keys() & self.names)
             wanted = [(name, read) for name in names if name not in holder.skipped
                       for read in self._reads_of_name(name, is_told) if (name, read) not in holder.followed]
             if wanted and holder.lazy is not None:
                 self._pin_object(holder.lazy, holder.namespace, holder.place)
-            for name, read in sorted(wanted, key=lambda item: (item[0], item[1].kind.value)):
+            if len(wanted) > 1:
+                wanted.sort(key=lambda item: (item[0], item[1].kind.value))
+            for name, read in wanted:
                 holder.followed.add((name, read))
                 self._wanted.append((holder, name, read))
         return len(self._wanted) > 0
