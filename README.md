@@ -88,6 +88,93 @@ These notes apply to a new host:
 - The PyTorch Vessel is a different build. The preset `vessel` needs the wheel of the patched PyTorch 2.16.0 in the virtual environment `.venv-torch-216` of the source root. The wheel carries the two patches of `patches/`. The base, the product library and their tests do not need PyTorch.
 - `cmake` and `ctest` are sufficient for a build and a test run. The `loop` commands of `utils/bin` add a slot pool and the landing gate for a host that many jobs share.
 
+## Recommended settings
+
+Crucible runs on a Linux host with the settings of the distribution. The settings of this section remove rare pauses of 0.1 to 8 ms that the kernel puts into the threads of a program. They are for the slowest calls. The usual call gains little, except a wake on a core that a busy program shares.
+
+The measured values come from two virtual machines (VMs) with 240 CPUs, 196 GB of memory and Linux 7.2. Each VM runs under KVM on a host with two AMD EPYC 9754 processors.
+
+### Each Linux system that runs Crucible
+
+These settings are for a physical host and for a VM. The values of `kernel.timer_migration` come from reserved cores, and the values of `sched/preempt` from two ordinary cores.
+
+| Setting | Value | Value before | What it removes |
+|---|---|---|---|
+| `kernel.numa_balancing` | 0 | 1 | The kernel scans the memory of a program in a thread of that program. A program that records for 2 s had a pause of about 7 ms in 14 of 14 runs. With the value 0, it had none in 14 runs |
+| `kernel.timer_migration` | 0 | 1 | The kernel moves the timer of an idle core to a different core, and the thread wakes late. The slowest 0.1 % of the wakes were 0.4 ms late on one VM and 2.3 ms on the other one. With the value 0, they are 0.15 ms late |
+| `transparent_hugepage/defrag` | `defer` | `madvise` | A page fault waits while the kernel makes a free block of 2 MiB. On a busy build host, tasks waited for memory in 2.7 % of the time, and in 0.3 % with `defer` |
+| `vm.watermark_scale_factor` | 100 | 10 | Together with the next row: the kernel frees memory earlier, in the background. Under a heavy load, a free block of 2 MiB was ready for 94 % of the requests in place of 87 % |
+| `vm.min_free_kbytes` | 524288 | 90112 | The reserve of the kernel is 512 MiB. On a host with less memory, use at most 0.3 % of it. With both rows, about 1 % of the memory stays free |
+| `sched/preempt` | `full` | `lazy` | A thread that a different core wakes waits for the next tick, when a busy program has its core. Beside a thread that computes, the median of such a wake was 478 us, and it is 8 us with `full`. The slowest 1 % fell from 983 to 370 us, and the slowest 0.1 % stay at about 1 ms with both values |
+
+1. Write the file `/etc/sysctl.d/61-crucible-latency.conf`:
+
+   ```
+   kernel.numa_balancing = 0
+   kernel.timer_migration = 0
+   vm.watermark_scale_factor = 100
+   vm.min_free_kbytes = 524288
+   ```
+
+2. Write the file `/etc/tmpfiles.d/crucible-latency.conf`:
+
+   ```
+   w /sys/kernel/mm/transparent_hugepage/defrag - - - - defer
+   w /sys/kernel/debug/sched/preempt - - - - full
+   ```
+
+3. Apply the two files. The system also applies them at each start:
+
+   ```bash
+   sudo sysctl -p /etc/sysctl.d/61-crucible-latency.conf
+   sudo systemd-tmpfiles --create /etc/tmpfiles.d/crucible-latency.conf
+   ```
+
+To take the settings back, remove the two files and restart the system.
+
+`sched/preempt` helps a program that shares its cores with other programs. Do not put two busy threads on one reserved core: there, `full` makes the slowest 1 % of the wakes slower (0.6 ms in place of 0.03 ms).
+
+`kernel.numa_balancing = 0` has a price for a program that does not place its memory. The kernel no longer moves the pages of that program to the processor that uses them. `kernel.timer_migration = 0` can cost a little power, because an idle core wakes for its own timers. We did not measure the power.
+
+### Reserved cores
+
+Reserve cores for a program whose slowest call is important, and for benches. The kernel then puts almost no other work on these cores.
+
+1. Add these parameters to the kernel command line. `LATENCY_CPUS` is the list of the reserved CPUs, and `OTHER_CPUS` is the list of all others:
+
+   ```
+   isolcpus=managed_irq,domain,LATENCY_CPUS nohz_full=LATENCY_CPUS rcu_nocbs=LATENCY_CPUS irqaffinity=OTHER_CPUS nmi_watchdog=0
+   ```
+
+2. Take whole physical cores. Turn off the second hardware thread of each one: write `0` into `/sys/devices/system/cpu/cpuN/online`.
+3. Give each thread a reserved core of its own, because the scheduler does not move threads between these cores.
+4. Keep all other programs away from the reserved cores with a cpuset partition of the type `isolated`.
+
+`clocksource=tsc tsc=reliable` is correct only when the time stamp counter has a constant rate and is equal on all cores.
+
+### Physical host below a virtual machine
+
+A VM cannot remove the pauses that its host causes. These settings are for the host:
+
+- Set `kernel.numa_balancing = 0`. The scan of the host also stops a vCPU that has a core of its own. One VM had a pause of 2.8 ms about each 2 s, for some tens of seconds at a time. The other one had pauses of 8 ms with the same signs in a trace of the host. With the value 0, no such pause came in 14 minutes on the first VM. Write the setting into a file of `/etc/sysctl.d/` on the host, so that it stays after a restart.
+- Reserve the host cores of the latency vCPUs with the kernel parameters of the section "Reserved cores".
+- Pin each latency vCPU to one of these cores (`vcpupin`). Pin the threads of the emulator to other cores (`emulatorpin`).
+- Give the VM huge pages, and turn off the merge of equal pages for it (`<hugepages/>` and `<nosharepages/>`).
+- Show the VM the real caches and the real topology of its cores (`<cache mode='passthrough'/>` and `<topology>`).
+- Let the reserved cores use no idle state deeper than C1. Use the governor `performance`, and set the lowest and the highest frequency to one value.
+
+The host does not need `kernel.timer_migration = 0`. One of seven wakes had its timer on a different core there, and it came about 4 us later.
+
+### Hardware counters and BPF
+
+- Set `kernel.perf_event_paranoid` to 2 or less, so that a program can count the hardware events of its own threads.
+- The build hosts of this project also set `kernel.unprivileged_bpf_disabled = 0`, for the tests of the BPF programs. Do not set it on a host with users that you do not trust.
+
+### Settings without a gain
+
+- `vm.compaction_proactiveness` and `vm.defrag_mode` can stay at the value of the kernel. A load of 56 compilers gave no case for a change.
+- A real-time kernel is not necessary for these results.
+
 ## Project layout
 
 ```
