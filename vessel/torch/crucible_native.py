@@ -3526,8 +3526,10 @@ def load_replay_module(path: Path) -> Any:
     return module
 
 
-# The writes of torch.Tensor by the sessions of this process since the last call of give_back_tensor_tags.
+# The writes of torch.Tensor by the sessions of this process since the last call of give_back_tensor_tags, and the count
+# with which a session that wraps no model gives the tags back too.
 _TENSOR_WRITES = [0]
+_MOST_TENSOR_WRITES = 500
 
 
 def give_back_tensor_tags(module: Any) -> None:
@@ -4068,6 +4070,10 @@ class CrucibleNative:
             torch._C._dispatch_tls_set_dispatch_key_included(self._dispatch_key, True)
 
             self._wrap_tensor_backward()
+            if _TENSOR_WRITES[0] >= _MOST_TENSOR_WRITES:
+                # The first such session loads the replay module.  A build with no such module has no plan to lose.
+                with contextlib.suppress(CrucibleAbiMismatchError):
+                    give_back_tensor_tags(self._dispatch.replay_module())
             self._step_hook = register_optimizer_step_post_hook(self._mark_step)
             self._thread = threading.get_ident()
             self._active = True

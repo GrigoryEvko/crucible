@@ -49,8 +49,8 @@ STEPS = 1200
 WRITES = 3000
 # The calls that make a plan, and the calls after a change.
 CALLS = 30
-# The sessions of one process.  Each one takes two tags of torch.Tensor, and a class gets 1000.
-SESSIONS = 600
+# The tags that CPython gives a class, and the sessions of one process.  Each one takes two tags of torch.Tensor.
+TAGS, SESSIONS = 1000, 600
 
 
 class Net(nn.Module):
@@ -252,13 +252,17 @@ def judge_keyword_default_in_place() -> list[str]:
 
 
 def judge_sessions() -> list[str]:
-    """Open more sessions than the tags of a class allow with no replay, and then some with one.  Each of these replays, and
-    the counts of the tags of torch.Tensor and of a class below it stay where the first one left them.  A class that gets no
-    tag keeps its mark after give_back_tags, so it still gives no plan."""
-    problems, counts, model = [], [], Net(lambda: 2.0)
+    """Open more sessions than the tags of a class allow with no replay, and then some with one.  No session leaves
+    torch.Tensor with no tag.  Each of the last ones replays, and the counts of the tags of torch.Tensor and of a class below
+    it stay where the first one of them left them.  A class that gets no tag keeps its mark after give_back_tags, so it still
+    gives no plan."""
+    problems, counts, most, model = [], [], 0, Net(lambda: 2.0)
     for _ in range(SESSIONS):
         with CrucibleNative(), torch.no_grad():
             model(torch.rand(4, WIDTH))
+        most = max(most, fields_of(torch.Tensor)[2])
+    if most >= TAGS:
+        problems.append(f"torch.Tensor got {most} tags in {SESSIONS} sessions with no replay, and a class gets {TAGS}")
     for turn in range(5):
         with CrucibleNative() as ctx, torch.no_grad():
             ctx.enable_region_replay(model)
