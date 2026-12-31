@@ -296,14 +296,16 @@ private:
     // The node of a descriptor, or zero for a file that the model does not have.
     [[nodiscard]] NodeId node_at_(std::uint64_t descriptor) {
         struct stat status{};
-        if (::fstat(static_cast<int>(descriptor), &status) != 0) return 0;
+        if (::fstat(::fixy::wrapping_narrow<int>(descriptor), &status) != 0) return 0;
         auto const found = node_of_.find(status.st_ino);
         return found == node_of_.end() ? 0 : found->second;
     }
 
     [[nodiscard]] static std::uint64_t inode_of_(std::uint64_t directory, char const* name) {
         struct stat status{};
-        return ::fstatat(static_cast<int>(directory), name, &status, AT_SYMLINK_NOFOLLOW) == 0 ? status.st_ino : 0;
+        return ::fstatat(::fixy::wrapping_narrow<int>(directory), name, &status, AT_SYMLINK_NOFOLLOW) == 0
+                 ? status.st_ino
+                 : 0;
     }
 
     static void change_(Change const& change, std::string& bytes) {
@@ -351,7 +353,7 @@ private:
         if (::lstat(path.c_str(), &status) != 0) end_model("a file of the store has no status");
         NodeId const node = make_node_(status.st_ino, S_ISDIR(status.st_mode));
         if (!S_ISDIR(status.st_mode)) {
-            std::string bytes(static_cast<std::size_t>(status.st_size), '\0');
+            std::string bytes(::fixy::saturating_narrow<std::size_t>(status.st_size), '\0');
             std::FILE* const file = std::fopen(path.c_str(), "rb");
             if (file == nullptr || std::fread(bytes.data(), 1, bytes.size(), file) != bytes.size())
                 end_model("a file of the store does not read");
@@ -477,7 +479,7 @@ private:
         long const answer = run_(SYS_openat2, words);
         if (answer < 0 || (!has_no_name && ((flags & O_CREAT) == 0 || was_there))) return answer;
         struct stat status{};
-        if (::fstat(static_cast<int>(answer), &status) != 0) end_model("a new file has no status");
+        if (::fstat(::fixy::wrapping_narrow<int>(answer), &status) != 0) end_model("a new file has no status");
         NodeId const node = make_node_(status.st_ino, false);
         if (!has_no_name) add_name_(words.first, name, node);
         return answer;
@@ -528,12 +530,12 @@ private:
     [[nodiscard]] long write_file_(Arguments words) {
         NodeId const node = node_at_(words.first);
         if (node == 0) return run_(SYS_write, words);
-        int const descriptor = static_cast<int>(words.first);
+        int const descriptor = ::fixy::wrapping_narrow<int>(words.first);
         struct stat status{};
         if (::fstat(descriptor, &status) != 0) end_model("a file of the store has no status");
         bool const is_append = (::fcntl(descriptor, F_GETFL) & O_APPEND) != 0;
         std::size_t const offset =
-            static_cast<std::size_t>(is_append ? status.st_size : ::lseek(descriptor, 0, SEEK_CUR));
+            ::fixy::saturating_narrow<std::size_t>(is_append ? status.st_size : ::lseek(descriptor, 0, SEEK_CUR));
         int const fault = fault_of_(FaultSite::write);
         if (fault > 0) return -fault;
         if (fault < 0) {
@@ -545,7 +547,7 @@ private:
         if (answer > 0) {
             add_change_(node, Change{.offset = offset,
                                      .bytes = std::string(at_address_<char const*>(words.second),
-                                                          static_cast<std::size_t>(answer))});
+                                                          ::fixy::saturating_narrow<std::size_t>(answer))});
         }
         return answer;
     }
@@ -605,11 +607,11 @@ private:
                 ring_.sq_off.array + static_cast<std::uint32_t>(sizeof(std::uint32_t)) * ((tail - back) & mask));
             ::io_uring_sqe const& entry = entries_[place];
             Request request{.is_sync = entry.opcode == IORING_OP_FSYNC,
-                            .node = node_at_(static_cast<std::uint64_t>(entry.fd))};
+                            .node = node_at_(::fixy::wrapping_narrow<std::uint64_t>(entry.fd))};
             if (entry.opcode == IORING_OP_WRITE) {
                 request.bytes.assign(at_address_<char const*>(entry.addr), entry.len);
                 request.offset = entry.off;
-                request.is_synced = (static_cast<std::uint32_t>(entry.rw_flags) & RWF_DSYNC) != 0;
+                request.is_synced = (::fixy::wrapping_narrow<std::uint32_t>(entry.rw_flags) & RWF_DSYNC) != 0;
             }
             FaultSite const site = request.is_sync ? FaultSite::ring_sync : FaultSite::ring_write;
             for (DiskFault const& fault : faults_) {
@@ -626,7 +628,7 @@ private:
     void end_request_(Request const& request, ::io_uring_cqe& end) {
         if (request.has_fault) {
             ++hits_;
-            end.res = request.fault.is_short ? static_cast<int>(request.bytes.size() / 2)
+            end.res = request.fault.is_short ? ::fixy::saturating_narrow<int>(request.bytes.size() / 2)
                                              : -static_cast<int>(request.fault.error);
         }
         if (request.is_sync) {
@@ -635,7 +637,7 @@ private:
             return;
         }
         if (end.res <= 0) return;
-        std::size_t const count = static_cast<std::size_t>(end.res);
+        std::size_t const count = ::fixy::saturating_narrow<std::size_t>(end.res);
         add_change_(request.node, Change{.offset = request.offset, .bytes = request.bytes.substr(0, count)});
         if (request.is_synced && count == request.bytes.size()) sync_(request.node, true);
     }
@@ -644,7 +646,7 @@ private:
     [[nodiscard]] static std::size_t count_free_descriptors_(std::uint64_t descriptor) {
         std::vector<int> copies{};
         while (copies.size() < kMostCounted) {
-            int const copy = ::fcntl(static_cast<int>(descriptor), F_DUPFD_CLOEXEC, 0);
+            int const copy = ::fcntl(::fixy::wrapping_narrow<int>(descriptor), F_DUPFD_CLOEXEC, 0);
             if (copy < 0) break;
             copies.push_back(copy);
         }
@@ -658,12 +660,16 @@ private:
     [[nodiscard]] long enter_ring_(Arguments const& words) {
         if (queues_ == nullptr) find_ring_();
         least_free_ = std::min(least_free_, count_free_descriptors_(words.first));
-        std::vector<std::pair<std::uint64_t, Request>> asked = read_queue_(static_cast<std::uint32_t>(words.second));
+        std::vector<std::pair<std::uint64_t, Request>> asked =
+            read_queue_(::fixy::wrapping_narrow<std::uint32_t>(words.second));
         if (int const fault = fault_of_(FaultSite::enter_ring); fault != 0) return -fault;
         long const answer = run_(SYS_io_uring_enter, words);
-        for (long taken = 0; taken < answer && taken < static_cast<long>(asked.size()); ++taken) {
-            auto& [mark, request] = asked[static_cast<std::size_t>(taken)];
+        // An error of the call is negative, and it takes no request.
+        std::size_t taken = ::fixy::saturating_narrow<std::size_t>(answer);
+        for (auto& [mark, request] : asked) {
+            if (taken == 0) break;
             requests_[mark] = std::move(request);
+            --taken;
         }
         std::uint32_t const tail = __atomic_load_n(&word_of_ring_(ring_.cq_off.tail), __ATOMIC_ACQUIRE);
         ::io_uring_cqe* const ends = reinterpret_cast<::io_uring_cqe*>(queues_ + ring_.cq_off.cqes);
@@ -735,13 +741,13 @@ private:
                               .fourth = word_at(record + place_of_argument(CallArgument::fourth)),
                               .fifth = word_at(record + place_of_argument(CallArgument::fifth))};
         SyncedDisk& disk = of_process();
-        long const answer = disk.do_call_(static_cast<long>(number), words);
+        long const answer = disk.do_call_(::fixy::wrapping_narrow<long>(number), words);
         if (disk.is_on_) {
             ++disk.calls_;
             // A call that changes nothing, such as an open, leaves the states of the call before it.
             if (std::exchange(disk.has_changed_, false)) disk.keep_states();
         }
-        word_at(record + kCallResult) = static_cast<std::uint64_t>(answer);
+        word_at(record + kCallResult) = ::fixy::wrapping_narrow<std::uint64_t>(answer);
         errno = before;
     }
 
@@ -750,8 +756,8 @@ private:
         std::vector<::sock_filter> filter{BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(::seccomp_data, nr))};
         std::size_t left = std::size(kTrapped);
         for (long const number : kTrapped) {
-            filter.push_back(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, static_cast<std::uint32_t>(number),
-                                      static_cast<std::uint8_t>(left), 0));
+            filter.push_back(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, ::fixy::wrapping_narrow<std::uint32_t>(number),
+                                      ::fixy::wrapping_narrow<std::uint8_t>(left), 0));
             --left;
         }
         filter.push_back(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW));
@@ -760,7 +766,8 @@ private:
         filter.push_back(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW));
         filter.push_back(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP));
         return answer_trapped_calls<answer_>()
-            && install_filter(::sock_fprog{.len = static_cast<unsigned short>(filter.size()), .filter = filter.data()});
+            && install_filter(::sock_fprog{.len = ::fixy::wrapping_narrow<unsigned short>(filter.size()),
+                                           .filter = filter.data()});
     }
 
     // --- the trees of the states ---
