@@ -33,6 +33,7 @@
 
 #include "limited_child.h"
 #include "philox_stream.h"
+#include "this_cpu.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -208,18 +209,25 @@ void take_and_give_each_span(TestRunnerCtx const& test) noexcept {
         swap_two(units);
 }
 
+// Each memory node has its own stacks of free spans, and a take looks at the ones of the node of its CPU
+// (foundation/alloc/Spans.h).  The host can move a thread to a CPU of another node at each moment, and the second round then
+// maps fresh spans.  So the case runs on one CPU.
 void span_goes_back_to_its_class(TestRunnerCtx const& test) {
-    take_and_give_each_span(test);
-    std::uint64_t const mapped = alloc::process_span_counts().fresh_maps;
-    std::uint64_t const unmapped = alloc::process_span_counts().unmaps;
-    take_and_give_each_span(test);
-    CRUCIBLE_TEST_ASSERT(test, count_live_spans() == 0 && alloc::process_span_counts().fresh_maps == mapped);
-    for (int round = 0; round < 3; ++round) {
-        Held const block = take(test, kGiB + 64, 5);
-        CRUCIBLE_TEST_ASSERT(test, raw(block.first) % kUnitBytes == 64);
-        give(test, block);
-    }
-    CRUCIBLE_TEST_ASSERT(test, count_live_spans() == 0 && alloc::process_span_counts().unmaps == unmapped + 3);
+    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+    ::fixy::thread::run_joined(bg, options_on_this_cpu(), []() noexcept {
+        TestRunnerCtx const own{::foundation::effects::testing::test()};
+        take_and_give_each_span(own);
+        std::uint64_t const mapped = alloc::process_span_counts().fresh_maps;
+        std::uint64_t const unmapped = alloc::process_span_counts().unmaps;
+        take_and_give_each_span(own);
+        CRUCIBLE_TEST_ASSERT(own, count_live_spans() == 0 && alloc::process_span_counts().fresh_maps == mapped);
+        for (int round = 0; round < 3; ++round) {
+            Held const block = take(own, kGiB + 64, 5);
+            CRUCIBLE_TEST_ASSERT(own, raw(block.first) % kUnitBytes == 64);
+            give(own, block);
+        }
+        CRUCIBLE_TEST_ASSERT(own, count_live_spans() == 0 && alloc::process_span_counts().unmaps == unmapped + 3);
+    }).expect("the host starts the thread of the case");
     pass(test, "  span_goes_back_to_its_class: PASSED\n");
 }
 
