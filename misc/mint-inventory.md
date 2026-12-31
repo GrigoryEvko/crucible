@@ -232,7 +232,7 @@ that the axis does not apply to the row.
 | `mint_reader_runtime_session` | `include/fixy/channels/SwmrSession.h` | Y | Y | Y | Y | ctx | Y | HS14: 3 |
 | `mint_recording_endpoint` | `include/fixy/channels/EndpointMint.h` | Y | Y | Y | Y | token | · | HS14: 5 |
 | `mint_stage_from_endpoints` | `include/fixy/channels/StageEndpointBridge.h` | Y | Y | Y | Y | ctx | Y | HS14: 2 |
-| `mint_substrate_session` | `include/fixy/channels/SubstrateSessionBridge.h` | Y | Y | Y | Y | ctx | Y | HS14: 21 |
+| `mint_substrate_session` | `include/fixy/channels/SubstrateSessionBridge.h` | Y | Y | Y | Y | ctx | Y | HS14: 22 |
 | `mint_swmr_stage_from_endpoint` | `include/fixy/channels/StageEndpointBridge.h` | Y | Y | Y | Y | ctx | Y | HS14: 2 |
 | `mint_writer_runtime_session` | `include/fixy/channels/SwmrSession.h` | Y | Y | Y | Y | ctx | Y | HS14: 2 |
 
@@ -251,6 +251,7 @@ that the axis does not apply to the row.
 | `mint_central_barrier` | `include/fixy/concurrent/Barrier.h` | Y | - | Y | Y | token | · | HS14: 4 |
 | `mint_chase_lev_ends` | `include/fixy/concurrent/ChaseLevDeque.h` | Y | - | Y | Y | token | · | HS14: 4 |
 | `mint_chase_lev_stealer` | `include/fixy/concurrent/ChaseLevDeque.h` | Y | - | Y | Y | token | · | HS14: 2 |
+| `mint_completion` | `include/fixy/concurrent/Completion.h` | Y | - | Y | Y | token | · | HS14: 10 |
 | `mint_count_latch` | `include/fixy/concurrent/CountLatch.h` | Y | - | Y | Y | ctx | Y | HS14: 6 |
 | `mint_fenced_fence` | `include/fixy/concurrent/AsymmetricFence.h` | Y | - | Y | Y | ctx | Y | HS14: 6 |
 | `mint_held_spsc_split(T0_2, T0_3&& ...)` | `include/fixy/concurrent/SpscEnds.h` | Y | - | Y | Y | token | · | HS14: 28 |
@@ -433,8 +434,8 @@ that the axis does not apply to the row.
 | `mint_frame_partition` | `include/foundation/core/ArenaFrame.h` | Y | - | Y | Y | token | · | HS14: 2 |
 | `mint_grain_range` | `include/foundation/core/Reduce.h` | Y | Y | Y | Y | token | · | HS14: 3 |
 | `mint_grow_text` | `include/foundation/core/Grow.h` | Y | Y | Y | · | token | · | HS14: 8 |
-| `mint_heap_array(T0_2, foundation::core::HeapCount<T0_0, T0_1>, std::type_identity_t<T0_0>&)` | `include/foundation/core/Array.h` | Y | - | Y | Y | token | · | HS14: 82 |
-| `mint_heap_array(T0_2, foundation::core::HeapCount<T0_0, T0_1>, std::type_identity_t<T0_0>&, foundation::core::TakeNote&)` | `include/foundation/core/Array.h` | Y | - | Y | Y | token | · | HS14: 82 |
+| `mint_heap_array(T0_2, foundation::core::HeapCount<T0_0, T0_1>, std::type_identity_t<T0_0>&)` | `include/foundation/core/Array.h` | Y | - | Y | Y | token | · | HS14: 83 |
+| `mint_heap_array(T0_2, foundation::core::HeapCount<T0_0, T0_1>, std::type_identity_t<T0_0>&, foundation::core::TakeNote&)` | `include/foundation/core/Array.h` | Y | - | Y | Y | token | · | HS14: 83 |
 | `mint_heap_array_copy(T0_2, const foundation::core::HeapArray<T0_0, T0_3, T0_1>&)` | `include/foundation/core/Array.h` | Y | - | Y | Y | token | · | HS14: 2 |
 | `mint_heap_array_copy(T0_2, std::type_identity_t<foundation::core::View<const T0_0, 18446744073709551615> >)` | `include/foundation/core/Array.h` | Y | - | Y | Y | token | · | HS14: 2 |
 | `mint_heap_array_with` | `include/foundation/core/Array.h` | Y | - | Y | Y | token | · | HS14: 12 |
@@ -461,7 +462,7 @@ that the axis does not apply to the row.
 | `mint_scan_grain_range` | `include/foundation/core/Reduce.h` | Y | Y | Y | Y | token | · | HS14: 4 |
 | `mint_seat` | `include/foundation/core/Seat.h` | Y | Y | Y | Y | token | · | HS14: 7 |
 | `mint_slot_map` | `include/foundation/core/SlotMap.h` | Y | - | Y | Y | token | · | HS14: 22 |
-| `mint_small_list` | `include/foundation/core/SmallList.h` | Y | Y | Y | Y | token | · | HS14: 23 |
+| `mint_small_list` | `include/foundation/core/SmallList.h` | Y | Y | Y | Y | token | · | HS14: 24 |
 | `mint_sole_writer` | `include/foundation/core/Atomic.h` | Y | - | Y | Y | token | · | HS14: 10 |
 | `mint_static_text` | `include/foundation/core/BuildText.h` | Y | Y | Y | Y | token | · | HS14: 3 |
 | `mint_static_text(const char*)` | `include/foundation/core/Text.h` | Y | Y | Y | · | token | · | HS14: 3 |
@@ -520,9 +521,9 @@ that the axis does not apply to the row.
 | `mint_permission_combine` | `include/foundation/permissions/Permission.h` | Y | Y | Y | Y | token | · | HS14: 9 |
 | `mint_permission_combine_n` | `include/foundation/permissions/Permission.h` | Y | Y | Y | Y | token | · | HS14: 10 |
 | `mint_permission_fork_inline` | `include/foundation/permissions/PermissionFork.h` | Y | Y | Y | Y | ctx | Y | HS14: 11 |
-| `mint_permission_root` | `include/foundation/permissions/Permission.h` | Y | Y | Y | Y | token | · | HS14: 446 |
+| `mint_permission_root` | `include/foundation/permissions/Permission.h` | Y | Y | Y | Y | token | · | HS14: 448 |
 | `mint_permission_share` | `include/foundation/permissions/SharedPermission.h` | Y | Y | Y | Y | token | · | HS14: 4 |
-| `mint_permission_split` | `include/foundation/permissions/Permission.h` | Y | Y | Y | Y | token | · | HS14: 99 |
+| `mint_permission_split` | `include/foundation/permissions/Permission.h` | Y | Y | Y | Y | token | · | HS14: 100 |
 | `mint_permission_split_n` | `include/foundation/permissions/Permission.h` | Y | Y | Y | Y | token | · | HS14: 16 |
 | `mint_read_loan` | `include/foundation/permissions/ReadView.h` | Y | - | Y | Y | token | · | HS14: 8 |
 | `mint_scope_permission` | `include/foundation/permissions/Permission.h` | Y | Y | Y | Y | token | · | HS14: 3 |
@@ -533,4 +534,4 @@ that the axis does not apply to the row.
 | layer | mints | ctx | token | member | ctx with no fit | under the HS14 floor |
 |---|---|---|---|---|---|---|
 | crucible (`include/crucible/`) | 90 | 51 | 29 | 10 | 0 | 0 |
-| substrate (`include/foundation/`, `include/fixy/`) | 279 | 114 | 160 | 5 | 0 | 0 |
+| substrate (`include/foundation/`, `include/fixy/`) | 280 | 114 | 161 | 5 | 0 | 0 |

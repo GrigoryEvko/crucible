@@ -3228,6 +3228,9 @@ fixy_neg_compile_test(neg_sess_branch_stop_declared_read
 fixy_neg_compile_test(neg_sess_branch_stop_holds_linear
   "use of deleted function .static void fixy::session::HandleFactory::branch"
   "the body holds a linear value by value, and the door calls it with no consume")
+fixy_neg_compile_test(neg_sess_pole_send_stop_gives_no_bool
+  "use of deleted function .static void fixy::session::HandleFactory::send\\(.*First&&, Second&&, Rest&& \\.\\.\\.\\)"
+  "or send\\(handle, ctx, value, stop\\) with a stop test, a call with no argument that gives a bool")
 fixy_neg_compile_test(neg_sess_pole_send_stop_holds_linear
   "use of deleted function .static void fixy::session::HandleFactory::send"
   "the body holds a linear value by value, and the door calls it with no consume")

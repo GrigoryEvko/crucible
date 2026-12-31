@@ -1917,11 +1917,14 @@ public:
     template <typename T, typename R, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
               typename First, typename Second, typename... Rest>
         requires(!is_keyed_step_v<Send<T, R>>) && ChannelPole<Resource>
-                 && (sizeof...(Rest) > 1 || !PoleWritesIn<Resource, std::remove_cvref_t<First>, T>)
+                 && (sizeof...(Rest) > 1 || !PoleWritesIn<Resource, std::remove_cvref_t<First>, T>
+                     || (sizeof...(Rest) == 1
+                         && (... && (StepGates<std::remove_cvref_t<Rest>> && !StepStop<std::remove_cvref_t<Rest>>))))
     static void send(SessionHandle<Send<T, R>, Resource, LoopCtx, Policy, PS>&&, First&&, Second&&, Rest&&...) = delete(
         "[Pole_Owns_Its_Transport] a session over a pole of a channel sends through the write that the pole table of "
         "its channel names (fixy/session/Admission.h).  Call send(handle, ctx, value) with a context that the write of "
-        "the table admits.  A transport of the caller would move the values of one channel in two ways.");
+        "the table admits, or send(handle, ctx, value, stop) with a stop test, a call with no argument that gives a "
+        "bool.  A transport of the caller would move the values of one channel in two ways.");
 
     // Sends a bare Permission.  The token comes from the slots of the
     // handle, so the caller gives no value.  The source of the write is the
