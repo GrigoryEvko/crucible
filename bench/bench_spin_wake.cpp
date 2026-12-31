@@ -43,6 +43,25 @@
 //   bench::run gives the percentiles of one add.  The reference is the same
 //   add with no reader.
 //
+// Burn
+//   The two prices of a wait, at gaps of 5, 20, 100 and 1000 microseconds between
+//   the start of the wait and the store that ends it.  The first price is the CPU
+//   time that the thread of the waiter uses for one round.  The clock of the thread
+//   counts only the time that the thread ran, so a sleep costs its way into the
+//   kernel and back.  Each round holds one read of that clock, whose cost has a row
+//   of its own.  The second price is the time from the store to the first
+//   instruction of the waiter, in the same rounds.  The rows are the default wait of
+//   the base, the one of a conversation, a doze for a writer that wakes nobody, and
+//   the two ends: a wait that sleeps at once and one that only spins.  A row that
+//   only spins uses the whole gap.
+//
+//   A doze is the wait of a writer with no wake, so it sleeps for short times and
+//   looks again.  These waits of the tree take it: the poll of a session step over a
+//   transport with no word for its waiter (wait_scope of fixy/session/Watch.h), and
+//   the two waits for the seal of a registration table (src/RegistrationTables.cpp).
+//   The wait of a thread while another one reports a deadlock takes it too, and that
+//   one ends with the process.
+//
 // Rate
 //   The bench prints the ticks of one second at the rate of the spin budget,
 //   and the ticks of one second of the calibration of the harness, which
@@ -60,12 +79,14 @@
 #include <fixy/os/Futex.h>
 #include <fixy/os/SpinBudget.h>
 #include <fixy/os/ThreadTasks.h>
+#include <fixy/os/Time.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Sort.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/os/SpinHint.h>
 #include <foundation/os/WaitBudget.h>
+#include <foundation/os/WaitEngine.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -82,6 +103,7 @@ namespace os = ::foundation::os;
 namespace spin = ::fixy::time;
 
 using cc::operator""_ms;
+using cc::operator""_us;
 using core::HeapArray;
 
 constexpr eff::Alloc kAlloc = eff::testing::test().alloc;
@@ -91,6 +113,19 @@ constexpr std::size_t kSamples = 20000;
 
 // The measurements of each row.
 constexpr std::size_t kRepeats = 3;
+
+// A gap of the burn rows, in microseconds, and the rounds of a row at that gap.  A long gap
+// takes fewer rounds, so no row runs longer than one second.
+struct BurnGap final {
+    std::uint32_t gap_us = 0;
+    std::uint32_t rounds = 0;
+};
+constexpr ::fixy::FixedArray<BurnGap, 4> kBurnGaps{
+    BurnGap{.gap_us = 5, .rounds = 4000}, BurnGap{.gap_us = 20, .rounds = 4000}, BurnGap{.gap_us = 100, .rounds = 4000},
+    BurnGap{.gap_us = 1000, .rounds = 1000}};
+
+// The forms of a wait at each gap.
+constexpr std::size_t kBurnForms = 5;
 
 // A budget that no round of a spin row reaches: one second.
 constexpr spin::SpinBudget kLongBudget{1000000000U};
@@ -254,6 +289,16 @@ struct FutexWait final {
     }
 };
 
+// The wait of a waiter whose writer wakes nobody: pauses first, and then short sleeps.
+struct DozeWait final {
+    [[gnu::noinline, gnu::aligned(64)]] void wait(Line const& line, Round round) const noexcept {
+        os::Doze doze{};
+        while (line.word.load_acquire() != round.raw()) {
+            static_cast<void>(doze.step());
+        }
+    }
+};
+
 // The writer of a spin row does nothing after its store.
 struct NoNotify final {
     void notify(Line const& /*line*/) const noexcept {}
@@ -406,10 +451,12 @@ struct RowMedians {
 };
 
 // The reports of the bench: kRepeats measurements of each wake row, of which
-// there are eight and one for each arm, the three notify rows, and the writer
-// rows, one with no reader and one for each arm.
+// there are eight and one for each arm, the three notify rows, the writer
+// rows, one with no reader and one for each arm, the read of the clock of a thread,
+// and the two reports of each burn row.
 constexpr std::size_t kMostArms = 8;
-using RowReports = ::fixy::FixedList<bench::Report, (8 + kMostArms) * kRepeats + 3 + 1 + kMostArms>;
+using RowReports = ::fixy::FixedList<bench::Report, (8 + kMostArms) * kRepeats + 3 + 1 + kMostArms + 1
+                                                        + 2 * kBurnForms * kBurnGaps.size()>;
 
 // Keeps the report of one measurement of a wake row.
 void keep_wake(RowReports& reports, bench::RunName const& name, HeapArray<std::uint64_t> const& ascending) noexcept {
@@ -622,6 +669,144 @@ void report_notify_rows(RowReports& reports, ::fixy::BgLoadCtx const& ctx) noexc
     bench::add_report(reports, std::move(notify));
 }
 
+// A time in nanoseconds as the nearest whole number.
+[[nodiscard]] std::uint64_t nearest_whole(double nanoseconds) noexcept {
+    return ::fixy::narrow<std::uint64_t>(nanoseconds + 0.5).expect("a time of a row is above zero and fits 64 bits");
+}
+
+// The CPU time of the calling thread in nanoseconds.
+[[nodiscard]] std::uint64_t read_thread_time_ns() noexcept {
+    auto const clock =
+        ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::ThreadCpu>(::fixy::InitLoadCtx{eff::testing::init()});
+    return clock.read(eff::testing::test().nondet).expect("the kernel reads the clock of a thread").peek();
+}
+
+// One round of a burn row: the CPU time of the waiter, and the ticks from the store of the
+// writer to the first instruction of the waiter after its wait.
+struct BurnRound final {
+    std::uint64_t cpu_ns = 0;
+    std::uint64_t wake_ticks = 0;
+};
+
+// The waiter of a burn row.  It writes each round into the rounds of the caller, which the
+// caller reads after the join.  One read of its clock ends a round and starts the next one,
+// so each round holds one read.
+template <class Form>
+struct MeasureBurn {
+    Line& line;
+    Handshake& handshake;
+    RowCores const& cores;
+    Form const& form;
+    HeapArray<BurnRound>& rounds;
+
+    void operator()() noexcept {
+        pin_to(cores.waiter);
+        rounds = core::with_mut(
+            std::move(rounds), [&line = line, &handshake = handshake, &form = form](auto each_round) noexcept {
+                std::uint32_t number = 0;
+                std::uint64_t before = read_thread_time_ns();
+                for (BurnRound& round : each_round) {
+                    ++number;
+                    handshake.ready.store_release(number);
+                    form.wait(line, Round{number});
+                    std::uint64_t const woken = read_ordered_counter();
+                    std::uint64_t const after = read_thread_time_ns();
+                    round = BurnRound{.cpu_ns = after - before,
+                                      .wake_ticks = core::saturating_sub(woken, handshake.stamp.load_acquire())};
+                    before = after;
+                }
+            });
+    }
+};
+
+// The report of one number of each round.
+template <class NumberOf>
+[[nodiscard]] bench::Report report_of_rounds(bench::RunName const& name, HeapArray<BurnRound> const& rounds,
+                                             NumberOf const& number_of) noexcept {
+    HeapArray<double> numbers = core::mint_heap_array_with<double>(
+        kAlloc, core::HeapCount<double>::expect_fits(rounds.size(), "the count of a burn row fits a layout"),
+        [&rounds, &number_of](std::size_t index) noexcept {
+            return number_of(*rounds.view().get(index).expect("the index is in the rounds"));
+        });
+    return bench::report_of_samples(name, ::fixy::ElementCount{1}, numbers);
+}
+
+// Measures one burn row: the writer stores a gap after the start of each wait.  Keeps the
+// report of the CPU time of a round and the one of the wake latency.
+template <class Form, class Notify>
+void report_burn_row(RowReports& reports, ::fixy::BgLoadCtx const& ctx, RowCores const& cores, ::fixy::TextView name,
+                     Form const& form, Notify const& after_store, BurnGap gap) noexcept {
+    eff::cap::Nondet const nondet = eff::extract_bare_from_ctx<eff::Effect::Nondet>(ctx);
+    spin::CounterTicks const gap_ticks =
+        spin::ticks_of(os::tick_rate_of_process(nondet), spin::SpinBudget{gap.gap_us * 1000U});
+    Line line{};
+    Handshake handshake{};
+    HeapArray<BurnRound> rounds = core::mint_heap_array(
+        kAlloc, core::HeapCount<BurnRound>::expect_fits(gap.rounds, "the count of a burn row fits a layout"),
+        BurnRound{});
+    MeasureBurn<Form> waiter{.line = line, .handshake = handshake, .cores = cores, .form = form, .rounds = rounds};
+    auto writer = [&line, &handshake, &cores, &after_store, gap_ticks, count = gap.rounds]() noexcept {
+        pin_to(cores.writer);
+        for (std::uint32_t number = 1; number <= count; ++number) {
+            while (handshake.ready.load_acquire() != number) {
+                CRUCIBLE_SPIN_PAUSE;
+            }
+            spin_for(gap_ticks);
+            handshake.stamp.store_release(read_ordered_counter());
+            line.word.store_release(number);
+            after_store.notify(line);
+        }
+    };
+    ::fixy::thread::run_joined_raw_probe(ctx, ::fixy::TestRunnerCtx{eff::testing::test()},
+                                         "the waiter writes the rounds of the caller on purpose",
+                                         ::fixy::thread::ThreadOptions{}, std::move(waiter), std::move(writer))
+        .expect("the two threads of a burn row start and join");
+    bench::Report burned =
+        report_of_rounds(bench::format_name("burn, {}, gap {} us", name, gap.gap_us), rounds,
+                         [](BurnRound const& round) noexcept { return static_cast<double>(round.cpu_ns); });
+    bench::Report woken = report_of_rounds(
+        bench::format_name("burn wake, {}, gap {} us", name, gap.gap_us), rounds, [](BurnRound const& round) noexcept {
+            return static_cast<double>(round.wake_ticks) * bench::Timer::ns_per_cycle();
+        });
+    bench::print(
+        "burn, {}, gap {} us  CPU time p50={} ns  p99={} ns  max={} ns  wake p50={} ns  p99={} ns  max={} ns\n", name,
+        gap.gap_us, nearest_whole(burned.pct.p50), nearest_whole(burned.pct.p99), nearest_whole(burned.pct.max),
+        nearest_whole(woken.pct.p50), nearest_whole(woken.pct.p99), nearest_whole(woken.pct.max));
+    bench::add_report(reports, std::move(burned));
+    bench::add_report(reports, std::move(woken));
+}
+
+// The cost of one read of the clock of a thread, which each round of a burn row holds.
+void report_burn_clock(RowReports& reports) noexcept {
+    HeapArray<double> costs =
+        core::mint_heap_array_with<double>(kAlloc, core::HeapCount<double>::constant<2000>(), [](std::size_t) noexcept {
+            std::uint64_t const before = read_thread_time_ns();
+            return static_cast<double>(read_thread_time_ns() - before);
+        });
+    bench::Report cost =
+        bench::report_of_samples(bench::name_of("burn, one read of the clock"), ::fixy::ElementCount{1}, costs);
+    bench::print("burn, one read of the clock p50={} ns\n", nearest_whole(cost.pct.p50));
+    bench::add_report(reports, std::move(cost));
+}
+
+// Burn: each form of a wait at each gap.
+void report_burn_rows(RowReports& reports, ::fixy::BgLoadCtx const& ctx, RowCores const& cores) noexcept {
+    cc::EventCount events{};
+    EventCountNotify const wakes{.ctx = ctx, .events = events};
+    report_burn_clock(reports);
+    for (BurnGap const gap : kBurnGaps) {
+        report_burn_row(reports, ctx, cores, "spin only",
+                        EventCountWait<cc::SpinFor<10_ms>>{.ctx = ctx, .events = events}, wakes, gap);
+        report_burn_row(reports, ctx, cores, "sleep at once",
+                        EventCountWait<cc::SpinFor<0_us>>{.ctx = ctx, .events = events}, wakes, gap);
+        report_burn_row(reports, ctx, cores, "default spin",
+                        EventCountWait<cc::DefaultSpin>{.ctx = ctx, .events = events}, wakes, gap);
+        report_burn_row(reports, ctx, cores, "conversation 50 us",
+                        EventCountWait<cc::SpinFor<50_us>>{.ctx = ctx, .events = events}, wakes, gap);
+        report_burn_row(reports, ctx, cores, "doze", DozeWait{}, NoNotify{}, gap);
+    }
+}
+
 // Rate: the ticks of one second at the rate of the budget and at the
 // calibration of the harness, and their difference in parts per million.
 void report_rate(::fixy::BgLoadCtx const& ctx) noexcept {
@@ -693,6 +878,7 @@ int main() {
         bench::add_report(reports, std::move(with_reader));
     }
     bench::add_report(reports, std::move(alone));
+    report_burn_rows(reports, ctx, row_cores);
     bench::emit_reports_json(reports.view(), bench::env_json());
     return 0;
 }
