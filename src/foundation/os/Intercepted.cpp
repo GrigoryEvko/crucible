@@ -237,15 +237,19 @@ void leave_futex(FutexCall const& call, long result) noexcept {
 // The futex hooks get words of zero, because they read none.  The pre hook of
 // futex runs the handler of each pending signal, and then it marks the
 // blocking call.  So the sanitizer does not hold a signal that comes before
-// the raw call until the end of the sleep.
+// the raw call until the end of the wait.
+void enter_waiting_call() noexcept { __sanitizer_syscall_pre_impl_futex(0, 0, 0, 0, 0, 0); }
+
+void leave_waiting_call(long result) noexcept { __sanitizer_syscall_post_impl_futex(result, 0, 0, 0, 0, 0, 0); }
+
 void enter_sleep(SleepWords const& words) noexcept {
     __sanitizer_syscall_pre_impl_clock_nanosleep(static_cast<long>(words.clock), static_cast<long>(words.flags),
                                                  static_cast<long>(words.request), static_cast<long>(words.remain));
-    __sanitizer_syscall_pre_impl_futex(0, 0, 0, 0, 0, 0);
+    enter_waiting_call();
 }
 
 void leave_sleep(SleepWords const& words, long result) noexcept {
-    __sanitizer_syscall_post_impl_futex(result, 0, 0, 0, 0, 0, 0);
+    leave_waiting_call(result);
     __sanitizer_syscall_post_impl_clock_nanosleep(result, static_cast<long>(words.clock),
                                                   static_cast<long>(words.flags), static_cast<long>(words.request),
                                                   static_cast<long>(words.remain));

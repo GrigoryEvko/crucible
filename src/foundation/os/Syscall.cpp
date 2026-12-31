@@ -549,6 +549,8 @@ constexpr long kNoCall = -1;
             return __NR_flock;
         case Syscall::getrusage:
             return __NR_getrusage;
+        case Syscall::io_uring_enter:
+            return __NR_io_uring_enter;
         default:
             return kNoCall;
     }
@@ -571,13 +573,13 @@ static_assert(each_call_has_a_number(),
               "<asm/unistd.h>");
 
 // Each call that can block has a route of a build with ThreadSanitizer: read,
-// write and wait4 go through the C library, and futex and clock_nanosleep go
-// between the hooks.  The walk reads each enumerator, so a new blocking call
+// write and wait4 go through the C library, and futex, clock_nanosleep and
+// io_uring_enter go between the hooks.  The walk reads each enumerator, so a new blocking call
 // with no route stops the build of each preset, and not only of the TSan
 // preset.
 [[nodiscard]] consteval bool has_a_route(Syscall call) noexcept {
     return call == Syscall::read || call == Syscall::write || call == Syscall::futex || call == Syscall::clock_nanosleep
-        || call == Syscall::wait4;
+        || call == Syscall::wait4 || call == Syscall::io_uring_enter;
 }
 
 [[nodiscard]] consteval bool each_blocking_call_has_a_route() noexcept {
@@ -669,6 +671,17 @@ long issue_watched_sleep(detail::SleepWords const& words) noexcept {
     detail::enter_sleep(words);
     long const result = issue(__NR_clock_nanosleep, words.clock, words.flags, words.request, words.remain, 0, 0);
     detail::leave_sleep(words, result);
+    return result;
+}
+
+// The one raw io_uring_enter, between the two marks of a call that waits.  The
+// kernel reads and writes the queues of the ring and the buffers of its
+// requests, and the sanitizer sees none of these accesses.
+long issue_watched_ring(std::uint64_t descriptor, std::uint64_t submits, std::uint64_t waits, std::uint64_t flags,
+                        std::uint64_t argument, std::uint64_t argument_bytes) noexcept {
+    detail::enter_waiting_call();
+    long const result = issue(__NR_io_uring_enter, descriptor, submits, waits, flags, argument, argument_bytes);
+    detail::leave_waiting_call(result);
     return result;
 }
 
@@ -771,8 +784,8 @@ constexpr KernelVersion kFirstRelease{3, 7, 0};
 // gives it SOCK_CLOEXEC in its type, which came in 2.6.27.  futex came
 // in 2.6.0, and the futex door uses FUTEX_WAIT_BITSET, which came in 2.6.25.
 // perf_event_open came in 2.6.31, sched_setattr and sched_getattr in 3.14,
-// renameat2 in 3.15, mlock2 in 4.4, copy_file_range in 4.5, io_uring_setup in
-// 5.1 and openat2 in 5.6.  ptrace came before 2.6.0, and the trace door of
+// renameat2 in 3.15, mlock2 in 4.4, copy_file_range in 4.5, io_uring_setup and
+// io_uring_enter in 5.1 and openat2 in 5.6.  ptrace came before 2.6.0, and the trace door of
 // fixy/os/Process.h reads each stop with PTRACE_GET_SYSCALL_INFO, which came in
 // 5.3.  pidfd_open came in 5.3.  mincore, gettid, geteuid, clock_gettime,
 // clock_nanosleep and mremap came before 2.6.0, and getcpu came in 2.6.19.
@@ -856,6 +869,7 @@ constexpr KernelVersion kFirstRelease{3, 7, 0};
             added = KernelVersion{2, 6, 39};
             break;
         case Syscall::io_uring_setup:
+        case Syscall::io_uring_enter:
             added = KernelVersion{5, 1, 0};
             break;
         case Syscall::openat2:
@@ -929,7 +943,7 @@ constexpr KernelVersion kFirstRelease{3, 7, 0};
 // True when the call is a feature that the caller of a door chooses (the
 // feature calls of foundation/os/KernelFloor.h): renameat2 gives the commit
 // that refuses an existing target, copy_file_range the copy between two
-// files, io_uring_setup the ring of io_uring, sched_setattr and sched_getattr
+// files, io_uring_setup and io_uring_enter the ring of io_uring, sched_setattr and sched_getattr
 // the scheduling attributes, mlock2 the lock of a page when it faults in,
 // perf_event_open a perf event, bpf a BPF object, and membarrier the heavy
 // side of an asymmetric fence, whose caller takes a fenced light side when
@@ -937,8 +951,9 @@ constexpr KernelVersion kFirstRelease{3, 7, 0};
 // kernel to its caller.
 [[nodiscard]] constexpr bool is_feature_call(Syscall call) noexcept {
     return call == Syscall::renameat2 || call == Syscall::copy_file_range || call == Syscall::io_uring_setup
-        || call == Syscall::sched_setattr || call == Syscall::sched_getattr || call == Syscall::mlock2
-        || call == Syscall::perf_event_open || call == Syscall::bpf || call == Syscall::membarrier;
+        || call == Syscall::io_uring_enter || call == Syscall::sched_setattr || call == Syscall::sched_getattr
+        || call == Syscall::mlock2 || call == Syscall::perf_event_open || call == Syscall::bpf
+        || call == Syscall::membarrier;
 }
 
 // True when the door of the call falls back to other calls on an older
@@ -1275,6 +1290,9 @@ long detail::PrimitiveDoor::issue_(Syscall call, Word first, Word second, Word t
     }
     if (call == Syscall::clock_nanosleep) {
         return issue_watched_sleep(detail::SleepWords{first.bits(), second.bits(), third.bits(), fourth.bits()});
+    }
+    if (call == Syscall::io_uring_enter) {
+        return issue_watched_ring(first.bits(), second.bits(), third.bits(), fourth.bits(), fifth.bits(), sixth.bits());
     }
     if (call == Syscall::read) {
         return detail::read_intercepted(first.bits(), second.bits(), third.bits());

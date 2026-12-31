@@ -240,6 +240,10 @@ enum class SyscallId : std::uint16_t {
     // The page faults of the process, which read_page_faults of
     // fixy/os/ProcessUsage.h reads.
     getrusage = 92,
+
+    // The submit of the requests of a ring of io_uring and the wait for their
+    // ends, of fixy/os/Io.h.
+    io_uring_enter = 93,
 };
 
 }  // namespace fixy::atom::syscall
@@ -297,9 +301,10 @@ inline constexpr SyscallFamilyRow syscall_family_table[] = {
     {sc::SyscallId::pwrite, sc::SyscallFamily::FileMutation},
     {sc::SyscallId::fsync, sc::SyscallFamily::FileMutation},
     {sc::SyscallId::fdatasync, sc::SyscallFamily::FileMutation},
-    // A ring of io_uring is a descriptor, and a transfer moves the bytes of a
-    // file, so the three calls are calls of the file surface.
+    // A ring of io_uring is a descriptor, and its requests and a transfer move
+    // the bytes of a file, so the four calls are calls of the file surface.
     {sc::SyscallId::io_uring_setup, sc::SyscallFamily::FileMutation},
+    {sc::SyscallId::io_uring_enter, sc::SyscallFamily::FileMutation},
     {sc::SyscallId::sendfile, sc::SyscallFamily::FileMutation},
     {sc::SyscallId::copy_file_range, sc::SyscallFamily::FileMutation},
     // The control call of a descriptor configures the file or the device
@@ -491,15 +496,16 @@ inline constexpr SyscallEffectsRow syscall_family_effects_table[] = {
 // connection.  Each one lifts Nondet.  The other calls of a family give the
 // same result for the same inputs.
 inline constexpr sc::SyscallId syscall_nondet_calls[] = {
-    sc::SyscallId::clock_gettime, sc::SyscallId::gettimeofday,
-    sc::SyscallId::getcpu_vdso,   sc::SyscallId::futex,
-    sc::SyscallId::poll,          sc::SyscallId::epoll_wait,
-    sc::SyscallId::nanosleep,     sc::SyscallId::clock_nanosleep,
-    sc::SyscallId::recvmsg,       sc::SyscallId::getpid,
-    sc::SyscallId::gettid,        sc::SyscallId::sysinfo,
-    sc::SyscallId::pidfd_open,    sc::SyscallId::move_pages,
-    sc::SyscallId::get_mempolicy, sc::SyscallId::getsockopt,
-    sc::SyscallId::recvfrom,      sc::SyscallId::getrusage,
+    sc::SyscallId::clock_gettime,  sc::SyscallId::gettimeofday,
+    sc::SyscallId::getcpu_vdso,    sc::SyscallId::futex,
+    sc::SyscallId::poll,           sc::SyscallId::epoll_wait,
+    sc::SyscallId::nanosleep,      sc::SyscallId::clock_nanosleep,
+    sc::SyscallId::recvmsg,        sc::SyscallId::getpid,
+    sc::SyscallId::gettid,         sc::SyscallId::sysinfo,
+    sc::SyscallId::pidfd_open,     sc::SyscallId::move_pages,
+    sc::SyscallId::get_mempolicy,  sc::SyscallId::getsockopt,
+    sc::SyscallId::recvfrom,       sc::SyscallId::getrusage,
+    sc::SyscallId::io_uring_enter,
 };
 
 // True when the call lifts Nondet.  Complexity: linear in the list.
@@ -674,7 +680,8 @@ using syscall_call_atom_roster = Pack<
     syscall::per<sc::SyscallId::dup3>, syscall::per<sc::SyscallId::close_range>, syscall::per<sc::SyscallId::getrlimit>,
     syscall::per<sc::SyscallId::fstatfs>, syscall::per<sc::SyscallId::membarrier>,
     syscall::per<sc::SyscallId::process_madvise>, syscall::per<sc::SyscallId::fchown>,
-    syscall::per<sc::SyscallId::fchmod>, syscall::per<sc::SyscallId::flock>, syscall::per<sc::SyscallId::getrusage>>;
+    syscall::per<sc::SyscallId::fchmod>, syscall::per<sc::SyscallId::flock>, syscall::per<sc::SyscallId::getrusage>,
+    syscall::per<sc::SyscallId::io_uring_enter>>;
 
 // Every family, in the order of the chain.  The check file holds this
 // list to the enumerators of SyscallFamily in the same way.

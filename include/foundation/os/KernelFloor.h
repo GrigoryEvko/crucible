@@ -15,7 +15,7 @@
 //   A feature call is a call that the caller of a door chooses, and that no
 //   other door needs: renameat2 for the commit that refuses an existing
 //   target, copy_file_range for the copy between two files, io_uring_setup
-//   for the ring of io_uring, sched_setattr and sched_getattr for the
+//   and io_uring_enter for the ring of io_uring, sched_setattr and sched_getattr for the
 //   scheduling attributes of fixy/os/Sched.h, mlock2 for the lock of a page
 //   when it faults in (fixy/os/Pages.h), perf_event_open for a perf
 //   event of fixy/os/PerfEvent.h, bpf for a BPF object of fixy/os/Bpf.h,

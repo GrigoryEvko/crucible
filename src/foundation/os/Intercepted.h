@@ -137,6 +137,15 @@ void enter_futex(FutexCall const& call) noexcept;
 // that ended with no error sees the writes that a wake on the word published.
 void leave_futex(FutexCall const& call, long result) noexcept;
 
+// Tells ThreadSanitizer that the thread is in a blocking call until
+// leave_waiting_call, so a handler of a signal runs at once.  It is for a raw
+// call that can wait and that has no hook which marks the wait.
+void enter_waiting_call() noexcept;
+
+// Tells ThreadSanitizer that the thread is out of the blocking call, with the
+// word RESULT of the kernel.
+void leave_waiting_call(long result) noexcept;
+
 // One raw clock_nanosleep: the clock, the flags, the address of the requested
 // time and the address of the time that remains.
 struct SleepWords {

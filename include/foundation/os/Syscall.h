@@ -46,7 +46,7 @@
 //   or inside a call that it knows to block.  A raw call that can block
 //   (can_block) is out of its sight, and no handler of a signal then runs
 //   while the call waits.  So in a build with ThreadSanitizer, the primitive
-//   tells the sanitizer of each such call, in one of two forms:
+//   tells the sanitizer of each such call, in one of these forms:
 //     - read, write and wait4 go to the function of the C library in
 //       src/foundation/os/Intercepted.cpp, which the sanitizer intercepts
 //       and marks as a blocking call
@@ -63,6 +63,8 @@
 //       call, and its two hooks read no word.  So the sleep goes between the
 //       blocking marks of the futex hooks, inside the hooks of
 //       clock_nanosleep.
+//     - io_uring_enter stays raw, between the same blocking marks.  The
+//       sanitizer has no hook for it.
 //   The sanitizer keeps a shadow of each address that a thread reads or
 //   writes, and a raw unmap that it does not see leaves the shadow of the
 //   range for the next map of the same range.  Only its interceptors of mmap
@@ -254,12 +256,16 @@ enum class Syscall : std::uint8_t {
     // The counts of the page faults of the process, which read_page_faults of
     // fixy/os/ProcessUsage.h reads.
     getrusage,
+    // The submit of the queued requests of a ring of io_uring and the wait for
+    // the end of a request, which the ring door of fixy/os/Io.h makes in one
+    // call.
+    io_uring_enter,
 };
 
 // True when the call can wait for a long time: for another thread or process
 // with no bound, for example a read of an empty pipe, a write to a full one,
-// a futex wait or a wait4 for a child, or to a deadline, as clock_nanosleep
-// does.  In a build
+// a futex wait or a wait4 for a child, for a device, as io_uring_enter does, or
+// to a deadline, as clock_nanosleep does.  In a build
 // with ThreadSanitizer, the primitive tells the sanitizer of such a call (the
 // sanitizers).  A clock_gettime does not wait.  An ioctl waits only for a
 // request that waits, and the doors of fixy/os/Fd.h and fixy/os/Socket.h send
@@ -268,7 +274,7 @@ enum class Syscall : std::uint8_t {
 // so none of them waits.
 [[nodiscard]] constexpr bool can_block(Syscall call) noexcept {
     return call == Syscall::read || call == Syscall::write || call == Syscall::futex || call == Syscall::clock_nanosleep
-        || call == Syscall::wait4;
+        || call == Syscall::wait4 || call == Syscall::io_uring_enter;
 }
 
 // One argument word of a system call: an integer, or the address of memory
