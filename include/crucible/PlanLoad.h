@@ -68,8 +68,7 @@ struct PlanFit {
 // gives the fault.  The proof counts in units of PoolAllocator::ALIGNMENT bytes.  So a slot
 // at an offset that is no multiple of it counts from the multiple below, and a slot
 // that ends past the largest pool is a fault too.  The pool allocator serves
-// neither of the two.  Complexity: O(slots * ops / 64), and one vector step for a short
-// life.
+// neither of the two.  Complexity: O(slots * log(ops)), and one vector step for a short life.
 [[nodiscard]] ::fixy::Result<::fixy::Unit, PlanFault> check_plan_lives(::foundation::effects::Alloc alloc,
                                                                        ::fixy::View<TensorSlot const> slots) noexcept;
 

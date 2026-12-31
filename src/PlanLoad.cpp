@@ -46,15 +46,18 @@ struct UnitRange {
 }  // namespace
 
 OpTops::OpTops(::foundation::effects::Alloc alloc, uint32_t num_ops) noexcept {
-    const uint32_t blocks = ::fixy::div_ceil(num_ops, kBlockOps);
+    const uint32_t blocks = ::fixy::div_ceil(num_ops, kFanOut);
+    first_group_row_ = ::fixy::div_ceil(blocks, kLaneCount);
+    const uint32_t group_rows = blocks > kFanOut ? ::fixy::div_ceil(blocks, kFanOut * kLaneCount) : 0;
     blocks_ = ::fixy::mint_heap_array(alloc, ::fixy::HeapCount<OpBlock>::of_width(blocks), OpBlock{});
-    ranges_ = ::fixy::mint_heap_array(alloc, ::fixy::HeapCount<BlockRange>::of_width(blocks), BlockRange{});
+    nodes_ =
+        ::fixy::mint_heap_array(alloc, ::fixy::HeapCount<NodeRow>::of_width(first_group_row_ + group_rows), NodeRow{});
 }
 
 void OpTops::clear() noexcept {
     blocks_ = ::fixy::with_mut(std::move(blocks_), [](auto run) noexcept { ::fixy::fill(std::move(run), OpBlock{}); });
-    ranges_ =
-        ::fixy::with_mut(std::move(ranges_), [](auto run) noexcept { ::fixy::fill(std::move(run), BlockRange{}); });
+    nodes_ = ::fixy::with_mut(std::move(nodes_), [](auto run) noexcept { ::fixy::fill(std::move(run), NodeRow{}); });
+    has_groups_ = false;
 }
 
 SlotIds ids_of_pool_slots(::foundation::effects::Alloc alloc, ::fixy::View<TensorSlot const> slots) noexcept {
