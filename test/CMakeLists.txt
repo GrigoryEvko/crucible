@@ -971,6 +971,9 @@ crucible_test(test_vessel_session_steps)
 # The positions of the tensors of a call by their storage, against a search
 # through each tensor, on random calls with shared storages.
 crucible_test(test_vessel_storage_positions)
+# The copy of a region that a replay reads, against the region: each record and
+# scalar of each kind of op, and the bytes of the copy.
+crucible_test(test_vessel_copied_region)
 # The bits of the packed words of the record path: the generation of a
 # storage, the words of a recipe and of a numerics policy, the word of a
 # tensor, the placement word of the overflow digest, the header of the guard
