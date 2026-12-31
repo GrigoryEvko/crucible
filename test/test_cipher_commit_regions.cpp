@@ -1,7 +1,9 @@
 // Tests of the commit of many regions in one call (Cipher::commit_regions).
 //
 //   test_same_store                One call gives the store that a store() and a record_event() of each region
-//                                  give: the same log, the same HEAD and an object for each region.
+//                                  give: the same commits, the same HEAD and an object for each region.  Its log
+//                                  has one record.
+//   test_record_of_one_region      A call of one region writes the bytes that a record_event() writes.
 //   test_more_than_one_group       A call of 70 regions, which is more than one group.
 //   test_objects_that_are_there    A sound object stays, a damaged one gets its image back, and a region that
 //                                  stands two times in the call gets two commits.
@@ -127,9 +129,30 @@ void test_same_store(fs::TemporaryDirectory const& scratch) {
     }
     const fs::DirectoryHandle first = open_directory(scratch, "one_by_one");
     const fs::DirectoryHandle second = open_directory(scratch, "together");
-    CRUCIBLE_TEST_ASSERT(kTest, has_same_file(first, second, "log") && has_same_file(first, second, "HEAD"));
+    // The one record of the call has a newline between two lines, and eight frames less.
+    CRUCIBLE_TEST_ASSERT(kTest, has_same_file(first, second, "HEAD"));
+    CRUCIBLE_TEST_ASSERT(kTest, read_bytes(first, "log").size()
+                                    == read_bytes(second, "log").size() + 8 * (fs::kFrameOverheadBytes - 1));
     CRUCIBLE_TEST_ASSERT(kTest, holds_commits(scratch, "one_by_one", commits.view()));
     CRUCIBLE_TEST_ASSERT(kTest, holds_commits(scratch, "together", commits.view()));
+}
+
+// The record of one region has the same bytes from each of the two ways.
+void test_record_of_one_region(fs::TemporaryDirectory const& scratch) {
+    RegionArena arena = make_region_arena();
+    const RegionCommits commits = make_commits(arena, 1, 50);
+    const Cipher::RegionCommit one = *commits.get(0).expect("the one commit");
+    {
+        Cipher by_event = open_store(scratch, "by_event");
+        const auto view = by_event.mint_open_view(kTest);
+        const auto object = by_event.store(kTest, view, one.payload).expect("the store takes a region");
+        CRUCIBLE_TEST_ASSERT(kTest, by_event.record_event(kTest, view, object, one.step_id).is_ok());
+        Cipher by_call = open_store(scratch, "by_call");
+        CRUCIBLE_TEST_ASSERT(kTest, commit_all(by_call, commits).is_ok());
+    }
+    const fs::DirectoryHandle first = open_directory(scratch, "by_event");
+    const fs::DirectoryHandle second = open_directory(scratch, "by_call");
+    CRUCIBLE_TEST_ASSERT(kTest, has_same_file(first, second, "log") && has_same_file(first, second, "HEAD"));
 }
 
 void test_more_than_one_group(fs::TemporaryDirectory const& scratch) {
@@ -307,6 +330,7 @@ int main() {
     }
     const fs::TemporaryDirectory scratch = std::move(made).expect("the scratch directory is made");
     test_same_store(scratch);
+    test_record_of_one_region(scratch);
     test_more_than_one_group(scratch);
     test_objects_that_are_there(scratch);
     test_stop_at_a_region(scratch);

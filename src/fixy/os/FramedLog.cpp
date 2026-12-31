@@ -171,28 +171,37 @@ core::Result<bool, Errno> FramedLogDoor::is_above_(FrameSource source, core::Byt
     return is_zero_from_(source, FileOffset{bound}, size).map([](bool is_zero) noexcept { return !is_zero; });
 }
 
-core::Result<FrameScan, DurableFault> FramedLogDoor::read_header_(FrameSource source, FileOffset size) noexcept {
-    // What the first bytes of the file tell.
-    struct FirstLook {
-        bool is_prefix = false;
-        bool is_later_version = false;
-    };
-    std::size_t const wanted = core::min(core::saturating_narrow<std::size_t>(size.raw()), kFramedLogHeaderBytes);
-    auto const look_at = [wanted](core::View<std::byte const> held) noexcept {
+core::Result<core::Option<FramedLogVersion>, Errno> FramedLogDoor::read_version_(FrameSource source) noexcept {
+    constexpr std::size_t kMagicBytes = kFramedLogMagic.size();
+    constexpr std::size_t kVersionEnd = kMagicBytes + 4;
+    CRUCIBLE_TRY(size, source.size());
+    if (size.raw() < std::int64_t{kVersionEnd}) return core::Option<FramedLogVersion>{core::none};
+    auto const look_at = [](core::View<std::byte const> held) noexcept -> core::Option<FramedLogVersion> {
         auto const header = framed_log_header_();
-        std::size_t const magic_bytes = kFramedLogMagic.size();
-        bool const has_magic = wanted == kFramedLogHeaderBytes
-                            && core::equal(held.window(0, magic_bytes).expect("the header holds its magic"),
-                                           header.view().window(0, magic_bytes).expect("the header holds its magic"));
-        return FirstLook{
-            .is_prefix = core::equal(held, header.view().window(0, wanted).expect("the header holds the prefix")),
-            .is_later_version = has_magic && load_le_(held, magic_bytes, 4) > kFramedLogVersion,
-        };
+        bool const has_magic = core::equal(held.window(0, kMagicBytes).expect("the header holds its magic"),
+                                           header.view().window(0, kMagicBytes).expect("the header holds its magic"));
+        std::uint32_t const version = core::wrapping_narrow<std::uint32_t>(load_le_(held, kMagicBytes, 4));
+        if (!has_magic || version == 0) return core::none;
+        return core::some(FramedLogVersion{version});
     };
-    CRUCIBLE_TRY(look, read_with_<kFramedLogHeaderBytes>(source, FileOffset{0}, wanted, look_at).map_err(open_fault_));
-    if (look.is_prefix && wanted == kFramedLogHeaderBytes) return FrameScan{.whole_end = kHeaderEnd};
-    if (look.is_later_version) return core::err(DurableFault{DurableStep::format, Errno::eopnotsupp, FileOffset{0}});
-    if (!look.is_prefix) {
+    return read_with_<kVersionEnd>(source, FileOffset{0}, kVersionEnd, look_at);
+}
+
+core::Result<FrameScan, DurableFault> FramedLogDoor::read_header_(FrameSource source, FileOffset size) noexcept {
+    std::size_t const wanted = core::min(core::saturating_narrow<std::size_t>(size.raw()), kFramedLogHeaderBytes);
+    auto const is_prefix_of_header = [wanted](core::View<std::byte const> held) noexcept {
+        auto const header = framed_log_header_();
+        return core::equal(held, header.view().window(0, wanted).expect("the header holds the prefix"));
+    };
+    CRUCIBLE_TRY(
+        is_prefix,
+        read_with_<kFramedLogHeaderBytes>(source, FileOffset{0}, wanted, is_prefix_of_header).map_err(open_fault_));
+    if (is_prefix && wanted == kFramedLogHeaderBytes) return FrameScan{.whole_end = kHeaderEnd};
+    if (!is_prefix) {
+        CRUCIBLE_TRY(version, read_version_(source).map_err(open_fault_));
+        if (version.is_some_and([](FramedLogVersion found) noexcept { return found != kFramedLogVersion; })) {
+            return core::err(DurableFault{DurableStep::format, Errno::eopnotsupp, FileOffset{0}});
+        }
         // A stop in the append of the header can leave a file of zeros.
         CRUCIBLE_TRY(is_zero, is_zero_from_(source, FileOffset{0}, size).map_err(open_fault_));
         if (!is_zero) return core::err(DurableFault{DurableStep::format, Errno::ebadmsg, FileOffset{0}});

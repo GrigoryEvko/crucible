@@ -3773,11 +3773,11 @@ concept DurableWritable = std::is_same_v<State, durable_state::Open> || std::is_
 // the cut of a log, and poisoned is the refusal of the file of a log that a
 // failed sync of the process poisoned (the durable log).  format, corrupt,
 // frame_size and log_size are the refusals of a framed log (the framed log).
-// format gives ebadmsg for a file of another form, and eopnotsupp for a log of a
-// later version.  log_size is the refusal of a read past damage for a log above
-// the bound of its caller, and of an append that would take a log past it.  keep gives
-// eopnotsupp: the file system has neither a rename that keeps an entry nor hard links, so
-// no keep commit passes on it.
+// format gives ebadmsg for a file of another form, and eopnotsupp for a log of an
+// earlier or a later version (framed_log_version_at).  log_size is the refusal of a read
+// past damage for a log above the bound of its caller, and of an append that would take a
+// log past it.  keep gives eopnotsupp: the file system has neither a rename that keeps an
+// entry nor hard links, so no keep commit passes on it.
 enum class DurableStep : std::uint8_t {
     open,
     owner,
@@ -4966,9 +4966,16 @@ check_durable_log_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::cor
 //   the end of each record and finds a torn or a damaged one.  Each word is
 //   little-endian:
 //
-//     header, 16 bytes   the magic "FIXYFLG1", the u32 version 1, the u32 zero
+//     header, 16 bytes   the magic "FIXYFLG1", the u32 version 2, the u32 zero
 //     frame              the u32 length L of the payload, the L bytes of the
 //                        payload, the u32 L again, and the u64 checksum
+//
+//   The version covers the frames and also the payloads that the Cipher puts
+//   into them, so the one number tells a reader if it knows each byte of the
+//   file.  In the version 2, a frame of the log of the commits has a line for each
+//   commit of a group.  In the version 1, it has one commit.  A reader takes the
+//   version kFramedLogVersion alone.  It refuses a file of an earlier or a later
+//   version with the step format and eopnotsupp, and it gives no payload of it.
 //
 //   The checksum is word 0 of the keyed BLAKE3 hash of
 //   foundation/core/KeyedHash.h over the u64 offset of the frame in the
@@ -5030,10 +5037,15 @@ inline constexpr std::size_t kFramedLogHeaderBytes = 16;
 // checksum.
 inline constexpr std::size_t kFrameOverheadBytes = 16;
 
-// The largest payload of a frame.  The largest record of the Cipher is a
-// record of the index of a session, at most 79 bytes, and a record of its log
-// is at most 58 bytes.  So the limit leaves a margin of 51 times the largest
-// record.
+// The version of the form of a framed log.
+enum class FramedLogVersion : std::uint32_t {
+};
+
+// The version that each writer writes and that each reader takes.
+inline constexpr FramedLogVersion kFramedLogVersion{2};
+
+// The largest payload of a frame.  The largest record of the Cipher is the
+// record of a group of 64 commits, at most 3,775 bytes.
 inline constexpr std::size_t kMaxFramePayload = 4096;
 
 // The largest frame.
@@ -5184,9 +5196,6 @@ inline constexpr ::foundation::core::TextView kFrameChecksumKeyText{"fixy::fs fr
 // The magic of the header of a framed log.
 inline constexpr ::foundation::core::TextView kFramedLogMagic{"FIXYFLG1"};
 
-// The version of the form of a framed log.
-inline constexpr std::uint32_t kFramedLogVersion = 1;
-
 // The key of the checksum of a frame: the characters of kFrameChecksumKeyText.
 [[nodiscard]] consteval ::foundation::core::KeyedHashKeyBytes frame_checksum_key_() noexcept {
     auto const bytes = ::foundation::core::build_fixed_array<std::byte, 32>([](auto run) noexcept {
@@ -5260,7 +5269,7 @@ template <FramePayload Payload>
             *cursor = ::foundation::core::bit_cast<std::byte>(letter);
             ++cursor;
         }
-        put_le_(cursor, kFramedLogVersion, 4);
+        put_le_(cursor, std::to_underlying(kFramedLogVersion), 4);
         put_le_(cursor, 0, 4);
     });
 }
@@ -5464,6 +5473,17 @@ public:
                     });
                 },
                 [](Errno error) noexcept -> Read { return core::err(DurableFault{DurableStep::open, error}); });
+    }
+
+    // The version in the header of the file at name under dir, or no value for a
+    // file with no magic of a framed log.
+    template <class Ctx, ::fixy::os::RightSet Rights>
+    [[nodiscard]] static ::foundation::core::Result<::foundation::core::Option<FramedLogVersion>, DurableFault>
+    read_version_of_(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText name) noexcept {
+        CRUCIBLE_TRY(opened, mint_file_at<read_only>(ctx, dir, name).map_err(open_fault_));
+        FileOf<read_only> const reader = std::move(opened).consume();
+        CRUCIBLE_TRY(source, frame_source_(ctx, reader).map_err(open_fault_));
+        return read_version_(source).map_err(open_fault_);
     }
 
     // Reads each whole frame of the file at name under dir, before and behind
@@ -5845,6 +5865,12 @@ private:
     [[nodiscard]] static ::foundation::core::Result<FileOffset, ::foundation::os::Errno>
     used_end_(FrameSource source, FileOffset from, FileOffset size) noexcept;
 
+    // The version in the header of the file of source, or no value for a file with
+    // no magic and for the version zero, which is a damaged header.
+    [[nodiscard]] static ::foundation::core::Result<::foundation::core::Option<FramedLogVersion>,
+                                                    ::foundation::os::Errno>
+    read_version_(FrameSource source) noexcept;
+
     // The state of the header of the file of source, of size bytes: the end
     // of the header, or no value for a file that needs its header, or the
     // fault of the step format.
@@ -5902,7 +5928,7 @@ private:
     // Gives the payload of each whole frame of the file of source to visit, in
     // order, and goes on behind each damage at the next whole frame.  A file
     // with another header and with no whole frame gives the step format, and a
-    // log of a later version gives it too.
+    // log of another version gives it too.
     //
     // The walk has one limit.  A payload can hold the bytes of a frame of
     // another framed log.  When that frame stood in its log at the offset at
@@ -6090,15 +6116,26 @@ template <::fixy::os::RightSet Rights, eff::IsCtx Ctx, class Visit>
 void read_frames_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText name,
                     Visit&& visit) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
+// The version in the header of the framed log name under dir, or no value for a file
+// that is no framed log (the framed log).  A caller whose read of a log gave the step
+// format with eopnotsupp takes it for its report, beside kFramedLogVersion.
+template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
+    requires CtxFitsFileMintAt<Ctx, Rights, read_only>
+          && CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::fstat, ::fixy::atom::syscall::SyscallId::pread>
+[[nodiscard]] inline ::foundation::core::Result<::foundation::core::Option<FramedLogVersion>, DurableFault>
+framed_log_version_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText name) noexcept {
+    return detail::FramedLogDoor::read_version_of_(ctx, dir, name);
+}
+
 // Reads the framed log name under dir as read_frames_at does, and goes on behind
 // each damage at the next whole frame (the framed log).  The checksum of a frame
 // holds its offset, so a whole frame behind a damage is a frame that an append
 // put there.  The result holds the count of the damaged bytes, and a caller that
 // takes the payloads as the whole log reads that count first.  A damaged header
 // is a damage at the offset zero.  A file with another header and with no whole
-// frame is no framed log, and it gives the step format with ebadmsg.  A log of a
-// later version gives that step with eopnotsupp, also before whole frames,
-// because its header is no damage.
+// frame is no framed log, and it gives the step format with ebadmsg.  A log of an
+// earlier or a later version gives that step with eopnotsupp, also before whole
+// frames, because its header is no damage.
 //
 // most bounds the bytes of the frames, because the search behind a damage reads
 // each byte of a file of each size.  The header and the zeros at the end of the

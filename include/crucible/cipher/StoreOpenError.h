@@ -27,10 +27,15 @@ enum class StoreOpenError : std::uint8_t {
     log_unreadable,
     // The log of the commits has no header of the framed log of
     // fixy/os/Fs.h and holds no whole record: a store that predates the
-    // framed form of the log, or a file of another kind at its name.  A
-    // log with a header of a later version is no damaged log, and it gives
-    // this reason too.  The open changes no byte.
+    // framed form of the log, or a file of another kind at its name.  The open
+    // changes no byte.
     log_not_framed,
+    // The log of the commits has the version of an earlier or a later build
+    // (kFramedLogVersion of fixy/os/Fs.h), so this build reads no record of it.
+    // The open reports the two versions on the standard error, log_version() of
+    // the refusal gives the one of the log, and no byte changes.  No door reads
+    // such a store: give the store a new root.
+    log_of_another_version,
     // A record of the log of the commits fails a check, and no stop of
     // the host in its append can leave the bytes from it to the end of
     // the log.  A damaged header before a whole record is such a damage

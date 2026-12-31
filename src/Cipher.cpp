@@ -134,7 +134,8 @@ private:
 // Durable append for the files that only grow: the log of the commits and
 // the index of a session.  Each record is one frame of the framed log of
 // fixy/os/Fs.h, whose payload is the text of the record.  The record of the
-// log is at most 58 bytes, and a record of the index at most 79 bytes.
+// log has a line of at most 58 bytes for each commit of a group, and a record
+// of the index has at most 79 bytes.
 //
 // The framed log holds the steps.  Its mint syncs dir before it writes the
 // header of a new file, so the entry of the file is durable before its first
@@ -194,6 +195,11 @@ append_entry_at_(Ctx const& ctx, ::fixy::fs::DirectoryHandle const& dir, EntryNa
 // frame, or a header that is no header of a framed log.
 [[nodiscard]] bool is_damaged_(::fixy::fs::DurableFault const& fault) noexcept {
     return fault.step == ::fixy::fs::DurableStep::corrupt || fault.step == ::fixy::fs::DurableStep::format;
+}
+
+// True when fault is the refusal of a framed log of an earlier or a later version.
+[[nodiscard]] bool is_of_another_version_(::fixy::fs::DurableFault const& fault) noexcept {
+    return fault.step == ::fixy::fs::DurableStep::format && fault.error == ::foundation::os::Errno::eopnotsupp;
 }
 
 // What a read past the damage of a framed log found, or no byte and no damage
@@ -357,17 +363,54 @@ struct CommaSplit {
     return ::foundation::core::parse_hex<std::uint64_t>(field).ok();
 }
 
-// One line of the head log, the payload of one frame:
-// "<step>,<16 hexadecimal digits>,<order>".
+// The most regions of one group of a commit of many regions.  Each of them has an entry in
+// the ring of the group, and a line in the frame of the group.
+constexpr std::size_t kGroupRegions = 64;
+
+// One line of the head log: "<step>,<16 hexadecimal digits>,<order>".  The payload of a frame
+// is the line of one commit, or the lines of a group of commits with a newline between two of
+// them.
 struct LogLine {
     std::uint64_t step = 0;
     std::uint64_t hash = 0;
     std::uint64_t order = 0;
 };
 
-// The bytes of the smallest frame of a commit: a step of one digit, a comma, the
-// hash, a comma, and an order of one digit.
-constexpr std::size_t kSmallestRecordBytes = ::fixy::fs::kFrameOverheadBytes + 1 + 1 + 16 + 1 + 1;
+// The bytes of the longest line with its newline: 20 digits of a step, a comma, the hash, a
+// comma, and 20 digits of an order.  One frame holds the lines of a group.
+constexpr std::size_t kLineBytes = 20 + 1 + 16 + 1 + 20 + 1;
+static_assert(kGroupRegions * kLineBytes <= ::fixy::fs::kMaxFramePayload);
+
+// The most commits that bytes of whole frames hold, and at least one for a part of a frame.
+// The shortest line has a step of one digit, a comma, the hash, a comma, an order of one digit
+// and a newline, which the last line of a frame does not have.  Each frame has the same bytes
+// beside its lines, so the frames with the most lines hold the most commits.
+[[nodiscard]] constexpr std::uint64_t most_commits_in_(std::size_t bytes) noexcept {
+    constexpr std::size_t kShortestLine = 1 + 1 + 16 + 1 + 1 + 1;
+    constexpr std::size_t kBesideLines = ::fixy::fs::kFrameOverheadBytes - 1;
+    constexpr std::size_t kFullFrame = kBesideLines + kGroupRegions * kShortestLine;
+    const std::size_t rest = bytes % kFullFrame;
+    const std::size_t in_rest = rest > kBesideLines ? (rest - kBesideLines) / kShortestLine : 0;
+    return bytes / kFullFrame * kGroupRegions + (rest == 0 ? 0 : ::fixy::max(std::size_t{1}, in_rest));
+}
+
+// Gives each line of the payload of a frame of the log to take, in order.  take gives
+// Visit::stop to end the walk.  A frame has at most kGroupRegions lines, so the text after the
+// line before the last one goes to take as one line, which then does not parse.  Complexity:
+// linear in the payload.
+template <class Take>
+[[nodiscard]] ::foundation::os::Visit for_each_log_line_(::fixy::View<std::byte const> payload,
+                                                         Take const& take) noexcept {
+    ::fixy::TextView rest = record_text_(payload);
+    for (std::size_t line = 1;; ++line) {
+        const std::size_t end = line == kGroupRegions ? rest.size() : ::fixy::find(rest, '\n').value_or(rest.size());
+        if (take(rest.window(0, end).value_or(::fixy::TextView{})) == ::foundation::os::Visit::stop) {
+            return ::foundation::os::Visit::stop;
+        }
+        if (end == rest.size()) return ::foundation::os::Visit::proceed;
+        rest = rest.window(end + 1, rest.size() - end - 1).value_or(::fixy::TextView{});
+    }
+}
 
 // The start of the second name of a damaged log (log_aside_name of fixy/os/Fs.h), and
 // the most entries of a root that an open lists.
@@ -590,10 +633,6 @@ StoreResult Cipher::store_(FileCtx const& file_ctx, OpenView const&, ContentAddr
 }
 
 namespace {
-
-// The most regions of one group of a commit of many regions.  Each of them has an entry in
-// the ring of the group.
-constexpr std::size_t kGroupRegions = 64;
 
 // The most bytes of the images of a group with more than one image.
 constexpr std::size_t kGroupImageBytes = std::size_t{64} << 20;
@@ -1525,66 +1564,70 @@ bool Cipher::write_head_(FileCtx const& file_ctx) {
 }
 
 Cipher::AppendedCommits Cipher::append_commits_(FileCtx const& file_ctx, ::fixy::View<StoredCommit const> commits) {
-    std::size_t count = 0;
+    CRUCIBLE_PRE(commits.size() <= kGroupRegions);
+    ::fixy::FixedText<kGroupRegions * kLineBytes> lines{};
+    ::fixy::FixedList<LogEntry, kGroupRegions> entries{};
+    ::fixy::Option<CommitError> stop{};
+    ::fixy::Option<::fixy::session::StepId> last = last_committed_step();
     for (StoredCommit const& commit : commits) {
-        const CommitResult appended = append_commit_(file_ctx, commit);
-        if (appended.is_err()) return AppendedCommits{.count = count, .stop = appended.err()};
-        ++count;
+        // Weakly increasing, not strictly: duplicate step ids are accepted
+        // at this gate.  The strict consecutive-by-one check belongs to the
+        // session-event batch invariant, not to the head log.  The log of an
+        // earlier run can hold a later step than the caller, so a step out of
+        // order is an error of the commit.  A refused step writes nothing and
+        // takes no place, and load_log refuses a step above the ceiling, so each
+        // commit that this function makes loads again.
+        const std::uint64_t step = commit.step_id.raw();
+        if (step > MAX_COMMIT_STEP) {
+            stop = ::fixy::some(CommitError::step_above_limit);
+        } else if (last.is_some_and([step](::fixy::session::StepId before) noexcept { return step < before.raw(); })) {
+            stop = ::fixy::some(CommitError::step_order);
+        } else if (commits_.get() == MAX_COMMIT_ORDER) {
+            stop = ::fixy::some(CommitError::order_exhausted);
+        }
+        if (stop.is_some()) break;
+        last = ::fixy::some(commit.step_id);
+        // The commit takes the next place before its append.  A write that
+        // passed before a failed flush can leave the record in the file, and a
+        // reopen then reads that commit.  So a failed append keeps its place,
+        // and the next commit gets a larger one.  The load takes no place above
+        // MAX_COMMIT_ORDER, and the count stops there, so each place that this
+        // function writes loads again.
+        commits_.bump();
+        const ::fixy::session::CipherEventOrder order{commits_.get()};
+        if (entries.size() != 0) lines.append('\n').expect("the text has room for a line of each commit");
+        const ::fixy::FixedText<kLineBytes - 1> line = ::fixy::join_text<kLineBytes - 1>(
+            ::fixy::DecimalText{step}, ::fixy::TextLiteral{","}, hex_digits_(commit.hash.raw()),
+            ::fixy::TextLiteral{","}, ::fixy::DecimalText{order.raw()});
+        lines.append(line.view()).expect("the text has room for a line of each commit");
+        static_cast<void>(
+            entries
+                .append(SessionEvent::cipher_event(::fixy::session::SessionOp::StoreCommitted, commit.step_id,
+                                                   ::fixy::session::StateHash{commit.hash.raw()}, order))
+                .expect("the list has room for each commit"));
     }
-    return AppendedCommits{.count = count};
-}
+    if (entries.size() == 0) return AppendedCommits{.count = 0, .stop = stop};
 
-Cipher::CommitResult Cipher::append_commit_(FileCtx const& file_ctx, StoredCommit commit) {
-    const ContentHash content_hash = commit.hash;
-    const ::fixy::session::StepId step_id = commit.step_id;
-    // Weakly increasing, not strictly: duplicate step ids are accepted
-    // at this gate.  The strict consecutive-by-one check belongs to the
-    // session-event batch invariant, not to the head log.  The log of an
-    // earlier run can hold a later step than the caller, so a step out of
-    // order is an error of the commit.  A refused step writes nothing and
-    // takes no place, and load_log refuses a step above the ceiling, so each
-    // commit that this function makes loads again.
-    if (step_id.raw() > MAX_COMMIT_STEP) {
-        return ::fixy::err(CommitError::step_above_limit);
-    }
-    for (const ::fixy::session::StepId last : last_committed_step()) {
-        if (step_id.raw() < last.raw()) return ::fixy::err(CommitError::step_order);
-    }
-    // The commit takes the next place before its append.  A write that
-    // passed before a failed flush can leave the record in the file, and a
-    // reopen then reads that commit.  So a failed append keeps its place,
-    // and the next commit gets a larger one.  The load takes no place above
-    // MAX_COMMIT_ORDER, and the count stops there, so each place that this
-    // function writes loads again.
-    if (commits_.get() == MAX_COMMIT_ORDER) {
-        return ::fixy::err(CommitError::order_exhausted);
-    }
-    commits_.bump();
-    const ::fixy::session::CipherEventOrder order{commits_.get()};
-
-    // The log record is the commit, and it is durable before HEAD moves.
-    // A failed append moves no head, so this store and a reopen agree.
-    //
-    // Record layout, the payload of one frame:
-    // "<step_id>,<16-hex content_hash>,<order>".  The longest form is 20
-    // decimal digits + 1 + 16 + 1 + 20 decimal digits = 58 bytes, so 64 bytes
-    // suffice, well under kMaxFramePayload.
-    const ::fixy::FixedText<16> hash_digits = hex_digits_(content_hash.raw());
-    const ::fixy::FixedText<64> record =
-        ::fixy::join_text<64>(::fixy::DecimalText{step_id.raw()}, ::fixy::TextLiteral{","}, hash_digits,
-                              ::fixy::TextLiteral{","}, ::fixy::DecimalText{order.raw()});
-    const ::fixy::TextView log_line = record.view();
+    // The frame is the commit of each of its lines, and it is durable before
+    // HEAD moves.  A failed append moves no head, so this store and a reopen
+    // agree.  One frame has one checksum, so a stop of the host leaves all of its
+    // commits or none.  A frame for each commit in one append would not do: the
+    // disk can keep a later page of the append and lose an earlier one, and a torn
+    // frame before a whole one is a damage of the log.
     const ::fixy::Result<::fixy::Unit, ::fixy::fs::DurableFault> appended = with_file_ctx_(file_ctx, [&](auto ctx) {
-        return append_entry_at_(ctx, root_directory_, EntryName{"log"}, log_line, ::fixy::ByteCount{MAX_LOG_BYTES});
+        return append_entry_at_(ctx, root_directory_, EntryName{"log"}, lines.view(), ::fixy::ByteCount{MAX_LOG_BYTES});
     });
-    if (appended.is_err_and(is_full_)) return ::fixy::err(CommitError::log_full);
     if (appended.is_err()) {
-        return ::fixy::err(appended.is_err_and(is_poisoned_) ? CommitError::log_poisoned : CommitError::log_append);
+        const CommitError refusal = appended.is_err_and(is_full_)     ? CommitError::log_full
+                                  : appended.is_err_and(is_poisoned_) ? CommitError::log_poisoned
+                                                                      : CommitError::log_append;
+        return AppendedCommits{.count = 0, .stop = ::fixy::some(refusal)};
     }
-    log_.append(allocation_, SessionEvent::cipher_event(::fixy::session::SessionOp::StoreCommitted, step_id,
-                                                        ::fixy::session::StateHash{content_hash.raw()}, order));
-    head_ = content_hash;
-    return ::fixy::Unit{};
+    for (LogEntry const& entry : entries) {
+        head_ = committed_hash_(entry);
+        log_.append(allocation_, LogEntry{entry});
+    }
+    return AppendedCommits{.count = entries.size(), .stop = stop};
 }
 
 // HEAD holds the hash in hexadecimal, with a newline after it.  The digits
@@ -1662,9 +1705,11 @@ Cipher::CommitResult Cipher::append_commit_(FileCtx const& file_ctx, StoredCommi
             return ::fixy::TextView{
                 "the log of the commits does not read whole: a read error, or more than MAX_LOG_BYTES"};
         case OpenError::log_not_framed:
-            return ::fixy::TextView{"the log of the commits is no framed log that this version reads: a store that "
-                                    "predates the framed form of the log, a log of a later version, or a file of "
-                                    "another kind at the name of the log"};
+            return ::fixy::TextView{"the log of the commits is no framed log: a store that predates the framed form of "
+                                    "the log, or a file of another kind at the name of the log"};
+        case OpenError::log_of_another_version:
+            return ::fixy::TextView{"another build of Crucible wrote the store in another version of its log, which "
+                                    "this build does not read: give the store a new root"};
         case OpenError::log_damaged:
             return ::fixy::TextView{"the log of the commits holds a damage that no stop of the host can leave, so the "
                                     "open keeps each byte of the log and takes no head from it, and only "
@@ -1857,7 +1902,7 @@ Cipher::open_proc_root_(FileCtx const& file_ctx, ::foundation::os::RootSetRef co
                         }).map_err(open_error_of_fault));
     log_loss_.damaged_bytes =
         ::fixy::ByteCount{::fixy::saturating_add(aside.damaged_bytes.raw(), aside.torn_bytes.raw())};
-    log_loss_.lost_behind_last = ::fixy::div_ceil(aside.tail_bytes.raw(), kSmallestRecordBytes);
+    log_loss_.lost_behind_last = most_commits_in_(aside.tail_bytes.raw());
     log_loss_.zero_bytes = aside.zero_bytes;
     for (const ::fixy::fs::GroupId group : aside.lost_group) {
         ::fixy::report(::fixy::Sink::Err,
@@ -1943,8 +1988,8 @@ Cipher::find_set_aside_commits_(FileCtx const& file_ctx, ::foundation::effects::
     const auto read_file = [this, &file_ctx, &is_refused](const ::foundation::os::EntryName name) noexcept {
         std::size_t lost = 0;
         // A record that no load of a log takes (load_log) is no commit.
-        const auto take_record = [this, name, &lost](::fixy::View<std::byte const> payload) noexcept {
-            for (const LogLine& line : parse_log_line_(record_text_(payload))) {
+        const auto take_line = [this, name, &lost](::fixy::TextView text) noexcept {
+            for (const LogLine& line : parse_log_line_(text)) {
                 if (line.hash == 0 || line.step > MAX_COMMIT_STEP || line.order > MAX_COMMIT_ORDER) continue;
                 if (holds_commit_at_(::fixy::session::StepId{line.step}, ContentHash{line.hash},
                                      ::fixy::session::CipherEventOrder{line.order})) {
@@ -1958,6 +2003,9 @@ Cipher::find_set_aside_commits_(FileCtx const& file_ctx, ::foundation::effects::
                                name.view(), hash_digits.view(), line.step, line.order);
             }
             return ::foundation::os::Visit::proceed;
+        };
+        const auto take_record = [&take_line](::fixy::View<std::byte const> payload) noexcept {
+            return for_each_log_line_(payload, take_line);
         };
         const ::fixy::Result<::fixy::fs::FramesPastDamage, ::fixy::fs::DurableFault> read =
             with_file_ctx_(file_ctx, [&](auto const& ctx) {
@@ -2057,14 +2105,16 @@ void Cipher::report_log_loss_() const noexcept {
     if (is_poisoned) {
         return ::fixy::err(OpenRefusal{OpenError::log_poisoned});
     }
-    // The parse of each frame of the log, in the order of the file: the line,
+    // The parse of each line of the log, in the order of the file: the line,
     // or no value for a line that does not parse.
     ::fixy::SegmentList<::fixy::Option<LogLine>> parsed_lines{};
     bool has_each_line = true;
-    const auto take_record = [&parsed_lines, &has_each_line,
-                              allocation](::fixy::View<std::byte const> payload) noexcept {
-        has_each_line = parsed_lines.try_append(allocation, parse_log_line_(record_text_(payload))).is_ok();
+    const auto take_line = [&parsed_lines, &has_each_line, allocation](::fixy::TextView text) noexcept {
+        has_each_line = parsed_lines.try_append(allocation, parse_log_line_(text)).is_ok();
         return has_each_line ? ::foundation::os::Visit::proceed : ::foundation::os::Visit::stop;
+    };
+    const auto take_record = [&take_line](::fixy::View<std::byte const> payload) noexcept {
+        return for_each_log_line_(payload, take_line);
     };
     const ::fixy::Result<::fixy::fs::FramesPastDamage, ::fixy::fs::DurableFault> read =
         with_file_ctx_(file_ctx, [&](auto const& ctx) {
@@ -2076,6 +2126,20 @@ void Cipher::report_log_loss_() const noexcept {
     }
     if (!has_each_line || read.is_err_and(is_out_of_memory_)) {
         return ::fixy::err(OpenRefusal{OpenError::no_memory});
+    }
+    if (read.is_err_and(is_of_another_version_)) {
+        const ::fixy::Option<::fixy::fs::FramedLogVersion> version = with_file_ctx_(file_ctx, [&](auto const& ctx) {
+            return ::fixy::fs::framed_log_version_at(ctx, root_directory_.ref(), "log")
+                .value_or(::fixy::Option<::fixy::fs::FramedLogVersion>{::fixy::none});
+        });
+        for (const ::fixy::fs::FramedLogVersion found : version) {
+            ::fixy::report(::fixy::Sink::Err,
+                           "[crucible] the log of the Cipher store has the version {}, and this build reads the "
+                           "version {} alone, so the store does not open: give it a new root\n",
+                           std::to_underlying(found), std::to_underlying(::fixy::fs::kFramedLogVersion));
+            return ::fixy::err(OpenRefusal{found});
+        }
+        return ::fixy::err(OpenRefusal{OpenError::log_unreadable});
     }
     if (read.is_err_and(is_damaged_)) {
         return ::fixy::err(OpenRefusal{OpenError::log_not_framed});

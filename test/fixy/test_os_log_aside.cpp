@@ -223,21 +223,41 @@ void check_reads_behind_a_damaged_header() {
     }) && "a file with no whole frame is no framed log");
 }
 
-// A header with the magic and a later version is no damage, also before whole
-// frames.  Version zero is no later version, so it is a damaged header.
-void check_refuses_a_later_version() {
+// The version that the header of the log under dir gives, or no value.
+[[nodiscard]] fixy::Option<fs::FramedLogVersion> version_of(fs::TemporaryDirectory const& dir) {
+    return fs::framed_log_version_at(kCtx, dir.ref(), "log").expect("the log reads");
+}
+
+// A header with the magic and another version is no damage, also before whole
+// frames, and no door writes to such a log.  The version zero is a damaged header.
+void check_refuses_another_version() {
     constexpr std::size_t kVersionPlace = 8;
     fs::TemporaryDirectory const dir = make_owner();
-    for (std::byte const version : fixy::FixedArray<std::byte, 2>{std::byte{2}, std::byte{0xFF}}) {
+    make_five(dir);
+    CRUCIBLE_TEST_ASSERT(kCtx, version_of(dir) == fixy::some(fs::kFramedLogVersion));
+    auto const is_other_version = [](fs::DurableFault fault) noexcept {
+        return fault.step == fs::DurableStep::format && fault.error == Errno::eopnotsupp;
+    };
+    for (std::uint8_t const version :
+         fixy::FixedArray<std::uint8_t, 3>{std::uint8_t{1}, std::uint8_t{3}, std::uint8_t{0xFF}}) {
         make_five(dir);
-        damage_byte(dir, kVersionPlace, version);
-        CRUCIBLE_TEST_ASSERT(kCtx, read_past(dir).is_err_and([](fs::DurableFault const& fault) noexcept {
-            return fault.step == fs::DurableStep::format && fault.error == Errno::eopnotsupp;
-        }));
-        CRUCIBLE_TEST_ASSERT(kCtx, reads_whole(dir, "refused"));
+        damage_byte(dir, kVersionPlace, std::byte{version});
+        CRUCIBLE_TEST_ASSERT(kCtx, read_past(dir).is_err_and(is_other_version) && reads_whole(dir, "refused"));
+        CRUCIBLE_TEST_ASSERT(kCtx, version_of(dir) == fixy::some(fs::FramedLogVersion{version}));
+        Bytes const before = read_bytes(dir, "log");
+        CRUCIBLE_TEST_ASSERT(kCtx, fs::mint_framed_log_at(kCtx, dir.ref(), "log")
+                                       .match(
+                                           [](fs::FramedLog log) noexcept {
+                                               fs::close_framed_log(kCtx, std::move(log));
+                                               return false;
+                                           },
+                                           is_other_version));
+        Bytes const after = read_bytes(dir, "log");
+        CRUCIBLE_TEST_ASSERT(kCtx, fixy::equal(before.view(), after.view()));
     }
     make_five(dir);
     damage_byte(dir, kVersionPlace, std::byte{0});
+    CRUCIBLE_TEST_ASSERT(kCtx, version_of(dir).is_none());
     CRUCIBLE_TEST_ASSERT(kCtx, reads_past(dir, "aaa|bbb|ccc|ddd|eee|", 0, fs::kFramedLogHeaderBytes));
 }
 
@@ -777,7 +797,7 @@ void check_refuses_a_poisoned_log() {
 int main() {
     check_reads_behind_each_damage();
     check_reads_behind_a_damaged_header();
-    check_refuses_a_later_version();
+    check_refuses_another_version();
     check_bounds_the_read();
     check_searches_past_one_window();
     check_sets_a_log_aside();

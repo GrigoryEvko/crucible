@@ -23,8 +23,9 @@
 // The input writes each line of a chunk as one frame through the doors of the
 // framed log, and it can also put raw bytes after the frames or in place of
 // the whole log, as an attacker or a crash leaves them.  A log of raw bytes
-// can be a file of another form or hold a damaged frame with data after it,
-// and the open then refuses the store with log_not_framed or log_damaged.
+// can be a file of another form or version, or hold a damaged frame with data
+// after it, and the open then refuses the store with log_not_framed,
+// log_of_another_version or log_damaged.
 // That refusal is a correct outcome.  A log of frames and of a torn last
 // frame always opens.
 
@@ -151,10 +152,11 @@ enum class LogForm : std::uint8_t {
 };
 
 // True when reason is a refusal that a log of raw bytes can give: a file of
-// another form, a damaged frame with data after it, or a read that fails.
+// another form or another version, a damaged frame with data after it, or a read
+// that fails.
 [[nodiscard]] inline bool is_refusal_of_raw_log(Cipher::OpenError reason) noexcept {
-    return reason == Cipher::OpenError::log_not_framed || reason == Cipher::OpenError::log_damaged
-        || reason == Cipher::OpenError::log_unreadable;
+    return reason == Cipher::OpenError::log_not_framed || reason == Cipher::OpenError::log_of_another_version
+        || reason == Cipher::OpenError::log_damaged || reason == Cipher::OpenError::log_unreadable;
 }
 
 // Byte offsets of the step and the session in a 72-byte event record.

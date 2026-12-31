@@ -5,7 +5,11 @@
 // On-disk layout:
 //   $root/objects/<first2hex>/<remaining14hex>  — one file per node
 //   $root/HEAD                                  — hex string: current active hash + "\n"
-//   $root/log                                   — append-only: "step_id,hash_hex,order\n"
+//   $root/log                                   — append-only: "step_id,hash_hex,order"
+//
+// The log is a framed log of fixy/os/Fs.h.  One frame holds the line of one commit, or
+// the lines of a group of at most 64 commits of one call (commit_regions), with a newline
+// between two lines.  A stop of the host in an append leaves each line of its frame or none.
 //
 // order is the place of the commit in the order of the commits of the store:
 // one for the first commit, and one more for each commit after it.  The store
@@ -217,8 +221,8 @@ public:
     static constexpr std::size_t MAX_HEAD_BYTES = 32;
 
     // The largest log of the commits that the open reads: 256 MiB of frames.
-    // The header of the log and the zeros at its end do not count.  A frame of
-    // the log is at most 74 bytes, so the log holds more than three million
+    // The header of the log and the zeros at its end do not count.  A commit
+    // takes at most 74 bytes of the log, so the log holds more than three million
     // commits.  A longer log and a read error each refuse the open with
     // OpenError::log_unreadable, and a host with no memory for the log refuses it
     // with OpenError::no_memory, so the store never opens on a part of its log.  A
@@ -279,10 +283,10 @@ public:
     // The text of a reason, for a report to a person.
     [[nodiscard]] static ::fixy::TextView open_error_text(OpenError reason) noexcept;
 
-    // The refusal of an open: its reason, and for log_damaged the damage of the
-    // log.  Only the store makes one, and only with a damage it makes
-    // log_damaged.  An error of a Result holds at most 16 bytes, so the class
-    // keeps the parts of the damage and not an Option of it.
+    // The refusal of an open: its reason, for log_damaged the damage of the log, and
+    // for log_of_another_version its version.  Only the store makes one, and only with
+    // a damage it makes log_damaged.  An error of a Result holds at most 16 bytes, so
+    // the class keeps the parts of the damage and not an Option of it.
     class [[nodiscard]] OpenRefusal {
     public:
         [[nodiscard]] constexpr OpenError reason() const noexcept { return reason_; }
@@ -292,7 +296,15 @@ public:
         [[nodiscard]] constexpr ::fixy::Option<cipher::DamagedLog> damaged_log() const noexcept {
             if (reason_ != OpenError::log_damaged) return ::fixy::none;
             return ::fixy::some(cipher::DamagedLog{::fixy::fs::LogDamage{
-                .log = log_, .offset = ::fixy::fs::FileOffset{::fixy::widen<std::int64_t>(damaged_at_)}}});
+                .log = log_, .offset = ::fixy::fs::FileOffset{::fixy::widen<std::int64_t>(detail_)}}});
+        }
+
+        // The version of the log for log_of_another_version, or no value for each
+        // other reason.  This build reads the version kFramedLogVersion of
+        // fixy/os/Fs.h alone.
+        [[nodiscard]] constexpr ::fixy::Option<::fixy::fs::FramedLogVersion> log_version() const noexcept {
+            if (reason_ != OpenError::log_of_another_version) return ::fixy::none;
+            return ::fixy::some(::fixy::fs::FramedLogVersion{detail_});
         }
 
     private:
@@ -305,11 +317,17 @@ public:
         // each damage.
         constexpr explicit OpenRefusal(::fixy::fs::LogDamage damage) noexcept
             : log_{damage.log},
-              damaged_at_{::fixy::saturating_narrow<std::uint32_t>(damage.offset.raw())},
+              detail_{::fixy::saturating_narrow<std::uint32_t>(damage.offset.raw())},
               reason_{OpenError::log_damaged} {}
 
+        // The refusal log_of_another_version of a log with the version version.
+        constexpr explicit OpenRefusal(::fixy::fs::FramedLogVersion version) noexcept
+            : detail_{std::to_underlying(version)}, reason_{OpenError::log_of_another_version} {}
+
         ::fixy::fs::LogMark log_{};
-        std::uint32_t damaged_at_ = 0;
+        // The offset of the damage for log_damaged, or the version of the log for
+        // log_of_another_version.
+        std::uint32_t detail_ = 0;
         OpenError reason_ = OpenError::open_failed;
         std::uint8_t pad_after_reason_ = 0;
         std::uint16_t pad_to_end_ = 0;
@@ -341,9 +359,9 @@ public:
         // reports the count.
         std::uint64_t missing_places = 0;
         // The upper limit of the count of the lost commits behind the last record
-        // of the log: the bytes there, divided by the size of the smallest record
-        // and rounded up.  It holds for a log that kept its size, and it does not
-        // count the zero_bytes.  Only open_past_damage gives it.
+        // of the log: the most commits that the bytes there can hold, and at least
+        // one for the bytes of a part of a record.  It holds for a log that kept its
+        // size, and it does not count the zero_bytes.  Only open_past_damage gives it.
         std::uint64_t lost_behind_last = 0;
         // The zeros at the end of the damaged log.  A stop of the host leaves such
         // zeros behind the last record, and records that turned into zeros look the
@@ -716,7 +734,8 @@ public:
 
     // Stores each region and commits it at its step, in the order of commits.
     // The store then holds what a store() and a record_event() of each region,
-    // one after the other, give it: the same objects, commits and places.
+    // one after the other, give it: the same objects, commits and places.  Only
+    // the frames of the log differ.
     //
     // The writer sleeps for the disk less often.  The regions go in groups of at
     // most 64, and a group has these steps:
@@ -724,14 +743,14 @@ public:
     //      (fixy/os/DurableBatch.h).
     //   2. The names of the objects.
     //   3. The syncs of all shard directories, in one wait.
-    //   4. The records of the log.
+    //   4. The record of the group in the log, with a line for each commit.
     // HEAD gets its new value one time, after the last group.  One region, and a
     // host that gives no io_uring, take the calls of store() for each object.
     //
     // A failure ends the call at the region that failed.  The regions before it
     // have their commits, and no later region has one.  An object of a later
     // region can be in the store with no commit, as after a store() alone.  A stop
-    // of the host leaves the commits of the first regions of the call, and each
+    // of the host leaves the commits of the first groups of the call, and each
     // commit in the log has its whole object.
     //
     // The images of a group hold at most 64 MiB, or one image.  Complexity:
@@ -1040,7 +1059,7 @@ private:
     [[nodiscard]] StoredGroup store_in_turn_(FileCtx const& file_ctx, OpenView const& view,
                                              ::fixy::View<RegionCommit const> commits);
 
-    // The records that a call of append_commits_ put on the disk: the first count
+    // The commits that a call of append_commits_ put on the disk: the first count
     // ones.  stop is the reason that the next one is not there.
     struct AppendedCommits {
         std::size_t count = 0;
@@ -1053,15 +1072,14 @@ private:
         ::fixy::session::StepId step_id{std::uint64_t{0}};
     };
 
-    // Appends one record to the log for each commit, in order, and moves the head
-    // in memory to the last one that is on the disk.  Each append to the log of
-    // the commits goes through it.  A record takes the next place of commits_, and
-    // the event in memory and the line of the log each hold that place.  A commit
-    // whose append fails keeps its place, and no later one takes one.
+    // Appends one record to the log with a line for each commit, in order, and
+    // moves the head in memory to the last one.  Each append to the log of the
+    // commits goes through it.  A stop of the host leaves the lines of all commits
+    // or of none.  A commit takes the next place of commits_, and the event in
+    // memory and the line of the log each hold that place.  A commit whose append
+    // fails keeps its place.  A commit that the store refuses ends the list, and
+    // the ones before it get their record.  commits has at most 64 commits.
     [[nodiscard]] AppendedCommits append_commits_(FileCtx const& file_ctx, ::fixy::View<StoredCommit const> commits);
-
-    // Appends the record of one commit (append_commits_).
-    [[nodiscard]] CommitResult append_commit_(FileCtx const& file_ctx, StoredCommit commit);
 
     // Puts the head of the memory into HEAD.  False for a write that fails.
     [[nodiscard]] bool write_head_(FileCtx const& file_ctx);
@@ -1151,23 +1169,24 @@ private:
                                                                              ::foundation::effects::Alloc allocation);
 
     // The log is a file, so it is data from outside the process, and this
-    // load is its one check.  Each line is the payload of one frame of the
-    // framed log of fixy/os/Fs.h.  Malformed lines are skipped rather than
-    // fatal.  A torn last frame (a stop of the host cut its append) leaves the
-    // in-memory state as the lines before it, and log_loss_ takes the count of
-    // its bytes and of the skipped lines.  A line whose step is above MAX_COMMIT_STEP,
-    // whose order is above MAX_COMMIT_ORDER, or whose hash is zero, is
-    // corrupt.  The steps and the places of the commits only grow, so a line
-    // whose step goes back, or whose place does not grow, is a corrupt line
-    // too.  The load reports each line that it skips on the standard error,
-    // with the number of the line and the reason.  A missing log is the empty
-    // log of a new store.  A read that does not give each frame of the log gives
+    // load is its one check.  The payload of a frame of the framed log of
+    // fixy/os/Fs.h has one line, or a newline between two lines, and at most 64
+    // lines.  Malformed lines are skipped rather than fatal.  A torn last frame (a
+    // stop of the host cut its append) leaves the in-memory state as the lines
+    // before it, and log_loss_ takes the count of its bytes and of the skipped
+    // lines.  A line whose step is above MAX_COMMIT_STEP, whose order is above
+    // MAX_COMMIT_ORDER, or whose hash is zero, is corrupt.  The steps and the
+    // places of the commits only grow, so a line whose step goes back, or whose
+    // place does not grow, is a corrupt line too.  The load reports each line
+    // that it skips on the standard error, with the number of the line and the
+    // reason.  A missing log is the empty log of a new store.  A read that does not give each frame of the log gives
     // OpenError::no_memory when the host refused memory, and else (a read error, or
     // more than MAX_LOG_BYTES) OpenError::log_unreadable, so the open never takes a
     // part of the log.
     // A log with no header of a framed log and no whole record gives
-    // OpenError::log_not_framed, and a damage of a framed log gives
-    // OpenError::log_damaged with its offset.
+    // OpenError::log_not_framed, a log of an earlier or a later version gives
+    // OpenError::log_of_another_version with that version, and a damage of a framed
+    // log gives OpenError::log_damaged with its offset.
     [[nodiscard]] ::fixy::Result<::fixy::Unit, OpenRefusal> load_log(FileCtx const& file_ctx,
                                                                      ::foundation::effects::Alloc allocation);
 };

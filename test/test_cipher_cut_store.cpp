@@ -876,14 +876,34 @@ void test_a_file_system_with_no_keep(fs::TemporaryDirectory const& scratch) {
     CRUCIBLE_TEST_ASSERT(kTest, ::fixy::find(text, "neither RENAME_NOREPLACE nor hard links").is_some());
 }
 
-// A log of a later version is no damaged log, also with whole records behind its
-// header, so no caller can open the door for it.
-void test_a_log_of_a_later_version(fs::TemporaryDirectory const& scratch) {
+// The log of an earlier or a later version refuses the open, also with whole records
+// behind its header.  The refusal gives the version of the log, and the report names the
+// two versions.  It is no damaged log, so no caller can open the door for it, and the
+// open changes no byte of it.
+void test_a_log_of_another_version(fs::TemporaryDirectory const& scratch) {
     constexpr std::size_t kVersionPlace = 8;
-    static_cast<void>(make_damaged_store(scratch, "later", "later", kVersionPlace, std::byte{2}));
-    CRUCIBLE_TEST_ASSERT(kTest, open_result(scratch, "later").is_err_and([](Cipher::OpenRefusal const& refusal) {
-        return refusal.reason() == Cipher::OpenError::log_not_framed && refusal.damaged_log().is_none();
-    }));
+    for (const std::uint8_t version : ::fixy::FixedArray<std::uint8_t, 2>{std::uint8_t{1}, std::uint8_t{3}}) {
+        const Bytes log = make_damaged_store(scratch, "version", "version", kVersionPlace, std::byte{version});
+        const ::fixy::process::ChildReport report = report_of([&scratch, version] noexcept {
+            const bool is_refused =
+                open_result(scratch, "version").is_err_and([version](Cipher::OpenRefusal const& refusal) {
+                    return refusal.reason() == Cipher::OpenError::log_of_another_version
+                        && refusal.log_version() == ::fixy::some(fs::FramedLogVersion{version})
+                        && refusal.damaged_log().is_none();
+                });
+            CRUCIBLE_TEST_ASSERT(kTest, is_refused);
+        });
+        const ::fixy::TextView found =
+            version == 1 ? ::fixy::TextView{"has the version 1,"} : ::fixy::TextView{"has the version 3,"};
+        CRUCIBLE_TEST_ASSERT(kTest, report.is_exit_with(0) && holds_text(report, found)
+                                        && holds_text(report, "this build reads the version 2 alone"));
+        const fs::DirectoryHandle dir = open_directory(scratch, "version");
+        const Bytes kept = read_bytes(dir, "log");
+        CRUCIBLE_TEST_ASSERT(kTest, ::fixy::equal(kept.view(), log.view()));
+        CRUCIBLE_TEST_ASSERT(kTest, fs::unlink_at(kTest, dir.ref(), "log").is_ok());
+    }
+    const ::fixy::TextView text = Cipher::open_error_text(Cipher::OpenError::log_of_another_version);
+    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::find(text, "another version of its log").is_some());
 }
 
 // The damage of an earlier refusal does not open a log that changed since.
@@ -1111,7 +1131,7 @@ int main() {
     test_an_open_names_a_commit_of_a_set_aside_log(scratch);
     test_a_set_aside_log_beside_no_log(scratch);
     test_a_root_that_does_not_list(scratch);
-    test_a_log_of_a_later_version(scratch);
+    test_a_log_of_another_version(scratch);
     test_a_changed_log_refuses_the_door(scratch);
     test_a_damaged_header(scratch);
     test_a_failed_append_is_no_loss(scratch);

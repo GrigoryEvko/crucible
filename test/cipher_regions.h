@@ -58,11 +58,12 @@ inline void add_commit(RegionCommits& commits, Cipher::ContentAddressedRegionPay
                           .expect("a case has at most 80 commits"));
 }
 
-// Commits of count regions of 1 to 23 ops, at the steps from first on.  Each step gives another region.
-[[nodiscard]] inline RegionCommits make_commits(RegionArena& arena, std::uint32_t count, std::uint32_t first) {
+// Commits of count regions of 1 to most_ops ops, at the steps from first on.  Each step gives another region.
+[[nodiscard]] inline RegionCommits make_commits(RegionArena& arena, std::uint32_t count, std::uint32_t first,
+                                                std::uint32_t most_ops = 23) {
     RegionCommits commits{};
     for (std::uint32_t step = first; step < first + count; ++step)
-        add_commit(commits, Cipher::content_addressed(make_sized_region(arena, step, 1 + step * 7 % 23)), step);
+        add_commit(commits, Cipher::content_addressed(make_sized_region(arena, step, 1 + step * 7 % most_ops)), step);
     return commits;
 }
 
