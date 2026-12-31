@@ -113,11 +113,20 @@ void test_the_process_has_a_wait_budget(::fixy::BgLoadCtx const& ctx) {
 
     // The capped budget of the process spins at most its cap, and a cap of
     // zero gives no spin.
-    ::foundation::os::WaitBudget const capped = spin::wait_budget_capped_at(nondet, SpinBudget{100});
+    constexpr os::WaitNanoseconds kNamedWake{std::uint64_t{2000000}};
+    ::foundation::os::WaitBudget const capped = spin::wait_budget_capped_at(nondet, SpinBudget{100}, kNamedWake);
     CRUCIBLE_FATAL_INVARIANT(capped.spin_ticks().raw()
                              <= spin::ticks_of(os::tick_rate_of_process(nondet), SpinBudget{100}).raw());
     CRUCIBLE_FATAL_INVARIANT(capped.gap_ticks() == budget.gap_ticks());
-    CRUCIBLE_FATAL_INVARIANT(spin::wait_budget_capped_at(nondet, SpinBudget{0}).spin_ticks().raw() == 0);
+    CRUCIBLE_FATAL_INVARIANT(spin::wait_budget_capped_at(nondet, SpinBudget{0}, kNamedWake).spin_ticks().raw() == 0);
+
+    // No source of this process measured the wake cost.  So the time that the wait names
+    // takes its place, and it is longer than the default.
+    os::WaitFacts named = os::wait_facts_of_process(nondet);
+    CRUCIBLE_FATAL_INVARIANT(named.wake.is_none());
+    named.wake = core::some(kNamedWake);
+    CRUCIBLE_FATAL_INVARIANT(spin::wait_budget_capped_at(nondet, SpinBudget{10000000}, kNamedWake)
+                             == os::wait_budget_of(named, os::tick_rate_of_process(nondet)));
 
     // The budget of a stated time spins that time at the rate of the process, with
     // the check and the gap of the process.  A time of zero gives no spin.

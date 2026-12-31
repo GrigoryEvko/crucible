@@ -5,9 +5,9 @@
 // The host has 64 seats, and a pause before each round lets them sleep.  The
 // first test gives two callers one searcher for their two jobs, so the job that
 // the searcher leaves needs a wake of a second seat.  The second test counts the
-// wakes of runs that need one helper.  A third test looks for the measured wake
-// cost of the process, a fourth one for the count of the seats past which no seat
-// spins before its park, and a fifth one for the hosts whose seats do not stay
+// wakes of runs that need one helper.  A third test looks for the wake cost of the
+// process at the start of a host, a fourth one for the count of the seats past which no
+// seat spins before its park, and a fifth one for the hosts whose seats do not stay
 // after their part of a call.  Each wait has a failure bound with the name of the
 // wait (test/bounded_wait.h).
 
@@ -18,6 +18,7 @@
 #include <fixy/concurrent/WorkerPlan.h>
 #include <fixy/concurrent/WorkerPool.h>
 #include <fixy/os/Sched.h>
+#include <fixy/os/SpinBudget.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/Platform.h>
 #include <foundation/algebra/lattices/AffinityLattice.h>
@@ -184,15 +185,6 @@ void test_a_small_run_wakes_one_helper() {
                         kSmallRuns, loop_wakes, kSmallRuns, join_wakes, kSeats);
 }
 
-// The first host of a process with no host profile measures the wake cost of the
-// process, which each budgeted wait reads.
-void test_a_host_measures_the_wake_of_the_process() {
-    ::fixy::Box<Host> const host = mint_host();
-    static_cast<void>(host);
-    CRUCIBLE_FATAL_INVARIANT(::foundation::os::wait_facts_of_process(kSnapshot).wake.is_some());
-    ::fixy::check::pass(kTestRunner, "  the first host of the process measures its wake cost\n");
-}
-
 // Each seat of a host of at most kMostSpinningWorkers seats spins before its
 // park, and each seat of a larger host parks with the zero budget.
 void test_a_large_host_parks_with_no_spin() {
@@ -224,6 +216,33 @@ void test_a_large_host_parks_with_no_spin() {
             ::foundation::algebra::lattices::mask_of_cpu(cpu).expect("a CPU of a mask has a mask of its own"));
     }
     return options;
+}
+
+// The start of a host measures no wake cost, because its caller waits for it.  A seat with a
+// CPU of its own then spins for kShortSpin, and four seats on two CPUs spin for the shorter
+// default.  The steal share of the host can shorten both.  A seat of a later host spins for a
+// wake cost that a source measured.
+void test_a_host_starts_with_no_measure_of_a_wake() {
+    namespace os = ::foundation::os;
+    os::TickRate const rate = os::tick_rate_of_process(kSnapshot);
+    ::fixy::Box<Host> const first = mint_host_of(cc::WorkerCount{1});
+    ::fixy::Box<Host> const crowded =
+        cc::mint_pool_host<kSeats, kSlots>(PoolCtx{eff::testing::bg()}, options_of_two_cpus(),
+                                           cc::WorkerPlan<kSeats>::flat(cc::WorkerCount{4}))
+            .expect("the test starts each seat of the host");
+    os::WaitFacts facts = os::wait_facts_of_process(kSnapshot);
+    CRUCIBLE_FATAL_INVARIANT(facts.wake.is_none());
+    CRUCIBLE_FATAL_INVARIANT(crowded->park_budget() == os::wait_budget_of(facts, rate));
+    facts.wake = ::foundation::core::some(os::WaitNanoseconds{std::uint64_t{os::kShortSpin.nanoseconds}});
+    bool const has_two_cpus = read_own_cpus().popcount() >= 2;
+    CRUCIBLE_FATAL_INVARIANT((first->park_budget() == os::wait_budget_of(facts, rate)) == has_two_cpus);
+
+    CRUCIBLE_FATAL_INVARIANT(::fixy::time::fix_wake_cost_from_profile(os::WaitNanoseconds{std::uint64_t{4200}}));
+    ::fixy::Box<Host> const second = mint_host_of(cc::WorkerCount{4});
+    CRUCIBLE_FATAL_INVARIANT(second->park_budget() == os::wait_budget_of_process(kSnapshot)
+                             && !(second->park_budget() == first->park_budget()));
+    ::fixy::check::pass(kTestRunner,
+                        "  the start of a host measures no wake cost, and a later host takes a known one\n");
 }
 
 // A seat stays after its part of a call only when it holds no CPU that another member needs.
@@ -259,7 +278,7 @@ void test_no_seat_stays_on_a_shared_cpu() {
 
 int main() {
     ::fixy::check::pass(kTestRunner, "test_pool_wakes:\n");
-    test_a_host_measures_the_wake_of_the_process();
+    test_a_host_starts_with_no_measure_of_a_wake();
     test_a_large_host_parks_with_no_spin();
     test_no_seat_stays_on_a_shared_cpu();
     test_the_last_searcher_wakes_a_seat_for_a_left_half();

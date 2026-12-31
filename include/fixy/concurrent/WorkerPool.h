@@ -378,7 +378,6 @@
 #include <fixy/os/Futex.h>
 #include <fixy/os/SpinBudget.h>
 #include <fixy/os/ThreadTasks.h>
-#include <fixy/os/WakeProbe.h>
 #include <foundation/Closure.h>
 #include <foundation/Linear.h>
 #include <foundation/ByteSeal.h>
@@ -599,8 +598,8 @@ class PoolKey final {
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 };
 
-// Whether each member of a pool has a CPU of its own (the stay of a member, and the look at
-// the left tickets in wake_for_a_left_ticket_).
+// Whether each member of a pool has a CPU of its own (the stay of a member, the look at the
+// left tickets in wake_for_a_left_ticket_, and the spin before a park in park_budget_of_).
 enum class MemberCpus : std::uint8_t {
     shared = 0,
     one_each = 1,
@@ -1271,15 +1270,14 @@ public:
     // from the context (the gate), and a copy of the plan of the workers (the
     // plan).  The tag of Alloc is the capability of the flush of the outbox
     // at each park and at the end of a caller run.  Only an owner of a pool
-    // builds the key (the doors of the pool).  The first pool of the process
-    // probes the wake cost, when no host profile gave it (park_budget_of_).
+    // builds the key (the doors of the pool).
     // The owner also tells if each member has a CPU of its own (MemberCpus).
     template <class Ctx>
         requires CtxRunsWorkerPool<Ctx>
     WorkerPool(PoolKey<MaxWorkers, MaxCallers> /*key*/, Ctx const& ctx, WorkerPlan<MaxWorkers> const& plan,
                MemberCpus cpus = MemberCpus::shared) noexcept
         : plan_{plan},
-          roster_{roster_of_(plan_, park_budget_of_(ctx, plan_), stay_budget_of_(ctx, plan_, cpus))},
+          roster_{roster_of_(plan_, park_budget_of_(ctx, plan_, cpus), stay_budget_of_(ctx, plan_, cpus))},
           stealers_{stealers_of_(plan_.count() + MaxCallers)},
           key_{::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex>(ctx)},
           nondet_{::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx)},
@@ -2105,19 +2103,24 @@ private:
 
     // The budget of the spin of a worker of the plan before its park (the spin
     // of fixy/concurrent/SleepRoster.h): the wait budget of the process, and no
-    // spin for more than kMostSpinningWorkers workers.  When no host profile
-    // gave the wake cost, the first call in the process probes it, which takes
-    // some milliseconds (fixy/os/WakeProbe.h).  The probe runs for each count of
-    // workers, so a later pool with fewer workers finds the cost.  The
-    // spin is at most that of a joiner, so a probe on a host that wakes its
-    // threads late gives no long spin.
+    // spin for more than kMostSpinningWorkers workers.  The start of a pool
+    // measures no wake cost, because its caller waits for it.  In a process with
+    // no measured one, a worker with a CPU of its own spins for kShortSpin, about
+    // the cost of one park and its wake.  A worker that shares its CPU spins for
+    // the shorter default, because another member can need that CPU.  The spin is
+    // at most that of a joiner, so a measure on a host that wakes its threads
+    // late gives no long spin.
     template <class Ctx>
-    [[nodiscard]] static ::foundation::os::WaitBudget park_budget_of_(Ctx const& ctx,
-                                                                      WorkerPlan<MaxWorkers> const& plan) noexcept {
-        ::fixy::time::probe_wake_cost_once(ctx);
+    [[nodiscard]] static ::foundation::os::WaitBudget
+    park_budget_of_(Ctx const& ctx, WorkerPlan<MaxWorkers> const& plan, MemberCpus cpus) noexcept {
         if (plan.count() > kMostSpinningWorkers) return ::foundation::os::WaitBudget::zero();
+        using ::foundation::os::WaitNanoseconds;
+        WaitNanoseconds const unknown_wake =
+            cpus == MemberCpus::one_each ? WaitNanoseconds{std::uint64_t{::foundation::os::kShortSpin.nanoseconds}}
+                                         : ::foundation::os::kDefaultWakeNanos;
         return ::fixy::time::wait_budget_capped_at(
-            ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx), kPeerSpin);
+            ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx), kPeerSpin,
+            unknown_wake);
     }
 
     // The plan of the workers, which only the constructor writes (the plan).

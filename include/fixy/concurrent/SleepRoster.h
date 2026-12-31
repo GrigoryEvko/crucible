@@ -61,8 +61,9 @@
 //   that parks spun for no longer than its wake takes.
 //
 //   A pool takes the budget of the process, with a cap.  Its wake time is the
-//   measure of the host profile, else the measure of the probe at the first
-//   start of a pool, else the default (kDefaultWakeNanos).  The share of the time
+//   measure of the host profile, else the measure of an earlier probe
+//   (fixy/os/WakeProbe.h), else a time that depends on the CPUs of its members
+//   (park_budget_of_ of fixy/concurrent/WorkerPool.h).  The share of the time
 //   that the hypervisor takes shortens the spin, and the spin ends at once at
 //   the sign that the worker lost its core.
 //

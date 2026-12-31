@@ -75,11 +75,12 @@
 //     1. the host profile of the process (fixy/os/HostProfile.h), when it
 //        holds a measured futex wake: its load writes the measure through
 //        fix_wake_cost_from_profile (WakeSource::profile)
-//     2. else one probe at the first start of a pipeline or of a pool: a
+//     2. else one probe at the first start of a pipeline: a
 //        futex ping-pong of kWakeProbeRounds round trips between the starter
 //        and a new thread, whose median it takes (fixy/os/WakeProbe.h).  The
 //        probe never runs on the record path (WakeSource::probe)
-//     3. else kDefaultWakeNanos of foundation/os/WaitBudget.h
+//     3. else kDefaultWakeNanos of foundation/os/WaitBudget.h, or the time that
+//        the wait names in its place, as a pool does (wait_budget_capped_at)
 //   A source writes the wake cost one time, and a source of a lower rank
 //   never replaces it.
 //
@@ -166,15 +167,19 @@ void settle_cpu_allowance_() noexcept;
 }
 
 // The wait budget of the measured facts of the process with a spin of at most
-// cap, for the roster of a pool (fixy/concurrent/WorkerPool.h).  So the facts of
-// the host shorten the spin, and the sign of a lost core ends it, but no spin
-// passes the cap.  A wait that states its time takes stated_budget_of_process of
-// foundation/os/WaitBudget.h, which no fact shortens.  The budget is a fact of
-// the host, so the read takes the bare tag of Nondet.
-[[nodiscard]] inline ::foundation::os::WaitBudget wait_budget_capped_at(eff::cap::Nondet nondet,
-                                                                        SpinBudget cap) noexcept {
-    return capped_spin_of(::foundation::os::wait_budget_of_process(nondet),
-                          ticks_of(::foundation::os::tick_rate_of_process(nondet), cap));
+// cap, for the roster of a pool (fixy/concurrent/WorkerPool.h).  In a process
+// whose wake cost no source measured, the budget takes unknown_wake in its place.
+// So the facts of the host shorten the spin, and the sign of a lost core ends it,
+// but no spin passes the cap.  A wait that states its time takes
+// stated_budget_of_process of foundation/os/WaitBudget.h, which no fact shortens.
+// The budget is a fact of the host, so the read takes the bare tag of Nondet.
+[[nodiscard]] inline ::foundation::os::WaitBudget
+wait_budget_capped_at(eff::cap::Nondet nondet, SpinBudget cap,
+                      ::foundation::os::WaitNanoseconds unknown_wake) noexcept {
+    ::foundation::os::WaitFacts facts = ::foundation::os::wait_facts_of_process(nondet);
+    ::foundation::os::TickRate const rate = ::foundation::os::tick_rate_of_process(nondet);
+    if (facts.wake.is_none()) facts.wake = ::foundation::core::some(unknown_wake);
+    return capped_spin_of(::foundation::os::wait_budget_of(facts, rate), ticks_of(rate, cap));
 }
 
 // Writes the measured futex wake of the host profile of the process
