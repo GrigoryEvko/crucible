@@ -12,7 +12,8 @@
 #include <fixy/Core.h>
 #include <foundation/Platform.h>
 #include <foundation/os/Fork.h>
-#include <foundation/os/WaitEngine.h>
+#include <foundation/os/SleeperWait.h>
+#include <foundation/os/SleeperWord.h>
 
 #include <cstdint>
 
@@ -50,21 +51,27 @@ void TableForkHooks::register_at_start_() noexcept {
         .expect("the C library registers the fork handlers of the registration tables");
 }
 
+namespace {
+
+// The answer of a waiter for its outbox before it sleeps.  The holder is another thread, and it
+// waits for no block of this one.
+[[nodiscard]] ::foundation::os::KeepsOutbox keep_outbox() noexcept {
+    return ::foundation::os::KeepsOutbox{
+        "one short registration or one fork ends the wait, and the prepare hook of a fork has no context"};
+}
+
+}  // namespace
+
 RegistrationSeal::Phase RegistrationSeal::swap_after_the_holder_(Phase next) noexcept {
-    ::foundation::os::Doze doze{};
     for (;;) {
-        Phase const observed = swap_from_open_(next);
-        if (!is_held_(observed)) return observed;
-        do {
-            static_cast<void>(doze.step());
-        } while (is_held_(phase_.load_acquire()));
+        Phase const observed = phase_.swap_from<Phase::Open>(next);
+        if (observed == Phase::Open || observed == Phase::Sealed) return observed;
+        ::foundation::os::wait_until_ended(phase_, ::foundation::os::DozeSpin{}, keep_outbox);
     }
 }
 
-void RegistrationSeal::wait_for_the_fork_() const noexcept {
-    ::foundation::os::Doze doze{};
-    while (phase_.load_acquire() == Phase::HeldByFork)
-        static_cast<void>(doze.step());
+void RegistrationSeal::wait_for_the_fork_() noexcept {
+    ::foundation::os::wait_while<Phase::HeldByFork>(phase_, ::foundation::os::DozeSpin{}, keep_outbox);
 }
 
 }  // namespace crucible

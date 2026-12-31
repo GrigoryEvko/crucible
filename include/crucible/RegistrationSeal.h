@@ -12,20 +12,21 @@
 // the phase admits:
 //
 //   Open       --writer enters (CAS, acq_rel)-->   Writing
-//   Writing    --writer leaves (store, release)--> Open
+//   Writing    --writer leaves (exchange, acq_rel)--> Open
 //   Open       --seal (CAS, acq_rel)-->            Sealed
 //   Open       --a fork begins (CAS, acq_rel)-->   HeldByFork
-//   HeldByFork --the fork ends (store, release)--> Open
+//   HeldByFork --the fork ends (exchange, acq_rel)--> Open
 //
 // The ordering argument, with acquire and release only:
 //
-//   1. Every transition is a compare-exchange or a store on the one word, so
-//      all transitions have one modification order.
+//   1. Every transition is a read-modify-write of the one word, so all
+//      transitions have one modification order.  A waiter also marks the word
+//      with a compare-exchange before it sleeps, and the mark keeps the phase.
 //   2. A writer changes the table only between its acquire CAS that leaves
-//      Open and its release store that returns to Open.
+//      Open and its exchange that returns to Open, which has release order.
 //   3. The seal CAS reads Open.  That value is the initial value or the
-//      release store of the last writer, so every finished write happens
-//      before the seal.
+//      exchange of the last writer, so every finished write happens before the
+//      seal.
 //   4. A reader that loads Sealed with acquire synchronizes with the release
 //      half of the seal CAS, so it sees every write that the table got.
 //   5. Sealed never returns to Open (a test context can reopen a table, see
@@ -35,7 +36,7 @@
 //
 // A writer holds the section as a WriteSection of its table.  The claim door
 // try_enter_write_section makes the acquire CAS, and the end of the section
-// makes the release store.  Each writer door of a table takes the section, so
+// makes the exchange.  Each writer door of a table takes the section, so
 // no write runs outside the section.  The section names its table type, so a
 // section of one table type reaches no writer door of another type.  A
 // section moves, and a move leaves the source with no binding.  The guard
@@ -45,12 +46,15 @@
 //
 // The seal waits while a writer holds the section, and a writer waits while
 // another writer holds it.  One registration is a bounded, short piece of
-// work, so both waits spin first.  A writer that loses its core inside the
-// section keeps it for much longer, so a long wait sleeps for short times that end
-// by themselves (Doze of foundation/os/WaitEngine.h).  Each wait has no
-// exit while the holder of the section does not leave it, and a wait with
-// no exit carries Div (foundation/effects/Effect.h).  So the seal takes a
-// context that owns Div, and a writer takes one of two contexts:
+// work, so both waits spin first, for the time of a doze (DozeSpin of
+// foundation/os/SleeperWait.h).  A writer that loses its core inside the section
+// keeps it for much longer, and so does a fork, so a long wait sleeps on the phase
+// (SleeperWord of foundation/os/SleeperWord.h).  The end of the section and the end
+// of a fork are one exchange, and they make a wake only when a thread sleeps.  The
+// wake goes to each sleeper, because the seal and the writers want the open table in
+// turns.  Each wait has no exit while the holder of the section does not leave it,
+// and a wait with no exit carries Div (foundation/effects/Effect.h).  So the seal
+// takes a context that owns Div, and a writer takes one of two contexts:
 //
 //   - a context that owns Div, which waits while another writer holds the
 //     section
@@ -69,7 +73,9 @@
 //   The parent hook and the child hook give the table back.  A sealed table takes
 //   no write, so the fork holds nothing there.  The hooks take the tables in one
 //   order, and no writer holds the sections of two tables, so no wait closes a
-//   circle.  The start step registration_tables of foundation/StartOrder.h
+//   circle.  A thread of the parent that sleeps on a held table leaves its mark in the
+//   copy of the child.  The child hook takes the mark off with the hold, and its wake
+//   finds nobody.  The start step registration_tables of foundation/StartOrder.h
 //   registers the hooks (src/RegistrationTables.cpp).  So they stand before each
 //   write, and a first write beside a fork is as safe as a later one.
 //
@@ -85,10 +91,10 @@
 //
 // After a failed compare-exchange, a wait only reads the phase, and it makes the
 // next compare-exchange when no writer holds the section.  A compare-exchange that
-// fails still takes the cache line, so waiters that try it at once delay the release
-// store of the writer in the section.  ThreadSanitizer also takes a read lock for each
-// acquire access and a write lock for the release store, and its lock admits readers
-// first.  The sleeps of a long wait let the writer get the write lock there.
+// fails still takes the cache line, so waiters that try it at once delay the exchange
+// of the writer that leaves the section.  ThreadSanitizer also takes a read lock for each
+// acquire access and a write lock for that exchange, and its lock admits readers
+// first.  The sleep of a long wait lets the writer get the write lock there.
 
 #include <crucible/ForegroundCtx.h>
 #include <fixy/Core.h>
@@ -97,6 +103,7 @@
 #include <foundation/StartOrder.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/os/SleeperWord.h>
 
 #include <concepts>
 #include <cstdint>
@@ -121,7 +128,7 @@ class RegistrationSeal;
 // The seal of the table makes a section only when its compare-exchange takes
 // the phase from Open to Writing, so the writes through the section happen
 // only on the thread that holds it, until the section ends.  The end of the
-// section makes the release store that gives the phase back to Open.  The
+// section makes the exchange that gives the phase back to Open.  The
 // section holds the binding of its seal, so a writer door of the table
 // checks that the section names its own seal: two tables of one type have
 // two seals.  A move gives the binding to the new section and leaves the
@@ -241,15 +248,16 @@ public:
         static_cast<void>(swap_after_the_holder_(Phase::HeldByFork));
     }
 
-    // Ends the hold of the fork, in the parent and in the child.  Only the thread of the
-    // fork calls it, so a phase other than HeldByFork is the one of a sealed table.
+    // Ends the hold of the fork, in the parent and in the child, and wakes each thread that
+    // sleeps on it.  Only the thread of the fork calls it, so a phase other than HeldByFork
+    // is the one of a sealed table.
     void give_after_fork(TableForkKey const& /*key*/) noexcept {
-        if (phase_.load_acquire() == Phase::HeldByFork) phase_.store_release(Phase::Open);
+        if (phase_.load_acquire() == Phase::HeldByFork) phase_.change_to<Phase::Open>();
     }
 
-    // Not constexpr: Atomic::load_acquire is not constexpr, so no constant
+    // Not constexpr: the acquire load of the word is not constexpr, so no constant
     // evaluation can read the phase.
-    [[nodiscard]] bool is_sealed() const noexcept { return phase_.load_acquire() == Phase::Sealed; }
+    [[nodiscard]] bool is_sealed() const noexcept { return phase_.holds<Phase::Sealed>(); }
 
     // Returns a sealed table to the open phase.  Only a test reuses one
     // table across cases, so this takes the proof of a reopen, which only
@@ -257,33 +265,21 @@ public:
     // reader uses the table at the same time.
     template <class Table>
     void reopen(TableReopen<Table> const& /*reopen*/) noexcept {
-        phase_.store_release(Phase::Open);
+        phase_.restart(Phase::Open);
     }
 
 private:
-    enum class Phase : std::uint8_t {
-        Open,
-        Writing,
-        Sealed,
-        HeldByFork,
+    // The holder of a table ends the two phases on which threads wait: a writer in the
+    // section, or a fork.
+    enum class Phase : std::uint32_t {
+        Open[[= ::foundation::os::ends_waits{}]],
+        Writing[[= ::foundation::os::waited_on{}]],
+        Sealed[[= ::foundation::os::ends_waits{}]],
+        HeldByFork[[= ::foundation::os::waited_on{}]],
     };
 
     template <class Table>
     friend class WriteSection;
-
-    // One compare-exchange from Open to next.  Gives the phase that the word
-    // held: Open when the exchange took place, and each other phase when it
-    // did not.
-    [[nodiscard]] Phase swap_from_open_(Phase next) noexcept {
-        return phase_.cas_acq_rel(Phase::Open, next)
-            .match([](::fixy::Unit) noexcept { return Phase::Open; },
-                   [](::fixy::CasRefusal<Phase> refusal) noexcept { return refusal.observed; });
-    }
-
-    // True for a phase that its holder ends: a writer in the section, or a fork.
-    [[nodiscard]] static constexpr bool is_held_(Phase phase) noexcept {
-        return phase == Phase::Writing || phase == Phase::HeldByFork;
-    }
 
     // Makes the exchange from Open to next, and waits while a writer or a fork holds
     // the table.  Gives Open when the exchange took place, and Sealed for a sealed
@@ -295,7 +291,7 @@ private:
 
     // Waits until no fork holds the table.  The wait can sleep, because the kernel stops
     // the page faults of the process during a fork, so the writer has no fast path then.
-    CRUCIBLE_COLD void wait_for_the_fork_() const noexcept;
+    CRUCIBLE_COLD void wait_for_the_fork_() noexcept;
 
     // Takes the section for the one writer of the process, with one
     // compare-exchange.  Returns false when the table is sealed.  A seal can
@@ -304,10 +300,10 @@ private:
     // writer, so it ends the process.  A fork of another thread holds the table for
     // its own time, and the writer waits for its end.
     [[nodiscard]] bool enter_sole_writer_() noexcept {
-        Phase observed = swap_from_open_(Phase::Writing);
+        Phase observed = phase_.swap_from<Phase::Open>(Phase::Writing);
         while (observed == Phase::HeldByFork) [[unlikely]] {
             wait_for_the_fork_();
-            observed = swap_from_open_(Phase::Writing);
+            observed = phase_.swap_from<Phase::Open>(Phase::Writing);
         }
         if (observed == Phase::Writing) [[unlikely]] {
             ::fixy::fatal("two writers entered the write section of a table, but the writer of a Vigil's "
@@ -321,8 +317,9 @@ private:
     // Returns false when the table is sealed.
     [[nodiscard]] bool enter_writer_() noexcept { return swap_after_the_holder_(Phase::Writing) == Phase::Open; }
 
-    // Gives the section back: the release store of the last write.
-    void leave_section_() noexcept { phase_.store_release(Phase::Open); }
+    // Gives the section back, with release order for the last write, and wakes each thread
+    // that sleeps on it.
+    void leave_section_() noexcept { phase_.change_to<Phase::Open>(); }
 
     // The identity of this seal, which a section compares with the identity
     // of its binding.
@@ -330,7 +327,7 @@ private:
         return ::foundation::ChannelIdentity<RegistrationSeal>{this};
     }
 
-    ::fixy::Atomic<Phase> phase_{Phase::Open};
+    ::foundation::os::SleeperWord<Phase> phase_{Phase::Open};
 };
 
 template <class Table>

@@ -8,6 +8,8 @@
 //     each fork, no fork ends the process, and the parent has each name.  Each child has a whole table.
 //   - A writer and a seal that come while a fork holds the tables wait for its end.  The table then takes the write, and the
 //     seal closes it.
+//   - Two seals wait for a writer that stands in the section, and both find a sealed table.
+//   Each of these waits sleeps until the holder of the table wakes it.  The kernel refuses its sleeps that a time ends.
 //   - A fork of a process with a sealed table leaves it sealed in the child and in the parent.
 //
 // A child that waits for a writer of its parent never ends by itself.  The wait for each child has a limit, and a child
@@ -29,7 +31,11 @@
 #include <foundation/StartOrder.h>
 #include <foundation/core/Report.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/os/Errno.h>
 #include <foundation/os/Fork.h>
+#include <foundation/os/FutexWords.h>
+
+#include "filtered_call.h"
 
 #include <cstdint>
 #include <utility>
@@ -215,6 +221,16 @@ stand_in_each_fork() noexcept {
         .expect("the C library registers the hook of the test");
 }
 
+// From here on, the kernel refuses each futex sleep of this thread that a time ends.  A wait for the holder of a table
+// sleeps until the holder wakes it, so it needs no such sleep.  On a host that refuses the filter, the case runs without
+// it.
+void refuse_timed_sleeps() noexcept {
+    static_cast<void>(::crucible::test::filter_call({.call = ::crucible::test::FilteredSyscall::futex,
+                                                     .argument = ::crucible::test::CallArgument::second,
+                                                     .value = ::foundation::os::kFutexWaitPrivate,
+                                                     .error = ::fixy::some(::foundation::os::Errno::eperm)}));
+}
+
 // Calls Use on a second thread while a fork holds the tables.  Use waits for the end of the fork, and it gives true when
 // the table then took its call.  The table of the child is open, and it takes a write.
 template <auto Use>
@@ -226,6 +242,7 @@ void use_a_table_in_a_held_fork() {
     ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
     auto waiter = ::fixy::thread::mint_owned_thread(bg, ::fixy::thread::ThreadOptions{}, [] noexcept {
                       wait_for(is_fork_holding);
+                      refuse_timed_sleeps();
                       has_table_taken.store_release(Use() ? 1U : 0U);
                       is_waiter_over.store_release(1);
                   }).expect("the host starts the waiter");
@@ -258,6 +275,32 @@ void a_writer_and_a_seal_wait_for_a_fork() {
     ::fixy::check::pass(kTest, "  a_writer_and_a_seal_wait_for_a_fork: PASSED\n");
 }
 
+// A writer stands in the section of the kernel table for many times the spin of a wait, and two threads want to seal the
+// table.  Each of them sleeps until the writer leaves.
+void two_seals_wait_for_a_writer() {
+    is_in_the_section.store_release(0);
+    is_fork_over.store_release(0);
+    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+    auto const seal = [] noexcept {
+        wait_for(is_in_the_section);
+        refuse_timed_sleeps();
+        kernel_table().seal(kTest);
+        CRUCIBLE_TEST_ASSERT(kTest, kernel_table().is_sealed());
+    };
+    auto writer = ::fixy::thread::mint_owned_thread(bg, ::fixy::thread::ThreadOptions{}, [] noexcept {
+                      stand_in_the_section(kernel_table());
+                  }).expect("the host starts the writer");
+    auto first = ::fixy::thread::mint_owned_thread(bg, ::fixy::thread::ThreadOptions{}, seal)
+                     .expect("the host starts the first seal");
+    auto second = ::fixy::thread::mint_owned_thread(bg, ::fixy::thread::ThreadOptions{}, seal)
+                      .expect("the host starts the second seal");
+    std::move(writer).join();
+    std::move(first).join();
+    std::move(second).join();
+    CRUCIBLE_TEST_ASSERT(kTest, kernel_table().try_enter_write_section(kTest).is_none());
+    ::fixy::check::pass(kTest, "  two_seals_wait_for_a_writer: PASSED\n");
+}
+
 void a_fork_keeps_a_sealed_table() {
     kernel_table().seal(kTest);
     require_clean_child([] noexcept { CRUCIBLE_TEST_ASSERT(kTest, kernel_table().is_sealed()); });
@@ -272,6 +315,7 @@ int main() {
     a_fork_waits_for_each_writer();
     a_writer_of_a_vigil_waits_for_each_fork();
     a_writer_and_a_seal_wait_for_a_fork();
+    two_seals_wait_for_a_writer();
     a_fork_keeps_a_sealed_table();
     ::fixy::check::pass(kTest, "test_registration_table_fork: PASSED\n");
     return 0;
