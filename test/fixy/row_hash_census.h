@@ -3022,6 +3022,8 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::concurrent::RequestCompletion,
      "the right to the end of a request with the buffers that the request uses, never a value in a kernel "
      "signature"},
+    {^^::fixy::concurrent::FillerPlace,
+     "the place of the filler of one request, which its holder keeps in place, never a value in a kernel signature"},
     {^^::fixy::concurrent::LatchArrival,
      "the right of one slot to arrive at a latch, which its thread holds, never a value in a kernel signature"},
     {^^::fixy::concurrent::CountLatch,

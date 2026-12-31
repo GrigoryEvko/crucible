@@ -11,6 +11,10 @@
 //   start_no_request        The body starts no request.
 //   lose_a_completion       A holder loses the completion, and the process ends before the buffer.
 //   lose_a_filler           The outside loses the filler while the waiter waits, and the process ends.
+//   collect_the_own_end     The waiter fills its own cell in the steps of its wait, through a place that
+//                           hides the type of the cell.
+//   lose_a_place            A place ends with a filler, and the process ends.
+//   fill_an_empty_place     A place with no filler cannot fill, and the process ends.
 //
 // test_slot_right_last_touch ends the cell while the thread of its filler still runs.
 
@@ -236,6 +240,55 @@ void lose_a_completion() noexcept {
     }));
 }
 
+// The waiter collects the end itself.  Two cells of two types have their fillers in places of one type, and the end
+// of the first request comes with the third step.
+void collect_the_own_end() noexcept {
+    WorkerCtx const ctx{eff::testing::bg()};
+    ::fixy::futex::FutexKey const key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex>(ctx);
+    c::FillerPlace<std::uint32_t> near{};
+    c::FillerPlace<std::uint32_t> far{};
+    std::uint32_t const sum = c::mint_completion<ParkAtOnce, std::uint32_t>([&](auto& /*cell*/, auto source) noexcept {
+        auto [completion, filler] = std::move(source).hold(buffer_of(7U));
+        near.put(std::move(filler));
+        std::uint32_t const inner =
+            c::mint_completion<LongSpin, std::uint32_t>([&](auto& /*cell*/, auto other_source) noexcept {
+                auto [other, other_filler] = std::move(other_source).hold(::fixy::Unit{});
+                far.put(std::move(other_filler));
+                CRUCIBLE_TEST_ASSERT(kTest, !near.is_empty() && !far.is_empty());
+                far.fill(key, 5U);
+                std::uint32_t steps = 0;
+                auto [value, unit] = std::move(other).wait_by([&steps]() noexcept { ++steps; });
+                CRUCIBLE_TEST_ASSERT(kTest, steps == 0);
+                return value;
+            });
+        std::uint32_t steps = 0;
+        auto [value, own_buffer] = std::move(completion).wait_by([&]() noexcept {
+            ++steps;
+            if (steps == 3) near.fill(key, 40U);
+        });
+        CRUCIBLE_TEST_ASSERT(kTest, steps == 3 && is_buffer_of(own_buffer, 7U));
+        return value + inner;
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, sum == 45U && near.is_empty() && far.is_empty());
+}
+
+void lose_a_place() noexcept {
+    static_cast<void>(c::mint_completion<ParkAtOnce, std::uint32_t>([](auto& /*cell*/, auto source) noexcept {
+        auto [completion, filler] = std::move(source).hold(::fixy::Unit{});
+        {
+            c::FillerPlace<std::uint32_t> place{};
+            place.put(std::move(filler));
+        }
+        static_cast<void>(std::move(completion).wait_by([]() noexcept {}));
+    }));
+}
+
+void fill_an_empty_place() noexcept {
+    WorkerCtx const ctx{eff::testing::bg()};
+    c::FillerPlace<std::uint32_t> place{};
+    place.fill(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex>(ctx), 1U);
+}
+
 void lose_a_filler() noexcept {
     static_cast<void>(c::mint_completion<ParkAtOnce, std::uint32_t>([](auto& /*cell*/, auto source) noexcept {
         WorkerCtx const ctx{eff::testing::bg()};
@@ -260,6 +313,9 @@ int main() {
     start_no_request();
     ::fixy::check::expect_dies(kTest, lose_a_completion, "fatal invariant failed: !end_.is_open()");
     ::fixy::check::expect_dies(kTest, lose_a_filler, "fatal invariant failed: !cell_.is_bound()");
+    collect_the_own_end();
+    ::fixy::check::expect_dies(kTest, lose_a_place, "fatal invariant failed: is_empty()");
+    ::fixy::check::expect_dies(kTest, fill_an_empty_place, "fatal invariant failed: !is_empty()");
     for (std::uint32_t turn = 0; turn < kTurns; ++turn) {
         wait_for_a_thread<ParkAtOnce>(2 * turn + 1);
         wait_for_a_thread<LongSpin>(2 * turn + 1);

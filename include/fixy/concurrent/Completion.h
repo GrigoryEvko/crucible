@@ -83,7 +83,19 @@
 //                 completion ends the process before it ends the buffer.
 //     filler      The waiter would wait for ever.  So the destructor of the filler ends the process.
 //   One case stays open.  A filler that stands on the thread of the waiter neither fills nor ends
-//   while that thread waits, so the wait has no end.
+//   while that thread waits, so the wait has no end.  A thread that learns of the end itself calls
+//   wait_by(step).  It calls step until the request ended, and step fills the cells of the requests
+//   that ended.
+//   A child after a fork has only the thread that forked.  So a request whose filler stands on another
+//   thread of the parent has no end in the child, and the child must not wait for it.
+//
+// Place of a filler
+//   Two cells of two mints are two types.  A holder that keeps fillers of many cells, such as the
+//   requests of a ring (fixy/concurrent/RingRequests.h), has a FillerPlace<Value> for each one.  The
+//   place takes a filler and hides the type of its cell.  Its fill is the fill of that filler, and
+//   its destructor ends the process while it holds one.  The place names no brand of the cell, and it
+//   can live longer than the scope of the cell.  This is safe for the reason of the scope of a cell:
+//   the completion ends only after the fill, and the fill empties the place.
 //
 // Last touch
 //   The exchange of the filler ends the wait, and the mint can then return and end the cell
@@ -109,11 +121,14 @@
 #include <foundation/Transfer.h>
 #include <foundation/algebra/Graded.h>
 #include <foundation/alloc/Outbox.h>
+#include <foundation/core/CallRef.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Fatal.h>
 #include <foundation/core/Record.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/ScopeMint.h>
+#include <foundation/core/TypeParts.h>
+#include <foundation/core/Values.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/os/WaitBudget.h>
 #include <foundation/os/WaitEngine.h>
@@ -121,6 +136,7 @@
 
 #include <concepts>
 #include <cstdint>
+#include <meta>
 #include <type_traits>
 #include <utility>
 
@@ -194,8 +210,31 @@ public:
 
 }  // namespace detail::completion
 
-// The right to say one time that the request ended (the rights of a request).
+template <CompletionValue Value>
+class FillerPlace;
+
+template <class Policy, CompletionValue Value, ::foundation::brand::IsBrand Brand>
+    requires WaitPolicy<Policy>
+class CompletionCell;
+
+namespace detail::completion {
+
+// True for a specialization of CompletionCell.  A function of a reflection and not a template, because
+// a caller can specialize a template for a class of its own.
+[[nodiscard]] consteval bool is_completion_cell(std::meta::info type) {
+    std::meta::info const bare = std::meta::dealias(type);
+    return std::meta::has_template_arguments(bare) && std::meta::template_of(bare) == ^^CompletionCell;
+}
+
+}  // namespace detail::completion
+
+// The cell that a right binds.  Each right asks for it, because a wait gives the held object back when
+// its cell says that the request ended.  A class of a caller could say so while the request runs.
 template <class Cell>
+concept CellOfARequest = detail::completion::is_completion_cell(^^Cell);
+
+// The right to say one time that the request ended (the rights of a request).
+template <CellOfARequest Cell>
 class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::owes_consume{}]]
                    [[= ::foundation::linear::authority{}]][[= ::foundation::transfer::not_shareable{}]]
     CompletionFiller final {
@@ -218,9 +257,24 @@ public:
     template <class Ctx>
         requires ::fixy::futex::CtxMayUseFutex<Ctx>
     auto fill(Ctx const& ctx, typename Cell::value_type value) && noexcept -> ::foundation::EndProof<CompletionFiller> {
-        cell_->fill(*this, ::foundation::algebra::grade_key<CompletionFiller>{}, ctx, std::move(value));
+        return std::move(*this).fill(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex>(ctx),
+                                     std::move(value));
+    }
+    // The same for a holder that made the key of the wake from its context.
+    auto fill(::fixy::futex::FutexKey key, typename Cell::value_type value) && noexcept
+        -> ::foundation::EndProof<CompletionFiller> {
+        cell_->fill(*this, ::foundation::algebra::grade_key<CompletionFiller>{}, key, std::move(value));
         cell_.unbind();
         return {};
+    }
+
+    // Ends the filler and gives its cell to a place, which makes the filler again for the fill (the
+    // place of a filler).  Only the place makes the key.
+    [[nodiscard]] ::foundation::core::ErasedAddress
+    leave_cell(::foundation::algebra::grade_key<FillerPlace<typename Cell::value_type>> const& /*key*/) && noexcept {
+        ::foundation::core::ErasedAddress const cell = ::foundation::core::mint_erased_address(*cell_);
+        cell_.unbind();
+        return cell;
     }
 
     // Ends the filler of a request that did not start, and names its cell.  Only the end of the
@@ -232,9 +286,57 @@ public:
     }
 };
 
+// The place of one filler, with no type of its cell (the place of a filler).  The class states
+// keeps_own_borrows{} of foundation/core/TypeParts.h, so the body of a cell can capture it.  The one
+// borrow that it keeps is the cell of its filler, and that borrow leaves the place with the fill,
+// before the scope of the cell can end.
+template <CompletionValue Value>
+class[[= ::foundation::transfer::not_shareable{}]][[= ::foundation::core::keeps_own_borrows{}]] FillerPlace final
+    : public ::foundation::Pinned<FillerPlace<Value>> {
+    using Key = ::foundation::algebra::grade_key<FillerPlace>;
+    using Erased = ::foundation::core::ErasedAddress;
+    using Fill = void (*)(Erased cell, ::fixy::futex::FutexKey key, Value&& value) noexcept;
+
+    // The cell of the filler, and the fill that knows its class.
+    Erased cell_{};
+    Fill fill_ = nullptr;
+
+    // Gives the filler of the cell back, and fills with it.
+    template <CellOfARequest Cell>
+    static void fill_cell_(Erased erased, ::fixy::futex::FutexKey key, Value&& value) noexcept {
+        Cell& cell = ::foundation::core::detail::restore_erased_<Cell>(erased);
+        static_cast<void>(CompletionFiller<Cell>{cell, Cell::binding_key(Key{})}.fill(key, std::move(value)));
+    }
+
+public:
+    // The place of no filler.
+    constexpr FillerPlace() noexcept = default;
+    // A filler that is lost with its place ends the process here (the lost rights).
+    constexpr ~FillerPlace() { CRUCIBLE_FATAL_INVARIANT(is_empty()); }
+
+    [[nodiscard]] constexpr bool is_empty() const noexcept { return fill_ == nullptr; }
+
+    // Takes a filler.  A place that holds one already ends the process.
+    template <CellOfARequest Cell>
+        requires std::same_as<typename Cell::value_type, Value>
+    void put(CompletionFiller<Cell>&& filler) & noexcept {
+        CRUCIBLE_FATAL_INVARIANT(is_empty());
+        cell_ = std::move(filler).leave_cell(Key{});
+        fill_ = &fill_cell_<Cell>;
+    }
+
+    // Fills the cell of the filler, and the place is empty then.  An empty place ends the process.
+    // Complexity: the fill of a filler, through one indirect call.
+    void fill(::fixy::futex::FutexKey key, Value value) & noexcept {
+        CRUCIBLE_FATAL_INVARIANT(!is_empty());
+        Fill const fill_cell = ::foundation::core::exchange(fill_, nullptr);
+        fill_cell(::foundation::core::exchange(cell_, Erased{}), key, std::move(value));
+    }
+};
+
 // The part of a completion that reaches the cell: the right to read the end of the request one
 // time.  It names no held object, so the doors of the cell take one class of proof.
-template <class Cell>
+template <CellOfARequest Cell>
 class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::owes_consume{}]]
                    [[= ::foundation::linear::authority{}]][[= ::foundation::transfer::not_shareable{}]]
     RequestEnd final {
@@ -281,7 +383,7 @@ public:
 };
 
 // The right to the end of the request, with what the request uses (the rights of a request).
-template <class Cell, HeldByRequest Held>
+template <CellOfARequest Cell, HeldByRequest Held>
 class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::owes_consume{}]]
                    [[= ::foundation::linear::authority{}]][[= ::foundation::transfer::not_shareable{}]]
     RequestCompletion final {
@@ -312,6 +414,19 @@ public:
         return Ended{std::move(value), std::move(held_).take()};
     }
 
+    // The same for a thread that learns of the end itself: it calls step until the request ended (the
+    // lost rights).  The thread sleeps only inside of step.
+    template <class Step>
+        requires ::foundation::linear::LentNothrowCall<Step&>
+              && std::is_void_v<::foundation::linear::lent_result_t<Step&>>
+    [[nodiscard]] Ended wait_by(Step&& step) && noexcept {
+        while (!end_.has_come()) {
+            ::foundation::linear::call_lent(step);
+        }
+        value_type value = std::move(end_).take();
+        return Ended{std::move(value), std::move(held_).take()};
+    }
+
     // The same with no wait: the completion comes back while the request runs.
     [[nodiscard]] auto try_take(::foundation::effects::cap::Nondet /*nondet*/) && noexcept {
         using Answer = ::foundation::core::Result<Ended, RequestCompletion>;
@@ -329,7 +444,7 @@ public:
 };
 
 // The right to start the one request of a cell (the rights of a request).
-template <class Cell>
+template <CellOfARequest Cell>
 class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::owes_consume{}]]
                    [[= ::foundation::linear::authority{}]][[= ::foundation::transfer::not_shareable{}]]
     CompletionSource final {
@@ -418,6 +533,13 @@ public:
     // body (the scope of a cell).
     [[nodiscard]] bool has_no_open_request() const noexcept { return word_.load_acquire() == State::idle; }
 
+    // The key of a binding to a cell, for the place that holds the one filler of it (the place of a
+    // filler).  Only the place makes the key that this door takes.
+    [[nodiscard]] static ::foundation::BindingKey<CompletionCell>
+    binding_key(::foundation::algebra::grade_key<FillerPlace<Value>> const& /*key*/) noexcept {
+        return {};
+    }
+
     // Each door after this line takes the right that calls it and the key of that right.  The right
     // gives one thread at a time the value.  Only the class of the right makes the key, so the body,
     // which holds the cell and the rights, calls no door itself.  So a filler that still stands
@@ -434,14 +556,12 @@ public:
     }
 
     // The fill of the filler (the order, the last touch).
-    template <class Ctx>
-        requires ::fixy::futex::CtxMayUseFutex<Ctx>
-    void fill(Filler const& /*right*/, ::foundation::algebra::grade_key<Filler> const& /*key*/, Ctx const& ctx,
-              Value value) noexcept {
+    void fill(Filler const& /*right*/, ::foundation::algebra::grade_key<Filler> const& /*key*/,
+              ::fixy::futex::FutexKey futex_key, Value value) noexcept {
         value_.fill(std::move(value));
         ::fixy::futex::WordAddress const address = ::fixy::futex::address_of_word(word_);
         if (word_.exchange_acq_rel(State::full) == State::parked) [[unlikely]]
-            wake_(ctx, address);
+            wake_(futex_key, address);
     }
 
     // The wait of the one waiter: a spin of the time of the policy, and then a sleep on the word
@@ -481,10 +601,9 @@ public:
 private:
     // Wakes the waiter that sleeps on the word at the address.  It is static, so it reaches no
     // cell (the last touch).
-    template <class Ctx>
-    CRUCIBLE_COLD static void wake_(Ctx const& ctx, ::fixy::futex::WordAddress address) noexcept {
-        static_cast<void>(
-            ::fixy::futex::wake_one_at(ctx, address).expect("the kernel refused the futex wake of a completion"));
+    CRUCIBLE_COLD static void wake_(::fixy::futex::FutexKey key, ::fixy::futex::WordAddress address) noexcept {
+        static_cast<void>(::fixy::futex::detail::wake_at(key, address, 1)
+                              .expect("the kernel refused the futex wake of a completion"));
     }
 
     // Moves the word from pending to parked, and sleeps until the filler moves it to full.  A

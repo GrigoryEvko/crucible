@@ -9,7 +9,9 @@
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/EndProof.h>
 #include <foundation/Linear.h>
+#include <foundation/algebra/Graded.h>
 #include <foundation/core/Array.h>
+#include <foundation/core/CaptureStore.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/List.h>
 #include <foundation/core/Owner.h>
@@ -96,6 +98,29 @@ template <class Right>
 concept EmptiesTheCell = requires(Cell& cell, Right const& right) { cell.take_value(right); }
                       || requires(Cell& cell, Right const& right) { cell.forget_request(right); };
 static_assert(!OpensTheCell<Source> && !FillsTheCell<Filler> && !EmptiesTheCell<Cell::End>);
+
+// A place takes a filler that its caller gives up, of a cell with the value of the place, and it gives no
+// borrow back.  So a body can capture it (keeps_own_borrows of FillerPlace).  It stays where it is.
+using Place = FillerPlace<std::uint32_t>;
+template <class Given>
+concept TakesFiller = requires(Place& place, Given given) { place.put(static_cast<Given>(given)); };
+using OtherCell = CompletionCell<SpinFor<0_us>, std::uint32_t, CheckBrand>;
+using WideCell = CompletionCell<Policy, std::uint64_t, CheckBrand>;
+static_assert(TakesFiller<Filler&&> && TakesFiller<OtherCell::Filler&&> && !TakesFiller<Filler&>
+              && !TakesFiller<WideCell::Filler&&>);
+struct CapturesAPlace final {
+    Place& place;
+    void operator()() const noexcept {}
+};
+static_assert(::foundation::core::StoresNoBorrowOutside<CapturesAPlace>);
+static_assert(!std::is_copy_constructible_v<Place> && !std::is_move_constructible_v<Place>);
+static_assert(sizeof(Place) == 2 * sizeof(void*));
+
+// Only a place makes the key that gives a cell its filler back.
+template <class Key>
+concept GivesBindingKey = requires(Key const& key) { Cell::binding_key(key); };
+static_assert(!GivesBindingKey<::foundation::core::Unit>
+              && !std::is_constructible_v<::foundation::algebra::grade_key<Place>>);
 
 // The value of the end crosses to the waiter, so it holds no linear value and no borrow.
 static_assert(CompletionValue<std::uint32_t> && !CompletionValue<Token>
