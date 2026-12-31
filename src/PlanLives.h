@@ -86,11 +86,27 @@ using SlotIds = ::fixy::HeapArray<uint32_t>;
 [[nodiscard]] SlotIds ids_of_pool_slots(::foundation::effects::Alloc alloc,
                                         ::fixy::View<TensorSlot const> slots) noexcept;
 
+// True when no id has an id before it that belongs behind it.  Complexity: O(n) compares at most, and
+// the walk ends at the first pair in the wrong order.
+template <class KeyOrder>
+[[nodiscard]] bool are_ids_in_order(::fixy::View<uint32_t const> ids, KeyOrder const& order) noexcept {
+    uint32_t before = 0;
+    bool is_first = true;
+    for (uint32_t const id : ids) {
+        if (!is_first && order(id, before)) return false;
+        before = id;
+        is_first = false;
+    }
+    return true;
+}
+
 // Sorts the ids stably by the order of a key of the id (order_by_key of
-// foundation/core/Sort.h).  Complexity: O(n) for each digit of the key in which two ids
-// differ, and O(n log n) compares for few ids, with a second array of the same count.
+// foundation/core/Sort.h).  Ids that are in order already take one walk.  Slots that stand on each
+// other in the pool give such ids.  Complexity: O(n) for each digit of the key in which two
+// ids differ, and O(n log n) compares for few ids, with a second array of the same count.
 template <class KeyOrder>
 void sort_ids(::foundation::effects::Alloc alloc, SlotIds& ids, KeyOrder const& order) noexcept {
+    if (are_ids_in_order(ids.view(), order)) return;
     SlotIds room = ::fixy::mint_heap_array(alloc, ::fixy::HeapCount<uint32_t>::of(ids), uint32_t{0});
     bool is_sorted = false;
     ids = ::fixy::with_mut(std::move(ids), [&room, &is_sorted, &order](auto run) noexcept {
